@@ -328,7 +328,7 @@ class PlayerBody {
             // files stay cyan: V2_PLAYER_CYAN_ARMS=1 wears them as they are.
             static const bool kCyanArms = std::getenv("V2_PLAYER_CYAN_ARMS") != nullptr;
             const std::string &pn = parts_[p].name;
-            if (!kCyanArms && (pn.rfind("upperarm", 0) == 0 || pn.rfind("lowerarm", 0) == 0)) {
+            if (!kCyanArms && !steve_ && (pn.rfind("upperarm", 0) == 0 || pn.rfind("lowerarm", 0) == 0)) {
                 bool used[256] = {};
                 for (uint8_t v : mo.m) used[v] = true;
                 for (int e = 1; e < 256; ++e) {
@@ -341,7 +341,7 @@ class PlayerBody {
                 }
             }
             int sx = 0, sy = 0, sz = 0;
-            const int id = world.addFlyerModel(mo, "player body", &sx, &sy, &sz);
+            const int id = world.addFlyerModel(mo, steve_ ? "bot body" : "player body", &sx, &sy, &sz);
             if (id < 0) {
                 parts_.clear();
                 return false;
@@ -354,13 +354,22 @@ class PlayerBody {
             parts_[p].mid[1] = 0.5f * float(mo.sy) * VOXEL_M;   // (model space: m carries the scale)
             parts_[p].mid[2] = 0.5f * float(mo.sz) * VOXEL_M;   // (model space: m carries the scale)
         }
-        applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
+        if (!steve_) applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
         if (int(parts_.size()) > kPlayerBodySlots) parts_.resize(size_t(kPlayerBodySlots));
         partVox_.resize(parts_.size());
-        std::printf("  player   body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
-                    parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames, clips_[kWalk].frames,
-                    double(clips_[kWalk].speed), clips_[kRun].frames, double(clips_[kRun].speed));
+        std::printf("  %s body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
+                    steve_ ? "bot     " : "player  ", parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames,
+                    clips_[kWalk].frames, double(clips_[kWalk].speed), clips_[kRun].frames, double(clips_[kRun].speed));
         return true;
+    }
+    // THE BOT'S BODY (user 2026-10-30: "make this bot the bot steve with the cyan shirt"): a second PlayerBody drawn in
+    // its own kBotSlots from kBotSlot0 -- the parts as baked (cyan tee, jeans), without the lumberjack's drawing (applyEdit)
+    // or his red sleeves, and never the first person's shadow-only body. Call before load().
+    void asBot() { slot0_ = kBotSlot0, steve_ = true; }
+    // every slot of his off (unsummoned)
+    void hide(World &world) {
+        for (int s = 0; s < kPlayerBodySlots; ++s) world.setFlyerInstance(slot0_ + s, 0, nullptr, 0, 0, 0, nullptr, false);
+        havePrev_ = false;
     }
     bool ready() const { return (grid_ || !parts_.empty()) && !clips_.empty() && clips_[kIdle].frames > 0; }
 
@@ -375,7 +384,7 @@ class PlayerBody {
         if (gone_ && !st.dead) gone_ = false;
         if (gone_) {
             for (int s = 0; s < kPlayerBodySlots; ++s)
-                world.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
+                world.setFlyerInstance(slot0_ + s, 0, nullptr, 0, 0, 0, nullptr, false);
             havePrev_ = false;
             return;
         }
@@ -385,7 +394,7 @@ class PlayerBody {
         }
         if (!show) {
             for (int s = 0; s < kPlayerBodySlots; ++s)
-                world.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
+                world.setFlyerInstance(slot0_ + s, 0, nullptr, 0, 0, 0, nullptr, false);
             havePrev_ = false;
             return;
         }
@@ -646,18 +655,18 @@ class PlayerBody {
         //    shadow is cast by is let down until its lowest kept part meets the ground: the shadow starts at your
         //    feet. Only the shadow -- third person draws him as he is.
         // (not on a horse: he is up there on purpose, and his shadow with him)
-        const float drop = (world.playerBodyShadowOnly && !st.riding && lowestY < 1e29f) ? std::fmax(0.0f, lowestY - feet.y) : 0.0f;
+        const float drop = (shadowOnly(world) && !st.riding && lowestY < 1e29f) ? std::fmax(0.0f, lowestY - feet.y) : 0.0f;
         // ...AND THE FISTS COME DOWN WITH IT (user 2026-10-20: "when walking, the tools shadow is not connected to the
         // player"): the tool's shadow is placed at hand() (heldInFist -> gHeldFist*), and the drop -- which changes
         // with every stride as the knees swing -- had let the body's shadow down without it
         handP_[1] -= drop, handLP_[1] -= drop;
         for (size_t p = 0; p < np; ++p) {
             const PubSlot &pb = pubs_[p];
-            if (parts_[p].model < 0 || (pb.lowLeg && world.playerBodyShadowOnly))   // (drawn away in the edit -- applyEdit)
-                world.setFlyerInstance(kPlayerBodySlot0 + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
+            if (parts_[p].model < 0 || (pb.lowLeg && shadowOnly(world)))   // (drawn away in the edit -- applyEdit)
+                world.setFlyerInstance(slot0_ + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
             else {
                 const float an[3] = {pb.anchor[0], pb.anchor[1] - drop, pb.anchor[2]};
-                world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, pb.m, pb.tx, pb.ty - drop, pb.tz, nullptr,
+                world.setFlyerInstance(slot0_ + int(p), parts_[p].model, pb.m, pb.tx, pb.ty - drop, pb.tz, nullptr,
                                        true, nullptr, an);
             }
         }
@@ -861,7 +870,7 @@ class PlayerBody {
         const float vs = voxM_ / VOXEL_M;
         for (size_t p = 0; p < parts_.size(); ++p) {
             if (parts_[p].model < 0) {
-                world.setFlyerInstance(kPlayerBodySlot0 + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
+                world.setFlyerInstance(slot0_ + int(p), 0, nullptr, 0, 0, 0, nullptr, false);
                 continue;
             }
             const Vec3 &x0 = rx_[p * 4], &x1 = rx_[p * 4 + 1], &x2 = rx_[p * 4 + 2], &x3 = rx_[p * 4 + 3];
@@ -880,7 +889,7 @@ class PlayerBody {
             const float ty = C.y - (m[3] * hx + m[4] * hy + m[5] * hz);
             const float tz = C.z - (m[6] * hx + m[7] * hy + m[8] * hz);
             const float anchor[3] = {C.x, C.y, C.z};
-            world.setFlyerInstance(kPlayerBodySlot0 + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr, anchor);
+            world.setFlyerInstance(slot0_ + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr, anchor);
         }
     }
     // -- ON THE GRID (user 2026-10-12: "rebake the man at 5cm" -> "make sure its aligned to the grid") ---------------
@@ -964,10 +973,10 @@ class PlayerBody {
         const float anchor[3] = {tx + m[0] * ml[0] + m[1] * ml[1] + m[2] * ml[2],
                                  ty + m[3] * ml[0] + m[4] * ml[1] + m[5] * ml[2],
                                  tz + m[6] * ml[0] + m[7] * ml[1] + m[8] * ml[2]};
-        world.setFlyerInstance(kPlayerBodySlot0, gridModel_[c][size_t(sub * cd.frames + f)], m, tx, ty, tz, nullptr, true,
+        world.setFlyerInstance(slot0_, gridModel_[c][size_t(sub * cd.frames + f)], m, tx, ty, tz, nullptr, true,
                                nullptr, anchor);
         for (int s = 1; s < kPlayerBodySlots; ++s)
-            world.setFlyerInstance(kPlayerBodySlot0 + s, 0, nullptr, 0, 0, 0, nullptr, false);
+            world.setFlyerInstance(slot0_ + s, 0, nullptr, 0, 0, 0, nullptr, false);
     }
 
     struct Pose {
@@ -1694,6 +1703,10 @@ class PlayerBody {
     float voxM_ = VOXEL_M;   // the parts' voxel (rig.txt "voxel"; the 1 cm Rocketbox body, 2026-10-12)
     Vec3 prev_{0.0f, 0.0f, 0.0f};
     bool havePrev_ = false;
+    int slot0_ = kPlayerBodySlot0;   // the first of his kPlayerBodySlots flyer slots (the bot's: kBotSlot0 -- asBot)
+    bool steve_ = false;             // the bot (asBot): the baked parts as they are, drawn whole in every view
+    // first person's shadow-only body is the player's alone
+    bool shadowOnly(const World &world) const { return world.playerBodyShadowOnly && !steve_; }
 };
 
 }  // namespace v2

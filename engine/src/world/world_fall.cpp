@@ -786,6 +786,35 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
             }
         }
     }
+    // -- ...AND A [B] HOUSE, SAMPLED THE SAME WAY (user 2026-10-30: "when taking chunks out of the cabin, the chunks fall
+    //    and clip through") -- a building from VoxelTerrain::bodyFloorSolids (Solid::interior) has no template for
+    //    boxesFor either: its voxels inside this window, cell for cell
+    if (!level_ && terrain.bodyFloorSolids) {
+        std::vector<Solid> extra;
+        terrain.bodyFloorSolids(c, reach, &extra);
+        for (const Solid &hs : extra) {
+            if (!hs.interior || !hs.vol || hs.baseY > hi.y || hs.top < lo.y) continue;
+            const Vec3 a{maxf(lo.x, hs.tx), maxf(lo.y, hs.baseY), maxf(lo.z, hs.tz)};
+            const Vec3 b{minf(hi.x, hs.tx + float(hs.msx) * VOXEL_M), minf(hi.y, hs.top), minf(hi.z, hs.tz + float(hs.msz) * VOXEL_M)};
+            if (b.x <= a.x || b.y <= a.y || b.z <= a.z) continue;
+            const Vec3 o{std::floor(a.x / VOXEL_M) * VOXEL_M, std::floor(a.y / VOXEL_M) * VOXEL_M, std::floor(a.z / VOXEL_M) * VOXEL_M};
+            const int nx = mini(kLevelWinCells, maxi(1, int(std::ceil((b.x - o.x) / VOXEL_M))));
+            const int ny = mini(kLevelWinCells, maxi(1, int(std::ceil((b.y - o.y) / VOXEL_M))));
+            const int nz = mini(kLevelWinCells, maxi(1, int(std::ceil((b.z - o.z) / VOXEL_M))));
+            std::vector<VoxBox> hBoxes;
+            greedyBoxes(
+                nx, ny, nz, o, VOXEL_M,
+                [&](int i, int j, int k) {
+                    return solidAtWorld(hs, o.x + (float(i) + 0.5f) * VOXEL_M, o.y + (float(j) + 0.5f) * VOXEL_M,
+                                        o.z + (float(k) + 0.5f) * VOXEL_M, VOXEL_M);
+                },
+                &hBoxes, kStaticMaxBoxes);
+            for (const VoxBox &hb : hBoxes) {
+                if (winBoxes_.size() >= kStaticMaxBoxes) break;
+                winBoxes_.push_back(hb);
+            }
+        }
+    }
 
     // -- ...AND THE GROUND, WHICH WAS NEVER IN HERE AT ALL --------------
     //

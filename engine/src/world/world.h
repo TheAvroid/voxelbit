@@ -740,12 +740,16 @@ constexpr int kCaveFloraSlots = 2048;
 // pieces, each fluttering on its own as a near tree's in the wood do -- the still base takes kBunnySlot0. Last of all.
 // >= TreeStream::kKitPieces. See ForestApp::publishDeckTree.
 constexpr int kDeckKitSlots = 64;
-constexpr int kFlyerInstances = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
+// THE BOT (user 2026-10-30: "create me an ai bot within the game ... make this bot the bot steve with the cyan shirt"):
+// his rigid limbs, one a part as the player's own body (kPlayerBodySlots). Last of all, after the deck's kit, so nothing
+// before them moves; past the eagles, so lifehit never takes him for an animal. See ForestApp::tickBot.
+constexpr int kBotSlots = 16;
+constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
-                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots;
+                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -771,6 +775,8 @@ constexpr int kCaveSlot0 = kHouseSlot0 + kHouseSlots;
 constexpr int kCaveLifeSlot0 = kCaveSlot0 + kCaveSlots;
 constexpr int kCaveFloraSlot0 = kCaveLifeSlot0 + kCaveLifeSlots;
 constexpr int kDeckKitSlot0 = kCaveFloraSlot0 + kCaveFloraSlots;
+constexpr int kBotSlot0 = kDeckKitSlot0 + kDeckKitSlots;
+static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
 
@@ -3875,6 +3881,14 @@ class World {
         if (r) *r = flyerR_[size_t(slot)];
         return true;
     }
+    // ...AND THE MOTION ITS INSTANCE REPORTS NOW (the guides' "moved since last frame" -- a TEST read, 2026-10-30)
+    Vec3 flyerMotion(int slot) const {
+        if (slot < 0 || slot >= kFlyerInstances || flyerBase_ < 0) return Vec3(0.0f, 0.0f, 0.0f);
+        const size_t idx = size_t(flyerBase_ + slot);
+        if (idx >= instanceInfos_.size()) return Vec3(0.0f, 0.0f, 0.0f);
+        const float3 m = instanceInfos_[idx].prevOffset;
+        return Vec3(m.x, m.y, m.z);
+    }
 
     // -----------------------------------------------------------------------
     // ...AND THE BOX ITSELF, WHICH IS WHAT A HIT IS DECIDED AGAINST.
@@ -4585,8 +4599,11 @@ class World {
     // V6Instance::prevOffset for what the tracer does with this. Zero while it
     // stands in the ground, which is the honest answer there.
     // -----------------------------------------------------------------------
+    // `fresh`: a NEW tenant of the slot (a shot that took a landed arrow's slot, a shaft moved by a re-base) -- no
+    // motion from where the last one stood (user 2026-10-30: "sometimes in game, my arrows stop working and start
+    // losing control")
     void setArrowInstance(int slot, int model, const float *m, float tx, float ty, float tz,
-                          bool show);
+                          bool show, bool fresh = false);
     // THE LEFT HAND (user 2026-10-12: the torch): one held model in its own slot after the shafts -- see
     // rebuildTlas. Same 64-byte write and refit as the right hand's.
     void setOffHandInstance(int model, const float *m, float tx, float ty, float tz, bool show);
@@ -7223,6 +7240,20 @@ class World {
     // -----------------------------------------------------------------------
     void updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                       const std::function<float(float, float)> &terrainAt);
+    // THE BOT GATHERS TOO (user 2026-10-30: "/bot wood, to start felling trees and collecting wood"): while botCollect is
+    // set (the app, each frame), a piece of WOOD the player is not taking that lies within kFellLootReachM of botCollectAt
+    // (his chest) flies to him on the player's own curve, and its voxels go to HIS memory (botVox), not the player's
+    bool botCollect = false;
+    Vec3 botCollectAt{0.0f, 0.0f, 0.0f};
+    uint64_t botVox(int k) const { return k >= 0 && k < kVoxKinds ? botMem_[k] : 0u; }
+    // ...AND WHAT IS LEFT TO GATHER (user 2026-10-30: "the bot isnt collecting chunks"): the nearest loose piece of WOOD
+    // within r of `at` he could take (shown, on its way to nobody, not a whole felled trunk); false: none. *whole: a felled
+    // body still lying whole within r (it breaks on its own -- worth waiting for)
+    bool botPieceNear(const Vec3 &at, float r, uint8_t takes, Vec3 *out, bool *whole) const;   // (takes: kDebrisWood / kDebrisStone)
+    // ...handed over to the player's memory (/bot give): what he had of each kind is added to theirs and he is emptied
+    void botGive() {
+        for (int k = 0; k < kVoxKinds; ++k) voxMem_[k] += botMem_[k], botMem_[k] = 0u;
+    }
     // NOTHING COMES TO THE PLAYER WHILE THEY ARE DEAD (set by the app each frame): a body broken into meat on its death
     // (PlayerBody::bakeVolume) would otherwise fly up into the eye rising off it
     bool absorbPaused = false;
@@ -7566,6 +7597,18 @@ class World {
         *yaw = hangYaw_;
         return true;
     }
+    // ...WHERE THEY ARE, for a bite the app took itself (dropModelHangers over a [B] house's voxels -- houseCarve):
+    // the bite's middle in world metres, as carveStreamTree sets it
+    void setHangAt(const Vec3 &at, float yaw) {
+        if (hangHave_) hangAt_ = at, hangYaw_ = yaw;
+    }
+    // A STRUCTURE CUT OFF FROM THE GROUND (user 2026-10-30: "implement physics on the tower if the player decides to
+    // knock it over ... it is subject as a rigid body, and then crumbles into chunks like the trees do"): `vox` (ids on
+    // table `matBase`, x + z*sx + y*sx*sz) as ONE body standing where it stood -- its middle `mid`, unturned -- felled and
+    // severed, so it falls, and on the trees' clock comes apart into their size of chunks (shatterFelled). -1: no slot
+    // `away`: the way it goes OVER (a felled tree's: away from the axe), horizontal; zero -- it only drops
+    int spawnSeveredBody(Physics &ph, std::vector<uint8_t> &&vox, int sx, int sy, int sz, const Vec3 &mid, uint32_t matBase,
+                         uint8_t takesAs, double nowMs, const Vec3 &away = Vec3{0.0f, 0.0f, 0.0f});
 
     // -----------------------------------------------------------------------
     // TURN THE EARTH OVER -- v1'S HOE, WHOLE.
@@ -9949,6 +9992,10 @@ class World {
     uint32_t tlasCount_ = 0;                      // instances in the last build (the refit's count)
     std::vector<char> grassModelFlag_;   // see markGrassModel
     void writeTreeSlot(size_t s, bool keepPlace = false);   // keepPlace: an emptied slot stays where it was (a refit)
+    // ...ON A WORKER (writeTreeSlots): the live count's change and the slots newly drawn kept by the caller, not in the
+    // shared members -- many threads write their own slots at once
+    void writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered);
+    void writeTreeSlots(const std::vector<uint32_t> &which);   // these slots on every core
     std::vector<float> treeLeanX_, treeLeanZ_;   // see swayTrees: each slot's lean, metres a metre
     std::vector<float> treeOffX_, treeOffZ_;     // ...and its shift, metres (a crown piece)
     std::vector<int> swayLast_;                  // the slots the last swayTrees moved
@@ -10112,6 +10159,7 @@ class World {
     void noteCoalId(uint32_t matBase, uint8_t id) { coalIds_.insert(uint64_t(matBase) << 8 | id); }
   private:
     uint64_t voxMem_[kVoxKinds] = {};                              // see voxMem
+    uint64_t botMem_[kVoxKinds] = {};                              // see botVox
     int switchSx_[2] = {}, switchSy_[2] = {}, switchSz_[2] = {};
     Blas stageBlas_;
     uint32_t stageTri_ = TriPool::kInvalid;
@@ -10350,6 +10398,7 @@ class World {
         Vec3 sinkFrom{0, 0, 0};
         bool live = false;
         bool absorbing = false;
+        bool toBot = false;   // ...and it is flying to the BOT, not the player (set with `absorbing` -- see botCollect)
         // How near the player has to be before this one will come to them. See
         // kArrowAbsorbM; kAbsorbAnywhere is the default and is what a tool's
         // chip has always had.

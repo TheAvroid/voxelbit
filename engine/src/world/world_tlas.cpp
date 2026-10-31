@@ -7,6 +7,7 @@
 // ring, no horizon, no decor, no sway, no water plane. A new voxel store adds
 // its instances after the moving bands, where the chunks used to go.
 // ---------------------------------------------------------------------------
+#include <thread>
 #include "world/world.h"
 
 namespace v2 {
@@ -700,6 +701,36 @@ namespace v2 {
 // LIVE structure -- a build reads every instance's bounds, mask or not
 // (v2-hidden-instance-needs-live-blas).
 void World::writeTreeSlot(size_t s, bool keepPlace) {
+    if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+    long long d = 0;
+    writeTreeSlotOn(s, keepPlace, &d, &treeUncovered_);
+    treeLiveN_ = size_t((long long)treeLiveN_ + d);
+}
+
+// THE WHOLE BAND REWRITTEN ON EVERY CORE (user 2026-10-30: "do a fly over on lake tahoe and measure whats causing the
+// hitching": a re-base -- every 4096 m of flight -- rewrote all 5.1 M slots on one thread, 70-120 ms, with the trees
+// drawn twice as far). Each thread its own slots; the shared count and list merged after
+void World::writeTreeSlots(const std::vector<uint32_t> &which) {
+    if (which.empty()) return;
+    if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+    const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    const size_t per = (which.size() + nt - 1) / nt;
+    std::vector<long long> delta(nt, 0);
+    std::vector<std::vector<uint32_t>> unc(nt);
+    std::vector<std::thread> ts;
+    for (unsigned t = 0; t < nt; ++t)
+        ts.emplace_back([&, t] {
+            const size_t a = size_t(t) * per, b = std::min(which.size(), a + per);
+            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &delta[t], &unc[t]);
+        });
+    for (auto &t : ts) t.join();
+    for (unsigned t = 0; t < nt; ++t) {
+        treeLiveN_ = size_t((long long)treeLiveN_ + delta[t]);
+        treeUncovered_.insert(treeUncovered_.end(), unc[t].begin(), unc[t].end());
+    }
+}
+
+void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered) {
     static const float kTurn[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1},
                                       {0, 0, 1, 0, 1, 0, -1, 0, 0},
                                       {-1, 0, 0, 0, 1, 0, 0, 0, -1},
@@ -750,11 +781,10 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
     d.instanceID = uint32_t(std::max(treeBase_, 0)) + uint32_t(s);
     treeDescs_[s] = d;
     treeInfos_[s] = info;
-    if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
     const uint8_t live = d.instanceMask != 0 ? 1u : 0u;
     if (live != treeLive_[s]) {
-        treeLiveN_ += live ? 1 : size_t(-1);
-        if (live && (s >= treePos_.size() || treePos_[s] < 0)) treeUncovered_.push_back(uint32_t(s));
+        *liveDelta += live ? 1 : -1;
+        if (live && (s >= treePos_.size() || treePos_[s] < 0)) uncovered->push_back(uint32_t(s));
     }
     treeLive_[s] = live;
 }
@@ -1050,9 +1080,32 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
     //  model, and an empty slot's stand-in structure is any tree model's -- never released. With no base
     //  yet the next build writes every slot anyway -- it sees the band "moved")
     if (all || (!few && (newModel || treeBase_ < 0))) {
-        for (size_t s = 0; s < high; ++s) writeTreeSlot(s);
-        treeUpAll_ = true;
-        treeDirty_.clear();
+        // ...ONLY THE SLOTS THAT HOLD A TREE OR DID (user 2026-10-30, the flight's re-base hitches): an empty slot that
+        // was empty is parked where it was -- 10 km down at fixed metres, no origin in it -- so ~85 % of the 5.1 M were
+        // rewritten to what they already said. Every slot while there is no base yet (the first band) or past the old end
+        std::vector<uint32_t> which;
+        which.reserve(high / 4);
+        const bool every = treeBase_ < 0;
+        for (size_t s = 0; s < high; ++s)
+            if (every || s >= had || treeSlots_[s].model >= 0 || (s < treeLive_.size() && treeLive_[s]) ||
+                treeDescs_[s].accelerationStructure == 0)
+                which.push_back(uint32_t(s));
+        writeTreeSlots(which);
+        // ...AND ONLY THEY GO UP (the same flight: "all" sent every slot's info, ~330 MB through the 128 MB ring -- it
+        // overflowed to updateBuffer, the stall the ring was made to end): the written slots as ranges, joined across
+        // short gaps, the way a few-slot change's are
+        if (every) {
+            treeUpAll_ = true;
+            treeDirty_.clear();
+        } else {
+            treeDirty_.clear();
+            for (size_t i = 0; i < which.size();) {
+                const uint32_t a = which[i];
+                uint32_t b = a + 1;
+                for (++i; i < which.size() && which[i] <= b + 64; ++i) b = which[i] + 1;
+                treeDirty_.push_back({int(a), int(b)});
+            }
+        }
     } else {
         for (const auto &r : dirty) {
             const size_t a = std::min(size_t(std::max(r.first, 0)), high), b = std::min(size_t(std::max(r.second, 0)), high);

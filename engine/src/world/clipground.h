@@ -484,6 +484,10 @@ struct ClipGround {
         }
         return false;
     }
+    // HOW MANY TIMES LEVEL 0 HAS TAKEN NEW COLUMNS (its uploads; the main thread's) -- the swaying grass is picked from
+    // level 0 and picked again when this moves (user 2026-10-30: "the grass strands are not loading in properly over the
+    // grass terrain": it was picked again only every 1.5 m walked, so a strip that came in after a pick stayed bare)
+    uint32_t level0Gen = 0;
     bool texel0(int64_t ci, int64_t cj, uint32_t *v) const {
         if (!built[0] || mirror_[0].empty() || ci < cornerI[0] || cj < cornerJ[0] || ci >= cornerI[0] + kN ||
             cj >= cornerJ[0] + kN)

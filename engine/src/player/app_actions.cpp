@@ -2303,7 +2303,10 @@ Vec3 ForestApp::houseCornerAt(float x, float z) {
 
 void ForestApp::placeHouse() {
     if (houseModel_ < 0) return;
-    if (int(houses_.size()) >= kHouseSlots) houses_.erase(houses_.begin());   // (the oldest goes)
+    if (int(houses_.size()) >= kHouseSlots) {   // (the oldest goes)
+        if (houses_.front().hurt) housesGone_.push_back(houses_.front().hurt);
+        houses_.erase(houses_.begin());
+    }
     House h;
     h.wx = (clip_.ok ? clip_.originX : 0.0) + double(buildCorner_.x);
     h.wz = (clip_.ok ? clip_.originZ : 0.0) + double(buildCorner_.z);
@@ -2315,6 +2318,7 @@ void ForestApp::placeHouse() {
 
 bool ForestApp::undoHouse() {
     if (houses_.empty()) return false;
+    if (houses_.back().hurt) housesGone_.push_back(houses_.back().hurt);   // (a chip may stand on its voxels)
     houses_.pop_back();
     housesDirty_ = true;
     saveHouses();
@@ -2450,30 +2454,74 @@ void ForestApp::loadHouses() {
 
 void ForestApp::tickHouses() {
     if (houseModel_ < 0 || bootLoading_) return;
+    const bool swapped = pumpHouseMeshes();   // (a struck house's new mesh, when it is made)
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     // ...AND AGAIN WHEN THE LOCAL FRAME RE-BASES (2026-10-30: the houses kept between launches -- loadHouses -- were put
     // up at load, under the origin before the spawn's; the frame moved and they stood kilometres off, out of sight)
     static double shownOx = 1e300, shownOz = 1e300;
-    if (ox != shownOx || oz != shownOz) housesDirty_ = true, shownOx = ox, shownOz = oz;
+    // ...AND ONCE MORE THE NEXT FRAME (user 2026-10-30: "the tower is still not rendering correctly. it should render
+    // like everything else"): an instance's motion is where it is less where it was LAST PUBLISHED (World::place), and a
+    // house is published only on a change -- after a re-base that was "it moved 4096 m", kept every frame after, and Ray
+    // Reconstruction threw its history away every frame (the tower alone shimmered and crawled). The second publish, in
+    // the same place, sets it back to still
+    static int settle = 0;
+    if (ox != shownOx || oz != shownOz) housesDirty_ = true, shownOx = ox, shownOz = oz, settle = 2;
+    else if (settle > 0 && --settle == 0) housesDirty_ = true;
+    // ...AND AFTER A STRUCK HOUSE'S MESH IS SWAPPED IN (user 2026-10-30: "when hitting the house, it started to shimmer"):
+    // the same settling publish, so its motion is still again
+    if (swapped) settle = 2;
     // ...AND A FEW TIMES MORE IN THE FIRST SECONDS: a house put up on the first frame (loaded) was lost to the band's
     // first builds -- one placed at frame 40 stood (the campfires redraw every flame frame, so never met it)
     static int ticks = 0;
     ++ticks;
     if (ticks == 30 || ticks == 120 || ticks == 300) housesDirty_ = true;
+    // A TEST TRACE, ONCE (2026-10-30, user: "the tower is still not rendering correctly. it should render like everything
+    // else"): any of the cabin's entries whose material GLOWS -- a flyer hit is the one kind allowed to emit, so a colour
+    // that fell on a spark's, ember's or bulb's id lights up
+    static bool glowChecked = false;
+    if (!glowChecked && std::getenv("V2_HOUSE_GLOW")) {
+        glowChecked = true;
+        const std::vector<uint8_t> *ids = world_.flyerEntryIds(houseSnowModel_ >= 0 ? houseSnowModel_ : houseModel_);
+        const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
+        bool used[256] = {};
+        for (uint8_t e : v) used[e] = true;
+        int glow = 0, n = 0;
+        for (int e = 1; ids && e < 256 && e < int(ids->size()); ++e) {
+            if (!used[e]) continue;
+            ++n;
+            const uint8_t id = (*ids)[size_t(e)];
+            bool hot = uint32_t(id) == tracer_.bulbMtl;
+            for (const auto &em : tracer_.emitters) hot = hot || (em.mtl >= 0.0f && int(em.mtl + 0.5f) == int(id));
+            for (int k = 0; k < 5; ++k) hot = hot || (world_.behaviourMtl(k) != 0 && world_.behaviourMtl(k) == id);
+            if (hot) ++glow, std::printf("houseglow: entry %d -> id %d GLOWS\n", e, int(id));
+        }
+        std::printf("houseglow: %d of %d used entries on a glowing material\n", glow, n);
+        std::fflush(stdout);
+    }
+    if (std::getenv("V2_HOUSE_GLOW") && !houses_.empty() && (shotFrames_ % 60) == 0) {   // (the same test: its motion)
+        const Vec3 mv = world_.flyerMotion(kHouseSlot0);
+        std::printf("housemotion: frame %d moved (%.2f, %.2f, %.2f) m\n", shotFrames_, double(mv.x), double(mv.y), double(mv.z));
+        std::fflush(stdout);
+    }
     if (!housesDirty_) return;
     housesDirty_ = false;
     if (std::getenv("V2_HOUSE_LOG"))
         std::printf("houses: %zu published under origin %.0f %.0f (frame %d)\n", houses_.size(), ox, oz, shotFrames_), std::fflush(stdout);
     // the snowy copy when it loaded: the same footprint, its snow on top, so it stands on the same bottom corner
-    const int model = houseSnowModel_ >= 0 ? houseSnowModel_ : houseModel_;
-    const int sy = houseSnowModel_ >= 0 ? houseSnowSy_ : houseSy_;
+    static const bool kBare = std::getenv("V2_HOUSE_BARE") != nullptr;   // (a TEST: the bare model, no snow copy)
+    const int model = houseSnowModel_ >= 0 && !kBare ? houseSnowModel_ : houseModel_;
+    const int sy = houseSnowModel_ >= 0 && !kBare ? houseSnowSy_ : houseSy_;
     const Vec3 half(0.5f * float(houseSx_) * VOXEL_M, 0.5f * float(sy) * VOXEL_M, 0.5f * float(houseSz_) * VOXEL_M);
     const int n = int(houses_.size());
     for (int i = 0; i < kHouseSlots; ++i) {
         if (i < n) {
             const House &h = houses_[size_t(i)];
-            const Vec3 mid(float(h.wx - ox) + half.x, h.baseY + half.y, float(h.wz - oz) + half.z);
-            world_.publishProp(kHouseSlot0 + i, true, model, houseSx_, sy, houseSz_, mid, Vec3(1, 0, 0), Vec3(0, 1, 0),
+            // (a struck one: its own carved copy, bare -- the snow-dressed copy is the untouched model's)
+            const bool own = h.hurt && h.hurt->model >= 0;
+            const int hm = own ? h.hurt->model : model, hsy = own ? houseSy_ : sy;
+            const float hh = 0.5f * float(hsy) * VOXEL_M;
+            const Vec3 mid(float(h.wx - ox) + half.x, h.baseY + hh, float(h.wz - oz) + half.z);
+            world_.publishProp(kHouseSlot0 + i, true, hm, houseSx_, hsy, houseSz_, mid, Vec3(1, 0, 0), Vec3(0, 1, 0),
                                Vec3(0, 0, 1));
         } else if (i < housesShown_) {
             world_.publishProp(kHouseSlot0 + i, false, model, houseSx_, sy, houseSz_, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0),
@@ -2483,39 +2531,342 @@ void ForestApp::tickHouses() {
     housesShown_ = n;
 }
 
-void ForestApp::houseSolids(std::vector<Solid> *out, float reachM) {
-    if (houseModel_ < 0 || houses_.empty()) return;
+void ForestApp::houseSolid(const House &h, Solid *s) const {
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const float hx = 0.5f * float(houseSx_) * VOXEL_M, hz = 0.5f * float(houseSz_) * VOXEL_M;
+    const float tx = float(h.wx - ox), tz = float(h.wz - oz);
+    // A BUILDING: you stand on its floors and its walls stop you, voxel by voxel -- the level's own recipe
+    // (World::levelSolid)
+    *s = Solid{};
+    s->interior = true;
+    s->standable = true;
+    s->cx = tx + hx;
+    s->cz = tz + hz;
+    s->hx = hx;
+    s->hz = hz;
+    s->top = h.baseY + float(houseSy_) * VOXEL_M;
+    s->col = h.hurt ? h.hurt->colTop.data() : houseColTop_.data();
+    s->msx = int16_t(houseSx_);
+    s->msz = int16_t(houseSz_);
+    s->vol = houseVol(h);
+    s->vsy = int16_t(houseSy_);
+    s->yaw = 0;
+    s->tx = tx;
+    s->tz = tz;
+    s->baseY = h.baseY;
+}
+
+const uint8_t *ForestApp::houseVol(const House &h) const {
+    if (h.hurt) return h.hurt->ids.data();
     const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
-    if (v.empty() || houseColTop_.empty()) return;
+    return v.size() == size_t(houseSx_) * size_t(houseSy_) * size_t(houseSz_) ? v.data() : nullptr;
+}
+
+void ForestApp::houseSolids(std::vector<Solid> *out, float reachM) {
+    if (houseModel_ < 0 || houses_.empty() || houseColTop_.empty()) return;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     const float hx = 0.5f * float(houseSx_) * VOXEL_M, hz = 0.5f * float(houseSz_) * VOXEL_M;
     for (const House &h : houses_) {
+        if (!houseVol(h)) return;
         const float tx = float(h.wx - ox), tz = float(h.wz - oz);
         // (the footprint's nearest point within reach)
         const float dx = std::max(0.0f, std::fabs(player_.pos.x - (tx + hx)) - hx);
         const float dz = std::max(0.0f, std::fabs(player_.pos.z - (tz + hz)) - hz);
         if (dx * dx + dz * dz > reachM * reachM) continue;
-        // A BUILDING: you stand on its floors and its walls stop you, voxel by voxel -- the level's own recipe
-        // (World::levelSolid)
         Solid s;
-        s.interior = true;
-        s.standable = true;
-        s.cx = tx + hx;
-        s.cz = tz + hz;
-        s.hx = hx;
-        s.hz = hz;
-        s.top = h.baseY + float(houseSy_) * VOXEL_M;
-        s.col = houseColTop_.data();
-        s.msx = int16_t(houseSx_);
-        s.msz = int16_t(houseSz_);
-        s.vol = v.data();
-        s.vsy = int16_t(houseSy_);
-        s.yaw = 0;
-        s.tx = tx;
-        s.tz = tz;
-        s.baseY = h.baseY;
+        houseSolid(h, &s);
         out->push_back(s);
     }
+}
+
+// -- A TOOL AT THE CABIN (user 2026-10-30: "let the player damage the cabin with the axe. the axe should take chunks out
+// just like trees") ----------------------------------------------------------------------------------------------------
+// THE SWING'S RAY THROUGH ITS VOXELS, after the swing's own (as caveSwing's through a cave's): nearer than what that
+// found -- or the house itself, which the walk's solid made a "rock" of -- it is the house, a Swing::Trunk (wood: the
+// axe takes it, the hand too, its chips wood), and houseHit_ says which voxel of which
+void ForestApp::houseSwing(Swing *s) {
+    houseHit_ = HouseHit{};
+    if (houseModel_ < 0 || houses_.empty()) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const Vec3 eye = pos_, dir = forward();
+    const float reach = swingReachM(dir);
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    for (size_t hi = 0; hi < houses_.size(); ++hi) {
+        const House &h = houses_[hi];
+        const uint8_t *v = houseVol(h);
+        if (!v) continue;
+        // the eye in the house's voxels
+        const double ex = (double(eye.x) + ox - h.wx) / double(VOXEL_M);
+        const double ey = double(eye.y - h.baseY) / double(VOXEL_M);
+        const double ez = (double(eye.z) + oz - h.wz) / double(VOXEL_M);
+        const double reachV = double(reach) / double(VOXEL_M);
+        if (ex < -reachV || ez < -reachV || ey < -reachV || ex > sx + reachV || ez > sz + reachV || ey > sy + reachV) continue;
+        int vx = int(std::floor(ex)), vy = int(std::floor(ey)), vz = int(std::floor(ez));
+        const int stx = dir.x > 0.0f ? 1 : -1, sty = dir.y > 0.0f ? 1 : -1, stz = dir.z > 0.0f ? 1 : -1;
+        const double kInf = 1e30;
+        const double ax = std::fabs(dir.x) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.x));
+        const double ay = std::fabs(dir.y) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.y));
+        const double az = std::fabs(dir.z) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.z));
+        double tx = ax == kInf ? kInf : (dir.x > 0.0f ? double(vx) + 1.0 - ex : ex - double(vx)) * ax;
+        double ty = ay == kInf ? kInf : (dir.y > 0.0f ? double(vy) + 1.0 - ey : ey - double(vy)) * ay;
+        double tz = az == kInf ? kInf : (dir.z > 0.0f ? double(vz) + 1.0 - ez : ez - double(vz)) * az;
+        double t = 0.0;
+        for (int guard = 0; guard < 4096 && t <= reachV; ++guard) {
+            if (vx >= 0 && vy >= 0 && vz >= 0 && vx < sx && vy < sy && vz < sz &&
+                v[size_t(vx) + size_t(vz) * size_t(sx) + size_t(vy) * size_t(sx) * size_t(sz)] != 0) {
+                const float dist = float(t) * VOXEL_M;
+                // (the walk's solid of this same house can be what the swing met, a hair nearer or farther)
+                if (s->hit && dist > s->dist + 0.05f) break;
+                *s = Swing{};
+                s->hit = true;
+                s->kind = Swing::Trunk;
+                s->dist = dist;
+                s->point = eye + dir * dist;
+                houseSolid(h, &s->solid);
+                s->eye = eye, s->dir = dir, s->reach = reach;
+                houseHit_.on = true, houseHit_.house = int(hi), houseHit_.x = vx, houseHit_.y = vy, houseHit_.z = vz;
+                houseHit_.point = s->point;
+                break;
+            }
+            if (tx <= ty && tx <= tz) t = tx, tx += ax, vx += stx;
+            else if (ty <= tz) t = ty, ty += ay, vy += sty;
+            else t = tz, tz += az, vz += stz;
+        }
+    }
+}
+
+// (a house's voxels meshed as a tree's carved copy is -- ids already on the model's table, so entry = id)
+static VoxMesh meshHouse(const VoxAsset &a) {
+    std::vector<uint8_t> identity(256);
+    for (int i = 0; i < 256; ++i) identity[size_t(i)] = uint8_t(i);
+    identity[0] = mat::AIR;
+    return meshAsset(a, identity, VOXEL_M);
+}
+static std::future<VoxMesh> meshHouseAsync(int sx, int sy, int sz, const std::vector<uint8_t> &ids) {
+    VoxAsset a;
+    a.sx = sx, a.sy = sy, a.sz = sz;
+    a.a = ids;
+    return std::async(std::launch::async, [a = std::move(a)]() { return meshHouse(a); });
+}
+
+// -- KNOCKED OVER (user 2026-10-30: "implement physics on the tower if the player decides to knock it over. once they make
+// it where the tower is cut off from static terrain, it is subject as a rigid body, and then crumbles into chunks like the
+// trees do") ------------------------------------------------------------------------------------------------------------
+// After every bite: its voxels flooded (face to face) from the ones IN THE GROUND -- each column's under the terrain's top
+// there, its buried foundation -- and whatever the flood cannot reach is cut off. That comes away as ONE body where it
+// stood (World::spawnSeveredBody: felled and severed, so it falls, and breaks into a tree's chunks on the trees' clock);
+// the house keeps what still stands. ~126 k solid voxels in the cabin: a few ms, on the blow's frame. True if any went.
+bool ForestApp::houseCollapse(House &h) {
+    if (!h.hurt || !physics_.available()) return false;
+    HouseHurt &d = *h.hurt;
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    const size_t plane = size_t(sx) * size_t(sz), n = plane * size_t(sy);
+    if (d.ids.size() != n) return false;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    std::vector<uint8_t> seen(n, 0);
+    std::vector<uint32_t> q;
+    q.reserve(1 << 16);
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            // (the rows under the ground there: a voxel whose middle is under the terrain's top)
+            int buried = kStructureFootVox;
+            if (clip_.ok) {
+                const float top = clip_.topAt(float(h.wx - ox) + (float(x) + 0.5f) * VOXEL_M, float(h.wz - oz) + (float(z) + 0.5f) * VOXEL_M);
+                if (top > -1e29f) buried = int(std::floor((top - h.baseY) / VOXEL_M - 0.5f)) + 1;
+            }
+            buried = std::clamp(buried, 1, sy);
+            for (int y = 0; y < buried; ++y) {
+                const size_t i = size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane;
+                if (d.ids[i] != mat::AIR) seen[i] = 1, q.push_back(uint32_t(i));
+            }
+        }
+    for (size_t k = 0; k < q.size(); ++k) {
+        const size_t i = q[k];
+        const int y = int(i / plane), r = int(i % plane), z = r / sx, x = r % sx;
+        auto go = [&](int X, int Y, int Z) {
+            if (X < 0 || Y < 0 || Z < 0 || X >= sx || Y >= sy || Z >= sz) return;
+            const size_t j = size_t(X) + size_t(Z) * size_t(sx) + size_t(Y) * plane;
+            if (seen[j] || d.ids[j] == mat::AIR) return;
+            seen[j] = 1;
+            q.push_back(uint32_t(j));
+        };
+        go(x - 1, y, z), go(x + 1, y, z), go(x, y - 1, z), go(x, y + 1, z), go(x, y, z - 1), go(x, y, z + 1);
+    }
+    int x0 = sx, y0 = sy, z0 = sz, x1 = -1, y1 = -1, z1 = -1;
+    size_t loose = 0;
+    for (size_t i = 0; i < n; ++i) {
+        if (seen[i] || d.ids[i] == mat::AIR) continue;
+        const int y = int(i / plane), r = int(i % plane), z = r / sx, x = r % sx;
+        x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, y), y1 = std::max(y1, y), z0 = std::min(z0, z), z1 = std::max(z1, z);
+        ++loose;
+    }
+    if (loose == 0) return false;
+    // ...ITS VOXELS, CROPPED, OUT OF THE HOUSE
+    const int cx = x1 - x0 + 1, cy = y1 - y0 + 1, cz = z1 - z0 + 1;
+    std::vector<uint8_t> crop(size_t(cx) * size_t(cy) * size_t(cz), mat::AIR);
+    for (int y = y0; y <= y1; ++y)
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                const size_t i = size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane;
+                if (seen[i] || d.ids[i] == mat::AIR) continue;
+                crop[size_t(x - x0) + size_t(z - z0) * size_t(cx) + size_t(y - y0) * size_t(cx) * size_t(cz)] = d.ids[i];
+                d.ids[i] = mat::AIR;
+            }
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            int16_t top = 0;
+            for (int y = sy - 1; y >= 0; --y)
+                if (d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != mat::AIR) {
+                    top = int16_t(y + 1);
+                    break;
+                }
+            d.colTop[size_t(x) + size_t(z) * size_t(sx)] = top;
+        }
+    // ...AND THE BODY, where they stood (a crumb under a handful of voxels is simply gone)
+    int slot = -1;
+    if (loose >= 8) {
+        const Vec3 mid(float(h.wx - ox) + (float(x0) + 0.5f * float(cx)) * VOXEL_M, h.baseY + (float(y0) + 0.5f * float(cy)) * VOXEL_M,
+                       float(h.wz - oz) + (float(z0) + 0.5f * float(cz)) * VOXEL_M);
+        // (over AWAY FROM YOU, as a tree goes away from the axe)
+        slot = world_.spawnSeveredBody(physics_, std::move(crop), cx, cy, cz, mid, world_.flyerMatBase(houseModel_), uint8_t(kDebrisWood),
+                                       simMs_, Vec3(mid.x - pos_.x, 0.0f, mid.z - pos_.z));
+    }
+    std::printf("  house    %zu voxels cut off from the ground -> %s (%d x %d x %d)%c", loose,
+                slot >= 0 ? "a body, to fall and break" : (loose >= 8 ? "NO body (no slot)" : "crumbs, gone"), cx, cy, cz, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// THE BITE: a ball of radiusVox out of the struck house's own voxels (copied from the shared model the first time, in
+// its table's ids), the spoil in those ids (gSpoilBase: the model's table), what it cut loose dropped as a body (World::
+// dropModelHangers, as a tree's), the columns' tops again, and its mesh made again off the frame (pumpHouseMeshes)
+bool ForestApp::houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, float *yaw) {
+    if (!houseHit_.on || houseHit_.house < 0 || houseHit_.house >= int(houses_.size()) || radiusVox < 0) return false;
+    House &h = houses_[size_t(houseHit_.house)];
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    const size_t plane = size_t(sx) * size_t(sz);
+    if (!h.hurt) {
+        const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
+        if (v.size() != plane * size_t(sy)) return false;
+        auto d = std::make_shared<HouseHurt>();
+        d->ids.resize(v.size());
+        for (size_t q = 0; q < v.size(); ++q) d->ids[q] = v[q] ? world_.flyerId(houseModel_, v[q]) : uint8_t(mat::AIR);
+        d->colTop = houseColTop_;
+        h.hurt = std::move(d);
+    }
+    HouseHurt &d = *h.hurt;
+    const int mx = houseHit_.x, my = houseHit_.y, mz = houseHit_.z;
+    const int sn = radiusVox * 2 + 1;
+    *n = sn;
+    spoil->assign(size_t(sn) * size_t(sn) * size_t(sn), mat::AIR);
+    const int r2 = radiusVox * radiusVox;
+    size_t removed = 0;
+    for (int dy = -radiusVox; dy <= radiusVox; ++dy)
+        for (int dz = -radiusVox; dz <= radiusVox; ++dz)
+            for (int dx = -radiusVox; dx <= radiusVox; ++dx) {
+                if (dx * dx + dy * dy + dz * dz > r2) continue;
+                const int x = mx + dx, y = my + dy, z = mz + dz;
+                if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                uint8_t &v = d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane];
+                if (v == mat::AIR) continue;
+                (*spoil)[size_t(dx + radiusVox) + size_t(dz + radiusVox) * size_t(sn) + size_t(dy + radiusVox) * size_t(sn) * size_t(sn)] = v;
+                v = mat::AIR;
+                ++removed;
+            }
+    if (removed == 0) return false;
+    world_.dropModelHangers(d.ids, sx, sy, sz, mx, my, mz, spoil, sn, radiusVox);
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    *at = Vec3(float(h.wx - ox) + (float(mx) + 0.5f) * VOXEL_M, h.baseY + (float(my) + 0.5f) * VOXEL_M,
+               float(h.wz - oz) + (float(mz) + 0.5f) * VOXEL_M);
+    *yaw = 0.0f;
+    world_.setHangAt(*at, 0.0f);
+    // the columns' tops round it (the hangers' box reaches kHangBoxModelVox out -- 24 is past it)
+    constexpr int kTopsR = 24;
+    for (int z = std::max(0, mz - kTopsR); z <= std::min(sz - 1, mz + kTopsR); ++z)
+        for (int x = std::max(0, mx - kTopsR); x <= std::min(sx - 1, mx + kTopsR); ++x) {
+            int16_t top = 0;
+            for (int y = sy - 1; y >= 0; --y)
+                if (d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != mat::AIR) {
+                    top = int16_t(y + 1);
+                    break;
+                }
+            d.colTop[size_t(x) + size_t(z) * size_t(sx)] = top;
+        }
+    if (houseCollapse(h)) {
+        // ...WHAT STILL STANDS MESHED NOW, not off the frame: the fallen part is a body from this frame, and a mesh of the
+        // house still holding it would draw it twice as it fell away
+        if (d.meshF.valid()) d.meshF.get();   // (one of the house before the fall: dropped)
+        d.again = false;
+        VoxAsset a;
+        a.sx = sx, a.sy = sy, a.sz = sz;
+        a.a = d.ids;
+        std::promise<VoxMesh> pr;
+        pr.set_value(meshHouse(a));
+        d.meshF = pr.get_future();
+    } else if (d.meshF.valid()) {
+        d.again = true;   // (one out at a time: the next after it, with this bite in)
+    } else {
+        d.meshF = meshHouseAsync(sx, sy, sz, d.ids);
+    }
+    return true;
+}
+
+// /housesaw (a TEST, user 2026-10-30's tower): every voxel of the newest house's rows [y0, y1] taken -- what a run of axe
+// blows round its legs would leave -- and then the same collapse a blow asks. Voxels taken.
+int ForestApp::houseSaw(int y0, int y1) {
+    if (houses_.empty() || houseModel_ < 0) return 0;
+    House &h = houses_.back();
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    const size_t plane = size_t(sx) * size_t(sz);
+    if (!h.hurt) {
+        const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
+        if (v.size() != plane * size_t(sy)) return 0;
+        auto d = std::make_shared<HouseHurt>();
+        d->ids.resize(v.size());
+        for (size_t q = 0; q < v.size(); ++q) d->ids[q] = v[q] ? world_.flyerId(houseModel_, v[q]) : uint8_t(mat::AIR);
+        d->colTop = houseColTop_;
+        h.hurt = std::move(d);
+    }
+    HouseHurt &d = *h.hurt;
+    int taken = 0;
+    for (int y = std::max(0, y0); y <= std::min(sy - 1, y1); ++y)
+        for (size_t k = 0; k < plane; ++k) {
+            uint8_t &v = d.ids[k + size_t(y) * plane];
+            if (v != mat::AIR) v = mat::AIR, ++taken;
+        }
+    houseCollapse(h);
+    if (d.meshF.valid()) d.meshF.get();
+    d.again = false;
+    VoxAsset a;
+    a.sx = sx, a.sy = sy, a.sz = sz;
+    a.a = d.ids;
+    std::promise<VoxMesh> pr;
+    pr.set_value(meshHouse(a));
+    d.meshF = pr.get_future();
+    return taken;
+}
+
+// ...ITS NEW MESH, ONCE MADE: the house's own model (a clone wearing the shared one's table), and the slots published
+// again so it is drawn
+bool ForestApp::pumpHouseMeshes() {
+    bool swapped = false;
+    for (House &h : houses_) {
+        if (!h.hurt || !h.hurt->meshF.valid()) continue;
+        HouseHurt &d = *h.hurt;
+        if (d.meshF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) continue;
+        const VoxMesh mesh = d.meshF.get();
+        if (mesh.triCount() > 0) {
+            if (d.model < 0) d.model = world_.cloneFlyerMesh(houseModel_, mesh, houseSx_, houseSy_, houseSz_);
+            else world_.replaceFlyerMesh(d.model, mesh);
+            housesDirty_ = true;
+            swapped = true;
+        }
+        if (d.again) {
+            d.again = false;
+            d.meshF = meshHouseAsync(houseSx_, houseSy_, houseSz_, d.ids);
+        }
+    }
+    return swapped;
 }
 
 void ForestApp::updateBuildHolo() {

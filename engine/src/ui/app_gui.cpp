@@ -117,12 +117,12 @@ static void dlssModeRow(Gui::Window &cw, DlssQuality &q, bool &picked, Tracer &t
 // ...ONLY WHAT THE CARD CAN DO (user 2026-10-20: "dont let the player select 4x/6x frame generation if they only have
 // a 4000 series card"): `maxGen` is DLSS-G's own numFramesToGenerateMax (Streamline::maxGeneratedFrames) -- 1 on an
 // RTX 40 (2x), 3 for 4x, 5 for 6x, 0 with no frame generation at all -- and a multiplier past it is not offered.
+// ...EVERY STEP, 2x TO 6x (user 2026-10-30: "make sure 2, 3, 4, 5, 6x frame gen are all listed"), in order. On this
+// PC's 4070 the MFG Unlock addon (ReShade) raises maxGen to 5, so all five show.
 static void frameGenRow(Gui::Window &cw, FrameGen &fg, bool &picked, bool &given, int maxGen) {
     Falcor::Gui::DropdownList dl = {{uint32_t(FrameGen::Off), "off"}};
-    if (maxGen >= 1) dl.push_back({uint32_t(FrameGen::On2x), "2x"});
-    if (maxGen >= 3) dl.push_back({uint32_t(FrameGen::On4x), "4x"});
-    if (maxGen >= 5) dl.push_back({uint32_t(FrameGen::On6x), "6x"});
-    if (fg == FrameGen::On3x) dl.push_back({uint32_t(FrameGen::On3x), "3x"});
+    for (FrameGen f : {FrameGen::On2x, FrameGen::On3x, FrameGen::On4x, FrameGen::On5x, FrameGen::On6x})
+        if (maxGen >= frameGenExtraFrames(f) || fg == f) dl.push_back({uint32_t(f), frameGenName(f)});
     uint32_t mode = uint32_t(fg);
     if (!cw.dropdown("frame generation", dl, mode)) return;
     fg = FrameGen(mode);
@@ -776,6 +776,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // the frames onFrameRender draws; DLSS-G inserts its own at the swapchain,
         // and the raw count made switching it on look like it cost frame rate.
         if (opt_.showFps) line(fmt("%.0f", shown), rateT(shown));
+        // ...AND THE LATENCY UNDER IT (user 2026-10-30: "can you give me a latency indicator below the fps"): Reflex's
+        // simulation-to-GPU-done time (Streamline::latencyMs), green at 20 ms and under, red at 60 and over
+        if (opt_.showFps)
+            line(latencyMs_ >= 0.0f ? fmt("%.0f ms", latencyMs_) : std::string("-- ms"),
+                 latencyMs_ >= 0.0f ? (60.0f - latencyMs_) / 40.0f : -2.0f);
         if (opt_.extraInfo) {
             line(low1_ > 0.0f ? fmt("1%% low %.0f", low1_) : std::string("1% low --"), low1_ > 0.0f ? rateT(low1_) : -2.0f);
             line(low01_ > 0.0f ? fmt("0.1%% low %.0f", low01_) : std::string("0.1% low --"),

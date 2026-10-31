@@ -994,19 +994,20 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // do is clamped by DLSS-G, not refused (seen on the 4070 with --fg 4x) -- and
     // should one ever be refused, the default steps back to 2x below rather than
     // leaving frame generation off.
-    bool fgRaised = false;
-    if (!opt_.frameGenGiven && opt_.frameGen == FrameGen::On2x && sl_.hasFrameGeneration() &&
-        (sl_.maxGeneratedFrames() >= 3 || rtxGen >= 50)) {
+    // ...THE DEFAULT IS 3x NOW (user 2026-10-30, see Options::frameGen), and DLSS-G's own witness only counts on a card
+    // whose name does not say: this PC's RTX 4070 reports 6x through the MFG Unlock addon, and stays on 3x.
+    const bool fgDefault = !opt_.frameGenGiven && opt_.frameGen == FrameGen::On3x;
+    if (fgDefault && sl_.hasFrameGeneration() &&
+        (rtxGen >= 50 || (rtxGen == 0 && sl_.maxGeneratedFrames() >= 3))) {
         opt_.frameGen = FrameGen::On4x;
-        fgRaised = true;
         std::printf("  sl       multi-frame generation available: 4x by default\n");
     }
     if (opt_.frameGen != FrameGen::Off) {
         if (sl_.hasFrameGeneration()) {
             const uint2 out{uint32_t(opt_.r.width), uint32_t(opt_.r.height)};
             bool ok = sl_.setFrameGeneration(opt_.frameGen, out, out);
-            if (!ok && fgRaised) {
-                std::printf("  sl       4x refused (%s) -- back to 2x\n", sl_.status().c_str());
+            if (!ok && fgDefault) {
+                std::printf("  sl       %s refused (%s) -- back to 2x\n", frameGenName(opt_.frameGen), sl_.status().c_str());
                 opt_.frameGen = FrameGen::On2x;
                 ok = sl_.setFrameGeneration(opt_.frameGen, out, out);
             }
@@ -1493,6 +1494,18 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                                                      : nullptr;
             if (!dir || !playerBody_.load(world_, asset(dir))) playerBody_.load(world_, asset("game/assets/player"));
         }
+        // ...AND THE BOT'S (player/app_bot.cpp): the same man as baked, in his cyan tee -- loaded now with every other
+        // flyer model, drawn only once /bot summons him
+        botBody_.asBot();
+        if (!botBody_.load(world_, asset("game/assets/player"))) std::printf("v2: the bot's body did not load -- /bot is off\n");
+        // ...and his words (player/botbrain.h): an open model, loaded the first time you talk to him -- Qwen3 4B (Apache
+        // 2.0; user 2026-10-30: "make the model smarter") when it is there, else the first, Qwen2.5 1.5B
+        {
+            const std::string smart = asset("engine/assets/llm/qwen3-4b-instruct-2507-q4_k_m.gguf");
+            botBrain_.setModel(GetFileAttributesA(smart.c_str()) != INVALID_FILE_ATTRIBUTES
+                                   ? smart
+                                   : asset("engine/assets/llm/qwen2.5-1.5b-instruct-q4_k_m.gguf"));
+        }
         // ...and the bunnies, in the same window and for the same reason:
         // every flyer-band model has to be registered before anything is
         // built. opt_.birdDir is assets/life, which is where they live.
@@ -1501,9 +1514,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             // (a place with 'life songbirds' -- the Grand Canyon -- bears the chipmunk, the cobra and the green gecko
             //  alone, on any of its ground: user 2026-10-30, "take all of the pine forest life out of the canyons. besides
             //  the song birds" -> "keep the chipmunk" -> "put the cobra in the grand canyon, as well as the green lizard.
-            //  none from my vox files" -- both are grown, gen_cobra and gen_greengecko)
+            //  none from my vox files" -- both are grown, gen_cobra and gen_greengecko; + user 2026-10-30, "put the scorpion
+            //  in the desert. not from vox files" -- the grown one too, gen_scorpion, reptilegen.h's red desert hairy scorpion)
             if (place().songbirdsOnly) {
-                bunnies_.setOnlyKinds({kMarchChipmunk, kMarchCobra, kMarchGreenGecko});
+                bunnies_.setOnlyKinds({kMarchChipmunk, kMarchCobra, kMarchGreenGecko, kMarchScorpion});
                 bunnies_.anyWood = true;
             } else {
                 bunnies_.setStreamKinds();
@@ -2830,6 +2844,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadHearts();       // ...and a deer couple's hearts (ui/app_room.cpp)
         if (!freshEachLaunch()) loadWorld();   // ...and the world as you left it: the digs, the worked trees, the campfires (world/app_spawn.cpp)
         loadCaves();        // ...and the caves, after the saved digs (they take the ground from under themselves -- world/app_cave.cpp)
+        if (caves_.empty()) loadCaveLife();   // ...their life's models now, behind the loading screen, not mid-flight
         caveResume();       // ...and a launch that left off inside one, put back in it (not on the hillside over it)
         houseResume();      // ...and one that left off up in a placed cabin, on its floor (not at its foot)
         // -- THE WOOD'S KIT IS THE AXE AND THE HUNTING RIFLE, AND NOTHING

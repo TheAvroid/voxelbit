@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdlib>
 // ---------------------------------------------------------------------------
 // vitals.h -- v1's two bars: health and hunger.
 //
@@ -267,7 +268,7 @@ struct Vitals {
     // (Minecraft's under-two-hearts scrape). BYPASS: a landing charges no hunger (the note on hurt lists falling
     // among the unblockable ones). The drop is measured by Player (lastFallM), which already leaves out water and
     // anything a mushroom threw (Minecraft's slime block). (Was 2026-10-18 morning: free to 4 m, a point per 3 m.)
-    static constexpr float kVitFallSafeM = 3.0f;
+    static constexpr float kVitFallSafeM = 3.75f;   // (Minecraft's 3, +25%: user 2026-10-30 "increase the fall damage height by 25%")
     static int fallDamage(float dropM) {   // Minecraft's, on its 20-point scale
         if (!(dropM > kVitFallSafeM)) return 0;
         return int(std::ceil(dropM - kVitFallSafeM));
@@ -279,6 +280,8 @@ struct Vitals {
     // kills (was past 33 m). Checked with /falltest: 7 -> 1, 9 -> 1, 20 -> 3, 24 -> 4, 27 -> dead
     static constexpr float kVitFallStretch = 1.125f;
     void fall(float dropM) {
+        static const bool kNoFall = std::getenv("V2_NO_FALL") != nullptr;   // (a TEST knob: a scripted flight's bench lives)
+        if (kNoFall) return;
         const int points = mini(kVitHpMax, fallDamage(dropM / kVitFallStretch) / kVitDmgPerPoint);   // whole points, rounded down
         if (points > 0) hurt(points * kVitDmgPerPoint, "you hit the ground too hard", true);
     }

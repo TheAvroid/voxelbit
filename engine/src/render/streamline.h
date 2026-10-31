@@ -103,13 +103,16 @@ namespace v2 {
 // ...AND 6x (user 2026-10-20: "on the y settings menu, I need you to add frame generation settings. have an off option,
 // 2x, 4x, and 6x") -- DLSS 4.5's multi-frame generation, numFramesToGenerate 5 (sl_dlss_g.h: "On devices supporting up
 // to a 6x multiplier: numFramesToGenerateMax is 5"). LAST, so every saved number before it keeps its meaning.
-enum class FrameGen { Off, On2x, On3x, On4x, On6x };
+// ...AND 5x (user 2026-10-30: "make sure 2, 3, 4, 5, 6x frame gen are all listed"), numFramesToGenerate 4 -- after
+// 6x for the same reason, so a saved "frame_gen" 4 is still 6x.
+enum class FrameGen { Off, On2x, On3x, On4x, On6x, On5x };
 
 inline const char *frameGenName(FrameGen f) {
     switch (f) {
         case FrameGen::On2x: return "2x";
         case FrameGen::On3x: return "3x";
         case FrameGen::On4x: return "4x";
+        case FrameGen::On5x: return "5x";
         case FrameGen::On6x: return "6x";
         default: return "off";
     }
@@ -119,9 +122,15 @@ inline int frameGenExtraFrames(FrameGen f) {
         case FrameGen::On2x: return 1;
         case FrameGen::On3x: return 2;
         case FrameGen::On4x: return 3;
+        case FrameGen::On5x: return 4;
         case FrameGen::On6x: return 5;
         default: return 0;
     }
+}
+// The mode that generates `extra` frames -- the most a card does, from DLSS-G's numFramesToGenerateMax
+inline FrameGen frameGenForExtraFrames(int extra) {
+    return extra >= 5 ? FrameGen::On6x : extra == 4 ? FrameGen::On5x : extra == 3 ? FrameGen::On4x
+         : extra == 2 ? FrameGen::On3x : FrameGen::On2x;
 }
 
 #if !V2_HAS_STREAMLINE
@@ -141,6 +150,7 @@ class Streamline {
     bool hasFrameGeneration() const { return false; }
     static bool swapchainIsProxied() { return false; }
     bool hasReflex() const { return false; }
+    float latencyMs() const { return -1.0f; }
     bool reflexLowLatency() const { return false; }
     void setReflexLowLatency(bool) {}
     void setFrameLimitUs(uint32_t) {}
@@ -527,6 +537,8 @@ class Streamline {
             // confusingly, reporting eOk while generating nothing.
             s_slGetFeatureFunction(sl::kFeatureReflex, "slReflexSleep",
                                    reinterpret_cast<void *&>(slReflexSleep_));
+            s_slGetFeatureFunction(sl::kFeatureReflex, "slReflexGetState",
+                                   reinterpret_cast<void *&>(slReflexGetState_));
             enableReflex();
         }
         if (hasPcl_) {
@@ -589,6 +601,23 @@ class Streamline {
     // Used only to explain WHY the feature is not on offer.
     bool gpuSupportsFrameGeneration() const { return ready_ && hasFG_; }
     bool hasReflex() const { return ready_ && hasReflex_; }
+    // THE LATENCY (user 2026-10-30: "can you give me a latency indicator below the fps"): Reflex's own frame report --
+    // the last frames' simulation start (or input sample, when marked) to the GPU finishing them, averaged, in ms. The
+    // PCL markers app_frame sets each frame are what fill it. < 0: no report (no Reflex, or not yet).
+    float latencyMs() const {
+        if (!ready_ || !slReflexGetState_) return -1.0f;
+        static sl::ReflexState st{};   // (~10 KB: off the stack)
+        if (slReflexGetState_(st) != sl::Result::eOk || !st.latencyReportAvailable) return -1.0f;
+        double sum = 0.0;
+        int n = 0;
+        for (const sl::ReflexReport &r : st.frameReport) {
+            const uint64_t from = r.inputSampleTime ? r.inputSampleTime : r.simStartTime;
+            if (!from || r.gpuRenderEndTime <= from || r.gpuRenderEndTime - from > 1000000u) continue;   // (us; > 1 s: no frame)
+            sum += double(r.gpuRenderEndTime - from);
+            ++n;
+        }
+        return n > 0 ? float(sum / double(n) / 1000.0) : -1.0f;
+    }
     const std::string &status() const { return status_; }
     const std::string &featureReport() const { return report_; }
     FrameGen frameGeneration() const { return fg_; }
@@ -1122,6 +1151,7 @@ class Streamline {
                                    const sl::DLSSGOptions *) = nullptr;
     sl::Result (*slReflexSetOptions_)(const sl::ReflexOptions &) = nullptr;
     sl::Result (*slReflexSleep_)(const sl::FrameToken &) = nullptr;
+    sl::Result (*slReflexGetState_)(sl::ReflexState &) = nullptr;   // (the latency report -- latencyMs)
     sl::Result (*slPCLSetMarker_)(sl::PCLMarker, const sl::FrameToken &) = nullptr;
 
     Falcor::ref<Falcor::Device> device_;

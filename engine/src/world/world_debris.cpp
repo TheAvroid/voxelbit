@@ -76,13 +76,33 @@ void World::creditAbsorbed(int slot) {
     } else {
         n[kind] = uint64_t(maxi(d.voxels, 0));
     }
-    for (int k = 0; k < kVoxKinds; ++k) voxMem_[k] += n[k];
+    uint64_t *mem = d.toBot ? botMem_ : voxMem_;   // (the bot's own pocket, for what flew to him -- see botCollect)
+    for (int k = 0; k < kVoxKinds; ++k) mem[k] += n[k];
     static const bool kLog = std::getenv("V2_VOXMEM_LOG") != nullptr;   // a TEST knob: each piece the memory takes
     if (kLog)
         std::printf("[voxmem] slot %d takes %d%s: %llu voxels as %s, %llu string (%d kept, %d counted)\n", slot, int(d.takesAs),
                     d.meat ? " meat" : "", static_cast<unsigned long long>(n[kind] + (kind == kVkWood ? n[kVkLeaves] : 0)),
                     voxKindName(kind), static_cast<unsigned long long>(n[kVkString]), int(d.vox.size()), d.voxels),
             std::fflush(stdout);
+}
+
+bool World::botPieceNear(const Vec3 &at, float r, uint8_t takes, Vec3 *out, bool *whole) const {
+    float bd = r * r;
+    bool found = false;
+    *whole = false;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        const Debris &d = debris_[i];
+        if (!d.live || d.absorbing || d.takesAs != takes || d.meat || d.scenery) continue;
+        const float dx = d.pos.x - at.x, dz = d.pos.z - at.z, d2 = dx * dx + dz * dz;
+        if (d2 > r * r) continue;
+        if (d.felled || d.unseen) {   // (lying whole, or its pieces not shown yet: it is coming)
+            *whole = true;
+            continue;
+        }
+        if (d.voxels > kAbsorbSize && !d.loot) continue;   // (too big to take -- updateDebris' own carryable)
+        if (d2 < bd) bd = d2, *out = d.pos, found = true;
+    }
+    return found;
 }
 
 // THE MEAT VOXEL'S MATERIAL: what the voxel memory's own meat voxel resolved to. Its kept `vol` holds the model's
@@ -1267,6 +1287,12 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // ...AND SIZE MUST NOT REFUSE A PIECE OF A TREE YOU FELLED. See
         // Debris::loot, which is the whole of that exemption.
         const bool carryable = d.voxels <= kAbsorbSize || d.loot;
+        // ...OR THE BOT'S, if the player is not taking it (see botCollect): wood within a felled tree's reach of him
+        bool toBot = false;
+        if (botCollect && !inReach && !d.absorbing && (d.takesAs == kDebrisWood || d.takesAs == kDebrisStone) && !d.meat) {
+            const float bdx = d.pos.x - botCollectAt.x, bdz = d.pos.z - botCollectAt.z;
+            toBot = bdx * bdx + bdz * bdz <= kFellLootReachM * kFellLootReachM;
+        }
         // ...AND NOT WHILE IT IS STILL UNSEEN. A shatter's pieces are built
         // hidden and held kinematic until revealShatter shows the whole
         // batch at once (see Debris::unseen). Absorbing one in that window
@@ -1274,9 +1300,10 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // under the reveal, which is a retired slot the reveal then writes
         // to. The half-second kAbsorbWaitMs used to hide this; absorbNow
         // waives that wait, so the real condition has to be said.
-        if (!d.absorbing && !d.unseen && inReach && !d.felled && !d.scenery && carryable &&
+        if (!d.absorbing && !d.unseen && (inReach || toBot) && !d.felled && !d.scenery && carryable &&
             nowMs - d.bornMs > (d.absorbNow ? 0.0 : kAbsorbWaitMs)) {
             d.absorbing = true;
+            d.toBot = toBot;
             d.absorbT0 = nowMs;
             d.from = d.pos;
             // BACK IN THE SIMULATION FIRST -- a shatter piece can be
@@ -1322,7 +1349,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             const double kk = (nowMs - d.absorbT0) / kAbsorbFlyMs;
             const float k = kk >= 1.0 ? 1.0f : (kk <= 0.0 ? 0.0f : float(kk));
             const float e = k * k * (3.0f - 2.0f * k);   // leaves gently, arrives fast
-            const Vec3 to{eye.x, eye.y + kAbsorbY - d.halfM[1], eye.z};
+            const Vec3 to = d.toBot ? Vec3{botCollectAt.x, botCollectAt.y - d.halfM[1], botCollectAt.z}
+                                    : Vec3{eye.x, eye.y + kAbsorbY - d.halfM[1], eye.z};
             d.pos.x = d.from.x + (to.x - d.from.x) * e;
             d.pos.y = d.from.y + (to.y - d.from.y) * e + sinf(e * 3.14159265f) * 0.3f;
             d.pos.z = d.from.z + (to.z - d.from.z) * e;

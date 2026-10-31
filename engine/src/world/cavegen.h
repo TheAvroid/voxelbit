@@ -1916,10 +1916,18 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     // THE PLANT BEING MADE (Out::Flora): put() hands it every voxel it lays, while one is open
     Out::Flora floraNow;
     bool floraOn = false;
+    // THE PLANTS' OWN VOXELS (user 2026-10-30: "Im seeing floating stalagtites in the caves"): every plant -- a web, a
+    // vine, a blossom's petals -- leaves the cave's model for a swaying model of its own (app_cave), so NOTHING may hang
+    // from one: a stalactite (or a vine, or a blossom) laid under a web's lower edge or a petal that spread into the next
+    // column stayed in the rock's model with its host gone -- hanging in the air. Marked as they are laid (and the ones
+    // already made), and the hangers below take rock only.
+    std::vector<uint8_t> plantVox(vol.size(), 0);
+    for (const Out::Flora &f : o->flora)
+        for (const auto &c : f.cells) plantVox[size_t(c[0]) + size_t(c[2]) * SX + size_t(c[1]) * SX * SZ] = 1;
     auto put = [&](int x, int y, int z, uint8_t m) {
         if (isAir(x, y, z) && at(x, y, z) == 0) {
             at(x, y, z) = m;
-            if (floraOn) floraNow.cells.push_back({x, y, z, int(m)});
+            if (floraOn) floraNow.cells.push_back({x, y, z, int(m)}), plantVox[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ] = 1;
         }
     };
     auto floraBegin = [&](uint8_t kind, int px, int py, int pz) {
@@ -1964,6 +1972,9 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
                 const uint8_t m = at(x, y, z);
                 if (!m) continue;
                 if (!isAir(x, y + 1, z) && !isAir(x, y - 1, z)) continue;   // (neither a fern's nor a hanger's: skipped first)
+                // (a plant holds nothing up -- above; V2_CAVE_PLANT_HOSTS=1 is a TEST knob: the old way, to A/B the floating count)
+                static const bool kPlantHosts = std::getenv("V2_CAVE_PLANT_HOSTS") != nullptr;
+                if (!kPlantHosts && plantVox[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ]) continue;
                 float u, v;
                 frame(o->ci0 + x, o->cj0 + z, &u, &v);
                 const float yy = float(double(y + base) * kVox - mouthY);
@@ -2421,6 +2432,57 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
     // THE PLANTS OUT OF THE MODEL: each is drawn as its own swaying piece (Out::flora)
     for (const Out::Flora &f : o->flora)
         for (const auto &c : f.cells) at(c[0], c[1], c[2]) = 0;
+    // ...AND NOTHING LEFT HANGING BY THEM (see plantVox): a stalactite's voxel with the cave's air over it, now the plants
+    // are out, is one hanging from nothing -- said, so a regression shows in the log (user 2026-10-30: floating stalactites)
+    // A STALACTITE is a connected piece of its four tans; it hangs when one of its voxels touches (a face) any other solid
+    // voxel of the model -- the rock. A piece touching none is floating.
+    {
+        auto stal = [&](uint8_t m) { return m == kStalTan || m == kStalTanDark || m == kStalTanLight || m == kStalTanDeep; };
+        std::vector<uint8_t> seen(vol.size(), 0);
+        long pieces = 0, floatPieces = 0, floatVox = 0;
+        int shown = 0;
+        std::vector<size_t> stack, piece;
+        for (size_t i0 = 0; i0 < vol.size(); ++i0) {
+            if (seen[i0] || !stal(vol[i0])) continue;
+            ++pieces;
+            bool held = false;
+            long n = 0;
+            int ex = 0, ey = 0, ez = 0;
+            stack.assign(1, i0);
+            piece.clear();
+            seen[i0] = 1;
+            while (!stack.empty()) {
+                const size_t i = stack.back();
+                stack.pop_back();
+                piece.push_back(i);
+                ++n;
+                const int x = int(i % size_t(SX)), z = int((i / size_t(SX)) % size_t(SZ)), y = int(i / (size_t(SX) * size_t(SZ)));
+                ex = x, ey = y, ez = z;
+                const int nb[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+                for (const auto &d : nb) {
+                    const int X = x + d[0], Y = y + d[1], Z = z + d[2];
+                    if (X < 0 || Y < 0 || Z < 0 || X >= SX || Y >= SY || Z >= SZ) { held = true; continue; }   // (the model's edge: the ground)
+                    const size_t j = size_t(X) + size_t(Z) * SX + size_t(Y) * SX * SZ;
+                    const uint8_t mj = vol[j];
+                    if (!mj) {
+                        if (!isAir(X, Y, Z)) held = true;   // (not the cave's air: the hill's own ground)
+                        continue;
+                    }
+                    if (!stal(mj)) { held = true; continue; }
+                    if (!seen[j]) seen[j] = 1, stack.push_back(j);
+                }
+            }
+            if (!held) {
+                ++floatPieces, floatVox += n;
+                if (shown++ < 4)
+                    std::printf("cave: a floating stalactite, %ld voxels, at model (%d %d %d) -- world (%.1f, %.1f, %.1f) m\n", n, ex, ey, ez,
+                                (double(o->ci0 + ex) + 0.5) * kVox, double(ey + base) * kVox, (double(o->cj0 + ez) + 0.5) * kVox);
+                // ...AND TAKEN OUT: NOTHING FLOATS (the world's rule) -- whatever still hangs from nothing goes
+                for (const size_t i : piece) vol[i] = 0, o->walk[i] = 0;   // (and not walked into: putSolid made them solid)
+            }
+        }
+        std::printf("cave: %ld stalactites, %ld floating taken out (%ld voxels)\n", pieces, floatPieces, floatVox), std::fflush(stdout);
+    }
     // THE MODEL in MagicaVoxel's order (x, y = world z, z = height) -- which, laid out x + y*sx + z*sx*sy with sy = SZ,
     // is the very same bytes: moved, not copied
     o->model.sx = SX, o->model.sy = SZ, o->model.sz = SY;

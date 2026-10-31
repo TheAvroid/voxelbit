@@ -44,6 +44,15 @@
 // "Rock Quick Drag On Rock", GDC 2020, high-passed at 1.2 kHz). The streamed world's granite -- a rock
 // column of the clipmap or a boulder's body (app_capture underfoot). Without the files it takes stone's.
 //
+// WOOD (user 2026-10-30: "play wooden footsteps when walking in the cabin and on the stairs"): wood_<n>.mp3, footfalls
+// sliced by tools/woodsteps.py from a real walk down wooden stairs (Sonniss GDC 2017, 96 kHz). A placed [B] house's
+// voxels under the feet (app_capture underfoot). Without the files it takes stone's.
+//
+// CANYON (user 2026-10-30: "in the canyons world, can you play footsteps that would make sense on the canyon. maybe
+// like a stone floor? make sure its high quality"): canyon_<n>.mp3 by tools/canyonsteps.py -- a boot on bare stone
+// (Joshua Reinhardt, the stone bank's own source) with its tail kept, a faint sandstone grit under it. Every dry
+// step on a canyon-strata map (Place::rock 3 -- app_capture underfoot). Without the files it takes stone's.
+//
 // SAND HAS NO RECORDING in the bundles. It borrows the dirt takes through a
 // one-pole low-pass at 2.6 kHz, 8 % lower and softer -- the crunch without the
 // grit. Honest stand-in; drop sand_<n>.mp3 files in and they are used instead.
@@ -61,10 +70,10 @@ namespace v2 {
 
 class Footsteps {
   public:
-    enum Ground : uint8_t { kGrass, kNeedles, kDirt, kLeaves, kStone, kSnow, kIce, kWater, kSand, kRock, kGroundCount };
+    enum Ground : uint8_t { kGrass, kNeedles, kDirt, kLeaves, kStone, kSnow, kIce, kWater, kSand, kRock, kWood, kCanyon, kGroundCount };
     static const char *name(Ground g) {
         static const char *n[kGroundCount] = {"grass", "needles", "dirt", "leaves", "stone",
-                                              "snow",  "ice",     "water", "sand",  "rock"};
+                                              "snow",  "ice",     "water", "sand",  "rock", "wood", "canyon"};
         return n[g];
     }
 
@@ -175,6 +184,8 @@ class Footsteps {
             return;
         }
         if (g == kRock && takes_[kRock].empty()) g = kStone;   // no rock bank: the stone's
+        if (g == kWood && takes_[kWood].empty()) g = kStone;   // no wood bank: the stone's
+        if (g == kCanyon && takes_[kCanyon].empty()) g = kStone;   // no canyon bank: the stone's
         fireFrom(g, lv * kTrim[g], rate, 0.0f);
     }
     void fireFrom(int bank, float lv, float rate, float lowpassHz) {
@@ -204,7 +215,7 @@ class Footsteps {
     static constexpr int kVoices = 6;   // a sprint's steps and a landing's two feet, with room
     // Per ground, how loud it sits among the others -- stone is all transient
     // and reads loud at the same RMS; snow and water are soft and wide.
-    static constexpr float kTrim[kGroundCount] = {1.0f, 1.0f, 0.9f, 0.85f, 0.75f, 1.0f, 0.85f, 1.0f, 1.0f, 0.8f};
+    static constexpr float kTrim[kGroundCount] = {1.0f, 1.0f, 0.9f, 0.85f, 0.75f, 1.0f, 0.85f, 1.0f, 1.0f, 0.8f, 0.9f, 0.8f};
 
     IXAudio2 *xa_ = nullptr;
     IXAudio2SourceVoice *voices_[kVoices] = {};

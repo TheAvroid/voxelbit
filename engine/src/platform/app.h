@@ -55,6 +55,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <future>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -110,6 +112,7 @@
 #include "ai/eagles.h"
 #include "ai/flies.h"
 #include "player/playerbody.h"
+#include "player/botbrain.h"
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
 #include "mods/modhost.h"   // player mods: Lua in a sandbox (2026-10-19)
@@ -380,7 +383,9 @@ struct Options {
     // after "2x fg with low latency feels the best"): 2x here, raised to 4x at
     // load when DLSS-G reports multi-frame generation (see app_load.inl), with
     // Reflex low latency on (Streamline::reflexOn_). --fg off|2x|4x overrides.
-    FrameGen frameGen = FrameGen::On2x;
+    // ...3x BY DEFAULT SINCE 2026-10-30 (user: "can you make 3x frame gen the default"): a card that cannot do 3x is
+    // clamped to the most it does (2x on a stock RTX 40); an RTX 50 is still raised to 4x at load.
+    FrameGen frameGen = FrameGen::On3x;
     // THE FRAME CAP, in frames SHOWN a second (0 = off) -- user 2026-10-06: "The
     // fps needs to become as stable as possible without sacrificing visual
     // quality" / "I can live with the current top fps count". Reflex's own
@@ -393,7 +398,7 @@ struct Options {
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
     // ...or picked on [Y] (user 2026-10-20): saved as "frame_gen" from then on, as the DLSS mode is -- until then the
-    // per-card default (2x, 4x on an RTX 50) stays the default
+    // per-card default (3x, 4x on an RTX 50) stays the default
     bool frameGenPicked = false;
     // Streamline: -1 decide (off on a hybrid laptop), 0 --no-sl, 1 --sl.
     int streamline = -1;

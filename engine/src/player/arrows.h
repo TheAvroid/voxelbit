@@ -320,6 +320,8 @@ class Arrows {
     using LifeF = std::function<int(const Vec3 &, const Vec3 &, int shots)>;   // (shots: launch's, for that shaft)
 
     void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr);
+    // the local origin moved by (dx, dz) metres (a re-base): every shaft with it -- see ForestApp::tickClip
+    void shiftOrigin(float dx, float dz);
     // A STUCK SHAFT'S FOOTING, ASKED ROUND THE SHAFT (user 2026-10-24: "the spear still isnt sticking into the
     // trees/terrain. it just falling down to the ground"): update's `w` is gathered round the PLAYER -- six metres
     // once nothing is in flight -- so a spear in a trunk twenty metres off found no trunk at its first footing check

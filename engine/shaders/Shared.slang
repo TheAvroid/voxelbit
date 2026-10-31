@@ -751,7 +751,10 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 41;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen
+static const int kHoloSlots = 51;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen + the bot's name + his words
+static const int kHoloBot = 41;       // THE BOT'S NAME over his head (user 2026-10-30: "have text above the bots head as bot") -- drawn over the world, a name tag
+static const int kHoloBotSay0 = 42;   // ...AND WHAT HE SAYS, over it (user 2026-10-30: "the bot doesnt talk to me.. it just says ..."): four lines,
+static const int kHoloBotSays = 9;    // two slots (24 glyphs) a line, and LAST the grey pill under them (pad0 = 6, as the console's)
 static const int kHoloAch0 = 25;      // THE DISCOVERY in the world (user 2026-10-13): "discovery", then its name under it
 static const int kHoloCon0 = 27;      // THE T CONSOLE in the world (user 2026-10-19: "put the text in 3d space like the rest of the 3D ui"):
 static const int kHoloCons = 14;      // ...three 36-glyph lines (three slots each) + the caret + the ghost + the matches hint, and LAST its pill (pad0 = 6, Tonemap pillCover)

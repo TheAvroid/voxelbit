@@ -672,6 +672,15 @@ size_t ClipGround::till(const Vec3 &p, int radiusVox) {
             int top = 0, water = 0;
             nearColumn(li + di, lj + dj, &top, &water, /*bodies=*/false);
             if (water > 0 || top < 2) continue;   // a lake is not a seed bed
+            // ONLY GRASS AND EARTH TURN (user 2026-10-30: "the hoe is tilling stone to dirt ... the hoe should only till
+            // grass/dirt"): the column's own ground -- grass, moss, soil, the forest's duff over its soil -- and never its
+            // granite, its sand or its snow (nor a column whose ground is not known yet)
+            {
+                uint32_t v = 0;
+                if (!texel0(oi + li + di, oj + lj + dj, &v) || texelSnow(v) || texelWet(v)) continue;
+                const uint32_t fam = (v >> 19) & 7u;
+                if (fam != Grass && fam != Moss && fam != Soil && fam != Litter) continue;
+            }
             // (on a boulder's top -- the walk's ground there is the stone -- nothing turns)
             int withBody = 0, w2 = 0;
             nearColumn(li + di, lj + dj, &withBody, &w2, /*bodies=*/true);
@@ -1713,7 +1722,9 @@ void ClipGround::canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1,
                     stamped = true;
                     const int64_t o = at(ci, cj);
                     if (o < 0) continue;
-                    const float ht = c.aspen ? c.h * float(1.0 - 0.25 * q * q) : c.h * float(1.0 - 0.55 * q);
+                    // (a conifer TAPERS nearly to its edge -- 0.85 since 2026-10-30, was 0.55: neighbouring crowns met high
+                    //  up and the far forest read as "green blobs"; each its own point now)
+                    const float ht = c.aspen ? c.h * float(1.0 - 0.25 * q * q) : c.h * float(1.0 - 0.85 * q);
                     if (ht > top[size_t(o)]) top[size_t(o)] = ht;
                     if (c.aspen) aspenA[size_t(o)] += float(s * s);
                     cover[size_t(o)] = 2.0f;   // stamped: always stands
@@ -1743,6 +1754,10 @@ void ClipGround::canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1,
                 if (u < share) m = std::max(m, 0.85f * hArea[o] / cover[o]);
             }
             if (m < 1.5f) continue;
+            // ...IN WHOLE CUBES (user 2026-10-30: "the LODs are not voxels, they are more rectangular. could we make the
+            // LODs, larger cubes?"): the height a whole number of this level's own column widths, so a crown stands as a
+            // stepped pyramid of s-metre cubes -- a voxel tree at the level's scale -- not a column of any height
+            m = std::max(float(s), std::round(m / float(s)) * float(s));
             const uint8_t mm = uint8_t(std::min(63L, std::lround(m)));
             (*out)[o] = uint8_t(mm | (aspenA[o] > 0.5f * area ? 64u : 0u));
             any = true;
@@ -2079,6 +2094,7 @@ void ClipGround::upload(Falcor::RenderContext *ctx, const Job &j) {
     cornerI[j.level] = j.ci;
     cornerJ[j.level] = j.cj;
     built[j.level] = true;
+    if (j.level == 0) ++level0Gen;   // (new 10 cm columns: the swaying grass picks again -- TreeStream::grassUpdate)
     maxH = std::max(maxH, j.maxH);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     uploadMs += ms;

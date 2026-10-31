@@ -2183,6 +2183,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         } else
         playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, true); gLifeProf.mark("body");   // (+ the glide down off a horse)
     }
+    // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
+    tickBot(dt);
     // ...and the eagles wheeling over the birch (ai/eagles.h)
     // (a songbirds' place keeps them -- "keep the bald eagles in the canyons", user 2026-10-30 -- and has its RAVENS
     //  beside them: ravens_, Eagles::ravens, "crreate me raven in game in the canyons")
@@ -3118,6 +3120,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         tickTeleport3d();  // the compass's biome list as gold 3D text (2026-10-07)
         tickLoadBar3d();   // a hop loading: the voxel loading bar (2026-10-07)
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
+        botLabel(camPos, camDir);          // "bot" over the bot's head -- see player/app_bot.cpp
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
         // spilled three metres ahead, so a headless shot can see the x2.
         if (std::getenv("V2_TEST_STACK") && shotFrames_ == 40) {
@@ -3688,7 +3691,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         {
             const int mx = sl_.maxGeneratedFrames();
             if (mx >= 1 && frameGenExtraFrames(opt_.frameGen) > mx)
-                opt_.frameGen = mx >= 5 ? FrameGen::On6x : mx >= 3 ? FrameGen::On4x : mx >= 2 ? FrameGen::On3x : FrameGen::On2x;
+                opt_.frameGen = frameGenForExtraFrames(mx);
         }
         // (frame generation was switched off under the video editor and [M]'s map for an hour, 2026-10-25, for a blurry
         //  playback -- "the playback is still blurry so frame generation still isnt the problem. you can bring that back")
@@ -4153,6 +4156,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         fps_ = float(fpsFrames_ / maxf(1e-4f, float(fpsAccum_)));
         genFps_ = float(generatedThisSecond_ / maxf(1e-4f, float(fpsAccum_)));
         generatedThisSecond_ = 0;
+        if (opt_.showFps) latencyMs_ = sl_.latencyMs();   // (the line under the frame rate -- app_gui)
         // THE EXTRA INFO (user 2026-10-07): the lows of the REAL frames, scaled by
         // what frame generation multiplies them into, so they read against the
         // shown frame rate above them; and the memory the game holds of its budget
@@ -4353,6 +4357,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         pos_.x -= float(dx);
         pos_.z -= float(dz);
         tracer_.shiftOrigin(float(dx), float(dz));
+        arrows_.shiftOrigin(float(dx), float(dz));   // (the shafts too: they stood 4 km off after one)
         ++clipRebases_;
         std::printf("clip: re-based by (%.0f, %.0f) m -- the local origin is now world (%.0f, %.0f)\n", dx, dz,
                     clip_.originX, clip_.originZ);
@@ -4427,9 +4432,9 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     }
     // THE OLD 40 km EDGE ON THE GROUND (user 2026-10-24: the minimap's blue square, "just do the glowing ground line"):
     // on a Tahoe block bigger than the old map, the minimap's own square (kMap40HalfM), a 1.2 m half width, 6 nits.
-    // V2_OLD_EDGE=0 off.
+    // OFF SINCE 2026-10-30 (user: "remove the blue led square off the map"); V2_OLD_EDGE=1 brings it back.
     {
-        static const bool kOff = std::getenv("V2_OLD_EDGE") && std::atoi(std::getenv("V2_OLD_EDGE")) == 0;
+        static const bool kOff = !(std::getenv("V2_OLD_EDGE") && std::atoi(std::getenv("V2_OLD_EDGE")) == 1);
         const DemTiles *dt = clip_.ok ? &clip_.demTiles() : nullptr;
         const bool bigger = dt && std::max(dt->w0, dt->h0) > int(2.0 * kMap40HalfM) + 1000;
         // (the old 60 km map's edge, gClip11.w, is OFF since 2026-10-28: "remove the 60 km line from the minimap but also

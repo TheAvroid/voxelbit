@@ -179,8 +179,14 @@ SKIP_EXES = {
 #                          ASKS whether SR is supported, for a report line.
 #   usd_ms.dll      14 MB  Falcor's USD runtime; no USD importer is built.
 SKIP_FILES = {'nvngx_dlss.dll', 'usd_ms.dll'}
-# ...and usd/ is that runtime's plugin data.
-SKIP_DIRS = {'usd'}
+# THE DEVELOPER'S OWN 4X (2026-10-30, "lets do MFGAdaunlock"): ReShade, as
+# dxgi.dll, loads the MFG Unlock addon (renodx-mfgunlock.addon64), which
+# patches DLSS-G in memory so this RTX 4070 runs 3x/4x. A personal mod on this
+# PC only -- it patches NVIDIA's code, so it never goes to a player.
+SKIP_FILES |= {'dxgi.dll', 'ReShade.ini', 'ReShadePreset.ini', 'MFGAdaUnlock.ini',
+               'libxess_fg.dll', 'libxell.dll'}
+# ...and usd/ is that runtime's plugin data; reshade-shaders/ is ReShade's.
+SKIP_DIRS = {'usd', 'reshade-shaders'}
 
 
 def human(n):
@@ -211,7 +217,7 @@ def stage():
             dirnames[:] = []
             continue
         for name in filenames:
-            if name.endswith('.pdb') or name in SKIP_EXES or name in SKIP_FILES:
+            if name.endswith(('.pdb', '.addon64')) or name in SKIP_EXES or name in SKIP_FILES:
                 continue
             # WHAT THE ENGINE WRITES BESIDE ITSELF WHEN IT RUNS, never ship it.
             # (2026-09-24, "downloads are very slow".) The build folder is also

@@ -1378,7 +1378,10 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     static const float kSteps = std::getenv("V2_GROUND_STEPS") ? float(std::atof(std::getenv("V2_GROUND_STEPS"))) : 384.0f;
     static const bool kStats = std::getenv("V2_GROUND_STATS") != nullptr;
     // the sun's own columns with the mesh up: this far, metres (V2_GROUND_SUNSOFT)
-    static const float kSunSoft = std::getenv("V2_GROUND_SUNSOFT") ? float(std::atof(std::getenv("V2_GROUND_SUNSOFT"))) : 0.5f;   // 0.5 m (was 2): the Kebler gate
+    // (1 m, DOUBLED -- user 2026-10-30: "double the circumference of the grass shadows" -> "shadows under the grass": a
+    //  blade's shadow reaches only this far along the sun's ray before the mesh, which has no grass, answers; 0.5 m was
+    //  the Kebler gate's cut from 2)
+    static const float kSunSoft = std::getenv("V2_GROUND_SUNSOFT") ? float(std::atof(std::getenv("V2_GROUND_SUNSOFT"))) : 1.0f;
     const bool meshOn = groundMeshVerts != nullptr;
     var["gClipCB"]["gClip3"] = Falcor::float4(kSteps, kStats ? 1.0f : 0.0f, meshOn ? 1.0f : 0.0f, kSunSoft);
     if (!groundStats_) groundStats_ = device_->createBuffer(36);   // 3 kinds x (rays, steps, levels), uint

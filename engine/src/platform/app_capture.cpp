@@ -314,6 +314,11 @@ bool ForestApp::loose(float draw) {
     return true;
 }
 
+// A CALL OVER 50 ms IN THE INPUT TICK SAYS WHICH (2026-10-30, the flight's 0.5-2 s "input" stalls)
+static void slowCall(const char *what, std::chrono::steady_clock::time_point t0) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ms > 50.0) std::printf("slow: %s %.0f ms\n", what, ms), std::fflush(stdout);
+}
 bool ForestApp::processInput(float dt) {
     const Falcor::InputState &in = getInputState();
     // BEFORE THE LOOK. applyMouseLook is what warps the cursor, so asking
@@ -423,7 +428,7 @@ bool ForestApp::processInput(float dt) {
     if (world_.staged()) lifeW.terrain = nullptr, lifeW.edits = nullptr;
     player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
                    dead ? false : down, dead ? false : crouch, dt);
-    pushOutOfLife(lifeW);
+    { const auto tq0_ = std::chrono::steady_clock::now(); pushOutOfLife(lifeW); slowCall("pushOutOfLife(life", tq0_); }
     {   // V2_PLAYER_TRACE=1: a MEASURING switch -- each frame the body's height, its rise, its footing and bounces, the
         // cave keep-out's move (2026-10-28: a walk in a cave rose 125 m up through the rock)
         static const bool kTrace = std::getenv("V2_PLAYER_TRACE") != nullptr;
@@ -536,7 +541,7 @@ bool ForestApp::processInput(float dt) {
         static int mushFrame = 0;
         if (mushTest && ++mushFrame % 120 == 60) world_.bounceNearestMushroom(player_.eyePosition());
     }
-    world_.tickBounces();
+    { const auto tq0_ = std::chrono::steady_clock::now(); world_.tickBounces(); slowCall("world_.tickBounces", tq0_); }
     // V2_WALK_MPS=v with --shot-walk: a TEST knob -- the scripted walk as a
     // straight line at v m/s along the starting heading, on the ground and
     // through anything in the way. The collided walk parks against the
@@ -557,7 +562,9 @@ bool ForestApp::processInput(float dt) {
         static int walkFrames = 0;
         if (kWalkMps > 0.0f && ++walkFrames > kWalkAfter) {
             const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
-            if (!began) began = true, wx = double(player_.pos.x) + ox, wz = double(player_.pos.z) + oz, wdx = flat.x, wdz = flat.z;
+            // (V2_WALK_SIDE=1: to the right, the look held -- a camera sliding past a thing, as an orbit does; 2026-10-30, the cabin's shimmer)
+            static const bool kSide = std::getenv("V2_WALK_SIDE") != nullptr;
+            if (!began) began = true, wx = double(player_.pos.x) + ox, wz = double(player_.pos.z) + oz, wdx = kSide ? r.x : flat.x, wdz = kSide ? r.z : flat.z;
             // ROUND THE TRUNKS, NOT THROUGH THEM (2026-10-10, user: "your running into
             // trees"): the heading turns 30 degrees at a time until the next step is
             // clear of every trunk, and eases back to the starting heading once it is
@@ -602,13 +609,13 @@ bool ForestApp::processInput(float dt) {
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
-    tickCampfires();     // ...and the placed campfires' flames (ui/app_room.cpp)
-    tickHouses();        // ...and [B]'s placed cottages (player/app_actions.cpp)
-    tickCaves();         // ...and the caves' slots (world/app_cave.cpp)
-    tickCrops();         // ...and the seeds grown into wheat (ui/app_room.cpp)
-    tickEggs();          // ...and the hens' eggs hatching (ui/app_room.cpp)
-    tickHearts();        // ...and a couple's hearts rising (ui/app_room.cpp)
-    tickNightEyes();     // ...and the life's eyes after dark (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickEggs(); slowCall("tickEggs", tq0_); }          // ...and the hens' eggs hatching (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickHearts(); slowCall("tickHearts", tq0_); }        // ...and a couple's hearts rising (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickNightEyes(); slowCall("tickNightEyes", tq0_); }     // ...and the life's eyes after dark (ui/app_room.cpp)
     tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
     // -- THE TWO BARS -------------------------------------------------
@@ -653,9 +660,9 @@ bool ForestApp::processInput(float dt) {
     } else {
         cactT_ = kCactusHurtSec;
     }
-    drainVitals();
-    tickBootLoad();   // the boot's 3D finish (ui/app_room.cpp)
-    tickTravel();   // the compass's jump (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); drainVitals(); slowCall("drainVitals", tq0_); }
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickBootLoad(); slowCall("tickBootLoad", tq0_); }   // the boot's 3D finish (ui/app_room.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickTravel(); slowCall("tickTravel", tq0_); }   // the compass's jump (ui/app_room.cpp)
 
     // -- THE GRASS UNDERFOOT ------------------------------------------
     //
@@ -741,16 +748,50 @@ bool ForestApp::processInput(float dt) {
             const float wt = waterTopAt(at.x, at.z);
             if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
             if (world_.levelOn()) return Footsteps::kStone;
+            // A PLACED [B] HOUSE (user 2026-10-30: "play wooden footsteps when walking in the cabin and on the stairs"):
+            // its own voxels a step under the feet, within a voxel round them -- the floor, a stair, the deck.
+            // OFF THE GROUND, A WIDER LOOK (user 2026-10-30: "sometimes there are dirt sounds when walking on the stairs"):
+            // mid-stride on a flight the feet ride up to a riser over the tread, or over the gap between two treads, and
+            // the tight look found nothing and fell through to the dirt -- so with the feet clear of the terrain, any of
+            // its voxels 0.8 m under them and two round them is the wood; only on the ground is it the ground's
+            if (houseModel_ >= 0 && !houses_.empty()) {
+                const size_t plane = size_t(houseSx_) * size_t(houseSz_);
+                const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+                const bool offGround = !clip_.ok || at.y > clip_.topAt(at.x, at.z) + 0.3f;
+                const int down = offGround ? 8 : 1, side = offGround ? 2 : 1;
+                for (const House &h : houses_) {
+                    const uint8_t *hv = houseVol(h);
+                    if (!hv) continue;
+                    const int lx = int(std::floor((double(at.x) + ox - h.wx) / double(VOXEL_M)));
+                    const int lz = int(std::floor((double(at.z) + oz - h.wz) / double(VOXEL_M)));
+                    const int ly = int(std::lround((at.y - h.baseY) / VOXEL_M)) - 1;   // the voxel under the feet
+                    if (lx < -side || lz < -side || lx >= houseSx_ + side || lz >= houseSz_ + side || ly < 0 ||
+                        ly - down >= houseSy_)
+                        continue;
+                    for (int y = ly - down; y <= ly; ++y)
+                        for (int c = -side; c <= side; ++c)
+                            for (int r = -side; r <= side; ++r) {
+                                const int x = lx + r, z = lz + c;
+                                if (x >= 0 && z >= 0 && y >= 0 && x < houseSx_ && z < houseSz_ && y < houseSy_ &&
+                                    hv[size_t(x) + size_t(z) * size_t(houseSx_) + size_t(y) * plane] != 0)
+                                    return Footsteps::kWood;
+                            }
+                }
+            }
             // THE STREAMED WORLD (Tahoe, user 2026-10-11: "when walking on granite or rock, play a high
             // quality walking sound for that material"): the terrain above is an empty facade here, so the
             // ground is asked of what draws it -- a boulder's body under the feet, else the clipmap's own
             // 10 cm columns round the foot (3 x 3, by majority, so one stone in the dirt is not a rock
             // step): its snow, its granite, its sand, its duff, its earth
+            // ...AND IN A CANYON, BARE STONE UNDERFOOT (user 2026-10-30: "in the canyons world, can you play footsteps that
+            // would make sense on the canyon. maybe like a stone floor?"): a canyon-strata map's every dry step -- its rock,
+            // its sand and soil on the rock, its boulders -- is the canyon bank; only its snow and its water are their own
+            const bool canyon = place().rock == 3;
             if (clip_.ok) {
                 const double wx = double(at.x) + clip_.originX, wz = double(at.z) + clip_.originZ;
                 const int body = trees_.rockTopVox(wx, wz);
                 if (body != INT_MIN && std::fabs(at.y - (clip_.datumY + float(body + 1) * VOXEL_M)) < 0.35f)
-                    return Footsteps::kRock;
+                    return canyon ? Footsteps::kCanyon : Footsteps::kRock;
                 const int64_t ci = int64_t(std::floor(wx / double(VOXEL_M))), cj = int64_t(std::floor(wz / double(VOXEL_M)));
                 int n[8] = {}, seen = 0, snow = 0;
                 for (int dj = -1; dj <= 1; ++dj)
@@ -763,6 +804,7 @@ bool ForestApp::processInput(float dt) {
                     }
                 if (seen > 0) {
                     if (snow * 2 > seen) return Footsteps::kSnow;
+                    if (canyon && n[ClipGround::kWaterFam] * 2 <= seen) return Footsteps::kCanyon;
                     int best = 0;
                     for (int f = 1; f < 8; ++f)
                         if (n[f] > n[best]) best = f;
@@ -1359,6 +1401,8 @@ bool ForestApp::processInput(float dt) {
             // ...AND THE CAVE'S ROCK, nearer than whatever that found (world/app_cave.cpp: "I cant use any of the stone
             // tools on the cave walls") -- its own voxels, which neither the ground's march nor the models' pass sees
             caveSwing(&lastSwing_);
+            // ...AND A [B] HOUSE'S WOOD, the same way (houseSwing: "the axe should take chunks out just like trees")
+            houseSwing(&lastSwing_);
             lastDebris_ = DebrisHit{};
             {
                 const Vec3 eye = pos_, dir = forward();
@@ -1722,12 +1766,22 @@ bool ForestApp::processInput(float dt) {
                     // That question is the "break": see World::breakDebris.
                     gSpoilBase = 0u;   // the spoil's table: the wood's, unless a path below says otherwise
                     bool caveDug = false;   // (the cave arm's -- see the undermine ask below)
+                    bool houseDug = false;   // (the house arm's -- its hangers wear its table)
                     if (lastSwing_.kind == Swing::Loose) {
                         gSpoilBase = world_.debrisMatBase(lastDebris_.slot);   // (a chip keeps its body's colours)
                         dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : kDigRadiusVox, simMs_,
                                                  &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
+                    } else if (houseHit_.on && lastSwing_.kind == Swing::Trunk &&
+                               std::fabs(lastSwing_.point.x - houseHit_.point.x) + std::fabs(lastSwing_.point.y - houseHit_.point.y) +
+                                       std::fabs(lastSwing_.point.z - houseHit_.point.z) < 1e-4f) {
+                        // A [B] HOUSE'S WOOD (houseSwing): its own voxels, a bite as a tree's -- on the model's own table
+                        gSpoilBase = world_.flyerMatBase(houseModel_);
+                        dug = houseCarve(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
+                                  ? 1u
+                                  : 0u;
+                        houseDug = true;
                     } else if (lastSwing_.kind == Swing::Rock ||
                                lastSwing_.kind == Swing::Trunk) {
                         // -- A BLOW ON THE HIVE IS A BLOW ON THE SWARM --
@@ -1936,7 +1990,8 @@ bool ForestApp::processInput(float dt) {
                                     ? uint8_t(kDebrisSoil)
                                     : uint8_t(kDebrisStone),
                                 lastSwing_.soft, simMs_,
-                                (lastSwing_.kind == Swing::Rock || lastSwing_.kind == Swing::Trunk || lastSwing_.soft)
+                                houseDug ? gSpoilBase   // (a house's piece: its table)
+                                : (lastSwing_.kind == Swing::Rock || lastSwing_.kind == Swing::Trunk || lastSwing_.soft)
                                     ? world_.matBaseOf(lastSwing_.solid)   // (a mushroom's cap: its own colours)
                                     : 0u);
                             // ...AND A MUSHROOM THAT CAME OFF THE GROUND

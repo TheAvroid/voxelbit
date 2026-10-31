@@ -729,6 +729,13 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "vram") {   // the video-memory census, in full into game.log -- see vramCensus
         return vramCensus(true);
     }
+    // THE BOT (user 2026-10-30): /bot summons him or sends him away, /bot wood, /bot pause, /bot give -- player/app_bot.cpp
+    // ...HIS ANSWER IS HIS OWN, over his head -- nothing in the console's corner (user 2026-10-30: "REMOVE THE BOT TEXT FROM
+    // THE BOTTOM LEFT CORNER"); the log keeps it ([cmd-at] prints, botSay prints)
+    if (verb == "bot") {
+        botSay(botCommand(arg, rawArg));
+        return std::string();
+    }
     // THE BODY'S CLIPS ON ASK (user 2026-10-12: "add all of those animations to the player model"): "/anim <name>"
     // plays one whole-body while he stands still (moving ends it -- see PlayerBody::emote), "/anim stop" ends it,
     // "/anim" lists them (a * plays once). Seen in F5.
@@ -1032,6 +1039,40 @@ std::string ForestApp::runCommand(std::string line) {
             }
         }
         return std::string(out);
+    }
+    // /housechop [n]: n axe blows at the [B] house under the crosshair (houseSwing + houseCarve, the axe's radius, the
+    // chip spawned as a blow's) -- what each took (user 2026-10-30: "let the player damage the cabin with the axe")
+    // /housesaw y0 y1: every voxel of the newest house's rows y0..y1 cut (a run of blows round its legs), then the collapse
+    // a blow asks -- what stood on them comes away as a body and breaks (houseSaw, houseCollapse)
+    if (verb == "housesaw") {
+        int y0 = 30, y1 = 32;
+        std::sscanf(arg.c_str(), "%d %d", &y0, &y1);
+        char buf[120];
+        std::snprintf(buf, sizeof buf, "housesaw: rows %d..%d -- %d voxel(s) cut", y0, y1, houseSaw(y0, y1));
+        return std::string(buf);
+    }
+    if (verb == "housechop") {
+        const int n = std::max(1, std::atoi(arg.c_str()));
+        int ok = 0, chips = 0;
+        for (int b = 0; b < n; ++b) {
+            Swing s;
+            houseSwing(&s);
+            if (!houseHit_.on) break;
+            std::vector<uint8_t> vol;
+            int vn = 0;
+            Vec3 at{0, 0, 0};
+            float yaw = 0.0f;
+            if (!houseCarve(kDigRadiusVox, &vol, &vn, &at, &yaw)) break;
+            ++ok;
+            if (physics_.available() &&
+                world_.spawnDebris(physics_, vol, vn, at, Vec3(0, 0, 0), Vec3(0, 0, 0), simMs_, yaw, &s.solid, uint8_t(kDebrisWood),
+                                   kAbsorbAnywhere, world_.flyerMatBase(houseModel_)) >= 0)
+                ++chips;
+        }
+        char buf[200];
+        std::snprintf(buf, sizeof buf, "housechop: %d of %d blow(s) took a bite, %d chip(s); struck voxel %d %d %d of house %d", ok, n,
+                      chips, houseHit_.x, houseHit_.y, houseHit_.z, houseHit_.house);
+        return std::string(buf);
     }
     if (verb == "cavedig") {
         // ("/cavedig down [n]": at the floor in front of you; "/cavedig coal|iron|amethyst [fist] [n]": aimed at the

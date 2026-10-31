@@ -229,5 +229,6 @@
     #include "platform/app_capture.inl"
     #include "platform/app_tests_terrain.inl"
     #include "player/app_actions.inl"
+    #include "player/app_bot.inl"
     #include "platform/app_tests_interaction.inl"
     #include "platform/app_offline.inl"

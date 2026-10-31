@@ -461,15 +461,28 @@ void ForestApp::caveStream() {
     const double pz = double(player_.pos.z) + (clip_.ok ? clip_.originZ : 0.0);
     if (!caves_.empty() && caveLiveSite_ >= 0 && !caveInside_) {
         const CaveSiteRec &s = caveSites_[size_t(caveLiveSite_)];
-        if (std::hypot(s.x - px, s.z - pz) > kCaveDropM) caveUnload();
+        if (std::hypot(s.x - px, s.z - pz) > kCaveDropM) {
+            const auto tu = std::chrono::steady_clock::now();
+            caveUnload();
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tu).count();
+            if (ms > 20.0) std::printf("slow: caveUnload %.0f ms\n", ms), std::fflush(stdout);
+        }
     }
     if (caveLoad_) {
+        const int st = caveLoad_->stage;
+        const auto tl = std::chrono::steady_clock::now();
         caveLoadStep(/*wait=*/false);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tl).count();
+        if (ms > 20.0) std::printf("slow: caveLoadStep stage %d -> %d, %.0f ms\n", st, caveLoad_ ? caveLoad_->stage : -1, ms), std::fflush(stdout);
         return;
     }
     double d = 0.0;
     const int nearest = caveNearestSite(px, pz, &d);
     if (nearest < 0 || nearest == caveLiveSite_ || d > kCaveLoadM) return;
+    // NOT WHILE FLYING (user 2026-10-30: "do a fly over on lake tahoe and measure whats causing the hitching"): a cave's
+    // tiles go in a batch a frame, and each batch waits on the device (~56 ms) -- a run of 70-95 ms frames over every
+    // mouth flown past. A cave is walked into: it is grown once you are on foot within kCaveLoadM (~10 s to its walls)
+    if (player_.fly) return;
     if (!caves_.empty()) {
         if (caveInside_) return;   // (never pulled out from under you)
         caveUnload();
@@ -488,7 +501,9 @@ bool ForestApp::caveLoadStep(bool wait) {
     // (A CAVE RIGHT BY YOU -- a /tp to it, a walk out of a near one -- takes four times the share: user 2026-10-27, "when
     //  teleporting to a cave, its the last thing to load in by alot". One far off keeps the light one: you are not there)
     const double nearPx = double(player_.pos.x) + (clip_.ok ? clip_.originX : 0.0), nearPz = double(player_.pos.z) + (clip_.ok ? clip_.originZ : 0.0);
-    const double stepMs = std::hypot(site.x - nearPx, site.z - nearPz) < kCaveNearM ? kCaveNearStepMs : kCaveStepMs;
+    // (...ON FOOT -- user 2026-10-30, a flight over the map: flying over a mouth, the near share's 40-90 ms frames were the
+    //  flight's hitches; arriving at a cave, a /tp or a walk, is on foot)
+    const double stepMs = std::hypot(site.x - nearPx, site.z - nearPz) < kCaveNearM && !player_.fly ? kCaveNearStepMs : kCaveStepMs;
     auto over = [&]() { return !wait && spent() > stepMs; };
     const bool useScan = !site.scan.empty();
     ++L.calls;
@@ -632,7 +647,7 @@ bool ForestApp::caveLoadStep(bool wait) {
             L.growF = std::async(std::launch::async, [site, lp, sh]() { return caveGrow(site, *lp, *sh); });
         }
         if (!wait && L.growF.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
-        L.g = L.growF.get();
+        { const auto tq0_ = std::chrono::steady_clock::now(); L.g = L.growF.get(); const double tqm_ = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tq0_).count(); if (tqm_ > 20.0) { std::printf("slow: cave growF.get %.0f ms", tqm_); std::puts(""); } }
         if (!L.g || !L.g->ok) {
             std::printf("  caves    site %d did not build (no ground there?) -- left\n", L.site);
             caveSites_[size_t(L.site)].x = 1e12;   // (never asked again)
@@ -674,6 +689,10 @@ bool ForestApp::caveLoadStep(bool wait) {
         // roughness 0.05, F0 0.08 -- quartz's is ~0.045, a little more so the cave's lights catch in it), sent to them while
         // the crystals load (below) -- once, off the first cave's palette. The geode's lining in the rock keeps entries of
         // its own: the same colours, a stone's surface
+        // (THE FIRST CAVE'S TEMPLATES IN ONE FLYER BATCH -- user 2026-10-30, the flight's hitches: the tiles' and the
+        //  plants' templates went in out of a batch, a device wait and a material upload each, ~440 ms of one frame)
+        const bool firstTemplates = caveTileBase_ < 0 || cavePlantBase_ < 0;   // (once a game: every later step skips this)
+        if (firstTemplates) flyerBatch.begin();
         caveEnsureMaterials(c.pal);
         const size_t forcedWas = world_.forcedColour_.size();
         world_.forceModelColour(cave::kGlowWormRgb[0], cave::kGlowWormRgb[1], cave::kGlowWormRgb[2], world_.behaviourMtl(4));
@@ -704,6 +723,9 @@ bool ForestApp::caveLoadStep(bool wait) {
             for (int e = 0; e < 255; ++e) m.m[size_t(e)] = uint8_t(e + 1);
             int sx = 0, sy = 0, sz = 0;
             cavePlantBase_ = world_.addFlyerModel(m, "cave plant template", &sx, &sy, &sz, /*keepVoxels=*/false, /*matchTol=*/0);
+        }
+        if (firstTemplates) {
+            flyerBatch.end();
             world_.assignModelTables();
         }
         world_.forcedColour_.resize(forcedWas);
@@ -894,16 +916,28 @@ bool ForestApp::caveLoadStep(bool wait) {
     // 5. THE HILL OPENED OVER IT. THE GROUND, THREE WAYS (cavegen.h, Out): dug to the cave's bottom where it comes out (the
     //    shelter's mouth, the skylight -- the model is the ground there), a hollow under its own top everywhere else, and
     //    every owned column cut down for the walk, which stands on the cave's voxels instead
+    auto lap = [t = std::chrono::steady_clock::now()](const char *what) mutable {   // (a TEST trace: the go-live's steps)
+        const auto n = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(n - t).count();
+        if (ms > 20.0) std::printf("slow: cave %s %.0f ms\n", what, ms), std::fflush(stdout);
+        t = n;
+    };
     clip_.carveColumns(L.g->dug, c.baseVox, c.ci0, c.cj0, c.ci0 + c.sx, c.cj0 + c.sz, &caveCarveUndo_);
+    lap("carveColumns");
     trees_.addNoPlace(c.ci0, c.cj0, c.sx, c.sz, std::move(L.g->dugMask));   // (nothing streamed stands over the dug ground)
+    lap("addNoPlace");
     clip_.setWalkCut(L.g->owned, c.baseVox);   // (on only while the player is inside -- tickCaves)
+    lap("setWalkCut");
     clip_.setHollow(c.ci0, c.cj0, c.sx, c.sz, std::move(L.g->hollow));
+    lap("setHollow");
     size_t tris = 0;
     int shown = 0;
     for (const CaveLive::Tile &t : c.tiles)
         if (t.model >= 0) tris += world_.flyerTris(t.model), ++shown;
     caves_.clear();
+    lap("caves_.clear");
     caves_.push_back(std::move(c));
+    lap("push_back");
     caveLiveSite_ = L.site;
     caveOriginX_ = caveOriginZ_ = 1e30;   // (published on the next tick)
     caveFloraOX_ = caveFloraOZ_ = 1e30;
@@ -927,13 +961,17 @@ bool ForestApp::caveLoadStep(bool wait) {
                 L.plantMs, L.tileMs, L.worstMs);
     std::printf("  caves    ...the tiles over %d frames: %.0f ms their batches drained, %.0f ms their seen faces meshed and put in\n",
                 L.tileFrames, L.batchMs, L.trimMs);
+    lap("prints");
     caveLoad_.reset();
+    lap("caveLoad_.reset");
     loadCaveLife();
+    lap("loadCaveLife");
     // ITS COLOUR TABLES (user 2026-10-27, the first cave streamed in: "they are black on the insdie" -- every voxel some other
     // shade): a model added after the load's top-up of World::assignModelTables (app_load.cpp, after loadCaves) keeps
     // matBase 0 and reads its entries out of the wood's table. Each of its tiles, plants and the life's models given one
     // now, before anything of it is published (the next tick)
     world_.assignModelTables();
+    lap("assignModelTables");
     {
         int none = 0, all = 0;
         for (const CaveLive &cv : caves_) {
@@ -1424,7 +1462,7 @@ bool ForestApp::caveResume() {
 // footprint, half a metre or more over its base -- are put back there, a hair over, so they settle onto its floor (the
 // house's walls and floors are walkWorld's solids: houseSolids). It was "on the ground under him", at the tower's foot
 bool ForestApp::houseResume() {
-    if (houses_.empty() || houseModel_ < 0 || !clip_.ok) return false;
+    if (houses_.empty() || houseModel_ < 0 || !clip_.ok || opt_.camGiven) return false;   // (--cam-x named a place: there)
     auto stand = [&](const Vec3 &feet, float yaw, const char *why, float pitch = 0.0f) {
         player_.pos = Vec3(feet.x, feet.y + 0.05f, feet.z);
         player_.fly = false, player_.vy = 0.0f, player_.onGround = false;
@@ -1568,6 +1606,20 @@ void ForestApp::bodyFloorSolids(const Vec3 &centre, float reachM, std::vector<So
             out->push_back(so);
         }
     }
+    // ...AND [B]'S HOUSES, their own voxels as the walk's (user 2026-10-30: "when taking chunks out of the cabin, the chunks
+    // fall and clip through"): a chip off a wall fell through the floors and the balcony to the ground 21 m under them
+    if (houseModel_ >= 0 && !houseColTop_.empty()) {
+        const float hx = 0.5f * float(houseSx_) * VOXEL_M, hz = 0.5f * float(houseSz_) * VOXEL_M;
+        for (const House &h : houses_) {
+            if (!houseVol(h)) continue;
+            const float cx = float(h.wx - ox) + hx, cz = float(h.wz - oz) + hz;
+            const float dx = std::max(0.0f, std::fabs(centre.x - cx) - hx), dz = std::max(0.0f, std::fabs(centre.z - cz) - hz);
+            if (dx * dx + dz * dz > reachM * reachM) continue;
+            Solid so;
+            houseSolid(h, &so);
+            out->push_back(so);
+        }
+    }
 }
 
 bool ForestApp::caveBodyInRock(const Vec3 &feet) {
@@ -1641,7 +1693,13 @@ void ForestApp::tickCaves() {
     const CaveLive &c0 = caves_.front();
     for (size_t ti = 0; ti < c0.tiles.size() && !missing; ++ti)
         if (c0.tiles[ti].model >= 0 && c0.tiles[ti].slot >= 0) missing = !world_.flyerAt(kCaveSlot0 + c0.tiles[ti].slot, nullptr, nullptr);
-    if (ox == caveOriginX_ && oz == caveOriginZ_ && !missing) return;
+    // (...AND AGAIN THE FRAME AFTER, at the same place: an instance's motion is its move since its LAST publish, and these
+    //  tiles are published only on a change -- after a re-base each one said "it moved 4096 m" every frame after, and the
+    //  cave's history was thrown away every frame. user 2026-10-30, the tower's same fault: "it should render like
+    //  everything else")
+    static bool settleCave = false;
+    if (ox == caveOriginX_ && oz == caveOriginZ_ && !missing && !settleCave) return;
+    settleCave = !(ox == caveOriginX_ && oz == caveOriginZ_) || missing;
     caveOriginX_ = ox, caveOriginZ_ = oz;
     for (int ti = 0; ti < int(c0.tiles.size()); ++ti) caveTilePublish(c0, ti);
 }
@@ -2017,11 +2075,16 @@ void ForestApp::caveBatFlight(CaveBat &b, float hangY, const Vec3 &you, float dt
 
 void ForestApp::loadCaveLife() {
     caveBats_.clear(), caveMice_.clear(), caveDrips_.clear(), caveFrogs_.clear();
-    if (caves_.empty() || std::getenv("V2_NO_CAVE_LIFE")) return;
+    if (std::getenv("V2_NO_CAVE_LIFE")) return;
+    // (THE MODELS ARE MADE AT LOAD now -- app_load calls this once the sites are known, with no cave in yet -- and in ONE
+    //  flyer batch: user 2026-10-30, "do a fly over on lake tahoe and measure whats causing the hitching": the first cave
+    //  to come in made its ~15 models out of a batch, a device wait and a material upload each -- 1.25 s of one frame)
+    if (caves_.empty() && caveSites_.empty()) return;
     // THE MODELS (once -- every cave streamed in shares them): the bat's two frames, the mouse's walk (mammalgen's, as the
     // woods' mice), the drop and its splat
     if (!caveLifeModels_) {
         caveLifeModels_ = true;
+        world_.beginFlyerBatch();
         for (int f = 0; f < 2; ++f) {
             int sx = 0, sy = 0, sz = 0;
             caveBatModel_[f] = world_.addFlyerModel(batgen::batHang(f), "cave bat " + std::to_string(f), &sx, &sy, &sz, true);
@@ -2062,7 +2125,10 @@ void ForestApp::loadCaveLife() {
             caveMouseFrames_.push_back(md);
             caveMouseDims_[0] = sx, caveMouseDims_[1] = sy, caveMouseDims_[2] = sz;
         }
+        world_.endFlyerBatch();
+        world_.assignModelTables();
     }
+    if (caves_.empty()) return;   // (at load: the models only)
     if (caveDropModel_ >= 0 && caveSplatModel_ >= 0) caveDrips_.assign(size_t(kCaveDrips), CaveDrip{});
     for (CaveDrip &d : caveDrips_) d.startMs = simMs_ + 300.0 + 5000.0 * caveRand();   // (staggered)
     int ci = 0;

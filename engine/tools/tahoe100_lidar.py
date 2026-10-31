@@ -100,9 +100,21 @@ T40 = 'C:/voxelbit/engine/assets/dem/tahoe40'
 T40_E0, T40_N1, T40_W = 736000.0, 4351000.0, 40000
 
 
+# ...AND --keep-km K: a window wholly inside the K km square round the same middle is not baked either (user 2026-10-30:
+# "can you run also run a lake taho expansion 10km all the way around" -- the 80 km's windows were deleted with
+# tahoe100/trees, and the middle comes back whole from the installed tahoe80N by tahoe_paste_inner; only the ring past
+# it is fetched). merge_trees skips them too (they have no files; the paste lays the inner map's plants in).
+KEEP_KM = int(sys.argv[sys.argv.index('--keep-km') + 1]) if '--keep-km' in sys.argv else 0
+
+
 def inner(ce, cn):
     if not TAHOE:   # (another place has no tahoe40 square in it)
         return False
+    if KEEP_KM:
+        h = KEEP_KM * 500
+        e0, n1 = 756000 - h, 4331000 + h
+        if ce >= e0 and ce + CORE <= e0 + 2 * h and cn <= n1 and cn - CORE >= n1 - 2 * h:
+            return True
     return ce >= T40_E0 and ce + CORE <= T40_E0 + T40_W and cn <= T40_N1 and cn - CORE >= T40_N1 - T40_W
 
 

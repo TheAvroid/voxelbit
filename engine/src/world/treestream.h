@@ -721,6 +721,7 @@ struct TreeStream {
     bool grassLive_ = false;
     std::unordered_set<uint64_t> grassGone_;   // columns the hoe turned (grassCut): no blade stands on them
     bool grassHoles_ = false;   // the last pick met columns level 0 did not hold yet (grassReady)
+    uint32_t grassL0Gen_ = 0;   // ClipGround::level0Gen at the last pick: level 0 took new columns since -> pick again
     // THE LAKE'S BED (weedUpdate, user 2026-10-14): seaweed, boulders, clams, reeds and cattails, crayfish -- one pool
     // kBedReedFar (user 2026-10-14: "render the reeds and cattails as far as the trees"): past the near reeds' reach, out
     // to the trees' radius, one whole reed or cattail on a coarse lattice along the shallows -- picked off any clip level

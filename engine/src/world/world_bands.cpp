@@ -967,6 +967,39 @@ bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, flo
     return true;
 }
 
+int World::spawnSeveredBody(Physics &ph, std::vector<uint8_t> &&vox, int sx, int sy, int sz, const Vec3 &mid, uint32_t matBase,
+                             uint8_t takesAs, double nowMs, const Vec3 &away) {
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0 || sx <= 0 || sy <= 0 || sz <= 0) return -1;
+    int solid = 0;
+    for (uint8_t v : vox) solid += v != mat::AIR;
+    const float hx = 0.5f * float(sx) * VOXEL_M, hy = 0.5f * float(sy) * VOXEL_M, hz = 0.5f * float(sz) * VOXEL_M;
+    const float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    if (!makeLooseBody(ph, slot, std::move(vox), sx, sy, sz, Vec3{-hx, -hy, -hz}, mid, q, Vec3{0, 0, 0}, Vec3{0, 0, 0},
+                       /*felled=*/true, /*scenery=*/false, takesAs, float3{1.0f, 1.0f, 1.0f}, nowMs, nowMs))
+        return -1;
+    Debris &d = debris_[size_t(slot)];
+    d.matBase = matBase;
+    // ...AND IT BREAKS AS A FELLED TREE DOES: on the clock everything off the static world is on (severed), into the
+    // tree's pieces -- fellStreamTree's own sizing, a share of the slots at most
+    d.severed = true;
+    d.voxSolid = solid;
+    const int k = maxi(2, mini((solid + kFellChunkVox - 1) / kFellChunkVox, kFellSlotsShare));
+    d.chunkVox = maxi(kFellChunkVox, (solid + k - 1) / k);
+    // ...AND IT GOES OVER, as a felled tree does (fellStreamTree's tip): about its foot, away from the one who cut it --
+    // cut level through its legs it otherwise sat down on its own stumps and broke there, standing
+    const float al = sqrtf(away.x * away.x + away.z * away.z);
+    if (al > 1e-4f) {
+        d.topples = true;
+        d.tipAxis = Vec3{away.z / al, 0.0f, -away.x / al};   // (this way round: measured, the other went over onto you)
+        d.tipArmed = true;
+    }
+    debrisDirty_ = true;
+    return slot;
+}
+
 namespace {
 // quaternions as {x, y, z, w} (the debris' own): a * b, and v turned by q
 void quatMul(const float *a, const float *b, float *o) {
@@ -1684,7 +1717,7 @@ void World::setHeldInstance(int model, const float *m, float tx, float ty, float
 }
 
 void World::setArrowInstance(int slot, int model, const float *m, float tx, float ty, float tz,
-                          bool show) {
+                          bool show, bool fresh) {
     if (held_.empty() || !tlas_ || slot < 0 || slot >= kArrowInstances) return;
     const size_t idx = size_t(1 + slot);
     if (idx >= instanceDescs_.size()) return;
@@ -1694,7 +1727,7 @@ void World::setArrowInstance(int slot, int model, const float *m, float tx, floa
     // Voxels, like the dropped tools above and for the same reason: a shaft
     // is a held-item mesh with VOXEL_M in its transform.
     place(idx, m ? m : kI, tx, ty, tz, kMaskWorld, show && m, 0.5f * float(held_[mi].sx),
-          0.5f * float(held_[mi].sy), 0.5f * float(held_[mi].sz));
+          0.5f * float(held_[mi].sy), 0.5f * float(held_[mi].sz), /*track=*/!fresh);
     RtInstanceDesc &inst = instanceDescs_[idx];
     if (model >= 0 && model < int(held_.size()))
         inst.accelerationStructure = held_[mi].blas.as->getGpuAddress();

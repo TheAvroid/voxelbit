@@ -250,7 +250,7 @@ class Player {
     int fallCount() const { return falls_; }
     float slideSpeed() const { return slideV_; }   // sliding down terrain too steep to stand on, m/s (0: not)
     float lastFallM() const { return lastFallM_; }
-    static constexpr float kFallSafeM = 3.0f;        // a drop up to this is free (== kVitFallSafeM, Minecraft's 3)
+    static constexpr float kFallSafeM = 3.75f;       // a drop up to this is free (== kVitFallSafeM; Minecraft's 3, +25% -- user 2026-10-30)
     static constexpr float kFallTeleportM = 2.0f;    // a jump between two updates bigger than this is a teleport
 
     // THE WHOLE GAIT MOVED DOWN ONE STEP: what used to be a walk is now a run.
@@ -1305,7 +1305,16 @@ class Player {
     // bodyH: how tall the body is to a plant -- the stance's own height unless given
     // (the stand-up check asks the height it is rising to)
     bool blockedAt(const WalkWorld &w, float x, float z, bool atBody, float bodyH = -1.0f) const {
-        const float feet = atBody ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
+        float feet = atBody ? pos.y : (w.terrain ? walkGroundM(w, x, z) : pos.y);
+        // ...BUT A BODY WELL UP ON SOMETHING -- a cabin's lookout, a boulder, a ledge -- IS TESTED WHERE IT IS (user
+        // 2026-10-30: "im getting stuck by invisible hitboxes on the tower platform"): the walk's box sat on the GROUND
+        // under (x, z), 21 m below the deck, so the trunks and boughs of the trees round the tower's foot were walls up on
+        // its balcony
+        // ...AND UP THERE ONLY A TRUNK IS A WALL, as in the air (user 2026-10-30: "Im also getting stuck walking around
+        // the balcony of the cabin"): the pines round the tower's foot reach its deck with their boughs, and a bough is wood
+        // -- solidBoxWood stopped the body on every one poking through the rail. A trunk still stops you at the bark
+        const bool raised = !atBody && pos.y > feet + 1.0f;
+        if (raised) feet = pos.y;
         const float tall = bodyH > 0.0f ? bodyH : eyeHeight();
         for (int i = 0; i < w.solidCount; ++i) {
             const Solid &s = w.solids[i];
@@ -1400,7 +1409,7 @@ class Player {
             // still meets a log. And ANY voxel counted, needles and leaves too;
             // foliage is pushed through now (solidBoxWood) and only wood stops you.
             if (s.vol) {
-                if (atBody ? solidBoxTrunk(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M,
+                if (atBody || raised ? solidBoxTrunk(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M,
                                            w.foliage, kAirTrunkFrac)
                            : solidBoxWood(s, x, feet + minf(stepUp, 0.6f * tall), z, feet + tall, halfWidth,
                                           VOXEL_M, w.foliage))
@@ -1409,7 +1418,7 @@ class Player {
             }
             // No voxels: the ellipse has no height, so in the air it at least
             // ends at the model's top rather than at the sky.
-            if (atBody && pos.y > s.top) continue;
+            if (pos.y > s.top) continue;   // (on foot too: a body over a trunk's top is not walled by it -- see feet above)
             // ...nor UNDER its base (user 2026-10-28, "random hitboxes" in the caves): a tree on the hill over a cave
             // passage was a wall down there too, the ellipse reaching below its roots to any depth
             if (pos.y + kBodyHeightM < s.baseY - 0.5f) continue;

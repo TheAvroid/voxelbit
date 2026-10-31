@@ -56,6 +56,8 @@ target_sources(v1 PRIVATE
     src/platform/app_tests_terrain.cpp
     src/platform/app_window.cpp
     src/player/app_actions.cpp
+    src/player/app_bot.cpp
+    src/player/botbrain.cpp
     src/ui/app_cinema.cpp
     src/ui/app_console.cpp
     src/ui/app_gui.cpp
@@ -145,6 +147,8 @@ target_sources(v1 PRIVATE
     src/platform/app_tests_terrain.inl
     src/platform/app_window.inl
     src/player/app_actions.inl
+    src/player/app_bot.inl
+    src/player/botbrain.h
     src/ui/app_console.inl
     src/ui/app_gui.inl
     src/ui/app_hud.inl
@@ -674,6 +678,29 @@ target_source_group(v1 "v1")
 add_dependencies(v1 FalcorPython)
 
 # ---------------------------------------------------------------------------
+# THE BOT'S LANGUAGE MODEL (user 2026-10-30: "can you put an open an llm inside the bot") -- llama.cpp (MIT), built
+# on its own into external/llama.cpp/build-v1 as DLLs (CPU, AVX2, no OpenMP). Absent, the game builds and the bot has
+# no words (src/player/botbrain.h). Present, its DLLs are DELAY-LOADED: a game without them beside it still starts.
+# The model itself (Qwen2.5-1.5B-Instruct, Apache 2.0) is engine/assets/llm/*.gguf, not part of any build.
+set(V2_LLAMA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/llama.cpp)
+set(V2_LLAMA_OUT ${V2_LLAMA_DIR}/build-v1)
+if(EXISTS ${V2_LLAMA_OUT}/bin/llama.dll AND EXISTS ${V2_LLAMA_OUT}/src/llama.lib)
+    message(STATUS "v1: llama.cpp found -- the bot can talk")
+    target_compile_definitions(v1 PRIVATE V2_HAS_LLAMA=1)
+    target_include_directories(v1 PRIVATE ${V2_LLAMA_DIR}/include ${V2_LLAMA_DIR}/ggml/include)
+    target_link_libraries(v1 PRIVATE ${V2_LLAMA_OUT}/src/llama.lib delayimp.lib)
+    target_link_options(v1 PRIVATE /DELAYLOAD:llama.dll)
+    file(GLOB V2_LLAMA_DLLS "${V2_LLAMA_OUT}/bin/*.dll")
+    foreach(dll ${V2_LLAMA_DLLS})
+        add_custom_command(TARGET v1 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${dll} $<TARGET_FILE_DIR:v1>
+            VERBATIM)
+    endforeach()
+else()
+    message(STATUS "v1: no llama.cpp build at ${V2_LLAMA_OUT} -- the bot has no words")
+endif()
+
+# ---------------------------------------------------------------------------
 # DLSS Ray Reconstruction
 #
 # NOT the DLSS Falcor bundles. The packman package Falcor builds against ships
@@ -706,15 +733,24 @@ if(EXISTS ${V2_DLSS_DIR}/include/nvsdk_ngx_helpers_dlssd.h AND V2_DLSS_LIB)
     # nvngx_dlssd.dll is the model itself, 40 MB of it, and NGX loads it by name
     # from the search path the engine hands over -- which is the exe's own
     # folder. It is not a link-time dependency; it just has to be there.
-    foreach(reldir rel dev)
-        if(EXISTS ${V2_DLSS_DIR}/lib/Windows_x86_64/${reldir}/nvngx_dlssd.dll)
-            add_custom_command(TARGET v1 POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                        ${V2_DLSS_DIR}/lib/Windows_x86_64/${reldir}/nvngx_dlssd.dll
-                        $<TARGET_FILE_DIR:v1>/nvngx_dlssd.dll
-                VERBATIM)
-            break()
-        endif()
+    #
+    # ...AND nvngx_dlssg.dll, FRAME GENERATION'S MODEL, FROM HERE TOO (user 2026-10-30, "when i choose 4x or 6x frame
+    # gen the screen flickers black"): Streamline 2.12 carries 310.7.0, which the MFG Unlock addon (ReShade, this PC
+    # only -- tools/package.py never ships it) cannot open past 2x on an RTX 40: its "architecture gate refused" and
+    # every generated frame past the first came out black. This SDK's 310.9.1 is one the addon validates, and it is
+    # the same release as the Ray Reconstruction model beside it.
+    foreach(ngx nvngx_dlssd nvngx_dlssg)
+        foreach(reldir rel dev)
+            if(EXISTS ${V2_DLSS_DIR}/lib/Windows_x86_64/${reldir}/${ngx}.dll)
+                add_custom_command(TARGET v1 POST_BUILD
+                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                            ${V2_DLSS_DIR}/lib/Windows_x86_64/${reldir}/${ngx}.dll
+                            $<TARGET_FILE_DIR:v1>/${ngx}.dll
+                    VERBATIM)
+                set(V2_DLSS_HAS_${ngx} ON)
+                break()
+            endif()
+        endforeach()
     endforeach()
 else()
     message(STATUS "v1: no DLSS SDK at ${V2_DLSS_DIR} -- building without Ray Reconstruction")
@@ -827,7 +863,8 @@ if(EXISTS "${V2_STREAMLINE_DIR}/include/sl.h" AND
     # Reconstruction runs through NGX directly (dlss.h), so the SDK's model is
     # the one the engine was built against -- and this copy runs SECOND, so
     # Streamline's older one used to overwrite it silently. 2026-10-08: SDK
-    # 310.9.1 (RR preset F) under Streamline 2.12's 310.7.
+    # 310.9.1 (RR preset F) under Streamline 2.12's 310.7. nvngx_dlssg the same,
+    # since 2026-10-30 (see the DLSS SDK block above).
     #
     # NvLowLatencyVk IS REFLEX ON VULKAN (2026-10-17, frame generation under Proton): sl.common loads it
     # from the plugin folder -- this one, never System32 -- and without it every Reflex call on --vulkan
@@ -835,6 +872,9 @@ if(EXISTS "${V2_STREAMLINE_DIR}/include/sl.h" AND
     foreach(sldll sl.interposer sl.common sl.dlss sl.dlss_d sl.dlss_g sl.reflex sl.pcl NvLowLatencyVk
                   nvngx_dlss nvngx_dlssd nvngx_dlssg)
         if(sldll STREQUAL "nvngx_dlssd" AND V2_DLSS_LIB)
+            continue()
+        endif()
+        if(sldll STREQUAL "nvngx_dlssg" AND V2_DLSS_HAS_nvngx_dlssg)
             continue()
         endif()
         if(EXISTS "${V2_STREAMLINE_DIR}/bin/x64/${sldll}.dll")

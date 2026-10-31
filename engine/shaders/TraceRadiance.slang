@@ -53,6 +53,18 @@ uint treeSnowMoment(int x, int z, uint row)
     const uint arrive = ((h & 0xFFFFu) * 7u) / 10u;
     return 3u * arrive + row * (65536u - arrive);
 }
+// A TREE PAST THE MODELS' FADE (treeEdgeIn, TraceGround -- user 2026-10-30: "the outter most tree ring is still loading in
+// instantly"): how far the ray jumps on past it, 0 when it stands. By the instance's own corner, hashed in WORLD metres,
+// so a tree keeps its answer when its region fills again. A jump, not the next face: a ray through the fade band at 4 km
+// crossed a hidden tree a face at a time and ran out of steps; 6 m there is under a pixel
+float treeFarSkipM(uint instId, float3x4 o2w)
+{
+    const V6Instance inst = gInstances[instId];
+    if (inst.kind != KIND_TREE || (inst.treeFlags & 8u) != 0u) return 0.0f;
+    const float2 at = float2(o2w[0][3], o2w[2][3]);
+    const float f = treeEdgeIn(length(at - gClip4.yz));
+    return f < 1.0f && hash01(int2(floor((at + gClip10.xy) / 0.5f)), 0x7EEu) >= f ? 6.0f : 0.0f;
+}
 bool treeSnowHidden(uint instId, uint prim, float3 objO, float3 objD, float t, float3x4 o2w)
 {
     const float cover = gParams.snowOffset.w;
@@ -161,11 +173,13 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // (24: a ray across a deep hidden drift crosses a face at each voxel -- 8 ran out and stopped on one, seen from inside)
     for (int sk = 0; sk < 24 && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT; ++sk)
     {
-        if (!treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
+        const float farSkip = treeFarSkipM(q.CommittedInstanceID(), q.CommittedObjectToWorld3x4());
+        if (farSkip == 0.0f &&
+            !treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
                             q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
             break;
         RayDesc past = ray;
-        past.TMin = q.CommittedRayT() + 1e-4f;
+        past.TMin = q.CommittedRayT() + max(1e-4f, farSkip);
         if (past.TMin >= past.TMax) break;
         q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, past);
         q.Proceed();
@@ -865,7 +879,8 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
                          ray);
         q.Proceed();
         if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-        if (!treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
+        if (treeFarSkipM(q.CommittedInstanceID(), q.CommittedObjectToWorld3x4()) == 0.0f &&
+            !treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
                             q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
             return true;
         // ...A TREE'S SNOW NOT YET COME (treeSnowHidden) casts nothing: the nearest hits instead, in order, past it
@@ -876,10 +891,12 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
             qn.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, sr);
             qn.Proceed();
             if (qn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-            if (!treeSnowHidden(qn.CommittedInstanceID(), qn.CommittedPrimitiveIndex(), qn.CommittedObjectRayOrigin(),
+            const float farSkip = treeFarSkipM(qn.CommittedInstanceID(), qn.CommittedObjectToWorld3x4());
+            if (farSkip == 0.0f &&
+                !treeSnowHidden(qn.CommittedInstanceID(), qn.CommittedPrimitiveIndex(), qn.CommittedObjectRayOrigin(),
                                 qn.CommittedObjectRayDirection(), qn.CommittedRayT(), qn.CommittedObjectToWorld3x4()))
                 return true;
-            sr.TMin = qn.CommittedRayT() + 1e-4f;
+            sr.TMin = qn.CommittedRayT() + max(1e-4f, farSkip);
             if (sr.TMin >= sr.TMax) return false;
         }
         // RUN OUT INSIDE SNOW NOT YET COME: LIT, not shadowed (user 2026-10-19: "the shadows are very black" -- a sun ray

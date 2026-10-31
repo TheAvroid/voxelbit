@@ -610,6 +610,24 @@ bool gTexDug(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 28) & 1
 bool gTexNoSnow(uint v) { return !gTexWet(v) && !gTexCanopyCol(v) && ((v >> 25) & 1u) == 0u && ((v >> 27) & 1u) != 0u; }
 // a MIP block's far-forest class: 0 none, 1 / 2 / 3 a canopy to 21 / 42 / 63 m (ClipGround::mipOfTexel)
 uint gMipCanopyCls(uint v) { return ((v >> 30) & 2u) | ((v >> 15) & 1u); }
+// THE MODELS' EDGE, A FADE NOT A LINE (user 2026-10-30: "the outter most tree ring is still loading in instantly. keep
+// trying to make it smoother"): over the last kTreeFadeM of the trees' radius each tree stands only while a hash of its
+// own place is under how far in it is (treeFarHidden, TraceRadiance), and the far forest's columns over a region whose
+// models ARE in stand where the trees thin -- the other side of the same ramp. A 256 m region filling or letting go at the
+// edge is then never seen: its trees there are hidden anyway, and they come in one at a time as you near them
+static const float kTreeFadeM = 600.0f;
+float treeEdgeIn(float d)   // 1 well inside, 0 at the radius (0 when there is no radius)
+{
+    const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+    return R > 0.0f ? saturate((R - d) / kTreeFadeM) : 1.0f;
+}
+float hash01(int2 c, uint salt)
+{
+    uint h = uint(c.x) * 374761393u + uint(c.y) * 668265263u + salt;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    h ^= h >> 16;
+    return float(h & 1023u) * (1.0f / 1023.0f);
+}
 uint gTexCanopyUp(uint v, float2 pl)
 {
     const float R = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
@@ -623,7 +641,13 @@ uint gTexCanopyUp(uint v, float2 pl)
         if (gClip16.z > 0.0f)
         {
             const int2 q = int2(wr - gClip16.xy);
-            if (all(q >= 0) && all(q < int2(int(gClip16.z))) && gTreeFilled.Load(int3(q, 0)) != 0u) return 0u;
+            if (all(q >= 0) && all(q < int2(int(gClip16.z))) && gTreeFilled.Load(int3(q, 0)) != 0u)
+            {
+                // (the models are in: no column -- but at the models' edge, where the trees thin (treeEdgeIn), the
+                //  columns stand by the same ramp's other side)
+                const float f = treeEdgeIn(length(pl - gClip4.yz));
+                if (f >= 1.0f || hash01(int2(floor((pl + gClip10.xy) / 1.6f)), 0x51EDu) < f) return 0u;
+            }
         }
         else if (dot(mid, mid) <= R * R) return 0u;
         // ...AND NO FARTHER THAN gClip10.w TIMES THAT (user 2026-10-30: "double the tree render distance again. but

@@ -4583,19 +4583,23 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
     grassClock_ = std::fmod(grassClock_ + dt, 600.0f);
     const double ewx = ground.originX + double(eye.x), ewz = ground.originZ + double(eye.z);
     (void)prevailing;   // the wind is windTick's now -- one wind for every plant
-    // -- THE DISC, re-picked when the eye has moved kGrassRecentreM (at most 4 a second)
+    // -- THE DISC, re-picked when the eye has moved kGrassRecentreM -- or LEVEL 0 HAS TAKEN NEW COLUMNS since the last pick
+    //    (ClipGround::level0Gen: a strip that streamed in after a pick, the grass switched on) -- at most 4 a second
     static const float kR = std::getenv("V2_GRASS_R") ? std::clamp(float(std::atof(std::getenv("V2_GRASS_R"))), 4.0f, kGrassR) : kGrassR;
     const double mx = ewx - grassCx_, mz = ewz - grassCz_;
     if (!grassLive_ ||
-        ((mx * mx + mz * mz > kGrassRecentreM * kGrassRecentreM || grassHoles_ || grassClock_ < grassRepickUntil_) &&
+        ((mx * mx + mz * mz > kGrassRecentreM * kGrassRecentreM || grassHoles_ || grassClock_ < grassRepickUntil_ ||
+          ground.level0Gen != grassL0Gen_) &&
          grassClock_ - grassPickT_ > 0.25f) ||
         grassClock_ < grassPickT_) {
         grassPickT_ = grassClock_;
         grassHoles_ = false;
+        grassL0Gen_ = ground.level0Gen;
         const double c0 = double(ClipGround::kCell0);
         const int64_t ci0 = int64_t(std::floor((ewx - kR) / c0)), ci1 = int64_t(std::floor((ewx + kR) / c0));
         const int64_t cj0 = int64_t(std::floor((ewz - kR) / c0)), cj1 = int64_t(std::floor((ewz + kR) / c0));
         struct Cand { float d2; int64_t ci, cj; uint32_t v; };
+        long why[4] = {0, 0, 0, 0}, lenHist[8] = {0, 0, 0, 0, 0, 0, 0, 0};   // (V2_GRASS_WHY, below)
         std::vector<Cand> cand;
         cand.reserve(size_t(kGrassSlots) * 2);
         // NONE UNDER A BOULDER (user 2026-10-21: "THE GRASS Strands is rendering through the rock. prevent that from
@@ -4611,11 +4615,14 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
                 const float d2 = float(dx * dx + dz * dz);
                 if (d2 >= kR * kR) continue;
                 uint32_t v = 0;
+                ++why[0];
                 if (!ground.texel0(ci, cj, &v)) {   // level 0 not here yet (a teleport): pick again
                     grassHoles_ = true;
+                    ++why[1];
                     continue;
                 }
-                if (ClipGround::texelWet(v)) continue;
+                if (ClipGround::texelWet(v)) { ++why[2]; continue; }
+                ++lenHist[ClipGround::texelStrand(v) & 7u];
                 if (!grassGone_.empty() && grassGone_.count((uint64_t(uint32_t(int32_t(ci))) << 32) | uint64_t(uint32_t(int32_t(cj)))))
                     continue;   // turned by the hoe (grassCut)
                 if (!grassDug_.empty()) {   // just dug (grassDug): out while level 0 still shows the old top
@@ -4638,10 +4645,18 @@ Falcor::float4 TreeStream::grassUpdate(ClipGround &ground, const Vec3 &eye, Worl
                     const double cwx = (double(ci) + 0.5) * c0, cwz = (double(cj) + 0.5) * c0;
                     const int64_t ck = cellKey(int(std::floor(cwx / 4.0)), int(std::floor(cwz / 4.0)));
                     if (ck != rockCell) rockCell = ck, rockHere = rn->grid.count(ck) != 0;
-                    if (rockHere && rockTopVox(cwx, cwz) != INT_MIN) continue;
+                    if (rockHere && rockTopVox(cwx, cwz) != INT_MIN) { ++why[3]; continue; }
                 }
                 cand.push_back({d2, ci, cj, v});
             }
+        // V2_GRASS_WHY=1 (a TEST knob, 2026-10-30, user: "the grass strands are not loading in properly over the grass
+        // terrain"): each pick, why the disc's columns did or did not take a blade
+        static const bool kWhy = std::getenv("V2_GRASS_WHY") != nullptr;
+        if (kWhy)
+            std::printf("grass why: %ld in the disc, %ld no level 0, %ld wet, %ld under a boulder, strand lengths 0..7: %ld %ld %ld %ld "
+                        "%ld %ld %ld %ld -> %zu blades\n", why[0], why[1], why[2], why[3], lenHist[0], lenHist[1], lenHist[2],
+                        lenHist[3], lenHist[4], lenHist[5], lenHist[6], lenHist[7], cand.size()),
+                std::fflush(stdout);
         // nearest first, if the pool cannot hold them all -- the disc then ends where it fills
         float rDisc = kR;
         if (int(cand.size()) > kGrassSlots) {
@@ -5389,7 +5404,16 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         const float dx = float(ground.originX - placedOX_), dz = float(ground.originZ - placedOZ_);
         // ...THE HIDDEN ONES TOO: a tree coming down hides its slot (setTreeModel -2) until its stump's mesh lands IN THAT
         // SLOT'S PLACE -- left behind by a re-base, the stump stood where the old origin put it. And a sapling's tree.
-        for (World::TreeSlot &t : slots_) t.x -= dx, t.z -= dz;
+        {   // (on every core: 5.1 M slots with the trees twice as far -- user 2026-10-30, the flight's re-base hitches)
+            const size_t n = slots_.size();
+            const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+            std::vector<std::thread> ts;
+            for (unsigned k = 0; k < nt; ++k)
+                ts.emplace_back([&, k] {
+                    for (size_t i = n * k / nt; i < n * (k + 1) / nt; ++i) slots_[i].x -= dx, slots_[i].z -= dz;
+                });
+            for (auto &t : ts) t.join();
+        }
         for (Worked &w : worked_)
             if (w.plantS >= 0.0) w.was.x -= dx, w.was.z -= dz;
         placedOX_ = ground.originX, placedOZ_ = ground.originZ;

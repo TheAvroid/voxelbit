@@ -20,6 +20,12 @@ static int gShaftModel[kArrowSlots] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -
 static int gShaftBox[kArrowSlots][3] = {};
 static int gSpearsGot = 0;   // spears that reached the hand since takeSpearsGot last asked
 static bool gShaftSlid[kArrowSlots] = {};   // the shaft has slid in once already (see the footing check in update)
+// A NEW TENANT IN THE SLOT (user 2026-10-30: "sometimes in game, my arrows stop working and start losing control. they
+// just get stuck"): twelve slots, and past twelve shafts out a shot takes the oldest LANDED one's -- which was drawn
+// last frame, so World::place measured the new shaft's first motion from where the old one stood, tens of metres off,
+// and Ray Reconstruction and frame generation smeared it from there. Set by launch and shiftOrigin, published without
+// a motion (setArrowInstance fresh) and cleared, so its flight's vectors start from its own first frame
+static bool gShaftFresh[kArrowSlots] = {};
 // A SPEAR GOES IN BY ITS TIP, NOT ITS MIDDLE (user 2026-10-25: "too much of the spear gets eaten by the ground when thrown
 // into it. just have the tip of the stone spear hit the ground. dont let half the spear get absorbed by terrain"): its
 // shaft's point (pos) is the stone head's tip, the model drawn behind it with kSpearTipInVox of the head past it -- it
@@ -65,6 +71,7 @@ void Arrows::launch(const Vec3 &from, const Vec3 &vel, int shots) {
     gArrowShots[slot] = shots;
     gShaftModel[slot] = -1;
     gShaftSlid[slot] = false;
+    gShaftFresh[slot] = true;
     a = Shaft{};
     a.pos = from;
     a.vel = vel;
@@ -81,6 +88,18 @@ void Arrows::launch(const Vec3 &from, const Vec3 &vel, int shots) {
     // first step that finds open air is what arms the impact test -- a
     // shot into thin air arms it immediately and loses nothing.
     a.free_ = false;
+}
+
+// THE LOCAL FRAME RE-BASED (ForestApp::tickClip): every shaft moves back with the player, the ground and the camera --
+// it was left at its old local metres, 4 km off, the one in flight landing nowhere you could see
+void Arrows::shiftOrigin(float dx, float dz) {
+    for (int i = 0; i < kArrowSlots; ++i) {
+        Shaft &a = shafts_[size_t(i)];
+        if (!a.live && !a.stuck) continue;
+        a.pos.x -= dx, a.pos.z -= dz;
+        a.from.x -= dx, a.from.z -= dz;
+        gShaftFresh[i] = true;
+    }
 }
 
 void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
@@ -444,7 +463,8 @@ void Arrows::publish(World &world) const {
             const int *b = gShaftBox[i];
             const Vec3 corner = a.pos - (rr * (0.5f * float(b[0]) * s) + f * ((float(b[1]) - kSpearTipInVox) * s) +
                                          zz * (0.5f * float(b[2]) * s));   // (the head's tip kSpearTipInVox past pos)
-            world.setArrowInstance(i, gShaftModel[i], m, corner.x, corner.y, corner.z, true);
+            world.setArrowInstance(i, gShaftModel[i], m, corner.x, corner.y, corner.z, true, gShaftFresh[i]);
+            gShaftFresh[i] = false;
             continue;
         }
         // THE SHAFT RUNS DOWN THE MODEL'S LOCAL Z, POINT AT THE LOW END.
@@ -492,7 +512,8 @@ void Arrows::publish(World &world) const {
         // the transform this hands it and the one it handed last frame,
         // which is why a shaft can no longer be launched across the screen
         // with a motion vector of zero -- see the note over place().
-        world.setArrowInstance(i, model_, m, corner.x, corner.y, corner.z, true);
+        world.setArrowInstance(i, model_, m, corner.x, corner.y, corner.z, true, gShaftFresh[i]);
+        gShaftFresh[i] = false;
     }
 }
 

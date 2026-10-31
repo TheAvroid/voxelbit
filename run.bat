@@ -59,7 +59,7 @@ REM 10-27's run.bat had it; was Desolation's des10 (--map-url http://127.0.0.1:8
 REM Trinity Lake's tri20 and the Weminuche's wem20 before it)
 REM (...THE LAKE MADE LAND, user 2026-10-30: "can you fill in lake tahoe with natural land and trees, shrub, rock, etc?" --
 REM tahoe80N (10-30: mountains on it, no desert or road donors, slopes held to 35 deg, openings planted), tools/tahoe_fill_lake.py --dst tahoe80N; the lake's own map, tahoe80, is untouched beside it)
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80N.vbdem --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80Q.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too

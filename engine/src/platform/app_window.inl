@@ -870,6 +870,7 @@
     FrameLows lows_;
     float low1_ = 0.0f, low01_ = 0.0f;
     float vramUse_ = -1.0f, vramBudget_ = -1.0f;
+    float latencyMs_ = -1.0f;   // Reflex's frame latency under the frame rate (Streamline::latencyMs), < 0 none
     // What DLSS-G has actually put on screen. Counted rather than inferred --
     // see the note where they are accumulated.
     uint64_t generatedTotal_ = 0;
@@ -1022,8 +1023,38 @@
     // terrain rip took World::structures_ and the chunk decor it was placed into, so the cottage is a flyer model
     // now -- drawn a slot each (kHouseSlot0, tickHouses), its own voxels the walk's building collider (houseSolids).
     // buildCorner_ is where the hologram's (0,0,0) voxel corner stands this frame, which is what Enter puts down.
-    struct House { double wx = 0.0, wz = 0.0; float baseY = 0.0f; };   // that corner: world x / z, local y
+    // ...AND ITS OWN VOXELS ONCE A TOOL HAS BEEN AT IT (user 2026-10-30: "let the player damage the cabin with the axe.
+    // the axe should take chunks out just like trees"): the shared model's voxels as material ids on its table (AIR
+    // where a bite went), each column's top, and the mesh made of them (a clone of houseModel_, -1 until the first
+    // lands) -- drawn, walked and struck in place of the shared model's (houseCarve, tickHouses, houseSolids)
+    struct HouseHurt {
+        std::vector<uint8_t> ids;
+        std::vector<int16_t> colTop;
+        int model = -1;
+        std::future<VoxMesh> meshF;
+        bool again = false;
+    };
+    struct House {
+        double wx = 0.0, wz = 0.0;   // that corner: world x / z, local y
+        float baseY = 0.0f;
+        std::shared_ptr<HouseHurt> hurt;   // null: untouched
+    };
     std::vector<House> houses_;
+    std::vector<std::shared_ptr<HouseHurt>> housesGone_;   // a removed house's voxels, kept: a chip may still stand on them
+    // THE SWING'S HOUSE (houseSwing): the struck voxel of which house, as caveHit_ is the cave's
+    struct HouseHit {
+        bool on = false;
+        int house = -1, x = 0, y = 0, z = 0;
+        Vec3 point{0.0f, 0.0f, 0.0f};
+    };
+    HouseHit houseHit_;
+    void houseSwing(Swing *s);
+    bool houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, float *yaw);
+    int houseSaw(int y0, int y1);   // /housesaw: a test cut through every voxel of a run of rows
+    bool houseCollapse(House &h);   // what a bite cut off from the ground comes away as a body (app_actions.cpp)
+    void houseSolid(const House &h, Solid *s) const;
+    const uint8_t *houseVol(const House &h) const;   // h's voxels, nonzero solid (its own once hurt)
+    bool pumpHouseMeshes();   // true: a mesh was swapped in
     // ...KEPT BETWEEN LAUNCHES (user 2026-10-30: "can you rememeber the location of the building when I leave the game"):
     // %LOCALAPPDATA%\voxelbit-houses-dev.txt, a line a house -- its place, world x / z, local y -- written on every
     // place and undo, read once the cabin is in (loadBuildHouse); other places' lines kept
