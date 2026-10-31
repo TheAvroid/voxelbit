@@ -1299,8 +1299,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // All three answer false unless their own thing is under the
             // crosshair, and a fruit, a patch of turned earth and a drawn
             // bow are three different things.
-            else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire())   // (a campfire in hand: set it down; a steak
-                                                                                  //  on a campfire: laid on it -- ui/app_room.cpp)
+            else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
+                                                                                  //  down; a steak on a campfire: laid on it; a
+                                                                                  //  torch: one set down -- ui/app_room.cpp)
                 plantSeed();
         } else if (e.type == MouseEvent::Type::ButtonUp && holdLook_) {
             holdLook_ = false;

@@ -2614,6 +2614,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // ...AND THE EMBERS JOIN THEM. See publishSparkLights.
         publishSparkLights();
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
+        publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
         // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }

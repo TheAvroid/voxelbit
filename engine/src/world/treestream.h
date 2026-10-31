@@ -1113,7 +1113,9 @@ private:
     void toRecs(int which, const std::vector<float> &rec, double offX, double offZ, uint32_t salt, std::vector<Rec> *out) const;
     int allocBlock(Layer &L, int n);
     void freeBlock(Layer &L, int start, int n);
-    void fill(ClipGround &ground, int layer, int64_t k, const Active &a);
+    // (trunkOut: the trunks' grid cells handed back, not put in trunkGrid_ -- update's parallel fills merge them in order)
+    void fill(ClipGround &ground, int layer, int64_t k, const Active &a, std::vector<std::pair<int64_t, int>> *trunkOut = nullptr);
+    bool fillsAlone(int layer, int64_t k) const;   // no worked or saved tree in it: its fill touches only its own slots
 };
 
 // THE WOOD'S SNOW ON A MODEL OF SOMEONE ELSE'S (user 2026-10-21: "let snow land and accumulate on the blue cottage just

@@ -188,8 +188,18 @@ void ForestApp::drainVitals() {
         // ...AND WHERE YOU WILL GET UP: a new random spot round the start (the standing rule, as refreshWorld's), picked
         // now so it can be loaded while the curtain is down (see respawnPicked_)
         respawnPicked_ = respawnMoved_ = false;
+        respawnHasY_ = false;
         respawnSettled_ = 0;
-        if (clip_.ok && !world_.levelOn() && pickFirstSpawn()) {
+        // ...THE CABIN FIRST, as /home has it (user 2026-10-31: "when the player dies have them spawn in the cabin at
+        // /home"): the newest one placed, on its floor, looking out of its window
+        Vec3 cf;
+        float cyaw = 0.0f;
+        if (clip_.ok && !world_.levelOn() && !houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
+            respawnPicked_ = respawnHasY_ = true;
+            respawnWX_ = clip_.originX + double(cf.x), respawnWZ_ = clip_.originZ + double(cf.z);
+            respawnY_ = cf.y;
+            respawnYaw_ = cyaw;
+        } else if (clip_.ok && !world_.levelOn() && pickFirstSpawn()) {
             respawnPicked_ = true;
             respawnWX_ = clip_.originX + double(opt_.camX), respawnWZ_ = clip_.originZ + double(opt_.camZ);
             respawnYaw_ = opt_.yaw;
@@ -201,7 +211,7 @@ void ForestApp::drainVitals() {
     if (deathAtMs_ >= 0.0 && respawnPicked_ && !respawnMoved_ && simMs_ - deathAtMs_ >= kGameOverHoldMs) {
         respawnMoved_ = true;
         const float lx = float(respawnWX_ - clip_.originX), lz = float(respawnWZ_ - clip_.originZ);
-        const float gy = clip_.topAt(lx, lz);
+        const float gy = respawnHasY_ ? respawnY_ - 0.5f : clip_.topAt(lx, lz);
         player_.pos = Vec3(lx, gy > -1e29f ? gy + 0.5f : player_.pos.y, lz);
         player_.vy = 0.0f;
         pos_ = player_.eyePosition();
@@ -227,14 +237,19 @@ void ForestApp::drainVitals() {
         player_.dead = false;
         if (respawnPicked_) {   // where it was loaded (see respawnPicked_)
             player_.fly = false;
-            player_.placeOnGround(walkWorld(), float(respawnWX_ - clip_.originX), float(respawnWZ_ - clip_.originZ));
+            if (respawnHasY_) {   // on the cabin's floor, as /home puts you (placeOnGround would find the ground under it)
+                player_.pos = Vec3(float(respawnWX_ - clip_.originX), respawnY_ + 0.02f, float(respawnWZ_ - clip_.originZ));
+                player_.vy = 0.0f, player_.onGround = true;
+            } else {
+                player_.placeOnGround(walkWorld(), float(respawnWX_ - clip_.originX), float(respawnWZ_ - clip_.originZ));
+            }
             yaw_ = respawnYaw_, pitch_ = 0.0f;
             if (physics_.available()) rebuildGroundPatch();
             tracer_.resetHistory();
         } else {
             player_.placeOnGround(walkWorld(), vitHome_.x, vitHome_.z);
         }
-        respawnPicked_ = respawnMoved_ = false;
+        respawnPicked_ = respawnMoved_ = respawnHasY_ = false;
         pos_ = player_.eyePosition();
         vitals_.reset(player_.pos);
         vitLastHp_ = kVitHpMax;
@@ -2577,6 +2592,38 @@ void ForestApp::houseSolids(std::vector<Solid> *out, float reachM) {
         houseSolid(h, &s);
         out->push_back(s);
     }
+}
+
+// A PLACED [B] HOUSE UNDER THE FEET (user 2026-10-30: "play wooden footsteps when walking in the cabin and on the stairs"):
+// its own voxels a step under the feet, within a voxel round them -- the floor, a stair, the deck.
+// OFF THE GROUND, A WIDER LOOK (user 2026-10-30: "sometimes there are dirt sounds when walking on the stairs"): mid-stride on
+// a flight the feet ride up to a riser over the tread, or over the gap between two treads, and the tight look found nothing
+// and fell through to the dirt -- so with the feet clear of the terrain, any of its voxels 0.8 m under them and two round
+// them is the wood; only on the ground is it the ground's
+bool ForestApp::houseUnderfoot(const Vec3 &at) const {
+    if (houseModel_ < 0 || houses_.empty()) return false;
+    const size_t plane = size_t(houseSx_) * size_t(houseSz_);
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const bool offGround = !clip_.ok || at.y > clip_.topAt(at.x, at.z) + 0.3f;
+    const int down = offGround ? 8 : 1, side = offGround ? 2 : 1;
+    for (const House &h : houses_) {
+        const uint8_t *hv = houseVol(h);
+        if (!hv) continue;
+        const int lx = int(std::floor((double(at.x) + ox - h.wx) / double(VOXEL_M)));
+        const int lz = int(std::floor((double(at.z) + oz - h.wz) / double(VOXEL_M)));
+        const int ly = int(std::lround((at.y - h.baseY) / VOXEL_M)) - 1;   // the voxel under the feet
+        if (lx < -side || lz < -side || lx >= houseSx_ + side || lz >= houseSz_ + side || ly < 0 || ly - down >= houseSy_)
+            continue;
+        for (int y = ly - down; y <= ly; ++y)
+            for (int c = -side; c <= side; ++c)
+                for (int r = -side; r <= side; ++r) {
+                    const int x = lx + r, z = lz + c;
+                    if (x >= 0 && z >= 0 && y >= 0 && x < houseSx_ && z < houseSz_ && y < houseSy_ &&
+                        hv[size_t(x) + size_t(z) * size_t(houseSx_) + size_t(y) * plane] != 0)
+                        return true;
+                }
+    }
+    return false;
 }
 
 // -- A TOOL AT THE CABIN (user 2026-10-30: "let the player damage the cabin with the axe. the axe should take chunks out

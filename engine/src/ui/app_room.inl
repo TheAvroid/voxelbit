@@ -598,6 +598,19 @@
     double torchClockMs_ = 0.0;
     bool torchWasOn_ = false;
     static constexpr double kTorchFrameMs = 1000.0 / 24.0;   // the flame's five frames at 24 a second (user 2026-10-13; was 8)
+    // PLACED TORCHES (user 2026-10-30: "let me place the torch down by pressing right click on the terrain/environment. let
+    // the player put it anywhere"): right click with the torch in hand sets one where the crosshair meets anything in reach
+    // -- the ground, a rock, a log, the cabin, a cave -- standing up on a floor, leaned out from a wall with its foot in it.
+    // The hand keeps its torch (the inventory has no other); the oldest goes out past kTorchSlots. WORLD metres, this
+    // session only. `up`: the stick's axis, unit.
+    struct PlacedTorch { double wx = 0.0, wz = 0.0; float y = 0.0f; Vec3 up{0.0f, 1.0f, 0.0f}; };
+    std::vector<PlacedTorch> torches_;
+    std::vector<int> torchPropModels_;   // the torch's frames again as flyer models (props, not the hand's held models)
+    int torchPropSx_ = 0, torchPropSy_ = 0, torchPropSz_ = 0, torchShown_ = 0, torchPropFrame_ = -1;
+    static constexpr float kTorchLightGain = 0.5f;   // (the carried campfire's: a torch, not a fire)
+    bool placeTorch();
+    void tickPlacedTorches();
+    void publishPlacedTorchLights();
     void loadTorch();
     void tickTorch(const V6Camera &cam, float dt);
     // -- THE FISHING ROD AND ITS LINE (user 2026-10-24: "retrieve fishing_rod.vox ... put it in the players hand. I want

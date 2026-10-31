@@ -44,7 +44,7 @@ REM --map-url: its small files cached once, its ground a tile at a time. --clip-
 netstat -an | findstr /r /c:"127.0.0.1:8765 .*LISTENING" >nul || start "" /b "C:\Users\mrwbh\AppData\Local\Programs\Python\Python313\pythonw.exe" "%ENGINE%\tools\mapserve.py" serve --port 8765
 REM THE GRAND CANYON, STREAMED from mapserve (maps\gca10) as Desolation's des10 was; --forest-spawn = its home on
 REM the first launch, then where you left it
-set "WORLD=--map-url http://127.0.0.1:8765/maps/gca10/ --no-dome --forest-spawn"
+set "WORLD=--map-url http://127.0.0.1:8765/maps/gca20/ --no-dome --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too

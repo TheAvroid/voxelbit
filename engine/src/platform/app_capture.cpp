@@ -426,7 +426,10 @@ bool ForestApp::processInput(float dt) {
     WalkWorld lifeW = walkWorldWithLife();
     // ON THE DECK THE DECK IS THE FLOOR (clampToStage): the Tahoe ground under its x/z can stand above it
     if (world_.staged()) lifeW.terrain = nullptr, lifeW.edits = nullptr;
-    player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : jump,
+    // V2_JUMP_LOOPS=1: a TEST knob -- and jump at every landing (the cabin's eave and walls, user 2026-10-30: "I keep getting
+    // stuck in the corner of the cabin on the balcony")
+    static const bool kJumpLoops = std::getenv("V2_JUMP_LOOPS") != nullptr;
+    player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : (jump || (kJumpLoops && player_.onGround)),
                    dead ? false : down, dead ? false : crouch, dt);
     { const auto tq0_ = std::chrono::steady_clock::now(); pushOutOfLife(lifeW); slowCall("pushOutOfLife(life", tq0_); }
     {   // V2_PLAYER_TRACE=1: a MEASURING switch -- each frame the body's height, its rise, its footing and bounces, the
@@ -610,6 +613,7 @@ bool ForestApp::processInput(float dt) {
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
+    tickPlacedTorches();   // ...and the placed torches' (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
@@ -693,7 +697,9 @@ bool ForestApp::processInput(float dt) {
         const float speed = moved / maxf(dt, 1e-4f);
         const bool afoot = player_.onGround && !player_.fly && !player_.swimming() &&
                            speed > kStepMoveMs && moved < kVitTeleportM;
-        const bool grass = !sandAt(nowAt.x, nowAt.z);
+        // (not on a [B] cabin -- user 2026-10-30: "im also still hearing grass and dirt footsteps on the wood cabin": this
+        //  loop is the grass's rustle and asked only the sand, so it ran under the wooden footfalls on every floor of it)
+        const bool grass = !sandAt(nowAt.x, nowAt.z) && !houseUnderfoot(nowAt);
         // TWICE THE CADENCE WHEN SPRINTING -- v1's, and the seam of the
         // loop stays where it was because the cut is a property of the
         // audio rather than of the rate.
@@ -748,36 +754,8 @@ bool ForestApp::processInput(float dt) {
             const float wt = waterTopAt(at.x, at.z);
             if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
             if (world_.levelOn()) return Footsteps::kStone;
-            // A PLACED [B] HOUSE (user 2026-10-30: "play wooden footsteps when walking in the cabin and on the stairs"):
-            // its own voxels a step under the feet, within a voxel round them -- the floor, a stair, the deck.
-            // OFF THE GROUND, A WIDER LOOK (user 2026-10-30: "sometimes there are dirt sounds when walking on the stairs"):
-            // mid-stride on a flight the feet ride up to a riser over the tread, or over the gap between two treads, and
-            // the tight look found nothing and fell through to the dirt -- so with the feet clear of the terrain, any of
-            // its voxels 0.8 m under them and two round them is the wood; only on the ground is it the ground's
-            if (houseModel_ >= 0 && !houses_.empty()) {
-                const size_t plane = size_t(houseSx_) * size_t(houseSz_);
-                const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
-                const bool offGround = !clip_.ok || at.y > clip_.topAt(at.x, at.z) + 0.3f;
-                const int down = offGround ? 8 : 1, side = offGround ? 2 : 1;
-                for (const House &h : houses_) {
-                    const uint8_t *hv = houseVol(h);
-                    if (!hv) continue;
-                    const int lx = int(std::floor((double(at.x) + ox - h.wx) / double(VOXEL_M)));
-                    const int lz = int(std::floor((double(at.z) + oz - h.wz) / double(VOXEL_M)));
-                    const int ly = int(std::lround((at.y - h.baseY) / VOXEL_M)) - 1;   // the voxel under the feet
-                    if (lx < -side || lz < -side || lx >= houseSx_ + side || lz >= houseSz_ + side || ly < 0 ||
-                        ly - down >= houseSy_)
-                        continue;
-                    for (int y = ly - down; y <= ly; ++y)
-                        for (int c = -side; c <= side; ++c)
-                            for (int r = -side; r <= side; ++r) {
-                                const int x = lx + r, z = lz + c;
-                                if (x >= 0 && z >= 0 && y >= 0 && x < houseSx_ && z < houseSz_ && y < houseSy_ &&
-                                    hv[size_t(x) + size_t(z) * size_t(houseSx_) + size_t(y) * plane] != 0)
-                                    return Footsteps::kWood;
-                            }
-                }
-            }
+            // A PLACED [B] HOUSE: its wood (ForestApp::houseUnderfoot)
+            if (houseUnderfoot(at)) return Footsteps::kWood;
             // THE STREAMED WORLD (Tahoe, user 2026-10-11: "when walking on granite or rock, play a high
             // quality walking sound for that material"): the terrain above is an empty facade here, so the
             // ground is asked of what draws it -- a boulder's body under the feet, else the clipmap's own

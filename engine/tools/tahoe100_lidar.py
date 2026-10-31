@@ -595,14 +595,24 @@ def ept_info(name, url):
 def ept_page(name, url, key):
     p = os.path.join(EPT_DIR, name, 'h', key + '.json')
     if not os.path.exists(p):
+        # (2026-10-31: two windows wrote the same page's .part at once and the replace died "Permission denied" -- the
+        #  part is the thread's own now, and a page another thread already put down is taken as it is)
+        part = '%s.%d.part' % (p, threading.get_ident())
         for attempt in range(6):
             try:
                 data = urllib.request.urlopen(url + 'ept-hierarchy/' + key + '.json', timeout=120).read()
-                open(p + '.part', 'wb').write(data)
-                os.replace(p + '.part', p)
+                open(part, 'wb').write(data)
+                os.replace(part, p)
                 break
             except Exception:
+                if os.path.exists(p):
+                    break
                 time.sleep(3 * (attempt + 1))
+    for attempt in range(6):
+        try:
+            return json.load(open(p))
+        except PermissionError:
+            time.sleep(1 + attempt)
     return json.load(open(p))
 
 
@@ -1012,7 +1022,13 @@ def run_ept(ahead, fetchers=3, bakers=2):
             if i is None:
                 return
             t0 = time.time()
-            las = ept_prepare(i, j, ce, cn, res, pick)
+            # (2026-10-31: a fetch that threw killed its thread and never marked its window -- the baker waited on it
+            #  for ever; it is FAILED now, tried again next run)
+            try:
+                las = ept_prepare(i, j, ce, cn, res, pick)
+            except Exception as e:
+                print('win_%d_%d fetch died: %r -- tried again next run' % (i, j, e), flush=True)
+                las = None
             with cv:
                 ready[(i, j)] = las if las else 'FAILED'
                 cv.notify_all()

@@ -772,6 +772,31 @@ inline bool solidCeilingAbove(const Solid &s, float wx, float wz, float fromY, f
     return false;
 }
 
+// ...OVER THE WHOLE BODY, not five points of it (user 2026-10-30: "I keep getting stuck in the corner of the cabin on the
+// balcony"): the lowest voxel bottom in (fromY, toY] over EVERY column the body's box covers -- the columns blockedAt
+// tests. Asked at the corners and the middle only, a jump under the lookout's sloped eave put the eave between them, the
+// box rose into the roof, and a body already in something is let move anywhere (moveAxis's `stuck`) -- through the wall,
+// to land in the window frame. False: nothing in the way.
+inline bool solidBoxCeiling(const Solid &s, float x, float z, float fromY, float toY, float w, float voxel, float *outY) {
+    if (!s.vol || toY <= fromY) return false;
+    float px = 0.0f, pz = 0.0f;
+    solidModelSpace(s, x, z, &px, &pz);
+    const float ex = float(s.msx) * voxel, ez = float(s.msz) * voxel;
+    if (px + w < 0.0f || pz + w < 0.0f || px - w > ex || pz - w > ez) return false;
+    const int x0 = maxi(0, int(floorf((px - w) / voxel))), x1 = mini(int(s.msx) - 1, int(floorf((px + w) / voxel)));
+    const int z0 = maxi(0, int(floorf((pz - w) / voxel))), z1 = mini(int(s.msz) - 1, int(floorf((pz + w) / voxel)));
+    const int y0 = maxi(0, int(floorf((fromY - s.baseY) / voxel)) + 1), y1 = mini(int(s.vsy) - 1, int(floorf((toY - s.baseY) / voxel)));
+    const size_t stride = size_t(s.msx) * size_t(s.msz);
+    for (int y = y0; y <= y1; ++y)
+        for (int mz = z0; mz <= z1; ++mz)
+            for (int mx = x0; mx <= x1; ++mx)
+                if (s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) + size_t(y) * stride]) {
+                    *outY = s.baseY + float(y) * voxel;
+                    return true;
+                }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // ONE LIVE CREATURE, FOR THE ONE CHECK THAT HAS TO SEE ALL OF THEM.
 //

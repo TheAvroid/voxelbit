@@ -1632,9 +1632,13 @@ bool ForestApp::caveBodyInRock(const Vec3 &feet) {
 }
 
 void ForestApp::caveKeepOut() {
-    if (caves_.empty() || player_.fly || player_.dead) return;
+    if ((caves_.empty() && houses_.empty()) || player_.fly || player_.dead) return;
     std::vector<Solid> sol;
-    caveSolids(&sol, 0.0f);   // (over a cave's box only: its walk voxels, Solid::interior -- and any mushroom under you)
+    if (!caves_.empty()) caveSolids(&sol, 0.0f);   // (over a cave's box only: its walk voxels, Solid::interior -- and any mushroom under you)
+    // ...AND [B]'S CABINS, the same (user 2026-10-30: "I keep getting stuck in the corner of the cabin on the balcony"): a
+    // body that ever ends up in a cabin's voxels -- a jump's head in the eave, then let through the wall by moveAxis's
+    // `stuck` and landed in the window frame -- is put at the nearest clear spot, as in a cave's rock
+    houseSolids(&sol, 1.0f);
     // THE BODY'S BOX as the walls test it (Player::blockedAt): from the step-up to kBodyHeightM, its half width -- a bump
     // under the step-up is walked over, not "in the rock"
     const float hw = player_.halfWidth, lo = player_.stepUp, hi = kBodyHeightM;

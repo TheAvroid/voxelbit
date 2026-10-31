@@ -969,7 +969,9 @@ inline bool pgIsYosemiteSlot(int i) { return i >= kPgYosemite0 && i < kPgYosemit
 // SLOTS TAKEN OUT OF THE GAME (user 2026-10-30: "remove tree 10 from the map and asset editor. remove 50." -- deck 10 =
 // slot 9, the 8 m krummholz mountain hemlock clump; deck 50 = slot 49, the 16 m treeline twin hemlock): left EMPTY like
 // the Sierra juniper's, so every other slot keeps its index and seed and the map's hemlocks take the other hemlock models
-inline bool pgIsRemovedSlot(int i) { return i == 9 || i == 49; }
+// ...AND (user 2026-10-30, "REMOVE TREE 102 FROM THE ASSET EDITOR BUT ALSO THE WORLD") deck 102 = slot 107, the 40 m old
+// black cottonwood with broken limbs: the map's cottonwoods take the other three (slots 106, 108, 109)
+inline bool pgIsRemovedSlot(int i) { return i == 9 || i == 49 || i == 107; }
 inline constexpr int kPgSnagCount = 8;
 inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
@@ -4415,7 +4417,7 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, b
             // (NOR THE SIERRA JUNIPER, anywhere -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they
             //  look bad": its slots stay, empty, so every other keeps its index and seed)
             if (kPgSlots[i].kind == kPgSierraJuniper) continue;
-            if (pgIsRemovedSlot(int(i))) continue;   // (nor the two hemlocks taken out -- pgIsRemovedSlot)
+            if (pgIsRemovedSlot(int(i))) continue;   // (nor the slots taken out -- pgIsRemovedSlot)
             if (!all && !sequoias && kPgSlots[i].kind == kPgSequoia) continue;
             if (!all && !yosemite && pgIsYosemiteSlot(int(i))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));

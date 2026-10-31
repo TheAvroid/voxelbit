@@ -342,6 +342,10 @@
     bool respawnPicked_ = false, respawnMoved_ = false;
     double respawnWX_ = 0.0, respawnWZ_ = 0.0;
     float respawnYaw_ = 0.0f;
+    // ...IN THE CABIN when there is one (user 2026-10-31: "when the player dies have them spawn in the cabin at /home"):
+    // /home's spot (cabinSpot), its floor's height kept -- the cabin's floor is over the ground placeOnGround would find
+    bool respawnHasY_ = false;
+    float respawnY_ = 0.0f;
     int respawnSettled_ = 0;
     static constexpr double kRespawnMoveMs = 1000.0, kRespawnCapMs = 15000.0;
     // THE COMPASS'S JUMP (user 2026-10-13: "when the player clicks on the compass, instead of the ui menu, just teleport

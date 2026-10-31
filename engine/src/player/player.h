@@ -971,17 +971,16 @@ class Player {
                 // cave's voxels (Solid::interior) over the body's corners and middle: the head stops under the lowest
                 // one it would have entered this step, and the rise is spent
                 if (vy > 0.0f) {
-                    const float tall = eyeHeight(), hw = halfWidth;
+                    // (the box blockedAt holds the body to, kBodyHeightM over every column it covers -- the eye's height
+                    //  and five points of it let a jump under the cabin's eave put the box 0.4 m into the roof: see
+                    //  solidBoxCeiling)
+                    const float tall = kBodyHeightM, hw = halfWidth;
                     float roof = 1e30f;
                     for (int i = 0; i < w.solidCount; ++i) {
                         const Solid &s = w.solids[i];
                         if (!s.interior || !s.vol || !overModel(s, pos.x, pos.z, VOXEL_M, hw)) continue;
-                        for (int c = 0; c < 5; ++c) {
-                            const float sx = pos.x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
-                            const float sz = pos.z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
-                            float cy = 0.0f;
-                            if (solidCeilingAbove(s, sx, sz, wasY + tall, pos.y + tall, VOXEL_M, &cy)) roof = minf(roof, cy);
-                        }
+                        float cy = 0.0f;
+                        if (solidBoxCeiling(s, pos.x, pos.z, wasY + tall, pos.y + tall, hw, VOXEL_M, &cy)) roof = minf(roof, cy);
                     }
                     if (roof < 1e29f) {
                         pos.y = maxf(wasY, roof - tall - 0.01f);

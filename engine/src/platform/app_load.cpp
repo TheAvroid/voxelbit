@@ -1500,7 +1500,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (!botBody_.load(world_, asset("game/assets/player"))) std::printf("v2: the bot's body did not load -- /bot is off\n");
         // ...and his words (player/botbrain.h): an open model, loaded the first time you talk to him -- Qwen3 4B (Apache
         // 2.0; user 2026-10-30: "make the model smarter") when it is there, else the first, Qwen2.5 1.5B
-        {
+        // (not in the players' build, user 2026-10-31: "dont include the bot in the player.bat" -- the body stays
+        //  registered so the flyer band's models keep their order, but it is never summoned)
+        if (!opt_.playerBuild) {
             const std::string smart = asset("engine/assets/llm/qwen3-4b-instruct-2507-q4_k_m.gguf");
             botBrain_.setModel(GetFileAttributesA(smart.c_str()) != INVALID_FILE_ATTRIBUTES
                                    ? smart
@@ -2704,7 +2706,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 if (workbenchPieceVox(0, &wm)) hm = std::move(wm);
             }
             if (!held_.addVox(world_, "hammer", hm, "hammer (workbench.vox)",
-                                HeldPose{10.657f, -3.139f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f}, Takes::Nothing)) featherTool_ = -1;   // (the user's bake 2026-10-28, off the [K] card)
+                                HeldPose{12.515f, -4.625f, 8.730f, 0.040f, -1.809f, 1.658f, 1.000f}, Takes::Nothing)) featherTool_ = -1;   // (the user's bake 2026-10-30, off the [K] card)
         }
         // THE INVENTORY'S HAND, THE FEATHER (user 2026-10-28: "when pressing e for inventory, place the feather"): a
         // feather of the menu's own on the carried feather's pose -- giving and stowing the one you carry would change

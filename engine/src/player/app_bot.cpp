@@ -436,6 +436,7 @@ bool ForestApp::botSteer(const Vec3 &goal, float nearM, Vec3 *move, bool *sprint
 }
 
 void ForestApp::tickBot(float dt) {
+    if (opt_.playerBuild) return;   // (no bot in the players' build -- user 2026-10-31)
     Bot &b = bot_;
     // WHAT HE MADE OF WHAT YOU SAID (botBrain_): the verb through /bot's own door, his line over his head (botSay -- the
     // verb's own answer is not shown: his model's line says it)

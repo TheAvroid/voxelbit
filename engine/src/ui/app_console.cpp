@@ -732,7 +732,8 @@ std::string ForestApp::runCommand(std::string line) {
     // THE BOT (user 2026-10-30): /bot summons him or sends him away, /bot wood, /bot pause, /bot give -- player/app_bot.cpp
     // ...HIS ANSWER IS HIS OWN, over his head -- nothing in the console's corner (user 2026-10-30: "REMOVE THE BOT TEXT FROM
     // THE BOTTOM LEFT CORNER"); the log keeps it ([cmd-at] prints, botSay prints)
-    if (verb == "bot") {
+    // ...NOT THE PLAYERS' (user 2026-10-31: "dont include the bot in the player.bat"): /bot is no verb there
+    if (verb == "bot" && !opt_.playerBuild) {
         botSay(botCommand(arg, rawArg));
         return std::string();
     }

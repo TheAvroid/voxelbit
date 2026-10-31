@@ -1922,6 +1922,15 @@ void ForestApp::loadTorch() {
         const int m = world_.addHeldVox(held[f], "torch.vox frame " + std::to_string(f), &torchSx_, &torchSy_, &torchSz_, 0);
         if (m >= 0) torchModels_.push_back(m);
     }
+    // ...AND AS PROPS, for the placed ones (placeTorch): the same frames, flyer models, the flame the same spark
+    torchPropModels_.clear();
+    for (size_t f = 0; f < held.size(); ++f) {
+        const int m = world_.addFlyerModel(held[f], "placed torch frame " + std::to_string(f), &torchPropSx_, &torchPropSy_,
+                                           &torchPropSz_, false, 0);
+        if (m < 0) break;
+        torchPropModels_.push_back(m);
+    }
+    if (torchPropModels_.size() != held.size()) torchPropModels_.clear();
     // ...AND ONE TO CARRY (user 2026-10-26: "put the torch in the inventory along with everything else in run.bat make sure
     // its animated as well"): a tool in the right hand, its flame looping through the same frames at the same 24 a second
     // (Held::addLoopFrames, as the carried campfire's) and lit (publishHeldCampfireLight). Stowed with the rest; the opening
@@ -3303,6 +3312,121 @@ bool ForestApp::placeCampfire() {
     std::printf("v2: campfire set down at world (%.1f, %.1f, %.1f) -- %zu burning%c", c.wx, double(c.y), c.wz, campfires_.size(), 10);
     std::fflush(stdout);
     return true;
+}
+
+// A TORCH SET DOWN (see torches_): where the crosshair meets anything in reach -- the ground's march and the models'
+// (swingRay), a cave's rock and a cabin's wood (caveSwing / houseSwing, the tools' own order). A FLOOR there (the walk's
+// floor under the point, within 15 cm of it): it stands up on it. Otherwise A WALL: its foot in the face, leaned 30
+// degrees back out toward you -- nothing floats.
+bool ForestApp::placeTorch() {
+    const int t = held_.selected();
+    if (t < 0 || t != torchTool_ || !held_.tool(t).carried) return false;
+    if (torchPropModels_.empty()) return false;
+    const Vec3 dir = forward();
+    Swing sw = swingRay(wideWalkWorld(8.0f), pos_, dir);
+    {   // (asked as a blow would, with the blow's own record of what it struck put back after)
+        const CaveHit ch = caveHit_;
+        const HouseHit hh = houseHit_;
+        caveSwing(&sw);
+        houseSwing(&sw);
+        caveHit_ = ch, houseHit_ = hh;
+    }
+    if (!sw.hit) {
+        parrotNote_ = "aim at something closer to set the torch down";
+        parrotNoteAtMs_ = simMs_;
+        return true;   // (the click was the torch's, even refused)
+    }
+    PlacedTorch pt;
+    Vec3 foot = sw.point;
+    const float floorY = player_.groundHeight(walkWorld(), sw.point.x, sw.point.z, sw.point.y + 0.15f);
+    if (floorY > -1e8f && std::fabs(floorY - sw.point.y) <= 0.15f) {
+        foot.y = floorY;   // ON the floor
+    } else {
+        float hx = dir.x, hz = dir.z;
+        const float hl = std::sqrt(hx * hx + hz * hz);
+        if (hl < 1e-3f) {   // (straight up at a ceiling: nothing to lean from -- refused)
+            parrotNote_ = "the torch needs a floor or a wall";
+            parrotNoteAtMs_ = simMs_;
+            return true;
+        }
+        hx /= hl, hz /= hl;
+        constexpr float kLean = 0.5236f;   // 30 degrees off upright, away from the face
+        pt.up = Vec3(-hx * std::sin(kLean), std::cos(kLean), -hz * std::sin(kLean));
+        foot = sw.point + Vec3(hx, 0.0f, hz) * VOXEL_M;   // (a voxel into the face: held by it)
+    }
+    pt.wx = (clip_.ok ? clip_.originX : 0.0) + double(foot.x);
+    pt.wz = (clip_.ok ? clip_.originZ : 0.0) + double(foot.z);
+    pt.y = foot.y;
+    if (int(torches_.size()) >= kTorchSlots) torches_.erase(torches_.begin());   // (the oldest goes out)
+    torches_.push_back(pt);
+    torchPropFrame_ = -1;   // (drawn this frame)
+    toolSfx_.uiHover();
+    std::printf("v2: torch set down at world (%.1f, %.1f, %.1f)%s -- %zu placed%c", pt.wx, double(pt.y), pt.wz,
+                pt.up.y < 0.99f ? " on a wall" : "", torches_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// (the placed torch's frame: its stick up its own axis, the bottom row a voxel into what holds it)
+static void torchPropAxes(const Vec3 &up, Vec3 *r, Vec3 *in) {
+    Vec3 x(1.0f, 0.0f, 0.0f);
+    x = x - up * (x.x * up.x + x.y * up.y + x.z * up.z);
+    const float l = std::sqrt(x.x * x.x + x.y * x.y + x.z * x.z);
+    *r = l > 1e-4f ? x * (1.0f / l) : Vec3(0.0f, 0.0f, 1.0f);
+    *in = Vec3(r->y * up.z - r->z * up.y, r->z * up.x - r->x * up.z, r->x * up.y - r->y * up.x);   // r x up
+}
+
+void ForestApp::tickPlacedTorches() {
+    if (torchPropModels_.empty() || (torches_.empty() && torchShown_ == 0)) return;
+    const int n = int(torches_.size());
+    const int f = int(std::fmod(simMs_ / kTorchFrameMs, double(torchPropModels_.size())));
+    if (f == torchPropFrame_ && n == torchShown_) return;   // (nothing new to draw)
+    torchPropFrame_ = f;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    for (int i = 0; i < kTorchSlots; ++i) {
+        if (i < n) {
+            const PlacedTorch &pt = torches_[size_t(i)];
+            Vec3 r, in;
+            torchPropAxes(pt.up, &r, &in);
+            const Vec3 mid = Vec3(float(pt.wx - ox), pt.y, float(pt.wz - oz)) +
+                             pt.up * (0.5f * float(torchPropSy_) * VOXEL_M - VOXEL_M);
+            world_.publishProp(kTorchSlot0 + i, true, torchPropModels_[size_t(f)], torchPropSx_, torchPropSy_, torchPropSz_, mid,
+                               r, pt.up, in, false);
+        } else if (i < torchShown_) {
+            world_.publishProp(kTorchSlot0 + i, false, torchPropModels_[0], torchPropSx_, torchPropSy_, torchPropSz_, pos_,
+                               Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        }
+    }
+    world_.flushFlyerInstances();
+    torchShown_ = n;
+}
+
+// ...AND EACH A LIGHT, as the placed campfires are (publishCampfireLights): the flame's middle, three voxels down its tip
+void ForestApp::publishPlacedTorchLights() {
+    if (torches_.empty() || torchPropModels_.empty()) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    struct Near { float d2; Vec3 p; };
+    std::vector<Near> lit;
+    for (const PlacedTorch &pt : torches_) {
+        const Vec3 p = Vec3(float(pt.wx - ox), pt.y, float(pt.wz - oz)) + pt.up * (float(torchPropSy_ - 3) * VOXEL_M);
+        const float dx = p.x - pos_.x, dy = p.y - pos_.y, dz = p.z - pos_.z;
+        const float d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 <= kCampLightReachM * kCampLightReachM) lit.push_back(Near{d2, p});
+    }
+    if (lit.empty()) return;
+    std::sort(lit.begin(), lit.end(), [](const Near &a, const Near &b) { return a.d2 < b.d2; });
+    const size_t want = std::min(lit.size(), size_t(kBulbSlots));
+    if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    for (size_t i = 0; i < want; ++i) {
+        tracer_.bulbs.push_back(lit[i].p);
+        tracer_.bulbGain.push_back(kTorchLightGain);
+    }
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // (all fire: the ember's colour -- publishCampfireLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
 }
 
 void ForestApp::tickCampfires() {

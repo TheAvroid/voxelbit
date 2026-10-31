@@ -744,12 +744,15 @@ constexpr int kDeckKitSlots = 64;
 // his rigid limbs, one a part as the player's own body (kPlayerBodySlots). Last of all, after the deck's kit, so nothing
 // before them moves; past the eagles, so lifehit never takes him for an animal. See ForestApp::tickBot.
 constexpr int kBotSlots = 16;
+// PLACED TORCHES (user 2026-10-30: "let me place the torch down by pressing right click on the terrain/environment. let the
+// player put it anywhere"): one a torch, its flame looping. After the bot's, last of all. See ForestApp::placeTorch.
+constexpr int kTorchSlots = 32;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
-                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots;
+                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -776,6 +779,7 @@ constexpr int kCaveLifeSlot0 = kCaveSlot0 + kCaveSlots;
 constexpr int kCaveFloraSlot0 = kCaveLifeSlot0 + kCaveLifeSlots;
 constexpr int kDeckKitSlot0 = kCaveFloraSlot0 + kCaveFloraSlots;
 constexpr int kBotSlot0 = kDeckKitSlot0 + kDeckKitSlots;
+constexpr int kTorchSlot0 = kBotSlot0 + kBotSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;

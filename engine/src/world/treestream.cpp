@@ -28,6 +28,8 @@
 #include <sstream>
 #include "world/mapstream.h"
 #include <atomic>
+#include <execution>
+#include <mutex>
 
 namespace v2 {
 static VoxModel snowDress(const VoxModel &m, uint32_t seed, int cap);   // (addSnowStages, below)
@@ -2198,10 +2200,28 @@ bool TreeStream::noPlaceAt(double wx, double wz, float rM) const {
     return false;
 }
 
-void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a) {
+static double gFillViewMs[5] = {};   // (V2_FILL_PROF: what of a fill was making its ground view -- update's report)
+static std::mutex gFillViewMu;       // (...summed from update's parallel fills)
+
+// A TREE OR SHRUB REGION THAT FILLS ON ITS OWN (the 10-30 optimisation pass): none of its trees worked or saved, so its
+// fill writes only its own block's slots (and hands its trunks back) -- the rest (fillSaved, a worked one's handle) stay
+// on update's thread
+bool TreeStream::fillsAlone(int layer, int64_t k) const {
+    if (layer != kTreeL && layer != kShrubL) return false;
+    const int64_t key = idKey(k, layer == kShrubL ? kShrubIdBit : 0);
+    const TreeId lo{key, INT32_MIN};
+    const auto w = workedOf_.lower_bound(lo);
+    if (w != workedOf_.end() && w->first.k == key) return false;
+    const auto p = pendingWork_.lower_bound(lo);
+    return p == pendingWork_.end() || p->first.k != key;
+}
+
+void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a, std::vector<std::pair<int64_t, int>> *trunkOut) {
     struct RockLog { int q; float l, w, h; bool desert, basalt; };
     std::vector<RockLog> rockLogs;   // (the boulder kinds' size logs, built on the first rock of this fill)
-    const std::vector<Rec> &rs = lay_[layer].regions[k];
+    const auto rit = lay_[layer].regions.find(k);
+    if (rit == lay_[layer].regions.end()) return;
+    const std::vector<Rec> &rs = rit->second;
     if (rs.empty() || kinds_.empty()) return;
     double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
     for (const Rec &r : rs) x0 = std::min(x0, double(r.x)), z0 = std::min(z0, double(r.z)), x1 = std::max(x1, double(r.x)), z1 = std::max(z1, double(r.z));
@@ -2209,7 +2229,13 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
     //  slope 20 m round it -- ClipGround::peakSnowAt)
     // (a hive asks its tree's foot, a metre or two off; a web its anchor, ~3.5 m off its tree)
     const double pad = layer == kRockL || layer == kMushL ? 6.0 : layer == kTreeL ? 21.0 : 3.0;
+    const auto tv0 = std::chrono::steady_clock::now();
     const DemTiles::View v = ground.viewWorld(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
+    {
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tv0).count();
+        std::lock_guard<std::mutex> l(gFillViewMu);
+        gFillViewMs[layer] += ms;   // (V2_FILL_PROF)
+    }
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     if (layer == kRockL) rockNearDirty_ = true;
     int hivesOnBark = 0, hivesGuessed = 0;   // (V2_HIVE_PROBE=1 prints them)
@@ -2637,7 +2663,9 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a)
             tk.r = 0.0f;
             continue;
         }
-        trunkGrid_[cellKey(int(std::floor(r.x / kTrunkCellM)), int(std::floor(r.z / kTrunkCellM)))].push_back(a.start + i);
+        const int64_t ck = cellKey(int(std::floor(r.x / kTrunkCellM)), int(std::floor(r.z / kTrunkCellM)));
+        if (trunkOut) trunkOut->push_back({ck, a.start + i});
+        else trunkGrid_[ck].push_back(a.start + i);
     }
     static const bool kHiveProbe = std::getenv("V2_HIVE_PROBE") != nullptr;
     if (kHiveProbe && hivesOnBark + hivesGuessed > 0)
@@ -5514,6 +5542,14 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
         constexpr int kFillRecs = 4000;
         int recs = 0;
+        // ...ON EVERY CORE (the 10-30 optimisation pass: "optimize terrain generation"): the regions are picked and their
+        // blocks taken here in the same order as ever; a tree or shrub region with no worked or saved tree in it
+        // (fillsAlone) then fills on the pool, its trunks handed back and put in trunkGrid_ in the old order after --
+        // the same slots and grid as one at a time. The rest fill here, after. V2_FILL_SERIAL=1: all here, as before.
+        static const bool kFillSerial = std::getenv("V2_FILL_SERIAL") != nullptr;
+        struct Job { int64_t k; Active a; bool par, done; std::vector<std::pair<int64_t, int>> trunks; };
+        std::vector<Job> jobs;
+        const bool pool = !kFillSerial && (li == kTreeL || li == kShrubL);   // (the rest fill as they are picked, as ever)
         for (const auto &q : in) {
             if (fills >= (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate)) break;   // (bootRush: nobody sees these frames)
             if (!bootRush && fills > 0 && recs >= kFillRecs) break;
@@ -5531,15 +5567,71 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             a.n = int(L.regions[q.second].size());
             a.start = allocBlock(L, a.n);
             if (a.start < 0) continue;   // the band is full: this region waits
-            fill(ground, li, q.second, a);
+            if (!pool) fill(ground, li, q.second, a);
             gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
-            gFillN[li] += a.n;
-            L.active[q.second] = a;
-            dirty.push_back({a.start, a.start + a.n});
-            count += a.n;
-            changed = true;
+            jobs.push_back({q.second, a, pool && a.n > 0 && fillsAlone(li, q.second), !pool, {}});
             ++fills;
             recs += a.n;
+        }
+        if (!jobs.empty()) {
+            const auto tf0 = std::chrono::steady_clock::now();
+            int nPar = 0;
+            for (const Job &j : jobs) nPar += j.par ? 1 : 0;
+            if (nPar > 0) {
+                // (the slots' side tables sized here, not inside a fill)
+                if (slotTree_.size() < slots_.size()) slotTree_.resize(slots_.size());
+                if (slotPeakSnow_.size() < slots_.size()) slotPeakSnow_.resize(slots_.size(), 0);
+                if (slotDesert_.size() < slots_.size()) slotDesert_.resize(slots_.size(), 0);
+                if (nPar == 1) {
+                    for (Job &j : jobs)
+                        if (j.par) fill(ground, li, j.k, j.a, &j.trunks);
+                } else {
+                    std::for_each(std::execution::par, jobs.begin(), jobs.end(), [&](Job &j) {
+                        if (j.par) fill(ground, li, j.k, j.a, &j.trunks);
+                    });
+                }
+            }
+            // (V2_FILL_CHECK=1: each pooled region filled again here, one at a time, and every slot and trunk compared)
+            static const bool kFillCheck = std::getenv("V2_FILL_CHECK") != nullptr;
+            if (kFillCheck && nPar > 0) {
+                static long checked = 0, differ = 0;
+                for (Job &j : jobs) {
+                    if (!j.par) continue;
+                    const size_t s0 = size_t(j.a.start), s1 = s0 + size_t(j.a.n);
+                    const std::vector<World::TreeSlot> sl(slots_.begin() + ptrdiff_t(s0), slots_.begin() + ptrdiff_t(s1));
+                    const std::vector<Trunk> tr(trunks_.begin() + ptrdiff_t(s0), trunks_.begin() + ptrdiff_t(s1));
+                    const std::vector<TreeId> id(slotTree_.begin() + ptrdiff_t(s0), slotTree_.begin() + ptrdiff_t(s1));
+                    const std::vector<uint8_t> pk(slotPeakSnow_.begin() + ptrdiff_t(s0), slotPeakSnow_.begin() + ptrdiff_t(s1));
+                    const std::vector<uint8_t> de(slotDesert_.begin() + ptrdiff_t(s0), slotDesert_.begin() + ptrdiff_t(s1));
+                    std::vector<std::pair<int64_t, int>> again;
+                    fill(ground, li, j.k, j.a, &again);
+                    bool same = again == j.trunks;
+                    for (size_t s = s0; same && s < s1; ++s) {
+                        const World::TreeSlot &p = sl[s - s0], &q = slots_[s];
+                        const Trunk &u = tr[s - s0], &w = trunks_[s];
+                        same = p.model == q.model && p.turn == q.turn && p.x == q.x && p.y == q.y && p.z == q.z &&
+                               u.x == w.x && u.z == w.z && u.y == w.y && u.top == w.top && u.r == w.r &&
+                               id[s - s0].k == slotTree_[s].k && id[s - s0].i == slotTree_[s].i &&
+                               pk[s - s0] == slotPeakSnow_[s] && de[s - s0] == slotDesert_[s];
+                    }
+                    ++checked, differ += same ? 0 : 1;
+                }
+                if (checked % 50 < long(nPar) || differ)
+                    std::printf("[fillcheck] %ld pooled region fills checked, %ld differ\n", checked, differ), std::fflush(stdout);
+            }
+            for (Job &j : jobs) {
+                if (j.par) {
+                    for (const auto &t : j.trunks) trunkGrid_[t.first].push_back(t.second);
+                } else if (!j.done) {
+                    fill(ground, li, j.k, j.a);
+                }
+                gFillN[li] += j.a.n;
+                L.active[j.k] = j.a;
+                dirty.push_back({j.a.start, j.a.start + j.a.n});
+                count += j.a.n;
+                changed = true;
+            }
+            gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
         }
         pendingNow += int(in.size()) - fills;
     }
@@ -5584,7 +5676,27 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                         "publish %.1f | rock walk grid %.1f\n", total, gFillMs[kShrubL], gFillN[kShrubL], gFillMs[kTreeL],
                         gFillN[kTreeL], gFillMs[kFlowerL], gFillN[kFlowerL], gFillMs[kRockL], gFillN[kRockL], gFillMs[kMushL],
                         gFillN[kMushL], gPublishMs, gRockNearMs);
-        for (int q = 0; q < 5; ++q) gFillMs[q] = 0.0, gFillN[q] = 0;
+        // V2_FILL_PROF=1 (a MEASURING knob, the 10-30 optimisation pass): every 300 updates, each layer's fills -- ms,
+        // records, and the part of it that was making the regions' ground views
+        static const bool kFillProf = std::getenv("V2_FILL_PROF") != nullptr;
+        if (kFillProf) {
+            static double accF[5] = {}, accV[5] = {};
+            static long accN[5] = {};
+            static int frames = 0;
+            for (int q = 0; q < 5; ++q) accF[q] += gFillMs[q], accV[q] += gFillViewMs[q], accN[q] += gFillN[q];
+            if (++frames == 300) {
+                static const char *kName[5] = {"shrub", "tree", "flower", "rock", "mush"};   // (kShrubL 0, kTreeL 1, ...)
+                std::printf("fillprof (300 updates):");
+                for (int q = 0; q < 5; ++q)
+                    if (accN[q] > 0)
+                        std::printf("  %s %.1f ms / %ld recs (view %.1f ms, %.2f us a rec)", kName[q], accF[q], accN[q], accV[q],
+                                    1000.0 * accF[q] / double(accN[q]));
+                std::printf("\n"), std::fflush(stdout);
+                for (int q = 0; q < 5; ++q) accF[q] = accV[q] = 0.0, accN[q] = 0;
+                frames = 0;
+            }
+        }
+        for (int q = 0; q < 5; ++q) gFillMs[q] = 0.0, gFillN[q] = 0, gFillViewMs[q] = 0.0;
         gRockNearMs = gPublishMs = 0.0;
     }
     updateWorstMs = std::max(updateWorstMs, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());

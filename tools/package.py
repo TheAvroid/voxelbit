@@ -185,6 +185,9 @@ SKIP_FILES = {'nvngx_dlss.dll', 'usd_ms.dll'}
 # PC only -- it patches NVIDIA's code, so it never goes to a player.
 SKIP_FILES |= {'dxgi.dll', 'ReShade.ini', 'ReShadePreset.ini', 'MFGAdaUnlock.ini',
                'libxess_fg.dll', 'libxell.dll'}
+# THE BOT'S BRAIN (2026-10-31, "dont include the bot in the player.bat"): llama.cpp
+# is delay-loaded and the players' build never asks for it (no /bot there).
+SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
 # ...and usd/ is that runtime's plugin data; reshade-shaders/ is ReShade's.
 SKIP_DIRS = {'usd', 'reshade-shaders'}
 
