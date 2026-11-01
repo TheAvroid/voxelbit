@@ -81,6 +81,7 @@
 #include "platform/dynres.h"
 #include "platform/framelows.h"
 #include "platform/keybinds.h"
+#include "platform/webpanel.h"   // the game's web browser (ui/app_web.cpp)
 #include "render/nrc.h"
 #include "render/nrcsdk.h"
 #include "render/atmosphere.h"

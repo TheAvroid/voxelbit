@@ -427,7 +427,11 @@ class LifeVoices {
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's
         // chorus carries further still, at night. US FWS / NPS, public domain.
         {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
-        {{"wolf", nullptr, nullptr, nullptr}, {"wolf_1", "wolf_2", nullptr, nullptr}, {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
+        // ...THE WOLVES' NOW A REAL PACK (user 2026-10-31: "get me new high quality wolf sound files"): four takes off
+        // Articulated Sounds' "Winter Forest Ambience" (Sonniss GDC 2018, 96 kHz / 24-bit, North Laurentian woods,
+        // Canada) -- three lone howls and the pack's chorus, cleaned and levelled to -18 LUFS (sound/nature: Sonniss)
+        {{"wolf", nullptr, nullptr, nullptr}, {"nature/wolf_howl_1", "nature/wolf_howl_2", "nature/wolf_howl_3", "nature/wolf_howl_4"},
+         {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
         // THE GREAT HORNED OWL (user 2026-10-12: "add high quality owl sounds at night"): the drawn owl's own
         // hoots, from where it sits -- the male's deep "hoo h'HOO hoo hoo", four takes off two xeno-canto
         // recordings (CREDITS.txt), carrying far through a still night wood

@@ -1226,6 +1226,9 @@ void loadSettings(int argc, char **argv, Options *o) {
             o->frameGen = FrameGen(std::clamp(int(v), int(FrameGen::Off), int(FrameGen::On5x)));
             o->frameGenGiven = o->frameGenPicked = true;
         }
+        // THE LATE WARP IS GONE (user 2026-10-31: "just remove frame warp from the game. maybe this is something that
+        // will be more reliable on a 5080 card" -- artifacts under frame generation): an old file's line is ignored
+        else if (k == "late_warp") {}
         else if (k == "volume") o->volume = v;
         else if (k == "ambience") o->ambience = v;
         else if (k == "sfx") o->sfx = v;

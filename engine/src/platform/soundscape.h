@@ -155,6 +155,13 @@ class Soundscape {
     float cave() const { return cave_; }
     // The canyon's beds are playing (the app takes the wood's bird bed, its woods calls and the desert bed away)
     bool canyon() const { return canyon_; }
+    // ...HOW MUCH, 0..1 (user 2026-10-31, the canyon merged into Tahoe: its sound only inside its square, eased over a
+    // few seconds as you cross the edge -- a whole canyon place is always 1). setCanyonHere: where the listener is
+    float canyonMix() const { return canyon_ ? canyonMix_ : 0.0f; }
+    void setCanyonHere(bool in, bool snap = false) {
+        canyonWant_ = in ? 1.0f : 0.0f;
+        if (snap) canyonMix_ = canyonWant_;
+    }
 
     void update(float dt, const Place &p, float hour, bool under) {
         // -- UNDER THE SURFACE ------------------------------------------------
@@ -193,13 +200,15 @@ class Soundscape {
         // wind: in the trees, over the open, and at height -- the three sum,
         // so standing at a wood's edge hears both halves of it
         // (the canyon: neither of the wood's two -- its own air and wind instead, and a raven every minute or two by day)
-        const float notCanyon = canyon_ ? 0.0f : 1.0f;
+        canyonMix_ += (canyonWant_ - canyonMix_) * (1.0f - std::exp(-0.5f * dt));
+        const float cm = canyonMix();
+        const float notCanyon = 1.0f - cm;
         level(kWindTrees, p.woods * dry * (1.0f - 0.5f * p.swamp) * wet * notCanyon, dt);
         level(kWindOpen, (1.0f - p.woods) * dry * (1.0f - p.swamp) * wet * notCanyon, dt);
         if (canyon_) {
-            level(kCanyonDay, day * wet, dt);
-            level(kCanyonWind, (0.55f + 0.45f * night) * wet, dt);   // (the day's own bed carries a wind of its own)
-            ravenIn_ -= dt * day * above_;
+            level(kCanyonDay, day * wet * cm, dt);
+            level(kCanyonWind, (0.55f + 0.45f * night) * wet * cm, dt);   // (the day's own bed carries a wind of its own)
+            ravenIn_ -= dt * day * above_ * (cm > 0.5f ? 1.0f : 0.0f);
             if (ravenIn_ <= 0.0f) {
                 const int k = ravens_[rand01() < 0.5f ? 0 : 1];
                 if (k >= 0) splash_.play(k, 0.35f + 0.45f * rand01());   // near or far off down the walls
@@ -266,6 +275,7 @@ class Soundscape {
     float master_ = 1.0f;
     float winter_ = 0.0f, cave_ = 0.0f;
     bool canyon_ = false;
+    float canyonWant_ = 1.0f, canyonMix_ = 1.0f;   // (a whole canyon place: 1 from the start; a merged map sets it)
     float ravenIn_ = 20.0f;   // the first raven ~20 s in
     vb::AudioDevice *dev_ = nullptr;   // (kept for enableCanyon)
     std::string soundDir_;

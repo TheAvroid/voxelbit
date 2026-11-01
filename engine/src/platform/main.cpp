@@ -260,12 +260,10 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
-    // THE KEY IS ASKED FOR IN THE GAME NOW (user 2026-10-24: "they can download the game, the game make sure it works
-    // on the players machine. then it has a stripe prompt within the game") -- the Win32 window that asked here, before
-    // the loading screen, went 10-23. The saved key is checked on a worker while the world loads; with none, the buy
-    // panel holds the running world once it is up (drawBuyPanel). Only the installed game (the exe named
-    // voxelbit.exe, as above) and never a headless run; V2_LICENSE_FORCE=1 asks anywhere, and V2_LICENSE_FORCE=panel
-    // shows the panel without asking (a --shot-ui run can photograph it on a PC that already holds a key).
+    // NO KEY IS ASKED FOR: THE SANDBOX IS FREE (user 2026-11-01: "make sure that the buy panel is removed from the
+    // game. the player should jump striaght into the game now on the initial launch"). licenseUnlock() is never
+    // started, so it stays Unlocked and drawBuyPanel never holds the world (it still pings onlineTick). The key code
+    // (license.h, license.php) is kept for the arcade; the 10-24 buy panel it drove is off.
     {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
@@ -275,9 +273,6 @@ int main(int argc, char **argv) {
         const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
         // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
-        if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
-        else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
-            v2::licenseUnlock().start();
         // ...AND THE SAME GAME COUNTS AS A PLAYER ONLINE on the website (onlineTick); V2_ONLINE_FORCE=1 from any build
         const char *onlineForce = std::getenv("V2_ONLINE_FORCE");
         v2::gOnlineOn = ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty()) ||

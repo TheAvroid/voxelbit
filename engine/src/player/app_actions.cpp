@@ -192,13 +192,15 @@ void ForestApp::drainVitals() {
         respawnSettled_ = 0;
         // ...THE CABIN FIRST, as /home has it (user 2026-10-31: "when the player dies have them spawn in the cabin at
         // /home"): the newest one placed, on its floor, looking out of its window
-        Vec3 cf;
-        float cyaw = 0.0f;
-        if (clip_.ok && !world_.levelOn() && !houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
-            respawnPicked_ = respawnHasY_ = true;
-            respawnWX_ = clip_.originX + double(cf.x), respawnWZ_ = clip_.originZ + double(cf.z);
-            respawnY_ = cf.y;
-            respawnYaw_ = cyaw;
+        // ...AND WITHOUT ONE, EXACTLY WHERE /home GOES TOO (user 2026-10-31, see HomeSpot) -- not a random spot round it.
+        // The players' build has no /home: theirs is still a spot round the start (pickFirstSpawn)
+        HomeSpot hs;
+        if (clip_.ok && !world_.levelOn() && !opt_.playerBuild && homeSpot(&hs)) {
+            respawnPicked_ = true;
+            respawnHasY_ = hs.hasY;
+            respawnWX_ = clip_.originX + double(hs.feet.x), respawnWZ_ = clip_.originZ + double(hs.feet.z);
+            respawnY_ = hs.feet.y;
+            respawnYaw_ = hs.yaw;
         } else if (clip_.ok && !world_.levelOn() && pickFirstSpawn()) {
             respawnPicked_ = true;
             respawnWX_ = clip_.originX + double(opt_.camX), respawnWZ_ = clip_.originZ + double(opt_.camZ);
@@ -240,6 +242,9 @@ void ForestApp::drainVitals() {
             if (respawnHasY_) {   // on the cabin's floor, as /home puts you (placeOnGround would find the ground under it)
                 player_.pos = Vec3(float(respawnWX_ - clip_.originX), respawnY_ + 0.02f, float(respawnWZ_ - clip_.originZ));
                 player_.vy = 0.0f, player_.onGround = true;
+                // (held there until the walk has the floor -- app_capture's houseHold)
+                houseHoldMs_ = simMs_, houseHoldOk_ = 0;
+                houseHoldWX_ = respawnWX_, houseHoldWZ_ = respawnWZ_, houseHoldY_ = respawnY_ + 0.02f;
             } else {
                 player_.placeOnGround(walkWorld(), float(respawnWX_ - clip_.originX), float(respawnWZ_ - clip_.originZ));
             }
@@ -2173,8 +2178,12 @@ bool ForestApp::pickFruit() {
 // and mushroom standing again (TreeStream::forgetWork -- the regions stream back in round you, nearest first).
 void ForestApp::resetToFirstBoot() {
     if (!clip_.ok || world_.levelOn() || deathAtMs_ >= 0.0 || travelT0_ >= 0.0) return;   // (not mid-death or mid-jump)
-    // where it opens: home 2, facing south
-    if (pickFirstSpawn(/*exact=*/true)) {
+    // where it opens: /home itself (user 2026-10-31, see HomeSpot) -- the command's own path, so the two cannot drift
+    // apart; the players' build (no /home) at its start, home 2 facing south
+    if (!opt_.playerBuild) {
+        player_.fly = false;
+        runCommand("home");
+    } else if (pickFirstSpawn(/*exact=*/true)) {
         player_.fly = false;
         teleportTo(opt_.camX, opt_.camZ);
         yaw_ = opt_.yaw;
@@ -2260,6 +2269,28 @@ void ForestApp::loadBuildHouse() {
         for (size_t k = 0; k < plane; ++k)
             if (v[k + size_t(y) * plane] != 0) houseColTop_[k] = int16_t(y + 1);
     findHouseSpot(v);
+    // ...AND THE AXE ON ITS TABLE (see houseAxeModel_) -- the cabin's only
+    if (!cottage) {
+        VoxModel am;
+        std::string aerr;
+        int at[3] = {0, 0, 0};
+        FILE *af = std::fopen(v2::asset("game/assets/build/cabin_axe.txt").c_str(), "r");
+        bool placed = false;
+        if (af) {
+            char line[256];
+            while (!placed && std::fgets(line, sizeof line, af))
+                placed = line[0] != '#' && std::sscanf(line, "%d %d %d", &at[0], &at[1], &at[2]) == 3;
+            std::fclose(af);
+        }
+        if (placed && voxLoad(v2::asset("game/assets/build/cabin_axe.vox"), &am, &aerr)) {
+            houseAxeModel_ = world_.addFlyerModel(am, "cabin axe", &houseAxeSx_, &houseAxeSy_, &houseAxeSz_, false, 0);
+            houseAxeAt_[0] = at[0], houseAxeAt_[1] = at[1], houseAxeAt_[2] = at[2];
+            std::printf("  build: the cabin's axe on its table, %dx%dx%d at voxel %d %d %d%c", houseAxeSx_, houseAxeSy_, houseAxeSz_,
+                        at[0], at[1], at[2], 10);
+        } else {
+            std::printf("  build: no axe on the cabin's table (cabin_axe.vox / .txt: %s)%c", placed ? aerr.c_str() : "no place", 10);
+        }
+    }
     // ...AND ITS SNOW (user 2026-10-21: "let snow land and accumulate on the blue cottage just like everything else"):
     // the trees' dressed copy -- up to 3 voxels of snow on every roof, sill and step the sky sees -- drawn in place of
     // the bare one; its snow voxels come with the ground's cover a voxel at a time, as a tree's do (treeSnowHidden, the
@@ -2368,40 +2399,50 @@ void ForestApp::findHouseSpot(const std::vector<uint8_t> &v) {
                     for (int h = 1; h <= kHead && ok; ++h) ok = !at(x + r, yf + h, z + c);
                 }
             if (!ok) continue;
-            // ...INSIDE THE ROOM: a wall above the windows' tops every way round (the band from just over the head to
-            // ~0.6 m higher) -- not out on the balcony, whose eaves cover it but whose rail is under the eye
-            bool inside = true;
-            for (int d = 0; d < 4 && inside; ++d) {
-                bool wall = false;
-                for (int s = 1; !wall; ++s) {
-                    const int px = x + dx4[d] * s, pz = z + dz4[d] * s;
-                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
-                    for (int h = yf + kHead + 6; h <= yf + kHead + 12 && !wall; ++h) wall = at(px, h, pz);   // (2.5-3.1 m: under the eaves, +3.4)
-                }
-                inside = wall;
-            }
-            if (!inside) continue;
+            // ...ON THE PLATFORM (user 2026-10-31: "the spawn points is still putting me on the stairs in the cabin instead
+            // of the platform when typing /home"): the open deck round the top room -- out past the room's wall, under the
+            // eaves, the rail in front. It was a spot INSIDE the room, a step back from a window, and the best of those
+            // stood at the stairwell's mouth. Now: a cell with the room's wall at its back (low, 0.4-0.8 m up: the posts
+            // between the deck's rails are not walls) and, the other way, the floor running out to the deck's edge and
+            // nothing at the eye to the model's edge -- the view
             for (int d = 0; d < 4; ++d) {
-                // ...and out of a window: at the eye (and a hand above and below it), nothing to the model's edge
-                int s = 1;
-                bool clear = true;
-                for (;; ++s) {
+                int back = 0;   // the room's wall behind, within 2 m (the deck is 1.2 m wide)
+                for (int s = 1; s <= 20 && !back; ++s)
+                    for (int h = yf + 4; h <= yf + 8 && !back; ++h)
+                        if (at(x - dx4[d] * s, h, z - dz4[d] * s)) back = s;
+                if (!back) continue;
+                int edge = 0;   // the deck's edge in front (the rail's foot), within 3 m
+                for (int s = 1; s <= 30 && !edge; ++s)
+                    if (!at(x + dx4[d] * s, yf, z + dz4[d] * s)) edge = s;
+                if (!edge) continue;
+                // ...THE OUTSIDE EDGE: no floor again out to the model's edge (the stairwell's hole ends the floor too, and
+                // its far side has floor -- the first try of this rule faced the stairs from inside the room)
+                bool outside = true;
+                for (int s = edge;; ++s) {
                     const int px = x + dx4[d] * s, pz = z + dz4[d] * s;
                     if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
-                    if (at(px, yf + kEye, pz) || at(px, yf + kEye - 3, pz) || at(px, yf + kEye + 3, pz)) { clear = false; break; }
+                    if (at(px, yf, pz)) { outside = false; break; }
+                }
+                if (!outside) continue;
+                // ...and nothing at the knee on the way there (a room's wall is solid to 1.1 m; the rail's posts stand on
+                // the deck's last cells) -- a spot in the room facing a window, its floor running on out of the door, is not
+                // on the deck
+                bool open = true;
+                for (int s = 1; s < edge - 2 && open; ++s)
+                    for (int h = yf + 4; h <= yf + 8 && open; ++h)
+                        if (at(x + dx4[d] * s, h, z + dz4[d] * s)) open = false;
+                if (!open) continue;
+                bool clear = true;
+                for (int s = 1; clear; ++s) {
+                    const int px = x + dx4[d] * s, pz = z + dz4[d] * s;
+                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
+                    if (at(px, yf + kEye, pz) || at(px, yf + kEye - 3, pz) || at(px, yf + kEye + 3, pz)) clear = false;
                 }
                 if (!clear) continue;
-                // ...A STEP BACK FROM THE WINDOW, in the side's middle: the room's wall that way (over the window's top --
-                // the same band as `inside`) ~1.2 m off, never in its plane (it stood in the opening between two posts)
-                int wd = 1;
-                for (bool wall = false; !wall; ++wd) {
-                    const int px = x + dx4[d] * wd, pz = z + dz4[d] * wd;
-                    if (px < 0 || pz < 0 || px >= sx || pz >= sz) break;
-                    for (int h = yf + kHead + 6; h <= yf + kHead + 12 && !wall; ++h) wall = at(px, h, pz);
-                }
-                if (wd < 8) continue;
+                // centred across the deck (the wall to the edge), in its side's middle; the east side a little ahead (the
+                // view the old spot faced)
                 const float lat = d < 2 ? std::fabs(float(z) - 0.5f * float(sz)) : std::fabs(float(x) - 0.5f * float(sx));
-                const float score = -std::fabs(float(wd) - 12.0f) - 0.25f * lat;
+                const float score = -std::fabs(float(back - edge)) - 0.25f * lat + (d == 0 ? 2.0f : 0.0f);
                 if (score > best) {
                     best = score;
                     houseSpotX_ = (float(x) + 0.5f) * VOXEL_M, houseSpotZ_ = (float(z) + 0.5f) * VOXEL_M;
@@ -2409,6 +2450,17 @@ void ForestApp::findHouseSpot(const std::vector<uint8_t> &v) {
                 }
             }
         }
+    // ...EXACTLY WHERE THE USER SAID (user 2026-10-31: "spawn me at 888 1428 1967 exactly on spawn"): the coords readout's
+    // local 888, 1967 under the cabin's origin (-8192, 8192) -- world -7304.0, 10159.0, the placed cabin's corner
+    // (-7309.2, 10154.7) + 5.2, 4.3 m -- the eye at 1428 (feet on the top floor, 21.1 m up), facing east as before. Taken
+    // whenever that cell is floor with headroom; the platform search above stays for any other cabin model
+    {
+        constexpr float kUserX = 5.2f, kUserZ = 4.3f, kUserYaw = 90.0f;
+        const int ux = int(kUserX / VOXEL_M), uz = int(kUserZ / VOXEL_M);
+        bool ok = at(ux, yf, uz);
+        for (int h = 1; h <= kHead && ok; ++h) ok = !at(ux, yf + h, uz);
+        if (ok) best = 1e30f, houseSpotX_ = kUserX, houseSpotZ_ = kUserZ, houseSpotYaw_ = kUserYaw;
+    }
     if (best <= -1e29f) return;
     houseSpotY_ = float(yf + 1) * VOXEL_M;
     houseSpotOk_ = true;
@@ -2443,7 +2495,8 @@ void ForestApp::saveHouses() {
     }
     for (const House &h : houses_) {
         char line[160];
-        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f\n", place().name.c_str(), h.wx, h.wz, double(h.baseY));
+        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f %.3f\n", place().name.c_str(), h.wx, h.wz, double(h.baseY),
+                      clip_.ok ? double(clip_.demTiles().datum) : kLegacyTahoeDatumAsl);   // (its datum -- loadHouses)
         keep += line;
     }
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
@@ -2456,15 +2509,42 @@ void ForestApp::loadHouses() {
     const std::string path = housesFile();
     FILE *f = path.empty() || houseModel_ < 0 ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return;
-    char name[128];
-    House h;
-    while (std::fscanf(f, "%127s %lf %lf %f", name, &h.wx, &h.wz, &h.baseY) == 4)
+    // ...EACH ON THE DATUM IT WAS SAVED ON (user 2026-10-31, the canyon merged into Tahoe took the datum 514.7 m down:
+    // world y is metres over it, so a house's base moves by the difference) -- a line without one is tahoe80N..Q's
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char name[128] = {};
+        House h;
+        double datum = kLegacyTahoeDatumAsl;
+        if (std::sscanf(line, "%127s %lf %lf %f %lf", name, &h.wx, &h.wz, &h.baseY, &datum) < 4) continue;
+        if (clip_.ok) h.baseY += float(datum - double(clip_.demTiles().datum));
         if (place().name == name && int(houses_.size()) < kHouseSlots) houses_.push_back(h);
+    }
     std::fclose(f);
     if (!houses_.empty()) {
         housesDirty_ = true;
         std::printf("  build: %zu %s(s) standing where you left them (%s)%c", houses_.size(), "cabin", path.c_str(), 10);
     }
+}
+
+// The newest cabin this map keeps, as loadHouses will put it up -- read straight off its file, because a launch picks
+// where to start (pickHomeSpawn) before the cabins are loaded: /home goes to that cabin, so the ground streams in there
+bool ForestApp::savedCabin(double *wx, double *wz) const {
+    if (!opt_.buildMode || opt_.playerBuild) return false;   // (loadBuildHouse's: run.bat's only)
+    const std::string path = housesFile();
+    FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    bool got = false;
+    int n = 0;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char name[128] = {};
+        double x = 0.0, z = 0.0;
+        if (std::sscanf(line, "%127s %lf %lf", name, &x, &z) < 3 || place().name != name) continue;
+        if (n++ < kHouseSlots) *wx = x, *wz = z, got = true;   // (the last loadHouses keeps -- houses_.back())
+    }
+    std::fclose(f);
+    return got;
 }
 
 void ForestApp::tickHouses() {
@@ -2520,6 +2600,7 @@ void ForestApp::tickHouses() {
     }
     if (!housesDirty_) return;
     housesDirty_ = false;
+    houseAxesDirty_ = true;   // (the axes on their tables with them -- tickHouseAxes)
     if (std::getenv("V2_HOUSE_LOG"))
         std::printf("houses: %zu published under origin %.0f %.0f (frame %d)\n", houses_.size(), ox, oz, shotFrames_), std::fflush(stdout);
     // the snowy copy when it loaded: the same footprint, its snow on top, so it stands on the same bottom corner
@@ -2544,6 +2625,102 @@ void ForestApp::tickHouses() {
         }
     }
     housesShown_ = n;
+}
+
+// -- THE AXE ON THE CABIN'S TABLE (see houseAxeModel_) -------------------------------------------------------------------
+// its middle in the world, local metres: the cabin's corner + its corner in the cabin's voxels + half its size
+Vec3 ForestApp::houseAxeMid(const House &h) const {
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    return Vec3(float(h.wx - ox) + (float(houseAxeAt_[0]) + 0.5f * float(houseAxeSx_)) * VOXEL_M,
+                h.baseY + (float(houseAxeAt_[1]) + 0.5f * float(houseAxeSy_)) * VOXEL_M,
+                float(h.wz - oz) + (float(houseAxeAt_[2]) + 0.5f * float(houseAxeSz_)) * VOXEL_M);
+}
+
+// on the tables (re-published with the cabins, tickHouses), and the one flying: up off the table and round into the hand
+// over kAxeFlyMs on a lifted arc, turning from lying flat to the hand's way up -- then the stone axe is in the hand
+void ForestApp::tickHouseAxes() {
+    if (houseAxeModel_ < 0) return;
+    // (the smoother, longer glide down into the view's corner with the hand's swap started early -- user 2026-11-01,
+    //  "the animation is cut" -- was taken back the same night: "revert the recent axe to hand change")
+    constexpr double kAxeFlyMs = 520.0;
+    const int n = std::min(int(houses_.size()), kHouseAxeSlots);
+    if (houseAxeFly_.house >= 0) {
+        const int i = houseAxeFly_.house;
+        const float u = float(std::clamp((simMs_ - houseAxeFly_.t0) / kAxeFlyMs, 0.0, 1.0));
+        const float e = u * u * (3.0f - 2.0f * u);
+        const Vec3 f = forward();
+        const Vec3 fr = normalize(cross(f, Vec3(0.0f, 1.0f, 0.0f))), fu = cross(fr, f);
+        const Vec3 fflat = normalize(Vec3(f.x, 0.0f, f.z));
+        // (the hand's place, low on the right -- where the inventory's items fly to: tickCraft)
+        const Vec3 to = player_.eyePosition() + fflat * 0.9f + fr * 0.45f - fu * 0.5f;
+        const Vec3 at = houseAxeFly_.from + (to - houseAxeFly_.from) * e + Vec3(0.0f, 0.35f * sinf(3.14159265f * u), 0.0f);
+        // its frame: lying on the table (the model's own axes) -> standing in the hand (its long side up the view, its
+        // flat face towards you), each axis blended and squared up again
+        const Vec3 r = normalize(Vec3(1.0f, 0.0f, 0.0f) * (1.0f - e) + fu * e);
+        Vec3 in = normalize(Vec3(0.0f, 0.0f, 1.0f) * (1.0f - e) + fr * e);
+        const Vec3 up = normalize(cross(in, r));
+        in = cross(r, up);
+        if (i < n) world_.publishProp(kHouseAxeSlot0 + i, u < 1.0f, houseAxeModel_, houseAxeSx_, houseAxeSy_, houseAxeSz_, at, r, up, in);
+        if (u >= 1.0f) {
+            houseAxeFly_ = HouseAxeFlight{};
+            toolSfx_.pickedUp();
+            for (int t = 0; t < held_.count(); ++t)
+                if (std::string(held_.tool(t).name) == "stone axe") {
+                    held_.give(t);
+                    held_.select(t);
+                    held_.shown = true;
+                    break;
+                }
+            std::printf("v2: the cabin's axe is in the hand%c", 10);
+            std::fflush(stdout);
+        }
+        return;
+    }
+    if (!houseAxesDirty_ && n == houseAxesShown_) return;
+    houseAxesDirty_ = false;
+    for (int i = 0; i < kHouseAxeSlots; ++i) {
+        const bool show = i < n && !houses_[size_t(i)].axeTaken;
+        if (show || i < houseAxesShown_)
+            world_.publishProp(kHouseAxeSlot0 + i, show, houseAxeModel_, houseAxeSx_, houseAxeSy_, houseAxeSz_,
+                               i < n ? houseAxeMid(houses_[size_t(i)]) : pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+    }
+    houseAxesShown_ = n;
+}
+
+// LEFT CLICK ON IT: the crosshair's ray against each table's axe (its box, a few cm of slack -- it is one voxel thin),
+// within 4 m; it leaves the table for the hand (tickHouseAxes)
+bool ForestApp::pickUpHouseAxe() {
+    if (houseAxeModel_ < 0 || houseAxeFly_.house >= 0) return false;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const float half[3] = {0.5f * float(houseAxeSx_) * VOXEL_M + 0.06f, 0.5f * float(houseAxeSy_) * VOXEL_M + 0.06f,
+                           0.5f * float(houseAxeSz_) * VOXEL_M + 0.06f};
+    int best = -1;
+    float bestT = 4.0f;
+    for (int i = 0; i < std::min(int(houses_.size()), kHouseAxeSlots); ++i) {
+        if (houses_[size_t(i)].axeTaken) continue;
+        const Vec3 rel = eye - houseAxeMid(houses_[size_t(i)]);
+        const float o[3] = {rel.x, rel.y, rel.z}, d[3] = {dir.x, dir.y, dir.z};
+        float t0 = 0.0f, t1 = bestT;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            if (fabsf(d[a]) < 1e-6f) {
+                hit = o[a] >= -half[a] && o[a] <= half[a];
+                continue;
+            }
+            float ta = (-half[a] - o[a]) / d[a], tb = (half[a] - o[a]) / d[a];
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            hit = t0 <= t1;
+        }
+        if (hit && t0 < bestT) bestT = t0, best = i;
+    }
+    if (best < 0) return false;
+    houses_[size_t(best)].axeTaken = true;
+    houseAxeFly_.house = best, houseAxeFly_.t0 = simMs_, houseAxeFly_.from = houseAxeMid(houses_[size_t(best)]);
+    toolSfx_.uiHover();
+    std::printf("v2: the cabin's axe off its table%c", 10);
+    std::fflush(stdout);
+    return true;
 }
 
 void ForestApp::houseSolid(const House &h, Solid *s) const {
@@ -2577,16 +2754,17 @@ const uint8_t *ForestApp::houseVol(const House &h) const {
     return v.size() == size_t(houseSx_) * size_t(houseSy_) * size_t(houseSz_) ? v.data() : nullptr;
 }
 
-void ForestApp::houseSolids(std::vector<Solid> *out, float reachM) {
+void ForestApp::houseSolids(std::vector<Solid> *out, float reachM, const Vec3 *at) {
     if (houseModel_ < 0 || houses_.empty() || houseColTop_.empty()) return;
+    const Vec3 c = at ? *at : player_.pos;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     const float hx = 0.5f * float(houseSx_) * VOXEL_M, hz = 0.5f * float(houseSz_) * VOXEL_M;
     for (const House &h : houses_) {
         if (!houseVol(h)) return;
         const float tx = float(h.wx - ox), tz = float(h.wz - oz);
         // (the footprint's nearest point within reach)
-        const float dx = std::max(0.0f, std::fabs(player_.pos.x - (tx + hx)) - hx);
-        const float dz = std::max(0.0f, std::fabs(player_.pos.z - (tz + hz)) - hz);
+        const float dx = std::max(0.0f, std::fabs(c.x - (tx + hx)) - hx);
+        const float dz = std::max(0.0f, std::fabs(c.z - (tz + hz)) - hz);
         if (dx * dx + dz * dz > reachM * reachM) continue;
         Solid s;
         houseSolid(h, &s);
@@ -2737,7 +2915,13 @@ bool ForestApp::houseCollapse(House &h) {
             seen[j] = 1;
             q.push_back(uint32_t(j));
         };
-        go(x - 1, y, z), go(x + 1, y, z), go(x, y - 1, z), go(x, y + 1, z), go(x, y, z - 1), go(x, y, z + 1);
+        // ...BY EDGES AND CORNERS TOO (user 2026-10-31: "when hitting the cabin... these small voxel pattern appears"): the
+        // cabin's thin diagonal members touch only at a voxel's edge or corner -- faces alone left 104 of them "cut off"
+        // the first time it was struck (a 4 x 19.7 x 4 m scatter that fell and broke into lines of chips)
+        for (int dy = -1; dy <= 1; ++dy)
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (dx || dy || dz) go(x + dx, y + dy, z + dz);
     }
     int x0 = sx, y0 = sy, z0 = sz, x1 = -1, y1 = -1, z1 = -1;
     size_t loose = 0;
@@ -2778,8 +2962,8 @@ bool ForestApp::houseCollapse(House &h) {
         slot = world_.spawnSeveredBody(physics_, std::move(crop), cx, cy, cz, mid, world_.flyerMatBase(houseModel_), uint8_t(kDebrisWood),
                                        simMs_, Vec3(mid.x - pos_.x, 0.0f, mid.z - pos_.z));
     }
-    std::printf("  house    %zu voxels cut off from the ground -> %s (%d x %d x %d)%c", loose,
-                slot >= 0 ? "a body, to fall and break" : (loose >= 8 ? "NO body (no slot)" : "crumbs, gone"), cx, cy, cz, 10);
+    std::printf("  house    %zu voxels cut off from the ground -> %s (%d x %d x %d at voxel %d %d %d)%c", loose,
+                slot >= 0 ? "a body, to fall and break" : (loose >= 8 ? "NO body (no slot)" : "crumbs, gone"), cx, cy, cz, x0, y0, z0, 10);
     std::fflush(stdout);
     return true;
 }
@@ -2797,7 +2981,12 @@ bool ForestApp::houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, V
         if (v.size() != plane * size_t(sy)) return false;
         auto d = std::make_shared<HouseHurt>();
         d->ids.resize(v.size());
-        for (size_t q = 0; q < v.size(); ++q) d->ids[q] = v[q] ? world_.flyerId(houseModel_, v[q]) : uint8_t(mat::AIR);
+        size_t lostIds = 0;
+        for (size_t q = 0; q < v.size(); ++q) {
+            d->ids[q] = v[q] ? world_.flyerId(houseModel_, v[q]) : uint8_t(mat::AIR);
+            lostIds += v[q] && d->ids[q] == mat::AIR;
+        }
+        if (lostIds) std::printf("  house    %zu of its voxels have no id (read as air)%c", lostIds, 10);
         d->colTop = houseColTop_;
         h.hurt = std::move(d);
     }
@@ -2855,6 +3044,118 @@ bool ForestApp::houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, V
     } else {
         d.meshF = meshHouseAsync(sx, sy, sz, d.ids);
     }
+    return true;
+}
+
+// THE HAMMER MENDS THE CABIN (user 2026-10-31: "if the player presses f on missing chunks/peices of the cabin... it will
+// fix it.... using the wood voxels in the inventory"): the crosshair's ray through the cabin AS BUILT -- the model's own
+// voxels, not what is left of them, so a hole is met where its wood was -- and round the first of them it meets, every
+// voxel the model has and this house has lost within kMendRadiusVox goes back, nearest first, one voxel of wood out of
+// the voxel memory each, as far as the wood goes. -1: no cabin under the crosshair; else how many went back (*lacking:
+// how many more it wanted)
+int ForestApp::houseMend(int *lacking) {
+    *lacking = 0;
+    if (houseModel_ < 0 || houses_.empty()) return -1;
+    const std::vector<uint8_t> &model = world_.flyerVoxels(houseModel_);
+    const int sx = houseSx_, sy = houseSy_, sz = houseSz_;
+    const size_t plane = size_t(sx) * size_t(sz);
+    if (model.size() != plane * size_t(sy)) return -1;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const Vec3 eye = pos_, dir = forward();
+    const double reachV = double(swingReachM(dir)) / double(VOXEL_M);
+    int best = -1, bx = 0, by = 0, bz = 0;
+    double bestT = 1e30;
+    for (size_t hi = 0; hi < houses_.size(); ++hi) {
+        const House &h = houses_[hi];
+        const double ex = (double(eye.x) + ox - h.wx) / double(VOXEL_M);
+        const double ey = double(eye.y - h.baseY) / double(VOXEL_M);
+        const double ez = (double(eye.z) + oz - h.wz) / double(VOXEL_M);
+        if (ex < -reachV || ez < -reachV || ey < -reachV || ex > sx + reachV || ez > sz + reachV || ey > sy + reachV) continue;
+        int vx = int(std::floor(ex)), vy = int(std::floor(ey)), vz = int(std::floor(ez));
+        const int stx = dir.x > 0.0f ? 1 : -1, sty = dir.y > 0.0f ? 1 : -1, stz = dir.z > 0.0f ? 1 : -1;
+        const double kInf = 1e30;
+        const double ax = std::fabs(dir.x) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.x));
+        const double ay = std::fabs(dir.y) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.y));
+        const double az = std::fabs(dir.z) < 1e-9f ? kInf : 1.0 / std::fabs(double(dir.z));
+        double tx = ax == kInf ? kInf : (dir.x > 0.0f ? double(vx) + 1.0 - ex : ex - double(vx)) * ax;
+        double ty = ay == kInf ? kInf : (dir.y > 0.0f ? double(vy) + 1.0 - ey : ey - double(vy)) * ay;
+        double tz = az == kInf ? kInf : (dir.z > 0.0f ? double(vz) + 1.0 - ez : ez - double(vz)) * az;
+        double t = 0.0;
+        for (int guard = 0; guard < 4096 && t <= reachV && t < bestT; ++guard) {
+            if (vx >= 0 && vy >= 0 && vz >= 0 && vx < sx && vy < sy && vz < sz &&
+                model[size_t(vx) + size_t(vz) * size_t(sx) + size_t(vy) * plane] != 0) {
+                best = int(hi), bx = vx, by = vy, bz = vz, bestT = t;
+                break;
+            }
+            if (tx <= ty && tx <= tz) t = tx, tx += ax, vx += stx;
+            else if (ty <= tz) t = ty, ty += ay, vy += sty;
+            else t = tz, tz += az, vz += stz;
+        }
+    }
+    if (best < 0) return -1;
+    House &h = houses_[size_t(best)];
+    if (!h.hurt) return 0;   // (never struck: nothing missing)
+    HouseHurt &d = *h.hurt;
+    // the lost voxels round it, nearest first
+    constexpr int kMendRadiusVox = 6;
+    std::vector<std::pair<int, size_t>> lost;
+    for (int dy = -kMendRadiusVox; dy <= kMendRadiusVox; ++dy)
+        for (int dz = -kMendRadiusVox; dz <= kMendRadiusVox; ++dz)
+            for (int dx = -kMendRadiusVox; dx <= kMendRadiusVox; ++dx) {
+                const int r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 > kMendRadiusVox * kMendRadiusVox) continue;
+                const int x = bx + dx, y = by + dy, z = bz + dz;
+                if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                const size_t q = size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane;
+                if (model[q] && d.ids[q] == mat::AIR) lost.emplace_back(r2, q);
+            }
+    if (lost.empty()) return 0;
+    std::sort(lost.begin(), lost.end());
+    const uint64_t wood = world_.voxMem(kVkWood);
+    const size_t n = size_t(std::min<uint64_t>(wood, lost.size()));
+    *lacking = int(lost.size() - n);
+    if (n == 0) return 0;
+    for (size_t i = 0; i < n; ++i) {
+        const size_t q = lost[i].second;
+        d.ids[q] = world_.flyerId(houseModel_, model[q]);
+    }
+    world_.takeVox(kVkWood, n);
+    // the columns' tops round it
+    for (int z = std::max(0, bz - kMendRadiusVox); z <= std::min(sz - 1, bz + kMendRadiusVox); ++z)
+        for (int x = std::max(0, bx - kMendRadiusVox); x <= std::min(sx - 1, bx + kMendRadiusVox); ++x) {
+            int16_t top = 0;
+            for (int y = sy - 1; y >= 0; --y)
+                if (d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != mat::AIR) {
+                    top = int16_t(y + 1);
+                    break;
+                }
+            d.colTop[size_t(x) + size_t(z) * size_t(sx)] = top;
+        }
+    if (d.meshF.valid()) d.again = true;   // (one out at a time: the next after it, with this mend in)
+    else d.meshF = meshHouseAsync(sx, sy, sz, d.ids);
+    return int(n);
+}
+
+// THE HAMMER'S BLOW (user 2026-10-31: "instead of pressing f to repair, have the user press left click the hammer it
+// repair" -- [F] flies again -- then "let the hammer hit the broken area, and then it heals. play the animation first": asked
+// at the swing's IMPACT, app_capture): the carried hammer in hand and the cabin under the crosshair -> houseMend, a knock of
+// wood. True only when something went back -- off the cabin, nothing broken there, or anything else in hand, the blow is
+// the hand's as ever
+bool ForestApp::hammerMend() {
+    if (!held_.ready() || !held_.carrying() || menuHandTool(held_.selected()) ||
+        std::string(held_.tool(held_.selected()).name) != "hammer")
+        return false;
+    int lacking = 0;
+    const int mended = houseMend(&lacking);
+    if (mended <= 0) return false;   // (nothing broken there, or no wood: the hammer's own knock)
+    if (mended > 0) {
+        Swing s;
+        s.hit = true, s.kind = Swing::Trunk;
+        toolSfx_.blow(Takes::Wood, s);
+    }
+    std::printf("v2: hammer mends the cabin: %d voxel(s) of wood put back%s%s\n", mended, lacking ? ", short of wood for " : "",
+                lacking ? std::to_string(lacking).c_str() : "");
+    std::fflush(stdout);
     return true;
 }
 

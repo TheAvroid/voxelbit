@@ -13,7 +13,12 @@ Convention: a model's voxel (x, y, z) sits at  R * (v - floor(size/2)) + T  --
 the same pivot the engine's composer uses for an unrotated piece, so a file
 with no rotations comes out identical to what the engine would build.
 
-  py tools/flatten_vox.py IN.vox OUT.vox [--preview out.png]
+  py tools/flatten_vox.py IN.vox OUT.vox [--preview out.png] [--apart NAME PIECE.vox]
+
+--apart NAME PIECE.vox (user 2026-10-31, Cabin 2's axe on its table: "when the user left clicks the axe, the player picks
+it up"): every shape under an nTRN named NAME is left out of OUT and written, composed the same way, to PIECE.vox; its
+place in OUT's voxels (the piece's minimum corner, x y z as MagicaVoxel counts them -- z up) is printed as
+`apart NAME at X Y Z size SX SY SZ`.
 """
 import struct
 import sys
@@ -84,7 +89,7 @@ def main():
                 frame, _ = rdict(d, p) if nf else ({}, p)
                 t = np.array([int(v) for v in frame.get('_t', '0 0 0').split()])
                 r = rotation(int(frame['_r'])) if '_r' in frame else np.eye(3, dtype=int)
-                nodes[nid] = ('T', child, r, t, layer, attr.get('_hidden') == '1')
+                nodes[nid] = ('T', child, r, t, layer, attr.get('_hidden') == '1', attr.get('_name'))
             elif cid == b'nGRP':
                 cnt = struct.unpack_from('<i', d, p)[0]
                 nodes[nid] = ('G', list(struct.unpack_from('<%di' % cnt, d, p + 4)))
@@ -100,23 +105,25 @@ def main():
 
     # Walk the graph from the root, accumulating (R, T): world = R * local + T
     out = []
+    apart_name = sys.argv[sys.argv.index('--apart') + 1] if '--apart' in sys.argv else None
+    apart = []
 
-    def walk(nid, R, T):
+    def walk(nid, R, T, inApart=False):
         node = nodes[nid]
         if node[0] == 'T':
-            _, child, r, t, layer, hidden = node
+            _, child, r, t, layer, hidden, name = node
             if hidden or layer in hidden_layers:
                 return
-            walk(child, R @ r, R @ t + T)
+            walk(child, R @ r, R @ t + T, inApart or (apart_name is not None and name == apart_name))
         elif node[0] == 'G':
             for c in node[1]:
-                walk(c, R, T)
+                walk(c, R, T, inApart)
         else:
             for mi in node[1]:
                 (sx, sy, sz), vox = models[mi]
                 local = vox[:, :3].astype(int) - np.array([sx // 2, sy // 2, sz // 2])
                 world = local @ R.T + T
-                out.append((world, vox[:, 3]))
+                (apart if inApart else out).append((world, vox[:, 3]))
                 print('  model %d %dx%dx%d, %d voxels%s' % (mi, sx, sy, sz, len(vox),
                       '' if (R == np.eye(3, dtype=int)).all() else ', rotated'))
 
@@ -129,6 +136,23 @@ def main():
     col = np.concatenate([c for _, c in out])
     lo = pos.min(0)
     pos -= lo
+    if apart:
+        apos = np.concatenate([w for w, _ in apart]) - lo
+        acol = np.concatenate([c for _, c in apart])
+        alo = apos.min(0)
+        asz = apos.max(0) - alo + 1
+        print('apart %s at %d %d %d size %d %d %d' % (apart_name, *alo, *asz))
+        ap = sys.argv[sys.argv.index('--apart') + 2]
+        ax = bytearray(struct.pack('<i', len(apos)))
+        for (x, y, z), c in zip((apos - alo).tolist(), acol.tolist()):
+            ax += bytes((x, y, z, c))
+        ch = lambda cid, body: cid + struct.pack('<ii', len(body), 0) + bytes(body)
+        abody = ch(b'SIZE', struct.pack('<iii', *(int(v) for v in asz))) + ch(b'XYZI', ax) + (ch(b'RGBA', rgba) if rgba else b'')
+        with open(ap, 'wb') as f:
+            f.write(b'VOX ' + struct.pack('<i', 150) + b'MAIN' + struct.pack('<ii', 0, len(abody)) + abody)
+        print('wrote', ap)
+    elif apart_name:
+        print('apart %s: no such piece' % apart_name)
     size = pos.max(0) + 1
     # later shapes win where two overlap, as MagicaVoxel draws them
     grid = {}

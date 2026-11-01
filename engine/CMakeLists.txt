@@ -62,6 +62,8 @@ target_sources(v1 PRIVATE
     src/ui/app_console.cpp
     src/ui/app_gui.cpp
     src/ui/app_hud.cpp
+    src/ui/app_web.cpp
+    src/platform/webpanel.cpp
     src/ui/app_locate.cpp
     src/ui/app_room.cpp
     src/world/app_ground.cpp
@@ -246,6 +248,7 @@ target_sources(v1 PRIVATE
     shaders/Crosshair.ps.slang
     shaders/Vitals.ps.slang
     shaders/GameOver.ps.slang
+    shaders/WebRec.ps.slang   # the web window into a recording (ui/app_web.cpp drawWebRec)
 
     shaders/CaptureNv12.cs.slang
     shaders/PreviewNv12.cs.slang
@@ -698,6 +701,42 @@ if(EXISTS ${V2_LLAMA_OUT}/bin/llama.dll AND EXISTS ${V2_LLAMA_OUT}/src/llama.lib
     endforeach()
 else()
     message(STATUS "v1: no llama.cpp build at ${V2_LLAMA_OUT} -- the bot has no words")
+endif()
+
+# THE WEB PANEL (user 2026-10-31: "I want to import chromium into the game engine"): CEF 150 (BSD, the minimal Windows
+# package) in external/cef, its C++ wrapper built there into build-v1 (/MD, Ninja). Absent, the game builds and /web says
+# so. libcef.dll is DELAY-LOADED (nothing of Chromium is touched until /web or F6), and its helper processes are
+# voxelbit-web.exe (src/platform/websub.cpp). Its ~400 MB of files are copied beside v1.exe -- NEVER shipped
+# (tools/package.py leaves them out; player.bat never opens the panel).
+set(V2_CEF_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/cef)
+set(V2_CEF_WRAP ${V2_CEF_DIR}/build-v1/libcef_dll_wrapper/libcef_dll_wrapper.lib)
+if(EXISTS ${V2_CEF_DIR}/Release/libcef.lib AND EXISTS ${V2_CEF_WRAP})
+    message(STATUS "v1: CEF found -- the game has a web panel")
+    target_compile_definitions(v1 PRIVATE V2_HAS_CEF=1)
+    target_include_directories(v1 SYSTEM PRIVATE ${V2_CEF_DIR})   # (external: its own warnings are not ours)
+    target_link_libraries(v1 PRIVATE ${V2_CEF_DIR}/Release/libcef.lib ${V2_CEF_WRAP} delayimp.lib)
+    target_link_options(v1 PRIVATE /DELAYLOAD:libcef.dll)
+    # (CEF 150's headers are C++20 -- the engine is not: only its own two files are)
+    set_source_files_properties(src/platform/webpanel.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20" SKIP_PRECOMPILE_HEADERS ON)
+    add_executable(voxelbit-web WIN32 src/platform/websub.cpp)
+    set_property(TARGET voxelbit-web PROPERTY CXX_STANDARD 20)
+    target_include_directories(voxelbit-web PRIVATE ${V2_CEF_DIR})
+    target_link_libraries(voxelbit-web PRIVATE ${V2_CEF_DIR}/Release/libcef.lib ${V2_CEF_WRAP})
+    set_property(TARGET voxelbit-web PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreadedDLL")
+    add_dependencies(v1 voxelbit-web)
+    add_custom_command(TARGET v1 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:voxelbit-web> $<TARGET_FILE_DIR:v1>
+        # (ONLY Chromium's own -- its Release also holds a dxcompiler.dll, dxil.dll and vulkan-1.dll that would replace
+        #  the engine's shader compiler and Vulkan loader beside v1.exe)
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V2_CEF_DIR}/Release/libcef.dll ${V2_CEF_DIR}/Release/chrome_elf.dll
+                ${V2_CEF_DIR}/Release/libEGL.dll ${V2_CEF_DIR}/Release/libGLESv2.dll ${V2_CEF_DIR}/Release/v8_context_snapshot.bin
+                ${V2_CEF_DIR}/Release/vk_swiftshader.dll ${V2_CEF_DIR}/Release/vk_swiftshader_icd.json $<TARGET_FILE_DIR:v1>
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V2_CEF_DIR}/Resources/icudtl.dat ${V2_CEF_DIR}/Resources/resources.pak
+                ${V2_CEF_DIR}/Resources/chrome_100_percent.pak ${V2_CEF_DIR}/Resources/chrome_200_percent.pak $<TARGET_FILE_DIR:v1>
+        COMMAND ${CMAKE_COMMAND} -E copy_directory ${V2_CEF_DIR}/Resources/locales $<TARGET_FILE_DIR:v1>/locales
+        VERBATIM)
+else()
+    message(STATUS "v1: no CEF at ${V2_CEF_DIR} -- no web panel")
 endif()
 
 # ---------------------------------------------------------------------------

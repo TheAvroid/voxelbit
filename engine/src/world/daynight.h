@@ -43,7 +43,7 @@ class DayNight {
     // defaults::kTimeOfDay IS WHAT THE GAME ACTUALLY OPENS AT -- app_load
     // writes it over this on every path. This is the value a DayNight built
     // anywhere else starts from, and the two say the same thing on purpose.
-    float tday = 8.5f / 24.0f;   // (08:30 since 2026-10-20, with defaults::kTimeOfDay)
+    float tday = 6.5f / 24.0f;   // (06:30 since 2026-10-31, with defaults::kTimeOfDay)
     float cycleSpeed = 1.0f;
     bool paused = false;
 

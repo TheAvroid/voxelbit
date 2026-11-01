@@ -45,6 +45,10 @@
     // while the settings menu is open in its 3D layout; see app_room.cpp.
     void tickVolume3d();
     void tickTeleport3d();   // the compass's biome list as gold 3D text -- see app_room.cpp
+    // THE CREDITS (user 2026-11-01: "when left clicking on the book, this shows the credits") -- the book's press closes
+    // the menu and opens this, gold 3D text the teleport list's way; a click or ESC puts it away -- see app_room.cpp
+    bool creditsOpen_ = false;
+    void tickCredits3d();
     void tickLoadBar3d();    // a hop loading: the voxel loading bar -- see app_room.cpp
 
     // -- THE x-NUMBER OVER A STACK ON THE GROUND -----------------------------
@@ -59,6 +63,9 @@
         // (button 3 is the compass now, and its word is "teleport" -- see World::publishButtons)
         for (int b = 0; b < kButtonSlots; ++b) setRoomLabel(b, b == 3 ? "teleport" : World::buttonLabel(b));
     }
+    // WHICH HOLO SLOT A BUTTON'S WORD IS IN: 0..3 their own, the globe's and the book's past the bot's (slot 4 is the
+    // hand's badge) -- Shared.slang kHoloBtnX0
+    static int buttonHolo(int b) { return b < 4 ? b : kHoloBtnX0 + (b - 4); }
 
     // ONE WORD OVER ONE BUTTON, in that button's own colour. Split out of
     // setRoomLabels so the green one can say something other than "back" while
@@ -603,12 +610,27 @@
     // -- the ground, a rock, a log, the cabin, a cave -- standing up on a floor, leaned out from a wall with its foot in it.
     // The hand keeps its torch (the inventory has no other); the oldest goes out past kTorchSlots. WORLD metres, this
     // session only. `up`: the stick's axis, unit.
-    struct PlacedTorch { double wx = 0.0, wz = 0.0; float y = 0.0f; Vec3 up{0.0f, 1.0f, 0.0f}; };
+    // ...NOTHING FLOATS (user 2026-10-31: "if the player breaks away the terrain from the bottom of the torchs, then the
+    // torches pop off the terrain and become a levitating floating object"): `held` the surface that held it when it was
+    // set down (a floor's own height; under a wall torch's foot, the walk's ground then); dug out from under it, it FALLS
+    // (upright, kGravity, `vy`) to whatever is below and stands there -- settlePlacedTorches
+    struct PlacedTorch {
+        double wx = 0.0, wz = 0.0;
+        float y = 0.0f;
+        Vec3 up{0.0f, 1.0f, 0.0f};
+        float held = -1e30f, vy = 0.0f;
+        bool falling = false;
+        bool onGround = false;   // held by the TERRAIN (asked at its own point, walkGroundM -- the body's groundHeight takes
+                                 // the highest of a 0.6 m footprint: a pit's rim held a thin torch up over its hole)
+    };
     std::vector<PlacedTorch> torches_;
     std::vector<int> torchPropModels_;   // the torch's frames again as flyer models (props, not the hand's held models)
     int torchPropSx_ = 0, torchPropSy_ = 0, torchPropSz_ = 0, torchShown_ = 0, torchPropFrame_ = -1;
     static constexpr float kTorchLightGain = 0.5f;   // (the carried campfire's: a torch, not a fire)
     bool placeTorch();
+    void settlePlacedTorches();             // a placed torch dug out from under falls (see PlacedTorch)
+    int torchUnderCrosshair(float reachM) const;   // which placed torch the crosshair is on, or -1
+    bool pickUpTorch();                     // LMB on a placed torch: it is taken back up (user 2026-10-31)
     void tickPlacedTorches();
     void publishPlacedTorchLights();
     void loadTorch();
@@ -743,7 +765,9 @@
     bool rodLineWas_ = false;
     // THE OPENING KIT IS THE ROD (in hand) AND THE SPEAR on run.bat and developer.bat -- any launch that is not
     // player.bat and not headless -- unless --rod-kit / --no-rod-kit says otherwise (see Options::rodKit)
-    bool rodKit() const { return opt_.rodKit >= 0 ? opt_.rodKit == 1 : (!opt_.playerBuild && !opt_.background); }
+    // ...NOTHING BY DEFAULT NOW (user 2026-10-31: "spawn me with nothing"): run.bat / developer.bat open with the bare arm
+    // alone, as a player's build does; --rod-kit still hands the kit over (a test's)
+    bool rodKit() const { return opt_.rodKit >= 0 ? opt_.rodKit == 1 : false; }
     void loadRod();
     void giveRodKit();
     // the right hand's model this frame: the pole alone while the line is drawn beside it

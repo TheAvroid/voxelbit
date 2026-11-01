@@ -737,8 +737,12 @@ void Physics::step(float dt) {
     if (!ready_ || !enabled || !scene_) return;
     acc_ += (dt > 0.25f) ? 0.25f : dt;   // a long hitch is dropped, never caught up on
     const float h = 1.0f / 60.0f;
+    // ...UP TO 8 WHEN THE STEPS ARE CHEAP (2026-11-01 profile, user: "pursue all 4 bullet points"): the cap below is for
+    // the cascade a slow STEP starts; a slow FRAME's backlog of cheap steps (0.0-0.1 ms each, measured) was dropped too,
+    // and the bodies and the life lurched -- "PHYSICS backlog dropped" all through the user's log. Caught up on now
+    const int cap = stepMs_ < kCheapStepMs ? 8 : 4;
     int guard = 0;
-    while (acc_ >= h && guard++ < 4) {
+    while (acc_ >= h && guard++ < cap) {
         // -- A SOLVER STEP THAT COSTS A FRAME SAYS SO ------------------
         //
         // (user 2026-09-22: "right before it breaks into chunks, it
@@ -823,7 +827,7 @@ void Physics::step(float dt) {
     // hitch, seen from the other end. Running the simulation slightly
     // behind real time for a few frames is invisible; running it four
     // times per frame to catch up is the freeze.
-    if (guard >= 4) {
+    if (guard >= cap) {
         // SAID OUT LOUD THE FIRST FEW TIMES, because this is the difference
         // between "one slow frame" and "a second of them" and it cannot be
         // seen from outside. A run that never prints this never had the

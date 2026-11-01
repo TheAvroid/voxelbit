@@ -705,7 +705,7 @@ void World::defragAs(bool rebuilding) {
             if (relocateBlas(b, cls, cand)) ++moved, movedB += len;
         };
         (void)move;   // nothing of the terrain left to move (2026-10-09)
-        if (moved) tlasWanted_ = true;   // the addresses moved: rebuilt this frame, in refitTlas
+        if (moved) rebuildTlas("defrag moved structures");   // the addresses moved: rebuilt this frame, in refitTlas
     }
     H.cost.moved += moved;
     H.cost.movedBytes += movedB;

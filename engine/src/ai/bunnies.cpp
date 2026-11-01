@@ -540,9 +540,12 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     // stepSkunk's `boxed` counter is the backstop if it does not.
     // ...THE CRAB IS THE ONE THAT KEEPS TO IT (user 2026-10-02: "put them on the
     // beach"): for it the rule is the other way round -- anything not beach is shut
+    // ...AND NOTHING ELSE ON IT, PROVOKED OR NOT (user 2026-10-31: "get life off the beaches. im seeing horses on the
+    // beaches. just have the crabs on the beaches"): sandOk_ -- a provoked animal following you onto the sand -- let a
+    // spooked horse run its band out onto the beach; the beach is shut to all but the crab whatever their mood
     if (curKind_ == kMarchCrab) {
         if (!sand_ || !sand_(x, z)) return true;
-    } else if (sand_ && !sandOk_ && sand_(x, z)) {
+    } else if (sand_ && sand_(x, z)) {
         return true;
     }
     // ...AND IN THE STREAMED WORLD EACH KIND KEEPS TO ITS WOODS (user 2026-10-24: "Im also seeing the pine forest life

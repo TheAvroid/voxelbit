@@ -11,6 +11,7 @@
 #include <map>
 #include "platform/app_unit.h"
 #include "world/plantgen.h"   // the crops -- generateWheat
+#include "core/physrules.h"   // kGravity -- a placed torch dug out from under falls (settlePlacedTorches)
 #include <filesystem>         // reloadStoneTools: the .vox files' times
 
 namespace v2 {
@@ -1087,7 +1088,7 @@ void ForestApp::setRoomLabel(int b, const char *word) {
     const Vec3 mid = panelLabelMid(b);
     const Vec3 rt = panelRight_;
     const Vec3 up = panelUp_;
-    holoSetWord(tracer_.holo[b], word, float3(mid.x, mid.y, mid.z),
+    holoSetWord(tracer_.holo[buttonHolo(b)], word, float3(mid.x, mid.y, mid.z),
                 float3(rt.x, rt.y, rt.z), float3(up.x, up.y, up.z),
                 World::kBtnLabelCellM, tint);
 }
@@ -1580,6 +1581,11 @@ auto ForestApp::panelButtonAt(int b) const -> Vec3 {
     //    so it cannot drift from the button it is under -- the same reason
     //    this function exists at all.
     if (b == 3) return panelButtonAt(1) - panelUp_ * World::kBtnDropM;
+    // -- THE GLOBE AND THE BOOK, THE COMPASS'S ROW (user 2026-11-01: "put the book on the esc menu somewhere in the
+    //    middle, aligned with the other icons") -- the globe under quit, the book under discord, so the six stand as two
+    //    rows of three
+    if (b == 4) return panelButtonAt(0) - panelUp_ * World::kBtnDropM;
+    if (b == 5) return panelButtonAt(2) - panelUp_ * World::kBtnDropM;
     return panelAt_ + panelRight_ * (float(b - 1) * World::kBtnSpacingM);
 }
 
@@ -1785,7 +1791,7 @@ void ForestApp::publishPanel(bool show) {
     } else {
         // ...and their words go with them: a hidden panel leaves no label
         // hanging in the air (slots 0..kButtonSlots-1 are the panel's alone)
-        for (int b = 0; b < kButtonSlots; ++b) tracer_.holo[b] = V2Holo{};
+        for (int b = 0; b < kButtonSlots; ++b) tracer_.holo[buttonHolo(b)] = V2Holo{};
     }
     // -- HOVER UP, PRESS DOWN (user 2026-09-26: "when the player hovers
     //    over the object, have it hover, then when the user left clicks
@@ -1816,10 +1822,13 @@ void ForestApp::publishPanel(bool show) {
     if (show)
         for (int b = 0; b < kButtonSlots; ++b) {
             const Vec3 dl = at[b] - panelButtonAt(b);
-            V2Holo &h = tracer_.holo[b];
+            V2Holo &h = tracer_.holo[buttonHolo(b)];
             if (h.cell > 0.0f) h.org = float3(h.org.x + dl.x, h.org.y + dl.y, h.org.z + dl.z);
         }
-    world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_);
+    // ...AND EVERY ICON TURNING SLOWLY (user 2026-11-01: "make the globe spin slowly like the inventory items" / "have
+    // all the icons on the middle esc menu, turns slowly") -- kCraftSpinRad's 0.45 rad/s on the buttons' own clock;
+    // the words stay square to you
+    world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_, 0.45f * btnClock_);
 }
 
 void ForestApp::setCraftOpen(bool on) {
@@ -3357,6 +3366,14 @@ bool ForestApp::placeTorch() {
     pt.wx = (clip_.ok ? clip_.originX : 0.0) + double(foot.x);
     pt.wz = (clip_.ok ? clip_.originZ : 0.0) + double(foot.z);
     pt.y = foot.y;
+    // (what holds it: a floor its own height; a wall torch, the walk's ground under its foot now -- a tree, a cave's rock
+    //  or a cabin wall is no floor there, so only that ground dug lower lets it go -- settlePlacedTorches)
+    {
+        const float terrain = walkGroundM(walkWorld(), foot.x, foot.z);
+        const bool wall = pt.up.y < 0.99f;
+        pt.onGround = wall ? terrain >= foot.y - 0.15f : std::fabs(terrain - foot.y) <= 0.15f;
+        pt.held = pt.onGround ? (wall ? terrain : foot.y) : wall ? player_.groundHeight(walkWorld(), foot.x, foot.z) : foot.y;
+    }
     if (int(torches_.size()) >= kTorchSlots) torches_.erase(torches_.begin());   // (the oldest goes out)
     torches_.push_back(pt);
     torchPropFrame_ = -1;   // (drawn this frame)
@@ -3376,7 +3393,110 @@ static void torchPropAxes(const Vec3 &up, Vec3 *r, Vec3 *in) {
     *in = Vec3(r->y * up.z - r->z * up.y, r->z * up.x - r->x * up.z, r->x * up.y - r->y * up.x);   // r x up
 }
 
+// A PLACED TORCH DUG OUT FROM UNDER FALLS (see PlacedTorch): the walk's ground under its foot, asked as it was when the
+// torch went down -- a floor torch's floor (the surface at or under its foot), a wall torch's ground (the whole column);
+// gone more than 12 cm lower, the torch comes off: upright, falling under kGravity until it meets the surface under it,
+// where it stands again. Only round the player (the walk's ground is there; the digging is too).
+void ForestApp::settlePlacedTorches() {
+    static double lastMs = simMs_;
+    const float dt = std::clamp(float((simMs_ - lastMs) / 1000.0), 0.0f, 0.1f);
+    lastMs = simMs_;
+    if (torches_.empty()) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    constexpr float kNear = 64.0f, kLet = 0.12f;
+    const WalkWorld &w = walkWorld();
+    bool moved = false;
+    for (size_t i = 0; i < torches_.size();) {
+        PlacedTorch &pt = torches_[i];
+        const float x = float(pt.wx - ox), z = float(pt.wz - oz);
+        if ((x - pos_.x) * (x - pos_.x) + (z - pos_.z) * (z - pos_.z) > kNear * kNear) {
+            ++i;
+            continue;
+        }
+        if (!pt.falling) {
+            const bool wall = pt.up.y < 0.99f;
+            const float s = pt.onGround ? walkGroundM(w, x, z)
+                                        : wall ? player_.groundHeight(w, x, z) : player_.groundHeight(w, x, z, pt.y + 0.15f);
+            static const bool kLog = std::getenv("V2_TORCH_LOG") != nullptr;   // (a TEST: its footing, every 30th frame)
+            static int logN = 0;
+            if (kLog && ++logN % 30 == 0)
+                std::printf("torch: foot %.2f, held %.2f, under it now %.2f%s%c", double(pt.y), double(pt.held), double(s),
+                            pt.onGround ? " (the terrain)" : "", 10);
+            if (s > -1e8f && s < (wall ? pt.held : pt.y) - kLet) {
+                pt.falling = true, pt.vy = 0.0f, pt.up = Vec3(0.0f, 1.0f, 0.0f);
+                std::printf("v2: a placed torch lost its footing at world (%.1f, %.1f, %.1f) -- it falls%c", pt.wx, double(pt.y),
+                            pt.wz, 10);
+                std::fflush(stdout);
+            }
+        }
+        if (pt.falling) {
+            pt.vy -= kGravity * dt;
+            pt.y += pt.vy * dt;
+            const float f = walkGroundM(w, x, z);   // (the terrain at its own point -- see onGround)
+            if (f > -1e8f && pt.y <= f) pt.y = f, pt.vy = 0.0f, pt.falling = false, pt.held = f, pt.onGround = true;
+            moved = true;
+            if (pt.y < -2000.0f) {   // (nothing under it at all: gone)
+                torches_.erase(torches_.begin() + ptrdiff_t(i));
+                continue;
+            }
+        }
+        ++i;
+    }
+    if (moved) torchPropFrame_ = -1;   // (drawn where it is now)
+}
+
+// WHICH PLACED TORCH THE CROSSHAIR IS ON (pickUpTorch): the ray against each one's own box -- its frame as
+// tickPlacedTorches draws it (torchPropAxes: leaned with it on a wall), a few cm of slack round the thin stick
+int ForestApp::torchUnderCrosshair(float reachM) const {
+    if (torches_.empty() || torchPropModels_.empty()) return -1;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const float half[3] = {0.5f * float(torchPropSx_) * VOXEL_M + 0.06f, 0.5f * float(torchPropSy_) * VOXEL_M + 0.03f,
+                           0.5f * float(torchPropSz_) * VOXEL_M + 0.06f};
+    int best = -1;
+    float bestT = reachM;
+    for (size_t i = 0; i < torches_.size(); ++i) {
+        const PlacedTorch &pt = torches_[i];
+        Vec3 ax[3];
+        torchPropAxes(pt.up, &ax[0], &ax[2]);
+        ax[1] = pt.up;
+        const Vec3 mid = Vec3(float(pt.wx - ox), pt.y, float(pt.wz - oz)) + pt.up * (0.5f * float(torchPropSy_) * VOXEL_M - VOXEL_M);
+        const Vec3 rel = eye - mid;
+        float t0 = 0.0f, t1 = bestT;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            const float o = rel.x * ax[a].x + rel.y * ax[a].y + rel.z * ax[a].z;
+            const float d = dir.x * ax[a].x + dir.y * ax[a].y + dir.z * ax[a].z;
+            if (fabsf(d) < 1e-6f) {
+                if (o < -half[a] || o > half[a]) hit = false;
+                continue;
+            }
+            float ta = (-half[a] - o) / d, tb = (half[a] - o) / d;
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) hit = false;
+        }
+        if (hit && t0 < bestT) bestT = t0, best = int(i);
+    }
+    return best;
+}
+
+// LEFT CLICK ON A PLACED TORCH TAKES IT BACK UP (user 2026-10-31: "let me left click on a torch to pick it back up from
+// the terrain"): gone from where it stood, and the torch back in the kit if the hand had none
+bool ForestApp::pickUpTorch() {
+    const int i = torchUnderCrosshair(8.0f);   // (as far as one is set down -- placeTorch's reach)
+    if (i < 0) return false;
+    torches_.erase(torches_.begin() + i);
+    if (torchTool_ >= 0 && torchTool_ < held_.count() && !held_.tool(torchTool_).carried) held_.give(torchTool_);
+    torchPropFrame_ = -1;   // (tickPlacedTorches hides the slot it leaves)
+    toolSfx_.uiHover();
+    std::printf("v2: torch picked up -- %zu placed%c", torches_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
 void ForestApp::tickPlacedTorches() {
+    settlePlacedTorches();
     if (torchPropModels_.empty() || (torches_.empty() && torchShown_ == 0)) return;
     const int n = int(torches_.size());
     const int f = int(std::fmod(simMs_ / kTorchFrameMs, double(torchPropModels_.size())));
@@ -3571,7 +3691,7 @@ void ForestApp::tickWild() {
     if (cropModel_[0] < 0 || !clip_.ok || !trees_.ok) return;
     // (no wild wheat in a songbirds' place -- user 2026-10-30: "get the wheat out of the grand canyons"; a seed the
     //  player sows there still grows, ClipGround::till)
-    if (place().songbirdsOnly) return;
+    if (place().songbirdsOnly || canyonHere_ || arcticHere_) return;   // (...nor in a merged canyon's square, nor Antarctica)
     const double ox = clip_.originX, oz = clip_.originZ;
     const double ex = ox + double(pos_.x), ez = oz + double(pos_.z);
     const double moved = std::hypot(ex - wildCx_, ez - wildCz_);
@@ -4348,7 +4468,9 @@ static const Craftable kCraftables[] = {
     // THE ESC MENU'S THINGS (invOnly -- see Craftable): the inventory shows them, the crafting does not
     {"feather", "feather", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"pencil", "pencil", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
-    {"hammer", "hammer", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    // ...THE HAMMER MADE TOO (user 2026-10-31: "have the hammer cost 100 stone bits and 100 wood bits. put it in the crafting
+    // menu") -- with the stone tools (craftGroup); like them, not shown to make while one is carried
+    {"hammer", "hammer", {kVkStone, kVkWood, -1}, {100u, 100u, 0u}, 0},
     {"clippers", "clippers", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"compass", "compass", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     // THE FLINT AND STEEL (user 2026-10-26: "place it in the players inventory and let me select it to put in my hand") --
@@ -4370,6 +4492,8 @@ bool compassVoxModels(std::vector<VoxModel> *models, std::vector<uint8_t> *seq, 
 static bool craftShowVox(const Craftable &c, const std::string &path, VoxModel *vm, std::string *err) {
     // (the Esc menu's: made in code, not a held .vox path)
     const std::string n(c.tool);
+    // (THE HAMMER AT ITS OWN SIZE -- user 2026-10-31: "shrink it down to be its real size"; it was drawn 2x for an evening:
+    //  "I still dont see the hammer" -- it is 2nd from the left on the tools' row, the carousel round the selected one)
     if (n == "pencil" || n == "hammer" || n == "clippers") return workbenchPieceVox(n == "pencil" ? 4 : n == "hammer" ? 0 : 5, vm);
     if (n == "compass") {
         std::vector<VoxModel> cm;
@@ -4630,6 +4754,10 @@ static int gInvPlace[kCraftableN], gCraftPlace[kCraftableN];
 static bool gInvMode = false;
 static int craftGroup(int c) {
     const Craftable &k = kCraftables[c];
+    // THE HAMMER WITH THE STONE TOOLS (user 2026-10-31: "I still dont see the hammer in the starter kit" -- the kit is 17
+    // things for 15 places, and the Esc menu's group packs last: only the feather fit). It mends the cabin now ([F]): a
+    // tool, the fifth on the tools' row
+    if (std::string(k.tool) == "hammer") return 0;
     return k.invOnly && k.row == 0 ? 3 : k.row == 0 ? 0 : k.row < 0 ? 1 : 2;   // (an invOnly on a row of its own: that row's group -- the torch)
 }
 // ...THE CHOSEN PLACES FIRST (`place`, see gInvPlace), then the rest by group into the places left -- `slotOf`, each
@@ -4667,6 +4795,17 @@ static void packRows(Has has, int *rowOf, int *slotOf = nullptr, const int *plac
             while (taken[r][s]) ++s;
             taken[r][s] = true, rowOf[c] = kPackRow[r], slotOf[c] = s;
         }
+    }
+    // ...AND WHAT DID NOT FIT, INTO THE PLACES LEFT EMPTY (a group starting a new row leaves the last one part full): a
+    // row's spare slots before nothing at all
+    for (int c = 0; c < kCraftableN; ++c) {
+        if (!has(c) || rowOf[c] != kNoRow) continue;
+        for (int rr = 0; rr < kInvRowsMax && rowOf[c] == kNoRow; ++rr)
+            for (int s = 0; s < kInvPerRow; ++s)
+                if (!taken[rr][s]) {
+                    taken[rr][s] = true, rowOf[c] = kPackRow[rr], slotOf[c] = s;
+                    break;
+                }
     }
 }
 // ...AND THE CRAFTING SHOWS ONLY WHAT CAN BE MADE (user 2026-10-25: "in the crafting menu, only show items that can be
@@ -4793,7 +4932,12 @@ void ForestApp::cycleCraftItem(int dir) {
     // A STEP FROM REST SLIDES IN FROM A WHOLE STEP OVER; ONE WHILE IT IS STILL SLIDING ONLY NUDGES IT (user 2026-10-12:
     // "when scrolling quickly in the crafting menu, the items get stuck to one side of the screen"): the slide was ADDED,
     // up to 2 steps, and a quick wheel re-added it every notch, so the item sat out at the side for as long as you scrolled
-    craftItemSlide_ = float(dir) * (fabsf(craftItemSlide_) < 0.15f ? 1.0f : 0.25f);
+    // ...ADDED TO WHAT IS LEFT OF THE LAST ONE NOW (user 2026-10-31: "when scrolling in the menus... the items glitch out ...
+    // only when scrolling with just the scroll wheel"): the nudge SET the slide to a quarter step while one was still
+    // running, so every quick notch threw each item ~1.25 places back in one frame. The step moves every item one place,
+    // the slide takes that place back -- slide + dir keeps each where it was drawn; held to 2 places (past that it snaps), and
+    // it settles faster the further it has to go (tickCraft), so a fast wheel does not leave them out at the side
+    craftItemSlide_ = std::clamp(craftItemSlide_ + float(dir), -2.0f, 2.0f);
     craftDenyMs_ = -1e9;
 }
 
@@ -4818,6 +4962,17 @@ static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was d
 void ForestApp::refreshInv() {
     gInvMode = invMode_;
     packRows([&](int c) { return carriedItem(c); }, gInvRow, gInvSlot, gInvPlace);
+    static const bool kInvLog = std::getenv("V2_INV_LOG") != nullptr;   // (a TEST: where each carried thing went)
+    if (kInvLog && invMode_) {
+        static int logged = 0;
+        if (logged++ == 0)
+            for (int c = 0; c < kCraftableN; ++c) {
+                const int t = c < int(craftShow_.size()) ? craftShow_[size_t(c)].tool : -1;
+                std::printf("inv: %-16s tool %3d carried %d model %d -> row %d slot %d\n", kCraftables[c].tool, t,
+                            t >= 0 && held_.tool(t).carried ? 1 : 0, c < int(craftShow_.size()) ? craftShow_[size_t(c)].model : -1,
+                            gInvRow[c], gInvSlot[c]);
+            }
+    }
     // THE CRAFTING'S: what the voxels can make now (gCraftOk -- TAB's free crafting, a developer's, makes everything);
     // the item in the middle, once it cannot be made (the last one just made it), gives way to the next that can on its
     // own row, else the first that can anywhere -- none: the menu shows nothing
@@ -5005,7 +5160,10 @@ bool ForestApp::craftMake() {
     // (no "crafted: ..." note -- user 2026-10-12: "remove the crafted "steak" text when crafting something": the item
     //  flying into you says it)
     gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
-    gCraftAbsorb.toHand = false;   // (to the chest: made, not taken)
+    // (to the chest: made, not taken -- but A TOOL INTO THE HAND, user 2026-11-01: "the hammer doesnt go smoothly to the hand
+    //  when crafted": one that does not stack lands in the hand as the inventory's take does, the menu closing on it)
+    gCraftAbsorb.toHand = !held_.stacks(s.tool);
+    gCraftAbsorb.tool = gCraftAbsorb.toHand ? s.tool : -1;
     std::printf("v2: crafted a %s\n", c.tool);
     std::fflush(stdout);
     // THE FIRST STONE TOOL IS A DISCOVERY (user 2026-10-13: "when the player makes a stone tool/weapon, give the
@@ -5137,7 +5295,7 @@ void ForestApp::tickCraft(float dt) {
     if (gMoveItem >= 0 && (!craftOpen_ || invMode_ != gMoveInv)) gMoveItem = -1;   // (the menu went or changed: put back)
     gNearK += ((gMoveItem >= 0 ? 1.0f : 0.0f) - gNearK) * (1.0f - expf(-12.0f * dt));
     if (gMoveItem < 0 && gNearK < 0.002f) gNearItem = -1, gNearK = 0.0f;
-    craftItemSlide_ *= expf(-9.0f * dt);
+    craftItemSlide_ *= expf(-9.0f * std::max(1.0f, fabsf(craftItemSlide_)) * dt);   // (faster when further -- cycleCraftItem)
     if (fabsf(craftItemSlide_) < 0.002f) craftItemSlide_ = 0.0f;
     gCraftRowSlide *= expf(-9.0f * dt);
     if (fabsf(gCraftRowSlide) < 0.002f) gCraftRowSlide = 0.0f;
@@ -5277,6 +5435,25 @@ void ForestApp::tickCraft(float dt) {
         const double fly = (simMs_ - gCraftAbsorb.t0) / kCraftAbsorbMs;
         int mainCell = -1;
         Vec3 mainAt = itemTop;
+        // THE ONE JUST MADE, ON ITS WAY (see gCraftAbsorb) -- drawn in the middle one's cell, or in a cell of its own when
+        // the row has no middle one now (user 2026-11-01: "the hammer doesnt go smoothly to the hand when crafted": a tool
+        // made leaves the crafting -- one carried is not shown -- and when nothing else on its row could be made there was
+        // no middle cell, so its flight was never drawn and it never landed)
+        const bool flying = fly >= 0.0 && fly < 1.0 && gCraftAbsorb.item >= 0 && gCraftAbsorb.item < int(craftShow_.size()) &&
+                            craftShow_[size_t(gCraftAbsorb.item)].model >= 0;
+        bool flightDrawn = false;
+        const auto drawFlight = [&](int cell) {
+            const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
+            const float u = float(fly), e = u * u;   // quickening
+            const Vec3 to = gCraftAbsorb.toHand   // (the hand, low on the right -- or the chest)
+                                ? player_.eyePosition() + craftFlat_ * 0.9f + craftRight_ * 0.45f - up * 0.5f
+                                : player_.eyePosition() - up * 0.45f;
+            const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
+            const float sa = a + 9.0f * e;            // and spinning up
+            const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
+            world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, flyAt, fr, up, fi, cell, 0.0f);
+            flightDrawn = true;
+        };
         for (int v = 0; v < nv; ++v) {
             const int cell = cellOf[v];
             if (cell < 0) continue;
@@ -5306,23 +5483,9 @@ void ForestApp::tickCraft(float dt) {
             if (vis[v].main) mainCell = cell, mainAt = c, gCraftItemAt = c;
             // ...THE MAIN ONE UNLESS THE LAST ONE MADE IS STILL FLYING IN (see gCraftAbsorb): that one is drawn in its
             // cell instead
-            if (vis[v].main && fly >= 0.0 && fly < 1.0 && gCraftAbsorb.item >= 0 &&
-                gCraftAbsorb.item < int(craftShow_.size()) && craftShow_[size_t(gCraftAbsorb.item)].model >= 0) {
-                const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
-                const float u = float(fly), e = u * u;   // quickening
-                const Vec3 to = gCraftAbsorb.toHand   // (the hand, low on the right -- or the chest)
-                                    ? player_.eyePosition() + craftFlat_ * 0.9f + craftRight_ * 0.45f - up * 0.5f
-                                    : player_.eyePosition() - up * 0.45f;
-                const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
-                const float sa = a + 9.0f * e;            // and spinning up
-                const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
-                world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, flyAt, fr, up, fi, cell, 0.0f);
+            if (vis[v].main && flying) {
+                drawFlight(cell);
                 continue;
-            }
-            if (vis[v].main && !gCraftAbsorb.landed && fly >= 1.0) {
-                gCraftAbsorb.landed = true;
-                toolSfx_.pickedUp();   // the pick-up's sound, as it reaches you
-                if (gCraftAbsorb.toHand) gInvHandDone = true;   // (the hand takes it -- below, once the frame is drawn)
             }
             // THE CAMPFIRE BURNS ON THE SHOWCASE TOO (user 2026-10-13: "also make the campfire animate in the e menu"): its
             // ten flame frames (campfireModels_, one box with the item's) at a placed one's pace
@@ -5345,6 +5508,19 @@ void ForestApp::tickCraft(float dt) {
                             shown != s.model ? "burning" : "STILL", campfireModels_.size(), campSx_, campSy_, campSz_, s.sx, s.sy, s.sz, 10);
             }
             world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r, iu, in, cell, vis[v].main ? 0.0f : kCraftSideFade);
+        }
+        if (flying && !flightDrawn) {   // (no middle one to stand in for: a cell of its own)
+            const int cell = freshCell();
+            if (cell >= 0) {
+                nowItem[cell] = gCraftAbsorb.item;
+                cellX[cell] = 0.0f, cellY[cell] = 0.0f;
+                drawFlight(cell);
+            }
+        }
+        if (!gCraftAbsorb.landed && fly >= 1.0) {
+            gCraftAbsorb.landed = true;
+            toolSfx_.pickedUp();   // the pick-up's sound, as it reaches you
+            if (gCraftAbsorb.toHand) gInvHandDone = true;   // (the hand takes it -- below, once the frame is drawn)
         }
         // ...AND RED, BRIEFLY, WITHOUT THE BITS (user 2026-10-12: "if the player does not have the right amount of
         // bits, the item will flash a solid red brefly") -- the main item only
@@ -5551,7 +5727,96 @@ void ForestApp::pressButton(int b) {
         travelWasFlying_ = player_.fly;
         std::printf("v2: compass -- off to the wood at (%.0f, %.0f)\n", travelWX_, travelWZ_);
         std::fflush(stdout);
+    } else if (b == 4) {
+        // -- THE GLOBE IS THE INTERNET (user 2026-11-01: "make it link to the internet") -- the menu goes and the game's
+        //    own browser comes up in front of you (F6's); a build with no Chromium, or the players', opens the system's
+        leaveRoom();
+        if (!opt_.playerBuild && WebPanel::available()) {
+            openWeb(std::string());
+        } else {
+#if defined(_WIN32)
+            ShellExecuteA(nullptr, "open", "https://www.google.com", nullptr, nullptr, SW_SHOWNORMAL);
+#endif
+        }
+        std::printf("  room     globe -- the internet\n");
+        std::fflush(stdout);
+    } else if (b == 5) {
+        // -- THE BOOK OPENS THE CREDITS (user 2026-11-01) -- the menu goes, as the green button puts it away, and the
+        //    names stand in front of you (tickCredits3d)
+        leaveRoom();
+        creditsOpen_ = true;
     }
+}
+
+// -- THE CREDITS AS 3D TEXT (user 2026-11-01: "when left clicking on the book, this shows the credits. I want you to list
+//    me at the top. have my section be called creator - blake. then theres a developer - neutron. then mizohi - artist.
+//    list the name first actually") ----------------------------------------------------------------------------------
+// The teleport list's block (Tonemap.cs.slang pad0 = 5, gKeyText) in the menus' gold, 3 m out and centred on the view,
+// a line a name -- the settings' first slot carries it, idle with the settings closed. A left click or ESC puts it away
+// (ESC carries on to the menu, as the teleport list's does -- app_input.cpp).
+static bool gCreditsShown = false;
+static Vec3 gCreditsFlat{0.0f, 0.0f, -1.0f};
+
+void ForestApp::tickCredits3d() {
+    static const bool kCreditsTest = std::getenv("V2_CREDITS_TEST") != nullptr;   // holds it open for a --shot
+    if (kCreditsTest && shotFrames_ >= 200 && !pauseOpen_) creditsOpen_ = true;
+    V2Holo &k = tracer_.holo[kHoloMenu0];
+    auto hide = [&] {
+        if (gCreditsShown) {
+            k = V2Holo{};
+            std::memset(tracer_.keyText, 0, sizeof(tracer_.keyText));
+        }
+        gCreditsShown = false;
+    };
+    if (creditsOpen_ && (menuOpen_ || pauseOpen_ || biomeMenu_ || deathAtMs_ >= 0.0)) creditsOpen_ = false;
+    if (!creditsOpen_) {
+        hide();
+        return;
+    }
+    // ...A CLICK PUTS IT AWAY, and is not a swing (the button's release re-arms it -- app_capture.cpp)
+    if (gCreditsShown && getInputState().isMouseButtonClicked(Input::MouseButton::Left)) {
+        creditsOpen_ = false;
+        swingArmed_ = false;
+        hide();
+        return;
+    }
+    // THE HEADING, taken flat as it appears and kept (the teleport list's way)
+    if (!gCreditsShown) {
+        const Vec3 f = forward();
+        const float fl = sqrtf(f.x * f.x + f.z * f.z);
+        gCreditsFlat = fl > 1e-3f ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, -1.0f);
+    }
+    gCreditsShown = true;
+
+    // THE LINES, the name first and the creator at the top, each centred across the block's whole width
+    static const char *kLines[] = {"credits", "", "blake - creator", "neutron - developer", "mizohi - artist"};
+    constexpr int kLineCount = int(sizeof(kLines) / sizeof(kLines[0]));
+    std::memset(tracer_.keyText, 0, sizeof(tracer_.keyText));
+    for (int l = 0; l < kLineCount; ++l) {
+        const int len = mini(int(std::strlen(kLines[l])), kKeyRowChars);
+        const int at = (kKeyRowChars - len) / 2;
+        for (int c = 0; c < len; ++c) {
+            const uint32_t i = uint32_t(l * kKeyRowChars + at + c);
+            tracer_.keyText[i >> 2] |= uint32_t(keyCharCode(kLines[l][c])) << (8 * (i & 3));
+        }
+    }
+
+    // THE BLOCK: 3 m out, its middle on the view, the lines' middle at eye level
+    const Vec3 F = gCreditsFlat, U(0.0f, 1.0f, 0.0f);
+    const Vec3 R = normalize(cross(F, U));
+    constexpr float kCellM = 0.014f, kPitch = 9.0f;
+    const float colMid = 0.5f * float(kKeyRowChars) * float(kHoloAdvance) * kCellM;
+    const float tall = float(kLineCount) * kPitch * kCellM;
+    const Vec3 o = player_.eyePosition() + F * 3.0f - R * colMid + U * (0.5f * tall);
+    k = V2Holo{};
+    k.org = float3(o.x, o.y, o.z);
+    k.cell = kCellM;
+    k.right = float3(R.x, R.y, R.z);
+    k.up = float3(U.x, U.y, U.z);
+    k.count = uint32_t(kLineCount);
+    k.pad0 = 5.0f;
+    k.pad1 = kPitch;
+    k.tint = goldInk();   // the menu's gold
 }
 
 // THE BOOT'S 3D FINISH (see bootLoading_): the view held over the spawn while the models go in, then the travel down

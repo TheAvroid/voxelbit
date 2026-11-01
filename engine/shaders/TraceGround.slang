@@ -71,6 +71,10 @@ cbuffer gClipCB
     float4 gClip15;         // ...xyz its half height
     float4 gClip16;         // THE FAR FOREST'S HAND-OFF (gTreeFilled, TreeStream::filledMap): xy its corner region (world,
                             // 256 m), z its side (0: none -- by distance, as before), w the radius every drawn region is in to
+    float4 gClip17;         // THE GRAND CANYON INSIDE A BIGGER MAP (place.h `canyon`, user 2026-10-31): its square, WORLD m
+                            // (x0, z0, x1, z1; x1 <= x0: none) -- canyonHere
+    float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
+                            // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
 };
 
 static const int kClipN = 2048;
@@ -385,6 +389,22 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             // (a region is drawn when its middle is within R, so every point within R - 181 m is in a drawn one)
             canopyBlk = !(R > 0.0f && dist + halfD <= R - 181.1f);
             canopyRim = canopyBlk && R > 0.0f && dist - halfD <= R + 181.1f;
+            // ...AND NOT PAST THE BAND'S OWN END (user 2026-10-31: "the tree lod rings ... not loading correctly. mainly issues
+            // with the outer ring"): a block TAKEN WHOLE (below) stood as a box wherever its class said canopy -- out to the
+            // horizon, with none of gTexCanopyUp's far limit or fade: 15 m boxes a block across on every far slope, coming in
+            // as the coarse levels built. Past gClip10.w x the models' radius a block is bare ground; one reaching into the
+            // fade goes down to its columns, which fade a crown at a time
+            const float R0 = gClip4.x > 0.0f ? gClip4.x + gClip4.w : 0.0f;
+            if (canopyBlk && R0 > 0.0f && gClip10.w > 0.0f)
+            {
+                const float far = R0 * gClip10.w;
+                if (dist - halfD > far)
+                {
+                    canopyBlk = false;
+                    canopyRim = false;
+                }
+                else if (dist + halfD > far - 600.0f) canopyRim = true;
+            }
         }
         // THE SWAYING GRASS'S BLADES ARE INSTANCES (see V2_GRASS_SWAY): inside the disc a finest
         // column is its ground alone. (The disc's centre is a column's middle away from any
@@ -912,7 +932,34 @@ static const uint kGroundMoss = 5u;
 // orange at the river (~750 m), a darker burnt orange through the middle walls, near maroon on the rim and the temples'
 // tops (~2300 m, Brahma Temple 2303 m). (The 2021 NAIP is no help here: a late-October flight, its walls pale grey-tan and
 // whole slopes in blue-black shadow.) Linear albedo.
-float canyonAsl(float3 p) { return p.y - gClip0.x + gClip6.w; }
+float canyonAsl(float3 p) { return p.y - gClip0.x + gClip6.w - gClip18.x; }   // (a merged canyon: its own heights)
+// HOW MUCH OF THE CANYON IS HERE, 0..1: a canyon place everywhere; the canyon laid into a bigger map (gClip17) inside its
+// square, eased in over the seam's feather on its west, north and south sides (its east side is the map's own edge)
+float canyonHere(float3 p)
+{
+    if (int(gClip6.z + 0.5f) == 3) return 1.0f;
+    if (gClip17.z <= gClip17.x) return 0.0f;
+    const float2 w = p.xz + gClip10.xy;
+    if (w.x < gClip17.x - 600.0f || w.y < gClip17.y - 600.0f || w.x > gClip17.z + 600.0f || w.y > gClip17.w + 600.0f) return 0.0f;
+    // (from the nearest SEAM side, gClip18.z: 1 west, 2 north, 4 east, 8 south -- a side on the map's edge has none)
+    // (gClip18.z also carries the corners' radius over two seams: seams + 16 x metres -- place.h canyonRound)
+    const uint seams = uint(gClip18.z + 0.5f) & 15u;
+    const float rr = floor((gClip18.z + 0.5f) / 16.0f);
+    float a = 1e9f, b = 1e9f;
+    if ((seams & 1u) != 0u) a = min(a, w.x - gClip17.x);
+    if ((seams & 4u) != 0u) a = min(a, gClip17.z - w.x);
+    if ((seams & 2u) != 0u) b = min(b, w.y - gClip17.y);
+    if ((seams & 8u) != 0u) b = min(b, gClip17.w - w.y);
+    float d = (a < rr && b < rr) ? rr - length(float2(rr - a, rr - b)) : min(a, b);
+    // (the seam's wave, gClip18.w -- place.h canyonWarpM, the same numbers)
+    if (gClip18.w > 0.5f)
+        d = d - 1320.0f + 900.0f * sin(w.x / 2300.0f + 1.3f) * cos(w.y / 1900.0f + 0.7f) + 420.0f * sin((w.x + w.y) / 830.0f + 2.1f);
+    // (warp 2: and in LOBES -- place.h canyonLobe, kCanyonLobeM 3000)
+    if (gClip18.w > 1.5f)
+        d -= 3000.0f * (0.5f + 0.28f * sin(w.x / 4100.0f + 0.4f) * cos(w.y / 3700.0f + 1.9f) + 0.22f * sin((w.x - 0.6f * w.y) / 2900.0f + 0.8f));
+    const float t = saturate(d / max(gClip18.y, 1.0f));
+    return t * t * (3.0f - 2.0f * t);
+}
 float3 canyonStrata(float3 p, float along, float vj)
 {
     const float t = saturate((canyonAsl(p) - 750.0f) / (2300.0f - 750.0f));
@@ -1301,16 +1348,20 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // THE GRAND CANYON'S ORANGE OVER ALL ITS GROUND (rock 'strata' -- canyonStrata, above; user 2026-10-30: "make an
     // orange gradient on the terrain"): every wall, step and top, the rim's too -- all but the blades standing on it (and a
     // lake, snow, a dug hole, tilled earth, a far forest's canopy, which keep theirs)
-    if (int(gClip6.z + 0.5f) == 3 && !canopyCol && !gTexWet(hv0) && !gTexSnow(hv0) && !gTexDug(hv0) && !flowerHead &&
+    // (...and in the canyon laid into a bigger map, inside its square -- canyonHere, eased over the seam)
+    const float canyonW = canyonHere(pv);
+    // (...and not its SAND: a beach on the island's canyon coast, the river's bars -- user 2026-10-31: "add sandy beaches
+    //  around the island ... make the other biomes match")
+    if (canyonW > 0.0f && fam != kGroundSand && !canopyCol && !gTexWet(hv0) && !gTexSnow(hv0) && !gTexDug(hv0) && !flowerHead &&
         !h.blade && ((hv0 >> 25) & 1u) == 0u)
     {
         const bool face = abs(n.y) < 0.5f;
         const float along = face ? (abs(n.x) > 0.5f ? pv.z : pv.x) : pv.x + 0.6f * pv.z;
         const int3 vc = int3(floor(pv / gClipLevel[0].y));
         const float vj = frac(sin(dot(float3(vc), float3(29.71f, 83.17f, 11.93f))) * 43758.5453f);
-        L.albedo = canyonStrata(pv, along, vj);
-        L.roughness = 0.85f;
-        L.translucency = 0.0f;
+        L.albedo = lerp(L.albedo, canyonStrata(pv, along, vj), canyonW);
+        L.roughness = lerp(L.roughness, 0.85f, canyonW);
+        L.translucency = lerp(L.translucency, 0.0f, canyonW);
     }
     // TURNED EARTH (ClipGround::till, user 2026-10-15: the hoe "should be tilling dirt like it was in the past"): bit 25
     // of a dry column -- v1's tilled brown (mat::TILLED, linear 0.30 0.17 0.07), a shade a voxel and darker in every

@@ -103,7 +103,28 @@ float peakSnowM(const HeightFn &hM, double x, double z, float h0, float datum) {
     const float kLine = kLineEnv ? float(std::atof(kLineEnv)) : place().snowLineAsl;
     constexpr float kFadeM = 45.0f, kAspectM = 140.0f, kHollowM = 900.0f, kDeepM = 1.2f;
     if (kOff) return 0.0f;
-    const float asl = datum + h0;
+    // ANTARCTICA (place.h `arctic`, the island prototype): snow over ALL of it, at any height -- only the steep rock sheds
+    // it, as the Dry Valleys' walls and the nunataks stand dark out of the ice
+    if (const float aw = arcticWeight(x, z); aw > 0.0f) {
+        constexpr double d = 6.0;
+        const float vx = (hM(x + d, z) - hM(x - d, z)) / float(2.0 * d);
+        const float vz = (hM(x, z + d) - hM(x, z - d)) / float(2.0 * d);
+        const float grade = std::sqrt(vx * vx + vz * vz);
+        const float shed = std::clamp((1.15f - grade) / 0.45f, 0.0f, 1.0f);
+        const float deep = 1.2f * (0.55f + 0.45f * (patchNoise(x, z, 14.0, 1531u) + 0.5f));
+        // ...IN PATCHES OVER ITS SEAM (user 2026-10-31: "the lines are pretty abrupt when transitioning between the
+        // biomes"): any snow at all reads white, so a weight easing the depth still drew a hard edge -- the band is now
+        // snowfields that grow and join as the weight rises (two scales of noise), whole snow past it
+        float cover = 1.0f;
+        if (aw < 1.0f) {
+            const float p = 0.5f + 0.7f * patchNoise(x, z, 90.0, 1537u) + 0.3f * patchNoise(x, z, 23.0, 1543u);
+            cover = std::clamp((aw * 1.35f - p) / 0.12f, 0.0f, 1.0f);
+        }
+        return cover * shed * deep;
+    }
+    // (in the Grand Canyon laid into the map, its OWN heights -- user 2026-10-31: raised 958 m to sit on the land, its
+    //  rims stood over the snow line, which the real one never reaches)
+    const float asl = datum + h0 - place().canyonShift * canyonWeight(x, z);
     if (asl < kLine - kAspectM - 60.0f - 35.0f - kFadeM) return 0.0f;   // the cheap exit (the whole lake basin)
     constexpr double d = 6.0, D = 20.0;
     const float vx = (hM(x + d, z) - hM(x - d, z)) / float(2.0 * d);
@@ -168,6 +189,8 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
     // AN ISLAND'S SEA (world/place.h): past the map's edge the ground eases to the sea's own height, the cover there the
     // edge's (the sea's) -- the water on to the horizon
     if (place().seaAsl > 0.0f) tiles_.plainM = place().seaAsl - tiles_.datum;
+    // ...AND A MERGED MAP'S OLD HORIZON (place.h `plain`): the canyon's river is far under Tahoe's lowest ground
+    else if (place().plainAsl > 0.0f) tiles_.plainM = place().plainAsl - tiles_.datum;
     {   // THE LIDAR ROCKS, optional: <name>.vbrocks (tools/rock2tiles) -- or, when its boulders stand
         // as bodies (<name>.vbboulders, TreeStream), only its outcrops: <name>.vboutcrops (rock2boulders)
         std::string rp = tp.substr(0, tp.size() - 7) + ".vbrocks";
@@ -402,6 +425,15 @@ constexpr int kWaterRulesVer = 1;
 int gWaterRulesSeen20261012 = 0;
 }  // namespace
 
+float ClipGround::waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const {
+    constexpr float kSeaDeepM = 40.0f;
+    if (place().seaAsl > 0.0f && std::fabs(v.heightM(wx, wz) - (place().seaAsl - tiles_.datum)) < 0.3f) {
+        if (std::fabs(wx) > 0.5 * double(tiles_.w0) - 1.0 || std::fabs(wz) > 0.5 * double(tiles_.h0) - 1.0) return kSeaDeepM;
+        return std::min(kSeaDeepM, 0.2f + 0.4f * sh.at(v, wx, wz));
+    }
+    return waterDepthM(sh, v, wx, wz);
+}
+
 float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz) {
     const float shoreD = sh.at(v, wx, wz);
     const float mul = shelfMulAt(wx, wz);   // the lake's shelf (shelfDepthM)
@@ -496,7 +528,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
         const double fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
         if (isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz) &&
             !(builtHere && builtWaterGone(x, z, w->v.heightM(x, z)))) {   // (a puddle is ground -- Shore::dryAt; a pool too)
-            wv = int(std::clamp(std::lround(waterDepthM(w->s, w->v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
+            wv = int(std::clamp(std::lround(waterDepthHere(w->s, w->v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
             rock = 0;
             pondL = w->s.levelAt(w->v, fx, fz);   // the water's level there, as texelAt
         }
@@ -514,7 +546,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     const float hM = pondL >= 0.0f ? pondL : nearHeightM(x, z);
     *top = int(std::lround(hM / kCell0)) + rock - wv;
     // THE PEAKS' SNOW, walked on (texelAt adds the same)
-    if (wv == 0 && !desertAt(x, z))   // (none in the desert -- see texelAt)
+    if (wv == 0 && !desertAt(x, z) && !beachAt(x, z))   // (none in the desert, nor on a beach -- see texelAt)
         *top += int(std::lround(peakSnowM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z, hM, tiles_.datum) / kCell0));
     *water = showWater ? wv : 0;   // (the WORLD box's water off: the dry bed, walked on)
     // UNDER A BOULDER THE GROUND IS ITS GROUND LINE (bodyBaseVox), never the lidar's lump -- which is the rock itself,
@@ -1324,7 +1356,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // too small to hold water -- or a pool on built land (builtWaterGone): ground
     const bool puddle = sh && sh->any && isWater(cv) && (sh->dryAt(v, fx, fz) || (builtHere && builtWaterGone(wx, wz, asl)));
     if (sh && sh->any && isWater(cv) && !puddle) {
-        const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthM(*sh, v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
+        const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthHere(*sh, v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
         if (showWater) water = d;
         else dryBed = d;   // the WORLD box's water off: the lake's bed, dry (a Sand column -- its class is water)
         rock = 0;
@@ -1340,7 +1372,8 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // ...NOT IN THE DESERT (user 2026-10-25, a desert mountain white on top: "get the snow off of mountains in the
     // desert"): Organ Pipe's ranges stand over Tahoe's snow line where the east's ground rose to them; the desert's
     // squares (desertAt) hold none -- drawn, walked on (nearColumn) and asked (peakSnowAt) alike
-    if (water == 0 && dryBed == 0 && !desertAt(wx, wz)) {
+    // (...nor on a beach -- the island's Antarctica keeps its sand, user 2026-10-31: "make the other biomes match")
+    if (water == 0 && dryBed == 0 && !desertAt(wx, wz) && (cv >> 4) != 9) {
         const float sm = peakSnowM([&](double x, double z) { return v.heightM(x, z); }, wx, wz, asl, tiles_.datum);
         snowVox = uint32_t(std::lround(sm / kCell0));
         top += long(snowVox);
@@ -1704,6 +1737,7 @@ void ClipGround::canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1,
     canopyCrowns(double(i0) * s - kMarginM, double(j0) * s - kMarginM, double(i1) * s + kMarginM, double(j1) * s + kMarginM, &cs);
     if (cs.empty()) return;
     std::vector<float> top(w * h, 0.0f), cover(w * h, 0.0f), hArea(w * h, 0.0f), aspenA(w * h, 0.0f);
+    std::vector<uint16_t> trees(w * h, 0);   // the crowns whose trunks are in the column (the area path)
     auto at = [&](int64_t ci, int64_t cj) -> int64_t {
         return ci < i0 || cj < j0 || ci >= i1 || cj >= j1 ? -1 : int64_t(cj - j0) * int64_t(w) + int64_t(ci - i0);
     };
@@ -1737,8 +1771,19 @@ void ClipGround::canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1,
             cover[size_t(o)] += a;
             hArea[size_t(o)] += c.h * a;
             if (c.aspen) aspenA[size_t(o)] += a;
+            if (trees[size_t(o)] < 65535) ++trees[size_t(o)];
         }
     }
+    // THE OUTER RING'S COLUMNS ARE 3.2 m AND WIDER (user 2026-10-31: "you need to pursue fixes on the tree lod rings.
+    // they are not loading correctly. mainly issues with the outer ring"): past the models (4.6 km) the band is level 6,
+    // 6.4 m columns, where nearly every crown is the area path -- and a column stood, by the hash against its crowns'
+    // share, at their full mean height, rounded to whole 6.4 m cubes: scattered towers 6.4 m across and 13-19 m tall,
+    // nothing like the trees on the near side. Here instead every column with a trunk in it stands (the lidar's own
+    // trees, where they are), as tall as a crown's SILHOUETTE fills it -- a lone tree's cone is under half its box, a
+    // closed stand nearly all of it -- in the near ring's 1.6 m cubes. V2_CANOPY_OLD=1: the rule before (a comparison).
+    static const bool kOld = std::getenv("V2_CANOPY_OLD") != nullptr;
+    const bool coarse = !kOld && s >= 3.2;
+    const float cube = coarse ? cellM(4) : float(s);
     out->assign(w * h, 0u);
     const float cellA = float(s * s);
     bool any = false;
@@ -1750,14 +1795,22 @@ void ClipGround::canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1,
             if (cover[o] > 0.0f && cover[o] < 2.0f) {
                 // (a crown's mean height, a little under its top: the clump is mostly crown)
                 const float share = std::min(1.0f, cover[o] / cellA);
-                const float u = float(hashVoxel(int(i0 + int64_t(i)), int(j0 + int64_t(j)), 1543 + k) & 1023u) * (1.0f / 1023.0f);
-                if (u < share) m = std::max(m, 0.85f * hArea[o] / cover[o]);
+                if (coarse) {
+                    // (each column its own height round that -- a stand's neighbours at one height read as a flat-topped
+                    //  block; a real canopy's top is ragged)
+                    const float u = float(hashVoxel(int(i0 + int64_t(i)), int(j0 + int64_t(j)), 2711 + k) & 1023u) * (1.0f / 1023.0f);
+                    if (trees[o]) m = std::max(m, hArea[o] / cover[o] * (0.45f + 0.4f * share) * (0.55f + 0.6f * u));
+                } else {
+                    const float u = float(hashVoxel(int(i0 + int64_t(i)), int(j0 + int64_t(j)), 1543 + k) & 1023u) * (1.0f / 1023.0f);
+                    if (u < share) m = std::max(m, 0.85f * hArea[o] / cover[o]);
+                }
             }
             if (m < 1.5f) continue;
             // ...IN WHOLE CUBES (user 2026-10-30: "the LODs are not voxels, they are more rectangular. could we make the
             // LODs, larger cubes?"): the height a whole number of this level's own column widths, so a crown stands as a
-            // stepped pyramid of s-metre cubes -- a voxel tree at the level's scale -- not a column of any height
-            m = std::max(float(s), std::round(m / float(s)) * float(s));
+            // stepped pyramid of s-metre cubes -- a voxel tree at the level's scale -- not a column of any height (the
+            // coarse levels: the near ring's 1.6 m -- above)
+            m = std::max(cube, std::round(m / cube) * cube);
             const uint8_t mm = uint8_t(std::min(63L, std::lround(m)));
             (*out)[o] = uint8_t(mm | (aspenA[o] > 0.5f * area ? 64u : 0u));
             any = true;

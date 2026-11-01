@@ -54,6 +54,7 @@
 #include "core/FastNoiseLite.h"
 #include "core/noise.h"
 #include "voxel/vox.h"
+#include "world/place.h"   // inCanyon: a canyon cave's colours
 
 namespace v2 {
 // the trees' orb web (world/treestream.cpp): 17 x 1 x 17, x out from what it hangs on, z up, entry 1 the silk
@@ -2482,12 +2483,36 @@ inline bool build(double wx, double wz, float ux, float uz, const std::function<
             }
         }
         std::printf("cave: %ld stalactites, %ld floating taken out (%ld voxels)\n", pieces, floatPieces, floatVox), std::fflush(stdout);
+        // ...AND THE WATER DRIPS OFF THEIR TIPS ONLY (user 2026-10-31: "have water drip off the stalagtites tip"): a drip
+        // point is kept when the voxel over it is a stalactite's (its tip) -- the bare-ceiling points, and the tips of the
+        // pieces just taken out, are dropped, so every drop forms on a point and falls from it
+        size_t kept = 0;
+        for (const auto &q : o->drips) {
+            const int x = q[0], y = q[1] + 1, z = q[2];
+            if (x < 0 || z < 0 || y < 0 || x >= SX || z >= SZ || y >= SY) continue;
+            if (stal(vol[size_t(x) + size_t(z) * SX + size_t(y) * SX * SZ])) o->drips[kept++] = q;
+        }
+        o->drips.resize(kept);
+        std::printf("cave: %zu drip points, every one a stalactite's tip\n", kept), std::fflush(stdout);
     }
     // THE MODEL in MagicaVoxel's order (x, y = world z, z = height) -- which, laid out x + y*sx + z*sx*sy with sy = SZ,
     // is the very same bytes: moved, not copied
     o->model.sx = SX, o->model.sy = SZ, o->model.sz = SY;
     o->model.m = std::move(vol);
     fillPalette(&o->model, surface);
+    // A CANYON'S CAVE (user 2026-10-31: "create canyon style caves to put in the canyons biome. same style but just change
+    // the color of the inner cave to match the canyon terrain"): its mouth in the Grand Canyon (place.h inCanyon -- a
+    // canyon map, or the canyon's square in a bigger one) -- the same cave, its rock the canyon's: the granite's three
+    // shades the walls' orange, burnt orange and maroon (TraceGround's canyonStrata), the wet rock a dark red, the quartz
+    // the Coconino's pale cream sandstone, the soil and gravel red, the stalactites a redder tan
+    if (inCanyon(wx, wz)) {
+        static const uint8_t kCanyonRock[][4] = {
+            {kGraniteA, 200, 120, 62}, {kGraniteB, 172, 92, 48}, {kGraniteC, 128, 58, 38}, {kGraniteWet, 92, 44, 30},
+            {kQuartz, 226, 196, 150}, {kSoil, 120, 72, 44}, {kGravel, 150, 104, 72},
+            {kStalTan, 206, 150, 104}, {kStalTanDark, 158, 100, 66}, {kStalTanLight, 230, 186, 140}, {kStalTanDeep, 120, 72, 48}};
+        for (const auto &e : kCanyonRock) o->model.pal[size_t(e[0]) - 1] = {e[1], e[2], e[3], 255};
+        std::printf("cave: in the Grand Canyon -- its rock in the canyon's colours\n"), std::fflush(stdout);
+    }
     if (web && web->sx > 0) o->model.pal[size_t(kWebSilk) - 1] = web->pal[0];   // (the orb's own silk, exactly)
     for (size_t e = 0; e < shroomPal.size(); ++e)
         o->model.pal[size_t(kShroomPal0 - 1) + e] = {shroomPal[e][0], shroomPal[e][1], shroomPal[e][2], 255};

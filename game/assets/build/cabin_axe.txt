@@ -1,0 +1,3 @@
+# the axe on the table in cabin.vox (cabin_axe.vox): its minimum corner in the cabin's voxels, x y z with y UP
+# (the engine's order -- MagicaVoxel's x, z, y). From tools/flatten_vox.py --apart AXE: "apart AXE at 52 24 219".
+52 219 24

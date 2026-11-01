@@ -809,7 +809,13 @@ main .row {
        frames at 30 fps -- a 4 s turn that loops -- H.264, faststart, no sound (ffmpeg -framerate 30 -i "snap... (%04d).png"
        -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart -an). muted + playsinline are what let it
        autoplay (phones included); home.png stands in as the poster until the first frame is up. -->
-  <video src="landing.mp4?v=2" poster="home.png?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true"></video>
+  <!-- (2026-10-31, user: "why does my apple not spin on my website when I go through our web in the game"): the game's
+       browser is open Chromium (CEF), which has no H.264 -- the same 120 frames as VP9 (landing.webm: ffmpeg -framerate 30
+       -i "snap... (%04d).png" -c:v libvpx-vp9 -b:v 0 -crf 30 -row-mt 1 -pix_fmt yuv420p -an) FIRST, the mp4 for Safari after -->
+  <video poster="home.png?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
+    <source src="landing.webm?v=1" type="video/webm">
+    <source src="landing.mp4?v=2" type="video/mp4">
+  </video>
 </div>
 
 <main>

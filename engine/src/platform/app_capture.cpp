@@ -354,7 +354,7 @@ bool ForestApp::processInput(float dt) {
     // MOVING WITH THE SETTINGS UP (user 2026-10-07: "when Im in the settings, let me
     // run around still just like the home screen ui") -- the keys walk you unless a
     // settings field is taking typed text
-    const bool typing = menuOpen_ && ImGui::GetIO().WantTextInput;
+    const bool typing = (menuOpen_ && ImGui::GetIO().WantTextInput) || (webOpen_ && webFocus_);   // (the web page focused: the keys are the page's)
     const bool crouch = bindDown(in, kBindCrouch) && !typing && !mapHolds && !craftOpen_;   // (caps moves things in the menus)
     // Q HAS MOVED TO DROP (user 2026-09-07), which is where the JS engine
     // has always had it -- its DEFBINDS name KeyQ as `drop`. Control alone
@@ -429,6 +429,22 @@ bool ForestApp::processInput(float dt) {
     // V2_JUMP_LOOPS=1: a TEST knob -- and jump at every landing (the cabin's eave and walls, user 2026-10-30: "I keep getting
     // stuck in the corner of the cabin on the balcony")
     static const bool kJumpLoops = std::getenv("V2_JUMP_LOOPS") != nullptr;
+    // HELD ON THE CABIN'S FLOOR UNTIL THE WALK HAS IT (user 2026-10-31: "when I spawn I seem to spawn through the floor and
+    // fall to the ground to take damage. rather then spawning on the platform correctly"): a launch's spawn is placed
+    // during the load, and the house's solids come with its voxels -- the first frames had no floor under the platform and
+    // the body fell its 20.7 m. Stood on the spot, no fall, until the walk finds the floor there ten frames running (or
+    // 20 s, whatever happens)
+    if (houseHoldMs_ >= 0.0 && clip_.ok) {
+        const Vec3 feet(float(houseHoldWX_ - clip_.originX), houseHoldY_, float(houseHoldWZ_ - clip_.originZ));
+        const float g = player_.groundHeight(lifeW, feet.x, feet.z, feet.y + 0.3f);
+        houseHoldOk_ = std::fabs(g - (feet.y - 0.02f)) < 0.25f ? houseHoldOk_ + 1 : 0;
+        player_.pos = feet, player_.vy = 0.0f, player_.onGround = true;
+        if (houseHoldOk_ >= 10 || simMs_ - houseHoldMs_ > 20000.0) {
+            std::printf("v2: on the cabin's floor -- %s\n", houseHoldOk_ >= 10 ? "the walk has it" : "gave up waiting (20 s)");
+            std::fflush(stdout);
+            houseHoldMs_ = -1.0;
+        }
+    }
     player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : (jump || (kJumpLoops && player_.onGround)),
                    dead ? false : down, dead ? false : crouch, dt);
     { const auto tq0_ = std::chrono::steady_clock::now(); pushOutOfLife(lifeW); slowCall("pushOutOfLife(life", tq0_); }
@@ -599,6 +615,7 @@ bool ForestApp::processInput(float dt) {
             // 2026-10-10, "when flying really fast over the terrain, chunks seem to go missing")
             static const float kWalkAlt = std::getenv("V2_WALK_ALT") ? float(std::atof(std::getenv("V2_WALK_ALT"))) : 0.0f;
             player_.pos = Vec3(lx, walkGroundM(groundWorld(), lx, lz) + kWalkAlt, lz);
+            if (kWalkAlt > 0.0f) player_.fly = true;   // (flown: no 300 m "fall" and death mid-test, 2026-10-31)
         }
     }
     clampToStage();
@@ -614,7 +631,7 @@ bool ForestApp::processInput(float dt) {
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickPlacedTorches();   // ...and the placed torches' (ui/app_room.cpp)
-    { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); tickHouseAxes(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickEggs(); slowCall("tickEggs", tq0_); }          // ...and the hens' eggs hatching (ui/app_room.cpp)
@@ -764,7 +781,8 @@ bool ForestApp::processInput(float dt) {
             // ...AND IN A CANYON, BARE STONE UNDERFOOT (user 2026-10-30: "in the canyons world, can you play footsteps that
             // would make sense on the canyon. maybe like a stone floor?"): a canyon-strata map's every dry step -- its rock,
             // its sand and soil on the rock, its boulders -- is the canyon bank; only its snow and its water are their own
-            const bool canyon = place().rock == 3;
+            // (...and in the canyon laid into a bigger map, inside its square -- place.h inCanyon, user 2026-10-31)
+            const bool canyon = clip_.ok ? inCanyon(double(at.x) + clip_.originX, double(at.z) + clip_.originZ) : place().rock == 3;
             if (clip_.ok) {
                 const double wx = double(at.x) + clip_.originX, wz = double(at.z) + clip_.originZ;
                 const int body = trees_.rockTopVox(wx, wz);
@@ -861,7 +879,7 @@ bool ForestApp::processInput(float dt) {
         // I died. make sure none of the buttons work after death") -- every mouse button
         // read below carries deathAtMs_ < 0.0
         const bool lmb = opt_.swingHold ||
-                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !craftOpen_ &&   // (the grid: no tool to swing)
+                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !creditsOpen_ && !craftOpen_ &&   // (the grid: no tool to swing)
                           in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------
@@ -1381,6 +1399,10 @@ bool ForestApp::processInput(float dt) {
             caveSwing(&lastSwing_);
             // ...AND A [B] HOUSE'S WOOD, the same way (houseSwing: "the axe should take chunks out just like trees")
             houseSwing(&lastSwing_);
+            // THE HAMMER HEALS WHERE IT LANDS (user 2026-10-31: "let the hammer hit the broken area, and then it heals. play
+            // the animation first"): the click swings it as any tool, and at this impact what the cabin lost round where it
+            // lands goes back (hammerMend) -- the blow spent on that; nothing to mend there, it knocks as ever
+            if (hammerMend()) lastSwing_ = Swing{};
             lastDebris_ = DebrisHit{};
             {
                 const Vec3 eye = pos_, dir = forward();

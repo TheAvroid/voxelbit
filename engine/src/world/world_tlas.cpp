@@ -13,6 +13,21 @@
 namespace v2 {
 
 void World::rebuildTlasNow() {
+    static const bool kWhy = std::getenv("V2_TLAS_WHY") != nullptr;
+    if (kWhy) {
+        static std::map<std::string, int> why;
+        static auto since = std::chrono::steady_clock::now();
+        ++why[tlasWhy_ && *tlasWhy_ ? tlasWhy_ : "?"];
+        if (std::chrono::steady_clock::now() - since > std::chrono::seconds(10)) {
+            std::string line;
+            for (const auto &kv : why) line += "  " + kv.first + " " + std::to_string(kv.second);
+            std::printf("tlas why (10 s):%s\n", line.c_str());
+            std::fflush(stdout);
+            why.clear();
+            since = std::chrono::steady_clock::now();
+        }
+    }
+    tlasWhy_ = "";
     tlasWanted_ = false;
     refitsSinceBuild_ = 0;   // a fresh tree -- see refitTlas's refresh
     const auto tt0 = std::chrono::steady_clock::now();
@@ -967,7 +982,7 @@ void World::setGroundBand(const std::vector<GroundInst> &band) {
         info.triOffset = uint32_t(band[i].slot);
         groundInfos_[i] = info;
     }
-    tlasWanted_ = true;
+    rebuildTlas("ground band");
 }
 
 bool World::putTreeRangeLive(size_t a, size_t b) {
@@ -1146,7 +1161,7 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
             return;
         }
     }
-    tlasWanted_ = true;
+    rebuildTlas(all ? "tree band (all)" : newModel ? "tree band (a new model)" : soft ? "tree band (soft)" : "tree band");
 }
 
 }  // namespace v2

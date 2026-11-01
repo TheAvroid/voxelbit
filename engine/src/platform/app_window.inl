@@ -651,12 +651,12 @@
     // -- THE THREE BUTTONS. press is 0 out and 1 fully down; held is the one a
     //    finger is on, or -1; pend is the one whose action has not fired yet.
     static constexpr float kBtnDownSec = 0.08f, kBtnUpSec = 0.16f;
-    float btnPress_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float btnPress_[kButtonSlots] = {};
     // -- AND HOVER, 0 at rest and 1 lifted: the tool under the crosshair rises
     //    kBtnHoverM and bobs, so you can see what a click would press. See
     //    tickButtons and publishPanel.
     static constexpr float kBtnHoverSec = 0.12f, kBtnHoverM = 0.08f, kBtnBobM = 0.015f;
-    float btnHover_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float btnHover_[kButtonSlots] = {};
     // The green button has been pressed and the wood is not ready yet.
     float btnClock_ = 0.0f, btnAt_ = 0.0f;
     int btnHeld_ = -1, btnPend_ = -1;
@@ -815,6 +815,19 @@
         if (!std::isnan(cave)) return cave;
         return colCacheOn() ? colCache_.groundM(world_.terrain, &world_.editStore(), x, z)
                             : walkGroundM(groundWorld(), x, z);
+    }
+    // THE AIR'S FLOOR: the ground, or a lake's surface over it (user 2026-10-31: "im also seeing birds fly underwater" --
+    // on the streamed map lifeGroundM under a lake is its BED, which the songbirds and eagles followed down)
+    float lifeAirFloorM(float x, float z) {
+        const float g = lifeGroundM(x, z);
+        if (!clip_.ok) return g;
+        const int lt = clip_.lakeTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M)));
+        return lt == ClipGround::kNoLake ? g : std::max(g, clip_.datumY + float(lt + 1) * VOXEL_M);
+    }
+    // ...and whether a lake is there at all (lifeWet asks the old terrain, which has none on the streamed map)
+    bool lifeLakeAt(float x, float z) {
+        if (!clip_.ok) return lifeWet(x, z);
+        return clip_.lakeTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M))) != ClipGround::kNoLake;
     }
     // The swimmers' water surface, per metre cell -- see bunnies_.waterTop.
     std::unordered_map<long long, float> waterTopCache_;
@@ -989,6 +1002,12 @@
     // Where the wood was when U was pressed -- see the handler.
     Vec3 woodPos_{0, 0, 0};
     bool arcadeLifeHidden_ = false;   // the life bands were switched off for the arcade -- see arcadeLife
+    bool canyonHere_ = false;         // the player is in the merged canyon's square (app_frame, place.h canyon)
+    bool arcticHere_ = false;         // ...in the island's Antarctica (app_frame, place.h arctic)
+    // a cabin spawn held on its floor until the walk has it (app_capture -- houseResume, the death respawn)
+    double houseHoldMs_ = -1.0, houseHoldWX_ = 0.0, houseHoldWZ_ = 0.0;
+    float houseHoldY_ = 0.0f;
+    int houseHoldOk_ = 0;
     bool streamLifeSet_ = false;      // the streamed world's species set was given -- see streamLife
     float woodYaw_ = 0.0f, woodPitch_ = 0.0f;
     bool woodFly_ = false;
@@ -1042,6 +1061,7 @@
         double wx = 0.0, wz = 0.0;   // that corner: world x / z, local y
         float baseY = 0.0f;
         std::shared_ptr<HouseHurt> hurt;   // null: untouched
+        bool axeTaken = false;              // its table's axe picked up (tickHouseAxes)
     };
     std::vector<House> houses_;
     std::vector<std::shared_ptr<HouseHurt>> housesGone_;   // a removed house's voxels, kept: a chip may still stand on them
@@ -1055,6 +1075,8 @@
     void houseSwing(Swing *s);
     bool houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, float *yaw);
     int houseSaw(int y0, int y1);   // /housesaw: a test cut through every voxel of a run of rows
+    int houseMend(int *lacking);    // LMB with the hammer: the cabin's lost wood put back from the voxel memory
+    bool hammerMend();              // ...that click: the hammer in hand and the cabin under the crosshair
     bool houseCollapse(House &h);   // what a bite cut off from the ground comes away as a body (app_actions.cpp)
     void houseSolid(const House &h, Solid *s) const;
     const uint8_t *houseVol(const House &h) const;   // h's voxels, nonzero solid (its own once hurt)
@@ -1073,11 +1095,30 @@
     float houseSpotX_ = 0.0f, houseSpotZ_ = 0.0f, houseSpotY_ = 0.0f, houseSpotYaw_ = 0.0f;
     void findHouseSpot(const std::vector<uint8_t> &v);
     bool cabinSpot(const House &h, Vec3 *feet, float *yaw) const;   // h's spot, the feet in this frame's local metres
+    bool savedCabin(double *wx, double *wz) const;   // the newest cabin's corner (WORLD), read from its file before loadHouses
     std::vector<int16_t> houseColTop_;   // each column's top voxel + 1 (0 empty) -- Solid::col
     int houseModel_ = -1, houseSx_ = 0, houseSy_ = 0, houseSz_ = 0;
     int houseSnowModel_ = -1, houseSnowSy_ = 0;   // ...and its snow-dressed copy, what is drawn (loadBuildHouse)
     bool housesDirty_ = false;
     int housesShown_ = 0;
+    // THE AXE ON THE CABIN'S TABLE (user 2026-10-31: "theres an axe on a table. when the user left clicks the axe, the player
+    // picks it up. have it be a smoother transition"): Cabin 2's AXE piece, set apart by tools/flatten_vox.py --apart into
+    // game/assets/build/cabin_axe.vox, its corner in the cabin's voxels in cabin_axe.txt -- drawn on every placed cabin's
+    // table (kHouseAxeSlot0 + the house) until it is taken; LMB on it and it rises off the table and glides into the hand
+    // (houseAxeFly_), and the hand holds the stone axe
+    int houseAxeModel_ = -1, houseAxeSx_ = 0, houseAxeSy_ = 0, houseAxeSz_ = 0;
+    int houseAxeAt_[3] = {0, 0, 0};
+    struct HouseAxeFlight {
+        int house = -1;   // -1: none flying
+        double t0 = 0.0;
+        Vec3 from{0.0f, 0.0f, 0.0f};
+    };
+    HouseAxeFlight houseAxeFly_;
+    bool houseAxesDirty_ = true;
+    int houseAxesShown_ = 0;
+    Vec3 houseAxeMid(const House &h) const;
+    void tickHouseAxes();
+    bool pickUpHouseAxe();
     Vec3 buildCorner_{0.0f, 0.0f, 0.0f};
     // How far the wheel has raised (or lowered) the house off its ground, in
     // voxels (user 2026-10-04: "when Im using the scroll wheel, I want to have

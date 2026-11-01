@@ -1465,7 +1465,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // snow of their own -- user 2026-10-19: "DO NOT RECOLOR VOXELS TO WHITE"), asked each time it moves a step
             {
                 static float pinesAt = 0.0f;
-                if (clip_.ok && trees_.ok && std::fabs(snowLain_ - pinesAt) >= 0.01f) {
+                // ...THEIR SNOWY COPIES MADE AS IT COMES AND GIVEN BACK WHEN IT HAS GONE (TreeStream::buildSnow /
+                // releaseSnow -- 1.7 GB of the card's memory the 25 minutes in 30 it does not snow): 3 ms of making a
+                // frame while it falls or lies; a kind newly dressed asks for another pass (its plants turn then)
+                static int meltTick = 0;
+                if (clip_.ok && trees_.ok) {
+                    if (snowOn_ || snowLain_ > 0.0f) {
+                        if (trees_.buildSnow(world_, 3.0) > 0) pinesAt = -1.0f;
+                    } else if (!trees_.snowPending() && ++meltTick % 120 == 0) {
+                        trees_.releaseSnow(world_);
+                    }
+                }
+                if (clip_.ok && trees_.ok && (std::fabs(snowLain_ - pinesAt) >= 0.01f || trees_.snowPending())) {
                     pinesAt = snowLain_;
                     trees_.setWorldSnow(world_, snowLain_);
                 }
@@ -1921,7 +1932,45 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // lizard"): the flying flock and the perched songbirds, and on the ground the chipmunk, the cobra and the green
     // gecko (app_load), the eagles with ravens beside them (ravens_), the flies -- no butterflies, owls, fish, frogs or bees: none
     // of them ticks, so none is ever born
-    const bool songOnly = place().songbirdsOnly;
+    // ...OR THE CANYON INSIDE THIS MAP, WHERE YOU ARE (user 2026-10-31: "merge the canyons map to the pine forest map"):
+    // its life inside its square, the forest's outside -- life is born in a ring round you, so the side of the edge you
+    // stand on is the side whose life you meet (150 m of hysteresis: standing on the line does not flicker it). Only the
+    // births change; the band whose owner stops ticking is cleared (the butterflies' run holds the flies and ravens)
+    if (place().canyon && clip_.ok && streamLife && streamLifeSet_) {
+        const double wx = clip_.originX + double(player_.pos.x), wz = clip_.originZ + double(player_.pos.z);
+        const bool here = inCanyon(wx, wz, canyonHere_ ? 150.0 : -150.0);
+        if (here != canyonHere_) {
+            canyonHere_ = here;
+            bunnies_.setCanyonKinds(here);
+            birds_.owls = !here;
+            world_.hideFlyerBand(0, kButterflySlots);
+            if (here) world_.hideFlyerBand(kBeeSlot0, kBeeSlots);
+            scape_.setCanyonHere(here);
+            std::printf("v2: %s the Grand Canyon -- %s life and sound\n", here ? "into" : "out of", here ? "its" : "the forest's");
+            std::fflush(stdout);
+        }
+    }
+    // ...AND ANTARCTICA'S (place.h `arctic`, the island prototype -- user 2026-10-31: "add penguins and polar bears"): in its
+    // square the penguins, the polar bear and the walrus are all the life there is -- no songbirds, butterflies, bees, owls,
+    // frogs or eagles; out of it, the forest's (or the canyon's) again
+    if (place().arctic && clip_.ok && streamLife && streamLifeSet_) {
+        const double wx = clip_.originX + double(player_.pos.x), wz = clip_.originZ + double(player_.pos.z);
+        const bool here = inArctic(wx, wz, arcticHere_ ? 150.0 : -150.0);
+        if (here != arcticHere_) {
+            arcticHere_ = here;
+            if (here) bunnies_.setArcticKinds();
+            else bunnies_.setCanyonKinds(canyonHere_);
+            birds_.owls = !here && !canyonHere_;
+            world_.hideFlyerBand(0, kButterflySlots + kBirdSlots);                        // butterflies / flies, perched birds
+            world_.hideFlyerBand(kButterflySlots + kBirdSlots + kLakeSlots, kFlockSlots);  // the songbirds' flock
+            if (here) world_.hideFlyerBand(kBeeSlot0, kBeeSlots), world_.hideFlyerBand(kEagleSlot0, kEagleSlots);
+            std::printf("v2: %s Antarctica -- %s life\n", here ? "into" : "out of", here ? "the penguins' and polar bears'" : "the forest's");
+            std::fflush(stdout);
+        }
+    }
+    // (the canyon's own -- its flies and ravens -- only in the canyon; Antarctica has none of the forest's life either)
+    const bool canyonLife = place().songbirdsOnly || canyonHere_;
+    const bool songOnly = canyonLife || arcticHere_;
     if (streamLife && !streamLifeSet_) {
         streamLifeSet_ = true;
         if (!songOnly) bunnies_.setStreamKinds();   // elk .. red fox, chipmunk, mouse, snake, beaver -- see setStreamKinds
@@ -1942,7 +1991,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // (and on the streamed map: user 2026-10-12, "import the butterflies ... from v1.6")
     if ((!arcadeLife || streamLife) && !songOnly) flock_.update(dt, world_, player_.pos); gLifeProf.mark("flock");
     // ...and in their place in the Grand Canyon, its flies -- in the butterflies' run of the flyer band (ai/flies.h)
-    if ((!arcadeLife || streamLife) && songOnly && flies_.ready()) {
+    if ((!arcadeLife || streamLife) && canyonLife && flies_.ready()) {
         flies_.update(dt, player_.pos);
         flies_.publish(world_, 0);
     }
@@ -2000,14 +2049,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // THE FLOOR AND THE WATER, for the ones that forage on the ground -- see Birds::ground
     if (!birds_.ground) {
         birds_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
-        birds_.wet = [this](float x, float z) { return lifeWet(x, z); };
+        // ...a lake on the streamed map too, and no beach (user 2026-10-31: "take life off the beaches except for the
+        //  crabs" + "birds fly underwater": lifeWet never saw the streamed lakes, so a bird foraged on the lake's bed)
+        birds_.wet = [this](float x, float z) { return lifeLakeAt(x, z) || lifeSand(x, z); };
     }
     // NO SONGBIRDS OR BUTTERFLIES IN THE DESERT (user 2026-10-24) -- the perched birds, the flying flock, the butterflies
     // (not in a songbirds' place -- the canyon's scrub is where they ARE: see songOnly)
     if (clip_.ok && !birds_.barren && !songOnly)
         birds_.barren = flock_.barren = flock2_.barren = [this](float x, float z) { return lifeWood(x, z) == kWoodDesert; };
     birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
-    if (!arcadeLife || streamLife) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");
+    if ((!arcadeLife || streamLife) && !arcticHere_) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");   // (none in Antarctica)
     lap(kLapBirds);
     // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
     // same kind of thing -- a small population that follows the player --
@@ -2061,9 +2112,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // lookahead sample per bird per frame.
     // (and on the streamed map, over its own ground: user 2026-10-12, "I also dont really see any song birds
     //  flying in the air? can you import this feature from v1.6")
-    if (!arcadeLife || streamLife) flock2_.update(dt, player_.pos,
+    if ((!arcadeLife || streamLife) && !arcticHere_) flock2_.update(dt, player_.pos,
                    [this](float x, float z) {
-                       if (clip_.ok) return lifeGroundM(x, z);
+                       if (clip_.ok) return lifeAirFloorM(x, z);   // (over a lake its surface, not its bed)
                        const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
                        return float((colCacheOn() ? colCache_.heightVox(world_.terrain, i, j)
                                                   : world_.terrain.heightVox(i, j)) + 1) * VOXEL_M;
@@ -2071,7 +2122,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                    // ...AND THE WOOD, which a bird thirty metres up was
                    // argued not to need -- see the note over its update.
                    &perches_);
-    if (!arcadeLife || streamLife) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots); gLifeProf.mark("flock2");
+    if ((!arcadeLife || streamLife) && !arcticHere_) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots); gLifeProf.mark("flock2");
     // THE PLAYER'S BODY (player/playerbody.h) -- shown in F5's two outside views and while the
     // cinema rig has the camera; sent with the eagles' flush below (or its own, when they are off)
 #if V2_LIVE
@@ -2191,11 +2242,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
     if (!arcadeLife || streamLife) {   // (the streamed map's too: user 2026-10-12 -- see eagles_.wood)
         // (the Grand Canyon's ravens first: eagles_.publish flushes the band)
-        if (ravens_.ready()) {
+        if (ravens_.ready() && canyonLife) {   // (in a map with the canyon inside: only in its square)
             ravens_.update(dt, player_.pos);
             ravens_.publish(world_, kRavenBand0);
         }
-        eagles_.update(dt, player_.pos);
+        if (!arcticHere_) eagles_.update(dt, player_.pos);   // (no eagles over Antarctica -- their band cleared on the way in)
         eagles_.publish(world_); gLifeProf.mark("eagles");
     }
     if (playerBody_.ready() && !eaglesFlush) world_.flushFlyerInstances();
@@ -2241,8 +2292,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (simMs_ - waterTopAtMs_ > 3000.0) waterTopCache_.clear(), waterTopAtMs_ = simMs_;
         if (!bunnies_.pasture)
             bunnies_.pasture = [this](float x, float z) {
-                // (the streamed world has no tropics map: its chickens range the open floor)
-                if (!world_.terrain.hasTropicsMap()) return bool(world_.terrain.groundTopVox);
+                // (the streamed world has no tropics map: its chickens range the open floor -- not the beach, user
+                //  2026-10-31: "im seeing horses on the beaches. just have the crabs on the beaches")
+                if (!world_.terrain.hasTropicsMap()) return bool(world_.terrain.groundTopVox) && !lifeSand(x, z);
                 return world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
             };
         if (!bunnies_.waterTop)
@@ -2632,7 +2684,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // grand canyon"): its own beds and ravens instead (Soundscape::enableCanyon) -- the wood's birds, its woods calls and
     // the desert's wind all go
     if (place().songbirdsOnly) scape_.enableCanyon();
-    const float notCanyon = scape_.canyon() ? 0.0f : 1.0f;
+    // ...a map with the canyon inside: its beds opened too, heard only in its square (setCanyonHere, above)
+    else if (place().canyon && !scape_.canyon()) {
+        scape_.enableCanyon();
+        scape_.setCanyonHere(canyonHere_, true);
+    }
+    // (a merged canyon: only in its square, eased; Antarctica: no wood's birds at all)
+    const float notCanyon = (1.0f - scape_.canyonMix()) * (arcticHere_ ? 0.0f : 1.0f);
     ambience_.update(dt, notCanyon * forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
                              (1.0f - 0.8f * scape_.winter()) *
                              (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)) *
@@ -2733,8 +2791,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             bunnies_.livePoints(&lifeHeard_);
             flock2_.livePoints(&lifeHeard_);
             eagles_.livePoints(&lifeHeard_);
-            ravens_.livePoints(&lifeHeard_);
-            flies_.livePoints(&lifeHeard_);
+            if (place().songbirdsOnly || canyonHere_) {   // (heard only where they are shown)
+                ravens_.livePoints(&lifeHeard_);
+                flies_.livePoints(&lifeHeard_);
+            }
             birds_.livePoints(&lifeHeard_);
             lake_.livePoints(&lifeHeard_);
             caveLifePoints(&lifeHeard_);   // ...and the cave's frogs, deep in (world/app_cave.cpp)
@@ -3079,6 +3139,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     cam.aperture = 0.0f;
     cam.focusDist = 40.0f;
     const V6Camera gcam = cam.gpu(tracer_.activeWidth(), tracer_.activeHeight());   // the traced subrect's aspect
+    webCam_ = gcam, webCamOk_ = true;   // (the web page in the world is put on the screen through it -- ui/app_web.cpp)
 
 
 
@@ -3119,11 +3180,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         setDropBadges();   // the x2 over a stack of steak -- see ui/app_room.inl
         tickVolume3d();    // the 3D sound slider, settings menu only -- after the hand's badge cleared its slot
         tickTeleport3d();  // the compass's biome list as gold 3D text (2026-10-07)
+        tickCredits3d();   // the book's credits, the same gold 3D text (2026-11-01)
         tickLoadBar3d();   // a hop loading: the voxel loading bar (2026-10-07)
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
         botLabel(camPos, camDir);          // "bot" over the bot's head -- see player/app_bot.cpp
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
         // spilled three metres ahead, so a headless shot can see the x2.
+        // --room ON A STREAMED MAP: the settle block's chunkAt never answers on the clip ground, so the panel opens
+        // at frame 200 instead (2026-11-01, for the globe and the book's shots)
+        if (opt_.roomAtStart && !pauseOpen_ && shotFrames_ == 200) setRoomOpen(true);
         if (std::getenv("V2_TEST_STACK") && shotFrames_ == 40) {
             const Vec3 f = forward();
             dropMeatAt(player_.pos + Vec3(f.x * 3.0f, 1.2f, f.z * 3.0f), 2);
@@ -3233,8 +3298,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // hide are gone; the wood ticks while the buttons are up, so these
         // two publish with it.
         if (!world_.levelOn()) {   // see arcadeLife
-            flock_.publish(world_);
-            birds_.publish(world_);
+            // (not where they do not tick: the canyon's flies and Antarctica hold their slots -- see songOnly)
+            if (!place().songbirdsOnly && !canyonHere_ && !arcticHere_) flock_.publish(world_);
+            if (!arcticHere_) birds_.publish(world_);
         }
         hPub_ += hStop();
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
@@ -3389,6 +3455,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     //
     // Traced BEFORE the camera sample, so the atlas the tracer reads
     // already holds this frame's rays rather than last frame's.
+    tracer_.frozen = webOpen_ && webFocus_;   // the world held still under the web panel (Tracer::frozen)
     tickFireLive();   // V2_FIRE_LIVE only; app_tests_interaction.inl
     if (opt_.r.giMode == 1 && ddgi_.available()) {
         FALCOR_PROFILE(ctx, "probes");
@@ -3696,7 +3763,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // (frame generation was switched off under the video editor and [M]'s map for an hour, 2026-10-25, for a blurry
         //  playback -- "the playback is still blurry so frame generation still isnt the problem. you can bring that back")
-        const FrameGen fgWant = opt_.frameGen;
+        // (...and OFF under the web panel, user 2026-10-31: "so much delay in input on the web" -- generation holds every
+        //  frame back one to interpolate: lag a page cannot use)
+        const FrameGen fgWant = webOpen_ ? FrameGen::Off : opt_.frameGen;
         if (refocused || slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
             slFgOut_.x != outDim.x || slFgOut_.y != outDim.y ||
             slFgAsked_ != fgWant) {
@@ -3762,8 +3831,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // frame copied into recFeed_ and the rims drawn on that copy (display_ itself stays clean: DLSS-G reads it)
         Falcor::ref<Texture> recSrc = tracer_.display();
         const int recW = tracer_.displayWidth(), recH = tracer_.displayHeight();
-        if (recorder_.recording() && !cinema_ && !menuOpen_ && recW > 0 && recH > 0 &&
-            (vitals_.redLevel() > 0 || vitals_.goldLevel() > 0)) {
+        // ...AND THE WEB WINDOW (user 2026-10-31: "when in recording make sure you also record youtube and the web"):
+        // drawn with ImGui after this frame, so onto the same copy here (drawWebRec)
+        const bool recVitals = !cinema_ && !menuOpen_ && (vitals_.redLevel() > 0 || vitals_.goldLevel() > 0);
+        const bool recWeb = webOpen_ && webTex_ && webCamOk_;
+        if (recorder_.recording() && recW > 0 && recH > 0 && (recVitals || recWeb)) {
             if (!recFeed_ || int(recFeed_->getWidth()) != recW || int(recFeed_->getHeight()) != recH) {
                 recFeed_ = getDevice()->createTexture2D(uint32_t(recW), uint32_t(recH), Falcor::ResourceFormat::RGBA16Float,
                                                         1, 1, nullptr,
@@ -3774,7 +3846,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             }
             ctx->blit(tracer_.display()->getSRV(), recFeedFbo_->getRenderTargetView(0),
                       Falcor::uint4(0, 0, uint32_t(recW), uint32_t(recH)));
-            drawVitals(ctx, recFeedFbo_);
+            if (recVitals) drawVitals(ctx, recFeedFbo_);
+            if (recWeb) drawWebRec(ctx, recFeedFbo_);
             recSrc = recFeed_;
         }
         recorder_.tick(ctx, recSrc, recW, recH, nowSec);

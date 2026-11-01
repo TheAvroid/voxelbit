@@ -1806,7 +1806,7 @@ void World::refitTlas() {
     // 1.1 -> 1.8 ms, DLSS-RR flat. A rebuild is ~2 ms of main thread and ~1 ms of
     // GPU; one every 240 refits is the price. V2_TLAS_REFRESH=0 turns it off.
     static const bool kRefresh = !(std::getenv("V2_TLAS_REFRESH") && std::atoi(std::getenv("V2_TLAS_REFRESH")) == 0);
-    if (kRefresh && refitsSinceBuild_ >= 240) tlasWanted_ = true;
+    if (kRefresh && refitsSinceBuild_ >= 240) rebuildTlas("refresh after 240 refits");
     if (tlasWanted_) {
         rebuildTlasNow();
         return;

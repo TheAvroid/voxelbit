@@ -1592,14 +1592,54 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
             const float lit = std::max(0.0f, (-dx * L[0] + L[1] - dz * L[2]) * nl);
             const float shade = 0.45f + 0.75f * lit;
             float c[3];
+            const double wx = -half + (double(i) + 0.5) * step, wz = -half + (double(j) + 0.5) * step;
             if (wet[k]) {
                 c[0] = 34, c[1] = 82, c[2] = 136;   // a lake, flat
             } else {
                 ramp((h[k] - lo) / (hi - lo), c);
+                // THE GROUND'S OWN COLOURS (user 2026-10-31: "update map to reflect the smooth blend of the terrain. the
+                // minimap should represent the terrain"): the photograph's palette the ground is drawn with (DemTiles'
+                // ramp -- the texel's bits 29..31), averaged over a 4 x 4 of the pixel's own metres, so a wood fades into
+                // its meadow and the desert into the canyon as they do on the ground; the height ramp only where there is
+                // no photograph. Then the peaks' snow by height (the canyon by its own -- place.h canyonShift)
+                if (in[k] && dt->rampCount >= 8) {
+                    float acc[3] = {0, 0, 0};
+                    int got = 0;
+                    for (int sj = 0; sj < 4; ++sj)
+                        for (int si = 0; si < 4; ++si) {
+                            const double qx = wx + (double(si) - 1.5) * 0.25 * step, qz = wz + (double(sj) - 1.5) * 0.25 * step;
+                            const uint8_t cb = v.cover(qx, qz);
+                            if ((cb >> 4) == 5) continue;   // (a lake's metres: its blue is the lake's own, below)
+                            const int pi = std::min(7, int(cb & 15));
+                            for (int q = 0; q < 3; ++q) acc[q] += float(dt->ramp[pi * 3 + q]);
+                            ++got;
+                        }
+                    if (got) for (int q = 0; q < 3; ++q) c[q] = acc[q] / float(got);
+                }
+                {
+                    const float asl = h[k] + dt->datum - place().canyonShift * canyonWeight(wx, wz);
+                    const float sn = std::clamp((asl - (place().snowLineAsl - 60.0f)) / 120.0f, 0.0f, 1.0f);
+                    for (int q = 0; q < 3; ++q) c[q] += (240.0f - c[q]) * sn * 0.85f;
+                }
+                // THE BIOMES AS THEY ARE DRAWN (user 2026-10-31: "make the minimap reflect the biomes. it currently doesnt
+                // show the right colors"): a beach's sand, Antarctica's snow, the canyon's orange to maroon by its own
+                // height (place.h's weights -- the same eases the world uses)
+                if (in[k] && (v.cover(wx, wz) >> 4) == 9) c[0] = 226, c[1] = 212, c[2] = 168;
+                if (const float aw = arcticWeight(wx, wz); aw > 0.0f) {
+                    const float snow[3] = {238, 243, 250};
+                    for (int q = 0; q < 3; ++q) c[q] += (snow[q] - c[q]) * aw;
+                }
+                if (const float cw = canyonWeight(wx, wz); cw > 0.0f && (v.cover(wx, wz) >> 4) != 9) {
+                    const float t = std::clamp((h[k] - place().canyonShift - 750.0f) / 1550.0f, 0.0f, 1.0f);
+                    const float org[3] = {206, 112, 46}, mar[3] = {118, 44, 32};
+                    for (int q = 0; q < 3; ++q) c[q] += (org[q] + (mar[q] - org[q]) * t - c[q]) * cw;
+                }
                 for (float &q : c) q *= shade;
             }
-            if (!in[k])
-                for (float &q : c) q = q * 0.22f + 6.0f;   // past the data: the dark round the map
+            if (!in[k]) {
+                if (place().seaAsl > 0.0f) c[0] = 34, c[1] = 82, c[2] = 136;   // an island's map: the sea runs on (place.h sea)
+                else for (float &q : c) q = q * 0.22f + 6.0f;                   // past the data: the dark round the map
+            }
             uint8_t *o = &px[k * 4];
             for (int q = 0; q < 3; ++q) o[q] = uint8_t(std::min(255.0f, std::max(0.0f, c[q])));
             o[3] = 255;
@@ -1683,6 +1723,15 @@ void ForestApp::drawMinimap() {
     if (!mapTex_) {
         if (!mapJob_.valid() || mapJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
         const std::vector<uint8_t> px = mapJob_.get();
+        // V2_MAP_DUMP=<file.ppm>: a TEST knob -- the baked minimap written out (the --shot capture has no ImGui)
+        if (const char *dump = std::getenv("V2_MAP_DUMP")) {
+            if (FILE *f = std::fopen(dump, "wb")) {
+                std::fprintf(f, "P6\n%d %d\n255\n", kMapPx, kMapPx);
+                for (size_t q = 0; q + 3 < px.size(); q += 4) std::fwrite(&px[q], 1, 3, f);
+                std::fclose(f);
+                std::printf("v2: minimap written to %s\n", dump);
+            }
+        }
         mapTex_ = getDevice()->createTexture2D(uint32_t(kMapPx), uint32_t(kMapPx), Falcor::ResourceFormat::RGBA8UnormSrgb,
                                                1, 1, px.data(), Falcor::ResourceBindFlags::ShaderResource);
         if (!mapTex_) return;
@@ -1702,9 +1751,50 @@ void ForestApp::drawMinimap() {
         return ImVec2(c.x + float(wx / mapHalfM_) * R, c.y + float(wz / mapHalfM_) * R);
     };
 
-    // (NO 40 km HOLOGRAM SQUARE since 2026-10-29: "remove the blue overlay on the minimap in the top right corner" --
-    //  Tahoe's old 40 km bounds, drawn over Trinity Lake's 20 km map it was twice the map and painted all of it blue;
-    //  no 60 km edge since 10-28 either)
+    // -- THE OLD 40 km MAP, A HOLOGRAM: faint blue scan lines drifting down inside it, a bright band sweeping through,
+    //    and its edge as blue voxels that shimmer, each with a glow behind it
+    // ...BACK 2026-10-31 (user: "can you also put back the 40km blue line square on the minimap"), ON TAHOE ONLY and only
+    //    on a block bigger than it (removed 10-29: drawn over Trinity Lake's 20 km map it was twice the map and painted
+    //    all of it blue). No 60 km edge since 10-28.
+    if (place().name == "tahoe" && mapHalfM_ > kMap40HalfM + 500.0) {
+        const float t = float(simMs_ * 0.001);
+        const ImVec2 a = toMap(-kMap40HalfM, -kMap40HalfM), b = toMap(kMap40HalfM, kMap40HalfM);
+        dl->AddRectFilled(a, b, IM_COL32(40, 140, 255, 14));
+        const float gap = std::max(3.0f, 3.0f * u);
+        const float drift = std::fmod(t * 6.0f * u, gap);
+        for (float y = a.y + drift; y < b.y; y += gap) dl->AddLine(ImVec2(a.x, y), ImVec2(b.x, y), IM_COL32(90, 180, 255, 26), u);
+        {
+            const float sy = a.y + std::fmod(t * 0.35f, 1.0f) * (b.y - a.y);
+            dl->AddRectFilledMultiColor(ImVec2(a.x, std::max(a.y, sy - 6 * u)), ImVec2(b.x, sy), IM_COL32(90, 190, 255, 0),
+                                        IM_COL32(90, 190, 255, 0), IM_COL32(110, 200, 255, 60), IM_COL32(110, 200, 255, 60));
+        }
+        const float vox = std::max(2.0f, std::round(2.0f * u));
+        const float pitch = vox + std::max(1.0f, std::round(u));
+        auto voxelEdge = [&](ImVec2 p0, ImVec2 p1, int seed) {
+            const float len = std::sqrt((p1.x - p0.x) * (p1.x - p0.x) + (p1.y - p0.y) * (p1.y - p0.y));
+            const int n = std::max(1, int(len / pitch));
+            for (int k = 0; k <= n; ++k) {
+                const float f = float(k) / float(n);
+                const float x = std::round(p0.x + (p1.x - p0.x) * f), y = std::round(p0.y + (p1.y - p0.y) * f);
+                const float fl = 0.70f + 0.30f * std::sin(t * 5.3f + float(k + seed) * 0.61f);
+                dl->AddRectFilled(ImVec2(x - vox * 1.5f, y - vox * 1.5f), ImVec2(x + vox * 1.5f, y + vox * 1.5f),
+                                  IM_COL32(60, 160, 255, int(40.0f * fl)));   // the glow
+                dl->AddRectFilled(ImVec2(x - vox * 0.5f, y - vox * 0.5f), ImVec2(x + vox * 0.5f, y + vox * 0.5f),
+                                  IM_COL32(120, 205, 255, int(235.0f * fl)));
+            }
+        };
+        voxelEdge(a, ImVec2(b.x, a.y), 0);
+        voxelEdge(ImVec2(b.x, a.y), b, 97);
+        voxelEdge(b, ImVec2(a.x, b.y), 211);
+        voxelEdge(ImVec2(a.x, b.y), a, 353);
+        {
+            const char *lab = "40 km";
+            const float fs = std::max(10.0f, 11.0f * u);
+            ImFont *f = ImGui::GetFont();
+            const ImVec2 ts = f->CalcTextSizeA(fs, 1e9f, 0.0f, lab);
+            dl->AddText(f, fs, ImVec2(std::round(a.x + 3 * u), std::round(a.y - ts.y - 2 * u)), IM_COL32(130, 210, 255, 230), lab);
+        }
+    }
 
     // -- WHERE YOU ARE: an arrow the way you face, outlined (off the map: held on its edge)
     {

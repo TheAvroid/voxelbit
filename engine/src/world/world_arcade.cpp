@@ -128,9 +128,14 @@ void World::loadPauseCompass() {
     std::fflush(stdout);
 }
 
-void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
-                        const Vec3 &into) {
+void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &panelRight, const Vec3 &up,
+                        const Vec3 &panelInto, float spin) {
     if (btnModel_[0] < 0) return;
+    // THE TURN (user 2026-11-01: "have all the icons on the middle esc menu, turns slowly"): the panel's right and into
+    // turned about its up, as the crafting grid turns its items -- every button about its own centre
+    const float cs = cosf(spin), sn = sinf(spin);
+    const Vec3 right = panelRight * cs + panelInto * sn;
+    const Vec3 into = panelInto * cs - panelRight * sn;
     // THE TRANSLATION IS THE MODEL'S CORNER, NOT ITS CENTRE. place() writes
     // tx/ty/tz straight into the transform and uses the half-box only to
     // work out where the middle ended up for the motion vector -- so a

@@ -207,6 +207,9 @@ auto ForestApp::walkWorldRound(const Vec3 &c, float reachM, std::vector<Solid> *
         Solid lv;
         if (world_.levelSolid(&lv)) out->push_back(lv);
     }
+    // ...AND [B]'S PLACED CABINS (user 2026-10-31: "arrows go straight through the cabin. fix this"): walkWorld has them
+    // (6 m round the body) but this wide world -- the arrows', the rounds', a stuck shaft's footing -- did not
+    houseSolids(out, reachM, &c);
     WalkWorld w;
     w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
     w.edits = &world_.editStore();

@@ -479,6 +479,7 @@ struct TreeStream {
     // swaying kit closes first (a snowy pine stands still, as the peaks' always have); a worked tree and a pine in
     // the peaks' own snow are left as they are. fill() takes the same rule for what streams in.
     void setWorldSnow(World &world, float share);
+    bool snowPending() const { return snowPending_; }   // its cap left plants to turn -- call again next frame
     // THE HIVES THAT CAME DOWN WITH THEIR TREES since the last ask (toppleHive), LOCAL metres, their middles -- the app
     // sends the bees at you from each (Bees::anger + Bees::swarm)
     std::vector<Vec3> takeHivesDown() {
@@ -555,6 +556,22 @@ struct TreeStream {
     static constexpr float kHiveAspenP = 0.05f;   // v1.6: one birch in twenty
     static constexpr int kHiveConiferN = 40;      // ...and one conifer of 12 m or more in this many (400 left most
                                                   //  256 m regions with none -- 216 tall conifers in one at Tahoe)
+    // SEASHELLS ON THE BEACHES (user 2026-10-31: "procedurally generate seashells on the beaches of various colors. do
+    // orange, purple, and cyan seashells"): grown (shellModel, treestream.cpp) -- a scallop, a clam and a conch in each
+    // of the three colours, species = shape * 3 + colour -- in the mushrooms' layer, laid on the beach class by genMushrooms
+    static constexpr uint8_t kShellGroup = 59;
+    static constexpr int kShellKinds = 9;
+    static constexpr float kShellCellM = 3.0f;    // one try a cell this wide of beach...
+    static constexpr float kShellP = 0.30f;       // ...this often a shell (~1 in 30 m2 of sand)
+    bool shells_ = false;                         // their models are in (loadModels)
+    // ICE SPIKES IN ANTARCTICA (place.h `arctic`, the island prototype -- user 2026-10-31: "ice spikes, etc, make it look
+    // like antartica"): grown (iceSpikeModel) -- single spires and clusters, 2-9 m, pale blue ice over a deeper core --
+    // in the mushrooms' layer (57: the old litter's free group), laid on Antarctica's ground by genMushrooms
+    static constexpr uint8_t kIceGroup = 57;
+    static constexpr int kIceKinds = 6;
+    static constexpr float kIceCellM = 14.0f;     // one try a cell this wide...
+    static constexpr float kIceP = 0.12f;         // ...this often a spike (~6 a hectare)
+    bool ice_ = false;                            // their models are in (loadModels)
     static constexpr uint8_t kWebGroup = 56;      // a spider web (enableWebs), in the mushrooms' layer
     static constexpr int kWebTreeN = 34;          // one tree in this many holds a web (12 m+ only since 2026-10-21; V2_WEB_COUNT measured: ~40% of the picks hang in the boughs -> 420 = the old ~0.22 webs a region; six spots sampled at 420: 2.0 webs within 300 m, the old count -> 340 for the +25% -> 272, another +25% ("increase the webs by another 25%") -> 181, +50% ("increase the webs by another 50%") -> 40 -> 34, as common as the hives ("make the webs as common as hives": six spots at 40 counted 123 webs to 144 hives) -- user: "increase the spider web frequency by 25%") (was: of kWebMinH or more, conifer or
                                                   //  aspen -- 30 -> 60, "make the spider web twice as rare"; 60 -> 80, "decrease
@@ -660,6 +677,22 @@ struct TreeStream {
     int snowModelAt(int kind, int stage) const;   // a kind's snow stage's model (-1: none)
     int snowStageFor(float share, int64_t idK, int32_t idI) const;   // the stage a plant wears at this cover (-1 bare)
     VoxModel snowDressKind(const Kind &k, int kindIx, const VoxModel &bare, int stage) const;
+    // THE SNOWY COPIES, MADE WHEN THE SNOW COMES (2026-11-01: 1.7 GB held all session for 5 minutes in 30): addSnowStages
+    // remembers a kind's recipe (snowRecipe_, snowable_); buildSnow makes them a few a frame as it snows, releaseSnow
+    // gives them all back once no plant wears one
+    struct SnowRecipe {
+        VoxModel bare;
+        std::string name;
+        std::vector<VoxModel> pre;   // the pines' own, made with them (else snowDressKind)
+    };
+    std::unordered_map<int, SnowRecipe> snowRecipe_;
+    std::vector<uint8_t> snowable_;   // per kind: it has a recipe (the peaks' pines go by this, not by a made copy)
+    size_t snowNext_ = 0;             // buildSnow's place among the kinds (0: none made since the last release)
+    bool makeSnowKind(World &world, int kindIx);
+  public:
+    int buildSnow(World &world, double budgetMs);   // kinds' snowy copies made, up to budgetMs this call; how many
+    bool releaseSnow(World &world);                  // all given back if no plant wears one -- false: not yet
+  private:
     void addSnowStages(World &world, const VoxModel &bare, const Kind &k, int kindIx, const std::string &name,
                        const VoxModel *pre = nullptr);
     struct SwayState {
@@ -943,6 +976,7 @@ struct TreeStream {
     std::vector<NoPlace> noPlaceGone_;   // ...and over the ones taken away (removeNoPlace), once
     bool noPlaceAt(double wx, double wz, float rM) const;   // any of a footprint rM round (wx, wz) on a dug column
     float worldSnow_ = 0.0f;           // see setWorldSnow
+    bool snowPending_ = false;         // setWorldSnow stopped at its cap: plants still to turn (the app calls again)
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     std::vector<char> slotDesert_;
     bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels

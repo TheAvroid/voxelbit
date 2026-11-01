@@ -26,7 +26,9 @@ from scipy import ndimage
 from scipy.spatial import cKDTree
 
 DEM = 'C:/voxelbit/engine/assets/dem/'
-SRC = DEM + 'tahoe80'
+# (any map with the lake -- user 2026-10-31: "restore the mountains to cover up lake tahoe again" on the island, east
+#  mountains and canyon map: --src tahoe80F)
+SRC = DEM + (sys.argv[sys.argv.index('--src') + 1] if '--src' in sys.argv else 'tahoe80')
 DST = DEM + (sys.argv[sys.argv.index('--dst') + 1] if '--dst' in sys.argv else 'tahoe80L')   # (written while the game reads tahoe80L: a new name, then run.bat)
 WORK = 'C:/voxelbit/source/places/tahoe100/fill_lake'
 W = 80000
@@ -38,10 +40,10 @@ T, F = 500, 100                   # a tile and its feather
 RAMP_M = 60.0                     # the donor's fine detail fades in this far from the old shore
 DETAIL_M = 30.0
 FLOOR = LEVEL + 0.7
-BEACH_M = 120.0
+BEACH_M = float(sys.argv[sys.argv.index('--beach-m') + 1]) if '--beach-m' in sys.argv else 120.0   # (11-01: tahoe80B's lake sand runs ~140 m wide -- tahoe_lake_beach x3.8 + beach_clean)
 LOWPASS_M = 300.0                 # the relief carried: the donor's ground less this low-pass (~+-25 m knolls and gullies)
 MID_RISE, MID_M = 60.0, 3000.0
-DR0, DR1, DC0, DC1 = 8000, 74000, 8000, 54000   # where donors are looked for (west of the Carson crest: no desert)
+DR0, DR1, DC0, DC1 = 8000, 74000, 8000, (int(sys.argv[sys.argv.index('--dc1') + 1]) if '--dc1' in sys.argv else 54000)   # where donors are looked for (west of the Carson crest: no desert)
 DESERT = (7109, 7090, 7091, 9901)   # ClipGround::isDesertEvt: the Sonoran laid east of the Carson crest, and the oasis
 DENSE = 300.0                       # crowns/ha: a gap-filling donor's forest
 GAP_M = {'.vbtrees': 8.0}   # its trees land only in OPENINGS this wide (10-30: at 4 m, + shrubs, the fill doubled the
@@ -677,7 +679,9 @@ def write():
         os.replace(DST + ext + '.part', DST + ext)
         log('%s: %d carried in (%d -> %d; %d of them into the gaps)' % (ext, len(add), n, n + len(add), nfill[0]))
     # 5. THE REST AS THEY ARE: hard links
-    for ext in ('.vboutcrops', '.vbbed', '.vbbed.coarse', '.vbcavesites'):
+    # (NOT the lake's survey on a filled lake -- 10-31: its "surface" read off the new ground dyed a pond with Tahoe's
+    #  depths, a straight seam; --bed links it anyway. The place file goes with the rest: its sea, canyon, desert 0)
+    for ext in ('.vboutcrops', '.vbcavesites', '.vbplace') + (('.vbbed', '.vbbed.coarse') if '--bed' in sys.argv else ()):
         if os.path.exists(SRC + ext) and not os.path.exists(DST + ext):
             os.link(SRC + ext, DST + ext)
     if '--records-only' not in sys.argv:

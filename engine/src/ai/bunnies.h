@@ -5060,7 +5060,7 @@ class Bunnies {
                 for (float d = kBunnySenseStep; d <= look; d += kBunnySenseStep) {
                     const float x = s.x + sn * (lead + d), z = s.z + c * (lead + d);
                     if (wet_ && wet_(x, z)) { what = "water"; at = d; break; }
-                    if (sand_ && !sandOk_ && sand_(x, z)) { what = "sand"; at = d; break; }
+                    if (sand_ && curKind_ != kMarchCrab && sand_(x, z)) { what = "sand"; at = d; break; }
                     if (fabsf(ground(x, z) - ground(s.x + sn * lead, s.z + c * lead)) > kBunnyStepM) { what = "step"; at = d; gh = ground(x, z); break; }
                 }
                 const bool inGrid = cx >= 0 && cz >= 0 && cx < N && cz < N;
@@ -5104,7 +5104,8 @@ class Bunnies {
         for (float d = kBunnySenseStep; d <= reachM; d += kBunnySenseStep) {
             const float x = s.x + sn * (lead + d), z = s.z + c * (lead + d);
             const bool shut = solids ? blocked(x, z, s.g, hx, hx)
-                                     : ((wet_ && !wetOk_ && wet_(x, z)) || (sand_ && !sandOk_ && sand_(x, z)));
+                                     : ((wet_ && !wetOk_ && wet_(x, z)) ||   // (the beach: the crab's alone -- blocked()'s rule)
+                                        (sand_ && (curKind_ == kMarchCrab ? !sand_(x, z) : sand_(x, z))));
             if (shut) return d - kBunnySenseStep;
             // A SWIMMER SLIDES OFF THE BANK AND HAULS OUT ONTO IT: the drop
             // between the bank and the floating floor is not a cliff to it
@@ -5884,6 +5885,32 @@ class Bunnies {
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;
+    }
+    // ...A FEW MORE to the set (grown at load like the rest -- a map with the Grand Canyon in it needs the canyon's)
+    void addKinds(std::initializer_list<int> ks) {
+        if (onlyKinds_.empty()) return;
+        for (int k : ks) if (k >= 0 && k < kMarchCount) onlyKinds_[size_t(k)] = true;
+    }
+    // THE CANYON'S SET OR THE FOREST'S, as the player crosses the merged canyon's edge (user 2026-10-31: "merge the
+    // canyons map to the pine forest map"): inside, the chipmunk, the cobra, the green gecko and the scorpion on any of
+    // its ground, no rabbits (the canyon place's own set, app_load); outside, the streamed world's. Only the births
+    // change -- a deer already up walks on until it is recycled out of reach
+    void setCanyonKinds(bool in) {
+        if (in) {
+            setOnlyKinds({kMarchChipmunk, kMarchCobra, kMarchGreenGecko, kMarchScorpion});
+            streamRabbits_ = false;
+            anyWood = true;
+        } else {
+            setStreamKinds();
+            anyWood = false;
+        }
+    }
+    // ...AND ANTARCTICA'S (the island prototype, user 2026-10-31: "add penguins and polar bears"): the penguins and their
+    // chicks, the polar bear and the walrus, on any of its snow, no rabbits
+    void setArcticKinds() {
+        setOnlyKinds({kMarchPenguin, kMarchPenguinChick, kMarchPolarBear, kMarchWalrus});
+        streamRabbits_ = false;
+        anyWood = true;
     }
     bool skipKind(int k) const {
         static const bool kAll = std::getenv("V2_ALL_LIFE") != nullptr;

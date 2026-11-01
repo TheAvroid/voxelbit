@@ -208,6 +208,13 @@
     struct SetHome { bool on = false; double x = 0.0, z = 0.0; float yaw = 0.0f; bool hasY = false; float y = 0.0f; };   // (y: the feet, local -- a home up in a cabin)
     SetHome setHome() const;               // this map's, read from the file (on false: none set)
     std::string saveSetHome();             // /sethome: here, now -- the console's reply
+    // THE SPAWN IS /home (user 2026-10-31: "when the player spawns in, make the exact spawn point the same as when the
+    // player types /home" -> "Always /home"): ONE answer to where /home goes -- the newest cabin's spot, else the home
+    // you set, else the map's own, else home -- and every developer spawn goes exactly there: each launch (no longer
+    // where you left off), every death, [\]. The players' build has no /home and keeps its own (pickFirstSpawn).
+    struct HomeSpot { Vec3 feet; bool hasY = false; float yaw = 0.0f; const char *what = ""; };   // (feet: local)
+    bool homeSpot(HomeSpot *out) const;    // world/app_spawn.cpp; false: no ground loaded to put it on
+    bool pickHomeSpawn();                  // ...a launch's start there, before the cabins are put up (houseResume after)
     // A FRESH GAME EVERY DEVELOPER LAUNCH (user 2026-10-20: "can you reset the game each time I login. just for
     // developer" + "and run.bat"): run.bat / developer.bat (not the players' build) neither load nor write the saves --
     // the last position, the world's digs and worked trees, the kit, the voxel memory -- so every launch starts as a

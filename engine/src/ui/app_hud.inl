@@ -343,7 +343,8 @@
     // ...OFF (user 2026-10-25: "instead of the map in the right corner of the screen, when the player presses m, the map pans
     // to a high veiwpoint in the sky": [M] is the MAP VIEW, mapView_) -- and BACK, ALWAYS UP, the same afternoon ("bring
     // back my map in the right corner permanently for now"): no key toggles it, [M] stays the map view
-    bool minimapOn_ = true;
+    // ...OFF AGAIN (user 2026-10-31: "remove the minimap from the top right corner"): [M]'s map view is the map now
+    bool minimapOn_ = false;
     // THE MAP VIEW (user 2026-10-25: "... the camera is facing down on the terrain very high in the sky. remove the clouds
     // for this. only in m mode remove the clouds. show the player as a red dot on the ground. the player can still move
     // even in m mode"): the camera kMapViewM over the player looking down, north up (app_frame's camera); the clouds off
@@ -562,3 +563,6 @@
     // report success while writing nothing anyone would ever compile.
     // -----------------------------------------------------------------------
     std::string bakeDefaults();
+
+    // ...AND THE WEB PANEL (ui/app_web.inl)
+    #include "ui/app_web.inl"

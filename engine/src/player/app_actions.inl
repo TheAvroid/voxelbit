@@ -549,7 +549,7 @@
     bool undoHouse();   // Ctrl+Z: the newest one away; false when there is none
     void tickHouses();  // their slots, re-published when one comes or goes
     // The placed ones within reachM of the player, as building colliders (Solid::interior) -- see walkWorld
-    void houseSolids(std::vector<Solid> *out, float reachM);
+    void houseSolids(std::vector<Solid> *out, float reachM, const Vec3 *at = nullptr);   // (round `at`, else the player)
     // the feet on a placed [B] cabin's own voxels -- its floors, stairs, deck (the footfalls' wood, and no grass under it)
     bool houseUnderfoot(const Vec3 &at) const;
 

@@ -413,7 +413,9 @@ ForestApp::SetHome ForestApp::setHome() const {
         char name[128];
         double x = 0.0, z = 0.0;
         float yaw = 0.0f, y = 0.0f;
-        const int got = std::sscanf(line, "%127s %lf %lf %f %f", name, &x, &z, &yaw, &y);   // (the feet's y since 10-30)
+        double datum = kLegacyTahoeDatumAsl;   // (the datum the feet's y stood on -- see loadHouses; none: tahoe80N..Q's)
+        const int got = std::sscanf(line, "%127s %lf %lf %f %f %lf", name, &x, &z, &yaw, &y, &datum);   // (the feet's y since 10-30)
+        if (got >= 5 && clip_.ok) y += float(datum - double(clip_.demTiles().datum));
         if (got >= 4 && place().name == name) h.on = true, h.x = x, h.z = z, h.yaw = yaw, h.hasY = got >= 5, h.y = y;
     }
     std::fclose(f);
@@ -436,8 +438,9 @@ std::string ForestApp::saveSetHome() {
         std::fclose(f);
     }
     char mine[192];
-    std::snprintf(mine, sizeof mine, "%s %.2f %.2f %.1f %.2f\n", place().name.c_str(), wx, wz, double(yaw_),
-                  double(player_.pos.y));   // (the feet's height too: a home up in a cabin -- houseResume)
+    std::snprintf(mine, sizeof mine, "%s %.2f %.2f %.1f %.2f %.3f\n", place().name.c_str(), wx, wz, double(yaw_),
+                  double(player_.pos.y), double(clip_.demTiles().datum));   // (the feet's height too: a home up in a cabin --
+                                                                            //  houseResume; and the datum it stands on)
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
         std::fputs((keep + mine).c_str(), f);
         std::fclose(f);
@@ -448,6 +451,54 @@ std::string ForestApp::saveSetHome() {
     std::snprintf(reply, sizeof reply, "home set: %.0f %.0f %.0f facing %.0f -- your spawn on %s from now on",
                   double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(yaw_), place().name.c_str());
     return reply;
+}
+
+// (see the note over HomeSpot in app_spawn.inl) -- /home's own order: the cabin, the home you set, the map's, home
+bool ForestApp::homeSpot(HomeSpot *o) const {
+    if (!clip_.ok) return false;
+    const double ox = clip_.originX, oz = clip_.originZ;
+    Vec3 cf;
+    float cyaw = 0.0f;
+    if (!houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
+        o->feet = cf, o->hasY = true, o->yaw = cyaw, o->what = "the cabin";
+        return true;
+    }
+    if (const SetHome mine = setHome(); mine.on) {
+        o->feet = Vec3(float(mine.x - ox), mine.y, float(mine.z - oz));
+        o->hasY = mine.hasY, o->yaw = mine.yaw, o->what = "the home you set";
+        return true;
+    }
+    if (place().home) {
+        o->feet = Vec3(float(place().homeX - ox), 0.0f, float(place().homeZ - oz));
+        o->hasY = false, o->yaw = place().homeYaw, o->what = "the map's home";
+        return true;
+    }
+    // (ON THE GROUND there, not at the eye kHomeEyeY recorded: that was read in tahoe40's heights, and a spawn under a
+    //  datum it was not read in would stand in the hill)
+    o->feet = Vec3(float(kHomeWorldX - ox), 0.0f, float(kHomeWorldZ - oz));
+    o->hasY = false, o->yaw = kHomeYaw, o->what = "home";
+    return true;
+}
+
+// A LAUNCH AT /home: the cabin is not up yet (loadBuildHouse comes later in the load), so its corner, off its file, is
+// where the ground starts streaming -- houseResume stands you on its spot once it is; otherwise homeSpot's, exactly
+bool ForestApp::pickHomeSpawn() {
+    if (!clip_.ok) return false;
+    double wx = 0.0, wz = 0.0;
+    if (savedCabin(&wx, &wz)) {
+        opt_.camX = float(wx - clip_.originX);
+        opt_.camZ = float(wz - clip_.originZ);
+        std::printf("  spawn    at /home: %s's cabin (%.0f, %.0f) -- on its spot once it is up\n", place().name.c_str(), wx, wz);
+        return true;
+    }
+    HomeSpot h;
+    if (!homeSpot(&h)) return false;
+    opt_.camX = h.feet.x, opt_.camZ = h.feet.z;
+    opt_.yaw = h.yaw, opt_.pitch = 0.0f;
+    if (h.hasY) resumeY_ = h.feet.y, resumeHasY_ = true, resumeFly_ = false;   // (a home set up in a cabin: on its floor)
+    std::printf("  spawn    at /home: %s (%.0f, %.0f) facing %.0f\n", h.what, double(h.feet.x) + clip_.originX,
+                double(h.feet.z) + clip_.originZ, double(h.yaw));
+    return true;
 }
 
 // (see the note over freshEachLaunch in app_spawn.inl)

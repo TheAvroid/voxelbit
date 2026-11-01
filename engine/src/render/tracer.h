@@ -642,6 +642,10 @@ class Tracer {
     // -----------------------------------------------------------------------
     // One sample per pixel.
     // -----------------------------------------------------------------------
+    // THE WORLD HELD STILL (user 2026-10-31: "there so much delay in input on the web... why?"): while the web panel
+    // covers the frame every pass of the world returns at once and display() keeps the last frame -- the loop then runs
+    // at hundreds of frames a second, and the page's input and paint go round with it (ui/app_web.cpp)
+    bool frozen = false;
     void renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const RenderSettings &cfg);
 
     // -----------------------------------------------------------------------

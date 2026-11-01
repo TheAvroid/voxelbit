@@ -32,9 +32,36 @@ REM for the trees ... compare lod trees against no lod trees" -> chose the mix):
 REM slots x2.25), then the far forest -- a column a lidar crown, in the ground's far levels -- out to ~5.3 km (1.334 x).
 REM Measured on tahoe80N 400 m up: 86.6 fps mean / 84.8 min (today's 2.7 km: 88.4 / 79.5; full models to 5.3 km: 79.8 /
 REM 66.4 with the video memory at its limit)
-set "V2_TREE_SLOTS=4718592"
-set "V2_CANOPY=1"
+REM ...NO FAR-FOREST RING, THE REAL TREES FARTHER (user 2026-10-31: "the furthest out ring looks too blobby. make it look
+REM like the ring before it"): the far forest's columns are the ground's 6.4 m cells out there -- blobs or boxes, never
+REM trees. Now the models themselves go to 5.4 km and fade (7 Mi slots), no columns. Measured on tahoe80I 350 m up over the
+REM east: 78.8 / 78.1 fps, 0.64 GB video memory free (the mix: 84.0 / 83.2, 0.68 GB; models to 5.8 km: 75.4 / 73.0,
+REM 0.40 GB "near budget"). Back to the mix: slots 4718592, V2_CANOPY=1.
+REM ...FEWER SLOTS (2026-11-01, user: "when the game snows, the game crashes" + "the trees are turning black"): at 7 Mi
+REM slots the live game sat 0.2-0.5 GB under the card's budget all session ("vram: near budget" every few seconds) and the
+REM NVIDIA driver faulted (System log nvlddmkm 153) the second the game died, 10-31 23:54 and 11-01 09:35 -- a snow turn
+REM re-publishes ~1.5 M tree slots at once. 5.5 Mi slots: the models to ~4.7 km, ~0.5-0.7 GB back. Was 7340032.
+set "V2_TREE_SLOTS=5767168"
+set "V2_CANOPY=0"
 set "V2_CANOPY_FAR=1.334"
+REM (2026-10-31, user: "the tree lod rings ... are not loading correctly. mainly issues with the outer ring"): far blocks
+REM were TAKEN WHOLE as 15 m boxes out to the horizon -- the shader now stops them at the band's end and fades them;
+REM -2 takes a block whole only when it is 4x smaller on screen, so the band shows its crowns, not boxes (same fps)
+set "V2_CANOPY_LOD=-2"
+REM COUNTED ON THE WEBSITE (user 2026-10-31: "is it possible to have run.bat count towards the player online number on the
+REM website?"): the shipped game's online.php ping, from this build too (platform/license.h onlineTick / onlineBye)
+set "V2_ONLINE_FORCE=1"
+REM THE LAST FIVE SESSIONS KEPT (user 2026-11-01: "keeping the logs from crashed sessions"): run.log is started fresh
+REM below, so the old ones move down first -- engine\build\logs\run-1.log is the session before this one, run-5 the
+REM oldest. A crash's log is there after the next launch.
+set "LOGS=%ENGINE%\build\logs"
+if not exist "%LOGS%" mkdir "%LOGS%"
+if exist "%LOGS%\run-5.log" del /q "%LOGS%\run-5.log"
+if exist "%LOGS%\run-4.log" move /y "%LOGS%\run-4.log" "%LOGS%\run-5.log" >nul
+if exist "%LOGS%\run-3.log" move /y "%LOGS%\run-3.log" "%LOGS%\run-4.log" >nul
+if exist "%LOGS%\run-2.log" move /y "%LOGS%\run-2.log" "%LOGS%\run-3.log" >nul
+if exist "%LOGS%\run-1.log" move /y "%LOGS%\run-1.log" "%LOGS%\run-2.log" >nul
+if exist "%LOG%" copy /y "%LOG%" "%LOGS%\run-1.log" >nul
 echo run: %date% %time% -- no blink > "%LOG%"
 if "%VOXELBIT_NOBUILD%"=="1" goto :built
 powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
@@ -59,7 +86,7 @@ REM 10-27's run.bat had it; was Desolation's des10 (--map-url http://127.0.0.1:8
 REM Trinity Lake's tri20 and the Weminuche's wem20 before it)
 REM (...THE LAKE MADE LAND, user 2026-10-30: "can you fill in lake tahoe with natural land and trees, shrub, rock, etc?" --
 REM tahoe80N (10-30: mountains on it, no desert or road donors, slopes held to 35 deg, openings planted), tools/tahoe_fill_lake.py --dst tahoe80N; the lake's own map, tahoe80, is untouched beside it)
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80Q.vbdem --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80A.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too

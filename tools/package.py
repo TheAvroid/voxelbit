@@ -189,7 +189,11 @@ SKIP_FILES |= {'dxgi.dll', 'ReShade.ini', 'ReShadePreset.ini', 'MFGAdaUnlock.ini
 # is delay-loaded and the players' build never asks for it (no /bot there).
 SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
 # ...and usd/ is that runtime's plugin data; reshade-shaders/ is ReShade's.
-SKIP_DIRS = {'usd', 'reshade-shaders'}
+# THE WEB PANEL (2026-10-31): Chromium (CEF) beside v1.exe for run.bat's /web -- never a player's (~400 MB)
+SKIP_FILES |= {'libcef.dll', 'chrome_elf.dll', 'libEGL.dll', 'libGLESv2.dll', 'v8_context_snapshot.bin', 'vk_swiftshader.dll',
+               'vk_swiftshader_icd.json', 'voxelbit-web.exe', 'icudtl.dat', 'chrome_100_percent.pak', 'chrome_200_percent.pak',
+               'resources.pak'}
+SKIP_DIRS = {'usd', 'reshade-shaders', 'locales'}
 
 
 def human(n):

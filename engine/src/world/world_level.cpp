@@ -20,13 +20,12 @@ void World::loadRoomButtons() {
                      err.empty() ? "fewer than six pieces" : err.c_str(), "\n");
         return;
     }
-    for (int b = 0; b < kButtonSlots; ++b) {
-        const VoxScene::Piece &p = sc.pieces[size_t(kToolPiece[b])];
+    auto addPiece = [&](int b, const VoxScene &s, const VoxScene::Piece &p) {
         VoxModel mo;
         mo.sx = p.sx;
         mo.sy = p.sy;
         mo.sz = p.sz;
-        mo.pal = sc.pal;
+        mo.pal = s.pal;
         mo.m.assign(size_t(p.sx) * size_t(p.sy) * size_t(p.sz), 0);
         for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
             const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
@@ -36,10 +35,56 @@ void World::loadRoomButtons() {
         }
         btnModel_[b] = addFlyerModel(mo, std::string("pause ") + buttonLabel(b), &btnSx_[b],
                                      &btnSy_[b], &btnSz_[b], false, /*matchTol=*/0);
-    }
+    };
+    for (int b = 0; b < kToolButtons; ++b) addPiece(b, sc, sc.pieces[size_t(kToolPiece[b])]);
     std::printf("  room     workbench.vox tools %dx%dx%d %dx%dx%d %dx%dx%d %dx%dx%d\n",
                 btnSx_[0], btnSy_[0], btnSz_[0], btnSx_[1], btnSy_[1], btnSz_[1],
                 btnSx_[2], btnSy_[2], btnSz_[2], btnSx_[3], btnSy_[3], btnSz_[3]);
+    // -- THE GLOBE AND THE BOOK (user 2026-11-01: "find book_quil in the files... get the file named ui" / "find the
+    //    globe labeled ui") -- BY NAME, not by index: each file's object named "ui" (the globe's one 5x5x5 of its ten,
+    //    the book without its quill), exact colours as the tools
+    const char *kExtra[2] = {kGlobeVox(), kBookVox()};
+    for (int k = 0; k < 2; ++k) {
+        const int b = kToolButtons + k;
+        std::vector<uint8_t> xraw;
+        VoxScene xs;
+        std::string xerr;
+        int found = -1;
+        if (voxLoadScene(kExtra[k], &xraw, &xs, &xerr))
+            for (size_t i = 0; i < xs.pieces.size() && found < 0; ++i)
+                if (xs.pieces[i].name == "ui") found = int(i);
+        if (found < 0) {
+            std::printf("  room     %s: %s -- no %s button\n", kExtra[k], xerr.empty() ? "no object named ui" : xerr.c_str(),
+                        buttonLabel(b));
+            continue;
+        }
+        // CROPPED TO ITS VOXELS, so it turns about its own middle (the book's "ui" sits in a corner of a 5x8x7 box) --
+        // AND THE BOOK STOOD UP (user 2026-11-01: "turn the book to be vertical, not horizontal, and keep the white dot on
+        // the book towards the top"): authored lying flat, cover up (+z) with the dot near x = 0 -- so the file's x runs
+        // down the standing book (x = 0 at the top), the cover faces you (z hi nearest), y runs across. A turn, no mirror.
+        const VoxScene::Piece &p = xs.pieces[size_t(found)];
+        int lo[3] = {255, 255, 255}, hi[3] = {-1, -1, -1};
+        for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4)
+            for (int a = 0; a < 3; ++a) lo[a] = mini(lo[a], int(p.voxels[q + a])), hi[a] = maxi(hi[a], int(p.voxels[q + a]));
+        if (hi[0] < 0) continue;
+        const bool stand = (b == kToolButtons + 1);
+        VoxModel mo;
+        mo.sx = stand ? hi[1] - lo[1] + 1 : hi[0] - lo[0] + 1;
+        mo.sy = stand ? hi[2] - lo[2] + 1 : hi[1] - lo[1] + 1;
+        mo.sz = stand ? hi[0] - lo[0] + 1 : hi[2] - lo[2] + 1;
+        mo.pal = xs.pal;
+        mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+        for (size_t q = 0; q + 4 <= p.voxelBytes; q += 4) {
+            const int x = p.voxels[q], y = p.voxels[q + 1], z = p.voxels[q + 2];
+            const int nx = stand ? y - lo[1] : x - lo[0];
+            const int ny = stand ? hi[2] - z : y - lo[1];
+            const int nz = stand ? hi[0] - x : z - lo[2];
+            mo.m[size_t(nx) + size_t(ny) * size_t(mo.sx) + size_t(nz) * size_t(mo.sx) * size_t(mo.sy)] = p.voxels[q + 3];
+        }
+        btnModel_[b] = addFlyerModel(mo, std::string("pause ") + buttonLabel(b), &btnSx_[b], &btnSy_[b], &btnSz_[b],
+                                     false, /*matchTol=*/0);
+        std::printf("  room     %s ui %dx%dx%d\n", buttonLabel(b), btnSx_[b], btnSy_[b], btnSz_[b]);
+    }
 }
 
 // THE 3D SOUND SLIDER'S MODELS (2026-10-07, user: "give me a white voxel to slider up

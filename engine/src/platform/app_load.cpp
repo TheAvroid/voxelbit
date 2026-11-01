@@ -648,7 +648,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             if (!opt_.camGiven) {
                 // (a developer launch too, since 2026-10-25: "rememer my position when I leave the game" -- its own file;
                 //  the very first, or with none, home)
-                if (opt_.randomSpawn) {
+                // ...NO LONGER: A DEVELOPER LAUNCH IS AT /home, every one (user 2026-10-31: "when the player spawns in,
+                // make the exact spawn point the same as when the player types /home" -> "Always /home") -- see HomeSpot.
+                // The players' build still resumes, below.
+                if (!opt_.playerBuild && pickHomeSpawn()) {
+                } else if (opt_.randomSpawn) {
                     // (...but a place's OWN home on its very first launch -- user 2026-10-29, the Maroon Bells: "that
                     //  intial view is so important": the launchers' --forest-spawn dropped a new map's first session in
                     //  a random wood, not on the view its home was fitted to)
@@ -1459,15 +1463,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         flock2_.load(world_, opt_.birdDir);
         v2::loadMark("  life: songbird flock");
         // ...and the bald eagles over the birch (ai/eagles.h, 2026-09-30)
-        eagles_.ground = [this](float x, float z) { return world_.terrain.heightM(x, z); };
+        // (over a lake on the streamed map: its surface, not its bed -- lifeAirFloorM, user 2026-10-31)
+        eagles_.ground = [this](float x, float z) { return clip_.ok ? lifeAirFloorM(x, z) : world_.terrain.heightM(x, z); };
         // (the streamed map has no birch: there they soar anywhere -- user 2026-10-12, "import the ... eagles")
         eagles_.wood = [this](float x, float z) {
             return uint8_t(world_.terrain.woodBit(x, z) | (clip_.ok ? uint8_t(kWoodBirch) : uint8_t(0)));
         };
         eagles_.load(world_);
         // ...and the Grand Canyon's ravens beside them (Eagles::ravens) and its flies, each on its own (ai/flies.h), user
-        // 2026-10-30 -- only there
-        if (place().songbirdsOnly) {
+        // 2026-10-30 -- only there (and in a map with the canyon inside it: shown only in its square, app_frame)
+        if (place().songbirdsOnly || place().canyon) {
             ravens_.ground = eagles_.ground;
             ravens_.wood = eagles_.wood;
             ravens_.ravens = true;
@@ -1523,6 +1528,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 bunnies_.anyWood = true;
             } else {
                 bunnies_.setStreamKinds();
+                // (the Grand Canyon inside the map: its green gecko grown too -- the frame swaps the set at its edge)
+                if (place().canyon) bunnies_.addKinds({kMarchGreenGecko});
+                // (...and Antarctica's, the island prototype's: grown now, born only in its square)
+                if (place().arctic) bunnies_.addKinds({kMarchPenguin, kMarchPenguinChick, kMarchPolarBear, kMarchWalrus});
             }
         }
         bunnies_.load(world_, opt_.birdDir + "/bunny");
@@ -2880,7 +2889,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool
         if (rodKit() && !toolNamed) giveRodKit();
         if (!freshEachLaunch()) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
-        else if (!toolNamed) resumeHeldTool();     // ...or, on a fresh kit (run.bat, developer.bat), the tool you left holding
+        else if (!toolNamed && rodKit()) resumeHeldTool();   // ...or, on a fresh kit, the tool you left holding (not with
+                                                             //  nothing to start with -- user 2026-10-31: "spawn me with nothing")
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --
         //
         // (user 2026-09-20: "when I eat the steak, the voxels turn green".)

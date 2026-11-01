@@ -98,6 +98,12 @@ std::string ForestApp::runCommand(std::string line) {
 
     // PLAYER MODS (2026-10-19): /mod run <file> | stop [id] | list | error
     if (verb == "mod") return modCommand(arg);
+    // THE WEB PANEL (2026-10-31): /web [address or words to search] -- Chromium over the game (ui/app_web.cpp)
+    if (verb == "web" && !opt_.playerBuild) return webCommand(rawArg);
+    // ...AND YOUTUBE IN IT (user 2026-10-31: "can you create a youtube app within the game?"): /youtube [search words]
+    if (verb == "youtube" && !opt_.playerBuild)
+        return webCommand(rawArg.empty() ? std::string("https://www.youtube.com")
+                                         : "https://www.youtube.com/results?search_query=" + rawArg);
     // ...and /vibe: the player's words -> Claude -> a mod, running (mods/vibeclient.h)
     if (verb == "vibe") return vibeCommand(rawArg);
     if (verb == "mods") return modsCommand(arg);   // the published mods: list | play <n> | stop
@@ -174,29 +180,19 @@ std::string ForestApp::runCommand(std::string line) {
         if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
         const bool two = arg == "2";
         // ...THE CABIN FIRST (user 2026-10-30: "let me type /home to go to the cabin spawn"): the newest one placed here,
-        // on its floor, looking out of its window (findHouseSpot)
-        Vec3 cf;
-        float cyaw = 0.0f;
-        if (!two && clip_.ok && !houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
+        // on its floor, looking out of its window (findHouseSpot); then the home you set (/sethome), the map's, home --
+        // ALL IN homeSpot NOW (user 2026-10-31: every spawn goes exactly where this does, so they share the one answer)
+        if (HomeSpot h; !two && homeSpot(&h)) {
             char tp[96];
-            std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", double(cf.x), double(cf.y + player_.eyeHeight() + 0.05f), double(cf.z));
-            const std::string at = runCommand(tp);
-            yaw_ = cyaw;
-            pitch_ = 0.0f;
-            return at + " -- the cabin";
-        }
-        // ...THE HOME YOU SET (/sethome) next
-        if (const SetHome mine = setHome(); mine.on && !two && clip_.ok) {
-            char tp[96];
-            if (mine.hasY)   // (its height too: tp's y is the eye, and a cabin's floor is over the ground)
-                std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", mine.x - clip_.originX, double(mine.y + player_.eyeHeight() + 0.1f),
-                              mine.z - clip_.originZ);
+            if (h.hasY)   // (its height too: tp's y is the eye, and a cabin's floor is over the ground)
+                std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", double(h.feet.x), double(h.feet.y + player_.eyeHeight() + 0.05f),
+                              double(h.feet.z));
             else
-                std::snprintf(tp, sizeof tp, "tp %.2f %.2f", mine.x - clip_.originX, mine.z - clip_.originZ);
+                std::snprintf(tp, sizeof tp, "tp %.2f %.2f", double(h.feet.x), double(h.feet.z));
             const std::string at = runCommand(tp);
-            yaw_ = mine.yaw;
+            yaw_ = h.yaw;
             pitch_ = 0.0f;
-            return at;
+            return at + " -- " + h.what;
         }
         // A PLACE'S OWN HOME (world/place.h -- Colorado's): onto the ground there, facing its way (both /home and /home 2)
         if (place().home && clip_.ok) {
@@ -1052,6 +1048,27 @@ std::string ForestApp::runCommand(std::string line) {
         std::snprintf(buf, sizeof buf, "housesaw: rows %d..%d -- %d voxel(s) cut", y0, y1, houseSaw(y0, y1));
         return std::string(buf);
     }
+    // /houseaxe: the look turned onto the newest cabin's axe on its table, and the left click's pick-up (pickUpHouseAxe)
+    if (verb == "houseaxe") {
+        if (houses_.empty() || houseAxeModel_ < 0) return "houseaxe: no cabin, or no axe model";
+        const Vec3 d = houseAxeMid(houses_.back()) - player_.eyePosition();
+        const float len = std::max(1e-3f, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
+        yaw_ = std::atan2(d.x, -d.z) * 57.2957795f, pitch_ = std::asin(d.y / len) * 57.2957795f;
+        char buf[120];
+        std::snprintf(buf, sizeof buf, "houseaxe: %.2f m away, yaw %.0f pitch %.0f -- %s", double(len), double(yaw_), double(pitch_),
+                      pickUpHouseAxe() ? "picked up" : "missed");
+        return std::string(buf);
+    }
+    // /housemend: the hammer's [F] at the house under the crosshair (houseMend) -- what it put back, what the wood lacked
+    if (verb == "housemend") {
+        int lacking = 0;
+        const uint64_t before = world_.voxMem(kVkWood);
+        const int mended = houseMend(&lacking);
+        char buf[160];
+        std::snprintf(buf, sizeof buf, "housemend: %d voxel(s) put back, %d lacking wood; wood %llu -> %llu", mended, lacking,
+                      (unsigned long long)before, (unsigned long long)world_.voxMem(kVkWood));
+        return std::string(buf);
+    }
     if (verb == "housechop") {
         const int n = std::max(1, std::atoi(arg.c_str()));
         int ok = 0, chips = 0;
@@ -1576,6 +1593,15 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // THE DRAW'S WORTH, TESTED (2026-10-19): /arrowrange [hold s] -- the shot a hold of that long looses (HeldItem's
     // curve, kBowDrawMs), 20 degrees up; --swing-log prints where it lands ("arrow stuck at")
+    // /face <yaw> [pitch] (2026-10-31, a test's hand): look that way -- a shot at a cabin's wall from inside it
+    if (verb == "face") {
+        float y = yaw_, p = pitch_;
+        std::sscanf(arg.c_str(), "%f %f", &y, &p);
+        yaw_ = y, pitch_ = clampf(p, -89.0f, 89.0f);
+        char buf[64];
+        std::snprintf(buf, sizeof buf, "face: yaw %.0f pitch %.0f", double(yaw_), double(pitch_));
+        return buf;
+    }
     if (verb == "arrowrange") {
         const float s = arg.empty() ? 1.0f : std::strtof(arg.c_str(), nullptr);
         const float f = clampf(s * 1000.0f / kBowDrawMs, 0.0f, 1.0f);
@@ -2047,6 +2073,17 @@ std::string ForestApp::runCommand(std::string line) {
         const bool ok = placeCampfire();
         return ok ? "campfire: set down -- " + std::to_string(campfires_.size()) + " burning" : std::string("campfire: refused");
     }
+    // /torch: a torch set down 2.5 m ahead, as a right click with it in hand does (the test's hand -- /digtest digs under
+    // it there); /torchup: the left click that takes the placed torch under the crosshair back up (user 2026-10-31)
+    if (verb == "torch") {
+        if (torchTool_ < 0) return "torch: no torch item loaded";
+        held_.give(torchTool_);
+        held_.select(torchTool_);
+        pitch_ = -32.0f;
+        const bool ok = placeTorch();
+        return ok ? "torch: set down -- " + std::to_string(torches_.size()) + " placed" : std::string("torch: refused");
+    }
+    if (verb == "torchup") return pickUpTorch() ? std::string("torchup: done") : std::string("torchup: no torch under the crosshair");
     // /steakfire: a raw steak handed over and laid on the campfire under the crosshair (the right click); /campfireup:
     // the left click that picks the campfire back up
     if (verb == "steakfire") {

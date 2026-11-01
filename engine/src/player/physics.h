@@ -982,6 +982,7 @@ class Physics {
     // below it a step is doing its job, above it something has been handed a
     // pile it was not expecting.
     static constexpr double kStepLoudMs = 20.0;
+    static constexpr double kCheapStepMs = 2.0;   // under this, a frame's backlog is caught up on (up to 8 steps -- step())
     double stepMs() const { return stepMs_; }
     // EVERY step's cost, summed, and every loud one counted -- uncapped, unlike
     // the printed lines, which stop at forty and so cannot say how long a

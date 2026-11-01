@@ -104,6 +104,7 @@ void Arrows::shiftOrigin(float dx, float dz) {
 
 void Arrows::update(float dt, const WalkWorld &w, const LifeF &hitLife) {
     if (!ready()) return;
+    if (arrowLog()) log = true;   // (V2_ARROW_LOG=1: where each lands too -- the cabin's test, 2026-10-31)
     // WHERE ANYTHING LANDED THIS TICK, for the impact sound. A list rather
     // than a flag because two shafts really can land on one frame -- that
     // is the same reason the JS engine pools its impact voice four deep --

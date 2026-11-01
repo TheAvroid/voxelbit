@@ -328,16 +328,20 @@ class PlayerBody {
             // files stay cyan: V2_PLAYER_CYAN_ARMS=1 wears them as they are.
             static const bool kCyanArms = std::getenv("V2_PLAYER_CYAN_ARMS") != nullptr;
             const std::string &pn = parts_[p].name;
-            if (!kCyanArms && !steve_ && (pn.rfind("upperarm", 0) == 0 || pn.rfind("lowerarm", 0) == 0)) {
+            if (!kCyanArms && (!steve_ || lime_) && (pn.rfind("upperarm", 0) == 0 || pn.rfind("lowerarm", 0) == 0)) {
                 bool used[256] = {};
                 for (uint8_t v : mo.m) used[v] = true;
                 for (int e = 1; e < 256; ++e) {
                     if (!used[e]) continue;
                     auto &c = mo.pal[size_t(e - 1)];
                     const int r = c[0], g = c[1], b = c[2];
-                    if (b > 100 && g > 90 && r < 70 && b > r + 60)   // the shirt's cyan (not the skin)
-                        c[0] = uint8_t(std::min(255, int(0.82f * float(b)))), c[1] = uint8_t(int(0.235f * float(g))),
-                        c[2] = uint8_t(int(0.245f * float(b)));
+                    if (b > 100 && g > 90 && r < 70 && b > r + 60) {   // the shirt's cyan (not the skin)
+                        // (the bot's lime: the same shade the red would have been -- toLime)
+                        if (lime_) toLime(&c[0], &c[1], &c[2], uint8_t(std::min(255, int(0.82f * float(b)))));
+                        else
+                            c[0] = uint8_t(std::min(255, int(0.82f * float(b)))), c[1] = uint8_t(int(0.235f * float(g))),
+                            c[2] = uint8_t(int(0.245f * float(b)));
+                    }
                 }
             }
             int sx = 0, sy = 0, sz = 0;
@@ -354,7 +358,7 @@ class PlayerBody {
             parts_[p].mid[1] = 0.5f * float(mo.sy) * VOXEL_M;   // (model space: m carries the scale)
             parts_[p].mid[2] = 0.5f * float(mo.sz) * VOXEL_M;   // (model space: m carries the scale)
         }
-        if (!steve_) applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
+        if (!steve_ || lime_) applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
         if (int(parts_.size()) > kPlayerBodySlots) parts_.resize(size_t(kPlayerBodySlots));
         partVox_.resize(parts_.size());
         std::printf("  %s body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
@@ -365,7 +369,21 @@ class PlayerBody {
     // THE BOT'S BODY (user 2026-10-30: "make this bot the bot steve with the cyan shirt"): a second PlayerBody drawn in
     // its own kBotSlots from kBotSlot0 -- the parts as baked (cyan tee, jeans), without the lumberjack's drawing (applyEdit)
     // or his red sleeves, and never the first person's shadow-only body. Call before load().
-    void asBot() { slot0_ = kBotSlot0, steve_ = true; }
+    // ...NOW THE PLAYER'S OWN MAN IN LIME (user 2026-10-31: "make the bot the same as hack the main character, but just
+    // change his red shirt to a lime green shirt. make the hat lime green as well. keep the beards and everything else"):
+    // the drawing, the beard and the hands as the player's (applyEdit), the shirt's and hat's reds and the sleeves lime
+    // (toLime). V2_BOT_STEVE=1: the cyan Steve he was.
+    void asBot() {
+        slot0_ = kBotSlot0, steve_ = true;
+        lime_ = std::getenv("V2_BOT_STEVE") == nullptr;
+    }
+    // the drawing's shirt and hat red (134..202 red, a quarter of it green and blue -- not the skin, the beard or the belt)
+    static bool isShirtRed(int r, int g, int b) { return r >= 90 && g < 0.4f * r && b < 0.45f * r; }
+    // a red of strength `red` -> the lime of the same strength (lime green, 50 205 50 at full)
+    static void toLime(uint8_t *r, uint8_t *g, uint8_t *b, uint8_t red) {
+        const float s = std::min(1.25f, float(red) / 175.0f);
+        *r = uint8_t(std::min(255.0f, 105.0f * s)), *g = uint8_t(std::min(255.0f, 205.0f * s)), *b = uint8_t(std::min(255.0f, 35.0f * s));
+    }
     // every slot of his off (unsummoned)
     void hide(World &world) {
         for (int s = 0; s < kPlayerBodySlots; ++s) world.setFlyerInstance(slot0_ + s, 0, nullptr, 0, 0, 0, nullptr, false);
@@ -1094,6 +1112,10 @@ class PlayerBody {
             std::fprintf(stderr, "v2: player body edit: %s -- the baked parts\n", err.c_str());
             return;
         }
+        // THE BOT IN LIME (asBot): his shirt's and hat's reds -- one family in the drawing -- turned lime, shade for shade
+        if (lime_)
+            for (auto &c : e.pal)
+                if (isShirtRed(c[0], c[1], c[2])) toLime(&c[0], &c[1], &c[2], c[0]);
         // -- ...AND THE ARMS (user 2026-10-13: "can you give me the hand model in the same vox file as the torso and
         //    head?"): "box <part> x0 x1 y0 y1 z0 z1" -- a part that is a box of the file, not whole rows of it (the arms
         //    stand at the chest's height, out to the sides). A band leaves out whatever is in a box.
@@ -1705,6 +1727,7 @@ class PlayerBody {
     bool havePrev_ = false;
     int slot0_ = kPlayerBodySlot0;   // the first of his kPlayerBodySlots flyer slots (the bot's: kBotSlot0 -- asBot)
     bool steve_ = false;             // the bot (asBot): the baked parts as they are, drawn whole in every view
+    bool lime_ = false;              // ...in the player's own drawing, his reds lime (asBot)
     // first person's shadow-only body is the player's alone
     bool shadowOnly(const World &world) const { return world.playerBodyShadowOnly && !steve_; }
 };

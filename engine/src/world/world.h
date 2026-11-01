@@ -527,7 +527,9 @@ constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)
 // the hives are 5% of the birches. Ten is two hives' worth at v1's five to a
 // hive -- see render/bees.h.
 constexpr int kBeeSlots = 10;
-constexpr int kButtonSlots = 4;
+// 6 SINCE 2026-11-01 (user: "put the book on the esc menu ... put the globe in the esc ui too"): the four workbench
+// slots, then the globe (4, the internet) and the book (5, the credits) -- see World::loadRoomButtons
+constexpr int kButtonSlots = 6;
 // ...AND THE FIVE SMALL ONES -- the firefly, the ant's column, the fly's
 // bunch, the ladybug and the frog. They are one reservation rather than five
 // because they are one file (render/critters.h) and one publish; inside it each
@@ -747,12 +749,17 @@ constexpr int kBotSlots = 16;
 // PLACED TORCHES (user 2026-10-30: "let me place the torch down by pressing right click on the terrain/environment. let the
 // player put it anywhere"): one a torch, its flame looping. After the bot's, last of all. See ForestApp::placeTorch.
 constexpr int kTorchSlots = 32;
+// THE CABIN'S AXE ON ITS TABLE (user 2026-10-31: "theres an axe on a table. when the user left clicks the axe, the player
+// picks it up. have it be a smoother transition") -- one a placed cabin (kHouseSlots), and its flight to the hand. After the
+// torches', last of all. See ForestApp::tickHouseAxes.
+constexpr int kHouseAxeSlots = kHouseSlots;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
-                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots;
+                                kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
+                                kHouseAxeSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -780,6 +787,7 @@ constexpr int kCaveFloraSlot0 = kCaveLifeSlot0 + kCaveLifeSlots;
 constexpr int kDeckKitSlot0 = kCaveFloraSlot0 + kCaveFloraSlots;
 constexpr int kBotSlot0 = kDeckKitSlot0 + kDeckKitSlots;
 constexpr int kTorchSlot0 = kBotSlot0 + kBotSlots;
+constexpr int kHouseAxeSlot0 = kTorchSlot0 + kTorchSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -3618,7 +3626,7 @@ class World {
     // with it, then replaceFlyerMesh -- the caves' dug tiles, world/app_cave.cpp); null for no such model
     const std::vector<uint8_t> *flyerEntryIds(int model) const { return model >= 0 && model < int(flyers_.size()) ? &flyers_[size_t(model)].ids : nullptr; }
     // ...and the structure built again next frame (a replaced mesh is a new BLAS -- pumpStreamMeshes does the same)
-    void requestTlasRebuild() { tlasWanted_ = true; }
+    void requestTlasRebuild(const char *why = __builtin_FUNCTION()) { rebuildTlas(why); }
 
     // -- GIVE A FLYER MODEL'S GPU MEMORY BACK (2026-10-04) --------------------
     // (user: "Load a model 2 only when you press backslash", "Keep only the
@@ -8465,11 +8473,12 @@ class World {
     //    the session, green returns to it, purple leaves for somewhere else --
     //    and a fourth saturated colour would join a scheme it has no business
     //    in. Settings does not act on the world; grey says so.
-    static constexpr uint8_t kBtnRgb[4][3] = {
-        {214, 58, 58}, {64, 196, 92}, {122, 96, 232}, {150, 156, 166}};
+    // -- ...AND THE GLOBE'S SKY BLUE AND THE BOOK'S PARCHMENT (user 2026-11-01) --
+    static constexpr uint8_t kBtnRgb[kButtonSlots][3] = {
+        {214, 58, 58}, {64, 196, 92}, {122, 96, 232}, {150, 156, 166}, {72, 150, 236}, {222, 176, 104}};
 
     static const char *buttonLabel(int b) {
-        static const char *kWords[4] = {"quit", "back", "discord", "settings"};
+        static const char *kWords[kButtonSlots] = {"quit", "back", "discord", "settings", "internet", "credits"};
         return kWords[b];
     }
 
@@ -8530,8 +8539,10 @@ class World {
     // 2026-09-26: "when the player hovers over the object, have it hover,
     // then when the user left clicks to select, it presses down"), so this is
     // placement and nothing else.
+    // ...EACH TURNING SLOWLY ABOUT THE PANEL'S UP (user 2026-11-01: "have all the icons on the middle esc menu, turns
+    // slowly"): `spin` radians, about its own centre -- the inventory items' kCraftSpinRad turn, the caller's clock
     void publishButtons(bool show, const Vec3 *centre, const Vec3 &right, const Vec3 &up,
-                        const Vec3 &into);
+                        const Vec3 &into, float spin = 0.0f);
     // THE 3D SOUND SLIDERS (2026-10-07): a row is a gold bar of kVolBarVox voxels and
     // a white one-voxel knob, each placed by its CENTRE on the row's own axes (so a
     // row can sway) -- the same placement publishButtons does. The BAR's model
@@ -10140,8 +10151,17 @@ class World {
         static const std::string p = asset("game/assets/stone_tools/workbench.vox");
         return p.c_str();
     }
-    int btnModel_[4] = {-1, -1, -1, -1};
-    int btnSx_[4] = {}, btnSy_[4] = {}, btnSz_[4] = {};
+    // ...AND THE GLOBE'S AND THE BOOK'S FILES (user 2026-11-01): each one's object named "ui" is its button
+    static const char *kGlobeVox() {
+        static const std::string p = asset("game/assets/decoration/globe.vox");
+        return p.c_str();
+    }
+    static const char *kBookVox() {
+        static const std::string p = asset("game/assets/technology/book_quil.vox");
+        return p.c_str();
+    }
+    int btnModel_[kButtonSlots] = {-1, -1, -1, -1, -1, -1};
+    int btnSx_[kButtonSlots] = {}, btnSy_[kButtonSlots] = {}, btnSz_[kButtonSlots] = {};
     // THE 3D SLIDERS' MODELS -- see loadVolumeSlider: the gold run at every length
     // (index = voxels, 1..kVolBarVox; 0 unused) and the knob
     int volBarModel_[kVolBarVox + 1] = {}, volKnobModel_ = -1;
@@ -11044,6 +11064,7 @@ class World {
     std::vector<uint8_t> wasShown_;
     int dynEnd_ = 0;  // one past the last instance place() may be called for
     bool tlasWanted_ = false;   // a rebuild has been asked for -- see rebuildTlas
+    const char *tlasWhy_ = "";   // ...by whom, first this frame (V2_TLAS_WHY)
     // REFITS SINCE THE LAST FULL BUILD -- see refitTlas's refresh (2026-10-07)
     int refitsSinceBuild_ = 0;
     int bandSig_ = -1;          // the moving bands' layout at the last rebuild -- see keepPrefix
@@ -12332,6 +12353,7 @@ class World {
     // notes. Anything the shared table refuses goes to the model's own table.
     // -----------------------------------------------------------------------
     static constexpr int kToolPiece[4] = {5, 0, 4, 2};   // pliers, hammer, pencil, wrench
+    static constexpr int kToolButtons = 4;               // ...the workbench's; 4 and 5 are the globe and the book
     void loadRoomButtons();
     void loadVolumeSlider();   // the 3D sound slider's two models -- world_level.cpp
     void loadPauseCompass();   // the animated compass in the wrench's slot -- world_arcade.cpp
@@ -13027,7 +13049,12 @@ private:
     // its own. Now a call only asks; the rebuild happens once, when the TLAS
     // is next needed -- refitTlas, or anything that reads tlasRef -- so a frame
     // pays for one however many things changed in it.
-    void rebuildTlas() { tlasWanted_ = true; }
+    // (WHO ASKED -- V2_TLAS_WHY=1 counts the rebuilds by it, every 10 s: the 2026-11-01 profile found one in 8 frames standing
+    //  still. The asker's own function by default -- MSVC's __builtin_FUNCTION)
+    void rebuildTlas(const char *why = __builtin_FUNCTION()) {
+        if (!tlasWanted_) tlasWhy_ = why;
+        tlasWanted_ = true;
+    }
     bool inFrameStream_ = false;   // World::update with a frame on screen (not the load, not a hop)
     std::chrono::steady_clock::time_point tlasSwayT0_{};   // V2_TLAS_PROF -- see rebuildTlasNow
     double tlasSwayMs_ = 0.0;

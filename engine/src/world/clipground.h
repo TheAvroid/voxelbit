@@ -402,6 +402,10 @@ struct ClipGround {
     BedTiles::View bedViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1);
     // a lake's depth at a world point: the survey's, else the shore rule (metres)
     static float waterDepthM(const Shore &sh, const DemTiles::View &v, double wx, double wz);
+    // ...OR AN ISLAND'S SEA (place.h `sea`, user 2026-10-31: "the water is artifacting around the island"): water at the
+    // sea's level is the open sea -- shallow at the sand, 40 m a hundred metres out, 40 m everywhere past the data's
+    // edge (the lake rule's reach and shelf know nothing out there: a 10 cm film over a sand floor in strips)
+    float waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const;
     // SWAPPED WHOLE, ATOMICALLY: the physics' patch samples it on a thread pool
     // while the frame re-pins it (2026-10-09: a re-pin freed it under a reader)
     struct NearWin {

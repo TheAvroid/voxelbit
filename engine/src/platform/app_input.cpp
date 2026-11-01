@@ -74,6 +74,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // ...NOR IN THE SECOND AFTER THE LOAD PUT THE WINDOW IN FRONT (fgKeysHeldUntil_, app_frame.cpp -- user 2026-10-26:
     // "when loading in the game it loads me into the asset editor": words being typed into another window landed here)
     if (e.type == KeyboardEvent::Type::KeyPressed && nowSeconds() < fgKeysHeldUntil_) return true;
+    // THE WEB PANEL HAS THE KEYS while it is up (ui/app_web.cpp); F6 opens it (run.bat's build, 2026-10-31)
+    if (webKey(e)) return true;
+    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::F6 && !opt_.playerBuild && !consoleOpen_ && !menuOpen_) {
+        openWeb(std::string());
+        return true;
+    }
     // THE MAP VIEW TAKES THE KEYS (user 2026-10-25: "dont let the player handle any of the player controls while in map
     // mode"): every one but [M] (out again -- below), Esc (the menu) and the console's
     if (mapView_ && !consoleOpen_ && e.key != Input::Key::M && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole))
@@ -404,6 +410,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // closes, and the press carries on down the ladder, whose first rung (the
         // menu closed) opens the menu again
         if (biomeMenu_) biomeMenu_ = false;
+        if (creditsOpen_) creditsOpen_ = false;   // ...and the book's credits the same (2026-11-01)
         // -------------------------------------------------------------
         // ESC IS A LADDER OF THREE.
         //
@@ -999,6 +1006,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
 #endif
     // ...NOR ANY MOUSE EVENT behind the buy panel (its buttons are ImGui's, which sees the mouse first)
     if (v2::licenseUnlock().blocking()) return true;
+    if (webMouse(e)) return true;   // (the web panel's while it is up -- ui/app_web.cpp)
     // ...AND NO MOUSE BUTTON OR WHEEL EITHER while dead (the look is the cursor, not an event)
     if (deathAtMs_ >= 0.0 && e.type != MouseEvent::Type::Move) return true;
     if (quitting_) return true;   // see onKeyEvent
@@ -1133,7 +1141,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // from ever reaching the balls below (user: "the main menu buttons dont work").
     // The wings read the mouse themselves (tickVolume3d polls the input state), so
     // the balls can have the click event.
-    if ((menuOpen_ && !pauseOpen_) || waterPanelOpen_ || biomeMenu_ || gCapPanelOpen) return false;
+    if ((menuOpen_ && !pauseOpen_) || waterPanelOpen_ || biomeMenu_ || creditsOpen_ || gCapPanelOpen) return false;
 
     // -- IN THE ROOM, A CLICK IS A BUTTON PRESS AND NOTHING ELSE --------
     //
@@ -1242,8 +1250,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // INVENTORY it takes it into the hand (invTake)
             if (invMode_) invTake();
             else craftMake();
-        } else if (!craftOpen_ && !menuOpen_ && pickUpCampfire()) {
-            swingArmed_ = false;   // a campfire under the crosshair comes back into the kit -- the click is not a swing
+        } else if (!craftOpen_ && !menuOpen_ && (pickUpHouseAxe() || pickUpCampfire() || pickUpTorch())) {
+            swingArmed_ = false;   // a campfire (or a placed torch) under the crosshair comes back into the kit -- the click is
+                                   // not a swing
             // (a grown wheat plant is NOT taken here any more: the swing is, and the plant crumbles at its impact --
             //  see the struck block in app_capture.cpp)
         }

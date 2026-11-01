@@ -296,6 +296,7 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
 }
 
 void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const RenderSettings &cfg) {
+    if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     // THE GRASS SWAY'S CODE FOLLOWS ITS SWITCH, as the ocean's below (2026-10-11: compiled in
     // with the sway off it cost 2.1 ms of camera trace at 3820x1990). [\] recompiles once.
     {
@@ -1004,6 +1005,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
 }
 
 bool Tracer::reconstruct(Falcor::RenderContext *ctx, Dlss &dlss) {
+    if (frozen) return true;   // (the web panel is over the frame -- see Tracer::frozen)
     if (!denoise_ || !dlssOut_) return false;
     if (!dlss.resize(ctx, uint2(uint32_t(w_), uint32_t(h_)),
                      uint2(uint32_t(ow_), uint32_t(oh_)), quality_))
@@ -1043,6 +1045,7 @@ bool Tracer::reconstruct(Falcor::RenderContext *ctx, Dlss &dlss) {
 
 void Tracer::renderVolFog(Falcor::RenderContext *ctx, const V6Camera &cam, float density, float height,
                       bool moving) {
+    if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     if (!volfog_ || !volfog_->active() || !world_ || !world_->tlasRef()) return;
     // TICK, NOT THE SAMPLE COUNT, and the difference is a bug that showed as
     // the fog dragging while you ran.
@@ -1064,6 +1067,7 @@ void Tracer::renderVolFog(Falcor::RenderContext *ctx, const V6Camera &cam, float
 }
 
 void Tracer::traceProbes(Falcor::RenderContext *ctx) {
+    if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     if (!ddgi_ || !ddgi_->available() || !probeTrace_) return;
     if (!world_ || !world_->tlasRef()) return;
 
@@ -1117,6 +1121,7 @@ void Tracer::traceProbes(Falcor::RenderContext *ctx) {
 
 #if V2_HAS_NRCSDK
 void Tracer::runNrcSdkResolve(Falcor::RenderContext *ctx) {
+    if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     if (!nrcSdkOn_ || !nrcSdk_ || !nrcSdk_->configured() || !nrcSdkResolve_) return;
     if (!nrcSdkScratch_ || nrcSdkScratch_->getWidth() != uint32_t(w_) ||
         nrcSdkScratch_->getHeight() != uint32_t(h_)) {
@@ -1150,6 +1155,7 @@ void Tracer::runNrcSdkResolve(Falcor::RenderContext *ctx) {
 
 void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool fromDenoiser,
                  float dt) {
+    if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     if (!display_) return;
     const Falcor::ref<Texture> &src = fromDenoiser ? dlssOut_ : color_;
     const uint2 dim = fromDenoiser ? uint2(uint32_t(ow_), uint32_t(oh_))
@@ -1445,6 +1451,18 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     } else {
         var["gTreeFilled"].setTexture(groundNone_);
         var["gClipCB"]["gClip16"] = Falcor::float4(0.0f);
+    }
+    // THE GRAND CANYON INSIDE A BIGGER MAP (place.h canyon, user 2026-10-31): its square (world m), its shift, the seam's
+    // feather -- TraceGround's canyonHere (the place's own -- tools/tahoe_paste_canyon.py's FEATHER)
+    {
+        const Place &pl = place();
+        var["gClipCB"]["gClip17"] = pl.canyon ? Falcor::float4(float(pl.canyonX0), float(pl.canyonZ0), float(pl.canyonX1),
+                                                               float(pl.canyonZ1))
+                                              : Falcor::float4(0.0f);
+        // (z: the seam sides, + 16 x the corners' radius in whole metres -- canyonHere splits them)
+        var["gClipCB"]["gClip18"] = Falcor::float4(pl.canyon ? pl.canyonShift : 0.0f, pl.canyonFeather,
+                                                   float(pl.canyonSeams + 16 * int(std::lround(pl.canyonRound))),
+                                                   float(pl.canyonWarp));
     }
     var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
     var["gClipCB"]["gClip15"] = Falcor::float4(cavePortalB.x, cavePortalB.y, cavePortalB.z, 0.0f);

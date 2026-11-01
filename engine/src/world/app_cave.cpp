@@ -1468,6 +1468,9 @@ bool ForestApp::houseResume() {
         player_.fly = false, player_.vy = 0.0f, player_.onGround = false;
         pos_ = player_.eyePosition();
         yaw_ = yaw, pitch_ = pitch;
+        // ...and HELD there until the walk has the floor (the house's solids come with its voxels -- app_capture)
+        houseHoldMs_ = simMs_, houseHoldOk_ = 0;
+        houseHoldWX_ = clip_.originX + double(feet.x), houseHoldWZ_ = clip_.originZ + double(feet.z), houseHoldY_ = feet.y + 0.02f;
         std::printf("  spawn    %s (feet %.1f m), facing %.0f\n", why, double(feet.y), double(yaw));
         return true;
     };
@@ -1476,7 +1479,10 @@ bool ForestApp::houseResume() {
     // its window (findHouseSpot; the footprint's middle was the stairwell: "you spawned me through the floor")
     Vec3 feet;
     float yaw = 0.0f;
-    if (!resumedHere_) return cabinSpot(houses_.back(), &feet, &yaw) && stand(feet, yaw, "in the cabin, the map's first launch");
+    // (...AND EVERY DEVELOPER LAUNCH since 2026-10-31 -- they start at /home, which is this cabin: see HomeSpot)
+    if (!resumedHere_)
+        return cabinSpot(houses_.back(), &feet, &yaw) &&
+               stand(feet, yaw, opt_.playerBuild ? "in the cabin, the map's first launch" : "in the cabin -- /home");
     if (!resumeHasY_ || resumeFly_) return false;
     // ...AFTER THAT, WHERE YOU WERE -- in a cabin too (the saved feet over its footprint, half a metre or more over its
     // base): exactly there when there is floor under them, else (a stair's well, an old save) its spot

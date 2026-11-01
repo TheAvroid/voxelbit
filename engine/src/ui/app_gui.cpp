@@ -1499,6 +1499,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     drawNoticeGui(pGui);
     drawMinimap();   // the map in the top right, always up (ui/app_hud.cpp) -- [M] is the map view
     drawMapDot();    // ...and the map view's red dot where the player stands
+    drawWebPanel();  // ...and the web panel over all of it, when it is up (ui/app_web.cpp)
 
     if (!menuOpen_) return;
     // THE 3D LAYOUT DRAWS NO CARDS (user 2026-10-07: "when I press \ to switch,
