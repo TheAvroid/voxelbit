@@ -176,6 +176,14 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // frame is written from the tracer's own output -- see tickScreenshot --
     // which is taken before the crosshair and the interface are drawn over
     // it, so neither is in the file.
+    // 1 / 2 -- A BARREL SET DOWN (user 2026-11-02: "Put the 1 barrel on keybind 1 and the 2 barrel on keybind 2"): the
+    // Desktop barrel.vox's "1" / "2" where the crosshair meets a floor -- ui/app_room.cpp placeBarrel. Deliberately NOT on the
+    // keybind list ([[new-keybinds-stay-off-the-list]]); RMB on one takes it back up.
+    if ((e.key == Input::Key::Key1 || e.key == Input::Key::Key2) && !consoleOpen_ && !menuOpen_ && !craftOpen_ &&
+        !opt_.playerBuild && looking_) {
+        if (e.type == KeyboardEvent::Type::KeyPressed) placeBarrel(e.key == Input::Key::Key1 ? 0 : 1);
+        return true;
+    }
     if (e.key == Input::Key::Key6 && !consoleOpen_ && !opt_.playerBuild) {
         screenshotAsk_ = true;
         return true;
@@ -859,20 +867,31 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // ...AND [B] LEFT UNBOUND since 2026-10-27 (user: "remove the cottage from the b keybind"): with no cottage loaded
     // (loadBuildHouse, V2_BUILD_COTTAGE) the key falls through -- nothing happens and nothing is printed
     // ...AND THE CABIN ON IT SINCE 2026-10-29 (user: "take cabin.vox in downloads... and put it on the b keybind")
+    // ...THE BARRELS ONLY since 2026-11-02 (user: "remove the tall cabin from the keybind. only have the barrel on it. when
+    // pressing b, there should be a hologram for the barrel, before placing it"): the wheel steps barrel 1 / 2, Enter sets
+    // it down where the hologram stands (updateBarrelHolo / placeBarrel); the cabins already standing stay
     if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild &&
-        houseModel_ >= 0) {
+        (barrelModel_[0] >= 0 || barrelModel_[1] >= 0)) {
         buildMode_ = !buildMode_;
-        if (buildMode_) buildLiftVox_ = 0;   // each house starts on its ground
-        std::printf("build: %s\n", buildMode_ ? "hologram up -- enter to place, b to cancel" : "cancelled");
+        if (barrelModel_[buildBarrel_] < 0) buildBarrel_ = 1 - buildBarrel_;
+        std::printf("build: %s%s\n", buildMode_ ? "hologram up -- enter to place, b to cancel: barrel " : "cancelled",
+                    buildMode_ ? std::to_string(buildBarrel_ + 1).c_str() : "");
         std::fflush(stdout);
         return true;
     }
     if (buildMode_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ &&
         !menuOpen_ && std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
-        placeHouse();
+        placeBarrel(buildBarrel_);   // (a barrel, not a house, since 2026-11-02 -- see [B] above)
         buildMode_ = false;
-        std::printf("build: placed at %.1f %.1f (%zu standing; ctrl z undoes)\n", double(buildCorner_.x), double(buildCorner_.z),
-                    houses_.size());
+        std::fflush(stdout);
+        return true;
+    }
+    // CTRL+SHIFT+Z REDOES (user 2026-11-02: "also give me a ctrl + shift + z to redo something") -- the last house Ctrl+Z
+    // took away, back up where it stood (redoHouse)
+    if (e.key == Input::Key::Z && e.hasModifier(Input::Modifier::Ctrl) && e.hasModifier(Input::Modifier::Shift) &&
+        !consoleOpen_ && !menuOpen_ && !opt_.playerBuild && houseModel_ >= 0) {
+        const bool redone = redoHouse();
+        std::printf("build: %s\n", redone ? "redid the last undo" : "nothing to redo");
         std::fflush(stdout);
         return true;
     }
@@ -1055,17 +1074,27 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // THE ASSET EDITOR'S DECK: THE WHEEL DOES NOTHING (user 2026-10-29: "remove the scroll wheel from the asset
         // editor"; it stepped the trees from 10-26) -- [,] [.] step them, and the hand stays bare (see deckHandWas_)
         if (world_.staged() && !consoleOpen_ && !menuOpen_) return true;
-        // [B] BUILD MODE: THE WHEEL RAISES AND LOWERS THE HOUSE (user
-        // 2026-10-04: "when Im in build mode, when Im using the scroll
-        // wheel, I want to have the vox model go up and down the y axis
-        // accordingly") -- a voxel a notch, ten with Shift. The hologram
-        // and the house Enter puts down both read it (updateBuildHolo).
+        // [B] BUILD MODE: THE WHEEL STEPS THE BUILDING, SHIFT + THE WHEEL RAISES AND LOWERS IT (user 2026-11-02: "let me
+        // cycle through the buildings using the scroll wheel. when I do shift + scroll wheel... that adjusts they position
+        // of the building like before") -- the fire lookout, the cozy cabin (houseKinds_), round and round; the height a
+        // voxel a notch, ten with Ctrl too (it was the bare wheel's since 2026-10-04: "have the vox model go up and down
+        // the y axis"). A shifted wheel may come sideways (wheelDelta.x -- see menuNotch below). The hologram and the
+        // house Enter puts down both read them (updateBuildHolo).
         if (buildMode_ && !menuOpen_) {
-            const int notch = e.wheelDelta.y > 0.0f ? 1 : e.wheelDelta.y < 0.0f ? -1 : 0;
             const bool shiftBuild = getInputState().isKeyDown(Input::Key::LeftShift) ||
                                     getInputState().isKeyDown(Input::Key::RightShift);
-            buildLiftVox_ += notch * (shiftBuild ? 10 : 1);
-            std::printf("build: height %+d voxels (%+.1f m)\n", buildLiftVox_, double(buildLiftVox_) * VOXEL_M);
+            const float d = e.wheelDelta.y != 0.0f ? e.wheelDelta.y : shiftBuild ? e.wheelDelta.x : 0.0f;
+            const int notch = d > 0.0f ? 1 : d < 0.0f ? -1 : 0;
+            if (notch == 0) return true;
+            if (shiftBuild) {
+                const bool ctrlBuild = getInputState().isKeyDown(Input::Key::LeftControl) ||
+                                       getInputState().isKeyDown(Input::Key::RightControl);
+                buildLiftVox_ += notch * (ctrlBuild ? 10 : 1);
+                std::printf("build: height %+d voxels (%+.1f m)\n", buildLiftVox_, double(buildLiftVox_) * VOXEL_M);
+            } else if (barrelModel_[1 - buildBarrel_] >= 0) {   // (the barrels since 2026-11-02: 1 <-> 2)
+                buildBarrel_ = 1 - buildBarrel_;
+                std::printf("build: barrel %d\n", buildBarrel_ + 1);
+            }
             std::fflush(stdout);
             return true;
         }
@@ -1252,12 +1281,19 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (!looking_) {
             setCapture(true);
             swingArmed_ = false;
+        } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
+            // A BARREL'S SCREEN (up, or coming up after its shake): the left click puts it away (user 2026-11-02:
+            // "left clicking the barrel again, closes it")
+            closeBarrel();
+            swingArmed_ = false;
         } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
             // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb); over the
             // INVENTORY it takes it into the hand (invTake)
             if (invMode_) invTake();
             else craftMake();
-        } else if (!craftOpen_ && !menuOpen_ && (pickUpHouseAxe() || pickUpCampfire() || pickUpTorch())) {
+        } else if (!craftOpen_ && !menuOpen_ &&
+                   (clickBarrel() || pickUpHouseAxe() || toggleHouseDoor() || pickUpCampfire() || pickUpTorch())) {
+            // (a BARREL first: it shakes and opens -- clickBarrel -- and the punch does not go through it into the cabin)
             swingArmed_ = false;   // a campfire (or a placed torch) under the crosshair comes back into the kit -- the click is
                                    // not a swing
             // (a grown wheat plant is NOT taken here any more: the swing is, and the plant crumbles at its impact --
@@ -1315,7 +1351,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // All three answer false unless their own thing is under the
             // crosshair, and a fruit, a patch of turned earth and a drawn
             // bow are three different things.
-            else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
+            else if (!menuOpen_ && pickUpBarrel()) {   // (a placed barrel under the crosshair: taken back up -- user 2026-11-02)
+            } else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
                                                                                   //  down; a steak on a campfire: laid on it; a
                                                                                   //  torch: one set down -- ui/app_room.cpp)
                 plantSeed();

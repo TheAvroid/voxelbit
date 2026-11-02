@@ -93,8 +93,32 @@ def seam_dist(i, j):
     return d
 
 
+# ...OR THE CANYON'S OWN SHAPE (user 2026-11-02: "more irregular like this picture" + "where the red circle is, the land
+# is very flat"): --mask <file>.vbcanyon, tools/canyon_mask.py's -- the rugged, lidar-flown canyon only, its weights on a
+# 50 m lattice over the square, bilinear (place.h canyonWeight, TraceGround's canyonHere and rockmerge read the same
+# file the same way). Warp 3 in the place's canyon line says so.
+MASK = arg('--mask')
+if MASK:
+    _mb = open(MASK, 'rb').read()
+    assert _mb[:8] == b'VBCANYM1', MASK + ': not a VBCANYM1'
+    MASK_N, MASK_CELL = struct.unpack('<i', _mb[8:12])[0], struct.unpack('<f', _mb[12:16])[0]
+    MASK_W = np.frombuffer(_mb[28:], np.float32).reshape(MASK_N, MASK_N).astype(np.float64)
+    WARP = 3
+
+
+def mask_weight(i, j):
+    u = np.clip(np.asarray(i, np.float64) / MASK_CELL, 0, MASK_N - 1.000001)
+    v = np.clip(np.asarray(j, np.float64) / MASK_CELL, 0, MASK_N - 1.000001)
+    i0, j0 = np.floor(u).astype(np.int64), np.floor(v).astype(np.int64)
+    fu, fv = u - i0, v - j0
+    return ((MASK_W[j0, i0] * (1 - fu) + MASK_W[j0, i0 + 1] * fu) * (1 - fv) +
+            (MASK_W[j0 + 1, i0] * (1 - fu) + MASK_W[j0 + 1, i0 + 1] * fu) * fv)
+
+
 def weight(i, j):
     """Canyon columns i, rows j -> how much is the canyon's: 0 at a seam side, 1 FEATHER m in (seam_dist)."""
+    if MASK:
+        return mask_weight(i, j)
     d = seam_dist(i, j).astype(np.float64)
     t = np.clip(d / FEATHER, 0.0, 1.0)
     return t * t * (3 - 2 * t)
@@ -258,7 +282,7 @@ def caves():
             continue
         x, z = float(p[0]), float(p[1])
         i, j = x + WG / 2, z + WG / 2
-        if seam_dist(i, j) < FEATHER + 200:
+        if (weight(i, j) < 0.999) if MASK else (seam_dist(i, j) < FEATHER + 200):
             continue
         p[0], p[1] = '%.1f' % (x + CX), '%.1f' % (z + CZ)
         out.append(' '.join(p))
@@ -340,6 +364,8 @@ def place(shift, old_low):
         f.write('plain %.3f\n' % old_low)   # the horizon's plain at Tahoe's own lowest ground, not the canyon's river
         f.write('canyon %.1f %.1f %.1f %.1f %.1f %d %d %d %d\n' % (C0 - W / 2, R0 - W / 2, C0 + WG - W / 2, R0 + WG - W / 2, shift,
                                                               FEATHER, SEAMS, WARP, ROUND))   # (feather, sides, wave, corners)
+    if MASK:   # (beside the map, as <map>.vbcanyon: the engine reads it by the map's name)
+        shutil.copyfile(MASK, DST + '.vbcanyon')
     log('.vbplace written')
 
 

@@ -42,6 +42,15 @@ OLD_DATUM = 857.035
 
 W = struct.unpack('<i', open(SRC + '.vbdem', 'rb').read(12)[8:12])[0]
 H = W / 2.0
+# ...AND NO TREES ON THEM (user 2026-11-02: "take the trees off the beaches"): --trees-off-sand with the island's shape
+# (tools/coastshape.py's flags, as island_coast was given) -- every tree standing on sand within TREE_BAND m of the coast
+# goes, as the shrubs do (the canyon's and the lakes' own sand keep theirs)
+TREES_OFF = '--trees-off-sand' in sys.argv
+TREE_BAND = 800.0
+if TREES_OFF:
+    sys.path.insert(0, TOOLS)
+    import coastshape as cs
+    cs.from_argv(sys.argv)
 
 
 def log(m):
@@ -157,7 +166,29 @@ def finish(t0):
         f.write(out.tobytes())
     os.replace(DST + '.vbshrubs.part', DST + '.vbshrubs')
     log('.vbshrubs: %d on sand left out, %d kept' % (int(gone.sum()), len(out)))
-    for ext in ('.vbdem', '.vbtrees', '.vbcavesites', '.vbevt', '.vbplace', '.vbbed', '.vbbed.coarse', '.vbboulders',
+    if TREES_OFF:
+        cov = np.memmap(DST + '.vbcov', np.uint8, 'r', COV_HDR, (2, W, W))
+        head, rec = recs(SRC + '.vbtrees')
+        x, z = rec[:, 0].astype(np.float64) - H, rec[:, 1].astype(np.float64) - H
+        cand = np.nonzero(cs.coast(x, z) < TREE_BAND)[0]
+        i = np.clip(rec[cand, 0].astype(np.int64), 0, W - 1)
+        j = np.clip(rec[cand, 1].astype(np.int64), 0, W - 1)
+        order = np.argsort(j, kind='stable')
+        cand, i, j = cand[order], i[order], j[order]
+        gone = np.zeros(len(rec), bool)
+        for a in range(0, len(cand), 200000):
+            jj, ii = j[a:a + 200000], i[a:a + 200000]
+            gone[cand[a:a + 200000]] = (np.asarray(cov[0][jj, ii]) >> 4) == SAND
+        del cov
+        out = rec[~gone]
+        if os.path.exists(DST + '.vbtrees'):
+            os.remove(DST + '.vbtrees')
+        with open(DST + '.vbtrees.part', 'wb') as f:
+            f.write(head + struct.pack('<i', len(out)))
+            f.write(out.tobytes())
+        os.replace(DST + '.vbtrees.part', DST + '.vbtrees')
+        log('.vbtrees: %d on the coast\'s sand left out, %d kept' % (int(gone.sum()), len(out)))
+    for ext in ('.vbdem',) + (() if TREES_OFF else ('.vbtrees',)) + ('.vbcavesites', '.vbevt', '.vbplace', '.vbbed', '.vbbed.coarse', '.vbboulders',
                 '.vboutcrops'):
         if os.path.exists(SRC + ext):
             if os.path.exists(DST + ext):

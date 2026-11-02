@@ -1062,8 +1062,45 @@
         float baseY = 0.0f;
         std::shared_ptr<HouseHurt> hurt;   // null: untouched
         bool axeTaken = false;              // its table's axe picked up (tickHouseAxes)
+        int kind = 0;                       // which building (houseKinds_)
+        bool doorOpen = false;              // its door (a kind with one -- HouseKind::doorModel): LMB swings it
+        float doorAngle = 0.0f;             // ...where it is now, 0 shut .. kDoorOpenRad, eased (tickHouseDoors)
     };
+    // THE BUILDINGS [B] PUTS UP (user 2026-11-02: "put the cabin in the vox file on the b keybind. then let me cycle through
+    // the buildings using the scroll wheel"): 0 the fire lookout (game/assets/build/cabin.vox -- the spawn's and the table
+    // axe's: houseModel_ and friends stay its), 1 the cozy log cabin (cozy_cabin.vox, the Desktop barrel.vox's "cabin").
+    // Every house draws, walks, takes bites and mends on its own kind's model. footVox: how deep its bottom goes in.
+    struct HouseKind {
+        std::string name;
+        int model = -1, snowModel = -1, sx = 0, sy = 0, sz = 0, snowSy = 0, footVox = 5;
+        std::vector<int16_t> colTop;
+        // ITS DOOR, when it has one (the cozy cabin's: cozy_cabin_door.vox, taken out of the cabin, its corner in the
+        // cabin's voxels in cozy_cabin_door.txt): a model of its own, swung inward on its left edge. Shut, the walk meets
+        // it -- closedVol/closedColTop are the cabin's voxels with the door's put back (houseVol, houseSolid)
+        int doorModel = -1, doorSx = 0, doorSy = 0, doorSz = 0, doorAt[3] = {0, 0, 0};
+        std::vector<uint8_t> closedVol;
+        std::vector<int16_t> closedColTop;
+    };
+    static constexpr float kDoorOpenRad = 1.5708f;    // a quarter turn in
+    static constexpr double kDoorSwingMs = 450.0;
+    int houseDoorsShown_ = 0, houseDoorSettle_ = 0;
+    double houseDoorOx_ = 0.0, houseDoorOz_ = 0.0;
+    bool houseDoorsDirty_ = false;
+    void loadHouseDoor(HouseKind *k, const std::string &voxFile, const std::string &txtFile);
+    void houseDoorFrame(const House &h, Vec3 *mid, Vec3 *r, Vec3 *in) const;   // where its door is drawn now
+    bool toggleHouseDoor();   // LMB on a door: open / shut
+    void tickHouseDoors();
+    std::vector<HouseKind> houseKinds_;
+    int buildKind_ = 0;   // what the hologram is (the bare wheel steps it)
+    const HouseKind &houseKind(const House &h) const { return houseKinds_[size_t(h.kind)]; }
+    const House *lookoutHouse() const {   // the newest fire lookout -- the cabin /home, the spawn and a death go to
+        for (size_t i = houses_.size(); i-- > 0;)
+            if (houses_[i].kind == 0) return &houses_[i];
+        return nullptr;
+    }
+    bool addHouseKind(const VoxModel &mo, const std::string &name, int footVox, HouseKind *k);
     std::vector<House> houses_;
+    std::vector<House> housesRedo_;   // what Ctrl+Z took, newest last -- Ctrl+Shift+Z puts it back (a new placement clears it)
     std::vector<std::shared_ptr<HouseHurt>> housesGone_;   // a removed house's voxels, kept: a chip may still stand on them
     // THE SWING'S HOUSE (houseSwing): the struck voxel of which house, as caveHit_ is the cave's
     struct HouseHit {

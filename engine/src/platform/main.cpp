@@ -180,6 +180,31 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+    // -- THE FRAME-GENERATION UNLOCK STAYS LOADED (user 2026-11-02: "sometimes when launching run.bat, the window closes
+    //    itself and does nothing") -------------------------------------------------------------------------------------
+    // 7 start-up crashes since the MFG Unlock went in (10-30 15:16), all "execute at <no module> + ...498E" in frame 0:
+    // the dump's unloaded-module list puts that address inside renodx-mfgunlock.addon64. ReShade loads its add-ons on
+    // the first device anyone makes -- NGX's throwaway D3D11 WARP probe -- and UNLOADS them when the last one goes; when
+    // that probe is released before Falcor's D3D12 device exists, the add-on's start-up thread wakes in freed code. So
+    // a D3D11 device of our own, made first and never released: ReShade's count never reaches 0. A HARDWARE one -- a
+    // WARP device of our own was tried first (08:47) and ReShade skips those, unloading at once: one more cycle, not
+    // fewer. Only with the add-on beside the exe (no ReShade, no device).
+    {
+        wchar_t exe[MAX_PATH] = {};
+        GetModuleFileNameW(nullptr, exe, MAX_PATH);
+        std::wstring addon(exe);
+        addon = addon.substr(0, addon.find_last_of(L"\\/") + 1) + L"renodx-mfgunlock.addon64";
+        if (GetFileAttributesW(addon.c_str()) != INVALID_FILE_ATTRIBUTES)
+            if (HMODULE d3d11 = LoadLibraryW(L"d3d11.dll")) {
+                using CreateFn = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *,
+                                                   UINT, UINT, void **, D3D_FEATURE_LEVEL *, void **);
+                if (auto create = reinterpret_cast<CreateFn>(GetProcAddress(d3d11, "D3D11CreateDevice"))) {
+                    void *keep = nullptr;   // (held for the life of the process, on purpose)
+                    create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, 7 /* D3D11_SDK_VERSION */, &keep,
+                           nullptr, nullptr);
+                }
+            }
+    }
     // -- NO CONSOLE WINDOW OF ITS OWN (user 2026-10-18: "are you still launching a cmd window when the game loads?";
     //    a friend's PC showed "an error message" -- the installed game's console, full of the log) ----------------
     // The exe is a console program, so started from anything without a console -- a double-click on the installed

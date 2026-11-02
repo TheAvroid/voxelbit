@@ -547,6 +547,7 @@
     Vec3 houseCornerAt(float x, float z);
     void placeHouse();
     bool undoHouse();   // Ctrl+Z: the newest one away; false when there is none
+    bool redoHouse();   // Ctrl+Shift+Z: the last one undone back up (user 2026-11-02); false when there is none
     void tickHouses();  // their slots, re-published when one comes or goes
     // The placed ones within reachM of the player, as building colliders (Solid::interior) -- see walkWorld
     void houseSolids(std::vector<Solid> *out, float reachM, const Vec3 *at = nullptr);   // (round `at`, else the player)

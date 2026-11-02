@@ -2744,6 +2744,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         }
         loadRod();      // the fishing rod and the stone spear (user 2026-10-24) -- see rodTool_
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
+        loadBarrels();  // the barrels [1] and [2] set down (user 2026-11-02) -- see barrels_
         // THE ESC MENU'S THINGS, TO CARRY (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in
         // the inventory"): the feather's own .vox, the workbench's pencil, hammer and pliers (the menu's buttons), and
         // the compass's first frame with its gold -- stowed with the rest below, the opening kit hands them over

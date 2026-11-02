@@ -3549,6 +3549,372 @@ void ForestApp::publishPlacedTorchLights() {
     }
 }
 
+// THE BARRELS (see barrels_): the Desktop barrel.vox's "1" and "2", each its own file
+void ForestApp::loadBarrels() {
+    if (opt_.playerBuild) return;
+    for (int k = 0; k < 2; ++k) {
+        const std::string file = "game/assets/decoration/barrel_" + std::to_string(k + 1) + ".vox";
+        VoxModel mo;
+        std::string err;
+        if (!voxLoad(v2::asset(file), &mo, &err)) {
+            std::printf("  barrels: %s did not load (%s) -- [%d] places nothing%c", file.c_str(), err.c_str(), k + 1, 10);
+            continue;
+        }
+        // ITS SHADES MERGED (user 2026-11-02: "theres a pink voxel on the barrel. fix it"): barrel 1 is 371 voxels in 173
+        // colours a point or two apart, and with the world's palette FULL the ones its own table could not take were
+        // drawn as the nearest entry the wood owns -- a pink. Each channel to the nearest 6 (no shade moves more than
+        // 3 of 255): 36 colours for barrel 1, 14 for barrel 2
+        for (auto &c : mo.pal)
+            for (int ch = 0; ch < 3; ++ch) c[size_t(ch)] = uint8_t(std::min(255, (int(c[size_t(ch)]) + 3) / 6 * 6));
+        // (its voxels KEPT: [B]'s hologram is drawn from them -- updateBarrelHolo)
+        // ...ITS SHADES ON THE WORLD'S OWN WOOD (user 2026-11-02, "there still a pink voxel on the barrel"): every colour
+        // was refused by the full palette and minted into the barrel's PRIVATE table (--pal-probe barrel: ids 251 down),
+        // and a voxel drawn off the world's table at one of those ids wore that entry -- (233,110,173) at 251,
+        // (244,242,250) at 224: the pink. (A tolerance does nothing here: World::exactModels.) So each colour is FORCED
+        // onto the nearest brown or grey the world already holds -- foliage and lights skipped (nearestModelColor) -- for
+        // this model only: no private id is left to be misread
+        const size_t forcedWas = world_.forcedColour_.size();
+        {
+            bool used[256] = {};
+            for (uint8_t v : mo.m) used[v] = true;
+            for (int e = 1; e <= 255; ++e) {
+                if (!used[e]) continue;
+                const auto &c = mo.pal[size_t(e) - 1];
+                if (const uint8_t id = world_.palette.nearestModelColor(c, 64, /*avoidFoliage=*/true))
+                    world_.forceModelColour(c[0], c[1], c[2], id);
+            }
+        }
+        barrelModel_[k] = world_.addFlyerModel(mo, "barrel " + std::to_string(k + 1), &barrelSx_[k], &barrelSy_[k],
+                                               &barrelSz_[k], /*keepVoxels=*/true, 0);
+        world_.forcedColour_.resize(forcedWas);
+        std::printf("  barrels: barrel %d on [%d], %d x %d x %d%c", k + 1, k + 1, barrelSx_[k], barrelSy_[k], barrelSz_[k], 10);
+    }
+    loadPlacedBarrels();   // (and the ones you set down last time -- saveBarrels)
+}
+
+// THE BARRELS' FILE (see saveBarrels): the developer's only -- the players' build has no barrels
+static std::string barrelsFile() {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-barrels-dev.txt" : std::string();
+}
+
+void ForestApp::saveBarrels() const {
+    const std::string path = barrelsFile();
+    if (path.empty() || opt_.playerBuild) return;
+    std::string keep;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other map's barrels
+        char line[256];
+        while (std::fgets(line, sizeof line, f)) {
+            char name[128] = {};
+            if (std::sscanf(line, "%127s", name) == 1 && place().name != name) keep += line;
+        }
+        std::fclose(f);
+    }
+    for (const PlacedBarrel &b : barrels_) {
+        char line[200];
+        // (name, world x z, foot y, the datum it is over, its turn, which barrel, on the terrain)
+        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f %.3f %.4f %d %d\n", place().name.c_str(), b.wx, b.wz, double(b.y),
+                      clip_.ok ? double(clip_.demTiles().datum) : kLegacyTahoeDatumAsl, double(b.yaw), b.kind, b.onGround ? 1 : 0);
+        keep += line;
+    }
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fputs(keep.c_str(), f);
+        std::fclose(f);
+    }
+}
+
+void ForestApp::loadPlacedBarrels() {
+    const std::string path = barrelsFile();
+    FILE *f = path.empty() || opt_.playerBuild ? nullptr : std::fopen(path.c_str(), "rb");
+    if (!f) return;
+    char line[256];
+    while (std::fgets(line, sizeof line, f)) {
+        char name[128] = {};
+        PlacedBarrel b;
+        double datum = kLegacyTahoeDatumAsl;
+        int on = 1;
+        if (std::sscanf(line, "%127s %lf %lf %f %lf %f %d %d", name, &b.wx, &b.wz, &b.y, &datum, &b.yaw, &b.kind, &on) < 7)
+            continue;
+        if (place().name != name || b.kind < 0 || b.kind > 1 || barrelModel_[b.kind] < 0) continue;
+        b.onGround = on != 0;
+        if (clip_.ok) b.y += float(datum - double(clip_.demTiles().datum));   // (a map rebuilt on another datum: the same place)
+        if (int(barrels_.size()) < kBarrelSlots) barrels_.push_back(b);
+    }
+    std::fclose(f);
+    if (!barrels_.empty()) {
+        barrelDirty_ = true;
+        std::printf("  barrels: %zu standing where you left them (%s)%c", barrels_.size(), path.c_str(), 10);
+    }
+}
+
+// (its footing: the walk's terrain at its middle and round the rim of its footprint, the lowest -- no side hangs)
+float ForestApp::barrelFootY(const WalkWorld &w, int kind, float x, float z) const {
+    const float r = 0.4f * float(std::max(barrelSx_[kind], barrelSz_[kind])) * VOXEL_M;
+    float y = walkGroundM(w, x, z);
+    for (int a = 0; a < 8; ++a) {
+        const float t = float(a) * 0.7853982f;
+        y = std::min(y, walkGroundM(w, x + r * std::cos(t), z + r * std::sin(t)));
+    }
+    return y;
+}
+
+// WHERE A BARREL WOULD GO where the crosshair meets something in reach (placeTorch's ray) -- [1] / [2] set it there,
+// [B]'s hologram stands there. A floor there: on it. A wall: on the floor at its foot, pulled back out of the face by
+// the barrel's own half-width. False (and `why`) when there is no spot.
+bool ForestApp::barrelSpot(int kind, PlacedBarrel *b, const char **why) {
+    const Vec3 dir = forward();
+    Swing sw = swingRay(wideWalkWorld(8.0f), pos_, dir);
+    {
+        const CaveHit ch = caveHit_;
+        const HouseHit hh = houseHit_;
+        caveSwing(&sw);
+        houseSwing(&sw);
+        caveHit_ = ch, houseHit_ = hh;
+    }
+    if (!sw.hit) {
+        *why = "nothing in reach";
+        return false;
+    }
+    const WalkWorld w = walkWorld();
+    Vec3 foot = sw.point;
+    float hx = dir.x, hz = dir.z;
+    const float hl = std::sqrt(hx * hx + hz * hz);
+    if (hl > 1e-3f) hx /= hl, hz /= hl;
+    else hx = 0.0f, hz = 1.0f;
+    float floorY = player_.groundHeight(w, foot.x, foot.z, foot.y + 0.15f);
+    if (!(floorY > -1e8f && std::fabs(floorY - foot.y) <= 0.15f)) {   // a wall: back out of it, onto its floor
+        const float back = 0.5f * float(std::max(barrelSx_[kind], barrelSz_[kind])) * VOXEL_M + 0.05f;
+        foot.x -= hx * back, foot.z -= hz * back;
+        floorY = player_.groundHeight(w, foot.x, foot.z, foot.y + 0.15f);
+        if (floorY < -1e8f) {
+            *why = "no floor";
+            return false;
+        }
+    }
+    *b = PlacedBarrel{};
+    b->kind = kind;
+    b->onGround = std::fabs(walkGroundM(w, foot.x, foot.z) - floorY) <= 0.15f;
+    // ON THE GRID (user 2026-11-02: "make sure that the barrel, when placed, aligned with the grid. the voxels need to line
+    // up"): a quarter turn, never between -- its +x side the one nearest to facing you -- and its corner on a 10 cm line,
+    // as houseCornerAt puts a house's (the local origin is on the grid), its foot on a whole voxel
+    const int q = int(std::lround(std::atan2(-hx, -hz) / 1.5707963f)) & 3;
+    b->yaw = float(q) * 1.5707963f;
+    const float ex = float(q & 1 ? barrelSx_[kind] : barrelSz_[kind]) * VOXEL_M,   // (barrelAxes: yaw 0 lays +x along +z)
+                ez = float(q & 1 ? barrelSz_[kind] : barrelSx_[kind]) * VOXEL_M;
+    foot.x = std::floor((foot.x - 0.5f * ex) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ex;
+    foot.z = std::floor((foot.z - 0.5f * ez) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ez;
+    b->y = std::round((b->onGround ? barrelFootY(w, kind, foot.x, foot.z) : floorY) / VOXEL_M) * VOXEL_M;
+    b->wx = (clip_.ok ? clip_.originX : 0.0) + double(foot.x);
+    b->wz = (clip_.ok ? clip_.originZ : 0.0) + double(foot.z);
+    return true;
+}
+
+// [1] / [2] / [B]'s Enter: A BARREL SET DOWN at barrelSpot
+bool ForestApp::placeBarrel(int kind) {
+    if (kind < 0 || kind > 1 || barrelModel_[kind] < 0) return false;
+    PlacedBarrel b;
+    const char *why = "";
+    if (!barrelSpot(kind, &b, &why)) {
+        parrotNote_ = std::strcmp(why, "no floor") == 0 ? "the barrel needs a floor" : "aim at the ground closer to set the barrel down";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: barrel %d refused -- %s%c", kind + 1, why, 10);
+        return true;
+    }
+    if (int(barrels_.size()) >= kBarrelSlots) closeBarrel(), barrels_.erase(barrels_.begin());   // (the oldest goes)
+    barrels_.push_back(b);
+    barrelDirty_ = true;
+    saveBarrels();
+    toolSfx_.uiHover();
+    std::printf("v2: barrel %d set down at world (%.1f, %.1f, %.1f)%s -- %zu placed%c", kind + 1, b.wx, double(b.y), b.wz,
+                b.onGround ? "" : " (not on the terrain)", barrels_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// (a placed barrel's frame: its +x along `r`, upright, `in` = r x up -- torchPropAxes' order)
+static void barrelAxes(float yaw, Vec3 *r, Vec3 *in) {
+    *r = Vec3(std::sin(yaw), 0.0f, std::cos(yaw));
+    *in = Vec3(-r->z, 0.0f, r->x);   // r x (0, 1, 0)
+}
+
+// [B]'S HOLOGRAM IS THE BARREL (see buildBarrel_): its voxels, standing at barrelSpot -- the very spot, turn and foot
+// Enter will set it down at. Hidden while there is no spot (nothing in reach, no floor).
+void ForestApp::updateBarrelHolo() {
+    const int k = std::clamp(buildBarrel_, 0, 1);
+    PlacedBarrel b;
+    const char *why = "";
+    if (barrelModel_[k] < 0 || !barrelSpot(k, &b, &why)) {
+        tracer_.setBuildHolo(false, nullptr);
+        return;
+    }
+    if (buildBarrelSent_ != k) {
+        // (the kept voxels are the file's palette entries -- mapped to the ids the model is drawn with, as the house's)
+        std::vector<uint8_t> ids = world_.flyerVoxels(barrelModel_[k]);
+        uint8_t map[256];
+        for (int e = 0; e < 256; ++e) map[e] = e ? world_.flyerId(barrelModel_[k], e) : uint8_t(0);
+        for (uint8_t &m : ids) m = map[m];
+        tracer_.setBuildModel(barrelSx_[k], barrelSy_[k], barrelSz_[k], ids, world_.flyerMatBase(barrelModel_[k]));
+        buildBarrelSent_ = k;
+        buildModelSent_ = false;   // (a house's, should one be shown again, is sent again)
+    }
+    // world -> its voxels: the frame tickBarrels draws it in (its middle a voxel sunk), turned a quarter at a time
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    Vec3 r, in;
+    barrelAxes(b.yaw, &r, &in);
+    const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(barrelSy_[k]) * VOXEL_M - VOXEL_M, float(b.wz - oz));
+    const Vec3 c(mid.x - 0.5f * VOXEL_M * (float(barrelSx_[k]) * r.x + float(barrelSz_[k]) * in.x),
+                 mid.y - 0.5f * VOXEL_M * float(barrelSy_[k]),
+                 mid.z - 0.5f * VOXEL_M * (float(barrelSx_[k]) * r.z + float(barrelSz_[k]) * in.z));
+    const float s = 1.0f / VOXEL_M;
+    const float rows[12] = {r.x * s, 0.0f, r.z * s, -(c.x * r.x + c.z * r.z) * s,
+                            0.0f, s, 0.0f, -c.y * s,
+                            in.x * s, 0.0f, in.z * s, -(c.x * in.x + c.z * in.z) * s};
+    tracer_.setBuildHolo(true, rows);
+}
+
+int ForestApp::barrelUnderCrosshair(float reachM) const {
+    if (barrels_.empty()) return -1;
+    const Vec3 eye = player_.eyePosition(), dir = forward();
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    int best = -1;
+    float bestT = reachM;
+    for (size_t i = 0; i < barrels_.size(); ++i) {
+        const PlacedBarrel &b = barrels_[i];
+        const int k = b.kind;
+        const float half[3] = {0.5f * float(barrelSx_[k]) * VOXEL_M + 0.04f, 0.5f * float(barrelSy_[k]) * VOXEL_M + 0.04f,
+                               0.5f * float(barrelSz_[k]) * VOXEL_M + 0.04f};
+        Vec3 ax[3];
+        barrelAxes(b.yaw, &ax[0], &ax[2]);
+        ax[1] = Vec3(0.0f, 1.0f, 0.0f);
+        const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(barrelSy_[k]) * VOXEL_M - VOXEL_M, float(b.wz - oz));
+        const Vec3 rel = eye - mid;
+        float t0 = 0.0f, t1 = bestT;
+        bool hit = true;
+        for (int a = 0; a < 3 && hit; ++a) {
+            const float o = rel.x * ax[a].x + rel.y * ax[a].y + rel.z * ax[a].z;
+            const float d = dir.x * ax[a].x + dir.y * ax[a].y + dir.z * ax[a].z;
+            if (fabsf(d) < 1e-6f) {
+                if (o < -half[a] || o > half[a]) hit = false;
+                continue;
+            }
+            float ta = (-half[a] - o) / d, tb = (half[a] - o) / d;
+            if (ta > tb) std::swap(ta, tb);
+            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+            if (t0 > t1) hit = false;
+        }
+        if (hit && t0 < bestT) bestT = t0, best = int(i);
+    }
+    return best;
+}
+
+// LEFT CLICK ON A PLACED BARREL: IT SHAKES, AND ITS SCREEN COMES UP (see barrelOpen_) -- true: the click was the barrel's
+// (no swing goes through it into whatever stands behind)
+bool ForestApp::clickBarrel() {
+    const int i = barrelUnderCrosshair(8.0f);   // (placeBarrel's reach)
+    if (i < 0) return false;
+    barrels_[size_t(i)].shakeMs = simMs_;
+    barrelOpen_ = i;
+    barrelOpenAtMs_ = simMs_ + kBarrelShakeMs;
+    barrelDirty_ = true;
+    toolSfx_.knock();
+    std::printf("v2: barrel %d opened%c", barrels_[size_t(i)].kind + 1, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+void ForestApp::closeBarrel() {
+    const bool was = barrelOpen_ >= 0;
+    barrelOpen_ = -1;
+    barrelOpenAtMs_ = -1e9;
+    if (was && craftOpen_) setCraftOpen(false);
+}
+
+// RIGHT CLICK ON A PLACED BARREL TAKES IT BACK UP (user 2026-11-02)
+bool ForestApp::pickUpBarrel() {
+    const int i = barrelUnderCrosshair(8.0f);   // (placeBarrel's reach)
+    if (i < 0) return false;
+    closeBarrel();   // (its screen, or another's -- the list's places move)
+    const int kind = barrels_[size_t(i)].kind;
+    barrels_.erase(barrels_.begin() + i);
+    barrelDirty_ = true;
+    saveBarrels();
+    toolSfx_.uiHover();
+    std::printf("v2: barrel %d picked up -- %zu placed%c", kind + 1, barrels_.size(), 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// Drawn (kBarrelSlot0 on) when one is set down, taken up or falls, when the origin re-bases, and once more the frame
+// after any of those (World::place takes a slot's motion from its last publish). Dug out from under, a barrel on the
+// terrain falls under kGravity to its new footing, as a placed torch does.
+void ForestApp::tickBarrels() {
+    static double lastMs = simMs_;
+    const float dt = std::clamp(float((simMs_ - lastMs) / 1000.0), 0.0f, 0.1f);
+    lastMs = simMs_;
+    const int n = int(barrels_.size());
+    if (n == 0 && barrelShown_ == 0) return;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    if (ox != barrelOx_ || oz != barrelOz_) barrelOx_ = ox, barrelOz_ = oz, barrelDirty_ = true;
+    if (n > 0) {
+        static int every = 0;
+        const bool look = ++every % 10 == 0 || std::any_of(barrels_.begin(), barrels_.end(), [](const PlacedBarrel &b) { return b.falling; });
+        if (look) {
+            const WalkWorld w = walkWorld();
+            bool landed = false;
+            for (PlacedBarrel &b : barrels_) {
+                const float x = float(b.wx - ox), z = float(b.wz - oz);
+                if (!b.onGround || (x - pos_.x) * (x - pos_.x) + (z - pos_.z) * (z - pos_.z) > 64.0f * 64.0f) continue;
+                const float f = barrelFootY(w, b.kind, x, z);
+                if (!b.falling && f > -1e8f && f < b.y - 0.12f) b.falling = true, b.vy = 0.0f;
+                if (b.falling) {
+                    b.vy -= kGravity * dt;
+                    b.y += b.vy * dt;
+                    if (f > -1e8f && b.y <= f) {   // (landed on a whole voxel -- and kept there, saveBarrels)
+                        b.y = std::round(f / VOXEL_M) * VOXEL_M, b.vy = 0.0f, b.falling = false;
+                        landed = true;
+                    }
+                    barrelDirty_ = true;
+                }
+            }
+            if (landed) saveBarrels();
+        }
+    }
+    // THE SHAKE, THEN ITS SCREEN (clickBarrel): drawn every frame it wobbles; the showcase up as it ends -- the
+    // inventory's, over the barrel's contents (refreshInv)
+    bool shaking = false;
+    for (const PlacedBarrel &b : barrels_) shaking |= simMs_ - b.shakeMs < kBarrelShakeMs + 40.0;
+    if (shaking) barrelDirty_ = true;
+    if (barrelOpenAtMs_ > -1e8 && simMs_ >= barrelOpenAtMs_) {
+        barrelOpenAtMs_ = -1e9;
+        if (barrelOpen_ >= 0 && barrelOpen_ < n && !craftOpen_ && !menuOpen_) openShowcase(true);
+        else barrelOpen_ = -1;
+    }
+    if (barrelOpen_ >= 0 && barrelOpenAtMs_ < -1e8 && !craftOpen_) barrelOpen_ = -1;   // (put away some other way: E, Esc)
+    if (!barrelDirty_ && barrelSettle_ == 0 && n == barrelShown_) return;
+    barrelSettle_ = barrelDirty_ ? 1 : 0;
+    barrelDirty_ = false;
+    for (int i = 0; i < kBarrelSlots; ++i) {
+        if (i < n) {
+            const PlacedBarrel &b = barrels_[size_t(i)];
+            const int k = b.kind;
+            Vec3 r, in;
+            // (a shake: three quick turns back and forth, dying away -- on the grid again as it ends)
+            const float st = float((simMs_ - b.shakeMs) / kBarrelShakeMs);
+            const float wob = st >= 0.0f && st < 1.0f ? 0.12f * std::sin(st * 18.849556f) * (1.0f - st) : 0.0f;
+            barrelAxes(b.yaw + wob, &r, &in);
+            const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(barrelSy_[k]) * VOXEL_M - VOXEL_M, float(b.wz - oz));
+            world_.publishProp(kBarrelSlot0 + i, true, barrelModel_[k], barrelSx_[k], barrelSy_[k], barrelSz_[k], mid, r,
+                               Vec3(0.0f, 1.0f, 0.0f), in, false);
+        } else if (i < barrelShown_) {
+            const int m = barrelModel_[0] >= 0 ? barrelModel_[0] : barrelModel_[1];
+            world_.publishProp(kBarrelSlot0 + i, false, m, barrelSx_[0], barrelSy_[0], barrelSz_[0], pos_, Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        }
+    }
+    world_.flushFlyerInstances();
+    barrelShown_ = n;
+}
+
 void ForestApp::tickCampfires() {
     if (campfireModels_.empty()) return;
     // A STEAK DONE (user 2026-10-15: "after the raw steak has been on the fire for 10 seconds, have it turn into the
@@ -4961,7 +5327,10 @@ static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was d
 //    things are gathered and made
 void ForestApp::refreshInv() {
     gInvMode = invMode_;
-    packRows([&](int c) { return carriedItem(c); }, gInvRow, gInvSlot, gInvPlace);
+    // ...A BARREL'S SCREEN IS THIS ONE OVER WHAT THE BARREL HOLDS (see barrelOpen_) -- nothing yet, so its fifteen glass
+    // places stand empty
+    if (barrelOpen_ >= 0 && invMode_) packRows([&](int) { return false; }, gInvRow, gInvSlot, nullptr);
+    else packRows([&](int c) { return carriedItem(c); }, gInvRow, gInvSlot, gInvPlace);
     static const bool kInvLog = std::getenv("V2_INV_LOG") != nullptr;   // (a TEST: where each carried thing went)
     if (kInvLog && invMode_) {
         static int logged = 0;

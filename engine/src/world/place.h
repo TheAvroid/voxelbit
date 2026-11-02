@@ -32,9 +32,11 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 namespace v2 {
 
@@ -55,6 +57,12 @@ struct Place {
     int canyonWarp = 0;              // the seam WANDERS (canyonWarpM, tools/tahoe_paste_canyon.py --warp); 2: and in LOBES
                                      // (canyonLobe -- no square left to see)
     double canyonRound = 0.0;        // its corners between two seams rounded, m (canyonWeight; the canyon line's 9th number)
+    // ...WARP 3: THE CANYON'S OWN SHAPE (user 2026-11-02: "more irregular like this picture"; "the land is very flat";
+    // "tree patches"): <map>.vbcanyon, tools/canyon_mask.py's weights on a lattice over the square -- canyonWeight reads it
+    // bilinear, as tahoe_paste_canyon.py --mask, rockmerge and TraceGround's canyonHere (gCanyonMask) do
+    std::vector<float> canyonMask;
+    int canyonMaskN = 0;
+    double canyonMaskCell = 50.0;
     int canyonSeams = 1 | 2 | 8;     // the sides that meet the land (1 west, 2 north, 4 east, 8 south): a side on the map's
                                      // edge has no seam
     // ANTARCTICA INSIDE THE MAP (user 2026-10-31, the island prototype: "for the winter landscape, just reuse the pine
@@ -121,6 +129,24 @@ inline bool loadPlace(const std::string &dem) {
         }
     }
     std::fclose(f);
+    if (p.canyon && p.canyonWarp >= 3) {   // (the mask beside the map: <dem>.vbcanyon -- VBCANYM1, int n, 4 floats, n x n)
+        std::string mp = path.substr(0, path.size() - 8) + ".vbcanyon";
+        if (FILE *m = std::fopen(mp.c_str(), "rb")) {
+            char magic[8] = {};
+            int32_t n = 0;
+            float hd[4] = {};
+            if (std::fread(magic, 8, 1, m) == 1 && !std::memcmp(magic, "VBCANYM1", 8) && std::fread(&n, 4, 1, m) == 1 &&
+                std::fread(hd, 4, 4, m) == 4 && n > 1 && n <= 8192) {
+                p.canyonMask.resize(size_t(n) * size_t(n));
+                if (std::fread(p.canyonMask.data(), 4, p.canyonMask.size(), m) == p.canyonMask.size())
+                    p.canyonMaskN = n, p.canyonMaskCell = hd[0];
+                else
+                    p.canyonMask.clear();
+            }
+            std::fclose(m);
+        }
+        std::printf("  place    the canyon's own shape: %s\n", p.canyonMaskN ? mp.c_str() : "MISSING -- the square instead");
+    }
     placeMut() = p;
     std::printf("  place    %s (%s): snow line %.0f m, %s, %s%s, %s cliffs\n", p.name.c_str(), path.c_str(),
                 double(p.snowLineAsl), p.desert ? "desert" : "no desert", p.lake ? "a lake in the middle" : "no middle lake",
@@ -165,6 +191,14 @@ inline float canyonWeight(double wx, double wz) {
     // (from the nearest SEAM side; past the square only where its side is the map's edge) -- ...AND ROUND AT A CORNER
     // between two seams (user 2026-10-31: "infuse it naturally with the current map ... blend it in organically"):
     // canyonRound m, the square's corners a quarter circle (tools/tahoe_paste_canyon.py --round, rockmerge, canyonHere)
+    if (p.canyonMaskN > 1) {   // (warp 3: the mask, bilinear -- its nodes p.canyonMaskCell apart from the square's NW corner)
+        const double u = std::clamp((wx - p.canyonX0) / p.canyonMaskCell, 0.0, p.canyonMaskN - 1.000001),
+                     v = std::clamp((wz - p.canyonZ0) / p.canyonMaskCell, 0.0, p.canyonMaskN - 1.000001);
+        const int i0 = int(u), j0 = int(v);
+        const double fu = u - i0, fv = v - j0;
+        const float *r0 = &p.canyonMask[size_t(j0) * p.canyonMaskN], *r1 = r0 + p.canyonMaskN;
+        return float((r0[i0] * (1.0 - fu) + r0[i0 + 1] * fu) * (1.0 - fv) + (r1[i0] * (1.0 - fu) + r1[i0 + 1] * fu) * fv);
+    }
     double a = 1e9, b = 1e9;
     if (p.canyonSeams & 1) a = std::min(a, wx - p.canyonX0);
     if (p.canyonSeams & 4) a = std::min(a, p.canyonX1 - wx);
@@ -206,7 +240,7 @@ inline bool inCanyon(double wx, double wz, double marginM = 0.0) {
                     wz <= p.canyonZ1 + marginM;
     // (a canyon with ROUND corners, blended in -- its shape, not its square: the forest in a corner is the forest;
     //  the margin's ring a little further out the seam)
-    if (sq && p.canyonRound > 0.0) return canyonWeight(wx, wz) > (marginM > 0.0 ? 0.15f : 0.5f);
+    if (sq && (p.canyonRound > 0.0 || p.canyonMaskN > 1)) return canyonWeight(wx, wz) > (marginM > 0.0 ? 0.15f : 0.5f);
     return sq;
 }
 

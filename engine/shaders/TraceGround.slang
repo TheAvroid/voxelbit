@@ -24,6 +24,7 @@ Texture2DArray<uint> gClipH;
 // a cave lies under keeps its own top, and [lo, hi) voxels above the datum inside it are AIR (lo | hi << 16; 0 none) --
 // the cave's own model is the rock round that air. Over gClip12's box of level 0's columns.
 Texture2D<uint> gCaveVoid;
+Texture2D<float> gCanyonMask;   // THE CANYON'S OWN SHAPE (warp 3, gClip18.w): place.h canyonMask, 1x1 zero without one
 Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
 // V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
 // bounce, sun -- 3 uints each, read back once a second (Tracer::groundStats)
@@ -943,6 +944,22 @@ float canyonHere(float3 p)
     if (w.x < gClip17.x - 600.0f || w.y < gClip17.y - 600.0f || w.x > gClip17.z + 600.0f || w.y > gClip17.w + 600.0f) return 0.0f;
     // (from the nearest SEAM side, gClip18.z: 1 west, 2 north, 4 east, 8 south -- a side on the map's edge has none)
     // (gClip18.z also carries the corners' radius over two seams: seams + 16 x metres -- place.h canyonRound)
+    // (warp 3: the canyon's OWN shape -- tools/canyon_mask.py's weights, n x n nodes over the square, bilinear; place.h
+    //  canyonWeight the same)
+    if (gClip18.w > 2.5f)
+    {
+        uint mw, mh;
+        gCanyonMask.GetDimensions(mw, mh);
+        if (mw > 1u)
+        {
+            const float2 uv = clamp((w - gClip17.xy) / (gClip17.zw - gClip17.xy) * float(mw - 1u), 0.0f, float(mw - 1u) - 0.001f);
+            const int2 c = int2(uv);
+            const float2 f = uv - float2(c);
+            const float a0 = lerp(gCanyonMask.Load(int3(c, 0)), gCanyonMask.Load(int3(c + int2(1, 0), 0)), f.x);
+            const float a1 = lerp(gCanyonMask.Load(int3(c + int2(0, 1), 0)), gCanyonMask.Load(int3(c + int2(1, 1), 0)), f.x);
+            return lerp(a0, a1, f.y);
+        }
+    }
     const uint seams = uint(gClip18.z + 0.5f) & 15u;
     const float rr = floor((gClip18.z + 0.5f) / 16.0f);
     float a = 1e9f, b = 1e9f;

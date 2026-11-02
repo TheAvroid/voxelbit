@@ -633,6 +633,55 @@
     bool pickUpTorch();                     // LMB on a placed torch: it is taken back up (user 2026-10-31)
     void tickPlacedTorches();
     void publishPlacedTorchLights();
+    // PLACED BARRELS (user 2026-11-02: "load both barrels into the game on run.bat. Put the 1 barrel on keybind 1 and the
+    // 2 barrel on keybind 2 ... I can place the barrel down in the world. I can right click it to pick it back up"):
+    // game/assets/decoration/barrel_1.vox (the Desktop barrel.vox's "1", 7x7x9) and barrel_2.vox (its "2", the small keg),
+    // flyer models. [1] / [2] set
+    // one down where the crosshair meets a floor, turned to face you; RMB on one takes it away. Not in the players'
+    // build; [1] [2] deliberately left off the keybind list. WORLD metres, kept across launches since 2026-11-02 (saveBarrels). `foot`: its bottom, set on
+    // the LOWEST ground under its footprint so no side of it floats (the uphill side sinks into a slope); dug out from
+    // under, it falls as a placed torch does (settleBarrels).
+    struct PlacedBarrel {
+        double wx = 0.0, wz = 0.0;
+        float y = 0.0f, yaw = 0.0f, vy = 0.0f;
+        int kind = 0;
+        bool falling = false;
+        bool onGround = true;   // stood on the TERRAIN (else on a rock, a log, a cabin floor: it stays where it was put)
+        double shakeMs = -1e9;   // when a left click shook it (clickBarrel -- tickBarrels wobbles it kBarrelShakeMs)
+    };
+    // A LEFT CLICK ON A BARREL OPENS IT (user 2026-11-02: "when left clicking the barrel, it should shake the barel once and
+    // then a ui should pop out. make the ui look like the the crafting and inventory UIs ... left clicking the barrel again,
+    // closes it" -- and the punch went through it into the cabin): it shakes, and kBarrelShakeMs later the inventory's own
+    // showcase comes up over ITS contents (refreshInv); any left click while it is up puts it away
+    int barrelOpen_ = -1;               // the barrel whose screen is up (or coming up), -1 none
+    double barrelOpenAtMs_ = -1e9;      // when its screen comes up (after the shake)
+    static constexpr double kBarrelShakeMs = 260.0;
+    bool clickBarrel();
+    void closeBarrel();
+    std::vector<PlacedBarrel> barrels_;
+    int barrelModel_[2] = {-1, -1};
+    int barrelSx_[2] = {0, 0}, barrelSy_[2] = {0, 0}, barrelSz_[2] = {0, 0};
+    int barrelShown_ = 0, barrelSettle_ = 0;   // (published again the frame after a change: World::place's motion)
+    bool barrelDirty_ = false;
+    double barrelOx_ = 0.0, barrelOz_ = 0.0;   // the origin they were last published under (a re-base republishes)
+    void loadBarrels();
+    bool placeBarrel(int kind);
+    bool barrelSpot(int kind, PlacedBarrel *b, const char **why);   // where [1]/[2]/[B] would set one down (placeBarrel's)
+    // [B] IS THE BARRELS' (user 2026-11-02: "remove the tall cabin from the keybind. only have the barrel on it. when
+    // pressing b, there should be a hologram for the barrel, before placing it"): the wheel steps barrel 1 / 2, the
+    // hologram stands exactly where Enter will set it (barrelSpot), on the grid
+    int buildBarrel_ = 0;
+    int buildBarrelSent_ = -1;   // (the barrel whose voxels the hologram holds)
+    void updateBarrelHolo();
+    // KEPT ACROSS LAUNCHES (user 2026-11-02: "when I log out and the barrel is still there, can you remeber its position ...
+    // make sure it appears where it was placed when logged on"): %LOCALAPPDATA%\voxelbit-barrels-dev.txt, a line a barrel,
+    // per map (place().name), on the datum it was saved on -- saveHouses' way; written on every set-down, pick-up, landing
+    void saveBarrels() const;
+    void loadPlacedBarrels();
+    float barrelFootY(const WalkWorld &w, int kind, float x, float z) const;   // the lowest walk ground under its footprint
+    int barrelUnderCrosshair(float reachM) const;
+    bool pickUpBarrel();
+    void tickBarrels();
     void loadTorch();
     void tickTorch(const V6Camera &cam, float dt);
     // -- THE FISHING ROD AND ITS LINE (user 2026-10-24: "retrieve fishing_rod.vox ... put it in the players hand. I want

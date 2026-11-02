@@ -757,13 +757,21 @@ constexpr int kHouseAxeSlots = kHouseSlots;
 // once, each a PlayerBody (kPlayerBodySlots). After the cabins' axes, last of all. See ForestApp::tickNet.
 constexpr int kNetPeers = 6;
 constexpr int kNetSlots = kNetPeers * kPlayerBodySlots;
+// PLACED BARRELS (user 2026-11-02: "Put the 1 barrel on keybind 1 and the 2 barrel on keybind 2 ... I can place the barrel
+// down in the world. I can right click it to pick it back up"): one a barrel, the oldest out past it. After the other
+// players', last of all. See ForestApp::placeBarrel.
+constexpr int kBarrelSlots = 32;
+// THE COZY CABIN'S DOOR (user 2026-11-02: "make the door in the cabin be able to be opened by left clicking on it" ...
+// "then left click again to close"): one a placed house (kHouseSlots), swung on its hinge. After the barrels', last of
+// all. See ForestApp::tickHouseDoors.
+constexpr int kHouseDoorSlots = kHouseSlots;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
-                                kHouseAxeSlots + kNetSlots;
+                                kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -793,6 +801,8 @@ constexpr int kBotSlot0 = kDeckKitSlot0 + kDeckKitSlots;
 constexpr int kTorchSlot0 = kBotSlot0 + kBotSlots;
 constexpr int kHouseAxeSlot0 = kTorchSlot0 + kTorchSlots;
 constexpr int kNetSlot0 = kHouseAxeSlot0 + kHouseAxeSlots;
+constexpr int kBarrelSlot0 = kNetSlot0 + kNetSlots;
+constexpr int kHouseDoorSlot0 = kBarrelSlot0 + kBarrelSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;

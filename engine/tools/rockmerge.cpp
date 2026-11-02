@@ -8,7 +8,7 @@
 // under it (the tallest, so no rock is thinned away), shifted into Tahoe's world. Heights are cm over the ground, so
 // the canyon's lowering does not touch them.
 //
-//   rockmerge TAHOE.vboutcrops CANYON.vboutcrops OUT.vboutcrops C0 R0 WG FEATHER W [SEAMS] [WARP 0/1]
+//   rockmerge TAHOE.vboutcrops CANYON.vboutcrops OUT.vboutcrops C0 R0 WG FEATHER W [SEAMS] [WARP 0/1] [ROUND] [MASK]
 //   (C0, R0: the canyon's NW metre in the block; WG its size; W the block's)
 //
 // Build: cl /O2 /std:c++20 /EHsc /DNOMINMAX /I ..\src rockmerge.cpp ..\src\world\tilepack.cpp /link Cabinet.lib
@@ -71,7 +71,36 @@ static double warpAt(double wx, double wz) {
 }
 
 static double ROUND = 0.0;   // the corners between two seams rounded to this radius, m (tahoe_paste_canyon.py --round)
+// ...OR THE CANYON'S OWN SHAPE (2026-11-02, tools/canyon_mask.py): a VBCANYM1 file's weights on a lattice over the square,
+// bilinear -- tahoe_paste_canyon.py --mask, place.h canyonWeight and TraceGround's canyonHere the same
+static std::vector<float> MASK;
+static int MASK_N = 0;
+static double MASK_CELL = 50.0;
+static bool loadMask(const char *path) {
+    FILE *f = std::fopen(path, "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t n = 0;
+    float hd[4] = {};
+    bool ok = std::fread(magic, 8, 1, f) == 1 && !std::memcmp(magic, "VBCANYM1", 8) && std::fread(&n, 4, 1, f) == 1 &&
+              std::fread(hd, 4, 4, f) == 4 && n > 1;
+    if (ok) {
+        MASK.resize(size_t(n) * n);
+        ok = std::fread(MASK.data(), 4, MASK.size(), f) == MASK.size();
+        MASK_N = n, MASK_CELL = hd[0];
+    }
+    std::fclose(f);
+    return ok;
+}
+static double maskWeight(double i, double j) {
+    const double u = std::clamp(i / MASK_CELL, 0.0, MASK_N - 1.000001), v = std::clamp(j / MASK_CELL, 0.0, MASK_N - 1.000001);
+    const int i0 = int(u), j0 = int(v);
+    const double fu = u - i0, fv = v - j0;
+    const float *r0 = &MASK[size_t(j0) * MASK_N], *r1 = r0 + MASK_N;
+    return (r0[i0] * (1 - fu) + r0[i0 + 1] * fu) * (1 - fv) + (r1[i0] * (1 - fu) + r1[i0 + 1] * fu) * fv;
+}
 static double weight(int64_t i, int64_t j) {
+    if (!MASK.empty()) return maskWeight(double(i), double(j));
     // (from the nearest SEAM side -- a side on the map's edge is none; tahoe_paste_canyon.py's seam_dist)
     double a = 1e9, b = 1e9;
     if (SEAMS & 1) a = std::min(a, double(i));
@@ -113,6 +142,10 @@ int main(int argc, char **argv) {
     if (argc > 9) SEAMS = std::atoi(argv[9]);   // (the bottom right corner: 1 | 2 -- west and north only)
     if (argc > 10) WARP = std::atoi(argv[10]);   // (the seam's wave -- tahoe_paste_canyon.py --warp)
     if (argc > 11) ROUND = std::atof(argv[11]);       // (the corners' radius -- tahoe_paste_canyon.py --round)
+    if (argc > 12 && !loadMask(argv[12])) {           // (the canyon's own shape -- tahoe_paste_canyon.py --mask)
+        std::fprintf(stderr, "rockmerge: cannot read the mask %s\n", argv[12]);
+        return 1;
+    }
     BX0 = C0 - W / 2.0, BZ0 = R0 - W / 2.0;
     const double bx0 = C0 - W / 2.0, bz0 = R0 - W / 2.0;               // the canyon's square, Tahoe world
     const double CX = C0 + WG / 2.0 - W / 2.0, CZ = R0 + WG / 2.0 - W / 2.0;   // the canyon's world 0 in Tahoe's

@@ -459,7 +459,7 @@ bool ForestApp::homeSpot(HomeSpot *o) const {
     const double ox = clip_.originX, oz = clip_.originZ;
     Vec3 cf;
     float cyaw = 0.0f;
-    if (!houses_.empty() && cabinSpot(houses_.back(), &cf, &cyaw)) {
+    if (lookoutHouse() && cabinSpot(*lookoutHouse(), &cf, &cyaw)) {   // (the newest fire lookout's: the cozy cabin has none)
         o->feet = cf, o->hasY = true, o->yaw = cyaw, o->what = "the cabin";
         return true;
     }

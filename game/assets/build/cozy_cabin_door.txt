@@ -1,0 +1,2 @@
+# the cozy cabin's door: its corner in the cabin's engine voxels (x, up, z) -- tools: scratchpad split_door.py
+32 11 20

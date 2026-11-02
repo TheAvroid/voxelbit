@@ -1054,8 +1054,8 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // /houseaxe: the look turned onto the newest cabin's axe on its table, and the left click's pick-up (pickUpHouseAxe)
     if (verb == "houseaxe") {
-        if (houses_.empty() || houseAxeModel_ < 0) return "houseaxe: no cabin, or no axe model";
-        const Vec3 d = houseAxeMid(houses_.back()) - player_.eyePosition();
+        if (!lookoutHouse() || houseAxeModel_ < 0) return "houseaxe: no cabin, or no axe model";
+        const Vec3 d = houseAxeMid(*lookoutHouse()) - player_.eyePosition();
         const float len = std::max(1e-3f, std::sqrt(d.x * d.x + d.y * d.y + d.z * d.z));
         yaw_ = std::atan2(d.x, -d.z) * 57.2957795f, pitch_ = std::asin(d.y / len) * 57.2957795f;
         char buf[120];
@@ -1088,7 +1088,7 @@ std::string ForestApp::runCommand(std::string line) {
             ++ok;
             if (physics_.available() &&
                 world_.spawnDebris(physics_, vol, vn, at, Vec3(0, 0, 0), Vec3(0, 0, 0), simMs_, yaw, &s.solid, uint8_t(kDebrisWood),
-                                   kAbsorbAnywhere, world_.flyerMatBase(houseModel_)) >= 0)
+                                   kAbsorbAnywhere, world_.flyerMatBase(houseKind(houses_[size_t(houseHit_.house)]).model)) >= 0)
                 ++chips;
         }
         char buf[200];
@@ -2087,7 +2087,39 @@ std::string ForestApp::runCommand(std::string line) {
         const bool ok = placeTorch();
         return ok ? "torch: set down -- " + std::to_string(torches_.size()) + " placed" : std::string("torch: refused");
     }
+    // /door: the left click on the cozy cabin's door under the crosshair -- open / shut (user 2026-11-02)
+    // /door look: a TEST's feet put 2.5 m out in front of the newest door, the look on it
+    if (verb == "door" && arg == "look") {
+        for (size_t i = houses_.size(); i-- > 0;) {
+            if (houseKind(houses_[i]).doorModel < 0) continue;
+            Vec3 mid, r, in;
+            houseDoorFrame(houses_[i], &mid, &r, &in);
+            const float half = 0.5f * float(houseKind(houses_[i]).doorSy) * VOXEL_M;
+            player_.pos = Vec3(mid.x, mid.y - half + 0.05f, mid.z - 2.5f);
+            player_.fly = false, player_.vy = 0.0f;
+            pos_ = player_.eyePosition();
+            const Vec3 d = mid - pos_;
+            yaw_ = std::atan2(d.x, -d.z) * 57.2957795f;
+            pitch_ = std::atan2(d.y, std::sqrt(d.x * d.x + d.z * d.z)) * 57.2957795f;
+            return "door: looking at the door, 2.5 m out";
+        }
+        return "door: no house with a door";
+    }
+    // /houseundo, /houseredo: Ctrl+Z and Ctrl+Shift+Z (a test's keys)
+    if (verb == "houseundo") return undoHouse() ? "houseundo: " + std::to_string(houses_.size()) + " standing" : std::string("houseundo: nothing");
+    if (verb == "houseredo") return redoHouse() ? "houseredo: " + std::to_string(houses_.size()) + " standing" : std::string("houseredo: nothing");
+    if (verb == "door") return toggleHouseDoor() ? std::string("door: swung") : std::string("door: no door under the crosshair");
     if (verb == "torchup") return pickUpTorch() ? std::string("torchup: done") : std::string("torchup: no torch under the crosshair");
+    // /barrel 1|2: the [1] / [2] key's barrel set down ahead, looking down at the ground (a test's hand); /barrelup: the
+    // right click that takes the placed barrel under the crosshair back up (user 2026-11-02)
+    if (verb == "barrel") {
+        const int k = std::atoi(arg.c_str()) == 2 ? 1 : 0;
+        if (barrelModel_[k] < 0) return "barrel: barrel " + std::to_string(k + 1) + " not loaded";
+        pitch_ = -32.0f;
+        placeBarrel(k);
+        return "barrel: " + std::to_string(barrels_.size()) + " placed";
+    }
+    if (verb == "barrelup") return pickUpBarrel() ? std::string("barrelup: done") : std::string("barrelup: no barrel under the crosshair");
     // /steakfire: a raw steak handed over and laid on the campfire under the crosshair (the right click); /campfireup:
     // the left click that picks the campfire back up
     if (verb == "steakfire") {

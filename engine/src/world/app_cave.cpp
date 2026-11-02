@@ -1481,26 +1481,27 @@ bool ForestApp::houseResume() {
     float yaw = 0.0f;
     // (...AND EVERY DEVELOPER LAUNCH since 2026-10-31 -- they start at /home, which is this cabin: see HomeSpot)
     if (!resumedHere_)
-        return cabinSpot(houses_.back(), &feet, &yaw) &&
+        return lookoutHouse() && cabinSpot(*lookoutHouse(), &feet, &yaw) &&
                stand(feet, yaw, opt_.playerBuild ? "in the cabin, the map's first launch" : "in the cabin -- /home");
     if (!resumeHasY_ || resumeFly_) return false;
     // ...AFTER THAT, WHERE YOU WERE -- in a cabin too (the saved feet over its footprint, half a metre or more over its
     // base): exactly there when there is floor under them, else (a stair's well, an old save) its spot
     const double wx = double(opt_.camX) + clip_.originX, wz = double(opt_.camZ) + clip_.originZ;
-    const std::vector<uint8_t> &v = world_.flyerVoxels(houseModel_);
     for (const House &h : houses_) {
-        if (wx < h.wx || wz < h.wz || wx > h.wx + houseSx_ * VOXEL_M || wz > h.wz + houseSz_ * VOXEL_M) continue;
-        if (resumeY_ < h.baseY + 0.5f || resumeY_ > h.baseY + houseSy_ * VOXEL_M) continue;
+        const std::vector<uint8_t> &v = world_.flyerVoxels(houseKind(h).model);   // (its own building)
+        const int hsx = houseKind(h).sx, hsy = houseKind(h).sy, hsz = houseKind(h).sz;
+        if (wx < h.wx || wz < h.wz || wx > h.wx + hsx * VOXEL_M || wz > h.wz + hsz * VOXEL_M) continue;
+        if (resumeY_ < h.baseY + 0.5f || resumeY_ > h.baseY + hsy * VOXEL_M) continue;
         const int lx = int((wx - h.wx) / VOXEL_M), lz = int((wz - h.wz) / VOXEL_M);
         const int ly = int(std::lround((resumeY_ - h.baseY) / VOXEL_M)) - 1;   // the voxel under the feet
-        const size_t plane = size_t(houseSx_) * size_t(houseSz_);
+        const size_t plane = size_t(hsx) * size_t(hsz);
         bool floor = false;
         for (int y = ly - 1; y <= ly + 1 && !floor; ++y)
             for (int c = -1; c <= 1 && !floor; ++c)
                 for (int r = -1; r <= 1 && !floor; ++r) {
                     const int x = lx + r, z = lz + c;
-                    floor = x >= 0 && z >= 0 && y >= 0 && x < houseSx_ && z < houseSz_ && y < houseSy_ &&
-                            v.size() == plane * size_t(houseSy_) && v[size_t(x) + size_t(z) * size_t(houseSx_) + size_t(y) * plane] != 0;
+                    floor = x >= 0 && z >= 0 && y >= 0 && x < hsx && z < hsz && y < hsy &&
+                            v.size() == plane * size_t(hsy) && v[size_t(x) + size_t(z) * size_t(hsx) + size_t(y) * plane] != 0;
                 }
         if (floor) return stand(Vec3(opt_.camX, resumeY_, opt_.camZ), opt_.yaw, "back in the cabin where you left off", opt_.pitch);
         if (cabinSpot(h, &feet, &yaw)) return stand(feet, yaw, "in the cabin, on its floor (no floor where you left off)");
@@ -1614,10 +1615,10 @@ void ForestApp::bodyFloorSolids(const Vec3 &centre, float reachM, std::vector<So
     }
     // ...AND [B]'S HOUSES, their own voxels as the walk's (user 2026-10-30: "when taking chunks out of the cabin, the chunks
     // fall and clip through"): a chip off a wall fell through the floors and the balcony to the ground 21 m under them
-    if (houseModel_ >= 0 && !houseColTop_.empty()) {
-        const float hx = 0.5f * float(houseSx_) * VOXEL_M, hz = 0.5f * float(houseSz_) * VOXEL_M;
+    if (houseModel_ >= 0) {
         for (const House &h : houses_) {
             if (!houseVol(h)) continue;
+            const float hx = 0.5f * float(houseKind(h).sx) * VOXEL_M, hz = 0.5f * float(houseKind(h).sz) * VOXEL_M;
             const float cx = float(h.wx - ox) + hx, cz = float(h.wz - oz) + hz;
             const float dx = std::max(0.0f, std::fabs(centre.x - cx) - hx), dz = std::max(0.0f, std::fabs(centre.z - cz) - hz);
             if (dx * dx + dz * dz > reachM * reachM) continue;

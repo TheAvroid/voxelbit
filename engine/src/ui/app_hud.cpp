@@ -310,8 +310,8 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
     // [B] BUILD MODE: the three keys, for as long as the hologram is up.
     if (buildMode_) {
         char line[128];
-        std::snprintf(line, sizeof(line), "scroll height %+d    enter to place    b to cancel    ctrl z to undo",
-                      buildLiftVox_);
+        // (the barrels' since 2026-11-02 -- see [B] in app_input.cpp)
+        std::snprintf(line, sizeof(line), "barrel %d    scroll to change    enter to place    b to cancel", buildBarrel_ + 1);
         noticeText(pGui, line, cw * 0.5f, ch * 0.80f, 1.0f, 0.9f, ImVec4(0.92f, 0.92f, 0.90f, 1.0f),
                    /*tracking=*/4.0f);
     }

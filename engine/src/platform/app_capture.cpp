@@ -632,6 +632,7 @@ bool ForestApp::processInput(float dt) {
     tickChat3d();        // ...and the chat log over it (player/app_net.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickPlacedTorches();   // ...and the placed torches' (ui/app_room.cpp)
+    tickBarrels();         // ...and the placed barrels' (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); tickHouseAxes(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
@@ -1778,7 +1779,7 @@ bool ForestApp::processInput(float dt) {
                                std::fabs(lastSwing_.point.x - houseHit_.point.x) + std::fabs(lastSwing_.point.y - houseHit_.point.y) +
                                        std::fabs(lastSwing_.point.z - houseHit_.point.z) < 1e-4f) {
                         // A [B] HOUSE'S WOOD (houseSwing): its own voxels, a bite as a tree's -- on the model's own table
-                        gSpoilBase = world_.flyerMatBase(houseModel_);
+                        gSpoilBase = world_.flyerMatBase(houseKinds_[size_t(houses_[size_t(houseHit_.house)].kind)].model);
                         dug = houseCarve(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;

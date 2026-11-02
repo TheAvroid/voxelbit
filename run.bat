@@ -89,7 +89,9 @@ REM tahoe80N (10-30: mountains on it, no desert or road donors, slopes held to 3
 REM (...THE RUGGED ISLAND, user 2026-11-01: the Fortnite-style coast -- our own outline, a north-west bay and islets, the
 REM canyon in an organic south-east corner, the same 10-30 mountains over Lake Tahoe: tahoe80OA, chainOrg2.sh. Was tahoe80A)
 REM 2026-11-01 18:47: tahoe80HA = OA with the beach cut back 50% and no palms (chainHalf.sh); backup run.bat.before-80HA
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80HA.vbdem --no-dome --granite --forest-spawn"
+REM 2026-11-02 08:00: tahoe80CA = the island with the 40 km Grand Canyon (gca40) in its south-east quarter, over the lake mountains (chainC40.sh); backup run.bat.before-80CA
+REM 2026-11-02 09:55: tahoe80CB = the canyon in its own shape (tools/canyon_mask.py), ragged forest edge, no trees on the beaches (chainCB.sh); backup run.bat.before-80CB
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80CB.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too

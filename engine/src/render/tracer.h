@@ -977,6 +977,8 @@ class Tracer {
     Falcor::ref<Falcor::Texture> gridNone_;   // no grid: one dry column
     Falcor::ref<Falcor::Texture> groundNone_;   // no ground: a 1x1x1 zero for gClipH
     Falcor::ref<Falcor::Texture> caveHollowTex_;   // the caves' hollow (ClipGround::hollow), uploaded once a change
+    Falcor::ref<Falcor::Texture> canyonMaskTex_;    // the canyon's own shape (place.h canyonMask -- TraceGround's gCanyonMask)
+    const float *canyonMaskSrc_ = nullptr;          // (the place's mask it was made from: a new place, a new texture)
     Falcor::ref<Falcor::Texture> treeFilledTex_;   // the far forest's hand-off map (treeFilled), uploaded once a change
     uint32_t treeFilledTexVer_ = ~0u;
     uint32_t caveHollowVer_ = 0;

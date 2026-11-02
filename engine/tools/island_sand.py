@@ -94,15 +94,25 @@ def patchy(x, z):
     return np.clip(n, 0.0, 1.0)
 
 
-def cover(line):
-    t0 = time.time()
-    shutil.copyfile(SRC + '.vbcov', DST + '.vbcov.part')
-    log('cover: copied (%.0f s)' % (time.time() - t0))
+# ON EVERY CORE (user 2026-11-02: "3 hours? how can we speed this up?"): blocks of BLOCK rows to WORKERS processes, each
+# with its own map of the file (was one core: 51 of this step's 55 minutes)
+WORKERS = int(arg('--workers', 10))   # (20 when the game is closed: --workers 20)
+# ...BELOW THE GAME (user 2026-11-02: "my computer is suffering right now"): this process and its workers at below-normal
+# priority, so a running game keeps the CPU it asks for
+if sys.platform == 'win32':
+    import ctypes
+    ctypes.windll.kernel32.SetPriorityClass(ctypes.windll.kernel32.GetCurrentProcess(), 0x4000)
+BLOCK = 1000
+STRIP_W = 100
+
+
+def cover_rows(job):
+    q0, q1, line = job
     cov = np.memmap(DST + '.vbcov.part', np.uint8, 'r+', COV_HDR, (2, W, W))
     wx = (np.arange(W) - H + 0.5)[None, :]
     made = 0
-    for r0 in range(0, W, STRIP):
-        r1 = min(W, r0 + STRIP)
+    for r0 in range(q0, q1, STRIP_W):
+        r1 = min(q1, r0 + STRIP_W)
         wz = (np.arange(r0, r1) - H + 0.5)[:, None]
         X = np.broadcast_to(wx, (r1 - r0, W))
         Z = np.broadcast_to(wz, (r1 - r0, W))
@@ -131,10 +141,23 @@ def cover(line):
         cov[0, r0:r1] = c0
         cov[1, r0:r1] = c1
         made += len(rr)
-        if r0 % 10000 == 0:
-            log('cover: row %d km' % (r0 // 1000))
     cov.flush()
     del cov
+    return made
+
+
+def cover(line):
+    t0 = time.time()
+    shutil.copyfile(SRC + '.vbcov', DST + '.vbcov.part')
+    log('cover: copied (%.0f s)' % (time.time() - t0))
+    import multiprocessing as mp
+    jobs = [(q0, min(W, q0 + BLOCK), line) for q0 in range(0, W, BLOCK)]
+    made = 0
+    with mp.Pool(WORKERS) as pool:
+        for k, n in enumerate(pool.imap_unordered(cover_rows, jobs)):
+            made += n
+            if (k + 1) % 10 == 0:
+                log('cover: %d of %d row blocks' % (k + 1, len(jobs)))
     os.replace(DST + '.vbcov.part', DST + '.vbcov')
     log('cover: %.1f km2 of grass and earth made sand (%.0f min)' % (made / 1e6, (time.time() - t0) / 60))
 

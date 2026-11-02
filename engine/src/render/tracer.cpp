@@ -1465,6 +1465,17 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         var["gClipCB"]["gClip18"] = Falcor::float4(pl.canyon ? pl.canyonShift : 0.0f, pl.canyonFeather,
                                                    float(pl.canyonSeams + 16 * int(std::lround(pl.canyonRound))),
                                                    float(pl.canyonWarp));
+        // (warp 3: its own shape, place.h canyonMask -- uploaded once; a 1x1 zero without one, canyonHere then the square)
+        if (!canyonMaskTex_ || canyonMaskSrc_ != pl.canyonMask.data()) {
+            const float zero = 0.0f;
+            const bool has = pl.canyonMaskN > 1;
+            canyonMaskTex_ = device_->createTexture2D(has ? uint32_t(pl.canyonMaskN) : 1u, has ? uint32_t(pl.canyonMaskN) : 1u,
+                                                      Falcor::ResourceFormat::R32Float, 1, 1,
+                                                      has ? static_cast<const void *>(pl.canyonMask.data()) : &zero,
+                                                      Falcor::ResourceBindFlags::ShaderResource);
+            canyonMaskSrc_ = pl.canyonMask.data();
+        }
+        var["gCanyonMask"].setTexture(canyonMaskTex_);
     }
     var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
     var["gClipCB"]["gClip15"] = Falcor::float4(cavePortalB.x, cavePortalB.y, cavePortalB.z, 0.0f);

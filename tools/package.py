@@ -184,12 +184,13 @@ SKIP_EXES = {
 #                          ASKS whether SR is supported, for a report line.
 #   usd_ms.dll      14 MB  Falcor's USD runtime; no USD importer is built.
 SKIP_FILES = {'nvngx_dlss.dll', 'usd_ms.dll'}
-# THE DEVELOPER'S OWN 4X (2026-10-30, "lets do MFGAdaunlock"): ReShade, as
-# dxgi.dll, loads the MFG Unlock addon (renodx-mfgunlock.addon64), which
-# patches DLSS-G in memory so this RTX 4070 runs 3x/4x. A personal mod on this
-# PC only -- it patches NVIDIA's code, so it never goes to a player.
-SKIP_FILES |= {'dxgi.dll', 'ReShade.ini', 'ReShadePreset.ini', 'MFGAdaUnlock.ini',
-               'libxess_fg.dll', 'libxell.dll'}
+# THE 3X/4X ON RTX 40 (2026-10-30, "lets do MFGAdaunlock"): ReShade, as dxgi.dll,
+# loads the MFG Unlock addon (renodx-mfgunlock.addon64), which patches DLSS-G in
+# memory so an RTX 40 runs 3x+. SHIPPED SINCE 2026-11-01 (user: "can you make sure
+# players get it") -- dxgi.dll, the .addon64 and ReShade.ini (TutorialProgress=4,
+# so no tutorial banner) go out; their notices are in LICENSE section 6. Still
+# skipped: a preset, the XeSS frame-gen libraries and ReShade's rotated logs.
+SKIP_FILES |= {'ReShadePreset.ini', 'MFGAdaUnlock.ini', 'libxess_fg.dll', 'libxell.dll'}
 # THE BOT'S BRAIN (2026-10-31, "dont include the bot in the player.bat"): llama.cpp
 # is delay-loaded and the players' build never asks for it (no /bot there).
 SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
@@ -228,7 +229,7 @@ def stage():
             dirnames[:] = []
             continue
         for name in filenames:
-            if name.endswith(('.pdb', '.addon64')) or name in SKIP_EXES or name in SKIP_FILES:
+            if name.endswith('.pdb') or name in SKIP_EXES or name in SKIP_FILES or name.startswith('ReShade.log'):
                 continue
             # WHAT THE ENGINE WRITES BESIDE ITSELF WHEN IT RUNS, never ship it.
             # (2026-09-24, "downloads are very slow".) The build folder is also
