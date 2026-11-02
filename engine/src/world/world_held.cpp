@@ -888,6 +888,29 @@ int World::finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<u
         flyerSinceDrain_ = 0;
         drainCompactions(true);
         syncPoint();
+        // ...AND ON A SMALL CARD, EACH BATCH'S BUFFERS HANDED BACK AS IT GOES (user 2026-11-02, the friend's RTX 4050
+        // laptop, 6 GB: "DEVICE REMOVED 0x887A0007 RESET" while loading, just after "triangle pool grown to 200 MB"):
+        // the build pools and the emptied structure slabs were kept for reuse and handed back only once the whole load
+        // was done (reserveAsHeadroom -- 2.2 GB of build buffers and 3 GB of slabs measured on the 4070), so the load
+        // stood GBs over a 6 GB card and the paging GPU work ran past Windows' 2 s reset. V2_LOW_VRAM=1 (4050.bat, or
+        // set at load on a card with a small budget): trimmed after every batch -- a slower load, a lower peak
+        static const bool kLowVram = [] { const char *e = std::getenv("V2_LOW_VRAM"); return e && std::atoi(e) != 0; }();
+        if (kLowVram) {
+            // THE SLABS' FREED RANGES COME BACK HERE, NOT AT A FRAME (V2_LOW_VRAM_LOG, the 4070: slabs 7.3 GB for
+            // 2.3 GB live by 7,700 models). A range freed by the drain is stamped with this epoch and reclaim() takes
+            // it only once the device is PAST it -- and reclaim runs in World::update, once a frame, and a load has no
+            // frames: every uncompacted structure's range stayed taken until ~9,600 models, so no slab was ever whole
+            // and releaseEmpty had nothing to give. A second line (the device past the drain's epoch), the reclaim,
+            // then the empty slabs and idle pools back
+            syncPoint();
+            if (asHeap_) asHeap_->reclaim(deviceDone_);
+            vertPool_.trimIdle(deviceDone_), idxPool_.trimIdle(deviceDone_), scratchPool_.trimIdle(deviceDone_),
+                rawPool_.trimIdle(deviceDone_);
+            if (asHeap_) asHeap_->releaseEmpty(128ull << 20);
+            // (V2_LOW_VRAM_LOG=1: what the load holds after each batch -- memReport's numbers)
+            static const bool kLog = std::getenv("V2_LOW_VRAM_LOG") != nullptr;
+            if (kLog) std::printf("lowvram: %zu models | %s\n", flyers_.size(), memReport().c_str());
+        }
     }
 
     // The band has to exist in the structure from the next rebuild on --

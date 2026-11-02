@@ -281,6 +281,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
     if (!opt_.background) restoreWindowPlacement();
+    // -- A SMALL CARD LOADS LEANER (user 2026-11-02, the friend's 6 GB RTX 4050 laptop: "DEVICE REMOVED ... RESET" while
+    //    loading) -- under 7.5 GB of budget, V2_LOW_VRAM and a smaller model batch (V2_FLYER_DRAIN) are set before the
+    //    first model is built, so the load hands its build buffers back as it goes (World::addFlyerModel). Either set by
+    //    hand is left alone (4050.bat sets them) --------------------------------------------------------------------
+    {
+        float use = 0.0f, budget = 0.0f;
+        if (vramNow(&use, &budget) && budget > 0.5f && budget < 7.5f && !std::getenv("V2_LOW_VRAM")) {
+            _putenv_s("V2_LOW_VRAM", "1");
+            if (!std::getenv("V2_FLYER_DRAIN")) _putenv_s("V2_FLYER_DRAIN", "32");
+        }
+        std::printf("  vram     budget %.1f GB%s\n", double(budget),
+                    std::getenv("V2_LOW_VRAM") ? " -- LOW: the load hands its build buffers back as it goes" : "");
+    }
 
     // -- OUR ICON, NOT NVIDIA'S (user 2026-09-21: "change the falcor logo
     //    for the voxelbit .exe icon") ---------------------------------

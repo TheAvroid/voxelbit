@@ -1,0 +1,9 @@
+Windows Registry Editor Version 5.00
+
+; 4050-tdr.reg -- give the graphics card 60 s, not 2, before Windows resets it (voxelbit, 2026-11-02: the 6 GB RTX 4050
+; laptop crashed with DEVICE REMOVED ... RESET while LOADING -- the load briefly needs more video memory than the card has,
+; runs slowly while it overflows, and Windows took that for a hang). Double-click, accept, then RESTART the PC.
+; To undo: double-click 4050-tdr-undo.reg and restart.
+[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers]
+"TdrDelay"=dword:0000003c
+"TdrDdiDelay"=dword:0000003c

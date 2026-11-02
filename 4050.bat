@@ -28,6 +28,9 @@ REM (...and 11-02 after "they are using 4050.bat": the ground's mesh for the bou
 REM  held to 1200 m -- they drew to 2185 m on the forest's density whatever the slots. Measured: 5.67 GB typical, 6.30 peak
 REM  while loading; was 6.28 / 6.94)
 set "V2_NO_GMESH=1"
+REM (...and the LOAD itself leaner: its build buffers handed back every 32 models -- the crash came while loading)
+set "V2_LOW_VRAM=1"
+set "V2_FLYER_DRAIN=32"
 set "V2_TREE_RADIUS=1200"
 set "V2_TREE_SLOTS=1048576"
 set "V2_SHRUB_RADIUS=300"

@@ -91,7 +91,8 @@ REM canyon in an organic south-east corner, the same 10-30 mountains over Lake T
 REM 2026-11-01 18:47: tahoe80HA = OA with the beach cut back 50% and no palms (chainHalf.sh); backup run.bat.before-80HA
 REM 2026-11-02 08:00: tahoe80CA = the island with the 40 km Grand Canyon (gca40) in its south-east quarter, over the lake mountains (chainC40.sh); backup run.bat.before-80CA
 REM 2026-11-02 09:55: tahoe80CB = the canyon in its own shape (tools/canyon_mask.py), ragged forest edge, no trees on the beaches (chainCB.sh); backup run.bat.before-80CB
-set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80CB.vbdem --no-dome --granite --forest-spawn"
+REM 2026-11-02 12:30: tahoe80CC = the canyon in the bays outline the user picked (recordings/172) less its flat plateau (canyon_mask.py --bays, chainCC.sh); backup run.bat.before-80CC
+set "WORLD=--clip-dem %ENGINE%\assets\dem\tahoe80CC.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin (was the blue cottage -- user 2026-10-21, 10-29); developer.bat passes it too
