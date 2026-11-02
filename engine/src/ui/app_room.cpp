@@ -3551,7 +3551,8 @@ void ForestApp::publishPlacedTorchLights() {
 
 // THE BARRELS (see barrels_): the Desktop barrel.vox's "1" and "2", each its own file
 void ForestApp::loadBarrels() {
-    if (opt_.playerBuild) return;
+    // (THE PLAYERS' BUILD TOO since 2026-11-02 -- user: "update player.bat to have all the newest changes": [B] places them,
+    //  left click stores, right click opens the storage; only the [1] / [2] quick keys stay the developer's)
     for (int k = 0; k < 2; ++k) {
         const std::string file = "game/assets/decoration/barrel_" + std::to_string(k + 1) + ".vox";
         VoxModel mo;
@@ -3592,15 +3593,20 @@ void ForestApp::loadBarrels() {
     loadPlacedBarrels();   // (and the ones you set down last time -- saveBarrels)
 }
 
-// THE BARRELS' FILE (see saveBarrels): the developer's only -- the players' build has no barrels
-static std::string barrelsFile() {
+// (a stored item by its NAME in the file -- kCraftables, below; spaces as '_' -- so a reordered list loses nothing)
+static std::string craftableKey(int c);
+static int craftableFromKey(const std::string &key);
+
+// THE BARRELS' FILE (see saveBarrels): the developer's, and the players' build's its own (since 2026-11-02) -- the two never
+// meet, as lastPosFile's
+static std::string barrelsFile(bool player) {
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + "\\voxelbit-barrels-dev.txt" : std::string();
+    return base && *base ? std::string(base) + (player ? "\\voxelbit-barrels.txt" : "\\voxelbit-barrels-dev.txt") : std::string();
 }
 
 void ForestApp::saveBarrels() const {
-    const std::string path = barrelsFile();
-    if (path.empty() || opt_.playerBuild) return;
+    const std::string path = barrelsFile(opt_.playerBuild);
+    if (path.empty()) return;
     std::string keep;
     if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other map's barrels
         char line[256];
@@ -3613,9 +3619,12 @@ void ForestApp::saveBarrels() const {
     for (const PlacedBarrel &b : barrels_) {
         char line[200];
         // (name, world x z, foot y, the datum it is over, its turn, which barrel, on the terrain)
-        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f %.3f %.4f %d %d\n", place().name.c_str(), b.wx, b.wz, double(b.y),
+        std::snprintf(line, sizeof line, "%s %.2f %.2f %.2f %.3f %.4f %d %d", place().name.c_str(), b.wx, b.wz, double(b.y),
                       clip_.ok ? double(clip_.demTiles().datum) : kLegacyTahoeDatumAsl, double(b.yaw), b.kind, b.onGround ? 1 : 0);
         keep += line;
+        for (const auto &it : b.items)   // (then what it holds: name=count)
+            if (it.second > 0) keep += " " + craftableKey(it.first) + "=" + std::to_string(it.second);
+        keep += "\n";
     }
     if (FILE *f = std::fopen(path.c_str(), "wb")) {
         std::fputs(keep.c_str(), f);
@@ -3624,21 +3633,32 @@ void ForestApp::saveBarrels() const {
 }
 
 void ForestApp::loadPlacedBarrels() {
-    const std::string path = barrelsFile();
-    FILE *f = path.empty() || opt_.playerBuild ? nullptr : std::fopen(path.c_str(), "rb");
+    const std::string path = barrelsFile(opt_.playerBuild);
+    FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return;
     char line[256];
     while (std::fgets(line, sizeof line, f)) {
         char name[128] = {};
         PlacedBarrel b;
         double datum = kLegacyTahoeDatumAsl;
-        int on = 1;
-        if (std::sscanf(line, "%127s %lf %lf %f %lf %f %d %d", name, &b.wx, &b.wz, &b.y, &datum, &b.yaw, &b.kind, &on) < 7)
+        int on = 1, used = 0;
+        if (std::sscanf(line, "%127s %lf %lf %f %lf %f %d %d%n", name, &b.wx, &b.wz, &b.y, &datum, &b.yaw, &b.kind, &on, &used) < 7)
             continue;
+        if (used > 0) {   // (what it holds: name=count, after the eight)
+            char tok[96];
+            int n = 0;
+            for (const char *p = line + used; std::sscanf(p, "%95s%n", tok, &n) == 1; p += n) {
+                const char *eq = std::strrchr(tok, '=');
+                if (!eq) continue;
+                const int c = craftableFromKey(std::string(tok, size_t(eq - tok)));
+                const int k = std::atoi(eq + 1);
+                if (c >= 0 && k > 0) b.items.push_back({c, k});
+            }
+        }
         if (place().name != name || b.kind < 0 || b.kind > 1 || barrelModel_[b.kind] < 0) continue;
         b.onGround = on != 0;
         if (clip_.ok) b.y += float(datum - double(clip_.demTiles().datum));   // (a map rebuilt on another datum: the same place)
-        if (int(barrels_.size()) < kBarrelSlots) barrels_.push_back(b);
+        if (int(barrels_.size()) < kBarrelSlots - 1) barrels_.push_back(b);
     }
     std::fclose(f);
     if (!barrels_.empty()) {
@@ -3720,7 +3740,7 @@ bool ForestApp::placeBarrel(int kind) {
         std::printf("v2: barrel %d refused -- %s%c", kind + 1, why, 10);
         return true;
     }
-    if (int(barrels_.size()) >= kBarrelSlots) closeBarrel(), barrels_.erase(barrels_.begin());   // (the oldest goes)
+    if (int(barrels_.size()) >= kBarrelSlots - 1) closeBarrel(), barrels_.erase(barrels_.begin());   // (the oldest goes)
     barrels_.push_back(b);
     barrelDirty_ = true;
     saveBarrels();
@@ -3807,11 +3827,44 @@ int ForestApp::barrelUnderCrosshair(float reachM) const {
     return best;
 }
 
-// LEFT CLICK ON A PLACED BARREL: IT SHAKES, AND ITS SCREEN COMES UP (see barrelOpen_) -- true: the click was the barrel's
-// (no swing goes through it into whatever stands behind)
+// LEFT CLICK ON A PLACED BARREL STORES WHAT THE HAND HOLDS, and only that (user 2026-11-02: "left click is only for
+// storing items" -- its storage is the right click's, openBarrel). True: the click was the barrel's (no swing goes
+// through it into whatever stands behind), an empty hand too
 bool ForestApp::clickBarrel() {
     const int i = barrelUnderCrosshair(8.0f);   // (placeBarrel's reach)
     if (i < 0) return false;
+    if (barrelFlyItem_ >= 0) return true;   // (one already on its way in)
+    // WHAT THE HAND HOLDS GOES IN (see PlacedBarrel::items) -- a showcase item (craftShow_: the inventory's own things),
+    // the whole pile; it flies there from the hand and the barrel shakes as it lands -- the storage does NOT open (user
+    // 2026-11-02: "if an item is being transported dont open up the storage window")
+    const int t = held_.ready() ? held_.selected() : -1;
+    int c = -1;
+    if (t >= 0 && held_.tool(t).carried && held_.tool(t).bare < 0 && !menuHandTool(t))
+        for (int k = 0; k < int(craftShow_.size()); ++k)
+            if (craftShow_[size_t(k)].tool == t && craftShow_[size_t(k)].model >= 0) c = k;
+    if (c < 0) return true;   // (nothing to store: the click is spent on the barrel all the same)
+    barrelFlyItem_ = c, barrelFlyTo_ = i, barrelFlyT0_ = simMs_;
+    barrelFlyCount_ = held_.stacks(t) ? std::max(1, held_.tool(t).stack) : 1;
+    barrelFlyFrom_ = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;   // (the hand)
+    held_.stow(t);
+    for (int b = 0; b < held_.count(); ++b)   // (the bare hand in its place)
+        if (held_.tool(b).bare >= 0) {
+            held_.give(b);
+            held_.select(b);
+            break;
+        }
+    toolSfx_.uiHover();
+    std::printf("v2: %d x %s into barrel %d%c", barrelFlyCount_, held_.tool(t).name, barrels_[size_t(i)].kind + 1, 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// RIGHT CLICK ON A PLACED BARREL: IT SHAKES, AND ITS STORAGE COMES UP (see barrelOpen_) -- not while something is on its
+// way into it
+bool ForestApp::openBarrel() {
+    const int i = barrelUnderCrosshair(8.0f);
+    if (i < 0) return false;
+    if (barrelFlyItem_ >= 0) return true;
     barrels_[size_t(i)].shakeMs = simMs_;
     barrelOpen_ = i;
     barrelOpenAtMs_ = simMs_ + kBarrelShakeMs;
@@ -3829,11 +3882,20 @@ void ForestApp::closeBarrel() {
     if (was && craftOpen_) setCraftOpen(false);
 }
 
-// RIGHT CLICK ON A PLACED BARREL TAKES IT BACK UP (user 2026-11-02)
+// SHIFT + RIGHT CLICK ON A PLACED BARREL TAKES IT BACK UP (user 2026-11-02; the plain right click opens it since)
 bool ForestApp::pickUpBarrel() {
     const int i = barrelUnderCrosshair(8.0f);   // (placeBarrel's reach)
     if (i < 0) return false;
     closeBarrel();   // (its screen, or another's -- the list's places move)
+    if (barrelFlyItem_ >= 0) return true;   // (not while something is on its way into one)
+    // WHAT IT HELD COMES BACK WITH IT (the hand's piles, each as many as went in)
+    for (const auto &it : barrels_[size_t(i)].items) {
+        const int t = it.first >= 0 && it.first < int(craftShow_.size()) ? craftShow_[size_t(it.first)].tool : -1;
+        if (t < 0 || it.second <= 0) continue;
+        if (held_.pendingStack_.size() < size_t(held_.count())) held_.pendingStack_.resize(size_t(held_.count()), 0);
+        held_.pendingStack_[size_t(t)] = it.second;
+        held_.give(t);
+    }
     const int kind = barrels_[size_t(i)].kind;
     barrels_.erase(barrels_.begin() + i);
     barrelDirty_ = true;
@@ -3884,6 +3946,50 @@ void ForestApp::tickBarrels() {
     bool shaking = false;
     for (const PlacedBarrel &b : barrels_) shaking |= simMs_ - b.shakeMs < kBarrelShakeMs + 40.0;
     if (shaking) barrelDirty_ = true;
+    // THE HAND'S ITEM ON ITS WAY IN (clickBarrel): up out of the hand in an arc to over the barrel's top, then down into it
+    // and smaller, gone -- and as it goes the barrel counts it in, shakes, and its storage comes up (barrelOpenAtMs_)
+    static bool flyShown = false;
+    bool flyOn = false;
+    Vec3 flyAt, flyR, flyU, flyIn;
+    if (barrelFlyItem_ >= 0) {
+        barrelDirty_ = true;
+        const float u = std::clamp(float((simMs_ - barrelFlyT0_) / kBarrelFlyMs), 0.0f, 1.0f);
+        if (barrelFlyTo_ < 0 || barrelFlyTo_ >= n || barrelFlyItem_ >= int(craftShow_.size())) {
+            barrelFlyItem_ = -1;   // (its barrel went mid-flight)
+        } else if (u >= 1.0f) {
+            PlacedBarrel &b = barrels_[size_t(barrelFlyTo_)];
+            bool merged = false;
+            for (auto &it : b.items)
+                if (it.first == barrelFlyItem_) it.second += barrelFlyCount_, merged = true;
+            if (!merged) b.items.push_back({barrelFlyItem_, barrelFlyCount_});
+            b.shakeMs = simMs_;
+            toolSfx_.knock();
+            saveBarrels();
+            barrelFlyItem_ = -1;
+        } else {
+            const PlacedBarrel &b = barrels_[size_t(barrelFlyTo_)];
+            const int k = b.kind;
+            const Vec3 base(float(b.wx - ox), b.y - VOXEL_M, float(b.wz - oz));
+            const Vec3 top = base + Vec3(0.0f, float(barrelSy_[k]) * VOXEL_M + 0.25f, 0.0f);
+            const Vec3 inside = base + Vec3(0.0f, 0.5f * float(barrelSy_[k]) * VOXEL_M, 0.0f);
+            const CraftShow &fs = craftShow_[size_t(barrelFlyItem_)];
+            float size = 0.45f / (float(std::max(fs.sx, std::max(fs.sy, fs.sz))) * VOXEL_M);   // (hand size: ~45 cm long)
+            size = std::min(size, 1.0f);
+            if (u < 0.75f) {   // the arc to over the top
+                const float a = u / 0.75f, e = a * a * (3.0f - 2.0f * a);
+                flyAt = barrelFlyFrom_ + (top - barrelFlyFrom_) * e + Vec3(0.0f, 0.35f * std::sin(3.1415927f * e), 0.0f);
+            } else {   // ...and down into it, shrinking away
+                const float a = (u - 0.75f) / 0.25f;
+                flyAt = top + (inside - top) * a;
+                size *= 1.0f - a;
+            }
+            const float spin = 7.0f * u;
+            flyR = Vec3(std::cos(spin), 0.0f, std::sin(spin)) * size;
+            flyIn = Vec3(-std::sin(spin), 0.0f, std::cos(spin)) * size;
+            flyU = Vec3(0.0f, size, 0.0f);
+            flyOn = size > 1e-3f;
+        }
+    }
     if (barrelOpenAtMs_ > -1e8 && simMs_ >= barrelOpenAtMs_) {
         barrelOpenAtMs_ = -1e9;
         if (barrelOpen_ >= 0 && barrelOpen_ < n && !craftOpen_ && !menuOpen_) openShowcase(true);
@@ -3893,7 +3999,7 @@ void ForestApp::tickBarrels() {
     if (!barrelDirty_ && barrelSettle_ == 0 && n == barrelShown_) return;
     barrelSettle_ = barrelDirty_ ? 1 : 0;
     barrelDirty_ = false;
-    for (int i = 0; i < kBarrelSlots; ++i) {
+    for (int i = 0; i < kBarrelSlots - 1; ++i) {   // (the last slot: the item on its way in)
         if (i < n) {
             const PlacedBarrel &b = barrels_[size_t(i)];
             const int k = b.kind;
@@ -3910,6 +4016,16 @@ void ForestApp::tickBarrels() {
             world_.publishProp(kBarrelSlot0 + i, false, m, barrelSx_[0], barrelSy_[0], barrelSz_[0], pos_, Vec3(1, 0, 0),
                                Vec3(0, 1, 0), Vec3(0, 0, 1), false);
         }
+    }
+    if (flyOn || flyShown) {   // (the item on its way in -- the barrels' last slot)
+        const int c = flyOn ? barrelFlyItem_ : -1;
+        const CraftShow *fs = c >= 0 ? &craftShow_[size_t(c)] : nullptr;
+        const int m = fs ? fs->model : barrelModel_[0] >= 0 ? barrelModel_[0] : barrelModel_[1];
+        if (m >= 0)
+            world_.publishProp(kBarrelSlot0 + kBarrelSlots - 1, flyOn, m, fs ? fs->sx : barrelSx_[0], fs ? fs->sy : barrelSy_[0],
+                               fs ? fs->sz : barrelSz_[0], flyOn ? flyAt : pos_, flyOn ? flyR : Vec3(1, 0, 0),
+                               flyOn ? flyU : Vec3(0, 1, 0), flyOn ? flyIn : Vec3(0, 0, 1), false);
+        flyShown = flyOn;
     }
     world_.flushFlyerInstances();
     barrelShown_ = n;
@@ -4849,6 +4965,25 @@ static const Craftable kCraftables[] = {
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 
+// (the barrels' file names what they hold -- see saveBarrels)
+static std::string craftableKey(int c) {
+    std::string k = c >= 0 && c < kCraftableN ? kCraftables[c].tool : "?";
+    std::replace(k.begin(), k.end(), ' ', '_');
+    return k;
+}
+static int craftableFromKey(const std::string &key) {
+    for (int c = 0; c < kCraftableN; ++c)
+        if (craftableKey(c) == key) return c;
+    return -1;
+}
+
+int ForestApp::barrelHolds(int barrel, int item) const {
+    if (barrel < 0 || barrel >= int(barrels_.size())) return 0;
+    for (const auto &it : barrels_[size_t(barrel)].items)
+        if (it.first == item) return it.second;
+    return 0;
+}
+
 // EACH ITEM'S MODEL: the held tool's own .vox again, as a flyer (it floats in the world, not in the hand) --
 // THE BOW SHOWS ITS "base" PIECE ONLY (user 2026-10-13: "get the file called base within the bow vox file and put it
 // in the crafting menu"): bow/base.vox is a node named "base" (model 0, 2x9x9), the arrow and the seven draw frames,
@@ -5327,9 +5462,8 @@ static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was d
 //    things are gathered and made
 void ForestApp::refreshInv() {
     gInvMode = invMode_;
-    // ...A BARREL'S SCREEN IS THIS ONE OVER WHAT THE BARREL HOLDS (see barrelOpen_) -- nothing yet, so its fifteen glass
-    // places stand empty
-    if (barrelOpen_ >= 0 && invMode_) packRows([&](int) { return false; }, gInvRow, gInvSlot, nullptr);
+    // ...A BARREL'S SCREEN IS THIS ONE OVER WHAT THE BARREL HOLDS (see barrelOpen_, PlacedBarrel::items)
+    if (barrelOpen_ >= 0 && invMode_) packRows([&](int c) { return barrelHolds(barrelOpen_, c) > 0; }, gInvRow, gInvSlot, nullptr);
     else packRows([&](int c) { return carriedItem(c); }, gInvRow, gInvSlot, gInvPlace);
     static const bool kInvLog = std::getenv("V2_INV_LOG") != nullptr;   // (a TEST: where each carried thing went)
     if (kInvLog && invMode_) {
@@ -5493,6 +5627,32 @@ void ForestApp::invTake() {
     gCraftAbsorb.toHand = true, gCraftAbsorb.tool = t;
     std::printf("v2: inventory -- %s on its way to the hand%c", kCraftables[craftItem_].tool, 10);
     std::fflush(stdout);
+}
+
+// ...AND OVER A BARREL'S STORAGE: the one in the middle out of the barrel, the whole pile back in the kit, and it flies
+// to the hand as the inventory's does (the menu going as it lands). False: nothing in the middle (the click puts the
+// storage away -- app_input)
+bool ForestApp::barrelTake() {
+    if (barrelOpen_ < 0 || barrelOpen_ >= int(barrels_.size()) || !craftOpen_ || !invMode_) return false;
+    refreshInv();
+    if (craftItem_ < 0 || craftItem_ >= int(craftShow_.size()) || gInvRow[craftItem_] <= -1000) return false;
+    const int t = craftShow_[size_t(craftItem_)].tool;
+    if (t < 0) return false;
+    if (simMs_ - gCraftAbsorb.t0 < kCraftAbsorbMs + 60.0) return true;   // (one already on its way)
+    auto &items = barrels_[size_t(barrelOpen_)].items;
+    const auto it = std::find_if(items.begin(), items.end(), [&](const std::pair<int, int> &p) { return p.first == craftItem_; });
+    if (it == items.end() || it->second <= 0) return false;
+    const int n = it->second;
+    items.erase(it);
+    if (held_.pendingStack_.size() < size_t(held_.count())) held_.pendingStack_.resize(size_t(held_.count()), 0);
+    held_.pendingStack_[size_t(t)] = n;   // (give() restores the pile)
+    held_.give(t);
+    saveBarrels();
+    gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
+    gCraftAbsorb.toHand = true, gCraftAbsorb.tool = t;
+    std::printf("v2: %d x %s out of the barrel, on its way to the hand%c", n, kCraftables[craftItem_].tool, 10);
+    std::fflush(stdout);
+    return true;
 }
 
 // ENTER: the bits taken, the item in the inventory -- a tool you already carry is not made twice (a steak stacks);
@@ -6005,7 +6165,9 @@ void ForestApp::tickCraft(float dt) {
         if (cr && invMode_) {   // THE INVENTORY: the name, and how many on a pile ("steak x3")
             const int t = craftShow_[size_t(craftItem_)].tool;
             std::string w = cr->label;
-            if (t >= 0 && held_.stacks(t) && held_.tool(t).stack > 1) w += " x" + std::to_string(held_.tool(t).stack);
+            // (a barrel's storage: how many IT holds -- see barrelOpen_)
+            const int pile = barrelOpen_ >= 0 ? barrelHolds(barrelOpen_, craftItem_) : t >= 0 ? held_.tool(t).stack : 0;
+            if (t >= 0 && held_.stacks(t) && pile > 1) w += " x" + std::to_string(pile);
             // (a name past twelve glyphs runs on into slot 9 -- free since the cost row's numbers left it; holoSetWord2)
             holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], w, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, kVoxBarCellM * 1.6f, ink);
         } else if (cr) {
@@ -6038,7 +6200,10 @@ void ForestApp::tickCraft(float dt) {
             const float fullTopM = std::max(menuTopM, kCraftRowPitchM + 0.55f);
             const float topM = fullTopM + std::max(0.25f, 0.5f * (viewTopM - fullTopM));
             const Vec3 tAt = pos_ + craftFlat_ * reach + up * topM;
-            holoSetWord(tracer_.holo[kHoloMenu0 + 13], invMode_ ? "inventory" : "crafting", float3(tAt.x, tAt.y, tAt.z), r3,
+            // (a barrel's screen is "storage" -- user 2026-11-02: "it says the inventory screen, but make the text at the top
+            //  say storage"; see barrelOpen_)
+            holoSetWord(tracer_.holo[kHoloMenu0 + 13], barrelOpen_ >= 0 && invMode_ ? "storage" : invMode_ ? "inventory" : "crafting",
+                        float3(tAt.x, tAt.y, tAt.z), r3,
                         u3, kVoxBarCellM * 1.6f * 3.0f, ink);
         }
         craftShown_ = true;

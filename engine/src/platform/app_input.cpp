@@ -870,7 +870,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // ...THE BARRELS ONLY since 2026-11-02 (user: "remove the tall cabin from the keybind. only have the barrel on it. when
     // pressing b, there should be a hologram for the barrel, before placing it"): the wheel steps barrel 1 / 2, Enter sets
     // it down where the hologram stands (updateBarrelHolo / placeBarrel); the cabins already standing stay
-    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild &&
+    // (the players' build too since 2026-11-02 -- loadBarrels)
+    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ &&
         (barrelModel_[0] >= 0 || barrelModel_[1] >= 0)) {
         buildMode_ = !buildMode_;
         if (barrelModel_[buildBarrel_] < 0) buildBarrel_ = 1 - buildBarrel_;
@@ -1282,9 +1283,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             setCapture(true);
             swingArmed_ = false;
         } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
-            // A BARREL'S SCREEN (up, or coming up after its shake): the left click puts it away (user 2026-11-02:
-            // "left clicking the barrel again, closes it")
-            closeBarrel();
+            // A BARREL'S SCREEN (up, or coming up after its shake): the left click takes the item in the middle out into
+            // the hand (barrelTake -- user 2026-11-02: "where the player can take it out by selecting"); over an empty
+            // place, nothing (the right click puts it away now)
+            if (!barrelTake()) toolSfx_.craftDenied();
             swingArmed_ = false;
         } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
             // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb); over the
@@ -1313,6 +1315,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (!looking_) {
                 holdLook_ = true;
                 setCapture(true);
+            } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
+                // A BARREL'S STORAGE (up, or coming up): the right click that opened it puts it away (user 2026-11-02:
+                // "the player presses right click to open the storage. left click is only for storing items")
+                closeBarrel();
+                return true;
             } else if (craftOpen_) {
                 // RIGHT CLICK GOES TO THE OTHER ROW (user 2026-10-25: a second row over the first -- the wheel goes
                 // along a row, LEFT CLICK makes the item)
@@ -1351,7 +1358,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // All three answer false unless their own thing is under the
             // crosshair, and a fruit, a patch of turned earth and a drawn
             // bow are three different things.
-            else if (!menuOpen_ && pickUpBarrel()) {   // (a placed barrel under the crosshair: taken back up -- user 2026-11-02)
+            // (a placed barrel under the crosshair: SHIFT + right click takes it back up, a right click opens its storage --
+            //  user 2026-11-02: "the player presses right click to open the storage"; the pick-up moved onto Shift)
+            else if (!menuOpen_ && (getInputState().isKeyDown(Input::Key::LeftShift) ||
+                                    getInputState().isKeyDown(Input::Key::RightShift)) && pickUpBarrel()) {
+            } else if (!menuOpen_ && !craftOpen_ && openBarrel()) {
             } else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
                                                                                   //  down; a steak on a campfire: laid on it; a
                                                                                   //  torch: one set down -- ui/app_room.cpp)

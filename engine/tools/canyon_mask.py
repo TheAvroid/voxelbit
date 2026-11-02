@@ -56,9 +56,37 @@ flown = ndimage.binary_erosion(flown, iterations=4)   # (200 m in from the tiles
 log('canyon %d m, %d trees; rugged %.0f km2, flown %.0f km2' % (WG, k, (rugged > 0.5).sum() * CELL * CELL / 1e6,
                                                                 flown.sum() * CELL * CELL / 1e6))
 
-# smoothed, a wobble, one piece
 gx = X0 + np.arange(N) * CELL
 wx, wz = np.meshgrid(gx, Z0 + np.arange(N) * CELL)
+
+# --bays: THE OUTLINE THE USER PICKED (2026-11-02, a screenshot of the bays preview: "this is what the new canyon map should
+# have look like" -- recordings/172's right side), less only its FLAT plateau (the same day's "where the red circle is, the
+# land is very flat"; recordings/174): the bays seam (a rounded square pulled in by waves round the south-east corner, as
+# tahoe_paste_canyon.py's warp 2 with deeper bays) times the canyon's rugged ground -- the lidar-tree rule left out, so
+# the bare canyon walls inside the outline stay
+if '--bays' in sys.argv:
+    rr = 18000.0
+    xr, zr = wx - X0, wz - Z0
+    d = np.where((xr < rr) & (zr < rr), rr - np.hypot(rr - np.minimum(xr, rr), rr - np.minimum(zr, rr)), np.minimum(xr, zr))
+    th = np.arctan2(X0 + WG - wz, X0 + WG - wx)
+    L = 1.0 + 0.35 * np.sin(5 * th + 0.7) + 0.3 * np.sin(9 * th + 2.1) + 0.2 * np.sin(15 * th + 0.4) + 0.15 * np.sin(24 * th + 1.3)
+    d = d - 4500.0 * L - 1320.0 + 900.0 * np.sin(wx / 2300.0 + 1.3) * np.cos(wz / 1900.0 + 0.7) + 420.0 * np.sin((wx + wz) / 830.0 + 2.1)
+    d -= 3000.0 * (0.5 + 0.28 * np.sin(wx / 4100.0 + 0.4) * np.cos(wz / 3700.0 + 1.9) + 0.22 * np.sin((wx - 0.6 * wz) / 2900.0 + 0.8))
+    t = np.clip(d / FEATHER, 0, 1)
+    outline = t * t * (3 - 2 * t)
+    rug = np.clip((ndimage.gaussian_filter(rugged, 12.0) - 0.35) / 0.3, 0, 1)
+    w = (outline * rug).astype(np.float32)
+    log('bays outline less the flats: %.0f km2 (weight over half), %.0f km2 touched' %
+        ((w > 0.5).sum() * CELL * CELL / 1e6, (w > 0).sum() * CELL * CELL / 1e6))
+    with open(OUT + '.vbcanyon.part', 'wb') as fo:
+        fo.write(b'VBCANYM1' + struct.pack('<iffff', N, float(CELL), X0, Z0, FEATHER))
+        fo.write(w.tobytes())
+    import os
+    os.replace(OUT + '.vbcanyon.part', OUT + '.vbcanyon')
+    log('wrote %s.vbcanyon (%d x %d, %d m)' % (OUT, N, N, CELL))
+    sys.exit(0)
+
+# smoothed, a wobble, one piece
 f = ndimage.gaussian_filter(rugged * flown, 12.0)
 f += 0.14 * (np.sin(wx / 3100.0 + 0.7) * np.cos(wz / 2700.0 + 1.9) + 0.6 * np.sin((wx - 0.8 * wz) / 1700.0 + 0.4))
 region = f > 0.5

@@ -648,15 +648,28 @@
         bool falling = false;
         bool onGround = true;   // stood on the TERRAIN (else on a rock, a log, a cabin floor: it stays where it was put)
         double shakeMs = -1e9;   // when a left click shook it (clickBarrel -- tickBarrels wobbles it kBarrelShakeMs)
+        // WHAT IT HOLDS (user 2026-11-02: "when left clicking on the barrel, what ever is hand goes into the barrel smoothly
+        // ... then it should appear in the storage inventory. where the player can take it out by selecting"): kCraftables
+        // index and how many -- saved with it (saveBarrels, by the item's name)
+        std::vector<std::pair<int, int>> items;
     };
+    // ...THE ONE ON ITS WAY IN (clickBarrel): from the hand to the barrel's top over kBarrelFlyMs, then gone into it -- drawn
+    // in the barrels' last prop slot (kBarrelSlots - 1 barrels at most), counted in as it lands
+    int barrelFlyItem_ = -1, barrelFlyTo_ = -1, barrelFlyCount_ = 0;
+    double barrelFlyT0_ = -1e9;
+    Vec3 barrelFlyFrom_{0.0f, 0.0f, 0.0f};
+    static constexpr double kBarrelFlyMs = 630.0;   // (420 -> 630, user 2026-11-02: "50% slower")
+    int barrelHolds(int barrel, int item) const;
+    bool barrelTake();   // the storage's left click: the item in the middle back into the hand
     // A LEFT CLICK ON A BARREL OPENS IT (user 2026-11-02: "when left clicking the barrel, it should shake the barel once and
     // then a ui should pop out. make the ui look like the the crafting and inventory UIs ... left clicking the barrel again,
     // closes it" -- and the punch went through it into the cabin): it shakes, and kBarrelShakeMs later the inventory's own
     // showcase comes up over ITS contents (refreshInv); any left click while it is up puts it away
     int barrelOpen_ = -1;               // the barrel whose screen is up (or coming up), -1 none
     double barrelOpenAtMs_ = -1e9;      // when its screen comes up (after the shake)
-    static constexpr double kBarrelShakeMs = 260.0;
-    bool clickBarrel();
+    static constexpr double kBarrelShakeMs = 130.0;   // (260 -> 130, user 2026-11-02: "open up in half the time")
+    bool clickBarrel();   // LEFT: the hand's item stored (only that -- user 2026-11-02)
+    bool openBarrel();    // RIGHT: it shakes and its storage comes up
     void closeBarrel();
     std::vector<PlacedBarrel> barrels_;
     int barrelModel_[2] = {-1, -1};
