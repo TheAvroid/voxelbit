@@ -21,6 +21,14 @@ REM     game in %LOCALAPPDATA%\voxelbit -- updated first by its own launcher (--
 REM     started with these settings
 REM ---------------------------------------------------------------------------
 setlocal
+REM (the friend's laptop, 11-02: "DEVICE REMOVED 0x887A0007 RESET ... dred OFF -- rerun with V2_DRED=1": its crash log
+REM  now names the GPU operation that faulted and the resource it touched)
+set "V2_DRED=1"
+REM (...and 11-02 after "they are using 4050.bat": the ground's mesh for the bounced light OFF (~540 MB) and the trees
+REM  held to 1200 m -- they drew to 2185 m on the forest's density whatever the slots. Measured: 5.67 GB typical, 6.30 peak
+REM  while loading; was 6.28 / 6.94)
+set "V2_NO_GMESH=1"
+set "V2_TREE_RADIUS=1200"
 set "V2_TREE_SLOTS=1048576"
 set "V2_SHRUB_RADIUS=300"
 set "V2_ROCK_RADIUS=410"
@@ -47,7 +55,39 @@ if exist "%APP%\launcher\voxelbit.exe" (
   echo checking for an update...
   start "" /wait "%APP%\launcher\voxelbit.exe" --headless
 )
+REM THE GAME, WAITED FOR -- its own output kept (4050-run.log) -- and if it did not end with a plain quit (exit 0), its
+REM logs copied into error_logs on the Desktop (user 2026-11-02: "can you put the error logs on the persons desktop. put
+REM the logs in a folder called error_logs"): this window stays open while the game runs and closes after it.
+echo voxelbit is running -- this window closes when the game does.
 pushd "%APP%"
-start "" "%APP%\voxelbit.exe" --player --loading-window --clip-dem "%APP%\data\engine\assets\dem\tahoe80OA.vbdem" --no-dome --granite --forest-spawn %LOW% %*
+"%APP%\voxelbit.exe" --player --loading-window --clip-dem "%APP%\data\engine\assets\dem\tahoe80OA.vbdem" --no-dome --granite --forest-spawn %LOW% %* > "%APP%\4050-run.log" 2>&1
+set "CODE=%errorlevel%"
 popd
-exit /b 0
+if "%CODE%"=="0" exit /b 0
+
+REM (the Desktop as Windows has it -- OneDrive may have moved it)
+set "DESK="
+for /f "usebackq delims=" %%D in (`powershell -NoProfile -Command "[Environment]::GetFolderPath('Desktop')"`) do set "DESK=%%D"
+if not defined DESK set "DESK=%USERPROFILE%\Desktop"
+set "OUTD=%DESK%\error_logs"
+if not exist "%OUTD%" mkdir "%OUTD%"
+copy /y "%APP%\4050-run.log" "%OUTD%\" >nul 2>&1
+copy /y "%APP%\v2-crash.log" "%OUTD%\" >nul 2>&1
+copy /y "%APP%\game.log" "%OUTD%\" >nul 2>&1
+copy /y "%APP%\launcher.log" "%OUTD%\" >nul 2>&1
+REM (the newest Falcor log and the newest crash dump)
+for /f "delims=" %%F in ('dir /b /o-d "%APP%\voxelbit.exe.*.log" 2^>nul') do (
+  copy /y "%APP%\%%F" "%OUTD%\" >nul 2>&1
+  goto :gotlog
+)
+:gotlog
+for /f "delims=" %%F in ('dir /b /o-d "%APP%\v2-crash-*.dmp" 2^>nul') do (
+  copy /y "%APP%\%%F" "%OUTD%\" >nul 2>&1
+  goto :gotdmp
+)
+:gotdmp
+echo voxelbit ended with exit code %CODE% at %date% %time% > "%OUTD%\exit_code.txt"
+echo voxelbit closed with an error. Its logs are in "%OUTD%" -- please send that folder.
+start "" explorer "%OUTD%"
+pause
+exit /b 1
