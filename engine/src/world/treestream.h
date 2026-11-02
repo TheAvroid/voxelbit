@@ -54,7 +54,10 @@ struct TreeStream {
     // every model twice as far again, the no-LOD side of that comparison (the band's arrays are all sized from it)
     static int slotsFromEnv() {
         const char *e = std::getenv("V2_TREE_SLOTS");
-        return e && std::atoi(e) > 0 ? std::atoi(e) : 2097152;
+        // (5767168 BY DEFAULT since 2026-11-01 -- run.bat's own, user: "make sure player.bat is up to date": the players'
+        //  build cannot be handed an environment variable by the launcher, and its trees stopped at half run.bat's distance.
+        //  Was 2097152)
+        return e && std::atoi(e) > 0 ? std::atoi(e) : 5767168;
     }
     inline static const int kSlots = slotsFromEnv();
     static constexpr int kFillsPerUpdate = 6;      // regions filled a frame, nearest first (a 256 m step brings ~60)

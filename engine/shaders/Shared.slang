@@ -751,7 +751,12 @@ static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // an animal is a few hundred, so the same radiance would be a flare.
 static const float kHurtNits = 6.0f;
 
-static const int kHoloSlots = 53;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen + the bot's name + his words + the globe's and the book's words
+static const int kHoloSlots = 87;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen + the bot's name + his words + the globe's and the book's words + the other players' names and lines + the chat log
+static const int kHoloPeer0 = 53;     // THE OTHER PLAYERS (networking stage 1, user 2026-11-01): a name over each head, then two slots (24 glyphs) of
+static const int kHoloPeerSlots = 3;  // their last chat line under it -- kHoloPeerSlots a player, kNetPeers (world.h) of them
+static const int kHoloPeers = 18;     // (= kNetPeers * kHoloPeerSlots)
+static const int kHoloChat0 = 71;     // ...AND THE CHAT LOG in the corner over the T box (user: "they can see eachothers messages"): five
+static const int kHoloChats = 16;     // 36-glyph lines (three slots each) and LAST its pill (pad0 = 6, Tonemap pillCover)
 static const int kHoloBtnX0 = 51;     // THE ESC MENU'S FIFTH AND SIXTH WORDS (user 2026-11-01: the globe and the book) -- buttons 4 and 5; 0..3 are the first four, 4 is the hand's
 static const int kHoloBot = 41;       // THE BOT'S NAME over his head (user 2026-10-30: "have text above the bots head as bot") -- drawn over the world, a name tag
 static const int kHoloBotSay0 = 42;   // ...AND WHAT HE SAYS, over it (user 2026-10-30: "the bot doesnt talk to me.. it just says ..."): four lines,

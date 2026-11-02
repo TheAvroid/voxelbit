@@ -1437,7 +1437,22 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                  ImGuiInputTextFlags_CallbackCompletion |
                                  ImGuiInputTextFlags_CallbackAlways,
                              completeCb, this)) {
-            consoleMsg_ = runCommand(std::string(consoleBuf_));
+            // CHAT (networking stage 1, 2026-11-01): joined, a line that is not a /command is said to everyone; the
+            // players' build has the box for that alone, and the joining verbs
+            const std::string typed(consoleBuf_);
+            const size_t first = typed.find_first_not_of(' ');
+            const bool slashed = first != std::string::npos && typed[first] == '/';
+            if (first == std::string::npos) consoleMsg_.clear();
+            else if (!slashed && (netChatting() || opt_.playerBuild)) netSay(typed), consoleMsg_.clear();
+            else if (opt_.playerBuild) {
+                std::string v = typed.substr(first + 1, typed.find(' ', first) == std::string::npos ? std::string::npos : typed.find(' ', first) - first - 1);
+                for (char &c : v) c = char(tolower((unsigned char)c));
+                consoleMsg_ = v == "join" || v == "leave" || v == "name" || v == "players" || v == "say" || v == "web" ||
+                                      v == "youtube" || v == "home"
+                                  ? runCommand(typed)
+                                  : "/home, /join, /leave, /name <name>, /players, /web, /youtube -- anything else is chat";
+            } else
+                consoleMsg_ = runCommand(typed);
             consoleBuf_[0] = 0;
             // CLOSES ON ENTER. A command is meant to be one keystroke to
             // open, the line, and done -- back in the wood looking at what

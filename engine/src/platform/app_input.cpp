@@ -76,7 +76,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     if (e.type == KeyboardEvent::Type::KeyPressed && nowSeconds() < fgKeysHeldUntil_) return true;
     // THE WEB PANEL HAS THE KEYS while it is up (ui/app_web.cpp); F6 opens it (run.bat's build, 2026-10-31)
     if (webKey(e)) return true;
-    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::F6 && !opt_.playerBuild && !consoleOpen_ && !menuOpen_) {
+    // (the players' build too since 2026-11-01, user: "the internet window doesnt work correctly like run.bat does")
+    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::F6 && !consoleOpen_ && !menuOpen_) {
         openWeb(std::string());
         return true;
     }
@@ -318,7 +319,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // CONSUMED and does nothing, because that is what keeps the profiler
     // off it: Falcor's SampleApp toggles its profiler on an unmodified P
     // only when onKeyEvent returns false.
-    if (e.key == Input::Key::P) return true;
+    // ...NOW THE MINIMAP'S TOGGLE (user 2026-11-01: "let me toggle the minimap with p") -- still consumed, so still never
+    // the profiler. Deliberately NOT on the keybind list (see kKeyList). The players' build has no minimap: nothing to toggle
+    if (e.key == Input::Key::P) {
+        if (e.type == KeyboardEvent::Type::KeyPressed && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) minimapOn_ = !minimapOn_;
+        return true;
+    }
     // -- [L] -- THE WATER PANEL, BACK (user 2026-09-28: "bring me back the
     //    water settings on the l toggle") -------------------------------
     // A toggle, as it was; ESC still closes it too.
@@ -371,7 +377,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     }
     // T OPENS THE CONSOLE, and only when it is shut -- while it is open the
     // key belongs to whatever is being typed, and ImGui has the keyboard.
-    if (bindHit(e.key, kBindConsole) && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    // (THE PLAYERS' BUILD TOO since 2026-11-01, for the chat: there the box only chats and joins -- app_gui.cpp)
+    if (bindHit(e.key, kBindConsole) && !consoleOpen_ && !menuOpen_) {
         setConsoleOpen(true);
         return true;
     }

@@ -55,8 +55,10 @@ LAUNCHER_EXE = os.path.join(ROOT, 'updater', 'voxelbit.exe')
 DOWNLOAD = os.path.join(OUT, 'download', 'voxelbit.exe')
 # what the installed game is started with -- the installer's shortcut line ({app} is the install folder)
 RUN_EXE = 'voxelbit.exe'
-RUN_ARGS = ('--player --loading-window --clip-dem "{app}\\data\\engine\\assets\\dem\\tahoe40.vbdem" --no-dome '
-            '--granite --forest-spawn')
+# (the map is package.py's MAP -- the one it ships -- since 2026-11-01's island, tahoe80OA; was tahoe40 written out)
+RUN_MAP = re.search(r"^MAP = '([^']+)'", open(os.path.join(ROOT, 'tools', 'package.py'), encoding='utf-8').read(), re.M).group(1)
+RUN_ARGS = ('--player --loading-window --clip-dem "{app}\\data\\engine\\assets\\dem\\%s.vbdem" --no-dome '
+            '--granite --forest-spawn' % RUN_MAP)
 
 
 def keygen():

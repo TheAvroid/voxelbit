@@ -76,14 +76,14 @@ std::string webAddress(std::string s) {
 }  // namespace
 
 std::string ForestApp::webCommand(const std::string &rawArg) {
-    if (opt_.playerBuild) return std::string();   // (not in the players' build)
+    // (THE PLAYERS' BUILD TOO since 2026-11-01, user: "the internet window doesnt work correctly like run.bat does")
     if (!WebPanel::available()) return "web: this build has no Chromium (engine/external/cef)";
     openWeb(rawArg);
     return web_ && web_->started() ? std::string() : "web: " + (web_ ? web_->error() : std::string("no panel"));
 }
 
 void ForestApp::openWeb(const std::string &url) {
-    if (opt_.playerBuild || !WebPanel::available()) return;
+    if (!WebPanel::available()) return;   // (the players' build too since 2026-11-01)
     if (!web_) web_ = std::make_unique<WebPanel>();
     if (!web_->started()) {
         char self[MAX_PATH] = {};

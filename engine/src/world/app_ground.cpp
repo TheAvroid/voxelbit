@@ -315,6 +315,20 @@ auto ForestApp::walkWorldWithLife() -> WalkWorld {
             //  and pushOutOfLife moves you out; leaving it out here was how a bear became walk-through)
             lifeWalls_.push_back(s);
         }
+    // ...AND THE BOT AND THE OTHER PLAYERS (user 2026-11-01: "make sure that the bot has a hitbox compared to the player.
+    // make sure players have hitboxes between eachother"): their bodies' limbs are walls the same way, voxel for voxel.
+    // Each other player's own game does the same with yours (your body is a peer there), so it holds both ways
+    const auto bodyWalls = [&](int slot0) {
+        for (int s = slot0; s < slot0 + kPlayerBodySlots; ++s) {
+            Vec3 mid, half;
+            if (!world_.flyerBox(s, &mid, &half)) continue;
+            const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
+            if (dx * dx + dz * dz <= 8.0f * 8.0f) lifeWalls_.push_back(s);
+        }
+    };
+    if (bot_.on) bodyWalls(kBotSlot0);
+    for (const NetPeer &p : peers_)
+        if (p.slot >= 0 && p.drawn) bodyWalls(kNetSlot0 + p.slot * kPlayerBodySlots);
     if (lifeWalls_.empty()) return w;
     static LifeWallCtx ctx;
     ctx.world = &world_;

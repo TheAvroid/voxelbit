@@ -173,6 +173,20 @@ auto ForestApp::botWalkWorld() -> WalkWorld {
                           clip_.datumY, &b.solids);
         for (size_t q = t0; q < b.solids.size(); ++q) world_.decorateSwingTree(b.solids[q]);   // (the bark, as yours)
     }
+    // ...AND YOU, AND THE OTHER PLAYERS (user 2026-11-01: "make sure that the bot has a hitbox compared to the player"): an
+    // upright column a body wide (no voxels: the ellipse -- Solid's own fallback) from the ground to the top of the head
+    const auto body = [&](const Vec3 &feet) {
+        const float dx = feet.x - b.walker.pos.x, dz = feet.z - b.walker.pos.z;
+        if (dx * dx + dz * dz > 6.0f * 6.0f) return;
+        Solid s;
+        s.cx = feet.x, s.cz = feet.z;
+        s.hx = s.hz = 0.32f;
+        s.top = feet.y + 1.85f;
+        b.solids.push_back(s);
+    };
+    if (!player_.dead) body(player_.pos);
+    for (const NetPeer &p : peers_)
+        if (p.drawn) body(p.drawnAt);
     WalkWorld w = groundWorld();
     if (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) w.terrain = nullptr;
     w.solids = b.solids.data();

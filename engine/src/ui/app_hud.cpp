@@ -1707,13 +1707,28 @@ void ForestApp::drawMapDot() {
 }
 
 void ForestApp::drawMinimap() {
+    // V2_MAP_WHY: a TEST knob -- why the map is not up, once a second (2026-11-01: "I still didnt see it")
+    static const bool kWhy = std::getenv("V2_MAP_WHY") != nullptr;
+    if (kWhy) {
+        static double at = 0.0;
+        if (nowSeconds() - at > 1.0) {
+            at = nowSeconds();
+            DemTiles *dt = clip_.ok ? clip_.demTilesForMesh() : nullptr;
+            std::printf("map why: on %d player %d clip %d cinema %d boot %d level %d dead %d asked %d tex %d tiles w0 %d\n",
+                        int(minimapOn_), int(opt_.playerBuild), int(clip_.ok), int(cinema_), int(bootLoading_),
+                        int(world_.levelOn()), int(deathAtMs_ >= 0.0), int(mapAsked_), int(bool(mapTex_)), dt ? dt->w0 : -1);
+            std::fflush(stdout);
+        }
+    }
     if (!minimapOn_ || opt_.playerBuild || !clip_.ok || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0)
         return;
     // THE BAKE, once, off the main thread; the texture the frame it is done
     if (!mapAsked_) {
-        mapAsked_ = true;
+        // (ASKED ONLY ONCE THE GROUND'S TILES ARE UP -- 2026-11-01, user: "I dont see it": on tahoe80OA the first frame
+        //  here came before them, and marking it asked first gave up on the map for the whole session)
         DemTiles *dt = clip_.demTilesForMesh();
         if (!dt || dt->w0 <= 0) return;
+        mapAsked_ = true;
         // (the data's own square -- user 2026-10-24: "remove the circle around the square map"; it was the circle round
         // it, every corner inside, x sqrt 2)
         mapHalfM_ = 0.5 * double(std::max(dt->w0, dt->h0));

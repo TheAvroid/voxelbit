@@ -129,12 +129,17 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 # they only bake the .vbtile, which ships (ClipGround::load bakes only when the tile is missing or older than a
 # .vbdem that exists) -- and NOT the .vbrocks (11.8 GB), read only with V2_BOULDERS=0 (the .vboutcrops +
 # .vbboulders pair replaces it). The .vbdem's NAME is still what --clip-dem gets: every sibling is found off it.
+# ...AND SINCE 2026-11-01, THE RUGGED ISLAND (user: "do option b" -- play together on the island run.bat has): tahoe80OA,
+# the same kind of files, ~11.3 GB raw -- and its .vbplace (sea level, the canyon corner, the home spot) and .vbcavesites,
+# which tahoe40 never had. The installer is SPLIT now (voxelbit.iss DiskSpanning): one Setup.exe stops near 4 GB.
+MAP = 'tahoe80OA'
 DEM = [
-    'tahoe40.vbtile',                          # the ground and its cover, tiled (6.5 GB, ~1.5 GB packed)
-    'tahoe40.vboutcrops', 'tahoe40.vbboulders',  # the lidar rock: outcrops in the ground, boulders as bodies
-    'tahoe40.vbbed', 'tahoe40.vbbed.coarse',   # the lakes' surveyed beds (+ the coarse cache, newer than it)
-    'tahoe40.vbevt',                           # the stands -- the floor's moss
-    'tahoe40.vbtrees', 'tahoe40.vbshrubs',     # the lidar crowns and shrubs
+    MAP + '.vbtile',                           # the ground and its cover, tiled (7.8 GB raw)
+    MAP + '.vboutcrops', MAP + '.vbboulders',  # the lidar rock: outcrops in the ground, boulders as bodies
+    MAP + '.vbbed', MAP + '.vbbed.coarse',     # the lakes' surveyed beds (+ the coarse cache, newer than it)
+    MAP + '.vbevt',                            # the stands -- the floor's moss
+    MAP + '.vbtrees', MAP + '.vbshrubs',       # the lidar crowns and shrubs
+    MAP + '.vbplace', MAP + '.vbcavesites',    # the place (sea, canyon, home) and its caves' sites
 ]
 
 CONTENT = [
@@ -190,10 +195,9 @@ SKIP_FILES |= {'dxgi.dll', 'ReShade.ini', 'ReShadePreset.ini', 'MFGAdaUnlock.ini
 SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
 # ...and usd/ is that runtime's plugin data; reshade-shaders/ is ReShade's.
 # THE WEB PANEL (2026-10-31): Chromium (CEF) beside v1.exe for run.bat's /web -- never a player's (~400 MB)
-SKIP_FILES |= {'libcef.dll', 'chrome_elf.dll', 'libEGL.dll', 'libGLESv2.dll', 'v8_context_snapshot.bin', 'vk_swiftshader.dll',
-               'vk_swiftshader_icd.json', 'voxelbit-web.exe', 'icudtl.dat', 'chrome_100_percent.pak', 'chrome_200_percent.pak',
-               'resources.pak'}
-SKIP_DIRS = {'usd', 'reshade-shaders', 'locales'}
+# ...SHIPPED SINCE 2026-11-01 (user: "the internet window doesnt work correctly like run.bat does" -- the players' build
+# has /web, /youtube, F6 and the globe's own panel now): libcef.dll, voxelbit-web.exe, the .pak/.dat/.bin and locales/
+SKIP_DIRS = {'usd', 'reshade-shaders'}
 
 
 def human(n):

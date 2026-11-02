@@ -2236,6 +2236,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
+    // ...AND THE OTHER PLAYERS (player/app_net.cpp): what came in, ours out, theirs posed -- before the flush too
+    tickNet(dt);
     // ...and the eagles wheeling over the birch (ai/eagles.h)
     // (a songbirds' place keeps them -- "keep the bald eagles in the canyons", user 2026-10-30 -- and has its RAVENS
     //  beside them: ravens_, Eagles::ravens, "crreate me raven in game in the canyons")
@@ -3184,6 +3186,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         tickLoadBar3d();   // a hop loading: the voxel loading bar (2026-10-07)
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
         botLabel(camPos, camDir);          // "bot" over the bot's head -- see player/app_bot.cpp
+        netLabels(camPos, camDir);         // the other players' names over theirs -- player/app_net.cpp
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
         // spilled three metres ahead, so a headless shot can see the x2.
         // --room ON A STREAMED MAP: the settle block's chunkAt never answers on the clip ground, so the panel opens

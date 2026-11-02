@@ -36,7 +36,7 @@ std::vector<std::string> ForestApp::completions(const std::string &line) const {
         // does not accept what the parser accepts trains the user out of a
         // form that works.
         const bool slashed = tok.empty() || tok[0] == '/';
-        for (const char *v : {"tp", "where", "help", "mod", "vibe", "mods", "publish"})
+        for (const char *v : {"tp", "where", "help", "mod", "vibe", "mods", "publish", "join", "host", "leave", "name", "players", "say"})
             pool.push_back(slashed ? std::string("/") + v : std::string(v));
     } else {
         std::string verb = line.substr(0, line.find(' '));
@@ -96,12 +96,15 @@ std::string ForestApp::runCommand(std::string line) {
     const std::string rawArg = arg;   // as typed: an API key and a player's words keep their case
     for (char &c : arg) c = char(tolower((unsigned char)c));
 
+    // THE OTHER PLAYERS (networking stage 1, 2026-11-01): /host /join /leave /name /players /say -- player/app_net.cpp
+    if (verb == "host" || verb == "join" || verb == "leave" || verb == "name" || verb == "players" || verb == "say")
+        return netCommand(verb, arg, rawArg);
     // PLAYER MODS (2026-10-19): /mod run <file> | stop [id] | list | error
     if (verb == "mod") return modCommand(arg);
     // THE WEB PANEL (2026-10-31): /web [address or words to search] -- Chromium over the game (ui/app_web.cpp)
-    if (verb == "web" && !opt_.playerBuild) return webCommand(rawArg);
+    if (verb == "web") return webCommand(rawArg);   // (the players' build too since 2026-11-01)
     // ...AND YOUTUBE IN IT (user 2026-10-31: "can you create a youtube app within the game?"): /youtube [search words]
-    if (verb == "youtube" && !opt_.playerBuild)
+    if (verb == "youtube")
         return webCommand(rawArg.empty() ? std::string("https://www.youtube.com")
                                          : "https://www.youtube.com/results?search_query=" + rawArg);
     // ...and /vibe: the player's words -> Claude -> a mod, running (mods/vibeclient.h)
@@ -176,7 +179,8 @@ std::string ForestApp::runCommand(std::string line) {
     // /sethome (user 2026-10-30: "let me type /sethome in the game on run.bat. dont let the player do this on
     // player.bat. then remember that for the spawn point"): here and the way you face -- saveSetHome, app_spawn.cpp
     if (verb == "sethome" && !opt_.playerBuild) return saveSetHome();
-    if (verb == "home" && !opt_.playerBuild) {
+    // (THE PLAYERS' BUILD TOO since 2026-11-01, user: "let the player type /home" -- the shipped cabin, see homeSpot)
+    if (verb == "home") {
         if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
         const bool two = arg == "2";
         // ...THE CABIN FIRST (user 2026-10-30: "let me type /home to go to the cabin spawn"): the newest one placed here,

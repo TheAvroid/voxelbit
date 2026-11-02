@@ -193,9 +193,10 @@ void ForestApp::drainVitals() {
         // ...THE CABIN FIRST, as /home has it (user 2026-10-31: "when the player dies have them spawn in the cabin at
         // /home"): the newest one placed, on its floor, looking out of its window
         // ...AND WITHOUT ONE, EXACTLY WHERE /home GOES TOO (user 2026-10-31, see HomeSpot) -- not a random spot round it.
-        // The players' build has no /home: theirs is still a spot round the start (pickFirstSpawn)
+        // ...THE PLAYERS' BUILD TOO since 2026-11-01 (user: "on death, the player still does not tp to the cabin. fix this"):
+        // its shipped cabin is homeSpot's first answer there as well
         HomeSpot hs;
-        if (clip_.ok && !world_.levelOn() && !opt_.playerBuild && homeSpot(&hs)) {
+        if (clip_.ok && !world_.levelOn() && homeSpot(&hs)) {
             respawnPicked_ = true;
             respawnHasY_ = hs.hasY;
             respawnWX_ = clip_.originX + double(hs.feet.x), respawnWZ_ = clip_.originZ + double(hs.feet.z);
@@ -2241,10 +2242,12 @@ void ForestApp::resetToFirstBoot() {
 
 void ForestApp::loadBuildHouse() {
     // ONLY run.bat's (--build-mode), never a players' build
+    // ...AND THE PLAYERS' BUILD SINCE 2026-11-01 (user: "put the cabin in the player build"): it stands where the shipped
+    // game/assets/build/houses.txt says (housesFile) -- [B] still places none there, and nothing is saved
     // ...NOT AT ALL 2026-10-27 to 10-29 (user: "remove the cottage from the b keybind"); THE CABIN SINCE (user
     // 2026-10-29: "take cabin.vox in downloads... and put it on the b keybind to place" -- a fire lookout on a stone
     // foundation, flattened by tools/flatten_vox.py into game/assets/build/cabin.vox). V2_BUILD_COTTAGE=1: the cottage.
-    if (!opt_.buildMode || opt_.playerBuild) return;
+    if (!opt_.buildMode && !opt_.playerBuild) return;
     const bool cottage = std::getenv("V2_BUILD_COTTAGE") != nullptr;
     const char *houseName = cottage ? "cottage" : "cabin";
     const std::string houseFile = std::string("game/assets/build/") + houseName + ".vox";
@@ -2476,7 +2479,10 @@ bool ForestApp::cabinSpot(const House &h, Vec3 *feet, float *yaw) const {
     return true;
 }
 
-static std::string housesFile() {
+// (THE PLAYERS' BUILD READS THE SHIPPED ONE -- the developer's cabin, copied: game/assets/build/houses.txt -- and never
+//  writes it; see loadBuildHouse)
+static std::string housesFile(bool player = false) {
+    if (player) return v2::asset("game/assets/build/houses.txt");
     const char *base = std::getenv("LOCALAPPDATA");
     return base && *base ? std::string(base) + "\\voxelbit-houses-dev.txt" : std::string();
 }
@@ -2506,7 +2512,7 @@ void ForestApp::saveHouses() {
 }
 
 void ForestApp::loadHouses() {
-    const std::string path = housesFile();
+    const std::string path = housesFile(opt_.playerBuild);
     FILE *f = path.empty() || houseModel_ < 0 ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return;
     // ...EACH ON THE DATUM IT WAS SAVED ON (user 2026-10-31, the canyon merged into Tahoe took the datum 514.7 m down:
@@ -2530,8 +2536,8 @@ void ForestApp::loadHouses() {
 // The newest cabin this map keeps, as loadHouses will put it up -- read straight off its file, because a launch picks
 // where to start (pickHomeSpawn) before the cabins are loaded: /home goes to that cabin, so the ground streams in there
 bool ForestApp::savedCabin(double *wx, double *wz) const {
-    if (!opt_.buildMode || opt_.playerBuild) return false;   // (loadBuildHouse's: run.bat's only)
-    const std::string path = housesFile();
+    if (!opt_.buildMode && !opt_.playerBuild) return false;   // (loadBuildHouse's: run.bat's, and the players' shipped one)
+    const std::string path = housesFile(opt_.playerBuild);
     FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return false;
     bool got = false;

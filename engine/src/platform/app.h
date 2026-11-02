@@ -114,6 +114,7 @@
 #include "ai/flies.h"
 #include "player/playerbody.h"
 #include "player/botbrain.h"
+#include "platform/netplay.h"   // the other players (player/app_net.cpp)
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
 #include "mods/modhost.h"   // player mods: Lua in a sandbox (2026-10-19)

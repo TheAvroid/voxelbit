@@ -80,6 +80,7 @@ cbuffer gTextCB
     // that the environments cant block it"): bit s set -- gText[s] is drawn whatever the scene has in front of it.
     // The rest (a dropped stack's count, cinema's names) stay behind what stands nearer. The host sets it.
     uint gTextOnTop;
+    uint gTextOnTop2;   // ...the packed words 32..63 (2026-11-01: the chat log and the other players' names pushed past 32)
     // THE 3D SETTINGS' KEYBIND LIST (2026-10-07) -- kKeyRowsMax lines of kKeyRowChars
     // characters, a byte each in keybinds.h's kKeyCharset order, built by the host
     // every frame the menu is open (rebinding changes it). See keyText.
@@ -886,7 +887,7 @@ float textCover(int2 pix, float sceneZ, out float3 tint)
         if (hg.pad0 > 5.5f)
             continue;   // the T console's pill -- drawn under the words by pillCover
         // a menu's words are in front of everything (gTextOnTop)
-        const bool onTop = ((gTextOnTop >> uint(s)) & 1u) != 0u;
+        const bool onTop = s < 32 ? ((gTextOnTop >> uint(s)) & 1u) != 0u : ((gTextOnTop2 >> uint(s - 32)) & 1u) != 0u;
         const float tMax = onTop ? 1e30f : tScene;
         if (hg.pad0 > 1.5f && hg.pad0 < 2.5f)
         {

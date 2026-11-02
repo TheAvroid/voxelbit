@@ -1211,18 +1211,20 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     // a dropped stack's plain count (kHoloDrop0.., which the settings borrow for their switch strip and keybind list --
     // pad0 > 1.5 there) and cinema's names over the animal it follows
     V2Holo live[kHoloSlots] = {};
-    uint32_t nLive = 0, onTop = 0;
+    uint32_t nLive = 0, onTop = 0, onTop2 = 0;
     for (int i = 0; i < kHoloSlots; ++i)
         if (holo[i].cell > 0.0f && holo[i].count > 0u) {
             const bool dropWord = i >= kHoloDrop0 && i < kHoloDrop0 + kHoloDrops && holo[i].pad0 < 1.5f;
             const bool cineName = i >= kHoloName0 && i < kHoloName0 + kHoloNames;
-            // (the mask is 32 bits and kHoloSlots is past that: a live slot beyond the 32nd is depth-tested)
+            // (two 32-bit masks: a live slot beyond the 64th is depth-tested)
             if (!dropWord && !cineName && nLive < 32u) onTop |= 1u << nLive;
+            else if (!dropWord && !cineName && nLive < 64u) onTop2 |= 1u << (nLive - 32u);
             live[nLive++] = holo[i];
         }
     var["gTextCB"]["gText"].setBlob(live, sizeof(live));
     var["gTextCB"]["gTextCount"] = nLive;
     var["gTextCB"]["gTextOnTop"] = onTop;
+    var["gTextCB"]["gTextOnTop2"] = onTop2;
     V2Glass liveGlass[kGlassBoxes] = {};
     uint32_t nGlass = 0;
     for (int i = 0; i < kGlassBoxes; ++i)

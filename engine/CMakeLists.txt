@@ -57,6 +57,8 @@ target_sources(v1 PRIVATE
     src/platform/app_window.cpp
     src/player/app_actions.cpp
     src/player/app_bot.cpp
+    src/player/app_net.cpp
+    src/platform/netplay.cpp
     src/player/botbrain.cpp
     src/ui/app_cinema.cpp
     src/ui/app_console.cpp
@@ -274,6 +276,10 @@ target_sources(v1 PRIVATE
 target_link_libraries(v1 PRIVATE mfplat.lib mfreadwrite.lib mfuuid.lib mf.lib shell32.lib)
 # the world's packed tiles (src/world/tilepack.cpp): Windows' Compression API, cabinet.dll -- nothing to ship
 target_link_libraries(v1 PRIVATE Cabinet.lib)
+# THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
+# precompiled header already holds
+set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+target_link_libraries(v1 PRIVATE ws2_32.lib)
 
 # ---------------------------------------------------------------------------
 # The forest ambience (src/platform/audio.h).

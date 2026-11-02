@@ -5731,7 +5731,9 @@ void ForestApp::pressButton(int b) {
         // -- THE GLOBE IS THE INTERNET (user 2026-11-01: "make it link to the internet") -- the menu goes and the game's
         //    own browser comes up in front of you (F6's); a build with no Chromium, or the players', opens the system's
         leaveRoom();
-        if (!opt_.playerBuild && WebPanel::available()) {
+        // (the players' build's own panel too since 2026-11-01 -- user: "the internet window doesnt work correctly like
+        //  run.bat does": it opened the system's browser)
+        if (WebPanel::available()) {
             openWeb(std::string());
         } else {
 #if defined(_WIN32)

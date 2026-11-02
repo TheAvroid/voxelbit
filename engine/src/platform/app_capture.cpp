@@ -629,6 +629,7 @@ bool ForestApp::processInput(float dt) {
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
+    tickChat3d();        // ...and the chat log over it (player/app_net.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickPlacedTorches();   // ...and the placed torches' (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); tickHouseAxes(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)

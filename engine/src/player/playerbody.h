@@ -345,7 +345,10 @@ class PlayerBody {
                 }
             }
             int sx = 0, sy = 0, sz = 0;
-            const int id = world.addFlyerModel(mo, steve_ ? "bot body" : "player body", &sx, &sy, &sz);
+            // (ITS VOXELS KEPT -- user 2026-11-01: "make sure that the bot has a hitbox compared to the player. make sure
+            //  players have hitboxes between eachother": the walk's body walls count them, World::flyerBoxCount, and a
+            //  model without its volume counts as empty. The other players' bodies are copies of this one -- asPeer)
+            const int id = world.addFlyerModel(mo, steve_ ? "bot body" : "player body", &sx, &sy, &sz, /*keepVoxels=*/true);
             if (id < 0) {
                 parts_.clear();
                 return false;
@@ -376,6 +379,15 @@ class PlayerBody {
     void asBot() {
         slot0_ = kBotSlot0, steve_ = true;
         lime_ = std::getenv("V2_BOT_STEVE") == nullptr;
+    }
+    // ANOTHER PLAYER (networking stage 1 -- ForestApp::tickNet): a copy of YOUR body, loaded, drawn whole in its own
+    // kPlayerBodySlots from slot0 -- whatever it was doing as yours left behind
+    void asPeer(int slot0) {
+        slot0_ = slot0, steve_ = true;
+        rag_ = gone_ = false;
+        act_ = emote_ = -1;
+        havePrev_ = false;
+        clip_ = kIdle, phase_ = 0.0f, speed_ = 0.0f, blend_ = 1.0f;
     }
     // the drawing's shirt and hat red (134..202 red, a quarter of it green and blue -- not the skin, the beard or the belt)
     static bool isShirtRed(int r, int g, int b) { return r >= 90 && g < 0.4f * r && b < 0.45f * r; }

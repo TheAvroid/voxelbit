@@ -659,7 +659,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     // (...or the home YOU set -- /sethome, user 2026-10-30)
                     if (!resumeLastPos() && !((place().home || setHome().on) && pickFirstSpawn(/*exact=*/true))) pickRandomSpawn();
                 } else if (!resumeLastPos()) {
-                    if (!pickFirstSpawn(/*exact=*/true)) pickForestSpawn();   // (home itself -- see kHomeWorldX)
+                    // (the players' build: the shipped cabin, since 2026-11-01 -- "I dont see a cabin on spawn")
+                    if (!(opt_.playerBuild && pickHomeSpawn()) && !pickFirstSpawn(/*exact=*/true)) pickForestSpawn();
                 }
             }
             // V2_SPAWN_AIR=<m>: a TEST knob -- start that high over the ground instead

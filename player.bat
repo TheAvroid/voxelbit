@@ -27,7 +27,8 @@ exit /b 0
 :run
 set "VOXELBIT_DATA=%~dp0."
 set "VOXELBIT_HOME=%~dp0."
-set "WORLD=--clip-dem %~dp0engine\assets\dem\tahoe40.vbdem --no-dome --granite --forest-spawn"
+REM (THE RUGGED ISLAND since 2026-11-01, user: "do option b" -- run.bat's tahoe80OA, shipped too; was tahoe40)
+set "WORLD=--clip-dem %~dp0engine\assets\dem\tahoe80OA.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%~dp0engine\build\bin\Release"
 "%~dp0engine\build\bin\Release\v1.exe" --player --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%~dp0engine\build\player.log" 2>&1

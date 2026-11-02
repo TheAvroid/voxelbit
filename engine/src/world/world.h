@@ -753,13 +753,17 @@ constexpr int kTorchSlots = 32;
 // picks it up. have it be a smoother transition") -- one a placed cabin (kHouseSlots), and its flight to the hand. After the
 // torches', last of all. See ForestApp::tickHouseAxes.
 constexpr int kHouseAxeSlots = kHouseSlots;
+// THE OTHER PLAYERS (networking stage 1, user 2026-11-01: "go ahead and start on stage 1"): kNetPeers of them drawn at
+// once, each a PlayerBody (kPlayerBodySlots). After the cabins' axes, last of all. See ForestApp::tickNet.
+constexpr int kNetPeers = 6;
+constexpr int kNetSlots = kNetPeers * kPlayerBodySlots;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
-                                kHouseAxeSlots;
+                                kHouseAxeSlots + kNetSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -788,6 +792,7 @@ constexpr int kDeckKitSlot0 = kCaveFloraSlot0 + kCaveFloraSlots;
 constexpr int kBotSlot0 = kDeckKitSlot0 + kDeckKitSlots;
 constexpr int kTorchSlot0 = kBotSlot0 + kBotSlots;
 constexpr int kHouseAxeSlot0 = kTorchSlot0 + kTorchSlots;
+constexpr int kNetSlot0 = kHouseAxeSlot0 + kHouseAxeSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
