@@ -131,7 +131,16 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
                 const float gt = floorAt ? floorAt(next.x, next.y, next.z)
                                 : w.terrain ? w.terrain->heightM(next.x, next.z, tm)
                                             : next.y;
-                const float g = d.floorY > -1e8f ? maxf(gt, d.floorY) : gt;
+                float g = d.floorY > -1e8f ? maxf(gt, d.floorY) : gt;
+                // ...AND WHAT STANDS ON IT (user 2026-11-02: "when dropping the axe on the cabins floor, it goes
+                // through it"): the walk's own standable solids -- a cabin, a boulder -- each the highest voxel top AT
+                // OR BELOW the item, as the body stands (solidColumnTopBelow: a room's floor, not its roof)
+                for (int k = 0; k < w.solidCount && w.solids; ++k) {
+                    const Solid &sol = w.solids[k];
+                    if (sol.toolOnly || !sol.standable) continue;
+                    float y = 0.0f;
+                    if (solidColumnTopBelow(sol, next.x, next.z, next.y, VOXEL_M, &y) && y > g) g = y;
+                }
                 // The hover LINE is still what stops the arc -- see the
                 // note above -- but where it comes to rest is subject to
                 // the same floor as everything below, so a big item does

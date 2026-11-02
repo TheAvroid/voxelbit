@@ -1693,17 +1693,25 @@ void ForestApp::drawMapDot() {
     if (rl < 1e-6f) return;
     r = r * (1.0f / rl);
     const Vec3 u = cross(r, f);
-    const Vec3 v = player_.pos - gViewPos;
-    const float z = dot(v, f);
-    if (z <= 1.0f) return;
     const float W = ImGui::GetIO().DisplaySize.x, H = ImGui::GetIO().DisplaySize.y;
     const float t = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f);   // (the vertical field, as Camera reads it)
-    const ImVec2 c(0.5f * W + dot(v, r) / z / t * 0.5f * H, 0.5f * H - dot(v, u) / z / t * 0.5f * H);
     const float s = std::max(1.0f, H / 1080.0f);
     ImDrawList *dl = ImGui::GetBackgroundDrawList();
-    dl->AddCircleFilled(ImVec2(c.x + 1.5f * s, c.y + 2.0f * s), 8.0f * s, IM_COL32(0, 0, 0, 90 * al / 255), 24);
-    dl->AddCircleFilled(c, 8.0f * s, IM_COL32(255, 255, 255, 235 * al / 255), 24);
-    dl->AddCircleFilled(c, 6.0f * s, IM_COL32(225, 30, 30, al), 24);
+    const auto dot_ = [&](const Vec3 &at, ImU32 fill) {
+        const Vec3 v = at - gViewPos;
+        const float z = dot(v, f);
+        if (z <= 1.0f) return;
+        const ImVec2 c(0.5f * W + dot(v, r) / z / t * 0.5f * H, 0.5f * H - dot(v, u) / z / t * 0.5f * H);
+        dl->AddCircleFilled(ImVec2(c.x + 1.5f * s, c.y + 2.0f * s), 8.0f * s, IM_COL32(0, 0, 0, 90 * al / 255), 24);
+        dl->AddCircleFilled(c, 8.0f * s, IM_COL32(255, 255, 255, 235 * al / 255), 24);
+        dl->AddCircleFilled(c, 6.0f * s, fill, 24);
+    };
+    // ...AND HOME, A BLUE DOT (user 2026-11-02: "on the map on keybind m, add a blue dot for the home, which is the
+    // cabin"): /home's own answer (homeSpot -- the cabin first), drawn first so the player's red sits over it when
+    // you stand there. (Its height when it has none: yours -- looking straight down from 1.5 km it moves nothing.)
+    if (HomeSpot hs; homeSpot(&hs))
+        dot_(Vec3(hs.feet.x, hs.hasY ? hs.feet.y : player_.pos.y, hs.feet.z), IM_COL32(40, 120, 255, al));
+    dot_(player_.pos, IM_COL32(225, 30, 30, al));
 }
 
 void ForestApp::drawMinimap() {

@@ -5760,9 +5760,44 @@ void ForestApp::tickCraft(float dt) {
     }
     if (craftOpen_ && pauseOpen_) setCraftOpen(false);   // the ESC menu takes the space in front of you
     craftClock_ += dt;
+    // ...EXCEPT A BARREL'S STORAGE, WHICH STANDS OVER THE BARREL (user 2026-11-02: "have the ui be placed above the barrel
+    // in the world itself. not the players ui" + "the players ui navigation tools still work here"): pinned there, turned
+    // to face you as you walk round it -- the wheel, Shift + the wheel and the clicks work on it as on the inventory (they
+    // only ever moved the selection, never asked where it stood). Walked away from, it puts itself away.
+    // ...AT THE INVENTORY'S SIZE ON SCREEN (user 2026-11-02: "make the storage ui the same size as the other uis. its a
+    // bit too big"): the E menu stands 3.75 m out (`reach` below) and a barrel is opened from much closer, so the
+    // panel is scaled -- everything, round its own middle -- by how far it stands over the reach, fixed as it comes up
+    // (a panel that shrank as you walked up to it would not read as a thing in the world)
+    static int barrelMenuFor = -1;
+    static float barrelMenuK = 1.0f;
+    bool overBarrel = false;
+    Vec3 barrelMenu{0.0f, 0.0f, 0.0f};
+    if (craftOpen_ && invMode_ && barrelOpen_ >= 0 && barrelOpen_ < int(barrels_.size())) {
+        // the row over the barrel's top -- ONE row (user 2026-11-02: "only have the barrel open up one row"), clear of the lid
+        constexpr float kBarrelMenuLiftM = 1.0f;
+        constexpr float kBarrelMenuAwayM = 12.0f;
+        const PlacedBarrel &b = barrels_[size_t(barrelOpen_)];
+        const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+        const float top = b.y - VOXEL_M + float(barrelSy_[b.kind]) * VOXEL_M;
+        const Vec3 eye = player_.eyePosition();
+        if (barrelMenuFor != barrelOpen_) {
+            const Vec3 at(float(b.wx - ox), top + kBarrelMenuLiftM, float(b.wz - oz));
+            barrelMenuK = std::clamp(length(at - eye) / 3.75f, 0.3f, 1.0f);
+            barrelMenuFor = barrelOpen_;
+        }
+        barrelMenu = Vec3(float(b.wx - ox), top + 0.15f + (kBarrelMenuLiftM - 0.15f) * barrelMenuK, float(b.wz - oz));
+        const float dx = barrelMenu.x - eye.x, dz = barrelMenu.z - eye.z, l = sqrtf(dx * dx + dz * dz);
+        if (l > kBarrelMenuAwayM) {
+            setCraftOpen(false);   // (tickBarrels lets barrelOpen_ go with it)
+        } else {
+            overBarrel = true;
+            if (l > 0.2f) craftFlat_ = Vec3{dx / l, 0.0f, dz / l}, craftRight_ = Vec3{-craftFlat_.z, 0.0f, craftFlat_.x};
+        }
+    }
+    if (!overBarrel) barrelMenuFor = -1;
     // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- always: NO SHIFT pin (user 2026-10-13:
     // "remove the shift mechanic from the e menu")
-    if (craftOpen_) {
+    if (craftOpen_ && !overBarrel) {
         craftFlat_ = forward();
         craftRight_ = camRight();
     }
@@ -5838,6 +5873,14 @@ void ForestApp::tickCraft(float dt) {
     // EVERY ITEM AT ONE DISTANCE (user 2026-10-12: "make sure all items are the same distance from the player in the
     // crafting menu") -- 3.75 m (user 2026-10-25: "move the crafting menu items 25% further away from the player"; was 3)
     constexpr float reach = 3.75f;
+    // WHERE A PLACE IN THE SHOWCASE STANDS: `fwd` out from the eye, `x` across, `y` up -- or, over a barrel, the same
+    // offsets from the place over it (fwd - reach), scaled by menuK round it
+    const float menuK = overBarrel ? barrelMenuK : 1.0f;
+    const auto menuAt = [&](float fwd, float x, float y) {
+        const Vec3 off = craftRight_ * x + up * y;
+        return overBarrel ? barrelMenu + (craftFlat_ * (fwd - reach) + off) * menuK
+                          : player_.eyePosition() + craftFlat_ * fwd + off;
+    };
     constexpr float kCraftItemPitchM = 1.45f;   // across: the widest item (the rod, 1.1 m) turning clear of the next
     constexpr float kCraftRowPitchM = 1.6f;     // up: the tallest (1.1 m) and the main item's name over it
     // ...SOLID SINCE (user 2026-10-25: "make all the items fully solid and not transparent at all in all the menus")
@@ -5871,8 +5914,10 @@ void ForestApp::tickCraft(float dt) {
         // ...ROUND EVERY ROW, THE EMPTY ONES TOO (user 2026-10-28): the middle row is gSelRow, the ones over and under it
         // its neighbours round rowLo()..rowHi() -- an empty one's places are its glass (below)
         const int span = rowHi() - rowLo() + 1;
-        menuTopM = kCraftRowPitchM + 0.55f;
-        for (int dr = -1; dr <= 1 && selRow != kNoRow; ++dr) {
+        // (a barrel's storage: the middle row only -- see overBarrel)
+        const int drLo = overBarrel ? 0 : -1, drHi = overBarrel ? 0 : 1;
+        menuTopM = overBarrel ? 0.55f : kCraftRowPitchM + 0.55f;
+        for (int dr = drLo; dr <= drHi && selRow != kNoRow; ++dr) {
             const int row = ((selRow + dr - rowLo()) % span + span) % span + rowLo();
             const std::vector<int> items = craftRowItems(craftShow_, row);
             const int n = std::min(int(items.size()), kInvShown);
@@ -5905,7 +5950,7 @@ void ForestApp::tickCraft(float dt) {
         if (gMoveItem >= 0 && gMoveItem < int(craftShow_.size()) && craftShow_[size_t(gMoveItem)].model >= 0 && nv < kCraftSlots)
             vis[nv++] = {gMoveItem, 0.0f, 0.0f, false, true};
         // THE EMPTY PLACES (gSlotModel's squares), placed with the items so both keep their cells
-        for (int rr = 0; rr < 3 && gSlotModel >= 0; ++rr)
+        for (int rr = drLo + 1; rr <= drHi + 1 && gSlotModel >= 0; ++rr)
             for (int o = 0; o < kInvShown; ++o)
                 if (!slotFull[rr][o]) {
                     slotX[nSlot] = (float(o - kInvShown / 2) + (rr == 1 ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM;
@@ -5991,8 +6036,7 @@ void ForestApp::tickCraft(float dt) {
             const Craftable &ci = kCraftables[vis[v].item];
             // (the item being moved, or just put down, nearer by kMoveNearM x gNearK)
             const float itemReach = reach - (vis[v].item == gNearItem ? kMoveNearM * gNearK : 0.0f);
-            const Vec3 c = player_.eyePosition() + craftFlat_ * itemReach + craftRight_ * vis[v].x +
-                           up * (vis[v].y + 0.04f * reach * sinf(1.6f * craftClock_));
+            const Vec3 c = menuAt(itemReach, vis[v].x, vis[v].y + 0.04f * reach * sinf(1.6f * craftClock_));
             Vec3 r = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
             Vec3 in = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
             Vec3 iu = up;
@@ -6036,7 +6080,8 @@ void ForestApp::tickCraft(float dt) {
                 std::printf("v2: campfire on the showcase: %s (%zu frames, %dx%dx%d vs %dx%dx%d)%c",
                             shown != s.model ? "burning" : "STILL", campfireModels_.size(), campSx_, campSy_, campSz_, s.sx, s.sy, s.sz, 10);
             }
-            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r, iu, in, cell, vis[v].main ? 0.0f : kCraftSideFade);
+            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r * menuK, iu * menuK, in * menuK, cell,
+                                    vis[v].main ? 0.0f : kCraftSideFade);
         }
         if (flying && !flightDrawn) {   // (no middle one to stand in for: a cell of its own)
             const int cell = freshCell();
@@ -6071,7 +6116,7 @@ void ForestApp::tickCraft(float dt) {
             const float halfUp = steak ? 0.5f * VOXEL_M * (float(s.sy) * 0.7071f + float(std::max(s.sx, s.sz)) * 0.7071f)
                                  : std::string(cr->tool) == "compass" ? 0.5f * float(s.sz) * VOXEL_M   // (its z is up -- above)
                                                                       : 0.5f * float(s.sy) * VOXEL_M;
-            itemTop = mainAt + up * (halfUp + (steak ? 0.04f : 0.06f) * 3.0f);   // ("bring it down a little" -- the 3 m gap)
+            itemTop = mainAt + up * ((halfUp + (steak ? 0.04f : 0.06f) * 3.0f) * menuK);   // ("bring it down a little" -- the 3 m gap)
         }
     }
     // -- THE INVENTORY'S EMPTY SLOTS (user 2026-10-28: "represent empty slots as 1 transparent voxel. use the same voxel
@@ -6084,13 +6129,13 @@ void ForestApp::tickCraft(float dt) {
     for (int j = 0; j < nSlot; ++j) {
         const int k = slotCell[j];
         if (k < 0) continue;
-        const Vec3 c = player_.eyePosition() + craftFlat_ * reach + craftRight_ * slotX[j] +
-                       up * (slotY[j] + 0.04f * reach * sinf(1.6f * craftClock_));
+        const Vec3 c = menuAt(reach, slotX[j], slotY[j] + 0.04f * reach * sinf(1.6f * craftClock_));
         // ...TURNING SLOWLY ABOUT THE VIEW'S UP, AS THE ITEMS DO (user 2026-10-28: "have the empty squares spin like the
         // other items in the ui")
         const float sa = kCraftSpinRad * craftClock_;
-        world_.publishCraftItem(true, gSlotModel, gSlotSx, gSlotSy, gSlotSz, c, craftRight_ * cosf(sa) + craftFlat_ * sinf(sa),
-                                up, craftFlat_ * cosf(sa) - craftRight_ * sinf(sa), k, 0.0f);
+        world_.publishCraftItem(true, gSlotModel, gSlotSx, gSlotSy, gSlotSz, c,
+                                (craftRight_ * cosf(sa) + craftFlat_ * sinf(sa)) * menuK, up * menuK,
+                                (craftFlat_ * cosf(sa) - craftRight_ * sinf(sa)) * menuK, k, 0.0f);
         nowItem[k] = -2;   // (a slot's square, not an item -- solid white, 2026-10-28)
     }
     for (int k = 0; k < kCraftSlots; ++k)   // every cell nothing is drawn in, hidden
@@ -6169,7 +6214,8 @@ void ForestApp::tickCraft(float dt) {
             const int pile = barrelOpen_ >= 0 ? barrelHolds(barrelOpen_, craftItem_) : t >= 0 ? held_.tool(t).stack : 0;
             if (t >= 0 && held_.stacks(t) && pile > 1) w += " x" + std::to_string(pile);
             // (a name past twelve glyphs runs on into slot 9 -- free since the cost row's numbers left it; holoSetWord2)
-            holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], w, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, kVoxBarCellM * 1.6f, ink);
+            holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], w, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3,
+                         kVoxBarCellM * 1.6f * menuK, ink);
         } else if (cr) {
             const float cell = kVoxBarCellM * 1.6f;
             holoSetWord2(nm, tracer_.holo[kHoloMenu0 + 9], cr->label, float3(itemTop.x, itemTop.y, itemTop.z), r3, u3, cell,
@@ -6183,9 +6229,9 @@ void ForestApp::tickCraft(float dt) {
             // place is an empty one -- its word where an item's name would be, just over its square
             // ...RIDING WITH IT (user 2026-10-28: "the empty text should transition like the regular text above items. it
             // just stays still"): the middle square's own slide along the row and between rows, as an item's name does
-            const Vec3 sqTop = player_.eyePosition() + craftFlat_ * reach + craftRight_ * (craftItemSlide_ * kCraftItemPitchM) +
-                               up * ((gCraftRowSlide * kCraftRowPitchM) + 0.04f * reach * sinf(1.6f * craftClock_) + VOXEL_M + 0.18f);
-            holoSetWord(nm, "empty", float3(sqTop.x, sqTop.y, sqTop.z), r3, u3, kVoxBarCellM * 1.6f, pale);
+            const Vec3 sqTop = menuAt(reach, craftItemSlide_ * kCraftItemPitchM,
+                                      (gCraftRowSlide * kCraftRowPitchM) + 0.04f * reach * sinf(1.6f * craftClock_) + VOXEL_M + 0.18f);
+            holoSetWord(nm, "empty", float3(sqTop.x, sqTop.y, sqTop.z), r3, u3, kVoxBarCellM * 1.6f * menuK, pale);
         }
         // THE MENU'S NAME, TOP MIDDLE (user 2026-10-25: "have inventory in 3x text sizr at the top middle of the ui. have
         // crafting text over on the crafting menu"): three times the item's name, at the items' distance, near the top
@@ -6197,14 +6243,15 @@ void ForestApp::tickCraft(float dt) {
             // ...AT ONE HEIGHT FOR BOTH MENUS (user 2026-10-26: "put the crafting text as high up as the inventory text on
             //  the screen"): measured from the grid's top with its rows over the middle one up (kCraftRowPitchM), not from
             //  what this menu shows -- the crafting's fewer rows had put its title lower
-            const float fullTopM = std::max(menuTopM, kCraftRowPitchM + 0.55f);
-            const float topM = fullTopM + std::max(0.25f, 0.5f * (viewTopM - fullTopM));
-            const Vec3 tAt = pos_ + craftFlat_ * reach + up * topM;
+            const float fullTopM = overBarrel ? menuTopM : std::max(menuTopM, kCraftRowPitchM + 0.55f);
+            // (over a barrel: just over the grid -- the view's top means nothing to a panel pinned in the world)
+            const float topM = overBarrel ? fullTopM + 0.45f : fullTopM + std::max(0.25f, 0.5f * (viewTopM - fullTopM));
+            const Vec3 tAt = overBarrel ? menuAt(reach, 0.0f, topM) : pos_ + craftFlat_ * reach + up * topM;
             // (a barrel's screen is "storage" -- user 2026-11-02: "it says the inventory screen, but make the text at the top
             //  say storage"; see barrelOpen_)
             holoSetWord(tracer_.holo[kHoloMenu0 + 13], barrelOpen_ >= 0 && invMode_ ? "storage" : invMode_ ? "inventory" : "crafting",
                         float3(tAt.x, tAt.y, tAt.z), r3,
-                        u3, kVoxBarCellM * 1.6f * 3.0f, ink);
+                        u3, kVoxBarCellM * 1.6f * 3.0f * menuK, ink);
         }
         craftShown_ = true;
     } else if (craftShown_) {

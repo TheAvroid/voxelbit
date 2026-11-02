@@ -188,6 +188,8 @@ Proprietary and closed source. The source code is private; the game is released 
 the compiled `voxelbit.exe`, sold from voxelbit.net. Buying a key lets you install and
 play it on one PC, and record, stream and share videos of yourself playing it. You may
 not copy, redistribute, modify, decompile or rip anything out of it without permission.
-Outside contributions are not accepted; bug reports are welcome on the Discord. See
+Outside contributions are not accepted; bug reports are welcome on the Discord. People
+invited to work on voxelbit contribute under [CONTRIBUTOR_AGREEMENT.md](CONTRIBUTOR_AGREEMENT.md):
+voxelbit owns all contributed work and credits it appropriately. See
 [LICENSE](LICENSE) for the exact terms, including the third-party components that carry
 their own.

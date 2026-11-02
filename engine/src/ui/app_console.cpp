@@ -2120,6 +2120,13 @@ std::string ForestApp::runCommand(std::string line) {
         return "barrel: " + std::to_string(barrels_.size()) + " placed";
     }
     if (verb == "barrelup") return pickUpBarrel() ? std::string("barrelup: done") : std::string("barrelup: no barrel under the crosshair");
+    // (the right click's, for a test: the barrel under the crosshair shakes and its storage comes up over it -- and the
+    //  view lifts to where it stands)
+    if (verb == "barrelopen") {
+        if (!openBarrel()) return "barrelopen: no barrel under the crosshair";
+        pitch_ = 14.0f;
+        return "barrelopen: opening";
+    }
     // /steakfire: a raw steak handed over and laid on the campfire under the crosshair (the right click); /campfireup:
     // the left click that picks the campfire back up
     if (verb == "steakfire") {
