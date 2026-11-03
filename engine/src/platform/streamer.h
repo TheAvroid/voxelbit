@@ -70,7 +70,22 @@ class Streamer {
         // what the screen has, DLSS frame generation's frames included. 0 (or V2_STREAM_CAPTURE=engine): the
         // engine's own frame, Recorder's way, as before
         uint64_t hwnd = 0;
+        // what the picture is: "screen" (the default) -- the window as the monitor shows it (platform/screengrab.h) at
+        // kScreenFps, frame generation's frames included, the engine's frame whenever the game lacks the focus; "engine"
+        // -- the engine's frame alone at kFps; "window" -- gfxcapture (above). Empty: V2_STREAM_CAPTURE, else "engine" (2026-11-03).
+        // /stream 60 asks for "screen", /stream 30 for "engine"
+        std::string capture;
     };
+    // THE SCREEN AT 60 (user 2026-11-02: "can you work towards getting to 60 fps again" -> "pursue bullet point 3"):
+    // what the monitor shows of the game's window, frame generation's frames and all, sampled 60 times a second on the
+    // display's own clock. 720p60 on the same bits as 1600-wide at 30 (measured on the PC: 240 frames in 4 s, even).
+    // ONLY WHILE THE GAME HAS THE FOCUS: the desktop under the window is the user's own -- each frame, on the picture
+    // thread's own clock (a hitch in the game cannot delay it), the screen only if the game is in front and not
+    // minimised and has been for kFocusSettleS; else the engine's newest frame. One ffmpeg throughout, so a minimised
+    // game stays live (the engine's frame, which renders on)
+    static constexpr int kScreenFps = 60;
+    static constexpr int kScreenMaxWidth = 1280;
+    static constexpr double kFocusSettleS = 0.4;   // (past the alt-tab's own animation)
 
     ~Streamer() { stop(); }
 
@@ -119,10 +134,13 @@ class Streamer {
     };
 
     bool launch(double now);      // pipes + ffmpeg + the two writer threads
-    bool window() const { return cfg_.hwnd != 0; }   // capturing the window, not the engine's frame
+    enum class Mode { Engine, Window, Screen };
+    bool window() const { return mode_ == Mode::Window; }   // ffmpeg takes the picture itself (gfxcapture)
+    bool screen() const { return mode_ == Mode::Screen; }   // the engine pipe, fed the screen while the game has the focus
     void teardown();              // the reverse; the GPU ring stays
     void harvest();
     void videoLoop();
+    void screenLoop();   // the picture thread, the screen's way: its own 60 Hz clock
     void audioLoop();
     void releaseGpu();
 
@@ -137,6 +155,8 @@ class Streamer {
     int outW_ = 0, outH_ = 0;
     int srcW_ = 0, srcH_ = 0;
     int winW_ = 0, winH_ = 0;   // the window's client size, window capture
+    Mode mode_ = Mode::Engine;
+    int fps_ = kFps;
 
     // the GPU half (Recorder's)
     Falcor::ref<Falcor::Buffer> nv12_;

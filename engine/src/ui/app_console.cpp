@@ -94,6 +94,7 @@ bool ForestApp::streamAllowed() const {
 
 // /stream            where it is (live, connecting, dropped and why, or off and why)
 // /stream off | on   for this run (the next launch goes live again)
+// /stream 60 | 30    the screen at 60 (frame generation's frames; only while the game has the focus) | the engine at 30, the default
 // /stream key <obs:...>   the Bearer token setup.sh printed -> VOXELBIT_HOME/stream.txt, and (re)start with it
 std::string ForestApp::streamCommand(const std::string &arg, const std::string &rawArg) {
     using S = vb::Streamer::State;
@@ -103,6 +104,14 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
         streamOff_ = true;
         streamer_.stop();
         return "stream off (this run -- the next launch goes live again)";
+    }
+    if (sub == "60" || sub == "30") {
+        streamCapture_ = sub == "60" ? "screen" : "engine";
+        streamer_.stop();
+        streamOff_ = false;
+        streamTried_ = false;   // (the frame starts it again, so)
+        return sub == "60" ? "stream: the screen at 60 fps (frame generation's frames) -- the engine's frame whenever the game is not in front"
+                           : "stream: the engine's frame at 30 fps, the default (/stream 60: the screen)";
     }
     if (sub == "on") {
         streamOff_ = false;

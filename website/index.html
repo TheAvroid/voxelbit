@@ -139,7 +139,9 @@ body.freecur, body.freecur * { cursor: none !important; }
 body.islive #livepill { background: linear-gradient(#c6ff5a, #6fd400); color: #0f2a00; cursor: pointer; }
 body.islive #livepill i { background: #0f2a00; opacity: 1; animation: livepulse 1.4s ease-in-out infinite; }
 #livepill span { opacity: 0.85; display: none; }   /* ("remove the click for sound text from the pill") */
-#livepill { display: inline-flex; }   /* (always: red offline, lime live) */
+/* GONE (user 2026-11-03: "remove the ofline and live pill box on the website in the top left corner"): kept in the page,
+   never shown -- the LIVE script still reads it; the stream simply takes the page when it runs */
+#livepill { display: none !important; }
 @keyframes livepulse { 50% { opacity: 0.3; } }
 /* PHONES (user 2026-11-02: "make sure it works for mobile" + "the player can tilt the phone to make the video full
    screen"). Upright, the wide picture is shown whole (contain), over the page's own grey, the page on top as ever.
@@ -394,8 +396,7 @@ h1 .tver {
   filter: brightness(1.08) drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4));   /* same gold, only the lift's deeper shadow */
 }
 .buyicon svg { display: block; width: 100%; height: auto; }
-.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-/* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
+.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }/* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
 .btn.off {
   color: #2a2f36;
   background: linear-gradient(180deg, #d9dde3 0%, #aeb5bf 46%, #8a929d 100%);
@@ -1310,8 +1311,9 @@ main .row {
     word.textContent = yes ? 'live' : 'offline';
   }
   var on = false, hls = null, fails = 0, offered = false;
-  // DATA SAVER: a live picture is ~1.5 GB an hour -- with the phone's saver on it is offered, not started
-  var saveData = !!(navigator.connection && navigator.connection.saveData);
+  // DATA SAVER: was offered by the pill instead of started -- the pill is gone (2026-11-03), so nothing could start it:
+  // it plays for everyone now
+  var saveData = false;
 
   function withHls(cb) {
     if (window.Hls || !mse) return cb();

@@ -21,6 +21,26 @@ REM     game in %LOCALAPPDATA%\voxelbit -- updated first by its own launcher (--
 REM     started with these settings
 REM ---------------------------------------------------------------------------
 setlocal
+
+REM THIS FILE UPDATES ITSELF (user 2026-11-03: "shouldnt there 4050.bat auto update?"): on the friend's PC the newest
+REM 4050.bat is fetched from the update server (update.voxelbit.net/4050.bat) into %LOCALAPPDATA%\voxelbit and run in
+REM this one's place -- so this copy is the last one ever sent by hand. Offline or a bad download: the last fetched copy,
+REM else this one. (Not beside engine\: this PC runs its own. VB4050_INNER: the fetched copy does not fetch again.)
+if defined VB4050_INNER goto :run
+if exist "%~dp0engine\build\bin\Release\v1.exe" goto :run
+if not exist "%LOCALAPPDATA%\voxelbit" goto :run
+set "SELF=%LOCALAPPDATA%\voxelbit\4050-latest.bat"
+curl.exe -fsSL --max-time 15 -o "%SELF%.new" "https://update.voxelbit.net/4050.bat" >nul 2>&1
+if errorlevel 1 goto :fetched
+REM (only a whole 4050.bat replaces the last one -- never an error page or half a file)
+findstr /b /c:"@echo off" "%SELF%.new" >nul 2>&1 && findstr /b /c:"REM END-OF-4050" "%SELF%.new" >nul 2>&1 && move /y "%SELF%.new" "%SELF%" >nul
+:fetched
+if exist "%SELF%.new" del "%SELF%.new" >nul 2>&1
+if not exist "%SELF%" goto :run
+set "VB4050_INNER=1"
+call "%SELF%" %*
+exit /b %errorlevel%
+:run
 REM (the friend's laptop, 11-02: "DEVICE REMOVED 0x887A0007 RESET ... dred OFF -- rerun with V2_DRED=1": its crash log
 REM  now names the GPU operation that faulted and the resource it touched)
 set "V2_DRED=1"
@@ -94,3 +114,4 @@ echo voxelbit closed with an error. Its logs are in "%OUTD%" -- please send that
 start "" explorer "%OUTD%"
 pause
 exit /b 1
+REM END-OF-4050 (the last line: a fetched copy that has it arrived whole)

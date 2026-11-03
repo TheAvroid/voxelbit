@@ -4,7 +4,10 @@
 // ---------------------------------------------------------------------------
 #include "platform/streamer.h"
 
+#include "platform/screengrab.h"
+
 #include <windows.h>
+#include <timeapi.h>
 
 #include <algorithm>
 #include <chrono>
@@ -12,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+
+#pragma comment(lib, "winmm.lib")
 
 namespace vb {
 
@@ -112,16 +117,25 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
     if (state_ != State::Off) return true;
     if (!device_ || !conv_ || !conv_->ready() || srcW <= 0 || srcH <= 0) return why_ = "the capture is not ready", false;
     cfg_ = cfg;
-    // THE ENGINE'S FRAME BY DEFAULT AGAIN: window capture (gfxcapture) handed frames on an uneven clock against the sound's
-    // steady one, and the viewers' players stalled (~4 fps shown, "bufferStalledError", 5 s behind). V2_STREAM_CAPTURE=window
-    // still asks for it.
-    {
+    // THE SCREEN AT 60 BY DEFAULT (user 2026-11-02: "I think the 60 version works. make that the default"): the engine
+    // pipe at 60, each frame the screen's while the game has the focus, the engine's otherwise (screenLoop) -- ONE ffmpeg
+    // whatever happens to the window ("when minimzing the screen, the stream stops. prevent this": it had been ended and
+    // started again at every change of focus). "engine" (/stream 30): the engine's frame alone at 30. "window":
+    // gfxcapture (uneven -- the viewers stalled), only on asking.
+    std::string want = cfg_.capture;
+    if (want.empty()) {
         const char *e = std::getenv("V2_STREAM_CAPTURE");
-        if (!(e && std::string(e) == "window")) cfg_.hwnd = 0;
+        // 30 THE DEFAULT AGAIN, FOR NOW (user 2026-11-03: "make 30 fps for streaming the default for now"): the
+        // engine's frame at kFps; /stream 60 (or V2_STREAM_CAPTURE=screen) still asks for the screen
+        want = e && *e ? e : "engine";
     }
     srcW_ = srcW, srcH_ = srcH;
     int w = srcW, h = srcH;
-    if (window()) {   // (the window's client area is what Windows Graphics Capture hands over)
+    mode_ = Mode::Engine;
+    fps_ = kFps;
+    if (cfg_.hwnd && want == "window") mode_ = Mode::Window;
+    if (cfg_.hwnd && want == "screen") mode_ = Mode::Screen, fps_ = kScreenFps;
+    if (mode_ == Mode::Window) {   // (the window's client area is what Windows Graphics Capture hands over)
         RECT rc{};
         if (GetClientRect(reinterpret_cast<HWND>(cfg_.hwnd), &rc) && rc.right > 16 && rc.bottom > 16) w = rc.right, h = rc.bottom;
         winW_ = w, winH_ = h;
@@ -130,8 +144,9 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
     // the stream became 1280x1346 -- twice the pixels on the same bits, so blurrier). Whatever the window's shape (its
     // aspect is kept: "whatever the game is, make that the same aspect ratio for the stream"), at most kMaxWidth wide
     // and at most kMaxWidth x (9/16 kMaxWidth) pixels in all.
-    if (w > kMaxWidth) h = int(std::lround(double(h) * double(kMaxWidth) / double(w))), w = kMaxWidth;
-    const double budget = double(kMaxWidth) * double(kMaxWidth) * 9.0 / 16.0;
+    const int maxW = screen() ? kScreenMaxWidth : kMaxWidth;   // (twice the frames: half the picture)
+    if (w > maxW) h = int(std::lround(double(h) * double(maxW) / double(w))), w = maxW;
+    const double budget = double(maxW) * double(maxW) * 9.0 / 16.0;
     if (double(w) * double(h) > budget) {
         const double k = std::sqrt(budget / (double(w) * double(h)));
         w = int(std::lround(w * k)), h = int(std::lround(h * k));
@@ -232,7 +247,7 @@ bool Streamer::launch(double now) {
         std::snprintf(vf, sizeof vf, "-vf hwdownload,format=bgra,scale=%d:%d:flags=bilinear,format=nv12 ", outW_, outH_);
     } else {
         std::snprintf(vin, sizeof vin, "-thread_queue_size 64 -f rawvideo -pix_fmt nv12 -video_size %dx%d -framerate %d -i \"%s\" ",
-                      outW_, outH_, kFps, nameV);
+                      outW_, outH_, fps_, nameV);
     }
     char args[4096];
     const int rate = sound ? audio_->rate() : 48000;
@@ -246,7 +261,7 @@ bool Streamer::launch(double now) {
                   cfg_.ffmpeg.c_str(), vin,
                   sound ? "-thread_queue_size 256 -f s16le -ac 2 -ar " : "", sound ? std::to_string(rate).c_str() : "",
                   sound ? (std::string(" -i \"") + nameA + "\" ").c_str() : "",
-                  sound ? "-map 1:a " : "", vf, kVideoKbps, kVideoKbps, kVideoKbps / 2, kFps,   // (half a second's VBV: smaller keyframe bursts)
+                  sound ? "-map 1:a " : "", vf, kVideoKbps, kVideoKbps, kVideoKbps / 2, fps_,   // (half a second's VBV: smaller keyframe bursts)
                   // AAC, NOT OPUS (user 2026-11-02: "the iphone doesnt work" -- the phone fetched the stream every few
                   // seconds and never played: iOS's own HLS player wants AAC sound; Opus was for WebRTC viewers, who are
                   // now only the fallback -- every HLS player, iPhone included, plays H.264 + AAC)
@@ -321,13 +336,14 @@ bool Streamer::launch(double now) {
     quit_ = false;
     videoDone_ = window();
     audioDone_ = !sound;
-    if (!window()) videoT_ = std::thread([this] { videoLoop(); });
+    if (screen()) videoT_ = std::thread([this] { screenLoop(); });
+    else if (!window()) videoT_ = std::thread([this] { videoLoop(); });
     if (sound) audioT_ = std::thread([this] { audioLoop(); });
     state_ = State::Starting;
     liveSince_ = now;
     why_ = "connecting to " + cfg_.url;
-    std::printf("v2: streaming %dx%d@%d to %s (ffmpeg pid %lu)\n", outW_, outH_, kFps, cfg_.url.c_str(),
-                (unsigned long)pi.dwProcessId);
+    std::printf("v2: streaming %dx%d@%d (%s) to %s (ffmpeg pid %lu)\n", outW_, outH_, fps_,
+                screen() ? "the screen" : window() ? "the window" : "the engine", cfg_.url.c_str(), (unsigned long)pi.dwProcessId);
     std::fflush(stdout);
     return true;
 }
@@ -482,7 +498,7 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         }
         return;
     }
-    if (state_ == State::Starting && framesOut_.load(std::memory_order_relaxed) > int64_t(kLiveAfterS * kFps)) {
+    if (state_ == State::Starting && framesOut_.load(std::memory_order_relaxed) > int64_t(kLiveAfterS * fps_)) {
         state_ = State::Live;
         liveSince_ = now;
         tries_ = 0;
@@ -494,13 +510,13 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
 
     // -- THE CAPTURE: Recorder::tick's, rule for rule --
     harvest();
-    int64_t slot = int64_t((now - t0_) * double(kFps));
+    int64_t slot = int64_t((now - t0_) * double(fps_));
     if (slot < nextSlot_) return;
     int64_t hold = slot - nextSlot_;
-    const int64_t maxHold = int64_t(kMaxHoldSeconds * kFps);
+    const int64_t maxHold = int64_t(kMaxHoldSeconds * fps_);
     if (hold > maxHold) {
         const int64_t cut = hold - maxHold;
-        t0_ += double(cut) / double(kFps);
+        t0_ += double(cut) / double(fps_);
         slot -= cut;
         hold = maxHold;
     }
@@ -543,6 +559,71 @@ void Streamer::videoLoop() {
         if (!ok) break;   // ffmpeg is gone; tick() sees it and starts again
         framesOut_.fetch_add(1 + job.hold, std::memory_order_relaxed);
     }
+    videoDone_ = true;
+}
+
+// THE PICTURE THREAD, THE SCREEN'S WAY: a frame every 1/fps_ s on this thread's own clock, whatever the game is doing --
+// the screen's picture of the window while the game is in front (and has been for kFocusSettleS), else the engine's
+// newest frame (harvested as ever; held while none comes). Minimised, alt-tabbed or hitching, the stream runs on.
+void Streamer::screenLoop() {
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point t0 = Clock::now();   // (launch's moment: the sound's clock started with it)
+    const auto secs = [t0] { return std::chrono::duration<double>(Clock::now() - t0).count(); };
+    if (!ConnectNamedPipe(pipeV_, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
+        videoDone_ = true;
+        return;
+    }
+    // a 1 ms timer while it runs (Windows' own 15.6 ms tick is coarser than a 60th of a second: the frames came unevenly)
+    timeBeginPeriod(1);
+    const size_t bytes = nv12Bytes(outW_, outH_);
+    std::vector<uint8_t> engine(bytes, 0), shot(bytes, 0);
+    for (size_t i = size_t(outW_) * size_t(outH_); i < bytes; ++i) engine[i] = 128;   // (black is 16/128/128, not 0s)
+    std::fill(engine.begin(), engine.begin() + ptrdiff_t(size_t(outW_) * size_t(outH_)), uint8_t(16));
+    const HWND hw = reinterpret_cast<HWND>(cfg_.hwnd);
+    ScreenGrab grab;
+    double focusSince = -1.0;   // (< 0: not in front)
+    bool shotOk = false;        // `shot` is the window, taken in front
+    int64_t n = 0;
+    std::vector<Job> jobs;
+    for (;;) {
+        // until the next frame is due: the engine's frames as they come (the newest wins)
+        const double due = double(n) / double(fps_);
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                const auto until = t0 + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(due));
+                cv_.wait_until(lk, until, [this] { return !queue_.empty() || quit_.load(); });
+                jobs.assign(queue_.begin(), queue_.end());
+                queue_.clear();
+            }
+            for (const Job &j : jobs) {
+                std::memcpy(engine.data(), ring_[j.ring].mapped, bytes);
+                ring_[j.ring].withPipe.store(false, std::memory_order_release);
+            }
+            jobs.clear();
+            if (quit_ || secs() >= due) break;
+        }
+        if (quit_) break;
+        // THE FOCUS, asked now: in front and not minimised, long enough to be past the switch
+        const double t = secs();
+        const bool front = GetForegroundWindow() == hw && !IsIconic(hw);
+        if (!front) focusSince = -1.0;
+        else if (focusSince < 0.0) focusSince = t;
+        // BEHIND (more than a frame late): this frame repeats what the last one showed, no grab, until caught up --
+        // NEVER A FRAME SKIPPED (user 2026-11-02: "now its pplaying too fast": the stream's time is its count of frames,
+        // so frames skipped to catch up made a second of video out of more than a second of game)
+        const bool late = t - due > 1.0 / double(fps_);
+        if (front && t - focusSince >= kFocusSettleS) {
+            if (!late) shotOk = grab.grab(hw, outW_, outH_, shot.data(), t) && GetForegroundWindow() == hw;   // (still in front once taken)
+        } else {
+            shotOk = false;
+        }
+        const uint8_t *pic = shotOk ? shot.data() : engine.data();
+        if (!writeAll(pipeV_, pic, bytes)) break;   // ffmpeg is gone; tick() sees it and starts again
+        framesOut_.fetch_add(1, std::memory_order_relaxed);
+        ++n;
+    }
+    timeEndPeriod(1);
     videoDone_ = true;
 }
 

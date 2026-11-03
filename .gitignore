@@ -193,3 +193,6 @@ stream.txt
 stream.log
 netlogin.txt
 netname.txt
+
+# the website upload login (tools/site_upload.sh)
+website-ftp.txt

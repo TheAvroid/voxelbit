@@ -3861,6 +3861,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             vb::Streamer::Config sc;
             // the window itself, frame generation's frames and all (user 2026-11-02: "yes do ffmpeg on your PC")
             sc.hwnd = getWindow() ? uint64_t(reinterpret_cast<uintptr_t>(getWindow()->getApiHandle())) : 0;
+            sc.capture = streamCapture_;
             if (vb::Streamer::loadConfig(sc, streamWhy_)) {
                 streamWhy_.clear();
                 streamer_.start(sc, recW, recH, nowSec);
