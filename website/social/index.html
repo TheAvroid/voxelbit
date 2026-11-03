@@ -1,0 +1,1635 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>voxelbit social</title>
+<meta name="description" content="Chat with other voxelbit players: servers, channels and direct messages.">
+<link rel="icon" href="../favicon.ico?v=round">
+<!--
+  voxelbit social (user 2026-11-02: "can you create me a social media app within the voxelbit.net site? can you model
+  it after discord. have the telephone icon go to the social part.")
+
+  ONE PAGE, NO FRAMEWORK: the left rail of servers (the gold handset at its top is home: your direct messages), the
+  server's channels, the conversation, and who is in it. Everything comes from api.php beside this file; there are no
+  sockets on the shared host, so the page asks api.php?a=poll every 3 s while it is open (15 s in a background tab).
+  Laid out like the chat apps people know, drawn in voxelbit's own colours: square pixel avatars, the gold, px3.
+-->
+<style>
+@font-face { font-family: 'px3'; src: url('../3x3-pixel.otf') format('opentype'); font-display: swap; }
+
+:root {
+  --rail: #0f1114;
+  --side: #171a1f;
+  --main: #1e2228;
+  --raise: #262b33;
+  --field: #2a3039;
+  --line: #2f353e;
+  --hover: #252a32;
+  --sel: #2f3641;
+  --ink: #e8edf4;
+  --dim: #a3adbb;
+  --mute: #6f7987;
+  --gold: #ffd76a;
+  --gold-deep: #e0a72e;
+  --green: #7fe08f;
+  --red: #ff5c5c;
+  --mention: rgba(255, 215, 106, 0.09);
+  --shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) {
+    --rail: #dfe2e7; --side: #eceef1; --main: #ffffff; --raise: #f4f5f7; --field: #ebedf0; --line: #dcdfe4;
+    --hover: #f0f1f4; --sel: #e2e5ea; --ink: #1d2128; --dim: #4c5563; --mute: #7d8693; --gold: #b07a0a;
+    --gold-deep: #8a5e05; --green: #23a55a; --red: #d83c3c; --mention: rgba(176, 122, 10, 0.1);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.18); color-scheme: light;
+  }
+}
+:root[data-theme="light"] {
+    --rail: #dfe2e7; --side: #eceef1; --main: #ffffff; --raise: #f4f5f7; --field: #ebedf0; --line: #dcdfe4;
+    --hover: #f0f1f4; --sel: #e2e5ea; --ink: #1d2128; --dim: #4c5563; --mute: #7d8693; --gold: #b07a0a;
+    --gold-deep: #8a5e05; --green: #23a55a; --red: #d83c3c; --mention: rgba(176, 122, 10, 0.1);
+    --shadow: 0 8px 28px rgba(0, 0, 0, 0.18); color-scheme: light;
+}
+:root { color-scheme: dark; }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; color: var(--ink); }
+/* THE BACKDROP: the site's own picture, dimmed as the game dims the world behind its window (lin 0x06080c at .82) */
+/* THE SPINNING APPLE BEHIND IT (user 2026-11-02: "the social site should be playing in front of the apple" + "the
+   spinning apple the same one on the landing page"): voxelbit.net's own cover -- its grey (#c4c4c4, the snap's), the
+   120-frame turn (landing.webm first for the game's Chromium, landing.mp4 for Safari), home.png until it plays, whole
+   picture (contain) -- not dimmed; the window floats in front of it. */
+body { background: #c4c4c4; }
+.cover { position: fixed; inset: 0; overflow: hidden; background: #c4c4c4; z-index: 0; }
+.cover video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; user-select: none;
+               pointer-events: none; }
+body { font: 15px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; overflow: hidden; }
+button, input, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+a { color: #6cb6ff; }
+.hidden { display: none !important; }
+.px { font-family: 'px3', Consolas, monospace; letter-spacing: 0.02em; }
+
+/* ---------------------------------------------------------------- SIGN IN */
+#auth { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; }
+.card { width: 100%; max-width: 400px; background: var(--side); border-radius: 10px; padding: 28px 24px;
+        box-shadow: var(--shadow); }
+.card h1 { margin: 0 0 4px; font-size: 26px; text-align: center; color: var(--gold); }
+.card p.sub { margin: 0 0 20px; text-align: center; color: var(--dim); font-size: 14px; }
+.tabs { display: flex; gap: 4px; background: var(--rail); padding: 4px; border-radius: 8px; margin-bottom: 18px; }
+.tabs button { flex: 1; border: 0; background: none; padding: 8px; border-radius: 6px; color: var(--dim); }
+.tabs button.on { background: var(--sel); color: var(--ink); }
+label.f { display: block; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
+          color: var(--dim); margin: 12px 0 6px; }
+input.t, textarea.t { width: 100%; border: 1px solid transparent; background: var(--rail); border-radius: 6px;
+                      padding: 10px 12px; outline: none; }
+input.t:focus, textarea.t:focus { border-color: var(--gold-deep); }
+.hint { font-size: 12px; color: var(--mute); margin-top: 6px; }
+.err { color: var(--red); font-size: 13px; min-height: 18px; margin-top: 10px; }
+.go { width: 100%; margin-top: 14px; border: 0; border-radius: 6px; padding: 11px; font-weight: 700; color: #241a02;
+      background: linear-gradient(#ffe9a6, var(--gold) 45%, var(--gold-deep)); }
+.go:hover { filter: brightness(1.06); }
+.go:disabled { opacity: 0.6; cursor: default; }
+.back { display: block; text-align: center; margin-top: 16px; font-size: 13px; color: var(--mute); }
+
+/* ---------------------------------------------------------------- THE APP */
+/* THE WINDOW (user 2026-11-02: "make the discord a window, not the full screen. give the window rounded curves like
+   the ingame window"): the game's web window -- a dark frame round the page, iPhone corners on the frame, the page's own
+   corners a fifth of them, a gold rim (the editor's kGoldDeep 0xd2a453) -- and a slim bar on top for the title. */
+#win { position: fixed; top: 28px; bottom: 28px; left: 28px; right: 28px; max-width: 1600px; margin: 0 auto; z-index: 1;
+       display: flex; flex-direction: column; background: #0b0d10; border: 2px solid #d2a453; border-radius: 48px;
+       padding: 0 18px 18px; box-shadow: 0 30px 90px rgba(0, 0, 0, 0.65); }
+#winbar { height: 50px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 14px; color: #ffd76a; }
+#winbar svg { width: 22px; height: 22px; }
+#winbar .px { font-size: 18px; flex: 1; }
+.pillbtn { border: 1.5px solid #d2a453; border-radius: 999px; background: none; color: #ffd76a; padding: 4px 14px;
+           font-size: 13px; font-weight: 600; text-decoration: none; }
+.pillbtn:hover { border-color: #ffd76a; background: rgba(255, 215, 106, 0.08); }
+#app { flex: 1; min-height: 0; display: grid; grid-template-columns: 72px 240px minmax(0, 1fr) 240px; background: var(--main);
+       border-radius: 10px; overflow: hidden; transform: translateZ(0);   /* (fixed drawers inside it sit in the window) */ }
+#app.nomembers { grid-template-columns: 72px 240px minmax(0, 1fr); }
+#app.nomembers #members { display: none; }
+#app.inhome { grid-template-columns: 72px 240px minmax(0, 1fr); }
+#app.inhome #members { display: none !important; }
+
+/* the rail of servers */
+#rail { background: var(--rail); display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 12px 0;
+        overflow-y: auto; scrollbar-width: none; }
+#rail::-webkit-scrollbar { display: none; }
+.sv { position: relative; width: 48px; height: 48px; flex: none; border: 0; border-radius: 14px; display: grid;
+      place-items: center; font-weight: 700; color: #fff; transition: border-radius 0.15s, background 0.15s; }
+.sv:hover, .sv.on { border-radius: 10px; }
+.sv::before { content: ''; position: absolute; left: -12px; width: 4px; height: 0; border-radius: 0 4px 4px 0;
+              background: var(--ink); transition: height 0.15s; }
+.sv.dot::before { height: 8px; }
+.sv:hover::before { height: 20px; }
+.sv.on::before { height: 40px; }
+.sv .badge { position: absolute; right: -4px; bottom: -4px; }
+.sv.home { background: linear-gradient(#3a2f12, #1d1709); }
+.sv.home svg { width: 26px; height: 26px; }
+.sv.add { background: var(--raise); color: var(--green); font-size: 26px; font-weight: 400; }
+.sv.add:hover { background: var(--green); color: #102414; }
+.railsep { width: 32px; height: 2px; background: var(--line); border-radius: 1px; flex: none; }
+.badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--red); color: #fff;
+         font-size: 11px; font-weight: 700; display: grid; place-items: center; border: 3px solid var(--rail);
+         box-sizing: content-box; }
+
+/* the side: channels or DMs */
+#side { background: var(--side); display: flex; flex-direction: column; min-height: 0; }
+.sidehead { height: 48px; flex: none; display: flex; align-items: center; padding: 0 12px 0 16px; font-weight: 700;
+            border-bottom: 1px solid var(--rail); gap: 8px; }
+.sidehead .title { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.iconbtn { border: 0; background: none; color: var(--dim); width: 28px; height: 28px; border-radius: 6px; display: grid;
+           place-items: center; flex: none; }
+.iconbtn:hover { background: var(--hover); color: var(--ink); }
+.iconbtn svg { width: 18px; height: 18px; }
+#chanlist { flex: 1; overflow-y: auto; padding: 10px 8px; }
+.group { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: var(--mute);
+         padding: 14px 8px 6px; display: flex; align-items: center; }
+.group span { flex: 1; }
+.ch { display: flex; align-items: center; gap: 6px; width: 100%; border: 0; background: none; text-align: left;
+      padding: 6px 8px; border-radius: 6px; color: var(--mute); margin: 1px 0; }
+.ch:hover { background: var(--hover); color: var(--dim); }
+.ch.on { background: var(--sel); color: var(--ink); }
+.ch.unread { color: var(--ink); font-weight: 600; }
+.ch .hash { font-size: 20px; line-height: 1; width: 20px; text-align: center; opacity: 0.7; display: grid; place-items: center; flex: none; }
+.ch .hash svg, #chathead .hash svg { width: 18px; height: 18px; }
+.emo { font-size: 16px; line-height: 1; flex: none; }
+.ch .bar { opacity: 0.45; margin: 0 1px; flex: none; }
+#chathead .emo { font-size: 18px; }
+.ch .nm { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ch .lock { opacity: 0.6; font-size: 12px; }
+.ch .badge { border-color: var(--side); }
+
+/* you, at the foot of the side */
+#mebar { flex: none; height: 56px; background: var(--rail); display: flex; align-items: center; gap: 8px; padding: 0 8px; }
+#mebar .who { flex: 1; min-width: 0; }
+#mebar .who b { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+#mebar .who small { color: var(--mute); font-size: 12px; }
+
+/* avatars: SQUARE, pixel letters -- voxels, not circles */
+.av { position: relative; width: 40px; height: 40px; border-radius: 6px; display: grid; place-items: center; flex: none;
+      font-weight: 800; font-size: 18px; color: #fff; text-transform: uppercase;
+      text-shadow: 0 1px 0 rgba(0, 0, 0, 0.35); user-select: none; }
+.av.s { width: 32px; height: 32px; font-size: 14px; border-radius: 5px; }
+.av .st { position: absolute; right: -3px; bottom: -3px; width: 12px; height: 12px; border-radius: 3px;
+          background: var(--mute); border: 3px solid var(--side); box-sizing: content-box; }
+.av .st.on { background: var(--green); }
+#mebar .av .st { border-color: var(--rail); }
+
+/* the conversation */
+#chat { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--main); }
+#chathead { height: 48px; flex: none; display: flex; align-items: center; gap: 8px; padding: 0 12px 0 16px;
+            border-bottom: 1px solid var(--rail); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.12); }
+#chathead .hash { font-size: 22px; color: var(--mute); }
+#chathead .nm { font-weight: 700; white-space: nowrap; }
+#chathead .topic { color: var(--mute); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+                   flex: 1; padding-left: 10px; margin-left: 4px; border-left: 1px solid var(--line); }
+#chathead .topic:empty { border: 0; }
+#menubtn { display: none; }
+#scroll { flex: 1; overflow-y: auto; padding: 16px 0 8px; overflow-anchor: none; }
+.welcome { padding: 16px 16px 20px; }
+.welcome .big { width: 64px; height: 64px; border-radius: 12px; background: var(--raise); display: grid; place-items: center;
+                font-size: 38px; color: var(--dim); margin-bottom: 10px; }
+.welcome h2 { margin: 0 0 4px; font-size: 26px; }
+.welcome p { margin: 0; color: var(--dim); }
+.older { display: block; margin: 0 auto 12px; border: 0; background: var(--raise); border-radius: 14px; padding: 5px 14px;
+         font-size: 13px; color: var(--dim); }
+.day { display: flex; align-items: center; gap: 8px; margin: 18px 16px 6px; color: var(--mute); font-size: 12px;
+       font-weight: 600; }
+.day::before, .day::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.msg { position: relative; display: flex; gap: 14px; padding: 2px 48px 2px 16px; margin-top: 14px; }
+.msg.cont { margin-top: 0; }
+.msg:hover { background: var(--hover); }
+.msg.ment { background: var(--mention); box-shadow: inset 2px 0 0 var(--gold); }
+.msg .gut { width: 40px; flex: none; }
+.msg.cont .gut .time { visibility: hidden; font-size: 10px; color: var(--mute); line-height: 22px; text-align: right;
+                       display: block; }
+.msg.cont:hover .gut .time { visibility: visible; }
+.msg .av { cursor: pointer; margin-top: 2px; }
+.msg .body { min-width: 0; flex: 1; }
+.msg .meta { display: flex; align-items: baseline; gap: 8px; }
+.msg .author { font-weight: 600; cursor: pointer; }
+.msg .author:hover { text-decoration: underline; }
+.msg .meta time { font-size: 12px; color: var(--mute); }
+.tag { font-size: 10px; font-weight: 700; padding: 1px 5px; border-radius: 3px; background: var(--gold); color: #241a02;
+       vertical-align: 2px; text-transform: uppercase; }
+.msg .text { white-space: pre-wrap; word-wrap: break-word; overflow-wrap: anywhere; color: var(--ink); }
+.msg .text .ed { font-size: 11px; color: var(--mute); }
+.msg .text code { background: var(--raise); padding: 1px 4px; border-radius: 4px; font: 13px Consolas, monospace; }
+.msg .text .at { color: var(--gold); background: var(--mention); padding: 0 2px; border-radius: 3px; font-weight: 600;
+                 cursor: pointer; }
+.msg .tools { position: absolute; right: 16px; top: -14px; display: none; background: var(--raise); border: 1px solid var(--line);
+              border-radius: 6px; padding: 2px; box-shadow: var(--shadow); }
+.msg:hover .tools { display: flex; }
+.msg .tools button { border: 0; background: none; color: var(--dim); padding: 4px 8px; border-radius: 4px; font-size: 13px; }
+.msg .tools button:hover { background: var(--hover); color: var(--ink); }
+.msg .tools button.danger:hover { color: var(--red); }
+.msg textarea { width: 100%; margin-top: 4px; }
+.msg .edithint { font-size: 12px; color: var(--mute); }
+
+#composer { flex: none; padding: 0 16px 20px; }
+#composer .box { display: flex; align-items: flex-end; gap: 8px; background: var(--field); border-radius: 8px; padding: 4px 6px 4px 14px; }
+#composer textarea { flex: 1; border: 0; background: none; resize: none; outline: none; padding: 9px 0; max-height: 40vh;
+                     line-height: 1.4; }
+#composer .send { border: 0; background: none; color: var(--mute); width: 36px; height: 36px; border-radius: 6px; display: grid;
+                  place-items: center; }
+#composer .send:hover { color: var(--gold); }
+#composer .note { font-size: 12px; color: var(--mute); padding: 4px 2px 0; min-height: 18px; }
+#composer .note.err { color: var(--red); margin: 0; }
+#composer.locked .box { opacity: 0.5; pointer-events: none; }
+
+/* the stage (#live): the video at 16:9, never taller than half the screen, the chat under it */
+#stage { position: relative; flex: none; background: #000; aspect-ratio: 16 / 9; max-height: 52vh; width: 100%;
+         display: grid; place-items: center; overflow: hidden; }
+#stage video { width: 100%; height: 100%; object-fit: contain; background: #000; }
+#stageoff { position: absolute; inset: 0; display: grid; place-items: center; text-align: center; color: #a3adbb; padding: 16px;
+            background: radial-gradient(circle at 50% 40%, #2a2416 0%, #000 70%); }
+#stageoff .px { color: #ffd76a; font-size: 22px; margin-bottom: 6px; }
+#stage.on #stageoff { display: none; }
+#stagebar { position: absolute; left: 0; right: 0; bottom: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px;
+            background: linear-gradient(transparent, rgba(0, 0, 0, 0.7)); color: #fff; opacity: 0; transition: opacity 0.2s; }
+#stage.on:hover #stagebar, #stage.on.muted #stagebar { opacity: 1; }
+#stagebar .iconbtn { color: #fff; }
+#stagebar .iconbtn:hover { background: rgba(255, 255, 255, 0.15); }
+#watching { font-size: 13px; }
+.livepill { font-size: 11px; font-weight: 800; letter-spacing: 0.05em; color: #fff; background: #e5322d; border-radius: 4px;
+            padding: 1px 6px; }
+.ch .livepill { margin-left: auto; }
+.sv .livepill { position: absolute; bottom: -6px; left: 50%; transform: translateX(-50%); font-size: 9px; padding: 0 4px;
+                border: 2px solid var(--rail); }
+#stage .tapsound { position: absolute; top: 12px; left: 12px; border: 0; border-radius: 6px; padding: 6px 10px; font-size: 13px;
+                   font-weight: 600; background: rgba(0, 0, 0, 0.6); color: #fff; }
+
+/* who is here */
+#members { background: var(--side); overflow-y: auto; padding: 8px; }
+.mem { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; text-align: left;
+       padding: 6px 8px; border-radius: 6px; }
+.mem:hover { background: var(--hover); }
+.mem.off { opacity: 0.45; }
+.mem .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.mem .about { display: block; font-size: 12px; color: var(--mute); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mem .av .st { border-color: var(--side); }
+
+/* empty home */
+.empty { flex: 1; display: grid; place-items: center; padding: 24px; text-align: center; color: var(--dim); }
+.empty .px { font-size: 22px; color: var(--gold); margin-bottom: 8px; }
+
+/* ---------------------------------------------------------------- MODALS, CARDS */
+#veil { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); display: grid; place-items: center; padding: 16px; z-index: 20; }
+.modal { width: 100%; max-width: 440px; background: var(--side); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; }
+.modal .mb { padding: 22px 20px 12px; }
+.modal h3 { margin: 0 0 6px; font-size: 20px; text-align: center; }
+.modal .sub { margin: 0 0 8px; color: var(--dim); text-align: center; font-size: 14px; }
+.modal .mf { display: flex; justify-content: flex-end; gap: 8px; padding: 14px 20px; background: var(--rail); }
+.btn { border: 0; border-radius: 6px; padding: 9px 16px; font-weight: 600; background: var(--sel); }
+.btn:hover { filter: brightness(1.12); }
+.btn.gold { color: #241a02; background: linear-gradient(#ffe9a6, var(--gold) 45%, var(--gold-deep)); }
+.btn.red { background: var(--red); color: #fff; }
+.btn.link { background: none; color: var(--dim); }
+.choice { display: flex; align-items: center; gap: 12px; width: 100%; border: 1px solid var(--line); background: var(--raise);
+          border-radius: 8px; padding: 14px; margin-top: 10px; text-align: left; }
+.choice:hover { background: var(--hover); }
+.choice b { display: block; }
+.choice small { color: var(--mute); }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatch { width: 32px; height: 32px; border-radius: 6px; border: 2px solid transparent; }
+.swatch.on { border-color: var(--ink); }
+.copyrow { display: flex; gap: 8px; }
+.copyrow input { flex: 1; }
+.menu { position: fixed; z-index: 30; min-width: 200px; background: var(--rail); border-radius: 8px; padding: 6px;
+        box-shadow: var(--shadow); }
+.menu button { display: block; width: 100%; border: 0; background: none; text-align: left; padding: 8px 10px; border-radius: 4px;
+               color: var(--dim); font-size: 14px; }
+.menu button:hover { background: var(--gold-deep); color: #fff; }
+.menu button.danger { color: var(--red); }
+.menu button.danger:hover { background: var(--red); color: #fff; }
+.pop { position: fixed; z-index: 30; width: 280px; background: var(--rail); border-radius: 10px; box-shadow: var(--shadow); overflow: hidden; }
+.pop .banner { height: 56px; }
+.pop .pb { padding: 0 14px 14px; }
+.pop .av { width: 72px; height: 72px; font-size: 30px; margin-top: -36px; border: 5px solid var(--rail); box-sizing: content-box; border-radius: 12px; }
+.pop h4 { margin: 8px 0 2px; font-size: 18px; }
+.pop .about { color: var(--dim); font-size: 13px; margin: 8px 0 12px; white-space: pre-wrap; }
+.pop .since { color: var(--mute); font-size: 12px; }
+#toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--rail); border: 1px solid var(--line);
+         padding: 10px 16px; border-radius: 8px; box-shadow: var(--shadow); z-index: 40; font-size: 14px; }
+
+/* ---------------------------------------------------------------- NARROW SCREENS */
+@media (max-width: 1100px) {
+  #app, #app.nomembers { grid-template-columns: 72px 240px minmax(0, 1fr); }
+  #members { display: none; position: fixed; right: 0; top: 48px; bottom: 0; width: 260px; z-index: 15; box-shadow: var(--shadow); }
+  #app.showmembers #members { display: block; }
+}
+@media (max-width: 760px) {
+  /* a phone has no room for a frame: the window is the screen */
+  #win { inset: 0; border: 0; border-radius: 0; padding: 0; }
+  #winbar { display: none; }
+  #app { border-radius: 0; }
+  #app, #app.nomembers { grid-template-columns: minmax(0, 1fr); }
+  #app.inhome { grid-template-columns: minmax(0, 1fr); }
+  #rail, #side { position: fixed; top: 0; bottom: 0; z-index: 16; transform: translateX(-340px); transition: transform 0.2s; }
+  #rail { left: 0; width: 72px; }
+  #side { left: 72px; width: min(260px, calc(100vw - 72px)); }
+  #app.drawer #rail, #app.drawer #side { transform: none; }
+  #app.drawer::after { content: ''; position: fixed; inset: 0; background: rgba(0, 0, 0, 0.5); z-index: 14; }
+  #menubtn { display: grid; }
+  #chathead { padding-left: 8px; }
+  .msg { padding-right: 16px; }
+  #composer { padding: 0 8px 12px; }
+  .msg .tools { right: 8px; }
+}
+/* no hover on a touch screen: a tap on a line shows its edit / delete */
+@media (hover: none) { .msg.tap .tools { display: flex; } }
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* ---------------------------------------------------------------- THE GAME'S HAND
+   (user 2026-11-02: "give the social network the pixel text the game has")
+   Every word in the game is px3 through ImGui (engine ui/app_hud.cpp): two or three screen pixels a cell, never a
+   blur; capitals drawn as lowercase; no bold, because a synthesised bold smears the squares. The same rules here.
+   THE SIZE IS NOT THE GAME'S NUMBER: ImGui sizes a face by its line (ascent - descent = 1280 units) and CSS by its em
+   (640), so the game's 20 is 10px here, and a cell is a FIFTH of the CSS size -- 10px = 2 px a cell (the game at
+   1080p), 15px = 3 (the game above 1200 lines), 25px = 5. --s / --t / --T are re-picked by the script below so a
+   cell stays whole DEVICE pixels on a 125 % or 150 % screen. */
+:root { --s: 10px; --t: 10px; --T: 20px; }   /* (the script's answer at 100 %: 75 % of 10/15/25, whole cells) */
+body, button, input, textarea, code, .msg .text code {
+  font-family: 'px3', Consolas, monospace; font-size: var(--t); line-height: 1.5; letter-spacing: 0;
+  font-synthesis: none; -webkit-font-smoothing: none; font-smooth: never;
+}
+* { font-weight: 400 !important; text-transform: lowercase !important; }
+input[type="password"] { text-transform: none !important; }
+/* body size: what is read */
+.px, .err, .card p.sub, #winbar .px, .emo, #chathead .emo, #mebar .who b, .av, .av.s, .ch .hash, #chathead .hash, .welcome p,
+.msg .tools button, #watching, #stage .tapsound, .modal .sub, .pop .about, #toast { font-size: var(--t); }
+/* small print, the game's 1080p size: labels, times, hints, pills, badges */
+label.f, .hint, .back, #winbar a, .group, .ch .lock, #mebar .who small, #chathead .topic, .day, .msg .meta time,
+.msg.cont .gut .time, .tag, .msg .text .ed, .msg .edithint, #composer .note, .livepill, .sv .livepill, .mem .about,
+.pop .since, .badge, .older { font-size: var(--s); }
+.card h1, .welcome h2, .modal h3, .pop h4, #stageoff .px, .empty .px, .sv.add, .pop .av, .welcome .big { font-size: var(--T); }
+.livepill, .group, label.f { letter-spacing: 0 !important; }
+.msg.cont .gut .time { line-height: 22px; }
+
+/* ---------------------------------------------------------------- EVERY PERSON A PILL
+   (user 2026-11-02: "I want you to make each person section there own pill bar") -- the members down the right, your
+   conversations, and you at the foot of the side: each its own capsule with the game's gold pill rim (the editor's
+   kGoldDeep 0xd2a453, 0xffd76a under the cursor), the avatar rounded into its left end. */
+.mem, .ch[data-dm], #mebar .me {
+  border: 1.5px solid rgba(210, 164, 83, 0.55); border-radius: 999px; background: var(--raise);
+  padding: 4px 14px 4px 4px; gap: 10px; transition: border-color 0.15s, background 0.15s;
+}
+.mem { margin: 0 0 6px; }
+.ch[data-dm] { margin: 0 0 6px; color: var(--dim); }
+.ch { border-radius: 999px; padding-left: 12px; }   /* a channel row's highlight a pill too ("make this a pill shape") */
+.mem:hover, .ch[data-dm]:hover { border-color: #ffd76a; background: var(--hover); }
+.ch[data-dm].on { border-color: #ffd76a; background: var(--sel); color: var(--ink); }
+.mem.off { opacity: 0.5; }
+.mem .av, .ch[data-dm] .av, #mebar .me .av { border-radius: 999px; }
+.mem .av .st, .ch[data-dm] .av .st, #mebar .me .av .st { border-radius: 999px; border-color: var(--raise); }
+.ch[data-dm] .badge { margin-left: auto; border-color: var(--raise); }
+/* you: the bar keeps its strip, the pill sits in it */
+#mebar { padding: 0 8px; }
+#mebar .me { flex: 1; min-width: 0; display: flex; align-items: center; cursor: pointer; padding-right: 6px; }
+#mebar .me:hover { border-color: #ffd76a; }
+
+/* THE MESSAGE BOX A PILL TOO (user 2026-11-02: "make the message section also a pill shape"): the same gold rim; it
+   stays a capsule as it grows to several lines (the radius is the one-line box's half height, not 999px, so a tall box
+   keeps round ends instead of becoming an oval) */
+#composer .box { border: 1.5px solid rgba(210, 164, 83, 0.55); border-radius: 24px; background: var(--raise);
+                 padding: 4px 6px 4px 20px; transition: border-color 0.15s; }
+#composer .box:focus-within { border-color: #ffd76a; }
+#composer .send { border-radius: 999px; }
+#composer .note { padding-left: 20px; }
+
+/* EVERY MESSAGE A PILL (user 2026-11-02: "I meant the messages in the main section too as pill shapes" + "put the
+   players icon also inside the pill"): the whole line is one capsule hugging its text -- the round avatar in its left
+   end, then the name and time, then what was said. A follow-up line from the same person is its own smaller pill,
+   set in so its text starts under the first one's. Same gold rim as every pill; brighter under the cursor; gold-tinted
+   when it @mentions you. 26px, not 999px: a long message stays a rounded bar, never an oval.
+   ("text is clipping eachother": the name/time row and the line under it now each get a full px3 line, and inline
+   `code` no longer has the vertical padding that painted its dark box over the row above.) */
+.msg { width: fit-content; max-width: calc(100% - 32px); margin: 12px 0 0 16px; padding: 6px 20px 6px 6px; gap: 12px;
+       background: var(--raise); border: 1.5px solid rgba(210, 164, 83, 0.35); border-radius: 26px;
+       transition: border-color 0.15s; align-items: flex-start; }
+.msg:hover { background: var(--raise); border-color: #ffd76a; }
+.msg.ment, .msg.ment:hover { background: var(--mention); box-shadow: none; border-color: rgba(255, 215, 106, 0.85); }
+.msg .gut { width: 40px; }
+.msg .av { border-radius: 999px; margin-top: 0; }
+.msg .body { flex: 0 1 auto; min-width: 0; padding-top: 1px; }
+/* a follow-up: no avatar slot, its text lined up under the first pill's (16 + 6 + 40 + 12 = 74px in) */
+.msg.cont { margin: 5px 0 0 16px; max-width: calc(100% - 32px); padding: 6px 20px 6px 18px; }   /* (left, under the first: "bring back the second message to the left") */
+.msg.cont .gut { display: none; }
+/* the clipping: whole lines for the row and the text, and code with no vertical padding */
+.msg .meta { line-height: 1.6; margin-bottom: 2px; }
+.msg .text { line-height: 1.6; }
+.msg .text code { padding: 0 4px; line-height: inherit; }
+.msg .tools { right: 10px; top: -16px; }
+.msg:has(textarea) { width: calc(100% - 32px); }
+.msg.cont:has(textarea) { width: calc(100% - 32px); }
+.msg:has(textarea) .body { flex: 1; }
+
+/* NO BACKGROUND (user 2026-11-02: "remove the entire discord background"): every panel -- the window's fill, the
+   server rail, the channels, the chat, the members, the strips under them and the lines between -- is see-through, so
+   the pills, the channels and the words float over the dimmed picture inside the gold rim. What stays filled is what
+   must be read over anything: the pills, the menus and dialogs, the video. A phone's slide-in drawers keep a fill
+   (they cover the chat). The light theme brightens the backdrop instead of darkening it, or its dark ink would sink. */
+#win, #app, #rail, #side, #chat, #members, #mebar, #composer { background: transparent; }
+#win { box-shadow: none; }
+.sidehead, #chathead { border-bottom-color: transparent; box-shadow: none; }
+.sv.home, .sv.add { background: rgba(255, 255, 255, 0.06); }
+.av .st, #mebar .av .st, .mem .av .st { border-color: transparent; }
+.badge { border-color: transparent; }
+/* ...but the window is tinted GLASS, not nothing: on the cover's light grey white words would vanish. Dark enough to
+   read on, light enough that the apple turns plainly behind it; no blur, so the apple stays sharp. Light theme: light
+   glass, for its dark ink. */
+/* (REMOVED -- user 2026-11-02: "remove the background again": the window is see-through over the apple, no glass) */
+#win { border-color: transparent; }   /* ("remove the gold outline": the window's rim; the pills keep theirs) */
+/* (user 2026-11-02: "remove the voxelbit social from the top left and rmeove the other voxelbit text on the left"):
+   no title bar, and no server-name head over the channels (the DMs keep theirs, with its +) */
+#winbar { display: none; }
+#win { padding-top: 18px; }
+#side:not(.dms) .sidehead { display: none; }
+#chanlist { padding-top: 4px; }
+/* the channel list in the middle of its column, not hung from the top (user 2026-11-02: "bring the channel section to
+   be in the middle more"); auto margins, not justify-content, so a list taller than the column still scrolls from its top */
+#chanlist { display: flex; flex-direction: column; }
+#chanlist > :first-child { margin-top: auto; }
+#chanlist > :last-child { margin-bottom: auto; }
+/* (user 2026-11-02: "remove the slider rows") -- no scrollbars anywhere; the wheel and a finger still scroll */
+* { scrollbar-width: none; }
+*::-webkit-scrollbar { display: none; }
+/* ONE BOTTOM LINE (user 2026-11-02: "make everything align with the message bar"): the message bar, your own pill
+   and the end of the members list all stop on the same line, 12px over the window's foot, and the bar and your pill
+   are the same height. A note under the bar (an error, "slow down") no longer holds a strip open: it shows just over
+   the bar when there is one. */
+#composer { position: relative; padding: 0 16px 12px; }
+#composer .note { position: absolute; left: 36px; bottom: calc(100% + 2px); min-height: 0; padding: 0; }
+#composer .box { min-height: 46px; box-sizing: border-box; }
+#mebar { height: auto; padding: 0 8px 12px; align-items: flex-end; }
+#mebar .me { height: 46px; box-sizing: border-box; }
+#members { padding-bottom: 0; margin-bottom: 12px; }   /* (the list itself stops on the line, not just its end) */
+/* EVERY ICON A CIRCLE (user 2026-11-02: "make the icons a circle", a picture of a channel's big welcome icon): the
+   channel's welcome icon, the rail's phone and servers, every avatar and its online dot, the colour swatches */
+.welcome .big, .sv, .sv:hover, .sv.on, .av, .av.s, .pop .av, .av .st, .swatch, .iconbtn, #composer .send { border-radius: 50%; }
+.welcome .big { font-size: calc(var(--T) * 2); line-height: 1; }   /* (the icon in it twice the size: "make the icons 2x as big") */
+/* EVERYTHING LIFTS UNDER THE MOUSE (user 2026-11-02: "I want you to make everything hover when the mouse hovers over
+   it"): voxelbit.net's own hover -- the gold icon's 3px rise and the deeper shadow under it (.buyicon:hover) -- on every
+   pill, channel, icon and button. Only the rise and the shadow: each keeps its own hover colour. */
+.msg, .mem, .ch, .sv, #mebar .me, #composer .box, .iconbtn, .btn, .choice, .swatch, .welcome .big, .older, #composer .send,
+.tabs button, .menu button {
+  transition: transform 0.16s ease, box-shadow 0.16s ease, border-color 0.15s, background 0.15s, color 0.15s;
+}
+.msg:hover, .mem:hover, .ch:hover, .sv:hover, #mebar .me:hover, #composer .box:hover, .iconbtn:hover, .btn:hover,
+.choice:hover, .swatch:hover, .welcome .big:hover, .older:hover, #composer .send:hover, .tabs button:hover {
+  transform: translateY(-3px);
+  box-shadow: 0 4px 3px rgba(0, 0, 0, 0.4);
+}
+.menu button:hover { transform: translateX(2px); }   /* (in a list the rise reads as a nudge along it) */
+/* BUTTONS ARE PILLS (user 2026-11-02, the profile card's gold "message": "make the message a pill form") -- every
+   button of that kind: message, save, cancel, delete, make it, join, the log-in one, copy */
+.btn, .go, .tapsound, .older { border-radius: 999px; }
+.btn { padding-left: 20px; padding-right: 20px; }
+/* the edit / delete bar over a message, a pill with pills in it (user 2026-11-02: "actually keep it. and make it pill
+   shaped") -- kept: your own lines are yours to take back, and an admin's to clear */
+.msg .tools { border-radius: 999px; padding: 3px; gap: 2px; border-color: rgba(210, 164, 83, 0.55); }
+.msg .tools button { border-radius: 999px; padding: 4px 12px; }
+/* the channel's pill, 25 % see-through like the messages (user 2026-11-02: "make the channel pill transparent too 25%")
+   -- the open channel's fill and the one under the mouse, rounded into pills */
+.ch:not([data-dm]) { border-radius: 999px; padding-left: 12px; padding-right: 12px; width: fit-content; max-width: 100%; }
+.ch:not([data-dm]) .nm { flex: 0 1 auto; }   /* (the pill hugs its name: "even with the left side") */
+/* A GREY GRADIENT ON EVERY PILL, top to bottom (user 2026-11-02: "put a gradient on all the pills from top to bottom. a
+   grey gradient") -- lighter at the top, darker at the foot, like a lit bar. The see-through ones (messages, the
+   channel's) keep their 25 %; an @mention keeps its gold over the grey; the gold and red buttons keep their colours. */
+:root { --pill-top: #5a616c; --pill-bot: #15181d; }
+/* THE RED PIXEL BANDS -- the x's alone: four hard steps top to bottom on its glyph's four cell rows (px3 sets the
+   glyph half a cell down its em: rows 10-30-50-70-90 %). (--pill-fill / -75 are unused since the pills went back to
+   smooth: "you made all of them red. no. they were supposed to be different colors".) */
+:root {
+  --band1: #ff8f86; --band2: #f25a4f; --band3: #c92e25; --band4: #8a1410;
+  --x-fill: linear-gradient(to bottom, var(--band1) 0 30%, var(--band2) 30% 50%, var(--band3) 50% 70%, var(--band4) 70% 100%);
+  --pill-fill: linear-gradient(to bottom, var(--band1) 0 25%, var(--band2) 25% 50%, var(--band3) 50% 75%, var(--band4) 75% 100%);
+  --pill-fill-75: linear-gradient(to bottom,
+      color-mix(in srgb, var(--band1) 75%, transparent) 0 25%, color-mix(in srgb, var(--band2) 75%, transparent) 25% 50%,
+      color-mix(in srgb, var(--band3) 75%, transparent) 50% 75%, color-mix(in srgb, var(--band4) 75%, transparent) 75% 100%);
+}   /* (stronger: "the messages dont have the gradients") */
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --pill-top: #fbfbfc; --pill-bot: #d9dce2; } }
+:root[data-theme="light"] { --pill-top: #fbfbfc; --pill-bot: #d9dce2; }
+.mem, .mem:hover, .ch[data-dm], .ch[data-dm]:hover, .ch[data-dm].on, #mebar .me, #composer .box, .msg .tools,
+.btn:not(.gold):not(.red):not(.link), .tapsound, .older {
+  background: linear-gradient(to bottom, var(--pill-top), var(--pill-bot));
+}
+.msg, .msg:hover, .ch:not([data-dm]):hover, .ch:not([data-dm]).on {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--pill-top) 75%, transparent),
+                                         color-mix(in srgb, var(--pill-bot) 75%, transparent));
+}
+.msg.ment, .msg.ment:hover {
+  background: linear-gradient(to bottom, rgba(255, 215, 106, 0.28), rgba(255, 215, 106, 0.12)),
+              linear-gradient(to bottom, color-mix(in srgb, var(--pill-top) 75%, transparent),
+                                         color-mix(in srgb, var(--pill-bot) 75%, transparent));
+}
+/* (the fill: the grey gradient below, at the same 75 %) */
+/* (the fill: the grey gradient below, at the same 75 %) */
+.welcome .big { background: none; }   /* (no disc behind it: "just remove the background behind the icons") */
+/* a channel's name beside its icon, not under it ("put public to the right of the icon"); a DM's welcome keeps its stack */
+.welcome.row { display: flex; align-items: center; gap: 12px; }
+.welcome.row .big { margin-bottom: 0; }
+.welcome.row h2 { margin: 0; }
+/* the chat's pills 25 % see-through (user 2026-11-02: "make the chat messgaes 25% transparent") -- the fill only; the
+   words, the avatar and the rim stay solid */
+/* (the fill: the grey gradient below, at the same 75 %) */
+/* the head is the channel's name alone (user 2026-11-02: "next to public remove the line and anything voxelbit text"):
+   the topic and its divider are hidden; the empty slot still pushes the members button to the right */
+#chathead .topic { visibility: hidden; border-left: 0; }
+@media (max-width: 760px) { #rail, #side { background: var(--side); } }
+@media (max-width: 1100px) { #members { background: var(--side); } }
+
+/* NO GOLD OUTLINES (user 2026-11-02: "remove the gold outlines on everything") -- every pill's rim, its brighter
+   hover/focus rim, the tools bar's, a text field's focus ring: gone (kept 1.5px clear, so nothing shifts). The gold
+   and red BUTTONS keep their fills. */
+.msg, .msg:hover, .msg.ment, .msg.ment:hover, .mem, .mem:hover, .ch[data-dm], .ch[data-dm]:hover, .ch[data-dm].on,
+#mebar .me, #mebar .me:hover, #composer .box, #composer .box:focus-within, .msg .tools, input.t:focus, textarea.t:focus {
+  border-color: transparent !important;
+}
+
+/* THE BIG X (user 2026-11-02: "give me a big pixel text x on the top left screen that closes the ui and just shows the
+   landing page"): px3, in the screen's corner over the window; it leaves for voxelbit.net's own landing page (the
+   same spinning apple, without the chat). Lifts like everything else. */
+/* IN THE WINDOW, OVER THE CHANNELS' ICONS (user 2026-11-02: "align the x with this", the # column): its middle on
+   the kind-icon column -- the window's padding 18 + the rail 72 + the list's 8 + a channel pill's 12 + half the 20px
+   icon = 120px in -- so it lines up at any screen width (the window is centred on a wide one) */
+#closex { position: absolute; top: 14px; left: 120px; transform: translateX(-50%); z-index: 50; display: block; line-height: 0;
+          transition: transform 0.16s ease, filter 0.16s ease; filter: drop-shadow(0 1px 0 rgba(255, 255, 255, 0.35)); }
+#closex svg { display: block; width: 40px; height: 40px; shape-rendering: crispEdges; }   /* (the size the typed x had) */
+#closex:hover { transform: translate(-50%, -3px); filter: drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4)); }
+/* A RED PIXEL GRADIENT (user 2026-11-02: "and make the x red gradient" + "but make it a pixel gradient"), DRAWN, NOT
+   TYPED ("the x is cutoff": the px3 glyph's foot ran past its line box and background-clip:text cut it, and the bands
+   never sat on its rows at every zoom): px3's own x, cell for cell -- corners, a 2x2 middle, corners -- on a 4x4 grid,
+   one red a row, light at the top to deep at the foot. */
+@media (max-width: 760px) { #closex { display: none; } }   /* (a phone's own back is there; the corner is the menu) */
+
+/* BLAKE'S PILLS ARE RED (user 2026-11-02: "make the blake bill a red pill gradient. make the icon the name white") --
+   the admin's pills, wherever they are (members, messages, DMs, the admin's own): a red gradient, top to bottom like
+   the grey ones (messages at the same 75 %); the avatar circle and the name white, the avatar's letter red on it. */
+
+/* EACH PERSON'S PILL IN THEIR OWN COLOUR (user 2026-11-02: "recolor all the other pills to match the icon color" --
+   each pill its own avatar's colour, "supposed to be different colors" -- with the smooth gradient, lighter at the top,
+   darker at the foot). --c is set per pill from the person's colour (the admin's red). Messages keep their 75 %. On a
+   pill of your own colour a name in it would vanish: names white, the avatar ringed. */
+/* (user 2026-11-02: "turn it back to light grey on everyone" -- the per-person colours are OFF: every pill the grey
+   gradient again, names in their colours; only the admin's keeps its red, as asked before) */
+.tinted.admin, .tinted.admin:hover {
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--c) 72%, white), color-mix(in srgb, var(--c) 62%, black)) !important;
+}
+.msg.tinted.admin, .msg.tinted.admin:hover {
+  background: linear-gradient(to bottom, color-mix(in srgb, color-mix(in srgb, var(--c) 72%, white) 75%, transparent),
+                                         color-mix(in srgb, color-mix(in srgb, var(--c) 62%, black) 75%, transparent)) !important;
+}
+.msg.ment.tinted.admin, .msg.ment.tinted.admin:hover {
+  background: linear-gradient(to bottom, rgba(255, 215, 106, 0.3), rgba(255, 215, 106, 0.12)),
+              linear-gradient(to bottom, color-mix(in srgb, color-mix(in srgb, var(--c) 72%, white) 75%, transparent),
+                                         color-mix(in srgb, color-mix(in srgb, var(--c) 62%, black) 75%, transparent)) !important;
+}
+.tinted.admin .author, .tinted.admin .nm, .tinted.admin .who b { color: #fff !important; }
+.tinted.admin .av { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.6); }
+/* names: a dark edge under them; the small grey print a light tint */
+.msg .author, .mem .nm, .ch[data-dm] .nm, #mebar .who b { text-shadow: 0 1px 0 rgba(0, 0, 0, 0.75), 0 0 2px rgba(0, 0, 0, 0.6); }
+.msg .meta time, .mem .about, #mebar .who small, .msg .text .ed, #composer textarea::placeholder { color: rgba(255, 255, 255, 0.78); }
+.mem.off { opacity: 0.7; }
+
+.admin .av { background: #fff !important; color: #c0392b; text-shadow: none; }
+.admin .nm, .admin .author, .admin .who b, .ch[data-dm].admin .nm { color: #fff !important; }
+.admin .who small, .msg.admin .meta time, .mem.admin .about { color: rgba(255, 255, 255, 0.75); }
+
+/* THE CROSS CURSOR (user 2026-11-02: "have the cursor also be a cross dont forget") -- voxelbit.net's own, which is
+   v1's: four bars, two on each centre line, so at rest a crosshair; over something clickable they slide to the edges
+   and it is a square. Drawn in the page (a native cursor cannot tween); mix-blend-mode: difference keeps it visible
+   over the gold, the dark and the light theme alike. Only with a real pointer (the script) -- a phone keeps its own. */
+#curs { position: fixed; left: 0; top: 0; width: 16px; height: 16px; margin: -8px 0 0 -8px; mix-blend-mode: difference;
+        pointer-events: none; z-index: 9999; display: none; }
+body.freecur #curs { display: block; }
+body.freecur, body.freecur * { cursor: none !important; }
+#curs i { position: absolute; background: #fff; transition: transform 0.19s cubic-bezier(0.4, 0, 0.2, 1); }
+#curs .h { left: 0; right: 0; height: 2px; top: 7px; }
+#curs .v { top: 0; bottom: 0; width: 2px; left: 7px; }
+#curs.sq .h1 { transform: translateY(-7px); }
+#curs.sq .h2 { transform: translateY(7px); }
+#curs.sq .v1 { transform: translateX(-7px); }
+#curs.sq .v2 { transform: translateX(7px); }
+</style>
+<!-- hls.js: the live stream to the viewer by low-latency HLS (the voice channel's stage) -->
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+<script>
+/* A CELL IN WHOLE DEVICE PIXELS: each size rounded to a multiple of 5 device px (one cell = size / 5), as px3Px()
+   rounds the game's to whole tens. Re-picked when the zoom changes the ratio.
+   25 % SMALLER (user 2026-11-02: "shrinks the text across the board by 25%"): each size is 0.75 of what it was, then
+   the NEAREST whole cell (not the next one up) -- on the user's 175 % screen 15 -> 11.4 css px, 10 -> 8.6, 25 -> 20. */
+(function () {
+  var TEXT = 0.75;
+  function pick() {
+    var r = window.devicePixelRatio || 1, s = document.documentElement.style;
+    function px(css) { return (Math.max(1, Math.round(css * TEXT * r / 5)) * 5 / r) + 'px'; }
+    s.setProperty('--s', px(10));
+    s.setProperty('--t', px(15));
+    s.setProperty('--T', px(25));
+  }
+  pick();
+  addEventListener('resize', pick);
+})();
+</script>
+</head>
+<body>
+<div class="cover" aria-hidden="true">
+  <video poster="../home.png?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture>
+    <source src="../landing.webm?v=1" type="video/webm">
+    <source src="../landing.mp4?v=2" type="video/mp4">
+  </video>
+</div>
+<div id="curs"><i class="h h1"></i><i class="h h2"></i><i class="v v1"></i><i class="v v2"></i></div>
+
+<!-- ============================================================ SIGN IN -->
+<div id="auth" class="hidden">
+  <form class="card" id="authform" autocomplete="on">
+    <h1 class="px">voxelbit social</h1>
+    <p class="sub">talk with the people you play with</p>
+    <div class="tabs" role="tablist">
+      <button type="button" id="tab-in" class="on" role="tab">Log in</button>
+      <button type="button" id="tab-up" role="tab">Sign up</button>
+    </div>
+    <label class="f" for="a-name">Name</label>
+    <input class="t" id="a-name" name="username" autocomplete="username" maxlength="12" required
+           autocapitalize="none" spellcheck="false">
+    <div class="hint" id="namehint">2 to 12 letters, numbers, - or . (your name in the game, too)</div>
+    <label class="f" for="a-pass">Password</label>
+    <input class="t" id="a-pass" name="password" type="password" autocomplete="current-password" required>
+    <div class="err" id="a-err"></div>
+    <button class="go" id="a-go" type="submit">Log in</button>
+    <a class="back" href="#" id="a-back">← back to the chat</a>
+  </form>
+</div>
+
+<!-- ============================================================ THE APP -->
+<div id="win" class="hidden">
+<a id="closex" href="../" title="close -- back to voxelbit.net" aria-label="close"><svg viewBox="0 0 4 4" aria-hidden="true"><rect x="0" y="0" width="1" height="1" fill="#ff8f86"/><rect x="3" y="0" width="1" height="1" fill="#ff8f86"/><rect x="1" y="1" width="2" height="1" fill="#f25a4f"/><rect x="1" y="2" width="2" height="1" fill="#c92e25"/><rect x="0" y="3" width="1" height="1" fill="#8a1410"/><rect x="3" y="3" width="1" height="1" fill="#8a1410"/></svg></a>
+<div id="winbar"><span id="winicon"></span><span class="px">voxelbit social</span></div>
+<div id="app">
+  <nav id="rail" aria-label="servers"></nav>
+
+  <aside id="side">
+    <div class="sidehead"><span class="title" id="sidetitle"></span><span id="sideact"></span></div>
+    <div id="chanlist"></div>
+    <div id="mebar"></div>
+  </aside>
+
+  <main id="chat">
+    <header id="chathead"></header>
+    <!-- THE STAGE: #live's stream over its chat (WHEP from MediaMTX on the relay VPS) -->
+    <div id="stage" class="hidden">
+      <video id="vid" playsinline autoplay muted></video>
+      <div id="stageoff"><div><div class="px">voxelbit is offline</div><div>The stream shows up here the moment it starts.</div></div></div>
+      <div id="stagebar">
+        <span class="livepill">LIVE</span><span id="watching"></span>
+        <span style="flex:1"></span>
+        <button class="iconbtn" id="unmute" title="sound" aria-label="sound"></button>
+        <button class="iconbtn" id="full" title="full screen" aria-label="full screen"></button>
+      </div>
+    </div>
+    <div id="scroll"></div>
+    <div id="composer">
+      <div class="box">
+        <textarea id="input" rows="1" maxlength="2000" aria-label="message"></textarea>
+        <button class="send" id="sendbtn" title="send" aria-label="send">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M4 11h14v2H4zM14 7h2v2h-2zM16 9h2v2h-2zM18 11h2v2h-2zM16 13h2v2h-2zM14 15h2v2h-2z"/></svg>
+        </button>
+      </div>
+      <div class="note" id="note"></div>
+    </div>
+  </main>
+
+  <aside id="members" aria-label="members"></aside>
+</div>
+</div>
+
+<div id="veil" class="hidden"></div>
+<div id="toast" class="hidden"></div>
+
+<script>
+'use strict';
+// ------------------------------------------------------------------------------------------------ helpers
+const $ = (s, el = document) => el.querySelector(s);
+const COLORS = ['#c0392b', '#d35400', '#ff8c1a', '#27ae60', '#16a085', '#2980b9', '#8e44ad', '#7f8c8d'];
+const PHONE = '<svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#g)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg>';
+const ICON = {
+  gear: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M10 2h4v3h-4zM10 19h4v3h-4zM2 10h3v4H2zM19 10h3v4h-3zM9 7h6v2H9zM7 9h2v6H7zM15 9h2v6h-2zM9 15h6v2H9zM11 11h2v2h-2z"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M11 4h2v16h-2zM4 11h16v2H4z"/></svg>',
+  down: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 8h2v2H6zM8 10h2v2H8zM10 12h2v2h-2zM12 12h2v2h-2zM14 10h2v2h-2zM16 8h2v2h-2z"/></svg>',
+  people: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M7 4h4v2H7zM5 6h2v4H5zM11 6h2v4h-2zM7 10h4v2H7zM3 14h12v2H3zM3 16h2v4H3zM13 16h2v4h-2zM15 6h4v2h-4zM19 8h2v2h-2zM15 10h4v2h-4zM17 14h4v2h-4zM21 16h0v4h-2v-4z"/></svg>',
+  menu: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h16v2H4z"/></svg>',
+  megaphone: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 9h4v6H2zM6 8h2v8H6zM8 7h2v10H8zM10 6h2v12h-2zM12 5h2v14h-2zM14 3h3v18h-3zM19 10h3v4h-3zM6 16h3v2H6zM7 18h3v3H7z"/></svg>',
+  speaker: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 9h4v6H2zM6 8h2v8H6zM8 6h2v12H8zM10 4h3v16h-3zM15 10h2v4h-2zM17 7h2v2h-2zM17 15h2v2h-2zM19 9h2v6h-2z"/></svg>',
+  mute: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M2 9h4v6H2zM6 8h2v8H6zM8 6h2v12H8zM10 4h3v16h-3zM15 9h2v2h-2zM17 11h2v2h-2zM19 9h2v2h-2zM15 13h2v2h-2zM19 13h2v2h-2z"/></svg>',
+  full: '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 3h6v2H5v4H3zM15 3h6v6h-2V5h-4zM3 15h2v4h4v2H3zM19 15h2v6h-6v-2h4z"/></svg>',
+};
+// a person's pill colour: their own (the admin's red -- "make the blake bill a red pill gradient")
+const pillColor = u => (u && u.admin) ? '#d8352c' : (COLORS[(u && u.color) | 0] || COLORS[7]);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const store = {
+  get(k) { try { return localStorage.getItem('vbsoc:' + k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem('vbsoc:' + k, v); } catch (e) {} },
+};
+
+let csrf = '';
+async function api(a, body, params) {
+  const url = 'api.php?a=' + a + (params ? '&' + new URLSearchParams(params) : '');
+  const opt = { credentials: 'same-origin' };
+  if (body) Object.assign(opt, { method: 'POST', body: JSON.stringify(body),
+                                 headers: { 'Content-Type': 'application/json', 'X-VB-CSRF': csrf } });
+  let r, j;
+  try { r = await fetch(url, opt); } catch (e) { throw new Error('no connection'); }
+  try { j = await r.json(); } catch (e) { j = { error: 'the server sent something odd (' + r.status + ')' }; }
+  if (!r.ok || j.error) {
+    if (r.status === 401 && a !== 'login' && a !== 'guest') { reboot(); }
+    throw new Error(j.error || ('error ' + r.status));
+  }
+  return j;
+}
+
+function toast(t) {
+  const el = $('#toast');
+  el.textContent = t;
+  el.classList.remove('hidden');
+  clearTimeout(toast.h);
+  toast.h = setTimeout(() => el.classList.add('hidden'), 2600);
+}
+
+function avatar(u, small, status) {
+  const c = COLORS[(u && u.color) | 0] || COLORS[7];
+  const st = status ? `<i class="st${u.online ? ' on' : ''}"></i>` : '';
+  return `<div class="av${small ? ' s' : ''}" style="background:${c}" data-user="${esc(u.name)}">${esc((u.name || '?')[0])}${st}</div>`;
+}
+
+function when(t, full) {
+  const d = new Date(t * 1000), now = new Date();
+  const hm = d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  if (!full) return hm;
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return 'Today at ' + hm;
+  if (d.toDateString() === y.toDateString()) return 'Yesterday at ' + hm;
+  return d.toLocaleDateString() + ' ' + hm;
+}
+
+// a message's text: escaped first, then `code`, **bold**, *italic*, ~~strike~~, links and @names
+function render(body) {
+  const parts = esc(body).split(/(`[^`\n]+`)/g);
+  return parts.map(p => {
+    if (/^`[^`\n]+`$/.test(p)) return '<code>' + p.slice(1, -1) + '</code>';
+    return p
+      .replace(/\*\*([^*\n]+)\*\*/g, '<b>$1</b>')
+      .replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<i>$2</i>')
+      .replace(/~~([^~\n]+)~~/g, '<s>$1</s>')
+      .replace(/\bhttps?:\/\/[^\s<]+[^\s<.,;:!?)\]'"]/g, u => `<a href="${u}" target="_blank" rel="noopener noreferrer nofollow ugc">${u}</a>`)
+      .replace(/(^|[\s(])@([a-z0-9.\-]{2,12})\b/gi, (m, pre, n) => `${pre}<span class="at" data-user="${n.toLowerCase()}">@${n}</span>`);
+  }).join('');
+}
+
+// ------------------------------------------------------------------------------------------------ state
+let me = null, servers = [], dms = [];
+let view = { kind: 'server', server: 0, channel: 0 };     // or { kind: 'home', channel: <dm channel> }
+let msgs = [], users = {}, more = false, members = [], membersOf = 0;
+let pollTimer = 0, polling = false;
+
+function curServer() { return servers.find(s => s.id === view.server) || null; }
+function curChannel() {
+  if (view.kind === 'home') return null;
+  const s = curServer();
+  return s ? s.channels.find(c => c.id === view.channel) || null : null;
+}
+function curDm() { return view.kind === 'home' ? dms.find(d => d.channel === view.channel) || null : null; }
+function canManage(s) { return s && me && (me.admin || s.owner === me.id); }
+
+// ------------------------------------------------------------------------------------------------ sign in
+let mode = 'in';
+function showAuth() {
+  me = null;
+  clearTimeout(pollTimer);
+  stopPlayer();
+  $('#win').classList.add('hidden');
+  $('#auth').classList.remove('hidden');
+  setMode(mode);
+  setTimeout(() => $('#a-name').focus(), 50);
+}
+function setMode(m) {
+  mode = m;
+  $('#tab-in').classList.toggle('on', m === 'in');
+  $('#tab-up').classList.toggle('on', m === 'up');
+  $('#a-go').textContent = m === 'in' ? 'Log in' : 'Make my account';
+  $('#namehint').classList.toggle('hidden', m === 'in');
+  $('#a-pass').autocomplete = m === 'in' ? 'current-password' : 'new-password';
+  $('#a-err').textContent = '';
+}
+$('#a-back').onclick = e => { e.preventDefault(); if (me) { $('#auth').classList.add('hidden'); $('#win').classList.remove('hidden'); } else reboot(); };
+$('#tab-in').onclick = () => setMode('in');
+$('#tab-up').onclick = () => setMode('up');
+$('#authform').onsubmit = async e => {
+  e.preventDefault();
+  const go = $('#a-go');
+  go.disabled = true;
+  $('#a-err').textContent = '';
+  try {
+    await api(mode === 'in' ? 'login' : 'register', { name: $('#a-name').value.trim(), password: $('#a-pass').value });
+    $('#a-pass').value = '';
+    await boot();
+  } catch (err) {
+    $('#a-err').textContent = err.message;
+  } finally {
+    go.disabled = false;
+  }
+};
+
+// ------------------------------------------------------------------------------------------------ start
+// NEVER THE LOG-IN FORM ON A FAILURE (user 2026-11-02: "index.html still opens with the log in screen. remove this"):
+// no server to answer -- the file opened from disk, the host down, no connection -- shows the window with the reason,
+// and tries again on its own. The form is only ever the one asked for in settings.
+let offlineTimer = 0;
+function showOffline(why) {
+  clearTimeout(pollTimer);
+  clearTimeout(offlineTimer);
+  stopPlayer();
+  $('#auth').classList.add('hidden');
+  $('#win').classList.remove('hidden');
+  $('#rail').innerHTML = `<button class="sv home on" aria-label="voxelbit social">${PHONE}</button>`;
+  $('#sidetitle').textContent = 'voxelbit';
+  $('#sideact').innerHTML = $('#chanlist').innerHTML = $('#mebar').innerHTML = $('#members').innerHTML = '';
+  $('#chathead').innerHTML = '<span class="nm">voxelbit social</span>';
+  $('#stage').classList.add('hidden');
+  const fromDisk = location.protocol === 'file:';
+  $('#scroll').innerHTML = `<div class="empty"><div><div class="px">${fromDisk ? 'open me through the web' : "can't reach the chat"}</div>
+    <div>${fromDisk ? 'This page was opened from a file, so its server half (api.php) cannot run. Open it at voxelbit.net/social once it is uploaded, or http://127.0.0.1:8099/social/ on this PC.'
+                    : esc(why) + ' -- trying again in a few seconds.'}</div></div></div>`;
+  setComposer(false, fromDisk ? 'Open the page through the web to chat' : 'Reconnecting…');
+  if (!fromDisk) offlineTimer = setTimeout(reboot, 5000);
+}
+
+async function boot() {
+  let r;
+  try { r = await api('me'); } catch (e) { showOffline(e.message); return; }
+  if (!r.user) {
+    // NO LOG-IN BARRIER: no session, so walk in as a guest (they pick a name in settings when they like)
+    try { await api('guest', {}); r = await api('me'); } catch (e) { showOffline(e.message); return; }
+    if (!r.user) { showOffline('the server did not keep the guest session (are cookies blocked?)'); return; }
+    setTimeout(() => toast("you're " + r.user.name + ' -- click your name (bottom left) to pick your own'), 1200);
+  }
+  me = r.user; csrf = r.csrf; servers = r.servers; dms = r.dms; live = r.live || live;
+  clearTimeout(offlineTimer);
+  $('#auth').classList.add('hidden');
+  $('#win').classList.remove('hidden');
+  if (store.get('members') === '0') $('#app').classList.add('nomembers');
+  // an invite link: voxelbit.net/social/#join=<code>
+  const m = location.hash.match(/join=([a-z0-9]+)/i);
+  if (m) {
+    history.replaceState(null, '', location.pathname);
+    try {
+      const j = await api('server_join', { invite: m[1] });
+      await refreshState();
+      const s = servers.find(x => x.id === j.server);
+      if (s) { toast('joined ' + s.name); return openServer(s.id); }
+    } catch (e) { toast(e.message); }
+  }
+  let saved = null;
+  try { saved = JSON.parse(store.get('view') || 'null'); } catch (e) {}
+  if (saved && saved.kind === 'home') return openHome(saved.channel || 0);
+  const s = saved && servers.find(x => x.id === saved.server) || servers[0];
+  if (s) openServer(s.id, saved && saved.server === s.id ? saved.channel : 0);
+  else openHome(0);
+}
+
+let rebooting = false;
+async function reboot() {
+  if (rebooting) return;
+  rebooting = true;
+  try { await boot(); } finally { rebooting = false; }
+}
+
+async function refreshState() {
+  const r = await api('me');
+  if (!r.user) return reboot();
+  me = r.user; servers = r.servers; dms = r.dms; live = r.live || live;
+}
+
+// ------------------------------------------------------------------------------------------------ the rail
+function drawRail() {
+  const unreadDm = dms.reduce((n, d) => n + d.unread, 0);
+  // (user 2026-11-02: "remove this", the phone over the channels) -- shown only inside the DMs, as the way back to the
+  // channels; a DM is opened from a member's card
+  let h = view.kind === 'home' ? `<button class="sv home on" data-home title="back to the channels" aria-label="back to the channels">${PHONE}${unreadDm ? `<span class="badge">${unreadDm}</span>` : ''}</button>` : '';
+  // (user 2026-11-02: "remove the vb icon on the left. and the plus, remove it" -- the official server is reached by
+  //  the phone, which toggles; servers of the player's own still get a button, under a divider)
+  const own = servers.filter(s => !s.official);
+  if (own.length) h += '<div class="railsep"></div>';
+  for (const s of own) {
+    const unread = s.channels.some(c => c.unread);
+    const ab = s.name.split(/\s+/).map(w => w[0]).join('').slice(0, 3);
+    h += `<button class="sv${view.kind === 'server' && view.server === s.id ? ' on' : ''}${unread ? ' dot' : ''}" data-server="${s.id}"
+           title="${esc(s.name)}" aria-label="${esc(s.name)}" style="background:${s.official ? 'linear-gradient(#3a2f12,#1d1709)' : COLORS[s.color]}">
+           ${s.official ? '<span class="px" style="color:var(--gold);font-size:20px">vb</span>' : `<span class="px">${esc(ab)}</span>`}${s.official && live.on ? '<span class="livepill">LIVE</span>' : ''}</button>`;
+  }
+  $('#rail').innerHTML = h;
+}
+$('#rail').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  $('#app').classList.remove('drawer');
+  if (b.hasAttribute('data-home')) {   // the phone: DMs, and from the DMs back to the channels
+    if (view.kind === 'home') { const s = servers.find(x => x.official) || servers[0]; if (s) openServer(s.id); }
+    else openHome(0);
+  }
+  else if (b.hasAttribute('data-add')) addServerModal();
+  else openServer(+b.dataset.server);
+};
+
+// ------------------------------------------------------------------------------------------------ the side
+function drawSide() {
+  const list = $('#chanlist');
+  if (view.kind === 'home') {
+    $('#side').classList.add('dms');
+    $('#sidetitle').textContent = 'Direct messages';
+    $('#sideact').innerHTML = `<button class="iconbtn" id="newdm" title="message someone" aria-label="message someone">${ICON.plus}</button>`;
+    $('#newdm').onclick = newDmModal;
+    let h = '<div class="group"><span>Conversations</span></div>';
+    if (!dms.length) h += '<div class="hint" style="padding:4px 8px">Nobody yet. Click a name in any server, or the + above.</div>';
+    for (const d of dms)
+      h += `<button class="ch${d.channel === view.channel ? ' on' : ''}${d.unread ? ' unread' : ''}${d.user.admin ? ' admin' : ''} tinted" style="--c:${pillColor(d.user)}" data-dm="${d.channel}">
+              ${avatar(d.user, true, true)}<span class="nm">${esc(d.user.name)}</span>${d.unread ? `<span class="badge">${d.unread}</span>` : ''}</button>`;
+    list.innerHTML = h;
+  } else {
+    const s = curServer();
+    if (!s) return;
+    $('#side').classList.remove('dms');
+    $('#sidetitle').textContent = s.name;
+    $('#sideact').innerHTML = `<button class="iconbtn" id="srvmenu" title="server menu" aria-label="server menu">${ICON.down}</button>`;
+    $('#srvmenu').onclick = e => serverMenu(e.currentTarget);
+    // (user 2026-11-02: "remove the channels text" -- the list alone; a server of the player's own keeps its + for new
+    //  channels, beside no label)
+    let h = !s.official && canManage(s) ? `<div class="group"><span></span><button class="iconbtn" id="addch" title="new channel" aria-label="new channel">${ICON.plus}</button></div>` : '';
+    for (const c of s.channels)
+      h += `<button class="ch${c.id === view.channel ? ' on' : ''}${c.unread && c.id !== view.channel ? ' unread' : ''}" data-ch="${c.id}"
+              title="${esc(c.topic || c.name)}">${chanLabel(c)}${isStageChannel(s, c) && live.on ? '<span class="livepill">LIVE</span>' : ''}</button>`;
+    list.innerHTML = h;
+    const add = $('#addch');
+    if (add) add.onclick = newChannelModal;
+  }
+  $('#mebar').innerHTML = `<div class="me tinted${me.admin ? ' admin' : ''}" style="--c:${pillColor(me)}" title="your profile">${avatar(me, true, true)}<div class="who"><b>${esc(me.name)}</b><small>${me.admin ? 'admin · ' : ''}${me.guest ? 'guest' : 'online'}</small></div>
+     <button class="iconbtn" id="settings" title="settings" aria-label="settings">${ICON.gear}</button></div>`;
+  $('#mebar .me').onclick = () => settingsModal();   // (the whole pill, the gear in it too)
+}
+$('#chanlist').onclick = e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.ch) { openChannel(+b.dataset.ch); $('#app').classList.remove('drawer'); }
+  else if (b.dataset.dm) { openHome(+b.dataset.dm); $('#app').classList.remove('drawer'); }
+};
+
+// a channel as the bar shows it: its kind (# / megaphone / speaker), its emoji, a dim bar, its name
+function kindIcon(c) { return c.kind === 'voice' ? ICON.speaker : c.kind === 'announce' ? ICON.megaphone : '#'; }
+function chanLabel(c) {
+  return `<span class="hash">${kindIcon(c)}</span>${c.icon ? `<span class="emo">${esc(c.icon)}</span><span class="bar">|</span>` : ''}<span class="nm">${esc(c.name)}</span>`;
+}
+
+// ------------------------------------------------------------------------------------------------ navigation
+function saveView() { store.set('view', JSON.stringify(view)); }
+
+function openServer(id, channel) {
+  const s = servers.find(x => x.id === id);
+  if (!s) return;
+  view = { kind: 'server', server: id, channel: 0 };
+  $('#app').classList.remove('inhome');
+  drawRail();
+  const want = s.channels.find(c => c.id === channel) || s.channels.find(c => c.name === 'public' || c.name === 'general') || s.channels[0];
+  openChannel(want ? want.id : 0);
+}
+
+function openChannel(id) {
+  view.channel = id;
+  const c = curChannel();
+  if (c) c.unread = false;
+  saveView();
+  drawRail(); drawSide(); drawHead();
+  updateStage();
+  loadMessages();
+  loadMembers();
+}
+
+function openHome(channel) {
+  if (channel && !dms.find(d => d.channel === channel)) channel = 0;   // (only a conversation of yours, never a stale id)
+  view = { kind: 'home', channel: channel || 0 };
+  $('#app').classList.add('inhome');
+  updateStage();
+  saveView();
+  const d = curDm();
+  if (d) d.unread = 0;
+  drawRail(); drawSide(); drawHead();
+  members = []; membersOf = 0;
+  drawMembers();
+  if (view.channel) loadMessages();
+  else {
+    msgs = [];
+    $('#scroll').innerHTML = `<div class="empty"><div><div class="px">your direct messages</div>
+      <div>Pick a conversation, or start one with the + up top.</div></div></div>`;
+    setComposer(false, 'Pick a conversation first');
+  }
+}
+
+function drawHead() {
+  const h = $('#chathead');
+  const menu = `<button class="iconbtn" id="menubtn" aria-label="servers and channels">${ICON.menu}</button>`;
+  const memBtn = `<button class="iconbtn" id="membtn" title="members" aria-label="members">${ICON.people}</button>`;
+  if (view.kind === 'home') {
+    const d = curDm();
+    h.innerHTML = menu + (d ? `${avatar(d.user, true, true)}<span class="nm">${esc(d.user.name)}</span><span class="topic">${esc(d.user.about || '')}</span>`
+                            : '<span class="nm">Direct messages</span><span class="topic"></span>');
+  } else {
+    const c = curChannel();
+    h.innerHTML = menu + (c ? `<span class="hash">${kindIcon(c)}</span>${c.icon ? `<span class="emo">${esc(c.icon)}</span>` : ''}<span class="nm">${esc(c.name)}</span><span class="topic">${esc(c.topic || '')}</span>${memBtn}` : '');
+  }
+  $('#menubtn').onclick = () => $('#app').classList.toggle('drawer');
+  const mb = $('#membtn');
+  if (mb) mb.onclick = () => {
+    if (innerWidth <= 1100) return $('#app').classList.toggle('showmembers');
+    const off = $('#app').classList.toggle('nomembers');
+    store.set('members', off ? '0' : '1');
+  };
+  const av = $('#chathead .av');
+  if (av) av.onclick = e => profile(av.dataset.user, e.currentTarget);
+}
+$('#app').addEventListener('click', e => {   // (a tap on the dimmed page shuts the drawer)
+  if (e.target === $('#app') && $('#app').classList.contains('drawer')) $('#app').classList.remove('drawer');
+});
+
+// ------------------------------------------------------------------------------------------------ messages
+function setComposer(ok, placeholder) {
+  $('#composer').classList.toggle('locked', !ok);
+  $('#input').placeholder = placeholder;
+  $('#input').disabled = !ok;
+}
+
+async function loadMessages(before) {
+  const cid = view.channel;
+  if (!cid) return;
+  if (!before) {
+    msgs = []; users = {};
+    $('#scroll').innerHTML = '';
+    const c = curChannel(), d = curDm();
+    const s = curServer();
+    if (c && c.locked && !canManage(s)) setComposer(false, 'Only the server\'s owner posts in #' + c.name);
+    else setComposer(true, c ? 'Message #' + c.name : d ? 'Message @' + d.user.name : 'Message');
+  }
+  let r;
+  try { r = await api('messages', null, before ? { channel: cid, before } : { channel: cid }); }
+  catch (e) { $('#scroll').innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+  if (view.channel !== cid) return;
+  for (const u of r.users) users[u.id] = u;
+  const sc = $('#scroll');
+  const oldH = sc.scrollHeight, oldTop = sc.scrollTop;
+  msgs = before ? r.messages.concat(msgs) : r.messages;
+  more = r.more;
+  drawMessages(before ? 'keep' : 'bottom', oldH, oldTop);
+  if (!before) setTimeout(() => $('#input').focus(), 0);
+  schedulePoll(50);
+}
+
+function drawMessages(how, oldH, oldTop) {
+  const sc = $('#scroll');
+  const nearBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 80;
+  const c = curChannel(), d = curDm();
+  let h = '';
+  if (more) h += '<button class="older" id="older">Load older messages</button>';
+  // NO WELCOME OVER A CHANNEL (user 2026-11-02: "make this the main public and remove the other one", a picture of the
+  // head's "# public"): the head is the channel's one title. A DM keeps its welcome below.
+  else if (c) { /* none */ }
+  else if (d) h += `<div class="welcome">${avatar(d.user)}<h2 style="margin-top:10px">${esc(d.user.name)}</h2><p>The start of your conversation with ${esc(d.user.name)}.</p></div>`;
+  let prev = null;
+  for (const m of msgs) {
+    const u = users[m.user] || { name: 'someone', color: 7 };
+    const newDay = !prev || new Date(prev.created * 1000).toDateString() !== new Date(m.created * 1000).toDateString();
+    if (newDay) h += `<div class="day">${new Date(m.created * 1000).toLocaleDateString([], { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}</div>`;
+    const cont = prev && !newDay && prev.user === m.user && m.created - prev.created < 420;
+    const mention = me && new RegExp('(^|[\\s(])@' + me.name.replace(/[.\-]/g, '\\$&') + '\\b', 'i').test(m.body);
+    const mine = me && m.user === me.id;
+    const s = curServer();
+    const canDel = mine || (me && me.admin) || (s && s.owner === (me && me.id));
+    h += `<div class="msg tinted${cont ? ' cont' : ''}${mention ? ' ment' : ''}${u.admin ? ' admin' : ''}" style="--c:${pillColor(u)}" data-id="${m.id}">
+      <div class="gut">${cont ? `<span class="time">${when(m.created)}</span>` : avatar(u)}</div>
+      <div class="body">${cont ? '' : `<div class="meta"><span class="author" data-user="${esc(u.name)}" style="color:${COLORS[u.color]}">${esc(u.name)}</span>${u.admin ? '<span class="tag">dev</span>' : ''}<time>${when(m.created, true)}</time></div>`}
+        <div class="text">${render(m.body)}${m.edited ? ' <span class="ed">(edited)</span>' : ''}</div></div>
+      ${mine || canDel ? `<div class="tools">${mine ? '<button data-act="edit">Edit</button>' : ''}${canDel ? '<button class="danger" data-act="del">Delete</button>' : ''}</div>` : ''}
+    </div>`;
+    prev = m;
+  }
+  sc.innerHTML = h;
+  const ob = $('#older');
+  if (ob) ob.onclick = () => loadMessages(msgs.length ? msgs[0].id : 0);
+  if (how === 'bottom' || (how === 'auto' && nearBottom)) sc.scrollTop = sc.scrollHeight;
+  else if (how === 'keep') sc.scrollTop = sc.scrollHeight - oldH + oldTop;
+}
+
+$('#scroll').addEventListener('click', e => {
+  const who = e.target.closest('[data-user]');
+  if (who && !e.target.closest('.tools')) return profile(who.dataset.user, who);
+  const b = e.target.closest('.tools button');
+  if (!b) {
+    const line = e.target.closest('.msg');
+    document.querySelectorAll('.msg.tap').forEach(x => { if (x !== line) x.classList.remove('tap'); });
+    if (line) line.classList.toggle('tap');
+    return;
+  }
+  const id = +b.closest('.msg').dataset.id;
+  if (b.dataset.act === 'del') confirmModal('Delete message', 'Delete this message for everyone? This can\'t be undone.', 'Delete', async () => {
+    await api('delete', { id });
+    msgs = msgs.filter(m => m.id !== id);
+    drawMessages('none');
+  });
+  else if (b.dataset.act === 'edit') editMessage(id);
+});
+
+function editMessage(id) {
+  const m = msgs.find(x => x.id === id);
+  const el = $(`.msg[data-id="${id}"] .text`);
+  if (!m || !el) return;
+  el.innerHTML = `<textarea class="t" rows="2" maxlength="2000"></textarea><div class="edithint">Enter to save · Esc to cancel</div>`;
+  const ta = $('textarea', el);
+  ta.value = m.body;
+  ta.focus();
+  ta.setSelectionRange(ta.value.length, ta.value.length);
+  ta.onkeydown = async e => {
+    if (e.key === 'Escape') { drawMessages('none'); }
+    else if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      const body = ta.value.trim();
+      if (!body) return;
+      try { await api('edit', { id, body }); m.body = body; m.edited = Date.now() / 1000 | 0; drawMessages('none'); }
+      catch (err) { toast(err.message); }
+    }
+  };
+}
+
+// the composer: Enter sends, Shift+Enter is a new line; the box grows with the text
+const input = $('#input');
+input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = input.scrollHeight + 'px'; });
+input.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  else if (e.key === 'ArrowUp' && !input.value) {   // (up on an empty box: edit your last line)
+    const mine = msgs.filter(m => me && m.user === me.id).pop();
+    if (mine) { e.preventDefault(); editMessage(mine.id); }
+  }
+});
+$('#sendbtn').onclick = send;
+let sending = false;
+async function send() {
+  const body = input.value.trim();
+  if (!body || sending || !view.channel) return;
+  sending = true;
+  $('#note').textContent = '';
+  $('#note').classList.remove('err');
+  try {
+    await api('send', { channel: view.channel, body });
+    input.value = '';
+    input.style.height = 'auto';
+    await poll(true);
+  } catch (e) {
+    $('#note').textContent = e.message;
+    $('#note').classList.add('err');
+  } finally { sending = false; }
+}
+
+// ------------------------------------------------------------------------------------------------ polling
+function schedulePoll(ms) {
+  clearTimeout(pollTimer);
+  pollTimer = setTimeout(() => poll(), ms != null ? ms : (document.hidden ? 15000 : 3000));
+}
+async function poll(force) {
+  if (!me || (polling && !force)) return;
+  polling = true;
+  const cid = view.channel;
+  try {
+    const params = {};
+    if (cid) {
+      params.channel = cid;
+      params.after = msgs.length ? msgs[msgs.length - 1].id : 0;
+      if (msgs.length) params.oldest = msgs[0].id;
+    }
+    const r = await api('poll', null, params);
+    const before = JSON.stringify([servers, dms, live.on]);
+    servers = r.servers; dms = r.dms; live = r.live || live;
+    // the open channel is read: its dot stays off
+    const c = curChannel(); if (c) c.unread = false;
+    const d = curDm(); if (d) d.unread = 0;
+    if (JSON.stringify([servers, dms, live.on]) !== before) { drawRail(); drawSide(); }
+    updateStage();
+    if (cid && cid === view.channel && r.messages) {
+      let changed = false;
+      for (const u of r.users) users[u.id] = u;
+      const have = new Set(msgs.map(m => m.id));
+      for (const m of r.messages) if (!have.has(m.id)) { msgs.push(m); changed = true; }
+      for (const e of r.edits || []) {
+        const m = msgs.find(x => x.id === e.id);
+        if (m && m.body !== e.body) { m.body = e.body; m.edited = e.edited; changed = true; }
+      }
+      if (r.ids) {
+        const keep = new Set(r.ids);
+        const n = msgs.length;
+        msgs = msgs.filter(m => m.id < params.oldest || keep.has(m.id) || m.id > params.after);
+        if (msgs.length !== n) changed = true;
+      }
+      if (changed) drawMessages('auto');
+    }
+    const unread = dms.reduce((n, x) => n + x.unread, 0);
+    document.title = (unread ? '(' + unread + ') ' : '') + 'voxelbit social';
+  } catch (e) { /* (a dropped poll: the next one tries again) */ }
+  polling = false;
+  schedulePoll();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) schedulePoll(50); });
+
+// ------------------------------------------------------------------------------------------------ members
+async function loadMembers() {
+  if (view.kind !== 'server') return;
+  const sid = view.server;
+  if (membersOf !== sid) { members = []; drawMembers(); }
+  try {
+    const r = await api('members', null, { server: sid });
+    if (view.server !== sid) return;
+    members = r.members; membersOf = sid;
+    drawMembers();
+  } catch (e) {}
+}
+setInterval(() => { if (me && !document.hidden && view.kind === 'server') loadMembers(); }, 30000);
+
+function drawMembers() {
+  const on = members.filter(m => m.online), off = members.filter(m => !m.online);
+  const row = m => `<button class="mem tinted${m.online ? '' : ' off'}${m.admin ? ' admin' : ''}" style="--c:${pillColor(m)}" data-user="${esc(m.name)}">${avatar(m, true, true)}
+      <span style="min-width:0"><span class="nm" style="color:${COLORS[m.color]}">${esc(m.name)}</span>${m.admin ? ' <span class="tag">dev</span>' : ''}
+      ${m.about ? `<span class="about">${esc(m.about)}</span>` : ''}</span></button>`;
+  $('#members').innerHTML = (on.length ? `<div class="group"><span>Online — ${on.length}</span></div>` + on.map(row).join('') : '') +
+    (off.length ? `<div class="group"><span>Offline — ${off.length}</span></div>` + off.map(row).join('') : '');
+}
+$('#members').onclick = e => { const b = e.target.closest('[data-user]'); if (b) profile(b.dataset.user, b); };
+
+// ------------------------------------------------------------------------------------------------ popups
+function closeFloat() { document.querySelectorAll('.menu,.pop').forEach(x => x.remove()); }
+document.addEventListener('mousedown', e => { if (!e.target.closest('.menu,.pop')) closeFloat(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') { closeFloat(); closeModal(); } });
+
+function place(el, anchor) {
+  const r = anchor.getBoundingClientRect();
+  document.body.appendChild(el);
+  const w = el.offsetWidth, h = el.offsetHeight;
+  let x = r.right + 8, y = r.top;
+  if (x + w > innerWidth - 8) x = Math.max(8, r.left - w - 8);
+  if (y + h > innerHeight - 8) y = Math.max(8, innerHeight - h - 8);
+  el.style.left = x + 'px'; el.style.top = y + 'px';
+}
+
+async function profile(name, anchor) {
+  closeFloat();
+  let u;
+  try { u = (await api('user', null, { name })).user; } catch (e) { return toast(e.message); }
+  const el = document.createElement('div');
+  el.className = 'pop';
+  el.innerHTML = `<div class="banner" style="background:${COLORS[u.color]}"></div><div class="pb">${avatar(u, false, true)}
+    <h4>${esc(u.name)} ${u.admin ? '<span class="tag">dev</span>' : ''}</h4>
+    <div class="since">${u.online ? '● online' : 'offline'} · joined ${new Date(u.created * 1000).toLocaleDateString()}</div>
+    ${u.about ? `<div class="about">${esc(u.about)}</div>` : '<div style="height:12px"></div>'}
+    ${u.id !== me.id ? '<button class="btn gold" style="width:100%" id="dmbtn">Message</button>' : ''}
+    ${me.admin && u.id !== me.id && !u.admin ? '<button class="btn link" style="width:100%;margin-top:6px" id="banbtn">Ban…</button>' : ''}</div>`;
+  place(el, anchor);
+  const dm = $('#dmbtn', el);
+  if (dm) dm.onclick = () => { closeFloat(); startDm(u.name); };
+  const ban = $('#banbtn', el);
+  if (ban) ban.onclick = () => { closeFloat(); banModal(u.name); };
+}
+
+async function startDm(name) {
+  try {
+    const r = await api('dm_open', { name });
+    await refreshState();
+    if (!dms.find(d => d.channel === r.channel)) {   // (new: listed once a line is said; drawn now all the same)
+      const u = (await api('user', null, { name })).user;
+      dms.unshift({ channel: r.channel, unread: 0, user: u });
+    }
+    openHome(r.channel);
+  } catch (e) { toast(e.message); }
+}
+
+function serverMenu(anchor) {
+  closeFloat();
+  const s = curServer();
+  const el = document.createElement('div');
+  el.className = 'menu';
+  el.innerHTML = `<button data-m="invite">Invite people</button>
+    ${canManage(s) ? '<button data-m="channel">Create channel</button>' : ''}
+    ${canManage(s) && !s.official && view.channel ? '<button data-m="delch">Delete #' + esc((curChannel() || {}).name || '') + '</button>' : ''}
+    ${!s.official && s.owner !== me.id ? '<button class="danger" data-m="leave">Leave server</button>' : ''}
+    ${canManage(s) && !s.official ? '<button class="danger" data-m="delete">Delete server</button>' : ''}`;
+  place(el, anchor);
+  el.style.left = Math.max(8, anchor.getBoundingClientRect().right - el.offsetWidth) + 'px';
+  el.style.top = (anchor.getBoundingClientRect().bottom + 6) + 'px';
+  el.onclick = e => {
+    const m = e.target.closest('button');
+    if (!m) return;
+    closeFloat();
+    ({
+      invite: inviteModal, channel: newChannelModal,
+      delch: () => confirmModal('Delete channel', `Delete #${curChannel().name} and everything said in it?`, 'Delete', async () => {
+        await api('channel_delete', { channel: view.channel }); await refreshState(); openServer(s.id);
+      }),
+      leave: () => confirmModal('Leave server', `Leave ${s.name}? You'll need an invite to come back.`, 'Leave', async () => {
+        await api('server_leave', { server: s.id }); await refreshState(); openServer(servers[0].id);
+      }),
+      delete: () => confirmModal('Delete server', `Delete ${s.name}, every channel and every message in it? This can't be undone.`, 'Delete server', async () => {
+        await api('server_delete', { server: s.id }); await refreshState(); openServer(servers[0].id);
+      }),
+    })[m.dataset.m]();
+  };
+}
+
+// ------------------------------------------------------------------------------------------------ modals
+function modal(html, onOpen) {
+  const v = $('#veil');
+  v.innerHTML = `<div class="modal" role="dialog" aria-modal="true">${html}</div>`;
+  v.classList.remove('hidden');
+  v.onmousedown = e => { if (e.target === v) closeModal(); };
+  const first = v.querySelector('input,textarea');
+  if (first) setTimeout(() => first.focus(), 30);
+  if (onOpen) onOpen(v);
+}
+function closeModal() { $('#veil').classList.add('hidden'); $('#veil').innerHTML = ''; }
+
+// a form in a modal: fields, a gold button that runs `act` (an Error's message is shown under the fields)
+function formModal(title, sub, fields, okText, act) {
+  modal(`<form><div class="mb"><h3>${title}</h3>${sub ? `<p class="sub">${sub}</p>` : ''}${fields}<div class="err" id="m-err"></div></div>
+    <div class="mf"><button type="button" class="btn link" id="m-cancel">Cancel</button><button class="btn gold" id="m-ok">${okText}</button></div></form>`, v => {
+    $('#m-cancel', v).onclick = closeModal;
+    $('form', v).onsubmit = async e => {
+      e.preventDefault();
+      $('#m-ok', v).disabled = true;
+      try { await act(v); closeModal(); }
+      catch (err) { $('#m-err', v).textContent = err.message; }
+      finally { const ok = $('#m-ok', v); if (ok) ok.disabled = false; }
+    };
+  });
+}
+
+function confirmModal(title, text, okText, act) {
+  modal(`<div class="mb"><h3>${title}</h3><p class="sub">${esc(text)}</p><div class="err" id="m-err"></div></div>
+    <div class="mf"><button class="btn link" id="m-cancel">Cancel</button><button class="btn red" id="m-ok">${okText}</button></div>`, v => {
+    $('#m-cancel', v).onclick = closeModal;
+    $('#m-ok', v).onclick = async () => {
+      try { await act(); closeModal(); } catch (err) { $('#m-err', v).textContent = err.message; }
+    };
+  });
+}
+
+function addServerModal() {
+  modal(`<div class="mb"><h3>Add a server</h3><p class="sub">A server is your own place: you, your friends, your channels.</p>
+    <button class="choice" id="c-make"><span class="av" style="background:var(--gold-deep)">+</span><span><b>Make my own</b><small>start one for you and your friends</small></span></button>
+    <button class="choice" id="c-join"><span class="av" style="background:#2980b9">→</span><span><b>Join one</b><small>with an invite code or link</small></span></button></div>
+    <div class="mf"><button class="btn link" id="m-cancel">Cancel</button></div>`, v => {
+    $('#m-cancel', v).onclick = closeModal;
+    $('#c-make', v).onclick = () => formModal('Make your server', 'Give it a name. You can add channels after.',
+      `<label class="f" for="f-name">Server name</label><input class="t" id="f-name" maxlength="32" value="${esc(me.name)}'s server">`, 'Make it',
+      async v2 => { const r = await api('server_create', { name: $('#f-name', v2).value }); await refreshState(); openServer(r.server); });
+    $('#c-join', v).onclick = () => formModal('Join a server', 'Paste the invite someone sent you.',
+      `<label class="f" for="f-inv">Invite</label><input class="t" id="f-inv" placeholder="k7hq2mzx  or  voxelbit.net/social/#join=k7hq2mzx" autocapitalize="none" spellcheck="false">`, 'Join',
+      async v2 => { const r = await api('server_join', { invite: $('#f-inv', v2).value }); await refreshState(); openServer(r.server); });
+  });
+}
+
+function inviteModal() {
+  const s = curServer();
+  const link = location.origin + location.pathname + '#join=' + s.invite;
+  modal(`<div class="mb"><h3>Invite friends to ${esc(s.name)}</h3><p class="sub">Send them this link. They sign up (or log in) and they're in.</p>
+    <div class="copyrow"><input class="t" id="inv" readonly value="${esc(link)}"><button class="btn gold" id="copy">Copy</button></div>
+    <div class="hint">or the code alone: <b>${esc(s.invite)}</b></div>
+    ${canManage(s) && !s.official ? '<button class="btn link" id="newinv" style="padding-left:0;margin-top:8px">Make a new code (the old one stops working)</button>' : ''}</div>
+    <div class="mf"><button class="btn" id="m-cancel">Done</button></div>`, v => {
+    $('#m-cancel', v).onclick = closeModal;
+    $('#copy', v).onclick = async () => {
+      try { await navigator.clipboard.writeText($('#inv', v).value); toast('link copied'); }
+      catch (e) { $('#inv', v).select(); document.execCommand('copy'); toast('link copied'); }
+    };
+    const n = $('#newinv', v);
+    if (n) n.onclick = async () => { try { const r = await api('server_invite', { server: s.id }); s.invite = r.invite; inviteModal(); } catch (e) { toast(e.message); } };
+  });
+}
+
+function newChannelModal() {
+  const s = curServer();
+  formModal('Create channel', 'in ' + esc(s.name),
+    `<label class="f" for="f-ch">Channel name</label>
+     <div style="display:flex;gap:8px"><input class="t" id="f-emo" maxlength="8" placeholder="🌲" style="width:64px;text-align:center" aria-label="emoji"><input class="t" id="f-ch" maxlength="24" placeholder="new-channel" autocapitalize="none"></div>
+     <div class="hint">an emoji (optional), then the name</div>
+     <label class="f" for="f-topic">Topic (optional)</label><input class="t" id="f-topic" maxlength="120">`, 'Create',
+    async v => {
+      const r = await api('channel_create', { server: s.id, name: $('#f-ch', v).value, icon: $('#f-emo', v).value, topic: $('#f-topic', v).value });
+      await refreshState(); openServer(s.id, r.channel);
+    });
+}
+
+function newDmModal() {
+  formModal('Message someone', 'Type their name, exactly as they signed up.',
+    `<label class="f" for="f-who">Name</label><input class="t" id="f-who" maxlength="12" autocapitalize="none" spellcheck="false">`, 'Message',
+    async v => {
+      const name = $('#f-who', v).value.trim();
+      await api('user', null, { name });   // (a typo fails here, in the box)
+      startDm(name);
+    });
+}
+
+function banModal(name) {
+  formModal('Ban ' + esc(name), 'They can\'t log in again, and they are signed out now.',
+    `<label style="display:flex;gap:8px;align-items:center;margin-top:8px"><input type="checkbox" id="f-wipe"> also delete everything they've said</label>`, 'Ban',
+    async v => { await api('ban', { name, wipe: $('#f-wipe', v).checked }); toast(name + ' is banned'); if (view.channel) loadMessages(); loadMembers(); });
+}
+
+function settingsModal() {
+  closeFloat();
+  let color = me.color;
+  modal(`<div class="mb"><h3>Your profile</h3>
+    <div style="display:flex;justify-content:center;margin:10px 0" id="s-av">${avatar(me)}</div>
+    <label class="f" for="s-name">Name</label><input class="t" id="s-name" maxlength="12" value="${esc(me.name)}" autocapitalize="none" spellcheck="false">
+    <div class="hint">2 to 12 letters, numbers, - or . (your name in the game, too)</div>
+    <label class="f">Colour</label><div class="swatches" id="s-sw">${COLORS.map((c, i) => `<button class="swatch${i === color ? ' on' : ''}" data-c="${i}" style="background:${c}" aria-label="colour ${i + 1}"></button>`).join('')}</div>
+    <label class="f" for="s-about">About me</label><textarea class="t" id="s-about" rows="2" maxlength="190" placeholder="what you're up to in the woods">${esc(me.about || '')}</textarea>
+    ${me.guest
+      ? `<details style="margin-top:14px"><summary style="cursor:pointer;color:var(--dim)">Keep this account (set a password)</summary>
+           <div class="hint">You're a guest: this browser remembers you. A password lets you log in anywhere, and keeps the name yours.</div>
+           <label class="f" for="s-new">Password</label><input class="t" id="s-new" type="password" autocomplete="new-password"></details>`
+      : `<details style="margin-top:14px"><summary style="cursor:pointer;color:var(--dim)">Change password</summary>
+           <label class="f" for="s-old">Current password</label><input class="t" id="s-old" type="password" autocomplete="current-password">
+           <label class="f" for="s-new">New password</label><input class="t" id="s-new" type="password" autocomplete="new-password"></details>`}
+    <button class="btn link" id="s-login" style="padding-left:0;margin-top:10px">Log in to another account…</button>
+    <label class="f">Theme</label><div class="tabs" id="s-theme" style="margin:0"><button data-t="">Auto</button><button data-t="dark">Dark</button><button data-t="light">Light</button></div>
+    <div class="err" id="m-err"></div></div>
+    <div class="mf">${me.guest ? '' : '<button class="btn red" id="s-out" style="margin-right:auto">Log out</button>'}<button class="btn link" id="m-cancel">Cancel</button><button class="btn gold" id="s-save">Save</button></div>`, v => {
+    $('#m-cancel', v).onclick = closeModal;
+    const theme = store.get('theme') || '';
+    v.querySelectorAll('#s-theme button').forEach(b => {
+      b.classList.toggle('on', b.dataset.t === theme);
+      b.onclick = () => { setTheme(b.dataset.t); v.querySelectorAll('#s-theme button').forEach(x => x.classList.toggle('on', x === b)); };
+    });
+    $('#s-sw', v).onclick = e => {
+      const b = e.target.closest('[data-c]');
+      if (!b) return;
+      color = +b.dataset.c;
+      v.querySelectorAll('.swatch').forEach(x => x.classList.toggle('on', x === b));
+      $('#s-av', v).innerHTML = avatar(Object.assign({}, me, { color }));
+    };
+    const out = $('#s-out', v);
+    if (out) out.onclick = async () => { try { await api('logout', {}); } catch (e) {} closeModal(); me = null; reboot(); };
+    $('#s-login', v).onclick = () => {
+      closeModal();
+      if (me && me.guest) toast('a guest account is lost when you log in to another one');
+      $('#win').classList.add('hidden');
+      $('#auth').classList.remove('hidden');
+      setMode('in');
+      setTimeout(() => $('#a-name').focus(), 50);
+    };
+    $('#s-save', v).onclick = async () => {
+      try {
+        const name = $('#s-name', v).value.trim().toLowerCase();
+        if (name !== me.name) { await api('rename', { name }); me.name = name; }
+        await api('profile', { color, about: $('#s-about', v).value });
+        const old = $('#s-old', v);
+        if ($('#s-new', v).value) { await api('password', { old: old ? old.value : '', new: $('#s-new', v).value }); me.guest = false; }
+        me.color = color; me.about = $('#s-about', v).value;
+        closeModal(); drawSide(); toast('saved');
+        if (view.channel) loadMessages();
+        loadMembers();
+      } catch (e) { $('#m-err', v).textContent = e.message; }
+    };
+  });
+}
+
+function setTheme(t) {
+  store.set('theme', t);
+  if (t) document.documentElement.dataset.theme = t; else delete document.documentElement.dataset.theme;
+}
+setTheme(store.get('theme') || '');
+
+// ------------------------------------------------------------------------------------------------ THE LIVE STAGE
+// (user 2026-11-02: "OBS sends straight to your relay server, which passes it to a player on the site") The official
+// server's voice channel plays the stream over its chat: WHEP to MediaMTX on the relay VPS (live.whep, from the poll).
+// The whole offer goes in one POST (ICE gathered first -- no trickle, so no session URL to PATCH through the proxy).
+// ...NOW BY LOW-LATENCY HLS (user 2026-11-02: still "laggy" with the sender proven clean at 30 fps -- WebRTC to the
+// viewer is UDP, which the home line drops in bursts): live.hls, played by hls.js (Safari: natively), TCP all the way,
+// ~2-3 s behind and smooth. WHEP stays the fallback when there is no HLS address. (No viewer count any more: HLS
+// viewers are one muxer to MediaMTX, so its readers no longer count people.)
+let live = { on: false, viewers: 0, whep: '', hls: '' };
+let pc = null, hls = null, pcRetry = 0;
+function isStageChannel(s, c) { return !!(s && c && s.official && c.kind === 'voice'); }
+function updateStage() {
+  const st = $('#stage');
+  if (!isStageChannel(curServer(), curChannel())) { st.classList.add('hidden'); stopPlayer(); return; }
+  st.classList.remove('hidden');
+  $('#watching').textContent = live.on ? 'voxelbit live' : '';
+  const playing = pc || hls;
+  if (live.on && !playing) startPlayer();
+  else if (!live.on && playing) stopPlayer();
+}
+async function startPlayer() {
+  if (pc || hls) return;
+  const vid = $('#vid');
+  if (live.hls) {
+    vid.onplaying = () => { $('#stage').classList.add('on'); soundButton(); };
+    if (window.Hls && Hls.isSupported()) {
+      const h = hls = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6,
+                                maxLiveSyncPlaybackRate: 1.1, backBufferLength: 10 });
+      h.on(Hls.Events.MANIFEST_PARSED, () => vid.play().catch(() => {}));
+      h.on(Hls.Events.ERROR, (ev, d) => { if (d.fatal && hls === h) retryPlayer(4000); });
+      h.loadSource(live.hls);
+      h.attachMedia(vid);
+      return;
+    }
+    if (vid.canPlayType('application/vnd.apple.mpegurl')) {   // (Safari plays HLS itself)
+      vid.src = live.hls;
+      hls = { destroy() { vid.removeAttribute('src'); vid.load(); } };
+      vid.play().catch(() => {});
+      return;
+    }
+  }
+  if (!live.whep) return;
+  const p = pc = new RTCPeerConnection();
+  p.addTransceiver('video', { direction: 'recvonly' });
+  p.addTransceiver('audio', { direction: 'recvonly' });
+  p.ontrack = e => {
+    if (vid.srcObject !== e.streams[0]) vid.srcObject = e.streams[0];
+    $('#stage').classList.add('on');
+    soundButton();
+  };
+  p.onconnectionstatechange = () => {
+    if ((p.connectionState === 'failed' || p.connectionState === 'closed') && pc === p) retryPlayer(3000);
+  };
+  try {
+    await p.setLocalDescription(await p.createOffer());
+    await new Promise(res => {
+      if (p.iceGatheringState === 'complete') return res();
+      const t = setTimeout(res, 2000);
+      p.addEventListener('icegatheringstatechange', () => { if (p.iceGatheringState === 'complete') { clearTimeout(t); res(); } });
+    });
+    const r = await fetch(live.whep, { method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: p.localDescription.sdp });
+    if (r.status !== 201) throw new Error('whep ' + r.status);
+    const answer = await r.text();
+    if (pc === p) await p.setRemoteDescription({ type: 'answer', sdp: answer });
+  } catch (e) {
+    if (pc === p) retryPlayer(5000);
+  }
+}
+function retryPlayer(ms) {
+  stopPlayer();
+  clearTimeout(pcRetry);
+  pcRetry = setTimeout(updateStage, ms);
+}
+function stopPlayer() {
+  if (pc) { const p = pc; pc = null; p.close(); }
+  if (hls) { const h = hls; hls = null; h.destroy(); }
+  const vid = $('#vid');
+  if (vid.srcObject) vid.srcObject = null;
+  $('#stage').classList.remove('on');
+}
+// it starts muted (browsers only autoplay silent video); a click on the speaker or the hint turns the sound on
+function soundButton() {
+  const vid = $('#vid');
+  $('#unmute').innerHTML = vid.muted ? ICON.mute : ICON.speaker;
+  $('#stage').classList.toggle('muted', vid.muted);
+  let hint = $('#stage .tapsound');
+  if (vid.muted && !hint) {
+    hint = document.createElement('button');
+    hint.className = 'tapsound';
+    hint.textContent = '🔇 click for sound';
+    hint.onclick = () => { vid.muted = false; vid.play().catch(() => {}); soundButton(); };
+    $('#stage').appendChild(hint);
+  } else if (!vid.muted && hint) hint.remove();
+}
+$('#unmute').onclick = () => { const v = $('#vid'); v.muted = !v.muted; v.play().catch(() => {}); soundButton(); };
+$('#full').innerHTML = ICON.full;
+$('#full').onclick = () => {
+  if (document.fullscreenElement) document.exitFullscreen();
+  else ($('#stage').requestFullscreen || $('#stage').webkitRequestFullscreen).call($('#stage'));
+};
+
+boot();
+
+// THE CROSS: follows the mouse; squares over what can be clicked (v1's CURS_HIT; the site's own script)
+(function () {
+  if (!window.matchMedia || !matchMedia('(pointer: fine)').matches) return;
+  const el = $('#curs');
+  document.body.classList.add('freecur');
+  const HIT = 'a, button, [role="button"], summary, .swatch, .msg .av, .author, .at, [data-user]';
+  addEventListener('mousemove', e => {
+    el.style.transform = 'translate3d(' + e.clientX + 'px,' + e.clientY + 'px,0)';
+    const t = e.target;
+    el.classList.toggle('sq', !!(t && t.closest && t.closest(HIT)));
+  }, { passive: true });
+  addEventListener('mouseleave', () => el.classList.remove('sq'));
+})();
+</script>
+</body>
+</html>

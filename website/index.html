@@ -123,6 +123,39 @@ body.freecur, body.freecur * { cursor: none !important; }
   background: #c4c4c4;
 }
 
+/* LIVE: the stream over the apple while it runs (the LIVE script) -- filling the screen, the apple hidden under it */
+#livecover { display: none; object-fit: contain !important; background: #000; }   /* (the WHOLE picture -- "too zoomed in. its not cropped properly": cover cropped it to the screen) */
+.cover.live #livecover { display: block; }
+.cover.live video:not(#livecover) { visibility: hidden; }
+#livepill { position: fixed; left: calc(14px + env(safe-area-inset-left)); top: calc(14px + env(safe-area-inset-top));
+            z-index: 60; display: none; align-items: center; gap: 8px;
+            border: 0; border-radius: 999px; padding: 7px 14px 7px 12px; cursor: pointer;
+            background: linear-gradient(#ff6a5f, #c9221a); color: #fff; font: inherit; font-size: 13px; cursor: default;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); transition: transform 0.16s ease, box-shadow 0.16s ease; }
+#livepill:hover { transform: translateY(-3px); box-shadow: 0 7px 14px rgba(0, 0, 0, 0.4); }
+#livepill i { width: 9px; height: 9px; border-radius: 50%; background: #fff; opacity: 0.75; }
+#livepill b { font-weight: inherit; }
+/* LIVE: lime green, dark ink (white is unreadable on lime), the dot pulsing */
+body.islive #livepill { background: linear-gradient(#c6ff5a, #6fd400); color: #0f2a00; cursor: pointer; }
+body.islive #livepill i { background: #0f2a00; opacity: 1; animation: livepulse 1.4s ease-in-out infinite; }
+#livepill span { opacity: 0.85; display: none; }   /* ("remove the click for sound text from the pill") */
+#livepill { display: inline-flex; }   /* (always: red offline, lime live) */
+@keyframes livepulse { 50% { opacity: 0.3; } }
+/* PHONES (user 2026-11-02: "make sure it works for mobile" + "the player can tilt the phone to make the video full
+   screen"). Upright, the wide picture is shown whole (contain), over the page's own grey, the page on top as ever.
+   Tipped sideways while live, the page steps aside -- wordmark, buttons, social row, copyright -- and the picture has
+   the whole screen; a tap then asks for true fullscreen (a page may only ask on a tap -- the LIVE script). */
+@media (orientation: portrait) {
+  #livecover { object-fit: contain !important; background: transparent; }
+}
+@media (orientation: landscape) and (pointer: coarse) {
+  #livecover { object-fit: contain !important; background: #000; }
+  body.isplaying main, body.isplaying #copyr, body.isplaying .top { visibility: hidden; }
+  body.isplaying .cover { z-index: 40; }
+  body.isplaying #livepill { opacity: 0.85; }
+}
+/* data saver on: no autoplay -- the pill offers it instead */
+#livepill.offer span { display: inline; }
 .cover img, .cover video {
   position: absolute;
   inset: 0;
@@ -816,7 +849,12 @@ main .row {
     <source src="landing.webm?v=1" type="video/webm">
     <source src="landing.mp4?v=2" type="video/mp4">
   </video>
+  <!-- THE STREAM TAKES THE PAGE (user 2026-11-02: "can you take over my website landing page when the stream is going.
+       then return it to the spinning apple when the stream is over"): the game, live, over the apple -- see the LIVE
+       script at the foot -->
+  <video id="livecover" muted playsinline disablepictureinpicture aria-label="voxelbit, live"></video>
 </div>
+<button id="livepill" type="button" aria-label="stream status"><i></i><b>offline</b><span></span></button>
 
 <main>
   <!-- The wordmark, exactly as v1's title screen writes it. The data-t values
@@ -864,7 +902,9 @@ main .row {
     <!-- DOWNLOAD AGAIN (user 2026-10-23: "change the websites button to say download"): the gold button hands out
          the installer, as the top pair's "Download the game" does (same ?v=, bump them together); the game asks for a
          key on first run, and "Buy a key" up top is the checkout. Was: <a class="btn dl" href="buy.php" id="buy">$10</a> -->
-    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=16" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
+    <!-- THE HANDSET OPENS voxelbit social (user 2026-11-02: "have the telephone icon go to the social part"; was the discord
+         invite -- discord keeps its own icon in the bottom row) -->
+    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=16" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="social/" aria-label="voxelbit social" title="voxelbit social"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
     <!-- ...NOW THE DOWNLOAD COUNT (user 2026-10-23: "change the text underneath to say '(#) copies downloaded'"):
@@ -1241,5 +1281,171 @@ main .row {
 })();
 </script>
 
+<script>
+/* ---------------------------------------------------------------------------
+   LIVE (user 2026-11-02: "can you take over my website landing page when the stream is going. then return it to the
+   spinning apple when the stream is over").
+
+   Every 15 s the page asks the relay VPS whether the game is streaming (update.voxelbit.net/live-status, MediaMTX's
+   path status). Live: hls.js plays the low-latency HLS (TCP, ~3 s behind; the same feed as the social page) into
+   #livecover, which covers the apple once its first frame is up -- the apple never blinks out for a stream that is
+   still connecting. Over (or a fatal error): the player goes and the apple is back. Muted, as browsers autoplay only
+   silent video; the red pill turns the sound on.
+
+   ONLY WHERE H.264 PLAYS: the game's own browser (CEF, open Chromium) has none, so in-game the page keeps its apple
+   rather than a black screen. hls.js is fetched only the first time the stream is seen.
+--------------------------------------------------------------------------- */
+(function () {
+  var STATUS = 'https://update.voxelbit.net/live-status';
+  var SRC = 'https://update.voxelbit.net/live/voxelbit/index.m3u8';
+  var HLSJS = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';
+  var cover = document.querySelector('.cover'), vid = document.getElementById('livecover'), pill = document.getElementById('livepill');
+  if (!cover || !vid || !pill) return;
+  var mse = window.MediaSource && MediaSource.isTypeSupported && MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"');
+  var native = vid.canPlayType('application/vnd.apple.mpegurl') !== '';
+  var canPlay = mse || native;   // (no: the game's own browser -- the pill still says live, the apple stays)
+  var word = pill.querySelector('b');
+  function setLive(yes) {
+    document.body.classList.toggle('islive', yes);
+    word.textContent = yes ? 'live' : 'offline';
+  }
+  var on = false, hls = null, fails = 0, offered = false;
+  // DATA SAVER: a live picture is ~1.5 GB an hour -- with the phone's saver on it is offered, not started
+  var saveData = !!(navigator.connection && navigator.connection.saveData);
+
+  function withHls(cb) {
+    if (window.Hls || !mse) return cb();
+    var sc = document.createElement('script');
+    sc.src = HLSJS;
+    sc.onload = cb;
+    document.head.appendChild(sc);
+  }
+  function start() {
+    if (saveData && !offered) {   // (the pill asks first)
+      pill.classList.add('offer');
+      pill.querySelector('span').textContent = 'tap to watch';
+      return;
+    }
+    withHls(function () {
+      if (!on || hls) return;
+      if (window.Hls && Hls.isSupported()) {
+        var h = hls = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6,
+                                maxLiveSyncPlaybackRate: 1.1, backBufferLength: 10 });
+        h.on(Hls.Events.ERROR, function (e, d) { if (d.fatal && hls === h) { fails++; stopPlayer(); soon(1000); } });   // (ask the relay again now)
+        h.on(Hls.Events.MANIFEST_PARSED, tryPlay);
+        h.loadSource(SRC);
+        h.attachMedia(vid);
+      } else {   // (Safari: HLS by itself)
+        vid.src = SRC;
+        hls = { destroy: function () { vid.removeAttribute('src'); vid.load(); } };
+        tryPlay();
+      }
+    });
+  }
+  // SOUND ON BY DEFAULT (user 2026-11-02: "can you turn on volume by default"): with sound first -- browsers allow it
+  // on a page the visitor has engaged with -- else silent, and the sound comes on at the first click, tap or key
+  // anywhere on the page (no browser lets a page start sound before one)
+  var wantSound = true;
+  function tryPlay() {
+    vid.muted = !wantSound;
+    vid.play().then(function () { pill.classList.toggle('sound', !vid.muted); }).catch(function () {
+      vid.muted = true;
+      pill.classList.remove('sound');
+      vid.play().catch(function () {});
+      armSound();
+    });
+  }
+  var armed = false;
+  function armSound() {
+    if (armed) return;
+    armed = true;
+    var go = function (e) {
+      if (e && e.target && e.target.closest && e.target.closest('#livepill')) return;   // (the pill does its own)
+      ['pointerdown', 'keydown', 'touchend'].forEach(function (t) { document.removeEventListener(t, go, true); });
+      armed = false;
+      if (!wantSound || !cover.classList.contains('live')) return;
+      vid.muted = false;
+      pill.classList.add('sound');
+      vid.play().catch(function () {});
+    };
+    ['pointerdown', 'keydown', 'touchend'].forEach(function (t) { document.addEventListener(t, go, true); });
+  }
+  // THE PICTURE AND THE STATUS ARE APART: a player that hiccups (the first seconds of a stream, before its first
+  // segment, answer "not there yet") stops only the picture -- the pill keeps saying what the relay says
+  function stopPlayer() {
+    if (hls) { var h = hls; hls = null; h.destroy(); }
+    cover.classList.remove('live');
+    document.body.classList.remove('isplaying');
+    vid.muted = true;
+    pill.classList.remove('sound');
+  }
+  function stop() {
+    stopPlayer();
+    pill.classList.remove('offer');
+    setLive(false);
+  }
+  vid.addEventListener('playing', function () {
+    if (!on) return;
+    fails = 0;
+    cover.classList.add('live');
+    document.body.classList.add('isplaying');
+  });
+  // SAFARI'S OWN PLAYER FAILING (an older iPhone that cannot decode the stream): the apple stays, and after two tries
+  // this visit stops asking
+  vid.addEventListener('error', function () {
+    if (!on || !hls) return;
+    fails++;
+    stopPlayer();
+    soon(1000);
+  });
+  pill.addEventListener('click', function () {
+    if (!document.body.classList.contains('islive') || !canPlay) return;   // (offline: nothing to do)
+    if (pill.classList.contains('offer')) {   // (data saver: the tap that starts it)
+      offered = true;
+      pill.classList.remove('offer');
+      pill.querySelector('span').textContent = '';
+      start();
+      return;
+    }
+    vid.muted = !vid.muted;
+    wantSound = !vid.muted;
+    pill.classList.toggle('sound', !vid.muted);
+    vid.play().catch(function () {});
+  });
+  // TIPPED SIDEWAYS, A TAP ON THE PICTURE GOES TRULY FULLSCREEN (Android: the cover; iPhone: the video's own); tipped
+  // back upright, fullscreen ends by itself
+  var landscape = window.matchMedia('(orientation: landscape) and (pointer: coarse)');
+  vid.addEventListener('click', function () {
+    if (!landscape.matches || !cover.classList.contains('live')) return;
+    if (vid.muted) { vid.muted = false; pill.classList.add('sound'); }
+    if (cover.requestFullscreen) cover.requestFullscreen().catch(function () {});
+    else if (vid.webkitEnterFullscreen) vid.webkitEnterFullscreen();
+  });
+  function upright() {
+    if (!landscape.matches && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
+  }
+  if (landscape.addEventListener) landscape.addEventListener('change', upright);
+  function check() {
+    // (two failed plays: this browser cannot play it -- the status still shows, the picture is not tried again)
+    fetch(STATUS, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
+      var now = !!(j && j.ready);
+      if (now) {
+        on = true;
+        setLive(true);
+        if (canPlay && !hls && fails < 4) start();   // (a few tries: an old phone that can't play it gives up)
+      } else if (on) { on = false; stop(); }
+    }).catch(function () {}).then(function () { soon(10000); });
+  }
+  // WHEN TO ASK AGAIN (user 2026-11-02: "when going offline the top left pill doesnt update to the offline pill"): every
+  // 10 s -- but a browser stretches a background tab's timers to a minute, so the tab coming back into view asks at
+  // once, and a picture that stops or errors asks within a second
+  var timer = 0;
+  function soon(ms) { clearTimeout(timer); timer = setTimeout(check, ms); }
+  document.addEventListener('visibilitychange', function () { if (!document.hidden) soon(0); });
+  vid.addEventListener('ended', function () { soon(1000); });
+  vid.addEventListener('stalled', function () { soon(1000); });
+  check();
+})();
+</script>
 </body>
 </html>

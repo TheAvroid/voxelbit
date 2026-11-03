@@ -261,6 +261,7 @@ class AudioDevice {
         XAUDIO2_VOICE_DETAILS det{};
         master_->GetVoiceDetails(&det);
         ring_.reset(int(det.InputChannels), int(det.InputSampleRate));
+        streamRing_.reset(int(det.InputChannels), int(det.InputSampleRate));
         // -- WHERE THE SPEAKERS ARE (user 2026-09-30: "make it surround sound
         //    ... directional based on where the life is actually at") -------
         // X3DAudio, from the speaker layout the endpoint reports: stereo pans
@@ -272,7 +273,7 @@ class AudioDevice {
             x3dOk_ = true;
         std::printf("  audio    %d output channel(s), mask 0x%lx%s\n", outCh_, (unsigned long)mask,
                     x3dOk_ ? " -- positional sound on" : " -- positional sound OFF");
-        tap_ = new AudioTap(&ring_);
+        tap_ = new AudioTap(&ring_, &streamRing_);
         XAUDIO2_EFFECT_DESCRIPTOR fx{};
         fx.pEffect = static_cast<IXAPO *>(tap_);
         fx.InitialState = TRUE;
@@ -293,6 +294,11 @@ class AudioDevice {
     AudioRing *ring() { return tap_ ? &ring_ : nullptr; }
     void armTap(bool on) {
         if (tap_) tap_->arm(on);
+    }
+    // ...and the live stream's own (platform/streamer.h)
+    AudioRing *streamRing() { return tap_ ? &streamRing_ : nullptr; }
+    void armStreamTap(bool on) {
+        if (tap_) tap_->arm2(on);
     }
 
     IXAudio2 *engine() const { return xa_.Get(); }
@@ -324,6 +330,7 @@ class AudioDevice {
     IXAudio2MasteringVoice *master_ = nullptr;  // owned by xa_, destroyed by hand
     AudioTap *tap_ = nullptr;                   // ...and this one is ours
     AudioRing ring_;
+    AudioRing streamRing_;
     X3DAUDIO_HANDLE x3d_{};
     bool x3dOk_ = false;
     int outCh_ = 2;

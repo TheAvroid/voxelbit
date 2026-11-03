@@ -205,11 +205,18 @@ struct ClipGround {
     // ...AND THE HOLLOW the ground tracer leaves as air (TraceGround.slang, gCaveVoid): over WORLD columns
     // [i0, i0 + w) x [j0, j0 + d), each lo | hi << 16 voxels above the datum (0: none). One at a time (the prototype);
     // hollowVer counts the changes, so the tracer uploads it once
-    void setHollow(int64_t i0, int64_t j0, int w, int d, std::vector<uint32_t> &&grid) {
-        hollowI0 = i0, hollowJ0 = j0, hollowW = w, hollowD = d, hollow = std::move(grid);
+    // ...UP TO `runs` OF THEM A COLUMN (caves 2 step 3, V2_CAVE_SPANS -- runs consecutive values a column, 0 the end): the
+    // cave's own air, exactly, so the ground draws its rock (TraceGround's gClip19)
+    void setHollow(int64_t i0, int64_t j0, int w, int d, std::vector<uint32_t> &&grid, int runs = 1) {
+        hollowI0 = i0, hollowJ0 = j0, hollowW = w, hollowD = d, hollow = std::move(grid), hollowRuns = std::max(1, runs);
         ++hollowVer;
     }
     std::vector<uint32_t> hollow;
+    int hollowRuns = 1;
+    // ...and its COARSE AIR MAP (the spans' only -- TraceGround's gCaveAir8 / gCaveAir64): each 8 x 8 / 64 x 64 block of
+    // the hollow's columns, the height band air in all of them (lo | hi << 16, 0 none); set with the hollow
+    std::vector<uint32_t> hollowAir8, hollowAir64;
+    int hollowAir8W = 0, hollowAir8D = 0, hollowAir64W = 0, hollowAir64D = 0;
     int64_t hollowI0 = 0, hollowJ0 = 0;
     int hollowW = 0, hollowD = 0;
     uint32_t hollowVer = 0;

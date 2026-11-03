@@ -8,6 +8,8 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
 
 #include "platform/netplay.h"
 
@@ -16,11 +18,13 @@
 #include <cstdlib>
 
 #pragma comment(lib, "ws2_32.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace v2 {
 
 namespace {
-constexpr int kProtocol = 1;               // netrelay.py VERSION
+constexpr int kProtocol = 2;               // netrelay.py VERSION (2: accounts)
+constexpr ULONGLONG kKeyRounds = 200000;   // PBKDF2's -- changing it changes every account's key (all logins then fail)
 constexpr int kConnectTimeoutMs = 4000;
 constexpr int kRetryMs[] = {1000, 2000, 4000, 8000, 15000};   // after a drop: wait this, then this... (then the last)
 
@@ -34,13 +38,52 @@ std::string word(const std::string &s, size_t most) {
     }
     return w;
 }
+
+std::string hex(const unsigned char *b, size_t n) {
+    static const char *d = "0123456789abcdef";
+    std::string s;
+    for (size_t i = 0; i < n; ++i) s += d[b[i] >> 4], s += d[b[i] & 15];
+    return s;
+}
+
+// HMAC-SHA256(key, msg) as hex: the AUTH challenge, signed (netrelay.py proof_of)
+std::string hmacHex(const std::string &keyHex, const std::string &msg) {
+    unsigned char key[32], mac[32];
+    if (keyHex.size() != 64) return std::string();
+    for (int i = 0; i < 32; ++i) key[i] = (unsigned char)std::strtoul(keyHex.substr(size_t(i) * 2, 2).c_str(), nullptr, 16);
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE h = nullptr;
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)) &&
+              BCRYPT_SUCCESS(BCryptCreateHash(alg, &h, nullptr, 0, key, sizeof key, 0)) &&
+              BCRYPT_SUCCESS(BCryptHashData(h, (PUCHAR)msg.data(), ULONG(msg.size()), 0)) &&
+              BCRYPT_SUCCESS(BCryptFinishHash(h, mac, sizeof mac, 0));
+    if (h) BCryptDestroyHash(h);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    SecureZeroMemory(key, sizeof key);
+    return ok ? hex(mac, sizeof mac) : std::string();
+}
 }  // namespace
 
-void NetPlay::start(const std::string &host, int port, const std::string &map, const std::string &name) {
+std::string NetPlay::cleanName(const std::string &name) { return word(name, 12); }
+
+std::string NetPlay::deriveKey(const std::string &name, const std::string &password) {
+    const std::string salt = "voxelbit-login:" + cleanName(name);
+    unsigned char key[32];
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)) &&
+              BCRYPT_SUCCESS(BCryptDeriveKeyPBKDF2(alg, (PUCHAR)password.data(), ULONG(password.size()), (PUCHAR)salt.data(),
+                                                   ULONG(salt.size()), kKeyRounds, key, sizeof key, 0));
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+    const std::string k = ok ? hex(key, sizeof key) : std::string();
+    SecureZeroMemory(key, sizeof key);
+    return k;
+}
+
+void NetPlay::start(const std::string &host, int port, const std::string &map, const std::string &name, const std::string &key) {
     stop();
     {
         std::lock_guard<std::mutex> lk(m_);
-        host_ = host, port_ = port, map_ = word(map, 40), name_ = word(name, 12);
+        host_ = host, port_ = port, map_ = word(map, 40), name_ = word(name, 12), key_ = key;
         if (map_.empty()) map_ = "world";
         if (name_.empty()) name_ = "player";
         out_.clear(), state_.clear(), in_.clear();
@@ -115,13 +158,31 @@ bool NetPlay::handleLine(const std::string &line) {
     else if (verb == "JOIN") e.kind = Event::Join, e.id = idOf(&e.text);
     else if (verb == "LEAVE") e.kind = Event::Leave, e.id = idOf(nullptr);
     else if (verb == "WELCOME") {
-        e.kind = Event::Welcome, e.id = idOf(nullptr);
+        e.kind = Event::Welcome, e.id = idOf(&e.text);   // (a version-1 relay sends no name: text empty)
         myId_ = e.id;
         status_ = Status::Online;
-    } else if (verb == "FULL") {
-        e.kind = Event::Full;
+    } else if (verb == "AUTH") {
+        // the relay's challenge: sign it with the key (OLD: the account is there) or hand the key over (NEW: make it)
+        std::string nonce, kind, name, key;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            name = name_, key = key_;
+        }
+        const size_t s2 = rest.find(' ');
+        nonce = rest.substr(0, s2);
+        kind = s2 == std::string::npos ? std::string() : rest.substr(s2 + 1);
+        const std::string reply = kind == "NEW" ? "MAKE " + key : "PROOF " + hmacHex(key, nonce + ":" + name);
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            out_.push_front(reply);
+        }
+        if (kind == "NEW") push({Event::Made, 0, name});
+        return true;
+    } else if (verb == "FULL" || verb == "DENIED") {
+        e.kind = verb == "FULL" ? Event::Full : Event::Denied;
+        e.text = rest;
         push(e);
-        return false;
+        return false;   // (not tried again: the same answer would come back)
     } else
         return true;   // (a newer relay's word: ignored)
     push(std::move(e));
@@ -136,10 +197,11 @@ void NetPlay::run() {
         return;
     }
     std::string host, map, name;
+    bool login = false;
     int port = 7777;
     {
         std::lock_guard<std::mutex> lk(m_);
-        host = host_, port = port_, map = map_, name = name_;
+        host = host_, port = port_, map = map_, name = name_, login = !key_.empty();
     }
     int tries = 0;
     while (!quit_) {
@@ -178,7 +240,7 @@ void NetPlay::run() {
         if (s != INVALID_SOCKET) {
             BOOL one = TRUE;
             setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
-            const std::string hello = "HELLO " + std::to_string(kProtocol) + " " + map + " " + name + "\n";
+            const std::string hello = "HELLO " + std::to_string(kProtocol) + " " + map + " " + name + (login ? " LOGIN" : "") + "\n";
             send(s, hello.data(), int(hello.size()), 0);
             // -- ONLINE: read lines in, write the queue out, until the relay goes or we are told to stop --
             std::string inbuf, outbuf;
@@ -222,7 +284,7 @@ void NetPlay::run() {
                             std::string line = inbuf.substr(0, nl);
                             inbuf.erase(0, nl + 1);
                             if (!line.empty() && line.back() == '\r') line.pop_back();
-                            if (!handleLine(line)) alive = false, full = true, why = "that map is full";
+                            if (!handleLine(line)) alive = false, full = true;   // (FULL or DENIED: said by its event)
                         }
                         if (inbuf.size() > 65536) inbuf.clear();
                     }
@@ -242,7 +304,6 @@ void NetPlay::run() {
             myId_ = 0;
             if (full) {
                 status_ = Status::Failed;
-                push({Event::Lost, 0, why});
                 break;
             }
         }

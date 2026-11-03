@@ -739,6 +739,15 @@
 
     // -- the recorder -----------------------------------------------------
     vb::Recorder recorder_;
+    // -- THE LIVE STREAM (user 2026-11-02: "the game should go live everytime I open it") -- platform/streamer.h.
+    //    Started on the first frame with a picture when VOXELBIT_HOME/stream.txt holds a key (players have none);
+    //    /stream off|on|key -- streamCommand (ui/app_console.cpp); the red LIVE dot -- onGuiRender
+    vb::Streamer streamer_;
+    bool streamTried_ = false;   // the start has been tried this run (again after /stream on or a new key)
+    bool streamOff_ = false;     // /stream off: not this run
+    std::string streamWhy_;      // why it did not start (no key, no ffmpeg)
+    std::string streamCommand(const std::string &arg, const std::string &rawArg);
+    bool streamAllowed() const;
     int takeIndex_ = 0;
     // HOW MANY TIMES THE RECORDER HAS BEEN ASKED, which is not how many takes
     // there are: it refuses without a display, and it refuses while the last
@@ -1145,10 +1154,14 @@
     // (houseAxeFly_), and the hand holds the stone axe
     int houseAxeModel_ = -1, houseAxeSx_ = 0, houseAxeSy_ = 0, houseAxeSz_ = 0;
     int houseAxeAt_[3] = {0, 0, 0};
+    // ...AND BACK (user 2026-11-02: "the axe can right click on the bench (where the axe originally was) to place it back
+    // down where it was. make the transition smooth"): RMB on its empty place with the stone axe in hand -- it leaves the
+    // hand and glides the same arc the other way, landing lying flat where it was (`back`)
     struct HouseAxeFlight {
         int house = -1;   // -1: none flying
         double t0 = 0.0;
         Vec3 from{0.0f, 0.0f, 0.0f};
+        bool back = false;   // hand -> table
     };
     HouseAxeFlight houseAxeFly_;
     bool houseAxesDirty_ = true;
@@ -1156,6 +1169,8 @@
     Vec3 houseAxeMid(const House &h) const;
     void tickHouseAxes();
     bool pickUpHouseAxe();
+    bool putBackHouseAxe();
+    int houseAxeUnderCrosshair(bool taken, float slackM) const;   // a lookout's axe place on the crosshair (-1: none)
     Vec3 buildCorner_{0.0f, 0.0f, 0.0f};
     // How far the wheel has raised (or lowered) the house off its ground, in
     // voxels (user 2026-10-04: "when Im using the scroll wheel, I want to have

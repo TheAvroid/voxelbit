@@ -131,6 +131,7 @@ target_sources(v1 PRIVATE
     src/player/arrows.cpp
     src/ai/bees.cpp
     src/platform/recorder.cpp
+    src/platform/streamer.cpp
     src/player/drops.cpp
     src/ai/birdflock.cpp
     src/ai/lifehit.cpp

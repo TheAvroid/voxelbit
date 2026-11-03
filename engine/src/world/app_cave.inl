@@ -113,6 +113,7 @@
         std::string scan;            // V2_CAVE_SCAN: the scan laid there, and how (tools/cave_sites.py)
         float u0 = 0.0f, yfloor = 0.0f, scale = 1.0f, ex = 0.0f, ey = 0.0f;
         bool rot = false;
+        bool field = false;          // CAVES 2: found in the map's cave field (caveFieldScan), its shape the field's (fieldShape)
     };
     std::vector<CaveSiteRec> caveSites_;
     int caveLiveSite_ = -1;   // the site caves_ holds (-1: none)
@@ -125,7 +126,16 @@
     void caveSharedInit();
     int caveNearestSite(double wx, double wz, double *dist) const;
     void caveStream();               // each frame (tickCaves)
+    // CAVES 2 (user 2026-11-02): the field's own entrances round you, as sites -- a 1.6 km square scanned whenever you
+    // cross into another kCaveScanCellM cell (and at the load), the best entrance a kCaveSiteCellM cell kept
+    void caveFieldScan(double wx, double wz);
+    bool caveFieldCaves_ = false;      // the field's caves (the default), not the old sites (V2_CAVE_SITES=1)
+    static void caveFillFieldNet(cave::Shape &S, const cavefield::Field &F, double wx, double wz, float ux, float uz,
+                                 double mouthY, const std::function<int(int64_t, int64_t)> &topVox);
+    int64_t caveScanAt_ = INT64_MIN;   // the scan cell last scanned (x << 32 | z)
+    std::set<int64_t> caveSiteCells_;  // the site cells that have their site (or were found to have none)
     bool caveLoadStep(bool wait);    // the load's next steps (wait: all of them now -- the launch's); true once it is done
+    void caveGrowNow(int site);      // that site's cave grown whole NOW, the live one let go first (/tp cave <n>: there when you land)
     static std::shared_ptr<CaveGrown> caveGrow(const CaveSiteRec &site, const CaveLoad &L, const CaveShared &sh);
     void caveUnload();               // the live cave out: its models, the hill whole again, its life
     bool caveLifeModels_ = false;    // the bats', the mice's and the drips' models made (once)
@@ -279,6 +289,12 @@
     CaveTileIn caveTileInput(const CaveLive &c, int x0, int y0, int z0, int w, int h, int d) const;
     static VoxMesh meshCaveTile(const CaveTileIn &in, const std::vector<uint8_t> &ids);
     void caveTilePublish(const CaveLive &c, int ti);
+    // CAVES 2 STEP 3 (V2_CAVE_SPANS=1): the ground draws the cave's rock -- see caveSpanRuns (app_cave.cpp)
+    static constexpr int kCaveSpanRuns = 8;
+    static bool caveSpans();
+    std::vector<uint32_t> caveSpanRuns(const CaveLive &c, const std::vector<uint32_t> &oneRun) const;
+    bool caveTileUnderRoof(const CaveLive &c, const CaveLive::Tile &t) const;
+    void caveSpanAir(const CaveLive &c, const std::vector<uint32_t> &runs);   // the coarse air map (ClipGround::hollowAir8/64)
     void caveTileRemesh(CaveLive &c, int ti);           // a dug tile meshed again on a worker, its box kept (no hitch)
     void pumpCaveMeshes();                              // each frame (tickCaves): the finished ones swapped in
     void caveFloraLean(const CaveLive::Plant &pl, float t, float *ax, float *az);   // its sway now (drawn and struck alike)

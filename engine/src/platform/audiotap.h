@@ -145,9 +145,13 @@ class AudioRing {
 // ---------------------------------------------------------------------------
 class AudioTap final : public IXAPO {
   public:
-    explicit AudioTap(AudioRing *ring) : ring_(ring) {}
+    explicit AudioTap(AudioRing *ring, AudioRing *ring2 = nullptr) : ring_(ring), ring2_(ring2) {}
 
     void arm(bool on) { armed_.store(on, std::memory_order_relaxed); }
+    // THE SECOND READER (the live stream, platform/streamer.h -- user 2026-11-02: "the game should go live everytime I
+    // open it"): its own ring, armed on its own, so a take with R while live does not steal the stream's sound (each
+    // ring is single-consumer)
+    void arm2(bool on) { armed2_.store(on, std::memory_order_relaxed); }
 
     // ---- IUnknown ---------------------------------------------------------
     //
@@ -241,6 +245,10 @@ class AudioTap final : public IXAPO {
                            XAPO_PROCESS_BUFFER_PARAMETERS *out, BOOL) override {
         if (out && in) out->ValidFrameCount = in->ValidFrameCount;
         if (out && in) out->BufferFlags = in->BufferFlags;
+        if (in && ring2_ && armed2_.load(std::memory_order_relaxed) && in->ValidFrameCount > 0) {
+            if (in->BufferFlags == XAPO_BUFFER_SILENT) ring2_->writeSilence(int(in->ValidFrameCount));
+            else ring2_->write(static_cast<const float *>(in->pBuffer), int(in->ValidFrameCount));
+        }
         if (!armed_.load(std::memory_order_relaxed) || !ring_ || !in) return;
         // SILENT IS STILL AUDIO. XAPO_BUFFER_SILENT means the buffer's contents
         // are undefined rather than zero, so copying it would record whatever
@@ -260,7 +268,9 @@ class AudioTap final : public IXAPO {
 
   private:
     AudioRing *ring_ = nullptr;
+    AudioRing *ring2_ = nullptr;
     std::atomic<bool> armed_{false};
+    std::atomic<bool> armed2_{false};
     std::atomic<ULONG> refs_{1};
     int ch_ = 2, rate_ = 48000;
 };

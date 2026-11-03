@@ -229,6 +229,27 @@ float3 sampleBulb(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater)
 // ---------------------------------------------------------------------------
 // Next event estimation: the sun.
 // ---------------------------------------------------------------------------
+// FROM A CAVE'S AIR THE SUN AND THE SKY COME IN BY ITS MOUTH OR NOT AT ALL (caves 2 step 3, V2_CAVE_SPANS): with the
+// ground drawing the cave's rock, a shadow ray from inside walks only its usual few metres of columns and never met the
+// hill over the cave -- the sun lit the walls through it. The mouth's rectangle (gClip13..15) is the only way out: a ray
+// through it is traced as ever, any other is in the dark
+bool caveRayThroughMouth(float3 p, float3 w)
+{
+    if (!(gClip13.w > 0.0f)) return false;
+    const float3 A = gClip14.xyz, B = gClip15.xyz;
+    const float3 n = normalize(cross(A, B));
+    const float dn = dot(w, n);
+    if (abs(dn) < 1e-4f) return false;
+    const float t = dot(gClip13.xyz - p, n) / dn;
+    if (t <= 0.0f) return false;
+    const float3 r = p + w * t - gClip13.xyz;
+    return abs(dot(r, A)) <= dot(A, A) && abs(dot(r, B)) <= dot(B, B);
+}
+bool caveSealedFromSky(Hit h, float3 w)
+{
+    return caveSpansOn() && inCaveHollow(h.p + h.ng * 0.05f) && !caveRayThroughMouth(h.p, w);
+}
+
 void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int depth,
                     bool inWater, out float3 sumDiff, out float3 sumSpec)
 {
@@ -269,7 +290,8 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         if (pdf <= 0.0f || (isBlack(fD) && isBlack(fS)))
             continue;
 
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, -1.0f, heldSkip(h)))
+        if (caveSealedFromSky(h, wWorld) ||
+            traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, -1.0f, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
@@ -506,7 +528,8 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // a frame) -- the sun's rays keep the 10 cm contact shadow (gClip5.w: V2_GROUND_SKYSOFT)
         // (from a cave's air, 150 m: what can stop a ray out of the mouth towards the sky is the hill and the trees
         //  over the way in -- not the whole forest's structure out to the horizon)
-        if (traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, portal > 0.0f ? 150.0f : INF, inWater, gClip5.w, heldSkip(h)))
+        if (caveSealedFromSky(h, wWorld) ||
+            traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, portal > 0.0f ? 150.0f : INF, inWater, gClip5.w, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);

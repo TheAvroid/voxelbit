@@ -2630,6 +2630,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
             // from the trunk's middle along the side that is bare wood at the hive's rows (Kind::bark), its own half
             // width past the bark, at its height over the tree's ground
             const auto tr = lay_[kTreeL].regions.find(k);
+            bool onBark = false;
             if (tr != lay_[kTreeL].regions.end() && int(r.r) >= 0 && size_t(r.r) < tr->second.size()) {
                 const Rec &tre = tr->second[size_t(r.r)];
                 const Kind &tk = kinds_[size_t(kindFor(tre, kTreeL))];
@@ -2681,9 +2682,19 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                     hr.z = float(double(tre.z) + double(wdz * out));
                     y = hy - float(drop) * VOXEL_M;
                     ++hivesOnBark;
+                    onBark = true;
                 } else {
                     ++hivesGuessed;
                 }
+            }
+            // ...AND NONE IN THE AIR (user 2026-11-02, a screenshot: "beehives not connected to the tree"): a hive that
+            // found no bare wood on its tree (or no tree) used to stay where genMushrooms guessed -- off the lidar point by
+            // a girth worked out from the height, which on a tree whose trunk the model does not stand where the guess
+            // put it is a hive hanging in mid-air. Not hung at all now (the bees go only to hives that are drawn --
+            // hivesNear skips an empty slot)
+            if (!onBark) {
+                slots_[size_t(a.start + i)] = World::TreeSlot{};
+                continue;
             }
         }
         // A SPIDER WEB hangs ON ITS TREE OR BUSH (see enableWebs), and is gone while its plant is (the layer off, that

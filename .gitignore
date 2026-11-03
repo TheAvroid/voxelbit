@@ -187,3 +187,9 @@ release-update/
 
 # THE BOT'S LANGUAGE MODEL (2026-10-30): ~1 GB of GGUF weights, downloaded -- see engine/src/player/botbrain.h
 engine/assets/llm/
+
+# this PC's own secrets and identity (2026-11-02): the stream key, the game login, the player name -- never in git
+stream.txt
+stream.log
+netlogin.txt
+netname.txt

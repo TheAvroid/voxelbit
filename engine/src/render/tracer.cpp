@@ -1426,19 +1426,39 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     const bool on = ground && ground->ok && ground->tex;
     // THE CAVES' HOLLOW (ClipGround::setHollow -- TraceGround.slang's gCaveVoid): uploaded once a change; its corner in
     // level 0's walk frame every frame, that frame moving with the eye (gClip12: x, y the corner, z, w its size; z 0 none)
-    if (on && ground->hollowW > 0 && ground->hollow.size() == size_t(ground->hollowW) * size_t(ground->hollowD)) {
+    if (on && ground->hollowW > 0 &&
+        ground->hollow.size() == size_t(ground->hollowW) * size_t(ground->hollowD) * size_t(ground->hollowRuns)) {
         if (!caveHollowTex_ || caveHollowVer_ != ground->hollowVer) {
-            caveHollowTex_ = device_->createTexture2D(uint32_t(ground->hollowW), uint32_t(ground->hollowD),
+            caveHollowTex_ = device_->createTexture2D(uint32_t(ground->hollowW * ground->hollowRuns), uint32_t(ground->hollowD),
                                                       Falcor::ResourceFormat::R32Uint, 1, 1, ground->hollow.data(),
                                                       Falcor::ResourceBindFlags::ShaderResource);
             caveHollowVer_ = ground->hollowVer;
         }
         var["gCaveVoid"].setTexture(caveHollowTex_);
+        // (the spans' coarse air map, made with the hollow's texture -- caveAirSkip; none: the 1 x 1 zero)
+        if (caveHollowAirVer_ != ground->hollowVer) {
+            caveAir8Tex_ = ground->hollowAir8W > 0 ? device_->createTexture2D(uint32_t(ground->hollowAir8W), uint32_t(ground->hollowAir8D),
+                                                                             Falcor::ResourceFormat::R32Uint, 1, 1, ground->hollowAir8.data(),
+                                                                             Falcor::ResourceBindFlags::ShaderResource)
+                                                   : nullptr;
+            caveAir64Tex_ = ground->hollowAir64W > 0 ? device_->createTexture2D(uint32_t(ground->hollowAir64W), uint32_t(ground->hollowAir64D),
+                                                                               Falcor::ResourceFormat::R32Uint, 1, 1, ground->hollowAir64.data(),
+                                                                               Falcor::ResourceBindFlags::ShaderResource)
+                                                     : nullptr;
+            caveHollowAirVer_ = ground->hollowVer;
+        }
+        var["gCaveAir8"].setTexture(caveAir8Tex_ ? caveAir8Tex_ : groundNone_);
+        var["gCaveAir64"].setTexture(caveAir64Tex_ ? caveAir64Tex_ : groundNone_);
         var["gClipCB"]["gClip12"] = Falcor::float4(ground->hollowC0(), ground->hollowC1(), float(ground->hollowW),
                                                    float(ground->hollowD));
+        // (caves 2 step 3: how many runs a column, and whether the ground draws the cave's rock -- see gClip19)
+        var["gClipCB"]["gClip19"] = Falcor::float4(float(ground->hollowRuns), ground->hollowRuns > 1 ? 1.0f : 0.0f, 0.0f, 0.0f);
     } else {
         var["gCaveVoid"].setTexture(groundNone_);
+        var["gCaveAir8"].setTexture(groundNone_);
+        var["gCaveAir64"].setTexture(groundNone_);
         var["gClipCB"]["gClip12"] = Falcor::float4(0.0f);
+        var["gClipCB"]["gClip19"] = Falcor::float4(0.0f);
     }
     var["gClipCB"]["gClip13"] = Falcor::float4(cavePortalC.x, cavePortalC.y, cavePortalC.z, cavePortalShare);
     // THE FAR FOREST'S HAND-OFF MAP (treeFilled -- TraceGround's gTreeFilled, gClip16): uploaded once a change

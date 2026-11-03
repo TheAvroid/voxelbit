@@ -2702,7 +2702,11 @@ void ForestApp::tickHouseAxes() {
     if (houseAxeFly_.house >= 0) {
         const int i = houseAxeFly_.house;
         const float u = float(std::clamp((simMs_ - houseAxeFly_.t0) / kAxeFlyMs, 0.0, 1.0));
-        const float e = u * u * (3.0f - 2.0f * u);
+        // (BACK to the table, hand -> table: the same arc and turn run the other way -- e from 1 to 0 -- so it leaves the hand
+        //  standing and lands lying flat, exactly the table's own frame, where the table's draw takes over)
+        const bool back = houseAxeFly_.back;
+        const float ue = back ? 1.0f - u : u;
+        const float e = ue * ue * (3.0f - 2.0f * ue);
         const Vec3 f = forward();
         const Vec3 fr = normalize(cross(f, Vec3(0.0f, 1.0f, 0.0f))), fu = cross(fr, f);
         const Vec3 fflat = normalize(Vec3(f.x, 0.0f, f.z));
@@ -2716,6 +2720,16 @@ void ForestApp::tickHouseAxes() {
         const Vec3 up = normalize(cross(in, r));
         in = cross(r, up);
         if (i < n) world_.publishProp(kHouseAxeSlot0 + i, u < 1.0f, houseAxeModel_, houseAxeSx_, houseAxeSy_, houseAxeSz_, at, r, up, in);
+        if (u >= 1.0f && back) {   // (on the table again: its own draw, the same frame it landed in)
+            houseAxeFly_ = HouseAxeFlight{};
+            if (i < int(houses_.size())) houses_[size_t(i)].axeTaken = false;
+            houseAxesDirty_ = true;
+            toolSfx_.knock();
+            std::printf("v2: the cabin's axe is back on its table%c", 10);
+            std::fflush(stdout);
+            tickHouseAxes();   // (this frame -- no frame without it)
+            return;
+        }
         if (u >= 1.0f) {
             houseAxeFly_ = HouseAxeFlight{};
             toolSfx_.pickedUp();
@@ -2744,15 +2758,15 @@ void ForestApp::tickHouseAxes() {
 
 // LEFT CLICK ON IT: the crosshair's ray against each table's axe (its box, a few cm of slack -- it is one voxel thin),
 // within 4 m; it leaves the table for the hand (tickHouseAxes)
-bool ForestApp::pickUpHouseAxe() {
-    if (houseAxeModel_ < 0 || houseAxeFly_.house >= 0) return false;
+int ForestApp::houseAxeUnderCrosshair(bool taken, float slackM) const {
+    if (houseAxeModel_ < 0) return -1;
     const Vec3 eye = player_.eyePosition(), dir = forward();
-    const float half[3] = {0.5f * float(houseAxeSx_) * VOXEL_M + 0.06f, 0.5f * float(houseAxeSy_) * VOXEL_M + 0.06f,
-                           0.5f * float(houseAxeSz_) * VOXEL_M + 0.06f};
+    const float half[3] = {0.5f * float(houseAxeSx_) * VOXEL_M + slackM, 0.5f * float(houseAxeSy_) * VOXEL_M + slackM,
+                           0.5f * float(houseAxeSz_) * VOXEL_M + slackM};
     int best = -1;
     float bestT = 4.0f;
     for (int i = 0; i < std::min(int(houses_.size()), kHouseAxeSlots); ++i) {
-        if (houses_[size_t(i)].axeTaken || houses_[size_t(i)].kind != 0) continue;
+        if (houses_[size_t(i)].axeTaken != taken || houses_[size_t(i)].kind != 0) continue;
         const Vec3 rel = eye - houseAxeMid(houses_[size_t(i)]);
         const float o[3] = {rel.x, rel.y, rel.z}, d[3] = {dir.x, dir.y, dir.z};
         float t0 = 0.0f, t1 = bestT;
@@ -2769,11 +2783,36 @@ bool ForestApp::pickUpHouseAxe() {
         }
         if (hit && t0 < bestT) bestT = t0, best = i;
     }
+    return best;
+}
+
+bool ForestApp::pickUpHouseAxe() {
+    if (houseAxeModel_ < 0 || houseAxeFly_.house >= 0) return false;
+    const int best = houseAxeUnderCrosshair(false, 0.06f);
     if (best < 0) return false;
     houses_[size_t(best)].axeTaken = true;
     houseAxeFly_.house = best, houseAxeFly_.t0 = simMs_, houseAxeFly_.from = houseAxeMid(houses_[size_t(best)]);
     toolSfx_.uiHover();
     std::printf("v2: the cabin's axe off its table%c", 10);
+    std::fflush(stdout);
+    return true;
+}
+
+// RIGHT CLICK ON ITS EMPTY PLACE WITH THE STONE AXE IN HAND (see HouseAxeFlight::back): within 4 m, the place's box with a
+// hand's slack (the axe is not there to aim at -- the table top under it is); the axe leaves the hand as Q's drop takes
+// it and glides back (tickHouseAxes). False: not the axe in hand, or no empty place on the crosshair
+bool ForestApp::putBackHouseAxe() {
+    if (houseAxeModel_ < 0 || houseAxeFly_.house >= 0 || !held_.ready() || !held_.carrying()) return false;
+    const int sel = held_.selected();
+    if (std::string(held_.tool(sel).name ? held_.tool(sel).name : "") != "stone axe") return false;
+    const int i = houseAxeUnderCrosshair(true, 0.18f);
+    if (i < 0) return false;
+    if (held_.dropSelected() < 0) return false;   // (out of the hand -- the wheel moves on, as Q's)
+    // (from the hand's place, the very point the pick-up flew to -- tickHouseAxes' `to`)
+    houseAxeFly_.house = i, houseAxeFly_.t0 = simMs_, houseAxeFly_.from = houseAxeMid(houses_[size_t(i)]);
+    houseAxeFly_.back = true;
+    toolSfx_.uiHover();
+    std::printf("v2: the cabin's axe on its way back to its table%c", 10);
     std::fflush(stdout);
     return true;
 }

@@ -9,7 +9,10 @@
 // network. The frame hands it lines to send (sendState, sendChat) and takes what came in (poll); connecting, reading,
 // writing and reconnecting after a drop are all the worker's. The protocol is netrelay.py's -- one text line a message.
 //
-// Not encrypted and not authenticated: stage 1 carries where you stand and what you say, nothing else.
+// Not encrypted: stage 1 carries where you stand and what you say, nothing else. A name can be an ACCOUNT's (user
+// 2026-11-02: "can we create a player login, so that a player has their own custom name along with their own password.
+// and the server remembers it for when they want to log in again?"): start() with a key (deriveKey of the password) and
+// the worker answers the relay's AUTH challenge with it -- the password itself never leaves this PC.
 // ---------------------------------------------------------------------------
 #pragma once
 
@@ -27,14 +30,19 @@ class NetPlay {
   public:
     enum class Status { Off, Connecting, Online, Failed };
     struct Event {
-        enum Kind { Welcome, Join, Leave, State, Chat, Lost, Full } kind;
+        enum Kind { Welcome, Join, Leave, State, Chat, Lost, Full, Denied, Made } kind;
         int id = 0;
-        std::string text;   // Join: the name; State: the state's words; Chat: the line; Lost: why
+        // Welcome: the name the relay gave us; Join: the name; State: the state's words; Chat: the line; Lost, Denied: why
+        std::string text;
     };
     ~NetPlay() { stop(); }
 
     // Connect (and keep connecting after a drop) to host:port as `name` on map `map`. Any earlier connection is closed.
-    void start(const std::string &host, int port, const std::string &map, const std::string &name);
+    // `key` (64 hex, deriveKey's) logs in to the name's account -- making it, the first time; empty: a guest.
+    void start(const std::string &host, int port, const std::string &map, const std::string &name, const std::string &key = {});
+    // An account's key: PBKDF2-HMAC-SHA256 of the password, salted with the name -- 64 hex ("" if Windows' crypto fails)
+    static std::string deriveKey(const std::string &name, const std::string &password);
+    static std::string cleanName(const std::string &name);   // as the relay keeps it: a-z 0-9 - ., 12 at most
     // Say goodbye and close; the worker is joined.
     void stop();
     Status status() const { return status_.load(); }
@@ -59,7 +67,7 @@ class NetPlay {
     std::atomic<int> myId_{0};
     mutable std::mutex m_;
     std::condition_variable cv_;
-    std::string host_, map_, name_;
+    std::string host_, map_, name_, key_;
     int port_ = 7777;
     std::deque<std::string> out_;      // lines to send (under m_)
     std::string state_;                // the newest state line, sent once (under m_) -- an old one is never worth sending

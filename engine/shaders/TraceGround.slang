@@ -24,6 +24,11 @@ Texture2DArray<uint> gClipH;
 // a cave lies under keeps its own top, and [lo, hi) voxels above the datum inside it are AIR (lo | hi << 16; 0 none) --
 // the cave's own model is the rock round that air. Over gClip12's box of level 0's columns.
 Texture2D<uint> gCaveVoid;
+// CAVES 2 STEP 3'S COARSE AIR MAP (V2_CAVE_SPANS -- ForestApp::caveSpanRuns): over 8 x 8 and 64 x 64 blocks of the hollow's
+// columns, the one height band (lo | hi << 16 voxels over the datum, 0 none) that is air in EVERY column of the block --
+// a ray in it crosses the whole block in one step (caveAirSkip)
+Texture2D<uint> gCaveAir8;
+Texture2D<uint> gCaveAir64;
 Texture2D<float> gCanyonMask;   // THE CANYON'S OWN SHAPE (warp 3, gClip18.w): place.h canyonMask, 1x1 zero without one
 Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
 // V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
@@ -74,6 +79,10 @@ cbuffer gClipCB
                             // 256 m), z its side (0: none -- by distance, as before), w the radius every drawn region is in to
     float4 gClip17;         // THE GRAND CANYON INSIDE A BIGGER MAP (place.h `canyon`, user 2026-10-31): its square, WORLD m
                             // (x0, z0, x1, z1; x1 <= x0: none) -- canyonHere
+    float4 gClip19;         // CAVES 2, STEP 3 -- THE GROUND DRAWS THE CAVE (V2_CAVE_SPANS, user 2026-11-02): x the air runs a
+                            // column holds in gCaveVoid (0 or 1: the one hollow of old -- the model the rock round it; up to 8:
+                            // the cave's own air, exactly), y 1 = the ground IS the cave's rock (no model inside: the walk
+                            // here meets it -- gCaveEndIn's skip is off)
     float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
                             // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
 };
@@ -549,9 +558,11 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             const int2 cc = c - int2(gClip12.xy);
             if (all(cc >= int2(0, 0)) && cc.x < int(gClip12.z) && cc.y < int(gClip12.w))
             {
-                const uint hv2 = gCaveVoid.Load(int3(cc, 0));
+                // (the run the ray comes in by -- one of up to gClip19.x; outside every run the column is rock: with the
+                //  spans on, the cave's own wall, met at the column's side below)
+                const uint hv2 = caveRunAt(cc, yIn);
                 const float lo = float(hv2 & 0xFFFFu), hi = float(hv2 >> 16);
-                if (hv2 != 0u && yIn >= lo && yIn < hi)
+                if (hv2 != 0u)
                 {
                     if (gCaveEndIn)
                     {   // (in the cave's air, its end in the cave: nothing of the ground comes first -- see gCaveEndIn)
@@ -575,7 +586,9 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
                         return true;
                     }
                     if (last) return false;
-                    t = tOut;
+                    // (with the spans on, through every block of open air at once -- caveAirSkip)
+                    t = caveSpansOn() ? caveAirSkip(cc, O, D, invD, sgn, t, tOut) : tOut;
+                    if (t >= t1) return false;
                     axis = ax;
                     continue;
                 }
@@ -778,17 +791,63 @@ bool groundUnderWater(float3 p, out float top, bool waves = false)
     return p.y < top + 0.02f;
 }
 
-// IN A CAVE'S AIR (gClip12, gCaveVoid): o is over the cave's box and within its column's hollow -- the ground there is
-// air, the cave's own model the rock round it
+// A COLUMN'S AIR RUNS (gCaveVoid, gClip19.x of them a column, each lo | hi << 16 voxels over the datum, 0 the end): the
+// run holding height yv (voxels over the datum), or 0
+int caveRunsPerColumn() { return max(1, int(gClip19.x)); }
+uint caveRunAt(int2 cc, float yv)
+{
+    const int n = caveRunsPerColumn();
+    [loop]
+    for (int k = 0; k < n; ++k)
+    {
+        const uint r = gCaveVoid.Load(int3(cc.x * n + k, cc.y, 0));
+        if (r == 0u) break;
+        if (yv >= float(r & 0xFFFFu) && yv < float(r >> 16)) return r;
+    }
+    return 0u;
+}
+bool caveSpansOn() { return gClip19.y > 0.5f; }
+
+// HOW FAR A RAY IN A CAVE'S AIR GOES AT ONCE (the spans' cost -- user 2026-11-02, "yes" to the coarse air map: the ground
+// drawing the cave was 60 fps against the model's 165, every ray stepping 10 cm columns of open air): the biggest block
+// round its column (64 x 64, then 8 x 8) whose shared air band holds the ray from here to the block's far side takes it
+// there in one step; else the next column (tOut). cc the column in the hollow's box; O, D the walk frame's ray
+float caveAirSkip(int2 cc, float3 O, float3 D, float3 invD, float2 sgn, float t, float tOut)
+{
+    [unroll]
+    for (int lv = 0; lv < 2; ++lv)
+    {
+        const int bs = lv == 0 ? 64 : 8;
+        const int2 bc = cc / bs;
+        const uint a = lv == 0 ? gCaveAir64.Load(int3(bc, 0)) : gCaveAir8.Load(int3(bc, 0));
+        if (a == 0u) continue;
+        const float lo = float(a & 0xFFFFu), hi = float(a >> 16);
+        const float2 e = (gClip12.xy + float2(bc * bs) + (sgn * 0.5f + 0.5f) * float(bs) - O.xz) * invD.xz;
+        const float tB = min(e.x, e.y);
+        const float y0 = O.y + D.y * t, y1 = O.y + D.y * tB;
+        if (tB > tOut && min(y0, y1) >= lo && max(y0, y1) < hi) return tB;
+    }
+    return tOut;
+}
+
+// IN A CAVE'S AIR (gClip12, gCaveVoid): o is over the cave's box and within one of its column's air runs -- the ground
+// there is air; the rock round it the cave's model (or, with the spans on, the ground's own)
 bool inCaveHollow(float3 o)
 {
     if (!(gClip12.z > 0.0f) || gClipLevel[0].w < 0.5f) return false;
     const float4 L0 = gClipLevel[0];
     const int2 cc = int2(floor((o.xz - L0.xz) / L0.y + gClipOff[0].xy)) - int2(gClip12.xy);
     if (any(cc < int2(0, 0)) || cc.x >= int(gClip12.z) || cc.y >= int(gClip12.w)) return false;
-    const uint hv2 = gCaveVoid.Load(int3(cc, 0));
-    const float yv = (o.y - gClip0.x) / L0.y;
-    return hv2 != 0u && yv >= float(hv2 & 0xFFFFu) && yv < float(hv2 >> 16);
+    return caveRunAt(cc, (o.y - gClip0.x) / L0.y) != 0u;
+}
+// ...and whether a point is over a column of the cave's box at all (the spans' rock colours -- groundHit)
+bool inCaveBox(float3 p)
+{
+    if (!(gClip12.z > 0.0f) || gClipLevel[0].w < 0.5f) return false;
+    const float4 L0 = gClipLevel[0];
+    const int2 cc = int2(floor((p.xz - L0.xz) / L0.y + gClipOff[0].xy)) - int2(gClip12.xy);
+    return all(cc >= int2(0, 0)) && cc.x < int(gClip12.z) && cc.y < int(gClip12.w) &&
+           gCaveVoid.Load(int3(cc.x * caveRunsPerColumn(), cc.y, 0)) != 0u;
 }
 
 bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, bool sheets, out float tHit,
@@ -828,8 +887,9 @@ bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, boo
         if (tIn < min(tOut, tMax))
         {
             tCaveOut = tOut;
-            gCaveEndIn = tOut >= tMax;   // (the ray's end -- the cave's rock it was traced to -- is inside the box)
-            if (tOut >= tMax && inCaveHollow(o)) return false;   // (starts in its air, and its rock -- or its end -- is in the box)
+            // (NOT with the spans on: the ground is the cave's rock then -- nothing else would stop the ray)
+            gCaveEndIn = tOut >= tMax && !caveSpansOn();   // (the ray's end -- the cave's rock it was traced to -- is inside the box)
+            if (gCaveEndIn && inCaveHollow(o)) return false;   // (starts in its air, and its rock -- or its end -- is in the box)
         }
     }
     [loop]
@@ -1415,6 +1475,27 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo = sv * (0.80f + 0.12f * mot) * float3(1.0f, 0.995f, 0.985f + 0.02f * mot);
         L.roughness = 0.95f;
         L.translucency = 0.0f;
+    }
+    // THE CAVE'S FLOORS AND CEILINGS, DRAWN AS GROUND (caves 2 step 3, gClip19.y): a face of one of the cave's air runs,
+    // deep under its column's own top -- its walls are the cliff faces' granite above; a floor is stone with moss where
+    // the damp lies (patches a metre or two across), a ceiling darker stone. A voxel's own shade off its position
+    if (caveSpansOn() && lvl == 0 && abs(n.y) > 0.5f && inCaveBox(pv))
+    {
+        const float colTop = gClip0.x + float(hv0 & 0xFFFFu) * gClipLevel[0].y;
+        if (pv.y < colTop - 0.4f)
+        {
+            const float3 vq = floor(pv / gClipLevel[0].y);
+            const float hv = frac(sin(dot(vq, float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+            const float2 mq = floor(pv.xz / 1.3f);
+            const float mh = frac(sin(dot(mq, float2(41.37f, 289.11f))) * 24634.6345f);
+            const float3 stone = float3(0.19f, 0.18f, 0.16f) * (0.8f + 0.4f * hv);
+            if (n.y > 0.0f)
+                L.albedo = mh < 0.45f ? lerp(float3(0.055f, 0.085f, 0.035f), float3(0.08f, 0.11f, 0.045f), hv) : stone;
+            else
+                L.albedo = stone * 0.75f;
+            L.roughness = 0.9f;
+            L.translucency = 0.0f;
+        }
     }
     h.mtl = shade;
     h.privateColour = false;

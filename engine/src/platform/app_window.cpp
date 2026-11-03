@@ -302,6 +302,8 @@ void ForestApp::onShutdown() {
     // it drops the file rather than waiting on an encoder while the device
     // is being torn down underneath it.
     recorder_.abandon();
+    // the live stream ends with the game (its ffmpeg too -- and the job object would end it even if this were missed)
+    streamer_.stop();
     // Its voice is made from audio_'s engine, which closes below, and an
     // export in flight owns a sink writer -- cancelled, not finished.
     videoEdit_.shutdown();

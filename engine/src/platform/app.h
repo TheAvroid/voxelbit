@@ -130,6 +130,7 @@
 #include "player/player.h"
 #include "core/assetroot.h"
 #include "platform/recorder.h"
+#include "platform/streamer.h"   // the game live on the website (2026-11-02)
 #include "platform/videoedit.h"
 #include "platform/crashlog.h"
 #include "world/daynight.h"
@@ -1595,6 +1596,10 @@ inline ImVec4 kGoldTop(float a = 1.0f) { return rgb(239, 201, 100, a); }
 inline ImVec4 kGoldBot(float a = 1.0f) { return rgb(143, 121, 60, a); }
 
 }  // namespace ui
+
+// (the caves' own types, named in world/app_cave.inl -- defined in world/cavegen.h and world/cavefield.h)
+namespace cave { struct Shape; }
+namespace cavefield { class Field; }
 
 // ---------------------------------------------------------------------------
 class ForestApp : public SampleApp {

@@ -14,6 +14,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <fstream>   // (/stream key writes stream.txt)
 #include <sstream>
 
 namespace v2 {
@@ -36,7 +37,7 @@ std::vector<std::string> ForestApp::completions(const std::string &line) const {
         // does not accept what the parser accepts trains the user out of a
         // form that works.
         const bool slashed = tok.empty() || tok[0] == '/';
-        for (const char *v : {"tp", "where", "help", "mod", "vibe", "mods", "publish", "join", "host", "leave", "name", "players", "say"})
+        for (const char *v : {"tp", "where", "help", "mod", "vibe", "mods", "publish", "join", "host", "leave", "name", "login", "logout", "players", "say", "stream"})
             pool.push_back(slashed ? std::string("/") + v : std::string(v));
     } else {
         std::string verb = line.substr(0, line.find(' '));
@@ -80,6 +81,67 @@ std::string ForestApp::commonPrefix(const std::vector<std::string> &v) {
     return p;
 }
 
+// THE LIVE STREAM's gate: never in the players' build (only the developer's PC streams), never in an automated
+// launch (--background, --warm-shaders, --out) unless V2_STREAM_TEST asks
+bool ForestApp::streamAllowed() const {
+    if (opt_.playerBuild || opt_.warmShaders || opt_.outGiven) return false;
+    if (opt_.background) {
+        const char *t = std::getenv("V2_STREAM_TEST");
+        return t && *t && std::string(t) != "0";
+    }
+    return true;
+}
+
+// /stream            where it is (live, connecting, dropped and why, or off and why)
+// /stream off | on   for this run (the next launch goes live again)
+// /stream key <obs:...>   the Bearer token setup.sh printed -> VOXELBIT_HOME/stream.txt, and (re)start with it
+std::string ForestApp::streamCommand(const std::string &arg, const std::string &rawArg) {
+    using S = vb::Streamer::State;
+    const size_t sp = arg.find(' ');
+    const std::string sub = arg.substr(0, sp);
+    if (sub == "off") {
+        streamOff_ = true;
+        streamer_.stop();
+        return "stream off (this run -- the next launch goes live again)";
+    }
+    if (sub == "on") {
+        streamOff_ = false;
+        streamTried_ = false;   // (the frame starts it)
+        return "going live...";
+    }
+    if (sub == "key") {
+        std::string tok = sp == std::string::npos ? std::string() : rawArg.substr(rawArg.find(' ') + 1);
+        while (!tok.empty() && tok.front() == ' ') tok.erase(tok.begin());
+        while (!tok.empty() && tok.back() == ' ') tok.pop_back();
+        if (tok.empty()) return "stream key: /stream key obs:<key> (the Bearer Token line setup.sh printed)";
+        std::string url;   // (a second line, the address, is kept)
+        {
+            std::ifstream f(vb::Streamer::homeFile("stream.txt"));
+            std::string first;
+            if (f) std::getline(f, first), std::getline(f, url);
+        }
+        std::ofstream(vb::Streamer::homeFile("stream.txt")) << tok << "\n" << url << (url.empty() ? "" : "\n");
+        streamer_.stop();
+        streamOff_ = false;
+        streamTried_ = false;
+        return "stream key saved -- going live...";
+    }
+    const double now = nowSeconds();
+    switch (streamer_.state()) {
+    case S::Live: {
+        const int m = int(streamer_.liveSeconds(now)) / 60, sec = int(streamer_.liveSeconds(now)) % 60;
+        return "LIVE " + std::to_string(m) + ":" + (sec < 10 ? "0" : "") + std::to_string(sec) + " -- " +
+               std::to_string(streamer_.width()) + "x" + std::to_string(streamer_.height()) + " to voxelbit.net (/stream off)";
+    }
+    case S::Starting: return "stream: " + streamer_.why();
+    case S::Waiting: return "stream: " + streamer_.why();
+    case S::Off: break;
+    }
+    if (streamOff_) return "stream off this run -- /stream on";
+    if (!streamAllowed()) return "stream: not in this build";
+    return "stream off -- " + (streamWhy_.empty() ? std::string("/stream on") : streamWhy_);
+}
+
 std::string ForestApp::runCommand(std::string line) {
     while (!line.empty() && (line.front() == ' ' || line.front() == '/')) line.erase(line.begin());
     while (!line.empty() && line.back() == ' ') line.pop_back();
@@ -96,8 +158,11 @@ std::string ForestApp::runCommand(std::string line) {
     const std::string rawArg = arg;   // as typed: an API key and a player's words keep their case
     for (char &c : arg) c = char(tolower((unsigned char)c));
 
+    // THE LIVE STREAM (2026-11-02): /stream [on|off|key <token>] -- below
+    if (verb == "stream") return streamCommand(arg, rawArg);
     // THE OTHER PLAYERS (networking stage 1, 2026-11-01): /host /join /leave /name /players /say -- player/app_net.cpp
-    if (verb == "host" || verb == "join" || verb == "leave" || verb == "name" || verb == "players" || verb == "say")
+    if (verb == "host" || verb == "join" || verb == "leave" || verb == "name" || verb == "login" || verb == "logout" || verb == "players" ||
+        verb == "say")
         return netCommand(verb, arg, rawArg);
     // PLAYER MODS (2026-10-19): /mod run <file> | stop [id] | list | error
     if (verb == "mod") return modCommand(arg);
@@ -268,7 +333,13 @@ std::string ForestApp::runCommand(std::string line) {
             const std::string at = runCommand(cmd);
             yaw_ = std::atan2(s.ux, -s.uz) * 57.29578f;
             pitch_ = 0.0f;
-            return at + " -- cave site " + std::to_string(pick) + " of " + std::to_string(caveSites_.size());
+            // ...AND IT IS THERE WHEN YOU LAND (caves 2 -- user 2026-10-28: "when I teleport to a cave, it takes a second to
+            // generate... can we make it generate like everything else?"): a site that is not the one grown is grown NOW,
+            // whole, as a launch beside one is (caveLoadStep's wait) -- a pause in the teleport, not ten seconds of a bare
+            // hillside after it. A load already on its way is finished first (its workers hold the copy it was given)
+            caveGrowNow(pick);
+            return at + " -- cave site " + std::to_string(pick) + " of " + std::to_string(caveSites_.size()) +
+                   (pick == caveLiveSite_ ? ", grown" : ", NOT grown");
         }
         // /tp cave top (2026-10-27, the patch over a mouth looked at): 30 m over the ground 4 m in from the mouth, straight down
         if (arg == "cave top" && !caves_.empty()) {
@@ -2122,6 +2193,26 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "barrelup") return pickUpBarrel() ? std::string("barrelup: done") : std::string("barrelup: no barrel under the crosshair");
     // (the right click's, for a test: the barrel under the crosshair shakes and its storage comes up over it -- and the
     //  view lifts to where it stands)
+    // /axe look | take | back (a test's hand -- user 2026-11-02, the axe back on its table): look = turn to the nearest
+    // lookout's axe place; take / back = the left click's pick-up and the right click's put-back, at the crosshair
+    if (verb == "axe") {
+        if (arg == "take") return pickUpHouseAxe() ? std::string("axe: off its table") : std::string("axe: no axe on the crosshair");
+        if (arg == "back") return putBackHouseAxe() ? std::string("axe: on its way back") : std::string("axe: no stone axe in hand / no empty place on the crosshair");
+        int best = -1;
+        float bd = 1e30f;
+        for (int i = 0; i < std::min(int(houses_.size()), kHouseAxeSlots); ++i) {
+            if (houses_[size_t(i)].kind != 0) continue;
+            const Vec3 m = houseAxeMid(houses_[size_t(i)]) - player_.eyePosition();
+            if (dot(m, m) < bd) bd = dot(m, m), best = i;
+        }
+        if (best < 0) return "axe: no lookout cabin";
+        const Vec3 h = houseAxeMid(houses_[size_t(best)]);
+        const Vec3 e = player_.eyePosition();
+        const float dx = h.x - e.x, dz = h.z - e.z;
+        yaw_ = std::atan2(dx, -dz) * 57.2957795f;
+        pitch_ = std::atan2(h.y - e.y, std::sqrt(dx * dx + dz * dz)) * 57.2957795f;
+        return "axe: looking at the table's axe place, " + std::to_string(int(std::sqrt(bd) * 100.0f)) + " cm off";
+    }
     if (verb == "barrelopen") {
         if (!openBarrel()) return "barrelopen: no barrel under the crosshair";
         pitch_ = 14.0f;

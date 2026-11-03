@@ -1,0 +1,39 @@
+# voxelbit update files (the launcher is redirected here from voxelbit.net/update/)
+# + voxelbit live (2026-11-02, C:/voxelbit/cloud/live): MediaMTX's WHIP/WHEP on /live/*, its one path's status on
+#   /live-status (asked by voxelbit.net/social/api.php -- GET only, rewritten to that one API path)
+update.voxelbit.net {
+	# viewers by low-latency HLS (MediaMTX 127.0.0.1:8888): its playlists and fMP4 parts at MediaMTX's own paths --
+	# https://update.voxelbit.net/live/voxelbit/index.m3u8 (no prefix: its ?cookieCheck redirect is to a root path)
+	# ...and the watch page itself is MediaMTX's HLS player (smooth), not its WebRTC one
+	@hls path *.m3u8 *.mp4 /live/voxelbit/ /live/voxelbit/hls.min.js
+	handle @hls {
+		# NO COOKIES EITHER WAY (user 2026-11-02, iPhone: "I still dont see the stream"): iOS's own HLS player never sends
+		# MediaMTX's hlsSession cookie back, so every variant request was "session not found" (401). Without a cookie
+		# MediaMTX puts ?session= in the playlist URIs instead -- which every player follows.
+		reverse_proxy 127.0.0.1:8888 {
+			header_up -Cookie
+			header_down -Set-Cookie
+		}
+	}
+	handle /live/* {
+		reverse_proxy 127.0.0.1:8889
+	}
+	@status {
+		path /live-status
+		method GET
+	}
+	handle @status {
+		# (voxelbit.net's landing page asks this from the browser -- "take over my website landing page when the stream
+		#  is going": a public yes/no, so any page may read it)
+		header Access-Control-Allow-Origin "*"
+		header Cache-Control "no-store"
+		rewrite * /v3/paths/get/live/voxelbit
+		reverse_proxy 127.0.0.1:9997
+	}
+	handle {
+		root * /srv/update
+		header /chunks/* Cache-Control "public, max-age=31536000, immutable"
+		header /manifest.* Cache-Control "no-cache"
+		file_server
+	}
+}

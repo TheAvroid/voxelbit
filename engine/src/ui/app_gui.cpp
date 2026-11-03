@@ -982,6 +982,24 @@ void ForestApp::onGuiRender(Gui *pGui) {
         ImGui::PopStyleColor();
     }
 
+    // -- LIVE (user 2026-11-02: "the game should go live everytime I open it"): a red dot and the word in the top
+    //    right corner while the stream is up, grey "offline" while it is trying again -- yours alone: ImGui is drawn
+    //    after the stream takes its frame, so the viewers never see it --
+    if (streamer_.wanted()) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const ImVec2 ds = ImGui::GetIO().DisplaySize;
+        const bool on = streamer_.live();
+        const float pulse = on ? 0.6f + 0.4f * std::sin(float(ImGui::GetTime()) * 3.0f) : 0.55f;
+        const float r = 7.0f * std::max(1.0f, ds.y / 1080.0f);
+        const ImVec2 c(ds.x - 22.0f * r, 2.6f * r);
+        dl->AddCircleFilled(c, r, on ? ImColor(1.0f, 0.22f, 0.2f, pulse) : ImColor(0.6f, 0.62f, 0.66f, pulse), 20);
+        if (px3_) ImGui::PushFont(px3_);
+        const char *word = on ? "live" : (streamer_.state() == vb::Streamer::State::Starting ? "connecting" : "offline");
+        dl->AddText(ImVec2(c.x + 1.8f * r, c.y - ImGui::GetFontSize() * 0.5f),
+                    on ? ImColor(1.0f, 0.35f, 0.32f, 1.0f) : ImColor(0.75f, 0.77f, 0.8f, 0.9f), word);
+        if (px3_) ImGui::PopFont();
+    }
+
     if (savedTake_.valid() && nowSeconds() - savedAt_ >= kSavedNotice)
         savedTake_ = vb::Take{};
     if (recHintAt_ >= 0.0 && nowSeconds() - recHintAt_ >= kSavedNotice)
@@ -1443,17 +1461,18 @@ void ForestApp::onGuiRender(Gui *pGui) {
             const size_t first = typed.find_first_not_of(' ');
             const bool slashed = first != std::string::npos && typed[first] == '/';
             if (first == std::string::npos) consoleMsg_.clear();
-            else if (!slashed && (netChatting() || opt_.playerBuild)) netSay(typed), consoleMsg_.clear();
+            else if (!slashed && !netIsLogin(typed) && (netChatting() || opt_.playerBuild)) netSay(typed), consoleMsg_.clear();   // (a /login is never said)
             else if (opt_.playerBuild) {
-                std::string v = typed.substr(first + 1, typed.find(' ', first) == std::string::npos ? std::string::npos : typed.find(' ', first) - first - 1);
+                const size_t vAt = first + (slashed ? 1 : 0), vEnd = typed.find(' ', first);
+                std::string v = typed.substr(vAt, vEnd == std::string::npos ? std::string::npos : vEnd - vAt);
                 for (char &c : v) c = char(tolower((unsigned char)c));
-                consoleMsg_ = v == "join" || v == "leave" || v == "name" || v == "players" || v == "say" || v == "web" ||
+                consoleMsg_ = v == "join" || v == "leave" || v == "name" || v == "login" || v == "logout" || v == "players" || v == "say" || v == "web" ||
                                       v == "youtube" || v == "home"
                                   ? runCommand(typed)
-                                  : "/home, /join, /leave, /name <name>, /players, /web, /youtube -- anything else is chat";
+                                  : "/home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
             } else
                 consoleMsg_ = runCommand(typed);
-            consoleBuf_[0] = 0;
+            std::memset(consoleBuf_, 0, sizeof consoleBuf_);   // (all of it: a /login's password is not left lying in it)
             // CLOSES ON ENTER. A command is meant to be one keystroke to
             // open, the line, and done -- back in the wood looking at what
             // it did rather than reading past a box. The reply is not lost

@@ -22,6 +22,12 @@
     //                  kNetServer, the ForestRacks VPS)
     // /leave           leave it
     // /name <name>     your name (a-z 0-9 - ., 12 at most) -- kept in netname.txt beside the saves
+    // /login <name> <password>   (user 2026-11-02: "can we create a player login, so that a player has their own custom
+    //                  name along with their own password. and the server remembers it for when they want to log in
+    //                  again?") the name as YOUR account: the first time makes it on the relay, after that only the same
+    //                  password gets it. Remembered here (netlogin.txt: the name and its key -- never the password), so
+    //                  every later /join logs in by itself. Typed, the password shows as stars (netMasked).
+    // /logout          forget it here (the account stays on the relay) and play as a guest
     // /players         who is here
     // /say <words>     a chat line -- and while you are joined, ANYTHING typed in the T box that is not a command is one
     // -----------------------------------------------------------------------
@@ -55,6 +61,8 @@
     };
     std::deque<ChatLine> chat_;
     std::string netName_, netHost_;
+    std::string netKey_;   // the account's key (NetPlay::deriveKey), logged in; empty: a guest
+    std::string netHere_;  // the name the relay gave us (WELCOME): netName_, or guest<id> when an account owns netName_
     double netSentAt_ = -1.0;
     NetPlay::Status netWas_ = NetPlay::Status::Off;
     bool netToldDown_ = false;
@@ -62,6 +70,10 @@
     std::string netCommand(const std::string &verb, const std::string &arg, const std::string &rawArg);   // /host /join ...
     bool netChatting() const { return mp_.status() != NetPlay::Status::Off; }
     void netJoin(const std::string &address);
+    std::string netLogin(const std::string &rawArg);
+    // a T-box line as it is drawn: a /login's password as stars (same length, so the caret stays put)
+    static std::string netMasked(const std::string &typed);
+    static bool netIsLogin(const std::string &typed);   // the line is a /login (slash or not) -- never chat
     void netLeave();
     void netSay(const std::string &text);
     void chatAdd(const std::string &who, const std::string &text, bool mine, bool system);

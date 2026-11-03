@@ -69,7 +69,52 @@ void ForestApp::chatAdd(const std::string &who, const std::string &text, bool mi
     std::fflush(stdout);
 }
 
+// where a /login line's password starts (npos: not a /login, or no password typed yet)
+static size_t netLoginSecretAt(const std::string &typed) {
+    size_t i = typed.find_first_not_of(' ');
+    if (i == std::string::npos) return std::string::npos;
+    if (typed[i] == '/') ++i;
+    if (typed.size() < i + 6) return std::string::npos;
+    std::string v = typed.substr(i, 5);
+    for (char &c : v) c = char(tolower((unsigned char)c));
+    if (v != "login" || typed[i + 5] != ' ') return std::string::npos;
+    i = typed.find_first_not_of(' ', i + 5);   // the name...
+    if (i == std::string::npos) return std::string::npos;
+    i = typed.find(' ', i);                     // ...and the space after it
+    return i == std::string::npos ? std::string::npos : i + 1;
+}
+
+bool ForestApp::netIsLogin(const std::string &typed) {
+    size_t i = typed.find_first_not_of(' ');
+    if (i == std::string::npos) return false;
+    if (typed[i] == '/') ++i;
+    std::string v = typed.substr(i, 6);
+    for (char &c : v) c = char(tolower((unsigned char)c));
+    return v == "login" || v == "login ";
+}
+
+std::string ForestApp::netMasked(const std::string &typed) {
+    // ...and /stream key's token (the live stream's key, platform/streamer.h)
+    {
+        size_t i = typed.find_first_not_of(' ');
+        if (i != std::string::npos && typed[i] == '/') ++i;
+        std::string v = i == std::string::npos ? std::string() : typed.substr(i, 11);
+        for (char &c : v) c = char(tolower((unsigned char)c));
+        if (v == "stream key ") return typed.substr(0, i + 11) + std::string(typed.size() - i - 11, '*');
+    }
+    const size_t at = netLoginSecretAt(typed);
+    if (at == std::string::npos) return typed;
+    return typed.substr(0, at) + std::string(typed.size() - at, '*');
+}
+
 void ForestApp::netJoin(const std::string &address) {
+    // a login remembered here (/login): its name, and the key that proves it -- never the password
+    if (netKey_.empty()) {
+        std::ifstream f(netHomeFile("netlogin.txt"));
+        std::string n, k;
+        if (f && std::getline(f, n) && std::getline(f, k) && k.size() == 64 && !netCleanName(n).empty())
+            netName_ = netCleanName(n), netKey_ = k;
+    }
     if (netName_.empty()) {
         std::ifstream f(netHomeFile("netname.txt"));
         std::string n;
@@ -90,10 +135,34 @@ void ForestApp::netJoin(const std::string &address) {
     if (host.empty()) host = "127.0.0.1";
     netHost_ = host + (port != kNetPort ? ":" + std::to_string(port) : std::string());
     netLeave();
-    mp_.start(host, port, netMapName(), netName_);
+    mp_.start(host, port, netMapName(), netName_, netKey_);
     netWas_ = NetPlay::Status::Connecting;
     netToldDown_ = false;
-    chatAdd("", "joining " + netHost_ + " as " + netName_ + "...", false, true);
+    chatAdd("", "joining " + netHost_ + " as " + netName_ + (netKey_.empty() ? " (guest)..." : " (logging in)..."), false, true);
+}
+
+std::string ForestApp::netLogin(const std::string &rawArg) {
+    // /login <name> <password> -- the name as typed is checked, not cleaned quietly: a login has to be typed the same way
+    std::string a = rawArg;
+    while (!a.empty() && a.front() == ' ') a.erase(a.begin());
+    const size_t sp = a.find(' ');
+    std::string typedName = a.substr(0, sp), password = sp == std::string::npos ? std::string() : a.substr(sp + 1);
+    while (!password.empty() && password.front() == ' ') password.erase(password.begin());
+    while (!password.empty() && password.back() == ' ') password.pop_back();
+    for (char &c : typedName) c = char(tolower((unsigned char)c));
+    const std::string name = netCleanName(typedName);
+    if (typedName.empty() || password.empty()) return "login: /login <name> <password> -- the first time makes the account";
+    if (name != typedName) return "login: a name is a-z 0-9 - . and 12 at most";
+    if (password.size() < 4) return "login: the password needs 4 characters at least";
+    const std::string key = NetPlay::deriveKey(name, password);
+    std::fill(password.begin(), password.end(), '\0');
+    if (key.empty()) return "login: Windows' crypto failed (BCryptDeriveKeyPBKDF2)";
+    netName_ = name, netKey_ = key;
+    std::ofstream(netHomeFile("netlogin.txt")) << netName_ << "\n" << netKey_ << "\n";
+    std::ofstream(netHomeFile("netname.txt")) << netName_ << "\n";
+    const char *srv = std::getenv("V2_NET_SERVER");
+    netJoin(!netHost_.empty() ? netHost_ : srv && *srv ? std::string(srv) : std::string(kNetServer));
+    return std::string();
 }
 
 void ForestApp::netLeave() {
@@ -117,7 +186,7 @@ void ForestApp::netSay(const std::string &text) {
         return;
     }
     mp_.sendChat(t);
-    chatAdd(netName_, t, true, false);
+    chatAdd(netHere_.empty() ? netName_ : netHere_, t, true, false);
 }
 
 std::string ForestApp::netCommand(const std::string &verb, const std::string &arg, const std::string &rawArg) {
@@ -143,7 +212,16 @@ std::string ForestApp::netCommand(const std::string &verb, const std::string &ar
         chatAdd("", "left", false, true);
         return std::string();
     }
+    if (verb == "login") return netLogin(rawArg);
+    if (verb == "logout") {
+        if (netKey_.empty()) return "not logged in";
+        std::remove(netHomeFile("netlogin.txt").c_str());
+        netKey_.clear();
+        if (mp_.status() != NetPlay::Status::Off) netJoin(netHost_);   // (back as a guest)
+        return "logged out -- " + netName_ + " stays your account on the relay; /login to use it again";
+    }
     if (verb == "name") {
+        if (!netKey_.empty() && !arg.empty()) return "you're logged in as " + netName_ + " -- /logout to play under another name";
         const std::string n = netCleanName(arg);
         if (n.empty()) return "name: " + (netName_.empty() ? std::string("(none yet)") : netName_) + " -- /name <a-z 0-9 - .>";
         netName_ = n;
@@ -153,7 +231,7 @@ std::string ForestApp::netCommand(const std::string &verb, const std::string &ar
     }
     if (verb == "players") {
         if (!mp_.online()) return "not joined -- /join <address> or /host";
-        std::string s = std::to_string(peers_.size() + 1) + " here: " + netName_ + " (you)";
+        std::string s = std::to_string(peers_.size() + 1) + " here: " + (netHere_.empty() ? netName_ : netHere_) + " (you)";
         for (const NetPeer &p : peers_) s += ", " + p.name;
         return s;
     }
@@ -183,8 +261,19 @@ void ForestApp::tickNet(float dt) {
     for (NetPlay::Event &e : mp_.poll()) {
         switch (e.kind) {
         case NetPlay::Event::Welcome:
-            chatAdd("", "joined " + netHost_ + " (" + netMapName() + ") as " + netName_ + " -- T to chat", false, true);
+            netHere_ = e.text.empty() ? netName_ : e.text;
+            if (netHere_ != netName_)   // (a guest under a name an account owns: the relay's guest<id>)
+                chatAdd("", netName_ + " is someone's account -- you're " + netHere_ + " here (/login " + netName_ +
+                                " <password> if it's yours)", false, true);
+            chatAdd("", "joined " + netHost_ + " (" + netMapName() + ") as " + netHere_ + (netKey_.empty() ? "" : " (logged in)") +
+                            " -- T to chat", false, true);
             netToldDown_ = false;
+            break;
+        case NetPlay::Event::Made:
+            chatAdd("", "account made: " + e.text + " -- the relay remembers it; /login " + e.text + " <password> on any PC", false, true);
+            break;
+        case NetPlay::Event::Denied:
+            chatAdd("", "login refused: " + e.text + " -- /login <name> <password> to try again", false, true);
             break;
         case NetPlay::Event::Join:
             if (!peerOf(e.id)) {

@@ -3838,7 +3838,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // drawn with ImGui after this frame, so onto the same copy here (drawWebRec)
         const bool recVitals = !cinema_ && !menuOpen_ && (vitals_.redLevel() > 0 || vitals_.goldLevel() > 0);
         const bool recWeb = webOpen_ && webTex_ && webCamOk_;
-        if (recorder_.recording() && recW > 0 && recH > 0 && (recVitals || recWeb)) {
+        if ((recorder_.recording() || streamer_.wanted()) && recW > 0 && recH > 0 && (recVitals || recWeb)) {
             if (!recFeed_ || int(recFeed_->getWidth()) != recW || int(recFeed_->getHeight()) != recH) {
                 recFeed_ = getDevice()->createTexture2D(uint32_t(recW), uint32_t(recH), Falcor::ResourceFormat::RGBA16Float,
                                                         1, 1, nullptr,
@@ -3854,6 +3854,21 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             recSrc = recFeed_;
         }
         recorder_.tick(ctx, recSrc, recW, recH, nowSec);
+        // THE LIVE STREAM (platform/streamer.h): the same clean frame, live on voxelbit.net -- started here, on the first
+        // frame with a picture, every launch that has a key (user 2026-11-02: "the game should go live everytime I open it")
+        if (!streamTried_ && !streamOff_ && recW > 0 && recH > 0 && streamAllowed()) {
+            streamTried_ = true;
+            vb::Streamer::Config sc;
+            // the window itself, frame generation's frames and all (user 2026-11-02: "yes do ffmpeg on your PC")
+            sc.hwnd = getWindow() ? uint64_t(reinterpret_cast<uintptr_t>(getWindow()->getApiHandle())) : 0;
+            if (vb::Streamer::loadConfig(sc, streamWhy_)) {
+                streamWhy_.clear();
+                streamer_.start(sc, recW, recH, nowSec);
+            } else {
+                std::printf("v2: not streaming -- %s\n", streamWhy_.c_str());
+            }
+        }
+        streamer_.tick(ctx, recSrc, recW, recH, nowSec);
         vb::Take take;
         if (recorder_.poll(take)) onTakeSaved(take, nowSec);
         // The editor decodes, plays and exports here, on the render

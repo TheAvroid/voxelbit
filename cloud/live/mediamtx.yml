@@ -1,0 +1,80 @@
+# voxelbit live -- MediaMTX on the relay VPS (user 2026-11-02: "OBS sends straight to your relay server, which passes it
+# to a player on the site with about a 1 second delay and no Twitch branding").
+#
+#   the game --RTSP/TCP--> rtsp://obs:<key>@update.voxelbit.net:30000/live/voxelbit   (digest auth)
+#   (OBS --WHIP--> https://update.voxelbit.net/live/voxelbit/whip still works: Caddy -> 127.0.0.1:8889, Bearer "obs:<key>")
+#   page --WHEP--> https://update.voxelbit.net/live/voxelbit/whep  (voxelbit.net/social, the voice channel)
+#   media: UDP __UDP_PORT__ (WebRTC) straight to this box; ICE-TCP on the same port when UDP is blocked for a viewer
+#   is it live: https://update.voxelbit.net/live-status            (Caddy -> the API's one path, asked by social/api.php)
+#
+# WebRTC only: no RTSP/RTMP/HLS/SRT listening. Nothing is recorded. One path, live/voxelbit; anyone may watch it, only
+# the "obs" user (the stream key, set by setup.sh) may publish to it. The API answers 127.0.0.1 alone (Caddy).
+
+logLevel: info
+logDestinations: [stdout]
+
+authMethod: internal
+authInternalUsers:
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+        path: live/voxelbit
+  - user: any
+    pass:
+    ips: ['127.0.0.1', '::1']
+    permissions:
+      - action: api
+  - user: obs
+    pass: __STREAM_KEY__
+    ips: []
+    permissions:
+      - action: publish
+        path: live/voxelbit
+
+api: true
+apiAddress: 127.0.0.1:9997
+
+# THE GAME PUBLISHES BY RTSP OVER TCP (user 2026-11-02: "the video player is very laggy and blurry" -- WHIP's UDP from
+# the home line lost hundreds of packets a second). TCP only, on 30000 (a port the ForestRacks filter passes), the
+# obs user's password checked by DIGEST so the key never crosses in clear. Viewers still read by WebRTC.
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: :30000
+rtspAuthMethods: [digest]
+rtmp: false
+# VIEWERS BY LOW-LATENCY HLS over HTTPS (user 2026-11-02: still "laggy" with the sender proven clean -- WebRTC to the
+# viewer is UDP like the upload that lost hundreds of packets a second): TCP all the way, ~2-3 s behind, smooth. Caddy
+# serves its .m3u8 / .mp4 at https://update.voxelbit.net/live/voxelbit/index.m3u8 (beside WHEP's /live/voxelbit/whep).
+# A segment a second = the game's keyframe a second (streamer.cpp -g kFps).
+hls: true
+hlsAddress: 127.0.0.1:8888
+hlsEncryption: false
+hlsAllowOrigins: ['https://voxelbit.net', 'https://www.voxelbit.net', 'http://127.0.0.1:8099', 'http://127.0.0.1:8098']   # (+ this PC's local preview of the site)
+hlsTrustedProxies: ['127.0.0.1']
+hlsAlwaysRemux: true
+hlsVariant: lowLatency
+hlsSegmentCount: 7
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+srt: false
+playback: false
+metrics: false
+pprof: false
+
+webrtc: true
+webrtcAddress: 127.0.0.1:8889
+webrtcAllowOrigins: ['https://voxelbit.net', 'https://www.voxelbit.net']
+webrtcTrustedProxies: ['127.0.0.1']
+webrtcLocalUDPAddress: :__UDP_PORT__
+webrtcLocalTCPAddress: :__UDP_PORT__
+# ONLY THE PUBLIC ADDRESS (2026-11-02, "it said going live... and then nothing"): from the interfaces MediaMTX also
+# offered 127.0.0.1 FIRST, and ffmpeg's WHIP takes the first UDP candidate -- so the game sent its video to its own PC
+# (port unreachable, error 10054). The public IP alone, filled in by setup.sh.
+webrtcIPsFromInterfaces: false
+webrtcAdditionalHosts: ['__PUBLIC_IP__']
+
+paths:
+  live/voxelbit: {}

@@ -11,6 +11,7 @@
 #include <future>
 #include <filesystem>
 #include "world/cavegen.h"
+#include "world/cavefield.h"
 #include "world/cavekit.h"
 #include "world/plantgen.h"
 #include "ai/batgen.h"
@@ -28,7 +29,11 @@ namespace v2 {
 // bring back my old cave"): the real Elaphes, laid by tools/cave_sites.py's .vbcaves, only with V2_CAVE_SCAN=1
 namespace {
 constexpr double kCaveLoadM = 900.0;    // a site's mouth this near: its cave grown (~10 s from here to its walls)
-constexpr double kCaveDropM = 1500.0;   // ...and the live cave taken out past this (never while you are in it)
+constexpr double kCaveDropM = 1500.0;
+// CAVES 2 (caveFieldScan): the field's entrances are looked for in a kCaveScanR square round you, again each time you
+// cross into another kCaveScanCellM cell; a kCaveSiteCellM cell keeps its best one (caves somewhat rare -- user
+// 2026-10-27: "keep them somewhat rare"), every kCaveScanStepM metres asked
+constexpr double kCaveScanCellM = 400.0, kCaveScanR = 800.0, kCaveSiteCellM = 1000.0, kCaveScanStepM = 12.0;   // ...and the live cave taken out past this (never while you are in it)
 constexpr double kCaveStepMs = 4.0;     // the main thread's share a frame while one comes in (the ground read, models)
 constexpr double kCaveNearM = 300.0, kCaveNearStepMs = 40.0;   // ...and when you are this near its mouth (40: 2026-10-28, "make it instant" -- a few slower frames on arrival, not a second of them)
 // ...AND ITS TILES' SHARE THEN (user 2026-10-27: "when teleporting to a cave, the cave generation was still very
@@ -49,6 +54,9 @@ struct ForestApp::CaveShared {
     uint8_t crystalMtl[6] = {0, 0, 0, 0, 0, 0};   // the amethyst's three polished colours, then the diamond's
     bool crystalTried = false;   // (minted off the first cave's palette -- caveLoadStep)
     const std::vector<cave::KitPiece> *kit = nullptr;   // the cave kit's pieces, once it is in (caveKitStep)
+    // CAVES 2: THE MAP'S ONE CAVE FIELD (world/cavefield.h) -- every field cave is cut from it, so where two meet their air
+    // is the same air. Seed 9: the preview's (engine/tools/cavefield_preview.cpp, recordings/17-19)
+    std::shared_ptr<const cavefield::Field> field;
 };
 
 // A CAVE ON ITS WAY IN (caveLoadStep): 0 its shape on a worker, 1 the ground over its frame read (a few rows a frame),
@@ -345,6 +353,7 @@ void ForestApp::caveSharedInit() {
     }
     // ...AND THE DIAMONDS' (user 2026-10-28: "make them glow a cyan color similar to the purple crystals"): the same, cyan
     diamondGlowMtl();
+    sh->field = std::make_shared<cavefield::Field>(9u);
     caveShared_ = sh;
 }
 
@@ -382,7 +391,12 @@ void ForestApp::loadCaves() {
     // (a map's own sites, <map>.vbcavesites -- tools/cave_spread.py; Tahoe's also its first cave with none: 2026-10-28,
     //  the Weminuche has its own 27)
     const bool tahoeMap = opt_.clipDem.find("tahoe") != std::string::npos;
-    if (!tahoeMap) {
+    // CAVES 2 BY DEFAULT (user 2026-11-02: "go ahead with the whole caves 2 plan"): the map's own cave field, its entrances
+    // found as you go (caveFieldScan) -- on every streamed map. The old hand-spread sites (<map>.vbcavesites, the first
+    // cave) and the scan stay behind V2_CAVE_SITES=1 / V2_CAVE_SCAN=1
+    caveFieldCaves_ = std::getenv("V2_CAVE_SITES") == nullptr && std::getenv("V2_CAVE_SCAN") == nullptr;
+    caveScanAt_ = INT64_MIN, caveSiteCells_.clear();
+    if (!caveFieldCaves_ && !tahoeMap) {
         const size_t dot = opt_.clipDem.rfind(".vbdem");
         if (dot == std::string::npos || !std::filesystem::exists(opt_.clipDem.substr(0, dot) + ".vbcavesites")) return;
     }
@@ -422,7 +436,7 @@ void ForestApp::loadCaves() {
             return;
         }
         caveSites_.resize(1);   // (one scan cave, as it was)
-    } else {
+    } else if (!caveFieldCaves_) {
         caveSites_ = readCaveSpread(opt_.clipDem);
         // YOUR CAVE'S SITE (user 2026-10-26: "can you revert changes, bring back my old cave"): the foot of a 45-50 degree
         // face 220 m east-north-east of home 2, the way in north-east -- always the first
@@ -430,7 +444,8 @@ void ForestApp::loadCaves() {
         if (const char *e = std::getenv("V2_CAVE_SEED")) caveSites_.front().seed = std::atoi(e);
     }
     caveSharedInit();
-    if (!useScan) caveKitStart();
+    if (!useScan && !caveFieldCaves_) caveKitStart();
+    if (caveFieldCaves_) caveFieldScan(double(player_.pos.x) + clip_.originX, double(player_.pos.z) + clip_.originZ);
     if (useScan && !caveShared_->scanOk) {
         caveShared_->scanOk = cave::loadScan(v2::asset("game/assets/caves/" + caveSites_.front().scan + ".vbcave"), &caveShared_->scan);
         if (!caveShared_->scanOk) {
@@ -455,10 +470,137 @@ void ForestApp::loadCaves() {
 
 // THE ONE CAVE'S STREAM (each frame, tickCaves): the live one dropped once you are far from it; a load carried a step on;
 // with neither, the nearest site's begun once you are near it
+// -- CAVES 2: THE MAP'S FIELD INTO A CAVE (user 2026-11-02: "go ahead with the whole caves 2 plan") -----------------------
+// A field shape's box (cave::fieldShape) filled from the one field on the worker: every grid point's density, the column's
+// own ground under it (the copy caveLoadStep read), metres over the datum as the field is asked everywhere -- so the same
+// world point gives the same answer from any cave's frame. Over the ground is the hill's, never the cave's.
+static constexpr float kFieldWallM = 0.4f;   // (caveFillFieldNet: the field caves' walls, metres thicker)
+
+void ForestApp::caveFillFieldNet(cave::Shape &S, const cavefield::Field &F, double wx, double wz, float ux, float uz,
+                                 double mouthY, const std::function<int(int64_t, int64_t)> &topVox) {
+    cave::Net &n = S.net;
+    const size_t plane = size_t(n.nu) * size_t(n.nv), N = plane * size_t(n.ny);
+    n.d.assign(N, 1e9f);
+    std::vector<float> prim(N, 1e9f);
+    const float lx = -uz, lz = ux;
+    auto groundM = [&](double x, double z) {
+        const int t = topVox(int64_t(std::floor(x / VOXEL_M)), int64_t(std::floor(z / VOXEL_M)));
+        return t == INT_MIN ? std::numeric_limits<float>::quiet_NaN() : float(double(t) * VOXEL_M);
+    };
+    // a row of the box across (v) on a thread of its own, as noiseShape's (the field and the copy are only read)
+    auto row = [&](int iv) {
+        for (int iu = 0; iu < n.nu; ++iu) {
+            const float u = n.u0 + float(iu) * n.cell, v = n.v0 + float(iv) * n.cell;
+            const double x = wx + double(u * ux + v * lx), z = wz + double(u * uz + v * lz);
+            const float g = groundM(x, z);
+            const float gx = groundM(x + 1.0, z) - groundM(x - 1.0, z), gz = groundM(x, z + 1.0) - groundM(x, z - 1.0);
+            const float slope = std::isfinite(gx + gz) ? std::atan(0.5f * std::sqrt(gx * gx + gz * gz)) * 57.29578f : 0.0f;
+            const cavefield::Column col = F.column(float(x), float(z), g, slope);
+            // (2 m of rock kept inside the box's sides, as noiseShape's: a cave never ends in the box's flat wall)
+            const float side = std::max({n.u0 + 2.0f - u, u - (n.u1() - 2.0f), n.v0 + 2.0f - v, v - (n.v1() - 2.0f)});
+            for (int iy = 0; iy < n.ny; ++iy) {
+                const float y = n.y0 + float(iy) * n.cell, yW = float(mouthY) + y;
+                float d = 1e9f;
+                // (~metres: a bore 1.5-3 m) -- and kFieldWallM thicker every way: the first field caves came out at 7-10 M triangles
+                // against the old caves' 4.6 M, on a card the game already fills (the 10-06 VRAM census)
+                if (std::isfinite(g) && yW < g + 1.0f) d = F.at(col, float(x), yW, float(z)).d * 1.5f + kFieldWallM;
+                const float box = std::max({side, n.y0 + 2.0f - y, y - (n.y1() - 2.0f)});
+                const size_t i = size_t(iu) + size_t(iv) * size_t(n.nu) + size_t(iy) * plane;
+                n.d[i] = std::max(d, box);
+                prim[i] = cave::shapeD(S, u, v, y);
+            }
+        }
+    };
+    {
+        std::atomic<int> next{0};
+        std::vector<std::thread> ts;
+        const unsigned nt = std::max(2u, std::thread::hardware_concurrency());
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&] {
+                for (int iv; (iv = next++) < n.nv;) row(iv);
+            });
+        for (auto &t : ts) t.join();
+    }
+    long air = 0;
+    for (float d : n.d) air += d < 0.0f;
+    // ONLY WHAT THE WAY IN REACHES (cave::netFlood): the field's other air in the box -- pockets no one could ever walk
+    // to -- is rock again (the first field cave kept it all: 12.3 M triangles of walls round air nobody could reach)
+    n.kept = 0, n.dropped = 0;
+    cave::netFlood(S, prim, cave::NetTune{}.passM);
+    std::printf("  caves    field net %d x %d x %d at %.1f m: %.1f%% air, %ld cells reached from the way in, %ld cut off%c", n.nu,
+                n.nv, n.ny, double(n.cell), 100.0 * double(air) / double(std::max<size_t>(1, N)), n.kept, n.dropped, 10);
+}
+
+// THE FIELD'S ENTRANCES ROUND YOU (caves 2): where the field opens to the ground (cavefield's entrances -- steep ground,
+// its entrance noise high) and air lies 12-48 m on into the hill, 4-30 m under the mouth, a site: its way in UP the
+// slope. The best a kCaveSiteCellM cell; a cell once looked at keeps its answer (caveSiteCells_)
+void ForestApp::caveFieldScan(double wx, double wz) {
+    if (!caveShared_ || !caveShared_->field || !clip_.ok) return;
+    const int64_t cx = int64_t(std::floor(wx / kCaveScanCellM)), cz = int64_t(std::floor(wz / kCaveScanCellM));
+    const int64_t key = (cx << 32) ^ (cz & 0xFFFFFFFFll);
+    if (key == caveScanAt_) return;
+    DemTiles *dt = clip_.demTilesForMesh();
+    if (!dt || dt->w0 <= 0) return;
+    caveScanAt_ = key;
+    const auto t0 = std::chrono::steady_clock::now();
+    const cavefield::Field &F = *caveShared_->field;
+    const cavefield::Tune &T = F.tune();
+    const double R = kCaveScanR;
+    const DemTiles::View v = dt->view(1, wx - R - 8.0, wz - R - 8.0, wx + R + 8.0, wz + R + 8.0);
+    if (v.w <= 0) return;
+    struct Best { double x = 0.0, z = 0.0; float ux = 1.0f, uz = 0.0f; int score = 0; };
+    std::map<int64_t, Best> best;
+    auto cellOf = [](double x, double z) {
+        return (int64_t(std::floor(x / kCaveSiteCellM)) << 32) ^ (int64_t(std::floor(z / kCaveSiteCellM)) & 0xFFFFFFFFll);
+    };
+    for (double z = std::floor((wz - R) / kCaveScanStepM) * kCaveScanStepM; z <= wz + R; z += kCaveScanStepM)
+        for (double x = std::floor((wx - R) / kCaveScanStepM) * kCaveScanStepM; x <= wx + R; x += kCaveScanStepM) {
+            const int64_t sc = cellOf(x, z);
+            if (caveSiteCells_.count(sc)) continue;
+            if ((v.cover(x, z) >> 4) == 5) continue;   // (no cave under a lake)
+            const float g = v.heightM(x, z);
+            const float gx = (v.heightM(x + 2.0, z) - v.heightM(x - 2.0, z)) * 0.25f;
+            const float gz = (v.heightM(x, z + 2.0) - v.heightM(x, z - 2.0)) * 0.25f;
+            const float grade = std::sqrt(gx * gx + gz * gz);
+            const float slope = std::atan(grade) * 57.29578f;
+            if (slope < T.slopeLoDeg || slope > T.slopeHiDeg + 6.0f || grade < 1e-4f) continue;
+            const cavefield::Column col = F.column(float(x), float(z), g, slope);
+            if (col.open < 0.5f) continue;
+            const float ux = gx / grade, uz = gz / grade;   // (up the slope: into the hill)
+            int score = 0;
+            for (float u = 12.0f; u <= 48.0f; u += 6.0f) {
+                const double qx = x + double(ux * u), qz = z + double(uz * u);
+                const float qg = v.heightM(qx, qz);
+                const cavefield::Column qc = F.column(float(qx), float(qz), qg, 0.0f);
+                for (float dd = 4.0f; dd <= 30.0f; dd += 4.0f) score += F.at(qc, float(qx), g - dd, float(qz)).d < 0.0f;
+            }
+            if (score < 6) continue;
+            Best &b = best[sc];
+            if (score > b.score) b = Best{x, z, ux, uz, score};
+        }
+    int added = 0;
+    for (const auto &kv : best) {
+        CaveSiteRec rec;
+        rec.x = kv.second.x, rec.z = kv.second.z, rec.ux = kv.second.ux, rec.uz = kv.second.uz, rec.seed = 0, rec.field = true;
+        caveSites_.push_back(rec);
+        caveSiteCells_.insert(kv.first);
+        ++added;
+    }
+    // (every site cell wholly inside the square is settled -- found its site, or has none)
+    for (double z = std::ceil((wz - R) / kCaveSiteCellM) * kCaveSiteCellM; z + kCaveSiteCellM <= wz + R; z += kCaveSiteCellM)
+        for (double x = std::ceil((wx - R) / kCaveSiteCellM) * kCaveSiteCellM; x + kCaveSiteCellM <= wx + R; x += kCaveSiteCellM)
+            caveSiteCells_.insert(cellOf(x + 1.0, z + 1.0));
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("  caves    field scan round (%.0f, %.0f): %d new entrance%s (%zu known), %.0f ms%c", wx, wz, added,
+                added == 1 ? "" : "s", caveSites_.size(), ms, 10);
+    std::fflush(stdout);
+}
+
 void ForestApp::caveStream() {
-    if (caveSites_.empty()) return;
     const double px = double(player_.pos.x) + (clip_.ok ? clip_.originX : 0.0);
     const double pz = double(player_.pos.z) + (clip_.ok ? clip_.originZ : 0.0);
+    if (caveFieldCaves_) caveFieldScan(px, pz);   // (CAVES 2: the field's entrances as you go)
+    if (caveSites_.empty()) return;
     if (!caves_.empty() && caveLiveSite_ >= 0 && !caveInside_) {
         const CaveSiteRec &s = caveSites_[size_t(caveLiveSite_)];
         if (std::hypot(s.x - px, s.z - pz) > kCaveDropM) {
@@ -493,6 +635,18 @@ void ForestApp::caveStream() {
 }
 
 // ITS STEPS (see CaveLoad) -- false while it is still coming in
+// (CAVES 2 -- user 2026-10-28: "when I teleport to a cave, it takes a second to generate"): a load already on its way is
+// finished first -- its workers hold the copy it was given
+void ForestApp::caveGrowNow(int site) {
+    if (site < 0 || site >= int(caveSites_.size()) || site == caveLiveSite_) return;
+    if (caveLoad_) caveLoadStep(/*wait=*/true);
+    if (site == caveLiveSite_) return;
+    if (!caves_.empty()) caveUnload();
+    caveLoad_ = std::make_shared<CaveLoad>();
+    caveLoad_->site = site;
+    caveLoadStep(/*wait=*/true);
+}
+
 bool ForestApp::caveLoadStep(bool wait) {
     CaveLoad &L = *caveLoad_;
     const CaveSiteRec site = caveSites_[size_t(L.site)];
@@ -602,6 +756,7 @@ bool ForestApp::caveLoadStep(bool wait) {
                     place.rot180 = site.rot;
                     return cave::scanShape(place, site.scale);
                 }
+                if (site.field) return cave::fieldShape();   // (CAVES 2: its box filled from the field in caveGrow)
                 return first ? cave::firstShape() : cave::noiseShape(site.seed);
             });
         }
@@ -928,7 +1083,13 @@ bool ForestApp::caveLoadStep(bool wait) {
     lap("addNoPlace");
     clip_.setWalkCut(L.g->owned, c.baseVox);   // (on only while the player is inside -- tickCaves)
     lap("setWalkCut");
-    clip_.setHollow(c.ci0, c.cj0, c.sx, c.sz, std::move(L.g->hollow));
+    if (caveSpans()) {
+        std::vector<uint32_t> runs = caveSpanRuns(c, L.g->hollow);
+        caveSpanAir(c, runs);   // (the coarse air map first: setHollow below bumps the version the tracer uploads it by)
+        clip_.setHollow(c.ci0, c.cj0, c.sx, c.sz, std::move(runs), kCaveSpanRuns);
+    } else {
+        clip_.setHollow(c.ci0, c.cj0, c.sx, c.sz, std::move(L.g->hollow));
+    }
     lap("setHollow");
     size_t tris = 0;
     int shown = 0;
@@ -1029,7 +1190,6 @@ void ForestApp::caveUnload() {
 // the world is not: its plants as voxels, the sky's window, its lights merged, what lies round each column, its tiles
 std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &site, const CaveLoad &L, const CaveShared &shared) {
     auto G = std::make_shared<CaveGrown>();
-    const cave::Shape &shape = L.shape;
     const std::vector<int> &snapTop = L.top, &snapLook = L.look;
     const auto t0 = std::chrono::steady_clock::now();
     auto snapAt = [&](const std::vector<int> &v, int64_t ci, int64_t cj) {   // (a column off the copy: its nearest edge's)
@@ -1040,6 +1200,13 @@ std::shared_ptr<ForestApp::CaveGrown> ForestApp::caveGrow(const CaveSiteRec &sit
     auto lookAt = [&](int64_t ci, int64_t cj) { return snapAt(snapLook, ci, cj); };
     cave::Out out;
     const int mouthTop = topVox(int64_t(std::floor(site.x / VOXEL_M)), int64_t(std::floor(site.z / VOXEL_M)));
+    // CAVES 2: A FIELD CAVE'S BOX FILLED HERE, off the ground copied for it (fieldShape)
+    cave::Shape fieldS;
+    if (L.shape.fieldNet && shared.field && mouthTop != INT_MIN) {
+        fieldS = L.shape;
+        caveFillFieldNet(fieldS, *shared.field, site.x, site.z, site.ux, site.uz, double(mouthTop) * VOXEL_M, topVox);
+    }
+    const cave::Shape &shape = fieldS.fieldNet ? fieldS : L.shape;
     if (L.kit && shared.kit) {
         // A KIT CAVE: its way in grown for its hillside, the pieces set in round it (cavekit.h)
         cave::Out mouth;
@@ -1715,6 +1882,112 @@ void ForestApp::tickCaves() {
     for (int ti = 0; ti < int(c0.tiles.size()); ++ti) caveTilePublish(c0, ti);
 }
 
+// -- CAVES 2, STEP 3: THE GROUND DRAWS THE CAVE (V2_CAVE_SPANS=1 -- user 2026-11-02, "yes" to step 3) ----------------
+// Each roof column's cave air, EXACTLY, as up to kCaveSpanRuns runs (lo | hi << 16 voxels over the datum): the ground
+// tracer leaves those as air and draws everything round them as its own rock (TraceGround: gClip19, its cave floors and
+// ceilings) -- so the model's tiles under the roof are not drawn at all. A column with more runs than that has its
+// smallest rock between two of them taken as air (the count is logged). A dug mouth column keeps the one run it had:
+// the arch over the doorway is still the model's
+bool ForestApp::caveSpans() {
+    static const bool on = std::getenv("V2_CAVE_SPANS") != nullptr;
+    return on;
+}
+
+std::vector<uint32_t> ForestApp::caveSpanRuns(const CaveLive &c, const std::vector<uint32_t> &oneRun) const {
+    const size_t cols = size_t(c.sx) * size_t(c.sz), plane = cols;
+    std::vector<uint32_t> out(cols * size_t(kCaveSpanRuns), 0u);
+    long merged = 0, runsAll = 0, colsAny = 0;
+    int most = 0;
+    std::vector<std::pair<int, int>> rs;
+    for (size_t i = 0; i < cols; ++i) {
+        uint32_t *dst = &out[i * size_t(kCaveSpanRuns)];
+        if (i >= c.colKind.size() || c.colKind[i] != 1) {   // (a dug column, or off the cave: what it had)
+            dst[0] = i < oneRun.size() ? oneRun[i] : 0u;
+            continue;
+        }
+        rs.clear();
+        const int lo = std::max(0, int(c.colLo[i])), hi = std::min(c.sy - 1, int(c.colHi[i]));
+        int start = -1;
+        for (int y = lo; y <= hi + 1; ++y) {
+            const bool air = y <= hi && c.vox[i + size_t(y) * plane] == 0;
+            if (air && start < 0) start = y;
+            if (!air && start >= 0) rs.push_back({start, y}), start = -1;
+        }
+        if (rs.empty()) continue;
+        ++colsAny;
+        most = std::max(most, int(rs.size()));
+        while (int(rs.size()) > kCaveSpanRuns) {   // (the thinnest rock between two runs taken out)
+            size_t best = 1;
+            for (size_t k = 2; k < rs.size(); ++k)
+                if (rs[k].first - rs[k - 1].second < rs[best].first - rs[best - 1].second) best = k;
+            rs[best - 1].second = rs[best].second;
+            rs.erase(rs.begin() + long(best));
+            ++merged;
+        }
+        runsAll += long(rs.size());
+        for (size_t k = 0; k < rs.size(); ++k)
+            dst[k] = uint32_t(c.baseVox + rs[k].first) | uint32_t(c.baseVox + rs[k].second) << 16;
+    }
+    std::printf("  caves    the ground draws it (V2_CAVE_SPANS): %ld roof columns, %.2f runs a column, %d at most, %ld rock gaps "
+                "merged (over %d)%c", colsAny, colsAny ? double(runsAll) / double(colsAny) : 0.0, most, merged, kCaveSpanRuns, 10);
+    return out;
+}
+
+// THE SPANS' COARSE AIR MAP (TraceGround's caveAirSkip): over each 8 x 8 and 64 x 64 block of the hollow's columns, the
+// air EVERY column shares -- each column's runs intersected with the block's so far, the tallest band left kept. A block
+// with a column of no air (rock, a dug mouth, off the cave) has none
+void ForestApp::caveSpanAir(const CaveLive &c, const std::vector<uint32_t> &runs) {
+    const int K = kCaveSpanRuns;
+    auto blockAir = [&](int bx, int bz, int bs) -> uint32_t {
+        std::vector<std::pair<uint32_t, uint32_t>> cur, next;
+        bool first = true;
+        for (int z = bz * bs; z < std::min(c.sz, bz * bs + bs); ++z)
+            for (int x = bx * bs; x < std::min(c.sx, bx * bs + bs); ++x) {
+                const size_t i = size_t(x) + size_t(z) * size_t(c.sx);
+                if (i >= c.colKind.size() || c.colKind[i] != 1) return 0u;
+                const uint32_t *r = &runs[i * size_t(K)];
+                next.clear();
+                if (first) {
+                    for (int k = 0; k < K && r[k]; ++k) next.push_back({r[k] & 0xFFFFu, r[k] >> 16});
+                    first = false;
+                } else {
+                    for (const auto &a : cur)
+                        for (int k = 0; k < K && r[k]; ++k) {
+                            const uint32_t lo = std::max(a.first, r[k] & 0xFFFFu), hi = std::min(a.second, r[k] >> 16);
+                            if (hi > lo) next.push_back({lo, hi});
+                        }
+                }
+                cur.swap(next);
+                if (cur.empty()) return 0u;
+            }
+        uint32_t best = 0u, bestH = 0u;
+        for (const auto &a : cur)
+            if (a.second - a.first > bestH) bestH = a.second - a.first, best = a.first | a.second << 16;
+        return best;
+    };
+    auto build = [&](int bs, std::vector<uint32_t> *out, int *w, int *d) {
+        *w = (c.sx + bs - 1) / bs, *d = (c.sz + bs - 1) / bs;
+        out->assign(size_t(*w) * size_t(*d), 0u);
+        long any = 0;
+        for (int bz = 0; bz < *d; ++bz)
+            for (int bx = 0; bx < *w; ++bx) any += ((*out)[size_t(bz) * size_t(*w) + size_t(bx)] = blockAir(bx, bz, bs)) != 0u;
+        return any;
+    };
+    const long n8 = build(8, &clip_.hollowAir8, &clip_.hollowAir8W, &clip_.hollowAir8D);
+    const long n64 = build(64, &clip_.hollowAir64, &clip_.hollowAir64W, &clip_.hollowAir64D);
+    std::printf("  caves    its coarse air map: %ld of %zu 8x8 blocks, %ld of %zu 64x64 blocks share an air band%c", n8,
+                clip_.hollowAir8.size(), n64, clip_.hollowAir64.size(), 10);
+}
+
+bool ForestApp::caveTileUnderRoof(const CaveLive &c, const CaveLive::Tile &t) const {
+    for (int z = t.z0; z < t.z0 + t.d; ++z)
+        for (int x = t.x0; x < t.x0 + t.w; ++x) {
+            const size_t i = size_t(x) + size_t(z) * size_t(c.sx);
+            if (i >= c.colKind.size() || c.colKind[i] != 1) return false;
+        }
+    return true;
+}
+
 void ForestApp::caveTilePublish(const CaveLive &c, int ti) {
     const CaveLive::Tile &t = c.tiles[size_t(ti)];
     if (t.model < 0 || t.slot < 0) return;
@@ -1723,6 +1996,13 @@ void ForestApp::caveTilePublish(const CaveLive &c, int ti) {
                    clip_.datumY + (float(c.baseVox + t.y0) + 0.5f * float(t.h)) * VOXEL_M,
                    float((double(c.cj0 + t.z0) + 0.5 * t.d) * double(VOXEL_M) - oz));
     static const bool kHide = std::getenv("V2_CAVE_HIDE") != nullptr;   // (a measuring switch: the model's cost)
+    // (caves 2 step 3: with the ground drawing the cave's rock, a tile wholly over its roof columns is drawn by the ground --
+    //  only those touching the mouth's dug columns, or off the cave's own, stay the model's: the arch, the flagstones)
+    if (caveSpans() && caveTileUnderRoof(c, t)) {
+        world_.publishProp(kCaveSlot0 + t.slot, false, t.model, t.msx, t.msy, t.msz, Vec3(0, 0, 0), Vec3(1, 0, 0),
+                           Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
+        return;
+    }
     // (a kit tile turned rot quarters about its middle -- cavekit.h's kitRot: its own x to the world's +z at one quarter)
     Vec3 X(1, 0, 0), Z(0, 0, 1);
     if (t.shared) {

@@ -2013,6 +2013,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // first R: a first take that spent 300 ms in the shader compiler would
     // start by recording a hitch.
     recorder_.init(getDevice());
+    streamer_.init(getDevice(), &recorder_.converter());   // (the live stream borrows the recorder's NV12 pass)
     v2::loadMark("  tail: recorder");
     // The editor that opens when a take ends borrows the recorder's NV12
     // pass for its export, and names what it writes the way takes are
@@ -2057,6 +2058,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // sits on the mastering voice, so what R keeps is the game's own
         // output after every gain -- and nothing from any other program.
         recorder_.useAudio(audio_.ring(), [this](bool on) { audio_.armTap(on); });
+        // ...and the live stream the same mix, from its own ring (platform/streamer.h)
+        streamer_.useAudio(audio_.streamRing(), [this](bool on) { audio_.armStreamTap(on); });
     }
 
     // -- the axe ---------------------------------------------------------

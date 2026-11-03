@@ -1363,6 +1363,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             else if (!menuOpen_ && (getInputState().isKeyDown(Input::Key::LeftShift) ||
                                     getInputState().isKeyDown(Input::Key::RightShift)) && pickUpBarrel()) {
             } else if (!menuOpen_ && !craftOpen_ && openBarrel()) {
+            } else if (!menuOpen_ && !craftOpen_ && putBackHouseAxe()) {   // (the stone axe back on the cabin's table)
             } else if (!pickFruit() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
                                                                                   //  down; a steak on a campfire: laid on it; a
                                                                                   //  torch: one set down -- ui/app_room.cpp)

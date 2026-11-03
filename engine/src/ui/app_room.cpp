@@ -4005,12 +4005,23 @@ void ForestApp::tickBarrels() {
             const int k = b.kind;
             Vec3 r, in;
             // (a shake: three quick turns back and forth, dying away -- on the grid again as it ends)
+            // ...TWICE AS VIOLENT, AND ROCKING (user 2026-11-02: "make the barrel shake twice as violent. I need more
+            // motion"): the twist 0.12 -> 0.24 rad, and a side-to-side rock about its own `in` axis, out of step with it
             const float st = float((simMs_ - b.shakeMs) / kBarrelShakeMs);
-            const float wob = st >= 0.0f && st < 1.0f ? 0.12f * std::sin(st * 18.849556f) * (1.0f - st) : 0.0f;
+            const bool shake = st >= 0.0f && st < 1.0f;
+            const float wob = shake ? 0.24f * std::sin(st * 18.849556f) * (1.0f - st) : 0.0f;
+            const float rock = shake ? 0.16f * std::sin(st * 18.849556f + 1.5708f) * (1.0f - st) : 0.0f;
             barrelAxes(b.yaw + wob, &r, &in);
+            Vec3 up(0.0f, 1.0f, 0.0f);
+            if (rock != 0.0f) {
+                const float c = std::cos(rock), s = std::sin(rock);
+                const Vec3 r0 = r;
+                r = r0 * c + up * s;
+                up = up * c - r0 * s;
+            }
             const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(barrelSy_[k]) * VOXEL_M - VOXEL_M, float(b.wz - oz));
             world_.publishProp(kBarrelSlot0 + i, true, barrelModel_[k], barrelSx_[k], barrelSy_[k], barrelSz_[k], mid, r,
-                               Vec3(0.0f, 1.0f, 0.0f), in, false);
+                               up, in, false);
         } else if (i < barrelShown_) {
             const int m = barrelModel_[0] >= 0 ? barrelModel_[0] : barrelModel_[1];
             world_.publishProp(kBarrelSlot0 + i, false, m, barrelSx_[0], barrelSy_[0], barrelSz_[0], pos_, Vec3(1, 0, 0),
@@ -4323,10 +4334,27 @@ void ForestApp::tickCrops(bool growAll) {
     const float reach = std::clamp(0.10f + 0.03f * speed, 0.0f, 0.32f);   // the plant's lean, metres a metre, in a full gust
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
     const int n = int(crops_.size());
+    // WHICH PLANT EACH SLOT DREW LAST TIME (user 2026-11-02: "WHEN HITTING the wheat, the wheat glitches out"): the slots
+    // are the list's ORDER, and a harvest erases from the middle of it (so does an eviction, and the wild patches coming
+    // and going) -- every plant after it moved into the slot of the one before, and the tracer read that as each of them
+    // jumping and turning across the field in one frame (place() / the derived turn), which Ray Reconstruction smeared.
+    // A slot handed a DIFFERENT plant is hidden and shown again in the same frame: no history, nothing to smear.
+    static std::vector<uint64_t> slotWho;
+    if (slotWho.size() != size_t(kCropSlots)) slotWho.assign(size_t(kCropSlots), 0);
     for (int i = 0; i < kCropSlots && (i < n || i < cropShown_); ++i) {
         if (i < n) {
             const Crop &c = crops_[size_t(i)];
             const int k = c.model;
+            const uint64_t who = c.key ? c.key
+                                       : ((uint64_t(int64_t(std::llround(c.wx * 10.0))) << 32) ^
+                                          uint64_t(uint32_t(int32_t(std::llround(c.wz * 10.0))))) | 1u;
+            if (slotWho[size_t(i)] != who) {
+                for (int b = 0; b < kCropBands; ++b)
+                    world_.publishProp(kCropSlot0 + i * kCropBands + b, false, cropBand_[0][b], cropBandSx_[0][b],
+                                       cropBandSy_[0][b], cropBandSz_[0][b], pos_, Vec3(1, 0, 0), Vec3(0, 1, 0),
+                                       Vec3(0, 0, 1), false);
+                slotWho[size_t(i)] = who;
+            }
             const Vec3 r0(kC[c.turn], 0.0f, kS[c.turn]);
             // ITS LEAN: the gust here, the plant's own flutter on it, a little swirl across the wind
             float la = 0.0f, lc = 0.0f;
@@ -4360,6 +4388,7 @@ void ForestApp::tickCrops(bool growAll) {
             for (int b = 0; b < kCropBands; ++b)
                 world_.publishProp(kCropSlot0 + i * kCropBands + b, false, cropBand_[0][b], cropBandSx_[0][b], cropBandSy_[0][b],
                                    cropBandSz_[0][b], pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+            slotWho[size_t(i)] = 0;
         }
     }
     world_.flushFlyerInstances();
@@ -6133,9 +6162,16 @@ void ForestApp::tickCraft(float dt) {
         // ...TURNING SLOWLY ABOUT THE VIEW'S UP, AS THE ITEMS DO (user 2026-10-28: "have the empty squares spin like the
         // other items in the ui")
         const float sa = kCraftSpinRad * craftClock_;
+        // ...DRAWN AFTER THE DENOISER (user 2026-11-02: "when scrolling in the UIs.... the white empty squares are
+        // glitching out"): traced with the world, a square sliding off a place left the ground it uncovered to Ray
+        // Reconstruction with no history -- a blocky smear trailing every square on each scroll (a 5-frame capture:
+        // both old places smeared 3 frames on, gone by 12). A fade above 0 puts it on MASK_GLASS, the E menu glass's own
+        // unjittered pass laid over the picture after the denoiser (World::setFlyerFade, Trace.cs.slang): 0.001 is solid
+        // to the eye, and the world behind it keeps its history because the camera never met it
+        constexpr float kSquareGlass = 0.001f;
         world_.publishCraftItem(true, gSlotModel, gSlotSx, gSlotSy, gSlotSz, c,
                                 (craftRight_ * cosf(sa) + craftFlat_ * sinf(sa)) * menuK, up * menuK,
-                                (craftFlat_ * cosf(sa) - craftRight_ * sinf(sa)) * menuK, k, 0.0f);
+                                (craftFlat_ * cosf(sa) - craftRight_ * sinf(sa)) * menuK, k, kSquareGlass);
         nowItem[k] = -2;   // (a slot's square, not an item -- solid white, 2026-10-28)
     }
     for (int k = 0; k < kCraftSlots; ++k)   // every cell nothing is drawn in, hidden

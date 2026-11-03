@@ -697,7 +697,7 @@ void ForestApp::tickConsole3d() {
     }
 
     // THE LINE: "> " and what is typed, in fixed kConLine-glyph rows from a left edge half a full row left of centre
-    const std::string buf(consoleBuf_);
+    const std::string buf = netMasked(consoleBuf_);   // (a /login's password as stars)
     const std::string text = "> " + buf;
     const int caret = 2 + std::max(0, std::min(gConsoleCaret, int(buf.size())));
     const int total = std::max(int(text.size()), caret + 1);

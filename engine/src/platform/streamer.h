@@ -1,0 +1,166 @@
+#pragma once
+// ---------------------------------------------------------------------------
+// streamer.h -- THE GAME, LIVE ON THE WEBSITE. Every launch, no OBS.
+//
+// (user 2026-11-02: "will I have to use obs? can I build obs into my game everytime I open it? I dont want to use
+//  obs, just screen capture my game when I open it" ... "the game should go live everytime I open it")
+//
+// The recorder's eyes and ears with a different mouth. The capture is Recorder's to the letter -- the clean tone-mapped
+// frame (vitals and the web window on it, as a take has them) converted to NV12 by its own compute pass, read back
+// through a fenced ring that the render thread never waits on, ONE picture a 1/60 s slot with the last one held over a
+// hitch (recorder.h's four rules; the slot clock, never the wall clock, decides what a frame is) -- and the sound is
+// the mastering voice's tap, on a ring of its own (AudioTap::arm2), so pressing R while live takes nothing from either.
+//
+// What differs is where it goes. Instead of a Media Foundation sink writer, the frames and the PCM go down two named
+// pipes into ffmpeg, started hidden: h264_nvenc (the card's encoder, no B-frames -- WebRTC will not carry them),
+// libopus, and out by RTSP over TCP (was WHIP) to MediaMTX on the relay VPS (C:/voxelbit/cloud/live), which hands it to every viewer on
+// voxelbit.net/social (the voice channel). ffmpeg is in a job object that dies with the game, so a crash never leaves
+// a stream running; if ffmpeg goes (the server down, the network gone) the streamer starts it again, backing off.
+//
+// THE KEY: VOXELBIT_HOME/stream.txt, its first line the Bearer token setup.sh printed ("obs:<hex>"); a second line, if
+// any, the address (default kStreamUrl). No file, no stream -- so the players' copies, which have none, never go
+// live. /stream key <token> writes it; /stream off|on for this run.
+// ---------------------------------------------------------------------------
+
+#include "platform/audiotap.h"
+#include "platform/recorder.h"   // Nv12Convert, nv12Bytes, alignCaptureDims
+
+#include <Falcor.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <deque>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace vb {
+
+class Streamer {
+  public:
+    // RTSP over TCP since "the video player is very laggy and blurry" (2026-11-02: UDP from the home line lost hundreds
+    // of packets a second); a line 2 of stream.txt / V2_STREAM_URL may still name an https:// WHIP endpoint
+    static constexpr const char *kStreamUrl = "rtsp://update.voxelbit.net:30000/live/voxelbit";
+    static constexpr int kRing = 4;          // frames between the GPU and the pipe (~12 MB at 1080p)
+    // SIZED TO THE HOME LINE (user 2026-11-02: "now the image is going at like 2 fps" -- the VPS received ~27 fps at
+    // 3.7 Mbps, slower than real time: the upload carries ~6 Mbps in all, measured with a 24 MB copy to the VPS)
+    // ...AND BACK TO 60 FPS (user 2026-11-02: "can you improve the fps still?"): 60 at 4.5 Mbps -- a little over the
+    // 3.5 that streamed clean -- on a smaller picture, so each frame keeps the bits it had at 30
+    // (4.5 Mbps did NOT fit -- "buffering and lagging alot worse": the VPS got 2 s of video in 5 s of real time. One
+    // TCP stream from the home line to the VPS carries ~4 Mbps whatever a speed test says; 3.5 streamed clean)
+    // 30 AGAIN, FOR GOOD REASON (user 2026-11-02, window capture "even worse now. basically frozen": a real browser showed
+    // ~4 fps with stalls). The game renders 41-58 REAL frames a second; at 30 every frame sent is a new one, evenly --
+    // at 60 the engine path repeated frames unevenly (the judder). Same bits on a 1600-wide picture.
+    static constexpr int kMaxWidth = 1600;   // the stream's picture, at most (the window's aspect kept; 1920 -> 1600 -> 1440 -> 1280 -> 1600)
+    static constexpr int kFps = 30;          // (60 -> 30 -> 60 -> 30: one fresh game frame per stream frame)
+    static constexpr int kVideoKbps = 3300;  // ~1.5 GB an hour a viewer; inside the ~4 Mbps one TCP stream gets (8000 -> 3500 -> 4500 -> 3300)
+    static constexpr double kMaxHoldSeconds = 1.0;
+
+    enum class State { Off, Starting, Live, Waiting };
+
+    struct Config {
+        std::string ffmpeg;   // ffmpeg.exe's path
+        std::string url;      // WHIP endpoint
+        std::string token;    // Bearer token, "obs:<key>"
+        std::string logPath;  // ffmpeg's own words, each start
+        // THE WINDOW ITSELF (user 2026-11-02: "you cant capture my frame generation frames?" -> "yes do ffmpeg on your
+        // PC"): the game's HWND -- ffmpeg captures it with Windows Graphics Capture (gfxcapture), so the stream has
+        // what the screen has, DLSS frame generation's frames included. 0 (or V2_STREAM_CAPTURE=engine): the
+        // engine's own frame, Recorder's way, as before
+        uint64_t hwnd = 0;
+    };
+
+    ~Streamer() { stop(); }
+
+    // the recorder's conversion pass is borrowed (one compiled shader, not two)
+    void init(Falcor::ref<Falcor::Device> device, Nv12Convert *conv) {
+        device_ = device;
+        conv_ = conv;
+    }
+    void useAudio(AudioRing *ring, std::function<void(bool)> arm) {
+        audio_ = ring;
+        armTap_ = std::move(arm);
+    }
+
+    // Go live (and stay live: tick() restarts ffmpeg when it drops). srcW/srcH: what the tracer presents.
+    bool start(const Config &cfg, int srcW, int srcH, double now);
+    // Off, for good (this run). Joins everything; ffmpeg is ended.
+    void stop();
+
+    // Every frame: capture when due; watch ffmpeg; restart it after a drop. Never waits on the GPU or the pipe.
+    void tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &src, int srcW, int srcH, double now);
+
+    State state() const { return state_; }
+    bool wanted() const { return state_ != State::Off; }   // capturing or about to
+    bool live() const { return state_ == State::Live && (window() || framesOut_.load(std::memory_order_relaxed) > 0); }
+    double liveSeconds(double now) const { return live() ? now - liveSince_ : 0.0; }
+    std::string why() const;   // the last reason it is not live ("" when it is)
+    int width() const { return outW_; }
+    int height() const { return outH_; }
+
+    // the Config from VOXELBIT_HOME/stream.txt + ffmpeg on the PATH (V2_FFMPEG, V2_STREAM_URL override); false: why
+    static bool loadConfig(Config &out, std::string &why);
+    static std::string homeFile(const char *name);
+
+  private:
+    struct Slot {
+        Falcor::ref<Falcor::Buffer> buf;
+        const uint8_t *mapped = nullptr;
+        uint64_t fenceValue = 0;
+        int64_t hold = 0;
+        bool inFlight = false;
+        std::atomic<bool> withPipe{false};
+    };
+    struct Job {
+        int ring = -1;
+        int64_t hold = 0;
+    };
+
+    bool launch(double now);      // pipes + ffmpeg + the two writer threads
+    bool window() const { return cfg_.hwnd != 0; }   // capturing the window, not the engine's frame
+    void teardown();              // the reverse; the GPU ring stays
+    void harvest();
+    void videoLoop();
+    void audioLoop();
+    void releaseGpu();
+
+    Falcor::ref<Falcor::Device> device_;
+    Nv12Convert *conv_ = nullptr;
+    AudioRing *audio_ = nullptr;
+    std::function<void(bool)> armTap_;
+
+    Config cfg_;
+    State state_ = State::Off;
+    std::string why_;
+    int outW_ = 0, outH_ = 0;
+    int srcW_ = 0, srcH_ = 0;
+    int winW_ = 0, winH_ = 0;   // the window's client size, window capture
+
+    // the GPU half (Recorder's)
+    Falcor::ref<Falcor::Buffer> nv12_;
+    Falcor::ref<Falcor::Fence> fence_;
+    Slot ring_[kRing];
+    uint64_t head_ = 0, tail_ = 0;
+    double t0_ = 0.0;
+    int64_t nextSlot_ = 0;
+    bool firstFrame_ = true;
+
+    // the child and its pipes
+    void *proc_ = nullptr, *job_ = nullptr;
+    void *pipeV_ = nullptr, *pipeA_ = nullptr;
+    std::thread videoT_, audioT_;
+    std::atomic<bool> quit_{false}, videoDone_{false}, audioDone_{false};
+    std::mutex m_;
+    std::condition_variable cv_;
+    std::deque<Job> queue_;
+    std::vector<uint8_t> last_;   // the last picture written, for a hold (videoLoop's)
+    std::atomic<int64_t> framesOut_{0};
+    double liveSince_ = 0.0;
+    double retryAt_ = 0.0;
+    int tries_ = 0;
+    int launches_ = 0;
+};
+
+}  // namespace vb

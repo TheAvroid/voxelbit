@@ -1,0 +1,18 @@
+[Unit]
+Description=voxelbit live (MediaMTX: OBS by WHIP in, the site by WHEP out)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mediamtx
+ExecStart=/opt/mediamtx/mediamtx /etc/mediamtx/mediamtx.yml
+Restart=always
+RestartSec=2
+TimeoutStopSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

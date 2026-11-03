@@ -311,6 +311,9 @@ struct Shape {
     // first piece's opening)
     int quiet = 0;
     float qu0 = 0, qu1 = 0, qv0 = 0, qv1 = 0;
+    // CAVES 2 (fieldShape): the net is the MAP'S cave field, sampled by the caller once the ground over the frame is read
+    // (ForestApp::caveGrow -- the field needs every column's ground) -- empty until then
+    bool fieldNet = false;
 };
 
 // THE PIECES' DISTANCE at a frame point, metres (< 0 inside one): the tubes (flat floors), the rooms (flat floors), the
@@ -435,6 +438,56 @@ inline Shape scanShape(const ScanPlace &pl, float k = 1.5f) {
 // (MUCH LARGER TUNNELS, user 2026-10-29: "the caves have really small tunnels. restore the previous caves with much larger
 //  tunnels that go deeper into the ground" -- a passage twice as wide and high (was 2 / 3 m), the rooms near twice, the
 //  cells 25 m across (was 17) so the rock between passages keeps its share)
+// THE FLOOD from the way in (six faces), through cells with passM of air round them -- the rest is rock (a cell beside
+// the reached air keeps its own value: the walls the flood stopped at). And THE HEART: the reached cell deepest in air
+// past 40 m in, its floor under it (/tp cave in; the dressing's dark). prim: the hand-laid pieces' distance per grid point
+// (shapeD), < 0 the way in. noiseShape's, and caves 2's (ForestApp::caveFillFieldNet) on the map's field
+inline void netFlood(Shape &s, const std::vector<float> &prim, float passM) {
+    Net &n = s.net;
+    const size_t N = n.d.size();
+    std::vector<uint8_t> seen(N, 0);
+    std::vector<size_t> stack;
+    for (size_t i = 0; i < N; ++i)
+        if (prim[i] < 0.0f) seen[i] = 1, stack.push_back(i);
+    const size_t plane = size_t(n.nu) * size_t(n.nv);
+    while (!stack.empty()) {
+        const size_t i = stack.back();
+        stack.pop_back();
+        const int a = int(i % size_t(n.nu)), b = int((i / size_t(n.nu)) % size_t(n.nv)), c = int(i / plane);
+        auto go = [&](size_t j) {
+            if (!seen[j] && (n.d[j] < -passM || prim[j] < 0.0f)) seen[j] = 1, stack.push_back(j);
+        };
+        if (a > 0) go(i - 1);
+        if (a + 1 < n.nu) go(i + 1);
+        if (b > 0) go(i - size_t(n.nu));
+        if (b + 1 < n.nv) go(i + size_t(n.nu));
+        if (c > 0) go(i - plane);
+        if (c + 1 < n.ny) go(i + plane);
+    }
+    int ha = -1, hb = 0, hc = 0;
+    float hd = 0.0f;
+    for (size_t i = 0; i < N; ++i) {
+        if (n.d[i] >= 0.0f) continue;
+        const int a = int(i % size_t(n.nu)), b = int((i / size_t(n.nu)) % size_t(n.nv)), c = int(i / plane);
+        if (!seen[i] && prim[i] >= 0.0f) {
+            const bool edge = (a > 0 && seen[i - 1]) || (a + 1 < n.nu && seen[i + 1]) || (b > 0 && seen[i - size_t(n.nu)]) ||
+                              (b + 1 < n.nv && seen[i + size_t(n.nu)]) || (c > 0 && seen[i - plane]) || (c + 1 < n.ny && seen[i + plane]);
+            if (!edge) n.d[i] = 2.0f, ++n.dropped;
+            continue;
+        }
+        ++n.kept;
+        if (n.u0 + float(a) * n.cell > 40.0f && prim[i] >= 0.0f && n.d[i] < hd) hd = n.d[i], ha = a, hb = b, hc = c;
+    }
+    if (ha >= 0) {
+        int c = hc;
+        while (c > 0 && n.d[size_t(ha) + size_t(hb) * n.nu + size_t(c - 1) * plane] < 0.0f) --c;
+        s.tpU = n.u0 + float(ha) * n.cell, s.tpV = n.v0 + float(hb) * n.cell, s.tpFloor = n.y0 + float(c) * n.cell;
+    } else if (s.rooms.size() > 1) {   // (nothing past the junction: stand in it)
+        s.tpU = s.rooms[1].u, s.tpV = s.rooms[1].v, s.tpFloor = s.rooms[1].floor;
+    }
+    s.hallU = s.tpU;
+}
+
 struct NetTune {   // (the knobs, metres and cycles a metre)
     float cellF = 0.04f;                           // the passages' cells: ~1/cellF metres across
     float warpF = 0.02f, warpM = 6.0f;             // the domain warp: how slow, how far it bends the passages
@@ -676,50 +729,7 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
             });
         for (auto &t : ts) t.join();
     }
-    // THE FLOOD from the way in (six faces), through cells with passM of air round them
-    std::vector<uint8_t> seen(N, 0);
-    std::vector<size_t> stack;
-    for (size_t i = 0; i < N; ++i)
-        if (prim[i] < 0.0f) seen[i] = 1, stack.push_back(i);
-    const size_t plane = size_t(n.nu) * size_t(n.nv);
-    while (!stack.empty()) {
-        const size_t i = stack.back();
-        stack.pop_back();
-        const int a = int(i % size_t(n.nu)), b = int((i / size_t(n.nu)) % size_t(n.nv)), c = int(i / plane);
-        auto go = [&](size_t j) {
-            if (!seen[j] && (n.d[j] < -T.passM || prim[j] < 0.0f)) seen[j] = 1, stack.push_back(j);
-        };
-        if (a > 0) go(i - 1);
-        if (a + 1 < n.nu) go(i + 1);
-        if (b > 0) go(i - size_t(n.nu));
-        if (b + 1 < n.nv) go(i + size_t(n.nu));
-        if (c > 0) go(i - plane);
-        if (c + 1 < n.ny) go(i + plane);
-    }
-    // ...the rest is rock; and THE HEART: the reached cell deepest in air past the junction, its floor under it
-    int ha = -1, hb = 0, hc = 0;
-    float hd = 0.0f;
-    for (size_t i = 0; i < N; ++i) {
-        if (n.d[i] >= 0.0f) continue;
-        const int a = int(i % size_t(n.nu)), b = int((i / size_t(n.nu)) % size_t(n.nv)), c = int(i / plane);
-        if (!seen[i] && prim[i] >= 0.0f) {
-            // (a cell beside the reached air keeps its own value -- the walls the flood stopped at; a cut-off one is rock)
-            const bool edge = (a > 0 && seen[i - 1]) || (a + 1 < n.nu && seen[i + 1]) || (b > 0 && seen[i - size_t(n.nu)]) ||
-                              (b + 1 < n.nv && seen[i + size_t(n.nu)]) || (c > 0 && seen[i - plane]) || (c + 1 < n.ny && seen[i + plane]);
-            if (!edge) n.d[i] = 2.0f, ++n.dropped;
-            continue;
-        }
-        ++n.kept;
-        if (n.u0 + float(a) * n.cell > 40.0f && prim[i] >= 0.0f && n.d[i] < hd) hd = n.d[i], ha = a, hb = b, hc = c;
-    }
-    if (ha >= 0) {
-        int c = hc;
-        while (c > 0 && n.d[size_t(ha) + size_t(hb) * n.nu + size_t(c - 1) * plane] < 0.0f) --c;
-        s.tpU = n.u0 + float(ha) * n.cell, s.tpV = n.v0 + float(hb) * n.cell, s.tpFloor = n.y0 + float(c) * n.cell;
-    } else {   // (nothing past the junction: stand in it)
-        s.tpU = s.rooms[1].u, s.tpV = s.rooms[1].v, s.tpFloor = s.rooms[1].floor;
-    }
-    s.hallU = s.tpU;
+    netFlood(s, prim, T.passM);
     return s;
 }
 
@@ -792,6 +802,31 @@ struct Out {
 // mouth (wx, wz) world metres, (ux, uz) the unit direction into the hill
 // THE FRAME'S RECTANGLE, as world columns [bi0, bi0 + bw) x [bj0, bj0 + bd): every column build asks topVox and look of --
 // what a caller copies the ground over before it builds off the main thread (ForestApp's cave streaming)
+// CAVES 2 -- THE MAP'S OWN CAVES (user 2026-10-28: "when I teleport to a cave, it takes a second to generate... can we make it
+// generate like everything else?"; 2026-11-02: "go ahead with the whole caves 2 plan"): no layout of its own -- the way in
+// (noiseShape's shelter and first two legs, so the flood from the mouth has a door to come in by) and a box the caller
+// fills from ONE field over the whole map (world/cavefield.h: caverns, tunnels, noodles, long galleries -- the same field
+// wherever it is asked, so two caves' air is one air where they meet). The box: 6..106 m in, 24 m either side, 70 m
+// under the mouth's ground to 12 m over it, at 1 m (the field is smooth at that scale; build's walls noise does the rest)
+inline Shape fieldShape() {
+    Shape s;
+    constexpr float k = 2.0f;
+    s.rooms = {{2.6f * k, 0.0f, 0.9f * k, 3.6f * k, 3.4f * k, 2.5f * k, -0.6f * k}};   // the shelter at the mouth
+    s.tubes = {{4.0f * k, 0.0f, -0.7f * k, 9.0f * k, 0.9f * k, -1.0f * k, 1.9f * k, 1.7f * k},
+               {9.0f * k, 0.9f * k, -1.0f * k, 15.0f * k, -1.2f * k, -1.4f * k, 3.6f * k, 3.2f * k}};
+    Net &n = s.net;
+    // (100 m in and 70 m down, not 134 and 100: the first field cave, its 77k m3 meshed, was 11.5 M triangles -- 2.5x the
+    //  old caves' -- on a 12 GB card that is too much for one cave)
+    n.on = true, n.cell = 1.0f, n.u0 = 6.0f, n.v0 = -24.0f, n.y0 = -70.0f;
+    n.nu = int(100.0f / n.cell) + 1, n.nv = int(48.0f / n.cell) + 1, n.ny = int(82.0f / n.cell) + 1;
+    s.u0 = -12.0f, s.u1 = n.u1(), s.v0 = n.v0, s.v1 = n.v1();
+    s.fieldNet = true;
+    // (where /tp cave in stands you and the dressing's dark begins: the way in's end, until the field says more)
+    s.hallU = 30.0f;
+    s.tpU = 30.0f, s.tpV = -2.4f, s.tpFloor = -2.8f;
+    return s;
+}
+
 inline void frameRect(double wx, double wz, float ux, float uz, const Shape &S, int64_t *bi0, int64_t *bj0, int *bw, int *bd) {
     constexpr double kVox = 0.1;
     const float lx = -uz, lz = ux;
