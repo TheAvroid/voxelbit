@@ -27,6 +27,15 @@
 #define HOST_CODE 1
 #endif
 
+// SHARED_CONST (the Linux port, 2026-11-04): a scalar both sides read. In C++ it must be constexpr for the
+// static_asserts that check host and shader agree (world.h) -- MSVC let a `static const float` through as an
+// extension, GCC follows the standard and does not. Slang keeps its `static const`.
+#ifdef HOST_CODE
+#define SHARED_CONST static constexpr
+#else
+#define SHARED_CONST static const
+#endif
+
 #ifdef HOST_CODE
 #include "Utils/Math/Vector.h"
 namespace v2
@@ -52,7 +61,7 @@ using uint = uint32_t;
 // The edge of a voxel, in metres. Duplicated from voxelworld.h rather than
 // included, because that header is C++ and this one has to compile as Slang.
 // A static_assert in world.h checks the two agree.
-static const float kVoxelM = 0.1f;
+SHARED_CONST float kVoxelM = 0.1f;
 
 // ---------------------------------------------------------------------------
 // THE ATMOSPHERE'S PLANET, AND THE SIZES OF ITS THREE TABLES.
@@ -63,8 +72,8 @@ static const float kVoxelM = 0.1f;
 // scattering coefficients, the scale heights, the ozone tent -- which only the
 // GPU evaluates and which therefore stays there.
 // ---------------------------------------------------------------------------
-static const float kAtmoGroundR = 6360.0f;  // km
-static const float kAtmoTopR = 6460.0f;     // km
+SHARED_CONST float kAtmoGroundR = 6360.0f;  // km
+SHARED_CONST float kAtmoTopR = 6460.0f;     // km
 
 static const int kAtmoTransW = 256, kAtmoTransH = 64;
 static const int kAtmoMultiW = 32, kAtmoMultiH = 32;
@@ -208,14 +217,14 @@ uint triStrand(uint packed) { return (packed >> kTriStrandShift) & kTriStrandMas
 
 // The sun subtends about 0.53 degrees; this is the cosine of its half-angle.
 // Also duplicated, also asserted.
-static const float kSunCosThetaMax = 0.99998462f;   // x1.2 the real sun: shadow edges 20% softer (user 2026-10-13)
+SHARED_CONST float kSunCosThetaMax = 0.99998462f;   // x1.2 the real sun: shadow edges 20% softer (user 2026-10-13)
 
 // The solid angle that cone subtends, in steradians -- about 6.7e-5 for a
 // half-degree sun. Written down once because two different shaders need it and
 // only one of them gets it for free: the camera path's NEE divides by the cone
 // pdf, and 1/pdf IS this number, while a probe shader that light-samples
 // nothing has to multiply by it explicitly. See the note in ProbeTrace.
-static const float kSunSolidAngle = 6.28318530717958647692f * (1.0f - kSunCosThetaMax);
+SHARED_CONST float kSunSolidAngle = 6.28318530717958647692f * (1.0f - kSunCosThetaMax);
 
 // What a surface is, which is all the shading needs to know beyond its
 // material. The terrain and the rocks are the same thing to the shader; a tree
@@ -737,7 +746,7 @@ static const int kBulbSlots = 128;
 // How much of the shadow ray nearest a lamp is ignored, in metres -- enough to
 // clear the whole fitting and not just the glass. See sampleBulbSplit, where
 // the cap printed a dark disc on every ceiling in the map.
-static const float kBulbSelfClearM = 0.55f;
+SHARED_CONST float kBulbSelfClearM = 0.55f;
 
 // -- THE WOUND RED -------------------------------------------------------
 //
@@ -749,7 +758,7 @@ static const float kBulbSelfClearM = 0.55f;
 static const float3 kHurtRed = float3(1.0f, 0.07f, 0.055f);
 // ...and how hard it glows. Far under the spark's 42: a spark is one voxel and
 // an animal is a few hundred, so the same radiance would be a flare.
-static const float kHurtNits = 6.0f;
+SHARED_CONST float kHurtNits = 6.0f;
 
 static const int kHoloSlots = 87;     // four pause-room buttons + the hand + four dropped stacks + the cinema name + the 3D settings' fourteen + the discovery's two + the console's fourteen + the bot's name + his words + the globe's and the book's words + the other players' names and lines + the chat log
 static const int kHoloPeer0 = 53;     // THE OTHER PLAYERS (networking stage 1, user 2026-11-01): a name over each head, then two slots (24 glyphs) of
@@ -1435,18 +1444,18 @@ static const uint kWFAll     = 0xFFFu;
 // The wave spectrum's two tiles (render/waterwaves.h): side in metres, texels
 // a side, components a tile. The sides are far from any common multiple, so the
 // sum of the two repeats nowhere a player can stand and see it.
-static const float kWaveTile0 = 89.3f;   // the swell, 3-22 m wavelengths
-static const float kWaveTile1 = 17.1f;   // the chop, 0.35-3 m
+SHARED_CONST float kWaveTile0 = 89.3f;   // the swell, 3-22 m wavelengths
+SHARED_CONST float kWaveTile1 = 17.1f;   // the chop, 0.35-3 m
 static const uint kWaveRes = 256u;
 static const uint kWaveComps = 128u;
 static const uint kWaveGustRes = 64u;    // the gust map: 64 x 64 at 1 m round the eye
 static const uint kWaterSimRes = 1280u;  // the simulated square: 1280 columns of 10 cm a side
 // WATER v3: the ocean's three FFT tiles (render/oceanfft.h) and the water grid
-static const float kOceanTile0 = 233.0f;  // the swell
-static const float kOceanTile1 = 47.3f;   // the body of the sea
-static const float kOceanTile2 = 10.7f;   // the chop
+SHARED_CONST float kOceanTile0 = 233.0f;  // the swell
+SHARED_CONST float kOceanTile1 = 47.3f;   // the body of the sea
+SHARED_CONST float kOceanTile2 = 10.7f;   // the chop
 static const uint kGridRes = 1024u;       // columns a side, every level
-static const float kGridNoWater = -1.0e4f;
+SHARED_CONST float kGridNoWater = -1.0e4f;
 
 // EVERYTHING ON. The world reflection was taken out of the default on
 // 2026-09-13 and put back the same day, and the reason it went is worth

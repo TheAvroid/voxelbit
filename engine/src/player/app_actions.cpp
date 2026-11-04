@@ -2528,7 +2528,7 @@ bool ForestApp::cabinSpot(const House &h, Vec3 *feet, float *yaw) const {
 static std::string housesFile(bool player = false) {
     if (player) return v2::asset("game/assets/build/houses.txt");
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + "\\voxelbit-houses-dev.txt" : std::string();
+    return base && *base ? std::string(base) + "/voxelbit-houses-dev.txt" : std::string();
 }
 
 void ForestApp::saveHouses() {

@@ -6,10 +6,36 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#else
+// LINUX (the native port, 2026-11-04): BSD sockets and core/sha256.h for the login's HMAC / PBKDF2. Three real
+// differences from Winsock, handled where they bite: select() wants the highest fd + 1 (Windows ignores it), a
+// refused non-blocking connect reports WRITABLE with SO_ERROR set (Windows puts it in the except set), and a write
+// to a dropped peer raises SIGPIPE unless MSG_NOSIGNAL says not to.
+#include <arpa/inet.h>
+#include <cerrno>
+#include <fcntl.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <sys/select.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include "core/sha256.h"
+#include "platform/wincompat.h"   // (ULONGLONG -- this file is built without the precompiled header)
+using SOCKET = int;
+static constexpr SOCKET INVALID_SOCKET = -1;
+static inline int closesocket(SOCKET s) { return ::close(s); }
+#endif
+#ifdef _WIN32
+static constexpr int kSendFlags = 0;
+#else
+static constexpr int kSendFlags = MSG_NOSIGNAL;   // a dropped relay must not kill the game with SIGPIPE
+#endif
 
 #include "platform/netplay.h"
 
@@ -51,6 +77,11 @@ std::string hmacHex(const std::string &keyHex, const std::string &msg) {
     unsigned char key[32], mac[32];
     if (keyHex.size() != 64) return std::string();
     for (int i = 0; i < 32; ++i) key[i] = (unsigned char)std::strtoul(keyHex.substr(size_t(i) * 2, 2).c_str(), nullptr, 16);
+#ifndef _WIN32
+    v2::sha256::hmac(key, sizeof key, msg.data(), msg.size(), mac);
+    std::memset(key, 0, sizeof key);
+    return hex(mac, sizeof mac);
+#else
     BCRYPT_ALG_HANDLE alg = nullptr;
     BCRYPT_HASH_HANDLE h = nullptr;
     bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)) &&
@@ -61,6 +92,7 @@ std::string hmacHex(const std::string &keyHex, const std::string &msg) {
     if (alg) BCryptCloseAlgorithmProvider(alg, 0);
     SecureZeroMemory(key, sizeof key);
     return ok ? hex(mac, sizeof mac) : std::string();
+#endif
 }
 }  // namespace
 
@@ -69,6 +101,12 @@ std::string NetPlay::cleanName(const std::string &name) { return word(name, 12);
 std::string NetPlay::deriveKey(const std::string &name, const std::string &password) {
     const std::string salt = "voxelbit-login:" + cleanName(name);
     unsigned char key[32];
+#ifndef _WIN32
+    v2::sha256::pbkdf2(password.data(), password.size(), salt.data(), salt.size(), uint32_t(kKeyRounds), key, sizeof key);
+    const std::string k = hex(key, sizeof key);
+    std::memset(key, 0, sizeof key);
+    return k;
+#else
     BCRYPT_ALG_HANDLE alg = nullptr;
     bool ok = BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG)) &&
               BCRYPT_SUCCESS(BCryptDeriveKeyPBKDF2(alg, (PUCHAR)password.data(), ULONG(password.size()), (PUCHAR)salt.data(),
@@ -77,6 +115,7 @@ std::string NetPlay::deriveKey(const std::string &name, const std::string &passw
     const std::string k = ok ? hex(key, sizeof key) : std::string();
     SecureZeroMemory(key, sizeof key);
     return k;
+#endif
 }
 
 void NetPlay::start(const std::string &host, int port, const std::string &map, const std::string &name, const std::string &key) {
@@ -190,12 +229,14 @@ bool NetPlay::handleLine(const std::string &line) {
 }
 
 void NetPlay::run() {
+#ifdef _WIN32
     WSADATA wsa;
     if (WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
         status_ = Status::Failed;
         push({Event::Lost, 0, "the network would not start (WSAStartup)"});
         return;
     }
+#endif
     std::string host, map, name;
     bool login = false;
     int port = 7777;
@@ -219,16 +260,29 @@ void NetPlay::run() {
             for (addrinfo *a = res; a && s == INVALID_SOCKET && !quit_; a = a->ai_next) {
                 SOCKET t = socket(a->ai_family, a->ai_socktype, a->ai_protocol);
                 if (t == INVALID_SOCKET) continue;
+#ifdef _WIN32
                 u_long nb = 1;
                 ioctlsocket(t, FIONBIO, &nb);
-                connect(t, a->ai_addr, int(a->ai_addrlen));
+#else
+                fcntl(t, F_SETFL, fcntl(t, F_GETFL, 0) | O_NONBLOCK);
+#endif
+                connect(t, a->ai_addr, socklen_t(a->ai_addrlen));
                 fd_set w, x;
                 FD_ZERO(&w);
                 FD_ZERO(&x);
                 FD_SET(t, &w);
                 FD_SET(t, &x);
                 timeval tv{kConnectTimeoutMs / 1000, (kConnectTimeoutMs % 1000) * 1000};
-                if (select(0, nullptr, &w, &x, &tv) == 1 && FD_ISSET(t, &w)) {
+#ifdef _WIN32
+                const bool connected = select(0, nullptr, &w, &x, &tv) == 1 && FD_ISSET(t, &w);
+#else
+                // a refused connect is WRITABLE here too -- only SO_ERROR == 0 means it is up
+                int soErr = 0;
+                socklen_t soLen = sizeof soErr;
+                const bool connected = select(t + 1, nullptr, &w, &x, &tv) >= 1 && FD_ISSET(t, &w) &&
+                                       getsockopt(t, SOL_SOCKET, SO_ERROR, &soErr, &soLen) == 0 && soErr == 0;
+#endif
+                if (connected) {
                     s = t;
                 } else {
                     closesocket(t);
@@ -238,10 +292,14 @@ void NetPlay::run() {
             freeaddrinfo(res);
         }
         if (s != INVALID_SOCKET) {
+#ifdef _WIN32
             BOOL one = TRUE;
+#else
+            int one = 1;
+#endif
             setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&one), sizeof one);
             const std::string hello = "HELLO " + std::to_string(kProtocol) + " " + map + " " + name + (login ? " LOGIN" : "") + "\n";
-            send(s, hello.data(), int(hello.size()), 0);
+            send(s, hello.data(), int(hello.size()), kSendFlags);
             // -- ONLINE: read lines in, write the queue out, until the relay goes or we are told to stop --
             std::string inbuf, outbuf;
             bool alive = true, full = false;
@@ -257,11 +315,17 @@ void NetPlay::run() {
                 if (outbuf.empty() && std::chrono::steady_clock::now() - lastSent > std::chrono::seconds(5) && online())
                     outbuf = "S -\n";
                 while (!outbuf.empty()) {
+#ifdef _WIN32
                     const int n = send(s, outbuf.data(), int(outbuf.size()), 0);
+                    const bool wouldBlock = n <= 0 && WSAGetLastError() == WSAEWOULDBLOCK;
+#else
+                    const int n = int(::send(s, outbuf.data(), outbuf.size(), MSG_NOSIGNAL));
+                    const bool wouldBlock = n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+#endif
                     if (n > 0) {
                         outbuf.erase(0, size_t(n));
                         lastSent = std::chrono::steady_clock::now();
-                    } else if (WSAGetLastError() == WSAEWOULDBLOCK) {
+                    } else if (wouldBlock) {
                         break;   // the rest next round
                     } else {
                         alive = false, why = "the connection dropped";
@@ -272,7 +336,7 @@ void NetPlay::run() {
                 FD_ZERO(&r);
                 FD_SET(s, &r);
                 timeval tv{0, 20 * 1000};   // 20 ms: the frame's lines go out within one of these
-                if (select(0, &r, nullptr, nullptr, &tv) == 1) {
+                if (select(int(s) + 1, &r, nullptr, nullptr, &tv) == 1) {   // (nfds: ignored by Winsock, needed by POSIX)
                     char buf[8192];
                     const int n = recv(s, buf, sizeof buf, 0);
                     if (n <= 0) {
@@ -297,7 +361,7 @@ void NetPlay::run() {
                     for (const std::string &l : out_) bye += l + "\n";
                     out_.clear();
                 }
-                if (!bye.empty()) send(s, bye.data(), int(bye.size()), 0);
+                if (!bye.empty()) send(s, bye.data(), int(bye.size()), kSendFlags);
             }
             closesocket(s);
             if (online()) tries = 0;   // it was up: the backoff starts over
@@ -316,7 +380,9 @@ void NetPlay::run() {
         std::unique_lock<std::mutex> lk(m_);
         cv_.wait_for(lk, std::chrono::milliseconds(wait), [this] { return quit_.load(); });
     }
+#ifdef _WIN32
     WSACleanup();
+#endif
 }
 
 }  // namespace v2

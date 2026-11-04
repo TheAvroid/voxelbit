@@ -238,7 +238,9 @@ bool craftHandVox(VoxModel *out) {
 // starts after world_.build. True when the device opened.
 bool ForestApp::openAudio() {
     // (this thread's COM, as the load thread had it: the decoders and the device ask for it -- left up, the voices live on)
+#ifdef _WIN32
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+#endif
     if (!audio_.open()) return false;
     ambience_.open(audio_, opt_.sound, opt_.ambience);
     // ...and the desert's wind, where there is a desert to hear it in.
@@ -1077,6 +1079,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // REPORTED, NOT ENFORCED. The minimum spec is a 4070 and this does not
     // refuse to start on anything -- a number in the log is what makes a
     // report from a machine nobody here owns readable.
+#ifndef _WIN32
+    {   // (Linux: NVML -- see platform/vramlinux.h)
+        double use = 0.0, budget = 0.0, total = 0.0;
+        if (vramlinux::query(getDevice()->getInfo().adapterName, &use, &budget, &total))
+            std::printf("  gpu      %s -- %.1f GB of video memory, %.1f GB available to the game, %.1f GB in use\n",
+                        getDevice()->getInfo().adapterName.c_str(), total, budget, use);
+        else
+            std::printf("  gpu      %s -- video memory unreported (no NVML)\n", getDevice()->getInfo().adapterName.c_str());
+    }
+#else
     {
         ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>();
         IDXGIFactory4 *fac = nullptr;
@@ -1107,6 +1119,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             std::printf("  gpu      %s -- video memory unreported by DXGI\n",
                         getDevice()->getInfo().adapterName.c_str());
     }
+#endif
     if (opt_.clusterTest)
         std::printf("           bisect: %s\n", clusters_.bisectNote().c_str());
         std::printf("           build:  %s\n", clusters_.buildNote().c_str());
@@ -3214,6 +3227,21 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 // but slang-gfx read the same LUID off VkPhysicalDeviceIDProperties when it picked the GPU, and Falcor
 // keeps it. DXGI then reports the budget for that card either way -- which is what the VRAM shed and the
 // headroom guard run on, so without this a --vulkan run never handed memory back before running out.
+#ifndef _WIN32
+bool ForestApp::vramNow(float *use, float *budget) {
+    double u = 0.0, b = 0.0;
+    if (!vramlinux::query(getDevice()->getInfo().adapterName, &u, &b)) return false;
+    *use = float(u);
+    *budget = float(b);
+    return true;
+}
+double ForestApp::vramGB(bool budget) {
+    double u = 0.0, b = 0.0;
+    if (!vramlinux::query(getDevice()->getInfo().adapterName, &u, &b)) return -1.0;
+    return budget ? b : u;
+}
+void ForestApp::drainInfoQueue() {}   // (D3D12's debug-layer queue; Vulkan's validation layers print their own)
+#else
 bool ForestApp::adapterLuid(LUID *out) {
     if (ID3D12Device *d3d = getDevice()->getNativeHandle().as<ID3D12Device *>()) {
         *out = d3d->GetAdapterLuid();
@@ -3292,5 +3320,6 @@ void ForestApp::drainInfoQueue() {
     q->Release();
     std::fflush(stdout);
 }
+#endif
 
 }  // namespace v2

@@ -399,7 +399,7 @@ bool ForestApp::pickFirstSpawn(bool exact) {
 static std::string setHomeFile() {
     if (v2::gLicenseNewCustomer) return std::string();
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + "\\voxelbit-home-dev.txt" : std::string();
+    return base && *base ? std::string(base) + "/voxelbit-home-dev.txt" : std::string();
 }
 
 ForestApp::SetHome ForestApp::setHome() const {
@@ -513,7 +513,7 @@ static std::string lastPosFile(bool dev) {
     if (v2::gLicenseNewCustomer) return std::string();   // (a new customer's test: home, and nothing written -- above)
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
-    return std::string(base) + (dev ? "\\voxelbit-lastpos-dev.txt" : "\\voxelbit-lastpos.txt");
+    return std::string(base) + (dev ? "/voxelbit-lastpos-dev.txt" : "/voxelbit-lastpos.txt");
 }
 static std::string mapName(const std::string &dem) {
     const size_t s = dem.find_last_of("/\\");

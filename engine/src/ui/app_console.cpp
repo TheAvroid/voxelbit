@@ -3382,10 +3382,15 @@ void ForestApp::modsInit() {
 namespace {
 // %LOCALAPPDATA%\voxelbit\mods -- where a player's own mods live
 std::string modsDir() {
+#ifndef _WIN32
+    const char *la = std::getenv("LOCALAPPDATA");   // (Linux: main() sets it -- the XDG data folder)
+    return la && *la ? std::string(la) + "/voxelbit/mods" : std::string();
+#else
     char buf[MAX_PATH] = {0};
     const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return std::string();
-    return std::string(buf) + "\\voxelbit\\mods";
+    return std::string(buf) + "/voxelbit/mods";
+#endif
 }
 bool readText(const std::string &path, std::string *out) {
     FILE *f = std::fopen(path.c_str(), "rb");
@@ -3573,9 +3578,14 @@ std::string ForestApp::vibeRun(const std::string &code, const std::string &title
     }
     while (!vibeName_.empty() && vibeName_.back() == '-') vibeName_.pop_back();
     if (vibeName_.empty()) vibeName_ = "vibe";
-    const std::string dir = vibeDataDir() + "\\mods";
+    const std::string dir = vibeDataDir() + "/mods";
+#ifndef _WIN32
+    std::error_code mkEc;
+    std::filesystem::create_directories(dir, mkEc);
+#else
     CreateDirectoryA(dir.c_str(), nullptr);
-    if (FILE *f = std::fopen((dir + "\\" + vibeName_ + ".lua").c_str(), "wb")) {
+#endif
+    if (FILE *f = std::fopen((dir + "/" + vibeName_ + ".lua").c_str(), "wb")) {
         std::fwrite(code.data(), 1, code.size(), f);
         std::fclose(f);
     }

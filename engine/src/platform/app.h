@@ -66,14 +66,19 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
 #include <dwmapi.h>
-#include "platform/splash.h"
 #pragma comment(lib, "dwmapi.lib")
 // ...AND DXGI, FOR THE ONE THING FALCOR'S Device::Info DOES NOT CARRY: how
 // much video memory this card has. See the gpu line in the boot report.
 #pragma comment(lib, "dxgi.lib")
+#else
+#include "platform/glfwwin.h"   // (Linux: the window's cursor, focus and placement -- see that file)
+#include "platform/vramlinux.h"   // (Linux: video memory through NVML -- vramNow)
+#endif
+#include "platform/splash.h"
 
 #include "core/defaults.h"
 #include "render/neural.h"

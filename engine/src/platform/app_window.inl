@@ -46,6 +46,7 @@
         long l = 0, t = 0, r = 0, b = 0;
     };
 
+#ifdef _WIN32
     static FrameMargin frameMargin(HWND hwnd);
 
     static bool visibleFrame(HWND hwnd, RECT *out) {
@@ -53,6 +54,7 @@
             return true;
         return ::GetWindowRect(hwnd, out) != 0;
     }
+#endif
 
     // How far above centre a window with no remembered placement opens, in
     // pixels. See the note in restoreWindowPlacement for why it is not applied to
@@ -135,6 +137,7 @@
     // ONE WINDOW, so the hook's state is a function-local singleton rather than
     // anything threaded through the class: a WNDPROC has no `this`, and this
     // engine has exactly one window for its whole life.
+#ifdef _WIN32   // (Linux: GLFW's own glfwSetWindowMonitor -- see applyFullscreen; nothing to hook)
     struct FsHook {
         WNDPROC prev = nullptr;   // GLFW's own, chained to for everything else
         RECT rect{};              // the monitor being covered
@@ -146,6 +149,7 @@
     }
 
     static LRESULT CALLBACK fsWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
+#endif
 
     // THE MONITOR THE WINDOW IS ON, not the primary one -- dragging v2 to a
     // second screen and going fullscreen there is the whole reason anybody has
@@ -160,7 +164,9 @@
 
     bool fsOn_ = false;
     RECT fsWas_{};
+#ifdef _WIN32
     LONG_PTR fsStyle_ = 0;
+#endif
 
     void saveWindowPlacement();
     // The settings menu's rows to %LOCALAPPDATA% -- see loadSettings in args.h.
@@ -517,6 +523,8 @@
     // its middle is where the island is centred (carveWorld), so the bay is
     // that middle plus the bay's own offset in the island's metres.
     void resolveArcticOpening();
+    // (EVERY ROW SPELLS OUT ALL FIVE FIELDS, the defaults written in -- 2026-11-04, the Linux port: GCC will not use a
+    //  nested struct's default member initializers inside its own enclosing class, CWG 1397; MSVC does)
     static constexpr PinnedSpawn kPinnedSpawns[] = {
         // -- THE PINE'S ORDER IS THE ASK, NOT THE ORDER THEY ARRIVED IN ----
         //
@@ -539,24 +547,24 @@
         // Facing 314, across the flooded caldera of Port Foster to the far rim.
         {Biome::Arctic, kArcticAnchorX, kArcticAnchorZ, 314.0f, true},   // 314 = NW,
                                                                           // across Port Foster
-        {Biome::Pine, 2056.0f, 224.0f, 225.0f},     // 225 = SW
+        {Biome::Pine, 2056.0f, 224.0f, 225.0f, false},     // 225 = SW
         // -- THE THREE THE BANDS MOVED ARE BACK WHERE THEY WERE ASKED -------
         //
         // The sixth band re-homed these (2026-09-26, morning); the puzzle that
         // replaced the bands the same afternoon PINS a spot's piece to its
         // row's wood (see VoxelTerrain::pinRegion), so the clearings that were
         // measured and named can have their woods back where they are.
-        {Biome::Pine, -2121.0f, -2073.0f, 90.0f},   // 90 = E -- was -2126, -2077
-        {Biome::Pine, 1942.0f, 2505.0f, 315.0f},    // 315 = NW
-        {Biome::Birch, -3339.0f, -314.0f},
+        {Biome::Pine, -2121.0f, -2073.0f, 90.0f, false},   // 90 = E -- was -2126, -2077
+        {Biome::Pine, 1942.0f, 2505.0f, 315.0f, false},    // 315 = NW
+        {Biome::Birch, -3339.0f, -314.0f, kKeepFacing, false},
         // (user 2026-09-22: "add the desert coords to the spawn cycle:
         //  -228 236 -375. facing west".)
-        {Biome::Desert, -228.0f, -375.0f, 270.0f},   // 270 = W
+        {Biome::Desert, -228.0f, -375.0f, 270.0f, false},   // 270 = W
         // (user 2026-09-22: "make the oak forest spawn at 1273 150 51 and
         //  facing south".) Measured with tests/biome_hop_probe.cpp before it
         //  was pinned: x = 1273 is 73 m from the oak band's centre and 327 m
         //  from the nearest seam, so it is clear of the 90 m blend.
-        {Biome::Oak, 1273.0f, 51.0f, 180.0f},        // 180 = S
+        {Biome::Oak, 1273.0f, 51.0f, 180.0f, false},        // 180 = S
     };
     // HOW MANY TIMES [G] HAS LANDED IN EACH BAND -- the cycle index into that
     // band's pinned rows, sized off the last enumerator.
@@ -778,7 +786,15 @@
     // turn every reload into a recording. (It was caps lock, and there the HELD
     // state mattered, not the toggle light.) tabForTest_ is --rec-test's.
     bool tabForTest_ = false;
+#ifdef _WIN32
     bool tabHeld() const { return tabForTest_ || (GetAsyncKeyState(VK_TAB) & 0x8000) != 0; }
+#else
+    // (Linux: GLFW's key state -- it releases every held key when the window loses focus, so no stuck flag either)
+    bool tabHeld() const {
+        GLFWwindow *g = glfwwin::of(const_cast<ForestApp *>(this)->getWindow());
+        return tabForTest_ || (g && glfwGetKey(g, GLFW_KEY_TAB) == GLFW_PRESS);
+    }
+#endif
     // THE PLAYER'S KEYS -- see platform/keybinds.h. bindHit is a press of action `a`
     // (the default shift and enter also take their right-hand / keypad twins);
     // bindDown is it held. rebindAct_ is the action waiting for its new key (the 3D

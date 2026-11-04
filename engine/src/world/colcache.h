@@ -84,7 +84,7 @@ class ColumnCache {
             editRev_ = rev;
             edited_.clear();
         }
-        const long long key = (long long(cx) << 32) ^ (long long)(uint32_t)cz;
+        const long long key = ((long long)(cx) << 32) ^ (long long)(uint32_t)cz;
         const auto it = edited_.find(key);
         if (it != edited_.end()) return it->second;
         const bool e = edits.get(cx, cz) != nullptr;
@@ -146,7 +146,7 @@ class ColumnCache {
         int8_t wet = -1, sand = -1;
     };
     E &at(int i, int j) {
-        const long long key = (long long(i) << 32) ^ (long long)(uint32_t)j;
+        const long long key = ((long long)(i) << 32) ^ (long long)(uint32_t)j;
         uint64_t hsh = uint64_t(key) * 0x9E3779B97F4A7C15ull;
         E &e = t_[size_t(hsh >> (64 - kBits))];
         if (e.key != key || e.gen != gen_) {

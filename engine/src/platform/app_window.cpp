@@ -26,9 +26,10 @@ std::string ForestApp::windowStateFile() const {
     // failed to read a file that had never been written, fell through to
     // the centred default, and looked like it was working -- because
     // centring a window is a reasonable-looking answer.
-    return std::string(base) + "\\voxelbit-window.txt";
+    return std::string(base) + "/voxelbit-window.txt";
 }
 
+#ifdef _WIN32
 auto ForestApp::frameMargin(HWND hwnd) -> FrameMargin {
     FrameMargin m;
     RECT wr{}, fr{};
@@ -41,6 +42,7 @@ auto ForestApp::frameMargin(HWND hwnd) -> FrameMargin {
     m.b = wr.bottom - fr.bottom;
     return m;
 }
+#endif
 
 auto ForestApp::fitToWorkArea(RECT want, const RECT &work) -> RECT {
     const long ww = work.right - work.left, wh = work.bottom - work.top;
@@ -54,6 +56,117 @@ auto ForestApp::fitToWorkArea(RECT want, const RECT &work) -> RECT {
     return RECT{want.left + dx, want.top + dy, want.right + dx, want.bottom + dy};
 }
 
+#ifndef _WIN32
+// ---------------------------------------------------------------------------
+// LINUX (the native port, 2026-11-04): the window's placement through GLFW, by the same rules as the Windows code
+// below -- the file holds the VISIBLE frame ("v2 l t w h": the client area plus the window manager's decorations,
+// glfwGetWindowFrameSize), a remembered frame must still be on a monitor, it is fitted to that monitor's work area,
+// never written while minimised, maximised, fullscreen, hidden or under a test. Fullscreen is GLFW's own: the window
+// given to the monitor it is on, at that monitor's current mode -- no mode change, so it is the borderless kind.
+// The file is Linux's own (LOCALAPPDATA is the XDG folder here), so Windows' coordinates never meet these.
+// ---------------------------------------------------------------------------
+namespace {
+struct WinFrame {
+    int l = 0, t = 0, r = 0, b = 0;   // decoration sizes
+};
+WinFrame frameOf(GLFWwindow *g) {
+    WinFrame f;
+    glfwGetWindowFrameSize(g, &f.l, &f.t, &f.r, &f.b);
+    return f;
+}
+// the monitor whose area holds the rect's middle, or the primary
+GLFWmonitor *monitorFor(const RECT &r, bool *onAny) {
+    int n = 0;
+    GLFWmonitor **all = glfwGetMonitors(&n);
+    const long cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    for (int i = 0; i < n; ++i) {
+        int x = 0, y = 0;
+        glfwGetMonitorPos(all[i], &x, &y);
+        const GLFWvidmode *m = glfwGetVideoMode(all[i]);
+        if (m && cx >= x && cx < x + m->width && cy >= y && cy < y + m->height) {
+            if (onAny) *onAny = true;
+            return all[i];
+        }
+    }
+    if (onAny) *onAny = false;
+    return glfwGetPrimaryMonitor();
+}
+RECT workAreaOf(GLFWmonitor *mon) {
+    int x = 0, y = 0, w = 0, h = 0;
+    if (mon) glfwGetMonitorWorkarea(mon, &x, &y, &w, &h);
+    return RECT{x, y, x + w, y + h};
+}
+}  // namespace
+
+void ForestApp::restoreWindowPlacement() {
+    GLFWwindow *g = glfwwin::of(getWindow());
+    if (!g) return;
+    const WinFrame m = frameOf(g);
+    RECT want{};
+    bool have = false;
+    const std::string path = windowStateFile();
+    if (!path.empty()) {
+        if (FILE *f = std::fopen(path.c_str(), "rb")) {
+            int ver = 0;
+            long l = 0, t = 0, w = 0, h = 0;
+            if (std::fscanf(f, "v%d %ld %ld %ld %ld", &ver, &l, &t, &w, &h) == 5 && ver == 2 && w > 120 && h > 120) {
+                want = RECT{l, t, l + w, t + h};
+                monitorFor(want, &have);
+            }
+            std::fclose(f);
+        }
+    }
+    if (!have) {   // no remembered frame: the middle of the primary monitor's work area, nudged up as on Windows
+        int cw = 0, ch = 0;
+        glfwGetWindowSize(g, &cw, &ch);
+        const long w = cw + m.l + m.r, h = ch + m.t + m.b;
+        const RECT work = workAreaOf(glfwGetPrimaryMonitor());
+        want.left = work.left + ((work.right - work.left) - w) / 2;
+        want.top = work.top + ((work.bottom - work.top) - h) / 2 - kLaunchNudgeUpPx;
+        want.right = want.left + w;
+        want.bottom = want.top + h;
+    }
+    want = fitToWorkArea(want, workAreaOf(monitorFor(want, nullptr)));
+    glfwSetWindowSize(g, int((want.right - want.left) - m.l - m.r), int((want.bottom - want.top) - m.t - m.b));
+    glfwSetWindowPos(g, int(want.left + m.l), int(want.top + m.t));
+}
+
+void ForestApp::applyFullscreen(bool on) {
+    GLFWwindow *g = glfwwin::of(getWindow());
+    if (!g || on == fsOn_) return;
+    if (on) {
+        int x = 0, y = 0, w = 0, h = 0;
+        glfwGetWindowPos(g, &x, &y);
+        glfwGetWindowSize(g, &w, &h);
+        fsWas_ = RECT{x, y, x + w, y + h};   // (the client rect, which is what glfwSetWindowMonitor gives back)
+        GLFWmonitor *mon = monitorFor(fsWas_, nullptr);
+        const GLFWvidmode *mode = mon ? glfwGetVideoMode(mon) : nullptr;
+        if (!mode) return;
+        glfwSetWindowMonitor(g, mon, 0, 0, mode->width, mode->height, mode->refreshRate);
+        fsOn_ = true;
+    } else {
+        glfwSetWindowMonitor(g, nullptr, int(fsWas_.left), int(fsWas_.top), int(fsWas_.right - fsWas_.left),
+                             int(fsWas_.bottom - fsWas_.top), GLFW_DONT_CARE);
+        fsOn_ = false;
+    }
+}
+
+void ForestApp::saveWindowPlacement() {
+    const std::string path = windowStateFile();
+    GLFWwindow *g = glfwwin::of(getWindow());
+    if (path.empty() || !g) return;
+    if (glfwwin::minimized(g) || glfwGetWindowAttrib(g, GLFW_MAXIMIZED) || fsOn_) return;
+    if (opt_.background || !opt_.shotPath.empty() || !opt_.shotUi.empty() || !glfwGetWindowAttrib(g, GLFW_VISIBLE)) return;
+    int x = 0, y = 0, w = 0, h = 0;
+    glfwGetWindowPos(g, &x, &y);
+    glfwGetWindowSize(g, &w, &h);
+    const WinFrame m = frameOf(g);
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fprintf(f, "v2 %d %d %d %d\n", x - m.l, y - m.t, w + m.l + m.r, h + m.t + m.b);
+        std::fclose(f);
+    }
+}
+#else
 void ForestApp::restoreWindowPlacement() {
     // NO WINDOW, NO WINDOW WORK. --out renders offline and there is no
     // window to ask; without this the null deref took the whole flag out.
@@ -243,6 +356,7 @@ void ForestApp::saveWindowPlacement() {
         std::fclose(f);
     }
 }
+#endif
 
 void ForestApp::saveSettings() {
     if (opt_.background || opt_.settingsSkipped) return;   // a run that never read the file never writes it
@@ -396,7 +510,9 @@ void ForestApp::onShutdown() {
         // is the same "do not unwind" decision, asked of the OS directly
         // instead of through a CRT path that was demonstrably not giving us
         // the code we passed it.
-#if V2_LIVE
+#ifndef _WIN32
+        _exit(0);   // (Linux: the same "end it now, run no destructors" as TerminateProcess)
+#elif V2_LIVE
         // ...75 when the player asked to restart where they are (Ctrl+F8): run.bat
         // rebuilds and starts the game again there -- see v2::liveRestart
         ::TerminateProcess(::GetCurrentProcess(), UINT(v2::gLiveExitCode));

@@ -1163,7 +1163,7 @@ bool parseArgs(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer
 std::string settingsFile() {
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
-    return std::string(base) + "\\voxelbit-settings.txt";
+    return std::string(base) + "/voxelbit-settings.txt";
 }
 
 void loadSettings(int argc, char **argv, Options *o) {

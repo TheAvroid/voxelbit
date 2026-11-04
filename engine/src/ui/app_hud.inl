@@ -399,7 +399,7 @@
     static std::string tabHintFile() {
         const char *base = std::getenv("LOCALAPPDATA");
         if (!base || !*base) return std::string();
-        return std::string(base) + "\\voxelbit-tab-hint.txt";
+        return std::string(base) + "/voxelbit-tab-hint.txt";
     }
     static bool tabHintSeen() {
         const std::string path = tabHintFile();

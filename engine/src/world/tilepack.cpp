@@ -3,13 +3,22 @@
 // ---------------------------------------------------------------------------
 #include "world/tilepack.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
 #include <compressapi.h>
+#else
+// LINUX (the native port, 2026-11-04): no Compression API there, so the records are decoded by xpress_huff.c --
+// written from Microsoft's MS-XCA spec for Proton first (Wine's ntdll cannot do XPRESS_HUFF, and the whole map
+// came out flat), checked on 600 tahoe80CC records: all decode, heights 1400..3330 m, Windows' range 1243..3375.
+#include "world/xpress_huff.h"
+#endif
 
 namespace v2 {
+
+#ifdef _WIN32
 
 namespace {
 // ONE OF EACH A THREAD: a (de)compressor handle is not to be shared between threads at once, and the ground's
@@ -51,5 +60,19 @@ bool tpPack(const uint8_t *src, size_t n, std::vector<uint8_t> *out) {
     out->resize(used);
     return true;
 }
+
+#else   // !_WIN32
+
+bool tpUnpack(const uint8_t *src, size_t n, uint8_t *dst, size_t dstN) {
+    if (!src || !dst) return false;
+    size_t got = 0;
+    return xh_decompress(src, n, dst, dstN, &got) && got == dstN;
+}
+
+// Packing is only the bakers' job (tools/, on Windows); the engine never calls it. Saying no is honest: a tile
+// written in some other format would not open on Windows.
+bool tpPack(const uint8_t *, size_t, std::vector<uint8_t> *) { return false; }
+
+#endif
 
 }  // namespace v2

@@ -79,9 +79,11 @@
     };
     // The adapter, kept, so a per-frame memory read is one call -- vramGB makes
     // a factory each time, which is fine for a report and not for every frame.
+#ifdef _WIN32
     IDXGIAdapter3 *vramAd_ = nullptr;
-    bool vramNow(float *use, float *budget);
     bool adapterLuid(LUID *out);   // the GPU's LUID on D3D12 or Vulkan -- see app_load.cpp
+#endif
+    bool vramNow(float *use, float *budget);   // (Linux: not yet -- answers false, "unknown"; see app_load.cpp)
     std::string vramCensus(bool print);   // every live GPU resource by name -- ui/app_hud.cpp
     std::vector<std::string> hitchEvName_;   // HitchFrame::gpu's name id -> name
     std::unordered_map<std::string, int> hitchNameId_;   // ...and back

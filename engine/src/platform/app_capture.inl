@@ -67,6 +67,7 @@
     // text box is open") -- the box frees the mouse so the look does not turn under the typing, which used to bring up
     // the arrow; answered the same way, with no cursor
     static inline std::atomic<bool> gHideCursor{false};
+#ifdef _WIN32
     static inline WNDPROC gGlfwProc = nullptr;
     static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gHideCursor.load()) {
@@ -79,6 +80,7 @@
         }
         return ::CallWindowProcW(gGlfwProc, h, msg, wp, lp);
     }
+#endif   // (Linux: GLFW sets the shape per window -- glfwwin::setPointer -- so nothing is hooked)
     // Once a frame: is a menu up with the mouse free? The first call hooks the
     // window; a change is applied at once, not on the next mouse move.
     void updateMenuCursor();
@@ -117,6 +119,14 @@
     // -----------------------------------------------------------------------
     void releaseMouseOffFocus() {
         if (!looking_ || !getWindow()) return;
+#ifndef _WIN32
+        // LINUX: the same rule through GLFW -- not focused, or minimised, and the mouse goes back
+        GLFWwindow *g = glfwwin::of(getWindow());
+        if (g && glfwwin::focused(g) && !glfwwin::minimized(g)) return;
+        setCapture(false);
+        holdLook_ = false;
+    }
+#else
         HWND hwnd = (HWND)getWindow()->getApiHandle();
         const HWND fg = ::GetForegroundWindow();
         const bool ours = fg && (fg == hwnd || ::GetAncestor(fg, GA_ROOTOWNER) == hwnd);
@@ -124,15 +134,22 @@
         setCapture(false);
         holdLook_ = false;
     }
+#endif
 
     void centreCursor() {
         if (!getWindow()) return;
+#ifndef _WIN32
+        GLFWwindow *g = glfwwin::of(getWindow());
+        int w = 0, h = 0;
+        if (glfwwin::clientSize(g, &w, &h)) glfwwin::setCursor(g, w / 2, h / 2);
+#else
         HWND hwnd = (HWND)getWindow()->getApiHandle();
         RECT rc{};
         if (!::GetClientRect(hwnd, &rc)) return;
         POINT c{(rc.right - rc.left) / 2, (rc.bottom - rc.top) / 2};
         ::ClientToScreen(hwnd, &c);
         ::SetCursorPos(c.x, c.y);
+#endif
     }
 
     // The mouse look, polled rather than driven from the move event: warping

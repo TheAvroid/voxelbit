@@ -196,8 +196,20 @@ std::string ForestApp::netCommand(const std::string &verb, const std::string &ar
         const std::string script = asset("engine/tools/netrelay.py");
         const char *py = std::getenv("V2_PYTHONW");
         const std::string args = "\"" + script + "\" --port " + std::to_string(kNetPort);
+#ifndef _WIN32
+        // (Linux: python3, detached -- no console window to hide. V2_PYTHONW still names another interpreter.)
+        const pid_t pid = fork();
+        if (pid == 0) {
+            setsid();
+            execlp(py && *py ? py : "python3", py && *py ? py : "python3", script.c_str(), "--port",
+                   std::to_string(kNetPort).c_str(), static_cast<char *>(nullptr));
+            _exit(127);
+        }
+        if (pid < 0) return "host: could not start python3 (set V2_PYTHONW to its path)";
+#else
         const auto r = reinterpret_cast<intptr_t>(ShellExecuteA(nullptr, "open", py && *py ? py : "pythonw.exe", args.c_str(), nullptr, SW_HIDE));
         if (r <= 32) return "host: could not start python (set V2_PYTHONW to pythonw.exe's path)";
+#endif
         netJoin("127.0.0.1");
         return "hosting on port " + std::to_string(kNetPort) + " -- others join with /join <this pc's address>";
     }

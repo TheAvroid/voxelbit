@@ -357,11 +357,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // GetLastInputInfo counts the mouse too, and a new player wiggling it over the loading screen was
             // "busy", so the window was never put in front. (VK 0x08 up: the mouse buttons are 0x01-0x06.)
             static double lastKeyAt = -1.0e9;   // (a static, not a member: blink reloads this function while the game runs)
+#ifdef _WIN32
             for (int vk = 0x08; vk <= 0xFE; ++vk)
                 if (::GetAsyncKeyState(vk) & 0x8000) {
                     lastKeyAt = now;
                     break;
                 }
+#endif   // (Linux: no global key state to read -- the window manager's focus rules decide instead)
             bool go = true;
             if (v2::Splash::get().active()) {
                 // NO CHUNK RING SINCE THE TERRAIN WENT (2026-10-09): ringMissingAt
@@ -409,6 +411,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // (never a background run's: its window is invisible on purpose -- FALCOR_WINDOW_NO_SHOW --
                 //  and this would put it in front of whoever is at the keyboard)
                 if (getWindow() && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) {
+#ifndef _WIN32
+                    // LINUX (the native port, 2026-11-04): no splash handed over, no foreground lock to work round --
+                    // the window is shown (if a test or the start kept it hidden) and asked for the focus, which the
+                    // window manager grants or not by its own focus-stealing rules
+                    if (GLFWwindow *g = glfwwin::of(getWindow())) {
+                        if (!glfwGetWindowAttrib(g, GLFW_VISIBLE)) glfwShowWindow(g);
+                        glfwFocusWindow(g);
+                        std::printf("fg: the window %s in front after the load\n", glfwwin::focused(g) ? "IS" : "is NOT");
+                        std::fflush(stdout);
+                    }
+#else
                     HWND gw = (HWND)getWindow()->getApiHandle();
                     // WHERE THE PLAYER PUT THE LOADING SCREEN BY ITS TOP BAR (user 2026-11-04: the minimise / maximise /
                     // close bar on it -- platform/splash.h userPlace): minimised, the game comes up minimised (its saved
@@ -490,6 +503,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             std::fflush(stdout);
                         }
                     }
+#endif
                 }
                 bootCaptureUntil = now + kBootCaptureS;   // ...and the mouse with it -- see below
             }
@@ -503,10 +517,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // window while it loaded is not pulled back, and nothing is taken later.
     // setCapture refuses a scripted (--background) run by itself.
     if (bootCaptureUntil > 0.0) {
+#ifndef _WIN32
+        GLFWwindow *gw = glfwwin::of(getWindow());
+        const bool gwFront = gw && glfwwin::focused(gw) && !glfwwin::minimized(gw);
+#else
         HWND gw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        const bool gwFront = gw && ::GetForegroundWindow() == gw && !::IsIconic(gw);
+#endif
         if (nowSeconds() > bootCaptureUntil) {
             bootCaptureUntil = 0.0;
-        } else if (gw && ::GetForegroundWindow() == gw && !::IsIconic(gw) && !looking_ && !menuOpen_ && !pauseOpen_ &&
+        } else if (gwFront && !looking_ && !menuOpen_ && !pauseOpen_ &&
                    !v2::licenseUnlock().blocking()) {   // (the buy panel keeps the pointer: drawBuyPanel)
             setCapture(true);
             bootCaptureUntil = 0.0;
@@ -518,8 +538,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // same GPU. ~30 a second while nothing can see it; not while a take is
     // recording (its clock wants frames), never in a scripted run.
     if (!opt_.background && !recorder_.recording()) {
+#ifndef _WIN32
+        if (glfwwin::minimized(glfwwin::of(getWindow()))) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+#else
         HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
         if (hw && ::IsIconic(hw)) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+#endif
     }
     const auto hitchT0 = std::chrono::steady_clock::now();
     {   // the last frame's waits, for dynamic resolution, before the split resets
@@ -3766,8 +3790,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         bool refocused = false;
         {
             static bool slWasFront = true;
+#ifndef _WIN32
+            GLFWwindow *gF = glfwwin::of(getWindow());
+            const bool frontF = !gF || glfwwin::focused(gF);
+#else
             HWND hwF = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
             const bool frontF = !hwF || ::GetForegroundWindow() == hwF;
+#endif
             refocused = frontF && !slWasFront;
             slWasFront = frontF;
             if (refocused) {
@@ -3880,7 +3909,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             streamTried_ = true;
             vb::Streamer::Config sc;
             // the window itself, frame generation's frames and all (user 2026-11-02: "yes do ffmpeg on your PC")
+#ifndef _WIN32
+            sc.hwnd = getWindow() ? uint64_t(getWindow()->getApiHandle().window) : 0;   // (Linux: the X11 window id)
+#else
             sc.hwnd = getWindow() ? uint64_t(reinterpret_cast<uintptr_t>(getWindow()->getApiHandle())) : 0;
+#endif
             sc.capture = streamCapture_;
             if (vb::Streamer::loadConfig(sc, streamWhy_)) {
                 streamWhy_.clear();
@@ -4301,8 +4334,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 if (std::getenv("V2_MEM_LOG"))
                     std::printf("mem at (%.0f %.0f) vram %.2f of %.2f GB | %s\n", pos_.x, pos_.z, use, budget,
                                 world_.memReport().c_str());
+#ifndef _WIN32
+                const bool front = opt_.background || glfwwin::focused(glfwwin::of(getWindow()));
+#else
                 HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
                 const bool front = opt_.background || (hw && ::GetForegroundWindow() == hw);
+#endif
                 // 0.5 GB, not 0.3 (2026-10-06 lows pass, item 1): the shed no longer waits
                 // on the GPU, and the 20 ms stalls on a random pass came with 0.4-0.6 GB left
                 const float margin = std::getenv("V2_LOWS_OLD") ? 0.3f : 0.5f;   // (A/B: the old margin)
@@ -4409,8 +4446,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             perfWatch(fps_ + genFps_, fps_, float(segFrame_[kSegPre]), [&]() {
                 float use = 0.0f, budget = 0.0f;
                 const bool vr = vramNow(&use, &budget);
+#ifndef _WIN32
+                GLFWwindow *gw = glfwwin::of(getWindow());
+                const bool fg = glfwwin::focused(gw), iconic = glfwwin::minimized(gw);
+#else
                 HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
                 const bool fg = hw && ::GetForegroundWindow() == hw, iconic = hw && ::IsIconic(hw);
+#endif
                 char b[192];
                 std::snprintf(b, sizeof b, "vram %.2f of %.2f GB%s | window %s%s | fg ", vr ? use : -1.0f,
                               vr ? budget : -1.0f, (vr && use > budget) ? " OVER BUDGET" : "",

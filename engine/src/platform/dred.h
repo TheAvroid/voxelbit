@@ -383,6 +383,7 @@ inline void installDeviceRemovedReporter(const std::string &logPath) {
 
 #else
 inline void enableDred(bool) {}
+inline void enableGbv(bool) {}
 inline void installDeviceRemovedReporter(const std::string &) {}
 inline void noteDredDevice(void *) {}
 inline void reportDeviceRemoved(const char *) {}

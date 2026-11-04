@@ -7,8 +7,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
+#else
+#include <curl/curl.h>   // (Linux port, 2026-11-04: the map's files and ranges over libcurl -- see httpGet)
+#endif
 
 #include <atomic>
 #include <cstdio>
@@ -32,6 +36,7 @@ std::unordered_map<std::string, std::pair<uint64_t, std::string>> gManifest;
 std::mutex gManMu;
 constexpr const char *kStubMagic = "VBREMOT1";
 
+#ifdef _WIN32
 std::wstring widen(const std::string &s) {
     if (s.empty()) return {};
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -46,6 +51,7 @@ HINTERNET session() {
                                      WINHTTP_NO_PROXY_BYPASS, 0);
     return s;
 }
+#endif
 
 std::string cacheRoot() {
     const char *la = std::getenv("LOCALAPPDATA");
@@ -78,6 +84,58 @@ bool writeFile(const std::string &p, const void *d, size_t n) {
 uint64_t bytesFetched() { return gBytes.load(); }
 uint64_t requests() { return gRequests.load(); }
 
+#ifndef _WIN32
+// LINUX: the same contract as the WinHTTP version below -- http or https, a Range when len > 0, 206 (or 200 for a
+// whole file) required, a short range is an error, and gBytes / gRequests counted on success. One easy handle a
+// thread, kept: curl reuses its connection to the server, as WinHTTP's session pool does.
+bool httpGet(const std::string &url, uint64_t off, uint64_t len, std::vector<uint8_t> *out, std::string *err) {
+    out->clear();
+    static std::once_flag once;
+    std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+    thread_local struct Handle {
+        CURL *c = curl_easy_init();
+        ~Handle() { if (c) curl_easy_cleanup(c); }
+    } h;
+    if (!h.c) {
+        if (err) *err = "libcurl did not start";
+        return false;
+    }
+    CURL *c = h.c;
+    curl_easy_reset(c);
+    auto write = +[](char *p, size_t sz, size_t n, void *u) -> size_t {
+        auto *v = static_cast<std::vector<uint8_t> *>(u);
+        v->insert(v->end(), reinterpret_cast<uint8_t *>(p), reinterpret_cast<uint8_t *>(p) + sz * n);
+        return sz * n;
+    };
+    char range[64] = {};
+    if (len > 0) std::snprintf(range, sizeof range, "%llu-%llu", (unsigned long long)off, (unsigned long long)(off + len - 1));
+    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "voxelbit-map/1");
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 10000L);
+    if (len > 0) curl_easy_setopt(c, CURLOPT_RANGE, range);
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, out);
+    const CURLcode r = curl_easy_perform(c);
+    long status = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    bool ok = r == CURLE_OK;
+    if (!ok) {
+        if (err) *err = r == CURLE_URL_MALFORMAT ? "a bad URL: " + url : "cannot reach " + url + " (" + curl_easy_strerror(r) + ")";
+    } else if (status != (len > 0 ? 206 : 200) && !(len == 0 && status == 206)) {
+        if (err) *err = "HTTP " + std::to_string(status) + " for " + url;
+        ok = false;
+    }
+    if (ok && len > 0 && out->size() != len) {
+        if (err) *err = "a short range from " + url;
+        ok = false;
+    }
+    if (ok) gBytes += out->size(), ++gRequests;
+    else if (err && err->empty()) *err = "the download of " + url + " failed";
+    return ok;
+}
+#else
 bool httpGet(const std::string &url, uint64_t off, uint64_t len, std::vector<uint8_t> *out, std::string *err) {
     out->clear();
     const std::wstring wurl = widen(url);
@@ -138,6 +196,7 @@ bool httpGet(const std::string &url, uint64_t off, uint64_t len, std::vector<uin
     else if (err && err->empty()) *err = "the download of " + url + " failed";
     return ok;
 }
+#endif
 
 bool readStub(const std::string &path, std::string *url, uint64_t *bytes, std::string *hash) {
     std::ifstream f(path, std::ios::binary);

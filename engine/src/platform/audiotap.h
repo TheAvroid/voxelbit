@@ -40,9 +40,13 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 #include <xapo.h>
 #include <xaudio2.h>
+#else
+#include "platform/xaudio_linux.h"   // IXAPO: the Linux mixer's tap (see AudioTap below)
+#endif
 
 #include <atomic>
 #include <cstdint>
@@ -143,6 +147,28 @@ class AudioRing {
 // ---------------------------------------------------------------------------
 // The effect itself. Passes audio through untouched and copies it on the way.
 // ---------------------------------------------------------------------------
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): the same two rings and the same arming, fed by xaudio_linux.h's mixer with
+// the mixed float frames after every period -- what Process receives on Windows. There is no "silent" flag there:
+// a quiet period is zeros, written as such, so a take never drifts against its video.
+class AudioTap final : public IXAPO {
+  public:
+    explicit AudioTap(AudioRing *ring, AudioRing *ring2 = nullptr) : ring_(ring), ring2_(ring2) {}
+    void arm(bool on) { armed_.store(on, std::memory_order_relaxed); }
+    void arm2(bool on) { armed2_.store(on, std::memory_order_relaxed); }
+    void feed(const float *interleaved, int frames) override {
+        if (frames <= 0) return;
+        if (ring2_ && armed2_.load(std::memory_order_relaxed)) ring2_->write(interleaved, frames);
+        if (ring_ && armed_.load(std::memory_order_relaxed)) ring_->write(interleaved, frames);
+    }
+
+  private:
+    AudioRing *ring_ = nullptr;
+    AudioRing *ring2_ = nullptr;
+    std::atomic<bool> armed_{false};
+    std::atomic<bool> armed2_{false};
+};
+#else
 class AudioTap final : public IXAPO {
   public:
     explicit AudioTap(AudioRing *ring, AudioRing *ring2 = nullptr) : ring_(ring), ring2_(ring2) {}
@@ -274,5 +300,6 @@ class AudioTap final : public IXAPO {
     std::atomic<ULONG> refs_{1};
     int ch_ = 2, rate_ = 48000;
 };
+#endif
 
 }  // namespace vb

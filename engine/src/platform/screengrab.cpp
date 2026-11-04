@@ -3,6 +3,17 @@
 // ---------------------------------------------------------------------------
 #include "platform/screengrab.h"
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): not yet. This grabs ANOTHER window's pixels through DXGI desktop
+// duplication; Linux's equivalent is a PipeWire screencast through the desktop portal, which asks the user first --
+// a different design, not a translation. Until then a grab says "no picture", which the streamer already handles.
+namespace vb {
+bool ScreenGrab::open(void *, int, int) { return false; }
+bool ScreenGrab::grab(void *, int, int, uint8_t *, double) { return false; }
+void ScreenGrab::close() {}
+}  // namespace vb
+#else
+
 #include <windows.h>
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
@@ -247,3 +258,5 @@ bool ScreenGrab::grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now)
 }
 
 }  // namespace vb
+
+#endif  // _WIN32

@@ -525,7 +525,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // accumulating renderer, a capped window, or several samples a frame.
     // Reconstruction at one sample a frame is the case that has no film.
     p.keepFilm = (!denoise_ || cfg.maxAccum > 0u || cfg.samplesPerFrame > 1) ? 1 : 0;
+#if V2_HAS_NRCSDK   // (keepFilm_ exists only with the NRC SDK -- Windows always had it; the Linux port, 2026-11-04)
     keepFilm_ = (p.keepFilm != 0);
+#endif
     // The jitter is a whole-frame Halton offset, driven by the monotonic
     // tick rather than the accumulation index -- see the note on the two
     // counters in Shared.slang. It was always here for the upscaler that

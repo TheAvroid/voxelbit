@@ -122,6 +122,22 @@ void ForestApp::setMenuOpen(bool on) {
     menuOpen_ = on;
 }
 
+#ifndef _WIN32
+// LINUX: the same decision -- no pointer under the T box, the cross over a menu or the map, the arrow otherwise --
+// handed to GLFW, which applies it at once (no "Windows re-asks only on a move" to work round). Not while looking:
+// the capture owns the cursor mode then.
+void ForestApp::updateMenuCursor() {
+    if (!getWindow() || opt_.background) return;
+    const bool hide = !looking_ && consoleOpen_;
+    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_ || mapView_);
+    if (want == gMenuCross.load() && hide == gHideCursor.load()) return;
+    gMenuCross = want;
+    gHideCursor = hide;
+    if (looking_) return;
+    glfwwin::setPointer(glfwwin::of(getWindow()),
+                        hide ? glfwwin::Pointer::Hidden : want ? glfwwin::Pointer::Cross : glfwwin::Pointer::Arrow);
+}
+#else
 void ForestApp::updateMenuCursor() {
     if (!getWindow() || opt_.background) return;
     HWND hwnd = (HWND)getWindow()->getApiHandle();
@@ -156,6 +172,7 @@ void ForestApp::updateMenuCursor() {
         }
     }
 }
+#endif
 
 void ForestApp::setCapture(bool on) {
     // BACK IN THE WORLD IS BACK AT THE BOTTOM OF THE LADDER. Without
@@ -171,6 +188,19 @@ void ForestApp::setCapture(bool on) {
     looking_ = on;
 
     if (!getWindow()) return;
+#ifndef _WIN32
+    // LINUX: GLFW's disabled cursor is the hide + the capture + the confinement in one; off, the pointer the menu
+    // logic wants comes straight back (updateMenuCursor's last choice)
+    GLFWwindow *g = glfwwin::of(getWindow());
+    glfwwin::capture(g, on);
+    if (on) {
+        centreCursor();
+    } else {
+        glfwwin::setPointer(g, gHideCursor.load() ? glfwwin::Pointer::Hidden
+                               : gMenuCross.load() ? glfwwin::Pointer::Cross
+                                                   : glfwwin::Pointer::Arrow);
+    }
+#else
     HWND hwnd = (HWND)getWindow()->getApiHandle();
     if (on) {
         while (::ShowCursor(FALSE) >= 0) {}
@@ -180,6 +210,7 @@ void ForestApp::setCapture(bool on) {
         ::ReleaseCapture();
         while (::ShowCursor(TRUE) < 0) {}
     }
+#endif
 }
 
 bool ForestApp::applyMouseLook() {
@@ -187,6 +218,21 @@ bool ForestApp::applyMouseLook() {
 
     float rx = 0.0f, ry = 0.0f;
     if (!getWindow()) return false;
+#ifndef _WIN32
+    // LINUX: the same measure -- the pointer against the middle of the client area, then back to the middle -- on
+    // GLFW's virtual position (the disabled cursor; see glfwwin.h). A minimised window still has no middle.
+    {
+        GLFWwindow *g = glfwwin::of(getWindow());
+        int w = 0, h = 0;
+        if (glfwwin::minimized(g) || !glfwwin::clientSize(g, &w, &h)) return false;
+        const double cx = w / 2, cy = h / 2;
+        double px = cx, py = cy;
+        glfwwin::cursor(g, &px, &py);
+        rx = float(px - cx);
+        ry = float(cy - py);
+        if (rx != 0.0f || ry != 0.0f) centreCursor();
+    }
+#else
     HWND hwnd = (HWND)getWindow()->getApiHandle();
     // -- A MINIMISED WINDOW HAS NO CENTRE TO MEASURE AGAINST -----------
     //
@@ -217,6 +263,7 @@ bool ForestApp::applyMouseLook() {
         ry = float(cy - p.y);
         if (rx != 0.0f || ry != 0.0f) centreCursor();
     }
+#endif
     if (rx == 0.0f && ry == 0.0f) return false;
 
     // -- A GIZMO DRAG TAKES THE MOUSE OFF THE CAMERA --------------------

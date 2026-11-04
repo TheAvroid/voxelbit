@@ -10,7 +10,13 @@
 #include <utility>
 #include <vector>
 
-#include <windows.h>
+#ifdef _WIN32
+#include <windows.h>   // (LoadLibraryA, for llama.dll -- V2_HAS_LLAMA only)
+#else
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #if V2_HAS_LLAMA
 #include "llama.h"
@@ -142,7 +148,11 @@ bool BotBrain::poll(Answer *out) {
 }
 
 void BotBrain::run() {
+#ifdef _WIN32
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
+    setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 5);   // (Linux: this thread's nice +5 -- no privilege needed)
+#endif
 #if V2_HAS_LLAMA
     llama_model *model = nullptr;
     llama_context *ctx = nullptr;

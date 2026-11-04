@@ -6,7 +6,9 @@
 #include "world/clipground.h"
 
 #include "Core/API/NativeHandleTraits.h"   // the staging copies are native D3D12
+#if FALCOR_HAS_D3D12   // (Linux, 2026-11-04: uploadVk is the only path there)
 #include <d3d12.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -2115,6 +2117,7 @@ void ClipGround::upload(Falcor::RenderContext *ctx, const Job &j) {
         const Rect &rc = j.rects[q];
         if (rc.pitch) {
             // FROM THE STAGING SLOT: a copy recorded, nothing copied here
+#if FALCOR_HAS_D3D12
             if (!barrier) ctx->resourceBarrier(tex.get(), Falcor::Resource::State::CopyDest), barrier = true;
             ID3D12GraphicsCommandList *cmd = ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
             D3D12_TEXTURE_COPY_LOCATION dst = {};
@@ -2131,6 +2134,7 @@ void ClipGround::upload(Falcor::RenderContext *ctx, const Job &j) {
             src.PlacedFootprint.Footprint.Depth = 1;
             src.PlacedFootprint.Footprint.RowPitch = rc.pitch;
             cmd->CopyTextureRegion(&dst, uint32_t(rc.x), uint32_t(rc.y), 0, &src, nullptr);
+#endif
         } else {
             ctx->updateSubresourceData(tex.get(), tex->getSubresourceIndex(uint32_t(j.level), uint32_t(rc.mip)),
                                        &j.data[rc.at], Falcor::uint3(uint32_t(rc.x), uint32_t(rc.y), 0u),

@@ -61,8 +61,10 @@
 #include "Core/API/RtAccelerationStructure.h"
 #include "Core/API/NativeHandleTraits.h"   // the compacted-size emit -- see emitCompactedSize
 #include "Utils/Timing/Profiler.h"   // FALCOR_PROFILE -- world_*.cpp include this header alone
+#if FALCOR_HAS_D3D12   // (Linux, 2026-11-04: Vulkan only -- each D3D12 path below already had a Vulkan twin)
 #include <d3d12.h>
 #include <d3d12sdklayers.h>   // the --debug info-queue reader -- see App::drainInfoQueue
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -6980,8 +6982,8 @@ class World {
         const int gi = int(std::floor(at.x / (VOXEL_M * float(kFloatDedupeVox))));
         const int gj = int(std::floor(at.z / (VOXEL_M * float(kFloatDedupeVox))));
         const int gy = int(std::floor(at.y / (VOXEL_M * float(kFloatDedupeVox))));
-        return (long long(gi) & 0x1FFFFF) | ((long long(gj) & 0x1FFFFF) << 21) |
-               ((long long(gy) & 0x1FFFFF) << 42);
+        return ((long long)(gi) & 0x1FFFFF) | (((long long)(gj) & 0x1FFFFF) << 21) |
+               (((long long)(gy) & 0x1FFFFF) << 42);
     }
 
     void markFloatDirty(const Vec3 &at) {
@@ -11485,6 +11487,7 @@ class World {
                                    sizeof(uint64_t));
             return true;
         }
+#if FALCOR_HAS_D3D12
         ctx_->uavBarrier(g.uncompacted.get());
         ctx_->resourceBarrier(grp.sizeGpu.get(), Falcor::Resource::State::UnorderedAccess);
         ID3D12GraphicsCommandList *base =
@@ -11501,6 +11504,9 @@ class World {
                                grp.sizeGpu.get(), uint64_t(g.query) * sizeof(uint64_t),
                                sizeof(uint64_t));
         return true;
+#else
+        return false;
+#endif
     }
 
     // -----------------------------------------------------------------------

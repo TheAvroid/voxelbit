@@ -193,3 +193,59 @@ Why (Vulkan mode, 2026-10-17, for cloud play on Linux): the game asks for its de
 in a dozen places (DRED, DLSS, DDGI, clusters, NRC SDK, the load checks). On a `--vulkan` run that
 returned the `VkDevice` handle cast to a D3D12 pointer, and the first method call through it crashed.
 With an empty answer each of those places can see that it is not on D3D12 and step aside.
+
+## 17. Slang's versioned libraries deployed on Linux — `build_scripts/deploycommon.sh` (Copy slang)
+
+`cp -fP ${SLANG_DIR}/lib/lib*.so* ${OUT_DIR}` (was `lib*.so`), plus the `slang-standard-module-*`
+folder beside them.
+
+Why (native Linux port, 2026-11-04): in Slang 2026.13.1 `libslang.so` and `libgfx.so` are symlinks to
+`libslang-compiler.so.0.2026.13.1` and `libgfx.so.0.2026.13.1`, and those SONAMEs are what the linked
+binary asks the loader for. Copying `lib*.so` only would leave both behind, so every app would build and
+then fail at startup. `-P` keeps the symlinks as symlinks instead of making two copies of each library.
+
+## 18. NVAPI only on Windows — `external/CMakeLists.txt` (# nvapi)
+
+`if(FALCOR_WINDOWS AND EXISTS ${NVAPI_DIR}/nvapi.h)` (was `if(EXISTS ...)`).
+
+Why (native Linux port, 2026-11-04): `external/packman/nvapi` is a real folder in the fork, not a packman
+link, so it came across to Linux with the source. Its header alone switched `FALCOR_HAS_NVAPI` ON and
+pointed the link at `amd64/nvapi64.lib`, a Windows import library. NVAPI has no Linux build.
+
+## 19. `packSnorm2x16` renamed `falcorPackSnorm2x16` — `Utils/Math/FormatConversion.slang`, `PackedFormats.slang`
+
+Why (native Linux port, 2026-11-04): Slang 2026.13.1 has a builtin `packSnorm2x16(float2)`, and Falcor's own
+(`precise float2` parameter) tied with it -- "ambiguous call to 'packSnorm2x16'" when HelloDXR compiled
+`Scene/Material/MaterialSystem.slang`. Renamed rather than deleted so Falcor keeps its exact rounding.
+These two files are the only callers in the fork.
+
+**Known and NOT fixed -- Falcor's scene shaders under Slang 2026:** after this, HelloDXR stops in
+`Scene/HitInfo.slang:144` and `:176`, `this = {};` inside structs that have an `__init(PackedHitInfo)`
+("not enough arguments to call (got 0, expected 1)"). Slang 2026 no longer default-constructs a struct
+that declares a constructor. Left alone on purpose: voxelbit does not use Falcor's Scene (no shader of
+ours imports it, checked 2026-11-04), and on Windows these shaders were never compiled with 2026.13.1
+either. Fix them only if something we use starts importing `Scene/`.
+
+## 20. `Window::getGLFWWindow()` — `Core/Window.h`
+
+A public accessor for `mpGLFWWindow`.
+
+Why (native Linux port, 2026-11-04): on Windows the game drives its cursor, capture, fullscreen and placement through
+the HWND `getApiHandle()` returns (and a subclassed window procedure). On Linux that handle is an X11 display + window
+id, there is no WM_SETCURSOR to answer, and GLFW -- which made the window -- is the portable way in. Every `glfw*`
+function is already exported from `libFalcor.so` (checked: 133 of them), so `src/platform/glfwwin.h` calls GLFW
+directly; this is only the pointer. Inline, so it needs no rebuild of Falcor to take effect.
+
+### Rebuilding the fork on Linux (2026-11-04)
+
+The fork came from the Windows checkout, so also:
+- **CRLF line endings.** Every `.sh` and `tools/packman/packman` was saved with Windows line endings,
+  and bash fails on them with "cannot execute: required file not found". Converted with `sed -i 's/\r$//'`
+  (C++/CMake files keep CRLF, which GCC and CMake accept).
+- **`setup.sh` cannot be used as is.** It starts with `git submodule update`, and the fork is not a git
+  repository. The submodule trees came across in the copy, so only its packman step is run:
+  `tools/packman/packman pull --platform linux-x86_64 dependencies.xml`, then the nvtt `.so` copy
+  (`cp external/packman/nvtt/libnvtt.so.30106 external/packman/nvtt/libnvtt.so`, into the cache the link
+  points at -- the link must resolve first, or the build stops with "libnvtt.so ... missing").
+  Let packman use its default cache (`~/.cache/packman`): configure calls packman again without
+  `PM_PACKAGES_ROOT`, and a different root downloads all 3.2 GB a second time.

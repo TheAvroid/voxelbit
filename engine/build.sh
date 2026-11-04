@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# build.sh -- build.bat for Linux (the native port, 2026-11-04).
+#
+# Same shape as build.bat: Falcor is the top-level CMake project and this directory joins it through
+# FALCOR_EXTERNAL_APP_DIR; v1 builds with v2's own Slang (external/slang, 2026.13.1 -- see build.bat for why
+# it must be this one and why BUILD_DIR is typed STRING); USD is off. Vulkan is the only API on Linux.
+#
+# Setting up external/ the first time (it is not in git; see PATCHES.md "Rebuilding the fork on Linux"):
+#   external/falcor   the fork, copied from the Windows checkout, then its packman step for linux-x86_64
+#   external/slang    slang-2026.13.1-linux-x86_64.tar.gz from github.com/shader-slang/slang/releases
+#
+# USAGE   engine/build.sh            configure once, then build v1 (Release) into engine/build/linux
+#         JOBS=8 engine/build.sh     fewer compile jobs (default 20 of this machine's 28 threads)
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")" && pwd)
+FALCOR_DIR=${FALCOR_DIR:-$HERE/external/falcor}
+OUT=$HERE/build/linux
+CMAKE=$FALCOR_DIR/tools/.packman/cmake/bin/cmake
+NINJA=$FALCOR_DIR/tools/.packman/ninja/ninja
+
+[ -f "$FALCOR_DIR/CMakeLists.txt" ] || { echo "v1: no Falcor checkout at $FALCOR_DIR (see PATCHES.md)"; exit 1; }
+[ -x "$CMAKE" ] || { echo "v1: no packman cmake -- run Falcor's packman step for linux-x86_64 first"; exit 1; }
+[ -f "$HERE/external/slang/lib/libslang.so" ] || { echo "v1: no Slang 2026.13.1 at $HERE/external/slang"; exit 1; }
+
+# miniaudio (platform/xaudio_linux.h): one pinned header, checked
+MA=$HERE/external/miniaudio/miniaudio.h
+MA_SHA=ac7af4de748b7e26b777f37e01cee313a308a7296a3eb080e2906b320cc55c89
+if [ ! -f "$MA" ] || ! echo "$MA_SHA  $MA" | sha256sum -c --status; then
+  echo "v1: fetching miniaudio 0.11.25"
+  mkdir -p "$(dirname "$MA")"
+  curl -fsSL -o "$MA" https://raw.githubusercontent.com/mackron/miniaudio/0.11.25/miniaudio.h
+  echo "$MA_SHA  $MA" | sha256sum -c --status || { echo "v1: miniaudio.h does not match its pinned hash"; rm -f "$MA"; exit 1; }
+fi
+
+if [ ! -f "$OUT/CMakeCache.txt" ]; then
+  "$CMAKE" -S "$FALCOR_DIR" -B "$OUT" -G "Ninja Multi-Config" \
+    -DCMAKE_MAKE_PROGRAM="$NINJA" \
+    -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++ \
+    -DFALCOR_EXTERNAL_APP_DIR="$HERE" \
+    -DFALCOR_ENABLE_USD=OFF \
+    -DFALCOR_LOCAL_SLANG=ON \
+    -DFALCOR_LOCAL_SLANG_DIR="$HERE/external/slang" \
+    -DFALCOR_LOCAL_SLANG_BUILD_DIR:STRING=. \
+    -DV2_D3D12_PREVIEW=OFF -DV2_LIVE=OFF
+fi
+"$CMAKE" --build "$OUT" --config Release --target v1 -j "${JOBS:-20}"
+echo "v1: built $OUT/bin/Release/v1"

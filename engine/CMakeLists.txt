@@ -19,8 +19,10 @@ add_falcor_executable(v1)
 # the installed game's double-click, a `start` from a .bat -- got a new console window, hidden by main() only once the
 # process was up. A windows program never gets one. Its main() stays main() (the entry below); its output still goes
 # wherever a launcher redirects it (run.log, player.log), and from a terminal main.cpp attaches to that terminal.
-set_target_properties(v1 PROPERTIES WIN32_EXECUTABLE TRUE)
-target_link_options(v1 PRIVATE /ENTRY:mainCRTStartup)
+if(WIN32)
+    set_target_properties(v1 PROPERTIES WIN32_EXECUTABLE TRUE)
+    target_link_options(v1 PRIVATE /ENTRY:mainCRTStartup)
+endif()
 
 target_sources(v1 PRIVATE
     # THE EXE'S OWN ICON -- see src/platform/voxelbit.rc for why this is a
@@ -94,6 +96,7 @@ target_sources(v1 PRIVATE
     src/world/rocktiles.cpp    # the lidar rocks from disk, in tiles
     src/world/tilepack.h
     src/world/tilepack.cpp     # ...both packed a tile at a time (VBTILE2 / VBROCKS2, Windows' Compression API)
+    $<$<NOT:$<PLATFORM_ID:Windows>>:src/world/xpress_huff.c>   # ...and on Linux, its XPRESS_HUFF decoder
     src/world/bedtiles.h
     src/world/bedtiles.cpp     # a lake's bed from disk, in tiles (Lake Tahoe)
     src/world/treestream.h
@@ -275,13 +278,24 @@ target_sources(v1 PRIVATE
 # nothing to find and nothing to guard on -- the recorder is not an optional
 # feature of this build.
 # ---------------------------------------------------------------------------
+# LINUX (2026-11-04, the native port): every library in this block and the two below is a Windows import library.
+# The Linux build leaves them out and the code behind each one has a Linux side (or is off) -- see the
+# `#ifdef _WIN32`s in platform/ and world/tilepack.cpp.
+if(WIN32)
 target_link_libraries(v1 PRIVATE mfplat.lib mfreadwrite.lib mfuuid.lib mf.lib shell32.lib)
 # the world's packed tiles (src/world/tilepack.cpp): Windows' Compression API, cabinet.dll -- nothing to ship
 target_link_libraries(v1 PRIVATE Cabinet.lib)
+endif()
 # THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
 # precompiled header already holds
 set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-target_link_libraries(v1 PRIVATE ws2_32.lib)
+if(WIN32)
+    target_link_libraries(v1 PRIVATE ws2_32.lib)
+else()
+    # Linux: HTTPS through libcurl (platform/http.h, license.h, world/mapstream.cpp -- WinHTTP on Windows)
+    find_package(CURL REQUIRED)
+    target_link_libraries(v1 PRIVATE CURL::libcurl)
+endif()
 
 # ---------------------------------------------------------------------------
 # The forest ambience (src/platform/audio.h).
@@ -292,7 +306,20 @@ target_link_libraries(v1 PRIVATE ws2_32.lib)
 # the source reader that already exists for the recorder turns the mp3 into
 # PCM, so audio costs this single line rather than a third-party mp3 library.
 # ---------------------------------------------------------------------------
-target_link_libraries(v1 PRIVATE xaudio2.lib)
+if(WIN32)
+    target_link_libraries(v1 PRIVATE xaudio2.lib)
+else()
+    # LINUX (2026-11-04): miniaudio under platform/xaudio_linux.h -- playback through PipeWire / PulseAudio / ALSA
+    # (loaded at run time, hence dl) and the mp3 decoder Media Foundation is on Windows. One header, fetched by
+    # build.sh into external/miniaudio, compiled once by platform/miniaudio_impl.c.
+    target_sources(v1 PRIVATE src/platform/miniaudio_impl.c)
+    target_include_directories(v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
+    find_package(Threads REQUIRED)
+    target_link_libraries(v1 PRIVATE ${CMAKE_DL_LIBS} Threads::Threads m)
+    # ...and GLFW's header for platform/glfwwin.h: the window's cursor and placement. GLFW itself is inside
+    # libFalcor.so, every glfw* function exported -- nothing more to link.
+    target_include_directories(v1 PRIVATE ${CMAKE_SOURCE_DIR}/external/glfw/include)
+endif()
 
 target_include_directories(v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 
@@ -438,7 +465,14 @@ target_include_directories(v1 PRIVATE ${CUDAToolkit_INCLUDE_DIRS})
 # -- the build simply stops the first time a new function tips it over, and it
 # did, on a four-line lambda. See also the note over main.cpp's arg chain,
 # which is at the compiler's NESTING limit for the same reason.
-target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 /bigobj>)
+if(MSVC)
+    target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 /bigobj>)
+else()
+    # GCC (Linux port, 2026-11-04): AVX2 + FMA as /arch:AVX2 gives MSVC. NOT -ffast-math: unlike /fp:fast it also
+    # assumes no NaN/Inf, and the engine tests for both (isfinite checks in physics and the ground) -- only the two
+    # parts of /fp:fast that cannot change a result are taken.
+    target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-mavx2 -mfma -fno-math-errno -fno-trapping-math>)
+endif()
 
 # THE PRECOMPILED HEADER -- Falcor, Windows/D3D12 and std only; see src/pch.h
 # for why nothing of the engine's is in it (blink's reloads would read it stale).
@@ -446,7 +480,7 @@ target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 
 target_precompile_headers(v1 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
 # ...but not Lua's: its internal macros must not meet windows.h, and its own
 # warnings are upstream's business (mods/lua is the 5.4.7 tarball, unmodified).
-set_source_files_properties(src/mods/lua_unity.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "/W0")
+set_source_files_properties(src/mods/lua_unity.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "$<IF:$<CXX_COMPILER_ID:MSVC>,/W0,-w>")
 
 # Where "Bake as default" writes defaults.h back to. An absolute path, because
 # the launcher runs the exe from C:\voxelbit and anything relative would land in
@@ -940,8 +974,11 @@ endif()
 # THE PRE-LAUNCH LOADING SCREEN (user 2026-10-14: "as soon as I close the game and try to open up a new instance nothing
 # happens for like 20 seconds") -- src/platform/splash_host.cpp: platform/splash.h on its own, no Falcor, beside v1.exe.
 # run.bat starts a copy of it while it rebuilds a stale game.
+# (Windows only for now: splash.h is Win32 GDI. The Linux port shows Falcor's own window instead, 2026-11-04.)
+if(WIN32)
 add_executable(voxelbit-splash WIN32 src/platform/splash_host.cpp)
 target_include_directories(voxelbit-splash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(voxelbit-splash PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_features(voxelbit-splash PRIVATE cxx_std_20)
 set_target_properties(voxelbit-splash PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${FALCOR_RUNTIME_OUTPUT_DIRECTORY})
+endif()

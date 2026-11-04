@@ -33,7 +33,9 @@
 #include <PxPhysicsAPI.h>
 #endif
 
+#ifdef _WIN32   // (the Linux port, 2026-11-04: Vulkan only there -- the D3D12 paths are Windows code)
 #include <d3d12.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -60,3 +62,4 @@
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+#include "platform/wincompat.h"   // Linux: the Windows C-runtime utilities the engine uses (empty on Windows)

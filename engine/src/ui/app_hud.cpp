@@ -754,7 +754,7 @@ void ForestApp::unlockAch(const char *key, const char *label) {
     // first stone/shot/sowing shows its discovery -- the file had them all marked from earlier play
     const bool keep = opt_.playerBuild && !opt_.background && opt_.shotPath.empty();
     const char *base = std::getenv("LOCALAPPDATA");
-    const std::string file = base && *base ? std::string(base) + "\\voxelbit-discoveries.txt" : std::string();
+    const std::string file = base && *base ? std::string(base) + "/voxelbit-discoveries.txt" : std::string();
     static bool read = false;
     if (keep && !read && !file.empty()) {
         read = true;

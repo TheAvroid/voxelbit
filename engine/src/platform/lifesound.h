@@ -381,7 +381,7 @@ class LifeVoices {
         Vec3 at;
     };
     std::vector<Follow> follow_;
-    static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0, 0.0f};   // (quietUntil spelled out: CWG 1397 -- see kPinnedSpawns)
     int roar_[3] = {-1, -1, -1};
     int crack_[2] = {-1, -1};
     int cracks_ = 0, crackNext_ = 0;
@@ -393,7 +393,7 @@ class LifeVoices {
     static constexpr float kHowlGapSec = 4.0f;   // see howl
     float howlQuietUntil_ = -1.0f;
     int howlNext_ = 0;
-    static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    static inline const Voice kApeVoice{{"silverback", "gorilla", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0, 0.0f};   // (quietUntil: CWG 1397 -- see kRoarVoice)
     int apeRoar_[2] = {-1, -1}, beat_[2] = {-1, -1};
     int apeRoars_ = 0, beats_ = 0, beatNext_ = 0;
 

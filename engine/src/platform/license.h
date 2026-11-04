@@ -23,10 +23,19 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
 #include <winhttp.h>
 #include <bcrypt.h>
+#else
+// LINUX (the native port, 2026-11-04): libcurl through platform/http.h, /etc/machine-id for the PC, xdg-open for the
+// browser, and a SHA-256 of its own below (one hash is not worth an OpenSSL dependency on every player's machine)
+#include "core/sha256.h"
+#include "platform/http.h"
+#include "platform/wincompat.h"
+#include <unistd.h>
+#endif
 
 #include <atomic>
 #include <cctype>
@@ -60,6 +69,32 @@ inline bool gLicenseNewCustomer = false;
 // every launch and every install of the game, new only when Windows itself is reinstalled. Hashed so the raw id never
 // leaves the machine. (The system drive's volume serial when the registry will not say; "" if neither, which the
 // server treats as an old game -- see license.php.)
+#ifndef _WIN32
+// ON LINUX: /etc/machine-id (systemd's, made once at install -- Linux's MachineGuid), tagged "linux:" so it can never
+// collide with a Windows id. Dual-boot is therefore two PCs to license.php, which is what they are.
+inline std::string licensePcId() {
+    static const std::string once = [] {
+        std::string id;
+        if (FILE *f = std::fopen("/etc/machine-id", "rb")) {
+            char buf[64] = {};
+            if (std::fgets(buf, sizeof buf, f)) id = buf;
+            std::fclose(f);
+        }
+        while (!id.empty() && (id.back() == '\n' || id.back() == '\r' || id.back() == ' ')) id.pop_back();
+        if (id.empty()) return std::string();
+        id = "linux:" + id;
+        if (gLicenseNewCustomer) id += ":new:" + std::to_string(GetTickCount64());
+        unsigned char h[32] = {};
+        const std::string msg = "voxelbit-pc-1:" + id;
+        sha256::hash(msg.data(), msg.size(), h);
+        static const char *kHex = "0123456789abcdef";
+        std::string out;
+        for (int i = 0; i < 16; ++i) out += kHex[h[i] >> 4], out += kHex[h[i] & 15];
+        return out;
+    }();
+    return once;
+}
+#else
 inline std::string licensePcId() {
     static const std::string once = [] {
         std::string id;
@@ -85,6 +120,7 @@ inline std::string licensePcId() {
     }();   // (once a run: the new customer's id has to be the same id at the buy and at every ask after it)
     return once;
 }
+#endif
 
 // THE KEY AS TYPED, MADE CANONICAL: upper case, spaces gone, the dashes put back if they were left out.
 // "" when it cannot be a key at all (the alphabet is buy.php's 31 unambiguous symbols: no 0 O 1 I L).
@@ -102,6 +138,31 @@ inline std::string licenseNormalize(const std::string &in) {
 // ONE GET OF voxelbit.net/<script>?<query>, with short timeouts so a dead network is a few seconds and not a hang
 // (`timeoutMs` shorter still, for the quit's goodbye). The status and up to 4 KB of the body; false when nothing came
 // back at all.
+#ifndef _WIN32
+inline bool voxelbitGet(const char *script, const std::string &query, DWORD *status, std::string *body, int timeoutMs = 0) {
+    *status = 0;
+    body->clear();
+    const std::string q = std::string("/") + script + "?" + query + "&t=" + std::to_string(unsigned(GetTickCount()));
+    http::Request rq;
+    rq.host = kLicenseHost;
+    rq.path = http::widen(q);
+    rq.connectMs = rq.sendMs = timeoutMs > 0 ? timeoutMs : 5000;
+    rq.recvMs = timeoutMs > 0 ? timeoutMs : 6000;
+    const http::Response r = http::send(rq);
+    if (r.status == 0) return false;
+    *status = DWORD(r.status);
+    *body = r.body.substr(0, 4096);
+    return true;
+}
+// the system's browser, detached (xdg-open returns at once; the child is not waited for)
+inline void licenseOpenUrl(const std::string &url) {
+    if (fork() == 0) {
+        setsid();
+        execlp("xdg-open", "xdg-open", url.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+}
+#else
 inline bool voxelbitGet(const char *script, const std::string &query, DWORD *status, std::string *body, int timeoutMs = 0) {
     *status = 0;
     body->clear();
@@ -135,6 +196,10 @@ inline bool voxelbitGet(const char *script, const std::string &query, DWORD *sta
     WinHttpCloseHandle(ses);
     return got;
 }
+inline void licenseOpenUrl(const std::string &url) {
+    ShellExecuteA(nullptr, "open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+#endif
 inline bool licenseGet(const std::string &query, DWORD *status, std::string *body) {
     return voxelbitGet("license.php", query, status, body);
 }
@@ -205,7 +270,7 @@ inline std::string licenseBuyUrl() { return std::string(kLicenseBuyUrl) + "?pc="
 
 inline std::string licenseFile() {
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + "\\voxelbit-license.txt" : std::string();
+    return base && *base ? std::string(base) + "/voxelbit-license.txt" : std::string();
 }
 inline bool licenseLoad(std::string *key, long long *goodAt) {
     FILE *f = std::fopen(licenseFile().c_str(), "rb");
@@ -288,7 +353,7 @@ class LicenseUnlock {
 
     // THE BUY BUTTON: Stripe in the browser, and from now on the key is asked for every kLicensePollS (tick)
     void buy() {
-        ShellExecuteA(nullptr, "open", licenseBuyUrl().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        licenseOpenUrl(licenseBuyUrl());
         s_->waiting = true;
         s_->say("finish paying in your browser -- the game unlocks by itself");
         nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);

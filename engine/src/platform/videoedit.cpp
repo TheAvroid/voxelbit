@@ -7,8 +7,14 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 
+#ifdef _WIN32
 #include <commdlg.h>
 #pragma comment(lib, "comdlg32.lib")
+#else
+#include <cstdio>   // popen -- the file picker below
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#endif
 
 namespace vb {
 
@@ -483,6 +489,37 @@ void VideoEditor::placeMedia(std::unique_ptr<Media> m, const DropAt &at) {
     status_ = "added " + name;
 }
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): the desktop's own file dialog through zenity (GTK; on Mint by default) -- same
+// thread, same filters, several files at once. No zenity, no dialog: the editor's other ways in still work.
+void VideoEditor::openPicker() {
+    if (picking_) return;
+    if (picker_.joinable()) picker_.join();
+    picking_ = true;
+    picker_ = std::thread([this] {
+        std::vector<std::string> got;
+        const char *cmd =
+            "zenity --file-selection --multiple --separator='\n' --title='Add video or sound' "
+            "--file-filter='Video and sound | *.mp4 *.mov *.m4v *.mkv *.wmv *.avi *.mp3 *.wav *.m4a *.aac *.wma *.flac' "
+            "--file-filter='Video | *.mp4 *.mov *.m4v *.mkv *.wmv *.avi' "
+            "--file-filter='Sound | *.mp3 *.wav *.m4a *.aac *.wma *.flac' --file-filter='All files | *' 2>/dev/null";
+        if (FILE *p = popen(cmd, "r")) {
+            char line[4096];
+            while (std::fgets(line, sizeof line, p)) {
+                std::string s(line);
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                if (!s.empty()) got.push_back(s);
+            }
+            pclose(p);
+        }
+        {
+            std::lock_guard<std::mutex> lk(pickedMu_);
+            picked_.insert(picked_.end(), got.begin(), got.end());
+        }
+        picking_ = false;
+    });
+}
+#else
 void VideoEditor::openPicker() {
     if (picking_) return;
     if (picker_.joinable()) picker_.join();
@@ -530,6 +567,7 @@ void VideoEditor::openPicker() {
         picking_ = false;
     });
 }
+#endif
 
 // ===========================================================================
 // per frame
@@ -833,7 +871,11 @@ void VideoEditor::startStrip(int mi) {
 
 // kStripFrames frames spaced through the file, in order, box-filtered down to kStripH rows
 void VideoEditor::stripLoop(StripJob *job, std::string path, int64_t frames) {
+#ifdef _WIN32
     ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#else
+    setpriority(PRIO_PROCESS, pid_t(syscall(SYS_gettid)), 5);   // (Linux: this thread's nice +5)
+#endif
     VideoReader rd;
     if (!rd.open(path)) return;
     const int w = rd.width(), h = rd.height();

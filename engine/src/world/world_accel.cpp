@@ -278,10 +278,14 @@ void World::flushEmits() {
     deferEmit_ = false;
     if (emitQ_.empty()) return;
     for (const PendingEmit &e : emitQ_) ctx_->uavBarrier(e.structure.get());
+#if FALCOR_HAS_D3D12
     ID3D12GraphicsCommandList *base =
         ctx_->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
     ID3D12GraphicsCommandList4 *cl = nullptr;
     if (base) base->QueryInterface(IID_PPV_ARGS(&cl));
+#else
+    void *cl = nullptr;   // (Linux: no D3D12 list -- the emit below is skipped, as it was for any missing list)
+#endif
     // a run of consecutive slots in one size buffer is one emit and one copy
     size_t i = 0;
     while (i < emitQ_.size()) {
@@ -291,6 +295,7 @@ void World::flushEmits() {
             ++j;
         const PendingEmit &e = emitQ_[i];
         ctx_->resourceBarrier(e.sizeGpu.get(), Falcor::Resource::State::UnorderedAccess);
+#if FALCOR_HAS_D3D12
         if (cl) {
             std::vector<D3D12_GPU_VIRTUAL_ADDRESS> src;
             for (size_t k = i; k < j; ++k) src.push_back(emitQ_[k].as);
@@ -299,11 +304,15 @@ void World::flushEmits() {
             d.InfoType = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_POSTBUILD_INFO_COMPACTED_SIZE;
             cl->EmitRaytracingAccelerationStructurePostbuildInfo(&d, UINT(src.size()), src.data());
         }
+#endif
         ctx_->copyBufferRegion(e.sizeCpu.get(), uint64_t(e.query) * sizeof(uint64_t), e.sizeGpu.get(),
                                uint64_t(e.query) * sizeof(uint64_t), uint64_t(j - i) * sizeof(uint64_t));
         i = j;
     }
+#if FALCOR_HAS_D3D12
     if (cl) cl->Release();
+#endif
+    (void)cl;
     emitQ_.clear();
 }
 

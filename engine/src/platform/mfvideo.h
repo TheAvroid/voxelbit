@@ -26,6 +26,79 @@
 // first.
 // ---------------------------------------------------------------------------
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): the same two classes, not yet working -- every open() says no, and the callers
+// already treat that as "no recording / nothing to edit". The real Linux side is an ffmpeg process per writer and
+// reader (raw NV12 + s16 PCM through pipes, h264_nvenc), the design platform/streamer.cpp already uses on Windows;
+// it is the next step of the port, not a translation of the Media Foundation code below.
+#include <cstdint>
+#include <cstdio>
+#include <string>
+#include <vector>
+namespace vb {
+inline bool mfInit() { return false; }
+inline int64_t slotPts(int64_t n, int fpsNum, int fpsDen) {
+    const int64_t num = n * 10'000'000LL * int64_t(fpsDen);
+    return (num + int64_t(fpsNum) / 2) / int64_t(fpsNum);
+}
+class VideoWriter {
+  public:
+    struct Config {
+        std::string path;
+        int width = 1920, height = 1080, fpsNum = 60, fpsDen = 1;
+        uint32_t bitrate = 25'000'000;
+        int audioChannels = 0, audioRate = 48000, gopFrames = 60;
+    };
+    VideoWriter() = default;
+    VideoWriter(const VideoWriter &) = delete;
+    VideoWriter &operator=(const VideoWriter &) = delete;
+    bool open(const Config &) {
+        std::fprintf(stderr, "v2: video writing is not on Linux yet\n");
+        return false;
+    }
+    bool isOpen() const { return false; }
+    bool hasAudio() const { return false; }
+    bool writeAudio(const int16_t *, int, int, int64_t) { return false; }
+    bool hasLastFrame() const { return false; }
+    bool writeFrame(const uint8_t *, size_t, int64_t) { return false; }
+    bool repeatLast(int64_t, int64_t) { return false; }
+    bool close() { return true; }
+    bool closeFail() { return false; }
+};
+class VideoReader {
+  public:
+    VideoReader() = default;
+    VideoReader(const VideoReader &) = delete;
+    VideoReader &operator=(const VideoReader &) = delete;
+    bool open(const std::string &, bool = false) { return false; }
+    void close() {}
+    bool isOpen() const { return false; }
+    int width() const { return 0; }
+    int height() const { return 0; }
+    int fpsNum() const { return 60; }
+    int fpsDen() const { return 1; }
+    double fps() const { return 60.0; }
+    int64_t frames() const { return 0; }
+    double seconds() const { return 0.0; }
+    const std::string &path() const { return path_; }
+    bool readFrameNV12(int64_t, uint8_t *, int, int) { return false; }
+    bool readFrame(int64_t, std::vector<uint8_t> &) { return false; }
+    bool prepare(int64_t, bool *seeked) {
+        if (seeked) *seeked = false;
+        return false;
+    }
+    bool readNext(int64_t, std::vector<uint8_t> &, int64_t *got, bool *copied) {
+        if (got) *got = -1;
+        if (copied) *copied = false;
+        return false;
+    }
+    bool reachable(int64_t) const { return false; }
+
+  private:
+    std::string path_;
+};
+}  // namespace vb
+#else
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -811,3 +884,5 @@ class VideoReader {
 };
 
 }  // namespace vb
+
+#endif  // _WIN32

@@ -75,6 +75,9 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <dbghelp.h>
+#else
+#include <csignal>
+#include <unistd.h>
 #endif
 
 #include "Core/Platform/OS.h"
@@ -324,7 +327,7 @@ inline void report(EXCEPTION_POINTERS *ep, bool unhandled) {
     std::fputs(all.c_str(), stderr);
     std::fflush(stderr);
 
-    const std::string log = exeDir() + "\\v2-crash.log";
+    const std::string log = exeDir() + "/v2-crash.log";
     if (FILE *f = std::fopen(log.c_str(), "ab")) {
         std::fwrite(all.data(), 1, all.size(), f);
         std::fclose(f);
@@ -352,6 +355,59 @@ inline LONG WINAPI lastChance(EXCEPTION_POINTERS *ep) {
 }
 
 }  // namespace detail
+#else   // !_WIN32
+
+// LINUX (the native port, 2026-11-04): the same report from a signal handler -- what, where, the crumbs and a stack
+// (Falcor's backward-cpp, as on Windows) -- appended to v2-crash.log beside the exe. No minidump: a core file is
+// Linux's, and `ulimit -c` decides it. The handler then re-raises with the default action, so the exit status and
+// any core are what they would have been without it.
+namespace detail {
+inline std::string exeDir() {
+    char self[4096] = {};
+    const ssize_t n = readlink("/proc/self/exe", self, sizeof self - 1);
+    std::string p(self, n > 0 ? size_t(n) : 0);
+    const size_t cut = p.find_last_of('/');
+    return cut == std::string::npos ? std::string(".") : p.substr(0, cut);
+}
+inline const char *signalName(int sig) {
+    switch (sig) {
+    case SIGSEGV: return "SIGSEGV (access violation)";
+    case SIGBUS: return "SIGBUS (bad memory access)";
+    case SIGFPE: return "SIGFPE (arithmetic fault)";
+    case SIGILL: return "SIGILL (illegal instruction)";
+    case SIGABRT: return "SIGABRT (abort)";
+    default: return "signal";
+    }
+}
+inline void onSignal(int sig, siginfo_t *si, void *) {
+    static volatile sig_atomic_t inside = 0;   // a fault inside the report: give up quietly, do not recurse
+    if (!inside) {
+        inside = 1;
+        const std::string log = exeDir() + "/v2-crash.log";
+        if (FILE *f = std::fopen(log.c_str(), "a")) {
+            const CrashCrumbs &c = crumbs();
+            const std::time_t now = std::time(nullptr);
+            char when[32] = {};
+            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
+            std::fprintf(f,
+                         "\n=== v2 CRASH at %s (Linux) ===\n"
+                         "  what      %s\n"
+                         "  address   %p\n"
+                         "  frame     %ld   sim %.1f s\n"
+                         "  player    (%.1f, %.1f, %.1f)\n"
+                         "  last      %s\n"
+                         "  stack\n%s\n",
+                         when, signalName(sig), si ? si->si_addr : nullptr, c.frame, c.simMs * 0.001, c.x, c.y, c.z,
+                         c.action[0] ? c.action : "(nothing recorded)", Falcor::getStackTrace(2).c_str());
+            std::fclose(f);
+            std::fprintf(stderr, "v2: crash report appended to %s\n", log.c_str());
+        }
+    }
+    std::signal(sig, SIG_DFL);
+    std::raise(sig);
+}
+}  // namespace detail
+
 #endif  // _WIN32
 
 // ---------------------------------------------------------------------------
@@ -361,6 +417,18 @@ inline void installCrashHandler() {
 #ifdef _WIN32
     AddVectoredExceptionHandler(0 /*last*/, &detail::vectoredTap);
     SetUnhandledExceptionFilter(&detail::lastChance);
+#else
+    // its own stack, so a stack overflow can still be reported
+    static char altStack[1 << 16];
+    stack_t ss{};
+    ss.ss_sp = altStack;
+    ss.ss_size = sizeof altStack;
+    sigaltstack(&ss, nullptr);
+    struct sigaction sa {};
+    sa.sa_sigaction = &detail::onSignal;
+    sa.sa_flags = SA_SIGINFO | SA_ONSTACK;
+    sigemptyset(&sa.sa_mask);
+    for (int sig : {SIGSEGV, SIGBUS, SIGFPE, SIGILL, SIGABRT}) sigaction(sig, &sa, nullptr);
 #endif
 }
 

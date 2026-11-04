@@ -66,6 +66,12 @@
 #include <imgui_internal.h>
 
 #include <algorithm>
+#ifndef _WIN32
+#include <climits>
+#include <cstdlib>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -100,6 +106,14 @@ namespace vb {
 // the sound off, or on a machine with no endpoint -- and the editor then simply
 // has nothing to play or to write for it.
 // ---------------------------------------------------------------------------
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): not yet -- the take's audio comes through ffmpeg once mfvideo.h's Linux side
+// exists (see there). "No audio track" is a state the editor already handles.
+inline bool decodeTakeAudio(const std::string &, std::vector<int16_t> *out) {
+    out->clear();
+    return false;
+}
+#else
 inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) {
     out->clear();
     if (!mfInit()) return false;
@@ -154,6 +168,7 @@ inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) 
     }
     return !out->empty();
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // The editor.
@@ -757,6 +772,52 @@ class VideoEditor {
         return k == std::string::npos ? p : p.substr(k + 1);
     }
 
+#ifndef _WIN32
+    // LINUX: a program run and waited for (gio, gdbus, xdg-open), its exit status -- -1 when it could not start
+    static int runAndWait(const std::vector<std::string> &argv) {
+        std::vector<char *> a;
+        for (const std::string &s : argv) a.push_back(const_cast<char *>(s.c_str()));
+        a.push_back(nullptr);
+        const pid_t pid = fork();
+        if (pid < 0) return -1;
+        if (pid == 0) {
+            execvp(a[0], a.data());
+            _exit(127);
+        }
+        int st = 0;
+        if (waitpid(pid, &st, 0) < 0) return -1;
+        return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    }
+    static std::string fullPath(const std::string &path) {
+        char full[PATH_MAX];
+        return realpath(path.c_str(), full) ? std::string(full) : std::string();
+    }
+    // To the desktop's Trash (gio trash -- the freedesktop.org trash spec), not gone for good: the Recycle Bin's
+    // counterpart, restorable from the file manager
+    static void recycle(const std::string &path) {
+        const std::string full = fullPath(path);
+        if (full.empty()) return;
+        const int rc = runAndWait({"gio", "trash", full});
+        std::printf("v2: take %s %s\n", full.c_str(), rc == 0 ? "sent to the Trash" : "could NOT be deleted");
+        std::fflush(stdout);
+    }
+    // The file manager, with the take selected (org.freedesktop.FileManager1.ShowItems -- Nemo, Nautilus, Dolphin);
+    // the folder alone when nothing answers that
+    static void revealInExplorer(const std::string &path) {
+        const std::string full = fullPath(path);
+        if (full.empty()) return;
+        if (runAndWait({"gdbus", "call", "--session", "--dest", "org.freedesktop.FileManager1", "--object-path",
+                        "/org/freedesktop/FileManager1", "--method", "org.freedesktop.FileManager1.ShowItems",
+                        "['file://" + full + "']", ""}) == 0)
+            return;
+        const size_t k = full.find_last_of('/');
+        if (fork() == 0) {
+            setsid();
+            execlp("xdg-open", "xdg-open", full.substr(0, k == std::string::npos ? 0 : k).c_str(), static_cast<char *>(nullptr));
+            _exit(127);
+        }
+    }
+#else
     // To the Recycle Bin, not gone for good -- see the delete button.
     static void recycle(const std::string &path) {
         char full[MAX_PATH];
@@ -779,6 +840,7 @@ class VideoEditor {
         const std::string arg = std::string("/select,\"") + full + "\"";
         ::ShellExecuteA(nullptr, "open", "explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
     }
+#endif
 
     // v1's veFmt: mm:ss.
     static std::string mmss(double s) {

@@ -919,6 +919,7 @@ class Physics {
     }
     // -- WHAT A BODY IS MADE OF, kept on the actor itself (userData, as the
     //    float's bits) so a reused slot can never read a stale one.
+#if V2_HAS_PHYSX   // (Windows always had PhysX, so these two were never guarded; the Linux port, 2026-11-04)
     static void tagDensity(physx::PxRigidDynamic *a, float rho) {
         uint32_t bits = 0;
         std::memcpy(&bits, &rho, 4);
@@ -930,6 +931,7 @@ class Physics {
         std::memcpy(&rho, &bits, 4);
         return rho > 1.0f ? rho : 900.0f;
     }
+#endif
     // THE WATERLINE at (x, z), or anything very low for none -- set by the app
     // (VoxelTerrain::waterSurfaceAt). Buoyancy asks it; see airAndWater.
     std::function<float(float, float)> waterY;

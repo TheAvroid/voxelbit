@@ -17,8 +17,14 @@
 #include "mods/vibe_system.h"
 #include "platform/http.h"
 
+#ifdef _WIN32
 #include <windows.h>
-#include <wincrypt.h>
+#include <wincrypt.h>   // (DPAPI -- see vibeKeySave)
+#else
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <nlohmann/json.hpp>
 
@@ -205,20 +211,53 @@ void VibeClient::run(Ask ask) {
 }
 
 // ------------------------------------------------------------------ files
+#ifndef _WIN32
+std::string vibeDataDir() {
+    const char *la = std::getenv("LOCALAPPDATA");   // (Linux: main() points it at the XDG data folder)
+    if (!la || !*la) return std::string();
+    std::string dir = std::string(la) + "/voxelbit";
+    mkdir(dir.c_str(), 0700);
+    return dir;
+}
+#else
 std::string vibeDataDir() {
     char buf[MAX_PATH] = {0};
     const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, MAX_PATH);
     if (n == 0 || n >= MAX_PATH) return std::string();
-    std::string dir = std::string(buf) + "\\voxelbit";
+    std::string dir = std::string(buf) + "/voxelbit";
     CreateDirectoryA(dir.c_str(), nullptr);
     return dir;
 }
+#endif
 
 namespace {
-std::string keyPath() { return vibeDataDir() + "\\vibe.key"; }
-std::string modelPath() { return vibeDataDir() + "\\vibe-model.txt"; }
+std::string keyPath() { return vibeDataDir() + "/vibe.key"; }
+std::string modelPath() { return vibeDataDir() + "/vibe-model.txt"; }
 }   // namespace
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): there is no DPAPI. The key is kept the way Linux tools keep tokens -- a file
+// only this user can read (0600, in a 0700 folder) -- which is weaker than DPAPI's encryption to the Windows login:
+// anyone who can read this account's files can read it. The desktop keyring (libsecret) is the stronger home for it.
+bool vibeKeySave(const std::string &key) {
+    const int fd = ::open(keyPath().c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return false;
+    fchmod(fd, 0600);   // (an older file keeps its mode through O_CREAT -- make sure)
+    const bool ok = ::write(fd, key.data(), key.size()) == ssize_t(key.size());
+    ::close(fd);
+    return ok;
+}
+std::string vibeKeyLoad() {
+    FILE *f = std::fopen(keyPath().c_str(), "rb");
+    if (!f) return std::string();
+    std::string key;
+    char buf[1024];
+    for (size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0 && key.size() < 65536;) key.append(buf, got);
+    std::fclose(f);
+    return key;
+}
+void vibeKeyClear() { std::remove(keyPath().c_str()); }
+#else
 bool vibeKeySave(const std::string &key) {
     DATA_BLOB in{DWORD(key.size()), (BYTE *)key.data()}, out{};
     if (!CryptProtectData(&in, L"voxelbit vibe key", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &out)) return false;
@@ -248,6 +287,7 @@ std::string vibeKeyLoad() {
 }
 
 void vibeKeyClear() { DeleteFileA(keyPath().c_str()); }
+#endif
 
 std::string vibeModelLoad() {
     FILE *f = std::fopen(modelPath().c_str(), "rb");

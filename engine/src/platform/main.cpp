@@ -35,6 +35,12 @@
 #include "platform/license.h"   // the bought key -- see LicenseUnlock
 #include <cstdio>
 #include <ctime>
+#ifndef _WIN32
+#include <climits>
+#include <pthread.h>
+#include <sched.h>
+#endif
+#ifdef _WIN32
 #pragma comment(lib, "dxgi.lib")
 
 // D3D12 reads this out of the PROCESS IMAGE before anything of ours runs, so it
@@ -42,6 +48,7 @@
 // Without it the redistributable D3D12 runtime beside the exe is ignored, the
 // OS one is used instead, and Falcor says so at startup.
 FALCOR_EXPORT_D3D12_AGILITY_SDK
+#endif
 
 using namespace v2;
 
@@ -58,10 +65,12 @@ using namespace v2;
 // high-performance GPU. main() also picks the NVIDIA adapter explicitly below,
 // because the symbols steer the driver, not Falcor's own enumeration.
 // ---------------------------------------------------------------------------
+#ifdef _WIN32   // (Linux: PRIME offload is chosen by the environment, not by exe exports)
 extern "C" {
 __declspec(dllexport) unsigned long NvOptimusEnablement = 0x00000001;
 __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 }
+#endif
 
 // ---------------------------------------------------------------------------
 // IS THIS A HYBRID LAPTOP -- an NVIDIA GPU beside another one, on a machine
@@ -83,6 +92,7 @@ __declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
 // -- WINE / PROTON ------------------------------------------------------------
 // Wine's ntdll exports wine_get_version; Windows' never has. The one test every
 // Wine-aware Windows program uses -- see the minimised-window rule in main().
+#ifdef _WIN32
 static bool runningUnderWine() {
     const HMODULE nt = GetModuleHandleA("ntdll.dll");
     return nt && GetProcAddress(nt, "wine_get_version") != nullptr;
@@ -110,6 +120,12 @@ static bool isHybridLaptop() {
     fac->Release();
     return nvidia && other;
 }
+#else
+// LINUX (2026-11-04): natively there is no Wine to detect, and no Optimus/DXGI adapter dance -- a PRIME laptop
+// picks its GPU through the environment before the process starts. Both answer no.
+static bool runningUnderWine() { return false; }
+static bool isHybridLaptop() { return false; }
+#endif
 
 // -- THE FRAME THREAD ON A FAST CORE, AND NEVER THROTTLED (2026-10-04 pass) --
 //
@@ -130,6 +146,56 @@ static bool isHybridLaptop() {
 //     its core for a quantum (the workers are already below normal).
 // Threads made later do not inherit the core set or the priority.
 // V2_CPU_OLD=1 skips all three, for A/B.
+#ifndef _WIN32
+// LINUX (2026-11-04): the same intent with what Linux offers an unprivileged process. There is no EcoQoS to opt
+// out of and raising a thread's priority needs CAP_SYS_NICE, so only the core choice carries over: on a hybrid part
+// (this machine's 14700K: 8 P-cores = 16 threads at 5.6 GHz, 12 E-cores at 4.3) the frame thread is pinned to the
+// fastest logical CPUs, read from cpufreq's cpuinfo_max_freq. A hard affinity, where Windows' CPU sets are a
+// preference -- but the frame thread is one of 28, and the P-cores are 16 of them.
+static void tuneFrameThreadCpu() {
+    if (std::getenv("V2_CPU_OLD")) return;
+    const long n = sysconf(_SC_NPROCESSORS_CONF);
+    std::vector<long> khz(size_t(n > 0 ? n : 0), 0);
+    long top = 0, low = LONG_MAX;
+    for (long i = 0; i < n; ++i) {
+        char path[96];
+        std::snprintf(path, sizeof path, "/sys/devices/system/cpu/cpu%ld/cpufreq/cpuinfo_max_freq", i);
+        if (FILE *f = std::fopen(path, "rb")) {
+            if (std::fscanf(f, "%ld", &khz[size_t(i)]) != 1) khz[size_t(i)] = 0;
+            std::fclose(f);
+        }
+        if (khz[size_t(i)] > 0) top = std::max(top, khz[size_t(i)]), low = std::min(low, khz[size_t(i)]);
+    }
+    // THE P-CORES, AS THE KERNEL NAMES THEM (2026-11-04, first native run): on Intel's hybrid parts the perf PMU lists
+    // them in /sys/devices/cpu_core/cpus -- Windows' EfficiencyClass, exactly. Ranking by cpuinfo_max_freq instead
+    // picked 4 threads, not 16: the 14700K boosts two "favoured" P-cores to 5.6 GHz and the other six to 5.5.
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int count = 0;
+    if (FILE *f = std::fopen("/sys/devices/cpu_core/cpus", "rb")) {   // "0-15" or "0-7,16-23"
+        char list[256] = {};
+        if (std::fgets(list, sizeof list, f))
+            for (char *tok = std::strtok(list, ",\n"); tok; tok = std::strtok(nullptr, ",\n")) {
+                int a = 0, b = 0;
+                const int got = std::sscanf(tok, "%d-%d", &a, &b);
+                if (got == 1) b = a;
+                if (got >= 1)
+                    for (int c = a; c <= b && c < CPU_SETSIZE; ++c) CPU_SET(c, &set), ++count;
+            }
+        std::fclose(f);
+    }
+    if (count == 0) {   // not an Intel hybrid: the fastest by cpufreq, if the cores differ at all
+        if (top == 0 || top == low) {
+            std::printf("v2: frame thread on any core (not a hybrid part)\n");
+            return;
+        }
+        for (long i = 0; i < n; ++i)
+            if (khz[size_t(i)] == top) CPU_SET(int(i), &set), ++count;
+    }
+    if (pthread_setaffinity_np(pthread_self(), sizeof set, &set) == 0)
+        std::printf("v2: frame thread on the %d performance-core threads\n", count);
+}
+#else
 static void tuneFrameThreadCpu() {
     if (std::getenv("V2_CPU_OLD")) return;
     PROCESS_POWER_THROTTLING_STATE pt{};
@@ -172,6 +238,7 @@ static void tuneFrameThreadCpu() {
     if (!ids.empty() && SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), ULONG(ids.size())))
         std::printf("v2: frame thread on the %zu fastest logical cores, above normal, never throttled\n", ids.size());
 }
+#endif
 
 int main(int argc, char **argv) {
     // -- BEFORE ANYTHING ELSE, INCLUDING THE STOPWATCH ------------------
@@ -180,6 +247,24 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+#ifndef _WIN32
+    // -- WHERE THE GAME KEEPS ITS FILES, ON LINUX (the native port, 2026-11-04) -------------------------------------
+    // Every save path in the engine is %LOCALAPPDATA% + "/voxelbit-<thing>.txt" (settings, window, houses, barrels,
+    // the vibe key, the map cache...). Rather than teach twenty call sites a second rule, the one variable they read is
+    // given its Linux meaning here, before anything reads it: the XDG data folder's voxelbit/ -- ~/.local/share/voxelbit
+    // unless XDG_DATA_HOME says otherwise. Set by hand, it wins (a test can point the game somewhere else).
+    if (const char *la = std::getenv("LOCALAPPDATA"); !la || !*la) {
+        std::string base;
+        if (const char *x = std::getenv("XDG_DATA_HOME"); x && *x) base = x;
+        else if (const char *h = std::getenv("HOME"); h && *h) base = std::string(h) + "/.local/share";
+        if (!base.empty()) {
+            const std::string dir = base + "/voxelbit";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            setenv("LOCALAPPDATA", dir.c_str(), 1);
+        }
+    }
+#endif
     // -- THE FRAME-GENERATION UNLOCK STAYS LOADED (user 2026-11-02: "sometimes when launching run.bat, the window closes
     //    itself and does nothing") -------------------------------------------------------------------------------------
     // 7 start-up crashes since the MFG Unlock went in (10-30 15:16), all "execute at <no module> + ...498E" in frame 0:
@@ -189,6 +274,7 @@ int main(int argc, char **argv) {
     // a D3D11 device of our own, made first and never released: ReShade's count never reaches 0. A HARDWARE one -- a
     // WARP device of our own was tried first (08:47) and ReShade skips those, unloading at once: one more cycle, not
     // fewer. Only with the add-on beside the exe (no ReShade, no device).
+#ifdef _WIN32
     {
         wchar_t exe[MAX_PATH] = {};
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
@@ -227,6 +313,7 @@ int main(int argc, char **argv) {
             freopen_s(&f, "CONOUT$", "w", stderr);
         }
     }
+#endif   // (Linux: no ReShade add-on, no console window -- stdout is the terminal or the launcher's redirect)
     // THE CONSOLE OUTPUT INTO A FILE, WHEN THERE IS NO CONSOLE TO READ (Proton round 3, 2026-10-17):
     // under Wine every "v2 --" startup line and every --stats line went nowhere -- the umu log holds
     // Proton's own lines only -- so DLSS, PhysX and the frame rate could not be read off a Linux run.
@@ -260,6 +347,9 @@ int main(int argc, char **argv) {
     bool vulkan = false, debugLayer = false;
     loadSettings(argc, argv, &o);   // the menu as the player left it; flags below still win
     if (!parseArgs(argc, argv, &o, &vulkan, &debugLayer)) return 0;
+#ifndef _WIN32
+    vulkan = true;   // (Linux: the only API there is -- --vulkan is implied)
+#endif
     if (o.r.width < 8 || o.r.height < 8 || o.r.spp < 1) {
         std::fprintf(stderr, "v2: nonsensical image parameters\n");
         return 1;
@@ -272,17 +362,13 @@ int main(int argc, char **argv) {
     if (!o.fullscreenGiven) {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
-        const char *base = std::strrchr(self, '\\');
-        base = base ? base + 1 : self;
-        o.fullscreen = _stricmp(base, "voxelbit.exe") == 0;
+        o.fullscreen = v2IsShippedExeName(v2ExeBaseName(self));
     }
     // ...AND THE SAME NAME DECIDES WHICH TOOLS THERE ARE -- see Options::playerBuild.
     if (!o.playerBuildGiven) {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
-        const char *base = std::strrchr(self, '\\');
-        base = base ? base + 1 : self;
-        o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
+        o.playerBuild = v2IsShippedExeName(v2ExeBaseName(self));
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
     // NO KEY IS ASKED FOR: THE SANDBOX IS FREE (user 2026-11-01: "make sure that the buy panel is removed from the
@@ -292,10 +378,8 @@ int main(int argc, char **argv) {
     {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
-        const char *base = std::strrchr(self, '\\');
-        base = base ? base + 1 : self;
         const char *force = std::getenv("V2_LICENSE_FORCE");
-        const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
+        const bool shipped = v2IsShippedExeName(v2ExeBaseName(self)) || (force && force[0] == '1');
         // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
         // ...AND THE SAME GAME COUNTS AS A PLAYER ONLINE on the website (onlineTick); V2_ONLINE_FORCE=1 from any build
@@ -506,7 +590,10 @@ int main(int argc, char **argv) {
     // over the windowed splash until the load ends and the ghost goes. The
     // splash is what tells the player the game is alive; the ghost is not
     // needed.
+#ifdef _WIN32
     DisableProcessWindowsGhosting();
+    // (Linux: no splash process yet -- splash.h is Win32 GDI. Falcor's window is shown as it is made instead of
+    //  starting hidden behind a splash that is not there.)
     if (!c.headless && c.windowDesc.mode != Falcor::Window::WindowMode::Minimized) {
         v2::Splash::get().start(v2::asset("engine/assets/loading"), o.loadingWindow, o.r.width, o.r.height);
         // -- AND THE GAME'S WINDOW STAYS HIDDEN UNTIL IT HAS A FRAME (user
@@ -519,6 +606,7 @@ int main(int argc, char **argv) {
         //    loading screen is the only window there is while the game loads.
         _putenv_s("FALCOR_WINDOW_START_HIDDEN", "1");
     }
+#endif
     try {
         // ON THE HEAP, NOT THE STACK. The app holds the World by value, and
         // the World holds its debris table inline -- at 2048 slots that pushed
@@ -530,8 +618,10 @@ int main(int argc, char **argv) {
         v2::loadMark("Falcor device + window");
         // Remembered for the crash path, which runs when the device is
         // already dead and cannot go looking for it.
+#if FALCOR_HAS_D3D12
         v2::noteDredDevice(
             app.getDevice()->getNativeHandle().as<ID3D12Device *>());
+#endif
         // ...AND HANG THE REPORT ON EVERY DOOR OUT. Falcor does not always
         // throw -- see the note in dred.h -- so the catch below is the least
         // reliable of the three.

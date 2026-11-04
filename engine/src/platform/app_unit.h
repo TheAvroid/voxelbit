@@ -18,7 +18,9 @@
 #include <stdexcept>
 #include <string>
 
+#ifdef _WIN32
 #include <dxgi1_4.h>   // is the screen on the chosen GPU -- see main()
+#endif
 
 #include "core/assetroot.h"
 #include "core/loadtrace.h"

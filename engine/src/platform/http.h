@@ -12,17 +12,28 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#ifdef _WIN32
 #include <windows.h>
 #include <winhttp.h>
+#pragma comment(lib, "winhttp.lib")
+#else
+// LINUX (the native port, 2026-11-04): the same request over libcurl -- same Request/Response, same rules (always
+// TLS, an error reply always collected, onChunk only on a 200, the body capped at kMaxBody), same error wording.
+#include <curl/curl.h>
+#include <mutex>
+#endif
 
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
 
-#pragma comment(lib, "winhttp.lib")
-
 namespace v2::http {
+
+#ifndef _WIN32
+using INTERNET_PORT = unsigned short;
+inline constexpr INTERNET_PORT INTERNET_DEFAULT_HTTPS_PORT = 443;
+#endif
 
 struct Request {
     std::wstring host;
@@ -42,6 +53,7 @@ struct Response {
 
 inline constexpr size_t kMaxBody = 8u << 20;
 
+#ifdef _WIN32
 inline std::wstring widen(const std::string &s) {
     if (s.empty()) return std::wstring();
     const int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
@@ -49,7 +61,39 @@ inline std::wstring widen(const std::string &s) {
     MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
     return w;
 }
+#else
+// UTF-8 <-> wchar_t (UTF-32 on Linux): the fields stay wide so callers are the same on both systems
+inline std::wstring widen(const std::string &s) {
+    std::wstring w;
+    for (size_t i = 0; i < s.size();) {
+        const unsigned char c = (unsigned char)s[i];
+        uint32_t cp = c, extra = 0;
+        if (c >= 0xF0) cp = c & 0x07, extra = 3;
+        else if (c >= 0xE0) cp = c & 0x0F, extra = 2;
+        else if (c >= 0xC0) cp = c & 0x1F, extra = 1;
+        ++i;
+        for (; extra && i < s.size(); --extra, ++i) cp = (cp << 6) | ((unsigned char)s[i] & 0x3F);
+        w.push_back(wchar_t(cp));
+    }
+    return w;
+}
+inline std::string narrow(const std::wstring &w) {
+    std::string s;
+    for (wchar_t wc : w) {
+        const uint32_t cp = uint32_t(wc);
+        if (cp < 0x80) s.push_back(char(cp));
+        else if (cp < 0x800) s.push_back(char(0xC0 | (cp >> 6))), s.push_back(char(0x80 | (cp & 0x3F)));
+        else if (cp < 0x10000)
+            s.push_back(char(0xE0 | (cp >> 12))), s.push_back(char(0x80 | ((cp >> 6) & 0x3F))), s.push_back(char(0x80 | (cp & 0x3F)));
+        else
+            s.push_back(char(0xF0 | (cp >> 18))), s.push_back(char(0x80 | ((cp >> 12) & 0x3F))),
+                s.push_back(char(0x80 | ((cp >> 6) & 0x3F))), s.push_back(char(0x80 | (cp & 0x3F)));
+    }
+    return s;
+}
+#endif
 
+#ifdef _WIN32
 inline Response send(const Request &rq, const std::function<bool(const char *, size_t)> &onChunk = {}) {
     Response out;
     HINTERNET ses = WinHttpOpen(L"voxelbit", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
@@ -103,5 +147,71 @@ inline Response send(const Request &rq, const std::function<bool(const char *, s
     WinHttpCloseHandle(ses);
     return out;
 }
+#else
+inline Response send(const Request &rq, const std::function<bool(const char *, size_t)> &onChunk = {}) {
+    static std::once_flag once;
+    std::call_once(once, [] { curl_global_init(CURL_GLOBAL_DEFAULT); });
+    Response out;
+    CURL *c = curl_easy_init();
+    if (!c) {
+        out.error = "could not start libcurl";
+        return out;
+    }
+    struct Sink {
+        Response *out;
+        const std::function<bool(const char *, size_t)> *onChunk;
+        CURL *c;
+    } sink{&out, &onChunk, c};
+    auto write = +[](char *p, size_t sz, size_t n, void *u) -> size_t {
+        Sink &k = *static_cast<Sink *>(u);
+        const size_t got = sz * n;
+        long status = 0;
+        curl_easy_getinfo(k.c, CURLINFO_RESPONSE_CODE, &status);
+        if (*k.onChunk && status == 200) return (*k.onChunk)(p, got) ? got : 0;   // 0 = stop, as WinHTTP's break
+        if (k.out->body.size() < kMaxBody) k.out->body.append(p, got);
+        return got;
+    };
+    const std::string url = "https://" + narrow(rq.host) +
+                            (rq.port != INTERNET_DEFAULT_HTTPS_PORT ? ":" + std::to_string(rq.port) : std::string()) +
+                            narrow(rq.path);
+    curl_slist *hdr = nullptr;
+    for (const auto &h : rq.headers) hdr = curl_slist_append(hdr, (narrow(h.first) + ": " + narrow(h.second)).c_str());
+    curl_easy_setopt(c, CURLOPT_URL, url.c_str());
+    curl_easy_setopt(c, CURLOPT_USERAGENT, "voxelbit");
+    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
+    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);   // a background thread: no SIGALRM for DNS timeouts
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, long(rq.connectMs));
+    // recvMs is "the longest gap between two chunks" -- curl's low-speed cut-off is that, at 1 byte/s
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_LIMIT, 1L);
+    curl_easy_setopt(c, CURLOPT_LOW_SPEED_TIME, long((rq.recvMs + 999) / 1000));
+    const std::string method = narrow(rq.method);
+    if (method == "POST") {
+        curl_easy_setopt(c, CURLOPT_POST, 1L);
+    } else if (method != "GET") {
+        curl_easy_setopt(c, CURLOPT_CUSTOMREQUEST, method.c_str());
+    }
+    if (!rq.body.empty() || method == "POST") {
+        curl_easy_setopt(c, CURLOPT_POSTFIELDS, rq.body.data());
+        curl_easy_setopt(c, CURLOPT_POSTFIELDSIZE_LARGE, curl_off_t(rq.body.size()));
+    }
+    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, write);
+    curl_easy_setopt(c, CURLOPT_WRITEDATA, &sink);
+    const CURLcode r = curl_easy_perform(c);
+    long status = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
+    out.status = int(status);
+    if (r != CURLE_OK && r != CURLE_WRITE_ERROR) {   // (WRITE_ERROR: onChunk asked to stop -- not a failure)
+        if (status != 0) out.error = std::string("the connection dropped (") + curl_easy_strerror(r) + ")";
+        else
+            out.error = r == CURLE_OPERATION_TIMEDOUT        ? "timed out"
+                        : r == CURLE_COULDNT_RESOLVE_HOST ? "no internet (could not find the server)"
+                        : r == CURLE_COULDNT_CONNECT      ? "could not connect"
+                                                           : std::string("network error: ") + curl_easy_strerror(r);
+    }
+    curl_slist_free_all(hdr);
+    curl_easy_cleanup(c);
+    return out;
+}
+#endif
 
 }   // namespace v2::http

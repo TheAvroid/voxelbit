@@ -6,6 +6,33 @@
 
 #include "platform/screengrab.h"
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): not yet. This drives ffmpeg through Win32 pipes and processes, and its window
+// mode is Windows Graphics Capture; the Linux side is the same ffmpeg process over POSIX pipes (posix_spawn), fed
+// from the engine pipe -- built together with mfvideo.h's Linux writer, which is the same machinery. Until then the
+// stream says why it is not live, through the reason the HUD already shows.
+#include <cstdlib>
+#include <string>
+namespace vb {
+std::string Streamer::homeFile(const char *name) {
+    if (const char *home = std::getenv("VOXELBIT_HOME"))
+        if (*home) return std::string(home) + "/" + name;
+    return name;
+}
+bool Streamer::loadConfig(Config &, std::string &why) {
+    why = "live streaming is not on Linux yet";
+    return false;
+}
+std::string Streamer::why() const { return state_ == State::Live ? std::string() : why_; }
+bool Streamer::start(const Config &, int, int, double) {
+    why_ = "live streaming is not on Linux yet";
+    return false;
+}
+void Streamer::stop() {}
+void Streamer::tick(Falcor::RenderContext *, const Falcor::ref<Falcor::Texture> &, int, int, double) {}
+}  // namespace vb
+#else
+
 #include <windows.h>
 #include <timeapi.h>
 
@@ -660,3 +687,5 @@ void Streamer::audioLoop() {
 }
 
 }  // namespace vb
+
+#endif  // _WIN32

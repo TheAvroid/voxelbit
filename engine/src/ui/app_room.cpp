@@ -3715,7 +3715,7 @@ static int craftableFromKey(const std::string &key);
 // meet, as lastPosFile's
 static std::string barrelsFile(bool player) {
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + (player ? "\\voxelbit-barrels.txt" : "\\voxelbit-barrels-dev.txt") : std::string();
+    return base && *base ? std::string(base) + (player ? "/voxelbit-barrels.txt" : "/voxelbit-barrels-dev.txt") : std::string();
 }
 
 void ForestApp::saveBarrels() const {
@@ -5853,7 +5853,7 @@ bool ForestApp::craftMake() {
 // THE VOXEL MEMORY KEPT BETWEEN LAUNCHES -- beside the settings, every ~10 s and at exit; never from a test
 static std::string voxMemFile() {
     const char *base = std::getenv("LOCALAPPDATA");
-    return base && *base ? std::string(base) + "\\voxelbit-voxels.txt" : std::string();
+    return base && *base ? std::string(base) + "/voxelbit-voxels.txt" : std::string();
 }
 
 void ForestApp::loadVoxMem() {

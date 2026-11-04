@@ -6,6 +6,9 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ui/assetedit.h"
+#ifndef _WIN32
+#include <imgui.h>   // ImGui::SetClipboardText -- see toClipboard
+#endif
 
 namespace v2 {
 
@@ -439,6 +442,15 @@ auto AssetEdit::arrowModel(int ax, const uint8_t *rgb) -> VoxModel {
     return mo;
 }
 
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): the clipboard through Dear ImGui, whose GLFW backend Falcor already wires to
+// the X11 selection. It cannot report "busy" -- X11 has no such state -- so it always says it copied; the console
+// print in copyOut stays the record either way.
+bool AssetEdit::toClipboard(const std::string &s) {
+    ImGui::SetClipboardText(s.c_str());
+    return true;
+}
+#else
 bool AssetEdit::toClipboard(const std::string &s) {
     if (!OpenClipboard(nullptr)) return false;
     bool ok = false;
@@ -460,5 +472,6 @@ bool AssetEdit::toClipboard(const std::string &s) {
     CloseClipboard();
     return ok;
 }
+#endif
 
 }  // namespace v2

@@ -91,7 +91,7 @@ void ForestApp::openWeb(const std::string &url) {
         std::string dir(self);
         dir = dir.substr(0, dir.find_last_of("\\/"));
         const char *la = std::getenv("LOCALAPPDATA");
-        const std::string cache = std::string(la ? la : dir.c_str()) + "\\voxelbit-web";
+        const std::string cache = std::string(la ? la : dir.c_str()) + "/voxelbit-web";
         if (!web_->start(dir, cache)) {
             std::printf("v2: web: %s\n", web_->error().c_str());
             std::fflush(stdout);

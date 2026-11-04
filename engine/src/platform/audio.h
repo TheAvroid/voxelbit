@@ -57,10 +57,14 @@
 #pragma once
 
 #include "player/dynamics.h"  // tameLoudPeaks
+#ifdef _WIN32
 #include "platform/mfvideo.h"  // mfInit, widen, ComPtr -- and mfapi/mfidl/mfreadwrite
 
 #include <xaudio2.h>
 #include <x3daudio.h>   // the life's calls placed in the room -- see Sfx::playAt (in xaudio2.lib for 2.9)
+#else
+#include "platform/xaudio_linux.h"   // (Linux: the same calls on a miniaudio mixer -- see that file for why)
+#endif
 
 #include "platform/audiotap.h"
 
@@ -88,6 +92,25 @@ namespace vb {
 inline bool decodeToPcm48Stereo(const std::string &path, std::vector<int16_t> *out,
                                 bool optional = false) {
     out->clear();
+#ifndef _WIN32
+    // LINUX (the native port, 2026-11-04): miniaudio's decoders (mp3, wav, flac), converted and resampled to 48 kHz
+    // 16-bit stereo on the way out -- the form Media Foundation is asked for below. The trim after is shared.
+    {
+        ma_decoder_config cfg = ma_decoder_config_init(ma_format_s16, 2, 48000);
+        ma_decoder dec;
+        if (ma_decoder_init_file(path.c_str(), &cfg, &dec) != MA_SUCCESS) {
+            if (!optional) std::fprintf(stderr, "v2: cannot open audio %s\n", path.c_str());
+            return false;
+        }
+        int16_t chunk[4096 * 2];
+        for (;;) {
+            ma_uint64 got = 0;
+            if (ma_decoder_read_pcm_frames(&dec, chunk, 4096, &got) != MA_SUCCESS || got == 0) break;
+            out->insert(out->end(), chunk, chunk + got * 2);
+        }
+        ma_decoder_uninit(&dec);
+    }
+#else
     if (!mfInit()) return false;
 
     ComPtr<IMFSourceReader> rd;
@@ -148,6 +171,7 @@ inline bool decodeToPcm48Stereo(const std::string &path, std::vector<int16_t> *o
         std::memcpy(out->data() + at, p, n * sizeof(int16_t));
         buf->Unlock();
     }
+#endif
 
     // -----------------------------------------------------------------------
     // TRIM THE CODEC'S PADDING, AND NOTHING ELSE.

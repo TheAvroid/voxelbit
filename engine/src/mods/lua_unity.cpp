@@ -26,6 +26,25 @@
 #define LUA_LIB
 #define ltable_c
 #define lvm_c
+// THE C AND C++ HEADERS FIRST (Linux port, 2026-11-04): llex.c #defines next(ls), and lcode.c then includes
+// <math.h> -- which under GCC pulls in <cmath> and with it std::next(it, n), and the macro eats it ("macro next
+// passed 2 arguments"). MSVC's <math.h> does not reach the iterators, so this never showed on Windows. Included
+// here, every later include of them is a no-op behind its guard, before any Lua macro exists.
+#include <cctype>
+#include <cerrno>
+#include <cfloat>
+#include <climits>
+#include <clocale>
+#include <cmath>
+#include <csetjmp>
+#include <csignal>
+#include <cstdarg>
+#include <cstddef>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <ctime>
+#include <math.h>
 #include "mods/lua/lprefix.h"
 #include "mods/lua/luaconf.h"
 #undef LUAI_FUNC

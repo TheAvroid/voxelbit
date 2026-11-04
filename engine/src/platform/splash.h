@@ -42,6 +42,37 @@
 #pragma once
 
 #include <algorithm>
+#ifndef _WIN32
+// LINUX (the native port, 2026-11-04): no pre-window loading screen yet -- this one is Win32 + GDI+ from top to
+// bottom (its own window, its own message loop, PlaySound). Same interface, never up: active() is false, so every
+// path that hands over from the splash to the game (app_frame's first-frame show) is skipped, and main() does not
+// start the game's window hidden behind it. A Linux one would be a GLFW window of its own -- a feature, not a port.
+#include <string>
+#include "platform/wincompat.h"
+namespace v2 {
+class Splash {
+  public:
+    static Splash &get() {
+        static Splash s;
+        return s;
+    }
+    void start(const std::string &, bool = false, int = 1920, int = 1080) {}
+    void startPre(const std::string &, int, int) {}
+    void wait() {}
+    void setProgress(float) {}
+    void setWord(const std::string &) {}
+    bool up() const { return false; }
+    void close() {}
+    void finish() {}
+    bool active() const { return false; }
+    struct UserPlace {
+        bool moved = false, maxed = false, minimized = false;
+        RECT frame = {};
+    };
+    UserPlace userPlace() const { return {}; }
+};
+}  // namespace v2
+#else
 #include <windows.h>
 #include <objidl.h>
 #include <mmsystem.h>   // PlaySoundW -- the bar's voxel tick
@@ -1116,7 +1147,7 @@ class Splash {
             if (windowed_)
                 if (const char *base = std::getenv("LOCALAPPDATA")) {
                     std::FILE *f = nullptr;
-                    if (fopen_s(&f, (std::string(base) + "\\voxelbit-window.txt").c_str(), "rb") == 0 && f) {
+                    if (fopen_s(&f, (std::string(base) + "/voxelbit-window.txt").c_str(), "rb") == 0 && f) {
                         int ver = 0;
                         long l = 0, t = 0, w = 0, h = 0;
                         // THE GAME'S WHOLE FRAME, CAPTION AND ALL (user 2026-10-26: "can you adjust the loading screen box to
@@ -1696,3 +1727,5 @@ class Splash {
 };
 
 }   // namespace v2
+
+#endif  // _WIN32
