@@ -603,6 +603,16 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 std::string &nm = names[size_t(i - pinegen::kPgYosemite0)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Yosemite)";
                 d.name = nm.c_str();
+            } else if (pinegen::pgIsCity(kind)) {   // (labelled -- New York's own, 2026-11-04)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
+                std::string &nm = names[size_t(i)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (New York)";
+                d.name = nm.c_str();
+            } else if (pinegen::pgIsCoast(kind)) {   // (labelled -- Big Sur's own, 2026-11-04)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
+                std::string &nm = names[size_t(i)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Big Sur)";
+                d.name = nm.c_str();
             } else if (kind == pinegen::kPgWhiteFir || kind == pinegen::kPgIncenseCedar || kind == pinegen::kPgDouglasFirW ||
                        kind == pinegen::kPgPonderosa || kind == pinegen::kPgCalBlackOak || kind == pinegen::kPgCanyonOak ||
                        kind == pinegen::kPgWhiteAlder || kind == pinegen::kPgCottonwood) {
@@ -982,6 +992,38 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
     // ridges (their bristlecone is the Mosquito and Sangre ranges'), spruce krummholz above them; 7051 the montane
     // mixed conifer: Douglas-fir with spruce, fir and blue spruce; 9022 the riparian woodland's conifer: blue spruce;
     // the alpine and meadow types' odd crowns: the timberline's spruce, fir and limber pine.
+    // BIG SUR'S OWN (user 2026-11-04: "make sure to get new data for the trees, foilage, and rocks"; the redwood canyons
+    // of the Santa Lucia Range): on a coast map (coast_) every type the block holds draws the Central Coast's trees, from
+    // LANDFIRE's BpS descriptions, FEIS and the Jepson eFlora -- 7015 the redwood forest: its tallest crowns are the
+    // redwoods (they stand over the Douglas-fir, tanoak, bay and madrone of its lower storey); 7113 the coast live oak
+    // woodland, 7014 the mixed evergreen woodland (live oak with bay, madrone, canyon live oak); the scrub, chaparral and
+    // grass types' odd crowns the live oak and bay; the creeks white alder, bay and redwood; the bluffs and dunes the
+    // wind-pruned live oak. NO STAND-INS: each is its own model.
+    // NEW YORK'S (user 2026-11-04): on a CITY place every lidar crown is one of the city's four commonest -- by the 2015
+    // street tree census's shares (London plane, honey locust, pin oak) and the parks' American elms; the tallest
+    // crowns the planes and elms (a 20 m+ locust or pin oak is rare)
+    if (city_) {
+        if (hM >= 24.0f) return pick({{kPgLondonPlane, 50}, {kPgAmElm, 40}, {kPgPinOak, 10}});
+        return pick({{kPgLondonPlane, 32}, {kPgHoneyLocust, 26}, {kPgPinOak, 22}, {kPgAmElm, 20}});
+    }
+    if (coast_) switch (c) {
+        case 7015:
+            if (hM >= 38.0f) return pick({{kPgCoastRedwood, 88}, {kPgDouglasFirW, 12}});
+            if (hM >= 22.0f) return pick({{kPgCoastRedwood, 60}, {kPgDouglasFirW, 10}, {kPgTanoak, 14}, {kPgBayLaurel, 12}, {kPgMadrone, 4}});
+            return pick({{kPgCoastRedwood, 30}, {kPgTanoak, 26}, {kPgBayLaurel, 30}, {kPgMadrone, 8}, {kPgCoastLiveOak, 6}});
+        case 7113: return pick({{kPgCoastLiveOak, 78}, {kPgBayLaurel, 14}, {kPgMadrone, 8}});
+        case 7014: return pick({{kPgCoastLiveOak, 48}, {kPgBayLaurel, 20}, {kPgMadrone, 14}, {kPgCanyonOak, 12}, {kPgTanoak, 6}});
+        case 7043: return pick({{kPgDouglasFirW, 30}, {kPgTanoak, 22}, {kPgMadrone, 16}, {kPgBayLaurel, 14}, {kPgCoastRedwood, 10}, {kPgCanyonOak, 8}});
+        case 7029: return pick({{kPgCoastLiveOak, 50}, {kPgCanyonOak, 20}, {kPgCalBlackOak, 15}, {kPgBayLaurel, 15}});
+        case 9129: case 9629: case 9829:
+            return pick({{kPgWhiteAlder, 34}, {kPgBayLaurel, 30}, {kPgCoastRedwood, 22}, {kPgCoastLiveOak, 14}});
+        case 7128: case 7105: case 7096: case 9337: return pick({{kPgCoastLiveOak, 72}, {kPgBayLaurel, 18}, {kPgMadrone, 10}});
+        case 9301: case 7131: case 7129: return pick({{kPgCoastLiveOak, 85}, {kPgBayLaurel, 15}});
+        case 9130: case 9062: return uint8_t(kPgCoastLiveOak);
+        default:
+            if (hM >= 38.0f) return uint8_t(kPgCoastRedwood);
+            return pick({{kPgCoastLiveOak, 50}, {kPgBayLaurel, 25}, {kPgTanoak, 15}, {kPgMadrone, 10}});
+    }
     if (rockies_) switch (c) {
         case 7055: return pick({{kPgEngSpruce, 58}, {kPgSubFir, 35}, {kPgLodgepole, 7}});        // dry-mesic spruce-fir
         case 7056: return pick({{kPgEngSpruce, 62}, {kPgSubFir, 38}});                          // mesic-wet spruce-fir
@@ -1241,6 +1283,20 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
     const float u = float(hash >> 8) * (1.0f / 16777216.0f);
     auto co = [](int s) { return coGroup(s); };
     auto sg = [](int s) { return uint8_t(kSierraGroup + s); };
+    // BIG SUR'S (2026-11-04): the coastal scrub is coyote brush's; the chaparral chamise and manzanita with it; the
+    // creeks willow and creek dogwood; the redwood and oak floors coyote brush at their edges, dogwood and willow
+    // down the canyons
+    // ...and NEW YORK'S shrubs: the region's own natives in its parks' beds and edges -- red-osier dogwood, snowberry,
+    // willow (no stand-ins: each native to New York)
+    if (city_) return u < 0.4f ? co(kCoDogwood) : u < 0.75f ? co(kCoSnowberry) : co(kCoWillow);
+    if (coast_) switch (c) {
+        case 7128: case 9337: case 9301: case 7131: case 7129: case 9130: case 9062: return co(kCoCoyoteBrush);
+        case 7105: case 7096: return u < 0.5f ? co(kCoChamise) : u < 0.8f ? co(kCoWhiteleafMz) : co(kCoCoyoteBrush);
+        case 9129: case 9629: case 9829: case 7668: case 7662:
+            return u < 0.6f ? co(kCoWillow) : u < 0.85f ? co(kCoDogwood) : co(kCoCoyoteBrush);
+        case 7015: return u < 0.45f ? co(kCoDogwood) : u < 0.7f ? co(kCoWillow) : co(kCoCoyoteBrush);
+        default: return u < 0.8f ? co(kCoCoyoteBrush) : co(kCoChamise);
+    }
     switch (c) {
     // -- the Great Basin, either side of the country
     // (bitterbrush, sagebrush's partner on the dry slopes, and curl-leaf mountain mahogany, 2026-10-23)
@@ -1403,6 +1459,11 @@ bool TreeStream::loadSpecies(const std::string &path) {
     // THE SIERRA when its own types are on the map (chaparral, red fir, Sierra lodgepole, mixed conifer)
     bool spruceFir = false;
     for (int16_t c : evt_) sequoias_ |= c == 9990;   // (a giant sequoia grove: tools/burn_groves.py)
+    for (int16_t c : evt_) coast_ |= c == 7015 || c == 7113 || c == 7014 || c == 7128;   // (BIG SUR'S, 2026-11-04)
+    city_ = place().city;   // (NEW YORK'S, 2026-11-04 -- place.h city)
+    if (city_) coast_ = false, sierra_ = false;
+    if (city_) std::printf("  trees    a city's (London plane, honey locust, pin oak, American elm)\n");
+    if (coast_) std::printf("  trees    the Central Coast's species (coast redwood, coast live oak, bay laurel, coyote brush)\n");
     if (const char *e = std::getenv("V2_SEQUOIAS")) sequoias_ = std::atoi(e) != 0;   // (a test's: the asset editor's deck anywhere)
     for (int16_t c : evt_) {
         if (c == 7098 || c == 7032 || c == 7058 || c == 7028) { sierra_ = true; break; }
@@ -1515,7 +1576,7 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 TreeStream::ModelGen TreeStream::generateModels() const {
     const auto t0 = std::chrono::steady_clock::now();
     ModelGen g;
-    g.pines = generatePines(0x9A1E5EEDu, rockies_, sequoias_, false, place().name == "yosemite");   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
+    g.pines = generatePines(0x9A1E5EEDu, rockies_, sequoias_, false, place().name == "yosemite", coast_, city_);   // (Big Sur's on a coast map, New York's on a city)   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
     // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
     if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))

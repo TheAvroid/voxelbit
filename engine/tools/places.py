@@ -134,6 +134,29 @@ PLACES = {
                        main=('CA_UpperSouthAmerican_Eldorado_2019',), fillers=('CA_SierraNevada_5_2022',),
                        fill_tag='SierraNevada_5', spawn=(0.0, 0.0), rock_cell=0.25,
                        place=dict(name='desolation', snowline=2800, desert=0, lake=0, home=(-970, -782, -120))),   # (home: Lake Aloha's east shore, E 749030 N 4305782, 4 m over the water and 25 m back, facing WSW across the lake with Pyramid Peak SW in clear sight -- fitted from des10's 1 m DEM 10-29)
+    # BIG SUR (user 2026-11-04: "lets do a 10kmx10km of big sur california. make sure to get new data for the trees,
+    # foilage, and rocks"): the Monterey coast, UTM 10, the 5 km-aligned square E 595-605 N 4020-4030 -- Bixby Creek's
+    # canyon and mouth (the bridge E 598523 N 4025715 -- bare-earth ground, no deck), Rocky Creek, the Little Sur River's
+    # mouth E 599683 N 4021567 and its redwood valley, the coast's cliffs and the Pacific along the west (~1/4 of it).
+    # Point Sur (N 4018516) is 1.5 km past the south edge, Pico Blanco (E 606955) 2 km past the east (pyproj, 11-04).
+    # Amazon's EPT: CA_FEMA_Z4_B1_2018 over 80% (polygon-checked, 500 m grid), ARRA-CA_CentralCoast-Z4_2010 the rest
+    # (the shore strip); 24 of the 400 cells no survey = the sea. max_chm 100: the coast redwoods. No snow (coast, ~1 km
+    # tops). Home PROVISIONAL: the Castle Rock viewpoint N of Bixby Creek (E 598411 N 4026068), facing SSW down the coast.
+    'bigsur': dict(zone=10, ce=600000, cn=4025000, dir='C:/voxelbit/source/places/bigsur', prefix='bsr', km=10,
+                   main=('CA_FEMA_Z4_B1_2018',), fillers=('ARRA-CA_CentralCoast-Z4_2010',), fill_tag='CentralCoast',
+                   spawn=(0.0, 0.0), rock_cell=0.25, max_chm=100,
+                   place=dict(name='bigsur', snowline=4000, desert=0, lake=0, home=(-1775, -900, 145))),   # (home: Bixby Creek's NORTH RIM, the bluff over the sea at 76 m (E 598225 N 4025900), facing SE: the canyon's mouth below at bearing ~120, the coast south -- fitted from bsr10's 1 m DEM 11-04; the 11-04 first guess (-1589, -1068) was 185 m up the hillside)
+    # NEW YORK CITY (user 2026-11-04: "give me a 10kmx10km lidar scanned map of new york city. make the central square at
+    # the center" -> Times Square, KEEP THE BUILDINGS): UTM 18, the middle ON Times Square (E 585633 N 4512388, pyproj) --
+    # not 5 km-aligned, by the user's word; E 580633-590633 N 4507388-4517388: Midtown, Central Park to its north end
+    # (E 588612 N 4516742), the Empire State Building (E 585628 N 4511322), Chelsea, the Village, SoHo to Tribeca (One WTC,
+    # N 4507333, is 55 m past the south edge), the Hudson, Hoboken and Jersey City's shore west, Long Island City and
+    # Williamsburg east. Amazon's EPT NY_NewYorkCity (4.76 G points, ~7 pts/m2) over 357 of the 400 half-km cells -- the
+    # rest New Jersey (no survey on Amazon) and the rivers. city: the towns KEPT (no naturalize), the buildings stood from
+    # the lidar's roofs (tools/city_buildings.py), the street and park trees NYC's own (pinegen's city kinds).
+    'nyc': dict(zone=18, ce=585633, cn=4512388, dir='C:/voxelbit/source/places/nyc', prefix='nyc', km=10,
+                main=('NY_NewYorkCity',), fillers=(), fill_tag='_none_', spawn=(0.0, 0.0), rock_cell=0.5, city=True,
+                place=dict(name='nyc', snowline=4000, desert=0, lake=0, home=(0, 0, 29), life='songbirds', city=1)),   # (home: Times Square's middle, on the street, facing up the avenues (Manhattan's grid runs 29 deg east of north) to Duffy Square)
     # YELLOWSTONE NATIONAL PARK (user 2026-10-29, after the Maroon Bells: "transition to yellow stone national park. get a
     # 10kmx10km area of a good center point for the 100km map"): the Grand Canyon of the Yellowstone, UTM 12 -- Lower
     # Falls E 539902 N 4951726, Upper Falls E 539660 N 4951080, Artist Point E 541230 N 4952012, Canyon Village

@@ -48,7 +48,8 @@ struct Place {
     bool home = false;   // its own home (else app_spawn's Tahoe home 2)
     double homeX = 0.0, homeZ = 0.0;
     float homeYaw = 0.0f;
-    float seaAsl = 0.0f;   // an island's sea (0: none)
+    float seaAsl = 0.0f;   // an island's sea, m ASL (hasSea says whether there is one)
+    bool hasSea = false;   // ...a `sea` line at all (New York's rivers stand at -1.24 m: 0 cannot mean none, 2026-11-04)
     float plainAsl = 0.0f; // the horizon's plain (0: the map's lowest ground)
     bool canyon = false;   // the Grand Canyon laid into the map (its square, world metres, and its shift)
     double canyonX0 = 0.0, canyonZ0 = 0.0, canyonX1 = 0.0, canyonZ1 = 0.0;
@@ -75,6 +76,8 @@ struct Place {
     int arcticSeams = 1 | 2 | 4 | 8;
     int rock = 0;         // the cliff faces' rock: 0 granite, 1 red beds, 2 rhyolite, 3 the Grand Canyon's strata
     bool songbirdsOnly = false;   // 'life songbirds': the songbirds and the chipmunk, nothing else (app_frame, app_load)
+    bool city = false;    // 'city 1': a CITY (New York, 2026-11-04) -- its built ground stays the photograph's, not the woods'
+                          // floor (ClipGround::devAt 0), its trees the city's own kinds (TreeStream::city_)
 };
 
 inline Place &placeMut() {
@@ -103,7 +106,7 @@ inline bool loadPlace(const std::string &dem) {
         else if (!std::strcmp(key, "snowline") && std::sscanf(line, "%*s %lf", &x) == 1) p.snowLineAsl = float(x);
         else if (!std::strcmp(key, "desert") && std::sscanf(line, "%*s %lf", &x) == 1) p.desert = x != 0.0;
         else if (!std::strcmp(key, "lake") && std::sscanf(line, "%*s %lf", &x) == 1) p.lake = x != 0.0;
-        else if (!std::strcmp(key, "sea") && std::sscanf(line, "%*s %lf", &x) == 1) p.seaAsl = float(x);
+        else if (!std::strcmp(key, "sea") && std::sscanf(line, "%*s %lf", &x) == 1) p.seaAsl = float(x), p.hasSea = true;
         else if (!std::strcmp(key, "plain") && std::sscanf(line, "%*s %lf", &x) == 1) p.plainAsl = float(x);
         else if (!std::strcmp(key, "canyon")) {
             // (the seam's feather, optional: 1500 m, tahoe80R's; then its sides, optional: 1 west 2 north 4 east 8 south --
@@ -124,6 +127,7 @@ inline bool loadPlace(const std::string &dem) {
         }
         else if (!std::strcmp(key, "rock") && std::sscanf(line, "%*s %95s", a) == 1) p.rock = !std::strcmp(a, "redbeds") ? 1 : !std::strcmp(a, "rhyolite") ? 2 : !std::strcmp(a, "strata") ? 3 : 0;
         else if (!std::strcmp(key, "life") && std::sscanf(line, "%*s %95s", a) == 1) p.songbirdsOnly = !std::strcmp(a, "songbirds");
+        else if (!std::strcmp(key, "city") && std::sscanf(line, "%*s %lf", &x) == 1) p.city = x != 0.0;
         else if (!std::strcmp(key, "home") && std::sscanf(line, "%*s %lf %lf %lf", &x, &z, &y) == 3) {
             p.home = true, p.homeX = x, p.homeZ = z, p.homeYaw = float(y);
         }

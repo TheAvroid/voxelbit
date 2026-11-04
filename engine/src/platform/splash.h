@@ -84,6 +84,7 @@ using std::min;
 #pragma comment(lib, "gdi32.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "winmm.lib")
+#pragma comment(lib, "advapi32.lib")   // (the top bar's accent colour -- drawCaption)
 
 namespace v2 {
 
@@ -336,6 +337,19 @@ class Splash {
     // Up and not yet told to go -- the game holds its window back while it is.
     bool active() const { return th_.joinable() && !done_; }
 
+    // WHERE THE PLAYER PUT THE LOADING SCREEN (its top bar): moved, maximised or minimised -- the game's window comes up the
+    // same way when the load is done (app_frame's first-frame show), instead of on its saved frame
+    struct UserPlace {
+        bool moved = false, maxed = false, minimized = false;
+        RECT frame = {};   // the box (the game's visible frame) when moved
+    };
+    UserPlace userPlace() const {
+        std::lock_guard<std::mutex> lk(placeMu_);
+        UserPlace u;
+        u.moved = userMoved_, u.maxed = userMaxed_, u.minimized = userMin_, u.frame = userFrame_;
+        return u;
+    }
+
     ~Splash() {
         done_ = true;
         if (th_.joinable()) th_.join();
@@ -377,6 +391,24 @@ class Splash {
     }
     std::string dir_;
     bool windowed_ = false;
+    // THE TOP BAR (user 2026-11-04: "can you implement the loading screen to also have a top bar section like the game
+    // does that contains the minimize, the x, and the maximize buttons in the top right corner"): the game's caption
+    // drawn over the box's top -- its icon and title at the left, minimise / maximise / close at the right, working
+    // through the load (the game's own window is hidden and its thread pumps nothing until the first frame).
+    int capH_ = 0;                // px; 0 = none (full screen)
+    bool capMeasured_ = false;    // ...re-measured off the game's window
+    float capS_ = 1.0f;           // the monitor's scale (175% = 1.75)
+    int capHot_ = -1;             // the button under the pointer: 0 minimise, 1 maximise, 2 close
+    int capDown_ = -1;            // ...pressed
+    int capAct_ = -1;             // ...clicked: done by the loop
+    bool capMoved_ = false;       // dragged by its bar (WM_EXITSIZEMOVE)
+    bool capMaxed_ = false;
+    RECT capRestore_ = {};
+    std::wstring capText_ = L"voxelbit";
+    HICON capIcon_ = nullptr;
+    mutable std::mutex placeMu_;
+    bool userMoved_ = false, userMaxed_ = false, userMin_ = false;
+    RECT userFrame_ = {};
     int winW_ = 1920, winH_ = 1080;
     std::chrono::steady_clock::time_point t0_;
     int64_t handoverSeq_ = -1;   // the video frame this screen came up on, taking over from the pre-launch one (runWindow)
@@ -914,6 +946,77 @@ class Splash {
         g.FillPath(&gold, &fill);
     }
 
+    // THE GAME'S CAPTION, AS WINDOWS 11 DRAWS IT for the game's plain (GLFW) window: light, or the accent colour when the
+    // user has "show accent colour on title bars" on; the icon at 8 px, the title in Segoe UI 9 pt, three 46 px buttons
+    // the caption's height at the right (Segoe Fluent Icons, Segoe MDL2 Assets before Windows 11), the close button red
+    // under the pointer. All sizes at 96 dpi x s.
+    static void drawCaption(HDC dc, int W, int capH, float s, int hot, int down, bool maxed, const std::wstring &text,
+                            HICON icon) {
+        using namespace Gdiplus;
+        if (capH <= 0) return;
+        // (the accent setting read once a run -- HKCU\...\DWM ColorPrevalence / AccentColor, ABGR)
+        static const DWORD kAccent = [] {
+            DWORD prevalence = 0, accent = 0, sz = sizeof(DWORD);
+            HKEY k = nullptr;
+            if (RegOpenKeyExW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM", 0, KEY_READ, &k) != ERROR_SUCCESS) return DWORD(0);
+            RegQueryValueExW(k, L"ColorPrevalence", nullptr, nullptr, reinterpret_cast<BYTE *>(&prevalence), &sz);
+            sz = sizeof(DWORD);
+            const bool ok = prevalence == 1 && RegQueryValueExW(k, L"AccentColor", nullptr, nullptr, reinterpret_cast<BYTE *>(&accent), &sz) == ERROR_SUCCESS;
+            RegCloseKey(k);
+            return ok ? (accent | 0xFF000000u) : DWORD(0);
+        }();
+        const DWORD accent = kAccent;
+        Color bg = accent ? Color(255, BYTE(accent & 0xFF), BYTE((accent >> 8) & 0xFF), BYTE((accent >> 16) & 0xFF))
+                          : Color(255, 255, 255, 255);
+        const float lum = 0.299f * bg.GetR() + 0.587f * bg.GetG() + 0.114f * bg.GetB();
+        const bool darkBg = lum < 140.0f;
+        const Color fg = darkBg ? Color(255, 255, 255, 255) : Color(255, 0, 0, 0);
+        Graphics g(dc);
+        g.SetTextRenderingHint(TextRenderingHintClearTypeGridFit);
+        SolidBrush bgBr(bg);
+        g.FillRectangle(&bgBr, 0, 0, W, capH);
+        // the buttons
+        const int bw = int(std::lround(46.0f * s));
+        static const wchar_t kGlyph[4] = {0xE921, 0xE922, 0xE923, 0xE8BB};   // minimise, maximise, restore, close
+        FontFamily fluent(L"Segoe Fluent Icons");
+        FontFamily mdl2(L"Segoe MDL2 Assets");
+        const FontFamily &ff = fluent.IsAvailable() ? fluent : mdl2;
+        Font glyphF(&ff, 10.0f * s, FontStyleRegular, UnitPixel);
+        StringFormat mid;
+        mid.SetAlignment(StringAlignmentCenter);
+        mid.SetLineAlignment(StringAlignmentCenter);
+        for (int b = 0; b < 3; ++b) {
+            const int x0 = W - (3 - b) * bw;
+            Color gc = fg;
+            if (b == hot || b == down) {
+                Color hb = b == 2 ? (b == down ? Color(255, 200, 60, 46) : Color(255, 196, 43, 28))
+                                  : darkBg ? Color(b == down ? 70 : 40, 255, 255, 255) : Color(b == down ? 40 : 24, 0, 0, 0);
+                SolidBrush hbr(hb);
+                g.FillRectangle(&hbr, x0, 0, bw, capH);
+                if (b == 2) gc = Color(255, 255, 255, 255);
+            }
+            SolidBrush gbr(gc);
+            const wchar_t ch[2] = {kGlyph[b == 0 ? 0 : b == 1 ? (maxed ? 2 : 1) : 3], 0};
+            g.DrawString(ch, 1, &glyphF, RectF(float(x0), 0.0f, float(bw), float(capH)), &mid, &gbr);
+        }
+        // the icon and the title
+        int tx = int(std::lround(10.0f * s));
+        if (icon) {
+            const int is = int(std::lround(16.0f * s));
+            DrawIconEx(dc, tx, (capH - is) / 2, icon, is, is, 0, nullptr, DI_NORMAL);
+            tx += is + int(std::lround(8.0f * s));
+        }
+        FontFamily ui(L"Segoe UI");
+        Font textF(&ui, 12.0f * s, FontStyleRegular, UnitPixel);
+        StringFormat left;
+        left.SetLineAlignment(StringAlignmentCenter);
+        left.SetTrimming(StringTrimmingEllipsisCharacter);
+        left.SetFormatFlags(StringFormatFlagsNoWrap);
+        SolidBrush tbr(fg);
+        g.DrawString(text.c_str(), INT(text.size()), &textF, RectF(float(tx), 0.0f, float(std::max(0, W - 3 * bw - tx)), float(capH)),
+                     &left, &tbr);
+    }
+
   public:
     // ONE FRAME TO A PNG, WITH NO WINDOW -- how the screen is checked without
     // putting anything on anybody's desktop (tests/splash_probe.cpp).
@@ -928,6 +1031,14 @@ class Splash {
             Scene sc;
             if (buildScene(dir, W, H, &sc)) {
                 drawFrame(sc, t, shown, -1, word);
+                if (const char *cs = std::getenv("V2_SPLASH_CAPTION")) {
+                    const float s = std::max(1.0f, float(std::atof(cs)));
+                    const int hot = std::getenv("V2_SPLASH_CAPTION_HOT") ? std::atoi(std::getenv("V2_SPLASH_CAPTION_HOT")) : -1;
+                    HICON ic = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                             int(16 * s), int(16 * s), 0));
+                    drawCaption(sc.frame.dc, W, int(std::lround(31.0f * s)), s, hot, -1, false, L"voxelbit v1.8", ic);
+                    if (ic) DestroyIcon(ic);
+                }
                 Bitmap out(sc.frame.bmp, nullptr);
                 UINT num = 0, size = 0;
                 GetImageEncodersSize(&num, &size);
@@ -1088,9 +1199,79 @@ class Splash {
     }
 
   private:
+    // THE TOP BAR'S MESSAGES (the splash's own thread pumps them -- the loop below): the bar drags the box (HTCAPTION),
+    // the buttons are client area, a click acted on by the loop (capAct_); a double click on the bar maximises
+    int capButton(int x, int y) const {
+        if (capH_ <= 0 || y < 0 || y >= capH_) return -1;
+        RECT rc;
+        GetClientRect(hwnd_, &rc);
+        const int bw = int(std::lround(46.0f * capS_));
+        const int b = 2 - (rc.right - 1 - x) / std::max(1, bw);
+        return x >= rc.right - 3 * bw && b >= 0 && b <= 2 ? b : -1;
+    }
+    static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
+        Splash *self = reinterpret_cast<Splash *>(GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (!self || self->capH_ <= 0) return DefWindowProcW(h, m, wp, lp);
+        switch (m) {
+        case WM_NCHITTEST: {
+            POINT p = {short(LOWORD(lp)), short(HIWORD(lp))};
+            ScreenToClient(h, &p);
+            if (p.y >= 0 && p.y < self->capH_ && self->capButton(p.x, p.y) < 0 && !self->capMaxed_) return HTCAPTION;
+            return HTCLIENT;
+        }
+        case WM_MOUSEMOVE: {
+            const int b = self->capButton(short(LOWORD(lp)), short(HIWORD(lp)));
+            if (b != self->capHot_) {
+                self->capHot_ = b;
+                TRACKMOUSEEVENT te = {sizeof(te), TME_LEAVE, h, 0};
+                TrackMouseEvent(&te);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE: case WM_NCMOUSEMOVE: case WM_NCMOUSELEAVE:
+            self->capHot_ = -1;
+            break;
+        case WM_LBUTTONDOWN:
+            self->capDown_ = self->capButton(short(LOWORD(lp)), short(HIWORD(lp)));
+            if (self->capDown_ >= 0) SetCapture(h);
+            return 0;
+        case WM_LBUTTONUP: {
+            const int b = self->capButton(short(LOWORD(lp)), short(HIWORD(lp)));
+            if (self->capDown_ >= 0) ReleaseCapture();
+            if (b >= 0 && b == self->capDown_) self->capAct_ = b;
+            self->capDown_ = -1;
+            return 0;
+        }
+        case WM_NCLBUTTONDBLCLK:
+            if (wp == HTCAPTION) { self->capAct_ = 1; return 0; }
+            break;
+        case WM_EXITSIZEMOVE:
+            self->capMoved_ = true;
+            break;
+        case WM_SYSCOMMAND:   // (the taskbar's own restore once it is minimised -- see the minimise below)
+            break;
+        }
+        return DefWindowProcW(h, m, wp, lp);
+    }
+    HWND hwnd_ = nullptr;
+
+    // the box to a new frame: the picture re-cropped at its size (buildScene's COVER), the window moved
+    bool capPlace(Scene &sc, HWND hwnd, const RECT &r, int *curX, int *curY) {
+        const int w = r.right - r.left, h = r.bottom - r.top;
+        if (w < 320 || h < 200) return true;
+        if (w != sc.W || h != sc.H) {
+            freeScene(&sc);
+            if (!buildScene(dir_, w, h, &sc)) return false;
+            startLive(sc);
+        }
+        SetWindowPos(hwnd, nullptr, r.left, r.top, w, h, SWP_NOACTIVATE | SWP_NOZORDER);
+        *curX = r.left, *curY = r.top;
+        return true;
+    }
+
     void runWindow(Scene &sc, int X, int Y) {
         WNDCLASSW wc = {};
-        wc.lpfnWndProc = DefWindowProcW;
+        wc.lpfnWndProc = wndProc;
         wc.hInstance = GetModuleHandleW(nullptr);
         wc.lpszClassName = L"voxelbitSplash";
         wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
@@ -1104,6 +1285,19 @@ class Splash {
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
         if (windowed_) roundLikeAWindow(hwnd);   // (the game's window's corners -- full screen has none)
+        // THE TOP BAR (windowed only): the game caption's height at this monitor's scale -- caption + sizing frame +
+        // padding, what a captioned window's client area starts under (re-measured off the game's window once it is
+        // there); the game's icon (the exe's resource 1, game/logo.ico) and title
+        hwnd_ = hwnd;
+        if (windowed_) {
+            const UINT dpi = GetDpiForWindow(hwnd);
+            capS_ = float(dpi ? dpi : 96) / 96.0f;
+            capH_ = GetSystemMetricsForDpi(SM_CYCAPTION, dpi) + GetSystemMetricsForDpi(SM_CYSIZEFRAME, dpi) +
+                    GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
+            capIcon_ = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                     int(std::lround(16.0f * capS_)), int(std::lround(16.0f * capS_)), 0));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        }
         // THE HANDOVER ON THE FRAME (user 2026-10-26: "the spinning apple on the loading screen glitched out in the
         // beggining of the load"): the pre-launch screen goes the moment this window is VISIBLE (otherSplashUp), and this
         // one used to come up at once on its poster (frame 0) while its decoder sought the frame it carries on from -- the
@@ -1180,6 +1374,59 @@ class Splash {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }
+            // -- THE TOP BAR'S CLICKS AND DRAG ------------------------------------
+            if (windowed_ && capH_ > 0) {
+                const int act = capAct_;
+                capAct_ = -1;
+                if (act == 2) {   // CLOSE: the game, now -- nothing is saved during a load
+                    ShowWindow(hwnd, SW_HIDE);
+                    TerminateProcess(GetCurrentProcess(), 0);
+                } else if (act == 0) {   // MINIMISE: to the taskbar (a tool window has no button: it takes one now)
+                    LONG_PTR exs = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                    exs = (exs & ~LONG_PTR(WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE)) | WS_EX_APPWINDOW;
+                    SetWindowLongPtrW(hwnd, GWL_EXSTYLE, exs);
+                    SetWindowTextW(hwnd, capText_.c_str());
+                    if (capIcon_) {
+                        SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(capIcon_));
+                        SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(capIcon_));
+                    }
+                    SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE);
+                    ShowWindow(hwnd, SW_MINIMIZE);
+                    std::lock_guard<std::mutex> lk(placeMu_);
+                    userMin_ = true;
+                } else if (act == 1) {   // MAXIMISE / RESTORE: the monitor's work area, and back
+                    RECT r;
+                    if (!capMaxed_) {
+                        GetWindowRect(hwnd, &capRestore_);
+                        MONITORINFO mi = {sizeof(mi)};
+                        GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mi);
+                        r = mi.rcWork;
+                    } else {
+                        r = capRestore_;
+                    }
+                    capMaxed_ = !capMaxed_;
+                    using Fn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+                    static const Fn set = reinterpret_cast<Fn>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute"));
+                    const int corner = capMaxed_ ? 1 : 2;   // (DWMWCP_DONOTROUND maximised, as a maximised window's)
+                    if (set) set(hwnd, 33, &corner, sizeof(corner));
+                    if (!capPlace(sc, hwnd, r, &curX, &curY)) break;
+                    std::lock_guard<std::mutex> lk(placeMu_);
+                    userMaxed_ = capMaxed_;
+                    if (!capMaxed_) userMoved_ = true, userFrame_ = r;
+                }
+                if (capMoved_) {   // DRAGGED BY ITS BAR: the game comes up there
+                    capMoved_ = false;
+                    RECT r;
+                    GetWindowRect(hwnd, &r);
+                    curX = r.left, curY = r.top;
+                    std::lock_guard<std::mutex> lk(placeMu_);
+                    userMoved_ = true, userFrame_ = r;
+                }
+                if (IsIconic(hwnd) == FALSE && userMin_) {   // (restored from the taskbar)
+                    std::lock_guard<std::mutex> lk(placeMu_);
+                    userMin_ = false;
+                }
+            }
             // A DIALOG OF OURS COMES FIRST: an error box raised during the load
             // would be under a topmost splash, and the load would look hung.
             {
@@ -1245,6 +1492,18 @@ class Splash {
                 // while hidden, and following it there was the jump. Nor once
                 // the splash has been told to go.
                 HWND game = done_ ? nullptr : findGame(hwnd);
+                if (capH_ > 0 && game && !capMeasured_) {
+                    RECT fr;
+                    POINT o = {0, 0};
+                    if (frameBounds(game, &fr) && ClientToScreen(game, &o) && o.y - fr.top >= 16 && o.y - fr.top <= 160) {
+                        capH_ = o.y - fr.top;
+                        wchar_t tt[256] = {};
+                        if (InternalGetWindowText(game, tt, 255) > 0) capText_ = tt;
+                        capMeasured_ = true;
+                    }
+                }
+                // (once the player has moved, maximised or minimised the box by its bar, it stays where they put it)
+                if (capH_ > 0 && (capMaxed_ || userMoved_ || IsIconic(hwnd))) game = nullptr;
                 if (game && !IsWindowVisible(game) && !IsIconic(game)) game = nullptr;
                 if (game) {
                     // NOT OWNED BY IT: making the game's window the owner ties
@@ -1350,6 +1609,7 @@ class Splash {
                     word = word_;
                 }
                 drawFrame(sc, t, shown, seq, word);
+                if (windowed_ && capH_ > 0) drawCaption(sc.frame.dc, sc.W, capH_, capS_, capHot_, capDown_, capMaxed_, capText_, capIcon_);
             }
             // A TICK FOR EVERY VOXEL THE BAR GAINS (user 2026-10-26: "play a sound effect everytime the progress bar
             // moves a voxel? play the same sound as when switching between items in the inventory and crafting menus"):
@@ -1361,9 +1621,11 @@ class Splash {
                     PlaySoundW(reinterpret_cast<LPCWSTR>(tickWav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
                 lastStop = std::max(lastStop, stop);
             }
-            HDC wdc = GetDC(hwnd);
-            BitBlt(wdc, 0, 0, sc.W, sc.H, sc.frame.dc, 0, 0, SRCCOPY);
-            ReleaseDC(hwnd, wdc);
+            if (!IsIconic(hwnd)) {
+                HDC wdc = GetDC(hwnd);
+                BitBlt(wdc, 0, 0, sc.W, sc.H, sc.frame.dc, 0, 0, SRCCOPY);
+                ReleaseDC(hwnd, wdc);
+            }
             ++frames;
 
             if (log) {
@@ -1425,7 +1687,10 @@ class Splash {
         if (timer) CloseHandle(timer);
         if (!tickWav.empty()) PlaySoundW(nullptr, nullptr, 0);   // (a tick still sounding reads tickWav: stopped first)
         if (log) std::fclose(log);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
         DestroyWindow(hwnd);
+        hwnd_ = nullptr;
+        if (capIcon_) DestroyIcon(capIcon_), capIcon_ = nullptr;
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
     }
 };

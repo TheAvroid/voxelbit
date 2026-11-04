@@ -249,7 +249,8 @@ def assemble():
     # NO TOWNS (user 2026-10-23: "make it where 60km comes without town/cities from the start"): the block's developed
     # ground made the wild ground round it (tools/naturalize.py) -- on the assembled block, so the sections stay as baked
     # and a town's mix reads land across section edges; --keep-towns leaves them
-    if '--keep-towns' not in sys.argv:
+    # (a CITY place keeps its towns -- New York, 2026-11-04: its streets and blocks are the map)
+    if '--keep-towns' not in sys.argv and not P.get('city'):
         sys.path.insert(0, TOOLS)
         import naturalize
         naturalize.run(out, E0, N1)

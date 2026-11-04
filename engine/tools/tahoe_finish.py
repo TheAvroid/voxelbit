@@ -135,6 +135,9 @@ def trees():
     # PLANTED TREES OUT (user 2026-10-24, the raw Earth: Carson Valley's windbreaks stood in straight rows): every tree
     # on the ring's farm land and valley floors and in the Great Basin side's towns (naturalize.planted_at), the river's
     # own riparian woods kept. The shrubs stay (the valleys' sagebrush is theirs).
+    if P.get('city'):   # (a CITY keeps its street and park trees -- they are the city's, not a farm's windbreak)
+        log('trees: a city -- its planted trees kept')
+        return
     import naturalize
     naturalize.set_dem(BAKE + '.vbdem')
     b = open(BAKE + '.vbtrees', 'rb').read()
@@ -454,6 +457,8 @@ def beside():
                     f.write('rock      %s\n' % pl['rock'])
                 if 'life' in pl:   # ('songbirds': the songbirds and a few kinds only -- the Grand Canyon, 2026-10-30)
                     f.write('life      %s\n' % pl['life'])
+                if pl.get('city'):   # (a CITY: its built ground is not made the woods' floor -- New York, 2026-11-04)
+                    f.write('city      1\n')
                 f.write('home      %g %g %g\n' % tuple(pl['home']))
         log('species map and place beside them')
         return

@@ -188,7 +188,7 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
     if (!tiles_.open(tp, err)) return false;
     // AN ISLAND'S SEA (world/place.h): past the map's edge the ground eases to the sea's own height, the cover there the
     // edge's (the sea's) -- the water on to the horizon
-    if (place().seaAsl > 0.0f) tiles_.plainM = place().seaAsl - tiles_.datum;
+    if (place().hasSea) tiles_.plainM = place().seaAsl - tiles_.datum;
     // ...AND A MERGED MAP'S OLD HORIZON (place.h `plain`): the canyon's river is far under Tahoe's lowest ground
     else if (place().plainAsl > 0.0f) tiles_.plainM = place().plainAsl - tiles_.datum;
     {   // THE LIDAR ROCKS, optional: <name>.vbrocks (tools/rock2tiles) -- or, when its boulders stand
@@ -427,7 +427,7 @@ int gWaterRulesSeen20261012 = 0;
 
 float ClipGround::waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const {
     constexpr float kSeaDeepM = 40.0f;
-    if (place().seaAsl > 0.0f && std::fabs(v.heightM(wx, wz) - (place().seaAsl - tiles_.datum)) < 0.3f) {
+    if (place().hasSea && std::fabs(v.heightM(wx, wz) - (place().seaAsl - tiles_.datum)) < 0.3f) {
         if (std::fabs(wx) > 0.5 * double(tiles_.w0) - 1.0 || std::fabs(wz) > 0.5 * double(tiles_.h0) - 1.0) return kSeaDeepM;
         return std::min(kSeaDeepM, 0.2f + 0.4f * sh.at(v, wx, wz));
     }
@@ -1312,7 +1312,7 @@ float ClipGround::mossAt(double x, double z) const {
 }
 
 float ClipGround::devAt(double x, double z) const {
-    if (evt_.empty()) return 0.0f;
+    if (evt_.empty() || place().city) return 0.0f;   // (a CITY's streets and blocks stay its own ground -- place.h city)
     auto dev = [&](int i, int j) -> float {
         if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return 0.0f;
         return isDevelopedEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)]) ? 1.0f : 0.0f;

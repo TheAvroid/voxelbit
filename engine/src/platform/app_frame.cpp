@@ -410,7 +410,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 //  and this would put it in front of whoever is at the keyboard)
                 if (getWindow() && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) {
                     HWND gw = (HWND)getWindow()->getApiHandle();
-                    if (gw && !::IsWindowVisible(gw)) {
+                    // WHERE THE PLAYER PUT THE LOADING SCREEN BY ITS TOP BAR (user 2026-11-04: the minimise / maximise /
+                    // close bar on it -- platform/splash.h userPlace): minimised, the game comes up minimised (its saved
+                    // frame its restore size, nobody's foreground taken); maximised or moved, the same below
+                    const v2::Splash::UserPlace splashPlace = v2::Splash::get().userPlace();
+                    if (gw && !::IsWindowVisible(gw) && splashPlace.minimized) {
+                        ::ShowWindow(gw, SW_SHOWMINNOACTIVE);
+                        std::printf("fg: the loading screen was minimised -- the game comes up minimised\n");
+                    } else if (gw && !::IsWindowVisible(gw)) {
                         ::ShowWindow(gw, SW_SHOW);
                         // ...AND PUT BACK WHERE IT WAS LEFT, AFTER THE SHOW (user 2026-10-12: "you keep opening
                         // my game to the left side ... remember the position of the screen when user exits"):
@@ -418,6 +425,19 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         // managers like PowerToys) place it again -- the screen's left -- and that was saved
                         // on exit and came back every launch
                         restoreWindowPlacement();
+                        if (splashPlace.maxed) {
+                            ::ShowWindow(gw, SW_MAXIMIZE);
+                        } else if (splashPlace.moved) {   // its visible frame onto the box (DWM's bounds leave out the borders)
+                            RECT wr = {}, fb = {};
+                            if (::GetWindowRect(gw, &wr) &&
+                                ::DwmGetWindowAttribute(gw, DWMWA_EXTENDED_FRAME_BOUNDS, &fb, sizeof(fb)) == S_OK) {
+                                const RECT &f = splashPlace.frame;
+                                ::SetWindowPos(gw, nullptr, f.left + (wr.left - fb.left), f.top + (wr.top - fb.top),
+                                               (f.right - f.left) + (wr.right - wr.left) - (fb.right - fb.left),
+                                               (f.bottom - f.top) + (wr.bottom - wr.top) - (fb.bottom - fb.top),
+                                               SWP_NOZORDER | SWP_NOACTIVATE);
+                            }
+                        }
                         ::SetForegroundWindow(gw);
                         // ...AND REALLY IN FRONT (user 2026-10-26: "when the player first boots up the game, and the buy
                         // pop up happens. if they are not clicked into the game the game is unfocused and the fps is much

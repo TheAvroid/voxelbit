@@ -1457,11 +1457,17 @@ namespace shrubgen {
 //   WHITELEAF MANZANITA  Arctostaphylos viscida. 1-4 m, smooth twisted red-mahogany stems, pale glaucous grey leaves.
 //   CHAMISE            Adenostoma fasciculatum. 0.6-2.5 m, many stiff stems, dark olive needle-like leaf clusters,
 //                      white flower sprays -- the dry chaparral at the west end.
+// ...AND BIG SUR'S (user 2026-11-04: "make sure to get new data for the trees, foilage"): LANDFIRE 7128, Northern
+// California Coastal Scrub, is COYOTE BRUSH's (its BpS description, Jepson eFlora):
+//   COYOTE BRUSH       Baccharis pilularis. A dense rounded mound 1-3 m of many stiff grey-brown stems, small toothed
+//                      bright green leaves, the female plants' white fluffy seed heads in autumn; on the windy bluffs a
+//                      low prostrate mat.
 // Every colour one the world's table already holds (the Sierra chaparral's and the pines' own).
 enum CoSpecies : int { kCoGambelOak = 0, kCoSagebrush = 1, kCoWillow = 2, kCoJuniper = 3, kCoSnowberry = 4,
                        kCoBitterbrush = 5, kCoMahogany = 6, kCoTobaccoBrush = 7, kCoBitterCherry = 8, kCoMisery = 9,
-                       kCoDeerBrush = 10, kCoMtnAlder = 11, kCoDogwood = 12, kCoWhiteleafMz = 13, kCoChamise = 14 };
-inline constexpr int kCoSpeciesCount = 15;
+                       kCoDeerBrush = 10, kCoMtnAlder = 11, kCoDogwood = 12, kCoWhiteleafMz = 13, kCoChamise = 14,
+                       kCoCoyoteBrush = 15 };
+inline constexpr int kCoSpeciesCount = 16;   // (16 = the last west shrub group, 39: TreeStream::kFlowerGroup is 40)
 
 struct CoLook {
     SgCol twig[3];
@@ -1542,6 +1548,10 @@ inline const CoLook &coLook(int sp) {
         {{{92, 80, 76}, {118, 104, 96}, {86, 68, 58}},
          {{42, 72, 36}, {56, 88, 44}, {66, 88, 36}, {72, 88, 64}},
          {236, 228, 222}, 0.04f, 0.95f, 1.3f, 0.1f, 0.6f, 0.5f, 0.6f, 1.6f, 0.20f, 0.9f, 8, 14, 0.9f},
+        // COYOTE BRUSH: a dense rounded mound of many stiff grey-brown stems, small bright green leaves, white seed heads
+        {{{104, 96, 84}, {128, 118, 102}, {88, 78, 66}},
+         {{58, 92, 38}, {72, 108, 44}, {88, 122, 52}, {66, 98, 46}},
+         {232, 228, 214}, 0.03f, 0.7f, 1.25f, 0.2f, 0.8f, 0.45f, 0.55f, 1.7f, 0.30f, 1.0f, 8, 14, 1.0f},
     };
     return k[std::clamp(sp, 0, kCoSpeciesCount - 1)];
 }
@@ -1562,6 +1572,7 @@ inline const char *coSpeciesName(int sp) {
         case kCoDogwood: return "creek dogwood";
         case kCoWhiteleafMz: return "whiteleaf manzanita";
         case kCoChamise: return "chamise";
+        case kCoCoyoteBrush: return "coyote brush";
         default: return "snowberry";
     }
 }
@@ -1572,7 +1583,7 @@ struct CoSlot {
 };
 // (bitterbrush and mahogany, 2026-10-23, appended: every slot before them keeps its index and its seed; the Sierra's
 //  own eight, 2026-10-25, the same way)
-inline constexpr std::array<CoSlot, 53> kCoSlots{{
+inline constexpr std::array<CoSlot, 56> kCoSlots{{   // (Big Sur's coyote brush, 2026-11-04, appended: 53..55)
     {kCoGambelOak, 0.8f, 1.4f},  {kCoGambelOak, 1.2f, 1.9f},  {kCoGambelOak, 1.6f, 2.4f},  {kCoGambelOak, 2.1f, 2.8f},
     {kCoSagebrush, 0.5f, 0.8f},  {kCoSagebrush, 0.7f, 1.1f},  {kCoSagebrush, 0.9f, 1.4f},  {kCoSagebrush, 1.2f, 1.7f},
     {kCoWillow, 1.0f, 1.0f},     {kCoWillow, 1.5f, 1.4f},     {kCoWillow, 2.1f, 1.9f},
@@ -1589,6 +1600,7 @@ inline constexpr std::array<CoSlot, 53> kCoSlots{{
     {kCoDogwood, 1.2f, 1.4f},      {kCoDogwood, 2.0f, 2.0f},      {kCoDogwood, 3.0f, 2.8f},
     {kCoWhiteleafMz, 1.0f, 1.2f},  {kCoWhiteleafMz, 1.8f, 2.0f},  {kCoWhiteleafMz, 2.8f, 2.8f},  {kCoWhiteleafMz, 3.8f, 3.4f},
     {kCoChamise, 0.8f, 1.0f},      {kCoChamise, 1.4f, 1.6f},      {kCoChamise, 2.2f, 2.2f},
+    {kCoCoyoteBrush, 0.5f, 1.6f},  {kCoCoyoteBrush, 1.3f, 1.8f},  {kCoCoyoteBrush, 2.4f, 2.6f},
 }};
 
 inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {

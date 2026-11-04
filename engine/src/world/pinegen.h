@@ -593,16 +593,50 @@ enum PgKind : int {
                             // stiff leathery leaves, dark green above, rusty-woolly beneath
     // THE GIANT SEQUOIA (user 2026-10-29, Sequoia National Park: "start the new sequoia build"; FEIS Sequoiadendron
     // giganteum, NPS SEKI): in its groves only (tools/burn_groves.py, EVT 9990)
-    kPgSequoia = 39         // Sequoiadendron giganteum: 50-95 m, the bole 3-8 (11) m through at the foot, the largest trees
+    kPgSequoia = 39,        // Sequoiadendron giganteum: 50-95 m, the bole 3-8 (11) m through at the foot, the largest trees
                             // by volume on Earth (General Sherman 84 m); a dense narrow SPIRE young, its limbs to the
                             // ground; old, the bole bare for 30-40 m under a ROUNDED, irregular crown of a few massive
                             // upturned limbs; thick soft fibrous CINNAMON-RED bark in deep ridges, black fire scars at
                             // the foot; blue-green scale-leaved sprays in dense clumps
+    // THE COAST REDWOOD (user 2026-11-04, Big Sur: "make sure to get new data for the trees"; FEIS Sequoia sempervirens,
+    // the Jepson eFlora, NPS Redwood): LANDFIRE 7015, California Coastal Redwood Forest -- the Santa Lucia's fog canyons
+    // (the Little Sur, Bixby Creek, Pfeiffer), the species' southern end
+    kPgCoastRedwood = 40,   // Sequoia sempervirens: the tallest trees on Earth (to 116 m in Humboldt; Big Sur's canyon trees
+                            // 45-70 m), the bole 2-4 m through over a flared, buttressed foot, often in FAIRY RINGS of
+                            // sprouts round an old stump; a NARROW conical-to-columnar crown, the bole clean for a third
+                            // to half its height in the stand; short limbs level or drooping with upturned tips; thick
+                            // soft fibrous RED-BROWN bark (duller and browner than the sequoia's), weathering grey;
+                            // flat dark yellow-green sprays of two-ranked needles, a paler grey-green on the tops
+    // ...AND THE COAST'S BROADLEAVES (the same day, "no stand ins": LANDFIRE 7014 Central and Southern California Mixed
+    // Evergreen Woodland and the redwood canyons' understorey -- FEIS Quercus agrifolia, Umbellularia californica)
+    kPgCoastLiveOak = 41,   // Quercus agrifolia, coast live oak: 10-25 m; a BROAD dense rounded crown, often wider than tall,
+                            // massive twisting limbs sweeping out and down to the ground in the open; smooth grey bark,
+                            // furrowed old; small convex spiny-edged glossy dark green leaves (evergreen)
+    kPgBayLaurel = 42,      // Umbellularia californica, California bay: 10-25 (45) m in the canyons; a dense rounded crown,
+                            // usually SEVERAL STEMS from a burl, leaning out over the creeks; thin grey-brown bark, scaly
+                            // old; narrow glossy deep yellow-green aromatic leaves (evergreen)
+    // NEW YORK CITY'S (user 2026-11-04: "give me a 10kmx10km lidar scanned map of new york city"): the four commonest of
+    // its street and park trees (the NYC Parks 2015 street tree census: London planetree 13%, honeylocust 10%, pin oak 8%;
+    // Central Park's and the Mall's American elms) -- FEIS, the USDA Silvics of North America
+    kPgLondonPlane = 43,    // Platanus x acerifolia, London planetree: 20-35 m; a BROAD rounded crown on massive spreading
+                            // limbs; the bark peeling in plates to a MOTTLED camouflage of cream, olive and grey-brown;
+                            // big maple-like medium green leaves
+    kPgHoneyLocust = 44,    // Gleditsia triacanthos (the thornless street form): 15-25 m; an OPEN, airy spreading crown of
+                            // ascending limbs, light dappled shade; fine pinnate yellow-green leaflets; dark grey-brown
+                            // bark in long scaly ridges
+    kPgPinOak = 45,         // Quercus palustris, pin oak: 18-25 m; a PYRAMIDAL crown on a straight central leader -- the low
+                            // limbs drooping, the middle level, the top ascending; smooth grey bark, shallow-fissured old;
+                            // deeply lobed glossy dark green leaves
+    kPgAmElm = 46           // Ulmus americana, American elm: 20-30 m; the VASE -- the trunk forking low into several limbs
+                            // that rise and arch out, the twigs drooping at the rim; dark grey bark in deep interlacing
+                            // ridges; dark green oval leaves
 };
-inline bool pgIsWestSierra(int k) { return k >= kPgWhiteFir && k <= kPgSequoia; }
+inline bool pgIsWestSierra(int k) { return k >= kPgWhiteFir && k <= kPgBayLaurel; }   // (and Big Sur's coast trees: the Pacific slope's, never on a Rockies map)
+inline bool pgIsCoast(int k) { return k >= kPgCoastRedwood && k <= kPgBayLaurel; }   // (Big Sur's own -- generatePines coast)
+inline bool pgIsCity(int k) { return k >= kPgLondonPlane && k <= kPgAmElm; }   // (New York's own -- generatePines city)
 inline bool pgIsBasin(int k) { return k == kPgPinyon || k == kPgJuniper; }
 inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce; }
-inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak); }
+inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k); }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
@@ -647,6 +681,13 @@ inline const char *pgKindName(int k) {
         case kPgMadrone: return "Pacific madrone";
         case kPgTanoak: return "tanoak";
         case kPgSequoia: return "giant sequoia";
+        case kPgCoastRedwood: return "coast redwood";
+        case kPgCoastLiveOak: return "coast live oak";
+        case kPgBayLaurel: return "California bay laurel";
+        case kPgLondonPlane: return "London plane";
+        case kPgHoneyLocust: return "honey locust";
+        case kPgPinOak: return "pin oak";
+        case kPgAmElm: return "American elm";
         default: return "?";
     }
 }
@@ -912,6 +953,35 @@ inline PgSp pgSp(int kind) {
         case kPgSequoia:
             return {0.42f, kPgBrUp, 0.40f, 0.55f, 6.0f, 9.0f, 3, 5, 0.25f, 0.6f, 1.15f, 0.10f, 0.55f,
                     0.08f, 0.2f, 0.4f, 2.4f, 1.8f, 3.6f, 18, 0.35f, 0.10f, 0.25f, 0.45f, 2, 4};
+        // ...the coast redwood: the Douglas-fir's flat sprays (drooping, the tips turned up) on a bole ~0.5 m through per
+        // 10 m (a 60 m tree ~3 m at its flared foot), the limbs SHORT for the height (a narrow crown), its lowest live
+        // ones a third to half up in the stand, irregular whorls (a limb often missing), dead stubs on the clean bole
+        case kPgCoastRedwood:
+            return {0.26f, kPgBrFir, 0.30f, 0.45f, 6.0f, 8.5f, 4, 6, 0.18f, 0.55f, 1.0f, -0.38f, 0.12f,
+                    0.14f, 0.14f, 0.10f, 4.6f, 2.4f, 2.2f, 0, 0.15f, 0.07f, 0.15f, 0.5f, 3, 7};
+        // ...the coast live oak: the canyon oak's spread, wider and lower, the limbs sweeping down to the ground; the
+        // bay laurel: the tanoak's dense rounded crown on several stems
+        case kPgCoastLiveOak:
+            return {0.14f, kPgBrOak, 0.08f, 0.20f, 4.5f, 7.0f, 1, 3, 0.2f, 0.55f, 1.0f, -0.02f, 0.6f,
+                    0.3f, 0.25f, 0.2f, 3.0f, 2.2f, 2.2f, 12, 0.3f, 0.10f, 0.2f, 0.35f, 0, 2};
+        case kPgBayLaurel:
+            return {0.12f, kPgBrOak, 0.15f, 0.30f, 4.5f, 7.0f, 1, 3, 0.2f, 0.45f, 0.9f, 0.25f, 1.0f,
+                    0.15f, 0.22f, 0.25f, 2.8f, 2.0f, 2.2f, 12, 0.3f, 0.07f, 0.2f, 0.3f, 0, 2};
+        // ...New York's: the plane broad on massive limbs; the honey locust open and airy, few limbs a whorl; the pin oak
+        // a pyramid, its low limbs drooping (pitch below level) and its top rising; the elm's vase -- the crown high,
+        // the limbs steep and arching over (the dip)
+        case kPgLondonPlane:
+            return {0.12f, kPgBrOak, 0.25f, 0.40f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.9f, 0.15f, 0.9f,
+                    0.2f, 0.25f, 0.25f, 3.4f, 2.5f, 2.4f, 12, 0.3f, 0.08f, 0.2f, 0.35f, 0, 2};
+        case kPgHoneyLocust:
+            return {0.10f, kPgBrOak, 0.30f, 0.45f, 6.5f, 9.5f, 1, 2, 0.3f, 0.45f, 0.95f, 0.25f, 1.0f,
+                    0.15f, 0.25f, 0.3f, 3.2f, 2.6f, 2.0f, 10, 0.35f, 0.06f, 0.2f, 0.35f, 0, 2};
+        case kPgPinOak:
+            return {0.11f, kPgBrOak, 0.10f, 0.25f, 5.0f, 7.5f, 2, 3, 0.15f, 0.55f, 1.0f, -0.25f, 0.6f,
+                    0.15f, 0.2f, 0.2f, 3.0f, 2.2f, 2.2f, 12, 0.3f, 0.06f, 0.2f, 0.35f, 0, 2};
+        case kPgAmElm:
+            return {0.13f, kPgBrOak, 0.35f, 0.50f, 6.0f, 9.0f, 1, 3, 0.2f, 0.5f, 1.0f, 0.45f, 1.2f,
+                    0.25f, 0.1f, 0.3f, 3.4f, 2.6f, 2.6f, 12, 0.3f, 0.08f, 0.15f, 0.35f, 0, 2};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -962,8 +1032,9 @@ struct PgSlotSpec {
 // (the Great Basin's seven, 2026-10-23, are live slots 50..56: the snags moved up, and every slot before them kept
 //  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way; the Sierra's own
 //  thirty-nine, 2026-10-25, 75..113; the Klamath's madrone and tanoak, 2026-10-28, 114..121; the giant sequoia,
-//  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138)
-inline constexpr int kPgLiveCount = 139;
+//  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
+//  139..150; New York's street and park trees, 2026-11-04, 151..162)
+inline constexpr int kPgLiveCount = 163;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
 inline bool pgIsYosemiteSlot(int i) { return i >= kPgYosemite0 && i < kPgYosemite0 + kPgYosemiteN; }
 // SLOTS TAKEN OUT OF THE GAME (user 2026-10-30: "remove tree 10 from the map and asset editor. remove 50." -- deck 10 =
@@ -971,7 +1042,9 @@ inline bool pgIsYosemiteSlot(int i) { return i >= kPgYosemite0 && i < kPgYosemit
 // the Sierra juniper's, so every other slot keeps its index and seed and the map's hemlocks take the other hemlock models
 // ...AND (user 2026-10-30, "REMOVE TREE 102 FROM THE ASSET EDITOR BUT ALSO THE WORLD") deck 102 = slot 107, the 40 m old
 // black cottonwood with broken limbs: the map's cottonwoods take the other three (slots 106, 108, 109)
-inline bool pgIsRemovedSlot(int i) { return i == 9 || i == 49 || i == 107; }
+// ...AND (user 2026-11-04, "remove tree 84. the douglas fir") deck 84 = slot 85, the 58 m old-growth Douglas-fir with few
+// heavy limbs: the map's Douglas-firs take the other models (slots 84, 86, 87 and the Rockies' own)
+inline bool pgIsRemovedSlot(int i) { return i == 9 || i == 49 || i == 85 || i == 107; }
 inline constexpr int kPgSnagCount = 8;
 inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
@@ -1168,6 +1241,35 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgWhiteFir, 46.0f, 0.28f, 0.95f, kPgColumn, 0, "white fir column of the mixed conifer"},
     {kPgIncenseCedar, 40.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "incense cedar, a dense even spire"},
     {kPgPonderosa, 52.0f, 0.36f, 0.95f, kPgOpen, kPgCones, "Valley ponderosa, a tall clean bole"},
+    // -- BIG SUR'S COAST REDWOOD: 139..143 (user 2026-11-04) -- the old canyon giant's tall narrow column, the mature
+    //    spire, a fire-scarred tree, a second-growth sprout from a fairy ring, the young dense cone
+    {kPgCoastRedwood, 62.0f, 0.24f, 0.95f, kPgColumn, kPgDense, "old-growth coast redwood, a tall narrow column in the canyon"},
+    {kPgCoastRedwood, 50.0f, 0.26f, 0.95f, kPgSpire, 0, "mature coast redwood, an even spire of drooping sprays"},
+    {kPgCoastRedwood, 42.0f, 0.24f, 0.95f, kPgHigh, kPgCatface, "fire-scarred redwood, its crown high on a charred bole"},
+    {kPgCoastRedwood, 30.0f, 0.28f, 0.95f, kPgSpire, kPgDense, "second-growth redwood sprouted from a fairy ring"},
+    {kPgCoastRedwood, 16.0f, 0.34f, 0.95f, kPgFull, kPgDense, "young coast redwood, a dense cone to the ground"},
+    // -- coast live oak: 144..147; California bay laurel: 148..150 (balanced from the start: no flag, one-side or lean)
+    {kPgCoastLiveOak, 14.0f, 1.25f, 0.9f, kPgDome, kPgLowLimb, "coast live oak, a broad dome to the ground"},
+    {kPgCoastLiveOak, 20.0f, 1.10f, 0.9f, kPgUmbrella, kPgTwist | kPgDeadLimb, "old coast live oak, massive twisting limbs"},
+    {kPgCoastLiveOak, 9.0f, 1.10f, 0.9f, kPgDome, kPgTwist, "wind-pruned live oak on the coast bluff"},
+    {kPgCoastLiveOak, 7.0f, 0.95f, 0.9f, kPgDome, kPgMulti, "young many-stemmed coast live oak"},
+    {kPgBayLaurel, 18.0f, 0.75f, 0.9f, kPgOpen, kPgMulti, "California bay, a many-stemmed dense rounded crown"},
+    {kPgBayLaurel, 24.0f, 0.65f, 0.9f, kPgOpen, 0, "canyon bay laurel, a tall dense crown"},
+    {kPgBayLaurel, 10.0f, 0.80f, 0.9f, kPgDome, kPgMulti, "bay laurel clump on the creek bank"},
+    // -- NEW YORK'S: London plane 151..153, honey locust 154..156, pin oak 157..159, American elm 160..162 (2026-11-04;
+    //    balanced from the start: no flag, one-side or lean)
+    {kPgLondonPlane, 22.0f, 0.85f, 0.9f, kPgOpen, 0, "London plane street tree, a broad rounded crown over the avenue"},
+    {kPgLondonPlane, 28.0f, 0.80f, 0.9f, kPgUmbrella, kPgLowLimb, "old London plane in the park, massive spreading limbs"},
+    {kPgLondonPlane, 12.0f, 0.75f, 0.9f, kPgOpen, 0, "young London plane in a tree pit"},
+    {kPgHoneyLocust, 16.0f, 0.85f, 0.9f, kPgOpen, kPgThin, "honey locust, an airy spreading crown"},
+    {kPgHoneyLocust, 22.0f, 0.80f, 0.9f, kPgUmbrella, 0, "tall honey locust, fine dappled shade"},
+    {kPgHoneyLocust, 9.0f, 0.75f, 0.9f, kPgOpen, kPgThin, "young honey locust on the sidewalk"},
+    {kPgPinOak, 20.0f, 0.55f, 0.9f, kPgSpire, 0, "pin oak, a pyramid on a straight leader"},
+    {kPgPinOak, 25.0f, 0.60f, 0.9f, kPgFull, kPgDeadLimb, "big pin oak, its low limbs drooping"},
+    {kPgPinOak, 11.0f, 0.50f, 0.9f, kPgSpire, 0, "young pin oak"},
+    {kPgAmElm, 26.0f, 0.95f, 0.9f, kPgUmbrella, 0, "American elm, a tall vase of arching limbs"},
+    {kPgAmElm, 20.0f, 0.85f, 0.9f, kPgUmbrella, kPgFork, "elm on the Mall, forked low into a vase"},
+    {kPgAmElm, 12.0f, 0.75f, 0.9f, kPgOpen, 0, "young American elm"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1230,6 +1332,13 @@ inline float pgMatureM(int kind) {
         case kPgMadrone: return 18.0f;
         case kPgTanoak: return 26.0f;
         case kPgSequoia: return 75.0f;
+        case kPgCoastRedwood: return 50.0f;
+        case kPgCoastLiveOak: return 15.0f;
+        case kPgBayLaurel: return 18.0f;
+        case kPgLondonPlane: return 25.0f;
+        case kPgHoneyLocust: return 18.0f;
+        case kPgPinOak: return 21.0f;
+        case kPgAmElm: return 24.0f;
         default: return 28.0f;
     }
 }
@@ -1325,6 +1434,14 @@ inline float pgDbhM(int kind, float hM) {
     // THE KLAMATH'S (FEIS): an 18 m madrone ~0.6 m (stout, often leaning), a 26 m tanoak ~0.6 m
     if (kind == kPgMadrone) return 0.035f * hM;
     if (kind == kPgTanoak) return 0.024f * hM;
+    // BIG SUR'S (FEIS): a 15 m coast live oak ~0.75 m (stout, low-forked), an 18 m bay ~0.5 m a stem
+    if (kind == kPgCoastLiveOak) return 0.05f * hM;
+    if (kind == kPgBayLaurel) return 0.028f * hM;
+    // NEW YORK'S (Silvics): a 25 m London plane ~1 m, an 18 m honey locust ~0.55 m, a 21 m pin oak ~0.6 m, a 24 m elm ~0.9 m
+    if (kind == kPgLondonPlane) return 0.04f * hM;
+    if (kind == kPgHoneyLocust) return 0.03f * hM;
+    if (kind == kPgPinOak) return 0.03f * hM;
+    if (kind == kPgAmElm) return 0.038f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -1746,6 +1863,44 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
             cLimb = cA, cPale = cB, cChar = has(kPgCatface) ? pal.add(kPgChar) : cFis, cCone2 = cC, cFleck = cB;
             break;
+        // ...the coast redwood's: the same soft fibrous ridges, a duller RED-BROWN, weathering grey-brown, the furrows
+        // dark; a fire scar's charcoal at the foot
+        case kPgCoastRedwood:
+            cA = pal.add(PgCol{124, 64, 46}), cB = pal.add(PgCol{146, 90, 66}), cC = pal.add(PgCol{108, 84, 70});
+            cFis = pal.add(PgCol{62, 34, 26});
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
+            cLimb = cA, cPale = cC, cChar = has(kPgCatface) ? pal.add(kPgChar) : cFis, cCone2 = cC, cFleck = cB;
+            break;
+        // ...the coast live oak's smooth grey, darker in its furrows; the bay's thin grey-brown
+        case kPgCoastLiveOak:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgBayLaurel:
+            cA = pal.add(PgCol{110, 98, 86}), cB = pal.add(kPgGrey), cC = pal.add(PgCol{128, 116, 100}), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        // ...New York's: the plane's mottled cream, olive and grey-brown; the locust's dark grey-brown ridges; the pin
+        // oak's smooth grey; the elm's dark grey interlacing ridges
+        case kPgLondonPlane:
+            cA = pal.add(PgCol{176, 168, 140}), cB = pal.add(PgCol{120, 118, 90}), cC = pal.add(PgCol{150, 132, 104});
+            cFis = pal.add(PgCol{92, 84, 70});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgHoneyLocust:
+            cA = pal.add(PgCol{80, 70, 62}), cB = pal.add(PgCol{98, 86, 76}), cC = pal.add(PgCol{64, 56, 50});
+            cFis = pal.add(PgCol{48, 42, 38});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgPinOak:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgAmElm:
+            cA = pal.add(PgCol{96, 90, 84}), cB = pal.add(PgCol{120, 112, 104}), cC = pal.add(PgCol{80, 74, 70});
+            cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
         case kPgJuniper:  // grey-brown fibrous bark shredding in long strips, grey dead wood; the BERRIES blue-grey
             // (brown and grey, the pale only in streaks: the whitebark's pale bark and chalk as the plates read as a
             //  birch's white in the sun, 2026-10-23 deck render)
@@ -1867,6 +2022,27 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         case kPgSequoia:   // blue-green scale leaves, a greyer sheen in the light
             greens = {pal.add(PgCol{46, 74, 50}), pal.add(PgCol{60, 90, 62}), pal.add(PgCol{78, 106, 78}), pal.add(PgCol{98, 122, 98})};
+            break;
+        case kPgCoastRedwood:   // dark yellow-green flat sprays, the paler grey-green of the sprays' tops in the fog light
+            greens = {pal.add(PgCol{38, 60, 30}), pal.add(PgCol{50, 76, 36}), pal.add(PgCol{66, 92, 46}), pal.add(PgCol{92, 112, 76})};
+            break;
+        case kPgCoastLiveOak:   // glossy dark green, the sheen of the convex leaves
+            greens = {pal.add(PgCol{40, 64, 28}), pal.add(PgCol{52, 78, 34}), pal.add(PgCol{66, 92, 42}), pal.add(PgCol{84, 104, 58})};
+            break;
+        case kPgBayLaurel:      // deep yellow-green
+            greens = {pal.add(PgCol{58, 80, 34}), pal.add(PgCol{74, 98, 42}), pal.add(PgCol{92, 114, 54}), pal.add(PgCol{112, 130, 72})};
+            break;
+        case kPgLondonPlane:    // medium green, big leaves
+            greens = {pal.add(PgCol{62, 96, 40}), pal.add(PgCol{76, 112, 48}), pal.add(PgCol{94, 128, 58}), pal.add(PgCol{110, 140, 70})};
+            break;
+        case kPgHoneyLocust:    // fine yellow-green leaflets
+            greens = {pal.add(PgCol{96, 128, 46}), pal.add(PgCol{112, 142, 56}), pal.add(PgCol{128, 156, 68}), pal.add(PgCol{84, 116, 42})};
+            break;
+        case kPgPinOak:         // glossy dark green
+            greens = {pal.add(PgCol{42, 78, 34}), pal.add(PgCol{54, 94, 40}), pal.add(PgCol{68, 108, 48}), pal.add(PgCol{82, 120, 58})};
+            break;
+        case kPgAmElm:          // dark green
+            greens = {pal.add(PgCol{48, 80, 32}), pal.add(PgCol{60, 96, 40}), pal.add(PgCol{74, 110, 48}), pal.add(PgCol{90, 122, 60})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -4399,14 +4575,17 @@ inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
 // each tree has its own seed and its own grid, so the order they finish in
 // changes nothing and the set is as deterministic as it was single-threaded.
 #if V2_GEN_DECL_ONLY
-std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false);   // defined in platform/gen.cpp -- see core/gensplit.h
+std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false, bool coast = false, bool city = false);   // defined in platform/gen.cpp -- see core/gensplit.h
 #else
 // (rockies false: the Rockies' slots are left EMPTY -- a map with none of their types never draws them, so Lake Tahoe
 //  does not grow, mesh and hold eighteen trees it cannot use; every other slot keeps its index and seed)
 // (sequoias false: the giant sequoia's slots EMPTY too -- only a map with a grove grows its five 40-82 m giants)
 // (all: every slot -- the asset editor's whole deck, V2_DECK_ALL -- but the Sierra juniper's, gone from the game)
 // (yosemite false: Yosemite's own twelve EMPTY -- only its map grows them, and the deck)
-V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite) {
+// (coast false: Big Sur's twelve EMPTY -- the coast redwood, coast live oak and bay; only a map with LANDFIRE's redwood
+//  forest or the coast's mixed evergreen woodland (7015 / 7014) grows them)
+// (city false: New York's twelve EMPTY -- only a city place (place.h city) grows them)
+V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
@@ -4419,6 +4598,8 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, b
             if (kPgSlots[i].kind == kPgSierraJuniper) continue;
             if (pgIsRemovedSlot(int(i))) continue;   // (nor the slots taken out -- pgIsRemovedSlot)
             if (!all && !sequoias && kPgSlots[i].kind == kPgSequoia) continue;
+            if (!all && !coast && pgIsCoast(kPgSlots[i].kind)) continue;
+            if (!all && !city && pgIsCity(kPgSlots[i].kind)) continue;
             if (!all && !yosemite && pgIsYosemiteSlot(int(i))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
         }

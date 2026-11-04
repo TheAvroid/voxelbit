@@ -1637,7 +1637,7 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
                 for (float &q : c) q *= shade;
             }
             if (!in[k]) {
-                if (place().seaAsl > 0.0f) c[0] = 34, c[1] = 82, c[2] = 136;   // an island's map: the sea runs on (place.h sea)
+                if (place().hasSea) c[0] = 34, c[1] = 82, c[2] = 136;   // an island's map: the sea runs on (place.h sea)
                 else for (float &q : c) q = q * 0.22f + 6.0f;                   // past the data: the dark round the map
             }
             uint8_t *o = &px[k * 4];

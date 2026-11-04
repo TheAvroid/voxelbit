@@ -982,6 +982,9 @@ struct TreeStream {
     bool snowPending_ = false;         // setWorldSnow stopped at its cap: plants still to turn (the app calls again)
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     std::vector<char> slotDesert_;
+    bool city_ = false;      // a CITY place (place.h city -- New York): its own street and park trees and shrubs
+    bool coast_ = false;     // the map has Big Sur's coast types (LANDFIRE 7015 redwood, 7113 / 7014 live oak, 7128 coastal
+                             // scrub) -- the coast redwood, coast live oak, bay laurel and coyote brush (loadSpecies)
     bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels
     bool rockies_ = false;   // the map is the Rockies' (loadSpecies: its spruce-fir, no Sierra types) -- speciesAt     // ...a slot's plant or stone stands on the desert's shrub land: no snow (fill)
     bool shown_[kLayers] = {true, true, true, true, true};   // see setShown

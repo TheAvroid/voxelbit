@@ -35,6 +35,8 @@ static const char *regionOf(int slot, int kind) {
     if (pgIsRockies(kind)) return "Rockies";
     if (pgIsBasin(kind)) return "Great Basin";
     if (kind == kPgMadrone || kind == kPgTanoak) return "Klamath";
+    if (pgIsCoast(kind)) return "Big Sur";
+    if (pgIsCity(kind)) return "New York";
     // (the west slope's pine belt -- the deck's "(Sierra Nevada)" labels, user 2026-10-29: "label them nevada")
     if (kind == kPgWhiteFir || kind == kPgIncenseCedar || kind == kPgDouglasFirW || kind == kPgPonderosa ||
         kind == kPgCalBlackOak || kind == kPgCanyonOak || kind == kPgWhiteAlder || kind == kPgCottonwood)
