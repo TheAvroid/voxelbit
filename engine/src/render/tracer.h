@@ -924,6 +924,7 @@ class Tracer {
     Falcor::ref<Texture> guideAlbedo_, guideSpecular_, guideNormRough_, guideDepth_, guideMotion_;
     // The build hologram -- see setBuildHolo / setBuildModel.
     Falcor::ref<Texture> holo_, buildVol_;
+    Falcor::ref<Texture> itemGlass_;   // the E menu's glass items at DISPLAY resolution (ow_ x oh_) -- see Trace.cs.slang
     Falcor::ref<Texture> starVis_;   // the trace's clear sight of the sky, per pixel: the tone map draws the stars through it (Stars.slang)
     float buildRows_[12] = {};
     bool buildOn_ = false;

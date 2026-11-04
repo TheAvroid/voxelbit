@@ -687,6 +687,13 @@ const Flag kFlags[] = {
         return Took;
     }},
     {{"--stage"}, V2_FLAG { o->stageAtStart = true; return Took; }},
+    // --deck-1cm <dir>: the deck with REAL TREES AT 1 CM on it (1cm.bat; tools/tree1cm.py's <dir>/<tree>/tree.txt +
+    // blocks) instead of the world's tree models -- and straight onto it, as --stage
+    {{"--deck-1cm"}, V2_FLAG {
+        if (i + 1 < argc) o->deck1cm = argv[++i];
+        o->stageAtStart = true;
+        return Took;
+    }},
     // --level: arrive in the building rather than the wood. See --stage, and
     // Options::levelAtStart for why a key alone is not enough.
     {{"--level"}, V2_FLAG { o->levelAtStart = true; return Took; }},

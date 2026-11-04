@@ -583,7 +583,29 @@ void ForestApp::tickBot(float dt) {
         }
     }
     const float ml = std::sqrt(move.x * move.x + move.z * move.z);
-    if (ml > 0.05f && b.step != BotStep::Punch) look = move * (1.0f / ml);
+    const bool punching = (b.job == BotJob::Wood || b.job == BotJob::Stone) && b.step == BotStep::Punch;
+    if (ml > 0.05f && b.step != BotStep::Punch) {
+        look = move * (1.0f / ml);
+    } else if (!punching) {
+        // STANDING, HE WATCHES YOU (user 2026-11-03: "HAVE THE BOT constantly look at the player when they are
+        // stationary"): whenever his feet are still and his fists are not at a tree, he turns to face you -- and keeps
+        // turning as you walk round him -- at kBotLookTurn, never a snap
+        const Vec3 to(player_.pos.x - b.walker.pos.x, 0.0f, player_.pos.z - b.walker.pos.z);
+        const float tl = std::sqrt(to.x * to.x + to.z * to.z);
+        if (tl > 0.3f) {
+            constexpr float kBotLookTurn = 4.0f;   // radians a second
+            const Vec3 want = to * (1.0f / tl), cur = b.facing;
+            const float cosA = std::clamp(cur.x * want.x + cur.z * want.z, -1.0f, 1.0f);
+            const float ang = std::acos(cosA), step = std::min(ang, kBotLookTurn * dt);
+            if (ang < 1e-3f) {
+                look = want;
+            } else {
+                const float side = cur.x * want.z - cur.z * want.x >= 0.0f ? 1.0f : -1.0f;   // (the shorter way round)
+                const float c = std::cos(step * side), s = std::sin(step * side);
+                look = Vec3(cur.x * c - cur.z * s, 0.0f, cur.x * s + cur.z * c);
+            }
+        }
+    }
     b.facing = look;
     b.walker.update(w, move, sprint, jump, false, false, dt);
     // NEVER UP A TREE (user 2026-10-30: "its jumping on top of trees. prevent this"): stood on one's boughs a moment, he

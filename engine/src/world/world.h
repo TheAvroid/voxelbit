@@ -4567,6 +4567,8 @@ class World {
         return slot == kBunnySlot0 || (slot >= kDeckKitSlot0 && slot < kDeckKitSlot0 + kDeckKitSlots) || uiSlot(slot) ||
                (slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots);
     }
+    // ...and the cave slots too, on the 1 cm deck (1cm.bat): its tree's blocks are drawn in them (ForestApp::publishDeck1cm)
+    bool stageCaveSlots = false;
     template <class F>
     void withStageMask(F &&upload) {
         if (!stage_ || flyerBase_ < 0) {
@@ -4577,7 +4579,9 @@ class World {
         for (int s = 0; s < kFlyerInstances; ++s) {
             const size_t i = size_t(flyerBase_ + s);
             if (i >= instanceDescs_.size()) break;
-            if (stageSlot(s) || instanceDescs_[i].instanceMask == 0) continue;
+            if (stageSlot(s) || (stageCaveSlots && s >= kCaveSlot0 && s < kCaveSlot0 + kCaveSlots) ||
+                instanceDescs_[i].instanceMask == 0)
+                continue;
             kept.push_back({i, uint32_t(instanceDescs_[i].instanceMask)});
             instanceDescs_[i].instanceMask = 0;
         }

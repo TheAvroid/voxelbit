@@ -196,3 +196,15 @@ netname.txt
 
 # the website upload login (tools/site_upload.sh)
 website-ftp.txt
+
+# social-dev.bat's own local accounts + messages (never uploaded)
+website-dev-data/
+
+# the 1 cm trees' raw laser scans (Zenodo 4557401, ~680 MB) -- re-download per game/assets/trees1cm/CREDITS.txt
+source/pine-tls/
+
+# the 1 cm Tahoe trees (11-03): the Tallac lidar box (USGS EPT, ~60 MB; engine/tools/tahoe1cm.py notes how) and the
+# trees grown from it (~100+ MB of .vox) -- rebuilt by `py -I engine/tools/tahoe1cm.py pick` + `build T0205 ...`
+source/tahoe1cm/
+library/trees1cm/
+source/fortrees/

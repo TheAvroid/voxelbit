@@ -103,7 +103,7 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
     if (sub == "off") {
         streamOff_ = true;
         streamer_.stop();
-        return "stream off (this run -- the next launch goes live again)";
+        return "stream off";
     }
     if (sub == "60" || sub == "30") {
         streamCapture_ = sub == "60" ? "screen" : "engine";
@@ -146,7 +146,7 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
     case S::Waiting: return "stream: " + streamer_.why();
     case S::Off: break;
     }
-    if (streamOff_) return "stream off this run -- /stream on";
+    if (streamOff_) return "stream off (parked until better internet) -- /stream on goes live";
     if (!streamAllowed()) return "stream: not in this build";
     return "stream off -- " + (streamWhy_.empty() ? std::string("/stream on") : streamWhy_);
 }

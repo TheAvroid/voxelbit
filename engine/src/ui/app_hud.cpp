@@ -1779,7 +1779,9 @@ void ForestApp::drawMinimap() {
     // ...BACK 2026-10-31 (user: "can you also put back the 40km blue line square on the minimap"), ON TAHOE ONLY and only
     //    on a block bigger than it (removed 10-29: drawn over Trinity Lake's 20 km map it was twice the map and painted
     //    all of it blue). No 60 km edge since 10-28.
-    if (place().name == "tahoe" && mapHalfM_ > kMap40HalfM + 500.0) {
+    // ...REMOVED AGAIN 2026-11-03 (user: "remove the 40km blue square on the minimap"): kShowOld40 false; true brings it back
+    constexpr bool kShowOld40 = false;
+    if (kShowOld40 && place().name == "tahoe" && mapHalfM_ > kMap40HalfM + 500.0) {
         const float t = float(simMs_ * 0.001);
         const ImVec2 a = toMap(-kMap40HalfM, -kMap40HalfM), b = toMap(kMap40HalfM, kMap40HalfM);
         dl->AddRectFilled(a, b, IM_COL32(40, 140, 255, 14));

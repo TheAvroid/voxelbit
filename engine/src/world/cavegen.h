@@ -495,7 +495,8 @@ struct NetTune {   // (the knobs, metres and cycles a metre)
     float roofF = 0.11f, roofM = 0.4f;             // the ceiling rises and dips along a passage (+-roofM of its height): domes
     float passR = 4.0f, passH = 6.0f;              // a passage's half-width and height
     float roomF = 0.035f, roomT = 0.3f, roomR = 7.0f, roomH = 6.0f;   // the chambers: a noise's highs widen it so much more
-    float keepF = 0.045f, keepT = -0.2f;           // a passage only where a third noise is over keepT: dead ends, branches
+    float keepF = 0.045f, keepT = 0.1f;            // a passage only where a third noise is over keepT: dead ends, branches
+                                                   // (-0.2 until 2026-11-03: a sparser maze beside the spiral -- see kTrunkX)
     float floorF = 0.02f, floorM = 2.0f, floor0 = -3.4f;   // the floor: the junction's, wandering up and down floorM
     // ...AND GOING DOWN (user 2026-10-27: "make the caves go much deeper ... longer, but also ... deeper downwards into the
     // ground"): past descendFrom metres in, the floor drops `descent` a metre on -- 0.4 is 22 degrees, which with the
@@ -516,19 +517,20 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
     s.tubes = {{4.0f * k, 0.0f, -0.7f * k, 9.0f * k, 0.9f * k, -1.0f * k, 1.9f * k, 1.7f * k},
                {9.0f * k, 0.9f * k, -1.0f * k, 15.0f * k, -1.2f * k, -1.4f * k, 1.8f * k * kTubeX, 1.6f * k * kTubeX},
                {30.0f, -2.4f, -2.8f, 34.0f, -2.0f, -3.4f, 3.4f * kTubeX, 3.0f * kTubeX}};
-    // THE BOX: 14..140 m in, 20 m either side, 66 m under the mouth's ground to 12 m over it (the hill rises behind the
-    // face, and coverM keeps the air under it; the floor's descent takes the far end ~50 m down -- user 2026-10-27: "keep
-    // the caves going deeper and deeper into the ground"; was 14..96 and 36 m, ~28 m down). The frame's rectangle with the
-    // shelter: its tiles stay under kCaveSlots
-    // ...TWICE AS DEEP (user 2026-10-28: "make the caves keep going downwards twice as deep in the ground"): the box goes
-    // to 120 m under the mouth's ground, and the trunk DOUBLES BACK under itself at the far end (its second leg, below)
-    // -- the same 22 degree floor all the way, so the deep end is ~90 m down and still walked out of
-    // ...AND DEEPER STILL (user 2026-10-29, "much larger tunnels that go deeper into the ground"): a THIRD leg turns back
-    // under the second at its near end and runs out to the far end again -- ~125 m down; the box 136 m under the mouth's
-    // ground and 48 m across (was 120 and 40) for the wider bores
+    // THE BOX, and THE WAY DOWN: A SPIRAL, NOT A STACK (user 2026-11-03: "the caves just seem to go downwards. vs the
+    // tunneling system of before. can you fix the layout of the caves so its cave that is a tunnel that progressively
+    // goes deeper into the ground" -> "Long spiral"). Until now the trunk ran out to the box's far end and turned back
+    // under itself twice (10-28, 10-29: three legs, a Z in side view) on a 22-degree floor -- down, back, down again, and
+    // it read as a hole. Now ONE tunnel leaves the junction and curves round a big loop (kSpiralR, its radius wandering
+    // a few metres) kLaps times, its floor going down kSpiralDescent a metre on (~11 degrees: a walk, never a slide) --
+    // each lap ~33 m under the one before, solid rock between, so no floor ever drops into the lap below -- to an end
+    // room ~75 m down. The box squarer to hold the loop (was 14..140 m in, 24 either side, 136 down): 14..108 m in, 44 m
+    // either side, 92 m under the mouth's ground to 12 m over it -- a little less volume than it had. Its plan rectangle with the
+    // shelter: only the tiles that hold rock take a slot (kCaveSlots -- ~720 of the 1024 measured offline; a 30 m loop
+    // in a 96 m wide box came to ~850, too near)
     Net &n = s.net;
-    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -24.0f, n.y0 = -136.0f;
-    n.nu = int(126.0f / n.cell) + 1, n.nv = int(48.0f / n.cell) + 1, n.ny = int(148.0f / n.cell) + 1;
+    n.on = true, n.cell = 0.5f, n.u0 = 14.0f, n.v0 = -44.0f, n.y0 = -92.0f;
+    n.nu = int(94.0f / n.cell) + 1, n.nv = int(88.0f / n.cell) + 1, n.ny = int(104.0f / n.cell) + 1;
     s.u0 = -12.0f, s.u1 = n.u1(), s.v0 = n.v0, s.v1 = n.v1();
     // THE FIELDS, over the plan (u, v): the passages are the EDGES of warped Voronoi cells -- cellular noise's F2 - F1 is
     // zero on an edge and grows ~2 cell-units a cell-unit off it, so (F2 - F1) / 2 / cellF is metres to the nearest one, and
@@ -553,80 +555,59 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
         const float t = std::clamp((x - a) / (b - a), 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
     };
-    // THE TRUNK (user 2026-10-27: "keep the caves going deeper and deeper into the ground" -- the box went to 140 m in and
-    // 66 m down, but the keep noise had cut the net into islands: two thirds of its air never reached from the way in, the
-    // heart ~40 m in and ~6 m down): ONE passage the keep noise never cuts, from the junction to the box's far end along a
-    // winding line (two sines, the seed's phases), on the same descending floor -- so every cave reaches its deep end, and
-    // the net's branches hang off it
-    const float trunkPh1 = float((uint32_t(seed) * 2654435761u) % 6283u) * 0.001f;
-    const float trunkPh2 = float((uint32_t(seed) * 40503u + 977u) % 6283u) * 0.001f;
-    auto trunkV = [&](float u) {   // (out of the junction room's middle -- v -2 at u 34 -- then winding from 50 m in)
-        const float w = std::clamp((u - 34.0f) / 16.0f, 0.0f, 1.0f);
-        // (5 and 2 m sways, was 7 and 3: the wider bore stays inside the box's sides)
-        return -2.0f + w * (5.0f * std::sin(0.045f * u + trunkPh1) + 2.0f * std::sin(0.11f * u + trunkPh2) -
-                            5.0f * std::sin(0.045f * 34.0f + trunkPh1) - 2.0f * std::sin(0.11f * 34.0f + trunkPh2));
+    // THE SPIRAL (see THE BOX): centre (uc, vc), starting on the loop's near side -- u ~40, just past the junction room
+    // -- and going round left or right as the seed falls. sa: metres along it from the start
+    constexpr float kSpiralR = 26.0f, kSpiralDescent = 0.2f, kLaps = 2.25f, kPi2 = 6.2831853f;
+    const float uc = 66.0f, vc = 0.0f, theta0 = 3.14159265f;
+    const float dir = ((uint32_t(seed) * 2246822519u) >> 16) & 1u ? 1.0f : -1.0f;
+    const float sMax = kLaps * kPi2 * kSpiralR;
+    const float ph1 = float((uint32_t(seed) * 2654435761u) % 6283u) * 0.001f;
+    const float ph2 = float((uint32_t(seed) * 40503u + 977u) % 6283u) * 0.001f;
+    auto spiralR = [&](float sa) { return kSpiralR + 2.5f * std::sin(0.04f * sa + ph1) + 1.0f * std::sin(0.11f * sa + ph2); };
+    // (its floor: the junction's, going down from the start; the floor's own wander fading in over the first 12 m so the
+    //  two meet level, and run along the way -- not the plan -- so each lap has its own)
+    auto spiralFloor = [&](float sa) {
+        return T.floor0 - kSpiralDescent * sa + T.floorM * floorN.GetNoise(sa, 977.0f) * smooth(0.0f, 12.0f, sa);
     };
-    const float trunkU0 = 28.0f, trunkU1 = n.u1() - 4.0f;
-    // THE SECOND LEG (twice as deep, 2026-10-28): from the far end back toward the mouth, right under the first along the
-    // same winding line, its floor going on down at the same rate -- a hairpin where they meet (the two floors one ramp
-    // there), ~0.8 m apart more for every metre back, so past ~12 m they are two passages, one over the other.
-    // THE THIRD (2026-10-29): the same again at the second's near end (u 40), back out under it to the far end
-    const float leg2U0 = 40.0f;
-    auto floorTrunk = [&](float u) { return T.floor0 - T.descent * std::max(0.0f, u - T.descendFrom); };
-    auto floorLeg2 = [&](float u) { return floorTrunk(trunkU1) - T.descent * std::max(0.0f, trunkU1 - std::max(u, leg2U0)); };
-    auto floorLeg3 = [&](float u) { return floorLeg2(leg2U0) - T.descent * std::max(0.0f, u - leg2U0); };
-    // ...EACH TURN BESIDE THE LEG IT TURNS UNDER, NOT IN IT (user 2026-10-29: "when it goes deeper it drops off a little
-    // clip and goes the opposite direction further down and I cant get back up to the upper layer"): a leg run straight
-    // under the one above it had its roof eat that one's floor for the last ~12 m before the turn (0.8 m apart a metre
-    // back, a bore ~10 m tall) -- the upper floor ended in a drop of up to 10 m into the lower leg, and nothing led back up
-    // (a walk over the net, 0.95 m steps: a quarter to half of every cave's floor was a one-way trip). Now the lower leg
-    // runs kTurnW to the side for its first kTurnA metres -- a U in plan, a cross passage at the turn joining the two on
-    // one ramp (pushed with the side tunnels, below) -- and only then slides back under, ~20 m down, clear of the floor
-    // over it. Each leg's floor noise fades out near its turns (turnFade), so the two floors meet level
-    constexpr float kTurnW = 17.0f, kTurnA = 24.0f, kTurnB = 36.0f;
-    auto turnSide = [&](float uT) { return trunkV(uT) > 0.5f * (n.v0 + n.v1()) ? -1.0f : 1.0f; };
-    const float side2 = turnSide(trunkU1), side3 = turnSide(leg2U0);
-    auto turnShift = [&](float d) { return kTurnW * (1.0f - smooth(kTurnA, kTurnB, d)); };
-    auto legV = [&](int leg, float u) {   // (leg 1 the trunk; 2 and 3 off to the side near their turns)
-        const float w = leg == 2 ? side2 * turnShift(trunkU1 - u) : leg == 3 ? side3 * turnShift(u - leg2U0) : 0.0f;
-        return std::clamp(trunkV(u) + w, n.v0 + 8.0f, n.v1() - 8.0f);
+    auto spiralAt = [&](float sa, float &u, float &v) {
+        const float th = theta0 + dir * sa / kSpiralR, R = spiralR(sa);
+        u = uc + R * std::cos(th), v = vc + R * std::sin(th);
     };
-    auto turnFade = [&](float d) { return smooth(2.0f, 12.0f, d); };
-    // (a leg's bore: the trunk's is 1.5 a passage's -- 2x until 2026-10-29, when the passage itself doubled)
-    constexpr float kTrunkX = 1.5f;
+    float endU = 0.0f, endV = 0.0f;
+    spiralAt(sMax, endU, endV);
+    const float endFloor = spiralFloor(sMax), kEndRoom = 9.0f;
+    // (the tunnel's bore: 1.1 a passage's, ~10 m across -- 2x until 2026-10-29, when the passage itself doubled; 1.5
+    //  until the spiral, 2026-11-03: its 2.25 laps at 1.5 came to 15 M triangles in the game, 90k m3 of air -- the field
+    //  caves 9.3 M, the old caves 4.6 M -- and 1.1 with the maze's keepT 0.1 is ~62k m3, measured offline, as deep)
+    constexpr float kTrunkX = 1.1f;
     // SIDE TUNNELS OFF THE MAIN ONE (user 2026-10-28: "also create other tunnels off of the main tunnel"): every 14-20 m
-    // along both legs, one leaving at 40-80 degrees to the trunk's way, left or right as the seed falls, 10-22 m long --
-    // kept 3 m inside the box -- its floor from the trunk's going gently up or down, half of them ending in a little room
+    // along the spiral, one leaving at 40-80 degrees to its way, out or in as the seed falls, 10-22 m long -- kept 3 m
+    // inside the box -- its floor from the spiral's going gently up or down, half of them ending in a little room
     struct Branch { float ua, va, ub, vb, fa, fb, rh, rv, room; };
     std::vector<Branch> branches;
     {
         uint32_t h = uint32_t(seed) * 2654435761u + 0x9E37u;
         auto rndB = [&h]() { h ^= h << 13, h ^= h >> 17, h ^= h << 5; return float(h & 0xFFFFFFu) / float(0x1000000); };
-        for (int leg = 0; leg < 3; ++leg)
-            for (float u = 42.0f + 6.0f * rndB(); u < trunkU1 - 10.0f; u += 14.0f + 6.0f * rndB()) {
-                const float v = legV(leg + 1, u);
-                const float dirU = leg == 1 ? -1.0f : 1.0f;              // (the leg's own way on)
-                const float side = rndB() < 0.5f ? -1.0f : 1.0f;
-                const float ang = (40.0f + 40.0f * rndB()) * 0.0174533f;
-                const float du = dirU * std::cos(ang), dv = side * std::sin(ang);
-                float len = 10.0f + 12.0f * rndB();
-                // (kept 3 m inside the box: shortened, or skipped when too little is left)
-                for (; len > 6.0f; len -= 1.0f) {
-                    const float ub = u + du * len, vb = v + dv * len;
-                    if (ub > n.u0 + 3.0f && ub < n.u1() - 3.0f && vb > n.v0 + 3.0f && vb < n.v1() - 3.0f) break;
-                }
-                if (len <= 6.0f) continue;
-                const float fa = leg == 0 ? floorTrunk(u) : leg == 1 ? floorLeg2(u) : floorLeg3(u);
-                const float fb = fa + (rndB() - 0.6f) * 0.3f * len;   // (mostly a little down, some a little up)
-                const float rh = T.passR + 0.3f, rv = (T.passH + 0.2f) / 1.85f;
-                branches.push_back({u, v, u + du * len, v + dv * len, fa, fb, rh, rv, rndB() < 0.5f ? 5.5f + 2.5f * rndB() : 0.0f});
+        for (float sa = 16.0f + 6.0f * rndB(); sa < sMax - 12.0f; sa += 14.0f + 6.0f * rndB()) {
+            float u = 0.0f, v = 0.0f;
+            spiralAt(sa, u, v);
+            const float th = theta0 + dir * sa / kSpiralR;
+            const float tu = -dir * std::sin(th), tv = dir * std::cos(th);   // (its way on)
+            const float ou = std::cos(th), ov = std::sin(th);                // (out from the loop's centre)
+            const float side = rndB() < 0.5f ? -1.0f : 1.0f;
+            const float ang = (40.0f + 40.0f * rndB()) * 0.0174533f;
+            const float du = std::cos(ang) * tu + side * std::sin(ang) * ou, dv = std::cos(ang) * tv + side * std::sin(ang) * ov;
+            float len = 10.0f + 12.0f * rndB();
+            for (; len > 6.0f; len -= 1.0f) {   // (kept 3 m inside the box: shortened, or skipped when too little is left)
+                const float ub = u + du * len, vb = v + dv * len;
+                if (ub > n.u0 + 3.0f && ub < n.u1() - 3.0f && vb > n.v0 + 3.0f && vb < n.v1() - 3.0f) break;
             }
-        // THE TWO TURNS' CROSS PASSAGES (see kTurnW): 2 m back from each turn, from the upper leg's line across to the
-        // lower's, its floor one ramp from the upper's to the lower's -- a leg's bore, not a side tunnel's
-        const float crh = kTrunkX * (T.passR + 0.6f), crv = kTrunkX * (T.passH + 0.4f) / 1.85f;
-        const float uc2 = trunkU1 - 2.0f, uc3 = leg2U0 + 2.0f;
-        branches.push_back({uc2, legV(1, uc2), uc2, legV(2, uc2), floorTrunk(uc2), floorLeg2(uc2), crh, crv, 0.0f});
-        branches.push_back({uc3, legV(2, uc3), uc3, legV(3, uc3), floorLeg2(uc3), floorLeg3(uc3), crh, crv, 0.0f});
+            if (len <= 6.0f) continue;
+            const float fa = spiralFloor(sa);
+            const float fb = fa + (rndB() - 0.6f) * 0.3f * len;   // (mostly a little down, some a little up)
+            const float rh = T.passR + 0.3f, rv = (T.passH + 0.2f) / 1.85f;
+            branches.push_back({u, v, u + du * len, v + dv * len, fa, fb, rh, rv, rndB() < 0.5f ? 5.5f + 2.5f * rndB() : 0.0f});
+        }
     }
     const size_t N = size_t(n.nu) * size_t(n.nv) * size_t(n.ny);
     n.d.assign(N, 0.0f);
@@ -642,7 +623,29 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
             const float rh = (T.passR + swell * T.roomR) * std::max(kept, swell);
             const float rv = (T.passH + swell * T.roomH) / 1.85f;   // (a tube's air stands 1.85 rv over its floor)
             const float rvTop = rv * (1.0f + T.roofM * roof.GetNoise(u, v));   // (the half over the bore's middle: domes)
-            const float fl = T.floor0 + T.floorM * floorN.GetNoise(u, v) - T.descent * std::max(0.0f, u - T.descendFrom);
+            // (the maze's floor going down as gently as the spiral -- 0.4, 22 degrees, until 2026-11-03)
+            const float fl = T.floor0 + T.floorM * floorN.GetNoise(u, v) - kSpiralDescent * std::max(0.0f, u - T.descendFrom);
+            // (the spiral's laps over this column: how far across the tube, and its floor -- only those near it in plan)
+            struct Lap { float fl, trh, tv, tvTop, across; };
+            Lap laps[3];
+            int nLaps = 0;
+            {
+                const float du0 = u - uc, dv0 = v - vc;
+                const float rr = std::sqrt(du0 * du0 + dv0 * dv0);
+                float aa = dir * (std::atan2(dv0, du0) - theta0);
+                aa -= kPi2 * std::floor(aa / kPi2);   // (round from the start, [0, 2 pi))
+                const float tr = kTrunkX * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
+                const float tv = (kTrunkX * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f;
+                for (int k = 0; k < 3; ++k) {
+                    const float sa = (aa + kPi2 * float(k)) * kSpiralR;
+                    if (sa > sMax) break;
+                    const float trh = tr * std::clamp((sMax - sa) / 3.0f + 0.3f, 0.3f, 1.0f);   // (narrowing into the end room)
+                    const float across = (rr - spiralR(sa)) / trh;
+                    if (std::fabs(across) > 1.6f) continue;
+                    laps[nLaps++] = {spiralFloor(sa), trh, tv, tv * (1.0f + T.roofM * roof.GetNoise(u, v)), across};
+                }
+            }
+            const float endD = std::sqrt((u - endU) * (u - endU) + (v - endV) * (v - endV));
             // (rock within 2 m of the box's sides, so nothing is cut flat against them)
             const float side = std::max({n.u0 + 2.0f - u, u - (n.u1() - 2.0f), n.v0 + 2.0f - v, v - (n.v1() - 2.0f)});
             // (the side tunnels near this column: how far across, how far along, and its floor there)
@@ -668,35 +671,17 @@ inline Shape noiseShape(int seed = 1, const NetTune &T = NetTune{}) {
                     bore = (std::sqrt((edgeM / rh) * (edgeM / rh) + (dy / ry) * (dy / ry)) - 1.0f) * std::min(rh, ry);
                     bore = std::max(bore, fl - y);
                 }
-                if (u >= trunkU0 && u <= trunkU1) {   // THE TRUNK's bore (see trunkV): never cut, a little wider than a passage
-                    // (bigger than a passage -- the hole that goes on down, user 2026-10-27: "double wide and tall")
-                    const float tr = kTrunkX * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
-                    const float tv = (kTrunkX * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f, tvTop = tv * (1.0f + T.roofM * roof.GetNoise(u, v));
-                    const float ends = u - trunkU0;   // (its first metres narrow from the junction; the far end turns -- leg 2)
-                    const float trh = tr * std::clamp(ends / 3.0f + 0.3f, 0.3f, 1.0f);
-                    // (the net's floor, its noise faded out toward the turn -- see turnFade)
-                    const float flT = floorTrunk(u) + T.floorM * floorN.GetNoise(u, v) * turnFade(trunkU1 - u);
-                    const float dyT = y - (flT + 0.85f * tv), ryT = dyT > 0.0f ? tvTop : tv;
-                    const float across = (v - trunkV(u)) / trh;
-                    float t = (std::sqrt(across * across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(trh, ryT);
-                    t = std::max(t, flT - y);
+                for (int q = 0; q < nLaps; ++q) {   // THE SPIRAL's bore (see THE BOX): never cut, wider than a passage
+                    const Lap &L = laps[q];
+                    const float dyT = y - (L.fl + 0.85f * L.tv), ryT = dyT > 0.0f ? L.tvTop : L.tv;
+                    float t = (std::sqrt(L.across * L.across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(L.trh, ryT);
+                    t = std::max(t, L.fl - y);
                     bore = std::min(bore, t);
                 }
-                // THE SECOND LEG, under the first, and THE THIRD under it (the same bore; the third a dead end at the far end)
-                for (int leg = 2; leg <= 3; ++leg) {
-                    const float ua = leg2U0 - 2.0f, ub = leg == 2 ? trunkU1 + 2.0f : trunkU1;
-                    if (u < ua || u > ub) continue;
-                    const float dTurn = leg == 2 ? std::min(trunkU1 - u, u - leg2U0) : u - leg2U0;   // (from its nearer turn)
-                    const float fl2 = (leg == 2 ? floorLeg2(u) : floorLeg3(u)) +
-                                      T.floorM * floorN.GetNoise(u + (leg == 2 ? 211.0f : 433.0f), v) * turnFade(dTurn);
-                    const float tr = kTrunkX * (T.passR + 0.6f) + 0.5f * swell * T.roomR;
-                    const float tv = (kTrunkX * (T.passH + 0.4f) + 0.5f * swell * T.roomH) / 1.85f, tvTop = tv * (1.0f + T.roofM * roof.GetNoise(u, v));
-                    const float trh = leg == 2 ? tr : tr * std::clamp((trunkU1 - u) / 3.0f + 0.3f, 0.3f, 1.0f);
-                    const float dyT = y - (fl2 + 0.85f * tv), ryT = dyT > 0.0f ? tvTop : tv;
-                    const float across = (v - legV(leg, u)) / trh;
-                    float t = (std::sqrt(across * across + (dyT / ryT) * (dyT / ryT)) - 1.0f) * std::min(trh, ryT);
-                    t = std::max(t, fl2 - y);
-                    bore = std::min(bore, t);
+                if (endD < kEndRoom + 1.0f) {   // ...and its END ROOM: a squat dome on its last floor
+                    const float ey = (y - endFloor) / (0.8f * kEndRoom);
+                    const float r = (std::sqrt(endD * endD / (kEndRoom * kEndRoom) + ey * ey) - 1.0f) * kEndRoom * 0.8f;
+                    bore = std::min(bore, std::max(r, endFloor - y));
                 }
                 for (int q = 0; q < nNear; ++q) {   // THE SIDE TUNNELS (and their end rooms)
                     const Near &nb = nearB[q];

@@ -223,6 +223,17 @@ RWTexture2D<float2> gGuideMotion;    // render pixels, this frame -> last frame
 
 #include "Stars.slang"   // the real night sky (drawn by the tone map; the trace keeps it for the water)
 RWTexture2D<float> gStarVis;   // how much sky the primary ray saw: the tone map draws the stars through it
+// THE E MENU'S GLASS ITEMS AT DISPLAY RESOLUTION (user 2026-11-03: "the white squares in the ui seem to be rendering
+// different from the rest of the ui. its a little fuzzy"): they were traced per RENDER pixel into gHolo and stretched up
+// to the screen by the tone map's bilinear tap -- at DLSS ultra performance a third of the screen's pixels each way.
+// Now each render pixel traces the DISPLAY pixels whose centres fall inside it, into this display-sized texture, which
+// the tone map reads 1:1. gItemGlassDim: its size (the tone map's, when Ray Reconstruction upscales).
+RWTexture2D<float4> gItemGlass;
+cbuffer gItemGlassCB
+{
+    uint2 gItemGlassDim;
+    uint2 gItemGlassPad;
+}
 #include "TraceLights.slang"   // next event estimation
 #include "TraceFog.slang"   // the air
 #include "TraceOverlay.slang"   // what is drawn INTO the scene rather than lit by it
@@ -541,28 +552,37 @@ void main(uint3 tid: SV_DispatchThreadID)
     // gHolo -- the last cut, traced down the jittered ray, shook a fraction of a pixel every frame. Four fixed points of
     // the pixel instead (a rotated grid), averaged: the same every frame, with soft edges. Each face: its own colour lit
     // by the sun at (1 - fade), and a Fresnel rim and sheen toward the edges, as glass catches the light.
-    if (gParams.glassOn != 0u)
+    if (gParams.glassOn != 0u && gItemGlassDim.x > 0u)
     {
         const float2 kGlassTap[4] = {float2(-0.125f, -0.375f), float2(0.375f, -0.125f), float2(0.125f, 0.375f),
                                      float2(-0.375f, 0.125f)};
-        float4 glass = float4(0.0f);
-        [unroll] for (int s = 0; s < 4; ++s)
-        {
-            const float gx = (2.0f * (float(pix.x) + 0.5f + kGlassTap[s].x) / float(gParams.dim.x) - 1.0f) * c.halfW;
-            const float gy = (1.0f - 2.0f * (float(pix.y) + 0.5f + kGlassTap[s].y) / float(gParams.dim.y)) * c.halfH;
-            const float3 gd = normalize(c.w + c.u * gx + c.v * gy);
-            const Hit g = traceRadiance(c.pos, gd, MASK_GLASS);
-            if (!g.hit || g.fade <= 0.0f) continue;
-            const float3 ng = dot(g.ns, gd) > 0.0f ? -g.ns : g.ns;   // (the side facing the camera)
-            const float cv = saturate(dot(ng, -gd));
-            const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
-            const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
-            const float body = saturate(1.0f - g.fade);
-            const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
-            glass += float4(g.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim,
-                            saturate(body * (1.0f - rim) + rim));   // premultiplied
-        }
-        gHolo[pix] = glass * 0.25f;
+        // the display pixels this render pixel stands for: those whose centres fall inside it -- every display pixel
+        // exactly once, whatever the ratio (3 at ultra performance, 1.5 at performance, 1 at DLAA)
+        const float2 k = float2(gItemGlassDim) / float2(gParams.dim);
+        const int2 d0 = int2(ceil(float2(pix) * k - 0.5f));
+        const int2 d1 = min(int2(ceil(float2(pix + 1u) * k - 0.5f)), int2(gItemGlassDim));
+        for (int dy = d0.y; dy < d1.y; ++dy)
+            for (int dx = d0.x; dx < d1.x; ++dx)
+            {
+                float4 glass = float4(0.0f);
+                [unroll] for (int s = 0; s < 4; ++s)
+                {
+                    const float gx = (2.0f * (float(dx) + 0.5f + kGlassTap[s].x) / float(gItemGlassDim.x) - 1.0f) * c.halfW;
+                    const float gy = (1.0f - 2.0f * (float(dy) + 0.5f + kGlassTap[s].y) / float(gItemGlassDim.y)) * c.halfH;
+                    const float3 gd = normalize(c.w + c.u * gx + c.v * gy);
+                    const Hit g = traceRadiance(c.pos, gd, MASK_GLASS);
+                    if (!g.hit || g.fade <= 0.0f) continue;
+                    const float3 ng = dot(g.ns, gd) > 0.0f ? -g.ns : g.ns;   // (the side facing the camera)
+                    const float cv = saturate(dot(ng, -gd));
+                    const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
+                    const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
+                    const float body = saturate(1.0f - g.fade);
+                    const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
+                    glass += float4(g.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim,
+                                    saturate(body * (1.0f - rim) + rim));   // premultiplied
+                }
+                gItemGlass[uint2(dx, dy)] = glass * 0.25f;
+            }
     }
 
     for (int depth = 0; depth < gParams.maxDepth; ++depth)

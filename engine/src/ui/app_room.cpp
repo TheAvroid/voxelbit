@@ -13,6 +13,8 @@
 #include "world/plantgen.h"   // the crops -- generateWheat
 #include "core/physrules.h"   // kGravity -- a placed torch dug out from under falls (settlePlacedTorches)
 #include <filesystem>         // reloadStoneTools: the .vox files' times
+#include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
+#include <sstream>
 
 namespace v2 {
 
@@ -1168,6 +1170,8 @@ void ForestApp::stageSubject() {
         lookAt(Vec3(c.x, c.y + 0.5f * h, c.z));
     } else if (!deckTrees_.empty())
         lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deckTrees_[size_t(deckTree_)].hM), c.z));
+    else if (deck1cm() && !deck1cm_.empty())   // (the 1 cm trees: the eye on the trunk, a third of the way up at most 6 m)
+        lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deck1cm_[size_t(deck1cmAt_)].hM), c.z));
     // -- AND NOTHING ELSE STANDS ON IT ------------------------------
     //
     // The cardinal is gone (user 2026-09-13: "remove the cardinal from the
@@ -1184,6 +1188,10 @@ void ForestApp::stageSubject() {
 // THE DECK'S TREE: its model's own origin at the translation, so the trunk's middle on the deck's is half its footprint
 // back; standing on the deck's top (stageCentre's y). Every frame on the deck, as the editor's subject was.
 void ForestApp::publishDeckTree() {
+    if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
+        publishDeck1cm();
+        return;
+    }
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     // (the deck can open before the boot's tree models are in -- --stage, or [I] in the first seconds: take them then)
     if (deckTrees_.empty() && !trees_.modelsLoading()) {
@@ -1289,6 +1297,101 @@ void ForestApp::releaseDeckGrown() {
     deckGrown_ = -1;
 }
 
+// THE 1 CM TREES' LIST (see Deck1cmTree): every <dir>/<tree>/tree.txt, the pines first, then by name
+void ForestApp::loadDeck1cmList() {
+    if (!deck1cm_.empty() || !deck1cm()) return;
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    for (const fs::directory_entry &e : fs::directory_iterator(opt_.deck1cm, ec)) {
+        const fs::path txt = e.path() / "tree.txt";
+        std::ifstream f(txt);
+        if (!f) continue;
+        Deck1cmTree t;
+        t.dir = e.path().string();
+        std::string line;
+        while (std::getline(f, line)) {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
+            std::istringstream ss(line);
+            std::string w;
+            ss >> w;
+            if (w == "name") {
+                ss >> t.name;
+                std::getline(ss >> std::ws, t.label);
+            } else if (w == "height") {
+                ss >> t.hM;
+            } else if (w == "cells") {
+                ss >> t.cells;
+            } else if (w == "block") {
+                Deck1cmTree::Block b;
+                ss >> b.file >> b.ox >> b.oy >> b.oz;
+                if (!b.file.empty()) t.blocks.push_back(b);
+            }
+        }
+        if (!t.blocks.empty()) deck1cm_.push_back(std::move(t));
+    }
+    std::sort(deck1cm_.begin(), deck1cm_.end(), [](const Deck1cmTree &a, const Deck1cmTree &b) {
+        const bool pa = a.label.find("pine") != std::string::npos, pb = b.label.find("pine") != std::string::npos;
+        return pa != pb ? pa : a.name < b.name;
+    });
+    std::printf("v2: 1 cm deck -- %zu trees in %s\n", deck1cm_.size(), opt_.deck1cm.c_str());
+    for (size_t i = 0; i < deck1cm_.size(); ++i)
+        std::printf("  1cm %2zu  %-8s %-16s %5.1f m, %ld cells in %zu blocks\n", i + 1, deck1cm_[i].name.c_str(),
+                    deck1cm_[i].label.c_str(), double(deck1cm_[i].hM), deck1cm_[i].cells, deck1cm_[i].blocks.size());
+    std::fflush(stdout);
+}
+
+// THE 1 CM TREE ON THE DECK: its blocks loaded when it changes (the last tree's let go first), in ONE flyer batch -- the
+// deck trees' fix for a frozen frame a model -- and every frame each block at its corner: the trunk's foot on the deck's
+// middle, the .vox's z the world's y, a tenth of the flyer's 10 cm scale
+void ForestApp::publishDeck1cm() {
+    loadDeck1cmList();
+    if (deck1cm_.empty()) return;
+    deck1cmAt_ = std::clamp(deck1cmAt_, 0, int(deck1cm_.size()) - 1);
+    if (!deck1cmBooted_) return;   // (the first frame brings it in -- see deck1cmBooted_)
+    if (deck1cmLoaded_ != deck1cmAt_) {
+        using Clk = std::chrono::steady_clock;
+        const Clk::time_point t0 = Clk::now();
+        if (deck1cmLoaded_ >= 0 && deck1cmLoaded_ < int(deck1cm_.size()))
+            for (Deck1cmTree::Block &b : deck1cm_[size_t(deck1cmLoaded_)].blocks)
+                if (b.model >= 0) world_.releaseFlyerModel(b.model), b.model = -1;
+        Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
+        world_.beginFlyerBatch();
+        int bad = 0;
+        for (Deck1cmTree::Block &b : t.blocks) {
+            VoxModel vm;
+            std::string err;
+            if (!voxLoad(t.dir + "/" + b.file, &vm, &err) || vm.sx <= 0) {
+                ++bad;
+                continue;
+            }
+            int sx = 0, sy = 0, sz = 0;
+            b.model = world_.addFlyerModel(vm, "1cm tree", &sx, &sy, &sz, /*keepVoxels=*/false, World::kLifeMatch,
+                                           /*avoidFoliage=*/false);
+        }
+        world_.endFlyerBatch();
+        world_.assignModelTables();   // (models added after the load's tables: their own colour tables -- the caves' trap)
+        deck1cmLoaded_ = deck1cmAt_;
+        std::printf("v2: 1 cm deck -- %s (%s), %zu blocks in %.0f ms%s\n", t.name.c_str(), t.label.c_str(), t.blocks.size(),
+                    std::chrono::duration<double, std::milli>(Clk::now() - t0).count(), bad ? " -- SOME BLOCKS FAILED TO LOAD" : "");
+        std::fflush(stdout);
+    }
+    const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
+    const Vec3 c = World::stageCentre();
+    constexpr float kCell = 0.01f;            // a cell, metres
+    constexpr float kScale = kCell / VOXEL_M;  // (meshed at VOXEL_M a cell, drawn at 1 cm)
+    const float m[9] = {kScale, 0, 0, 0, kScale, 0, 0, 0, kScale};
+    int n = 0;
+    for (const Deck1cmTree::Block &b : t.blocks) {
+        if (b.model < 0 || n >= kCaveSlots) continue;
+        world_.setFlyerInstance(kCaveSlot0 + n, b.model, m, c.x + float(b.ox) * kCell, c.y + float(b.oz) * kCell,
+                                c.z + float(b.oy) * kCell, nullptr, true);
+        ++n;
+    }
+    for (int i = n; i < deck1cmShown_; ++i) world_.setFlyerInstance(kCaveSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+    deck1cmShown_ = n;
+    world_.flushFlyerInstances();
+}
+
 // [,] the tree before, [.] the next, round the list
 bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
     if (e.type != Falcor::KeyboardEvent::Type::KeyPressed) return false;
@@ -1303,6 +1406,16 @@ bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
 // is every tree model the world has (TreeStream::deckTrees: the conifers, the aspens, the Sierra's and the Great
 // Basin's species, the desert's cacti and palo verdes)
 void ForestApp::stepDeckTree(int d) {
+    if (deck1cm()) {
+        loadDeck1cmList();
+        const int n = int(deck1cm_.size());
+        if (n == 0 || d == 0) return;
+        deck1cmAt_ = ((deck1cmAt_ + d) % n + n) % n;
+        const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
+        std::printf("v2: 1 cm deck tree %d/%d -- %s %s, %.1f m\n", deck1cmAt_ + 1, n, t.name.c_str(), t.label.c_str(), double(t.hM));
+        publishDeck1cm();
+        return;
+    }
     const int n = int(deckTrees_.size());
     if (n == 0 || d == 0) return;
     deckTree_ = ((deckTree_ + d) % n + n) % n;
@@ -1315,6 +1428,7 @@ void ForestApp::leaveStage() {
     edit_.leave();
     birds_.unstage();
     world_.hideFlyerBand(kDeckKitSlot0, kDeckKitSlots);   // (the deck tree's crown pieces: nothing of theirs in the wood)
+    if (deck1cm() && deck1cmShown_ > 0) world_.hideFlyerBand(kCaveSlot0, deck1cmShown_), deck1cmShown_ = 0;   // (the 1 cm tree's blocks)
     world_.setStage(false);
     if (deckHandWas_ >= 0) held_.select(deckHandWas_);   // the kit's tool back in the hand (see deckHandWas_)
     deckHandWas_ = -1;

@@ -615,8 +615,9 @@ body.freecur, body.freecur * { cursor: none !important; }
 #curs.sq .v1 { transform: translateX(-7px); }
 #curs.sq .v2 { transform: translateX(7px); }
 </style>
-<!-- hls.js: the live stream to the viewer by low-latency HLS (the voice channel's stage) -->
-<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js"></script>
+<!-- hls.js: the live stream to the viewer by low-latency HLS (the voice channel's stage) -- fetched by startPlayer only
+     when a stream is on (user 2026-11-03: "make it to where I dont have to connect to the web to work on the design"),
+     so the page itself needs nothing from the internet -->
 <script>
 /* A CELL IN WHOLE DEVICE PIXELS: each size rounded to a multiple of 5 device px (one cell = size / 5), as px3Px()
    rounds the game's to whole tens. Re-picked when the zoom changes the ratio.
@@ -862,7 +863,7 @@ function showOffline(why) {
   $('#stage').classList.add('hidden');
   const fromDisk = location.protocol === 'file:';
   $('#scroll').innerHTML = `<div class="empty"><div><div class="px">${fromDisk ? 'open me through the web' : "can't reach the chat"}</div>
-    <div>${fromDisk ? 'This page was opened from a file, so its server half (api.php) cannot run. Open it at voxelbit.net/social once it is uploaded, or http://127.0.0.1:8099/social/ on this PC.'
+    <div>${fromDisk ? 'This page was opened from a file, so its server half (api.php) cannot run. On this PC, double-click C:\\voxelbit\\social-dev.bat -- it serves the page at http://127.0.0.1:8099/social/ with no internet needed.'
                     : esc(why) + ' -- trying again in a few seconds.'}</div></div></div>`;
   setComposer(false, fromDisk ? 'Open the page through the web to chat' : 'Reconnecting…');
   if (!fromDisk) offlineTimer = setTimeout(reboot, 5000);
@@ -1534,9 +1535,22 @@ function updateStage() {
   if (live.on && !playing) startPlayer();
   else if (!live.on && playing) stopPlayer();
 }
+const HLSJS = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';
+let hlsLoading = null;
+function loadHls() {   // (once; resolves either way -- without it Safari still plays HLS itself)
+  if (window.Hls || !window.MediaSource) return Promise.resolve();
+  return hlsLoading || (hlsLoading = new Promise(res => {
+    const sc = document.createElement('script');
+    sc.src = HLSJS;
+    sc.onload = sc.onerror = () => res();
+    document.head.appendChild(sc);
+  }));
+}
 async function startPlayer() {
   if (pc || hls) return;
   const vid = $('#vid');
+  if (live.hls) await loadHls();
+  if (pc || hls) return;
   if (live.hls) {
     vid.onplaying = () => { $('#stage').classList.add('on'); soundButton(); };
     if (window.Hls && Hls.isSupported()) {

@@ -76,7 +76,11 @@ function db(): PDO {
 // is live, and how many watch, is MediaMTX's path status -- asked from here, at most every LIVE_CHECK_S whoever polls,
 // and kept in vb-private/live.json, so the page talks to this API alone until someone opens #live.
 const LIVE_CHECK_S = 10;
+// PARKED (user 2026-11-03: "remove the streaming feature for now from the website ... park it until we have better
+// internet"): never live -- the voice channel's stage stays dark. false brings it back.
+const LIVE_PARKED = true;
 function live_status(): array {
+    if (LIVE_PARKED) return ['on' => false, 'viewers' => 0, 'whep' => '', 'hls' => ''];
     $whep = (string)(config()['live_whep'] ?? 'https://update.voxelbit.net/live/voxelbit/whep');
     // viewers by low-latency HLS since 2026-11-02 (UDP WebRTC stuttered on home lines): the page prefers this
     $hlsUrl = (string)(config()['live_hls'] ?? 'https://update.voxelbit.net/live/voxelbit/index.m3u8');

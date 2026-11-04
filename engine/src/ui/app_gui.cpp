@@ -672,9 +672,23 @@ void ForestApp::onGuiRender(Gui *pGui) {
         Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
         px3Font face(px3_);
         ImGui::SetWindowFontScale(style.scale);
-        ew.text("ASSET EDITOR  [I]");
+        ew.text(deck1cm() ? "1 CM TREES" : "ASSET EDITOR  [I]");
         ew.separator();
-        if (deckTrees_.empty()) {
+        if (deck1cm()) {   // (1cm.bat: the laser-scanned trees -- see publishDeck1cm)
+            if (deck1cm_.empty()) {
+                ew.text("no 1 cm trees found");
+            } else {
+                const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
+                char line[128];
+                std::snprintf(line, sizeof(line), "tree %d / %d", deck1cmAt_ + 1, int(deck1cm_.size()));
+                ew.text(line);
+                std::snprintf(line, sizeof(line), "%s   %.1f m tall", t.label.c_str(), double(t.hM));
+                ew.text(line);
+                std::snprintf(line, sizeof(line), "%.1f million 1 cm voxels", double(t.cells) * 1e-6);
+                ew.text(line);
+                ew.text("laser scan " + t.name + " -- Demol et al. 2021, CC BY 4.0");
+            }
+        } else if (deckTrees_.empty()) {
             ew.text("no trees -- the models are still loading");
         } else {
             const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];

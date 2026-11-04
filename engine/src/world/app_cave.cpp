@@ -581,7 +581,9 @@ void ForestApp::caveFieldScan(double wx, double wz) {
     int added = 0;
     for (const auto &kv : best) {
         CaveSiteRec rec;
-        rec.x = kv.second.x, rec.z = kv.second.z, rec.ux = kv.second.ux, rec.uz = kv.second.uz, rec.seed = 0, rec.field = true;
+        rec.x = kv.second.x, rec.z = kv.second.z, rec.ux = kv.second.ux, rec.uz = kv.second.uz, rec.field = true;
+        // (its own seed, from where it is: every site's spiral its own -- see the shape, caveGrow)
+        rec.seed = int((uint32_t(int64_t(std::floor(rec.x))) * 73856093u ^ uint32_t(int64_t(std::floor(rec.z))) * 19349663u) & 0x7FFFFFFFu);
         caveSites_.push_back(rec);
         caveSiteCells_.insert(kv.first);
         ++added;
@@ -747,8 +749,14 @@ bool ForestApp::caveLoadStep(bool wait) {
         if (!L.kit && !L.shapeF.valid()) {
             L.t0 = std::chrono::steady_clock::now();
             const bool first = std::getenv("V2_CAVE_FIRST") != nullptr;
+            // THE FIELD'S OWN SHAPES ONLY ON ASKING (user 2026-11-03: "the caves just seem to go downwards. vs the
+            // tunneling system of before ... a tunnel that progressively goes deeper into the ground" -> "Long spiral"):
+            // the field's caverns stood up to 54 m tall, so a field site now grows the noise cave -- noiseShape's spiral --
+            // on its own seed; the field still finds where the entrances are (caveFieldScan). V2_CAVE_FIELD_SHAPE=1: the
+            // field's caves, as 11-02
+            const bool fieldShapes = std::getenv("V2_CAVE_FIELD_SHAPE") != nullptr;
             std::shared_ptr<const CaveShared> sh = caveShared_;
-            L.shapeF = std::async(std::launch::async, [site, first, useScan, sh]() {
+            L.shapeF = std::async(std::launch::async, [site, first, useScan, fieldShapes, sh]() {
                 if (useScan) {
                     cave::ScanPlace place;
                     place.scan = &sh->scan;
@@ -756,7 +764,7 @@ bool ForestApp::caveLoadStep(bool wait) {
                     place.rot180 = site.rot;
                     return cave::scanShape(place, site.scale);
                 }
-                if (site.field) return cave::fieldShape();   // (CAVES 2: its box filled from the field in caveGrow)
+                if (site.field && fieldShapes) return cave::fieldShape();   // (CAVES 2: its box filled from the field in caveGrow)
                 return first ? cave::firstShape() : cave::noiseShape(site.seed);
             });
         }

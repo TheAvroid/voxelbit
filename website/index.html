@@ -1297,6 +1297,11 @@ main .row {
    rather than a black screen. hls.js is fetched only the first time the stream is seen.
 --------------------------------------------------------------------------- */
 (function () {
+  // PARKED (user 2026-11-03: "remove the streaming feature for now from the website. we're just going to park it until
+  // we have better internet"): the page never asks whether the game is live and never plays it -- the apple always.
+  // false brings it all back as it was.
+  var PARKED = true;
+  if (PARKED) return;
   var STATUS = 'https://update.voxelbit.net/live-status';
   var SRC = 'https://update.voxelbit.net/live/voxelbit/index.m3u8';
   var HLSJS = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';

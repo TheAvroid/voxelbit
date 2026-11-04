@@ -744,7 +744,10 @@
     //    /stream off|on|key -- streamCommand (ui/app_console.cpp); the red LIVE dot -- onGuiRender
     vb::Streamer streamer_;
     bool streamTried_ = false;   // the start has been tried this run (again after /stream on or a new key)
-    bool streamOff_ = false;     // /stream off: not this run
+    // PARKED (user 2026-11-03: "remove the streaming feature for now ... park it until we have better internet" -> turn
+    // the game's stream off too): every launch starts NOT streaming; /stream on (or 60 / 30 / key) still goes live by
+    // hand. false = live every launch again, as it was
+    bool streamOff_ = true;      // /stream off: not this run
     std::string streamCapture_;  // /stream 60 -> "screen" (the monitor's frames, frame generation's too), /stream 30 -> "engine"
     std::string streamWhy_;      // why it did not start (no key, no ffmpeg)
     std::string streamCommand(const std::string &arg, const std::string &rawArg);

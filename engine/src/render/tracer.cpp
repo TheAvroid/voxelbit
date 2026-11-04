@@ -256,6 +256,9 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     // coverage, written for every pixel by the trace and blended in by the
     // tone map. See setBuildHolo.
     holo_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::holo");
+    // THE E MENU'S GLASS ITEMS, at the size of the screen (user 2026-11-03: "the white squares ... a little fuzzy"):
+    // traced per display pixel and read 1:1 by the tone map, never stretched up from the render size
+    itemGlass_ = tex(ResourceFormat::RGBA16Float, ow_, oh_, "v2::itemGlass");
     // THE STARS' CLEAR SIGHT: 1 where the primary ray reached open night sky,
     // less under cloud and haze, 0 on anything solid -- written by the trace,
     // read by the tone map, which draws the stars at display resolution
@@ -665,6 +668,8 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     var["gGuideDepth"] = guideDepth_;
     var["gGuideMotion"] = guideMotion_;
     var["gHolo"] = holo_;
+    var["gItemGlass"] = itemGlass_;
+    var["gItemGlassCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
     var["gStarVis"] = starVis_;
     var["gBuildVol"] = buildVol_;
     var["gBlueNoise"] = blueNoiseTex_;
@@ -1194,6 +1199,9 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     // The flare. gFlare 0 disables the whole block in the shader.
     var["gFlareDepth"].setTexture(guideDepth_);
     var["gHolo"].setTexture(holo_);   // the build hologram -- see setBuildHolo
+    var["gItemGlass"].setTexture(itemGlass_);   // the E menu's glass items, display-sized
+    var["gTonemapCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
+    var["gTonemapCB"]["gItemGlassOn"] = glassItems ? 1u : 0u;
     // THE STARS, at display resolution (Stars.slang): the catalogue, the
     // trace's clear sight, the day clock that turns them and the wall clock
     // they shimmer on

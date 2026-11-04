@@ -2000,6 +2000,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // of the stage is a shot of the thing the key opens rather than of a
     // second arrangement that could drift from it.
     if (opt_.stageAtStart) {
+        world_.stageCaveSlots = deck1cm();   // (1cm.bat: the tree's blocks are in the cave slots -- see publishDeck1cm)
         world_.setStage(true);
         standOnDeck();
         stageSubject();
@@ -3204,6 +3205,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     }
 
     v2::loadMark("onLoad done (held items, room, level, ...)");
+    deck1cmBooted_ = true;   // (the 1 cm deck's tree comes in on the first frame -- see deck1cmBooted_)
     printHelp();
     lastTime_ = std::chrono::steady_clock::now();
 }

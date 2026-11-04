@@ -1227,6 +1227,8 @@ struct Options {
     bool hurtDim = false;
     // Open straight into the asset editor -- what U does, without the key.
     bool stageAtStart = false;
+    // ...with the 1 cm trees on it (--deck-1cm <dir>, 1cm.bat): tools/tree1cm.py's laser-scanned trees, not the world's
+    std::string deck1cm;
     // ...and straight into the building level, which is what O does. Same
     // reason --stage exists: a shot of the level has to be a shot of the place
     // the key opens, not of a second arrangement that can drift from it -- and

@@ -147,6 +147,33 @@
     float deckLeanX_ = 0.0f, deckLeanZ_ = 0.0f;   // the deck tree's lean in the wind, metres a metre (TreeStream::deckLean)
     std::vector<float> deckPieceX_, deckPieceZ_;  // ...its crown pieces' flutter, metres (DeckTree::kit, kDeckKitSlot0..)
     void releaseDeckGrown();                      // the deck-grown tree (deckGrown_) let go, its kit with it
+    // -- THE 1 CM TREES (1cm.bat, --deck-1cm <dir>; user 2026-11-03: "the voxels in this program are 1cm, not 10cm ...
+    //    get the public data and revoxelize it from there ... get me a handful of different trees"): real trees from
+    //    laser scans (tools/tree1cm.py), each in blocks of up to 256 cells a side (<dir>/<tree>/tree.txt), meshed as
+    //    every flyer is and drawn a tenth that size, as the 1 cm body is -- one tree loaded at a time, its blocks in the
+    //    cave slots (the 1 cm deck's world has no ground, so no caves). , and . step through them as through the trees.
+    struct Deck1cmTree {
+        struct Block {
+            std::string file;
+            int ox = 0, oy = 0, oz = 0;   // its corner, cells from the trunk's foot (.vox axes: z up)
+            int model = -1;
+        };
+        std::string dir, name, label;   // its folder, its scan's name (PSYLA1), what it is (Scots pine)
+        float hM = 0.0f;
+        long cells = 0;
+        std::vector<Block> blocks;
+    };
+    std::vector<Deck1cmTree> deck1cm_;
+    int deck1cmAt_ = 0;       // which one is on the deck
+    int deck1cmLoaded_ = -1;  // whose blocks are in, -1 none
+    int deck1cmShown_ = 0;    // cave slots it holds
+    // ...not before the load is done (onLoad's end): a tree added during it took the shared palette's last entries from
+    // the held items (the apple, the orange and the pencil each lost a colour); added after, its colours go into its own
+    // models' tables (assignModelTables) and the palette is left alone
+    bool deck1cmBooted_ = false;
+    bool deck1cm() const { return !opt_.deck1cm.empty(); }
+    void loadDeck1cmList();   // <dir>'s trees (once), pines first
+    void publishDeck1cm();    // the current tree's blocks in (loading them if it changed), every staged frame
     float stageHoldY_ = std::numeric_limits<float>::quiet_NaN();   // the deck's walker's floor when flight ended under it (clampToStage)
     void publishDeckTree();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);

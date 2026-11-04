@@ -42,6 +42,9 @@ Texture2D<float4> gBloom;
 // through Ray Reconstruction's history, and one at a fixed brightness reads as
 // light at noon and at midnight alike.
 Texture2D<float4> gHolo;
+// THE E MENU'S GLASS ITEMS (user 2026-11-03: "the white squares ... a little fuzzy"): traced at DISPLAY resolution by
+// the camera pass (Trace.cs.slang, gItemGlass) -- read here pixel for pixel, laid over after the hologram
+Texture2D<float4> gItemGlass;
 
 // THE STARS, drawn here at DISPLAY resolution -- see Stars.slang. gStarVis is
 // the trace's word, at render resolution, for how much clear sky each pixel
@@ -166,6 +169,9 @@ cbuffer gTonemapCB
     // frame. xy scales a [0,1] uv into it; zw is the last texel centre a
     // bilinear tap may reach, so nothing past the subrect bleeds in.
     float4 gRenderUv;
+    // the E menu's glass items (gItemGlass): its size, and whether it was traced this frame
+    uint2 gItemGlassDim;
+    uint gItemGlassOn;
 };
 
 float2 renderUv(float2 uv)
@@ -1162,6 +1168,12 @@ void main(uint3 tid: SV_DispatchThreadID)
     {
         const float4 hg = gHolo.SampleLevel(gFlareSamp, renderUv((float2(at) + 0.5f) / float2(gDim)), 0.0f);
         c = c * (1.0f - hg.a) + hg.rgb;   // premultiplied, so a filtered edge fades instead of darkening
+    }
+    if (gItemGlassOn != 0u)
+    {
+        const int2 gp = min(int2((float2(at) + 0.5f) / float2(gDim) * float2(gItemGlassDim)), int2(gItemGlassDim) - 1);
+        const float4 ig = gItemGlass.Load(int3(gp, 0));
+        c = c * (1.0f - ig.a) + ig.rgb;   // premultiplied
     }
     // THE WORDS (stack counts, ammo, the sound sliders' numbers, cinema names) --
     // see gTextCB. ...MADE OF THE CROSSHAIR'S STUFF (user 2026-10-25: "make the text in the ui follow the same
