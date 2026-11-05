@@ -592,8 +592,9 @@ int main(int argc, char **argv) {
     // needed.
 #ifdef _WIN32
     DisableProcessWindowsGhosting();
-    // (Linux: no splash process yet -- splash.h is Win32 GDI. Falcor's window is shown as it is made instead of
-    //  starting hidden behind a splash that is not there.)
+#endif
+    // (Linux: the splash is platform/splash.h's X11 window -- the same hand-over, the game's window hidden until its
+    //  first frame shows it; app_frame's first-frame code does the showing on both systems)
     if (!c.headless && c.windowDesc.mode != Falcor::Window::WindowMode::Minimized) {
         v2::Splash::get().start(v2::asset("engine/assets/loading"), o.loadingWindow, o.r.width, o.r.height);
         // -- AND THE GAME'S WINDOW STAYS HIDDEN UNTIL IT HAS A FRAME (user
@@ -606,7 +607,6 @@ int main(int argc, char **argv) {
         //    loading screen is the only window there is while the game loads.
         _putenv_s("FALCOR_WINDOW_START_HIDDEN", "1");
     }
-#endif
     try {
         // ON THE HEAP, NOT THE STACK. The app holds the World by value, and
         // the World holds its debris table inline -- at 2048 slots that pushed

@@ -59,7 +59,8 @@ if [ ! -f "$OUT/CMakeCache.txt" ]; then
     -DFALCOR_LOCAL_SLANG_DIR="$HERE/external/slang" \
     -DFALCOR_LOCAL_SLANG_BUILD_DIR:STRING=. \
     -DV2_D3D12_PREVIEW=OFF -DV2_LIVE=OFF \
-    -DV2_DLSS_DIR="$HERE/external/dlss"
+    -DV2_DLSS_DIR="$HERE/external/dlss" \
+    -DV2_SHARC_DIR="$HERE/external/sharc"
 fi
 "$CMAKE" --build "$OUT" --config Release --target v1 -j "${JOBS:-20}"
 echo "v1: built $OUT/bin/Release/v1"

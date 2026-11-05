@@ -319,6 +319,10 @@ else()
     # ...and GLFW's header for platform/glfwwin.h: the window's cursor and placement. GLFW itself is inside
     # libFalcor.so, every glfw* function exported -- nothing more to link.
     target_include_directories(v1 PRIVATE ${CMAKE_SOURCE_DIR}/external/glfw/include)
+    # ...and Xlib for the loading screen (platform/splash.h's Linux half -- its own window, its own thread)
+    find_package(X11 REQUIRED)
+    target_link_libraries(v1 PRIVATE X11::X11)
+    target_sources(v1 PRIVATE src/platform/splash_linux.cpp)
 endif()
 
 target_include_directories(v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -590,7 +594,13 @@ endif()
 # up. Copied on every build for the same reason the probe shaders are: a stale
 # header that disagrees with the host's struct sizes is a silent wrong answer.
 # ---------------------------------------------------------------------------
-set(V2_SHARC_DIR "C:/Users/mrwbh/RTXGI/Libraries/Sharc" CACHE PATH "SHaRC (RTXGI 2.x) checkout")
+# (LINUX, 2026-11-04: the same headers, copied to external/sharc from the Windows checkout's RTXGI/Libraries/Sharc --
+#  header-only shader code, nothing to build)
+if(WIN32)
+    set(V2_SHARC_DIR "C:/Users/mrwbh/RTXGI/Libraries/Sharc" CACHE PATH "SHaRC (RTXGI 2.x) checkout")
+else()
+    set(V2_SHARC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/sharc" CACHE PATH "SHaRC (RTXGI 2.x) checkout")
+endif()
 if(EXISTS "${V2_SHARC_DIR}/include/SharcCommon.h")
     message(STATUS "v1: SHaRC headers from ${V2_SHARC_DIR}")
     target_compile_definitions(v1 PRIVATE V2_HAS_SHARC=1)

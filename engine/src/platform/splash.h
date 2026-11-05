@@ -43,12 +43,28 @@
 
 #include <algorithm>
 #ifndef _WIN32
-// LINUX (the native port, 2026-11-04): no pre-window loading screen yet -- this one is Win32 + GDI+ from top to
-// bottom (its own window, its own message loop, PlaySound). Same interface, never up: active() is false, so every
-// path that hands over from the splash to the game (app_frame's first-frame show) is skipped, and main() does not
-// start the game's window hidden behind it. A Linux one would be a GLFW window of its own -- a feature, not a port.
+// ---------------------------------------------------------------------------
+// LINUX (the native port, 2026-11-04): the loading screen as its own X11 window on its own thread -- the Windows
+// one's job, the Windows one's interface. It shows engine/assets/loading's bg_01.jpg filling the window, title.png
+// over it, and the bar along the bottom with the current word under it; it is up a few milliseconds after start()
+// and goes when the game's first frame is (app_frame calls finish(); main.cpp starts the game's window hidden
+// behind it, FALCOR_WINDOW_START_HIDDEN, exactly as on Windows).
+// What it does not do yet: the background VIDEO (bg_video.mp4 wants the ffmpeg reader -- mfvideo.h's Linux side),
+// the tick sound, and remembering where the player dragged it (userPlace answers "nowhere", so the game opens on its
+// own saved frame). Images go through Falcor's Bitmap (FreeImage) -- nothing new to link but X11.
+// ---------------------------------------------------------------------------
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <vector>
+
 #include "platform/wincompat.h"
+
 namespace v2 {
 class Splash {
   public:
@@ -56,20 +72,53 @@ class Splash {
         static Splash s;
         return s;
     }
-    void start(const std::string &, bool = false, int = 1920, int = 1080) {}
-    void startPre(const std::string &, int, int) {}
+    void start(const std::string &dir, bool windowed = false, int W = 1920, int H = 1080) {
+        if (th_.joinable()) return;
+        dir_ = dir, windowed_ = windowed, reqW_ = W, reqH_ = H;
+        done_ = false, closeNow_ = false;
+        t0_ = std::chrono::steady_clock::now();
+        th_ = std::thread([this] { run(); });
+    }
+    void startPre(const std::string &dir, int W, int H) { start(dir, true, W, H); }
     void wait() {}
-    void setProgress(float) {}
-    void setWord(const std::string &) {}
-    bool up() const { return false; }
-    void close() {}
-    void finish() {}
-    bool active() const { return false; }
+    void setProgress(float f) { extProgress_ = f; }
+    void setWord(const std::string &w) {
+        std::lock_guard<std::mutex> lk(wordMu_);
+        word_ = w;
+    }
+    bool up() const { return up_; }
+    void close() { closeNow_ = true; }
+    void finish() { done_ = true; }
+    bool active() const { return th_.joinable() && !done_; }
     struct UserPlace {
         bool moved = false, maxed = false, minimized = false;
         RECT frame = {};
     };
     UserPlace userPlace() const { return {}; }
+    ~Splash() {
+        done_ = true;
+        if (th_.joinable()) th_.join();
+    }
+
+  private:
+    struct Rgba {
+        int w = 0, h = 0;
+        std::vector<uint8_t> px;   // RGBA8, top-down
+    };
+    static Rgba load(const std::string &path);
+    static void sample(const Rgba &img, float u, float v, float o[4]);
+    void compose(std::vector<uint32_t> &out, int W, int H);
+    void run();   // the window's thread -- platform/splash_linux.cpp (X11 stays out of this header: every unit includes it)
+
+    std::thread th_;
+    std::string dir_;
+    bool windowed_ = false;
+    int reqW_ = 1920, reqH_ = 1080;
+    std::atomic<bool> done_{false}, closeNow_{false}, up_{false};
+    std::atomic<float> extProgress_{0.0f};
+    std::mutex wordMu_;
+    std::string word_;
+    std::chrono::steady_clock::time_point t0_;
 };
 }  // namespace v2
 #else
