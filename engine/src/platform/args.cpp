@@ -1091,6 +1091,15 @@ const Flag kFlags[] = {
         }
         return Took;
     }},
+    // THE HEADLESS FEED -- see Options::headlessStream (and platform/streamer.h, Config::feed)
+    {{"--headless-stream"}, V2_FLAG {
+        if (i + 1 < argc) o->headlessStream = argv[++i];
+        return Took;
+    }},
+    {{"--stream-fps"}, V2_FLAG { argInt(argc, argv, i, &o->streamFps); return Took; }},
+    {{"--stream-width"}, V2_FLAG { argInt(argc, argv, i, &o->streamWidth); return Took; }},
+    {{"--stream-kbps"}, V2_FLAG { argInt(argc, argv, i, &o->streamKbps); return Took; }},
+    {{"--stream-seconds"}, V2_FLAG { argFloat(argc, argv, i, &o->streamSeconds); return Took; }},
     {{"--fps-cap"}, V2_FLAG {   // frames SHOWN a second, 0 = off -- see Options::fpsCap
         if (i + 1 < argc) o->fpsCap = std::max(0, std::atoi(argv[++i]));
         return Took;

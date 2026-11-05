@@ -264,6 +264,17 @@ that inside the swapchain. The pacing is the display's FIFO queue (vsync on whil
 submits from one thread and Vulkan forbids sharing a queue, so the guide's asynchronous present thread is not
 available.
 
+## 22. The present hook runs headless too -- `Core/SampleApp.cpp` (`renderFrame`)
+
+`onBeforePresent` (patch 21) was called only with a swapchain that is not occluded. It is now also called when there
+is no swapchain at all (`config.headless`): `if (!mpSwapchain || !mpSwapchain->isOccluded())`. A windowed run is
+unchanged.
+
+Why (native Linux port, 2026-11-04, user: "implement a headless output path wired to the video encoder"): a rented
+GPU (vast.ai) has no display, so `--headless-stream` runs Falcor headless, and the finished frame -- with DLSS frame
+generation's in-between frames before it -- has to reach the encoder (`platform/streamer.h`, `Config::feed`) from the
+same place a windowed run presents. The game's override returns at once for a headless run without a feed (the tests).
+
 ### Rebuilding the fork on Linux (2026-11-04)
 
 The fork came from the Windows checkout, so also:

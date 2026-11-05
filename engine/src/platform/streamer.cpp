@@ -177,6 +177,13 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
     int w = srcW, h = srcH;
     mode_ = Mode::Engine;
     fps_ = kFps;
+    kbps_ = kVideoKbps;
+    feed_ = cfg_.feed;
+    if (feed_) {   // (the headless feed: its own rate, size and bits -- see Config::feed)
+        want = "engine";
+        fps_ = cfg_.fps > 0 ? cfg_.fps : 60;
+        kbps_ = cfg_.kbps > 0 ? cfg_.kbps : 12000;
+    }
 #ifdef _WIN32
     if (cfg_.hwnd && want == "window") mode_ = Mode::Window;
     if (cfg_.hwnd && want == "screen") mode_ = Mode::Screen, fps_ = kScreenFps;
@@ -193,7 +200,7 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
     // the stream became 1280x1346 -- twice the pixels on the same bits, so blurrier). Whatever the window's shape (its
     // aspect is kept: "whatever the game is, make that the same aspect ratio for the stream"), at most kMaxWidth wide
     // and at most kMaxWidth x (9/16 kMaxWidth) pixels in all.
-    const int maxW = screen() ? kScreenMaxWidth : kMaxWidth;   // (twice the frames: half the picture)
+    const int maxW = feed_ ? (cfg_.maxW > 0 ? cfg_.maxW : 1920) : screen() ? kScreenMaxWidth : kMaxWidth;   // (twice the frames: half the picture)
     if (w > maxW) h = int(std::lround(double(h) * double(maxW) / double(w))), w = maxW;
     const double budget = double(maxW) * double(maxW) * 9.0 / 16.0;
     if (double(w) * double(h) > budget) {
@@ -248,7 +255,7 @@ bool Streamer::launch(double now) {
     }
 #endif
     ++launches_;
-    const bool sound = audio_ && audio_->channels() >= 1 && audio_->channels() <= 8;
+    const bool sound = (!feed_ || cfg_.sound) && audio_ && audio_->channels() >= 1 && audio_->channels() <= 8;
 #ifndef _WIN32
     // LINUX: ffmpeg reads the picture from its stdin and the sound from fd 3 -- the inputs are named so below
     const char *nameV = "pipe:0", *nameA = "pipe:3";
@@ -287,7 +294,20 @@ bool Streamer::launch(double now) {
     //    still hands it to viewers by WebRTC. https:// is WHIP (UDP) as at first, with its 8 MB send buffer ("UDP
     //    send blocked, please increase the buffer via -ts_buffer_size": a keyframe's burst at 6 Mbps). --
     std::string out;
-    if (cfg_.url.rfind("rtsp", 0) == 0) {
+    const auto scheme = [this](const char *p) { return cfg_.url.rfind(p, 0) == 0; };
+    // THE FEED'S OTHER MOUTHS (--headless-stream): rtmp:// (FLV), srt:// and udp:// (MPEG-TS), an rtsp:// with no key,
+    // or a FILE -- its container from the extension; an .mp4 fragmented, so a run ended by a kill is still a playable file
+    const bool fileOut = feed_ && cfg_.url.find("://") == std::string::npos;
+    if (fileOut) {
+        const bool mp4 = cfg_.url.size() > 4 && cfg_.url.compare(cfg_.url.size() - 4, 4, ".mp4") == 0;
+        out = std::string("-y ") + (mp4 ? "-movflags +frag_keyframe+empty_moov " : "") + "\"" + cfg_.url + "\"";
+    } else if (feed_ && scheme("rtmp")) {
+        out = "-f flv \"" + cfg_.url + "\"";
+    } else if (feed_ && (scheme("srt") || scheme("udp"))) {
+        out = "-f mpegts \"" + cfg_.url + "\"";
+    } else if (scheme("rtsp") && cfg_.token.empty()) {
+        out = "-f rtsp -rtsp_transport tcp \"" + cfg_.url + "\"";
+    } else if (cfg_.url.rfind("rtsp", 0) == 0) {
         const size_t colon = cfg_.token.find(':');
         const std::string user = cfg_.token.substr(0, colon);
         const std::string pass = colon == std::string::npos ? std::string() : cfg_.token.substr(colon + 1);
@@ -325,7 +345,7 @@ bool Streamer::launch(double now) {
                   cfg_.ffmpeg.c_str(), vin,
                   sound ? "-thread_queue_size 256 -f s16le -ac 2 -ar " : "", sound ? std::to_string(rate).c_str() : "",
                   sound ? (std::string(" -i \"") + nameA + "\" ").c_str() : "",
-                  sound ? "-map 1:a " : "", vf, kVideoKbps, kVideoKbps, kVideoKbps / 2, fps_,   // (half a second's VBV: smaller keyframe bursts)
+                  sound ? "-map 1:a " : "", vf, kbps_, kbps_, kbps_ / 2, fps_,   // (half a second's VBV: smaller keyframe bursts)
                   // AAC, NOT OPUS (user 2026-11-02: "the iphone doesnt work" -- the phone fetched the stream every few
                   // seconds and never played: iOS's own HLS player wants AAC sound; Opus was for WebRTC viewers, who are
                   // now only the fallback -- every HLS player, iPhone included, plays H.264 + AAC)
@@ -435,7 +455,8 @@ bool Streamer::launch(double now) {
     liveSince_ = now;
     why_ = "connecting to " + cfg_.url;
     std::printf("v2: streaming %dx%d@%d (%s) to %s (ffmpeg pid %lu)\n", outW_, outH_, fps_,
-                screen() ? "the screen" : window() ? "the window" : "the engine", cfg_.url.c_str(), childPid);
+                feed_ ? "the headless feed, every frame" : screen() ? "the screen" : window() ? "the window" : "the engine",
+                cfg_.url.c_str(), childPid);
     std::fflush(stdout);
     return true;
 }
@@ -512,6 +533,47 @@ void Streamer::stop() {
     std::fflush(stdout);
 }
 
+void Streamer::finish(double timeoutS) {
+#ifndef _WIN32
+    if (state_ == State::Off) return;
+    if (feed_ && fdV_ >= 0 && pid_ > 0) {
+        // the ring empties: the GPU's copies land, the writer takes each down the pipe
+        for (int i = 0; i < 20000; ++i) {
+            harvest();
+            bool idle = tail_ == head_;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                idle = idle && queue_.empty();
+            }
+            for (Slot &sl : ring_) idle = idle && !sl.withPipe.load(std::memory_order_acquire);
+            if (idle || videoDone_.load()) break;
+            Slot &t = ring_[tail_ % kRing];
+            if (tail_ < head_ && t.inFlight) fence_->wait(t.fenceValue);
+            else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        // end-of-file: the writer stops, its pipe closes, and ffmpeg ends the output its own way
+        quit_ = true;
+        cv_.notify_all();
+        if (videoT_.joinable()) videoT_.join();
+        if (audioT_.joinable()) audioT_.join();
+        if (fdV_ >= 0) ::close(fdV_), fdV_ = -1;
+        if (fdA_ >= 0) ::close(fdA_), fdA_ = -1;
+        int st = 0;
+        for (int i = 0; i < int(timeoutS * 100.0) && pid_ > 0; ++i) {
+            if (waitpid(pid_, &st, WNOHANG) == pid_) {
+                std::printf("v2: the feed's ffmpeg finished (exit %d) after %lld frames\n", WIFEXITED(st) ? WEXITSTATUS(st) : -1,
+                            (long long)framesOut_.load());
+                std::fflush(stdout);
+                pid_ = -1;
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    }
+#endif
+    stop();
+}
+
 void Streamer::harvest() {
     if (!fence_) return;
     const uint64_t reached = fence_->getCurrentValue();
@@ -532,7 +594,7 @@ void Streamer::harvest() {
 void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &src, int srcW, int srcH, double now) {
     if (state_ == State::Off) return;
     // the window changed size: the stream's picture follows (a new ffmpeg at the new size)
-    if (srcW > 0 && srcH > 0 && (srcW != srcW_ || srcH != srcH_)) {
+    if (!feed_ && srcW > 0 && srcH > 0 && (srcW != srcW_ || srcH != srcH_)) {   // (the feed's size is its own: push())
         const Config c = cfg_;
         stop();
         start(c, srcW, srcH, now);
@@ -619,6 +681,10 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         std::printf("v2: LIVE\n");
         std::fflush(stdout);
     }
+    if (feed_) {   // (the feed's frames come through push(), every one -- not on this slot clock; finished ones go out)
+        harvest();
+        return;
+    }
     if (!src || srcW <= 0 || srcH <= 0) return;
 
     // -- THE CAPTURE: Recorder::tick's, rule for rule --
@@ -644,6 +710,33 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
     s.inFlight = true;
     firstFrame_ = false;
     nextSlot_ = slot + 1;
+}
+
+// THE FEED: this frame into the ring, after the one before it -- WAITING for its slot (the GPU's copy, then the writer's
+// copy out of it) instead of skipping it, so a slow encoder or network slows the game down rather than the video
+// losing frames; the frame count is the video's clock (fps_ a second), so a hitch is a slower-moving moment, never a jump
+bool Streamer::push(Falcor::RenderContext *ctx, const Falcor::Texture *src, bool srgbBytes) {
+    if (!feed_ || !src || !nv12_ || !fence_ || (state_ != State::Starting && state_ != State::Live)) return false;
+    harvest();
+    Slot &s = ring_[head_ % kRing];
+    for (int spins = 0; s.inFlight || s.withPipe.load(std::memory_order_acquire); ++spins) {
+        if (s.inFlight) {
+            fence_->wait(s.fenceValue);
+        } else {
+            if (videoDone_.load() || spins > 20000) return false;   // (the writer is gone, or 4 s stuck on one slot)
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+        }
+        harvest();
+    }
+    ++head_;
+    conv_->run(ctx, Falcor::ref<Falcor::Texture>(const_cast<Falcor::Texture *>(src)), int(src->getWidth()),
+               int(src->getHeight()), nv12_, outW_, outH_, srgbBytes);
+    ctx->copyResource(s.buf.get(), nv12_.get());
+    ctx->submit(false);
+    s.fenceValue = ctx->signal(fence_.get());
+    s.hold = 0;
+    s.inFlight = true;
+    return true;
 }
 
 // THE PICTURE THREAD: each harvested frame down the pipe -- after the held copies of the one before it, so the stream

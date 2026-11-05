@@ -403,6 +403,15 @@ struct Options {
     // "remove the fps cap from the settings and remove the cap by default");
     // --fps-cap N at launch is the one way to set it, and it is not saved.
     int fpsCap = 0;
+    // THE HEADLESS FEED (--headless-stream <url|file>, the native port, 2026-11-04: "implement a headless output path
+    // wired to the video encoder" -- for a rented GPU with no display, e.g. vast.ai): no window, no display needed; every
+    // frame -- frame generation's included -- into the encoder (platform/streamer.h, Config::feed) and out to <url|file>.
+    // The world's layers are on (the dev build's defaults are the wiped world's), and the frame cap is the stream's rate.
+    std::string headlessStream;
+    int streamFps = 0;          // frames of video a second; 0 = 60 x what frame generation multiplies
+    int streamWidth = 1920;     // the video at most this wide (the frame's aspect kept)
+    int streamKbps = 0;         // 0 = 12000 per 60 frames a second
+    float streamSeconds = 0.0f; // > 0: quit after this much video (a test, a fixed-length render)
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
     // ...or picked on [Y] (user 2026-10-20): saved as "frame_gen" from then on, as the DLSS mode is -- until then the

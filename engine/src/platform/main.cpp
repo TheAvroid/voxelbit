@@ -410,6 +410,19 @@ int main(int argc, char **argv) {
         o.showMushrooms = true;
         o.swayOn = true;
     }
+    // THE HEADLESS FEED (Options::headlessStream): the world whole (the dev build's defaults are the wiped world's), the
+    // player's settings file left as it was, and the frame cap the stream's own rate -- frames SHOWN a second, so with
+    // frame generation the engine renders 1/multiplier of them and DLSS-G makes the rest (render/dlssg_linux.h pace)
+    if (!o.headlessStream.empty()) {
+        o.settingsSkipped = true;
+        o.showTrees = o.showShrubs = o.showBoulders = o.showFlowers = o.showGrass = o.showWater = o.lifeOn = true;
+        o.showMushrooms = true;
+        o.swayOn = true;
+        // (the rate, the bits and the cap are settled at the feed's first frame, once the card has said how many frames
+        //  it can generate -- ForestApp::headlessFeed; --stream-fps / --fps-cap given here win)
+        std::printf("v2: headless feed -> %s, no window%s\n", o.headlessStream.c_str(),
+                    o.streamSeconds > 0.0f ? (", for " + std::to_string(int(o.streamSeconds)) + " s of video").c_str() : "");
+    }
     std::printf("v2: %s%s\n", o.fullscreen ? "fullscreen" : "windowed",
                 o.fullscreenGiven ? "" : o.fullscreen ? " (installed game)" : " (dev build)");
 
@@ -565,7 +578,7 @@ int main(int argc, char **argv) {
                  o.hopTest > 0 || o.locateTest ||
                  o.clipTest || o.wheatTest || o.hoeTest || o.foodTest || o.floatAudit || o.floatSweep || o.ripTest || o.chipHoldTest || o.glideTest || o.poleTest || o.levelResetTest ||
                  o.shaftTest || o.killTest || o.soilTest || o.duckTest || o.lbugTest ||
-                 o.recTest;
+                 o.recTest || !o.headlessStream.empty();   // (the headless feed: no window, no display -- Options::headlessStream)
 
     // Every device failure in this engine arrives as an exception carrying the
     // call that failed and the driver's own description of why. Catching it

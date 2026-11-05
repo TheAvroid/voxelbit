@@ -45,6 +45,8 @@
 #include <nvsdk_ngx_vk.h>
 
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -84,7 +86,11 @@ class Streamline {
     float latencyMs() const { return -1.0f; }
     bool reflexLowLatency() const { return false; }
     void setReflexLowLatency(bool) {}
-    void setFrameLimitUs(uint32_t) {}
+    // THE FRAME CAP, ON LINUX (2026-11-04): it was empty -- "frames SHOWN a second" (Options::fpsCap, Reflex's meaning on
+    // Windows) did nothing here, so --background's 60 and the headless feed's pace were never applied. Now the frame
+    // start (markSimulationStart) sleeps to a deadline: one shown frame's period times the frames this one is shown as
+    // (the real one plus what frame generation presented last frame), so the cap counts SHOWN frames as Reflex does.
+    void setFrameLimitUs(uint32_t us) { limitUs_ = us; }
     const std::string &status() const { return status_; }
     const std::string &featureReport() const {
         connect();
@@ -101,7 +107,7 @@ class Streamline {
     }
     FrameGen frameGeneration() const { return fg_; }
     void newFrame() {}
-    void markSimulationStart() {}
+    void markSimulationStart() { pace(); }
     void markSimulationEnd() {}
     void markRenderSubmitStart() {}
     void markRenderSubmitEnd() {}
@@ -215,6 +221,19 @@ class Streamline {
     }
 
   private:
+    void pace() {
+        using Clock = std::chrono::steady_clock;
+        if (!limitUs_) {
+            next_ = Clock::time_point{};
+            return;
+        }
+        const auto period = std::chrono::microseconds(uint64_t(limitUs_) * uint64_t(std::max(1, presented_)));
+        const auto now = Clock::now();
+        // (the first frame, or a hitch longer than a few periods: start the count again from now, no catch-up burst)
+        if (next_ == Clock::time_point{} || now - next_ > 4 * period) next_ = now;
+        if (next_ > now) std::this_thread::sleep_until(next_);
+        next_ += period;
+    }
     void generate(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor,
                   const std::function<bool(const Falcor::Texture *)> &present) {
         const int extra = std::clamp(frameGenExtraFrames(fg_), 1, std::max(1, maxGen_));
@@ -391,6 +410,8 @@ class Streamline {
          failed_ = false, announced_ = false;
     M prevV_{}, prevP_{}, invPrevV_{}, invPrevP_{};
     int presented_ = 1;
+    uint32_t limitUs_ = 0;
+    std::chrono::steady_clock::time_point next_{};
     std::string lastError_;
 };
 

@@ -640,4 +640,68 @@ void ForestApp::steerRounds() {
     }
 }
 
+#ifndef _WIN32
+void ForestApp::headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor) {
+    if (!finalColor) return;
+    const double now = nowSeconds();
+    if (!feedStarted_) {
+        feedStarted_ = true;
+        streamTried_ = true;   // (the in-game "go live" never starts beside it)
+        // THE RATE, NOW THAT THE CARD HAS SAID (opt_.frameGen is already brought down to its most -- app_frame's
+        // "NEVER MORE THAN THE CARD CAN"): 60 real frames' worth of time a second, times what generation multiplies
+        const int extra = (opt_.frameGen != FrameGen::Off && sl_.hasFrameGeneration()) ? frameGenExtraFrames(opt_.frameGen) : 0;
+        if (opt_.streamFps <= 0) opt_.streamFps = 60 * (1 + extra);
+        if (opt_.streamKbps <= 0) opt_.streamKbps = 12000 * std::max(1, opt_.streamFps / 60);
+        if (opt_.fpsCap == 0) opt_.fpsCap = opt_.streamFps;   // (SHOWN frames: the engine renders 1/(1+extra) of them)
+        sl_.setFrameLimitUs(uint32_t(1.0e6 / double(opt_.fpsCap)));
+        vb::Streamer::Config sc;
+        const char *ff = std::getenv("V2_FFMPEG");
+        sc.ffmpeg = ff && *ff ? ff : "ffmpeg";   // (sh finds it on the PATH)
+        sc.url = opt_.headlessStream;
+        sc.logPath = vb::Streamer::homeFile("stream-headless.log");
+        sc.feed = true;
+        sc.fps = opt_.streamFps, sc.maxW = opt_.streamWidth, sc.kbps = opt_.streamKbps;
+        sc.sound = std::getenv("V2_FEED_SOUND") != nullptr;
+        if (!streamer_.start(sc, int(finalColor->getWidth()), int(finalColor->getHeight()), now)) {
+            std::printf("v2: headless feed could not start -- %s\n", streamer_.why().c_str());
+            std::fflush(stdout);
+            shutdown(1);
+            return;
+        }
+        std::printf("v2: headless feed: %dx%d at %d fps (frame generation %s: %d shown for each rendered), %d kbps -> %s\n",
+                    streamer_.width(), streamer_.height(), opt_.streamFps, frameGenName(extra ? opt_.frameGen : FrameGen::Off),
+                    1 + extra, opt_.streamKbps, opt_.headlessStream.c_str());
+        std::fflush(stdout);
+        feedT0_ = now, feedNextReport_ = now + 5.0;
+    }
+    streamer_.tick(ctx, nullptr, 0, 0, now);   // (ffmpeg watched, and started again after a drop)
+#if V2_HAS_DLSS
+    sl_.presentGenerated(
+        ctx, finalColor,
+        [this, ctx](const Falcor::Texture *t) {
+            const bool ok = streamer_.push(ctx, t, /*srgbBytes*/ true);   // (the interpolated frame: see Streamer::push)
+            feedPushed_ += ok ? 1 : 0;
+            return ok;
+        },
+        [](bool) {}, [] { return false; }, /*visible*/ true);   // (no swapchain: no vsync to switch)
+#endif
+    if (streamer_.push(ctx, finalColor.get(), /*srgbBytes*/ false)) ++feedPushed_;
+    if (now >= feedNextReport_) {
+        feedNextReport_ = now + 5.0;
+        const double t = now - feedT0_;
+        std::printf("feed: %.0f s, %lld frames in, %lld out (%.1f a second; the video's rate is %d) -- %s\n", t,
+                    (long long)feedPushed_, (long long)streamer_.framesOut(), t > 0.0 ? double(streamer_.framesOut()) / t : 0.0,
+                    opt_.streamFps, streamer_.live() ? "live" : streamer_.why().c_str());
+        std::fflush(stdout);
+    }
+    if (opt_.streamSeconds > 0.0f && feedPushed_ >= int64_t(double(opt_.streamSeconds) * double(opt_.streamFps))) {
+        streamer_.finish();
+        std::printf("v2: headless feed done -- %lld frames, %.1f s of video\n", (long long)feedPushed_,
+                    double(feedPushed_) / double(opt_.streamFps));
+        std::fflush(stdout);
+        shutdown(0);
+    }
+}
+#endif
+
 }  // namespace v2

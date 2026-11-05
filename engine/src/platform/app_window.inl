@@ -887,11 +887,19 @@
 
     float fps_ = 0.0f;
     Streamline sl_;
-#if V2_HAS_DLSS && !defined(_WIN32)
+#ifndef _WIN32
     // LINUX FRAME GENERATION'S PRESENT (2026-11-04): Falcor calls this with the finished frame, UI and all, just before
     // it presents it (fork patch 21); render/dlssg_linux.h makes and presents the in-between frames here, pacing them
     // by vsync. On Windows Streamline does this inside the swapchain and nothing overrides it.
+    // ...AND HEADLESS (fork patch 22: called with no swapchain too): the headless feed's frames go to the encoder
+    // (headlessFeed); a headless run without one (the tests) has nothing to present.
     void onBeforePresent(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor) override {
+        if (!opt_.headlessStream.empty()) {
+            headlessFeed(ctx, finalColor);
+            return;
+        }
+        if (!getWindow()) return;
+#if V2_HAS_DLSS
         sl_.presentGenerated(
             ctx, finalColor, [this, ctx](const Falcor::Texture *t) { return presentExtra(ctx, t); },
             [this](bool on) { setSwapchainVsync(on); }, [this] { return swapchainVsync(); },
@@ -902,7 +910,14 @@
                 (!opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty() &&
                  !glfwwin::minimized(glfwwin::of(getWindow())) &&
                  glfwGetWindowAttrib(glfwwin::of(getWindow()), GLFW_VISIBLE) == GLFW_TRUE));
+#endif
     }
+    // THE HEADLESS FEED (Options::headlessStream): this frame -- frame generation's in-between ones first, then the real
+    // one -- into the encoder; started on the first frame, ended after --stream-seconds. Body in app_window.cpp.
+    void headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor);
+    bool feedStarted_ = false;
+    int64_t feedPushed_ = 0;
+    double feedT0_ = 0.0, feedNextReport_ = 0.0;
 #endif
     DynRes dynres_;   // dynamic resolution -- see platform/dynres.h and Options::dynRes
     // THE EXTRA INFO under the frame rate (user 2026-10-07) -- platform/framelows.h.

@@ -75,6 +75,15 @@ class Streamer {
         // -- the engine's frame alone at kFps; "window" -- gfxcapture (above). Empty: V2_STREAM_CAPTURE, else "engine" (2026-11-03).
         // /stream 60 asks for "screen", /stream 30 for "engine"
         std::string capture;
+        // THE HEADLESS FEED (--headless-stream, the native port, 2026-11-04: "implement a headless output path wired to
+        // the video encoder" -- a rented GPU on vast.ai has no display, and DLSS frame generation's frames never reach a
+        // screen there): EVERY frame push()ed goes out, in order -- no slot clock, nothing dropped, nothing held -- at
+        // `fps` (each frame one 1/fps of video), at most `maxW` wide, `kbps`. `url` is any ffmpeg output: rtsp:// (with
+        // `token` as user:pass when there is one), rtmp://, srt://, udp://, https:// (WHIP), or a FILE path (.mkv/.mp4/.ts).
+        // The sound only when `sound` (a server may have no audio device, and a starved audio input stalls ffmpeg).
+        bool feed = false;
+        int fps = 0, maxW = 0, kbps = 0;
+        bool sound = false;
     };
     // THE SCREEN AT 60 (user 2026-11-02: "can you work towards getting to 60 fps again" -> "pursue bullet point 3"):
     // what the monitor shows of the game's window, frame generation's frames and all, sampled 60 times a second on the
@@ -103,6 +112,17 @@ class Streamer {
     bool start(const Config &cfg, int srcW, int srcH, double now);
     // Off, for good (this run). Joins everything; ffmpeg is ended.
     void stop();
+    // THE FEED'S END, CLEANLY: every frame still on the GPU or queued goes down the pipe, then ffmpeg gets end-of-file and
+    // finishes its output (a file's index, a stream's last packets) -- waited for up to `timeoutS`, then stop()'s kill
+    void finish(double timeoutS = 10.0);
+
+    // THE FEED (Config::feed): this frame, next in the video. `srgbBytes`: the texture holds sRGB-encoded bytes in a
+    // linear format (frame generation's interpolated frame -- see render/dlssg_linux.h ensureFeature); the real frame
+    // is an sRGB-format texture, sampled linear. WAITS for a free slot rather than drop a frame (nobody is watching
+    // this process's own screen). False: not live yet / ffmpeg gone (tick() restarts it).
+    bool push(Falcor::RenderContext *ctx, const Falcor::Texture *src, bool srgbBytes);
+    int64_t framesOut() const { return framesOut_.load(std::memory_order_relaxed); }
+    bool feeding() const { return feed_; }
 
     // Every frame: capture when due; watch ffmpeg; restart it after a drop. Never waits on the GPU or the pipe.
     void tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &src, int srcW, int srcH, double now);
@@ -157,6 +177,8 @@ class Streamer {
     int winW_ = 0, winH_ = 0;   // the window's client size, window capture
     Mode mode_ = Mode::Engine;
     int fps_ = kFps;
+    int kbps_ = kVideoKbps;
+    bool feed_ = false;
 
     // the GPU half (Recorder's)
     Falcor::ref<Falcor::Buffer> nv12_;
