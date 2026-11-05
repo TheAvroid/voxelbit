@@ -107,11 +107,26 @@ namespace vb {
 // has nothing to play or to write for it.
 // ---------------------------------------------------------------------------
 #ifndef _WIN32
-// LINUX (the native port, 2026-11-04): not yet -- the take's audio comes through ffmpeg once mfvideo.h's Linux side
-// exists (see there). "No audio track" is a state the editor already handles.
-inline bool decodeTakeAudio(const std::string &, std::vector<int16_t> *out) {
+// LINUX (the native port, 2026-11-04): ffmpeg, as mfvideo.h's reader -- 48 kHz stereo s16 on the file's own clock:
+// aresample's async fill puts every sample at its timestamp (a gap the encoder left stays a gap, as above), first_pts
+// starts the clock at 0. A file with no audio track gives no bytes and says false, as on Windows.
+inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) {
     out->clear();
-    return false;
+    ff::Proc pr;
+    if (!pr.start({ff::tool("V2_FFMPEG", "ffmpeg"), "-hide_banner", "-loglevel", "error", "-i", path, "-vn", "-map",
+                   "0:a:0", "-af", "aresample=async=1:first_pts=0", "-f", "s16le", "-ar", "48000", "-ac", "2", "pipe:1"},
+                  false, false, true))
+        return false;
+    std::vector<int16_t> buf(48000);
+    for (;;) {
+        const ssize_t r = ::read(pr.out, buf.data(), buf.size() * sizeof(int16_t));
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        out->insert(out->end(), buf.begin(), buf.begin() + r / ssize_t(sizeof(int16_t)));
+    }
+    pr.finish();
+    if (out->size() & 1) out->pop_back();
+    return !out->empty();
 }
 #else
 inline bool decodeTakeAudio(const std::string &path, std::vector<int16_t> *out) {

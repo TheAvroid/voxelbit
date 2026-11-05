@@ -6,35 +6,22 @@
 
 #include "platform/screengrab.h"
 
-#ifndef _WIN32
-// LINUX (the native port, 2026-11-04): not yet. This drives ffmpeg through Win32 pipes and processes, and its window
-// mode is Windows Graphics Capture; the Linux side is the same ffmpeg process over POSIX pipes (posix_spawn), fed
-// from the engine pipe -- built together with mfvideo.h's Linux writer, which is the same machinery. Until then the
-// stream says why it is not live, through the reason the HUD already shows.
-#include <cstdlib>
-#include <string>
-namespace vb {
-std::string Streamer::homeFile(const char *name) {
-    if (const char *home = std::getenv("VOXELBIT_HOME"))
-        if (*home) return std::string(home) + "/" + name;
-    return name;
-}
-bool Streamer::loadConfig(Config &, std::string &why) {
-    why = "live streaming is not on Linux yet";
-    return false;
-}
-std::string Streamer::why() const { return state_ == State::Live ? std::string() : why_; }
-bool Streamer::start(const Config &, int, int, double) {
-    why_ = "live streaming is not on Linux yet";
-    return false;
-}
-void Streamer::stop() {}
-void Streamer::tick(Falcor::RenderContext *, const Falcor::ref<Falcor::Texture> &, int, int, double) {}
-}  // namespace vb
-#else
 
+#ifdef _WIN32
 #include <windows.h>
 #include <timeapi.h>
+#else
+// LINUX (the native port, 2026-11-04): the same streamer -- one implementation, the operating system's parts behind
+// #ifdef: plain pipes on ffmpeg's stdin (picture) and fd 3 (sound) for the named pipes, fork + exec through sh for
+// CreateProcess (the command line is already quoted for a shell), PR_SET_PDEATHSIG for the kill-on-close job, and
+// waitpid for WaitForSingleObject. Only the ENGINE capture exists here -- the window (Windows Graphics Capture) and
+// the screen (DXGI duplication) are Windows' -- so a "window"/"screen" ask streams the engine's frame.
+#include <csignal>
+#include <fcntl.h>
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -43,7 +30,9 @@ void Streamer::tick(Falcor::RenderContext *, const Falcor::ref<Falcor::Texture> 
 #include <cstdlib>
 #include <fstream>
 
+#ifdef _WIN32
 #pragma comment(lib, "winmm.lib")
+#endif
 
 namespace vb {
 
@@ -83,6 +72,18 @@ bool logHas(const std::string &path, const char *what) {
 }
 
 // every byte, or false (the pipe is gone: ffmpeg ended)
+#ifndef _WIN32
+bool writeAll(int fd, const void *data, size_t n) {
+    const uint8_t *p = static_cast<const uint8_t *>(data);
+    while (n > 0) {
+        const ssize_t put = ::write(fd, p, n);
+        if (put < 0 && errno == EINTR) continue;
+        if (put <= 0) return false;
+        p += put, n -= size_t(put);
+    }
+    return true;
+}
+#else
 bool writeAll(HANDLE h, const void *data, size_t n) {
     const uint8_t *p = static_cast<const uint8_t *>(data);
     while (n > 0) {
@@ -94,6 +95,7 @@ bool writeAll(HANDLE h, const void *data, size_t n) {
     }
     return true;
 }
+#endif
 }  // namespace
 
 std::string Streamer::homeFile(const char *name) {
@@ -120,6 +122,20 @@ bool Streamer::loadConfig(Config &out, std::string &why) {
     std::string ff;
     if (const char *e = std::getenv("V2_FFMPEG"))
         if (*e) ff = e;
+#ifndef _WIN32
+    if (ff.empty())   // (Linux: the first ffmpeg on PATH)
+        if (const char *path = std::getenv("PATH"))
+            for (std::string dirs = path; !dirs.empty();) {
+                const size_t c = dirs.find(':');
+                const std::string d = dirs.substr(0, c), cand = d + "/ffmpeg";
+                if (!d.empty() && access(cand.c_str(), X_OK) == 0) {
+                    ff = cand;
+                    break;
+                }
+                dirs = c == std::string::npos ? std::string() : dirs.substr(c + 1);
+            }
+    if (ff.empty()) return why = "ffmpeg not found -- install it (apt install ffmpeg) or set V2_FFMPEG", false;
+#else
     if (ff.empty()) {
         char buf[MAX_PATH] = {};
         if (SearchPathA(nullptr, "ffmpeg.exe", nullptr, MAX_PATH, buf, nullptr) > 0) ff = buf;
@@ -130,6 +146,7 @@ bool Streamer::loadConfig(Config &out, std::string &why) {
             if (fileExists(p)) ff = p;
         }
     if (ff.empty()) return why = "ffmpeg not found -- install it (winget install Gyan.FFmpeg) or set V2_FFMPEG", false;
+#endif
 
     out.ffmpeg = ff;
     out.url = url;
@@ -160,6 +177,7 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
     int w = srcW, h = srcH;
     mode_ = Mode::Engine;
     fps_ = kFps;
+#ifdef _WIN32
     if (cfg_.hwnd && want == "window") mode_ = Mode::Window;
     if (cfg_.hwnd && want == "screen") mode_ = Mode::Screen, fps_ = kScreenFps;
     if (mode_ == Mode::Window) {   // (the window's client area is what Windows Graphics Capture hands over)
@@ -167,6 +185,10 @@ bool Streamer::start(const Config &cfg, int srcW, int srcH, double now) {
         if (GetClientRect(reinterpret_cast<HWND>(cfg_.hwnd), &rc) && rc.right > 16 && rc.bottom > 16) w = rc.right, h = rc.bottom;
         winW_ = w, winH_ = h;
     }
+#else
+    if (want == "window" || want == "screen")   // (Linux: the engine's frame -- see the top of this file)
+        std::printf("v2: stream capture \"%s\" is Windows-only -- streaming the engine's frame\n", want.c_str());
+#endif
     // A PIXEL BUDGET, NOT ONLY A WIDTH (user 2026-11-02, the window snapped near-square, 1892x1990: capped by width alone
     // the stream became 1280x1346 -- twice the pixels on the same bits, so blurrier). Whatever the window's shape (its
     // aspect is kept: "whatever the game is, make that the same aspect ratio for the stream"), at most kMaxWidth wide
@@ -216,6 +238,7 @@ bool Streamer::launch(double now) {
     // NOT BEFORE THE WINDOW SHOWS (user 2026-11-02: "its still very laggy" -- the stream started during the load, while
     // the game's window was still hidden behind the loading screen; Windows Graphics Capture refused it and the old
     // fallback then kept the uneven engine frames for the whole session): a hidden or minimised window is waited for
+#ifdef _WIN32
     if (window()) {
         const HWND hw = reinterpret_cast<HWND>(cfg_.hwnd);
         if (!IsWindowVisible(hw) || IsIconic(hw)) {
@@ -223,12 +246,25 @@ bool Streamer::launch(double now) {
             return false;
         }
     }
+#endif
     ++launches_;
+    const bool sound = audio_ && audio_->channels() >= 1 && audio_->channels() <= 8;
+#ifndef _WIN32
+    // LINUX: ffmpeg reads the picture from its stdin and the sound from fd 3 -- the inputs are named so below
+    const char *nameV = "pipe:0", *nameA = "pipe:3";
+    int pv[2] = {-1, -1}, pa[2] = {-1, -1};
+    if (pipe2(pv, O_CLOEXEC) || (sound && pipe2(pa, O_CLOEXEC))) {
+        why_ = "could not make the pipes to ffmpeg";
+        teardown();
+        return false;
+    }
+    fcntl(pv[1], F_SETPIPE_SZ, 4 << 20);
+    if (sound) fcntl(pa[1], F_SETPIPE_SZ, 1 << 20);
+#else
     const DWORD pid = GetCurrentProcessId();
     char nameV[96], nameA[96];
     std::snprintf(nameV, sizeof nameV, "\\\\.\\pipe\\vbstream-v-%lu-%d", (unsigned long)pid, launches_);
     std::snprintf(nameA, sizeof nameA, "\\\\.\\pipe\\vbstream-a-%lu-%d", (unsigned long)pid, launches_);
-    const bool sound = audio_ && audio_->channels() >= 1 && audio_->channels() <= 8;
     if (!window()) {
         pipeV_ = CreateNamedPipeA(nameV, PIPE_ACCESS_OUTBOUND, PIPE_TYPE_BYTE | PIPE_WAIT, 1, 4u << 20, 0, 0, nullptr);
         if (pipeV_ == INVALID_HANDLE_VALUE) pipeV_ = nullptr;
@@ -242,6 +278,7 @@ bool Streamer::launch(double now) {
         teardown();
         return false;
     }
+#endif
 
     // -- WHERE IT GOES. rtsp:// -- THE DEFAULT (user 2026-11-02: "the video player is very laggy and blurry. like the
     //    pixels are lagging"; the VPS logged hundreds of RTP packets lost a SECOND from the home line, each a torn
@@ -295,6 +332,32 @@ bool Streamer::launch(double now) {
                   sound ? "-c:a aac -b:a 128k -ar 48000 -ac 2 " : "", out.c_str());
 
     // its words to stream.log (truncated each start); nothing else of ours inherited (the handle list)
+#ifndef _WIN32
+    // ffmpeg through sh (the line above is quoted for a shell), its words to the log, dying with the game
+    const pid_t child = fork();
+    if (child == 0) {
+        prctl(PR_SET_PDEATHSIG, SIGKILL);   // (the job object's kill-on-close)
+        dup2(pv[0], 0);
+        if (sound) dup2(pa[0], 3);
+        const int logFd = ::open(cfg_.logPath.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (logFd >= 0) dup2(logFd, 1), dup2(logFd, 2);
+        const std::string line = std::string("exec ") + args;
+        execl("/bin/sh", "sh", "-c", line.c_str(), static_cast<char *>(nullptr));
+        _exit(127);
+    }
+    ::close(pv[0]);
+    if (sound) ::close(pa[0]);
+    if (child < 0) {
+        ::close(pv[1]);
+        if (sound) ::close(pa[1]);
+        why_ = "could not start ffmpeg (" + cfg_.ffmpeg + ")";
+        teardown();
+        return false;
+    }
+    std::signal(SIGPIPE, SIG_IGN);   // (a writer whose ffmpeg died gets EPIPE)
+    pid_ = child, fdV_ = pv[1], fdA_ = sound ? pa[1] : -1;
+    const unsigned long childPid = (unsigned long)child;
+#else
     SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
     HANDLE logH = CreateFileA(cfg_.logPath.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -346,6 +409,8 @@ bool Streamer::launch(double now) {
     ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     proc_ = pi.hProcess;
+    const unsigned long childPid = (unsigned long)pi.dwProcessId;
+#endif
 
     // the clocks start together: picture slot 0 and the first sample are this moment
     if (sound) {
@@ -370,7 +435,7 @@ bool Streamer::launch(double now) {
     liveSince_ = now;
     why_ = "connecting to " + cfg_.url;
     std::printf("v2: streaming %dx%d@%d (%s) to %s (ffmpeg pid %lu)\n", outW_, outH_, fps_,
-                screen() ? "the screen" : window() ? "the window" : "the engine", cfg_.url.c_str(), (unsigned long)pi.dwProcessId);
+                screen() ? "the screen" : window() ? "the window" : "the engine", cfg_.url.c_str(), childPid);
     std::fflush(stdout);
     return true;
 }
@@ -378,6 +443,17 @@ bool Streamer::launch(double now) {
 void Streamer::teardown() {
     quit_ = true;
     cv_.notify_all();
+#ifndef _WIN32
+    if (pid_ > 0) {   // (killed first: a writer blocked on its pipe then fails with EPIPE and ends)
+        ::kill(pid_, SIGKILL);
+        waitpid(pid_, nullptr, 0);
+        pid_ = -1;
+    }
+    if (videoT_.joinable()) videoT_.join();
+    if (audioT_.joinable()) audioT_.join();
+    if (fdV_ >= 0) ::close(fdV_), fdV_ = -1;
+    if (fdA_ >= 0) ::close(fdA_), fdA_ = -1;
+#else
     if (proc_) {
         TerminateProcess(proc_, 0);
         WaitForSingleObject(proc_, 2000);
@@ -398,6 +474,7 @@ void Streamer::teardown() {
     if (pipeV_) CloseHandle(pipeV_), pipeV_ = nullptr;
     if (pipeA_) CloseHandle(pipeA_), pipeA_ = nullptr;
     if (job_) CloseHandle(job_), job_ = nullptr;
+#endif
     if (armTap_) armTap_(false);
     // every read-back still in flight finishes before its slot is free again
     if (fence_)
@@ -462,13 +539,19 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         return;
     }
     // -- WATCH ffmpeg: gone means the server or the network went; try again, backing off --
-    if (proc_ && WaitForSingleObject(proc_, 0) == WAIT_OBJECT_0) {
-        DWORD code = 0;
-        GetExitCodeProcess(proc_, &code);
+#ifndef _WIN32
+    int exitSt = 0;
+    const bool exited = pid_ > 0 && waitpid(pid_, &exitSt, WNOHANG) == pid_;
+    if (exited) pid_ = -1;   // (reaped: teardown must not wait for it again)
+#else
+    const bool exited = proc_ && WaitForSingleObject(proc_, 0) == WAIT_OBJECT_0;
+#endif
+    if (exited) {
         const std::string said = lastLine(cfg_.logPath);
         // THE WINDOW COULD NOT BE CAPTURED (Windows Graphics Capture refuses a hidden or minimised window, and an
         // older Windows has none): ffmpeg dies opening it, before it is ever live -- the stream goes on from the
         // engine's own frame instead of not at all
+#ifdef _WIN32
         if (window() && logHas(cfg_.logPath, "Error opening input file gfxcapture")) {   // (it never opened the window)
             const HWND hw = reinterpret_cast<HWND>(cfg_.hwnd);
             if (!IsWindowVisible(hw) || IsIconic(hw)) {   // (hidden or minimised: the window again, once it shows)
@@ -487,6 +570,7 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
             start(c, srcW, srcH, now);
             return;
         }
+#endif
         teardown();
         why_ = "the stream dropped" + (said.empty() ? std::string() : ": " + said);
         state_ = State::Waiting;
@@ -505,6 +589,7 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         }
         return;
     }
+#ifdef _WIN32
     if (window()) {
         // (the window: live once ffmpeg has run a moment; a new client size -> a new ffmpeg at it)
         RECT rc{};
@@ -525,6 +610,7 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         }
         return;
     }
+#endif
     if (state_ == State::Starting && framesOut_.load(std::memory_order_relaxed) > int64_t(kLiveAfterS * fps_)) {
         state_ = State::Live;
         liveSince_ = now;
@@ -563,10 +649,15 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
 // THE PICTURE THREAD: each harvested frame down the pipe -- after the held copies of the one before it, so the stream
 // stays exactly kFps (a hitch reads as a held frame, never as lost time)
 void Streamer::videoLoop() {
+#ifdef _WIN32
     if (!ConnectNamedPipe(pipeV_, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
         videoDone_ = true;
         return;
     }
+    void *const out = pipeV_;
+#else
+    const int out = fdV_;
+#endif
     const size_t bytes = nv12Bytes(outW_, outH_);
     last_.assign(bytes, 0);
     bool ok = true;
@@ -579,10 +670,10 @@ void Streamer::videoLoop() {
             job = queue_.front();
             queue_.pop_front();
         }
-        for (int64_t i = 0; ok && i < job.hold; ++i) ok = writeAll(pipeV_, last_.data(), bytes);
+        for (int64_t i = 0; ok && i < job.hold; ++i) ok = writeAll(out, last_.data(), bytes);
         if (ok) std::memcpy(last_.data(), ring_[job.ring].mapped, bytes);
         ring_[job.ring].withPipe.store(false, std::memory_order_release);
-        if (ok) ok = writeAll(pipeV_, last_.data(), bytes);
+        if (ok) ok = writeAll(out, last_.data(), bytes);
         if (!ok) break;   // ffmpeg is gone; tick() sees it and starts again
         framesOut_.fetch_add(1 + job.hold, std::memory_order_relaxed);
     }
@@ -593,6 +684,9 @@ void Streamer::videoLoop() {
 // the screen's picture of the window while the game is in front (and has been for kFocusSettleS), else the engine's
 // newest frame (harvested as ever; held while none comes). Minimised, alt-tabbed or hitching, the stream runs on.
 void Streamer::screenLoop() {
+#ifndef _WIN32
+    videoDone_ = true;   // (Linux: no screen mode -- start() never picks it)
+#else
     using Clock = std::chrono::steady_clock;
     const Clock::time_point t0 = Clock::now();   // (launch's moment: the sound's clock started with it)
     const auto secs = [t0] { return std::chrono::duration<double>(Clock::now() - t0).count(); };
@@ -654,12 +748,20 @@ void Streamer::screenLoop() {
     videoDone_ = true;
 }
 
-// THE SOUND THREAD: the tap's floats as 16-bit stereo (a surround mix folded, Recorder::drainAudio's fold)
+// THE SOUND THREAD: the tap's floats as 16-bit stereo (a surround mix folded, Recorder::drainAudio's fold
+#endif
+}
+
 void Streamer::audioLoop() {
+#ifdef _WIN32
     if (!ConnectNamedPipe(pipeA_, nullptr) && GetLastError() != ERROR_PIPE_CONNECTED) {
         audioDone_ = true;
         return;
     }
+    void *const out = pipeA_;
+#else
+    const int out = fdA_;
+#endif
     const int ch = audio_->channels();
     constexpr int kChunk = 1024;
     std::vector<float> f(size_t(kChunk) * size_t(ch));
@@ -681,11 +783,9 @@ void Streamer::audioLoop() {
             pcm[size_t(i) * 2] = to16(l);
             pcm[size_t(i) * 2 + 1] = to16(r);
         }
-        if (!writeAll(pipeA_, pcm.data(), size_t(got) * 4u)) break;
+        if (!writeAll(out, pcm.data(), size_t(got) * 4u)) break;
     }
     audioDone_ = true;
 }
 
 }  // namespace vb
-
-#endif  // _WIN32

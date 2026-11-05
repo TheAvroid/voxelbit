@@ -170,6 +170,7 @@ class Streamer {
     // the child and its pipes
     void *proc_ = nullptr, *job_ = nullptr;
     void *pipeV_ = nullptr, *pipeA_ = nullptr;
+    int pid_ = -1, fdV_ = -1, fdA_ = -1;   // (Linux: ffmpeg's pid and our ends of its two pipes -- see streamer.cpp)
     std::thread videoT_, audioT_;
     std::atomic<bool> quit_{false}, videoDone_{false}, audioDone_{false};
     std::mutex m_;

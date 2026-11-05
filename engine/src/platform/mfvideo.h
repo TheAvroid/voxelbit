@@ -27,20 +27,128 @@
 // ---------------------------------------------------------------------------
 
 #ifndef _WIN32
-// LINUX (the native port, 2026-11-04): the same two classes, not yet working -- every open() says no, and the callers
-// already treat that as "no recording / nothing to edit". The real Linux side is an ffmpeg process per writer and
-// reader (raw NV12 + s16 PCM through pipes, h264_nvenc), the design platform/streamer.cpp already uses on Windows;
-// it is the next step of the port, not a translation of the Media Foundation code below.
+// ---------------------------------------------------------------------------
+// LINUX (the native port, 2026-11-04): the same two classes over an ffmpeg PROCESS -- the design
+// platform/streamer.cpp already uses on Windows -- instead of Media Foundation.
+//
+// VideoWriter: raw NV12 into ffmpeg's stdin, s16le PCM into a second pipe (fd 3), H.264 out through NVENC
+// (h264_nvenc; libx264 when there is no NVIDIA encoder), AAC audio, BT.709 limited range tagged exactly as
+// tagColour does on Windows. The writer's contract is kept: a frame belongs to a SLOT (slot / fps is its time) and
+// a gap between slots holds the last picture -- a raw pipe is constant-rate, so the gap is filled with copies,
+// which is what the MP4 would have shown anyway; audio belongs to its SAMPLE index, so a late block is padded with
+// silence and an early one trimmed, never drifting against the picture.
+// VideoReader: ffprobe for the size, rate and length; one decoder process per position, frames read in order off
+// its stdout (bgra -- MF's RGB32 byte order -- or nv12), and a seek is a new process started at that frame's
+// time (-ss before -i: accurate when decoding, which this always is). Same cursor rules as the Windows reader:
+// forward within kSeekAhead reads on, anything else seeks.
+//
+// ffmpeg is found on PATH, or V2_FFMPEG / V2_FFPROBE name it. (Mint: apt install ffmpeg.)
+// ---------------------------------------------------------------------------
+#include <algorithm>
+#include <atomic>
+#include <cerrno>
+#include <cmath>
+#include <condition_variable>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <deque>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <fcntl.h>
+#include <sys/wait.h>
+#include <unistd.h>
 #include <vector>
 namespace vb {
-inline bool mfInit() { return false; }
+inline bool mfInit() { return true; }
 inline int64_t slotPts(int64_t n, int fpsNum, int fpsDen) {
     const int64_t num = n * 10'000'000LL * int64_t(fpsDen);
     return (num + int64_t(fpsNum) / 2) / int64_t(fpsNum);
 }
+
+namespace ff {
+inline std::string tool(const char *env, const char *name) {
+    const char *e = std::getenv(env);
+    return e && *e ? std::string(e) : std::string(name);
+}
+// A child process with its stdin, an extra input on fd 3, and/or its stdout piped to us. -1 = not piped.
+struct Proc {
+    pid_t pid = -1;
+    int in = -1, in3 = -1, out = -1;
+    bool start(const std::vector<std::string> &argv, bool wantIn, bool wantIn3, bool wantOut) {
+        int pi[2] = {-1, -1}, p3[2] = {-1, -1}, po[2] = {-1, -1};
+        if ((wantIn && pipe2(pi, O_CLOEXEC)) || (wantIn3 && pipe2(p3, O_CLOEXEC)) || (wantOut && pipe2(po, O_CLOEXEC)))
+            return false;
+        std::signal(SIGPIPE, SIG_IGN);   // a writer whose ffmpeg died gets EPIPE, not a dead game
+        pid = fork();
+        if (pid < 0) return false;
+        if (pid == 0) {
+            if (wantIn) dup2(pi[0], 0);
+            if (wantIn3) dup2(p3[0], 3);
+            if (wantOut) dup2(po[1], 1);
+            const int nul = ::open("/dev/null", O_RDWR);
+            if (!wantIn) dup2(nul, 0);
+            if (!wantOut) dup2(nul, 1);
+            std::vector<char *> a;
+            for (const std::string &x : argv) a.push_back(const_cast<char *>(x.c_str()));
+            a.push_back(nullptr);
+            execvp(a[0], a.data());
+            _exit(127);
+        }
+        if (wantIn) ::close(pi[0]), in = pi[1], fcntl(in, F_SETPIPE_SZ, 4 << 20);   // (> one 1080p NV12 frame)
+        if (wantIn3) ::close(p3[0]), in3 = p3[1];
+        if (wantOut) ::close(po[1]), out = po[0];
+        return true;
+    }
+    static bool writeAll(int fd, const void *d, size_t n) {
+        const char *p = static_cast<const char *>(d);
+        while (n) {
+            const ssize_t w = ::write(fd, p, n);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) return false;
+            p += w, n -= size_t(w);
+        }
+        return true;
+    }
+    static bool readAll(int fd, void *d, size_t n) {
+        char *p = static_cast<char *>(d);
+        while (n) {
+            const ssize_t r = ::read(fd, p, n);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) return false;
+            p += r, n -= size_t(r);
+        }
+        return true;
+    }
+    int finish() {   // close our ends and wait: the exit status, -1 for a signal
+        if (in >= 0) ::close(in), in = -1;
+        if (in3 >= 0) ::close(in3), in3 = -1;
+        if (out >= 0) ::close(out), out = -1;
+        int st = 0;
+        if (pid > 0 && waitpid(pid, &st, 0) < 0) st = -1;
+        pid = -1;
+        return WIFEXITED(st) ? WEXITSTATUS(st) : -1;
+    }
+    void kill() {
+        if (pid > 0) ::kill(pid, SIGKILL);
+        finish();
+    }
+};
+// h264_nvenc when this ffmpeg has it and the GPU takes a session, else libx264 -- asked once
+inline const char *h264Encoder() {
+    static const char *enc = [] {
+        const std::string cmd = tool("V2_FFMPEG", "ffmpeg") +
+                                " -hide_banner -loglevel error -f lavfi -i color=black:s=256x256:r=1 -frames:v 1"
+                                " -c:v h264_nvenc -f null - >/dev/null 2>&1";
+        return std::system(cmd.c_str()) == 0 ? "h264_nvenc" : "libx264";
+    }();
+    return enc;
+}
+}  // namespace ff
+
 class VideoWriter {
   public:
     struct Config {
@@ -50,52 +158,339 @@ class VideoWriter {
         int audioChannels = 0, audioRate = 48000, gopFrames = 60;
     };
     VideoWriter() = default;
+    ~VideoWriter() { close(); }
     VideoWriter(const VideoWriter &) = delete;
     VideoWriter &operator=(const VideoWriter &) = delete;
-    bool open(const Config &) {
-        std::fprintf(stderr, "v2: video writing is not on Linux yet\n");
+
+    bool open(const Config &cfg) {
+        close();
+        if (cfg.width <= 0 || cfg.height <= 0 || (cfg.width | cfg.height) & 1 || cfg.fpsNum <= 0 || cfg.fpsDen <= 0)
+            return false;
+        cfg_ = cfg;
+        frameBytes_ = size_t(cfg.width) * size_t(cfg.height) * 3 / 2;
+        const bool audio = cfg.audioChannels > 0 && cfg.audioRate > 0;
+        const std::string enc = ff::h264Encoder();
+        // NO PROBING (found by the round-trip test, the real cause of its hang): ffmpeg analyses every input before
+        // it encodes -- up to 5 s of it -- one input at a time, and 5 s of SOUND does not exist until 5 s of picture
+        // has been recorded, which ffmpeg is not reading yet. Raw NV12 and raw PCM are fully described by these flags;
+        // there is nothing to find out.
+        std::vector<std::string> a = {ff::tool("V2_FFMPEG", "ffmpeg"), "-hide_banner", "-loglevel", "error", "-y",
+                                      "-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "64",
+                                      "-f", "rawvideo", "-pix_fmt", "nv12",
+                                      "-s", std::to_string(cfg.width) + "x" + std::to_string(cfg.height),
+                                      "-framerate", std::to_string(cfg.fpsNum) + "/" + std::to_string(cfg.fpsDen),
+                                      "-i", "pipe:0"};
+        if (audio)
+            a.insert(a.end(), {"-probesize", "32", "-analyzeduration", "0", "-thread_queue_size", "512",
+                               "-f", "s16le", "-ar", std::to_string(cfg.audioRate), "-ac",
+                               std::to_string(cfg.audioChannels), "-i", "pipe:3"});
+        a.insert(a.end(), {"-map", "0:v"});
+        if (audio) a.insert(a.end(), {"-map", "1:a", "-c:a", "aac", "-b:a", "192k"});
+        a.insert(a.end(), {"-c:v", enc, "-b:v", std::to_string(cfg.bitrate), "-g", std::to_string(cfg.gopFrames),
+                           "-pix_fmt", "yuv420p", "-colorspace", "bt709", "-color_primaries", "bt709",
+                           "-color_trc", "bt709", "-color_range", "tv", "-movflags", "+faststart", cfg.path});
+        if (!proc_.start(a, true, audio, false)) {
+            std::fprintf(stderr, "v2: could not start ffmpeg for %s\n", cfg.path.c_str());
+            return false;
+        }
+        open_ = true;
+        next_ = 0, audioAt_ = 0;
+        last_.clear();
+        // BOTH INPUTS ON THREADS OF THEIR OWN (found by the round-trip test: it hung twice). ffmpeg 6.1 reads its
+        // inputs in timestamp order on one thread, so it waits for a frame's sound before it takes the next picture
+        // -- and the caller only hands over that sound AFTER the picture's 3 MB write, which ffmpeg is not reading.
+        // Media Foundation's sink queues internally and never meets this. Here the picture goes through a short
+        // queue (kVideoQueue frames: the caller may run that far ahead, so the sound ffmpeg wants is already queued)
+        // and the sound through an unbounded one, each written by its own thread.
+        videoQuit_ = false;
+        videoBroken_ = false;
+        videoTh_ = std::thread([this] {
+            for (;;) {
+                std::vector<uint8_t> frame;
+                {
+                    std::unique_lock<std::mutex> lk(videoMu_);
+                    videoCv_.wait(lk, [&] { return videoQuit_ || !videoQ_.empty(); });
+                    if (videoQ_.empty()) return;
+                    frame = std::move(videoQ_.front());
+                    videoQ_.pop_front();
+                }
+                videoCv_.notify_all();   // (room in the queue for the caller)
+                if (!videoBroken_ && !ff::Proc::writeAll(proc_.in, frame.data(), frame.size())) videoBroken_ = true;
+            }
+        });
+        if (audio) {
+            audioQuit_ = false;
+            audioBroken_ = false;
+            audioTh_ = std::thread([this] {
+                for (;;) {
+                    std::vector<int16_t> block;
+                    {
+                        std::unique_lock<std::mutex> lk(audioMu_);
+                        audioCv_.wait(lk, [&] { return audioQuit_ || !audioQ_.empty(); });
+                        if (audioQ_.empty()) return;   // (quit, and everything written)
+                        block = std::move(audioQ_.front());
+                        audioQ_.pop_front();
+                    }
+                    if (!ff::Proc::writeAll(proc_.in3, block.data(), block.size() * 2)) audioBroken_ = true;
+                }
+            });
+        }
+        return true;
+    }
+    bool isOpen() const { return open_; }
+    bool hasAudio() const { return open_ && proc_.in3 >= 0; }
+    bool writeAudio(const int16_t *pcm, int frames, int channels, int64_t frameIndex) {
+        if (!hasAudio() || frames <= 0 || channels != cfg_.audioChannels) return false;
+        if (audioBroken_) return false;
+        std::vector<int16_t> block;
+        if (frameIndex > audioAt_) {   // a gap: silence, so what follows lands at its time
+            block.assign(size_t(frameIndex - audioAt_) * size_t(channels), 0);
+            audioAt_ = frameIndex;
+        }
+        const int64_t skip = audioAt_ - frameIndex;   // overlap already written: drop it
+        if (skip < frames) {
+            block.insert(block.end(), pcm + size_t(skip) * size_t(channels), pcm + size_t(frames) * size_t(channels));
+            audioAt_ += frames - skip;
+        }
+        if (!block.empty()) {
+            std::lock_guard<std::mutex> lk(audioMu_);
+            audioQ_.push_back(std::move(block));
+        }
+        audioCv_.notify_one();
+        return true;
+    }
+    bool hasLastFrame() const { return !last_.empty(); }
+    bool writeFrame(const uint8_t *nv12, size_t bytes, int64_t slot) {
+        if (!open_ || !nv12 || bytes < frameBytes_ || slot < next_) return open_ && slot < next_;
+        if (!fillTo(slot)) return false;
+        last_.assign(nv12, nv12 + frameBytes_);
+        return put(last_.data());
+    }
+    bool repeatLast(int64_t first, int64_t count) {
+        if (!open_ || last_.empty() || count <= 0) return false;
+        return fillTo(first + count);
+    }
+    bool close() {
+        if (!open_) return true;
+        open_ = false;
+        last_.clear();
+        // the queued sound first, then the pipes: ffmpeg must see the end of BOTH inputs. The audio pipe is closed
+        // here, before finish() waits -- else ffmpeg would wait on it forever.
+        stopVideo();
+        stopAudio();
+        if (proc_.in >= 0) ::close(proc_.in), proc_.in = -1;
+        if (proc_.in3 >= 0) ::close(proc_.in3), proc_.in3 = -1;
+        const int rc = proc_.finish();
+        if (rc != 0) std::fprintf(stderr, "v2: ffmpeg finished %s with status %d\n", cfg_.path.c_str(), rc);
+        return rc == 0;
+    }
+    bool closeFail() {
+        proc_.kill();   // (each thread's next write fails on the dead pipe, so they end)
+        videoBroken_ = true;
+        stopVideo();
+        stopAudio();
+        open_ = false;
+        last_.clear();
         return false;
     }
-    bool isOpen() const { return false; }
-    bool hasAudio() const { return false; }
-    bool writeAudio(const int16_t *, int, int, int64_t) { return false; }
-    bool hasLastFrame() const { return false; }
-    bool writeFrame(const uint8_t *, size_t, int64_t) { return false; }
-    bool repeatLast(int64_t, int64_t) { return false; }
-    bool close() { return true; }
-    bool closeFail() { return false; }
+
+  private:
+    void stopAudio() {
+        if (!audioTh_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lk(audioMu_);
+            audioQuit_ = true;
+        }
+        audioCv_.notify_one();
+        audioTh_.join();
+        audioQ_.clear();
+    }
+    static constexpr size_t kVideoQueue = 8;   // ~25 MB at 1080p -- see open()
+    bool put(const uint8_t *frame) {
+        if (videoBroken_) return false;
+        std::unique_lock<std::mutex> lk(videoMu_);
+        videoCv_.wait(lk, [&] { return videoQ_.size() < kVideoQueue || videoBroken_; });
+        if (videoBroken_) return false;
+        videoQ_.emplace_back(frame, frame + frameBytes_);
+        lk.unlock();
+        videoCv_.notify_all();
+        ++next_;
+        return true;
+    }
+    void stopVideo() {
+        if (!videoTh_.joinable()) return;
+        {
+            std::lock_guard<std::mutex> lk(videoMu_);
+            videoQuit_ = true;
+        }
+        videoCv_.notify_all();
+        videoTh_.join();
+        videoQ_.clear();
+    }
+    bool fillTo(int64_t slot) {   // the last picture held up to (not including) `slot`
+        while (next_ < slot && !last_.empty())
+            if (!put(last_.data())) return false;
+        return true;
+    }
+    Config cfg_;
+    ff::Proc proc_;
+    bool open_ = false;
+    size_t frameBytes_ = 0;
+    int64_t next_ = 0, audioAt_ = 0;
+    std::vector<uint8_t> last_;
+    std::thread videoTh_;
+    std::mutex videoMu_;
+    std::condition_variable videoCv_;
+    std::deque<std::vector<uint8_t>> videoQ_;
+    bool videoQuit_ = false;
+    std::atomic<bool> videoBroken_{false};
+    std::thread audioTh_;
+    std::mutex audioMu_;
+    std::condition_variable audioCv_;
+    std::deque<std::vector<int16_t>> audioQ_;
+    bool audioQuit_ = false;
+    std::atomic<bool> audioBroken_{false};
 };
+
 class VideoReader {
   public:
     VideoReader() = default;
+    ~VideoReader() { close(); }
     VideoReader(const VideoReader &) = delete;
     VideoReader &operator=(const VideoReader &) = delete;
-    bool open(const std::string &, bool = false) { return false; }
-    void close() {}
-    bool isOpen() const { return false; }
-    int width() const { return 0; }
-    int height() const { return 0; }
-    int fpsNum() const { return 60; }
-    int fpsDen() const { return 1; }
-    double fps() const { return 60.0; }
-    int64_t frames() const { return 0; }
-    double seconds() const { return 0.0; }
+
+    bool open(const std::string &path, bool nv12 = false) {
+        close();
+        nv12_ = nv12;
+        const std::string cmd = ff::tool("V2_FFPROBE", "ffprobe") +
+                                " -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate"
+                                " -show_entries format=duration -of default=nw=1 '" + path + "' 2>/dev/null";
+        FILE *p = popen(cmd.c_str(), "r");
+        if (!p) return false;
+        double dur = 0.0;
+        char line[256];
+        while (std::fgets(line, sizeof line, p)) {
+            int a = 0, b = 0;
+            double d = 0.0;
+            if (std::sscanf(line, "width=%d", &a) == 1) width_ = a;
+            else if (std::sscanf(line, "height=%d", &a) == 1) height_ = a;
+            else if (std::sscanf(line, "r_frame_rate=%d/%d", &a, &b) == 2 && a > 0 && b > 0) fpsNum_ = a, fpsDen_ = b;
+            else if (std::sscanf(line, "duration=%lf", &d) == 1) dur = d;
+        }
+        pclose(p);
+        if (width_ <= 0 || height_ <= 0) return closeFail();
+        frames_ = std::max<int64_t>(int64_t(std::llround(dur * fps())), 0);
+        path_ = path;
+        cursor_ = -1;
+        return true;
+    }
+    void close() {
+        proc_.kill();
+        path_.clear();
+        width_ = height_ = 0;
+        frames_ = 0;
+        cursor_ = -1;
+    }
+    bool isOpen() const { return !path_.empty(); }
+    int width() const { return width_; }
+    int height() const { return height_; }
+    int fpsNum() const { return fpsNum_; }
+    int fpsDen() const { return fpsDen_; }
+    double fps() const { return fpsDen_ ? double(fpsNum_) / double(fpsDen_) : 60.0; }
+    int64_t frames() const { return frames_; }
+    double seconds() const { return fps() > 0.0 ? double(frames_) / fps() : 0.0; }
     const std::string &path() const { return path_; }
-    bool readFrameNV12(int64_t, uint8_t *, int, int) { return false; }
-    bool readFrame(int64_t, std::vector<uint8_t> &) { return false; }
-    bool prepare(int64_t, bool *seeked) {
-        if (seeked) *seeked = false;
-        return false;
+
+    bool readFrameNV12(int64_t index, uint8_t *dst, int w, int h) {
+        if (!nv12_ || !isOpen() || index < 0 || w > width_ || h > height_) return false;
+        if (frames_ > 0 && index >= frames_) return false;
+        if ((cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) && !seekTo(index)) return false;
+        std::vector<uint8_t> f;
+        while (true) {
+            if (!next(f)) return false;
+            if (cursor_ >= index) break;
+        }
+        copyNv12(f, dst, w, h);
+        return true;
     }
-    bool readNext(int64_t, std::vector<uint8_t> &, int64_t *got, bool *copied) {
-        if (got) *got = -1;
-        if (copied) *copied = false;
-        return false;
+    bool readFrame(int64_t index, std::vector<uint8_t> &rgba) {
+        if (!isOpen() || index < 0 || (frames_ > 0 && index >= frames_)) return false;
+        if ((cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) && !seekTo(index)) return false;
+        while (true) {
+            if (!next(rgba)) return false;
+            if (cursor_ >= index) return true;
+        }
     }
-    bool reachable(int64_t) const { return false; }
+    bool prepare(int64_t index, bool *seeked) {
+        *seeked = false;
+        if (!isOpen() || index < 0 || (frames_ > 0 && index >= frames_)) return false;
+        if (cursor_ < 0 || index <= cursor_ || index > cursor_ + kSeekAhead) {
+            *seeked = true;
+            return seekTo(index);
+        }
+        return true;
+    }
+    bool readNext(int64_t copyFrom, std::vector<uint8_t> &rgba, int64_t *got, bool *copied) {
+        *copied = false;
+        if (!isOpen() || !next(rgba)) return false;
+        *got = cursor_;
+        if (*got < copyFrom) return true;
+        if (nv12_) {   // the decoder's own NV12, width_ x (height_ & ~1) packed -- as on Windows
+            const size_t want = size_t(width_) * size_t(height_ & ~1) * 3 / 2;
+            if (rgba.size() > want) rgba.resize(want);
+        }
+        *copied = true;
+        return true;
+    }
+    bool reachable(int64_t index) const { return cursor_ >= 0 && index > cursor_ && index <= cursor_ + kSeekAhead; }
 
   private:
+    static constexpr int64_t kSeekAhead = 90;   // ~1.5 s at 60 -- the Windows reader's, so the editor behaves alike
+    bool closeFail() {
+        close();
+        return false;
+    }
+    size_t frameBytes() const {
+        return nv12_ ? size_t(width_) * size_t(height_ & ~1) * 3 / 2 : size_t(width_) * size_t(height_) * 4;
+    }
+    // a decoder whose first frame out is `index` (cursor_ then sits just before it)
+    bool seekTo(int64_t index) {
+        proc_.kill();
+        char t[32];
+        std::snprintf(t, sizeof t, "%.6f", double(index) / fps());
+        const std::vector<std::string> a = {ff::tool("V2_FFMPEG", "ffmpeg"), "-hide_banner", "-loglevel", "error",
+                                            "-ss", t, "-i", path_, "-map", "0:v:0", "-f", "rawvideo",
+                                            "-pix_fmt", nv12_ ? "nv12" : "bgra",
+                                            "-s", std::to_string(width_) + "x" + std::to_string(nv12_ ? (height_ & ~1) : height_),
+                                            "pipe:1"};
+        if (!proc_.start(a, false, false, true)) return false;
+        cursor_ = index - 1;
+        return true;
+    }
+    bool next(std::vector<uint8_t> &f) {
+        if (proc_.out < 0) return false;
+        f.resize(frameBytes());
+        if (!ff::Proc::readAll(proc_.out, f.data(), f.size())) {
+            proc_.kill();
+            cursor_ = -1;
+            return false;
+        }
+        ++cursor_;
+        return true;
+    }
+    void copyNv12(const std::vector<uint8_t> &f, uint8_t *dst, int w, int h) const {
+        const int H = height_ & ~1;
+        for (int y = 0; y < h; ++y) std::memcpy(dst + size_t(y) * size_t(w), f.data() + size_t(y) * size_t(width_), size_t(w));
+        const uint8_t *uv = f.data() + size_t(width_) * size_t(H);
+        uint8_t *duv = dst + size_t(w) * size_t(h);
+        for (int y = 0; y < h / 2; ++y)
+            std::memcpy(duv + size_t(y) * size_t(w), uv + size_t(y) * size_t(width_), size_t(w));
+    }
+    ff::Proc proc_;
     std::string path_;
+    bool nv12_ = false;
+    int width_ = 0, height_ = 0, fpsNum_ = 60, fpsDen_ = 1;
+    int64_t frames_ = 0, cursor_ = -1;
 };
 }  // namespace vb
 #else
