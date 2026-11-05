@@ -328,7 +328,7 @@ else()
     target_include_directories(v1 PRIVATE ${CMAKE_SOURCE_DIR}/external/glfw/include)
     # ...and Xlib for the loading screen (platform/splash.h's Linux half -- its own window, its own thread)
     find_package(X11 REQUIRED)
-    target_link_libraries(v1 PRIVATE X11::X11)
+    target_link_libraries(v1 PRIVATE X11::X11 X11::Xext)   # (Xext: MIT-SHM -- a 4K frame through the socket was most of a frame)
     target_sources(v1 PRIVATE src/platform/splash_linux.cpp)
 endif()
 

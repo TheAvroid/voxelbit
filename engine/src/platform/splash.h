@@ -45,13 +45,17 @@
 #ifndef _WIN32
 // ---------------------------------------------------------------------------
 // LINUX (the native port, 2026-11-04): the loading screen as its own X11 window on its own thread -- the Windows
-// one's job, the Windows one's interface. It shows engine/assets/loading's bg_01.jpg filling the window, title.png
-// over it, and the bar along the bottom with the current word under it; it is up a few milliseconds after start()
-// and goes when the game's first frame is (app_frame calls finish(); main.cpp starts the game's window hidden
-// behind it, FALCOR_WINDOW_START_HIDDEN, exactly as on Windows).
-// What it does not do yet: the background VIDEO (bg_video.mp4 wants the ffmpeg reader -- mfvideo.h's Linux side),
-// the tick sound, and remembering where the player dragged it (userPlace answers "nowhere", so the game opens on its
-// own saved frame). Images go through Falcor's Bitmap (FreeImage) -- nothing new to link but X11.
+// one's job, the Windows one's interface, and (since the user's first look at it, 2026-11-04: "the loading screen was
+// using v1.5 loading screen... then at the end was starting to show the modern loading screen") the Windows one's
+// LOOK: bg_video.mp4 looping under no title (poster.jpg until its first frame), the game's ten-voxel bar under the
+// apple's foot with the share under it in the game's 5 x 6 face, a tick for every voxel gained, and the bar paced the
+// same way (the clock against the last load, and the load's milestones). Only when there is no video does it fall
+// back to bg_*.jpg with title.png over it. The window is an ordinary one, so the window manager gives it the same
+// title bar and buttons the game's has (the Windows one draws its own); closing it ends the game, as there.
+// It is up a few milliseconds after start() and goes when the game's first frame is (app_frame calls finish();
+// main.cpp starts the game's window hidden behind it, FALCOR_WINDOW_START_HIDDEN, exactly as on Windows).
+// Not done: remembering where the player dragged it (userPlace answers "nowhere": the game opens on its own frame).
+// Everything X11 / ffmpeg / miniaudio is in platform/splash_linux.cpp: every unit includes this header.
 // ---------------------------------------------------------------------------
 #include <atomic>
 #include <chrono>
@@ -106,16 +110,14 @@ class Splash {
         std::vector<uint8_t> px;   // RGBA8, top-down
     };
     static Rgba load(const std::string &path);
-    static void sample(const Rgba &img, float u, float v, float o[4]);
-    void compose(std::vector<uint32_t> &out, int W, int H);
-    void run();   // the window's thread -- platform/splash_linux.cpp (X11 stays out of this header: every unit includes it)
+    void run();   // the window's thread -- platform/splash_linux.cpp
 
     std::thread th_;
     std::string dir_;
     bool windowed_ = false;
     int reqW_ = 1920, reqH_ = 1080;
     std::atomic<bool> done_{false}, closeNow_{false}, up_{false};
-    std::atomic<float> extProgress_{0.0f};
+    std::atomic<float> extProgress_{-1.0f};   // (the Windows launcher's download; nothing sets it on Linux)
     std::mutex wordMu_;
     std::string word_;
     std::chrono::steady_clock::time_point t0_;
