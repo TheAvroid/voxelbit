@@ -296,7 +296,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 #ifdef _WIN32
         constexpr float kLowVramBudgetGB = 7.5f;
 #else
-        constexpr float kLowVramBudgetGB = 10.0f;
+        // (10.0 -> 10.5, 2026-11-04: a headless Tahoe load measured a budget of exactly 10.0 GB -- the 4070 with the
+        //  desktop's 1.5 GB held -- missed the strict test by nothing and died in createBuffer. 16 GB cards stay normal.)
+        constexpr float kLowVramBudgetGB = 10.5f;
 #endif
         if (vramNow(&use, &budget) && budget > 0.5f && budget < kLowVramBudgetGB && !std::getenv("V2_LOW_VRAM")) {
             _putenv_s("V2_LOW_VRAM", "1");

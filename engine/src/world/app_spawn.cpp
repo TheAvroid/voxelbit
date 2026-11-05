@@ -228,7 +228,8 @@ bool ForestApp::pickForestSpawn() {
         int sectM = 0, densest = 0, i = 0, j = 0, cnt = 0;
         std::vector<std::pair<std::string, int>> squares;
         int64_t all = 0;
-        if (idx && std::getline(idx, magic) && magic == "VBSECT1" && (idx >> word >> sectM >> word >> densest))
+        if (idx && std::getline(idx, magic) && !magic.empty() && magic.back() == '\r') magic.pop_back();   // (\r\n -- treestream.cpp)
+        if (idx && magic == "VBSECT1" && (idx >> word >> sectM >> word >> densest))
             while (idx >> i >> j >> cnt)
                 if (cnt > 0) squares.push_back({tp + ".sec/" + std::to_string(i) + "_" + std::to_string(j) + ".vbtrees", cnt}), all += cnt;
         uint64_t pick = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) * 0x9E3779B97F4A7C15ull;

@@ -112,7 +112,8 @@ void ForestApp::netJoin(const std::string &address) {
     if (netKey_.empty()) {
         std::ifstream f(netHomeFile("netlogin.txt"));
         std::string n, k;
-        if (f && std::getline(f, n) && std::getline(f, k) && k.size() == 64 && !netCleanName(n).empty())
+        if (f && std::getline(f, n) && std::getline(f, k) && !k.empty() && k.back() == '\r') k.pop_back();   // (a Windows file's \r\n)
+        if (f && k.size() == 64 && !netCleanName(n).empty())
             netName_ = netCleanName(n), netKey_ = k;
     }
     if (netName_.empty()) {

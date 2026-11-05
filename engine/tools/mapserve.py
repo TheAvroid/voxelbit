@@ -12,7 +12,8 @@ only when its hash changes, so an update re-downloads what changed and nothing e
 """
 import hashlib, http.server, os, socketserver, struct, sys, time
 
-ROOT = 'C:/voxelbit/maps'
+# VOXELBIT_MAPS: the maps folder elsewhere (Linux / a vast.ai box -- tools/vast/; 2026-11-04)
+ROOT = os.environ.get('VOXELBIT_MAPS') or 'C:/voxelbit/maps'
 SHIPS = ('.vbtile', '.vbtrees', '.vbshrubs', '.vbboulders', '.vbbshapes', '.vboutcrops', '.vbevt', '.vbcavesites', '.vbbed', '.vbbed.coarse', '.vbmoss',
          '.vbplace')   # (the bake's own place file -- tahoe_finish's; the default below only when it has none)
 arg = lambda k, d=None: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
@@ -78,7 +79,11 @@ def publish(name, src):
         if ext in SECTIONED:
             sections(s, t)
             continue
-        os.link(s, t)
+        try:
+            os.link(s, t)
+        except OSError:   # (another drive -- the Linux disk from the Windows one, 2026-11-04: a copy instead)
+            import shutil
+            shutil.copy2(s, t)
     place = os.path.join(d, name + '.vbplace')
     if not os.path.exists(place):
         with open(place, 'w') as f:

@@ -201,7 +201,8 @@ bool httpGet(const std::string &url, uint64_t off, uint64_t len, std::vector<uin
 bool readStub(const std::string &path, std::string *url, uint64_t *bytes, std::string *hash) {
     std::ifstream f(path, std::ios::binary);
     std::string magic;
-    if (!f || !std::getline(f, magic) || magic != kStubMagic) return false;
+    if (f && std::getline(f, magic) && !magic.empty() && magic.back() == '\r') magic.pop_back();   // (a \r\n stub)
+    if (!f || magic != kStubMagic) return false;
     std::string u, line;
     std::getline(f, u);
     uint64_t b = 0;

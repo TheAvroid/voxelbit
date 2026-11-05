@@ -6099,7 +6099,10 @@ bool TreeStream::readSectioned(int which, const std::string &path, double offX, 
     std::ifstream idx(path + ".idx");
     std::string magic, word;
     SecLayer &S = sec_[which];
-    if (!idx || !std::getline(idx, magic) || magic != "VBSECT1") {
+    // (a Windows-made .idx ends its lines \r\n -- MSVC's text mode drops the \r, Linux does not: every published map
+    //  came up with no trees or shrubs on Linux, 2026-11-04)
+    if (idx && std::getline(idx, magic) && !magic.empty() && magic.back() == '\r') magic.pop_back();
+    if (!idx || magic != "VBSECT1") {
         if (err) *err = "no " + path + " and no squares of it (.idx)";
         return false;
     }

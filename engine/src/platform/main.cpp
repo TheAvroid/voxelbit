@@ -418,6 +418,12 @@ int main(int argc, char **argv) {
         o.showTrees = o.showShrubs = o.showBoulders = o.showFlowers = o.showGrass = o.showWater = o.lifeOn = true;
         o.showMushrooms = true;
         o.swayOn = true;
+        // RENDERED AT THE VIDEO'S SIZE, not the desktop window's (the default 3820 x 1990 was shrunk to 1920 for the
+        // encoder: Tahoe went out at 39-65 frames a second of a 120 asked, 2026-11-04) -- unless --width said otherwise
+        if (o.r.width == v2::defaults::kWidth && o.streamWidth > 0 && o.streamWidth < o.r.width) {
+            o.r.height = int(std::lround(double(o.r.height) * double(o.streamWidth) / double(o.r.width))) & ~1;
+            o.r.width = o.streamWidth;
+        }
         // (the rate, the bits and the cap are settled at the feed's first frame, once the card has said how many frames
         //  it can generate -- ForestApp::headlessFeed; --stream-fps / --fps-cap given here win)
         std::printf("v2: headless feed -> %s, no window%s\n", o.headlessStream.c_str(),
