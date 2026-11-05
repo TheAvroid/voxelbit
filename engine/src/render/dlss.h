@@ -40,16 +40,20 @@
 #include <string>
 
 #if V2_HAS_DLSS
+#if FALCOR_HAS_D3D12   // (Linux, 2026-11-04: Vulkan only -- the _VK half below is the whole of it there)
 #include <d3d12.h>
+#endif
 #include <nvsdk_ngx.h>
 #include <nvsdk_ngx_helpers.h>
 #include <nvsdk_ngx_defs_dlssd.h>
 // SDK 310.9 split the helpers per API and deprecated the old name (it now only
 // forwards and prints a warning); the old SDK has only the old name.
+#if FALCOR_HAS_D3D12
 #if __has_include(<nvsdk_ngx_helpers_dlssd_d3d.h>)
 #include <nvsdk_ngx_helpers_dlssd_d3d.h>
 #else
 #include <nvsdk_ngx_helpers_dlssd.h>
+#endif
 #endif
 // ...AND THE SAME FEATURE ON VULKAN (2026-10-17, the Vulkan backend for cloud play on Linux): one SDK,
 // one library, the _VK twins of every call. Falcor's own DLSSPass (RenderPasses/DLSSPass/NGXWrapper.cpp)
@@ -63,6 +67,39 @@
 #include "Core/API/NativeFormats.h"
 #else
 #define V2_DLSS_VK 0
+#endif
+#if !FALCOR_HAS_D3D12
+// NGX_DLSSD_GET_OPTIMAL_SETTINGS, verbatim from the SDK's nvsdk_ngx_helpers_dlssd_d3d.h (310.9.16) -- it touches no
+// API at all (parameters in, a callback, parameters out), but the SDK defines it only in the D3D12 and CUDA helper
+// headers, and Linux can include neither. (The Linux port, 2026-11-04.)
+static inline NVSDK_NGX_Result NGX_DLSSD_GET_OPTIMAL_SETTINGS(
+    NVSDK_NGX_Parameter *pInParams, unsigned int InUserSelectedWidth, unsigned int InUserSelectedHeight,
+    NVSDK_NGX_PerfQuality_Value InPerfQualityValue, unsigned int *pOutRenderOptimalWidth,
+    unsigned int *pOutRenderOptimalHeight, unsigned int *pOutRenderMaxWidth, unsigned int *pOutRenderMaxHeight,
+    unsigned int *pOutRenderMinWidth, unsigned int *pOutRenderMinHeight, float *pOutSharpness) {
+    void *Callback = NULL;
+    NVSDK_NGX_Parameter_GetVoidPointer(pInParams, NVSDK_NGX_Parameter_DLSSDOptimalSettingsCallback, &Callback);
+    if (!Callback) return NVSDK_NGX_Result_FAIL_OutOfDate;
+    NVSDK_NGX_Parameter_SetUI(pInParams, NVSDK_NGX_Parameter_Width, InUserSelectedWidth);
+    NVSDK_NGX_Parameter_SetUI(pInParams, NVSDK_NGX_Parameter_Height, InUserSelectedHeight);
+    NVSDK_NGX_Parameter_SetI(pInParams, NVSDK_NGX_Parameter_PerfQualityValue, InPerfQualityValue);
+    NVSDK_NGX_Parameter_SetI(pInParams, NVSDK_NGX_Parameter_RTXValue, false);
+    PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback PFNCallback = (PFN_NVSDK_NGX_DLSS_GetOptimalSettingsCallback)Callback;
+    NVSDK_NGX_Result Res = PFNCallback(pInParams);
+    if (NVSDK_NGX_FAILED(Res)) return Res;
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_OutWidth, pOutRenderOptimalWidth);
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_OutHeight, pOutRenderOptimalHeight);
+    *pOutRenderMaxWidth = *pOutRenderOptimalWidth;
+    *pOutRenderMaxHeight = *pOutRenderOptimalHeight;
+    *pOutRenderMinWidth = *pOutRenderOptimalWidth;
+    *pOutRenderMinHeight = *pOutRenderOptimalHeight;
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Width, pOutRenderMaxWidth);
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Max_Render_Height, pOutRenderMaxHeight);
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Width, pOutRenderMinWidth);
+    NVSDK_NGX_Parameter_GetUI(pInParams, NVSDK_NGX_Parameter_DLSS_Get_Dynamic_Min_Render_Height, pOutRenderMinHeight);
+    NVSDK_NGX_Parameter_GetF(pInParams, NVSDK_NGX_Parameter_Sharpness, pOutSharpness);
+    return Res;
+}
 #endif
 #endif
 
@@ -189,7 +226,11 @@ class Dlss {
             status_ = "neither a D3D12 nor a Vulkan device";
             return false;
         }
+#if FALCOR_HAS_D3D12
         ID3D12Device *d3d = vk_ ? nullptr : device_->getNativeHandle().as<ID3D12Device *>();
+#else
+        void *d3d = nullptr;   // (Linux: Vulkan only)
+#endif
         if (!vk_ && !d3d) {
             status_ = "no D3D12 device handle";
             return false;
@@ -212,7 +253,11 @@ class Dlss {
                                       &info);
         else
 #endif
+#if FALCOR_HAS_D3D12
             r = NVSDK_NGX_D3D12_Init(kAppId, dir.c_str(), d3d, &info);
+#else
+            r = NVSDK_NGX_Result_FAIL_PlatformError;
+#endif
         if (NVSDK_NGX_FAILED(r)) {
             status_ = "NGX init failed (" + resultString(r) + ")";
             return false;
@@ -224,7 +269,11 @@ class Dlss {
             r = NVSDK_NGX_VULKAN_GetCapabilityParameters(&params_);
         else
 #endif
+#if FALCOR_HAS_D3D12
             r = NVSDK_NGX_D3D12_GetCapabilityParameters(&params_);
+#else
+            r = NVSDK_NGX_Result_FAIL_PlatformError;
+#endif
         if (NVSDK_NGX_FAILED(r) || !params_) {
             status_ = "NGX capability query failed (" + resultString(r) + ")";
             return false;
@@ -363,9 +412,13 @@ class Dlss {
         else
 #endif
         {
+#if FALCOR_HAS_D3D12
             ID3D12GraphicsCommandList *cmd =
                 ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
             r = NGX_D3D12_CREATE_DLSSD_EXT(cmd, 1, 1, &handle_, params_, &cp);
+#else
+            r = NVSDK_NGX_Result_FAIL_PlatformError;
+#endif
         }
         if (NVSDK_NGX_FAILED(r)) {
             handle_ = nullptr;
@@ -401,6 +454,7 @@ class Dlss {
 #if V2_DLSS_VK
         if (vk_) return evaluateVk(ctx, in);
 #endif
+#if FALCOR_HAS_D3D12
 
         // Falcor tracks resource states itself, so every texture NGX is about
         // to touch has to be put in the state NGX expects before the raw
@@ -455,6 +509,9 @@ class Dlss {
         // NGX's bindings.
         ctx->submit(false);
         return true;
+#else
+        return false;   // (Linux: evaluateVk above is the whole of it)
+#endif
     }
 
     void shutdown() {
@@ -471,6 +528,7 @@ class Dlss {
             return;
         }
 #endif
+#if FALCOR_HAS_D3D12
         if (handle_) {
             NVSDK_NGX_D3D12_ReleaseFeature(handle_);
             handle_ = nullptr;
@@ -483,6 +541,7 @@ class Dlss {
             ID3D12Device *d3d = device_->getNativeHandle().as<ID3D12Device *>();
             if (d3d) NVSDK_NGX_D3D12_Shutdown1(d3d);
         }
+#endif
         ngxReady_ = false;
         rrSupported_ = false;
     }
@@ -506,9 +565,11 @@ class Dlss {
     DlssQuality quality_ = DlssQuality::Balanced;
     std::string status_ = "not initialised";
 
+#if FALCOR_HAS_D3D12
     static ID3D12Resource *native(Falcor::Texture *t) {
         return t ? t->getNativeHandle().as<ID3D12Resource *>() : nullptr;
     }
+#endif
 
     void releaseFeature(Falcor::RenderContext *ctx) {
         if (!handle_) return;
@@ -520,7 +581,11 @@ class Dlss {
             NVSDK_NGX_VULKAN_ReleaseFeature(handle_);
         else
 #endif
+#if FALCOR_HAS_D3D12
             NVSDK_NGX_D3D12_ReleaseFeature(handle_);
+#else
+            {}
+#endif
         handle_ = nullptr;
     }
 

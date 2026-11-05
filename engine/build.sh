@@ -33,6 +33,22 @@ if [ ! -f "$MA" ] || ! echo "$MA_SHA  $MA" | sha256sum -c --status; then
   echo "$MA_SHA  $MA" | sha256sum -c --status || { echo "v1: miniaudio.h does not match its pinned hash"; rm -f "$MA"; exit 1; }
 fi
 
+# the DLSS SDK's Linux half (render/dlss.h, render/dlssg_linux.h): headers, libnvsdk_ngx.a, the three models
+DL=$HERE/external/dlss
+if [ ! -f "$DL/lib/Linux_x86_64/libnvsdk_ngx.a" ]; then
+  echo "v1: fetching the DLSS SDK 310.9.16 (Linux)"
+  R=https://raw.githubusercontent.com/NVIDIA/DLSS/v310.9.16
+  mkdir -p "$DL/include" "$DL/lib/Linux_x86_64/rel"
+  for f in $(curl -fsSL "https://api.github.com/repos/NVIDIA/DLSS/contents/include?ref=v310.9.16" | python3 -c "import json,sys; print(' '.join(e['name'] for e in json.load(sys.stdin)))"); do
+    curl -fsSL -o "$DL/include/$f" "$R/include/$f"
+  done
+  curl -fsSL -o "$DL/lib/Linux_x86_64/libnvsdk_ngx.a" "$R/lib/Linux_x86_64/libnvsdk_ngx.a"
+  for f in libnvidia-ngx-dlss.so.310.9.16 libnvidia-ngx-dlssd.so.310.9.16 libnvidia-ngx-dlssg.so.310.9.16; do
+    curl -fsSL -o "$DL/lib/Linux_x86_64/rel/$f" "$R/lib/Linux_x86_64/rel/$f"
+  done
+  curl -fsSL -o "$DL/LICENSE.txt" "$R/LICENSE.txt"
+fi
+
 if [ ! -f "$OUT/CMakeCache.txt" ]; then
   "$CMAKE" -S "$FALCOR_DIR" -B "$OUT" -G "Ninja Multi-Config" \
     -DCMAKE_MAKE_PROGRAM="$NINJA" \
@@ -42,7 +58,8 @@ if [ ! -f "$OUT/CMakeCache.txt" ]; then
     -DFALCOR_LOCAL_SLANG=ON \
     -DFALCOR_LOCAL_SLANG_DIR="$HERE/external/slang" \
     -DFALCOR_LOCAL_SLANG_BUILD_DIR:STRING=. \
-    -DV2_D3D12_PREVIEW=OFF -DV2_LIVE=OFF
+    -DV2_D3D12_PREVIEW=OFF -DV2_LIVE=OFF \
+    -DV2_DLSS_DIR="$HERE/external/dlss"
 fi
 "$CMAKE" --build "$OUT" --config Release --target v1 -j "${JOBS:-20}"
 echo "v1: built $OUT/bin/Release/v1"

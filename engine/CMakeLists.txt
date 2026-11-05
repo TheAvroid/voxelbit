@@ -796,7 +796,13 @@ endif()
 # that turns a missing folder into a wall of compiler errors is worse than one
 # that is simply not there.
 # ---------------------------------------------------------------------------
-set(V2_DLSS_DIR "C:/Users/mrwbh/DLSS" CACHE PATH "DLSS SDK with Ray Reconstruction headers")
+# (LINUX, 2026-11-04: the SDK's Linux half -- libnvsdk_ngx.a and the libnvidia-ngx-*.so models -- from
+#  external/dlss, which build.sh fetches: github.com/NVIDIA/DLSS, tag v310.9.16, the same SDK.)
+if(WIN32)
+    set(V2_DLSS_DIR "C:/Users/mrwbh/DLSS" CACHE PATH "DLSS SDK with Ray Reconstruction headers")
+else()
+    set(V2_DLSS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/dlss" CACHE PATH "DLSS SDK with Ray Reconstruction headers")
+endif()
 
 set(V2_DLSS_LIB "")
 foreach(archdir x86_64 x64)
@@ -804,12 +810,31 @@ foreach(archdir x86_64 x64)
         set(V2_DLSS_LIB ${V2_DLSS_DIR}/lib/Windows_x86_64/${archdir}/nvsdk_ngx_d.lib)
     endif()
 endforeach()
+if(NOT WIN32 AND EXISTS ${V2_DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a)
+    set(V2_DLSS_LIB ${V2_DLSS_DIR}/lib/Linux_x86_64/libnvsdk_ngx.a)
+endif()
 
 if(EXISTS ${V2_DLSS_DIR}/include/nvsdk_ngx_helpers_dlssd.h AND V2_DLSS_LIB)
     message(STATUS "v1: DLSS Ray Reconstruction from ${V2_DLSS_DIR}")
     target_include_directories(v1 PRIVATE ${V2_DLSS_DIR}/include)
-    target_link_libraries(v1 PRIVATE ${V2_DLSS_LIB} d3d12.lib)
-    target_compile_definitions(v1 PRIVATE V2_HAS_DLSS=1 NV_WINDOWS)
+    if(WIN32)
+        target_link_libraries(v1 PRIVATE ${V2_DLSS_LIB} d3d12.lib)
+        target_compile_definitions(v1 PRIVATE V2_HAS_DLSS=1 NV_WINDOWS)
+    else()
+        target_link_libraries(v1 PRIVATE ${V2_DLSS_LIB} ${CMAKE_DL_LIBS})
+        target_compile_definitions(v1 PRIVATE V2_HAS_DLSS=1)
+        # the models: NGX dlopens them by name from the folder dlss.h hands it (the exe's own) -- and frame
+        # generation's, which render/dlssg_linux.h drives (Streamline has no Linux build)
+        file(GLOB V2_DLSS_SOS "${V2_DLSS_DIR}/lib/Linux_x86_64/rel/libnvidia-ngx-*.so.*")
+        foreach(so ${V2_DLSS_SOS})
+            add_custom_command(TARGET v1 POST_BUILD
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different ${so} $<TARGET_FILE_DIR:v1>
+                VERBATIM)
+            if(so MATCHES "dlssg")
+                set(V2_DLSS_HAS_nvngx_dlssg ON)
+            endif()
+        endforeach()
+    endif()
 
     # nvngx_dlssd.dll is the model itself, 40 MB of it, and NGX loads it by name
     # from the search path the engine hands over -- which is the exe's own
