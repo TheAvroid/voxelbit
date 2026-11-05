@@ -248,6 +248,8 @@ class Streamline {
             ctx->submit(false);   // (NGX's own bindings, kept off Falcor's next pass)
             if (NVSDK_NGX_FAILED(r)) {
                 lastError_ = "evaluate failed (" + result(r) + ")";
+                static bool said = false;   // (once: it would fail every frame the same way)
+                if (!said) said = true, std::printf("  fg       %s at %d of %d generated\n", lastError_.c_str(), i, extra), std::fflush(stdout);
                 return;
             }
             ctx->resourceBarrier(interp_.get(), Falcor::Resource::State::CopySource);
@@ -309,10 +311,12 @@ class Streamline {
         int avail = 0;
         NVSDK_NGX_Parameter_GetI(p, NVSDK_NGX_Parameter_FrameGeneration_Available, &avail);
         unsigned int maxCount = 0;
-        if (NVSDK_NGX_FAILED(NVSDK_NGX_Parameter_GetUI(p, NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &maxCount)))
-            maxCount = 1;
+        const NVSDK_NGX_Result mr = NVSDK_NGX_Parameter_GetUI(p, NVSDK_NGX_DLSSG_Parameter_MultiFrameCountMax, &maxCount);
+        std::printf("  fg       NGX says MultiFrameCountMax %u (%s)\n", maxCount, NVSDK_NGX_FAILED(mr) ? "query failed" : "ok");
+        if (NVSDK_NGX_FAILED(mr)) maxCount = 1;
         hasFG_ = avail != 0;
         maxGen_ = int(std::max(1u, maxCount));
+        if (const char *e = std::getenv("V2_FG_MAXGEN")) maxGen_ = std::clamp(std::atoi(e), 1, 5);   // (a PROBE: past what NGX says)
         if (!hasFG_) {
             int why = 0;
             NVSDK_NGX_Parameter_GetI(p, NVSDK_NGX_Parameter_FrameGeneration_FeatureInitResult, &why);
