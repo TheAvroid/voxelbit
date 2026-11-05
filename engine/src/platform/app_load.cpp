@@ -289,7 +289,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     //    hand is left alone (4050.bat sets them) --------------------------------------------------------------------
     {
         float use = 0.0f, budget = 0.0f;
-        if (vramNow(&use, &budget) && budget > 0.5f && budget < 7.5f && !std::getenv("V2_LOW_VRAM")) {
+        // LINUX: 10 GB, not 7.5 (measured 2026-11-04 on the 4070, tahoe80CC with run.bat's 5.5 Mi tree slots): the load's
+        // peak -- the build pools and slabs it keeps until the end, see V2_LOW_VRAM in world_held.cpp -- passed with
+        // 10.2-10.3 GB free and died in createBuffer with 9.1-9.3 (Xorg + Cinnamon + two Chromium windows held 2.2 GB
+        // of a 7680x2160 desktop). The game itself fits; only the load's peak did not. With this the 9.1 GB load ran.
+#ifdef _WIN32
+        constexpr float kLowVramBudgetGB = 7.5f;
+#else
+        constexpr float kLowVramBudgetGB = 10.0f;
+#endif
+        if (vramNow(&use, &budget) && budget > 0.5f && budget < kLowVramBudgetGB && !std::getenv("V2_LOW_VRAM")) {
             _putenv_s("V2_LOW_VRAM", "1");
             if (!std::getenv("V2_FLYER_DRAIN")) _putenv_s("V2_FLYER_DRAIN", "32");
         }

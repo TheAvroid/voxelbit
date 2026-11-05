@@ -133,7 +133,13 @@ inline FrameGen frameGenForExtraFrames(int extra) {
          : extra == 2 ? FrameGen::On3x : FrameGen::On2x;
 }
 
-#if !V2_HAS_STREAMLINE
+#if !V2_HAS_STREAMLINE && V2_HAS_DLSS && !defined(_WIN32)
+// LINUX: no Streamline exists there -- frame generation goes straight through NGX (render/dlssg_linux.h), the same
+// class interface, so the game drives it unchanged. (The native port, 2026-11-04.)
+}  // namespace v2
+#include "render/dlssg_linux.h"
+namespace v2 {
+#elif !V2_HAS_STREAMLINE
 // ---------------------------------------------------------------------------
 // Built without the SDK: the same class, permanently unavailable. The engine
 // then uses dlss.h's direct-NGX Ray Reconstruction and offers no frame

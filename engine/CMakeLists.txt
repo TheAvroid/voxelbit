@@ -316,6 +316,13 @@ else()
     target_include_directories(v1 PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/external/miniaudio)
     find_package(Threads REQUIRED)
     target_link_libraries(v1 PRIVATE ${CMAKE_DL_LIBS} Threads::Threads m)
+    # std::execution::par (world/treestream.cpp): libstdc++ runs it on TBB whenever TBB's headers are installed --
+    # and then the binary must link it, or the parallel algorithms are undefined at link time. Without TBB the same
+    # code compiles to the serial backend. (Found 2026-11-04: nvidia-cuda-toolkit pulled libtbb-dev in.)
+    find_package(TBB QUIET)
+    if(TBB_FOUND)
+        target_link_libraries(v1 PRIVATE TBB::tbb)
+    endif()
     # ...and GLFW's header for platform/glfwwin.h: the window's cursor and placement. GLFW itself is inside
     # libFalcor.so, every glfw* function exported -- nothing more to link.
     target_include_directories(v1 PRIVATE ${CMAKE_SOURCE_DIR}/external/glfw/include)

@@ -236,6 +236,22 @@ id, there is no WM_SETCURSOR to answer, and GLFW -- which made the window -- is 
 function is already exported from `libFalcor.so` (checked: 133 of them), so `src/platform/glfwwin.h` calls GLFW
 directly; this is only the pointer. Inline, so it needs no rebuild of Falcor to take effect.
 
+## 21. A present hook, extra presents and real vsync -- `Core/SampleApp.h` / `SampleApp.cpp`
+
+- `virtual void onBeforePresent(RenderContext*, const ref<Texture>& finalColor)`, called in `renderFrame` just
+  before the frame is copied to the swapchain (UI drawn; not while the swapchain is occluded).
+- `bool presentExtra(RenderContext*, const Texture*)`: one more present, the same acquire / copy / barrier / submit
+  / present steps `renderFrame` takes.
+- `void setSwapchainVsync(bool)` / `bool swapchainVsync()`: the swapchain made again with the asked present mode
+  (Falcor's own `toggleVsync` and its V key only flip a flag -- "we'd need to recreate the swapchain here").
+
+Why (native Linux port, 2026-11-04): frame generation on Linux is NGX DLSS-G called directly
+(`src/render/dlssg_linux.h` -- Streamline has no Linux build), and NGX only MAKES the in-between frame: the app
+presents it, then the real one (the DLSS-FG Programming Guide, section 7). On Windows Streamline's interposer does
+that inside the swapchain. The pacing is the display's FIFO queue (vsync on while frame generation runs): Falcor
+submits from one thread and Vulkan forbids sharing a queue, so the guide's asynchronous present thread is not
+available.
+
 ### Rebuilding the fork on Linux (2026-11-04)
 
 The fork came from the Windows checkout, so also:

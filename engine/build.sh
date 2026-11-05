@@ -49,6 +49,13 @@ if [ ! -f "$DL/lib/Linux_x86_64/libnvsdk_ngx.a" ]; then
   curl -fsSL -o "$DL/LICENSE.txt" "$R/LICENSE.txt"
 fi
 
+# CUDA when the toolkit is here (render/cuda.h): Ubuntu 24.04's is 12.0, whose nvcc takes GCC 12 at most -- the host
+# compiler for .cu only (apt install nvidia-cuda-toolkit g++-12); everything else stays on the default GCC
+CUDA_ARGS=()
+if command -v nvcc >/dev/null && command -v g++-12 >/dev/null; then
+  CUDA_ARGS=(-DCMAKE_CUDA_COMPILER="$(command -v nvcc)" -DCMAKE_CUDA_HOST_COMPILER="$(command -v g++-12)")
+fi
+
 if [ ! -f "$OUT/CMakeCache.txt" ]; then
   "$CMAKE" -S "$FALCOR_DIR" -B "$OUT" -G "Ninja Multi-Config" \
     -DCMAKE_MAKE_PROGRAM="$NINJA" \
@@ -60,7 +67,8 @@ if [ ! -f "$OUT/CMakeCache.txt" ]; then
     -DFALCOR_LOCAL_SLANG_BUILD_DIR:STRING=. \
     -DV2_D3D12_PREVIEW=OFF -DV2_LIVE=OFF \
     -DV2_DLSS_DIR="$HERE/external/dlss" \
-    -DV2_SHARC_DIR="$HERE/external/sharc"
+    -DV2_SHARC_DIR="$HERE/external/sharc" \
+    "${CUDA_ARGS[@]}"
 fi
 "$CMAKE" --build "$OUT" --config Release --target v1 -j "${JOBS:-20}"
 echo "v1: built $OUT/bin/Release/v1"

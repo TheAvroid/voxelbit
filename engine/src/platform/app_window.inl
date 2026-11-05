@@ -887,6 +887,19 @@
 
     float fps_ = 0.0f;
     Streamline sl_;
+#if V2_HAS_DLSS && !defined(_WIN32)
+    // LINUX FRAME GENERATION'S PRESENT (2026-11-04): Falcor calls this with the finished frame, UI and all, just before
+    // it presents it (fork patch 21); render/dlssg_linux.h makes and presents the in-between frames here, pacing them
+    // by vsync. On Windows Streamline does this inside the swapchain and nothing overrides it.
+    void onBeforePresent(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor) override {
+        sl_.presentGenerated(
+            ctx, finalColor, [this, ctx](const Falcor::Texture *t) { return presentExtra(ctx, t); },
+            [this](bool on) { setSwapchainVsync(on); }, [this] { return swapchainVsync(); },
+            !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty() &&
+                !glfwwin::minimized(glfwwin::of(getWindow())) &&
+                glfwGetWindowAttrib(glfwwin::of(getWindow()), GLFW_VISIBLE) == GLFW_TRUE);
+    }
+#endif
     DynRes dynres_;   // dynamic resolution -- see platform/dynres.h and Options::dynRes
     // THE EXTRA INFO under the frame rate (user 2026-10-07) -- platform/framelows.h.
     // Refreshed with fps_ every half second; the lows already scaled to SHOWN frames.
