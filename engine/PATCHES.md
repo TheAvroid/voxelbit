@@ -166,6 +166,18 @@ autobuild shader warm-up runs the game minimised, and each one put a "voxelbit [
 on the taskbar. `main.cpp` sets the variable for `--background`, `--shot` and `--shot-ui` runs; the
 swap chain still renders and captures. `app_frame.cpp` never shows such a window after loading.
 
+**On Linux (2026-11-04) it covers every mode, and `SampleApp.cpp` follows it too.** Vulkan cannot make a
+swapchain on a minimised window, so `SampleApp` turns a Minimized request into Normal before the window is
+made -- the hidden path above never ran, and every `--background` test mapped a full-size "voxelbit
+[background]" window. Under the variable the window is now made with `GLFW_VISIBLE`, `GLFW_FOCUSED` and
+`GLFW_FOCUS_ON_SHOW` off whatever the mode, and never shown. Also, `SampleApp` decides the "Initializing
+Falcor" bar (patch 8) and the error box (patch 10) from the mode the caller asked for (`config.windowDesc`), not
+the mode after that change, and skips the bar under this variable too. That bar is a GTK window on Linux. Under
+2x scaling it centred itself at the screen's bottom-right (wmctrl 7376,1992, 304x68), and it was never painted,
+so the user saw a black box flicker near the bottom of the screen on every launch (also reported by the other
+session). Measured after the fix: a 600-frame `--background --shot` run mapped 0 windows (`wmctrl -lp` sampled
+every second).
+
 ## 14. The Python path in native separators — `Utils/Scripting/Scripting.cpp` (`Scripting::start`)
 
 The directory holding the `falcor` package is appended to `sys.path` through `os.path.normpath`, so on

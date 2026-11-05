@@ -520,6 +520,13 @@ int main(int argc, char **argv) {
         // every test and every autobuild shader warm-up put a "[background]" button there. The swap
         // chain renders to an invisible window all the same (PATCHES.md 13).
         _putenv_s("FALCOR_WINDOW_NO_SHOW", "1");
+#ifndef _WIN32
+        // ...AND NOT AT THE DESKTOP'S EXPENSE, ON LINUX (2026-11-04, reported from the user's desktop while a test ran):
+        // an uncapped hidden run held the 4070 at 100% and Cinnamon's compositor -- the same GPU -- missed scanout: a
+        // dark band flickered over the taskbar. 60 shown frames a second unless --fps-cap gives another cap;
+        // V2_BG_UNCAPPED=1 for a run that measures frame rate.
+        if (o.fpsCap == 0 && !std::getenv("V2_BG_UNCAPPED")) o.fpsCap = 60;
+#endif
     }
 
     // -----------------------------------------------------------------------
