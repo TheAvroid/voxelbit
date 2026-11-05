@@ -895,9 +895,13 @@
         sl_.presentGenerated(
             ctx, finalColor, [this, ctx](const Falcor::Texture *t) { return presentExtra(ctx, t); },
             [this](bool on) { setSwapchainVsync(on); }, [this] { return swapchainVsync(); },
-            !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty() &&
-                !glfwwin::minimized(glfwwin::of(getWindow())) &&
-                glfwGetWindowAttrib(glfwwin::of(getWindow()), GLFW_VISIBLE) == GLFW_TRUE);
+            // V2_FG_TEST=1: run it on a --background window too. Frame generation only ever ran on a visible window, so
+            // no hidden test reached it -- and the first windowed launch died in it (2026-11-04, the sRGB interpolated
+            // frame: see dlssg_linux.h ensureFeature). This lets a test exercise the whole path off screen.
+            std::getenv("V2_FG_TEST") ||
+                (!opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty() &&
+                 !glfwwin::minimized(glfwwin::of(getWindow())) &&
+                 glfwGetWindowAttrib(glfwwin::of(getWindow()), GLFW_VISIBLE) == GLFW_TRUE));
     }
 #endif
     DynRes dynres_;   // dynamic resolution -- see platform/dynres.h and Options::dynRes

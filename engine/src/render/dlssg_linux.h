@@ -191,7 +191,8 @@ class Streamline {
         // NOWHERE TO PRESENT, NOTHING TO GENERATE (found by the first combined test: a --background run's minimised
         // window cannot take a new swapchain, and the vsync switch threw on frame 1). Hidden, minimised or occluded:
         // frame generation stands aside, vsync is left as it is, and the next visible frame starts it again (reset).
-        const bool want = visible && hasFG_ && fg_ != FrameGen::Off && finalColor && depth_ && mvec_ && constantsReady_;
+        const bool want = visible && !failed_ && hasFG_ && fg_ != FrameGen::Off && finalColor && depth_ && mvec_ &&
+                          constantsReady_;
         if (want != pacing_) {   // vsync on for the pacing, and back as it was
             if (want) vsyncWas_ = vsyncNow(), vsync(true);
             else vsync(vsyncWas_);
@@ -200,12 +201,34 @@ class Streamline {
         }
         presented_ = 1;
         if (!want) return;
+        // A FAILURE HERE TURNS FRAME GENERATION OFF, IT DOES NOT END THE GAME: this runs inside Falcor's renderFrame,
+        // where an exception is fatal (see ensureFeature's note for the one that was). The real frame is still
+        // presented by renderFrame either way; vsync goes back as it was on the next call (want is false then).
+        try {
+            generate(ctx, finalColor, present);
+        } catch (const std::exception &e) {
+            failed_ = true;
+            lastError_ = std::string("off after an error: ") + e.what();
+            std::printf("  fg       frame generation OFF for this session: %s\n", e.what());
+            std::fflush(stdout);
+        }
+    }
+
+  private:
+    void generate(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor,
+                  const std::function<bool(const Falcor::Texture *)> &present) {
         const int extra = std::clamp(frameGenExtraFrames(fg_), 1, std::max(1, maxGen_));
-        if (!ensureFeature(ctx, finalColor.get())) return;
-        ctx->resourceBarrier(finalColor.get(), Falcor::Resource::State::ShaderResource);
+        if (!ensureFeature(ctx, finalColor.get())) {
+            failed_ = true;   // (not every frame: a failed create costs a full GPU wait each time)
+            std::printf("  fg       frame generation OFF for this session: %s\n", lastError_.c_str());
+            std::fflush(stdout);
+            return;
+        }
+        ctx->copyResource(backLin_.get(), finalColor.get());   // (bit for bit -- see ensureFeature)
+        ctx->resourceBarrier(backLin_.get(), Falcor::Resource::State::ShaderResource);
         ctx->resourceBarrier(depth_, Falcor::Resource::State::ShaderResource);
         ctx->resourceBarrier(mvec_, Falcor::Resource::State::ShaderResource);
-        NVSDK_NGX_Resource_VK back = vkResource(finalColor.get(), false), depth = vkResource(depth_, false),
+        NVSDK_NGX_Resource_VK back = vkResource(backLin_.get(), false), depth = vkResource(depth_, false),
                               mvec = vkResource(mvec_, false);
         NVSDK_NGX_DLSSG_Opt_Eval_Params o = opt_;
         o.reset = o.reset || needReset_;
@@ -232,9 +255,13 @@ class Streamline {
         }
         needReset_ = false;
         lastError_.clear();
+        if (!announced_ && presented_ > 1) {   // (once: the proof a run really generated, for logs and tests)
+            announced_ = true;
+            std::printf("  fg       generating: %d frames presented for each one rendered\n", presented_);
+            std::fflush(stdout);
+        }
     }
 
-  private:
     struct M {
         float m[4][4] = {};
         void set(int r, float a, float b, float c, float d) { m[r][0] = a, m[r][1] = b, m[r][2] = c, m[r][3] = d; }
@@ -296,9 +323,24 @@ class Streamline {
         return true;
     }
     // the feature at the back buffer's size and format and the render size; made again when either changes
+    //
+    // THE SAME BYTES, NOT THE sRGB FORMAT (2026-11-04, the user's first windowed launch crashed here): the frame is
+    // BGRA8UnormSrgb, and Vulkan has no storage images in sRGB formats -- creating the interpolated frame in it threw
+    // ("requested bind-flags are not supported ... UnorderedAccess"), from inside renderFrame, and the process died
+    // (heap corruption on the way out, then an 11 GB core dump that froze the desktop). --background runs never
+    // got here: frame generation only runs on a visible window. So NGX works in the linear twin (BGRA8Unorm),
+    // which has the same 4 bytes per texel: the frame is COPIED into `backLin_` (vkCmdCopyImage copies bits
+    // between size-compatible formats, no conversion) and the interpolated frame comes out in it, so input and
+    // output are encoded alike and the extra present copies it to the swapchain bit for bit.
     bool ensureFeature(Falcor::RenderContext *ctx, Falcor::Texture *back) {
         const unsigned w = back->getWidth(), h = back->getHeight();
-        const unsigned fmt = unsigned(Falcor::getVulkanFormat(back->getFormat()));
+        const Falcor::ResourceFormat lin = Falcor::srgbToLinearFormat(back->getFormat());
+        const auto need = Falcor::ResourceBindFlags::UnorderedAccess | Falcor::ResourceBindFlags::ShaderResource;
+        if ((device_->getFormatBindFlags(lin) & need) != need) {
+            lastError_ = std::string("no storage images in the frame's format (") + Falcor::to_string(lin) + ")";
+            return false;
+        }
+        const unsigned fmt = unsigned(Falcor::getVulkanFormat(lin));
         const unsigned rw = renderSize_.x ? renderSize_.x : activeDim_.x, rh = renderSize_.y ? renderSize_.y : activeDim_.y;
         if (handle_ && w == fw_ && h == fh_ && fmt == ffmt_ && rw == frw_ && rh == frh_) return true;
         ctx->submit(true);   // (the old feature may still be read by frames in flight)
@@ -315,9 +357,10 @@ class Streamline {
             lastError_ = "feature creation failed (" + result(r) + ") -- __NGX_LOG_LEVEL=2 says why";
             return false;
         }
-        interp_ = device_->createTexture2D(w, h, back->getFormat(), 1, 1, nullptr,
-                                           Falcor::ResourceBindFlags::UnorderedAccess | Falcor::ResourceBindFlags::ShaderResource);
+        interp_ = device_->createTexture2D(w, h, lin, 1, 1, nullptr, need);
         interp_->setName("v2::dlssg::interp");
+        backLin_ = device_->createTexture2D(w, h, lin, 1, 1, nullptr, Falcor::ResourceBindFlags::ShaderResource);
+        backLin_->setName("v2::dlssg::frame");
         fw_ = w, fh_ = h, ffmt_ = fmt, frw_ = rw, frh_ = rh;
         needReset_ = true;
         std::printf("  fg       NGX DLSS-G feature %ux%u (render %ux%u), up to %dx\n", w, h, rw, rh, maxGen_ + 1);
@@ -333,14 +376,15 @@ class Streamline {
     mutable int maxGen_ = 0;
     mutable std::string status_ = "not initialised", report_;
     NVSDK_NGX_Handle *handle_ = nullptr;
-    Falcor::ref<Falcor::Texture> interp_;
+    Falcor::ref<Falcor::Texture> interp_, backLin_;
     unsigned fw_ = 0, fh_ = 0, ffmt_ = 0, frw_ = 0, frh_ = 0;
     FrameGen fg_ = FrameGen::Off;
     Falcor::uint2 renderSize_{0, 0}, outputSize_{0, 0}, activeDim_{0, 0};
     Falcor::Texture *depth_ = nullptr, *mvec_ = nullptr;
     float mvecScale_[2] = {1.0f, 1.0f};
     NVSDK_NGX_DLSSG_Opt_Eval_Params opt_{};
-    bool constantsReady_ = false, havePrev_ = false, needReset_ = true, pacing_ = false, vsyncWas_ = false;
+    bool constantsReady_ = false, havePrev_ = false, needReset_ = true, pacing_ = false, vsyncWas_ = false,
+         failed_ = false, announced_ = false;
     M prevV_{}, prevP_{}, invPrevV_{}, invPrevP_{};
     int presented_ = 1;
     std::string lastError_;

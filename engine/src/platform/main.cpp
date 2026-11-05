@@ -39,6 +39,7 @@
 #include <climits>
 #include <pthread.h>
 #include <sched.h>
+#include <sys/resource.h>
 #endif
 #ifdef _WIN32
 #pragma comment(lib, "dxgi.lib")
@@ -248,6 +249,14 @@ int main(int argc, char **argv) {
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
 #ifndef _WIN32
+    // -- NO CORE DUMP, ON LINUX (2026-11-04, the user: "when loading up the game my whole computer bugs out") ---------
+    // A crash under systemd-coredump copied the whole process -- 11 GB resident, plus the GPU's mappings -- into a
+    // compressed core while the desktop waited on it (process in D state for minutes, swap full). v2-crash.log
+    // (installCrashHandler, above) already records what a crash needs; V2_COREDUMP=1 keeps the core for a debugger.
+    if (!std::getenv("V2_COREDUMP")) {
+        const rlimit none{0, 0};
+        setrlimit(RLIMIT_CORE, &none);
+    }
     // -- WHERE THE GAME KEEPS ITS FILES, ON LINUX (the native port, 2026-11-04) -------------------------------------
     // Every save path in the engine is %LOCALAPPDATA% + "/voxelbit-<thing>.txt" (settings, window, houses, barrels,
     // the vibe key, the map cache...). Rather than teach twenty call sites a second rule, the one variable they read is
