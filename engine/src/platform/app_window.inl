@@ -917,6 +917,13 @@
     void headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor);
     bool feedStarted_ = false;
     int64_t feedPushed_ = 0;
+    // THE PLAYER FROM ELSEWHERE (Options::remotePort): its events, drained at the frame's start (drainRemoteInput, in
+    // app_window.cpp) into onKeyEvent / onMouseEvent; its relative motion is the mouse look's (applyMouseLook)
+    v2::RemoteInput remote_;
+    float remoteDx_ = 0.0f, remoteDy_ = 0.0f;
+    Falcor::float2 remotePos_{0.5f, 0.5f};
+    std::vector<uint16_t> remoteKeys_, remoteButtons_;   // held, to let go of when the player drops
+    void drainRemoteInput();
     double feedT0_ = 0.0, feedNextReport_ = 0.0;
 #endif
     DynRes dynres_;   // dynamic resolution -- see platform/dynres.h and Options::dynRes

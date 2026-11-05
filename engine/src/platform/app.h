@@ -77,6 +77,7 @@
 #else
 #include "platform/glfwwin.h"   // (Linux: the window's cursor, focus and placement -- see that file)
 #include "platform/vramlinux.h"   // (Linux: video memory through NVML -- vramNow)
+#include "platform/remoteinput.h"  // (Linux: the player from elsewhere -- Options::remotePort)
 #endif
 #include "platform/splash.h"
 
@@ -412,6 +413,10 @@ struct Options {
     int streamWidth = 1920;     // the video at most this wide (the frame's aspect kept)
     int streamKbps = 0;         // 0 = 12000 per 60 frames a second
     float streamSeconds = 0.0f; // > 0: quit after this much video (a test, a fixed-length render)
+    // ...AND THE PLAYER FROM ELSEWHERE (--remote-input <port>, 2026-11-04: "the rented vast machine should play just like
+    // the local"): the keyboard and mouse over TCP (platform/remoteinput.h; V2_REMOTE_KEY the shared key), and the
+    // video encoded for latency, not for a website (NVENC ultra-low-latency) -- engine/tools/vast/play.py is the client
+    int remotePort = 0;
     // --fg was given: main() then leaves frameGen alone on a hybrid laptop.
     bool frameGenGiven = false;
     // ...or picked on [Y] (user 2026-10-20): saved as "frame_gen" from then on, as the DLSS mode is -- until then the

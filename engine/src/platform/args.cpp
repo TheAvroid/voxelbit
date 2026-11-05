@@ -1100,6 +1100,7 @@ const Flag kFlags[] = {
     {{"--stream-width"}, V2_FLAG { argInt(argc, argv, i, &o->streamWidth); return Took; }},
     {{"--stream-kbps"}, V2_FLAG { argInt(argc, argv, i, &o->streamKbps); return Took; }},
     {{"--stream-seconds"}, V2_FLAG { argFloat(argc, argv, i, &o->streamSeconds); return Took; }},
+    {{"--remote-input"}, V2_FLAG { argInt(argc, argv, i, &o->remotePort); return Took; }},   // (Options::remotePort)
     {{"--fps-cap"}, V2_FLAG {   // frames SHOWN a second, 0 = off -- see Options::fpsCap
         if (i + 1 < argc) o->fpsCap = std::max(0, std::atoi(argv[++i]));
         return Took;

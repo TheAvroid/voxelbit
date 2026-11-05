@@ -641,6 +641,93 @@ void ForestApp::steerRounds() {
 }
 
 #ifndef _WIN32
+// THE PLAYER FROM ELSEWHERE (remoteinput.h): every event since the last frame, into the game as a window's would be
+void ForestApp::drainRemoteInput() {
+    if (!remote_.port()) return;
+    remote_.sendLooking(looking_);   // (the client locks or frees its pointer to match)
+    const std::vector<RemoteMsg> msgs = remote_.drain();
+    const float W = float(std::max(1, int(opt_.r.width))), H = float(std::max(1, int(opt_.r.height)));
+    // THROUGH FALCOR'S OWN DOOR (Window::ICallbacks, what GLFW's callbacks call): the GUI, then InputState -- which the
+    // movement keys are read from (getInputState().isKeyDown), so an onKeyEvent alone walked nowhere (measured: W held
+    // 2 s, the position did not move) -- then onKeyEvent / onMouseEvent
+    Falcor::Window::ICallbacks &cb = *this;
+    const auto mouse = [&](MouseEvent::Type t) {
+        MouseEvent e{};
+        e.type = t;
+        e.pos = remotePos_;
+        e.screenPos = Falcor::float2(remotePos_.x * W, remotePos_.y * H);
+        return e;
+    };
+    for (const RemoteMsg &m : msgs) {
+        switch (m.type) {
+            case kRmKeyDown:
+            case kRmKeyUp:
+            case kRmKeyRepeat: {
+                KeyboardEvent e{};
+                e.type = m.type == kRmKeyDown ? KeyboardEvent::Type::KeyPressed
+                         : m.type == kRmKeyUp ? KeyboardEvent::Type::KeyReleased
+                                              : KeyboardEvent::Type::KeyRepeated;
+                e.key = glfwKeyToFalcor(m.code);
+                e.mods = glfwModsToFalcor(m.flags);
+                auto it = std::find(remoteKeys_.begin(), remoteKeys_.end(), m.code);
+                if (m.type == kRmKeyDown && it == remoteKeys_.end()) remoteKeys_.push_back(m.code);
+                if (m.type == kRmKeyUp && it != remoteKeys_.end()) remoteKeys_.erase(it);
+                if (m.code == GLFW_KEY_TAB) tabForTest_ = m.type != kRmKeyUp;   // (tabHeld() asks GLFW, which has no window)
+                cb.handleKeyboardEvent(e);
+                break;
+            }
+            case kRmChar: {
+                KeyboardEvent e{};
+                e.type = KeyboardEvent::Type::Input;
+                e.codepoint = uint32_t(m.a);
+                cb.handleKeyboardEvent(e);
+                break;
+            }
+            case kRmMouseRel: remoteDx_ += float(m.a), remoteDy_ += float(m.b); break;
+            case kRmMouseAbs:
+                remotePos_ = Falcor::float2(std::clamp(float(m.a) / 65535.0f, 0.0f, 1.0f), std::clamp(float(m.b) / 65535.0f, 0.0f, 1.0f));
+                cb.handleMouseEvent(mouse(MouseEvent::Type::Move));
+                break;
+            case kRmButtonDown:
+            case kRmButtonUp: {
+                MouseEvent e = mouse(m.type == kRmButtonDown ? MouseEvent::Type::ButtonDown : MouseEvent::Type::ButtonUp);
+                e.button = Falcor::Input::MouseButton(std::min<uint16_t>(m.code, 2));
+                e.mods = glfwModsToFalcor(m.flags);
+                auto it = std::find(remoteButtons_.begin(), remoteButtons_.end(), m.code);
+                if (m.type == kRmButtonDown && it == remoteButtons_.end()) remoteButtons_.push_back(m.code);
+                if (m.type == kRmButtonUp && it != remoteButtons_.end()) remoteButtons_.erase(it);
+                cb.handleMouseEvent(e);
+                break;
+            }
+            case kRmWheel: {
+                MouseEvent e = mouse(MouseEvent::Type::Wheel);
+                e.wheelDelta = Falcor::float2(float(m.a) / 100.0f, float(m.b) / 100.0f);
+                cb.handleMouseEvent(e);
+                break;
+            }
+            case kRmLetGo: {   // (the player dropped: nothing stays held -- a W left down would walk on forever)
+                for (const uint16_t k : remoteKeys_) {
+                    KeyboardEvent e{};
+                    e.type = KeyboardEvent::Type::KeyReleased;
+                    e.key = glfwKeyToFalcor(k);
+                    cb.handleKeyboardEvent(e);
+                }
+                for (const uint16_t b : remoteButtons_) {
+                    MouseEvent e = mouse(MouseEvent::Type::ButtonUp);
+                    e.button = Falcor::Input::MouseButton(std::min<uint16_t>(b, 2));
+                    cb.handleMouseEvent(e);
+                }
+                remoteKeys_.clear(), remoteButtons_.clear();
+                tabForTest_ = false;
+                remoteDx_ = remoteDy_ = 0.0f;
+                streamer_.restartNow(nowSeconds());   // (the picture listens again for the next player at once)
+                break;
+            }
+            default: break;
+        }
+    }
+}
+
 void ForestApp::headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Texture> &finalColor) {
     if (!finalColor) return;
     const double now = nowSeconds();
@@ -661,7 +748,11 @@ void ForestApp::headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falco
         sc.logPath = vb::Streamer::homeFile("stream-headless.log");
         sc.feed = true;
         sc.fps = opt_.streamFps, sc.maxW = opt_.streamWidth, sc.kbps = opt_.streamKbps;
-        sc.sound = std::getenv("V2_FEED_SOUND") != nullptr;
+        // REMOTE PLAY (Options::remotePort): encoded for latency, and with its sound (V2_FEED_SOUND=0: without)
+        const bool remote = opt_.remotePort > 0;
+        sc.lowLatency = remote;
+        const char *snd = std::getenv("V2_FEED_SOUND");
+        sc.sound = snd ? std::string(snd) != "0" : remote;
         if (!streamer_.start(sc, int(finalColor->getWidth()), int(finalColor->getHeight()), now)) {
             std::printf("v2: headless feed could not start -- %s\n", streamer_.why().c_str());
             std::fflush(stdout);
@@ -673,6 +764,11 @@ void ForestApp::headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falco
                     1 + extra, opt_.streamKbps, opt_.headlessStream.c_str());
         std::fflush(stdout);
         feedT0_ = now, feedNextReport_ = now + 5.0;
+        if (remote) {
+            remote_.setWelcome(streamer_.width(), streamer_.height(), opt_.streamFps);
+            const char *key = std::getenv("V2_REMOTE_KEY");
+            if (!remote_.start(opt_.remotePort, key ? key : "")) std::printf("v2: remote input did not start\n");
+        }
     }
     streamer_.tick(ctx, nullptr, 0, 0, now);   // (ffmpeg watched, and started again after a drop)
 #if V2_HAS_DLSS
@@ -689,9 +785,11 @@ void ForestApp::headlessFeed(Falcor::RenderContext *ctx, const Falcor::ref<Falco
     if (now >= feedNextReport_) {
         feedNextReport_ = now + 5.0;
         const double t = now - feedT0_;
-        std::printf("feed: %.0f s, %lld frames in, %lld out (%.1f a second; the video's rate is %d) -- %s\n", t,
-                    (long long)feedPushed_, (long long)streamer_.framesOut(), t > 0.0 ? double(streamer_.framesOut()) / t : 0.0,
-                    opt_.streamFps, streamer_.live() ? "live" : streamer_.why().c_str());
+        std::printf("feed: %.0f s, %lld frames in, %lld out (%.1f a second; the video's rate is %d) -- %s | at %.1f %.1f %.1f "
+                    "yaw %.0f%s\n", t, (long long)feedPushed_, (long long)streamer_.framesOut(),
+                    t > 0.0 ? double(streamer_.framesOut()) / t : 0.0, opt_.streamFps,
+                    streamer_.live() ? "live" : streamer_.why().c_str(), double(player_.pos.x), double(player_.pos.y),
+                    double(player_.pos.z), double(yaw_), remote_.connected() ? ", a player is connected" : "");
         std::fflush(stdout);
     }
     if (opt_.streamSeconds > 0.0f && feedPushed_ >= int64_t(double(opt_.streamSeconds) * double(opt_.streamFps))) {

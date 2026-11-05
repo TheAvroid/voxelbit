@@ -340,16 +340,21 @@ bool Streamer::launch(double now) {
                   "%s"
                   "%s%s%s"
                   "-map 0:v %s%s"
-                  "-c:v h264_nvenc -preset p5 -tune hq -profile:v high -spatial-aq 1 -rc cbr -b:v %dk -maxrate %dk "
-                  "-bufsize %dk -g %d -bf 0 %s%s",
+                  "-c:v h264_nvenc %s -profile:v high -rc cbr -b:v %dk -maxrate %dk "
+                  "-bufsize %dk -g %d -bf 0 %s%s%s",
                   cfg_.ffmpeg.c_str(), vin,
                   sound ? "-thread_queue_size 256 -f s16le -ac 2 -ar " : "", sound ? std::to_string(rate).c_str() : "",
                   sound ? (std::string(" -i \"") + nameA + "\" ").c_str() : "",
-                  sound ? "-map 1:a " : "", vf, kbps_, kbps_, kbps_ / 2, fps_,   // (half a second's VBV: smaller keyframe bursts)
+                  sound ? "-map 1:a " : "", vf,
+                  // (remote play: ultra-low latency, a fifth of a second of VBV, two seconds a keyframe, the muxer flushing
+                  //  every packet; a website's stream: quality first)
+                  feed_ && cfg_.lowLatency ? "-preset p1 -tune ull -zerolatency 1 -delay 0" : "-preset p5 -tune hq -spatial-aq 1",
+                  kbps_, kbps_, feed_ && cfg_.lowLatency ? kbps_ / 5 : kbps_ / 2, feed_ && cfg_.lowLatency ? fps_ * 2 : fps_,   // (half a second's VBV: smaller keyframe bursts)
                   // AAC, NOT OPUS (user 2026-11-02: "the iphone doesnt work" -- the phone fetched the stream every few
                   // seconds and never played: iOS's own HLS player wants AAC sound; Opus was for WebRTC viewers, who are
                   // now only the fallback -- every HLS player, iPhone included, plays H.264 + AAC)
-                  sound ? "-c:a aac -b:a 128k -ar 48000 -ac 2 " : "", out.c_str());
+                  sound ? "-c:a aac -b:a 128k -ar 48000 -ac 2 " : "",
+                  feed_ && cfg_.lowLatency ? "-flush_packets 1 -muxdelay 0 -muxpreload 0 " : "", out.c_str());
 
     // its words to stream.log (truncated each start); nothing else of ours inherited (the handle list)
 #ifndef _WIN32
@@ -574,6 +579,14 @@ void Streamer::finish(double timeoutS) {
     stop();
 }
 
+void Streamer::restartNow(double now) {
+    if (state_ == State::Off || !feed_) return;
+    teardown();
+    state_ = State::Waiting;
+    why_ = "listening for the next player";
+    retryAt_ = now;
+}
+
 void Streamer::harvest() {
     if (!fence_) return;
     const uint64_t reached = fence_->getCurrentValue();
@@ -636,8 +649,13 @@ void Streamer::tick(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::Textur
         teardown();
         why_ = "the stream dropped" + (said.empty() ? std::string() : ": " + said);
         state_ = State::Waiting;
-        retryAt_ = now + kRetryS[std::min(tries_, int(sizeof kRetryS / sizeof kRetryS[0]) - 1)];
-        ++tries_;
+        // REMOTE PLAY'S LISTENER ends when its player goes -- not a fault: listening again at once, every time
+        if (feed_ && cfg_.lowLatency) {
+            retryAt_ = now + 0.5;
+        } else {
+            retryAt_ = now + kRetryS[std::min(tries_, int(sizeof kRetryS / sizeof kRetryS[0]) - 1)];
+            ++tries_;
+        }
         std::printf("v2: %s -- trying again in %.0f s\n", why_.c_str(), retryAt_ - now);
         std::fflush(stdout);
         return;

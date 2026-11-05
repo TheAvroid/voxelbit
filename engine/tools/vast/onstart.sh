@@ -19,6 +19,8 @@
 #   GAME_ARGS      the rest of the game's flags (default run.sh's world: --build-mode --no-dome --granite --forest-spawn)
 #   CABIN          a houses-file line for the place (default the Tahoe fire lookout's): the spawn is that cabin
 #   FOREGROUND=1   run the game in this shell instead of in the background
+#   PLAY=1         PLAY IT FROM YOUR PC (engine/tools/vast/play.py): the video an SRT listener on VIDEO_PORT (9000/udp),
+#                  the keyboard and mouse on INPUT_PORT (9001/tcp), keyed by PLAY_KEY (one is made and printed if unset)
 set -euo pipefail
 REPO=${REPO:-TheAvroid/voxelbit}
 TAG=${TAG:-vast-tahoe80CC}
@@ -27,7 +29,14 @@ ROOT=${ROOT:-/workspace/voxelbit}
 FG=${FG:-4x}
 GAME_ARGS=${GAME_ARGS:---build-mode --no-dome --granite --forest-spawn}
 CABIN=${CABIN-tahoe -7309.20 10154.70 1404.80}
-: "${STREAM_URL:?set STREAM_URL -- where the video goes (rtsp://..., srt://..., or a file path)}"
+PLAY=${PLAY:-0}
+VIDEO_PORT=${VIDEO_PORT:-9000}
+INPUT_PORT=${INPUT_PORT:-9001}
+if [ "$PLAY" = 1 ]; then
+    STREAM_URL=${STREAM_URL:-srt://0.0.0.0:$VIDEO_PORT?mode=listener&latency=60000&pkt_size=1316}
+    PLAY_KEY=${PLAY_KEY:-$(head -c 18 /dev/urandom | base64 | tr -d '/+=' | cut -c1-24)}
+fi
+: "${STREAM_URL:?set STREAM_URL -- where the video goes (rtsp://..., srt://..., or a file path) -- or PLAY=1}"
 SUDO=; [ "$(id -u)" = 0 ] || SUDO=sudo
 say() { echo "[onstart $(date +%T)] $*"; }
 mkdir -p "$ROOT"/{parts,bin,data,maps,home/appdata,logs}
@@ -108,7 +117,8 @@ run_game() {
         n=$((n + 1))
         say "game run $n -> $STREAM_URL"
         set +e
-        ./v1 --headless-stream "$STREAM_URL" --fg "$FG" --map-url "http://127.0.0.1:8765/maps/$MAP/" \
+        V2_REMOTE_KEY=${PLAY_KEY:-} ./v1 --headless-stream "$STREAM_URL" --fg "$FG" --map-url "http://127.0.0.1:8765/maps/$MAP/" \
+            ${PLAY_KEY:+--remote-input "$INPUT_PORT"} \
             ${STREAM_FPS:+--stream-fps "$STREAM_FPS"} ${STREAM_WIDTH:+--stream-width "$STREAM_WIDTH"} \
             ${STREAM_KBPS:+--stream-kbps "$STREAM_KBPS"} ${STREAM_SECONDS:+--stream-seconds "$STREAM_SECONDS"} \
             $GAME_ARGS > "$ROOT/logs/game-$n.log" 2>&1
@@ -119,10 +129,14 @@ run_game() {
         sleep 5
     done
 }
+if [ "$PLAY" = 1 ]; then
+    say "PLAY: on your PC run   python3 play.py <this box's address> --video-port <VIDEO_PORT's public port> --input-port <INPUT_PORT's public port> --key $PLAY_KEY"
+    echo "$PLAY_KEY" > "$ROOT/play-key.txt"
+fi
 if [ "${FOREGROUND:-0}" = 1 ]; then
     run_game
 else
-    export -f run_game say; export ROOT STREAM_URL FG MAP GAME_ARGS STREAM_FPS STREAM_WIDTH STREAM_KBPS STREAM_SECONDS VK_DRIVER_FILES VK_ICD_FILENAMES
+    export -f run_game say; export ROOT STREAM_URL FG MAP GAME_ARGS STREAM_FPS STREAM_WIDTH STREAM_KBPS STREAM_SECONDS VK_DRIVER_FILES VK_ICD_FILENAMES PLAY_KEY INPUT_PORT
     nohup bash -c run_game > "$ROOT/logs/onstart-game.log" 2>&1 &
     say "the game is running in the background -- tail -f $ROOT/logs/onstart-game.log $ROOT/logs/game-*.log"
 fi

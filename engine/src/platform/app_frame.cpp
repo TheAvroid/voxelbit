@@ -630,6 +630,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         presentedTotal_ += uint64_t(presented > 0 ? presented : 1);
     }
+#ifndef _WIN32
+    drainRemoteInput();   // (the player from elsewhere -- Options::remotePort -- before anything reads input this frame)
+#endif
     sl_.newFrame();
     sl_.markSimulationStart();
 

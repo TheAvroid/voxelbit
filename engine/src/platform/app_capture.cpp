@@ -217,7 +217,16 @@ bool ForestApp::applyMouseLook() {
     if (!looking_) return false;
 
     float rx = 0.0f, ry = 0.0f;
+#ifndef _WIN32
+    // HEADLESS, THE PLAYER FROM ELSEWHERE (Options::remotePort): the client's relative motion, gathered since the last
+    // frame (drainRemoteInput) -- right and UP positive, as the pointer-against-the-middle measure below
+    if (!getWindow()) {
+        rx = remoteDx_, ry = -remoteDy_;
+        remoteDx_ = remoteDy_ = 0.0f;
+    } else
+#else
     if (!getWindow()) return false;
+#endif
 #ifndef _WIN32
     // LINUX: the same measure -- the pointer against the middle of the client area, then back to the middle -- on
     // GLFW's virtual position (the disabled cursor; see glfwwin.h). A minimised window still has no middle.

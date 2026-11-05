@@ -47,6 +47,32 @@ and `SHA256SUMS` go up.
    `feed: N s, frames in, out (rate a second; the video's rate is R)` -- a rate under R means the card cannot keep the
    stream's pace (lower `STREAM_FPS`/`STREAM_WIDTH`, or `FG`).
 
+## Playing it from your PC (`PLAY=1`)
+
+The box plays like the local game: your keyboard and mouse go to it, its picture and sound come back.
+
+1. Launch the box as above with **`-e PLAY=1`** (and `-e PLAY_KEY=<anything long>`, or one is made and written to
+   `/workspace/voxelbit/play-key.txt` and the log). Expose two ports in the docker options:
+   **`-p 9000:9000/udp -p 9001:9001`** -- the picture (SRT) and the input (TCP). No `STREAM_URL` needed.
+2. In the vast console, *IP & port info* shows the box's address and the public port each of those maps to.
+3. On your PC (Linux; ffmpeg on the PATH; Python 3):
+   ```
+   python3 engine/tools/vast/play.py <box address> --video-port <public of 9000> --input-port <public of 9001> --key <PLAY_KEY>
+   ```
+   (the release carries `play.py` too). The first run sets up `~/.voxelbit-play` (glfw, PyOpenGL). A window opens with
+   the game; click into it and the mouse is the game's, exactly as locally; **Esc** in the game frees it, **F12** frees it
+   here whatever the game says. The sound plays through PulseAudio/PipeWire.
+
+How it is built: `--remote-input <port>` (`platform/remoteinput.h`: the wire, one player at a time, keyed) feeds the
+events through Falcor's own door (`Window::ICallbacks`, so `InputState` -- which movement reads -- sees them too); mouse
+look takes the relative motion; the encoder runs NVENC's ultra-low-latency tuning; when the player goes, every held key
+is let go and the picture listens again at once. Measured here (game headless in an ubuntu:24.04 container, client
+on the same PC): W held 2 s walked ~10 m, a 600 px turn turned 52 degrees, 118 of 120 frames a second arrived, the first
+3.4 s after connecting (most of it the wait for a keyframe), and again 3.4 s for each player after.
+
+Not measured yet: the delay from a key to the picture over the internet -- SRT's resend window is 60 ms
+(`--latency` on play.py, `latency=` in the box's URL); the rest is the line's own round trip plus ~2 frames.
+
 ## Where the video goes (`STREAM_URL`)
 
 - `rtsp://user:pass@update.voxelbit.net:30000/live/voxelbit` -- the site's MediaMTX (the stream key's two halves,
@@ -71,9 +97,10 @@ and `SHA256SUMS` go up.
 
 ## Not yet
 
-- **No input**: the player stands where it spawns (a spectator camera). Taking a viewer's keys and mouse back from
-  the stream is its own piece of work.
-- **No sound** unless `V2_FEED_SOUND=1` (a box may have no audio device, and a starved audio input stalls ffmpeg).
+- **Sound** is on in `PLAY` mode (a box has no audio device: miniaudio's null backend mixes on its own clock, checked in a
+  container -- the stream carries AAC 48 kHz); off otherwise unless `V2_FEED_SOUND=1`.
+- **play.py on Windows**: the picture and the input work in principle (glfw, PyOpenGL, ffmpeg); the sound output is
+  PulseAudio's, so a Windows client is silent. Untested there.
 - **Verified** on this PC: headless with no display, Tahoe from the published map at the cabin (2400 frames, rendered
   60/s shown 120/s on an RTX 4070), file and UDP outputs, and `onstart.sh` end to end in an `ubuntu:24.04` container
   with the NVIDIA runtime. **Not** on a real vast.ai box yet, and 3x+ frame generation not on an RTX 50.

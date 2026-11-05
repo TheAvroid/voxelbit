@@ -84,6 +84,9 @@ class Streamer {
         bool feed = false;
         int fps = 0, maxW = 0, kbps = 0;
         bool sound = false;
+        // REMOTE PLAY (--remote-input): NVENC's ultra-low-latency tuning, no frame delay, packets flushed as made -- a
+        // player is waiting on each frame; a website's viewers were not
+        bool lowLatency = false;
     };
     // THE SCREEN AT 60 (user 2026-11-02: "can you work towards getting to 60 fps again" -> "pursue bullet point 3"):
     // what the monitor shows of the game's window, frame generation's frames and all, sampled 60 times a second on the
@@ -115,6 +118,9 @@ class Streamer {
     // THE FEED'S END, CLEANLY: every frame still on the GPU or queued goes down the pipe, then ffmpeg gets end-of-file and
     // finishes its output (a file's index, a stream's last packets) -- waited for up to `timeoutS`, then stop()'s kill
     void finish(double timeoutS = 10.0);
+    // REMOTE PLAY: the player went (their input connection closed) -- this ffmpeg is sending to nobody, and SRT would take
+    // ~5 s to notice; a new listener now, so the next player's picture comes at once (measured: 10.2 s before this)
+    void restartNow(double now);
 
     // THE FEED (Config::feed): this frame, next in the video. `srgbBytes`: the texture holds sRGB-encoded bytes in a
     // linear format (frame generation's interpolated frame -- see render/dlssg_linux.h ensureFeature); the real frame

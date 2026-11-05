@@ -12,6 +12,8 @@
 #   VOXELBIT_DATA=/media/.../voxelbit engine/tools/vast/package.sh [map] [out dir]
 #     map: default tahoe80CC (published under $VOXELBIT_MAPS, default ~/voxelbit-maps)
 #     out: default <repo>/dist/vast
+#   BIN_ONLY=1: only the build again (and SHA256SUMS, onstart.sh, play.py) -- the data's and the map's parts are left as
+#   they are, so a new build goes up in minutes and an upload of the map already running is not disturbed
 set -euo pipefail
 ENGINE=$(cd "$(dirname "$0")/../.." && pwd)
 REL=$ENGINE/build/linux/bin/Release
@@ -24,7 +26,13 @@ PART=1900M   # (GitHub: under 2 GiB an asset)
 [ -x "$REL/v1" ] || { echo "package: no build at $REL -- run engine/build.sh"; exit 1; }
 [ -f "$MAPS/$MAP/manifest.txt" ] || { echo "package: $MAP is not published under $MAPS -- tools/mapserve.py publish $MAP --from <the .vbdem without its extension>"; exit 1; }
 mkdir -p "$OUT"
-rm -f "$OUT"/voxelbit-bin.* "$OUT"/voxelbit-data.* "$OUT"/map-"$MAP".* "$OUT"/SHA256SUMS
+BIN_ONLY=${BIN_ONLY:-0}
+if [ "$BIN_ONLY" = 1 ]; then
+    ls "$OUT"/voxelbit-data.tar.zst.part* "$OUT"/map-"$MAP".tar.zst.part* >/dev/null || { echo "package: BIN_ONLY needs a full package in $OUT first"; exit 1; }
+    rm -f "$OUT"/voxelbit-bin.* "$OUT"/SHA256SUMS
+else
+    rm -f "$OUT"/voxelbit-bin.* "$OUT"/voxelbit-data.* "$OUT"/map-"$MAP".* "$OUT"/SHA256SUMS
+fi
 
 pack() {   # pack <name> <tar args...>: a zstd'd tar, cut into parts
     local name=$1; shift
@@ -34,11 +42,13 @@ pack() {   # pack <name> <tar args...>: a zstd'd tar, cut into parts
 }
 # (this machine's logs and crash notes stay here)
 pack voxelbit-bin -C "$REL" --exclude='*.log' --exclude='v2-crash*' --exclude='core*' . -C "$ENGINE/tools" mapserve.py   # (+ the map server)
-pack voxelbit-data -C "$DATA" --exclude='engine/assets/dem' --exclude='engine/assets/llm' game engine/assets source/wip
-ZLEVEL=3 pack "map-$MAP" -C "$MAPS" "$MAP"   # (mostly the ground's tiles, which hardly compress: a fast level)
+if [ "$BIN_ONLY" != 1 ]; then
+    pack voxelbit-data -C "$DATA" --exclude='engine/assets/dem' --exclude='engine/assets/llm' game engine/assets source/wip
+    ZLEVEL=3 pack "map-$MAP" -C "$MAPS" "$MAP"   # (mostly the ground's tiles, which hardly compress: a fast level)
+fi
 
 ( cd "$OUT" && sha256sum voxelbit-bin.* voxelbit-data.* map-"$MAP".* > SHA256SUMS )
 # what the box runs is the same commit's onstart.sh (it is also fetched by URL -- README.md)
-cp "$ENGINE/tools/vast/onstart.sh" "$OUT/onstart.sh"
+cp "$ENGINE/tools/vast/onstart.sh" "$ENGINE/tools/vast/play.py" "$OUT/"
 du -sh "$OUT"
 echo "package: done -> $OUT (upload with engine/tools/vast/upload.sh)"

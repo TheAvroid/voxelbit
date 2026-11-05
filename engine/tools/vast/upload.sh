@@ -28,7 +28,7 @@ upload_one() {
     [ "$dt" -gt 0 ] && echo "upload:   done in ${dt} s ($((size * 8 / dt / 1000000)) Mbps)"
 }
 # the small and the changing first (the build, its data, the checksums), the map's big parts last
-for f in "$OUT"/SHA256SUMS "$OUT"/onstart.sh "$OUT"/voxelbit-bin.* "$OUT"/voxelbit-data.* "$OUT"/map-*; do
+for f in "$OUT"/SHA256SUMS "$OUT"/onstart.sh "$OUT"/play.py "$OUT"/voxelbit-bin.* "$OUT"/voxelbit-data.* "$OUT"/map-*; do
     [ -f "$f" ] && upload_one "$f"
 done
 echo "upload: all of $OUT is on $REPO release $TAG"
