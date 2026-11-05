@@ -385,6 +385,7 @@ if(EXISTS ${V2_PHYSX_DIR}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
     # The static halves (extensions, the character controller) and the shared
     # core. PhysXCommon and PhysXFoundation are pulled in by PhysX itself but
     # named here anyway, because link order on Windows is not transitive.
+    if(WIN32)
     foreach(pxlib PhysX_64 PhysXCommon_64 PhysXFoundation_64 PhysXCooking_64
                   PhysXExtensions_static_64 PhysXCharacterKinematic_static_64
                   PhysXPvdSDK_static_64)
@@ -392,6 +393,20 @@ if(EXISTS ${V2_PHYSX_DIR}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
             target_link_libraries(v1 PRIVATE ${V2_PHYSX_LIB}/${pxlib}.lib)
         endif()
     endforeach()
+    else()
+        # LINUX (2026-11-04): the same seven, STATIC (external/physx/physx's linux-gcc-voxelbit preset -- the
+        # Windows switches, but nothing to ship beside v1). They reference each other both ways, so GNU ld gets them
+        # as one group; PX_PHYSX_STATIC_LIB tells PhysX's headers there is no shared library to import from.
+        set(V2_PX_A "")
+        foreach(pxlib PhysX PhysXCommon PhysXFoundation PhysXCooking PhysXExtensions PhysXCharacterKinematic
+                      PhysXPvdSDK)
+            if(EXISTS ${V2_PHYSX_LIB}/lib${pxlib}_static_64.a)
+                list(APPEND V2_PX_A ${V2_PHYSX_LIB}/lib${pxlib}_static_64.a)
+            endif()
+        endforeach()
+        target_link_libraries(v1 PRIVATE -Wl,--start-group ${V2_PX_A} -Wl,--end-group)
+        target_compile_definitions(v1 PRIVATE PX_PHYSX_STATIC_LIB)
+    endif()
     target_compile_definitions(v1 PRIVATE V2_HAS_PHYSX=1)
 
     # The shared ones are loaded by name from beside the exe, like every other
@@ -418,13 +433,24 @@ endif()
 # Absent, the engine builds and runs with a still day.
 # ---------------------------------------------------------------------------
 set(V2_FLOW_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/physx/flow CACHE PATH "NVIDIA Flow")
-set(V2_FLOW_BIN ${V2_FLOW_DIR}/_build/windows-x86_64/release)
-if(EXISTS ${V2_FLOW_BIN}/nvflow.dll AND EXISTS ${V2_FLOW_BIN}/nvflowext.dll)
+# (LINUX, 2026-11-04: Flow's own build.sh steps -- packman, premake gmake2, make config=release_x86_64 -- give
+#  _build/linux-x86_64/release/libnvflow.so + libnvflowext.so, which NvFlowLoader dlopens from the exe's folder.
+#  ONLY those two are copied: Flow's folder also holds its own Slang 2025.6, which must not shadow v1's 2026.13.)
+if(WIN32)
+    set(V2_FLOW_BIN ${V2_FLOW_DIR}/_build/windows-x86_64/release)
+    set(V2_FLOW_LIBS nvflow.dll nvflowext.dll)
+else()
+    set(V2_FLOW_BIN ${V2_FLOW_DIR}/_build/linux-x86_64/release)
+    set(V2_FLOW_LIBS libnvflow.so libnvflowext.so)
+endif()
+list(GET V2_FLOW_LIBS 0 V2_FLOW_LIB0)
+list(GET V2_FLOW_LIBS 1 V2_FLOW_LIB1)
+if(EXISTS ${V2_FLOW_BIN}/${V2_FLOW_LIB0} AND EXISTS ${V2_FLOW_BIN}/${V2_FLOW_LIB1})
     message(STATUS "v1: NVIDIA Flow from ${V2_FLOW_BIN}")
     target_include_directories(v1 PRIVATE ${V2_FLOW_DIR}/include ${V2_FLOW_DIR}/include/nvflow
                                           ${V2_FLOW_DIR}/include/nvflowext)
     target_compile_definitions(v1 PRIVATE V2_HAS_FLOW=1)
-    foreach(fdll nvflow.dll nvflowext.dll)
+    foreach(fdll ${V2_FLOW_LIBS})
         add_custom_command(TARGET v1 POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different ${V2_FLOW_BIN}/${fdll} $<TARGET_FILE_DIR:v1>
             VERBATIM)
