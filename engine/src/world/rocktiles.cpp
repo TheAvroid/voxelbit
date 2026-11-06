@@ -20,7 +20,10 @@ bool RockTiles::open(const std::string &path, std::string *err) {
     float hd[3] = {};
     int32_t ti[3] = {};
     const bool read = std::fread(mg, 8, 1, f_) == 1;
-    packed_ = read && std::memcmp(mg, "VBROCKS2", 8) == 0;   // packed a tile at a time (world/tilepack.h)
+    // packed a tile at a time (world/tilepack.h): VBROCKS2 XPRESS, VBROCKS3 LZMS (the shipped one)
+    const bool lzms = read && std::memcmp(mg, "VBROCKS3", 8) == 0;
+    packed_ = lzms || (read && std::memcmp(mg, "VBROCKS2", 8) == 0);
+    codec_ = lzms ? kTpLzms : kTpXpress;
     if (!read || (!packed_ && std::memcmp(mg, "VBROCKS1", 8) != 0) || std::fread(hd, 4, 3, f_) != 3 ||
         std::fread(ti, 4, 3, f_) != 3 || ti[0] <= 0 || ti[1] <= 0 || ti[2] <= 0) {
         if (err) *err = path + " is not a .vbrocks";
@@ -74,7 +77,7 @@ std::shared_ptr<const RockTiles::Tile> RockTiles::tile(int a, int b) {
         }
         thread_local std::vector<uint8_t> raw;
         raw.resize(n * 3);
-        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size())) {
+        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size(), codec_)) {
             std::memcpy(t->cm.data(), raw.data(), n * 2);
             std::memcpy(t->e.data(), raw.data() + n * 2, n);
         }

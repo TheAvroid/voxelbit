@@ -1229,6 +1229,8 @@ struct Options {
     bool stageAtStart = false;
     // ...with the 1 cm trees on it (--deck-1cm <dir>, 1cm.bat): tools/tree1cm.py's laser-scanned trees, not the world's
     std::string deck1cm;
+    // ...with the VR HEADSET on it instead, floating, filmed in cinema mode (--deck-vr, vr.bat; ui/vrheadset.h)
+    bool deckVr = false;
     // ...and straight into the building level, which is what O does. Same
     // reason --stage exists: a shot of the level has to be a shot of the place
     // the key opens, not of a second arrangement that can drift from it -- and

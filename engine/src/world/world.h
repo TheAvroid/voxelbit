@@ -363,6 +363,8 @@ constexpr uint8_t kMaskGround = 0x04;   // world/groundmesh.h
 constexpr uint8_t kMaskShadow = 0x08;
 // THE E MENU'S GLASS ITEMS (setFlyerFade > 0): out of the camera's world and held traces, drawn by their own pass
 constexpr uint8_t kMaskGlass = 0x10;
+// THE VR SHOWCASE'S STUDIO (World::backdropSlot): the camera and the bounces see it, the shadow rays do not
+constexpr uint8_t kMaskBackdrop = 0x20;
 
 // HOW MANY SHAFTS CAN BE IN THE AIR, as instances the structure reserves. It
 // is here rather than in render/arrows.h because the STRUCTURE is what the
@@ -2261,6 +2263,7 @@ static_assert(v2::VoxelTerrain::kWaveVoxMaxDefault == 0,
 static_assert(kMaskHeld == uint8_t(MASK_HELD), "ray masks disagree with the shader");
 static_assert(kMaskGround == uint8_t(MASK_GROUND), "ray masks disagree with the shader");
 static_assert(kMaskShadow == uint8_t(MASK_SHADOW), "ray masks disagree with the shader");
+static_assert(kMaskBackdrop == uint8_t(MASK_BACKDROP), "ray masks disagree with the shader");
 
 // ---------------------------------------------------------------------------
 // THE STAGING RING (2026-09-27): chunk vertices and indices go up through one
@@ -3855,6 +3858,10 @@ class World {
     // a rise along world Y -- see V6Instance::treeFlags.
     // the player's body slots (kPlayerBodySlot0..) as kMaskShadow -- first person: a shadow, no body in view
     bool playerBodyShadowOnly = false;
+    // the flyer slot holding the vr showcase's studio (vr.bat), as kMaskBackdrop -- seen, lit, but casting no shadow; -1 none
+    int backdropSlot = -1;
+    // ...and the one holding its SHADOW-ONLY shell (kMaskShadow: the sun and the moon stopped, nothing seen); -1 none
+    int shadowOnlySlot = -1;
     void setFlyerInstance(int slot, int model, const float *m, float tx, float ty, float tz,
                           const float *flap, bool show, const float *spin = nullptr,
                           const float *anchor = nullptr, bool zSweep = false);
@@ -8198,6 +8205,32 @@ class World {
     // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
     // are handed back kFlyerReleaseFrames later, as releaseFlyerModel's are
     int cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz);
+    // -- THE VR HEADSET'S SURFACES (vr.bat, ui/vrheadset.h; user 2026-11-05) -----------------------------------------
+    // What one authored palette entry of a flyer model became (addFlyerModel's idOfEntry, kept in HeldModel::ids) --
+    // the material byte a mesh cloned off that model writes -- and a gloss for it: the model's OWN private entry when
+    // the wood had no room for the colour, else the shared one (an exact colour only that model mints). Call
+    // uploadMaterials after. Methods only -- no member added, so nothing in the class moves.
+    uint8_t flyerEntryId(int model, int entry) const {
+        if (model < 0 || model >= int(flyers_.size()) || entry <= 0) return 0;
+        const std::vector<uint8_t> &ids = flyers_[size_t(model)].ids;
+        return size_t(entry) < ids.size() ? ids[size_t(entry)] : uint8_t(0);
+    }
+    bool flyerOwnsEntry(int model, uint8_t id) const {
+        if (model < 0 || model >= int(flyers_.size())) return false;
+        for (const auto &p : flyers_[size_t(model)].priv)
+            if (p.first == id) return true;
+        return false;
+    }
+    void setFlyerLook(int model, uint8_t id, float rough, float spec) {
+        if (model < 0 || model >= int(flyers_.size()) || id == 0) return;
+        for (auto &p : flyers_[size_t(model)].priv)
+            if (p.first == id) {
+                p.second.roughness = rough;
+                p.second.specular = spec;
+                return;
+            }
+        palette.setGlass(id, 1.0f, rough, spec, 1.0f);
+    }
     // A CLONE'S BUILD BORROWS A LooseRing SLOT (recordLooseBuild) and the ring never waits: past kLooseRing builds in one
     // device frame a slot is reused -- its buffers rewritten or regrown -- under a build not yet run, and the device is
     // removed ("INVALID CALL", 2026-10-28: the caves' tiles and plants cloned a few hundred a frame). Callers keep to
@@ -8674,6 +8707,9 @@ class World {
         loadPauseCompass();
     }
 
+    // THE SHOWCASE'S DARK FLOOR (vr.bat, user 2026-11-06: "set it up exactly like the current webgpu scene"): the deck
+    // built in the page's near-black, no grid -- set before the first setStage(true), as buildStage builds it once
+    bool stageDark = false;
     // In the editor, or in the wood.
     void setStage(bool on) {
         if (on == stage_) return;

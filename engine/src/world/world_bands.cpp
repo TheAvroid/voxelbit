@@ -68,7 +68,10 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
     // wins the pixel whatever stands nearer, exactly as the axe does inside a trunk. Every bounce still sees them.
     const uint8_t fm = (playerBodyShadowOnly && slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots)
                            ? kMaskShadow   // (first person: the body's shadow only -- kMaskShadow)
-                           : uiSlot(slot) ? kMaskHeld : kMaskWorld;
+                           : uiSlot(slot) ? kMaskHeld
+                           : slot == backdropSlot ? kMaskBackdrop   // (the vr showcase's studio)
+                           : slot == shadowOnlySlot ? kMaskShadow   // (...and its shell that shuts out the sun)
+                                                  : kMaskWorld;
     place(idx, ok ? m : kI, tx, ty, tz, fm, ok,
           0.5f * float(flyers_[mi].sx) * VOXEL_M, 0.5f * float(flyers_[mi].sy) * VOXEL_M,
           0.5f * float(flyers_[mi].sz) * VOXEL_M, true, ok ? anchor : nullptr);

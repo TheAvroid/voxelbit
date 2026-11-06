@@ -53,8 +53,16 @@ up() {
   local f="$1" size
   size=$(stat -c %s "$SITE/$f")
   if [ "$size" -gt 52428800 ]; then
-    cfg | curl -sS -K - "${CONNECT[@]}" --ssl-reqd --ftp-create-dirs -T "$SITE/$f" "ftp://$FTPNAME/$BASE$f.part" \
-      -Q "-RNFR $BASE$f.part" -Q "-RNTO $BASE$f"
+    # THE BIG ONES (2026-11-05, bg17.webm 111 MB): the server drops the idle CONTROL connection while a long upload
+    # runs, so curl ends in "(56) response reading failed" with every byte there and the rename never sent. So:
+    # send, then ask the .part's size on a fresh connection, and rename only when it is whole.
+    cfg | curl -sS -K - "${CONNECT[@]}" --ssl-reqd --ftp-create-dirs -T "$SITE/$f" "ftp://$FTPNAME/$BASE$f.part" || true
+    local got
+    got=$(cfg | curl -sS -K - "${CONNECT[@]}" --ssl-reqd -I "ftp://$FTPNAME/$BASE$f.part" 2>/dev/null |
+          tr -d '\r' | awk -F': ' 'tolower($1)=="content-length"{print $2}')
+    if [ "$got" != "$size" ]; then echo "FAILED: $f.part is ${got:-missing} of $size bytes -- run again"; exit 1; fi
+    cfg | curl -sS -K - "${CONNECT[@]}" --ssl-reqd -o /dev/null -l "ftp://$FTPNAME/${BASE}" \
+      -Q "RNFR $BASE$f.part" -Q "RNTO $BASE$f" || { echo "FAILED: rename of $f.part"; exit 1; }
   else
     cfg | curl -sS -K - "${CONNECT[@]}" --ssl-reqd --ftp-create-dirs -T "$SITE/$f" "ftp://$FTPNAME/$BASE$f"
   fi

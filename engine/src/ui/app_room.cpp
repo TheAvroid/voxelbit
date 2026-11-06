@@ -12,6 +12,8 @@
 #include "platform/app_unit.h"
 #include "world/plantgen.h"   // the crops -- generateWheat
 #include "core/physrules.h"   // kGravity -- a placed torch dug out from under falls (settlePlacedTorches)
+#include "ui/vrheadset.h"     // vr.bat's headset -- buildDeckVr
+#include "ai/songgen.h"       // vr.bat's songbirds: the game's own, grown as Birds grows them
 #include <filesystem>         // reloadStoneTools: the .vox files' times
 #include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
 #include <sstream>
@@ -1142,6 +1144,16 @@ void ForestApp::stageSubject() {
     bees_.publish(world_, kBeeSlot0);
     critters_.despawnAll();
     critters_.publish(world_, kCritterSlot0);
+    // THE VR HEADSET, NOT THE TREES (vr.bat, --deck-vr): no tree list, the editor's slots cleared, the headset in the
+    // deck's slot (publishDeckTree hands over to publishDeckVr) and the eye on where it floats
+    if (deckVr()) {
+        releaseDeckGrown();
+        deckTrees_.clear();
+        edit_.publish(world_, kBunnySlot0);
+        publishDeckTree();
+        lookAt(Vec3(c.x, c.y + vr::kFloatM, c.z));
+        return;
+    }
     // THE TREES, NOT THE TOUCAN (user 2026-10-23): the editor is not entered, so its toucan, its handles and its keys
     // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
     // (a deck-grown tree let go first: the list is made again -- see publishDeckTree)
@@ -1190,6 +1202,10 @@ void ForestApp::stageSubject() {
 void ForestApp::publishDeckTree() {
     if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
         publishDeck1cm();
+        return;
+    }
+    if (deckVr()) {    // (vr.bat: the headset, not the trees -- see publishDeckVr)
+        publishDeckVr();
         return;
     }
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
@@ -1422,6 +1438,624 @@ void ForestApp::stepDeckTree(int d) {
     const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
     std::printf("v2: deck tree %d/%d -- %s, %.1f m\n", deckTree_ + 1, n, t.name, double(t.hM));
     publishDeckTree();
+}
+
+// THE VR SHOWCASE (vr.bat, --deck-vr; user 2026-11-06: "make me a vr showcase in the engine itself. give me a vr.bat file
+// for it. I want you to set it up exactly like the current webgpu scene. put it in cinema mode with the vr headset being
+// the focus. the player should not be able to control a player here"). The page's scene in the engine's own light:
+//   the headset (vrheadset.h's smooth mesh) floating over a smooth white plinth on the dark deck (World::stageDark), a
+//   lamp straight above it (the page's spotlight: a glowing disc, an emitter), the game's Sierra trees, shrubs and
+//   boulders round it (the asset library's, as the page has them -- the small trees: "dont choose the super tall
+//   trees"), and the game's three songbirds (songgen's hummingbird painted as the blue jay, the robin and the cardinal,
+//   as Birds paints them) perching in the trees, flying and landing on others; the title over the cinema; the camera the
+//   page's, held still on the headset.
+// THE PAGE'S UNITS AS PROPORTIONS: its headset is 2 across, here kVrU each -- the engine's 10 cm voxels make the trees
+// full size, so the headset is grown (kVrSize) to stand among them rather than the trees shrunk.
+namespace {
+constexpr float kVrSize = 15.0f;                          // the headset at 15x its real ~20 cm: ~3 m across
+constexpr float kVrU = 1.5f;                              // one of the page's units, in metres
+constexpr float kVrPlinthR = 1.95f * kVrU, kVrPlinthH = 0.64f * kVrU;
+// THE PODIUMS (user 2026-11-06, the reference picture: three pale wooden drums, the tall one at the back, a middling one
+// to its left and a short one in front on the right) -- each where it stands seen from the camera (metres to the
+// camera's right, metres toward it), its radius and height; the headset floats over the first, the tallest
+struct VrPodium { float right, toward, r, h; };
+// (the headset's 25% wider -- user 2026-11-06: "make the vr platform 25% bigger/wider circumference": 1.7 -> 2.125 m,
+//  the other two moved out to clear it)
+constexpr VrPodium kVrPodium[] = {{0.0f, 0.0f, 2.125f, 2.2f}, {-4.0f, 1.2f, 1.8f, 1.5f}, {0.5f, 4.2f, 1.9f, 0.85f}};
+// ONE PODIUM ONLY, THE HEADSET'S (user 2026-11-06: "remove the other 2 platforms. keep the vr only platform") -- the
+// first kVrPodiumN are built and spot-lit; and no Corne (kVrKeyboard -- "remove the corne keyboard from it")
+constexpr int kVrPodiumN = 1;
+constexpr bool kVrKeyboard = false;
+// THE CAMERA CIRCLES THE HEADSET BY ITSELF (user, same day: "have it rotate around the vr headset slowly"): kVrOrbitW
+// rad/s (~a minute a turn) -- a drag still steers, and the circling carries on from where it leaves it
+constexpr float kVrOrbitW = 0.0f;
+// THE BUCK'S WALK (life/deer_buck, clips.json "walk": 16 frames at 11.3 a second, ~1.6 m/s; the game's march table
+// walks it at 1.45): an oval kVrDeerA wide and kVrDeerB deep, kVrDeerToward behind the podium -- the background
+constexpr int kVrDeerFrames = 16;
+constexpr float kVrDeerFps = 11.314f, kVrDeerSpeed = 1.45f, kVrDeerA = 8.0f, kVrDeerB = 2.6f, kVrDeerToward = -10.0f;   // (OFF -- user 2026-11-06: "remove the rotate the camera circles the headset feature")
+constexpr float kVrHeadUp = 2.2f + 1.05f;                 // the headset's middle over the deck: over the tall podium
+constexpr float kVrLampUp = kVrHeadUp + 3.4f * kVrU;      // the lamp over the deck
+constexpr float kVrLampR = 1.2f;
+constexpr float kVrSpotI = 0.0f;                          // the spotlight's intensity (160: ~4 on the old plinth; 0 off)
+// the podiums' three spotlights (publishVrSpot): how high over each top, the gain, and bulbRadiance's white
+constexpr float kVrPodSpotUp = 7.0f, kVrPodSpotGain = 90.0f, kVrPodSpotI = 2.0f;
+constexpr float kVrRingGain = 0.0f;                       // each of an ear ring's six point lights -- OFF: the ring is a real light now
+constexpr float kVrKbdW = 1.275f;                         // the Corne's width over its podium's radius (1.7, then 25% smaller)
+constexpr float kVrKbdFloat = 0.55f, kVrKbdBob = 0.12f;   // the Corne floating: its rest over the podium, its rise and fall (m)
+constexpr float kVrBob = 0.16f, kVrBobW = 1.3f;           // the headset's rise and fall (m) and its pace (rad/s: ~5 s a breath)
+// THE RED / LIME STUDIO (user 2026-11-06: "setup lights where half the room is red and the other half is lime green"):
+// a cluster of lights each side, out to the camera's left (red) and right (lime), and a soft white over the top
+constexpr float kVrSideGain = 30.0f, kVrWallGain = 90.0f, kVrTopGain = 60.0f;   // (front-side, back-wall, top -- gains, not watts)
+constexpr float kVrLimeShare = 0.4f;                      // lime's gains against red's: lime is ~3x as bright a colour
+// ...NOW WHITE (user 2026-11-06: "make the studio lights white instead of green and red"): the same lights, all white
+// (code 600), at gains that keep the room as bright as the red / lime did (white is ~4x red's brightness a gain)
+constexpr bool kVrStudioWhite = true;
+constexpr float kVrWhiteSide = 10.0f, kVrWhiteWall = 18.0f;
+constexpr float kVrRoomR = 22.0f;                         // the cove's flat floor (vr::buildCove), then its 8 m fillet
+constexpr float kVrSoilR = 5.6f * kVrU;                   // the page's soil disc under the trees
+// the camera: from the headset's front LEFT (user 2026-11-06, a screenshot: "keep it in this position" -- the visor to
+// the right, the left ear ring to the left; it was the page's front right, atan2(3.3, 4.6))
+constexpr float kVrCamYaw = -0.6214f;
+// (the redesign's group is ~11 m across: the camera 19 m back frames it whole at the page's 30-degree lens)
+constexpr float kVrCamPitch = 0.2f, kVrCamDist = 13.0f;   // (13 m with the one podium -- was 16 for the three)
+constexpr float kVrLookUp = -0.7f;                        // (below the headset: the podium under it in the frame too)
+struct VrNat { const char *file; char kind; };            // t tree, s shrub, r rock
+// THE SPRIGS (the reference's green leaves peeking from behind the podiums): the library's leafy green shrubs, each at
+// its place seen from the camera (right, toward, metres) -- no trees, no boulders since the redesign
+struct VrSprig { const char *file; float right, toward; };
+const VrSprig kVrSprig[] = {
+    // (all green: the dogwood and the oaks had autumn's orange in them -- mountain alder and snowberry have none)
+    // (2026-11-06, the one podium: "rearrange the bushes better" -- "put them more in the background": behind it, one
+    //  each side and one between, the tall alder at the back left -- framing it, none in front of it)
+    {"library/shrubs/snowberry/017_snowberry_130cm.vox", -0.4f, -4.3f},
+    {"library/shrubs/mountain-alder/041_mountain-alder_200cm.vox", -3.3f, -2.9f},
+    {"library/shrubs/snowberry/018_snowberry_180cm.vox", 3.5f, -2.5f},
+};
+// a turn about the vertical, row-major (world = m * local + t): local -z (a songbird's facing) goes to (-sin a, 0, -cos a)
+void vrYaw(float a, float *m) {
+    const float c = std::cos(a), s = std::sin(a);
+    const float r[9] = {c, 0.0f, s, 0.0f, 1.0f, 0.0f, -s, 0.0f, c};
+    std::copy(r, r + 9, m);
+}
+Vec3 vrMul(const float *m, const Vec3 &v) {
+    return Vec3(m[0] * v.x + m[1] * v.y + m[2] * v.z, m[3] * v.x + m[4] * v.y + m[5] * v.z, m[6] * v.x + m[7] * v.y + m[8] * v.z);
+}
+Vec3 vrBez(const Vec3 *P, float s) {
+    const float u = 1.0f - s;
+    return P[0] * (u * u * u) + P[1] * (3.0f * u * u * s) + P[2] * (3.0f * u * s * s) + P[3] * (s * s * s);
+}
+Vec3 vrBezD(const Vec3 *P, float s) {
+    const float u = 1.0f - s;
+    return (P[1] - P[0]) * (3.0f * u * u) + (P[2] - P[1]) * (6.0f * u * s) + (P[3] - P[2]) * (3.0f * s * s);
+}
+}   // namespace
+
+// Its colours go in through a seven-voxel model, one voxel a surface, so they land the way any model's do (the shared
+// palette at an exact colour, or the model's own table where the wood has no room) -- then each gets its gloss, the LED
+// and the lamp their glow, and the smooth meshes (headset, plinth, lamp) are cloned off that model so they read the same
+// table. Then the nature, placed as the page places it, and the songbirds. Once: a model that fails is not retried.
+void ForestApp::buildDeckVr() {
+    vrTried_ = true;
+    const auto t0 = std::chrono::steady_clock::now();
+    // THE GLOWS FIRST, as the caves' crystals do it: the shader lights a hit by its material id, so the id must be a
+    // SHARED one that nothing else wears (setNoShare) -- a private id would light whatever other model holds it
+    auto glow = [&](int surface, const Vec3 &radiance, bool everyBounce = false) {
+        bool refused = false;
+        const uint8_t id = world_.palette.forModelColor(vr::kSurfaceRgb[size_t(surface) - 1], /*conifer=*/false, /*exact=*/true, 0,
+                                                        false, &refused);
+        const bool emit = id != mat::AIR && !refused && tracer_.addEmitter(id, radiance, everyBounce);
+        std::printf("v2: vr showcase -- glow %d: id %u%s%s\n", surface, unsigned(id), refused ? " REFUSED by the palette" : "",
+                    id != mat::AIR && !refused && !emit ? " (emitter table full)" : "");
+        if (!emit) return false;
+        world_.noteHeldMtl(id);
+        world_.palette.setNoShare(id);
+        return true;
+    };
+    // (the ear rings: the page's emissive 6 on 0xff2a1f / 0x8cff1a, linear; the soft boxes one radiance for all three --
+    //  see vr::buildStudio)
+    // THE EAR RINGS: white (user 2026-11-06), and a REAL light -- an emitter that lights by every bounce (everyBounce),
+    // so the cups and the band take its light the way everything takes light here; no point lights faking it
+    // (RED AND LIME AGAIN, user 2026-11-06: "bring back the red and lime green leds to the headset led rings" -- the
+    //  page's colours, its chase run round each by ringChase: these are the light's level under the chase's ~1.3 mean)
+    const bool ledShared = glow(vr::kLed, Vec3(1.0f, 0.035f, 0.025f) * 3.0f, /*everyBounce=*/true);
+    const bool limeShared = glow(vr::kLime, Vec3(0.42f, 1.0f, 0.015f) * 3.0f, /*everyBounce=*/true);
+    // (NO LAMP DISC AND NO SOFT BOXES since 2026-11-06 -- user: "the light source looks terrible. just have a spotlight
+    //  above it that the player cant see. similar to webgpu version": publishVrSpot, a bulb no ray meets; their two
+    //  emitter slots are free again)
+    const bool lampShared = false, softShared = false;
+    VoxModel vm;
+    vm.sx = vr::kSurfaceCount, vm.sy = 1, vm.sz = 1;
+    vm.m.resize(size_t(vm.sx));
+    for (int s = 1; s <= vr::kSurfaceCount; ++s) {
+        vm.m[size_t(s) - 1] = uint8_t(s);
+        vm.pal[size_t(s) - 1] = vr::kSurfaceRgb[size_t(s) - 1];
+    }
+    int bx = 0, by = 0, bz = 0;
+    world_.beginFlyerBatch();
+    vrBase_ = world_.addFlyerModel(vm, "vr headset colours", &bx, &by, &bz, /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+    world_.endFlyerBatch();
+    if (vrBase_ < 0) {
+        std::printf("v2: vr headset -- its colour model did not build; nothing on the deck\n");
+        std::fflush(stdout);
+        return;
+    }
+    world_.assignModelTables();   // (a model added after the load's tables: its own colour table -- the caves' trap)
+    std::array<uint8_t, vr::kSurfaceCount + 1> ids{};
+    for (int s = 1; s <= vr::kSurfaceCount; ++s) {
+        ids[size_t(s)] = world_.flyerEntryId(vrBase_, s);
+        world_.setFlyerLook(vrBase_, ids[size_t(s)], vr::kSurfaceRough[s - 1], vr::kSurfaceSpec[s - 1]);
+    }
+    world_.uploadMaterials();
+    const vr::Built b = vr::buildHeadset(ids, kVrSize);
+    vrModel_ = world_.cloneFlyerMesh(vrBase_, b.mesh, b.sx, b.sy, b.sz);
+    vrSx_ = b.sx, vrSy_ = b.sy, vrSz_ = b.sz;
+    const Vec3 c = World::stageCentre();
+    vrPieces_.clear();
+    // where a place seen from the camera is: metres to its right and toward it (the camera's own yaw)
+    const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+    // THE PODIUMS, standing on the deck: pale wooden drums with softly rounded edges (vr::buildPlinth in the wood)
+    for (int pi = 0; pi < kVrPodiumN; ++pi) { const VrPodium &pd = kVrPodium[pi];
+        std::array<uint8_t, vr::kSurfaceCount + 1> wood = ids;
+        wood[vr::kWhite] = ids[vr::kSoil];   // (the plinth's white, worn as the wood)
+        const vr::Built pl = vr::buildPlinth(wood, pd.r, pd.h);
+        VrPiece p;
+        p.model = world_.cloneFlyerMesh(vrBase_, pl.mesh, pl.sx, pl.sy, pl.sz);
+        const Vec3 at = c + camRight * pd.right + camToward * pd.toward;
+        p.tx = at.x - pl.origin.x;
+        p.ty = c.y + 0.012f - pl.origin.y;   // (on the cove's floor)
+        p.tz = at.z - pl.origin.z;
+        if (p.model >= 0) vrPieces_.push_back(p);
+    }
+    // THE COVE ROUND IT ALL (vr::buildCove): the seamless peach room -- the deck's middle at its authored origin
+    {
+        const vr::Built st = vr::buildCove(ids, kVrRoomR, 8.0f, 10.0f);
+        VrPiece p;
+        p.model = world_.cloneFlyerMesh(vrBase_, st.mesh, st.sx, st.sy, st.sz);
+        p.tx = c.x - st.origin.x, p.ty = c.y - st.origin.y, p.tz = c.z - st.origin.z;
+        p.backdrop = true;   // (kMaskBackdrop: it hides the sky and the clouds without putting out the sun)
+        if (p.model >= 0) vrPieces_.push_back(p);
+        std::printf("v2: vr showcase -- the cove: %zu smooth triangles, %.0f m across\n", st.realTris, double(2.0f * (kVrRoomR + 8.0f)));
+    }
+    vrRingPts_[0] = b.ringPts[0], vrRingPts_[1] = b.ringPts[1];
+    for (int s = 0; s < 2; ++s) vrRingC_[s] = b.ringC[s], vrRingEx_[s] = b.ringEx[s], vrRingEy_[s] = b.ringEy[s];
+    vrRingMtl_[0] = ids[vr::kLed], vrRingMtl_[1] = ids[vr::kLime];
+    // THE GAME'S BUCK, WALKING ROUND THE BACK (user 2026-11-06: "can you add a deer/buck to the scene walking around.
+    // this should be imported from the game"): life/deer_buck/walk, the 16 frames the wood's bucks walk on
+    {
+        world_.beginFlyerBatch();
+        for (int f = 0; f < kVrDeerFrames; ++f) {
+            char rel[96];
+            std::snprintf(rel, sizeof rel, "game/assets/life/deer_buck/walk/%02d.vox", f);
+            VoxModel dv;
+            std::string err;
+            vrDeer_[f].model = -1;
+            if (!voxLoad(asset(rel), &dv, &err)) {
+                std::fprintf(stderr, "v2: vr showcase -- the buck's %s: %s\n", rel, err.c_str());
+                continue;
+            }
+            vrDeer_[f].model = world_.addFlyerModel(dv, "vr buck", &vrDeer_[f].sx, &vrDeer_[f].sy, &vrDeer_[f].sz, false,
+                                                    World::kLifeMatch, false);
+        }
+        world_.endFlyerBatch();
+        world_.assignModelTables();
+        world_.uploadMaterials();
+        int n = 0;
+        for (const VrDeerFrame &d : vrDeer_) n += d.model >= 0;
+        std::printf("v2: vr showcase -- the buck: %d of %d walk frames\n", n, kVrDeerFrames);
+    }
+    // THE CORNE ON THE SECOND-HIGHEST PODIUM (vr::buildKeyboard): kVrKbdW x its radius across, facing the camera
+    // (OFF since 2026-11-06 -- user: "remove the corne keyboard from it" -- kVrKeyboard)
+    if (kVrKeyboard) {
+        const VrPodium &pd = kVrPodium[1];
+        const vr::Built kbd = vr::buildKeyboard(ids, kVrKbdW * pd.r);
+        VrPiece p;
+        p.model = world_.cloneFlyerMesh(vrBase_, kbd.mesh, kbd.sx, kbd.sy, kbd.sz);
+        // its x to the camera's right, its z toward the camera (a turn: camRight x up = camToward)
+        const float mm[9] = {camRight.x, 0.0f, camToward.x, 0.0f, 1.0f, 0.0f, camRight.z, 0.0f, camToward.z};
+        std::copy(mm, mm + 9, p.m);
+        const Vec3 top = c + camRight * pd.right + camToward * pd.toward + Vec3(0.0f, 0.012f + pd.h, 0.0f);
+        const Vec3 o = vrMul(p.m, kbd.origin);
+        // FLOATING, AS THE HEADSET DOES (user 2026-11-06: "can you make the corne keyboard float like the vr headset"):
+        // kVrKbdFloat over the podium, rising and falling kVrKbdBob out of step with the headset
+        p.tx = top.x - o.x, p.ty = top.y + kVrKbdFloat - o.y, p.tz = top.z - o.z;
+        p.bobAmp = kVrKbdBob, p.bobPhase = 2.1f;
+        if (p.model >= 0) vrPieces_.push_back(p);
+        std::printf("v2: vr showcase -- the corne:%zu smooth triangles, %.2f m across\n", kbd.realTris, double(kVrKbdW * pd.r));
+    }
+    // THE SHELL THAT SHUTS OUT THE SUN AND THE MOON (vr::buildShell, shadow-only)
+    {
+        const vr::Built sh = vr::buildShell(ids, kVrRoomR + 8.0f + 12.0f);
+        VrPiece p;
+        p.model = world_.cloneFlyerMesh(vrBase_, sh.mesh, sh.sx, sh.sy, sh.sz);
+        p.tx = c.x - sh.origin.x, p.ty = c.y - sh.origin.y, p.tz = c.z - sh.origin.z;
+        p.shadowOnly = true;
+        if (p.model >= 0) vrPieces_.push_back(p);
+    }
+    // (the lamp disc over it: gone -- see publishVrSpot)
+    vrHeadOrigin_ = b.origin;
+    vrGlassMtl_ = ids[vr::kBlack];
+
+    // THE NATURE: the asset library's models (.vox z up -> local (x, z, y) -- vox.h toWorldWhole), each once
+    struct Nat { VoxModel vox; int model = -1; char kind = 't'; float footX = 0, footZ = 0, right = 0, toward = 0; };   // (foot: local metres)
+    std::vector<Nat> nat;
+    world_.beginFlyerBatch();
+    for (const VrSprig &n : kVrSprig) {
+        Nat a;
+        a.kind = 's';
+        a.right = n.right, a.toward = n.toward;
+        std::string err;
+        if (!voxLoad(asset(n.file), &a.vox, &err)) {
+            std::fprintf(stderr, "v2: vr showcase -- %s skipped (%s)\n", n.file, err.c_str());
+            continue;
+        }
+        int sx = 0, sy = 0, sz = 0;
+        a.model = world_.addFlyerModel(a.vox, n.file, &sx, &sy, &sz, /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+        if (a.model < 0) continue;
+        // its foot: the middle of its lowest layer (the trunk's, for a tree)
+        int zl = a.vox.sz;
+        for (int z = 0; z < a.vox.sz && zl == a.vox.sz; ++z)
+            for (int y = 0; y < a.vox.sy && zl == a.vox.sz; ++y)
+                for (int x = 0; x < a.vox.sx; ++x)
+                    if (a.vox.at(x, y, z)) { zl = z; break; }
+        double fx = 0, fy = 0;
+        int fn = 0;
+        for (int y = 0; y < a.vox.sy; ++y)
+            for (int x = 0; x < a.vox.sx; ++x)
+                if (a.vox.at(x, y, zl)) fx += x + 0.5, fy += y + 0.5, ++fn;
+        a.footX = float(fn ? fx / fn : a.vox.sx * 0.5) * VOXEL_M;
+        a.footZ = float(fn ? fy / fn : a.vox.sy * 0.5) * VOXEL_M;
+        nat.push_back(std::move(a));
+    }
+    // THE SONGBIRDS, grown as the game grows them (birds.cpp's humPaint: the hummingbird's body in each one's colours)
+    // (NO SONGBIRDS since 2026-11-06 -- user: "remove the birds"; the loop is kept off, tickVrBirds idles on none)
+    vrBirds_.clear();
+    for (int s = 0; s < 0; ++s) {
+        VrBird bd;
+        bd.perchModel = world_.addFlyerModel(songgen::perchFrameAs(songgen::kHummingbird, songgen::Kind(s), 0, 10),
+                                             "vr songbird perched", &bd.px, &bd.py, &bd.pz, false, World::kLifeMatch, false);
+        for (int f = 0; f < songgen::kAirFrames; ++f)
+            bd.airModel[f] = world_.addFlyerModel(songgen::airFrameAs(songgen::kHummingbird, songgen::Kind(s), f, 0.0f),
+                                                  "vr songbird flying", &bd.ax, &bd.ay, &bd.az, false, World::kLifeMatch, false);
+        if (bd.perchModel >= 0) vrBirds_.push_back(bd);
+    }
+    world_.endFlyerBatch();
+    world_.assignModelTables();
+    world_.uploadMaterials();
+
+    // PLACED AS THE PAGE PLACES THEM (seeded): trees round the back and sides, never between the camera and the headset;
+    // shrubs and boulders all round; nothing on the plinth or on top of another
+    std::vector<std::array<float, 2>> placed;
+    auto angFrom = [](float x, float z) { const float d = std::atan2(x, z) - kVrCamYaw; return std::fabs(std::atan2(std::sin(d), std::cos(d))); };
+    auto ring = [&](float r0, float r1, float *x, float *z) {
+        const float a = vrRand() * 6.2831853f, r = std::sqrt(r0 * r0 + vrRand() * (r1 * r1 - r0 * r0));
+        *x = std::sin(a) * r, *z = std::cos(a) * r;
+    };
+    vrPerches_.clear();
+    int treeN = 0;
+    auto put = [&](const Nat &n, float x, float z, float gap) {
+        for (const auto &p : placed)
+            if (std::hypot(p[0] - x, p[1] - z) < gap) return false;
+        VrPiece pc;
+        pc.model = n.model;
+        vrYaw(vrRand() * 6.2831853f, pc.m);
+        const Vec3 foot = vrMul(pc.m, Vec3(n.footX, 0.0f, n.footZ));
+        pc.tx = c.x + x - foot.x, pc.ty = c.y, pc.tz = c.z + z - foot.z;
+        vrPieces_.push_back(pc);
+        placed.push_back({x, z});
+        if (n.kind == 't') {   // ITS PERCHES: open-topped voxels in the upper crown, out from the trunk
+            int zmax = 0;
+            for (int zz = 0; zz < n.vox.sz; ++zz)
+                for (int yy = 0; yy < n.vox.sy; ++yy)
+                    for (int xx = 0; xx < n.vox.sx; ++xx)
+                        if (n.vox.at(xx, yy, zz)) zmax = zz;
+            std::vector<Vec3> cand;
+            for (int zz = int(0.35f * zmax); zz <= int(0.9f * zmax); ++zz)
+                for (int yy = 0; yy < n.vox.sy; ++yy)
+                    for (int xx = 0; xx < n.vox.sx; ++xx) {
+                        if (!n.vox.at(xx, yy, zz) || n.vox.at(xx, yy, zz + 1) || n.vox.at(xx, yy, zz + 2)) continue;
+                        const float lx = (xx + 0.5f) * VOXEL_M, lz = (yy + 0.5f) * VOXEL_M;
+                        if (std::hypot(lx - n.footX, lz - n.footZ) < 0.3f) continue;
+                        cand.push_back(Vec3(lx, (zz + 1) * VOXEL_M, lz));
+                    }
+            for (int k = 0; k < 24 && !cand.empty(); ++k) {
+                const size_t i = size_t(vrRand() * float(cand.size())) % cand.size();
+                VrPerch pr;
+                pr.p = vrMul(pc.m, cand[i]) + Vec3(pc.tx, pc.ty, pc.tz);
+                pr.tree = treeN;
+                vrPerches_.push_back(pr);
+                cand[i] = cand.back(), cand.pop_back();
+            }
+            ++treeN;
+        }
+        return true;
+    };
+    (void)angFrom, (void)ring;
+    // THE SPRIGS at their places (kVrSprig, in the order they loaded -- one skipped shifts none of the others' files)
+    for (const Nat &n : nat) {
+        const Vec3 off = camRight * n.right + camToward * n.toward;
+        put(n, off.x, off.z, 0.0f);
+    }
+    // the birds on their first perches
+    for (VrBird &bd : vrBirds_) {
+        bd.at = vrPickPerch(bd);
+        bd.yaw = bd.yawTo = vrRand() * 6.2831853f;
+        bd.stay = 2.5f + vrRand() * 5.0f;
+        if (bd.at >= 0) bd.pos = vrPerches_[size_t(bd.at)].p;
+    }
+    std::printf("v2: vr showcase -- headset %zu smooth triangles, box %d x %d x %d voxels; %zu pieces (plinth, lamp, %d trees ...), "
+                "%zu perches, %zu songbirds; red %s, lime %s, lamp %s, soft boxes %s; %.0f ms\n",
+                b.realTris, b.sx, b.sy, b.sz, vrPieces_.size(), treeN, vrPerches_.size(), vrBirds_.size(),
+                ledShared && !world_.flyerOwnsEntry(vrBase_, ids[vr::kLed]) ? "glowing" : "NOT glowing",
+                limeShared && !world_.flyerOwnsEntry(vrBase_, ids[vr::kLime]) ? "glowing" : "NOT glowing",
+                lampShared && !world_.flyerOwnsEntry(vrBase_, ids[vr::kLamp]) ? "glowing" : "NOT glowing",
+                softShared && !world_.flyerOwnsEntry(vrBase_, ids[vr::kSoft]) ? "glowing" : "NOT glowing",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    std::fflush(stdout);
+}
+
+// THE SPOTLIGHT (user 2026-11-06: "just have a spotlight above it that the player cant see. similar to webgpu version"):
+// the page's three.js SpotLight -- 3.6 of its units over the headset's middle, straight down, its 0.36 rad cone with a
+// 0.55 penumbra -- as one of the tracer's bulbs, flagged a spot (w 300 + its gain: TraceLights bulbSpot). A bulb is a
+// light and nothing else: no ray meets it, so nobody sees it. Each frame, after app_frame has rebuilt the list.
+// ...AND THE EAR RINGS' LIGHT (user 2026-11-06: "I dont think the leds are emmitting any light"): six bulbs round each
+// ring (vr::Built::ringPts), coded 400 + gain red and 500 + gain lime -- TraceLights gives them their own colour and
+// weighs them by it (bulbTintOf, bulbWeight). Unseen, like every bulb. kVrSpotI 0: no spotlight (the redesign's daylight
+// room, 2026-11-06 -- the sun lights it, the peach walls fill it)
+void ForestApp::publishVrSpot() {
+    if (!deckVr() || vrModel_ < 0) return;
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    if (kVrSpotI > 0.0f) {
+        const Vec3 c = World::stageCentre();
+        tracer_.bulbs.push_back(Vec3(c.x, c.y + kVrHeadUp + 3.6f * kVrU, c.z));
+        tracer_.bulbGain.push_back(301.0f);
+    }
+    // THREE WHITE SPOTLIGHTS, ONE ON EACH PODIUM (user 2026-11-06: "I want white spotlights coming from the top of the
+    // screen. I want a spotlight to shine on each circular platform. so 3 in total"): straight down from kVrPodSpotUp
+    // over each podium's top, the spot cone of TraceLights bulbSpot (0.36 rad, a soft edge) -- ~2.5 m across on the top,
+    // a pool round each; unseen, no halo. Code 300 + gain, its colour bulbRadiance (white, kVrPodSpotI a gain)
+    {
+        const Vec3 c = World::stageCentre();
+        const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+        for (int pi = 0; pi < kVrPodiumN; ++pi) { const VrPodium &pd = kVrPodium[pi];
+            tracer_.bulbs.push_back(c + camRight * pd.right + camToward * pd.toward + Vec3(0.0f, pd.h + kVrPodSpotUp, 0.0f));
+            tracer_.bulbGain.push_back(300.0f + kVrPodSpotGain);
+        }
+    }
+    // THE RED / LIME STUDIO LIGHTS (kVrSideGain, kVrTopGain): four a side in a 3 m square, out past the cove's middle to
+    // the camera's left and right and a little toward it; one white over the top. Coded 400 / 500 / 600 + gain: their
+    // own colours, unseen, no halo (TraceLights bulbTintOf)
+    {
+        const Vec3 c = World::stageCentre();
+        const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+        for (int s = 0; s < 2; ++s)
+            for (int k = 0; k < 4; ++k) {
+                const Vec3 at = c + camRight * ((s == 0 ? -11.0f : 11.0f)) + camToward * (3.0f + 1.5f * float(k & 1) - 0.75f) +
+                                Vec3(0.0f, 4.5f + 1.5f * float(k >> 1), 0.0f);
+                tracer_.bulbs.push_back(at);
+                tracer_.bulbGain.push_back(kVrStudioWhite ? 600.0f + kVrWhiteSide
+                                           : s == 0       ? 400.0f + kVrSideGain
+                                                          : 500.0f + kVrSideGain * kVrLimeShare);
+            }
+        // ...AND EACH COLOUR'S HALF OF THE BACK WALL: a pair near it, far out to its side, so red holds the left half and
+        // lime the right (one wash from the front mixed them to yellow over the whole wall)
+        for (int s = 0; s < 2; ++s)
+            for (int k = 0; k < 2; ++k) {
+                tracer_.bulbs.push_back(c + camRight * ((s == 0 ? -1.0f : 1.0f) * (13.0f + 3.0f * float(k))) - camToward * 17.0f +
+                                        Vec3(0.0f, 6.0f + 2.0f * float(k), 0.0f));
+                tracer_.bulbGain.push_back(kVrStudioWhite ? 600.0f + kVrWhiteWall
+                                           : s == 0       ? 400.0f + kVrWallGain
+                                                          : 500.0f + kVrWallGain * kVrLimeShare);
+            }
+        tracer_.bulbs.push_back(c + camToward * 2.0f + Vec3(0.0f, 12.0f, 0.0f));
+        tracer_.bulbGain.push_back(600.0f + kVrTopGain);
+    }
+    for (int s = 0; s < 2 && kVrRingGain > 0.0f; ++s)
+        for (const Vec3 &q : vrRingPts_[s]) {
+            tracer_.bulbs.push_back(vrHeadT_ + q);
+            tracer_.bulbGain.push_back((s == 0 ? 400.0f : 500.0f) + kVrRingGain);
+        }
+    if (tracer_.bulbs.empty()) return;
+    tracer_.bulbPos = tracer_.bulbs.front();
+    tracer_.bulbRadius = 0.05f;
+    // (the podiums' spotlights wear it: white, kVrPodSpotI times their gain)
+    tracer_.bulbRadiance = kVrSpotI > 0.0f ? Vec3(1.0f, 0.95f, 0.86f) * kVrSpotI : Vec3(1.0f, 1.0f, 1.0f) * kVrPodSpotI;
+}
+
+// a free perch, on another tree than the bird's, not right next to it
+int ForestApp::vrPickPerch(const VrBird &b) {
+    if (vrPerches_.empty()) return -1;
+    for (int t = 0; t < 60; ++t) {
+        const int c = int(vrRand() * float(vrPerches_.size())) % int(vrPerches_.size());
+        if (b.at >= 0 && (vrPerches_[size_t(c)].tree == vrPerches_[size_t(b.at)].tree ||
+                          length(vrPerches_[size_t(c)].p - vrPerches_[size_t(b.at)].p) < 1.8f))
+            continue;
+        bool taken = false;
+        for (const VrBird &o : vrBirds_)
+            if (&o != &b && (o.at == c || o.to == c)) taken = true;
+        if (!taken) return c;
+    }
+    return int(vrRand() * float(vrPerches_.size())) % int(vrPerches_.size());
+}
+
+// THE SONGBIRDS' LIVES, as the game's (and the page's): sit, turn the head now and then, take off after a while, fly an
+// arc to a perch on another tree -- beating, gliding on the way down, flaring to land -- and settle again
+void ForestApp::tickVrBirds(float dt) {
+    for (VrBird &b : vrBirds_) {
+        if (b.at < 0) continue;
+        b.t += dt;
+        if (!b.flying) {
+            if (b.t > b.nextTurn) b.yawTo = b.yaw + (vrRand() - 0.5f) * 2.6f, b.nextTurn = b.t + 1.0f + vrRand() * 2.6f;
+            b.yaw += (b.yawTo - b.yaw) * std::min(1.0f, dt * 7.0f);
+            b.pos = vrPerches_[size_t(b.at)].p;
+            if (b.t > b.stay) {
+                b.to = vrPickPerch(b);
+                const Vec3 A = vrPerches_[size_t(b.at)].p, D = vrPerches_[size_t(b.to)].p;
+                const float dist = length(D - A);
+                Vec3 dir = D - A;
+                dir.y = 0.0f;
+                dir = lengthSq(dir) > 1e-6f ? normalize(dir) : Vec3(1, 0, 0);
+                const float up = 0.75f + dist * 0.22f;
+                b.P[0] = A, b.P[1] = A + Vec3(0, up, 0) + dir * (dist * 0.25f);
+                b.P[2] = D + Vec3(0, up * 0.8f, 0) - dir * (dist * 0.25f), b.P[3] = D;
+                b.T = 0.7f + dist / 2.6f;
+                b.flying = true, b.t = 0.0f;
+            }
+        } else {
+            const float u = std::min(1.0f, b.t / b.T), s = 0.5f - 0.5f * std::cos(3.14159265f * u);
+            b.pos = vrBez(b.P, s);
+            const Vec3 d = vrBezD(b.P, s);
+            if (d.x * d.x + d.z * d.z > 1e-6f) {   // face where it is going
+                float dy = std::atan2(-d.x, -d.z) - b.yaw;
+                dy = std::atan2(std::sin(dy), std::cos(dy));
+                b.yaw += dy * std::min(1.0f, dt * 8.0f);
+            }
+            if (u >= 1.0f) {
+                b.flying = false, b.t = 0.0f, b.at = b.to, b.to = -1;
+                b.stay = 3.0f + vrRand() * 8.0f, b.nextTurn = 0.8f, b.yawTo = b.yaw;
+            }
+        }
+    }
+}
+
+// Every staged frame: the headset over the plinth on a slow bob, the pieces, the birds; and once it has been drawn a
+// moment, cinema mode on the headset from the page's camera, held there (no orbit, no keys -- see keyBody)
+void ForestApp::publishDeckVr() {
+    if (!deck1cmBooted_) return;   // (after onLoad -- see deck1cmBooted_: a model added during it took the palette's last entries)
+    if (!vrTried_) buildDeckVr();
+    for (int i = 0; i < kDeckKitSlots; ++i) world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+    if (vrModel_ < 0) {
+        world_.flushFlyerInstances();
+        return;
+    }
+    static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+    tracer_.indoors = true;   // (inside the studio: no cloud deck or fog marched in it -- see Tracer::indoors)
+    const Vec3 c = World::stageCentre();
+    const float t = float(simMs_ * 0.001);
+    // THE LEVITATION, PLAIN TO SEE (user 2026-11-06: "make the levitating effect more obvious? its too subtle" -- it was
+    // +-5 cm on a 3 m headset): a slow rise and fall of kVrBob, a smaller quicker one over it
+    const float bob = kVrBob * std::sin(t * kVrBobW) + 0.2f * kVrBob * std::sin(t * 2.3f * kVrBobW + 1.0f);
+    const float hx = 0.5f * float(vrSx_) * VOXEL_M, hy = 0.5f * float(vrSy_) * VOXEL_M, hz = 0.5f * float(vrSz_) * VOXEL_M;
+    world_.setFlyerInstance(kBunnySlot0, vrModel_, kI, c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz, nullptr, true);
+    // THE FRONT PANEL (user 2026-11-06: "show the gameplay in the headset like on the webgpu version"): the page's LEDs
+    // from game/assets/vr_panel.png (tools/vr_panel_atlas.py: 300 frames of the gameplay at 15 a second), on the glass
+    // where the headset is this frame -- Trace.cs.slang panelGlow
+    vrHeadT_ = Vec3(c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz);   // (the ear rings' lights hang off it -- publishVrSpot)
+    vrCamAnchor_ = Vec3(c.x, c.y + kVrHeadUp, c.z);                    // (the camera's: the headset at rest -- app_cinema)
+    // THE RINGS' CHASE (Trace.cs.slang ringChase): where each ring is, in the headset's authored frame, and the clock
+    for (int s = 0; s < 2; ++s) {
+        float *a = tracer_.ring[3 * s], *x = tracer_.ring[3 * s + 1], *y = tracer_.ring[3 * s + 2];
+        a[0] = vrRingC_[s].x, a[1] = vrRingC_[s].y, a[2] = vrRingC_[s].z, a[3] = t;
+        x[0] = vrRingEx_[s].x, x[1] = vrRingEx_[s].y, x[2] = vrRingEx_[s].z, x[3] = float(vrRingMtl_[s]);
+        y[0] = vrRingEy_[s].x, y[1] = vrRingEy_[s].y, y[2] = vrRingEy_[s].z, y[3] = 0.0f;
+    }
+    tracer_.panelPath = asset("game/assets/vr_panel.png");
+    tracer_.panelOrigin = Vec3(c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz) + vrHeadOrigin_;
+    tracer_.panelUnit = 0.1f * kVrSize;
+    tracer_.panelMtl = float(vrGlassMtl_);
+    tracer_.panelFrame = float(int(t * 15.0f) % 300);
+    tracer_.panelCols = 40.0f;   // (vr_panel_atlas.py's COLS: 40 frames a row of 400 x 128)
+    tracer_.panelGain = 3.6f;   // (over a bright room: the exposure comes down, the panel goes up)   // (the page's 2.4 over a 4-of-6 lit square, filled whole: ~1.1, a touch over)
+    int slot = kDeckKitSlot0;
+    const int slotEnd = kDeckKitSlot0 + kDeckKitSlots;
+    for (const VrPiece &p : vrPieces_) {
+        if (slot >= slotEnd) break;
+        if (p.backdrop) world_.backdropSlot = slot;
+        if (p.shadowOnly) world_.shadowOnlySlot = slot;
+        const float lift = p.bobAmp > 0.0f ? p.bobAmp * std::sin(t * kVrBobW * 1.15f + p.bobPhase) : 0.0f;   // (the Corne's float)
+        world_.setFlyerInstance(slot++, p.model, p.m, p.tx, p.ty + lift, p.tz, nullptr, true);
+    }
+    // THE BUCK: round an oval in the background (kVrDeerC.. -- behind the podium and the bushes), at the game's walk pace
+    // and frame rate, nose along the way it goes, its feet (the middle of its box's floor) on the cove's floor
+    if (slot < slotEnd) {
+        const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+        const float perim = 6.2831853f * std::sqrt(0.5f * (kVrDeerA * kVrDeerA + kVrDeerB * kVrDeerB));
+        const float ph = 6.2831853f * t * kVrDeerSpeed / perim;
+        const Vec3 mid = c + camToward * kVrDeerToward;
+        const Vec3 at = mid + camRight * (kVrDeerA * std::cos(ph)) + camToward * (kVrDeerB * std::sin(ph));
+        const Vec3 go = camRight * (-kVrDeerA * std::sin(ph)) + camToward * (kVrDeerB * std::cos(ph));   // (d at / d ph)
+        const VrDeerFrame &d = vrDeer_[int(t * kVrDeerFps) % kVrDeerFrames];
+        if (d.model >= 0) {
+            float m[9];
+            vrYaw(std::atan2(-go.x, -go.z), m);   // (local -z, the nose, along `go`)
+            const Vec3 foot = vrMul(m, Vec3(0.5f * float(d.sx) * VOXEL_M, 0.0f, 0.5f * float(d.sz) * VOXEL_M));
+            const float anchor[3] = {at.x, at.y + 0.012f, at.z};
+            world_.setFlyerInstance(slot++, d.model, m, at.x - foot.x, at.y + 0.012f - foot.y, at.z - foot.z, nullptr, true,
+                                    nullptr, anchor);
+        }
+    }
+    // THE SONGBIRDS: their feet at the middle of the box's floor (songgen grows them so), turned to their heading
+    const float dt = vrLastMs_ < 0.0 ? 0.0f : float(std::min(0.1, (simMs_ - vrLastMs_) * 0.001));
+    vrLastMs_ = simMs_;
+    tickVrBirds(dt);
+    for (const VrBird &b : vrBirds_) {
+        if (b.at < 0 || slot >= slotEnd) continue;
+        int model = b.perchModel, bx = b.px, bz = b.pz;
+        if (b.flying) {   // the game's air frames: 0-6 the beat, 7 the glide on the way down, 8 the flare to land
+            const float u = std::min(1.0f, b.t / b.T);
+            const Vec3 d = vrBezD(b.P, 0.5f - 0.5f * std::cos(3.14159265f * u));
+            const int f = (b.T - b.t) < 0.3f ? songgen::kAirFlare
+                        : (d.y < -0.25f * length(d) && u > 0.5f) ? songgen::kAirGlide
+                        : int(b.t * 15.0f) % songgen::kFlightFrames;
+            model = b.airModel[f], bx = b.ax, bz = b.az;
+        }
+        if (model < 0) continue;
+        float m[9];
+        vrYaw(b.yaw, m);
+        const Vec3 foot = vrMul(m, Vec3(0.5f * float(bx) * VOXEL_M, 0.0f, 0.5f * float(bz) * VOXEL_M));
+        world_.setFlyerInstance(slot++, model, m, b.pos.x - foot.x, b.pos.y - foot.y, b.pos.z - foot.z, nullptr, true);
+    }
+    world_.flushFlyerInstances();
+    // THE CAMERA ON IT: the cinema follow, as a click on it would start -- then the page's framing, held (no orbit)
+    // (V2_VR_TRACE=1: where the cinema rig is, every 120 frames)
+    static const bool kTrace = std::getenv("V2_VR_TRACE") != nullptr;
+    if (kTrace && vrCineDone_ && (++vrFrames_ % 120) == 0)
+        std::printf("v2: vr trace -- cinema %d rig %d slot %d cam (%.2f %.2f %.2f) headset (%.2f %.2f %.2f) eye (%.2f %.2f %.2f)\n",
+                    int(cinema_), int(cineRig_), cineSlot_, double(cineCam_.x), double(cineCam_.y), double(cineCam_.z), double(c.x),
+                    double(c.y + kVrHeadUp), double(c.z), double(pos_.x), double(pos_.y), double(pos_.z)),
+            std::fflush(stdout);
+    if (!vrCineDone_ && ++vrFrames_ > 30) {
+        vrCineDone_ = true;
+        if (!cinema_) toggleCinema();
+        if (cinemaFollow(kBunnySlot0)) {
+            cineBaseDist_ = kVrCamDist;
+            cineLookUp_ = kVrLookUp;
+            cineElevGoal_ = cineElev_ = kVrCamPitch;
+            cineAzAuto_ = cineAzGoal_ = cineAz_ = kVrCamYaw;
+            cineAzUser_ = 0.0f;
+            cineZoom_ = cineZoomSm_ = kVrZoomMax;   // (ZOOMED ALL THE WAY OUT -- user 2026-11-06)
+            // (V2_VR_CAM="az,elev,dist,lookUp": a close look for a test shot -- radians, metres; the zoom 1)
+            if (const char *vc = std::getenv("V2_VR_CAM")) {
+                float az = 0, el = 0, di = 0, lu = 0;
+                if (std::sscanf(vc, "%f,%f,%f,%f", &az, &el, &di, &lu) == 4) {
+                    cineAzAuto_ = cineAzGoal_ = cineAz_ = az;
+                    cineElevGoal_ = cineElev_ = el;
+                    cineBaseDist_ = di, cineLookUp_ = lu;
+                    cineZoom_ = cineZoomSm_ = 1.0f;
+                }
+            }
+            cineSteered_ = true;   // (held: no slow orbit -- the page's camera holds still; the mouse turns it, mouseBody)
+        }
+    }
+    // ...AND IT CIRCLES (kVrOrbitW), but not under a drag
+    if (vrCineDone_ && !vrDrag_) cineAzUser_ += kVrOrbitW * dt;
+}
+
+// THE SHOWCASE'S TITLE (the page's: "halo", and its line under it -- user 2026-11-06 "redesigning personal computers."),
+// in the game's pixel font, at whole cells (multiples of ten pixels -- see app_hud.inl), tracked out like the page's
+void ForestApp::drawVrTitle(Gui *pGui, float fbW, float fbH) {
+    static bool said = false;
+    if (!said) said = true, std::printf("v2: vr showcase -- the title is up (font %s)\n", px3_ ? "px3" : "MISSING"), std::fflush(stdout);
+    if (!px3_ || px3Size_ <= 0.0f || noticeUi_ <= 0.0f) return;
+    const float h = fbH > 0.0f ? fbH : 720.0f;
+    (void)fbW;
+    const float titlePx = std::max(30.0f, std::round(h * 0.11f / 10.0f) * 10.0f);
+    const float linePx = std::max(10.0f, std::round(h * 0.022f / 10.0f) * 10.0f);
+    const float top = std::round(h * 0.09f);
+    const float cx = (fbW > 0.0f ? fbW : 1280.0f) * 0.5f;
+    noticeText(pGui, "halo", cx, top, titlePx / (px3Size_ * noticeUi_), 1.0f, ImVec4(1.0f, 1.0f, 1.0f, 1.0f),   // (white -- user 2026-11-06)
+               0.14f * titlePx / noticeUi_);
+    noticeText(pGui, "redesigning personal computers.", cx, top + titlePx * 1.05f + h * 0.02f, linePx / (px3Size_ * noticeUi_), 1.0f,
+               ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.02f * linePx / noticeUi_);
 }
 
 void ForestApp::leaveStage() {

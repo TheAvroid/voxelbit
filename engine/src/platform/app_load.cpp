@@ -12,6 +12,7 @@
 #include "world/world_wind.h"
 #include "world/plantgen.h"   // the held wheat -- see generateWheat
 #include "world/cavegen.h"    // the cave's amethyst colours, reserved early (cave::kAmethystRgb)
+#include "ui/vrheadset.h"     // vr.bat's showcase glows, reserved early (vr::kSurfaceRgb)
 
 namespace v2 {
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
@@ -1401,6 +1402,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                         unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
         }
+        // ...AND THE VR SHOWCASE'S TWO GLOWS (vr.bat: the headset's LED and the lamp over it): minted HERE, while the table
+        // has room -- after the load it refuses a new exact colour ("REFUSED by the palette"), and an emitter must be a
+        // shared id. buildDeckVr finds them by their exact colours.
+        if (deckVr()) {
+            int n = 0;
+            for (const int s : {vr::kLed, vr::kLime})
+                n += world_.palette.forModelColor(vr::kSurfaceRgb[size_t(s) - 1], /*conifer=*/false, /*exact=*/true, 0, false) !=
+                     v2::mat::AIR;
+            std::printf("  reserve  %d glow colour(s) for the vr showcase\n", n);
+        }
 
         const int took = HeldItem::prewarmColors(
             world_,
@@ -2001,6 +2012,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // second arrangement that could drift from it.
     if (opt_.stageAtStart) {
         world_.stageCaveSlots = deck1cm();   // (1cm.bat: the tree's blocks are in the cave slots -- see publishDeck1cm)
+        world_.stageDark = deckVr();         // (vr.bat's showcase: the deck as the dark studio floor -- see World::stageDark)
         world_.setStage(true);
         standOnDeck();
         stageSubject();

@@ -244,9 +244,55 @@ inline constexpr const char *kLicenseTakenMsg =
 // The worker holds the state by shared_ptr and is detached: a quit mid-question does not wait for it.
 inline constexpr double kLicensePollS = 4.0;
 
+// -- TEN MINUTES FREE, THEN BUY (user 2026-11-05: "they can play for 10 minutes for free. then after 10 minutes, it
+// requires them to buy it/enter a key. similar to how it was before, but just let them play for 10 minutes first").
+// A PC with no key plays kTrialSeconds of real play -- the world up, the window in front, not paused -- and then the
+// buy panel holds the world exactly as it did on 10-24. The time used is kept on the PC in TWO places (a file beside
+// the key and a value under HKCU\Software\voxelbit) and the larger one counts, so a reinstall or a deleted file does
+// not hand out another ten minutes. Honest ceiling: someone who finds both can reset it -- as with the key, this stops
+// casual use, not a determined cracker. A new customer (V2_LICENSE_FORCE=new) neither reads nor writes either, so every
+// test run starts a fresh trial. V2_TRIAL_SECONDS=<n> shortens it for testing (trial.bat: 60).
+inline constexpr double kTrialSeconds = 600.0;
+inline double trialLimit() {
+    static const double s = [] {
+        const char *e = std::getenv("V2_TRIAL_SECONDS");
+        const double v = e && *e ? std::atof(e) : 0.0;
+        return v > 0.0 ? v : kTrialSeconds;
+    }();
+    return s;
+}
+inline std::string trialFile() {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-trial.txt" : std::string();
+}
+inline double trialLoadUsed() {
+    if (gLicenseNewCustomer) return 0.0;
+    double used = 0.0;
+    if (FILE *f = std::fopen(trialFile().c_str(), "rb")) {
+        double t = 0.0;
+        if (std::fscanf(f, "%lf", &t) == 1 && t > used) used = t;
+        std::fclose(f);
+    }
+    DWORD v = 0, bytes = sizeof v;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\voxelbit", L"t", RRF_RT_REG_DWORD, nullptr, &v, &bytes) == ERROR_SUCCESS &&
+        double(v) > used)
+        used = double(v);
+    return used;
+}
+inline void trialSaveUsed(double used) {
+    if (gLicenseNewCustomer) return;
+    if (FILE *f = std::fopen(trialFile().c_str(), "wb")) {
+        std::fprintf(f, "%.0f\n", used);
+        std::fclose(f);
+    }
+    const DWORD v = DWORD(used + 0.5);
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\voxelbit", L"t", REG_DWORD, &v, sizeof v);
+}
+
 class LicenseUnlock {
   public:
-    enum class State { Unlocked, Checking, Locked };
+    // Trial: no key yet, playing the free minutes (not blocking); Locked: the buy panel holds the world
+    enum class State { Unlocked, Checking, Trial, Locked };
 
     // THE SAVED KEY, ASKED QUIETLY while the world loads: valid (or offline within kLicenseOfflineDays) -> Unlocked,
     // and a returning player never sees the panel. No key -> the PC's own (bought from the game on an earlier
@@ -272,13 +318,44 @@ class LicenseUnlock {
             }
             const std::string mine = licenseClaim();
             if (!mine.empty()) return s.unlock(mine, "v2: license found for this pc\n");
-            std::printf("v2: no license -- the buy panel shows once the world is up\n");
+            // NO KEY: THE FREE MINUTES FIRST, while any are left (see kTrialSeconds)
+            s.trialUsed = trialLoadUsed();
+            if (s.trialUsed < trialLimit()) {
+                std::printf("v2: no license -- free trial, %.0f s of %.0f s left\n", trialLimit() - s.trialUsed, trialLimit());
+                s.state = State::Trial;
+                return;
+            }
+            s.trialOver = true;
+            s.say("");
+            std::printf("v2: no license and the free trial is used up -- the buy panel shows once the world is up\n");
             s.state = State::Locked;
         });
     }
     void holdForTest() { s_->state = State::Locked; }   // (V2_LICENSE_FORCE=panel -- see main.cpp)
     State state() const { return s_->state; }
-    bool blocking() const { return s_->state != State::Unlocked; }
+    bool blocking() const { return s_->state != State::Unlocked && s_->state != State::Trial; }
+    bool inTrial() const { return s_->state == State::Trial; }
+    bool trialOver() const { return s_->trialOver; }   // (the panel says why it is there)
+    double trialLeft() const { return trialLimit() - s_->trialUsed; }
+
+    // EACH FRAME OF THE TRIAL, ON THE GAME'S THREAD: `dt` seconds of play when `playing` (the world up, the window in
+    // front, not paused). Written down every kTrialSaveS so a quit or a crash loses a few seconds at most; at the limit
+    // the world is held behind the buy panel.
+    void trialTick(double dt, bool playing) {
+        if (s_->state != State::Trial || !playing) return;
+        s_->trialUsed += dt;
+        if (s_->trialUsed >= trialLimit()) {
+            s_->trialUsed = trialLimit();
+            trialSaveUsed(s_->trialUsed);
+            s_->trialOver = true;
+            std::printf("v2: the free trial is over (%.0f s) -- the buy panel holds the world\n", trialLimit());
+            std::fflush(stdout);
+            s_->state = State::Locked;
+        } else if (s_->trialUsed - trialSaved_ >= kTrialSaveS) {
+            trialSaveUsed(s_->trialUsed);
+            trialSaved_ = s_->trialUsed;
+        }
+    }
     bool busy() const { return s_->busy; }
     bool waiting() const { return s_->waiting; }   // the browser was sent to Stripe; asking for the key
     std::string message() const {
@@ -319,7 +396,8 @@ class LicenseUnlock {
   private:
     struct Shared {
         std::atomic<State> state{State::Unlocked};   // (never started = not the shipped game: nothing to unlock)
-        std::atomic<bool> busy{false}, waiting{false};
+        std::atomic<bool> busy{false}, waiting{false}, trialOver{false};
+        double trialUsed = 0.0;   // (written by start's worker BEFORE state turns Trial; the game's thread only after)
         std::mutex m;
         std::string msg;
         void say(const std::string &t) {
@@ -341,8 +419,10 @@ class LicenseUnlock {
             s->busy = false;
         }).detach();
     }
+    static constexpr double kTrialSaveS = 5.0;
     std::shared_ptr<Shared> s_ = std::make_shared<Shared>();
     ULONGLONG nextPoll_ = 0;
+    double trialSaved_ = 0.0;
 };
 
 // THE ONE UNLOCK: started in main.cpp for the shipped game only, read by the panel and by the input it holds back

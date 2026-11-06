@@ -194,8 +194,9 @@ void World::buildStage() {
     // Its own two colours, allocated the way every model's are. White for
     // the deck and a mid grey for the rules -- dark enough to read against
     // white under a bright sky, light enough not to look like a hole.
-    const uint8_t white = palette.forModelColor({255, 255, 255, 255}, false);
-    const uint8_t grey = palette.forModelColor({120, 120, 120, 255}, false);
+    // (the showcase, stageDark: one near-black for both -- the deck as the page's dark studio floor, no rules)
+    const uint8_t white = stageDark ? palette.forModelColor({19, 20, 23, 255}, false) : palette.forModelColor({255, 255, 255, 255}, false);
+    const uint8_t grey = stageDark ? white : palette.forModelColor({120, 120, 120, 255}, false);
     uploadMaterials();
 
     VoxAsset a;

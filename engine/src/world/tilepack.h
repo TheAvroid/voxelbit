@@ -8,11 +8,13 @@
 // is still one seek and one read, then a decompress of ~200 KB -- and the block is ~7x smaller (sampled: the
 // heights ~4x, the outcrops ~30-50x, mostly empty cells).
 //
-// THE CODEC IS WINDOWS' OWN (Compression API, XPRESS + Huffman, cabinet.dll): nothing to ship beside the exe.
-// Lossless -- every height and every rock cell comes back byte for byte.
+// THE CODEC IS WINDOWS' OWN (Compression API, cabinet.dll): nothing to ship beside the exe. Lossless -- every height
+// and every rock cell comes back byte for byte.
 //
-// VBTILE2 (DemTiles) and VBROCKS2 (RockTiles) are these; VBTILE1 / VBROCKS1 still open, so a raw file keeps working.
-// tools/vbpack converts one into the other.
+// VBTILE2 / VBROCKS2: XPRESS + Huffman (fast to pack; what the map tools write and read).
+// VBTILE3 / VBROCKS3: LZMS (user 2026-11-05: "the first download smaller and faster") -- the SHIPPED twins, made by
+// tools/vbpack at packaging: tahoe80OA's ground 7.7 GB -> ~4.5 GB, its outcrops ~0.84 -> ~0.66 GB; a tile still
+// unpacks in ~0.3 ms. VBTILE1 / VBROCKS1 (raw) still open too. tools/vbpack converts any of them into a 3.
 // ---------------------------------------------------------------------------
 #pragma once
 
@@ -22,11 +24,13 @@
 
 namespace v2 {
 
-// `src` (n bytes, made by tpPack) into `dst`, which must be exactly `dstN` bytes once unpacked -- false otherwise.
-// Thread-safe: each thread keeps its own decompressor.
-bool tpUnpack(const uint8_t *src, size_t n, uint8_t *dst, size_t dstN);
+enum TpCodec : int { kTpXpress = 0, kTpLzms = 1 };
+
+// `src` (n bytes, made by tpPack with the same codec) into `dst`, which must be exactly `dstN` bytes once unpacked --
+// false otherwise. Thread-safe: each thread keeps its own decompressor per codec.
+bool tpUnpack(const uint8_t *src, size_t n, uint8_t *dst, size_t dstN, int codec = kTpXpress);
 
 // `src` packed into `out` (replaced) -- false if the codec refused. Thread-safe.
-bool tpPack(const uint8_t *src, size_t n, std::vector<uint8_t> *out);
+bool tpPack(const uint8_t *src, size_t n, std::vector<uint8_t> *out, int codec = kTpXpress);
 
 }  // namespace v2

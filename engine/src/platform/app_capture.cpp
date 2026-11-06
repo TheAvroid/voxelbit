@@ -167,6 +167,9 @@ void ForestApp::setCapture(bool on) {
     // it exists to be measured, not driven, and the person at the keyboard
     // is using another window.
     if (opt_.background) on = false;
+    // ...NOR DOES THE VR SHOWCASE (vr.bat): its mouse drags the camera round the headset, as the page's does -- a free
+    // cursor (mouseBody)
+    if (deckVr()) on = false;
     if (on == looking_) return;
     looking_ = on;
 

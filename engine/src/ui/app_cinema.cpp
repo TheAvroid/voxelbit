@@ -190,6 +190,9 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
     if (cineSlot_ >= 0) {
         Vec3 mid{0, 0, 0}, half{0, 0, 0};
         const bool drawn = lifeAtSlot(cineSlot_).alive() && world_.flyerBox(cineSlot_, &mid, &half);
+        // THE VR SHOWCASE'S CAMERA HOLDS STILL (user 2026-11-06: "the headset bobbing up and down and making the entire
+        // camera shake with it"): it frames the headset's RESTING middle (vrCamAnchor_), not the bobbing box
+        if (deckVr() && drawn) mid = vrCamAnchor_;
         // A JUMP IS A DIFFERENT ANIMAL: the population recycled the slot to a
         // new site. Measured on the REAL frame time, against its own speed.
         const float reach = maxf(25.0f, (3.0f * length(cineVel_) + 40.0f) * rawDt);
@@ -286,7 +289,7 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             // A key held is answered at once; the automatic framing keeps its
             // long, lazy swing.
             cineAz_ = cineDampAngle(cineAz_, cineAzGoal_, &cineAzVel_,
-                                    steer != 0.0f ? 0.25f : kCineAzSmooth, dt);
+                                    steer != 0.0f ? 0.25f : vrDrag_ ? 0.12f : kCineAzSmooth, dt);   // (vr.bat's drag: at once too)
             cineElev_ = cineDamp(cineElev_, cineElevGoal_, &cineElevVel_, 0.25f, dt);
             // A LITTLE AHEAD OF IT when it moves -- a subject framed dead
             // centre while it runs reads as the camera being dragged.

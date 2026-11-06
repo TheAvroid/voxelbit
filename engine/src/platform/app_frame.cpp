@@ -2253,6 +2253,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                 Vec3(std::sin(th), 0.0f, std::cos(th)), bs, true);
         } else
         playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, true); gLifeProf.mark("body");   // (+ the glide down off a horse)
+        // ...BUT NOT IN THE VR SHOWCASE (user 2026-11-06: "remove jack" -- the lumberjack stood in the scene in cinema)
+        if (deckVr()) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
@@ -2690,6 +2692,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
+        publishVrSpot();           // ...and the vr showcase's spotlight (ui/app_room.cpp)
         // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }
 

@@ -377,10 +377,11 @@ class Tracer {
     Emit emitters[kEmitSlots];
     // Set one, by material id. Returns false if the table is full, which is a
     // fact worth having rather than a silently dropped spark.
-    bool addEmitter(uint8_t mtl, const Vec3 &radiance) {
+    // everyBounce: it lights by every bounce that meets it, not only where it is seen (Trace.cs.slang -- w 1000 + mtl)
+    bool addEmitter(uint8_t mtl, const Vec3 &radiance, bool everyBounce = false) {
         for (int i = 0; i < kEmitSlots; ++i) {
-            if (emitters[i].mtl >= 0.0f && int(emitters[i].mtl + 0.5f) != int(mtl)) continue;
-            emitters[i].mtl = float(mtl);
+            if (emitters[i].mtl >= 0.0f && int(emitters[i].mtl + 0.5f) % 1000 != int(mtl)) continue;
+            emitters[i].mtl = float(mtl) + (everyBounce ? 1000.0f : 0.0f);
             emitters[i].radiance = radiance;
             return true;
         }
@@ -403,6 +404,17 @@ class Tracer {
     // -- and a campfire in the wood must not switch the sky off. This says the
     // one thing it means: the camera is somewhere with a roof on it.
     bool indoors = false;
+    // THE VR SHOWCASE'S FRONT PANEL (vr.bat; Trace.cs.slang panelGlow, gClip20/21): the atlas of the gameplay's frames
+    // as LEDs (loaded once, when it is named), and per frame where the headset stands and which frame shows.
+    // panelA: xyz the headset's authored origin (world m), w metres a unit (0: off); panelB: x the glass's material, y the
+    // frame, z the atlas's frames a row, w the glow.
+    std::string panelPath;
+    // ...AND THE EAR RINGS' CHASE (Trace.cs.slang ringChase, gClip22..27): per ring its middle (+ the clock), its x axis
+    // (+ its material), its y axis -- the headset's authored frame
+    float ring[6][4] = {};
+    Vec3 panelOrigin{0.0f, 0.0f, 0.0f};
+    float panelUnit = 0.0f;
+    float panelMtl = 0.0f, panelFrame = 0.0f, panelCols = 1.0f, panelGain = 1.0f;
 
     // -- AND THE WORDS THAT HANG OVER ITS BUTTONS -------------------------
     //
@@ -951,6 +963,8 @@ class Tracer {
     Falcor::ref<Texture> ddgiPlaceholder_;
     Falcor::ref<Falcor::Sampler> ddgiSampler_;
     Falcor::ref<Falcor::Texture> moonTex_;
+    Falcor::ref<Falcor::Texture> panelTex_;   // the vr showcase's front panel (panelPath), or a 1x1 black
+    std::string panelLoaded_;
     SkyStars stars_;
     bool oceanCompiled_ = false;   // V2_OCEAN in the trace programs -- see renderSample   // the real night sky -- render/skystars.h, Trace.cs.slang starLight
     bool restirCompiled_ = false;  // V2_TRACE_RESTIR / V2_TRACE_DEMOD in the camera pass -- see renderSample

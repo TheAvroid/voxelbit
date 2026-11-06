@@ -201,6 +201,33 @@ SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
 SKIP_DIRS = {'usd', 'reshade-shaders'}
 
 
+# THE GROUND AND THE OUTCROPS SHIP LZMS (2026-11-05, user: "the first download smaller and faster"): the dev tree's
+# VBTILE2 / VBROCKS2 (XPRESS, what the map tools read and write) become VBTILE3 / VBROCKS3 in the stage --
+# engine/tools/vbpack, every tile verified. tahoe80OA: ground 7.7 -> ~4.5 GB, outcrops 0.90 -> 0.63 GB; the engine
+# reads both kinds (world/tilepack.h). Cached in dist/lzms-cache/<name>, redone only when the source's size or
+# time changes (the ground takes ~10 min on every core).
+LZMS_DEM = {MAP + '.vbtile', MAP + '.vboutcrops'}
+LZMS_CACHE = os.path.join(DIST, 'lzms-cache')
+
+
+def lzms_twin(src):
+    os.makedirs(LZMS_CACHE, exist_ok=True)
+    out = os.path.join(LZMS_CACHE, os.path.basename(src))
+    st = os.stat(src)
+    want = '%d %d' % (st.st_size, st.st_mtime_ns)
+    stamp = out + '.src'
+    if os.path.exists(out) and os.path.exists(stamp) and open(stamp).read().strip() == want:
+        return out
+    print('  lzms     %s (packing, every tile verified)...' % os.path.basename(src), flush=True)
+    tmp = out + '.tmp'
+    rc = subprocess.call(['cmd', '/c', os.path.join(ROOT, 'engine', 'tools', 'vbpack.bat'), src, tmp])
+    if rc != 0 or not os.path.exists(tmp):
+        sys.exit('package: vbpack failed on %s (exit %d)' % (src, rc))
+    os.replace(tmp, out)
+    open(stamp, 'w').write(want)
+    return out
+
+
 def human(n):
     for unit in ('B', 'KB', 'MB', 'GB'):
         if n < 1024 or unit == 'GB':
@@ -264,6 +291,8 @@ def stage():
                 content += sum(os.path.getsize(os.path.join(dp, f)) for f in fn)
         else:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
+            if os.path.basename(src_rel) in LZMS_DEM:
+                src = lzms_twin(src)
             shutil.copy2(src, dst)
             content += os.path.getsize(src)
     print('  content  %s' % human(content))

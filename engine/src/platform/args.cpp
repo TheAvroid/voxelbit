@@ -694,6 +694,13 @@ const Flag kFlags[] = {
         o->stageAtStart = true;
         return Took;
     }},
+    // --deck-vr: the deck with the VR HEADSET floating over it (vr.bat; ui/vrheadset.h) -- the first smooth, not-voxel
+    // mesh in the engine -- and cinema mode following it, as --stage opens the deck
+    {{"--deck-vr"}, V2_FLAG {
+        o->deckVr = true;
+        o->stageAtStart = true;
+        return Took;
+    }},
     // --level: arrive in the building rather than the wood. See --stage, and
     // Options::levelAtStart for why a key alone is not enough.
     {{"--level"}, V2_FLAG { o->levelAtStart = true; return Took; }},
@@ -1174,6 +1181,8 @@ void loadSettings(int argc, char **argv, Options *o) {
         const std::string a = argv[i];
         if (a == "--warm-shaders") warm = true;
         if (a == "--background" || a == "--out" || a == "--render") automated = true;
+        // (THE VR SHOWCASE neither: its --fov 30 was saved over the player's own on the way out -- 2026-11-06)
+        if (a == "--deck-vr") automated = true;
     }
     // (V2_LOAD_SETTINGS=1: a headless BENCH run takes the player's own settings -- world layers, wind, life, DLSS mode --
     //  so it measures the game as it is played; 2026-10-14 optimisation pass)

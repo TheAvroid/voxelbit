@@ -174,6 +174,64 @@
     bool deck1cm() const { return !opt_.deck1cm.empty(); }
     void loadDeck1cmList();   // <dir>'s trees (once), pines first
     void publishDeck1cm();    // the current tree's blocks in (loading them if it changed), every staged frame
+    // -- THE VR HEADSET (vr.bat, --deck-vr; user 2026-11-05: "design a headset and put it inside the voxelbit lighting
+    //    engine? this isnt made of voxels though ... opens up the asset editor but in cinema mode and centered on the
+    //    headset. make it levitate off the ground"): ui/vrheadset.h's smooth mesh, cloned off a six-voxel colour model
+    //    (vrBase_) for its material table, in the deck's slot (kBunnySlot0) vr::kFloatM over the deck with a slow bob,
+    //    and cinema mode following it once it has been drawn a moment. Built after onLoad, as the 1 cm trees are.
+    bool deckVr() const { return opt_.deckVr; }
+    int vrBase_ = -1, vrModel_ = -1, vrSx_ = 0, vrSy_ = 0, vrSz_ = 0, vrFrames_ = 0;
+    bool vrTried_ = false, vrCineDone_ = false;
+    void buildDeckVr();
+    void publishDeckVr();
+    // -- THE SHOWCASE ROUND IT (vr.bat, user 2026-11-06: "make me a vr showcase in the engine itself ... set it up exactly
+    //    like the current webgpu scene. put it in cinema mode with the vr headset being the focus. the player should not
+    //    be able to control a player here"): the page's scene -- a smooth white plinth under the headset, a lamp straight
+    //    above, the game's Sierra trees, shrubs and boulders round it, its three songbirds perching, flying and landing --
+    //    in the deck's kit slots; the title over the cinema; no key or button is the player's (see keyBody, mouseBody)
+    struct VrPiece {
+        int model = -1;
+        float m[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        float tx = 0, ty = 0, tz = 0;
+        bool backdrop = false, shadowOnly = false;
+        float bobAmp = 0.0f, bobPhase = 0.0f;   // a floating piece's rise and fall (m) and where in it it starts -- the Corne
+    };
+    std::vector<VrPiece> vrPieces_;   // the plinth, the lamp, the trees, shrubs and boulders -- placed once
+    struct VrPerch { Vec3 p; int tree = -1; };
+    std::vector<VrPerch> vrPerches_;  // where a songbird can land: open-topped voxels in a tree's upper crown
+    struct VrBird {
+        int perchModel = -1, airModel[9] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};
+        int px = 0, py = 0, pz = 0, ax = 0, ay = 0, az = 0;   // the perched and the airborne boxes (voxels)
+        int at = -1, to = -1;                                   // the perch it is on / flying to
+        bool flying = false;
+        float t = 0.0f, stay = 3.0f, yaw = 0.0f, yawTo = 0.0f, nextTurn = 1.0f, T = 1.0f;
+        Vec3 P[4], pos;
+    };
+    std::vector<VrBird> vrBirds_;
+    uint32_t vrRng_ = 20261106u;
+    double vrLastMs_ = -1.0;
+    // THE PAGE'S MOUSE (user 2026-11-06: "let me have access to the same controls like scroll and drag with the mouse"):
+    // a left drag orbits the cinema camera round the headset, the wheel is in and out -- mouseBody; the cursor stays free
+    Vec3 vrHeadT_{0.0f, 0.0f, 0.0f};        // the headset's instance translation this frame (publishDeckVr)
+    Vec3 vrCamAnchor_{0.0f, 0.0f, 0.0f};    // ...and its RESTING middle, which the cinema camera frames (no bob in it)
+    Vec3 vrRingC_[2], vrRingEx_[2], vrRingEy_[2];   // the ear rings, in the headset's authored frame (the chase)
+    uint8_t vrRingMtl_[2] = {0, 0};
+    struct VrDeerFrame { int model = -1, sx = 0, sy = 0, sz = 0; };
+    VrDeerFrame vrDeer_[16];                 // the buck's walk (buildDeckVr / publishDeckVr)
+    std::vector<Vec3> vrRingPts_[2];         // the ear rings' lights, in its box (vr::Built::ringPts)
+    Vec3 vrHeadOrigin_{0.0f, 0.0f, 0.0f};   // where the headset's authored origin sits in its box (the panel's frame)
+    uint8_t vrGlassMtl_ = 0;                 // the glass's material byte (the panel lights it)
+    void publishVrSpot();                    // the spotlight over it, a bulb (app_frame, after the bulbs' list)
+    bool vrDrag_ = false;
+    float vrDragX_ = 0.0f, vrDragY_ = 0.0f;
+    // the wheel's reach, against the 16 m home: in to 8 m, out to 26 m -- inside the cove (30 m to its wall)
+    static constexpr float kVrZoomMin = 8.0f / 16.0f, kVrZoomMax = 26.0f / 16.0f;
+    float vrRand() { vrRng_ = vrRng_ * 1664525u + 1013904223u; return float(vrRng_ >> 8) / 16777216.0f; }
+    int vrPickPerch(const VrBird &b);
+    void tickVrBirds(float dt);
+    void drawVrTitle(Gui *pGui, float fbW, float fbH);
+    void drawYPanel(Gui *pGui, float fbW, float fbH);                                 // [Y] (app_gui.cpp)
+    float drawFpsReadout(float inset, float fbH, bool showFps, bool extraInfo);       // the corner's frame rate (app_gui.cpp)
     float stageHoldY_ = std::numeric_limits<float>::quiet_NaN();   // the deck's walker's floor when flight ended under it (clampToStage)
     void publishDeckTree();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);

@@ -148,6 +148,7 @@ struct DemTiles {
     // VBTILE2 (world/tilepack.h): every record its own packed blob -- packOff_[r] .. packOff_[r + 1] in the file, r
     // counted level by level as the raw file lays them out (levelFirst_[d] = level d's first record)
     bool packed_ = false;
+    int codec_ = 0;   // VBTILE3: the records are LZMS (kTpLzms), VBTILE2 XPRESS
     std::vector<uint64_t> packOff_;
     uint64_t levelFirst_[kLevels] = {};
     struct Entry {

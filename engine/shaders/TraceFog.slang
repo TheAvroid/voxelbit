@@ -131,6 +131,8 @@ float3 pointLightGlow(float3 ro, float3 dir, float dist)
         const float s0 = (0.0f - tc) / h;
         const float s1 = (t1 - tc) / h;
         const float wq = gParams.bulbs[li].w;   // (its gain: w less 100 x its tint -- TraceLights bulbGainOf)
+        if (wq >= 300.0f)
+            continue;   // (a spotlight -- the vr showcase's -- is a light nobody sees: no halo)
         acc += (wq - 100.0f * floor(wq / 100.0f)) * (atan(s1) - atan(s0)) / h;
     }
     // 1/(4 pi) is the isotropic phase function; kGlowSigma is the medium.

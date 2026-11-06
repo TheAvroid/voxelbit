@@ -83,6 +83,15 @@ cbuffer gClipCB
                             // column holds in gCaveVoid (0 or 1: the one hollow of old -- the model the rock round it; up to 8:
                             // the cave's own air, exactly), y 1 = the ground IS the cave's rock (no model inside: the walk
                             // here meets it -- gCaveEndIn's skip is off)
+    float4 gClip20;         // THE VR SHOWCASE'S FRONT PANEL (vr.bat, user 2026-11-06: "show the gameplay in the headset like
+                            // on the webgpu version"): xyz the headset's authored origin (world m), w metres a unit (0: off)
+    float4 gClip21;         // ...x the glass's material, y the frame in gPanelTex, z the atlas's frames a row, w the glow
+    float4 gClip22;         // THE EAR RINGS' CHASE (ringChase): the left ring's middle (authored) + the clock (s)
+    float4 gClip23;         // ...its x axis + its material
+    float4 gClip24;         // ...its y axis
+    float4 gClip25;         // ...the right ring's middle
+    float4 gClip26;         // ...its x axis + its material
+    float4 gClip27;         // ...its y axis
     float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
                             // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
 };

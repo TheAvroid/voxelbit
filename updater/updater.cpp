@@ -50,6 +50,7 @@
 #include <algorithm>
 
 #include <io.h>
+#include <share.h>   // (_SH_DENYNO: the log readable while it runs)
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -80,7 +81,7 @@
 
 // THIS LAUNCHER'S OWN NUMBER: one more than the last published, on every launcher change. A launcher only ever moves
 // UP to a newer number (never back to an older one a stale manifest names). tools/publish_update.py reads it.
-#define VB_LAUNCHER_VERSION 3
+#define VB_LAUNCHER_VERSION 4
 
 namespace fs = std::filesystem;
 
@@ -616,8 +617,10 @@ static bool fetchPieces(Http &http, const std::vector<Need> &need) {
             gS.done += n.z;
         }
     };
+    // TWELVE AT ONCE (was 6; 2026-11-05, user: "it was stalling on 1 percent"): update.voxelbit.net reaches a home line
+    // at ~3 MB/s however many ask -- 6 streams 2.9 MB/s, 16 streams 3.9 -- so more streams buy back a little of it
     std::vector<std::thread> ts;
-    for (int t = 0; t < 6; ++t) ts.emplace_back(work);
+    for (int t = 0; t < 12; ++t) ts.emplace_back(work);
     for (auto &t : ts) t.join();
     return !failed && !gS.stop;
 }
@@ -1044,7 +1047,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     gO.dir = defaultInstallDir();
     std::error_code ec;
     fs::create_directories(gO.dir, ec);
-    _wfopen_s(&gLog, (gO.dir / L"launcher.log").c_str(), L"w");
+    // (shared: readable while the launcher runs -- _wfopen_s opens it for this process alone)
+    gLog = _wfsopen((gO.dir / L"launcher.log").c_str(), L"w", _SH_DENYNO);
     if (gO.headless && AttachConsole(ATTACH_PARENT_PROCESS)) {
         FILE *f = nullptr;
         freopen_s(&f, "CONOUT$", "w", stdout);
@@ -1070,7 +1074,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         for (int i = 1; i + 1 < argc; ++i)
             if (std::wstring(argv[i]) == L"--shot")
                 logf(v2::Splash::renderPreview(narrow(loadingDir().wstring()), narrow(argv[i + 1]), 1920, 1080, 3.0, 0.5f,
-                                               "updating...")
+                                               "updating... 1.2 / 9.8 gb - 42 min")
                          ? "shot written"
                          : "the shot failed");
         return ph == Phase::Ready || ph == Phase::SelfUpdate ? 0 : 1;
@@ -1096,6 +1100,8 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     Phase ph = Phase::Starting;
     bool canPlay = false;
     std::string line;
+    ULONGLONG rateT = 0, rateT0 = 0;   // (the download's rate -- see the word below)
+    double rateDone = 0.0, rate = 0.0;
     for (;;) {
         {
             std::lock_guard<std::mutex> lk(gS.mu);
@@ -1106,7 +1112,31 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         if (ph == Phase::Downloading && total > 0) screen.setProgress(0.9f * float(done / total));
         else if (ph == Phase::Applying && total > 0) screen.setProgress(0.9f + 0.1f * float(done / total));
         const bool updating = ph == Phase::Downloading || ph == Phase::Applying || ph == Phase::GameRunning;
-        screen.setWord(updating && hadGame ? "updating..." : "");
+        // HOW FAR, IN GIGABYTES, AND HOW LONG (2026-11-05, user: "it was stalling on 1 percent while it says
+        // updating..."): a 10 GB download moves the bar 1% every ~35 s, which reads as stuck -- the bytes and the time
+        // left say it is moving. The rate is the last ~20 s (an average that forgets), the time shown after 10 s of it.
+        std::string word = updating && hadGame ? "updating..." : "";
+        if (ph == Phase::Downloading && total > 0) {
+            const ULONGLONG now = GetTickCount64();
+            if (rateT == 0) rateT = now, rateDone = done, rateT0 = now;
+            else if (now - rateT >= 1000) {
+                const double bps = (done - rateDone) * 1000.0 / double(now - rateT);
+                rate = rate <= 0.0 ? bps : rate * 0.95 + bps * 0.05;
+                rateT = now, rateDone = done;
+            }
+            char b[96];
+            snprintf(b, sizeof b, "%.1f / %.1f gb", done / 1e9, total / 1e9);
+            std::string sizes = b;
+            if (now - rateT0 >= 10000 && rate > 1.0) {
+                const double left = (total - done) / rate;
+                if (left >= 5400.0) snprintf(b, sizeof b, " - %.1f h", left / 3600.0);
+                else snprintf(b, sizeof b, " - %d min", std::max(1, int(left / 60.0 + 0.5)));
+                sizes += b;
+            }
+            word = word.empty() ? sizes : word + " " + sizes;
+        }
+        screen.setWord(word);
+        // (the top bar's x ends this process outright -- splash.h; the pieces written so far are kept for next time)
         if (canPlay || workDone || !screen.up()) break;
         Sleep(30);
     }

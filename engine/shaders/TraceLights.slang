@@ -35,13 +35,42 @@
 float bulbGainOf(float w) { return w - 100.0f * floor(w / 100.0f); }
 float3 bulbTintOf(float w)
 {
-    if (w < 100.0f)
+    // (400+: the vr showcase's RED ear ring, 500+: its LIME one -- their own brightness, not the list's: bulbWeight)
+    if (w >= 400.0f && w < 500.0f)
+        return float3(1.0f, 0.03f, 0.016f);
+    if (w >= 500.0f && w < 600.0f)
+        return float3(0.27f, 1.0f, 0.012f);
+    if (w >= 600.0f && w < 700.0f)   // (600+: white at its own gain -- the showcase's studio light, no halo)
+        return float3(1.0f, 1.0f, 1.0f);
+    if (w < 100.0f || w >= 300.0f)   // (300+: a spotlight, its own colour -- bulbSpot)
         return gParams.bulbRadiance;
     static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
     static const float3 kViolet = float3(0.62f, 0.36f, 1.0f);
     static const float3 kCyan = float3(0.28f, 0.95f, 1.0f);
     const float3 tint = w < 200.0f ? kViolet : kCyan;
     return tint * (dot(gParams.bulbRadiance, kLuma) / dot(tint, kLuma));
+}
+
+// A SPOTLIGHT (a slot's w 300 + its gain -- the vr showcase's, vr.bat, user 2026-11-06: "just have a spotlight above it
+// that the player cant see. similar to webgpu version"): pointing straight down, the page's three.js SpotLight's cone --
+// angle 0.36 rad, penumbra 0.55: full inside cos(0.36 x 0.45), nothing outside cos(0.36). 1 for any other light.
+float bulbSpot(float w, float3 at, float3 p)
+{
+    if (w < 300.0f || w >= 400.0f)
+        return 1.0f;
+    const float c = dot(normalize(p - at), float3(0.0f, -1.0f, 0.0f));
+    return smoothstep(0.93590f, 0.98691f, c);
+}
+
+// HOW MUCH A LIGHT GIVES, against the list's own (bulbRadiance): 1 for every light that wears the list's brightness
+// (tinted ones are matched to it), the ear rings' own colours' share of it -- so a ring's weak light is drawn as often
+// as it deserves, and the spotlight or a lamp is not starved by a ring a metre nearer
+float bulbWeight(float w)
+{
+    if (w < 400.0f || w >= 700.0f)
+        return 1.0f;
+    static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
+    return dot(bulbTintOf(w), kLuma) / max(dot(gParams.bulbRadiance, kLuma), 1e-4f);
 }
 
 void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 bulbE, inout float3 sumDiff,
@@ -173,7 +202,8 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
             {
                 const float dc = length(gParams.bulbs[bi].xyz - bulbRef);
                 const float lo2 = (dc - dpRef) * (dc - dpRef);
-                if (dc > dpRef && lampSum > 0.0f && kBulbGainMax < kLampTail * lampSum * max(lo2, rr) &&
+                // (never on a coded light -- 300+: the vr showcase's, whose gains run far past kBulbGainMax)
+                if (gParams.bulbs[bi].w < 300.0f && dc > dpRef && lampSum > 0.0f && kBulbGainMax < kLampTail * lampSum * max(lo2, rr) &&
                     lo2 >= kEmberReachM * kEmberReachM)
                     break;
             }
@@ -195,7 +225,8 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
             // outvote the lamp overhead simply by being closer -- and by the
             // surface's cosine, so a lamp behind the wall is not drawn for it
             const float cosG = dot(h.ng, dq) * rsqrt(max(d2q, 1e-8f));
-            const float wq = w * (bothSides ? 1.0f : max(cosG, 0.0f)) / max(d2q, rr);
+            const float wq = w * (bothSides ? 1.0f : max(cosG, 0.0f)) / max(d2q, rr) * bulbSpot(wSent, gParams.bulbs[bi].xyz, h.p) *
+                             bulbWeight(wSent);
             listHasLamp = true;
             if (wq <= 0.0f)
                 continue;
@@ -212,7 +243,8 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
     }
     // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
     if (haveLamp)   // (scaled by 1 / its chance of being drawn)
-        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick), sumDiff, sumSpec);
+        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick) * bulbSpot(lampW, lampAt, h.p),
+                   sumDiff, sumSpec);
     else if (gParams.bulbMtl != kNoBulb && !listHasLamp)
         addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * lampGain, sumDiff, sumSpec);
     if (emberGain > 0.0f)

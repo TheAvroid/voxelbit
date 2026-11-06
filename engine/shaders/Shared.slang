@@ -305,6 +305,10 @@ static const uint MASK_SHADOW = 0x08;
 // THE E MENU'S SEE-THROUGH ITEMS (V6Instance::fade > 0): no camera trace of the world or the hand meets them -- the
 // camera draws them into gHolo from their own unjittered pass (Trace.cs.slang, gParams.glassOn) -- and the bounces do
 static const uint MASK_GLASS = 0x10;
+// THE VR SHOWCASE'S STUDIO (vr.bat, World::backdropSlot): the camera and the bounces see it (its dark room, floor and
+// soft boxes -- reflections show them), the SHADOW rays and the probes' occlusion do not, so the room round the scene
+// does not put out the moon that lights it (traceRadiance widens the camera's MASK_WORLD to take it in)
+static const uint MASK_BACKDROP = 0x20;
 
 // ---------------------------------------------------------------------------
 // The camera, as the tracer wants it: a basis and two half-extents, with none

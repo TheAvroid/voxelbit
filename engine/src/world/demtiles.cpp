@@ -326,9 +326,12 @@ bool DemTiles::open(const std::string &path, std::string *err) {
     }
     TileHeader th{};
     const bool read = readAt(0, &th, sizeof th);
-    packed_ = read && std::memcmp(th.magic, "VBTILE2", 7) == 0;   // packed a record at a time (world/tilepack.h)
+    // packed a record at a time (world/tilepack.h): VBTILE2 XPRESS, VBTILE3 LZMS (the shipped one)
+    const bool lzms = read && std::memcmp(th.magic, "VBTILE3", 7) == 0;
+    packed_ = lzms || (read && std::memcmp(th.magic, "VBTILE2", 7) == 0);
+    codec_ = lzms ? kTpLzms : kTpXpress;
     if (!read || (!packed_ && std::memcmp(th.magic, "VBTILE1", 7) != 0) || th.levels != kLevels || th.tile != kTile) {
-        if (err) *err = "not a VBTILE1/VBTILE2 file of this layout";
+        if (err) *err = "not a VBTILE1/2/3 file of this layout";
         if (f_) std::fclose(f_);
         f_ = nullptr;
         return false;
@@ -386,7 +389,7 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
         }
         thread_local std::vector<uint8_t> raw;
         raw.resize(kRecord);
-        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size())) {
+        if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size(), codec_)) {
             std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);
             std::memcpy(t->c.data(), raw.data() + t->h.size() * 2, t->c.size());
         }

@@ -196,6 +196,7 @@ netname.txt
 
 # the website upload login (tools/site_upload.sh)
 website-ftp.txt
+r2.txt
 
 # social-dev.bat's own local accounts + messages (never uploaded)
 website-dev-data/

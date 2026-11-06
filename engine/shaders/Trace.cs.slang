@@ -144,6 +144,9 @@ SamplerState gAtmoSamp;
 // The moon's face. A photograph, sampled flat -- see moonDisk in Sky.slang.
 Texture2D<float4> gMoonTex;
 SamplerState gMoonSamp;
+// THE VR SHOWCASE'S FRONT PANEL (vr.bat): the gameplay as the page's LEDs, one texel an LED, every frame of the clip in
+// one atlas (game/assets/vr_panel.png, sRGB-loaded) -- see panelGlow and gClip20/21. A 1x1 black when there is none.
+Texture2D<float4> gPanelTex;
 
 // once by CloudFill; this shader only ever reads it.
 Texture3D<float> gCloudVol;
@@ -339,6 +342,47 @@ float snowFlake(float3 o, float3 d, float segM, out float3 nOut, out float3 move
         else { tEnter = tMax.z; tMax.z += tDelta.z; cell.z += stp.z; }
     }
     return -1.0f;
+}
+
+// THE PANEL'S LIGHT AT A POINT OF THE GLASS (vr.bat): the point into the headset's authored units (it stands unturned:
+// gClip20 its origin and scale), then the page's grid over the glass from (-0.97, 0.31), kPanelCw x kPanelCh -- and its
+// colour there FILTERED out of this frame's tile of the atlas (user 2026-11-06: "its noisy/blurry still": hard cells,
+// one texel each, shimmered against the render; a smooth image at 400 x 128 from the 1080p clip -- vr_panel_atlas.py)
+static const int kPanelCw = 400, kPanelCh = 128;
+// THE EAR RINGS' RUNNING LIGHT (the page's, user 2026-11-06: "make sure it circles like it used to"): one light round and
+// round each ring, a comet's tail behind it -- how far round the hit is (its angle in the ring's own plane), against a
+// head that runs round in 1.8 s; 1 for anything that is not a ring. The page's: 0.18 + 10 exp(-9 behind)
+float ringChase(float3 p, uint mtl)
+{
+    if (!(gClip20.w > 0.0f))
+        return 1.0f;
+    const bool left = mtl == (uint)(gClip23.w + 0.5f), right = mtl == (uint)(gClip26.w + 0.5f);
+    if (!left && !right)
+        return 1.0f;
+    const float3 q = (p - gClip20.xyz) / gClip20.w;
+    const float3 d = q - (left ? gClip22.xyz : gClip25.xyz);
+    const float a = atan2(dot(d, left ? gClip24.xyz : gClip27.xyz), dot(d, left ? gClip23.xyz : gClip26.xyz));
+    const float uu = frac(a * 0.15915494f);
+    const float head = frac(gClip22.w * 0.55f);
+    const float behind = frac(head - uu);
+    return 0.18f + 10.0f * exp(-behind * 9.0f);
+}
+float3 panelGlow(float3 p, uint mtl)
+{
+    if (mtl != (uint)(gClip21.x + 0.5f))
+        return float3(0.0f);
+    const float3 q = (p - gClip20.xyz) / gClip20.w;
+    if (abs(q.x) > 0.97f || abs(q.y) > 0.31f)
+        return float3(0.0f);
+    const float pitch = 1.94f / float(kPanelCw);
+    const float2 g = float2((q.x + 0.97f) / pitch, (0.31f - q.y) / pitch);
+    // (held half a texel inside the tile, so the filter never reaches the next frame's)
+    const float2 gc = clamp(g, float2(0.5f, 0.5f), float2(float(kPanelCw) - 0.5f, float(kPanelCh) - 0.5f));
+    const int frame = int(gClip21.y + 0.5f), cols = max(1, int(gClip21.z + 0.5f));
+    uint tw, th;
+    gPanelTex.GetDimensions(tw, th);
+    const float2 at = float2(float((frame % cols) * kPanelCw), float((frame / cols) * kPanelCh)) + gc;
+    return gPanelTex.SampleLevel(gMoonSamp, at / float2(float(tw), float(th)), 0.0f).rgb * gClip21.w;
 }
 
 [numthreads(8, 8, 1)]
@@ -1451,15 +1495,29 @@ void main(uint3 tid: SV_DispatchThreadID)
         // not be demodulated by an albedo it does not have. See
         // V6Params::emitters -- the table is packed from 0, so this stops at
         // the first empty slot and a world with no sparks pays one compare.
+        // THE VR SHOWCASE'S FRONT PANEL GLOWS AND STAYS GLASS: its LEDs added here, and the path goes on, so the black
+        // glass still reflects (the page's clearcoat over its emissive map)
+        if (emissiveHere && gClip20.w > 0.0f)
+        {
+            const float3 pe = panelGlow(h.p, h.mtl);
+            L += beta * pe;
+            Lemit += beta * pe;
+        }
         bool emitHit = false;
         for (int em = 0; em < kEmitSlots; ++em)
         {
             if (gParams.emitters[em].w < 0.0f) break;
-            if (h.noEmit || h.mtl != (uint)(gParams.emitters[em].w + 0.5f)) continue;
-            if (emissiveHere)
+            // (w 1000 + the material: an emitter that LIGHTS BY EVERY BOUNCE -- one no light sampling stands in for, so
+            //  a diffuse bounce that meets it is its only way to light anything; the vr showcase's ear rings, user
+            //  2026-11-06: "they should be using the same ray traced light as everything else". The sparks keep the
+            //  rule above: their bulbs light by sampling, and counting both would double them.)
+            const bool everyBounce = gParams.emitters[em].w >= 1000.0f;
+            if (h.noEmit || h.mtl != (uint)(gParams.emitters[em].w - (everyBounce ? 1000.0f : 0.0f) + 0.5f)) continue;
+            if (emissiveHere || everyBounce)
             {
-                L += beta * gParams.emitters[em].xyz;
-                Lemit += beta * gParams.emitters[em].xyz;
+                const float3 er = gParams.emitters[em].xyz * ringChase(h.p, h.mtl);   // (the ear rings' chase)
+                L += beta * er;
+                Lemit += beta * er;
             }
             emitHit = true;
             break;

@@ -167,6 +167,8 @@ body.islive #livepill i { background: #0f2a00; opacity: 1; animation: livepulse 
   user-select: none;
   -webkit-user-drag: none;
 }
+/* THE v1.7 FOOTAGE AS THE BACKGROUND (user 2026-11-05: "take v1.7.mp4 and put it as the website background"): the
+   game itself, filling the window (cover: cropped at the edges, never letterboxed) over black instead of the grey */
 
 /* NO SCRIM (user 2026-10-17: "can you remove the darkness?" -- with the v1.7 cover). It was a radial well
    behind the middle (0.72 -> 0.06) plus a top/bottom band (0.34 / 0.55) of rgba(5,7,10), tuned for the old noon
@@ -827,6 +829,137 @@ main .row {
   transform: translateX(-50%);
   margin: 0;
 }
+
+/* THE FOOTAGE IN A FRAME (user 2026-11-05: "put the video inside of a rectangle on the website with rounded corners.
+   similar to the rounded corners on the linux os. the corners followed a circular shape. then at the top left above the
+   video. put the download link along with the phone icon. remove the players online text for now. keep it in code"):
+   the video is a rounded rectangle (plain circular arcs -- border-radius, not a squircle) centred on the site's grey,
+   its own shape kept (1920 x 1000); the download pill + the gold handset sit just over its top-left corner. --fw / --fh
+   are the frame's size, --ft its top: as wide as fits (92 % of the window) unless the height runs out first, with
+   room above for the button row. */
+:root {
+  --fw: min(92vw, calc((100vh - 150px) * 1.92));
+  --fh: calc(var(--fw) / 1.92);
+  --ft: calc(50vh - var(--fh) / 2);   /* dead centre (user 2026-11-05: "theres more space at the top then at the bottom. just center it") -- was + 34px */
+  --fr: clamp(22px, 2.6vw, 48px);   /* (user: "make the corners of the video more round ... make the circle larger") -- was clamp(10px, 1.1vw, 18px) */
+}
+#bgvideo {
+  inset: auto;
+  left: calc(50vw - var(--fw) / 2);
+  top: var(--ft);
+  width: var(--fw);
+  height: var(--fh);
+  object-fit: cover;
+  border-radius: var(--fr);
+  background: #000;
+  box-shadow: 9px 11px 24px rgba(0, 0, 0, 0.2);   /* bottom right, subtle (user 2026-11-05: "give the video drop shadow ... on the bottom right. make it subtle") -- was 0 10px 34px .28, straight down */
+}
+main .row {
+  /* CENTRED OVER THE FRAME (user 2026-11-05: "move the download and the phone icon to the middle of the screen at the
+     top") -- was the frame's top-left. The PAIR is centred: the handset hangs off the button's right (.buyicon,
+     absolute), so the row goes left by half of the handset + its 10 px gap */
+  left: 50vw;
+  top: calc(var(--ft) - 16px);
+  transform: translate(calc(-50% - (clamp(7.5px, 1.125vw, 9.75px) * 2.6 + 10px) / 2), -100%);
+  align-items: center;
+}
+/* PLAYERS ONLINE UNDER THE FRAME (user 2026-11-05: "at the bottom of the website under the video. relist the players
+   online text from earlier") -- hidden earlier the same day; centred under the video's bottom edge */
+#onlinebox {   /* (a box around the line: its script sets the line's own position + left, a sub-pixel snap) */
+  position: fixed;
+  left: 50vw;
+  top: calc(var(--ft) + var(--fh) + 18px);
+  transform: translateX(-50%);
+  margin: 0;
+  z-index: 3;
+}
+/* THE PAGE: CRIMSON | LIME, PIXELLED (user 2026-11-05: "make the left half of the website a crimson red and make the
+   right side a lime green. half and half. then give it a pixel texture on both sides"): a hard split down the middle,
+   and over it pixels.png -- 32 x 32 cells, each a little darker or lighter (tools: made by a seeded script, 1.5 KB),
+   drawn 16 CSS px a cell (was 8 -- user: "make the pixels twice as big"), pixelated. The video keeps smooth scaling. */
+.cover {
+  /* THE MIDDLE, DITHERED (user 2026-11-05: "make the center blended better instead of a straight line"): blend.png, a
+     384 px band of 16 px squares, each red or green -- more green to the right (smoothstep) -- over the split. Both
+     tiles are centred, so their 16 px squares line up */
+  /* WHITE NOW (user 2026-11-05: "make the background white but keep the pixelated texture so some lighter greys"):
+     the same pixels.png over plain white -- its darker cells come out as light greys (~#dedede..#fdfdfd), its lighter
+     ones vanish into the white. The red | lime split + blend.png band it replaced:
+     url("blend.png?v=1") center top / 384px 512px repeat-y, linear-gradient(90deg, #b22222 50%, #32cd32 50%) */
+  background: url("pixels.png?v=1") center top / 512px 512px repeat, #fff;
+  image-rendering: pixelated;
+}
+#bgvideo { image-rendering: auto; }
+/* FULLSCREEN ON A TAP (phones -- see the TAP TO MAXIMISE script): the whole screen, the whole picture, no frame */
+#bgvideo:fullscreen { inset: 0; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
+                      object-fit: contain; background: #000; }
+#bgvideo:-webkit-full-screen { left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
+                               object-fit: contain; background: #000; }
+@media (pointer: coarse) { #bgvideo { cursor: pointer; } }
+/* THE SCRUB (PC only -- pointer: fine): a thin line along the video's bottom, inside its rounded corners, the played part
+   white, a round knob at the playhead; shown while the mouse is over the video (class "on", the SCRUB script). Click or
+   drag to move through the footage. Nothing else: no buttons, no time. --p = how far, 0..100%. */
+#scrub {
+  --p: 0%;
+  position: fixed;
+  z-index: 5;
+  left: calc(50vw - var(--fw) / 2 + var(--fr));
+  width: calc(var(--fw) - 2 * var(--fr));
+  top: calc(var(--ft) + var(--fh) - 34px);
+  height: 22px;
+  display: none;
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+@media (pointer: fine) { #scrub { display: block; } }
+#scrub.on { opacity: 1; }
+#scrub::before, #scrub .fill {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 50%;
+  height: 4px;
+  border-radius: 2px;
+  transform: translateY(-50%);
+  transition: height 0.12s ease;
+}
+#scrub::before { right: 0; background: rgba(255, 255, 255, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
+#scrub .fill { width: var(--p); background: #fff; }
+#scrub .knob {
+  position: absolute;
+  left: var(--p);
+  top: 50%;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
+  transform: translate(-50%, -50%);
+  transition: transform 0.12s ease;
+}
+#scrub:hover::before, #scrub:hover .fill, #scrub.drag::before, #scrub.drag .fill { height: 6px; }
+#scrub:hover .knob, #scrub.drag .knob { transform: translate(-50%, -50%) scale(1.3); }
+/* PAUSE / PLAY (PC): a click on the video or the space bar (the SCRUB script); while paused, a round play mark sits in
+   the middle of the video. Clicks pass through it. */
+#playbadge {
+  position: fixed;
+  z-index: 5;
+  left: 50vw;
+  top: calc(var(--ft) + var(--fh) / 2);
+  width: clamp(56px, 6vw, 84px);
+  height: clamp(56px, 6vw, 84px);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.45);
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
+  transform: translate(-50%, -50%) scale(0.85);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease, transform 0.18s ease;
+  display: grid;
+  place-items: center;
+}
+#playbadge svg { width: 46%; height: 46%; }
+#playbadge.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+
 </style>
 </head>
 
@@ -846,9 +979,20 @@ main .row {
   <!-- (2026-10-31, user: "why does my apple not spin on my website when I go through our web in the game"): the game's
        browser is open Chromium (CEF), which has no H.264 -- the same 120 frames as VP9 (landing.webm: ffmpeg -framerate 30
        -i "snap... (%04d).png" -c:v libvpx-vp9 -b:v 0 -crf 30 -row-mt 1 -pix_fmt yuv420p -an) FIRST, the mp4 for Safari after -->
-  <video poster="home.png?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
-    <source src="landing.webm?v=1" type="video/webm">
-    <source src="landing.mp4?v=2" type="video/mp4">
+  <!-- (2026-11-05, user: "take v1.7.mp4 and put it as the website background"): Downloads/v1.7.mp4 (HEVC 3820x1990
+       60 fps, 882 MB, 3:41) -> 1920 wide, 30 fps, no sound: bg17.webm (VP9 -b:v 4M -crf 34, for the game's CEF) first,
+       bg17.mp4 (H.264 crf 23 maxrate 5M faststart) after; poster bg17.jpg = its frame at 3 s.
+       ...AT 60 FPS (user: "it seems slow. it should be running at 120 fps" -- the source is 60, so 60 is its most):
+       bg17-60.webm (VP9 -b:v 6M -crf 34) + bg17-60.mp4 (H.264 crf 23 maxrate 8M), -r 60. Loops (loop attribute). The spinning apple
+       (landing.webm / landing.mp4 / home.png) is still in the folder: put these three lines back to return to it:
+       poster="home.png?v=1" ... <source src="landing.webm?v=1"> <source src="landing.mp4?v=2"> -->
+  <video id="bgvideo" poster="bg17.jpg?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
+    <!-- MP4 FIRST (2026-11-05, user: "when I try to scrub it, it does nothing, the knob just goes back to the start"): the
+         host sends this 173 MB webm chunked, with NO byte ranges (200, never 206), so a browser can't seek in it and every
+         scrub snapped back to 0; the mp4 answers ranges (206). Every desktop browser plays H.264 and takes it; the game's
+         CEF (open Chromium, no H.264) answers "" to the codecs string and falls through to the webm -->
+    <source src="bg17-60.mp4?v=2" type='video/mp4; codecs="avc1.640032"'>
+    <source src="bg17-60.webm?v=2" type="video/webm">
   </video>
   <!-- THE STREAM TAKES THE PAGE (user 2026-11-02: "can you take over my website landing page when the stream is going.
        then return it to the spinning apple when the stream is over"): the game, live, over the apple -- see the LIVE
@@ -908,7 +1052,7 @@ main .row {
     <!-- ...BACK TO DISCORD (user 2026-11-04: "the discord link doesnt work on the website"): social/ was never uploaded,
          so the handset 404'd -- and the bottom row is display:none, so this is the only discord link on the page.
          Point it at social/ again once that is live. -->
-    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=16" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
+    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=17" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
     <!-- ...NOW THE DOWNLOAD COUNT (user 2026-10-23: "change the text underneath to say '(#) copies downloaded'"):
@@ -921,7 +1065,18 @@ main .row {
          players online, with a lime green pixel fading in and out to the left"): online.php -- installed games that
          said they were running in the last two and a half minutes. count.php and downloads.php stay on the server;
          download clicks are still tallied, unshown. -->
-    <p class="buyers" id="buyers"></p>
+    <!-- (2026-11-05) #buyers moved out of this row to just under it: see "UNDER THE FRAME" -->
+
+  </div>
+  <!-- PLAYERS ONLINE, UNDER THE FRAME (user 2026-11-05: "at the bottom of the website under the video. relist the players
+       online text from earlier"): the same line and script, out of the button row so it can sit under the video -->
+  <div id="onlinebox"><p class="buyers" id="buyers"></p></div>
+  <!-- THE SCRUB (user 2026-11-05: "if the user on pc hovers over the video, theres a built in video player that can scrub
+       over the timeline. just the scrub, nothing else") -- see #scrub + the SCRUB script -->
+  <div id="scrub" role="slider" aria-label="scrub the video" aria-valuemin="0" aria-valuemax="100" tabindex="-1"><i class="fill"></i><i class="knob"></i></div>
+  <!-- PAUSED (user 2026-11-05: "let the player pause and start the video on the website"): shown only while paused -->
+  <div id="playbadge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="#fff"/></svg></div>
+  <!-- (its script came along -- it fills the line, so it must run after the line exists) -->
     <!-- ...AT ONCE (user 2026-10-19: "the 1 copy sold takes a second to load"): the ask starts here, the moment the
          line exists, not after the whole page's script -- and this browser's last-seen number shows meanwhile -->
     <script>
@@ -970,7 +1125,8 @@ main .row {
         '6': ['.###.', '#....', '####.', '#...#', '.###.'], '7': ['#####', '....#', '...#.', '..#..', '.#...'],
         '8': ['.###.', '#...#', '.###.', '#...#', '.###.'], '9': ['.###.', '#...#', '.####', '....#', '.###.']
       };
-      var kGold = ['#fff1b8', '#f5e2a4', '#ebd390', '#e1c47b', '#d8b667', '#cea753', '#c4983e', '#ba892a', '#b07a16'];
+      // LIGHTER (user 2026-11-05: "make the gold text for players online a lighter gradient") -- was #fff1b8 .. #b07a16
+      var kGold = ['#fff9dc', '#fcf2cc', '#faebbb', '#f7e4aa', '#f4dd9a', '#f1d68a', '#eecf79', '#ecc868', '#e9c158'];
       var kRed = ['#ff868c', '#f6787e', '#ec6a70', '#e25c62', '#d94e54', '#d04047', '#c63239', '#bc242b', '#b3161d'];
       function drawCount(n) {
         var NS = 'http://www.w3.org/2000/svg', t = String(n), w = 7 * t.length - 2, ramp = n > 0 ? kGold : kRed;
@@ -1003,8 +1159,6 @@ main .row {
       if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('online.php', { cache: 'no-store' });
     })();
     </script>
-
-  </div>
 
   <!-- OUTSIDE .row, not in it. That row is a centred flex line and the button
        is its only child; adding a second one puts the credit BESIDE the
@@ -1064,7 +1218,7 @@ main .row {
 <nav class="top" aria-label="get voxelbit">
   <!-- ONE ICON FOR BOTH (user: "use this one for both button ... just change the rotation for the other"): a pixel
        chevron pointing right on "Buy a key", turned a quarter to point down on the download (.dn). -->
-  <a class="get" href="voxelbit.exe?v=16" download="voxelbit.exe">Download the game
+  <a class="get" href="voxelbit.exe?v=17" download="voxelbit.exe">Download the game
     <svg class="dn" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
   <a class="key" href="buy.php" id="buykey">Buy a key
     <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
@@ -1204,7 +1358,7 @@ main .row {
   // WHAT SQUARES IT. v1's CURS_HIT, minus the controls this page has not got.
   // Genuinely clickable things only -- the note over its copy is emphatic that
   // squaring the cursor across a whole panel makes the shape mean nothing.
-  var HIT = 'a, button, [role="button"]';
+  var HIT = 'a, button, [role="button"], #scrub';   /* (#scrub: the video's scrub line, 2026-11-05) */
 
   addEventListener('mousemove', function (e) {
     // translate3d, not left/top: this runs on every mouse event and a
@@ -1455,6 +1609,99 @@ main .row {
   vid.addEventListener('ended', function () { soon(1000); });
   vid.addEventListener('stalled', function () { soon(1000); });
   check();
+})();
+</script>
+<script>
+/* TAP TO MAXIMISE (user 2026-11-05: "on mobile ... the user can click into the video on screen to maximize it. then they
+   can rotate it"): <main> lies over the whole page, so the video never gets the tap itself -- a tap ANYWHERE that lands
+   inside the video's frame (not on a link or button) opens it fullscreen. Android: real fullscreen of the video, which
+   turns with the phone (not locked -- the player rotates it); iPhone: Safari's own player (webkitEnterFullscreen), which
+   rotates by itself. A tap on the fullscreen video, or back, closes it. Phones and tablets only (pointer: coarse). */
+(function () {
+  var v = document.getElementById('bgvideo');
+  if (!v) return;
+  var coarse = window.matchMedia('(pointer: coarse)');
+  document.addEventListener('click', function (e) {
+    if (!coarse.matches) return;
+    if (document.fullscreenElement === v || document.webkitFullscreenElement === v) {
+      if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+      return;
+    }
+    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label')) return;
+    var r = v.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    v.play().catch(function () {});
+    if (v.requestFullscreen) v.requestFullscreen({ navigationUI: 'hide' }).catch(function () {
+      if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+    });
+    else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
+    else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
+  });
+})();
+</script>
+<script>
+/* THE SCRUB (see #scrub): <main> covers the page, so "over the video" is the pointer inside the video's rectangle (or on
+   the line itself, or dragging). Click / drag = jump there; the video keeps playing. The line follows the playhead. */
+(function () {
+  var v = document.getElementById('bgvideo'), s = document.getElementById('scrub');
+  if (!v || !s) return;
+  var drag = false, inside = false;
+  function show() { s.classList.toggle('on', inside || drag); }
+  document.addEventListener('mousemove', function (e) {
+    var r = v.getBoundingClientRect();
+    inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
+    show();
+  });
+  document.documentElement.addEventListener('mouseleave', function () { inside = false; show(); });
+  function seek(e) {
+    var r = s.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    if (isFinite(v.duration) && v.duration > 0) v.currentTime = f * v.duration;
+    s.style.setProperty('--p', (f * 100) + '%');
+  }
+  s.addEventListener('pointerdown', function (e) {
+    if (e.button !== 0) return;
+    drag = true;
+    s.classList.add('drag');
+    try { s.setPointerCapture(e.pointerId); } catch (x) {}
+    seek(e);
+    e.preventDefault();
+    show();
+  });
+  s.addEventListener('pointermove', function (e) { if (drag) seek(e); });
+  function end() { if (!drag) return; drag = false; s.classList.remove('drag'); v.play().catch(function () {}); show(); }
+  s.addEventListener('pointerup', end);
+  s.addEventListener('pointercancel', end);
+  // PAUSE / PLAY (user 2026-11-05: "let the player pause and start the video"): PC only -- a click inside the video (not on
+  // the scrub line, a link or a button) or the space bar flips it; the play mark shows while paused. After a scrub the
+  // video plays on, so a paused video scrubbed is playing again (end() above).
+  var badge = document.getElementById('playbadge'), fine = window.matchMedia('(pointer: fine)');
+  function mark() { if (badge) badge.classList.toggle('on', v.paused); }
+  function flip() { if (v.paused) v.play().catch(function () {}); else v.pause(); }
+  v.addEventListener('play', mark);
+  v.addEventListener('pause', mark);
+  document.addEventListener('click', function (e) {
+    if (!fine.matches || drag) return;
+    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label, #scrub')) return;
+    var r = v.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    flip();
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+    var t = e.target;
+    if (t && (t.isContentEditable || /^(input|textarea|select|button)$/i.test(t.tagName))) return;
+    e.preventDefault();
+    flip();
+  });
+  (function tick() {
+    if (!drag && isFinite(v.duration) && v.duration > 0) {
+      var p = v.currentTime / v.duration * 100;
+      s.style.setProperty('--p', p + '%');
+      s.setAttribute('aria-valuenow', String(Math.round(p)));
+    }
+    requestAnimationFrame(tick);
+  })();
 })();
 </script>
 </body>

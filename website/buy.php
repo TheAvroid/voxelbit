@@ -12,7 +12,49 @@
 define('VB_PAY', 1);
 require __DIR__ . '/vb-pay.php';
 $c = vb_config();
-$pc = strtolower(trim((string)($_GET['pc'] ?? '')));
+
+// THE $10 CHECKOUT IS CLOSED (user 2026-11-05: "yes" to "make buy.php refuse new $10 checkouts until the arcade packs
+// exist"). The sandbox has been free since 2026-11-01 (the game's buy panel is off -- main.cpp), so a $10 key unlocks
+// nothing: no new Stripe session is made, this page says the game is free instead. thanks.php, the webhook and
+// license.php stay up for the people who already bought. Set to false to open the checkout again.
+// OPEN AGAIN 2026-11-05 (user: "make the game cost $10" -- 10 free minutes in the game, then the buy panel's
+// $10 checkout; price_cents in vb-private/voxelbit-stripe.php).
+const VB_CHECKOUT_CLOSED = false;
+if (VB_CHECKOUT_CLOSED) {
+    header('Cache-Control: no-store');
+    ?><!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>voxelbit -- free to play</title>
+<link rel="icon" href="favicon.ico">
+<style>
+@font-face { font-family: 'px3'; src: url('3x3-pixel.otf') format('opentype'); font-display: block; }
+:root { --gold: #f6c453; --ink: #e9edf2; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #07090c; color: var(--ink);
+       font: 16px/1.6 'px3', Consolas, monospace; text-align: center; padding: 16px; box-sizing: border-box; }
+main { max-width: 640px; }
+h1 { color: var(--gold); font-size: 28px; letter-spacing: 0.08em; margin: 0 0 18px; }
+a.btn { display: inline-block; margin: 8px 6px; padding: 12px 26px; border-radius: 999px; color: #241a05;
+        text-decoration: none; background: linear-gradient(180deg, #ffe9a6 0%, var(--gold) 46%, #e0a72e 100%); }
+p { color: #b9c2cf; }
+</style>
+</head>
+<body>
+<main>
+  <h1>voxelbit is free now</h1>
+  <p>there is nothing to buy -- the sandbox is free to play. just download it.</p>
+  <p><a class="btn" href="<?= vb_h($c['download_url']) ?>" download="voxelbit.exe">download voxelbit</a>
+     <a class="btn" href="./">back</a></p>
+</main>
+</body>
+</html>
+<?php
+    exit;
+}
+
+$pc =strtolower(trim((string)($_GET['pc'] ?? '')));
 if (!preg_match('/^[0-9a-f]{32}$/', $pc)) $pc = '';   // (the site's own button sends none)
 
 $session = vb_stripe('POST', 'checkout/sessions', [

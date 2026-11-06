@@ -89,6 +89,40 @@ bool treeSnowHidden(uint instId, uint prim, float3 objO, float3 objD, float t, f
 // column's face and the boulder's are the SAME plane -- and two different walks (the columns' DDA, the triangles) put
 // it a hair apart either way, pixel by pixel. A model hit up to kGroundTieM behind the ground wins, every time.
 static const float kGroundTieM = 0.002f;
+// -- THE VR HEADSET'S SMOOTH TRIANGLES (vr.bat, src/ui/vrheadset.h; user 2026-11-05: "design a headset and put it
+//    inside the voxelbit lighting engine? this isnt made of voxels though") -------------------------------------------
+// Every other triangle in the engine is a voxel face and its normal is one of six axes (faceNormal). The headset is a
+// smooth mesh, so a triangle of it carries its own normals, in the tri pool right after its packed word: the mesher
+// writes each real triangle followed by SEVEN zero-area ones (all three corners the same point -- never hit), and the
+// words those seven own hold three vertex normals (octahedral, 16 bits a component) and the face normal (8 bits a
+// component). Marked by strand code kSmoothStrand on a flyer: a strand is only ever read for the grass families, so
+// no other reader changes -- and the packed word's own face direction is the face normal's main axis, which is what
+// every pass that does not know about this (the probes, the shadow tests) shades with.
+static const uint kSmoothStrand = 31u;
+float3 octDecode(float2 e)
+{
+    float3 n = float3(e.x, e.y, 1.0f - abs(e.x) - abs(e.y));
+    if (n.z < 0.0f)
+    {
+        const float ox = (1.0f - abs(n.y)) * (n.x >= 0.0f ? 1.0f : -1.0f);
+        const float oy = (1.0f - abs(n.x)) * (n.y >= 0.0f ? 1.0f : -1.0f);
+        n.x = ox;
+        n.y = oy;
+    }
+    return normalize(n);
+}
+float snorm16(uint w) { return clamp(float(int(w << 16) >> 16) / 32767.0f, -1.0f, 1.0f); }
+float snorm8(uint w) { return clamp(float(int(w << 24) >> 24) / 127.0f, -1.0f, 1.0f); }
+void smoothTriNormals(uint triOffset, uint prim, float2 bc, out float3 nFace, out float3 nShade)
+{
+    const float3 n0 = octDecode(float2(snorm16(loadPackedTri(triOffset, prim + 1u)), snorm16(loadPackedTri(triOffset, prim + 2u))));
+    const float3 n1 = octDecode(float2(snorm16(loadPackedTri(triOffset, prim + 3u)), snorm16(loadPackedTri(triOffset, prim + 4u))));
+    const float3 n2 = octDecode(float2(snorm16(loadPackedTri(triOffset, prim + 5u)), snorm16(loadPackedTri(triOffset, prim + 6u))));
+    const uint f = loadPackedTri(triOffset, prim + 7u);
+    nFace = octDecode(float2(snorm8(f & 0xFFu), snorm8(f >> 8)));
+    nShade = normalize(n0 * (1.0f - bc.x - bc.y) + n1 * bc.x + n2 * bc.y);
+}
+
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
@@ -166,7 +200,10 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         if (groundFirst) ray.TMax = gfT + kGroundTieM;   // (a model's face on the ground's own plane is the model's)
     }
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-    q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, ray);
+    // (the camera's MASK_WORLD takes in the showcase's backdrop too -- MASK_BACKDROP; `mask` itself is left as it is,
+    //  since everything below asks `mask == MASK_WORLD` to mean "the camera's ray")
+    const uint instMask = mask == MASK_WORLD ? (MASK_WORLD | MASK_BACKDROP) : mask;
+    q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
     // A TREE'S SNOW THAT HAS NOT COME YET (treeSnowHidden): the ray goes on past it, to the bough under it (the mesher
     // keeps that face -- meshAsset) or whatever is beyond. The same query again from just past it, a few times at most.
@@ -181,7 +218,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         RayDesc past = ray;
         past.TMin = q.CommittedRayT() + max(1e-4f, farSkip);
         if (past.TMin >= past.TMax) break;
-        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, mask, past);
+        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, past);
         q.Proceed();
     }
     if (walkedFirst && groundFirst && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
@@ -349,7 +386,13 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // inverse transpose -- no adjugate needed, which is the other thing the
     // quarter-turn-only rule buys besides keeping the voxel silhouette crisp.
     const float3x4 o2w = q.CommittedObjectToWorld3x4();
-    const float3 nObj = faceNormal(triDir(packed));
+    float3 nObj = faceNormal(triDir(packed));
+    // (the VR headset's smooth triangles -- see smoothTriNormals: the face normal for the offsets and the light's
+    //  test, the interpolated one for the shading)
+    const bool smoothTri = inst.kind == KIND_FLYER && triStrand(packed) == kSmoothStrand;
+    float3 nsObj = nObj;
+    if (smoothTri)
+        smoothTriNormals(inst.triOffset, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), nObj, nsObj);
     // NO normalize(). Every transform in this scene is a quarter turn about Y
     // plus a translation, so the 3x3 is a signed permutation of the identity --
     // and nObj is a unit axis. The product is therefore another unit axis with
@@ -386,6 +429,11 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     }
     h.ng = ng;
     h.ns = ng;
+    if (smoothTri)
+    {
+        const float3 ns = normalize(mul((float3x3)o2w, nsObj));
+        h.ns = dot(ns, ng) > 0.05f ? ns : ng;   // (never shaded from behind its own face)
+    }
     h.held = (inst.kind == KIND_HELD);
     h.kind = inst.kind;
     h.blade = inst.kind == KIND_TREE && (inst.treeFlags & 8u) != 0u;
@@ -870,7 +918,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // NOT THE CAMERA'S TOOL (user 2026-10-13: "the hand held objects/hand does not match the shadow"): MASK_HELD is
     // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
-    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~skip;
+    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~skip;   // (nor the showcase's studio -- MASK_BACKDROP)
     if (!passWater)
     {
         RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;

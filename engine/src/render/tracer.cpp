@@ -719,6 +719,27 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gMoonTex"].setTexture(moonTex_);
         var["gMoonSamp"] = ddgiSampler_;
     }
+    // THE VR SHOWCASE'S FRONT PANEL -- ALWAYS BOUND (declared): the atlas once it is named, a black pixel till then
+    if (!panelTex_ || panelLoaded_ != panelPath) {
+        panelTex_ = nullptr;
+        if (!panelPath.empty()) {
+            try {
+                panelTex_ = Falcor::Texture::createFromFile(device_, panelPath, false, /*loadAsSrgb=*/true);
+            } catch (const std::exception &) {
+                panelTex_ = nullptr;
+            }
+            std::printf("v2: vr panel -- %s %s\n", panelPath.c_str(), panelTex_ ? "loaded" : "DID NOT LOAD");
+            std::fflush(stdout);
+        }
+        if (!panelTex_) {
+            const uint32_t black = 0xff000000u;
+            panelTex_ = device_->createTexture2D(1, 1, ResourceFormat::RGBA8Unorm, 1, 1, &black,
+                                                 Falcor::ResourceBindFlags::ShaderResource);
+            panelTex_->setName("v2::panelFallback");
+        }
+        panelLoaded_ = panelPath;
+    }
+    var["gPanelTex"].setTexture(panelTex_);
     // THE STARS, ALWAYS BOUND (Trace.cs.slang declares them): built on first use
     if (!stars_.ready()) stars_.init(device_);
     var["gStarDir"] = stars_.dir();
@@ -1413,7 +1434,9 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip5"] = Falcor::float4(kJumpC, kStartMip, kCamSoft, kSkySoft);
     static const float kSkyDepth = std::getenv("V2_SKY_NEE_DEPTH") ? float(std::atof(std::getenv("V2_SKY_NEE_DEPTH"))) : 99.0f;
     // (w: the ground's datum, m ASL -- the canyon's strata are colours by height above the sea, TraceGround.slang)
-    var["gClipCB"]["gClip6"] = Falcor::float4(kSkyDepth, graniteSoil ? 1.0f : 0.0f, float(place().rock),
+    // (INDOORS no vertex samples the sky as a light -- -1: the vr showcase's room shuts it out, and its shadow rays,
+    //  which pass the room's walls, would bring it in anyway)
+    var["gClipCB"]["gClip6"] = Falcor::float4(indoors ? -1.0f : kSkyDepth, graniteSoil ? 1.0f : 0.0f, float(place().rock),
                                               ground ? ground->demTiles().datum : 0.0f);
     var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
@@ -1506,6 +1529,15 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         var["gCanyonMask"].setTexture(canyonMaskTex_);
     }
     var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
+    // the vr showcase's front panel (panelGlow) -- w 0: off
+    var["gClipCB"]["gClip20"] = Falcor::float4(panelOrigin.x, panelOrigin.y, panelOrigin.z, panelTex_ && panelPath == panelLoaded_ &&
+                                               !panelPath.empty() ? panelUnit : 0.0f);
+    var["gClipCB"]["gClip21"] = Falcor::float4(panelMtl, panelFrame, panelCols, panelGain);
+    for (int r = 0; r < 6; ++r) {
+        char nm[16];
+        std::snprintf(nm, sizeof nm, "gClip%d", 22 + r);
+        var["gClipCB"][nm] = Falcor::float4(ring[r][0], ring[r][1], ring[r][2], ring[r][3]);
+    }
     var["gClipCB"]["gClip15"] = Falcor::float4(cavePortalB.x, cavePortalB.y, cavePortalB.z, 0.0f);
     if (on) {
         var["gClipH"].setTexture(ground->tex);

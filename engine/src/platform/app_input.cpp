@@ -85,6 +85,11 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // mode"): every one but [M] (out again -- below), Esc (the menu) and the console's
     if (mapView_ && !consoleOpen_ && e.key != Input::Key::M && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole))
         return true;
+    // ...AND THE VR SHOWCASE TAKES THEM ALL (vr.bat, user 2026-11-06: "the player should not be able to control a player
+    // here"): no walk, no tool, no leaving the cinema or the deck -- only Esc (the menu, to quit) and the console's
+    if (deckVr() && !consoleOpen_ && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole) &&
+        !bindHit(e.key, kBindSettings))   // (and [Y], its DLSS panel -- user 2026-11-06)
+        return true;
     // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
     // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
     // within kCTapS starts the cinema; a longer hold was a look round, and starts nothing. (A cinema already running
@@ -1043,6 +1048,32 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // THE MAP VIEW TAKES THE MOUSE (user 2026-10-25: "dont let the player handle any of the player controls while in map
     // mode like the wasds, or mouse buttons"): no button, wheel or look is the player's while it is up
     if (mapView_ && !menuOpen_ && !consoleOpen_) return true;
+    // ...NOR THE VR SHOWCASE'S (vr.bat: "the player should not be able to control a player here") -- the menus' own clicks
+    // still go through, so Esc's menu can quit
+    // ...BUT THE PAGE'S MOUSE IS (user 2026-11-06: "let me have access to the same controls like scroll and drag with the
+    // mouse"): its OrbitControls -- a left drag turns the camera round the headset (a window's height of drag is a full
+    // turn, as three's is) and up and down (from just over the floor to near overhead), the wheel goes in and out over
+    // the page's 3 to 11 (kVrZoomMin/Max). The cursor is never captured here (setCapture), so it drags like a page.
+    if (deckVr() && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
+        if (e.type == MouseEvent::Type::Wheel) {
+            cinemaZoom(e.wheelDelta.y);
+            cineZoom_ = clampf(cineZoom_, kVrZoomMin, kVrZoomMax);
+            return true;
+        }
+        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonDown)
+            vrDrag_ = true, vrDragX_ = e.screenPos.x, vrDragY_ = e.screenPos.y;
+        else if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonUp)
+            vrDrag_ = false;
+        else if (e.type == MouseEvent::Type::Move && vrDrag_) {
+            const float h = getWindow() ? std::max(1.0f, float(getWindow()->getClientAreaSize().y)) : 720.0f;
+            const float dx = e.screenPos.x - vrDragX_, dy = e.screenPos.y - vrDragY_;
+            vrDragX_ = e.screenPos.x, vrDragY_ = e.screenPos.y;
+            cineAzUser_ -= 6.2831853f * dx / h;
+            cineElevGoal_ = clampf(cineElevGoal_ + 3.14159265f * dy / h, 0.02f, kCineElevMax);
+            cineSteered_ = true;
+        }
+        return true;
+    }
     // AN `if` WITH NO BODY BINDS TO THE NEXT STATEMENT, and the next
     // statement here is the whole wheel. There used to be a
     //

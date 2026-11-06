@@ -285,10 +285,11 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
-    // NO KEY IS ASKED FOR: THE SANDBOX IS FREE (user 2026-11-01: "make sure that the buy panel is removed from the
-    // game. the player should jump striaght into the game now on the initial launch"). licenseUnlock() is never
-    // started, so it stays Unlocked and drawBuyPanel never holds the world (it still pings onlineTick). The key code
-    // (license.h, license.php) is kept for the arcade; the 10-24 buy panel it drove is off.
+    // THE KEY IS ASKED FOR AGAIN -- AFTER TEN FREE MINUTES (user 2026-11-05: "let them play for 10 minutes for free.
+    // then after 10 minutes, it requires them to buy it/enter a key. similar to how it was before"). The shipped game
+    // (voxelbit.exe, or V2_LICENSE_FORCE=1 / new) starts licenseUnlock(): a saved or bought key plays at once, no key
+    // plays the trial (license.h kTrialSeconds) and then the 10-24 buy panel holds the world. (11-01..11-05 the sandbox
+    // was free and this was never started.)
     {
         char self[MAX_PATH] = {};
         ::GetModuleFileNameA(nullptr, self, MAX_PATH);
@@ -298,6 +299,9 @@ int main(int argc, char **argv) {
         const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
         // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
+        if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
+        else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
+            v2::licenseUnlock().start();
         // ...AND THE SAME GAME COUNTS AS A PLAYER ONLINE on the website (onlineTick); V2_ONLINE_FORCE=1 from any build
         const char *onlineForce = std::getenv("V2_ONLINE_FORCE");
         v2::gOnlineOn = ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty()) ||

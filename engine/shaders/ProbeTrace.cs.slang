@@ -276,7 +276,7 @@ bool traceOccluded(float3 o, float3 d, float tmax)
     ray.TMax = tmax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE,
-                     0xFF, ray);
+                     0xFFu & ~MASK_BACKDROP, ray);   // (the showcase's studio shadows nothing -- MASK_BACKDROP)
     q.Proceed();
     return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }

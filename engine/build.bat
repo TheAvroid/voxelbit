@@ -96,8 +96,10 @@ if "%LIVE%"=="ON" (
   )
   goto :guard_done
 )
-tasklist /FI "IMAGENAME eq v1.exe" 2>nul | find /I "v1.exe" >nul
-if not errorlevel 1 (
+REM (BY ITS OWN PATH, as the live build checks -- 2026-11-06: the live game running from build-live\ holds nothing
+REM  in build\, and the old by-name test refused every build while anyone played)
+powershell -NoProfile -Command "if (Get-Process v1 -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq '%OUT%\bin\%CONFIG%\v1.exe' }) { exit 1 }"
+if errorlevel 1 (
   echo.
   echo v1: v1.exe is still running, and the linker cannot overwrite a running exe.
   echo     Quit it first -- ESC, then the red button -- then run this again.

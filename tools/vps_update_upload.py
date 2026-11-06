@@ -70,11 +70,14 @@ def send(batch):
 
 
 def main():
-    vers = sys.argv[1:]
+    # --github-only (2026-11-05): players' pieces come from GitHub (website/update/.htaccess), so a big publish can skip
+    # the VPS copy -- half the home upload. The VPS then lacks those pieces: no fallback for them until a run without it.
+    gh_only = '--github-only' in sys.argv
+    vers = [a for a in sys.argv[1:] if not a.startswith('--')]
     if not vers: raise SystemExit(__doc__)
     want = pieces(vers)
     total = sum(s for _, s in want.values())
-    for attempt in range(1000):
+    for attempt in range(0 if gh_only else 1000):
         got = have()
         todo = sorted((h, ps) for h, ps in want.items() if got.get(h) != ps[1])
         left = sum(ps[1] for _, ps in todo)
@@ -95,6 +98,11 @@ def main():
                 if not ok:
                     time.sleep(10)
                     break
+    # THE PIECES ON GITHUB TOO (2026-11-05): players download pieces from GitHub Releases (website/update/.htaccess), so
+    # the manifest may only go live once GitHub has every piece it names -- tools/gh_update_upload.py (restartable)
+    gh = subprocess.run([sys.executable, '-u', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'gh_update_upload.py')])
+    if gh.returncode != 0:
+        raise SystemExit('GitHub upload incomplete -- manifest NOT sent; run this again')
     # the manifest of the newest version, last
     md = os.path.join(OUT, vers[-1], '2-manifest')
     for f in sorted(os.listdir(md)):

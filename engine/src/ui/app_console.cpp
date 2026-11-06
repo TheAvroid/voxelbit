@@ -83,7 +83,14 @@ std::string ForestApp::commonPrefix(const std::vector<std::string> &v) {
 
 // THE LIVE STREAM's gate: never in the players' build (only the developer's PC streams), never in an automated
 // launch (--background, --warm-shaders, --out) unless V2_STREAM_TEST asks
+// BROKEN ON PURPOSE (user 2026-11-04: "break the streaming from working when I launch the game. keep it in code, but
+// dont launch it"): kStreamDisabled shuts this gate, which every start goes through -- the launch AND /stream on, 60, 30
+// and key -- so ffmpeg is never started. Set it false to bring the stream back (streamOff_ in app_window.inl then
+// decides whether a launch goes live by itself).
+static constexpr bool kStreamDisabled = true;
+
 bool ForestApp::streamAllowed() const {
+    if (kStreamDisabled) return false;
     if (opt_.playerBuild || opt_.warmShaders || opt_.outGiven) return false;
     if (opt_.background) {
         const char *t = std::getenv("V2_STREAM_TEST");
@@ -100,6 +107,8 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
     using S = vb::Streamer::State;
     const size_t sp = arg.find(' ');
     const std::string sub = arg.substr(0, sp);
+    if (kStreamDisabled && (sub == "on" || sub == "60" || sub == "30" || sub == "key"))
+        return "stream: switched off in the code (kStreamDisabled, ui/app_console.cpp)";
     if (sub == "off") {
         streamOff_ = true;
         streamer_.stop();
@@ -146,6 +155,7 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
     case S::Waiting: return "stream: " + streamer_.why();
     case S::Off: break;
     }
+    if (kStreamDisabled) return "stream: switched off in the code (kStreamDisabled, ui/app_console.cpp)";
     if (streamOff_) return "stream off (parked until better internet) -- /stream on goes live";
     if (!streamAllowed()) return "stream: not in this build";
     return "stream off -- " + (streamWhy_.empty() ? std::string("/stream on") : streamWhy_);

@@ -179,6 +179,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // pause menu and the console still draw when opened: you cannot use a
     // thing you cannot see.
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
+        if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
+            // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
+            drawFpsReadout(12.0f, fbH, true, false);
+            if (gCapPanelOpen) drawYPanel(pGui, fbW, fbH);
+            return;
+        }
         drawCinemaLabel(pGui, fbW, fbH);
         drawParrotNote(pGui, fbW > 0 ? float(fbW) : 1280.0f, fbH > 0 ? float(fbH) : 720.0f);
         return;
@@ -227,37 +233,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // Frames SHOWN a second through Reflex's limiter -- see Options::fpsCap; it
     // applies on the next frame and is saved as the panel closes. Centred, set every
     // frame for the reason the water panel's corner is.
-    if (gCapPanelOpen) {
-        styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
-        Gui::Window cw(pGui, "frame cap##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        // ...CENTRED ONCE, THEN WHERE YOU PUT IT (user 2026-10-13: "let me move around the dlss bar in the y settings"):
-        // the middle for its first frames this session (an auto-sized window has no size on its very first), and from
-        // then on ImGui's own drag -- by the panel's edge round the row
-        static int yPanelFrames = 0;
-        if (yPanelFrames < 3) {
-            ++yPanelFrames;
-            const ImVec2 sz = ImGui::GetWindowSize();
-            ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
-        }
-        // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
-        // is the one way to set it now. The DLSS mode stays.
-        dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
-        frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
-                    sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);
-        // ...AND THE EXACT TIME OF DAY (user 2026-10-20: "let me see the exact time on the y settings"): the day clock,
-        // to the second, live -- X + scroll runs it fast or back, a pause holds it. A developer's (the players' [Y] is the
-        // DLSS rows only -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling")
-        if (!opt_.playerBuild) {
-            const int s = int(clock_.tday * 86400.0f) % 86400;
-            char tb[48];
-            std::snprintf(tb, sizeof tb, "time %02d:%02d:%02d%s", s / 3600, s / 60 % 60, s % 60, clock_.paused ? " (paused)" : "");
-            cw.separator();
-            cw.text(tb);
-        }
-    }
+    if (gCapPanelOpen) drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel)
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
@@ -666,7 +642,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // cannot describe two different sets of bindings.
     // -------------------------------------------------------------------
     // THE DECK'S TREES (user 2026-10-23) -- which one, and the two keys
-    if (world_.staged() && !edit_.on() && !waterPanelOpen_) {
+    if (world_.staged() && !edit_.on() && !waterPanelOpen_ && !deckVr()) {   // (vr.bat: no tree panel -- the headset, in cinema)
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
         Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
@@ -745,66 +721,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // ON THE FOREGROUND LIST, like the compass, so a line can grow without a
     // window clipping it; sizes are whole pixels.
     // "FPS" and "Extra info" are separate rows under visuals.
-    if (opt_.showFps || opt_.extraInfo) {
-        ImDrawList *dl = ImGui::GetForegroundDrawList();
-        ImFont *face = px3_ ? px3_ : ImGui::GetFont();
-        const float basePx = px3_ ? face->FontSize : maxf(1.0f, v2FontPx(fbH));
-        // THE TWO ENDS (user 2026-10-07, the same day: "use #81e56b for the lime green
-        // and #ff4040 for the red"): red at hue 0, the green at ~109 deg, and the hue
-        // walked between them -- through orange and yellow -- with saturation and
-        // value eased from one end's to the other's, so t 0 and 1 are those colours
-        // As constants, hue/saturation/value worked out by hand -- NOT through
-        // ImGui::ColorConvertRGBtoHSV, which the running live exe never linked, so
-        // blink refused the reload ("Unresolved external symbol").
-        auto heat = [](float t) {
-            t = clampf(t, 0.0f, 1.0f);
-            const float lo[3] = {0.0f, 0.74902f, 1.0f};            // #ff4040: hue 0, s 191/255, v 1
-            const float hi[3] = {0.30328f, 0.53275f, 0.89804f};    // #81e56b: hue 109.2 deg, s 122/229, v 229/255
-            float r, g, b;
-            ImGui::ColorConvertHSVtoRGB(lo[0] + (hi[0] - lo[0]) * t, lo[1] + (hi[1] - lo[1]) * t,
-                                        lo[2] + (hi[2] - lo[2]) * t, r, g, b);
-            // LINEAR, BECAUSE THE SWAPCHAIN IS sRGB: it encodes what is written, and
-            // crimson (220,20,60) handed over as-is came out (238,77,132) -- pink.
-            // Decoded first, the encode lands on the colour that was asked for.
-            auto lin = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
-            return IM_COL32(int(lin(r) * 255.0f + 0.5f), int(lin(g) * 255.0f + 0.5f), int(lin(b) * 255.0f + 0.5f), 255);
-        };
-        float y = inset;
-        // t < 0: NO NUMBER YET (the window is still filling) -- in the coordinates'
-        // neutral grey, so "--" never reads as good or bad.
-        // ONE SIZE FOR EVERY LINE (user, same day: "remove the number getting bigger
-        // with lower numbers. keep the numbers a consistent size"), and the shadow
-        // a pixel or two off the glyph ("move the drop shadow closer to the number")
-        auto line = [&](const std::string &s, float t) {
-            const bool none = t < -1.5f;
-            t = clampf(t, 0.0f, 1.0f);
-            const float px = std::round(basePx);
-            const float drop = maxf(1.0f, std::round(px * 0.06f));
-            dl->AddText(face, px, ImVec2(inset + drop, y + drop), IM_COL32(0, 0, 0, 150), s.c_str());
-            dl->AddText(face, px, ImVec2(inset, y), none ? IM_COL32(196, 204, 214, 255) : heat(t), s.c_str());
-            y += face->CalcTextSizeA(px, FLT_MAX, 0.0f, s.c_str()).y + maxf(4.0f, px * 0.35f);
-        };
-        auto rateT = [](float v) { return (v - 45.0f) / 45.0f; };
-        const float shown = fps_ + genFps_;
-        // WHAT IS ON THE SCREEN: rendered plus generated. fpsFrames_ counts only
-        // the frames onFrameRender draws; DLSS-G inserts its own at the swapchain,
-        // and the raw count made switching it on look like it cost frame rate.
-        if (opt_.showFps) line(fmt("%.0f", shown), rateT(shown));
-        // ...AND THE LATENCY UNDER IT (user 2026-10-30: "can you give me a latency indicator below the fps"): Reflex's
-        // simulation-to-GPU-done time (Streamline::latencyMs), green at 20 ms and under, red at 60 and over
-        if (opt_.showFps)
-            line(latencyMs_ >= 0.0f ? fmt("%.0f ms", latencyMs_) : std::string("-- ms"),
-                 latencyMs_ >= 0.0f ? (60.0f - latencyMs_) / 40.0f : -2.0f);
-        if (opt_.extraInfo) {
-            line(low1_ > 0.0f ? fmt("1%% low %.0f", low1_) : std::string("1% low --"), low1_ > 0.0f ? rateT(low1_) : -2.0f);
-            line(low01_ > 0.0f ? fmt("0.1%% low %.0f", low01_) : std::string("0.1% low --"),
-                 low01_ > 0.0f ? rateT(low01_) : -2.0f);
-            if (vramUse_ >= 0.0f && vramBudget_ > 0.0f)
-                line(fmt("VRAM %.1f / %.1f GB", vramUse_, vramBudget_),
-                     maxf(-1.0f, (vramBudget_ - vramUse_ - 0.3f) / 1.2f));   // (never the "--" grey)
-        }
-        below = y + 4.0f;
-    }
+    if (opt_.showFps || opt_.extraInfo) below = drawFpsReadout(inset, fbH, opt_.showFps, opt_.extraInfo);   // (see there)
 
     // ---- the compass -------------------------------------------------
     //
@@ -2694,7 +2611,29 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     const double now = nowSeconds();
     if (!bootShown_) return false;
     v2::onlineTick();   // (the world is up: a player online on the website -- see onlineTick)
+    // THE FREE MINUTES RUN DOWN (license.h kTrialSeconds): only real play counts -- the window in front, not minimised,
+    // not paused. A frame's step is capped, so a hitch or a stall does not eat the trial.
+    {
+        static double lastAt = -1.0;
+        const double dt = lastAt < 0.0 ? 0.0 : minf(float(now - lastAt), 0.25f);
+        lastAt = now;
+        HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        const bool front = hw && ::GetForegroundWindow() == hw && !::IsIconic(hw);
+        u.trialTick(dt, front && !pauseOpen_);
+    }
     if (!u.blocking()) {
+        // THE LAST MINUTE OF THE TRIAL, COUNTED DOWN at the top centre of the screen, in white
+        if (u.inTrial() && u.trialLeft() <= 60.0) {
+            px3Font face(px3_);
+            const int left = int(u.trialLeft() + 0.999);
+            char t[96];
+            std::snprintf(t, sizeof t, "free trial  --  %d:%02d left", left / 60, left % 60);
+            const ImVec2 ts = ImGui::CalcTextSize(t);
+            ImDrawList *dl = ImGui::GetForegroundDrawList();
+            const ImVec2 at(floorf((fbW - ts.x) * 0.5f), floorf(fbH * 0.012f)   /* (raised, user 11-05: was 0.04) */);
+            dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 200), t);
+            dl->AddText(at, IM_COL32(255, 255, 255, 255), t);   // (white, user 11-05)
+        }
         // PAID, WHILE IT WAS UP: the pointer goes back into the game and a thank-you fades over ~3 s
         if (shownAt >= 0.0 && unlockedAt < 0.0) {
             unlockedAt = now;
@@ -2739,7 +2678,9 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
         const bool measured = now - shownAt > 2.0 && shown > 0.0f;
         std::string gpu = getDevice()->getInfo().adapterName;
         for (char &c : gpu) c = char(std::tolower(static_cast<unsigned char>(c)));
-        cardHead(measured && shown < 25.0f ? "voxelbit on your pc" : "voxelbit runs on your pc");
+        cardHead(u.trialOver()                  ? "your free trial is over"
+                 : measured && shown < 25.0f ? "voxelbit on your pc"
+                                             : "voxelbit runs on your pc");
         ImGui::Dummy(ImVec2(w, 0.0f));
         char line[192];
         if (measured) std::snprintf(line, sizeof line, "%s  --  %d fps", gpu.c_str(), int(shown + 0.5f));
@@ -2788,6 +2729,105 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     cardEdge();
     ImGui::End();
     return true;
+}
+
+
+// [Y]: THE DLSS PANEL (the frame cap's old window -- see gCapPanelOpen), drawn by guiBody and, in the vr showcase,
+// by its cinema branch too (user 2026-11-06: "let me bring up the y menu to adjust the dlss settings")
+void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
+    const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
+        Gui::Window cw(pGui, "frame cap##v2", {0, 0}, {0, 0}, kBare);
+        px3Font face(px3_);
+        ImGui::SetWindowFontScale(style.scale);
+        // ...CENTRED ONCE, THEN WHERE YOU PUT IT (user 2026-10-13: "let me move around the dlss bar in the y settings"):
+        // the middle for its first frames this session (an auto-sized window has no size on its very first), and from
+        // then on ImGui's own drag -- by the panel's edge round the row
+        static int yPanelFrames = 0;
+        if (yPanelFrames < 3) {
+            ++yPanelFrames;
+            const ImVec2 sz = ImGui::GetWindowSize();
+            ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
+        }
+        // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
+        // is the one way to set it now. The DLSS mode stays.
+        dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
+        frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
+                    sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);
+        // ...AND THE EXACT TIME OF DAY (user 2026-10-20: "let me see the exact time on the y settings"): the day clock,
+        // to the second, live -- X + scroll runs it fast or back, a pause holds it. A developer's (the players' [Y] is the
+        // DLSS rows only -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling")
+        if (!opt_.playerBuild) {
+            const int s = int(clock_.tday * 86400.0f) % 86400;
+            char tb[48];
+            std::snprintf(tb, sizeof tb, "time %02d:%02d:%02d%s", s / 3600, s / 60 % 60, s % 60, clock_.paused ? " (paused)" : "");
+            cw.separator();
+            cw.text(tb);
+        }
+}
+
+// THE FRAME RATE (and the extra info) in the top-left corner, as guiBody draws it -- and the vr showcase (user
+// 2026-11-06: "put the fps in the top left corner"). Returns where the next thing in that corner may start.
+float ForestApp::drawFpsReadout(float inset, float fbH, bool showFps, bool extraInfo) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        ImFont *face = px3_ ? px3_ : ImGui::GetFont();
+        const float basePx = px3_ ? face->FontSize : maxf(1.0f, v2FontPx(fbH));
+        // THE TWO ENDS (user 2026-10-07, the same day: "use #81e56b for the lime green
+        // and #ff4040 for the red"): red at hue 0, the green at ~109 deg, and the hue
+        // walked between them -- through orange and yellow -- with saturation and
+        // value eased from one end's to the other's, so t 0 and 1 are those colours
+        // As constants, hue/saturation/value worked out by hand -- NOT through
+        // ImGui::ColorConvertRGBtoHSV, which the running live exe never linked, so
+        // blink refused the reload ("Unresolved external symbol").
+        auto heat = [](float t) {
+            t = clampf(t, 0.0f, 1.0f);
+            const float lo[3] = {0.0f, 0.74902f, 1.0f};            // #ff4040: hue 0, s 191/255, v 1
+            const float hi[3] = {0.30328f, 0.53275f, 0.89804f};    // #81e56b: hue 109.2 deg, s 122/229, v 229/255
+            float r, g, b;
+            ImGui::ColorConvertHSVtoRGB(lo[0] + (hi[0] - lo[0]) * t, lo[1] + (hi[1] - lo[1]) * t,
+                                        lo[2] + (hi[2] - lo[2]) * t, r, g, b);
+            // LINEAR, BECAUSE THE SWAPCHAIN IS sRGB: it encodes what is written, and
+            // crimson (220,20,60) handed over as-is came out (238,77,132) -- pink.
+            // Decoded first, the encode lands on the colour that was asked for.
+            auto lin = [](float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); };
+            return IM_COL32(int(lin(r) * 255.0f + 0.5f), int(lin(g) * 255.0f + 0.5f), int(lin(b) * 255.0f + 0.5f), 255);
+        };
+        float y = inset;
+        // t < 0: NO NUMBER YET (the window is still filling) -- in the coordinates'
+        // neutral grey, so "--" never reads as good or bad.
+        // ONE SIZE FOR EVERY LINE (user, same day: "remove the number getting bigger
+        // with lower numbers. keep the numbers a consistent size"), and the shadow
+        // a pixel or two off the glyph ("move the drop shadow closer to the number")
+        auto line = [&](const std::string &s, float t) {
+            const bool none = t < -1.5f;
+            t = clampf(t, 0.0f, 1.0f);
+            const float px = std::round(basePx);
+            const float drop = maxf(1.0f, std::round(px * 0.06f));
+            dl->AddText(face, px, ImVec2(inset + drop, y + drop), IM_COL32(0, 0, 0, 150), s.c_str());
+            dl->AddText(face, px, ImVec2(inset, y), none ? IM_COL32(196, 204, 214, 255) : heat(t), s.c_str());
+            y += face->CalcTextSizeA(px, FLT_MAX, 0.0f, s.c_str()).y + maxf(4.0f, px * 0.35f);
+        };
+        auto rateT = [](float v) { return (v - 45.0f) / 45.0f; };
+        const float shown = fps_ + genFps_;
+        // WHAT IS ON THE SCREEN: rendered plus generated. fpsFrames_ counts only
+        // the frames onFrameRender draws; DLSS-G inserts its own at the swapchain,
+        // and the raw count made switching it on look like it cost frame rate.
+        if (showFps) line(fmt("%.0f", shown), rateT(shown));
+        // ...AND THE LATENCY UNDER IT (user 2026-10-30: "can you give me a latency indicator below the fps"): Reflex's
+        // simulation-to-GPU-done time (Streamline::latencyMs), green at 20 ms and under, red at 60 and over
+        if (showFps)
+            line(latencyMs_ >= 0.0f ? fmt("%.0f ms", latencyMs_) : std::string("-- ms"),
+                 latencyMs_ >= 0.0f ? (60.0f - latencyMs_) / 40.0f : -2.0f);
+        if (extraInfo) {
+            line(low1_ > 0.0f ? fmt("1%% low %.0f", low1_) : std::string("1% low --"), low1_ > 0.0f ? rateT(low1_) : -2.0f);
+            line(low01_ > 0.0f ? fmt("0.1%% low %.0f", low01_) : std::string("0.1% low --"),
+                 low01_ > 0.0f ? rateT(low01_) : -2.0f);
+            if (vramUse_ >= 0.0f && vramBudget_ > 0.0f)
+                line(fmt("VRAM %.1f / %.1f GB", vramUse_, vramBudget_),
+                     maxf(-1.0f, (vramBudget_ - vramUse_ - 0.3f) / 1.2f));   // (never the "--" grey)
+        }
+    return y + 4.0f;
 }
 
 }  // namespace v2
