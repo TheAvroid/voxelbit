@@ -33,6 +33,11 @@
 #include "platform/app_unit.h"
 #include "platform/args.h"   // the flags -- one table, see args.cpp
 #include "platform/license.h"   // the bought key -- see LicenseUnlock
+#include <setupapi.h>
+#pragma comment(lib, "setupapi.lib")
+#include <cctype>
+#include <cwchar>
+#include <cstring>
 #include <cstdio>
 #include <ctime>
 #pragma comment(lib, "dxgi.lib")
@@ -111,6 +116,101 @@ static bool isHybridLaptop() {
     return nvidia && other;
 }
 
+// IS THERE AN NVIDIA CARD AT ALL (2026-11-07, the RX 7600 version -- one game for AMD and NVIDIA): Streamline's
+// interposer stands in the device and present path for DLSS-G and Reflex, NVIDIA only, so on a PC with only an AMD
+// card -- or when --gpu picks the AMD one -- it is not started.
+static bool hasNvidiaAdapter() {
+    IDXGIFactory1 *fac = nullptr;
+    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), reinterpret_cast<void **>(&fac)))) return true;
+    bool nvidia = false;
+    IDXGIAdapter1 *ad = nullptr;
+    for (UINT i = 0; fac->EnumAdapters1(i, &ad) != DXGI_ERROR_NOT_FOUND; ++i) {
+        DXGI_ADAPTER_DESC1 d{};
+        ad->GetDesc1(&d);
+        if (d.VendorId == 0x10DEu) nvidia = true;
+        ad->Release();
+    }
+    fac->Release();
+    return nvidia;
+}
+
+// AN NVIDIA DISPLAY ADAPTER IN THE PC, asked of the device manager (SetupAPI) -- NOT of DXGI, because this is asked
+// before anything may load dxgi.dll (amdFrameGenRoute)
+static bool nvidiaDisplayPresent() {
+    static const GUID kDisplayClass = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
+    HDEVINFO set = SetupDiGetClassDevsW(&kDisplayClass, nullptr, nullptr, DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE) return true;   // cannot tell: assume the usual (NVIDIA) route
+    bool nv = false;
+    SP_DEVINFO_DATA dev{};
+    dev.cbSize = sizeof(dev);
+    for (DWORD i = 0; !nv && SetupDiEnumDeviceInfo(set, i, &dev); ++i) {
+        wchar_t ids[1024] = {};
+        if (SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_HARDWAREID, nullptr, reinterpret_cast<BYTE *>(ids),
+                                              sizeof(ids) - sizeof(wchar_t), nullptr))
+            nv = std::wcsstr(ids, L"VEN_10DE") != nullptr;
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return nv;
+}
+
+// THE AMD ROUTE (2026-11-07, AMD frame generation): AMD's frame-generation swap chain crashed on its first present
+// under ReShade (app/dxgi.dll, the RTX 40 frame-generation unlock -- tested on the 4070: with ReShade, an access
+// violation in the first Present; the same build without it, running). So on this route the SYSTEM dxgi.dll is
+// loaded by full path before anything asks for "dxgi.dll" -- every later request by that name gets it, and ReShade
+// never loads. dxgi.dll, d3d11.dll, MFPlat, MFReadWrite and NRC_D3D12 are delay-loaded (CMakeLists) for exactly this:
+// each would otherwise pull ReShade's dxgi.dll in before main(). Decided from the raw command line, before
+// parseArgs and before the MFG unlock's D3D11 device below: --fsr-fg forces it; --no-fsr-fg, --no-fsr, --sl and
+// --vulkan rule it out; --gpu amd/intel picks it; otherwise it is a PC with no NVIDIA card.
+static bool amdFrameGenRoute(int argc, char **argv) {
+    std::string gpu;
+    bool force = false;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        if (a == "--no-fsr-fg" || a == "--no-fsr" || a == "--sl" || a == "--vulkan") return false;
+        if (a == "--fsr-fg") force = true;
+        if (a == "--gpu" && i + 1 < argc) gpu = argv[i + 1];
+    }
+    if (force) return true;
+    if (gpu == "amd" || gpu == "radeon" || gpu == "intel" || gpu == "arc") return true;
+    if (!gpu.empty()) return false;
+    return !nvidiaDisplayPresent();
+}
+static bool g_amdRoute = false;
+
+// THE RTX 4050 SETTINGS, BUILT IN (user 2026-11-07: "include the 4050.bat as well into the game for the 4050 card"):
+// 4050.bat's memory cuts (memory low-spec-4050-bat -- the friend's 6 GB laptop crashed at the load peak without them),
+// applied by the game itself when the GPU it draws on is an RTX 4050 -- the installed game, player.bat, all of them.
+// An env var already set, or a flag given on the command line, wins (4050.bat still sets the same ones).
+static void apply4050Settings(Options &o, int argc, char **argv) {
+    auto given = [&](const char *flag) {
+        for (int i = 1; i < argc; ++i)
+            if (std::strcmp(argv[i], flag) == 0) return true;
+        return false;
+    };
+    static const char *kEnv[][2] = {
+        {"V2_DRED", "1"},           {"V2_NO_GMESH", "1"},         {"V2_LOW_VRAM", "1"},
+        {"V2_FLYER_DRAIN", "32"},   {"V2_TREE_RADIUS", "1200"},   {"V2_TREE_SLOTS", "1048576"},
+        {"V2_SHRUB_RADIUS", "300"}, {"V2_ROCK_RADIUS", "410"},    {"V2_FLOWER_RADIUS", "90"},
+        {"V2_MUSHROOM_RADIUS", "100"},
+    };
+    for (const auto &e : kEnv)
+        if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
+    if (!given("--view")) o.view = 8;
+    if (!given("--far")) o.farView = 14;
+    if (!given("--grass")) o.grass = 0.05f;
+    if (!given("--flowers")) o.flowers = 0.25f;
+    std::printf("v2: RTX 4050 -- its low-memory settings (view %d, far %d, trees to 1200 m, the lean load)\n", o.view,
+                o.farView);
+}
+
+// --gpu amd|nvidia|intel -> the PCI vendor id; 0 = not a vendor name (an index, or nothing)
+static uint32_t gpuPickVendor(const std::string &p) {
+    if (p == "amd" || p == "radeon") return 0x1002u;
+    if (p == "nvidia" || p == "rtx") return 0x10DEu;
+    if (p == "intel" || p == "arc") return 0x8086u;
+    return 0u;
+}
+
 // -- THE FRAME THREAD ON A FAST CORE, AND NEVER THROTTLED (2026-10-04 pass) --
 //
 // (user: "keep optimizing the hitches ... we're looking for smooth experience")
@@ -180,8 +280,19 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+#if V2_LIVE
+    v2::startFreezeWatch();   // (blink's game: a freeze leaves its stacks -- crashlog.h)
+#endif
+    // -- THE AMD ROUTE: the system's dxgi.dll first, so ReShade never loads (see amdFrameGenRoute) ----------------------
+    g_amdRoute = amdFrameGenRoute(argc, argv);
+    if (g_amdRoute) {
+        wchar_t sys[MAX_PATH] = {};
+        GetSystemDirectoryW(sys, MAX_PATH);
+        LoadLibraryW((std::wstring(sys) + L"\\dxgi.dll").c_str());
+    }
     // -- THE FRAME-GENERATION UNLOCK STAYS LOADED (user 2026-11-02: "sometimes when launching run.bat, the window closes
     //    itself and does nothing") -------------------------------------------------------------------------------------
+    // (not on the AMD route: no ReShade there, and its D3D11 device would only cost memory)
     // 7 start-up crashes since the MFG Unlock went in (10-30 15:16), all "execute at <no module> + ...498E" in frame 0:
     // the dump's unloaded-module list puts that address inside renodx-mfgunlock.addon64. ReShade loads its add-ons on
     // the first device anyone makes -- NGX's throwaway D3D11 WARP probe -- and UNLOADS them when the last one goes; when
@@ -194,7 +305,7 @@ int main(int argc, char **argv) {
         GetModuleFileNameW(nullptr, exe, MAX_PATH);
         std::wstring addon(exe);
         addon = addon.substr(0, addon.find_last_of(L"\\/") + 1) + L"renodx-mfgunlock.addon64";
-        if (GetFileAttributesW(addon.c_str()) != INVALID_FILE_ATTRIBUTES)
+        if (!g_amdRoute && GetFileAttributesW(addon.c_str()) != INVALID_FILE_ATTRIBUTES)
             if (HMODULE d3d11 = LoadLibraryW(L"d3d11.dll")) {
                 using CreateFn = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *,
                                                    UINT, UINT, void **, D3D_FEATURE_LEVEL *, void **);
@@ -236,6 +347,25 @@ int main(int argc, char **argv) {
         std::string to;
         if (const char *e = std::getenv("V2_STDOUT_FILE"); e && *e) to = e;
         else if (runningUnderWine()) to = (Falcor::getRuntimeDirectory() / "v2-stdout.log").string();
+        // ...AND THE INSTALLED GAME, STARTED BY THE LAUNCHER (2026-11-07, user: "when I hit esc for the esc ui, it lags
+        // the game hard. this was on the exe file" -- and that run left no log at all: the launcher starts voxelbit.exe
+        // with nowhere for its output to go). Only when nothing else took stdout (rx7600.bat / 4050.bat redirect it
+        // themselves): game.log beside the exe, the last run's kept as game.prev.log. Its perf / PERF DROP lines say
+        // what the frame rate did and why.
+        else {
+            wchar_t exe[MAX_PATH] = {};
+            GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::wstring name(exe);
+            name = name.substr(name.find_last_of(L"\\/") + 1);
+            const HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+            const bool noOut = out == nullptr || out == INVALID_HANDLE_VALUE || GetFileType(out) == FILE_TYPE_UNKNOWN;
+            if (noOut && _wcsicmp(name.c_str(), L"voxelbit.exe") == 0) {
+                const std::filesystem::path dir = Falcor::getRuntimeDirectory();
+                std::error_code ec;
+                std::filesystem::rename(dir / "game.log", dir / "game.prev.log", ec);
+                to = (dir / "game.log").string();
+            }
+        }
         if (!to.empty() && std::freopen(to.c_str(), "w", stdout)) {
             std::setvbuf(stdout, nullptr, _IOLBF, 1 << 14);
             std::freopen(to.c_str(), "a", stderr);
@@ -296,7 +426,15 @@ int main(int argc, char **argv) {
         const char *base = std::strrchr(self, '\\');
         base = base ? base + 1 : self;
         const char *force = std::getenv("V2_LICENSE_FORCE");
-        const bool shipped = _stricmp(base, "voxelbit.exe") == 0 || (force && force[0] == '1');
+        // THE GAME IS FREE AGAIN (user 2026-11-06: "update the game on the servers to require no buy panel. it is free
+        // now" -- the download is free, no barrier; money comes from cloud play at $10/hr): the shipped voxelbit.exe no
+        // longer starts licenseUnlock() -- no trial, no countdown, no buy panel. V2_LICENSE_FORCE=1 / new / panel still
+        // show them for a test. Flip kDownloadIsFree to sell the download again.
+        // (PAID AGAIN 2026-11-07 -- user: "return the, the player can play for 10 minutes before the buy screen pops up,
+        //  where then they use stripe to pay 10 dollars": the 10-minute trial (license.h kTrialSeconds 600) and then
+        //  the $10 buy panel, buy.php's Stripe checkout open again)
+        constexpr bool kDownloadIsFree = false;
+        const bool shipped = (!kDownloadIsFree && _stricmp(base, "voxelbit.exe") == 0) || (force && force[0] == '1');
         // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
         if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
@@ -362,7 +500,11 @@ int main(int argc, char **argv) {
     // starts without Streamline unless --sl asks for it. Ray Reconstruction is NGX direct (dlss.h) either way.
     const bool wine = runningUnderWine();
     if (wine) std::printf("v2: running under Wine/Proton\n");
-    const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid && !wine);
+    // ...AND NOT ON A CARD THAT IS NOT AN NVIDIA ONE (2026-11-07): --gpu amd/intel, or no NVIDIA card in the PC
+    const uint32_t pickVendor = gpuPickVendor(o.gpuPick);
+    const bool notNvidia = (pickVendor && pickVendor != 0x10DEu) || !hasNvidiaAdapter();
+    if (notNvidia) std::printf("v2: not an NVIDIA GPU -- no Streamline (no DLSS frame generation or Reflex)\n");
+    const bool useSl = o.streamline == 1 || (o.streamline == -1 && !hybrid && !wine && !notNvidia);
     // FRAME GENERATION UNDER PROTON (round 5, 2026-10-17): --vulkan --sl hung after the first frame and the
     // only clue was one line -- Streamline could not load Release/NvLowLatencyVk.dll (Reflex on Vulkan; the
     // SDK's signed copy now ships beside the exe, CMakeLists). Streamline's own log is the one place that says
@@ -374,6 +516,15 @@ int main(int argc, char **argv) {
     else
         std::printf("v2: Streamline off%s -- no frame generation or Reflex\n",
                     o.streamline == 0 ? " (--no-sl)" : wine ? " (Wine/Proton; --sl turns it on)" : " (--sl turns it on)");
+
+    // AMD FRAME GENERATION'S SWAP CHAIN (render/fsr.h, fsrfg), ALSO BEFORE FALCOR EXISTS: it is made inside gfx.dll
+    // when the window is, so the factory's creation call is hooked now. Not with Streamline (DLSS-G owns the swap
+    // chain then) and not on Vulkan.
+    if (!vulkan && !useSl && g_amdRoute) {
+        const bool hooked = v2::fsrfg::installSwapchainHook(Falcor::getRuntimeDirectory());
+        std::printf("v2: AMD frame generation -- %s\n", v2::fsrfg::status().c_str());
+        (void)hooked;
+    }
 
     SampleAppConfig c;
     c.deviceDesc.type = vulkan ? Falcor::Device::Type::Vulkan : Falcor::Device::Type::D3D12;
@@ -403,8 +554,25 @@ int main(int argc, char **argv) {
                 (i == 0 || gpus[0].vendorID != 0x10DEu))
                 c.deviceDesc.gpu = uint32_t(i);
         }
+        // --gpu: a vendor's first card, or an index into the list above (the RX 7600 version, 2026-11-07)
+        if (!o.gpuPick.empty()) {
+            bool found = false;
+            if (pickVendor) {
+                for (size_t i = 0; i < gpus.size() && !found; ++i)
+                    if (gpus[i].vendorID == pickVendor) c.deviceDesc.gpu = uint32_t(i), found = true;
+            } else if (std::isdigit((unsigned char)o.gpuPick[0]) && size_t(std::atoi(o.gpuPick.c_str())) < gpus.size()) {
+                c.deviceDesc.gpu = uint32_t(std::atoi(o.gpuPick.c_str()));
+                found = true;
+            }
+            if (!found) std::printf("v2: --gpu %s: no such GPU here -- keeping GPU %u\n", o.gpuPick.c_str(),
+                                    unsigned(c.deviceDesc.gpu));
+        }
         if (!gpus.empty())
             std::printf("v2: using GPU %u\n", unsigned(c.deviceDesc.gpu));
+        // V2_NO_4050=1 skips it (to compare on the friend's laptop)
+        if (c.deviceDesc.gpu < gpus.size() && gpus[c.deviceDesc.gpu].name.find("4050") != std::string::npos &&
+            !std::getenv("V2_NO_4050"))
+            apply4050Settings(o, argc, argv);
 
         // Frame generation needs Streamline, which a hybrid laptop does not get
         // (see useSl above) -- so it starts off there unless --fg asked for it.

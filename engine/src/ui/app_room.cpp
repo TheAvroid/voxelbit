@@ -1146,7 +1146,7 @@ void ForestApp::stageSubject() {
     critters_.publish(world_, kCritterSlot0);
     // THE VR HEADSET, NOT THE TREES (vr.bat, --deck-vr): no tree list, the editor's slots cleared, the headset in the
     // deck's slot (publishDeckTree hands over to publishDeckVr) and the eye on where it floats
-    if (deckVr()) {
+    if (deckVr() && !vrTrees()) {   // (asseteditor.bat keeps the trees: on below)
         releaseDeckGrown();
         deckTrees_.clear();
         edit_.publish(world_, kBunnySlot0);
@@ -1206,7 +1206,7 @@ void ForestApp::publishDeckTree() {
     }
     if (deckVr()) {    // (vr.bat: the headset, not the trees -- see publishDeckVr)
         publishDeckVr();
-        return;
+        if (!vrTrees()) return;   // (asseteditor.bat: the room drawn, then the tree in it, below)
     }
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     // (the deck can open before the boot's tree models are in -- --stage, or [I] in the first seconds: take them then)
@@ -1265,7 +1265,9 @@ void ForestApp::publishDeckTree() {
     }
     const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
     const int nk = t.model >= 0 && t.kitBase >= 0 ? std::min(int(t.kit.size()), kDeckKitSlots) : 0;
-    for (int i = nk; i < kDeckKitSlots; ++i) world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+    // (asseteditor.bat: the band's last slot is the room's cove -- publishDeckVr -- so the kit stops short of it)
+    for (int i = nk; i < kDeckKitSlots - (vrTrees() ? 1 : 0); ++i)
+        world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
     if (t.model < 0) return;
     const Vec3 c = World::stageCentre();
     // (a boulder's buried rows under the deck's top, as the ground takes them -- else they stood up as a pale wall)
@@ -1469,29 +1471,56 @@ constexpr bool kVrKeyboard = false;
 // THE CAMERA CIRCLES THE HEADSET BY ITSELF (user, same day: "have it rotate around the vr headset slowly"): kVrOrbitW
 // rad/s (~a minute a turn) -- a drag still steers, and the circling carries on from where it leaves it
 constexpr float kVrOrbitW = 0.0f;
+// which compile of this file built the showcase (publishDeckVr): a hash of its __DATE__ __TIME__ (FNV-1a)
+constexpr unsigned vrStampHash(const char *s) {
+    unsigned h = 2166136261u;
+    while (*s) h = (h ^ unsigned((unsigned char)*s++)) * 16777619u;
+    return h;
+}
 // THE BUCK'S WALK (life/deer_buck, clips.json "walk": 16 frames at 11.3 a second, ~1.6 m/s; the game's march table
 // walks it at 1.45): an oval kVrDeerA wide and kVrDeerB deep, kVrDeerToward behind the podium -- the background
 constexpr int kVrDeerFrames = 16;
-constexpr float kVrDeerFps = 11.314f, kVrDeerSpeed = 1.45f, kVrDeerA = 8.0f, kVrDeerB = 2.6f, kVrDeerToward = -10.0f;   // (OFF -- user 2026-11-06: "remove the rotate the camera circles the headset feature")
+// THE BEARS' WALKS (life/bear and life/bear_cub clips.json "walk": 24 frames each; 9.05 fps at 0.94 m/s, 12.8 at 0.62)
+constexpr int kVrBearFrames = 24;
+constexpr float kVrBearFps = 9.051f, kVrBearSpeed = 0.942f, kVrCubFps = 12.8f, kVrCubSpeed = 0.624f;
+constexpr float kVrDoeSpeed = 1.568f;   // (life/deer_doe clips.json "walk": 16 frames at 11.3, 1.57 m/s)
+// (6.5 x 1.6 at -7.5 since the nine big trees -- inside their ring, behind the bushes)
+constexpr float kVrDeerFps = 11.314f, kVrDeerSpeed = 1.45f, kVrDeerA = 6.5f, kVrDeerB = 1.6f, kVrDeerToward = -7.5f;   // (OFF -- user 2026-11-06: "remove the rotate the camera circles the headset feature")
 constexpr float kVrHeadUp = 2.2f + 1.05f;                 // the headset's middle over the deck: over the tall podium
 constexpr float kVrLampUp = kVrHeadUp + 3.4f * kVrU;      // the lamp over the deck
 constexpr float kVrLampR = 1.2f;
 constexpr float kVrSpotI = 0.0f;                          // the spotlight's intensity (160: ~4 on the old plinth; 0 off)
 // the podiums' three spotlights (publishVrSpot): how high over each top, the gain, and bulbRadiance's white
-constexpr float kVrPodSpotUp = 7.0f, kVrPodSpotGain = 90.0f, kVrPodSpotI = 2.0f;
+// (9 m up, was 7 -- with the soft-box spot, user 2026-11-06 "the shadows dont look very good": higher, the podium's own
+//  shadow round its foot is a narrower, softer band)
+constexpr float kVrPodSpotUp = 9.0f, kVrPodSpotGain = 90.0f, kVrPodSpotI = 2.0f;
 constexpr float kVrRingGain = 0.0f;                       // each of an ear ring's six point lights -- OFF: the ring is a real light now
 constexpr float kVrKbdW = 1.275f;                         // the Corne's width over its podium's radius (1.7, then 25% smaller)
 constexpr float kVrKbdFloat = 0.55f, kVrKbdBob = 0.12f;   // the Corne floating: its rest over the podium, its rise and fall (m)
 constexpr float kVrBob = 0.16f, kVrBobW = 1.3f;           // the headset's rise and fall (m) and its pace (rad/s: ~5 s a breath)
 // THE RED / LIME STUDIO (user 2026-11-06: "setup lights where half the room is red and the other half is lime green"):
 // a cluster of lights each side, out to the camera's left (red) and right (lime), and a soft white over the top
-constexpr float kVrSideGain = 30.0f, kVrWallGain = 90.0f, kVrTopGain = 60.0f;   // (front-side, back-wall, top -- gains, not watts)
+// (the top one is the KEY since 2026-11-06 -- 90, overhead, over the middle; the sides and the wall fill under it, so
+//  everything -- the buck too -- has a shadow under it that reads: "the deer doesnt seem to have a shadow")
+constexpr float kVrSideGain = 30.0f, kVrWallGain = 90.0f, kVrTopGain = 90.0f;   // (front-side, back-wall, top -- gains, not watts)
 constexpr float kVrLimeShare = 0.4f;                      // lime's gains against red's: lime is ~3x as bright a colour
 // ...NOW WHITE (user 2026-11-06: "make the studio lights white instead of green and red"): the same lights, all white
 // (code 600), at gains that keep the room as bright as the red / lime did (white is ~4x red's brightness a gain)
-constexpr bool kVrStudioWhite = true;
-constexpr float kVrWhiteSide = 10.0f, kVrWhiteWall = 18.0f;
-constexpr float kVrRoomR = 22.0f;                         // the cove's flat floor (vr::buildCove), then its 8 m fillet
+constexpr bool kVrStudioWhite = true;   // (red / lime tried again 2026-11-06, then "go back")
+// NATURAL SUNLIGHT (user 2026-11-06: "can you use natural sunlight"): the shadow-only shell off, so the sun (vr.bat's
+// --time 11) comes in through the cove (which no shadow ray meets) and its white walls bounce it back as the fill; the
+// studio's lamps and the podium's spotlight off. kVrSunExposure: the exposure for it (set every frame -- live-tunable)
+constexpr bool kVrSunlight = true;   // (back on -- the red / lime room was tried and taken back, user 2026-11-06: "go back")
+constexpr float kVrStudioExposure = 0.3f;   // the studio's exposure (the red / lime room was tuned at 0.3)
+// (0.28 read dark -- user 2026-11-06: "make it lighter"; 0.45: "brighter still"; 0.7: "way too much exposer"; 0.5 still
+//  blown -- the white room's bounce was the cause: the room is an off-white now (vrheadset.h kDome), and 0.4)
+constexpr float kVrSunExposure = 0.4f;
+constexpr float kVrSkyGlow = 2.2f;
+constexpr float kVrSpinW = 0.3f;   // the headset's turn on its podium, rad/s (~21 s a turn)   // the sky's strength (Trace.cs.slang skyGlow: its horizon ~0.75 x this, linear)
+constexpr float kVrWhiteSide = 6.0f, kVrWhiteWall = 12.0f;   // (fills -- were 10 / 18, before the top became the key)
+constexpr float kVrRoomR = 22.0f;
+// asseteditor.bat's room (--deck-vr-trees): the deck's trees reach ~58 m, so a cove 100 m to its curve, 60 m walls
+constexpr float kVrTreeRoomR = 100.0f, kVrTreeFillet = 20.0f, kVrTreeWall = 60.0f;                         // the cove's flat floor (vr::buildCove), then its 8 m fillet
 constexpr float kVrSoilR = 5.6f * kVrU;                   // the page's soil disc under the trees
 // the camera: from the headset's front LEFT (user 2026-11-06, a screenshot: "keep it in this position" -- the visor to
 // the right, the left ear ring to the left; it was the page's front right, atan2(3.3, 4.6))
@@ -1511,6 +1540,106 @@ const VrSprig kVrSprig[] = {
     {"library/shrubs/mountain-alder/041_mountain-alder_200cm.vox", -3.3f, -2.9f},
     {"library/shrubs/snowberry/018_snowberry_180cm.vox", 3.5f, -2.5f},
 };
+// ...AND ONE IN FRONT (user 2026-11-06: "can you put a bush in front of the circular platform"): a low one, front left,
+// so it covers the podium's foot and not the headset. (Its own constant: kVrSprig growing a row is a size change a live
+// reload refuses.)
+const VrSprig kVrSprigFront = {"library/shrubs/snowberry/017_snowberry_130cm.vox", -1.3f, 3.0f};
+// THE TREES ROUND IT (user 2026-11-06: "put trees around the platform as well. similar to what we had before in
+// webgpu"): the page's small Sierra trees, not the tall ones -- kVrTreeN of them seeded between kVrTreeR0 and kVrTreeR1 m
+// from the podium's middle, round its sides and back (inside the buck's walk, which comes no nearer than 7.4 m)
+// ...NOW THE USER'S NINE, by their numbers on the asset editor's deck (user 2026-11-06: "use tree 20 in the vrheadset
+// showcase. 45. 49. 57. 58, 60 64 73 122 as well") -- library/trees/index.csv: 7 m to 26 m, so out in a wider ring
+// (kVrTreeR0..R1), one of each, clear of the buck's walk (kVrTreeClear from its oval)
+const char *const kVrTree[] = {
+    "library/trees/lodgepole-pine/020_lodgepole-pine_16m.vox",                     // 20
+    "library/trees/red-fir/045_red-fir_22m.vox",                                   // 45
+    "library/trees/singleleaf-pinyon/049_singleleaf-pinyon_07m.vox",               // 49
+    "library/trees/engelmann-spruce/057_engelmann-spruce_26m.vox",                 // 57
+    "library/trees/engelmann-spruce/058_engelmann-spruce_18m.vox",                 // 58
+    "library/trees/engelmann-spruce/060_engelmann-spruce_15m.vox",                 // 60
+    "library/trees/subalpine-fir/064_subalpine-fir_15m.vox",                       // 64
+    "library/trees/blue-spruce/073_blue-spruce_22m.vox",                           // 73
+    "library/trees/mountain-hemlock-yosemite/122_mountain-hemlock-yosemite_22m.vox",   // 122
+};
+constexpr int kVrTreeN = 9;
+constexpr float kVrTreeR0 = 11.0f, kVrTreeR1 = 17.0f, kVrTreeClear = 3.5f;
+// THE LAWN (user 2026-11-06: "add grass" -> "fill in the patches" + "you also generated the patches of grass in squares
+// which is wrong"): ONE CONTINUOUS MEADOW over the floor, grown here in kVrLawnTiles x kVrLawnTiles tiles of kVrLawnTileM
+// that meet edge to edge (each its own model, so the gusts can move them -- all together, so no seam opens), its edge the
+// floor's circle (kVrLawnR) broken by noise. Blades 1-4 voxels (10-40 cm), their height and the greens varying smoothly
+// over the ground (value noise), and FLOWERS among them (kVrFlowerFill: a stem and a head, the head's colour shared by
+// the flowers of a few metres -- a patch of yellow here, of purple there, as a meadow has)
+constexpr int kVrLawnTiles = 4;
+// (the flowers are THE GAME'S since 2026-11-06 -- user: "use the flowers from the game, not ones generated": plantgen's
+//  generateFlowers, the six the wood is planted with -- shooting star, pussypaws, penstemon, lupine and the rest -- set
+//  into the lawn's tiles in clumps of one kind; kVrFlowerFill a column)
+// (THE LAWN TO THE SKY since 2026-11-06 -- user: "there seems to be a flat colored plane in the distance: remove it": the
+// floor showed bare between the lawn's edge, ~20 m, and the cove's curve, 22 m. Now the lawn runs INTO the curve, its
+// broken edge 22-23.6 m out, the tiles 11.8 m (4 x 4 = 47 m across), so grass meets the sky with no floor between)
+constexpr float kVrLawnTileM = 11.8f, kVrLawnR = 23.6f, kVrLawnFill = 0.525f, kVrFlowerFill = 0.0045f;   // (0.93 -> 0.70 -> 0.525: 25% sparser, twice)
+// ...AND THE GAME'S MUSHROOMS AND ROCKS (user 2026-11-06: "add flowers, muchrooms, rocks, make it resemble the game
+// itself"): the asset library's -- the mushrooms in little clumps by the trees' feet (the game's fruit off a living
+// tree's roots), the boulders the small ones, scattered
+// (THE GAME'S BIG RED ONES since 2026-11-06 -- user: "use the bigger red mushrooms from the game, not the smaller ones":
+//  the wood's amanitas, foilage/amanita, the medium and the large -- 1.2 m and 1.7 m)
+const char *const kVrMushroom[] = {
+    "game/assets/foilage/amanita/amanita_1.vox",
+    "game/assets/foilage/amanita/amanita_2.vox",
+};
+const char *const kVrRock[] = {
+    // (MEDIUM ONES since 2026-11-06 -- user: "put medium rocks on the field, you have tiny rocks": 1.3-1.6 m, were 0.6-0.8)
+    "library/rocks/025_boulder_130cm.vox", "library/rocks/030_boulder_140cm.vox", "library/rocks/032_boulder_150cm.vox",
+    "library/rocks/036_boulder_150cm.vox", "library/rocks/043_boulder_160cm.vox", "library/rocks/046_boulder_140cm.vox",
+};
+constexpr int kVrMushroomN = 10, kVrRockN = 10;
+// THE SWAY (user 2026-11-06: "make all the foilage sway"): every tree, bush and grass patch leans with the wind -- a shear,
+// so its foot stays put and its top moves most -- a gust travelling across the room along kVrWind. The lean a metre up:
+constexpr float kVrSwayTree = 0.012f, kVrSwaySprig = 0.03f, kVrSwayGrass = 0.12f;
+constexpr float kVrWindX = 0.93f, kVrWindZ = 0.37f;
+// THE GROUND RISES AND FALLS (user 2026-11-06: "make the terrain have height varation like the real game"): a slow two-scale
+// noise, up to kVrHillMaxM, flat round the podium (to 4.5 m, rising by 8) and flat again at the lawn's edge (14-17.5 m), so
+// it meets the cove's floor. In metres over the floor, x z from the middle; in the game's 10 cm steps (vrHillVox).
+// BACK TO THE SIMPLE ONE (user 2026-11-06: "remove the grass, remove the flowers. go back to the simple 3 bushes build"
+// -- with a shot of it: the podium, the headset and the bushes in a plain off-white cove; "keep the natural lighting"):
+// kVrMeadow -- the lawn (grass, flowers, the dirt and its hills), the trees, the mushrooms, the rocks; kVrAnimals -- the
+// buck, the doe, the bear and her cubs. Off, not deleted: each comes back by its switch.
+// (...THE BUCK STAYS -- user, the same minute: "also keep the buck": kVrAnimals on, kVrHerd -- the doe, the bear and her
+//  cubs -- off)
+constexpr bool kVrMeadow = false, kVrAnimals = true, kVrHerd = false;
+constexpr float kVrHillMaxM = kVrMeadow ? 0.85f : 0.0f;   // (no meadow, no hills: the floor flat)
+constexpr int kVrHillVox = 9;
+inline float vrHash2(int a, int b, uint32_t salt) {
+    uint32_t h = uint32_t(a) * 0x8DA6B343u ^ uint32_t(b) * 0xD8163841u ^ salt * 0xCB1AB31Fu;
+    h ^= h >> 13, h *= 0x5BD1E995u, h ^= h >> 15;
+    return float(h & 0xFFFFFFu) / float(0x1000000u);
+}
+inline float vrNoise(float x, float z, float cell, uint32_t salt) {
+    const float fx = x / cell, fz = z / cell;
+    const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+    const float u = fx - float(ix), v = fz - float(iz), su = u * u * (3.0f - 2.0f * u), sv = v * v * (3.0f - 2.0f * v);
+    const float a = vrHash2(ix, iz, salt), b = vrHash2(ix + 1, iz, salt), cc = vrHash2(ix, iz + 1, salt), d = vrHash2(ix + 1, iz + 1, salt);
+    return (a + (b - a) * su) + ((cc + (d - cc) * su) - (a + (b - a) * su)) * sv;
+}
+inline float vrSmooth(float e0, float e1, float x) {
+    const float k = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+    return k * k * (3.0f - 2.0f * k);
+}
+inline float vrHillM(float x, float z) {
+    const float r = std::hypot(x, z);
+    const float fade = vrSmooth(4.5f, 8.0f, r) * (1.0f - vrSmooth(14.0f, 17.5f, r));
+    const float n = 0.6f * vrNoise(x, z, 8.0f, 101u) + 0.4f * vrNoise(x, z, 3.5f, 103u);
+    return kVrHillMaxM * fade * std::min(1.0f, 1.25f * n * n + 0.25f * n);
+}
+inline int vrHillVox(float x, float z) { return std::clamp(int(std::lround(vrHillM(x, z) / VOXEL_M)), 0, kVrHillVox); }
+// ...the lowest step under a foot `rad` metres round (so a thing stands on the hill, never over a dip): metres
+inline float vrHillUnder(float x, float z, float rad) {
+    int lo = vrHillVox(x, z);
+    for (int k = 0; k < 6; ++k) {
+        const float a = 1.0471976f * float(k);
+        lo = std::min(lo, vrHillVox(x + rad * std::cos(a), z + rad * std::sin(a)));
+    }
+    return float(lo) * VOXEL_M;
+}
 // a turn about the vertical, row-major (world = m * local + t): local -z (a songbird's facing) goes to (-sin a, 0, -cos a)
 void vrYaw(float a, float *m) {
     const float c = std::cos(a), s = std::sin(a);
@@ -1557,8 +1686,9 @@ void ForestApp::buildDeckVr() {
     // so the cups and the band take its light the way everything takes light here; no point lights faking it
     // (RED AND LIME AGAIN, user 2026-11-06: "bring back the red and lime green leds to the headset led rings" -- the
     //  page's colours, its chase run round each by ringChase: these are the light's level under the chase's ~1.3 mean)
-    const bool ledShared = glow(vr::kLed, Vec3(1.0f, 0.035f, 0.025f) * 3.0f, /*everyBounce=*/true);
-    const bool limeShared = glow(vr::kLime, Vec3(0.42f, 1.0f, 0.015f) * 3.0f, /*everyBounce=*/true);
+    // (none in asseteditor.bat: no headset, no rings -- and an emitter's id would light a tree's own colour wearing it)
+    const bool ledShared = !vrTrees() && glow(vr::kLed, Vec3(1.0f, 0.035f, 0.025f) * 3.0f, /*everyBounce=*/true);
+    const bool limeShared = !vrTrees() && glow(vr::kLime, Vec3(0.42f, 1.0f, 0.015f) * 3.0f, /*everyBounce=*/true);
     // (NO LAMP DISC AND NO SOFT BOXES since 2026-11-06 -- user: "the light source looks terrible. just have a spotlight
     //  above it that the player cant see. similar to webgpu version": publishVrSpot, a bulb no ray meets; their two
     //  emitter slots are free again)
@@ -1594,7 +1724,7 @@ void ForestApp::buildDeckVr() {
     // where a place seen from the camera is: metres to its right and toward it (the camera's own yaw)
     const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
     // THE PODIUMS, standing on the deck: pale wooden drums with softly rounded edges (vr::buildPlinth in the wood)
-    for (int pi = 0; pi < kVrPodiumN; ++pi) { const VrPodium &pd = kVrPodium[pi];
+    for (int pi = 0; pi < (vrTrees() ? 0 : kVrPodiumN); ++pi) { const VrPodium &pd = kVrPodium[pi];   // (none for the trees)
         std::array<uint8_t, vr::kSurfaceCount + 1> wood = ids;
         wood[vr::kWhite] = ids[vr::kSoil];   // (the plinth's white, worn as the wood)
         const vr::Built pl = vr::buildPlinth(wood, pd.r, pd.h);
@@ -1608,40 +1738,49 @@ void ForestApp::buildDeckVr() {
     }
     // THE COVE ROUND IT ALL (vr::buildCove): the seamless peach room -- the deck's middle at its authored origin
     {
-        const vr::Built st = vr::buildCove(ids, kVrRoomR, 8.0f, 10.0f);
+        const vr::Built st = vrTrees() ? vr::buildCove(ids, kVrTreeRoomR, kVrTreeFillet, kVrTreeWall)   // (the trees' -- far bigger)
+                                       : vr::buildCove(ids, kVrRoomR, 8.0f, 10.0f);
         VrPiece p;
         p.model = world_.cloneFlyerMesh(vrBase_, st.mesh, st.sx, st.sy, st.sz);
         p.tx = c.x - st.origin.x, p.ty = c.y - st.origin.y, p.tz = c.z - st.origin.z;
         p.backdrop = true;   // (kMaskBackdrop: it hides the sky and the clouds without putting out the sun)
         if (p.model >= 0) vrPieces_.push_back(p);
-        std::printf("v2: vr showcase -- the cove: %zu smooth triangles, %.0f m across\n", st.realTris, double(2.0f * (kVrRoomR + 8.0f)));
+        std::printf("v2: vr showcase -- the cove: %zu smooth triangles, %.0f m across\n", st.realTris, double(vrTrees() ? 2.0f * (kVrTreeRoomR + kVrTreeFillet) : 2.0f * (kVrRoomR + 8.0f)));
     }
     vrRingPts_[0] = b.ringPts[0], vrRingPts_[1] = b.ringPts[1];
     for (int s = 0; s < 2; ++s) vrRingC_[s] = b.ringC[s], vrRingEx_[s] = b.ringEx[s], vrRingEy_[s] = b.ringEy[s];
-    vrRingMtl_[0] = ids[vr::kLed], vrRingMtl_[1] = ids[vr::kLime];
+    vrRingMtl_[0] = ids[vr::kLime], vrRingMtl_[1] = ids[vr::kLed];   // (left lime, right red -- swapped 2026-11-06)
     // THE GAME'S BUCK, WALKING ROUND THE BACK (user 2026-11-06: "can you add a deer/buck to the scene walking around.
     // this should be imported from the game"): life/deer_buck/walk, the 16 frames the wood's bucks walk on
-    {
-        world_.beginFlyerBatch();
-        for (int f = 0; f < kVrDeerFrames; ++f) {
-            char rel[96];
-            std::snprintf(rel, sizeof rel, "game/assets/life/deer_buck/walk/%02d.vox", f);
-            VoxModel dv;
-            std::string err;
-            vrDeer_[f].model = -1;
-            if (!voxLoad(asset(rel), &dv, &err)) {
-                std::fprintf(stderr, "v2: vr showcase -- the buck's %s: %s\n", rel, err.c_str());
-                continue;
+    if (kVrAnimals && !vrTrees()) {   // (kVrAnimals; none with the trees)
+        // (one loader for every walker: the buck, and the bear and her cubs since 2026-11-06)
+        auto loadWalk = [&](const char *dir, VrDeerFrame *fr, int count, const char *name) {
+            int got = 0;
+            for (int f = 0; f < count; ++f) {
+                char rel[128];
+                std::snprintf(rel, sizeof rel, "game/assets/life/%s/walk/%02d.vox", dir, f);
+                VoxModel dv;
+                std::string err;
+                fr[f].model = -1;
+                if (!voxLoad(asset(rel), &dv, &err)) {
+                    std::fprintf(stderr, "v2: vr showcase -- %s: %s\n", rel, err.c_str());
+                    continue;
+                }
+                fr[f].model = world_.addFlyerModel(dv, name, &fr[f].sx, &fr[f].sy, &fr[f].sz, false, World::kLifeMatch, false);
+                got += fr[f].model >= 0;
             }
-            vrDeer_[f].model = world_.addFlyerModel(dv, "vr buck", &vrDeer_[f].sx, &vrDeer_[f].sy, &vrDeer_[f].sz, false,
-                                                    World::kLifeMatch, false);
+            std::printf("v2: vr showcase -- %s: %d of %d walk frames\n", name, got, count);
+        };
+        world_.beginFlyerBatch();
+        loadWalk("deer_buck", vrDeer_, kVrDeerFrames, "vr buck");
+        if (kVrHerd) {   // (kVrHerd: the buck alone in the simple build)
+            loadWalk("bear", vrBear_, kVrBearFrames, "vr bear");
+            loadWalk("bear_cub", vrCub_, kVrBearFrames, "vr bear cub");
+            loadWalk("deer_doe", vrDoe_, kVrDeerFrames, "vr doe");
         }
         world_.endFlyerBatch();
         world_.assignModelTables();
         world_.uploadMaterials();
-        int n = 0;
-        for (const VrDeerFrame &d : vrDeer_) n += d.model >= 0;
-        std::printf("v2: vr showcase -- the buck: %d of %d walk frames\n", n, kVrDeerFrames);
     }
     // THE CORNE ON THE SECOND-HIGHEST PODIUM (vr::buildKeyboard): kVrKbdW x its radius across, facing the camera
     // (OFF since 2026-11-06 -- user: "remove the corne keyboard from it" -- kVrKeyboard)
@@ -1662,8 +1801,8 @@ void ForestApp::buildDeckVr() {
         if (p.model >= 0) vrPieces_.push_back(p);
         std::printf("v2: vr showcase -- the corne:%zu smooth triangles, %.2f m across\n", kbd.realTris, double(kVrKbdW * pd.r));
     }
-    // THE SHELL THAT SHUTS OUT THE SUN AND THE MOON (vr::buildShell, shadow-only)
-    {
+    // THE SHELL THAT SHUTS OUT THE SUN AND THE MOON (vr::buildShell, shadow-only) -- not with kVrSunlight
+    if (!kVrSunlight) {
         const vr::Built sh = vr::buildShell(ids, kVrRoomR + 8.0f + 12.0f);
         VrPiece p;
         p.model = world_.cloneFlyerMesh(vrBase_, sh.mesh, sh.sx, sh.sy, sh.sz);
@@ -1679,9 +1818,21 @@ void ForestApp::buildDeckVr() {
     struct Nat { VoxModel vox; int model = -1; char kind = 't'; float footX = 0, footZ = 0, right = 0, toward = 0; };   // (foot: local metres)
     std::vector<Nat> nat;
     world_.beginFlyerBatch();
-    for (const VrSprig &n : kVrSprig) {
+    // the bushes (kVrSprig), the one in front (kVrSprigFront), and the trees round it (kVrTree -- placed below, seeded)
+    struct Load { const char *file; float right, toward; char kind; };
+    std::vector<Load> loads;
+    if (!vrTrees()) {   // (no bushes round the trees)
+        for (const VrSprig &n : kVrSprig) loads.push_back({n.file, n.right, n.toward, 's'});
+        loads.push_back({kVrSprigFront.file, kVrSprigFront.right, kVrSprigFront.toward, 's'});
+    }
+    if (kVrMeadow) {   // (the simple build: the bushes only -- kVrMeadow)
+        for (const char *f : kVrTree) loads.push_back({f, 0.0f, 0.0f, 't'});
+        for (const char *f : kVrMushroom) loads.push_back({f, 0.0f, 0.0f, 'm'});
+        for (const char *f : kVrRock) loads.push_back({f, 0.0f, 0.0f, 'r'});
+    }
+    for (const Load &n : loads) {
         Nat a;
-        a.kind = 's';
+        a.kind = n.kind;
         a.right = n.right, a.toward = n.toward;
         std::string err;
         if (!voxLoad(asset(n.file), &a.vox, &err)) {
@@ -1737,9 +1888,12 @@ void ForestApp::buildDeckVr() {
             if (std::hypot(p[0] - x, p[1] - z) < gap) return false;
         VrPiece pc;
         pc.model = n.model;
+        pc.sway = n.kind == 't' ? kVrSwayTree : n.kind == 's' ? kVrSwaySprig : 0.0f;   // (mushrooms, rocks: still)
         vrYaw(vrRand() * 6.2831853f, pc.m);
         const Vec3 foot = vrMul(pc.m, Vec3(n.footX, 0.0f, n.footZ));
-        pc.tx = c.x + x - foot.x, pc.ty = c.y, pc.tz = c.z + z - foot.z;
+        // (on the hill -- vrHillUnder -- a rock a little into it)
+        pc.tx = c.x + x - foot.x, pc.tz = c.z + z - foot.z;
+        pc.ty = c.y + vrHillUnder(x, z, n.kind == 'r' ? 0.7f : n.kind == 't' ? 0.5f : 0.3f) - (n.kind == 'r' ? 0.1f : 0.0f);
         vrPieces_.push_back(pc);
         placed.push_back({x, z});
         if (n.kind == 't') {   // ITS PERCHES: open-topped voxels in the upper crown, out from the trunk
@@ -1769,11 +1923,196 @@ void ForestApp::buildDeckVr() {
         }
         return true;
     };
-    (void)angFrom, (void)ring;
     // THE SPRIGS at their places (kVrSprig, in the order they loaded -- one skipped shifts none of the others' files)
     for (const Nat &n : nat) {
+        if (n.kind != 's') continue;
         const Vec3 off = camRight * n.right + camToward * n.toward;
         put(n, off.x, off.z, 0.0f);
+    }
+    // THE TREES ROUND THE PODIUM (user 2026-11-06: "put trees around the platform as well. similar to what we had before
+    // in webgpu"): the page's small Sierra trees (kVrTree), seeded round the sides and the back -- never between the
+    // camera and the headset (angFrom), inside the buck's walk, apart from each other and the bushes
+    if (kVrMeadow) {   // (kVrMeadow)
+        std::vector<const Nat *> trees;
+        std::vector<std::array<float, 2>> treeAt;   // (where each stands -- the mushrooms grow by them)
+        for (const Nat &n : nat)
+            if (n.kind == 't') trees.push_back(&n);
+        // (how near a point comes to the buck's oval, world offsets from the middle)
+        auto toWalk = [&](float x, float z) {
+            float best = 1e9f;
+            for (int k = 0; k < 72; ++k) {
+                const float a = 6.2831853f * float(k) / 72.0f;
+                const Vec3 o = camRight * (kVrDeerA * std::cos(a)) + camToward * (kVrDeerToward + kVrDeerB * std::sin(a));
+                best = std::min(best, std::hypot(o.x - x, o.z - z));
+            }
+            return best;
+        };
+        float x = 0.0f, z = 0.0f;
+        for (int n = 0, tries = 0; !trees.empty() && n < kVrTreeN && tries < 4000; ++tries) {
+            ring(kVrTreeR0, kVrTreeR1, &x, &z);
+            if (angFrom(x, z) < 0.9f || toWalk(x, z) < kVrTreeClear) continue;
+            if (put(*trees[size_t(n) % trees.size()], x, z, 4.5f)) ++n, treeAt.push_back({x, z});
+        }
+        // THE MUSHROOMS: little clumps at the trees' feet, 1.3-2.8 m out from the trunk
+        std::vector<const Nat *> shrooms, rocks;
+        for (const Nat &n2 : nat) {
+            if (n2.kind == 'm') shrooms.push_back(&n2);
+            if (n2.kind == 'r') rocks.push_back(&n2);
+        }
+        for (int n = 0, tries = 0; !shrooms.empty() && !treeAt.empty() && n < kVrMushroomN && tries < 2000; ++tries) {
+            const auto &tr = treeAt[size_t(n / 2) % treeAt.size()];   // (two a tree, then on round)
+            const float a = vrRand() * 6.2831853f, r = 1.3f + 1.5f * vrRand();
+            if (put(*shrooms[size_t(n) % shrooms.size()], tr[0] + r * std::sin(a), tr[1] + r * std::cos(a), 0.6f)) ++n;
+        }
+        // THE ROCKS: scattered 3-19 m out, off the buck's walk
+        for (int n = 0, tries = 0; !rocks.empty() && n < kVrRockN && tries < 2000; ++tries) {
+            ring(3.2f, 19.0f, &x, &z);
+            if (toWalk(x, z) < 1.4f) continue;
+            if (put(*rocks[size_t(n) % rocks.size()], x, z, 2.8f)) ++n;
+        }
+    }
+    // THE LAWN (kVrLawn*): kVrLawnTiles^2 tiles, edge to edge, unturned, each grown from the WORLD position of its columns
+    // -- so a blade's neighbour across a seam is grown by the same rules as one inside a tile, and no square shows
+    if (kVrMeadow) {   // (kVrMeadow)
+        // value noise over the ground (metres): smooth in [0, 1), a cell `cell` metres wide
+        auto hash2 = [](int a, int b, uint32_t salt) {
+            uint32_t h = uint32_t(a) * 0x8DA6B343u ^ uint32_t(b) * 0xD8163841u ^ salt * 0xCB1AB31Fu;
+            h ^= h >> 13, h *= 0x5BD1E995u, h ^= h >> 15;
+            return float(h & 0xFFFFFFu) / float(0x1000000u);
+        };
+        auto noise = [&](float x, float z, float cell, uint32_t salt) {
+            const float fx = x / cell, fz = z / cell;
+            const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+            const float u = fx - float(ix), v = fz - float(iz), su = u * u * (3.0f - 2.0f * u), sv = v * v * (3.0f - 2.0f * v);
+            const float a = hash2(ix, iz, salt), b = hash2(ix + 1, iz, salt), cc = hash2(ix, iz + 1, salt), d = hash2(ix + 1, iz + 1, salt);
+            return (a + (b - a) * su) + ((cc + (d - cc) * su) - (a + (b - a) * su)) * sv;
+        };
+        // the greens (darker low, lighter tips), and the flowers' heads
+        static const uint8_t kPal[12][3] = {{58, 98, 36},  {72, 116, 42},  {88, 132, 50},  {104, 146, 56}, {122, 160, 62},
+                                            {140, 170, 70}, {66, 108, 40},
+                                            {236, 200, 54}, {240, 236, 222}, {156, 98, 196}, {206, 66, 58}, {92, 126, 214}};
+        const int side = int(std::lround(kVrLawnTileM / VOXEL_M));
+        const float half = 0.5f * kVrLawnTileM * float(kVrLawnTiles);
+        const std::vector<VoxModel> flowers = generateFlowers(0xF10A5u);   // (the game's six)
+        int tiles = 0;
+        world_.beginFlyerBatch();
+        std::vector<VrPiece> lawn;
+        for (int ti = 0; ti < kVrLawnTiles; ++ti)
+            for (int tj = 0; tj < kVrLawnTiles; ++tj) {
+                const float ox = -half + kVrLawnTileM * float(ti), oz = -half + kVrLawnTileM * float(tj);   // (its corner)
+                VoxModel gv;
+                gv.sx = gv.sy = side, gv.sz = 10 + kVrHillVox;   // (over the hill: the lupine's 8 over its top)
+                gv.m.assign(size_t(gv.sx) * gv.sy * gv.sz, 0);
+                for (int k = 0; k < 12; ++k) gv.pal[size_t(k)] = {kPal[k][0], kPal[k][1], kPal[k][2], 255};
+                // THE DIRT (user 2026-11-06: "make the ground a dirt texture just like in the game. not white"): a
+                // layer of voxel earth under the whole lawn in the game's browns -- 13 to 16 -- mottled in patches,
+                // with a voxel's own variation on top; the blades and the flowers stand on it
+                static const uint8_t kDirt[4][3] = {{118, 88, 58}, {104, 77, 51}, {132, 100, 68}, {92, 70, 48}};
+                for (int k = 0; k < 4; ++k) gv.pal[size_t(12 + k)] = {kDirt[k][0], kDirt[k][1], kDirt[k][2], 255};
+                int filled = 0;
+                std::vector<std::array<int, 4>> blooms;   // (where a flower goes, which, and the hill under it)
+                int hillSum = 0, hillN = 0;   // (the tile's mean step: its sway pivots there)
+                for (int yy = 0; yy < side; ++yy)
+                    for (int xx = 0; xx < side; ++xx) {
+                        const float wx = ox + (float(xx) + 0.5f) * VOXEL_M, wz = oz + (float(yy) + 0.5f) * VOXEL_M;
+                        const float edge = kVrLawnR - 1.6f * noise(wx, wz, 2.5f, 7u);   // (the floor's circle, broken)
+                        if (std::hypot(wx, wz) > edge) continue;
+                        auto setv = [&](int zz, int col) { gv.m[size_t(xx) + size_t(yy) * gv.sx + size_t(zz) * gv.sx * gv.sy] = uint8_t(col); };
+                        const int hz = vrHillVox(wx, wz);   // (the dirt's top step -- the "vr ground" models, below)
+                        hillSum += hz, ++hillN;
+                        ++filled;
+                        const float tall = noise(wx, wz, 3.0f, 11u), tone = noise(wx, wz, 4.5f, 23u);
+                        if (!flowers.empty() && vrRand() < kVrFlowerFill * (0.3f + 1.4f * noise(wx, wz, 6.0f, 31u)))
+                            // A FLOWER here, of the kind this stretch of meadow grows (clumps of one kind)
+                            blooms.push_back({xx, yy, int(noise(wx, wz, 5.0f, 47u) * float(flowers.size()) * 0.999f), hz});
+                        // (THE DENSITY VARIES, as the game's does -- user 2026-11-06: "make the grass 25% sparser. also make
+                        //  the density have variety": thick in one stretch, thin in the next, by a slow noise round
+                        //  kVrLawnFill)
+                        // (...MORE VARIETY, user 2026-11-06: "give it more variety in sparsness": two scales -- broad
+                        //  stretches ~7 m and clumps ~2 m -- and a square on them, so near-bare ground and thick tufts
+                        //  both happen; the mean stays about kVrLawnFill)
+                        const float vary = 0.65f * noise(wx, wz, 7.0f, 59u) + 0.35f * noise(wx, wz, 2.2f, 61u);
+                        if (vrRand() > std::min(0.97f, kVrLawnFill * (0.07f + 3.2f * vary * vary))) continue;
+                        // A BLADE: 1-4 voxels, taller where the noise says, its greens by the tone noise
+                        const int h = 1 + std::min(3, int((0.35f + 0.9f * tall) * 3.0f * vrRand() + 0.6f * tall));
+                        const int base = vrRand() < 0.15f ? 7 : 1 + int(tone * 2.999f);   // (1-3, or the odd dark 7)
+                        for (int zz = 0; zz < h; ++zz)   // (on the dirt: over its top step)
+                            setv(hz + zz + 1, zz + 1 == h && h > 1 ? std::min(6, base + 2 + int(vrRand() * 1.999f)) : std::min(7, base));
+                    }
+                // THE FLOWERS, stamped over the grass: each the game's model, its colours given entries of this tile's
+                // palette as they are first met (13 up), centred on its column, its foot on the floor
+                {
+                    int nextPal = 17;   // (after the greens and the dirt)
+                    std::vector<std::array<int, 256>> remap(flowers.size());
+                    for (auto &rm : remap) rm.fill(0);
+                    for (const auto &bl : blooms) {
+                        const VoxModel &fm = flowers[size_t(bl[2])];
+                        for (int vz = 0; vz < fm.sz && vz + bl[3] + 1 < gv.sz; ++vz)   // (on the dirt: over its top step)
+                            for (int vy = 0; vy < fm.sy; ++vy)
+                                for (int vx = 0; vx < fm.sx; ++vx) {
+                                    const uint8_t ci = fm.at(vx, vy, vz);
+                                    if (!ci) continue;
+                                    const int tx = bl[0] + vx - fm.sx / 2, ty = bl[1] + vy - fm.sy / 2;
+                                    if (tx < 0 || ty < 0 || tx >= gv.sx || ty >= gv.sy) continue;
+                                    int &to = remap[size_t(bl[2])][ci];
+                                    if (!to) {
+                                        if (nextPal > 255) continue;
+                                        to = nextPal++;
+                                        gv.pal[size_t(to - 1)] = fm.pal[size_t(ci - 1)];
+                                    }
+                                    gv.m[size_t(tx) + size_t(ty) * gv.sx + size_t(vz + bl[3] + 1) * gv.sx * gv.sy] = uint8_t(to);
+                                }
+                        ++filled;
+                    }
+                }
+                if (!filled) continue;   // (a corner tile wholly off the floor)
+                int gx = 0, gy = 0, gz = 0;
+                VrPiece pc;
+                pc.model = world_.addFlyerModel(gv, "vr lawn", &gx, &gy, &gz, false, World::kLifeMatch, false);
+                if (pc.model < 0) continue;
+                pc.sway = kVrSwayGrass;
+                // unturned: its local x, z the world's from its corner (the box's origin), its floor on the cove's
+                pc.tx = c.x + ox, pc.ty = c.y + 0.012f, pc.tz = c.z + oz;
+                pc.swayY0 = (hillN ? float(hillSum) / float(hillN) + 1.0f : 1.0f) * VOXEL_M;   // (the lean pivots on its ground)
+                lawn.push_back(pc);
+                ++tiles;
+            }
+        // THE GROUND ITSELF (vrHillM): the dirt as kVrLawnTiles/2 squared STILL models, 2 x 2 tiles each -- a column of
+        // voxel earth under every blade, up to its step, in the game's browns mottled -- apart from the grass, which
+        // sways (a sheared hill would sway with it)
+        for (int qi = 0; qi < kVrLawnTiles / 2; ++qi)
+            for (int qj = 0; qj < kVrLawnTiles / 2; ++qj) {
+                const float ox = -half + 2.0f * kVrLawnTileM * float(qi), oz = -half + 2.0f * kVrLawnTileM * float(qj);
+                VoxModel dv;
+                dv.sx = dv.sy = 2 * side, dv.sz = kVrHillVox + 1;
+                dv.m.assign(size_t(dv.sx) * dv.sy * dv.sz, 0);
+                static const uint8_t kEarth[4][3] = {{118, 88, 58}, {104, 77, 51}, {132, 100, 68}, {92, 70, 48}};
+                for (int k = 0; k < 4; ++k) dv.pal[size_t(k)] = {kEarth[k][0], kEarth[k][1], kEarth[k][2], 255};
+                int cols = 0;
+                for (int yy = 0; yy < dv.sy; ++yy)
+                    for (int xx = 0; xx < dv.sx; ++xx) {
+                        const float wx = ox + (float(xx) + 0.5f) * VOXEL_M, wz = oz + (float(yy) + 0.5f) * VOXEL_M;
+                        if (std::hypot(wx, wz) > kVrLawnR - 1.6f * noise(wx, wz, 2.5f, 7u)) continue;   // (the lawn's edge)
+                        const int hz = vrHillVox(wx, wz);
+                        const int col = 1 + std::clamp(int(noise(wx, wz, 1.6f, 73u) * 3.2f + (vrRand() - 0.5f) * 1.4f), 0, 3);
+                        for (int zz = 0; zz <= hz; ++zz)
+                            dv.m[size_t(xx) + size_t(yy) * dv.sx + size_t(zz) * dv.sx * dv.sy] = uint8_t(zz == hz ? col : 1 + (col + zz) % 4);
+                        ++cols;
+                    }
+                if (!cols) continue;
+                int gx = 0, gy = 0, gz = 0;
+                VrPiece pc;
+                pc.model = world_.addFlyerModel(dv, "vr ground", &gx, &gy, &gz, false, World::kLifeMatch, false);
+                if (pc.model < 0) continue;
+                pc.tx = c.x + ox, pc.ty = c.y + 0.012f, pc.tz = c.z + oz;
+                lawn.insert(lawn.begin(), pc);
+            }
+        world_.endFlyerBatch();
+        world_.assignModelTables();
+        world_.uploadMaterials();
+        // (first in the band: the lawn under everything)
+        vrPieces_.insert(vrPieces_.begin() + 1, lawn.begin(), lawn.end());
+        std::printf("v2: vr showcase -- the lawn: %d tiles of %.1f m, flowers through it\n", tiles, double(kVrLawnTileM));
     }
     // the birds on their first perches
     for (VrBird &bd : vrBirds_) {
@@ -1813,18 +2152,19 @@ void ForestApp::publishVrSpot() {
     // screen. I want a spotlight to shine on each circular platform. so 3 in total"): straight down from kVrPodSpotUp
     // over each podium's top, the spot cone of TraceLights bulbSpot (0.36 rad, a soft edge) -- ~2.5 m across on the top,
     // a pool round each; unseen, no halo. Code 300 + gain, its colour bulbRadiance (white, kVrPodSpotI a gain)
-    {
+    // (none with kVrSunlight -- the sun is the light)
+    if (!kVrSunlight) {
         const Vec3 c = World::stageCentre();
         const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
-        for (int pi = 0; pi < kVrPodiumN; ++pi) { const VrPodium &pd = kVrPodium[pi];
+        for (int pi = 0; pi < (vrTrees() ? 0 : kVrPodiumN); ++pi) { const VrPodium &pd = kVrPodium[pi];   // (none for the trees)
             tracer_.bulbs.push_back(c + camRight * pd.right + camToward * pd.toward + Vec3(0.0f, pd.h + kVrPodSpotUp, 0.0f));
             tracer_.bulbGain.push_back(300.0f + kVrPodSpotGain);
         }
     }
     // THE RED / LIME STUDIO LIGHTS (kVrSideGain, kVrTopGain): four a side in a 3 m square, out past the cove's middle to
     // the camera's left and right and a little toward it; one white over the top. Coded 400 / 500 / 600 + gain: their
-    // own colours, unseen, no halo (TraceLights bulbTintOf)
-    {
+    // own colours, unseen, no halo (TraceLights bulbTintOf) -- none with kVrSunlight
+    if (!kVrSunlight) {
         const Vec3 c = World::stageCentre();
         const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
         for (int s = 0; s < 2; ++s)
@@ -1846,7 +2186,7 @@ void ForestApp::publishVrSpot() {
                                            : s == 0       ? 400.0f + kVrWallGain
                                                           : 500.0f + kVrWallGain * kVrLimeShare);
             }
-        tracer_.bulbs.push_back(c + camToward * 2.0f + Vec3(0.0f, 12.0f, 0.0f));
+        tracer_.bulbs.push_back(c + Vec3(0.0f, 14.0f, 0.0f));   // (the key: right over the middle, 14 m up -- a soft box)
         tracer_.bulbGain.push_back(600.0f + kVrTopGain);
     }
     for (int s = 0; s < 2 && kVrRingGain > 0.0f; ++s)
@@ -1920,7 +2260,24 @@ void ForestApp::tickVrBirds(float dt) {
 // Every staged frame: the headset over the plinth on a slow bob, the pieces, the birds; and once it has been drawn a
 // moment, cinema mode on the headset from the page's camera, held there (no orbit, no keys -- see keyBody)
 void ForestApp::publishDeckVr() {
+    vrCursorApply();   // (the cursor hidden while you watch -- Esc frees it: vrCursorFree_)
     if (!deck1cmBooted_) return;   // (after onLoad -- see deck1cmBooted_: a model added during it took the palette's last entries)
+    // A LIVE RELOAD OF THIS FILE REBUILDS THE SHOWCASE (vr.bat under blink, user 2026-11-06: "so I dont have to keep
+    // shutting down the window"): the scene in the game was made by the old code, so it is made again by the new, in
+    // place; the camera stays. (Every change to ui\vrheadset.h recompiles this file too. Old models stay loaded --
+    // nothing frees a flyer model -- fine for a session of edits. gLiveVrReloads, the counter tried first, reads 0 in a
+    // reloaded object: it is that object's own fresh copy.)
+    // (NOT a file static that a reload starts over: blink starts one over only the FIRST time it appears, and binds every
+    //  later reload to that copy -- the trees' reload never rebuilt. The compile's own time is new every compile: its hash
+    //  against vrLiveSeen_, the member, says this code is not the code that built the scene.)
+    if (const unsigned stamp = vrStampHash(__DATE__ " " __TIME__); stamp != vrLiveSeen_) {
+        vrLiveSeen_ = stamp;
+        if (vrTried_) {
+            vrTried_ = false;
+            std::printf("v2: vr showcase -- the code was reloaded: building the scene again\n");
+            std::fflush(stdout);
+        }
+    }
     if (!vrTried_) buildDeckVr();
     for (int i = 0; i < kDeckKitSlots; ++i) world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
     if (vrModel_ < 0) {
@@ -1929,44 +2286,95 @@ void ForestApp::publishDeckVr() {
     }
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     tracer_.indoors = true;   // (inside the studio: no cloud deck or fog marched in it -- see Tracer::indoors)
+    // (in the sun: [L]'s brightness slider, vrExposure_ -- it starts at kVrSunExposure)
+    (void)kVrSunExposure;
+    opt_.r.exposure = kVrSunlight ? vrExposure_ : kVrStudioExposure;   // (set here, so a live edit tunes it)
     const Vec3 c = World::stageCentre();
     const float t = float(simMs_ * 0.001);
     // THE LEVITATION, PLAIN TO SEE (user 2026-11-06: "make the levitating effect more obvious? its too subtle" -- it was
     // +-5 cm on a 3 m headset): a slow rise and fall of kVrBob, a smaller quicker one over it
     const float bob = kVrBob * std::sin(t * kVrBobW) + 0.2f * kVrBob * std::sin(t * 2.3f * kVrBobW + 1.0f);
     const float hx = 0.5f * float(vrSx_) * VOXEL_M, hy = 0.5f * float(vrSy_) * VOXEL_M, hz = 0.5f * float(vrSz_) * VOXEL_M;
-    world_.setFlyerInstance(kBunnySlot0, vrModel_, kI, c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz, nullptr, true);
+    // THE HEADSET TURNS ON ITS PODIUM (user 2026-11-06: "make the headset itself rotate on the podium"): kVrSpinW a second
+    // about the vertical through its middle -- the box's middle stays where it was (t = middle - R middle_local); the
+    // shader's panel, rings and textures follow it through gClip28 (Trace.cs.slang hsToLocal)
+    // (...STOPPED AND STARTED FROM [L] -- user 2026-11-06: "one option to stop and start the headset rotation": the
+    //  turn is kept as an angle, run while vrSpinOn_, so it stops where it is and goes on from there)
+    if (vrSpinMs_ >= 0.0 && vrSpinOn_) vrSpinA_ += kVrSpinW * float(std::clamp((simMs_ - vrSpinMs_) * 0.001, 0.0, 0.1));
+    vrSpinMs_ = simMs_;
+    const float spin = vrSpinA_;
+    float hm[9];
+    vrYaw(spin, hm);
+    const Vec3 headMid(c.x, c.y + kVrHeadUp + bob, c.z), boxMid(hx, hy, hz);
+    const Vec3 headT = headMid - vrMul(hm, boxMid);
+    (void)kI;
+    if (!vrTrees())   // (asseteditor.bat: the deck's tree takes this slot -- publishDeckTree)
+        world_.setFlyerInstance(kBunnySlot0, vrModel_, hm, headT.x, headT.y, headT.z, nullptr, true);
+    tracer_.headCos = vrTrees() ? 1.0f : hm[0], tracer_.headSin = vrTrees() ? 0.0f : hm[2];
     // THE FRONT PANEL (user 2026-11-06: "show the gameplay in the headset like on the webgpu version"): the page's LEDs
     // from game/assets/vr_panel.png (tools/vr_panel_atlas.py: 300 frames of the gameplay at 15 a second), on the glass
     // where the headset is this frame -- Trace.cs.slang panelGlow
-    vrHeadT_ = Vec3(c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz);   // (the ear rings' lights hang off it -- publishVrSpot)
+    vrHeadT_ = headT;   // (the ear rings' lights hang off it -- publishVrSpot; unturned there, and off)
     vrCamAnchor_ = Vec3(c.x, c.y + kVrHeadUp, c.z);                    // (the camera's: the headset at rest -- app_cinema)
+    // ASSETEDITOR.BAT'S CAMERA ON THE TREE: aimed at 45% of its height, stood off by it (0.65 h + 2 m, the zoom on that),
+    // so a 7 m pine and a 58 m fir both fill the frame
+    if (vrTrees() && !deckTrees_.empty()) {
+        const float h = std::max(2.0f, deckTrees_[size_t(deckTree_)].hM);
+        vrCamAnchor_ = Vec3(c.x, c.y + 0.48f * h, c.z);
+        if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;   // (the whole tree in the frame at the zoom it opens on, a 62 m redwood too)
+    }
+    tracer_.coveR = vrTrees() ? kVrTreeRoomR : kVrRoomR;   // (the sky's and the floor fade's scale -- Trace.cs.slang)
     // THE RINGS' CHASE (Trace.cs.slang ringChase): where each ring is, in the headset's authored frame, and the clock
     for (int s = 0; s < 2; ++s) {
         float *a = tracer_.ring[3 * s], *x = tracer_.ring[3 * s + 1], *y = tracer_.ring[3 * s + 2];
         a[0] = vrRingC_[s].x, a[1] = vrRingC_[s].y, a[2] = vrRingC_[s].z, a[3] = t;
-        x[0] = vrRingEx_[s].x, x[1] = vrRingEx_[s].y, x[2] = vrRingEx_[s].z, x[3] = float(vrRingMtl_[s]);
-        y[0] = vrRingEy_[s].x, y[1] = vrRingEy_[s].y, y[2] = vrRingEy_[s].z, y[3] = 0.0f;
+        // (the right row's w carries THE HEADSET'S TEXTURED PARTS -- Trace.cs.slang headsetTexture: the shell's, the
+        //  strap's and the cushions' material bytes, packed one a byte)
+        if (s == 1)   // (none in asseteditor.bat: no headset to texture)
+            a[3] = vrTrees() ? 0.0f
+                             : float(uint32_t(world_.flyerEntryId(vrBase_, vr::kWhite)) | uint32_t(world_.flyerEntryId(vrBase_, vr::kStrap)) << 8 |
+                                     uint32_t(world_.flyerEntryId(vrBase_, vr::kRubber)) << 16);
+        x[0] = vrRingEx_[s].x, x[1] = vrRingEx_[s].y, x[2] = vrRingEx_[s].z;
+        x[3] = vrTrees() ? 1.0e6f : float(vrRingMtl_[s]);   // (no ring: a byte nothing wears)
+        // (the spare w's carry THE SKY -- Trace.cs.slang skyGlow: the left row its material, the right its strength)
+        y[0] = vrRingEy_[s].x, y[1] = vrRingEy_[s].y, y[2] = vrRingEy_[s].z;
+        y[3] = s == 0 ? float(world_.flyerEntryId(vrBase_, vr::kSky1)) : kVrSkyGlow;
+        tracer_.floorMtl = float(world_.flyerEntryId(vrBase_, vr::kDome));   // (the floor fades into the sky -- floorFade)
     }
     tracer_.panelPath = asset("game/assets/vr_panel.png");
-    tracer_.panelOrigin = Vec3(c.x - hx, c.y + kVrHeadUp + bob - hy, c.z - hz) + vrHeadOrigin_;
+    tracer_.panelOrigin = vrTrees() ? Vec3(c.x, c.y + kVrHeadUp, c.z)   // (asseteditor.bat: the sky's middle only)
+                                    : headT + vrMul(hm, vrHeadOrigin_);   // (the authored origin, turned with it)
     tracer_.panelUnit = 0.1f * kVrSize;
-    tracer_.panelMtl = float(vrGlassMtl_);
+    tracer_.panelMtl = vrTrees() ? 1.0e6f : float(vrGlassMtl_);   // (no visor in asseteditor.bat: a byte nothing wears)
     tracer_.panelFrame = float(int(t * 15.0f) % 300);
     tracer_.panelCols = 40.0f;   // (vr_panel_atlas.py's COLS: 40 frames a row of 400 x 128)
     tracer_.panelGain = 3.6f;   // (over a bright room: the exposure comes down, the panel goes up)   // (the page's 2.4 over a 4-of-6 lit square, filled whole: ~1.1, a touch over)
-    int slot = kDeckKitSlot0;
     const int slotEnd = kDeckKitSlot0 + kDeckKitSlots;
+    // (asseteditor.bat: the room at the band's END -- its first slots are the tree's crown pieces, publishDeckTree)
+    int slot = vrTrees() ? std::max(kDeckKitSlot0, slotEnd - int(vrPieces_.size())) : kDeckKitSlot0;
+    world_.backdropSlot = world_.shadowOnlySlot = -1;   // (set again below -- a rebuilt scene may hold its pieces elsewhere)
     for (const VrPiece &p : vrPieces_) {
         if (slot >= slotEnd) break;
         if (p.backdrop) world_.backdropSlot = slot;
         if (p.shadowOnly) world_.shadowOnlySlot = slot;
         const float lift = p.bobAmp > 0.0f ? p.bobAmp * std::sin(t * kVrBobW * 1.15f + p.bobPhase) : 0.0f;   // (the Corne's float)
-        world_.setFlyerInstance(slot++, p.model, p.m, p.tx, p.ty + lift, p.tz, nullptr, true);
+        // THE SWAY (kVrSway*): a shear along the wind, x += wx a y, z += wz a y -- the foot (local y 0, which the turn keeps
+        // at y 0) stays where it is, the top leans; a gust travels across the room (the phase by where it stands)
+        float m[9];
+        std::copy(p.m, p.m + 9, m);
+        float pivX = 0.0f, pivZ = 0.0f;   // (the lean about swayY0: the translation takes back what the shear gives there)
+        if (p.sway > 0.0f) {
+            // (the lawn's tiles all on one phase -- each its own would open a seam between them as they lean)
+            const float ph = p.sway >= kVrSwayGrass ? 0.0f : 0.22f * (p.tx * kVrWindX + p.tz * kVrWindZ);
+            const float a = p.sway * (0.7f * std::sin(1.1f * t - ph) + 0.3f * std::sin(2.7f * t - 1.6f * ph));
+            for (int k = 0; k < 3; ++k) m[k] += kVrWindX * a * p.m[3 + k], m[6 + k] += kVrWindZ * a * p.m[3 + k];
+            pivX = -kVrWindX * a * p.swayY0, pivZ = -kVrWindZ * a * p.swayY0;
+        }
+        world_.setFlyerInstance(slot++, p.model, m, p.tx + pivX, p.ty + lift, p.tz + pivZ, nullptr, true);
     }
     // THE BUCK: round an oval in the background (kVrDeerC.. -- behind the podium and the bushes), at the game's walk pace
     // and frame rate, nose along the way it goes, its feet (the middle of its box's floor) on the cove's floor
-    if (slot < slotEnd) {
+    if (kVrAnimals && !vrTrees() && slot < slotEnd) {   // (kVrAnimals)
         const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
         const float perim = 6.2831853f * std::sqrt(0.5f * (kVrDeerA * kVrDeerA + kVrDeerB * kVrDeerB));
         const float ph = 6.2831853f * t * kVrDeerSpeed / perim;
@@ -1974,13 +2382,44 @@ void ForestApp::publishDeckVr() {
         const Vec3 at = mid + camRight * (kVrDeerA * std::cos(ph)) + camToward * (kVrDeerB * std::sin(ph));
         const Vec3 go = camRight * (-kVrDeerA * std::sin(ph)) + camToward * (kVrDeerB * std::cos(ph));   // (d at / d ph)
         const VrDeerFrame &d = vrDeer_[int(t * kVrDeerFps) % kVrDeerFrames];
+        const float hyD = vrHillM(at.x - c.x, at.z - c.z);   // (over the hill)
         if (d.model >= 0) {
             float m[9];
             vrYaw(std::atan2(-go.x, -go.z), m);   // (local -z, the nose, along `go`)
             const Vec3 foot = vrMul(m, Vec3(0.5f * float(d.sx) * VOXEL_M, 0.0f, 0.5f * float(d.sz) * VOXEL_M));
-            const float anchor[3] = {at.x, at.y + 0.012f, at.z};
-            world_.setFlyerInstance(slot++, d.model, m, at.x - foot.x, at.y + 0.012f - foot.y, at.z - foot.z, nullptr, true,
+            const float anchor[3] = {at.x, at.y + hyD + 0.012f, at.z};
+            world_.setFlyerInstance(slot++, d.model, m, at.x - foot.x, at.y + hyD + 0.012f - foot.y, at.z - foot.z, nullptr, true,
                                     nullptr, anchor);
+        }
+        // A BEAR AND HER CUBS (user 2026-11-06: "add a bear and its cubs to the scene"): the game's own (life/bear,
+        // life/bear_cub walk), on the buck's oval -- kept clear of the trees, rocks and bushes -- half a lap away from
+        // him, so they never meet; the sow leading, the two cubs behind her side by side. They go the buck's pace, so
+        // each one's stride plays faster to match (the clip's own fps x the pace over its walk speed)
+        // (`lap`: where on the oval, against the buck -- the bears half a lap round, the doe with him)
+        auto walker = [&](const VrDeerFrame *fr, int n, float fps, float behindM, float sideM, float lap) {
+            if (slot >= slotEnd || n <= 0) return;
+            const float phw = ph + lap - 6.2831853f * behindM / perim;
+            const Vec3 out = camRight * (kVrDeerA * std::cos(phw)) + camToward * (kVrDeerB * std::sin(phw));   // (from the oval's middle)
+            const Vec3 side = Vec3(out.x, 0.0f, out.z) * (1.0f / std::max(0.01f, length(Vec3(out.x, 0.0f, out.z))));
+            const Vec3 p = mid + out + side * sideM;
+            const float hyW = vrHillM(p.x - c.x, p.z - c.z);   // (over the hill)
+            const Vec3 dir = camRight * (-kVrDeerA * std::sin(phw)) + camToward * (kVrDeerB * std::cos(phw));
+            const VrDeerFrame &d2 = fr[int(t * fps) % n];
+            if (d2.model < 0) return;
+            float mm[9];
+            vrYaw(std::atan2(-dir.x, -dir.z), mm);
+            const Vec3 foot2 = vrMul(mm, Vec3(0.5f * float(d2.sx) * VOXEL_M, 0.0f, 0.5f * float(d2.sz) * VOXEL_M));
+            const float anc[3] = {p.x, p.y + hyW + 0.012f, p.z};
+            world_.setFlyerInstance(slot++, d2.model, mm, p.x - foot2.x, p.y + hyW + 0.012f - foot2.y, p.z - foot2.z, nullptr, true,
+                                    nullptr, anc);
+        };
+        if (kVrHerd) {   // (kVrHerd)
+            walker(vrBear_, kVrBearFrames, kVrBearFps * kVrDeerSpeed / kVrBearSpeed, 0.0f, 0.0f, 3.14159265f);
+            walker(vrCub_, kVrBearFrames, kVrCubFps * kVrDeerSpeed / kVrCubSpeed, 2.4f, -0.45f, 3.14159265f);
+            walker(vrCub_, kVrBearFrames, kVrCubFps * kVrDeerSpeed / kVrCubSpeed, 3.1f, 0.5f, 3.14159265f);
+            // THE DOE, WITH THE BUCK (user 2026-11-06: "throw in the doe with the buck into the scene"): a couple of metres
+            // behind him and a little outside (the game's life/deer_doe walk; 11.3 fps at 1.57 m/s, so at his 1.45 a touch slower)
+            walker(vrDoe_, kVrDeerFrames, kVrDeerFps * kVrDeerSpeed / kVrDoeSpeed, 2.6f, 0.55f, 0.0f);
         }
     }
     // THE SONGBIRDS: their feet at the middle of the box's floor (songgen grows them so), turned to their heading
@@ -2015,6 +2454,9 @@ void ForestApp::publishDeckVr() {
             std::fflush(stdout);
     if (!vrCineDone_ && ++vrFrames_ > 30) {
         vrCineDone_ = true;
+        // THE LIGHT HOLDS STILL (user 2026-11-06: "keep the lighting still on vr.bat"): the day clock stopped at its
+        // --time -- the sun and every shadow where they are; X + the wheel steps it by hand (app_input.cpp)
+        clock_.paused = true;
         if (!cinema_) toggleCinema();
         if (cinemaFollow(kBunnySlot0)) {
             cineBaseDist_ = kVrCamDist;
@@ -2022,7 +2464,7 @@ void ForestApp::publishDeckVr() {
             cineElevGoal_ = cineElev_ = kVrCamPitch;
             cineAzAuto_ = cineAzGoal_ = cineAz_ = kVrCamYaw;
             cineAzUser_ = 0.0f;
-            cineZoom_ = cineZoomSm_ = kVrZoomMax;   // (ZOOMED ALL THE WAY OUT -- user 2026-11-06)
+            cineZoom_ = cineZoomSm_ = vrTrees() ? 1.667f : kVrZoomOut;   // (ZOOMED OUT -- vr.bat 2.000; asseteditor.bat keeps 1.667, its trees framed for it)
             // (V2_VR_CAM="az,elev,dist,lookUp": a close look for a test shot -- radians, metres; the zoom 1)
             if (const char *vc = std::getenv("V2_VR_CAM")) {
                 float az = 0, el = 0, di = 0, lu = 0;
@@ -2052,10 +2494,15 @@ void ForestApp::drawVrTitle(Gui *pGui, float fbW, float fbH) {
     const float linePx = std::max(10.0f, std::round(h * 0.022f / 10.0f) * 10.0f);
     const float top = std::round(h * 0.09f);
     const float cx = (fbW > 0.0f ? fbW : 1280.0f) * 0.5f;
-    noticeText(pGui, "halo", cx, top, titlePx / (px3Size_ * noticeUi_), 1.0f, ImVec4(1.0f, 1.0f, 1.0f, 1.0f),   // (white -- user 2026-11-06)
+    // THE HEADSET'S NAME, AN H1 IN TWO LINES (user 2026-11-06: "put the text vr concept as an h1 header on the vr.bat. all
+    // lowercase. have vr on one line and concept on the line beneath it. actually put the name as bitlense. lowercase."):
+    // "bitlense" over "concept", both at the title's size, white, in the game's pixel face, top middle. (Was "halo" and
+    // its line "redesigning personal computers.", off since "remove the text from the screen".)
+    (void)linePx;
+    noticeText(pGui, "bitlense", cx, top, titlePx / (px3Size_ * noticeUi_), 1.0f, ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
                0.14f * titlePx / noticeUi_);
-    noticeText(pGui, "redesigning personal computers.", cx, top + titlePx * 1.05f + h * 0.02f, linePx / (px3Size_ * noticeUi_), 1.0f,
-               ImVec4(1.0f, 1.0f, 1.0f, 1.0f), 0.02f * linePx / noticeUi_);
+    noticeText(pGui, "concept", cx, top + titlePx * 1.15f, titlePx / (px3Size_ * noticeUi_), 1.0f, ImVec4(1.0f, 1.0f, 1.0f, 1.0f),
+               0.14f * titlePx / noticeUi_);
 }
 
 void ForestApp::leaveStage() {
@@ -5856,8 +6303,49 @@ static int gSlotModel = -1, gSlotSx = 0, gSlotSy = 0, gSlotSz = 0;
 static constexpr uint8_t kSlotWhite[3][3] = {{214, 215, 220}, {228, 229, 233}, {241, 242, 245}};   // darker, middle, lighter
 static constexpr uint8_t kSlotWhiteTopRight[3] = {204, 205, 210};   // (its own -- a live reload refuses a resized array)
 static bool gSlotMade = false;
+// ...THE USER'S OWN EMPTY.VOX SINCE 2026-11-07 (user: "look to the desktop for the empty vox file. instead of the 2x2
+// squares in the empty ui, use that empty.vox file instead"): game/assets/ui/empty.vox -- a 4 x 4 ring of whites, one
+// voxel standing proud -- drawn the way it was made, lying in the file's x-y (MagicaVoxel's top view), so it is stood
+// up here to face you as the square did: the file's y is up, its z (the proud voxel) the one deep. Its own palette.
+// The square below is what draws if the file is missing or will not read.
+static bool slotVoxModel(VoxModel *out) {
+    VoxModel f;
+    std::string err;
+    if (!voxLoad(v2::asset("game/assets/ui/empty.vox"), &f, &err) || f.sx <= 0 || f.sy <= 0 || f.sz <= 0) {
+        std::printf("  craft    game/assets/ui/empty.vox would not load (%s) -- the 2 x 2 square instead\n", err.c_str());
+        return false;
+    }
+    // cut to its voxels first (the user's 11-07 edit is one layer in a 4 x 4 x 2 file -- an empty layer would turn the
+    // ring round a point beside it)
+    int lo[3] = {f.sx, f.sy, f.sz}, hi[3] = {-1, -1, -1};
+    for (int z = 0; z < f.sz; ++z)
+        for (int y = 0; y < f.sy; ++y)
+            for (int x = 0; x < f.sx; ++x)
+                if (f.at(x, y, z)) {
+                    lo[0] = std::min(lo[0], x), lo[1] = std::min(lo[1], y), lo[2] = std::min(lo[2], z);
+                    hi[0] = std::max(hi[0], x), hi[1] = std::max(hi[1], y), hi[2] = std::max(hi[2], z);
+                }
+    if (hi[0] < 0) return false;
+    const int fx = hi[0] - lo[0] + 1, fy = hi[1] - lo[1] + 1, fz = hi[2] - lo[2] + 1;
+    VoxModel up;
+    up.sx = fx, up.sy = fz, up.sz = fy;
+    up.pal = f.pal;
+    up.m.assign(size_t(up.sx) * size_t(up.sy) * size_t(up.sz), 0);
+    for (int z = 0; z < fz; ++z)
+        for (int y = 0; y < fy; ++y)
+            for (int x = 0; x < fx; ++x)
+                up.m[size_t(x) + size_t(fz - 1 - z) * size_t(up.sx) + size_t(y) * size_t(up.sx) * size_t(up.sy)] =
+                    f.at(x + lo[0], y + lo[1], z + lo[2]);
+    *out = std::move(up);
+    return true;
+}
 static void slotSquareModel(World &world) {
     VoxModel sq;
+    if (slotVoxModel(&sq)) {
+        gSlotModel = world.addFlyerModel(sq, "craft empty slot", &gSlotSx, &gSlotSy, &gSlotSz, false, 0);
+        gSlotMade = true;
+        return;
+    }
     sq.sx = 2, sq.sy = 1, sq.sz = 2;   // (a .vox's z is up: 2 across, 1 deep, 2 tall -- facing you)
     // voxel x + z * 2 (y is the one deep): bottom left, bottom right, top left, top right -- entry c is pal[c - 1]
     sq.m = {2, 1, 2, 4};
@@ -6536,6 +7024,11 @@ void ForestApp::tickCraft(float dt) {
         std::fflush(stdout);
     }
     if (craftOpen_ && pauseOpen_) setCraftOpen(false);   // the ESC menu takes the space in front of you
+    {   // (A TEST: V2_CRAFT_SHOT=1 opens the inventory once, for a --shot-ui of its empty slots -- 2026-11-07)
+        static const bool kCraftShot = std::getenv("V2_CRAFT_SHOT") != nullptr;
+        static bool shotOpened = false;
+        if (kCraftShot && !shotOpened && !pauseOpen_) { shotOpened = true; setCraftOpen(true); }
+    }
     craftClock_ += dt;
     // ...EXCEPT A BARREL'S STORAGE, WHICH STANDS OVER THE BARREL (user 2026-11-02: "have the ui be placed above the barrel
     // in the world itself. not the players ui" + "the players ui navigation tools still work here"): pinned there, turned
@@ -6727,9 +7220,13 @@ void ForestApp::tickCraft(float dt) {
         if (gMoveItem >= 0 && gMoveItem < int(craftShow_.size()) && craftShow_[size_t(gMoveItem)].model >= 0 && nv < kCraftSlots)
             vis[nv++] = {gMoveItem, 0.0f, 0.0f, false, true};
         // THE EMPTY PLACES (gSlotModel's squares), placed with the items so both keep their cells
+        // ...BUT NOT UNDER THE LIFTED ITEM (user 2026-11-07, the hammer held over an empty ring: "when Im swapping an item,
+        // the empty slot doesnt get replaced by the object like it should"): the middle place a lifted item hovers over
+        // is that item's, not an empty one's -- the 2 x 2 square hid behind it, the 4 x 4 ring (empty.vox) does not
+        const bool liftedShown = nv > 0 && vis[nv - 1].lifted;
         for (int rr = drLo + 1; rr <= drHi + 1 && gSlotModel >= 0; ++rr)
             for (int o = 0; o < kInvShown; ++o)
-                if (!slotFull[rr][o]) {
+                if (!slotFull[rr][o] && !(liftedShown && rr == 1 && o == kInvShown / 2)) {
                     slotX[nSlot] = (float(o - kInvShown / 2) + (rr == 1 ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM;
                     slotY[nSlot] = (float(rr - 1) + gCraftRowSlide) * kCraftRowPitchM;
                     slotCell[nSlot++] = -1;
@@ -6916,7 +7413,9 @@ void ForestApp::tickCraft(float dt) {
         // both old places smeared 3 frames on, gone by 12). A fade above 0 puts it on MASK_GLASS, the E menu glass's own
         // unjittered pass laid over the picture after the denoiser (World::setFlyerFade, Trace.cs.slang): 0.001 is solid
         // to the eye, and the world behind it keeps its history because the camera never met it
-        constexpr float kSquareGlass = 0.001f;
+        // ...25% TRANSPARENT since 2026-11-07 (user: "make the empty slots 25% transparent"): the glass pass lays a face
+        // at (1 - fade) of its colour over the world -- 0.25 lets a quarter of what is behind it through
+        constexpr float kSquareGlass = 0.25f;
         world_.publishCraftItem(true, gSlotModel, gSlotSx, gSlotSy, gSlotSz, c,
                                 (craftRight_ * cosf(sa) + craftFlat_ * sinf(sa)) * menuK, up * menuK,
                                 (craftFlat_ * cosf(sa) - craftRight_ * sinf(sa)) * menuK, k, kSquareGlass);

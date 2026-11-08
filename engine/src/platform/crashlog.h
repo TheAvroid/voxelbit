@@ -71,6 +71,9 @@
 #include <cstring>
 #include <ctime>
 #include <string>
+#include <atomic>
+#include <chrono>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -232,7 +235,7 @@ inline std::string writeDump(EXCEPTION_POINTERS *ep, int n) {
     const MINIDUMP_TYPE type = MINIDUMP_TYPE(MiniDumpWithThreadInfo | MiniDumpWithHandleData |
                                              MiniDumpWithIndirectlyReferencedMemory |
                                              MiniDumpScanMemory | MiniDumpWithUnloadedModules);
-    const BOOL ok = fn(GetCurrentProcess(), GetCurrentProcessId(), f, type, &mei, nullptr, nullptr);
+    const BOOL ok = fn(GetCurrentProcess(), GetCurrentProcessId(), f, type, ep ? &mei : nullptr, nullptr, nullptr);   // (no ep: the freeze watch's)
     CloseHandle(f);
     return ok ? std::string(path) : std::string{};
 }
@@ -352,6 +355,57 @@ inline LONG WINAPI lastChance(EXCEPTION_POINTERS *ep) {
 }
 
 }  // namespace detail
+
+// -- THE FREEZE WATCH (2026-11-06) -----------------------------------------------------------------------------------
+// The vr showcase under blink ended "exit code 1" with NOTHING anywhere -- no crash report (the tap above sees every
+// fault, caught or not), no Falcor fatal, no quick-exit line, no WER event, no "v2: shutdown". Exit 1 and silence is
+// what Task Manager's End task (and Windows' "not responding -- close the program") leave: the game had FROZEN and was
+// ended from outside. A freeze writes nothing by itself, so this watches for one: the frame counts a beat
+// (frameBeat), and a thread that sees no beat for kFreezeS -- once the game is past its boot -- writes the freeze
+// into v2-crash.log and stdout, with a dump of every thread's stack (once a run), so the next one says where it hung.
+inline std::atomic<uint64_t> gFrameBeat{0};
+inline void frameBeat() { gFrameBeat.fetch_add(1, std::memory_order_relaxed); }
+inline void startFreezeWatch() {
+    static std::atomic<bool> started{false};
+    if (started.exchange(true)) return;
+    std::thread([] {
+        constexpr double kFreezeS = 15.0;
+        uint64_t last = gFrameBeat.load();
+        auto since = std::chrono::steady_clock::now();
+        bool told = false;
+        int dumps = 0, notes = 0;
+        for (;;) {
+            Sleep(1000);
+            const uint64_t beat = gFrameBeat.load(std::memory_order_relaxed);
+            const auto now = std::chrono::steady_clock::now();
+            if (beat != last) {
+                if (told) {
+                    std::printf("v2: FREEZE over -- frames again after %.0f s%c",
+                                std::chrono::duration<double>(now - since).count(), 10);
+                    std::fflush(stdout);
+                }
+                last = beat, since = now, told = false;
+                continue;
+            }
+            const double s = std::chrono::duration<double>(now - since).count();
+            if (told || beat < 300 || s < kFreezeS || notes >= 5) continue;   // (the boot's long loads are not freezes)
+            told = true, ++notes;
+            const std::string dump = dumps < 1 ? detail::writeDump(nullptr, 900 + dumps++) : std::string("(one a run -- see the first)");
+            const std::time_t t = std::time(nullptr);
+            char when[32] = {};
+            std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&t));
+            char line[700];
+            std::snprintf(line, sizeof line, "%c=== v2 FREEZE at %s: no frame for %.0f s (after frame %llu) -- every thread's stack: %s%c",
+                          10, when, s, (unsigned long long)beat, dump.empty() ? "(no dump)" : dump.c_str(), 10);
+            std::fputs(line, stdout);
+            std::fflush(stdout);
+            if (FILE *f = std::fopen((detail::exeDir() + "/v2-crash.log").c_str(), "ab")) {
+                std::fputs(line, f);
+                std::fclose(f);
+            }
+        }
+    }).detach();
+}
 #endif  // _WIN32
 
 // ---------------------------------------------------------------------------

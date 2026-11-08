@@ -42,6 +42,8 @@ namespace v2 {
 // Constant-initialized, so it needs no constructor -- which is also what makes
 // this header safe to add to a game that is already running under blink.
 inline std::atomic<unsigned> gLiveTerrainReloads{0};
+// ...and those that touched the vr showcase (ui/app_room.cpp, ui/vrheadset.h) -- see __blink_release
+inline std::atomic<unsigned> gLiveVrReloads{0};
 // -- WHAT THE PLAYER SEES OF A RELOAD -------------------------------------------
 // (user 2026-10-04: "hide the terminals that open") With run.bat's console and
 // the game's own hidden, the reload log lives in engine\build-live\run.log --
@@ -390,6 +392,11 @@ extern "C" __declspec(noinline) void __blink_notice(const char *text, int ok) {
 extern "C" __declspec(noinline) void __blink_release(const char *changed, bool success) {
     if (success && v2::liveReloadTouchesTerrain(changed))
         v2::gLiveTerrainReloads.fetch_add(1, std::memory_order_release);
+    // THE VR SHOWCASE REBUILT LIVE (vr.bat under blink, user 2026-11-06: "can you setup vr.bat with blink so I dont have
+    // to keep shutting down the window"): a reload that touched the showcase's own code -- its scene is built once, at
+    // load, so ForestApp::publishDeckVr builds it again with the new code when this count moves
+    if (success && changed && (std::strstr(changed, "app_room") || std::strstr(changed, "vrheadset")))
+        v2::gLiveVrReloads.fetch_add(1, std::memory_order_release);
     v2::gLiveNoticeText[0] = 0;
     v2::gLiveReloadOk.store(success, std::memory_order_relaxed);
     v2::gLiveReloadSeq.fetch_add(1, std::memory_order_release);

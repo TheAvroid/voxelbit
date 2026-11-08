@@ -19,6 +19,10 @@ $c = vb_config();
 // license.php stay up for the people who already bought. Set to false to open the checkout again.
 // OPEN AGAIN 2026-11-05 (user: "make the game cost $10" -- 10 free minutes in the game, then the buy panel's
 // $10 checkout; price_cents in vb-private/voxelbit-stripe.php).
+// CLOSED AGAIN 2026-11-06 (user: "update the game on the servers to require no buy panel. it is free now" + "no
+// stripe"): the download is free, no barrier -- the game's buy panel and trial are off (main.cpp kDownloadIsFree).
+// OPEN AGAIN 2026-11-07 (user: "the player can play for 10 minutes before the buy screen pops up, where then they use
+// stripe to pay 10 dollars"): the game's trial + buy panel are back (main.cpp kDownloadIsFree false); $10 checkout.
 const VB_CHECKOUT_CLOSED = false;
 if (VB_CHECKOUT_CLOSED) {
     header('Cache-Control: no-store');

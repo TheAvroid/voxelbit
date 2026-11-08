@@ -344,6 +344,244 @@ float snowFlake(float3 o, float3 d, float segM, out float3 nOut, out float3 move
     return -1.0f;
 }
 
+// THE VR SHOWCASE'S SKY (user 2026-11-06: "you didnt set up in the sky correctly" -- the cove's walls in bands of flat
+// colour showed a hard grey-to-blue line): the walls and dome are a SKY now -- a glow, by how high the point stands as
+// seen from the headset (gClip20, its origin): pale at the horizon, a deeper blue overhead, smooth all the way. Lit
+// by every bounce, so it is the scene's skylight too. Its material in gClip24.w, its strength in gClip27.w (the ring
+// rows' spare components -- the showcase's own channel, no new constants)
+// THE FLOOR INTO THE SKY (user 2026-11-06: "blend in the platform with the sky better"): the cove's off-white floor ran
+// to a line where the sky began. Now from 12 m out to its edge at 22 m it stops being a lit floor and becomes the sky's
+// horizon -- its colour goes (floorFade, below) and the horizon's glow comes in (skyGlow) -- so at the fillet, where the
+// sky starts at its horizon colour, there is nothing left to see. Only the floor's own byte (gClip28.z), and only out
+// there: nothing of the scene stands 12 m out.
+float floorFadeW(float3 p, uint mtl)
+{
+    if (!(gClip20.w > 0.0f) || !(gClip28.z > 0.5f) || mtl != (uint)(gClip28.z + 0.5f))
+        return 0.0f;
+    const float r = length(p.xz - gClip20.xz);
+    const float R = gClip28.w > 0.0f ? gClip28.w : 22.0f;   // (the cove's floor radius -- asseteditor.bat's is far bigger)
+    return smoothstep(0.55f * R, 0.98f * R, r);
+}
+void floorFade(inout Hit h)
+{
+    const float w = floorFadeW(h.p, h.mtl);
+    if (w > 0.0f)
+        h.mat.albedo *= 1.0f - w;
+}
+float3 skyGlow(float3 p, uint mtl)
+{
+    if (gClip20.w > 0.0f && gClip27.w > 0.0f)
+    {
+        const float w = floorFadeW(p, mtl);
+        if (w > 0.0f)
+            return float3(0.62f, 0.74f, 0.88f) * gClip27.w * w;   // (the horizon's own colour, as skyGlow's t 0)
+    }
+    if (!(gClip20.w > 0.0f) || !(gClip27.w > 0.0f) || mtl != (uint)(gClip24.w + 0.5f))
+        return float3(0.0f);
+    // (ONLY THE COVE'S SKY -- its fillet from 22 m out, its wall and dome; user 2026-11-06: "the textures in the animals
+    //  are white. fix the life pallete": a life model's OWN colour table reuses the place's bytes, so a buck's or a
+    //  bear's shade could wear the sky's and glowed as it. Nothing of the meadow stands 20 m out or 27 m up.)
+    const float2 hd = p.xz - gClip20.xz;
+    const float R = gClip28.w > 0.0f ? gClip28.w : 22.0f;   // (20 m out, 27 m up in vr.bat's 22 m cove; with it otherwise)
+    if (dot(hd, hd) < (0.91f * R) * (0.91f * R) && p.y - gClip20.y < 1.23f * R)
+        return float3(0.0f);
+    const float3 d = normalize(p - gClip20.xyz);
+    const float t = saturate(d.y * 1.15f + 0.04f);
+    const float3 horizon = float3(0.62f, 0.74f, 0.88f), zenith = float3(0.12f, 0.30f, 0.72f);
+    return lerp(horizon, zenith, pow(t, 0.7f)) * gClip27.w;
+}
+
+// THE HEADSET'S TEXTURES (vr.bat only -- user 2026-11-06: "go ahead and implement all 4 bullet points to vr.bat. make
+// sure you are not touching run.bat with these changes"): drawn here, in the headset's own authored frame (the panel's:
+// gClip20 its origin and scale -- zero, and so off, everywhere but the showcase), on the parts named in gClip25.w (the
+// shell's, the strap's and the cushions' material bytes):
+//   the STRAP a woven elastic -- fine ribs along it, cross threads over and under -- with "voxelbit" woven in at the back;
+//   the CUSHIONS a knit -- rows of little V stitches;
+//   the SHELL a soft-touch grain -- a fine matte speckle and a less glossy finish.
+// Each changes the colour AND tilts the shading normal by its relief, so the sun picks it out. Before the denoiser's
+// guides are written, so it keeps the texture as the surface's and does not average it away as noise.
+// A POINT INTO THE HEADSET'S AUTHORED FRAME, and a direction in and out of it -- the headset TURNS on its podium (user
+// 2026-11-06: "make the headset itself rotate on the podium"): world = R (local) + origin, R its yaw (gClip28 cos, sin;
+// row-major {c 0 s; 0 1 0; -s 0 c}), so local = R^T (world - origin) / scale
+float3 hsToLocal(float3 v)
+{
+    const float c = gClip28.x, s = gClip28.y;
+    return float3(c * v.x - s * v.z, v.y, s * v.x + c * v.z);
+}
+float3 hsToWorld(float3 v)
+{
+    const float c = gClip28.x, s = gClip28.y;
+    return float3(c * v.x + s * v.z, v.y, -s * v.x + c * v.z);
+}
+float3 hsPoint(float3 p) { return hsToLocal(p - gClip20.xyz) / gClip20.w; }
+
+float hsHash(int3 c)
+{
+    uint h = uint(c.x) * 73856093u ^ uint(c.y) * 19349663u ^ uint(c.z) * 83492791u;
+    h ^= h >> 13;
+    h *= 0x5BD1E995u;
+    h ^= h >> 15;
+    return float(h & 0xFFFFFFu) / 16777216.0f;
+}
+float hsNoise(float3 x)
+{
+    const int3 i = int3(floor(x));
+    float3 f = frac(x);
+    f = f * f * (3.0f - 2.0f * f);
+    const float a = lerp(hsHash(i), hsHash(i + int3(1, 0, 0)), f.x), b = lerp(hsHash(i + int3(0, 1, 0)), hsHash(i + int3(1, 1, 0)), f.x);
+    const float c = lerp(hsHash(i + int3(0, 0, 1)), hsHash(i + int3(1, 0, 1)), f.x), d = lerp(hsHash(i + int3(0, 1, 1)), hsHash(i + int3(1, 1, 1)), f.x);
+    return lerp(lerp(a, b, f.y), lerp(c, d, f.y), f.z);
+}
+// "voxelbit" IN THE GAME'S OWN FONT (user 2026-11-06: "not think you are using the right font. try agian"): the pixels of
+// game/3x3-pixel.otf (the px3 face every word in the game is set in), read off the font file -- 5 rows (the ascender, then
+// four), each letter its own width, one blank column between; a row a uint, the left column the high bit
+static const uint kLogoW[8] = { 4u, 4u, 4u, 4u, 1u, 4u, 1u, 3u };            // v o x e l b i t
+static const uint kLogoX[8] = { 0u, 5u, 10u, 15u, 20u, 22u, 27u, 29u };      // (its first column)
+static const uint kLogoRows[8][5] = {
+    { 0u, 9u, 9u, 10u, 12u },   // v
+    { 0u, 6u, 9u,  9u,  6u },   // o
+    { 0u, 9u, 6u,  6u,  9u },   // x
+    { 0u, 7u, 15u, 8u,  7u },   // e
+    { 1u, 1u, 1u,  1u,  1u },   // l
+    { 8u, 14u, 9u, 9u, 14u },   // b
+    { 1u, 0u, 1u,  1u,  1u },   // i
+    { 2u, 7u, 2u,  2u,  1u },   // t
+};
+static const int kLogoCols = 32, kLogoRowsN = 5;
+static const float kLogoCell = 0.016f, kLogoHalfW = 0.5f * kLogoCell * 32.0f, kLogoHalfH = 0.5f * kLogoCell * 5.0f;
+// RED AND LIME, HALF THE HEADSET EACH (user 2026-11-06: "can you make half the headset red, and the other half lime
+// green. keep the visor the same and the cushions the same"): the left half -- its ear cup's shell and the strap's left
+// half -- the ear rings' red, the right half their lime (the rings themselves stay lime on the left and red on the right,
+// so each lights against the other colour); the visor and every cushion as they were.
+// ...IN PIXELS (user, the same minute: "can you give it a pixel texture"): the game's voxel look -- the surface cut into
+// little cubes of space (kHsPixel authored units, ~3.5 mm of the real thing), each one a shade of the colour by a hash
+// of its cell, as the wood's palettes give each voxel one of a few shades of its colour.
+static const float3 kHalfRed = float3(0.80f, 0.035f, 0.025f), kHalfLime = float3(0.24f, 0.80f, 0.02f);
+static const float kHsPixel = 0.035f;
+// ...AND THE SEAM BLENDED, as the website's gradient (user 2026-11-06: "make the seem be blended together well, like the
+// website was"): across the back, from 0.45 left of the middle to 0.45 right of it, the colour walks red -> orange ->
+// yellow -> lime (the hue 0 -> 0.25 of an sRGB colour wheel, its saturation and value held), a step per pixel cell, the
+// step dithered by the cell's hash so the band reads as pixels mixing rather than as stripes.
+float3 hsHalfColour(float3 q)
+{
+    const int3 c = int3(floor(q / kHsPixel));
+    const float xc = (float(c.x) + 0.5f) * kHsPixel;
+    const float jitter = (hsHash(c + int3(17, 211, 5)) - 0.5f) * 0.16f;
+    const float t = saturate(smoothstep(-0.45f, 0.45f, xc) + jitter);
+    const float hue = 0.25f * t;
+    const float3 wheel = saturate(abs(frac(hue + float3(1.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f) - 1.0f);
+    const float3 srgb = lerp(float3(1.0f, 1.0f, 1.0f), wheel, 0.9f) * 0.94f;   // (saturation 0.9, value 0.94)
+    return pow(srgb, 2.2f);   // (albedo is linear)
+}
+float3 hsPixel(float3 q, float3 base)
+{
+    const float v = hsHash(int3(floor(q / kHsPixel)) + int3(911, 37, 503));
+    const float shade = v < 0.14f ? 0.74f : v < 0.42f ? 0.88f : v < 0.86f ? 1.0f : 1.14f;
+    return saturate(base * shade);
+}
+// THE EYES' LENSES, MATTE (user 2026-11-06: "there seems to be color grading on the video in the eye holes. remove any
+// color grading. I see a red and green overlay"): the lens is the visor's glass byte (so panelGlow plays the game in it),
+// and that glass is glossy -- inside the headset it mirrored the strap's red and lime behind the eye over the picture.
+// There, the glass is pure black and rough: no reflection, no bounce, only the video's own light. The outside visor keeps
+// its gloss. (Inside = its depth, unbent from the visor's wrap, below 0 -- as panelGlow's test.)
+void lensMatte(inout Hit h)
+{
+    if (!(gClip20.w > 0.0f) || h.mtl != (uint)(gClip21.x + 0.5f))
+        return;
+    const float3 q = hsPoint(h.p);
+    if (abs(q.x) > 1.0f || abs(q.y) > 0.45f || q.z < -1.6f || q.z > 0.3f)
+        return;
+    if (length(float2(q.x, q.z + 1.2f)) - 1.2f >= 0.0f)
+        return;   // (the outside visor: glossy as it was)
+    h.mat.albedo = float3(0.0f);
+    // (GLASSY AGAIN, AS THE FRONT IS -- user 2026-11-06: "can you give the inner visor a more glassy texture, like the
+    //  front": its own glass's gloss and reflectance kept (roughness / specular untouched -- the front's), only the base
+    //  black, so nothing but the video and the reflections show. Was roughness 1 / specular 0, matte, for the tint.)
+}
+void headsetTexture(inout Hit h)
+{
+    if (!(gClip20.w > 0.0f) || !(gClip25.w > 0.0f))
+        return;
+    const uint ids = (uint)(gClip25.w + 0.5f);
+    const uint shellId = ids & 255u, strapId = (ids >> 8) & 255u, cushId = (ids >> 16) & 255u;
+    if (h.mtl != shellId && h.mtl != strapId && h.mtl != cushId)
+        return;
+    const float3 q = hsPoint(h.p);   // (authored units: decimetres of the real ~20 cm headset -- turned with it)
+    // (ONLY THE HEADSET'S OWN BOX -- user 2026-11-06: "theres green showing the deers tail": a life model's OWN colour
+    //  table reuses the place's bytes, so the buck's tail could wear the strap's, and the old 4-unit ball (6 m at the
+    //  headset's 15x) reached his walk. The headset fits |x| < 1, |y| < 0.45, z -1.6 to 0.3 authored units)
+    if (abs(q.x) > 1.0f || abs(q.y) > 0.45f || q.z < -1.6f || q.z > 0.3f)
+        return;
+    float3 n = hsToLocal(h.ns);   // (the normal in its frame too; back out at the end)
+    if (h.mtl == strapId)
+    {
+        // THE WEAVE: u along the strap (its arc round the head's middle), v up it (the wide woven strap again since
+        // 2026-11-06 -- user: "bring back the strap as it was on the back that was wider")
+        const float3 fromMid = float3(q.x, 0.0f, q.z + 0.85f);   // (the strap's middle, z -0.85 since the back came in)
+        const float u = atan2(q.x, -(q.z + 0.85f)) * 0.60f, v = q.y;   // (0.60: the back's radius from it -- back z -1.45, 2026-11-06)
+        const float kRib = 0.0075f, kCross = 0.011f;
+        const float rib = 0.5f + 0.5f * cos(v * 6.2831853f / kRib);
+        const float row = floor(v / kRib);
+        const float xw = 0.5f + 0.5f * cos(u * 6.2831853f / kCross + (fmod(abs(row), 2.0f) > 0.5f ? 3.14159265f : 0.0f));
+        const float w = rib * (0.55f + 0.45f * xw);
+        float3 alb = hsPixel(q, hsHalfColour(q));   // (red left, lime right, blended across the back, in pixels)
+        // "voxelbit" WOVEN IN at the back, on the outside, in the game's px3 face: 32 columns read left to right as seen
+        // from behind (u falling), 5 rows down from its top
+        const float vc = v - 0.05f;   // (up from the strap's middle -- the band rises to y 0.05 at the back of the head)
+        if (dot(n, normalize(fromMid)) > 0.2f && abs(u) < kLogoHalfW && abs(vc) < kLogoHalfH)
+        {
+            const int col = int(floor((kLogoHalfW - u) / kLogoCell)), r = int(floor((kLogoHalfH - vc) / kLogoCell));
+            bool ink = false;
+            int inkL = 0;
+            for (int li = 0; li < 8; ++li)
+                if (col >= int(kLogoX[li]) && col < int(kLogoX[li] + kLogoW[li]) && r >= 0 && r < kLogoRowsN)
+                {
+                    ink = ((kLogoRows[li][r] >> (kLogoW[li] - 1u - uint(col - int(kLogoX[li])))) & 1u) != 0u;
+                    inkL = li;
+                }
+            // ("voxel" RED and "bit" LIME -- user 2026-11-06: "make the voxel text on the back red and the bit text a lime
+            //  green": the ear rings' two, as albedo)
+            if (ink)
+                alb = float3(0.86f, 0.86f, 0.84f);   // (WHITE on the red and lime halves -- in them it would vanish; was "voxel" red, "bit" lime)
+        }
+        h.mat.albedo = alb;
+        // (AN EAR CUP wears this byte too -- its shell within 0.36 of its ring's middle: its colour in pixels, but no
+        //  woven ribs and the shell's smoother finish)
+        const bool cup = min(length(q - gClip22.xyz), length(q - gClip25.xyz)) < 0.36f ||
+                         (q.z > -0.3f && abs(q.x) < 0.62f);   // (...or the visor's shell and rim: smooth too, 2026-11-06)
+        h.mat.roughness = max(h.mat.roughness, cup ? 0.34f : 0.7f);
+        if (!cup)
+            n = normalize(n + float3(0.0f, 0.16f * sin(v * 6.2831853f / kRib), 0.0f));
+    }
+    else if (h.mtl == cushId)
+    {
+        // THE KNIT: on the plane the surface faces most, columns of V stitches
+        const float3 an = abs(n);
+        const float2 ab = an.x > an.y && an.x > an.z ? q.zy : (an.y > an.z ? q.xz : q.xy);
+        const float colC = ab.x / 0.009f, rowC = ab.y / 0.011f;
+        const float k = frac(rowC + abs(frac(colC) - 0.5f) * 1.2f);
+        const float stitch = smoothstep(0.12f, 0.45f, k) * smoothstep(0.98f, 0.62f, k);
+        h.mat.albedo *= 0.62f + 0.76f * stitch;
+        h.mat.roughness = max(h.mat.roughness, 0.95f);
+        const float3 t = normalize(cross(n, abs(n.y) < 0.9f ? float3(0.0f, 1.0f, 0.0f) : float3(1.0f, 0.0f, 0.0f)));
+        n = normalize(n + t * (0.22f * (stitch - 0.5f)));
+    }
+    else
+    {
+        // THE SOFT-TOUCH GRAIN: two octaves of fine noise -- a speckle in the colour, a relief in the normal, and a
+        // finish less glossy than bare plastic
+        const float3 gq = q / 0.006f;
+        const float g = 0.65f * hsNoise(gq) + 0.35f * hsNoise(gq * 2.3f + 17.0f);
+        h.mat.albedo *= 0.965f + 0.05f * g;
+        h.mat.roughness = max(h.mat.roughness, 0.34f);
+        const float e = 0.35f;
+        const float3 grad = float3(hsNoise(gq + float3(e, 0.0f, 0.0f)), hsNoise(gq + float3(0.0f, e, 0.0f)), hsNoise(gq + float3(0.0f, 0.0f, e))) -
+                            hsNoise(gq);
+        n = normalize(n - 0.09f * (grad - n * dot(grad, n)));
+    }
+    h.ns = hsToWorld(n);
+}
+
 // THE PANEL'S LIGHT AT A POINT OF THE GLASS (vr.bat): the point into the headset's authored units (it stands unturned:
 // gClip20 its origin and scale), then the page's grid over the glass from (-0.97, 0.31), kPanelCw x kPanelCh -- and its
 // colour there FILTERED out of this frame's tile of the atlas (user 2026-11-06: "its noisy/blurry still": hard cells,
@@ -359,8 +597,10 @@ float ringChase(float3 p, uint mtl)
     const bool left = mtl == (uint)(gClip23.w + 0.5f), right = mtl == (uint)(gClip26.w + 0.5f);
     if (!left && !right)
         return 1.0f;
-    const float3 q = (p - gClip20.xyz) / gClip20.w;
+    const float3 q = hsPoint(p);   // (turned with the headset)
     const float3 d = q - (left ? gClip22.xyz : gClip25.xyz);
+    if (dot(d, d) > 0.16f)
+        return 0.0f;   // (not the ring: a life model's own colour wearing its byte, far from the ear -- see skyGlow)
     const float a = atan2(dot(d, left ? gClip24.xyz : gClip27.xyz), dot(d, left ? gClip23.xyz : gClip26.xyz));
     const float uu = frac(a * 0.15915494f);
     const float head = frac(gClip22.w * 0.55f);
@@ -371,8 +611,29 @@ float3 panelGlow(float3 p, uint mtl)
 {
     if (mtl != (uint)(gClip21.x + 0.5f))
         return float3(0.0f);
-    const float3 q = (p - gClip20.xyz) / gClip20.w;
-    if (abs(q.x) > 0.97f || abs(q.y) > 0.31f)
+    float3 q = hsPoint(p);   // (turned with the headset)
+    // THE EYES' GLASS, INSIDE (user 2026-11-06: "make it also play the game like its playing on the outside visor"): behind
+    // the shell -- its depth unbent from the visor's wrap (vrheadset.h kRBend 1.2) below 0 -- it shows the same picture,
+    // mirrored (it is seen from the other side) and spread over its smaller pane (0.445 x 0.18 of the outside's 0.56 x 0.27)
+    const bool inner = length(float2(q.x, q.z + 1.2f)) - 1.2f < 0.0f;
+    // (the visor 18% narrower since 2026-11-06 -- vrheadset.h kVisorA 0.82: the picture spread back over the glass's
+    //  whole width, not cut off at its sides)
+    if (inner)
+    {
+        // (THE ONE INNER PANE again -- user 2026-11-06: "remove the eye holes. go back to the single visor for the vision":
+        //  vrheadset.h's 0.445 x 0.18 pane, the picture's CLEAN middle on it at its own aspect -- the pane's half height the
+        //  squircle core's 0.21 (vr_panel_atlas.py fades to black past it, the bars the lenses showed), the sides cropped to
+        //  match (+-0.52 of the picture) -- mirrored, as seen from inside)
+        q.x = -q.x * (0.21f / 0.18f);
+        q.y = q.y * (0.21f / 0.18f);
+    }
+    else
+    {
+        q.x *= 1.0f / 0.56f;   // (...and narrower again, 0.82 -> 0.70 -- user 2026-11-06: "make the visor less wide still";
+                               //  0.70 -> 0.56, the face cushion's size plus a rim -- "make the visor match the size of the cushion")
+        q.y *= 0.33f / 0.27f;   // (...and 18% less tall -- vrheadset.h FB 0.27)
+    }
+    if (abs(q.x) > 0.97f || abs(q.y) > 0.31f || abs(q.z) > 0.5f)   // (z: the glass, not an animal wearing its byte)
         return float3(0.0f);
     const float pitch = 1.94f / float(kPanelCw);
     const float2 g = float2((q.x + 0.97f) / pitch, (0.31f - q.y) / pitch);
@@ -605,6 +866,36 @@ void main(uint3 tid: SV_DispatchThreadID)
         const float2 k = float2(gItemGlassDim) / float2(gParams.dim);
         const int2 d0 = int2(ceil(float2(pix) * k - 0.5f));
         const int2 d1 = min(int2(ceil(float2(pix + 1u) * k - 0.5f)), int2(gItemGlassDim));
+        // -- FIRST, IS THERE ANY GLASS HERE AT ALL (user 2026-11-07: "when I hit esc for the esc ui, it lags the game
+        //    hard") -- the ESC menu's settings sliders turn this pass on, and it traced 4 rays for EVERY display pixel of
+        //    the screen: ~30 million a frame at 3820x1990, more than the frame's own trace at ultra performance (1272x662),
+        //    almost all of them missing. Now five probes per RENDER pixel -- its centre and four corners (a corner is
+        //    shared with the neighbours, so an edge crossing between two pixels is seen by both) -- and only where one
+        //    meets glass does it trace the display pixels below; elsewhere they are written clear. A glass piece smaller
+        //    than a render pixel and touching none of its five points is missed; nothing on the menus is that small.
+        bool glassNear = false;
+        {
+            const float2 kProbe[5] = {float2(0.5f, 0.5f), float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, 1.0f),
+                                      float2(1.0f, 1.0f)};
+            [unroll] for (int s = 0; s < 5; ++s)
+            {
+                const float px = (2.0f * (float(pix.x) + kProbe[s].x) / float(gParams.dim.x) - 1.0f) * c.halfW;
+                const float py = (1.0f - 2.0f * (float(pix.y) + kProbe[s].y) / float(gParams.dim.y)) * c.halfH;
+                const Hit pr = traceRadiance(c.pos, normalize(c.w + c.u * px + c.v * py), MASK_GLASS);
+                if (pr.hit && pr.fade > 0.0f)
+                {
+                    glassNear = true;
+                    break;
+                }
+            }
+        }
+        if (!glassNear)
+        {
+            for (int dy = d0.y; dy < d1.y; ++dy)
+                for (int dx = d0.x; dx < d1.x; ++dx)
+                    gItemGlass[uint2(dx, dy)] = float4(0.0f);
+        }
+        else
         for (int dy = d0.y; dy < d1.y; ++dy)
             for (int dx = d0.x; dx < d1.x; ++dx)
             {
@@ -1351,6 +1642,9 @@ void main(uint3 tid: SV_DispatchThreadID)
             break;
         }
 
+        headsetTexture(h);   // (the vr showcase's headset only -- see headsetTexture; nothing anywhere else)
+        lensMatte(h);        // (...and its eye lenses matte: the video, no reflections over it)
+        floorFade(h);        // (...and its floor into the sky -- see floorFadeW)
         if (depth == 0)
         {
             primaryDist = h.t;
@@ -1503,6 +1797,12 @@ void main(uint3 tid: SV_DispatchThreadID)
             L += beta * pe;
             Lemit += beta * pe;
         }
+        // ...AND ITS SKY, seen or met by any bounce (no light sampling stands in for it -- see skyGlow)
+        {
+            const float3 se = skyGlow(h.p, h.mtl);
+            L += beta * se;
+            Lemit += beta * se;
+        }
         bool emitHit = false;
         for (int em = 0; em < kEmitSlots; ++em)
         {
@@ -1513,9 +1813,11 @@ void main(uint3 tid: SV_DispatchThreadID)
             //  rule above: their bulbs light by sampling, and counting both would double them.)
             const bool everyBounce = gParams.emitters[em].w >= 1000.0f;
             if (h.noEmit || h.mtl != (uint)(gParams.emitters[em].w - (everyBounce ? 1000.0f : 0.0f) + 0.5f)) continue;
+            const float chase = ringChase(h.p, h.mtl);
+            if (everyBounce && !(chase > 0.0f)) continue;   // (the ring's byte off the ring: an animal's own colour, unlit)
             if (emissiveHere || everyBounce)
             {
-                const float3 er = gParams.emitters[em].xyz * ringChase(h.p, h.mtl);   // (the ear rings' chase)
+                const float3 er = gParams.emitters[em].xyz * chase;   // (the ear rings' chase)
                 L += beta * er;
                 Lemit += beta * er;
             }

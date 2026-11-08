@@ -101,6 +101,49 @@ def piece_path(h):
     return os.path.join(STORE, 'chunks', h[:2], h)
 
 
+# THE FILES' FINGERPRINTS, REMEMBERED (2026-11-07, user: "if I make a small change? it still takes 30+ minutes?"): a
+# publish read every byte of the ~9.5 GB stage -- and read every piece the store already had back in full to compare
+# it -- to learn what it learned last time. The stage is hardlinked from the build (package.place), so an unchanged
+# file keeps its size and modification time; those (+ the piece size) key its last (size, sha256, pieces). A hit is
+# used only when every piece it names is still in the store at the size recorded. Anything else is read as before.
+FILE_CACHE = os.path.join(OUT, 'cache', 'files.json')
+_file_cache = None
+_file_cache_new = {}
+_cache_hits = [0, 0]   # files, bytes
+
+
+def _cache_load():
+    global _file_cache
+    if _file_cache is None:
+        try:
+            _file_cache = json.load(open(FILE_CACHE, encoding='utf-8'))
+        except (OSError, ValueError):
+            _file_cache = {}
+    return _file_cache
+
+
+def _cache_save():
+    os.makedirs(os.path.dirname(FILE_CACHE), exist_ok=True)
+    with open(FILE_CACHE + '.part', 'w', encoding='utf-8') as f:
+        json.dump(_file_cache_new, f, separators=(',', ':'))
+    os.replace(FILE_CACHE + '.part', FILE_CACHE)
+
+
+def add_file_cached(key, path, comp, fresh):
+    st = os.stat(path)
+    stamp = [st.st_size, st.st_mtime_ns, PIECE]
+    hit = _cache_load().get(key)
+    if hit and hit['k'] == stamp and all(
+            os.path.exists(piece_path(h)) and os.path.getsize(piece_path(h)) == z for h, z, _ in hit['c']):
+        _file_cache_new[key] = hit
+        _cache_hits[0] += 1
+        _cache_hits[1] += st.st_size
+        return hit['s'], hit['h'], hit['c']
+    s, h, pcs = add_file(path, comp, fresh)
+    _file_cache_new[key] = {'k': stamp, 's': s, 'h': h, 'c': pcs}
+    return s, h, pcs
+
+
 def add_file(path, comp, fresh):
     """Hash a file and store its pieces; returns its manifest entry's (size, sha256, pieces)."""
     whole = hashlib.sha256()
@@ -169,8 +212,11 @@ def main():
                             rel = os.path.relpath(full, base).replace('\\', '/')
                             # the installer's layout: app\\* at the root (v1.exe as voxelbit.exe), data\\* under data/
                             p = (RUN_EXE if rel == 'v1.exe' else rel) if rename else 'data/' + rel
-                            s, h, pcs = add_file(full, comp, fresh)
+                            s, h, pcs = add_file_cached(p, full, comp, fresh)
                             files.append({'p': p, 's': s, 'h': h, 'c': pcs})
+                _cache_save()
+                print('publish: %d files (%.2f GB) known from last time -- not read again' %
+                      (_cache_hits[0], _cache_hits[1] / 1e9))
             finally:
                 package.sweep()
             files.sort(key=lambda e: e['p'])

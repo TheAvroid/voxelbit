@@ -92,6 +92,7 @@ cbuffer gClipCB
     float4 gClip25;         // ...the right ring's middle
     float4 gClip26;         // ...its x axis + its material
     float4 gClip27;         // ...its y axis
+    float4 gClip28;         // THE HEADSET'S TURN on its podium (vr.bat): x cos, y sin of its yaw (1, 0: unturned); z the cove floor's material (Trace.cs.slang floorFade)
     float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
                             // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
 };

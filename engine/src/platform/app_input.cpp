@@ -87,8 +87,20 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     // ...AND THE VR SHOWCASE TAKES THEM ALL (vr.bat, user 2026-11-06: "the player should not be able to control a player
     // here"): no walk, no tool, no leaving the cinema or the deck -- only Esc (the menu, to quit) and the console's
+    // [L] -- THE SHOWCASE'S OWN SETTINGS (user 2026-11-06: "let me press l for these settings"): the headset's turn on
+    // and off, and how far out the camera sits -- drawVrLPanel
+    if (deckVr() && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ &&
+        !videoEdit_.isOpen()) {
+        vrLPanel_ = !vrLPanel_;
+        return true;
+    }
+    // (...AND THE RECORDER, as in the game -- user 2026-11-06: "let me record the screen with enter. same thing as in the
+    //  real game. bring up the editor as well": Enter (and F9) start and stop a take, which opens in the video editor;
+    //  while the editor is up every key is its own -- editorKey, below)
     if (deckVr() && !consoleOpen_ && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole) &&
-        !bindHit(e.key, kBindSettings))   // (and [Y], its DLSS panel -- user 2026-11-06)
+        !bindHit(e.key, kBindSettings) &&   // (and [Y], its DLSS panel -- user 2026-11-06)
+        !bindHit(e.key, kBindRecord) && e.key != Input::Key::F9 && !videoEdit_.isOpen() &&
+        !(vrTrees() && (e.key == Input::Key::Comma || e.key == Input::Key::Period)))   // (asseteditor.bat: , and . step the trees)
         return true;
     // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
     // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
@@ -395,6 +407,22 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         setConsoleOpen(true);
         return true;
     }
+    // THE SHOWCASE'S ESC (user 2026-11-06: "remove the esc ui on vr.bat. one esc to get the cursor, and another esc to exit
+    // it"): no cinema to leave, no menu, no pause room -- a panel closes first; then the first press frees the cursor and
+    // the second quits. (The video editor takes its own Esc, above.)
+    if (deckVr() && e.key == Input::Key::Escape && e.type == KeyboardEvent::Type::KeyPressed && !consoleOpen_) {
+        if (vrLPanel_ || gCapPanelOpen) {
+            vrLPanel_ = false;
+            setCapPanelOpen(false);
+        } else if (!vrCursorFree_) {
+            vrCursorFree_ = true;
+        } else {
+            askShutdown(0);
+        }
+        return true;
+    }
+    if (deckVr() && e.key == Input::Key::Escape && !consoleOpen_)
+        return true;   // (its release, too)
     if (e.key == Input::Key::Escape) {
         // THE CINEMA FIRST OF ALL (user 2026-10-12: "the game got stuck in cinema mode"): ESC leaves it, as it
         // leaves every other mode, before it starts on the panels and the pause room
@@ -1054,24 +1082,27 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // mouse"): its OrbitControls -- a left drag turns the camera round the headset (a window's height of drag is a full
     // turn, as three's is) and up and down (from just over the floor to near overhead), the wheel goes in and out over
     // the page's 3 to 11 (kVrZoomMin/Max). The cursor is never captured here (setCapture), so it drags like a page.
-    if (deckVr() && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
+    if (deckVr() && !menuOpen_ && !consoleOpen_ && !pauseOpen_ && !videoEdit_.isOpen()) {   // (the editor's own mouse while it is up)
         if (e.type == MouseEvent::Type::Wheel) {
+            // X + THE WHEEL RUNS THE DAY, as in the game (user 2026-11-06: "let me scroll the lighting with x + scroll
+            // wheel just like in the actual game") -- the same clock_.nudgeSpeed the wood's X + wheel calls
+            if (getInputState().isKeyDown(Input::Key::X)) {
+                // (THE CLOCK STANDS STILL here -- "keep the lighting still on vr.bat", 2026-11-06 -- so X + the wheel
+                //  STEPS the time, half an hour a notch, rather than speeding a clock that does not run)
+                clock_.scrubHours(e.wheelDelta.y > 0.0f ? 0.5f : -0.5f);   // (half an hour a notch: the sun visibly moves -- user: "well now x + scroll doesnt work")
+                return true;
+            }
+            // THE WHEEL ZOOMS (user 2026-11-06: "make the zooming in and out using the scroll wheel on the mouse") --
+            // over the [L] slider's range; no drag (W/S up and over, A/D round it -- tickCinema)
             cinemaZoom(e.wheelDelta.y);
             cineZoom_ = clampf(cineZoom_, kVrZoomMin, kVrZoomMax);
             return true;
         }
-        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonDown)
-            vrDrag_ = true, vrDragX_ = e.screenPos.x, vrDragY_ = e.screenPos.y;
-        else if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonUp)
-            vrDrag_ = false;
-        else if (e.type == MouseEvent::Type::Move && vrDrag_) {
-            const float h = getWindow() ? std::max(1.0f, float(getWindow()->getClientAreaSize().y)) : 720.0f;
-            const float dx = e.screenPos.x - vrDragX_, dy = e.screenPos.y - vrDragY_;
-            vrDragX_ = e.screenPos.x, vrDragY_ = e.screenPos.y;
-            cineAzUser_ -= 6.2831853f * dx / h;
-            cineElevGoal_ = clampf(cineElevGoal_ + 3.14159265f * dy / h, 0.02f, kCineElevMax);
-            cineSteered_ = true;
-        }
+        vrDrag_ = false;   // (no drag: the mouse does not move the camera -- the old orbit drag is in git)
+        // (a click in the scene -- not on a panel: ImGui has those first -- hides the cursor again, and the next Esc frees
+        //  it rather than quitting)
+        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonDown && vrCursorFree_)
+            vrCursorFree_ = false;
         return true;
     }
     // AN `if` WITH NO BODY BINDS TO THE NEXT STATEMENT, and the next

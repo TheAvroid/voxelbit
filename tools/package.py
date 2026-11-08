@@ -87,6 +87,25 @@ ENGINE = os.path.join(ROOT, 'engine')
 RELEASE = os.path.join(ENGINE, 'build', 'bin', 'Release')
 DIST = os.path.join(ROOT, 'dist')
 STAGE = os.path.join(DIST, 'stage')
+# THE CACHES THAT OUTLIVE A PACKAGING RUN (2026-11-07, user: "but if I make a small change? it still takes 30+ minutes?"
+# -> "implement all the bullet points"). NOT under dist/: sweep() deletes dist/ after every publish, and the LZMS map
+# tiles' cache lived there -- so every publish re-packed ~9 GB of map tiles on every core (~10 min). release-update/ is
+# gitignored and never swept. Holds: lzms/ (the shipped map tiles), assets/ (the last assets.vbpak and what it was made
+# of), shaders-verified.txt (renamed shader sets slangc already passed).
+CACHE = os.path.join(ROOT, 'release-update', 'cache')
+
+
+# HARDLINKS, NOT COPIES, INTO THE STAGE -- FOR THE CONTENT ONLY (same 2026-11-07 pass): the map, assets, sounds,
+# which no build writes. NOT app/ (the build output): the autobuild relinks v1.exe in place while a publish runs, and
+# the shaders are rewritten in the stage -- see stage(). pack_assets only deletes the loose .vox (a link's delete
+# leaves the source).
+# A link keeps the source's size and modification time, which is what publish_update.py's file cache keys on.
+def place(src, dst):
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+    return dst
 # -- THE INSTALLER OWNS THE PLAIN NAME NOW (user 2026-09-21) --------------
 #
 # It used to be the self-extractor's, and the two would have fought over it:
@@ -207,7 +226,7 @@ SKIP_DIRS = {'usd', 'reshade-shaders'}
 # reads both kinds (world/tilepack.h). Cached in dist/lzms-cache/<name>, redone only when the source's size or
 # time changes (the ground takes ~10 min on every core).
 LZMS_DEM = {MAP + '.vbtile', MAP + '.vboutcrops'}
-LZMS_CACHE = os.path.join(DIST, 'lzms-cache')
+LZMS_CACHE = os.path.join(CACHE, 'lzms')   # (was dist/lzms-cache -- swept away after every publish; see CACHE)
 
 
 def lzms_twin(src):
@@ -273,6 +292,11 @@ def stage():
             src = os.path.join(dirpath, name)
             dst = os.path.join(app, rel, name) if rel != '.' else os.path.join(app, name)
             os.makedirs(os.path.dirname(dst), exist_ok=True)
+            # COPIES, NEVER LINKS, FOR THE BUILD'S OWN FILES (2026-11-07, the first linked publish): the Stop-hook autobuild
+            # relinked v1.exe at 16:22 while a publish that had linked it at 15:44 was still hashing -- the linker wrote
+            # into the shared file and the staged exe came out neither old nor new (that outbox was thrown away unsent).
+            # app/ is 1.3 GB, seconds to copy; copy2 keeps the times, so the file cache still hits. (Shaders were always
+            # copies: strip_shaders rewrites them in the stage.) Only the content below -- data no build writes -- links.
             shutil.copy2(src, dst)
             copied += os.path.getsize(src)
     print('  app      %s' % human(copied))
@@ -286,16 +310,16 @@ def stage():
             sys.exit('package: missing %s -- the manifest and the tree disagree' % src_rel)
         if os.path.isdir(src):
             # (game/assets/playertd: the body baked from a TEARDOWN character -- proprietary, local only, never shipped)
-            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('playertd'))
+            shutil.copytree(src, dst, ignore=shutil.ignore_patterns('playertd'), copy_function=place)
             for dp, _, fn in os.walk(dst):
                 content += sum(os.path.getsize(os.path.join(dp, f)) for f in fn)
         else:
             os.makedirs(os.path.dirname(dst), exist_ok=True)
             if os.path.basename(src_rel) in LZMS_DEM:
                 src = lzms_twin(src)
-            shutil.copy2(src, dst)
+            place(src, dst)
             content += os.path.getsize(src)
-    print('  content  %s' % human(content))
+    print('  content  %s (hardlinked)' % human(content))
 
     # THE MODELS GO INTO ONE SCRAMBLED ARCHIVE (2026-10-05, "pack the assets").
     # Every .vox the stage carries becomes data/assets.vbpak and the loose copy
@@ -304,9 +328,44 @@ def stage():
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import pack_assets
     t0 = time.time()
-    n, raw, packed = pack_assets.pack(os.path.join(STAGE, 'data'))
-    print('  assets   %d .vox packed, %s -> assets.vbpak %s (%.0f s)' % (n, human(raw), human(packed),
-                                                                       time.time() - t0))
+    data_root = os.path.join(STAGE, 'data')
+    # ...REUSED WHEN NO .vox CHANGED (2026-11-07): the archive is a pure function of the .vox files (names, bytes) and
+    # pack_assets.py, so a fingerprint of their paths, sizes and times (+ the packer's own bytes) names it. Same
+    # fingerprint: the last archive is linked in and the loose copies deleted, exactly as pack() leaves the stage.
+    vox = []
+    for top in pack_assets.TOPS:
+        for dp, _, fn in os.walk(os.path.join(data_root, *top.split('/'))):
+            for f in fn:
+                if f.lower().endswith('.vox'):
+                    full = os.path.join(dp, f)
+                    st = os.stat(full)
+                    vox.append((os.path.relpath(full, data_root).replace(os.sep, '/').lower(), st.st_size,
+                                st.st_mtime_ns, full))
+    vox.sort()
+    fp = hashlib.sha256(open(os.path.abspath(pack_assets.__file__), 'rb').read())
+    for k, s, m, _ in vox:
+        fp.update(('%s|%d|%d\n' % (k, s, m)).encode('utf-8'))
+    fp = fp.hexdigest()[:24]
+    cache_dir = os.path.join(CACHE, 'assets')
+    cached = os.path.join(cache_dir, fp + '.vbpak')
+    out_path = os.path.join(data_root, 'assets.vbpak')
+    if vox and os.path.exists(cached):
+        place(cached, out_path)
+        for *_, full in vox:
+            os.remove(full)
+        n, raw, packed = len(vox), sum(v[1] for v in vox), os.path.getsize(out_path)
+        print('  assets   %d .vox unchanged -- the last assets.vbpak %s reused' % (n, human(packed)))
+    else:
+        n, raw, packed = pack_assets.pack(data_root)
+        print('  assets   %d .vox packed, %s -> assets.vbpak %s (%.0f s)' % (n, human(raw), human(packed),
+                                                                           time.time() - t0))
+        os.makedirs(cache_dir, exist_ok=True)
+        for old in os.listdir(cache_dir):   # keep only the newest
+            try:
+                os.remove(os.path.join(cache_dir, old))
+            except OSError:
+                pass
+        place(out_path, cached)
     return copied + content
 
 
@@ -392,6 +451,33 @@ def rename_shaders(shader_dir):
         plain = os.path.join(tmp, 'plain')
         shutil.copytree(shader_dir, plain)
         mapping = shader_rename.rename_dir(shader_dir, os.path.join(ENGINE, 'src'), [])
+        # THE slangc GATE ONCE PER SHADER SET (2026-11-07 -- it was ~7 of a publish's minutes, compiling every entry and
+        # six Trace define sets twice, for shaders that had not changed). The gate is a pure function of the plain set,
+        # the renamed set, Falcor's shader headers, slangc and this rename tool -- so a fingerprint of all of them that
+        # already passed is a pass. Anything different runs the full gate, as before.
+        fp = hashlib.sha256()
+        for d in (plain, shader_dir):
+            for dp, dn, fn in os.walk(d):
+                dn.sort()
+                for f in sorted(fn):
+                    p = os.path.join(dp, f)
+                    fp.update(os.path.relpath(p, d).replace(os.sep, '/').encode('utf-8') + b'\0')
+                    fp.update(open(p, 'rb').read())
+        for dp, dn, fn in os.walk(falcor):
+            dn.sort()
+            for f in sorted(fn):
+                if f.endswith(('.slang', '.slangh', '.h')):
+                    st = os.stat(os.path.join(dp, f))
+                    fp.update(('%s|%d|%d\n' % (os.path.join(dp, f), st.st_size, st.st_mtime_ns)).encode('utf-8'))
+        for tool in (os.path.abspath(shader_rename.__file__), shader_rename.SLANGC):
+            st = os.stat(tool) if os.path.exists(tool) else None
+            fp.update(('%s|%s\n' % (tool, (st.st_size, st.st_mtime_ns) if st else None)).encode('utf-8'))
+        fp = fp.hexdigest()
+        passed_list = os.path.join(CACHE, 'shaders-verified.txt')
+        passed = set(open(passed_list).read().split()) if os.path.exists(passed_list) else set()
+        if fp in passed:
+            print('  shaders  %d names renamed -- the same shaders passed the slangc gate before' % len(mapping))
+            return
         bad = shader_rename.verify(plain, shader_dir, falcor, os.path.join(tmp, 'out.dxil'))
         if bad is None:
             sys.exit('package: no slangc at %s -- the renamed shaders cannot be checked '
@@ -401,6 +487,9 @@ def rename_shaders(shader_dir):
                 print('  shaders  RENAME BROKE %s %s %s: %s' % (f, e, list(defs), msg))
             sys.exit('package: the shader rename broke %d entry point(s) -- nothing shipped' % len(bad))
         print('  shaders  %d names renamed, every entry point still compiles' % len(mapping))
+        os.makedirs(CACHE, exist_ok=True)
+        with open(passed_list, 'a') as f:
+            f.write(fp + '\n')
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

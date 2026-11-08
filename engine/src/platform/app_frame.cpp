@@ -301,6 +301,7 @@ void perfWatch(float shown, float rendered, float gpuWaitMs, const Info &info) {
 // reload and this frame is dropped -- not the game. See frameBody's note in
 // app_frame.inl and v2::liveGuardedCall.
 void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+    v2::frameBeat();   // (the freeze watch's heartbeat -- crashlog.h)
     struct Call { ForestApp *app; Falcor::RenderContext *ctx; const Falcor::ref<Fbo> *target; } call{this, ctx, &target};
     if (!v2::liveGuardedCall([](void *p) { auto *c = static_cast<Call *>(p); c->app->frameBody(c->ctx, *c->target); }, &call))
         v2::liveFaultCaught("frame");
@@ -599,7 +600,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // inserted one of its own. Everything above that first one is a frame
     // the engine never drew.
     {
-        const int presented = sl_.framesPresented();
+        // (...or AMD's swap chain's own count, when AMD frame generation runs -- render/fsr.h, fsrfg)
+        const int presented = fsrfg::ready() ? fsrfg::presentsSinceLastCall() : sl_.framesPresented();
         if (presented > 1) {
             generatedTotal_ += uint64_t(presented - 1);
             generatedThisSecond_ += presented - 1;
@@ -688,7 +690,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // -- A SAVED SHADER, RECOMPILED IN PLACE (user 2026-10-04: "make it
     // live") -- see liveShadersSync. Falcor's reload (our patch 9) keeps the
     // running shader when the new one fails, and says why.
-    if (v2::liveShadersSync(nowSeconds()) > 0) {
+    // (ONLY UNDER BLINK since 2026-11-06: the recompile runs on the frame and froze the vr showcase long enough to be
+    //  ended as hung -- "exit code 1", twice. vr.bat runs without blink now; run.bat keeps it)
+    if (__blink_rollback != nullptr && v2::liveShadersSync(nowSeconds()) > 0) {
         const auto t0 = std::chrono::steady_clock::now();
         const bool any = getDevice()->getProgramManager()->reloadAllPrograms(false);
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -2917,9 +2921,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // WITHOUT IT the traced size and the produced size are one number, and
     // --scale is the plain fraction it always was.
     bool useDlss = opt_.dlss && dlss_.available();
+    // ...or AMD FSR in its place (render/fsr.h, app_load): the same render size from the same [Y] rung
+    bool useFsr = !useDlss && useFsr_ && fsr_.available();
     const int ow = maxi(16, int(float(fw) * opt_.scale));
     const int oh = maxi(16, int(float(fh) * opt_.scale));
     int rw = ow, rh = oh;
+    if (useFsr) {
+        uint2 rs{0, 0};
+        if (fsr_.optimalRenderSize(uint2(uint32_t(ow), uint32_t(oh)), opt_.dlssQuality, &rs) && rs.x && rs.y) {
+            rw = int(rs.x);
+            rh = int(rs.y);
+        } else {
+            useFsr = false;
+        }
+    }
     if (useDlss) {
         uint2 rs{0, 0};
         if (dlss_.optimalRenderSize(uint2(uint32_t(ow), uint32_t(oh)), opt_.dlssQuality, &rs) &&
@@ -2933,7 +2948,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // Before resize(), because the hint is read when the FEATURE is
     // created and a feature already built ignores it.
     dlss_.preset = opt_.rrPreset;
-    tracer_.setDenoising(useDlss);
+    tracer_.setDenoising(useDlss || useFsr);
     tracer_.resize(rw, rh, ow, oh);
     // -- DYNAMIC RESOLUTION (platform/dynres.h) -----------------------------
     //
@@ -3566,7 +3581,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         sim_.step(ctx, stepDt, pos_.x, pos_.z, &waves_);
     }
 
-    if (useDlss) {
+    if (useDlss || useFsr) {
         // ONE FRAME'S WORTH OF SAMPLES, AND NO FILM. The reconstruction IS
         // the history, so accumulating underneath it would be two temporal
         // filters fighting: the film would hand DLSS an image whose age
@@ -3584,7 +3599,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         {
             FALCOR_PROFILE(ctx, "reconstruct");
-            reconstructed = tracer_.reconstruct(ctx, dlss_);
+            reconstructed = useFsr ? tracer_.reconstruct(ctx, fsr_, wallDt * 1000.0f) : tracer_.reconstruct(ctx, dlss_);
         }
     } else {
         // Constant grain: start from nothing EVERY frame, not just when the
@@ -3782,16 +3797,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // ...NEVER MORE THAN THE CARD CAN (user 2026-10-20: "dont let the player select 4x/6x frame generation if they
         // only have a 4000 series card"): a saved or --fg multiplier past DLSS-G's own maximum comes down to the most
         // the card does -- so the [Y] row, which offers only those, shows what is really running
-        {
-            const int mx = sl_.maxGeneratedFrames();
-            if (mx >= 1 && frameGenExtraFrames(opt_.frameGen) > mx)
-                opt_.frameGen = frameGenForExtraFrames(mx);
-        }
+        // ...BUT THE SETTING ITSELF IS NOT LOWERED (user 2026-11-07: "when I opened up the exe, it had me on 2x frame gen
+        // when it should have been on 3x"): on an RTX 40 the MFG Unlock (ReShade) only lifts DLSS-G's maximum past 1
+        // once it is resident -- "after first Present", ~1.5 min into that run (ReShade.log) -- and this clamp, run on
+        // the first frames, wrote 2x over the 3x default for good. Now only what is ASKED of DLSS-G this frame is
+        // clamped; when the maximum rises, the 3x goes through by itself (slFgAsked_ changes -> re-declared below).
         // (frame generation was switched off under the video editor and [M]'s map for an hour, 2026-10-25, for a blurry
         //  playback -- "the playback is still blurry so frame generation still isnt the problem. you can bring that back")
         // (...and OFF under the web panel, user 2026-10-31: "so much delay in input on the web" -- generation holds every
         //  frame back one to interpolate: lag a page cannot use)
-        const FrameGen fgWant = webOpen_ ? FrameGen::Off : opt_.frameGen;
+        FrameGen fgWant = webOpen_ ? FrameGen::Off : opt_.frameGen;
+        {
+            const int mx = sl_.maxGeneratedFrames();
+            if (mx >= 1 && frameGenExtraFrames(fgWant) > mx) fgWant = frameGenForExtraFrames(mx);
+        }
         if (refocused || slFgDim_.x != renderDim.x || slFgDim_.y != renderDim.y ||
             slFgOut_.x != outDim.x || slFgOut_.y != outDim.y ||
             slFgAsked_ != fgWant) {
@@ -3811,6 +3830,29 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const uint32_t us = opt_.fpsCap > 0 ? uint32_t(1.0e6 / double(opt_.fpsCap)) : 0u;
             sl_.setFrameLimitUs(us);
         }
+        slReset_ = false;
+    } else if (fsrfg::ready()) {
+        // -- AMD FRAME GENERATION instead (render/fsr.h, fsrfg): the same depth, motion, jitter sign and camera ----
+        // DLSS-G is given above; AMD's swap chain generates the in-between frame when this frame is presented.
+        // AMD's generation makes ONE frame between two -- a saved 3x/4x shows (and runs) as 2x, as DLSS-G clamps above
+        if (opt_.frameGen != FrameGen::Off && opt_.frameGen != FrameGen::On2x) opt_.frameGen = FrameGen::On2x;
+        fsrfg::Frame ff;
+        ff.depth = tracer_.guideDepth().get();
+        ff.motion = tracer_.guideMotion().get();
+        ff.renderSize = Falcor::uint2{uint32_t(tracer_.activeWidth()), uint32_t(tracer_.activeHeight())};
+        const Vec2 j = tracer_.lastJitter();
+        ff.jitterX = -j.x;
+        ff.jitterY = -j.y;
+        ff.frameMs = wallDt * 1000.0f;
+        ff.fovY = 2.0f * std::atan(gcam.halfH);
+        ff.reset = slReset_;
+        // (off under the web panel for the same reason DLSS-G is: a held-back frame is lag a page cannot use)
+        ff.enabled = opt_.frameGen != FrameGen::Off && !webOpen_;
+        const float *vecs[4] = {&gcam.pos.x, &gcam.v.x, &gcam.u.x, &gcam.w.x};
+        float *dst[4] = {ff.camPos, ff.camUp, ff.camRight, ff.camFwd};
+        for (int k = 0; k < 4; ++k)
+            for (int a = 0; a < 3; ++a) dst[k][a] = vecs[k][a];
+        fsrfg::frame(ctx, ff);
         slReset_ = false;
     }
 
@@ -4243,7 +4285,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     if (opt_.stats && opt_.frameGen != FrameGen::Off && fpsAccum_ == 0.0) {
         std::printf("  fg       %s -- %.0f rendered/s -> %.0f shown/s; %llu generated total; %s\n",
                     frameGenName(opt_.frameGen), fps_, fps_ + genFps_,
-                    (unsigned long long)generatedTotal_, sl_.frameGenStatus().c_str());
+                    (unsigned long long)generatedTotal_,
+                    fsrfg::ready() ? fsrfg::statusShort().c_str() : sl_.frameGenStatus().c_str());
         std::fflush(stdout);
     }
 
@@ -4418,7 +4461,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 std::snprintf(b, sizeof b, "vram %.2f of %.2f GB%s | window %s%s | fg ", vr ? use : -1.0f,
                               vr ? budget : -1.0f, (vr && use > budget) ? " OVER BUDGET" : "",
                               fg ? "in front" : "NOT in front", iconic ? ", minimised" : "");
-                return std::string(b) + (opt_.frameGen == FrameGen::Off ? std::string("off") : sl_.frameGenStatus());
+                // (...and whether the ESC menu / settings were up -- user 2026-11-07: "when I hit esc ... it lags hard")
+                return std::string(b) + (opt_.frameGen == FrameGen::Off ? std::string("off")
+                                         : fsrfg::ready() ? fsrfg::statusShort() : sl_.frameGenStatus()) +
+                       (pauseOpen_ ? " | ESC MENU OPEN" : "") + (volShown_ ? " (settings up)" : "") +
+                       (craftOpen_ ? " | E MENU OPEN" : "");
             });
         }
         fpsAccum_ = 0.0;
@@ -4429,7 +4476,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // presented framesPresented() times, the number DLSS-G reports, not the one asked for
             std::printf("  %.1f fps (shown %.0f, fg %s)  %dx%d -> %dx%d  %s  %d bounces  %s %.1f m/s"
                         "  cam (%.1f %.1f %.1f)  dynres %dx%d\n",
-                        fps_, fps_ * float(sl_.framesPresented()), sl_.frameGenStatus().c_str(),
+                        fps_, fsrfg::ready() ? fps_ + genFps_ : fps_ * float(sl_.framesPresented()),
+                        fsrfg::ready() ? fsrfg::statusShort().c_str() : sl_.frameGenStatus().c_str(),
                         tracer_.width(), tracer_.height(),
                         tracer_.outWidth(), tracer_.outHeight(),
                         tracer_.denoising() ? dlssQualityName(opt_.dlssQuality) : "accumulate", liveDepth_,

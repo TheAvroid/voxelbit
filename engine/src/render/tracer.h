@@ -50,6 +50,7 @@
 #include "render/ddgi.h"
 #include "render/sharc.h"
 #include "render/dlss.h"
+#include "render/fsr.h"
 #include "render/nrc.h"
 #include "render/restir.h"
 #include "render/skystars.h"
@@ -412,6 +413,11 @@ class Tracer {
     // ...AND THE EAR RINGS' CHASE (Trace.cs.slang ringChase, gClip22..27): per ring its middle (+ the clock), its x axis
     // (+ its material), its y axis -- the headset's authored frame
     float ring[6][4] = {};
+    // ...AND ITS TURN (gClip28: the headset spins on its podium -- its yaw's cos, sin; 1, 0 unturned, as everywhere else)
+    float headCos = 1.0f, headSin = 0.0f;
+    // ...AND THE COVE'S FLOOR, which fades into its sky at its edge (gClip28.z: the floor's material byte; 0 off)
+    float floorMtl = 0.0f;
+    float coveR = 0.0f;   // (gClip28.w: the cove's floor radius, m -- its sky and floor fade scale with it; 0 = 22)
     Vec3 panelOrigin{0.0f, 0.0f, 0.0f};
     float panelUnit = 0.0f;
     float panelMtl = 0.0f, panelFrame = 0.0f, panelCols = 1.0f, panelGain = 1.0f;
@@ -665,6 +671,9 @@ class Tracer {
     // at output resolution out.
     // -----------------------------------------------------------------------
     bool reconstruct(Falcor::RenderContext *ctx, Dlss &dlss);
+    // ...or AMD FSR in its place on a card without Ray Reconstruction (render/fsr.h): the same colour, depth and motion
+    // into the same output, but an upscaler, not a denoiser -- frameMs is FSR's frame time (ms)
+    bool reconstruct(Falcor::RenderContext *ctx, Fsr &fsr, float frameMs);
 
     // -----------------------------------------------------------------------
     // PHASE B -- divide the texture out.
@@ -928,6 +937,11 @@ class Tracer {
     Falcor::ref<Falcor::Device> device_;
     World *world_ = nullptr;
     Falcor::ref<ComputePass> trace_, tonemap_, demodulate_, remodulate_;
+    // THE GRAIN TAKEN OUT BEFORE AMD FSR (shaders/FsrPrefilter.cs.slang) -- made the first time the FSR route runs,
+    // with its two ping-pong surfaces at render size; never on the DLSS route
+    Falcor::ref<ComputePass> fsrPrefilter_;
+    Falcor::ref<Texture> fsrPingA_, fsrPingB_;
+    void prefilterForFsr(Falcor::RenderContext *ctx);
     Falcor::ref<Texture> blueNoiseTex_;
     Post post_;
     Falcor::ref<Texture> accum_, color_, display_, dlssOut_;

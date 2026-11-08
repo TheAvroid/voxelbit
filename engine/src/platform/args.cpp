@@ -582,6 +582,15 @@ const Flag kFlags[] = {
     {{"--demodulate"}, V2_FLAG { o->demodulate = true; return Took; }},
     {{"--check-demod"}, V2_FLAG { o->checkDemod = true; o->outGiven = true; return Took; }},
     {{"--no-dlss"}, V2_FLAG { o->dlss = false; return Took; }},
+    {{"--fsr"}, V2_FLAG { o->fsr = 1; return Took; }},
+    {{"--no-fsr"}, V2_FLAG { o->fsr = 0; return Took; }},
+    {{"--fsr-fg"}, V2_FLAG { o->fsrFg = 1; return Took; }},
+    {{"--no-fsr-fg"}, V2_FLAG { o->fsrFg = 0; return Took; }},
+    {{"--gpu"}, V2_FLAG {
+        if (i + 1 >= argc) { std::fprintf(stderr, "v2: --gpu needs amd, nvidia, intel or an index\n"); return Stop; }
+        o->gpuPick = argv[++i];
+        return Took;
+    }},
     {{"--rr-preset"}, V2_FLAG { argInt(argc, argv, i, &o->rrPreset); return Took; }},
     {{"--dlss"}, V2_FLAG {
         if (i + 1 >= argc) { std::fprintf(stderr, "v2: --dlss needs a mode\n"); return Stop; }
@@ -698,6 +707,15 @@ const Flag kFlags[] = {
     // mesh in the engine -- and cinema mode following it, as --stage opens the deck
     {{"--deck-vr"}, V2_FLAG {
         o->deckVr = true;
+        o->stageAtStart = true;
+        return Took;
+    }},
+    // --deck-vr-trees: the showcase's room -- its cove, sky, sunlight, camera and keys -- with the ASSET EDITOR'S TREES in
+    // it and nothing of the headset's (asseteditor.bat, user 2026-11-06: "load the trees in this but use the vr headsets
+    // envionment instead of its own ... remove the vr headset and everything in it")
+    {{"--deck-vr-trees"}, V2_FLAG {
+        o->deckVr = true;
+        o->deckVrTrees = true;
         o->stageAtStart = true;
         return Took;
     }},
@@ -1182,7 +1200,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         if (a == "--warm-shaders") warm = true;
         if (a == "--background" || a == "--out" || a == "--render") automated = true;
         // (THE VR SHOWCASE neither: its --fov 30 was saved over the player's own on the way out -- 2026-11-06)
-        if (a == "--deck-vr") automated = true;
+        if (a == "--deck-vr" || a == "--deck-vr-trees") automated = true;
     }
     // (V2_LOAD_SETTINGS=1: a headless BENCH run takes the player's own settings -- world layers, wind, life, DLSS mode --
     //  so it measures the game as it is played; 2026-10-14 optimisation pass)

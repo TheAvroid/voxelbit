@@ -973,16 +973,39 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         opt_.dlssQuality = DlssQuality::Performance;
         std::printf("  dlss     RTX %d-series: performance by default\n", rtxGen);
     }
+    // AMD FSR IN ITS PLACE (render/fsr.h -- the RX 7600 version, user 2026-11-07, and the one game for both cards):
+    // --fsr asks for it even on an RTX; otherwise it is what a card without Ray Reconstruction gets (below).
+    const bool wantedReconstruction = opt_.dlss && !opt_.outGiven;
+    if (opt_.fsr == 1) opt_.dlss = false;
     if (opt_.dlss && !opt_.outGiven) {
         if (dlss_.init(getDevice(), Falcor::getRuntimeDirectory())) {
             std::printf("  dlss     ray reconstruction ready, %s\n",
                         dlssQualityName(opt_.dlssQuality));
         } else {
             std::printf("  dlss     unavailable: %s\n"
-                        "           falling back to accumulation\n",
-                        dlss_.status().c_str());
+                        "           falling back to %s\n",
+                        dlss_.status().c_str(), opt_.fsr == 0 ? "accumulation" : "AMD FSR");
             opt_.dlss = false;
         }
+        std::fflush(stdout);
+    }
+    if (wantedReconstruction && !opt_.dlss && opt_.fsr != 0) {
+        useFsr_ = fsr_.init(getDevice(), Falcor::getRuntimeDirectory());
+        if (useFsr_)
+            std::printf("  fsr      %s, %s (an upscaler, not a denoiser)\n", fsr_.status().c_str(),
+                        dlssQualityName(opt_.dlssQuality));
+        else
+            std::printf("  fsr      unavailable: %s\n           falling back to accumulation\n", fsr_.status().c_str());
+        std::fflush(stdout);
+    }
+    // AMD FRAME GENERATION, when main() got AMD's swap chain made (fsrfg -- render/fsr.h)
+    if (fsrfg::swapchainReady()) {
+        const Falcor::uint2 win{getWindow() ? getWindow()->getClientAreaSize().x : 1920u,
+                                getWindow() ? getWindow()->getClientAreaSize().y : 1080u};
+        if (fsrfg::init(getDevice(), win))
+            std::printf("  fsr fg   %s (2x while [Y]'s frame generation is on)\n", fsrfg::status().c_str());
+        else
+            std::printf("  fsr fg   unavailable: %s\n", fsrfg::status().c_str());
         std::fflush(stdout);
     }
 

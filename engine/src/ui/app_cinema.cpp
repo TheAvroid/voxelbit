@@ -282,15 +282,20 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
                 cineAzUser_ += steer * kCineSteerRad * dt;
                 cineSteered_ = true;
             }
-            if (lift != 0.0f)
+            // THE VR SHOWCASE: W and S go UP AND OVER it and back down (user 2026-11-06: "make the w and [s] keys move
+            // around the headset on the y axis. instead, make the zooming in and out using the scroll wheel") -- eye
+            // level to kVrElevMax; A and D round it, as everywhere; the wheel the zoom (app_input.cpp)
+            if (lift != 0.0f && deckVr())
+                cineElevGoal_ = clampf(cineElevGoal_ + lift * kCineLiftRad * dt, kVrElevMin, kVrElevMax);
+            else if (lift != 0.0f)
                 cineElevGoal_ =
                     clampf(cineElevGoal_ + lift * kCineLiftRad * dt, kCineElevMin, kCineElevMax);
             cineAzGoal_ = cineAzAuto_ + cineAzUser_;
             // A key held is answered at once; the automatic framing keeps its
             // long, lazy swing.
             cineAz_ = cineDampAngle(cineAz_, cineAzGoal_, &cineAzVel_,
-                                    steer != 0.0f ? 0.25f : vrDrag_ ? 0.12f : kCineAzSmooth, dt);   // (vr.bat's drag: at once too)
-            cineElev_ = cineDamp(cineElev_, cineElevGoal_, &cineElevVel_, 0.25f, dt);
+                                    deckVr() ? 0.07f : steer != 0.0f ? 0.25f : kCineAzSmooth, dt);   // (vr.bat: with the mouse, no drift)
+            cineElev_ = cineDamp(cineElev_, cineElevGoal_, &cineElevVel_, deckVr() ? 0.07f : 0.25f, dt);
             // A LITTLE AHEAD OF IT when it moves -- a subject framed dead
             // centre while it runs reads as the camera being dragged.
             const Vec3 look = cineAnchor_ + Vec3(0.0f, cineLookUp_, 0.0f) +
@@ -316,7 +321,9 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
                 return false;
             };
             float need = 0.0f;
-            while (need < 0.96f && groundBlocks(cineElev_ + need)) need += 0.08f;
+            // (not in the vr showcase: its floor is the cove's, not the world's ground -- a lift there tipped the view
+            //  up over the headset on its own)
+            while (!deckVr() && need < 0.96f && groundBlocks(cineElev_ + need)) need += 0.08f;
             cineLift_ = cineDamp(cineLift_, need, &cineLiftVel_, need > cineLift_ ? 0.2f : 1.2f, dt);
             const Vec3 dir = dirOf(minf(cineElev_ + cineLift_, 1.5f));
             const Vec3 want = look + dir * dist;

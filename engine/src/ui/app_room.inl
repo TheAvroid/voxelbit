@@ -180,6 +180,7 @@
     //    (vrBase_) for its material table, in the deck's slot (kBunnySlot0) vr::kFloatM over the deck with a slow bob,
     //    and cinema mode following it once it has been drawn a moment. Built after onLoad, as the 1 cm trees are.
     bool deckVr() const { return opt_.deckVr; }
+    bool vrTrees() const { return opt_.deckVrTrees; }   // (asseteditor.bat: the deck's trees in the showcase's room)
     int vrBase_ = -1, vrModel_ = -1, vrSx_ = 0, vrSy_ = 0, vrSz_ = 0, vrFrames_ = 0;
     bool vrTried_ = false, vrCineDone_ = false;
     void buildDeckVr();
@@ -195,6 +196,8 @@
         float tx = 0, ty = 0, tz = 0;
         bool backdrop = false, shadowOnly = false;
         float bobAmp = 0.0f, bobPhase = 0.0f;   // a floating piece's rise and fall (m) and where in it it starts -- the Corne
+        float sway = 0.0f;                       // its lean in the wind a metre up (the foliage -- publishDeckVr)
+        float swayY0 = 0.0f;                     // ...about this height (m, local): a lawn tile leans from its hill, not the floor
     };
     std::vector<VrPiece> vrPieces_;   // the plinth, the lamp, the trees, shrubs and boulders -- placed once
     struct VrPerch { Vec3 p; int tree = -1; };
@@ -214,10 +217,13 @@
     // a left drag orbits the cinema camera round the headset, the wheel is in and out -- mouseBody; the cursor stays free
     Vec3 vrHeadT_{0.0f, 0.0f, 0.0f};        // the headset's instance translation this frame (publishDeckVr)
     Vec3 vrCamAnchor_{0.0f, 0.0f, 0.0f};    // ...and its RESTING middle, which the cinema camera frames (no bob in it)
+    unsigned vrLiveSeen_ = 0;                // vr.bat under blink: the showcase reloads seen (gLiveVrReloads)
     Vec3 vrRingC_[2], vrRingEx_[2], vrRingEy_[2];   // the ear rings, in the headset's authored frame (the chase)
     uint8_t vrRingMtl_[2] = {0, 0};
     struct VrDeerFrame { int model = -1, sx = 0, sy = 0, sz = 0; };
     VrDeerFrame vrDeer_[16];                 // the buck's walk (buildDeckVr / publishDeckVr)
+    VrDeerFrame vrBear_[24], vrCub_[24];     // ...and the sow's and her cubs' (life/bear, life/bear_cub walk)
+    VrDeerFrame vrDoe_[16];                  // ...and the doe's, with the buck (life/deer_doe walk)
     std::vector<Vec3> vrRingPts_[2];         // the ear rings' lights, in its box (vr::Built::ringPts)
     Vec3 vrHeadOrigin_{0.0f, 0.0f, 0.0f};   // where the headset's authored origin sits in its box (the panel's frame)
     uint8_t vrGlassMtl_ = 0;                 // the glass's material byte (the panel lights it)
@@ -225,7 +231,22 @@
     bool vrDrag_ = false;
     float vrDragX_ = 0.0f, vrDragY_ = 0.0f;
     // the wheel's reach, against the 16 m home: in to 8 m, out to 26 m -- inside the cove (30 m to its wall)
-    static constexpr float kVrZoomMin = 8.0f / 16.0f, kVrZoomMax = 26.0f / 16.0f;
+    // (...OUT TO 32 m since 2026-11-06 -- user: "let me zoom out with a slider in the l menu"; it opens at kVrZoomOut, 26)
+    static constexpr float kVrZoomMin = 8.0f / 16.0f, kVrZoomMax = 32.0f / 16.0f, kVrZoomOut = 2.0f;   // (vr.bat opens at 2.000 -- user 2026-11-07; was 1.667)
+    static constexpr float kVrElevMin = 0.02f, kVrElevMax = 1.2f;   // W/S's reach: eye level to ~69 deg over (was the drag's 0.75)
+    // [L]: THE SHOWCASE'S SETTINGS (user 2026-11-06: "let me press l for these settings") -- drawVrLPanel
+    bool vrLPanel_ = false, vrSpinOn_ = true;
+    // ESC IN THE SHOWCASE (user 2026-11-06: "remove the esc ui on vr.bat. one esc to get the cursor, and another esc to
+    // exit it"): the cursor is hidden while you watch; Esc frees it (vrCursorFree_), Esc again quits; a click in the
+    // scene hides it again. vrCursorShown_ is what ShowCursor was last told -- vrCursorApply, app_capture.cpp
+    bool vrCursorFree_ = false, vrCursorShown_ = true;
+    // [L]'s BRIGHTNESS (user 2026-11-06: "give me a slider on the l key for brightness"): the showcase's exposure in the
+    // sun -- publishDeckVr sets opt_.r.exposure from it every frame; starts at kVrSunExposure's 0.4
+    float vrExposure_ = 0.131f;   // (the default 0.131 -- user 2026-11-06: "make 0.131 the default brightness"; was 0.4)
+    void vrCursorApply();
+    float vrSpinA_ = 0.0f;      // the headset's turn so far (rad)
+    double vrSpinMs_ = -1.0;    // ...as of this sim time
+    void drawVrLPanel(Gui *pGui, float fbW, float fbH);   // (app_gui.cpp)
     float vrRand() { vrRng_ = vrRng_ * 1664525u + 1013904223u; return float(vrRng_ >> 8) / 16777216.0f; }
     int vrPickPerch(const VrBird &b);
     void tickVrBirds(float dt);

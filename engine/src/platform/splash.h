@@ -1280,7 +1280,10 @@ class Splash {
         // WINDOWED IS NOT -- once the game's window is up it keeps itself directly
         // above that one in the z-order, and below everything else on the
         // desktop. (NOT by ownership -- see the note in the loop.)
-        const DWORD ex = (windowed_ ? 0 : WS_EX_TOPMOST) | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        // A TASKBAR BUTTON FROM THE START (user 2026-11-06: "the loading screen for the .bat files dont have a window in
+        // the taskbar when they should"): an APP window, not a tool window -- a tool window never has a button, and this
+        // one only took one when minimised from its own top bar. Still NOACTIVATE: it does not take the focus.
+        const DWORD ex = (windowed_ ? 0 : WS_EX_TOPMOST) | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
         HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP, X, Y, sc.W, sc.H, nullptr,
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
@@ -1297,6 +1300,17 @@ class Splash {
             capIcon_ = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
                                                      int(std::lround(16.0f * capS_)), int(std::lround(16.0f * capS_)), 0));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        }
+        // ...and the button wears the game's name and icon (the exe's resource 1, game/logo.ico)
+        {
+            SetWindowTextW(hwnd, capText_.c_str());
+            const HICON big = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                            GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), 0));
+            const HICON smallIco = capIcon_ ? capIcon_
+                                            : static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
+                                                                            GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), 0));
+            if (big) SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(big));
+            if (smallIco) SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(smallIco));
         }
         // THE HANDOVER ON THE FRAME (user 2026-10-26: "the spinning apple on the loading screen glitched out in the
         // beggining of the load"): the pre-launch screen goes the moment this window is VISIBLE (otherSplashUp), and this

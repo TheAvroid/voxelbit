@@ -324,6 +324,14 @@ struct Options {
     // --no-dlss turns it off and hands the frame back to the accumulator, which
     // is also what happens automatically if the driver or GPU cannot do it.
     bool dlss = true;
+    // AMD FSR (render/fsr.h) in Ray Reconstruction's place: -1 = when Ray Reconstruction is not there (an AMD or Intel
+    // card -- the one game for both, user 2026-11-07), 1 = --fsr (instead of DLSS even on an RTX), 0 = --no-fsr
+    int fsr = -1;
+    // AMD FRAME GENERATION (render/fsr.h, fsrfg): -1 = on a card that is not an NVIDIA one (with FSR), 1 = --fsr-fg
+    // (even on an RTX, without Streamline), 0 = --no-fsr-fg. Runs while [Y]'s frame generation is not Off.
+    int fsrFg = -1;
+    // WHICH GPU (--gpu amd|nvidia|intel|<index>): empty = the NVIDIA one if there is one (main.cpp), as always
+    std::string gpuPick;
     // BALANCED, and it is no longer selectable in the menu -- so this is not a
     // starting point, it is the mode. Quality upscales from more pixels than a
     // canopy needs at this frame rate; Balanced is where the samples the saving
@@ -1231,6 +1239,9 @@ struct Options {
     std::string deck1cm;
     // ...with the VR HEADSET on it instead, floating, filmed in cinema mode (--deck-vr, vr.bat; ui/vrheadset.h)
     bool deckVr = false;
+    // ...or the ASSET EDITOR'S TREES in that showcase's room instead (--deck-vr-trees, asseteditor.bat): no headset, no
+    // podium, no bushes, no buck -- the deck's tree on the cove's floor, , and . to step (deckVr is set with it)
+    bool deckVrTrees = false;
     // ...and straight into the building level, which is what O does. Same
     // reason --stage exists: a shot of the level has to be a shot of the place
     // the key opens, not of a second arrangement that can drift from it -- and

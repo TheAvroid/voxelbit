@@ -157,6 +157,20 @@ void ForestApp::updateMenuCursor() {
     }
 }
 
+// THE SHOWCASE'S CURSOR (vr.bat -- see vrCursorFree_): hidden over the window while you watch, shown when Esc freed it or
+// anything that wants a pointer is up ([L], [Y], the video editor, the console, a menu). Only on a change, so Windows'
+// show count never drifts; a background (test) run never hides it.
+void ForestApp::vrCursorApply() {
+    const bool show = opt_.background || vrCursorFree_ || vrLPanel_ || gCapPanelOpen || videoEdit_.isOpen() || menuOpen_ ||
+                      consoleOpen_;
+    if (show == vrCursorShown_) return;
+    vrCursorShown_ = show;
+    if (show)
+        while (::ShowCursor(TRUE) < 0) {}
+    else
+        while (::ShowCursor(FALSE) >= 0) {}
+}
+
 void ForestApp::setCapture(bool on) {
     // BACK IN THE WORLD IS BACK AT THE BOTTOM OF THE LADDER. Without
     // this, clicking in after two presses would leave the NEXT ESC on

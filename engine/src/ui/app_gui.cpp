@@ -181,8 +181,48 @@ void ForestApp::onGuiRender(Gui *pGui) {
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
         if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
             // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
-            drawFpsReadout(12.0f, fbH, true, false);
+            const float recY = drawFpsReadout(12.0f, fbH, true, false);
+            // (the "bitlense" / "concept" title OFF again -- user 2026-11-06: "remove the text"; drawVrTitle kept, uncalled)
+            // REC, as the game's badge says it (user 2026-11-06: "let me record the screen with enter"): a pulsing red
+            // REC and the take's length under the frame rate, then "saving" while it is written -- on the foreground
+            // list, drawn after the recorder took its frame, so the video never shows it
+            if (recorder_.recording() || recorder_.busy()) {
+                ImDrawList *dl = ImGui::GetForegroundDrawList();
+                if (px3_) ImGui::PushFont(px3_);
+                const float pulse = 0.55f + 0.45f * std::sin(float(ImGui::GetTime()) * 4.0f);
+                const std::string word = recorder_.recording() ? "REC  " + clockLabel(recorder_.elapsed()) : std::string("saving...");
+                const ImVec2 at(12.0f, recY + 4.0f);
+                dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 150), word.c_str());
+                dl->AddText(at, recorder_.recording() ? ImColor(1.0f, 0.30f, 0.30f, pulse) : ImColor(0.85f, 0.85f, 0.88f, 0.9f),
+                            word.c_str());
+                if (px3_) ImGui::PopFont();
+            }
+            // ASSETEDITOR.BAT'S TREE, named (--deck-vr-trees): which of the deck's trees, its name and height, and the keys --
+            // top right, the asset editor's panel's words, on the foreground list
+            if (vrTrees() && !vrLPanel_) {
+                ImDrawList *dl = ImGui::GetForegroundDrawList();
+                if (px3_) ImGui::PushFont(px3_);
+                char l1[96], l2[128];
+                if (deckTrees_.empty()) {
+                    std::snprintf(l1, sizeof l1, "ASSET EDITOR");
+                    std::snprintf(l2, sizeof l2, "the trees are still loading");
+                } else {
+                    const TreeStream::DeckTree &t = deckTrees_[size_t(deckTree_)];
+                    std::snprintf(l1, sizeof l1, "tree %d / %d   ,  .", deckTree_ + 1, int(deckTrees_.size()));
+                    std::snprintf(l2, sizeof l2, "%s   %.1f m", t.name, double(t.hM));
+                }
+                const float lh = ImGui::GetFontSize() * 1.35f;
+                for (int k = 0; k < 2; ++k) {
+                    const char *s = k == 0 ? l1 : l2;
+                    const ImVec2 sz = ImGui::CalcTextSize(s);
+                    const ImVec2 at(fbW - sz.x - 16.0f, 14.0f + lh * float(k));
+                    dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 150), s);
+                    dl->AddText(at, IM_COL32(240, 242, 246, 255), s);
+                }
+                if (px3_) ImGui::PopFont();
+            }
             if (gCapPanelOpen) drawYPanel(pGui, fbW, fbH);
+            if (vrLPanel_) drawVrLPanel(pGui, fbW, fbH);   // ([L] -- see drawVrLPanel)
             return;
         }
         drawCinemaLabel(pGui, fbW, fbH);
@@ -2754,7 +2794,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         // is the one way to set it now. The DLSS mode stays.
         dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
         frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
-                    sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);
+                    fsrfg::ready() ? 1 : sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);   // AMD's: 2x
         // ...AND THE EXACT TIME OF DAY (user 2026-10-20: "let me see the exact time on the y settings"): the day clock,
         // to the second, live -- X + scroll runs it fast or back, a pause holds it. A developer's (the players' [Y] is the
         // DLSS rows only -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling")
@@ -2765,6 +2805,27 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             cw.separator();
             cw.text(tb);
         }
+}
+
+// [L]: THE VR SHOWCASE'S SETTINGS (user 2026-11-06: "let me press l for these settings. one option to stop and start the
+// headset rotation" ... "let me zoom out with a slider in the l menu"): the turn on its podium on or off, and the camera's
+// distance -- the wheel's own zoom, kVrZoomMin to kVrZoomMax. In the top-right corner, out of the [Y] panel's way.
+void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
+    const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
+    styleV2 style(pGui, px3_, 1.0f, fbH);
+    ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
+    Gui::Window lw(pGui, "showcase##vrL", {0, 0}, {0, 0}, kBare);
+    px3Font face(px3_);
+    ImGui::SetWindowFontScale(style.scale);
+    static int lFrames = 0;
+    if (lFrames < 3) {
+        ++lFrames;
+        const ImVec2 sz = ImGui::GetWindowSize();
+        ImGui::SetWindowPos(ImVec2(floorf(fbW - sz.x - 16.0f), 16.0f));
+    }
+    lw.checkbox("headset turns", vrSpinOn_);
+    lw.slider("zoom out", cineZoom_, kVrZoomMin, kVrZoomMax);
+    lw.slider("brightness", vrExposure_, 0.1f, 1.5f);   // (the exposure in the sun -- vrExposure_; 0.4 to start)
 }
 
 // THE FRAME RATE (and the extra info) in the top-left corner, as guiBody draws it -- and the vr showcase (user

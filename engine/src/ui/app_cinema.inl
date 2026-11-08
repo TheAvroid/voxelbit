@@ -88,7 +88,7 @@ float cineAzAuto_ = 0.0f;   // the automatic part: behind the heading, or the id
 uint32_t cineTestKeys_ = 0; // V2_CINEMA_TEST's held keys: 1 A, 2 D, 4 W, 8 S
 bool cineKey(Input::Key k, uint32_t bit) {   // not const: getInputState() is not
     return (cineTestKeys_ & bit) != 0 ||
-           (!consoleOpen_ && !menuOpen_ && !opt_.deckVr && getInputState().isKeyDown(k));   // (vr.bat's showcase: no steering)
+           (!consoleOpen_ && !menuOpen_ && getInputState().isKeyDown(k));   // (vr.bat's showcase too since 2026-11-06: WASD is its way round)
 }
 void cinemaZoom(float wheel) {
     if (wheel == 0.0f) return;

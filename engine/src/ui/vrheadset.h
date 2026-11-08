@@ -40,7 +40,7 @@ namespace v2::vr {
 //  ring's red and kLime the right's; and the studio round it, buildStudio: kSoft its soft boxes, kDome the room, kFloor
 //  and kSoil the page's floor and the soil disc under the trees)
 enum Surface : int { kWhite = 1, kBlack, kRubber, kTitan, kLens, kLed, kLamp, kLime, kSoft, kDome, kFloor, kSoil, kCapRed, kCapLime,
-                     kSurfaceCount = kCapLime };   // (kCapRed, kCapLime: the Corne's keycaps -- buildKeyboard)
+                     kSky1, kSky2, kSky3, kStrap, kSurfaceCount = kStrap };   // (kStrap: the back strap -- its weave, 11-06)   // (kCapRed, kCapLime: the Corne's keycaps; kSky*: buildCove)
 // their authored colours -- odd values on purpose, so an exact match in the shared palette is only ever ours
 inline const std::array<std::array<uint8_t, 4>, kSurfaceCount> kSurfaceRgb = {{
     {236, 237, 234, 255},   // gloss white plastic (the page's shell, 0xf0f0ec)
@@ -52,15 +52,25 @@ inline const std::array<std::array<uint8_t, 4>, kSurfaceCount> kSurfaceRgb = {{
     {255, 243, 227, 255},   // the lamp's warm white
     {140, 254, 27, 255},    // the right ear ring, lime (the page's 0x8cff1a)
     {250, 248, 243, 255},   // the studio's soft boxes
-    {236, 236, 233, 255},   // the studio's seamless room -- WHITE for the red / lime lights (2026-11-06)
+    // (an off-white, not a white -- 2026-11-06, the sunlit room: "theres way too much exposer". Sun let into a closed room
+    //  of a 0.85 white comes back ~1 / (1 - 0.85) = 6.7 times over and washes every colour out; at ~0.6 it is 2.5)
+    {178, 194, 214, 255},   // the floor: THE SKY'S PALE BLUE-GREY (user 2026-11-06: "maybe make the floor match the color of the sky more" -- was off-white 206,206,201; it fades into the horizon at its edge, Trace.cs.slang floorFade)
     {18, 19, 22, 255},      // the floor (the page's 0x121316)
     {240, 238, 234, 255},   // the podiums -- WHITE (2026-11-06: "make the scene white instead of tan"; was pale wood)
     {216, 38, 42, 255},     // the Corne's left keycaps (the mockup's #d8262a)
     {143, 224, 26, 255},    // ...and its right (#8fe01a)
+    // THE SKY (user 2026-11-06: "make the sky blue"): the cove's walls and dome in three bands -- pale at the horizon,
+    // a clear blue above it, deeper overhead
+    {17, 23, 31, 255},      // kSky1: the sky's surface -- DARK, so the sun hardly adds to it; its colour is its glow
+    {146, 188, 231, 255},   // (kSky2, kSky3: the bands of before, unused)
+    {105, 158, 224, 255},
+    {234, 235, 231, 255},   // kStrap: the back strap's white (its own entry, so the shader weaves it and not the shell)
 }};
 // ...and how each one reflects (roughness, F0)
-inline const float kSurfaceRough[kSurfaceCount] = {0.2f, 0.035f, 0.92f, 0.3f, 0.02f, 0.3f, 0.5f, 0.3f, 0.9f, 0.9f, 0.85f, 0.55f, 0.45f, 0.45f};
-inline const float kSurfaceSpec[kSurfaceCount] = {0.05f, 0.06f, 0.02f, 0.05f, 0.08f, 0.04f, 0.02f, 0.04f, 0.02f, 0.02f, 0.03f, 0.02f, 0.04f, 0.04f};
+inline const float kSurfaceRough[kSurfaceCount] = {0.2f, 0.035f, 0.92f, 0.3f, 0.02f, 0.3f, 0.5f, 0.3f, 0.9f, 0.9f, 0.85f, 0.55f, 0.45f, 0.45f,
+                                                   1.0f, 0.95f, 0.95f, 0.7f};
+inline const float kSurfaceSpec[kSurfaceCount] = {0.05f, 0.06f, 0.02f, 0.05f, 0.08f, 0.04f, 0.02f, 0.04f, 0.02f, 0.02f, 0.03f, 0.02f, 0.04f, 0.04f,
+                                                  0.01f, 0.02f, 0.02f, 0.02f};
 
 constexpr uint8_t kSmoothStrand = 31;   // must match TraceRadiance.slang
 constexpr int kWordsPerTri = 8;         // the packed word + 7 of normals (see the note above)
@@ -89,7 +99,12 @@ struct Part {
     int surface = kWhite;
 };
 
-constexpr float kRBend = 1.2f, kNoseH = 0.0f, kNoseW = 0.15f, kWarp = 0.25f, kRake = 0.05f;   // (no nose notch -- the page's, 11-05)
+// (THE NOSE NOTCH BACK, in every part the visor body shapes -- user 2026-11-06: "make the front glass match the nose indent
+//  of the eye cushion": the shell, the front glass and the face panel lifted alike at the bottom middle, 0.11 up, ~0.10
+//  either side; was 0, the page's, 11-05)
+// (...SMOOTHER, user the same day: "make the curve around the nose smoother on the cushion and on the green/red fabric": the
+//  bell 0.10 -> 0.15 wide -- gentler sides, a rounder top, the same 0.11 lift)
+constexpr float kRBend = 1.2f, kNoseH = 0.11f, kNoseW = 0.15f, kWarp = 0.25f, kRake = 0.05f;
 inline Vec3 bendP(Vec3 v, float R) {
     const float th = v.x / R, r = R + v.z;
     return Vec3(r * std::sin(th), v.y, r * std::cos(th) - R);
@@ -97,8 +112,13 @@ inline Vec3 bendP(Vec3 v, float R) {
 // the visor body: a nose notch under its middle, a rake (top forward), a vertical curve and the wrap round the face
 inline std::function<Vec3(Vec3)> body(float bRef) {
     return [bRef](Vec3 v) {
+        // (THE NOSE LIFT FULL ACROSS THE BOTTOM BAND -- user 2026-11-06: "the nose cushion should be the same width all the
+        //  rest of the cushion": the lift went as (y / b)^2, so the cushion's outer edge rose twice its inner edge's and the
+        //  band thickened round the nose. Now it is whole below 0.6 b and fades out by 0.25 b up: the cushion's two edges,
+        //  the shell's rim and the pane's foot all rise alike, so every band keeps its width round the arch)
         if (v.y < 0.0f) {
-            const float w = std::pow(std::min(1.0f, -v.y / bRef), 2.0f);
+            float w = std::clamp((-v.y - 0.25f * bRef) / (0.35f * bRef), 0.0f, 1.0f);
+            w = w * w * (3.0f - 2.0f * w);
             v.y += kNoseH * w * std::exp(-(v.x * v.x) / (kNoseW * kNoseW));
         }
         v.z += kRake * (v.y / 0.33f);
@@ -153,6 +173,54 @@ inline Part pillow(float a, float b, float n, float zf, float zb, float e, int s
         const uint32_t t0 = j, t1 = j + 1, b0 = (NN - j) % NN, b1 = NN - j - 1;
         pt.idx.insert(pt.idx.end(), {b0, t0, t1, b0, t1, b1});
         pt.idx.insert(pt.idx.end(), {last + b0, last + t1, last + t0, last + b0, last + b1, last + t1});
+    }
+    return pt;
+}
+
+// A RING CUSHION (user 2026-11-06: "create hole cut outs in the cushions. cut outs for the ears and eyes"): pillow()'s
+// superellipse slab, a, b its outer half-sizes and n its squareness, with a hole through it -- its wall w wide (inset w
+// from the outline all round), zf to zb deep, every edge, outer and inner, rounded by e (<= w / 2 and the depth's half).
+// The section is a closed loop, walked as pillow()'s is -- the front from the hole out, down the outside, the back in,
+// up the inside -- so the faces turn out the way the slab's do.
+inline Part ringPillow(float a, float b, float n, float w, float zf, float zb, float e, int surface,
+                       const std::function<Vec3(Vec3)> &deform, int N = 160, int E = 8, int K = 6) {
+    Part pt;
+    pt.surface = surface;
+    std::vector<std::pair<float, float>> prof;   // (d: in from the outline; z)
+    auto arc = [&](float cd, float cz, float a0, float a1) {   // a quarter round, centre (cd, cz), from a0 to a1 (rad)
+        for (int i = 0; i <= E; ++i) {
+            const float al = a0 + (a1 - a0) * float(i) / float(E);
+            prof.push_back({cd + e * std::cos(al), cz + e * std::sin(al)});
+        }
+    };
+    auto line = [&](float d0, float z0, float d1, float z1) {   // the straight between two arcs (its ends theirs)
+        for (int k = 1; k < K; ++k) {
+            const float t = float(k) / float(K);
+            prof.push_back({d0 + (d1 - d0) * t, z0 + (z1 - z0) * t});
+        }
+    };
+    const float pi = 3.14159265f, hp = 1.5707963f;
+    // the front, from the hole's edge out to the outline
+    line(w - e, zf, e, zf);
+    arc(e, zf - e, hp, pi);               // round the outer front edge
+    line(0.0f, zf - e, 0.0f, zb + e);    // down the outside
+    arc(e, zb + e, pi, pi + hp);          // round the outer back edge
+    line(e, zb, w - e, zb);              // the back, in to the hole
+    arc(w - e, zb + e, -hp, 0.0f);        // round the inner back edge
+    line(w, zb + e, w, zf - e);          // up the inside of the hole
+    arc(w - e, zf - e, 0.0f, hp);         // round the inner front edge (back to the front's start)
+    for (const auto &[d, z] : prof)
+        for (int j = 0; j < N; ++j) {
+            const float ph = 6.2831853f * float(j) / float(N);
+            pt.p.push_back(deform(Vec3((a - d) * sgnPow(std::cos(ph), 2.0f / n), (b - d) * sgnPow(std::sin(ph), 2.0f / n), z)));
+        }
+    const uint32_t Rr = uint32_t(prof.size()), NN = uint32_t(N);
+    for (uint32_t r = 0; r < Rr; ++r) {   // (closed: the last ring joins the first)
+        const uint32_t r1 = (r + 1) % Rr;
+        for (uint32_t j = 0; j < NN; ++j) {
+            const uint32_t A = r * NN + j, B = r * NN + (j + 1) % NN, C = r1 * NN + j, D = r1 * NN + (j + 1) % NN;
+            pt.idx.insert(pt.idx.end(), {A, C, B, B, C, D});
+        }
     }
     return pt;
 }
@@ -352,37 +420,116 @@ inline Built bake(std::vector<detail::Part> &parts, float scale, const std::arra
 inline Built buildHeadset(const std::array<uint8_t, kSurfaceCount + 1> &ids, float size = 1.0f) {
     using namespace detail;
     std::vector<Part> parts;
-    const float FA = 1.0f, FB = 0.33f, FN = 2.6f;
-    parts.push_back(pillow(FA, FB, FN, 0.045f, -0.065f, 0.054f, kWhite, body(FB)));
-    parts.push_back(pillow(FA - 0.015f, FB - 0.015f, FN, 0.075f, -0.005f, 0.039f, kTitan, body(FB - 0.015f)));
+    // (the visor 18% narrower -- user 2026-11-06: "make the headset shorter on the ends. the visor is too wide as a whole":
+    //  FA 1.0 -> 0.82; the face cushion and the arms' first points in to match; Trace.cs.slang panelGlow spreads the
+    //  picture back over it)
+    // (...and 18% less tall -- user 2026-11-06: "make the front of the visor even thinner": FB 0.33 -> 0.27, the
+    //  face cushion with it; panelGlow fits the picture to it)
+    // (...and narrower again -- user 2026-11-06: "I want you to make the visor less wide still": FA 0.82 -> 0.70, the
+    //  cushion and the arms' first points in with it)
+    // (...and down to the FACE CUSHION -- user 2026-11-06: "make the visor match the size of the cushion roughly. make it a
+    //  bit wider though like it is now around it": FA 0.70 -> 0.56, the cushion's 0.50 plus a rim; FB 0.27 keeps the
+    //  rim it already had over the cushion's 0.235. Trace.cs.slang panelGlow q.x / 0.56 with it; the arms start inside)
+    const float FA = 0.56f, FB = 0.27f, FN = 2.6f;
+    // (THE VISOR IN THE HALVES' COLOURS too -- user 2026-11-06: "make the visor match as well. keep the screen and cushion
+    //  alone": its shell and the rim round the screen on kStrap, the byte the shader colours -- red left, lime right,
+    //  blended across its middle, in pixels; the screen (kBlack) and the face cushion (kRubber) as they were)
+    // (THE FRONT THINNER, ONE LAYER -- user 2026-11-06: "make the front ... thinner" / "maybe one layer not 2": the shell
+    //  0.11 -> 0.08 deep (its back -0.065 -> -0.035), and the rim that stood inside it, a second band round the screen,
+    //  gone; the screen in front as it was)
+    parts.push_back(pillow(FA, FB, FN, 0.045f, -0.035f, 0.04f, kStrap, body(FB)));
     parts.push_back(pillow(FA - 0.035f, FB - 0.035f, FN, 0.105f, 0.01f, 0.047f, kBlack, body(FB - 0.035f)));
     // (the face cushion pulled in from the shell's ends -- 0.93 -> 0.84 -- user 2026-11-06: "theres a black artifact on
     //  the earmuffs": its dark end stood out past the white where the arm leaves the visor, a black notch beside the cup)
-    parts.push_back(pillow(0.84f, 0.29f, 2.4f, -0.05f, -0.16f, 0.054f, kRubber, body(0.29f)));
+    // (...AND THE FACE CUSHION THINNER -- user 2026-11-06: "make the cushon thinner on the visor": 0.11 -> 0.06 deep, from
+    //  the shell's new back at -0.035)
+    // (THE EYES CUT OUT -- user 2026-11-06: "create hole cut outs in the cushions. cut outs for the ears and eyes": the face
+    //  cushion a GASKET now -- a ring 0.07 wide round the same 0.50 x 0.235 outline -- and a nose bridge down its middle,
+    //  so two openings, one an eye; in each a dark lens on the shell's back, where the eye looks in)
+    // (...ONE OPENING, user the same hour: "remove the center cushrion peice. isntead of eye cut outs. cut out the whole
+    //  peice as single visor": no nose bridge -- the gasket round one opening, and in it one dark glass the opening's
+    //  size, the visor seen from inside)
+    // (THE FACE, AS A REAL ONE IS -- user 2026-11-06, with a photo of one: "actually design the entrance like this for the eye
+    //  whole ... keep the glass playing the game though in the eye holes": a SOLID knit panel across the visor's back, its
+    //  bottom edge lifted at the middle into the nose's arch; two rounded-square EYECUPS standing out of it toward the eyes,
+    //  dark rims round recessed lenses -- each lens the visor's glass (kBlack), so panelGlow plays the game in it, the
+    //  whole picture in each eye (kEyeX/Y/A/B: Trace.cs.slang panelGlow knows them); two small nose pads at the arch)
+    // (...AND BACK TO ONE OPENING -- user 2026-11-06: "remove the eye holes. go back to the single visor for the vision": the
+    //  face cushion the gasket round one opening, and in it one pane of the visor's glass the opening's size, the game on
+    //  it (Trace.cs.slang panelGlow: the picture's clean middle at its own aspect, mirrored as seen from inside; lensMatte:
+    //  no reflections over it). The nose's arch stays -- the visor body's own (kNoseH), shell, front glass and all.)
+    {
+        const auto bd = body(0.235f);
+        parts.push_back(ringPillow(0.50f, 0.235f, 2.4f, 0.07f, -0.035f, -0.095f, 0.03f, kRubber, bd));
+        // (the pane shaped by the CUSHION'S body, bd -- user 2026-11-06: "fix this section where the nose guard is. the cushion
+        //  is not covering the material": with its own body(0.18) its nose arch lifted 0.11 at its 0.18 bottom, to -0.07, while
+        //  the gasket's opening edge, by bd, sat at -0.11 -- the shell's coloured back showed between. By bd the pane's bottom
+        //  lifts to -0.115, just under the gasket's edge)
+        parts.push_back(pillow(0.445f, 0.18f, 2.4f, -0.033f, -0.041f, 0.004f, kBlack, bd, 128, 4, 4));   // (the inner pane)
+    }
 
     // the ring's line: a visor side, round the back of the head, the other side (only its two arms are built)
-    const Curve band({Vec3(-0.8f, 0.0f, -0.24f), Vec3(-0.91f, 0.01f, -0.6f), Vec3(-0.94f, 0.02f, -1.05f), Vec3(-0.86f, 0.03f, -1.6f),
-                      Vec3(-0.56f, 0.04f, -1.98f), Vec3(0.0f, 0.05f, -2.13f), Vec3(0.56f, 0.04f, -1.98f), Vec3(0.86f, 0.03f, -1.6f),
-                      Vec3(0.94f, 0.02f, -1.05f), Vec3(0.91f, 0.01f, -0.6f), Vec3(0.8f, 0.0f, -0.24f)});
+    // (its sides 13% in -- user 2026-11-06: "bring in the earmuffs too to match the headset width": the ear cups sit on
+    //  it at z -1, so they come in with it; the strap and the crown follow it too)
+    // (THE BACK IN -- user 2026-11-06: "bring the strap on the back inwards more. a persons head is not that big usually":
+    //  the back of the loop 2.13 -> 1.90 deep and its sides tighter; the ear cups, at z -1, stay)
+    // (THE EAR CUPS IN -- user 2026-11-06: "bring in the headphones in more. push them inwards. no ones head is that big":
+    //  the ears' points 0.82 -> 0.68 across, the curve either side with them)
+    // (ITS ENDS ON THE VISOR'S: the visor wraps round kRBend, so FA 0.70's ends sit at about (+-0.66, -0.21) -- the arms
+    //  start just inside them, at (+-0.61, -0.21); from the old (0.58, -0.30) they hung loose behind it -- user 2026-11-06:
+    //  "this part is disconnected")
+    // (AN AVERAGE HEAD -- user 2026-11-06: "make the dimensions of the headset match the dimensions of the average person.
+    //  the earmuffs need to scoot closer to the visor"; authored units are decimetres: bitragion breadth ~14.3 cm, so the
+    //  ear pads' faces 14.4 cm apart (the band at the ears +-0.805, a pad 0.085 inside it -- was 11.3 cm, a squeeze); the
+    //  ears ~7 cm behind the face (z -0.88, was -1.0); the strap round an 18 cm deep (eye level), 15.5 cm wide head.
+    //  ...AND OUT OF THE VISOR, user the same hour: "fix the gap here between the visor and the band": its ends start
+    //  INSIDE the visor shell, 1.5 cm in from its wrapped end (arc 0.55 of the shell's 0.70 at its mid depth), so the band
+    //  grows out of it; it was hung behind the end, a gap between)
+    // (THE EAR CUPS CLOSER TOGETHER -- user 2026-11-06: "bring the earmuffs in more closer together": the band at the ears
+    //  +-0.805 -> +-0.70 (pad faces ~12.3 cm apart, a headphone's clamp), its sides either side in with it; the visor ends
+    //  and the back of the strap stay)
+    // (the visor FA 0.56 since the same hour: the ends move in to stay inside its shell -- arc 0.42 of its 0.56 at mid
+    //  depth = (+-0.41, -0.08); the next point in a little, (+-0.655 -> +-0.62, -0.45), so the arm flares out smoothly)
+    // (THE HEAD NARROWER, the visor as it is -- user 2026-11-06: "amke the head narrow ... the visor is fine": the loop's
+    //  sides ~14% in -- the ears +-0.70 -> +-0.60, the rest with them; its start inside the visor and its depth kept)
+    // (...AND THE WHOLE LOOP CLOSER TO THE VISOR -- user 2026-11-06: "bring the entire strap in more closer to the visor.
+    //  along with the earmuffs": the ears z -0.88 -> -0.72, the back -1.96 -> -1.70, every point between with them)
+    // (...THE BACK SHORTER -- user 2026-11-06: "bring the back strap in more. make it shorter": the back -1.70 -> -1.45 and
+    //  its shoulders with it; the ears, at -0.72, stay)
+    // (ITS ENDS OUT AT THE CUSHION'S -- user 2026-11-06: "theres a black artifact right here ... right at the edge of the visor
+    //  and the band": the face cushion reaches 0.50 along the visor and the band left its back at 0.41, so the cushion's dark
+    //  end showed in the corner between them. Now the band starts at arc 0.50, mid-depth of the shell (still inside it --
+    //  the shell is 0.16 tall there, the band 0.15), over the cushion's end)
+    const Curve band({Vec3(-0.49f, 0.0f, -0.10f), Vec3(-0.57f, 0.01f, -0.38f), Vec3(-0.60f, 0.02f, -0.72f), Vec3(-0.57f, 0.03f, -1.00f),
+                      Vec3(-0.43f, 0.04f, -1.29f), Vec3(0.0f, 0.05f, -1.45f), Vec3(0.43f, 0.04f, -1.29f), Vec3(0.57f, 0.03f, -1.00f),
+                      Vec3(0.60f, 0.02f, -0.72f), Vec3(0.57f, 0.01f, -0.38f), Vec3(0.49f, 0.0f, -0.10f)});
     const float BW = 0.032f, BH = 0.062f;
     const auto taper = [](float t) {
         return 1.0f + 1.05f * std::exp(-std::pow(t / 0.09f, 2.0f)) + 1.05f * std::exp(-std::pow((1.0f - t) / 0.09f, 2.0f)) +
                0.6f * std::exp(-std::pow((t - 0.5f) / 0.11f, 2.0f));
     };
-    // THE EAR CUPS sit where the ring passes the ears: on each side, the point of it nearest z = -1
+    // THE EAR CUPS sit where the ring passes the ears: on each side, the point of it nearest z = kEarZ (-0.88 since
+    // 2026-11-06, the average head: was -1)
+    constexpr float kEarZ = -0.72f;   // (-0.88 -> -0.72: the loop closer to the visor, 2026-11-06)
     auto earAt = [&](float sgn) {
         float bestT = 0.0f, bestD = 1e9f;
         for (float t = 0.02f; t <= 0.98f; t += 0.004f) {
             const Vec3 P = band.at(t);
             if ((sgn < 0.0f) != (P.x < 0.0f)) continue;
-            if (std::fabs(P.z + 1.0f) < bestD) bestD = std::fabs(P.z + 1.0f), bestT = t;
+            if (std::fabs(P.z - kEarZ) < bestD) bestD = std::fabs(P.z - kEarZ), bestT = t;
         }
         return bestT;
     };
     const float earL = earAt(-1.0f), earR = earAt(1.0f);
-    // NOTHING ROUND THE BACK OF THE HEAD: each arm runs from the visor into its ear cup and stops inside it
-    parts.push_back(sweep(band, BW, BH, 2.1f, 90, 28, kWhite, 0.0f, earL + 0.01f, taper));
-    parts.push_back(sweep(band, BW, BH, 2.1f, 90, 28, kWhite, earR - 0.01f, 1.0f, taper));
+    // EACH ARM runs from the visor into its ear cup and stops inside it -- THE BACK STRAP'S OWN BAND since 2026-11-06 (user:
+    // "make the band between the visor and the headphones are the same thing as the back band"): the wide woven strap,
+    // its section and its weave (kStrap -- headsetTexture; the logo only round the back), was the white tube BW x BH
+    {
+        const float kArmW = 0.014f, kArmH = 0.15f;   // (= the strap's kStrapW, kStrapH below)
+        parts.push_back(sweep(band, kArmW, kArmH, 8.0f, 90, 28, kStrap, 0.0f, earL + 0.01f));
+        parts.push_back(sweep(band, kArmW, kArmH, 8.0f, 90, 28, kStrap, earR - 0.01f, 1.0f));
+        (void)BW, (void)BH, (void)taper;
+    }
     std::vector<Vec3> ringAt[2];   // (authored units: the rings' lights -- Built::ringPts)
     Vec3 ringC[2], ringEx[2], ringEy[2];
     for (const float te : {earL, earR}) {
@@ -393,9 +540,14 @@ inline Built buildHeadset(const std::array<uint8_t, kSurfaceCount + 1> &ids, flo
         const Vec3 ey = normalize(up - ez * dot(up, ez));
         const Vec3 ex = cross(ey, ez);
         const auto at = [P, ex, ey, ez](Vec3 q) { return P + ex * q.x + ey * q.y + ez * q.z; };
-        parts.push_back(pillow(0.2875f, 0.2875f, 2.0f, 0.085f, -0.04f, 0.05f, kWhite, at, 96, 8, 8));
-        parts.push_back(pillow(0.25f, 0.25f, 2.0f, -0.035f, -0.115f, 0.039f, kRubber, at, 96, 6, 8));
-        parts.push_back(torus(0.206f, 0.0105f, 96, 10, P.x < 0.0f ? kLed : kLime, P + ez * 0.087f, ex, ey, ez));   // (red left, lime right)
+        // (kStrap since 2026-11-06 -- the half colours: the shader's red / lime pixels reach the strap's byte, and the
+        //  shell's white one never did; headsetTexture knows a cup from the strap by its ring)
+        parts.push_back(pillow(0.2875f, 0.2875f, 2.0f, 0.085f, -0.04f, 0.05f, kStrap, at, 96, 8, 8));
+        // (THE EAR CUT OUT -- user 2026-11-06, "cut outs for the ears": the pad a RING, as a real one is, a 0.13 wall round a
+        //  0.12 hole; in the hole the speaker's cloth, a dark disc on the cup's back)
+        parts.push_back(ringPillow(0.25f, 0.25f, 2.0f, 0.13f, -0.025f, -0.085f, 0.03f, kRubber, at, 96));   // (the pad 0.085 in: 14.4 cm apart -- the average head)
+        parts.push_back(disc(0.125f, 0.004f, 64, kRubber, at(Vec3(0.0f, 0.0f, -0.043f)), ex, ey, ez));   // (the speaker cloth)
+        parts.push_back(torus(0.206f, 0.0105f, 96, 10, P.x < 0.0f ? kLime : kLed, P + ez * 0.087f, ex, ey, ez));   // (lime left, red right -- swapped 2026-11-06)
         {
             const int s = P.x < 0.0f ? 0 : 1;
             ringC[s] = P + ez * 0.087f, ringEx[s] = ex, ringEy[s] = ey;
@@ -407,12 +559,20 @@ inline Built buildHeadset(const std::array<uint8_t, kSurfaceCount + 1> &ids, flo
             ringAt[P.x < 0.0f ? 0 : 1].push_back(P + ez * 0.11f + (ex * std::cos(a) + ey * std::sin(a)) * 0.206f);
         }
     }
-    // the crown on top of the ring, right side by the visor, in the bezel's white
+    // THE STRAP ROUND THE BACK (user 2026-11-06: "can you put a headband on the back of the headset that connects to the
+    // earmuffs that look like this" -- a ski goggle's strap): a wide flat band of black fabric from inside one ear cup,
+    // round the back of the head on the ring's own line, into the other -- a rounded rectangle in section, kStrapW thick
+    // and kStrapH tall -- and a glossy black clip on it where it leaves each cup, as the goggle's adjusters
     {
-        Vec3 P, T, side, u2;
-        band.frame(0.885f, &P, &T, &side, &u2);
-        parts.push_back(disc(0.048f, 0.04f, 120, kTitan, P + u2 * (BH * taper(0.885f) + 0.012f), T, side, u2, 40));
+        const float kStrapW = 0.014f, kStrapH = 0.15f;
+        // (WHITE since 2026-11-06 -- user: "make the band in the back white on the headset": the shell's gloss white;
+        //  the clips stay glossy black)
+        // (THE WIDE WOVEN STRAP AGAIN -- user 2026-11-06: "bring back the strap as it was on the back that was wider",
+        //  after a while as the arms' thin tube; the black clips stay off -- "remove these black peices")
+        parts.push_back(sweep(band, kStrapW, kStrapH, 8.0f, 180, 28, kStrap, earL, earR));   // (kStrap: woven -- headsetTexture)
     }
+    // (NO CROWN since 2026-11-06 -- user: "there seems to be a cylinder button here" ... "remove it": the little dial on
+    //  top of the right arm by the visor is gone)
 
     // (V2_VR_SKIP="i,j,..": leave those parts out -- a test switch, for finding which part a stray shape belongs to)
     if (const char *sk = std::getenv("V2_VR_SKIP")) {
@@ -475,21 +635,35 @@ inline Built buildCove(const std::array<uint8_t, kSurfaceCount + 1> &ids, float 
         const float a = 1.5707963f * float(i) / 32.0f;
         prof.push_back({R * std::cos(a), wallH + R * std::sin(a)});
     }
-    Part pt;
-    pt.surface = kDome;
+    // ONE PART A BAND (each the whole ring of points, its own rows' triangles): the floor and the fillet the room's
+    // off-white (kDome); from the fillet's top the SKY (user 2026-11-06: "make the sky blue") -- kSky1 to the wall's top,
+    // kSky2 the dome's lower half, kSky3 its crown
     const int W = 256;
+    std::vector<Vec3> ringPts;
     for (const auto &[r, y] : prof)
         for (int j = 0; j < W; ++j) {
             const float ph = 6.2831853f * float(j) / float(W);
-            pt.p.push_back(Vec3(r * std::cos(ph), y, r * std::sin(ph)));
+            ringPts.push_back(Vec3(r * std::cos(ph), y, r * std::sin(ph)));
         }
-    const uint32_t WW = uint32_t(W);
-    for (uint32_t k = 0; k + 1 < uint32_t(prof.size()); ++k)
-        for (uint32_t j = 0; j < WW; ++j) {
-            const uint32_t A = k * WW + j, B = k * WW + (j + 1) % WW, C = (k + 1) * WW + j, D = (k + 1) * WW + (j + 1) % WW;
-            pt.idx.insert(pt.idx.end(), {A, B, C, B, D, C});   // (up on the floor, inward on the wall and the dome)
-        }
-    std::vector<Part> parts{std::move(pt)};
+    const uint32_t WW = uint32_t(W), rows = uint32_t(prof.size());
+    const uint32_t kFloorRows = 25 + 24, kWallRows = kFloorRows + 12, kDomeHalf = kWallRows + 16;   // (the profile's runs above)
+    auto band = [&](int surface, uint32_t k0, uint32_t k1) {
+        Part pt;
+        pt.surface = surface;
+        pt.p = ringPts;
+        for (uint32_t k = k0; k < k1 && k + 1 < rows; ++k)
+            for (uint32_t j = 0; j < WW; ++j) {
+                const uint32_t A = k * WW + j, B = k * WW + (j + 1) % WW, C = (k + 1) * WW + j, D = (k + 1) * WW + (j + 1) % WW;
+                pt.idx.insert(pt.idx.end(), {A, B, C, B, D, C});   // (up on the floor, inward on the wall and the dome)
+            }
+        return pt;
+    };
+    std::vector<Part> parts;
+    // (...SINCE THE SKY GLOWS, 2026-11-06: the flat floor alone is ground; the fillet, the wall and the dome are ONE sky
+    //  surface, its colour the shader's gradient -- Trace.cs.slang skyGlow. kWallRows / kDomeHalf kept for the bands.)
+    (void)kWallRows, (void)kDomeHalf;
+    parts.push_back(band(kDome, 0, 24));
+    parts.push_back(band(kSky1, 24, rows));
     return bake(parts, 1.0f, ids);
 }
 

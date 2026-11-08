@@ -137,6 +137,7 @@ target_sources(v1 PRIVATE
     src/ai/birdflock.cpp
     src/ai/lifehit.cpp
     src/render/nrcsdk.cpp
+    src/render/fsr.cpp
     src/platform/videoedit.cpp
     src/render/particles.cpp
 
@@ -226,6 +227,7 @@ target_sources(v1 PRIVATE
     shaders/SharcResolve.cs.slang
     shaders/Demodulate.cs.slang
     shaders/Remodulate.cs.slang
+    shaders/FsrPrefilter.cs.slang   # the grain out before AMD FSR (render/fsr.h)
     shaders/NeuralProbe.cs.slang
     shaders/Nrc.slang
     shaders/NrcSdk.slang
@@ -801,6 +803,39 @@ if(EXISTS ${V2_DLSS_DIR}/include/nvsdk_ngx_helpers_dlssd.h AND V2_DLSS_LIB)
     endforeach()
 else()
     message(STATUS "v1: no DLSS SDK at ${V2_DLSS_DIR} -- building without Ray Reconstruction")
+endif()
+
+# ---------------------------------------------------------------------------
+# AMD FSR (render/fsr.h) -- the upscaler for a card that is not an RTX (user 2026-11-07: "create a version of the game
+# for the rx 7600" -> "one version lets both amd and nvidia play"). FidelityFX SDK 2.3.0, headers + AMD-signed DLLs
+# from GPUOpen's GitHub (tag v2.3.0, Kits/FidelityFX) in external/fidelityfx. Nothing is linked: fsr.cpp LoadLibrary's
+# the loader, which finds the upscaler beside it. Absent, the game builds and runs as before.
+# ---------------------------------------------------------------------------
+set(V2_FFX_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/fidelityfx")
+if(EXISTS "${V2_FFX_DIR}/upscalers/include/ffx_upscale.h" AND EXISTS "${V2_FFX_DIR}/signedbin/amd_fidelityfx_loader_dx12.dll")
+    message(STATUS "v1: AMD FSR from ${V2_FFX_DIR}")
+    target_include_directories(v1 PRIVATE "${V2_FFX_DIR}/api/include" "${V2_FFX_DIR}/upscalers/include"
+                                          "${V2_FFX_DIR}/framegeneration/include")
+    target_compile_definitions(v1 PRIVATE V2_HAS_FSR=1)
+    foreach(ffxdll amd_fidelityfx_loader_dx12.dll amd_fidelityfx_upscaler_dx12.dll amd_fidelityfx_framegeneration_dx12.dll)
+        add_custom_command(TARGET v1 POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different "${V2_FFX_DIR}/signedbin/${ffxdll}" $<TARGET_FILE_DIR:v1>
+            VERBATIM)
+    endforeach()
+    # THE AMD ROUTE LOADS THE SYSTEM dxgi.dll BEFORE RESHADE'S (main.cpp, amdFrameGenRoute): so nothing may import
+    # dxgi.dll at process start -- the exe, d3d11 and MFPlat (which import it), NRC_D3D12 (likewise) are delay-loaded.
+    # On the NVIDIA route the first call loads each by name exactly as before, ReShade's dxgi.dll included.
+    target_link_libraries(v1 PRIVATE delayimp.lib)
+    target_link_options(v1 PRIVATE /DELAYLOAD:dxgi.dll /DELAYLOAD:d3d11.dll /DELAYLOAD:MFPlat.DLL
+                                   /DELAYLOAD:MFReadWrite.dll /DELAYLOAD:NRC_D3D12.dll)
+    # AMD's licence asks for its notice and disclaimers to travel with the binaries (LICENSE section 6 points here);
+    # tools/package.py ships everything beside the exe, so this lands in the installed game's app/ folder
+    add_custom_command(TARGET v1 POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different "${V2_FFX_DIR}/license.md"
+                $<TARGET_FILE_DIR:v1>/amd_fidelityfx_license.txt
+        VERBATIM)
+else()
+    message(STATUS "v1: no FidelityFX SDK at ${V2_FFX_DIR} -- building without FSR")
 endif()
 
 

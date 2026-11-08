@@ -1069,6 +1069,90 @@ bool Tracer::reconstruct(Falcor::RenderContext *ctx, Dlss &dlss) {
     return ok;
 }
 
+// THE GRAIN OUT BEFORE FSR -- shaders/FsrPrefilter.cs.slang says what and why. color_ in, color_ out: pass 0
+// (albedo out, fireflies clamped) then V2_FSR_DENOISE a-trous steps (default 3: 1, 2, 4 pixels), 0 = off.
+void Tracer::prefilterForFsr(Falcor::RenderContext *ctx) {
+    static const int kSteps = std::getenv("V2_FSR_DENOISE") ? std::atoi(std::getenv("V2_FSR_DENOISE")) : 3;
+    if (kSteps <= 0 || !color_ || !guideDepth_) return;
+    if (!fsrPrefilter_) fsrPrefilter_ = ComputePass::create(device_, "v1/shaders/FsrPrefilter.cs.slang", "main");
+    if (!fsrPingA_ || fsrPingA_->getWidth() != uint32_t(w_) || fsrPingA_->getHeight() != uint32_t(h_)) {
+        const Falcor::ResourceBindFlags rw =
+            Falcor::ResourceBindFlags::ShaderResource | Falcor::ResourceBindFlags::UnorderedAccess;
+        fsrPingA_ = device_->createTexture2D(w_, h_, ResourceFormat::RGBA32Float, 1, 1, nullptr, rw);
+        fsrPingA_->setName("v2::fsrPingA");
+        fsrPingB_ = device_->createTexture2D(w_, h_, ResourceFormat::RGBA32Float, 1, 1, nullptr, rw);
+        fsrPingB_->setName("v2::fsrPingB");
+    }
+    static const float kTol = std::getenv("V2_FSR_PLANE") ? float(std::atof(std::getenv("V2_FSR_PLANE"))) : 0.004f;
+    const V6Camera &c = prevCam_;   // this frame's camera (renderSample stamps it at its end)
+    auto run = [&](const Falcor::ref<Texture> &src, const Falcor::ref<Texture> &dst, int step, bool first, bool last) {
+        auto var = fsrPrefilter_->getRootVar();
+        var["gIn"] = src;
+        var["gAlbedo"] = guideAlbedo_;
+        var["gSpecAlbedo"] = guideSpecular_;
+        var["gNormRough"] = guideNormRough_;
+        var["gDepth"] = guideDepth_;
+        var["gOut"] = dst;
+        auto cb = var["gPrefilterCB"];
+        cb["gDim"] = uint2(uint32_t(w_), uint32_t(h_));
+        cb["gStep"] = step;
+        cb["gFirst"] = first ? 1u : 0u;
+        cb["gLast"] = last ? 1u : 0u;
+        cb["gNear"] = kDepthNear;
+        cb["gFar"] = kDepthFar;
+        cb["gPlaneTol"] = kTol;
+        cb["gCamU"] = c.u;
+        cb["gHalfW"] = c.halfW;
+        cb["gCamV"] = c.v;
+        cb["gHalfH"] = c.halfH;
+        cb["gCamW"] = c.w;
+        cb["gNormalPow"] = 64.0f;
+        fsrPrefilter_->execute(ctx, uint32_t(w_), uint32_t(h_));
+    };
+    run(color_, fsrPingA_, 1, true, false);
+    Falcor::ref<Texture> src = fsrPingA_, other = fsrPingB_;
+    for (int i = 0; i < kSteps; ++i) {
+        const bool last = i == kSteps - 1;
+        const Falcor::ref<Texture> dst = last ? color_ : other;
+        run(src, dst, 1 << i, false, last);
+        other = src;
+        src = dst;
+    }
+}
+
+// AMD FSR IN RAY RECONSTRUCTION'S PLACE (render/fsr.h) -- the same three of its inputs (no albedo or normals: FSR
+// does not take them), the same jitter sign (see above), the same output surface the tone map reads
+bool Tracer::reconstruct(Falcor::RenderContext *ctx, Fsr &fsr, float frameMs) {
+    if (frozen) return true;   // (the web panel is over the frame -- see Tracer::frozen)
+    if (!denoise_ || !dlssOut_) return false;
+    if (!fsr.resize(ctx, uint2(uint32_t(w_), uint32_t(h_)), uint2(uint32_t(ow_), uint32_t(oh_)))) return false;
+    Fsr::Inputs in;
+    in.color = color_.get();
+    in.output = dlssOut_.get();
+    in.depth = guideDepth_.get();
+    in.motion = guideMotion_.get();
+    in.jitterX = -lastJitter_.x;
+    in.jitterY = -lastJitter_.y;
+    in.reset = resetHistory_;
+    in.subW = uint32_t(aw_);
+    in.subH = uint32_t(ah_);
+    in.frameMs = frameMs > 0.0f ? frameMs : 16.7f;
+    in.nearZ = kDepthNear;
+    in.farZ = kDepthFar;
+    in.fovY = 2.0f * std::atan(prevCam_.halfH > 0.0f ? prevCam_.halfH : 0.384f);
+    {
+        FALCOR_PROFILE(ctx, "fsr prefilter");
+        prefilterForFsr(ctx);
+    }
+    const bool ok = fsr.evaluate(ctx, in);
+    if (!ok) {
+        static int told = 0;
+        if (told++ < 3) std::printf("fsr: evaluate refused at %dx%d -- %s\n", aw_, ah_, fsr.status().c_str());
+    }
+    resetHistory_ = false;
+    return ok;
+}
+
 void Tracer::renderVolFog(Falcor::RenderContext *ctx, const V6Camera &cam, float density, float height,
                       bool moving) {
     if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
@@ -1533,6 +1617,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip20"] = Falcor::float4(panelOrigin.x, panelOrigin.y, panelOrigin.z, panelTex_ && panelPath == panelLoaded_ &&
                                                !panelPath.empty() ? panelUnit : 0.0f);
     var["gClipCB"]["gClip21"] = Falcor::float4(panelMtl, panelFrame, panelCols, panelGain);
+    var["gClipCB"]["gClip28"] = Falcor::float4(headCos, headSin, floorMtl, coveR);   // (the vr headset's turn; z its cove's floor, w its radius)
     for (int r = 0; r < 6; ++r) {
         char nm[16];
         std::snprintf(nm, sizeof nm, "gClip%d", 22 + r);

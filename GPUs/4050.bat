@@ -21,13 +21,17 @@ REM     game in %LOCALAPPDATA%\voxelbit -- updated first by its own launcher (--
 REM     started with these settings
 REM ---------------------------------------------------------------------------
 setlocal
+REM WHERE THE DEV TREE IS (user 2026-11-07 keeps the GPU launchers in C:\voxelbit\GPUs): beside this file, or one
+REM folder up. Neither (a tester's / friend's PC, or the fetched copy in %LOCALAPPDATA%) = the installed game below.
+set "VBROOT=%~dp0"
+if not exist "%VBROOT%engine\build\bin\Release\v1.exe" if exist "%~dp0..\engine\build\bin\Release\v1.exe" set "VBROOT=%~dp0..\"
 
 REM THIS FILE UPDATES ITSELF (user 2026-11-03: "shouldnt there 4050.bat auto update?"): on the friend's PC the newest
 REM 4050.bat is fetched from the update server (update.voxelbit.net/4050.bat) into %LOCALAPPDATA%\voxelbit and run in
 REM this one's place -- so this copy is the last one ever sent by hand. Offline or a bad download: the last fetched copy,
 REM else this one. (Not beside engine\: this PC runs its own. VB4050_INNER: the fetched copy does not fetch again.)
 if defined VB4050_INNER goto :run
-if exist "%~dp0engine\build\bin\Release\v1.exe" goto :run
+if exist "%VBROOT%engine\build\bin\Release\v1.exe" goto :run
 if not exist "%LOCALAPPDATA%\voxelbit" goto :run
 set "SELF=%LOCALAPPDATA%\voxelbit\4050-latest.bat"
 curl.exe -fsSL --max-time 15 -o "%SELF%.new" "https://update.voxelbit.net/4050.bat" >nul 2>&1
@@ -59,11 +63,11 @@ set "V2_FLOWER_RADIUS=90"
 set "V2_MUSHROOM_RADIUS=100"
 set "LOW=--view 8 --far 14 --grass 0.05 --flowers 0.25"
 
-if exist "%~dp0engine\build\bin\Release\v1.exe" (
-  set "VOXELBIT_DATA=%~dp0."
-  set "VOXELBIT_HOME=%~dp0."
-  pushd "%~dp0engine\build\bin\Release"
-  start "" "%~dp0engine\build\bin\Release\v1.exe" --player --loading-window --clip-dem "%~dp0engine\assets\dem\tahoe80OA.vbdem" --no-dome --granite --forest-spawn %LOW% %*
+if exist "%VBROOT%engine\build\bin\Release\v1.exe" (
+  set "VOXELBIT_DATA=%VBROOT%."
+  set "VOXELBIT_HOME=%VBROOT%."
+  pushd "%VBROOT%engine\build\bin\Release"
+  start "" "%VBROOT%engine\build\bin\Release\v1.exe" --player --loading-window --clip-dem "%VBROOT%engine\assets\dem\tahoe80OA.vbdem" --no-dome --granite --forest-spawn %LOW% %*
   popd
   exit /b 0
 )

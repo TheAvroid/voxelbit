@@ -178,6 +178,8 @@
     World world_;
     Tracer tracer_;
     Dlss dlss_;
+    Fsr fsr_;            // AMD's upscaler where Ray Reconstruction is not (render/fsr.h)
+    bool useFsr_ = false;   // fsr_ came up and stands in for DLSS (app_load)
     Player player_;
     // HEALTH AND HUNGER -- v1's two bars, see player/vitals.h. Beside the
     // player because every one of its inputs is the player's: where the body

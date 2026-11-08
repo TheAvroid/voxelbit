@@ -241,6 +241,18 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
             }
         }
     }
+    // THE VR SHOWCASE'S LIGHTS ARE SOFT BOXES, NOT POINTS (coded 300+, user 2026-11-06: "the shadows dont look very
+    // good? why?" -- a point throws a knife-edged shadow, and the spot straight over the podium a hard ring round its
+    // foot): each draw lights from a random point of a flat disc round the light -- kSpotArea across for the spotlight,
+    // kStudioArea for the studio's -- so a shadow's edge is a soft penumbra, as a studio's is. (Unbiased: the disc's
+    // light is the average over it, and each draw is one point of it.)
+    if (haveLamp && lampW >= 300.0f)
+    {
+        static const float kSpotArea = 1.1f, kStudioArea = 2.2f;   // radii, m
+        const float rad = lampW < 400.0f ? kSpotArea : kStudioArea;
+        const float rr = rad * sqrt(rng.nextFloat()), ph = 6.2831853f * rng.nextFloat();
+        lampAt += float3(rr * cos(ph), 0.0f, rr * sin(ph));
+    }
     // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
     if (haveLamp)   // (scaled by 1 / its chance of being drawn)
         addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick) * bulbSpot(lampW, lampAt, h.p),

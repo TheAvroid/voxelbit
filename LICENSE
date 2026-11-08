@@ -349,6 +349,13 @@ here.
                     neural radiance cache, SHaRC, NVAPI and the CUDA runtime --
                     under the NVIDIA licences accepted when those SDKs were
                     obtained.
+     AMD FSR        AMD FidelityFX / FSR SDK 2.3.0 -- amd_fidelityfx_loader_dx12.dll,
+                    amd_fidelityfx_upscaler_dx12.dll and
+                    amd_fidelityfx_framegeneration_dx12.dll, used on AMD
+                    graphics cards -- in binary form only, under AMD's
+                    licence, Copyright (C) Advanced Micro Devices, Inc. Its
+                    full permission notice and disclaimers are shipped beside
+                    them as app/amd_fidelityfx_license.txt.
      PhysX 5        NVIDIA's physics engine, BSD-3-Clause.
      Falcor         NVIDIA's rendering framework, BSD-3-Clause. Its notice is
                     at engine/external/falcor/LICENSE.md in this repository and
