@@ -106,15 +106,6 @@ target_sources(v1 PRIVATE
     src/world/world_wind.h
     src/world/world_wind.cpp
 
-    # PLAYER MODS (2026-10-19) -- Lua 5.4.7 compiled in (lua_unity.cpp
-    # includes mods/lua/*.c, as C++ -- see its note), and the sandbox + vb API.
-    src/mods/modhost.h
-    src/mods/modhost.cpp
-    src/mods/vibeclient.h
-    src/mods/vibeclient.cpp    # /vibe: the player's words -> Claude -> a mod
-    src/mods/vibe_system.h
-    src/mods/lua_unity.cpp
-
     # THE OTHER BIG CLASSES' METHOD BODIES (2026-10-04) -- one .cpp per header,
     # beside it, so a class's own helpers still inline into each other. Each
     # includes only its own header (videoedit and particles: app_unit.h).
@@ -446,9 +437,6 @@ target_compile_options(v1 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/fp:fast /arch:AVX2 
 # for why nothing of the engine's is in it (blink's reloads would read it stale).
 # C++ only: the .cu goes through nvcc and the .rc through rc.
 target_precompile_headers(v1 PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:${CMAKE_CURRENT_SOURCE_DIR}/src/pch.h>")
-# ...but not Lua's: its internal macros must not meet windows.h, and its own
-# warnings are upstream's business (mods/lua is the 5.4.7 tarball, unmodified).
-set_source_files_properties(src/mods/lua_unity.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON COMPILE_OPTIONS "/W0")
 
 # Where "Bake as default" writes defaults.h back to. An absolute path, because
 # the launcher runs the exe from C:\voxelbit and anything relative would land in

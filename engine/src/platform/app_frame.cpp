@@ -966,9 +966,6 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (ca.first >= 0 && shotFrames_ == ca.first && !ca.second.empty())
             std::printf("[cmd-at %d] %s -> %s\n", ca.first, ca.second.c_str(), runCommand(ca.second).c_str());
     tickPendingTp();   // a /tp <animal> still waiting for one to be born
-    if (vibe_.state() != VibeClient::State::Idle) vibePoll();   // a /vibe reply arriving (app_console.cpp)
-    if (net_.ready()) netPoll();                                  // ...a publish or a /mods download done
-    if (mods_.running()) mods_.tick(dt);   // player mods (mods/modhost.h): timers + on_tick, ~4 ms cap each
     if (opt_.hurtFrame >= 0 && shotFrames_ == opt_.hurtFrame) {
         int best = -1;
         float bestD = 1e30f;
@@ -3918,7 +3915,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             if (recWeb) drawWebRec(ctx, recFeedFbo_);
             recSrc = recFeed_;
         }
-        recorder_.tick(ctx, recSrc, recW, recH, nowSec);
+        // (vr.bat's loop take -- vrLoopSec: every rendered frame its own slot, on the loop's fixed step, whatever the GPU's pace)
+        const double recNow = vrLoopSec() > 0.0 && recorder_.recording()
+                                  ? vrLoopRecT0_ + (double(vrLoopRecN_++) + 0.5) / double(std::max(1, opt_.recFps))
+                                  : nowSec;
+        recorder_.neverDrop = vrLoopSec() > 0.0;
+        recorder_.tick(ctx, recSrc, recW, recH, recNow);
         // THE LIVE STREAM (platform/streamer.h): the same clean frame, live on voxelbit.net -- started here, on the first
         // frame with a picture, every launch that has a key (user 2026-11-02: "the game should go live everytime I open it")
         if (!streamTried_ && !streamOff_ && recW > 0 && recH > 0 && streamAllowed()) {

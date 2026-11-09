@@ -3121,6 +3121,26 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         }
     }
 
+    // -- THE SHOOTER'S KIT ON A TERRAIN MAP (--fps-kit -- user 2026-11-08, fps.bat: "spawn him with the assault rifle in
+    //    the main hand and the pistol in the secondary") ---------------------------------------------------------------
+    // standInLevel's own hand-over, without the level: every slot stowed, the rifle given AND selected (give() alone
+    // does not move a hand that holds something), loaded; the pistol given, not selected -- one scroll up -- loaded.
+    if (opt_.fpsKit && !world_.levelOn()) {
+        for (int i = 0; i < held_.count(); ++i) held_.stow(i);
+        if (rifleTool_ >= 0) {
+            held_.give(rifleTool_);
+            held_.select(rifleTool_);
+            rifleAmmo_ = kRifleMag;
+            held_.cancelReload();
+        }
+        if (pistolTool_ >= 0) {
+            held_.give(pistolTool_);
+            pistolAmmo_ = kPistolMag;
+        }
+        std::printf("v2: --fps-kit -- holding %s, the pistol one scroll up\n", held_.name());
+        std::fflush(stdout);
+    }
+
     // -- AND THE WHEAT CHECK, WHICH RUNS DOWN HERE AND NOT UP THERE ----
     //
     // Every other headless diagnostic dispatches two hundred lines above

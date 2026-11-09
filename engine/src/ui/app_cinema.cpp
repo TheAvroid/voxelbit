@@ -296,6 +296,8 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             cineAz_ = cineDampAngle(cineAz_, cineAzGoal_, &cineAzVel_,
                                     deckVr() ? 0.07f : steer != 0.0f ? 0.25f : kCineAzSmooth, dt);   // (vr.bat: with the mouse, no drift)
             cineElev_ = cineDamp(cineElev_, cineElevGoal_, &cineElevVel_, deckVr() ? 0.07f : 0.25f, dt);
+            // (vr.bat's loop take -- vrLoopSec: the turn exactly where the loop's clock puts it, no spring on the wall's dt)
+            if (deckVr() && vrLoopSec() > 0.0) cineAz_ = cineAzGoal_, cineAzVel_ = 0.0f;
             // A LITTLE AHEAD OF IT when it moves -- a subject framed dead
             // centre while it runs reads as the camera being dragged.
             const Vec3 look = cineAnchor_ + Vec3(0.0f, cineLookUp_, 0.0f) +

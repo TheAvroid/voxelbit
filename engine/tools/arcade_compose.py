@@ -28,6 +28,14 @@ are sequoias), the redwood look from the trees we already have. Life: songbirds 
     py -3 tools/arcade_compose.py [--out C:/voxelbit/engine/assets/dem/arcade1]
 
 Writes <out>.vbdem/.vbcov/.vbtrees/.vbshrubs/.vbboulders/.vbevt/.vbplace and .vbtile (vbtiles), as island_compose.py.
+
+--buildings (user 2026-11-08, fps.bat: "use our existing pine forest for the map and add buildings and lanes" -- again
+OUR layout in a Redwood-like big-tree forest, not that map's): a logging camp in the arena -- two fire lookouts (the game's
+cabin.vox, 25 m up on their stone towers: the height) and six cozy log cabins, point-symmetric like everything else, each
+on a levelled pad with the lidar's plants taken off it -- written as a houses file the engine reads with --build-mode and
+V2_HOUSES_FILE (game/assets/build/fps-houses.txt), and the place named after <out> (fps.bat: fpsforest).
+
+    py -3 tools/arcade_compose.py --out C:/voxelbit/engine/assets/dem/fpsforest --buildings
 """
 import math, os, struct, subprocess, sys, time
 import numpy as np
@@ -62,6 +70,25 @@ OUTER_LANE = 47.0
 SPAWN_U = 90.0
 KEEP_RELIEF = 0.35
 GROVE_R = 1500.0                 # the sequoia grove's radius round the arena
+BUILD = '--buildings' in sys.argv
+HOUSES = arg('--houses', 'C:/voxelbit/game/assets/build/fps-houses.txt')
+PLACE_NAME = os.path.basename(OUT)
+# THE CAMP (--buildings): kind (0 the fire lookout, 1 the cozy log cabin), its middle (u, v); the game's models, axis-aligned
+# -- footprints from their .vox (cabin 92 x 91 voxels, cozy_cabin 76 x 69). Each pair is (u, v) and (-u, -v).
+KIND_SIZE = {0: (9.2, 9.1), 1: (7.6, 6.9)}
+SITES = [
+    # (the two fire lookouts -- (0, -72, -34) and (0, 72, 34) -- OUT, user 2026-11-08: "dont include the cabin in the map")
+    (1, -25.0, 34.0), (1, 25.0, -34.0),         # cabins between the ridges and the outer lanes, mid-map
+    (1, -62.0, 10.2), (1, 62.0, -10.2),         # cabins on the middle lane's edge, under the ridges
+    (1, -102.0, -30.0), (1, 102.0, 30.0),       # one at each spawn
+]
+PAD_MARGIN, PAD_BLEND, PLANT_MARGIN = 1.0, 3.0, 2.0
+PADS = []                                       # (kind, u0, v0, pad height ASL) -- filled by ground()
+
+
+def site_rect(kind, cu, cv, grow=0.0):
+    sx, sz = KIND_SIZE[kind]
+    return cu - sx / 2 - grow, cu + sx / 2 + grow, cv - sz / 2 - grow, cv + sz / 2 + grow
 
 
 def log(m):
@@ -122,7 +149,12 @@ def cleared(u, v, path_half, creek_half, gap_half):
     for g in GAPS:
         gap |= (np.abs(u - g) < gap_half) & (np.abs(av - RIDGE_V) < RIDGE_FLAT + RIDGE_SLOPE + 2)
     creek = np.abs(u - creek_u(v)) < creek_half
-    return inside & (lane | spawn | gap | creek)
+    camp = np.zeros(np.shape(u), bool)
+    if BUILD:   # (the camp's pads, and a margin round each)
+        for kind, cu, cv in SITES:
+            a, b, c, d2 = site_rect(kind, cu, cv, PLANT_MARGIN)
+            camp |= (u >= a) & (u <= b) & (v >= c) & (v <= d2)
+    return (inside & (lane | spawn | gap | creek)) | camp
 
 
 def mm(path, width, dt, hdr, planes=None):
@@ -150,6 +182,20 @@ def ground():
     rel, m, d = shape(u, v)
     new = plane + KEEP_RELIEF * (win - plane) + rel
     h[r0:r1, k0:k1] = m * new + (1.0 - m) * win
+    # THE CAMP'S PADS (--buildings): each footprint (+ a metre) levelled at its median height, eased back over 3 m
+    if BUILD:
+        for kind, cu, cv in SITES:
+            a, b, c, d2 = site_rect(kind, cu, cv)
+            hw_ = h[r0:r1, k0:k1]
+            foot = (u >= a) & (u <= b) & (v >= c) & (v <= d2)
+            pad = float(np.median(hw_[foot]))
+            # distance out from the footprint grown by the margin (0 inside it)
+            du = np.maximum(np.maximum(a - PAD_MARGIN - u, u - b - PAD_MARGIN), 0.0)
+            dv = np.maximum(np.maximum(c - PAD_MARGIN - v, v - d2 - PAD_MARGIN), 0.0)
+            w = 1.0 - ss(0.0, PAD_BLEND, np.hypot(du, dv))
+            h[r0:r1, k0:k1] = w * pad + (1.0 - w) * hw_
+            PADS.append((kind, a, c, pad))
+        log('camp: %d pads levelled (%s)' % (len(PADS), ', '.join('%.1f' % p[3] for p in PADS)))
     log('arena: plane %.1f m, tilt %.3f / %.3f; heights %.1f .. %.1f m' % (coef[2], coef[0], coef[1],
                                                                          float(h[r0:r1, k0:k1].min()), float(h[r0:r1, k0:k1].max())))
     # THE GROUND'S LOOK: bare dirt trails down the lanes, the creek's gravel (sand class) -- dithered edges
@@ -238,13 +284,19 @@ def place():
     with open(OUT + '.vbplace', 'w', newline='\n') as f:
         f.write('# THE ARCADE MAP (tools/arcade_compose.py %s): three lanes in a sequoia stand cut from tahoe80CC\n'
                 % time.strftime('%Y-%m-%d'))
-        f.write('name arcade\n')
+        f.write('name %s\n' % PLACE_NAME)
         f.write('lake 0\n')
         f.write('desert 0\n')
         f.write('life songbirds\n')
         f.write('sea 1426.9\n')   # (tahoe80CC's: its sea comes into this block 2-3 km out -- the sea rule, not a lake's)
         f.write('home %.1f %.1f 90\n' % (MID - SPAWN_U - 4 - hw, MID - hw))
     log('.vbplace written (home: spawn A)')
+    if BUILD:   # the camp, as the engine's houses file: name, corner x z (world), base y (ASL with datum 0 -- loadHouses
+        #         moves it onto the map's datum), datum, kind
+        with open(HOUSES, 'w', newline='\n') as f:
+            for kind, u0, v0, pad in PADS:
+                f.write('%s %.2f %.2f %.2f 0.000 %d\n' % (PLACE_NAME, MID + u0 - hw, MID + v0 - hw, pad, kind))
+        log('houses: %d written to %s' % (len(PADS), HOUSES))
 
 
 def tiles():

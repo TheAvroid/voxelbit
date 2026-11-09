@@ -205,6 +205,11 @@ class Recorder {
     // in the video. Reported at stop, so it is never silent.
     static constexpr double kMaxHoldSeconds = 1.0;
 
+    // RULE 4 SUSPENDED, ON PURPOSE: a take that must have every frame (vr.bat's loop take -- V2_VR_LOOP, where the game
+    // runs on a fixed step and each rendered frame IS a slot) waits for the encoder instead of dropping. 2026-11-07: the
+    // 4070 rendered the loop at ~100 a second and the encoder dropped 13 of 3000 slots -- 13 hitches in a loop.
+    bool neverDrop = false;
+
     enum class State { Idle, Recording, Finalizing };
 
     void init(Falcor::ref<Falcor::Device> device) {

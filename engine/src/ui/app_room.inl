@@ -236,6 +236,17 @@
     static constexpr float kVrElevMin = 0.02f, kVrElevMax = 1.2f;   // W/S's reach: eye level to ~69 deg over (was the drag's 0.75)
     // [L]: THE SHOWCASE'S SETTINGS (user 2026-11-06: "let me press l for these settings") -- drawVrLPanel
     bool vrLPanel_ = false, vrSpinOn_ = true;
+    // THE SEAMLESS LOOP TAKE (user 2026-11-07: "record a video of vr.bat ... go a full rotation then ... loop repeatedly
+    // smoothly"): V2_VR_LOOP=SECONDS -- publishDeckVr runs on a FIXED step (vrLoopN_ frames of 1/recFps, not the wall
+    // clock), every motion in it snapped to a whole number of cycles a loop and the camera one turn a loop, so frame n and
+    // frame n + loop are the same picture; the recorder takes every rendered frame exactly once (vrLoopRecT0_/N_ --
+    // app_frame, toggleRecording). Only the songbirds wander freely: tools/vr_loop.py crossfades the seam for them.
+    int64_t vrLoopN_ = 0, vrLoopRecN_ = 0;
+    double vrLoopRecT0_ = 0.0;
+    static double vrLoopSec() {
+        static const double s = [] { const char *e = std::getenv("V2_VR_LOOP"); return e ? std::max(0.0, std::atof(e)) : 0.0; }();
+        return s;
+    }
     // ESC IN THE SHOWCASE (user 2026-11-06: "remove the esc ui on vr.bat. one esc to get the cursor, and another esc to
     // exit it"): the cursor is hidden while you watch; Esc frees it (vrCursorFree_), Esc again quits; a click in the
     // scene hides it again. vrCursorShown_ is what ShowCursor was last told -- vrCursorApply, app_capture.cpp

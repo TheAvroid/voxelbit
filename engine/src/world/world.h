@@ -10289,8 +10289,14 @@ class World {
     // cavity rule tells a solid box's inside from a room, and that these models
     // bring no ground with them, so the tool lays a foundation under the whole
     // footprint. Without that last one this is a level you fall out of.
+    // ...OR ANOTHER ONE (user 2026-11-08: fps.bat -- "create me a call of duty style map made of the 10cm cubes"):
+    // V2_LEVEL_VOX names the level a launcher wants instead (relative to the data root, e.g.
+    // game/assets/level/fps1.vox from tools/fps_map.py); its .maps sidecar is the one beside it (loadLevelMaps).
     static const char *kLevelVox() {
-        static const std::string p = asset("game/assets/level/arcade.vox");
+        static const std::string p = [] {
+            const char *e = std::getenv("V2_LEVEL_VOX");
+            return (e && *e) ? asset(e) : asset("game/assets/level/arcade.vox");
+        }();
         return p.c_str();
     }
     static constexpr float kLevelAtX = -4096.0f;

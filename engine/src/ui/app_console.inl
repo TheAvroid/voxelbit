@@ -23,38 +23,6 @@
 
     std::string runCommand(std::string line);
 
-    // PLAYER MODS (2026-10-19) -- Lua scripts in a sandbox; see mods/modhost.h.
-    // mods_ knows nothing of this class: modsInit hands it the ways into the
-    // game (ModHooks) the first time a mod is started. /mod is modCommand;
-    // a verb no built-in command knows is offered to the mods last.
-    ModHost mods_;
-    bool modsReady_ = false;
-    void modsInit();
-    std::string modCommand(const std::string &arg);
-
-    // /vibe (2026-10-19) -- the player's words -> Claude (their own API key)
-    // -> a Lua mod, started the moment it arrives. vibeCode_ is the mod being
-    // shaped: the next /vibe changes it, /vibe new starts over, /vibe undo
-    // goes back one, /vibe fix sends Claude the error that stopped it.
-    VibeClient vibe_;
-    std::string vibeCode_, vibePrev_, vibeTitle_, vibeName_;
-    int vibeModId_ = 0;
-    double vibeToldAtMs_ = -1e12;   // the "writing..." line, refreshed each second
-    std::string vibePrompts_;       // what the player asked, joined -- published with the mod
-    std::string vibeCommand(const std::string &rawArg);
-    void vibePoll();
-    std::string vibeRun(const std::string &code, const std::string &title);
-
-    // PUBLISHED MODS (2026-10-19) -- /vibe publish sends the mod to voxelbit.net,
-    // which commits it to the public GitHub repo; /mods lists that repo and
-    // /mods play <n> downloads one (pinned to its commit) and runs it.
-    NetJob net_;
-    std::vector<ModListing> modsIndex_;
-    std::vector<int> playedMods_;   // ModHost ids started by /mods play
-    std::string modsPlayWant_;      // the /mods play argument while its job runs
-    std::string modsCommand(const std::string &arg);
-    void netPoll();
-
     // THE SAME TRADE THE MENU MAKES: while a panel is up the mouse belongs to
     // it, and the look is handed back on close only if it was ours to begin
     // with. Kept separate from setMenuOpen so the two panels cannot fight over

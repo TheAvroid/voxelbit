@@ -375,6 +375,26 @@ h1 .tver {
     0 3px 0 #6f4a0c,
     0 9px 18px rgba(0, 0, 0, 0.4);
 }
+/* FLAT, PIXELLED, RED | LIME (user 2026-11-08: "give me the same pill shaped download button, but make it flat like the
+   discord. give the button a pixelated texture. make the left side red and the right side a lime green. make the download
+   text white"): the same pill at the same size (the 3 px border kept, transparent, the face drawn under it), no gloss, no
+   gold bevel, no inset light -- btnpix.png across it, 48 x 12 cells (~3 px each), red left, lime right, the seam dithered
+   like the headset's halves, each cell a touch lighter or darker; the word white with a dark edge; the Discord circle's
+   drop shadow, deeper on the hover's lift. (The red glass + gold frame above it is what this overrides.) */
+.btn.dl {
+  color: #fff;
+  text-shadow: 0 1px 0 rgba(70, 40, 0, 0.75), 0 0 2px rgba(70, 40, 0, 0.4);   /* (a darker edge: white on gold needs it) */
+  border: 3px solid transparent;
+  /* ...GOLD NOW (user 2026-11-08: "make the download button gold. keep the pixel texture"): btngold.png, the same 48 x 12
+     grid in gold, lighter at the top (was btnpix.png, red | lime) */
+  background: url("btngold.png?v=2") 0 0 / 100% 100% no-repeat border-box, linear-gradient(180deg, #f6d060, #cc9422) border-box;
+  image-rendering: pixelated;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+}
+.btn.dl:hover {
+  filter: brightness(1.08);
+  box-shadow: 0 9px 18px rgba(0, 0, 0, 0.4);
+}
 /* THE GOLD PIXEL ICON beside it: out of the flow, so the centred row still centres the button alone */
 .buywrap { position: relative; display: inline-flex; }
 .buyicon {
@@ -398,7 +418,24 @@ h1 .tver {
   filter: brightness(1.08) drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4));   /* same gold, only the lift's deeper shadow */
 }
 .buyicon svg { display: block; width: 100%; height: auto; }
-.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }/* MAINTENANCE (2026-10-18): the same pill, greyed and dead -- nothing to click while the installer is rebuilt */
+.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
+/* THE ROUND DISCORD LOGO (user 2026-11-08) -- the live page's handset is Discord's own round logo now: a little bigger
+   than the pixel phone was (a circle reads smaller than a square), drawn smooth (not crispEdges), its blurple untouched
+   (no brightness filter -- the gold's), the same lift on hover */
+.buyicon.discord {
+  /* THE DOWNLOAD PILL'S HEIGHT (user 2026-11-08: "make the discord button have the same height as the download button.
+     also give it a drop shadow"): .buywrap is exactly the button's box, so 100% of it is the pill's height at any size;
+     a circle that tall, with the pill's own drop shadow (0 6px 14px .35, deeper on the hover's lift as the pill's is) */
+  height: 100%; width: auto; aspect-ratio: 1 / 1; border-radius: 50%; shape-rendering: auto; filter: none;
+  /* ...PIXELLED LIKE THE PILL (user 2026-11-08: "make the discord logo a texture too. same colors"): discpix.png, 12 x 12
+     cells of Discord's blurple in 4 shades, clipped round by the border-radius; the white mark (the svg) over it */
+  background: url("discpix.png?v=2") 0 0 / 100% 100% no-repeat, #5865F2;
+  image-rendering: pixelated; overflow: hidden;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+.buyicon.discord svg { width: 100%; height: 100%; image-rendering: auto; }
+.buyicon.discord:hover { filter: none; box-shadow: 0 9px 18px rgba(0, 0, 0, 0.4); }
 .btn.off {
   color: #2a2f36;
   background: linear-gradient(180deg, #d9dde3 0%, #aeb5bf 46%, #8a929d 100%);
@@ -842,8 +879,52 @@ main .row {
   --fh: calc(var(--fw) / 1.92);
   --ft: calc(50vh - var(--fh) / 2);   /* dead centre (user 2026-11-05: "theres more space at the top then at the bottom. just center it") -- was + 34px */
   --fr: clamp(22px, 2.6vw, 48px);   /* (user: "make the corners of the video more round ... make the circle larger") -- was clamp(10px, 1.1vw, 18px) */
+  --step: 100vw;   /* (the PAGES: one page to the next -- a whole screen on a phone; see THE PEEK) */
+  /* THE RED | LIME RIM (user 2026-11-07: "put a somewhat thick red and lime green outlines around the videos. half and
+     half"): --bt thick, round every frame just outside it, the left half the headset's red and the right half its lime,
+     split down the middle; the drop shadow is the rim's now (it is the outermost edge) */
+  --bt: 0px;   /* OFF (user 2026-11-07: "remove the red and lime green outlines from the videos") -- was clamp(6px, 0.6vw, 12px) */
+  --rim: linear-gradient(90deg, #e0352b 0 50%, #8fe02a 50% 100%);
+  /* ...IN THE HEADSET'S PIXEL TEXTURE (user 2026-11-07: "give it the same pixel texture as the headset"): rimpix.png --
+     the headset's own look (Trace.cs.slang hsHalfColour x hsPixel): square cells, red left / lime right with a dithered
+     seam, each cell one of its four shades (0.74/0.88/1/1.14); 256 x 134 cells over the whole rim, pixelated (made by a
+     seeded script, scratch rimpix.py). --rim stays as the plain fallback under it */
+  --rimpix: url("rimpix.png?v=1") 0 0 / 100% 100% no-repeat;
 }
-#bgvideo {
+/* THE PEEK (user 2026-11-07: "put say an inch of the video on the right side of the landing page. the person should see
+   the other videos on the main video"): on a screen wide enough, the next page's frame shows 1 in at the right edge (and
+   the one before it at the left, past the first page) -- --step puts the next frame's left edge 1 in short of the
+   screen's right. The frame leaves room for it: never closer than 1 in + 24 px to either side, so the gap between two
+   frames is always 24 px or more (it is the height that limits the frame on most desktops, and that is unchanged).
+   Phones keep the whole-screen step: an inch there would be a quarter of the screen. A click on the peek goes to it. */
+@media (min-width: 900px) {
+  :root {
+    --fw: min(92vw, 100vw - 2 * (1in + 24px), calc((100vh - 150px) * 1.92));
+    --step: calc(50vw + var(--fw) / 2 - 1in);
+  }
+}
+/* TWO PAGES, ONE FRAME (user 2026-11-07: "put the headset video on the website as well. put it next to the landing page
+   video on the page to the right. give it its own page ... same window ... use the scroll wheel to cycle to the next
+   page"): #vrvideo (bitlense -- vr.bat's seamless loop, tools/vr_loop.py) sits in the same frame one screen to the
+   right; the PAGES script slides them (--off on each .slide, below), so the wheel carries the frame
+   sideways to the next and back round. The download pill, the handset and players online stay where they are.
+   (The step is --step since THE PEEK, not a whole screen.)
+   A RING SINCE 2026-11-07 (user: "make it where the user can just keep cycling pages. so there should always be a page on
+   either side of them"): each page is a .slide (its video and anything over it), and the PAGES script gives every slide
+   --off, how many steps it is from the page on show the SHORT way round the ring -- so there is always one to the left
+   and one to the right; with two pages the script adds still copies so both sides have one. */
+.slide {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  transform: translateX(calc(var(--off, 0) * var(--step)));
+  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+  /* SMOOTHER TURNS (user 2026-11-07: "when scrolling on the website it is a bit laggy"): each slide its own GPU layer
+     from the start, so a turn only moves layers -- before, the browser made them as the slide began, a stall on its
+     first frames */
+  will-change: transform;
+}
+.cover video.pagevid {
   inset: auto;
   left: calc(50vw - var(--fw) / 2);
   top: var(--ft);
@@ -852,8 +933,92 @@ main .row {
   object-fit: cover;
   border-radius: var(--fr);
   background: #000;
-  box-shadow: 9px 11px 24px rgba(0, 0, 0, 0.2);   /* bottom right, subtle (user 2026-11-05: "give the video drop shadow ... on the bottom right. make it subtle") -- was 0 10px 34px .28, straight down */
+  /* STRONGER (user 2026-11-07: "is there a drop shadow on the video boxes? ... make the current shadow stronger"): still to
+     the bottom right, a deeper cast + a tight contact shade -- was 9px 11px 24px rgba(0,0,0,.2) ("make it subtle", 11-05) */
+  box-shadow: none;   /* (the shadow is the rim's -- .slide::before) */
 }
+/* THE RIM BEHIND EACH PAGE'S VIDEO (see --rim): the slide's own ::before, the frame grown by --bt all round, its corners
+   rounded by --fr + --bt so the band is even round the curve */
+.slide::before {
+  content: '';
+  position: absolute;
+  left: calc(50vw - var(--fw) / 2 - var(--bt));
+  top: calc(var(--ft) - var(--bt));
+  width: calc(var(--fw) + 2 * var(--bt));
+  height: calc(var(--fh) + 2 * var(--bt));
+  border-radius: calc(var(--fr) + var(--bt));
+  background: #000;   /* (the rim is off -- --bt 0 -- so this is the video's own shape, carrying the shadow; the rim was var(--rimpix), var(--rim)) */
+  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
+}
+.cover.live .slide::before { visibility: hidden; }
+/* "VR CONCEPT" OVER THE HEADSET (user 2026-11-07: "put text that says vr concept above the headset in dark grey pixel
+   letters. put it as a overlay on top of the video"): the site's pixel face (px3), lowercase, dark grey, centred across
+   the frame a little over a quarter of the way down -- above the headset, which floats at ~45 % of the frame's height.
+   It rides with the headset's slide and takes no clicks. */
+.vrtitle {
+  position: absolute;
+  left: calc(50vw - var(--fw) / 2);
+  top: calc(var(--ft) + var(--fh) * 0.09);   /* (higher -- user 2026-11-07: "move the vr concept text higher on the page"; was 0.2) */
+  width: var(--fw);
+  margin: 0;
+  text-align: center;
+  font-family: 'px3', Consolas, monospace;
+  font-weight: normal;
+  font-size: calc(var(--fh) * 0.075);
+  line-height: 1;
+  letter-spacing: 0;   /* (0, not 0.06em: the texture's squares must stay on every letter's own grid -- see the span) */
+  color: #3c3c3c;
+  pointer-events: none;
+  user-select: none;
+}
+/* ...PIXELLED (user 2026-11-07: "give the vr concept text a pixelated texture. make sure the pixels are as big as the
+   pixels on the letters" -> "the texture looks wrong on the text"): a texture laid over the font drifted off its grid at
+   some sizes and zooms (the image and the font are rasterised apart). So the words ARE squares now: the PIXEL TITLE
+   script reads px3's own grid off a canvas once and draws each letter pixel as its own square -- one square, one shade,
+   at any size; the shades a gradient down each letter (see the script). The text stays in the span until the squares replace it. */
+.vrtitle svg { display: inline-block; vertical-align: top; shape-rendering: crispEdges; overflow: visible; }
+.cover.live .vrtitle { visibility: hidden; }
+/* PAGE THREE: VOXELBIT SOCIAL (user 2026-11-07: "can you put the social media app within the same window as the other
+   videos. then put the same pixelated background on it" -- LOCAL ONLY for now: "dont upload the social one to the
+   website yet"; tools: the upload strips the SOCIAL-PAGE block, so the live page has two pages): the app itself in the
+   same frame, one more step round the ring, the spinning apple behind it as ever (social/ ?embed=1). Over <main>
+   (z 3) so it takes its own clicks -- but only while it is the page: a peeking frame passes them to the PEEK click.
+   THE HOLDER CARRIES THE ROUNDING AND THE SHADOW (user 2026-11-07: "the edges on the social app are odd: theres black
+   outlines"): rounded and shadowed on the iframe itself, the browser's clip of the page let the dark shadow show through
+   the corner's edge pixels -- a thin black arc. #socialwrap (grey, overflow hidden) is rounded and shadowed now, and the
+   iframe inside is a plain rectangle, so its edge meets the holder's grey. */
+#socialwrap {
+  position: fixed;
+  left: calc(50vw - var(--fw) / 2 - var(--bt));
+  top: calc(var(--ft) - var(--bt));
+  width: var(--fw);
+  height: var(--fh);
+  border: var(--bt) solid transparent;   /* (THE RIM -- see --rim: the band in the border, the apple's grey inside it) */
+  border-radius: calc(var(--fr) + var(--bt));
+  overflow: hidden;
+  background: linear-gradient(#c4c4c4, #c4c4c4) padding-box, url("rimpix.png?v=1") border-box 0 0 / 100% 100% no-repeat, var(--rim) border-box;   /* (the apple's grey until the app paints) */
+  image-rendering: pixelated;
+  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
+  z-index: 3;
+  pointer-events: none;
+  isolation: isolate;
+  will-change: transform;   /* (its own layer -- see .slide) */
+  transform: translateX(calc(var(--off, 0) * var(--step)));
+  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+#socialwrap iframe { display: block; width: 100%; height: 100%; border: 0; background: #c4c4c4; }
+#socialwrap.on { pointer-events: auto; }
+/* (the app's stand-in while it goes round the back of a three-page ring -- the PAGES script's ghost: its holder, empty) */
+.ghostwrap {
+  position: fixed; left: calc(50vw - var(--fw) / 2 - var(--bt)); top: calc(var(--ft) - var(--bt)); width: var(--fw); height: var(--fh);
+  border: var(--bt) solid transparent; border-radius: calc(var(--fr) + var(--bt));
+  background: linear-gradient(#c4c4c4, #c4c4c4) padding-box, url("rimpix.png?v=1") border-box 0 0 / 100% 100% no-repeat, var(--rim) border-box;
+  image-rendering: pixelated; z-index: 3; pointer-events: none;
+  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
+  transform: translateX(calc(var(--off, 0) * var(--step)));
+  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
+}
+@media (prefers-reduced-motion: reduce) { .slide, #socialwrap { transition: none; } }
 main .row {
   /* CENTRED OVER THE FRAME (user 2026-11-05: "move the download and the phone icon to the middle of the screen at the
      top") -- was the frame's top-left. The PAIR is centred: the handset hangs off the button's right (.buyicon,
@@ -888,13 +1053,13 @@ main .row {
   background: url("pixels.png?v=1") center top / 512px 512px repeat, #fff;
   image-rendering: pixelated;
 }
-#bgvideo { image-rendering: auto; }
+.cover video.pagevid { image-rendering: auto; }
 /* FULLSCREEN ON A TAP (phones -- see the TAP TO MAXIMISE script): the whole screen, the whole picture, no frame */
-#bgvideo:fullscreen { inset: 0; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
+.cover video.pagevid:fullscreen { transform: none; inset: 0; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
                       object-fit: contain; background: #000; }
-#bgvideo:-webkit-full-screen { left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
+.cover video.pagevid:-webkit-full-screen { transform: none; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
                                object-fit: contain; background: #000; }
-@media (pointer: coarse) { #bgvideo { cursor: pointer; } }
+@media (pointer: coarse) { .cover video.pagevid { cursor: pointer; } }
 /* THE SCRUB (PC only -- pointer: fine): a thin line along the video's bottom, inside its rounded corners, the played part
    white, a round knob at the playhead; shown while the mouse is over the video (class "on", the SCRUB script). Click or
    drag to move through the footage. Nothing else: no buttons, no time. --p = how far, 0..100%. */
@@ -908,7 +1073,12 @@ main .row {
   height: 22px;
   display: none;
   opacity: 0;
-  transition: opacity 0.2s ease;
+  /* IT GOES WITH ITS VIDEO (user 2026-11-07: "the scrolling timeline on the video doesnt go with the video"): --soff is the
+     page the line belongs to (the PAGES script), so on a turn it slides away with that page's frame, same step and
+     easing, and is put back -- unseen, no transition -- on the new page's frame once the slide is over (--soff: the
+     steps it is off the frame, set by the PAGES script) */
+  transform: translateX(calc(var(--soff, 0) * var(--step)));
+  transition: opacity 0.2s ease, transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
 }
 @media (pointer: fine) { #scrub { display: block; } }
 #scrub.on { opacity: 1; }
@@ -986,7 +1156,8 @@ main .row {
        bg17-60.webm (VP9 -b:v 6M -crf 34) + bg17-60.mp4 (H.264 crf 23 maxrate 8M), -r 60. Loops (loop attribute). The spinning apple
        (landing.webm / landing.mp4 / home.png) is still in the folder: put these three lines back to return to it:
        poster="home.png?v=1" ... <source src="landing.webm?v=1"> <source src="landing.mp4?v=2"> -->
-  <video id="bgvideo" poster="bg17.jpg?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
+  <div class="slide" id="slide0" style="--off: 0">
+  <video id="bgvideo" class="pagevid" poster="bg17.jpg?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
     <!-- MP4 FIRST (2026-11-05, user: "when I try to scrub it, it does nothing, the knob just goes back to the start"): the
          host sends this 173 MB webm chunked, with NO byte ranges (200, never 206), so a browser can't seek in it and every
          scrub snapped back to 0; the mp4 answers ranges (206). Every desktop browser plays H.264 and takes it; the game's
@@ -994,11 +1165,33 @@ main .row {
     <source src="bg17-60.mp4?v=2" type='video/mp4; codecs="avc1.640032"'>
     <source src="bg17-60.webm?v=2" type="video/webm">
   </video>
+  </div>
+  <!-- PAGE TWO: THE HEADSET (user 2026-11-07) -- vr.bat's 42 s seamless loop (two turns of the bitlense headset, the buck
+       round its podium) -- v=2 ("the vr video seems like its lower quality?"): recorded at 4K, cut ONCE to 2560 wide (lanczos)
+       by tools/vr_loop.py --web, 60 fps: bitlense.mp4 (H.264 High 5.1 crf 17 maxrate 16M faststart) first for the byte ranges,
+       bitlense.webm (VP9 -crf 24 -b:v 14M) for the game's CEF; poster bitlense.jpg = its first frame. preload="metadata":
+       it loads and plays when its page comes up (the PAGES script) -->
+  <!--VR-PAGE-START (OFF THE LIVE SITE for now -- user 2026-11-08: "remove the vr window for now from the website": the upload
+       strips this block, so voxelbit.net shows the landing footage alone; it stays here, so putting it back = uploading without
+       the strip) -->
+  <div class="slide" id="slide1" style="--off: 1">
+  <video id="vrvideo" class="pagevid" poster="bitlense.jpg?v=5" muted loop playsinline preload="metadata" disablepictureinpicture aria-hidden="true">
+    <source src="bitlense.mp4?v=5" type='video/mp4; codecs="avc1.640033"'>
+    <source src="bitlense.webm?v=5" type="video/webm">
+  </video>
+  <!-- (the "vr concept" title over this video -- #vrtitle, the PIXEL TITLE script -- is OFF since 2026-11-07: user "remove the vr
+       concept text from the top of the video now", with "vr" built into the scene itself in 10 cm voxels. Put back:
+       <p id="vrtitle" class="vrtitle" aria-label="vr concept"><span>vr concept</span></p> -->
+  </div>
+  <!--VR-PAGE-END-->
   <!-- THE STREAM TAKES THE PAGE (user 2026-11-02: "can you take over my website landing page when the stream is going.
        then return it to the spinning apple when the stream is over"): the game, live, over the apple -- see the LIVE
        script at the foot -->
   <video id="livecover" muted playsinline disablepictureinpicture aria-label="voxelbit, live"></video>
 </div>
+<!--SOCIAL-PAGE-START (local only until social/ goes live: tools strip this block from the upload) -->
+<div id="socialwrap" style="--off: -1"><iframe id="socialframe" title="voxelbit social" data-src="social/?embed=1" tabindex="-1"></iframe></div>
+<!--SOCIAL-PAGE-END-->
 <button id="livepill" type="button" aria-label="stream status"><i></i><b>offline</b><span></span></button>
 
 <main>
@@ -1052,7 +1245,7 @@ main .row {
     <!-- ...BACK TO DISCORD (user 2026-11-04: "the discord link doesnt work on the website"): social/ was never uploaded,
          so the handset 404'd -- and the bottom row is display:none, so this is the only discord link on the page.
          Point it at social/ again once that is live. -->
-    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=17" download="voxelbit.exe" id="buy">download</a><a class="buyicon" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
+    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=17" download="voxelbit.exe" id="buy">download</a><!-- (the phone opens voxelbit social again -- user 2026-11-07, LOCAL ONLY for now: "in my local version. make the phone hook into the new social website"; it was https://discord.gg/AtW5fWZtSG. Upload social/ BEFORE this file goes live, or the phone is a 404) --><a class="buyicon" href="social/" aria-label="voxelbit social" title="voxelbit social"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
     <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
          from count.php by the script at the bottom; hidden until it has a number -->
     <!-- ...NOW THE DOWNLOAD COUNT (user 2026-10-23: "change the text underneath to say '(#) copies downloaded'"):
@@ -1362,7 +1555,11 @@ main .row {
   // squaring the cursor across a whole panel makes the shape mean nothing.
   var HIT = 'a, button, [role="button"], #scrub';   /* (#scrub: the video's scrub line, 2026-11-05) */
 
-  addEventListener('mousemove', function (e) {
+  // POINTERMOVE, NOT MOUSEMOVE (user 2026-11-07: "when I drag the knob on the video, the cursor doesnt go with it"): the
+  // scrub takes the pointer (setPointerCapture) and cancels its pointerdown, and a cancelled pointerdown stops the
+  // browser sending mousemove until the button is up -- the bars froze where the drag began. pointermove keeps coming.
+  addEventListener('pointermove', function (e) {
+    if (e.pointerType === 'touch') return;
     // translate3d, not left/top: this runs on every mouse event and a
     // transform is the one property that moves an element without asking the
     // page to lay itself out again.
@@ -1614,17 +1811,261 @@ main .row {
 })();
 </script>
 <script>
+/* THE PIXEL TITLE (see #vrtitle svg): "vr concept" as px3 draws it, square by square -- FIXED DATA since 2026-11-07 (user:
+   "the p in the text seems to be cutoff on mobile"): it was read off a canvas on each visit, and a phone's canvas can draw
+   before the pixel face is in, with a fallback font, which cut the p's tail. The grid below is px3's own (3x3-pixel.otf:
+   640 units an em, a square 128; the p 512 high over 128 under the line, the t one square taller), so every device draws
+   the same squares, 0.2em each -- as big as the font's -- with an empty row under the p's tail, so no rounding can clip it.
+   Each letter a gradient, lighter top left to darker bottom right (user: "a smooth gradient on the text, not random"):
+   the players-online digits' ramp[column + row] in the letter's own 6-square cell. */
+(function () {
+  var host = document.querySelector('#vrtitle span');
+  if (!host) return;
+  var G = [
+    '.............................................#.',
+    '#..#..##.......###..##...##...###..###.###..###',
+    '#..#.#........#....#..#.#..#.#....####.#..#..#.',
+    '#.#..#........#....#..#.#..#.#....#....#..#..#.',
+    '##...#.........###..##..#..#..###..###.###....#',
+    '.......................................#.......'
+  ];
+  var ramp = ['#646464', '#5a5a5a', '#515151', '#484848', '#3f3f3f', '#373737', '#2f2f2f', '#282828', '#222222', '#1d1d1d'];
+  var cols = G[0].length, rows = G.length, pad = 1;
+  var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 ' + cols + ' ' + (rows + pad));
+  svg.setAttribute('role', 'img');
+  svg.setAttribute('aria-label', host.textContent);
+  svg.style.width = (cols * 0.2) + 'em';
+  svg.style.height = ((rows + pad) * 0.2) + 'em';
+  for (var r = 0; r < rows; ++r)
+    for (var q = 0; q < cols; ++q) {
+      if (G[r].charAt(q) !== '#') continue;
+      var s = document.createElementNS(NS, 'rect');
+      s.setAttribute('x', q); s.setAttribute('y', r); s.setAttribute('width', 1); s.setAttribute('height', 1);
+      s.setAttribute('fill', ramp[Math.min(ramp.length - 1, Math.min(4, q % 6) + r)]);
+      svg.appendChild(s);
+    }
+  host.textContent = '';
+  host.appendChild(svg);
+})();
+</script>
+<script>
+/* THE PAGES (user 2026-11-07: "use the scroll wheel to cycle to the next page"): page 0 the landing footage, page 1 the
+   headset (#vrvideo) -- one notch of the wheel (a trackpad's swipe gathered into one) goes to the next, round and round;
+   the arrow keys and a sideways swipe on a phone do the same. Every video in view plays and none is paused by a turn
+   (user 2026-11-07). Each slide's --off places it round the ring (see .slide). */
+(function () {
+  // THE RING (user 2026-11-07: "make it where the user can just keep cycling pages. so there should always be a page on
+  // either side of them"): the slides in order -- the footage, the headset, and the social app's holder where it is
+  // (local only) -- each placed at its short-way distance round the ring from the page on show (--off). Two pages make
+  // a ring with nothing on one side, so then each slide gets a copy (no ids; playing like the rest) and the ring is four.
+  var cover = document.querySelector('.cover');
+  var slides = [].slice.call(document.querySelectorAll('.cover .slide'));
+  var sw = document.getElementById('socialwrap');
+  if (sw) slides.push(sw);
+  if (slides.length === 2 && cover) {
+    var before = document.getElementById('livecover');
+    [slides[0], slides[1]].forEach(function (src) {
+      var c = src.cloneNode(true);
+      c.removeAttribute('id');
+      [].forEach.call(c.querySelectorAll('[id]'), function (e) { e.removeAttribute('id'); });
+      [].forEach.call(c.querySelectorAll('video'), function (v) { v.muted = true; v.preload = 'auto'; });
+      cover.insertBefore(c, before);
+      slides.push(c);
+      src._twin = c; c._twin = src;   // (its original -- a copy coming into view takes up its time: see place)
+    });
+  }
+  var vids = slides;   // (the PEEK and the rest go by slide)
+  function media(i) { var s = slides[i]; return s ? s.querySelector('video, iframe') : null; }
+  function isVid(x) { return x && x.tagName === 'VIDEO'; }
+  var pg = 0, busyTill = 0, acc = 0, accT = 0;
+  // (the page's video, or null on a page that is not one -- the scrub, the pause and the tap leave those alone)
+  window.vbPageVideo = function () { var x = media(pg); return isVid(x) ? x : null; };
+  function offOf(i, at) {
+    var n = slides.length, m = (((i - at) % n) + n) % n;
+    return m <= Math.floor(n / 2) ? m : m - n;
+  }
+  function snap(s, o) {   // (no slide: straight there)
+    s.style.transition = 'none';
+    s.style.setProperty('--off', String(o));
+    void s.offsetWidth;
+    s.style.transition = '';
+  }
+  // NEVER SEEN JUMPING (user 2026-11-07: "sometimes the video shows up before it slides to the center"): a slide that goes
+  // round the back of the ring -- more than one step at once -- slides off its own side to two steps out (off the
+  // screen), is moved there to the far side, two steps out, and slides in from it; before, it jumped straight into the
+  // other peek. (Every slide also starts where it belongs -- its style="--off" in the page -- so nothing sits in the
+  // middle before this script runs.)
+  function place(first) {
+    slides.forEach(function (s, i) {
+      var o = offOf(i, pg), was = s._off;
+      clearTimeout(s._wrapT);
+      if (first) snap(s, o);
+      else if (was !== undefined && Math.abs(o - was) > 1) {
+        var inn = o < 0 ? Math.min(o - 1, -2) : Math.max(o + 1, 2);
+        var arrive = function () {   // (from two steps out on the far side, or straight there if it stays off the screen)
+          if (Math.abs(o) >= 2) { snap(s, o); return; }
+          snap(s, inn);
+          requestAnimationFrame(function () { s.style.setProperty('--off', String(o)); });
+        };
+        // AT ONCE (user 2026-11-07: "when sliding the videos, they seem to come in late on the sides. make them come in
+        // instantly") -- AND NOT GONE TOO SOON ("now the video is dissapearing too soon when scolling away from it"): a
+        // slide that is going round the back slides off its own side first, the whole way. If it only goes somewhere
+        // off the screen (four slides), it moves there after that, unseen. If it must come in on the other side at the
+        // same moment (three slides), a ghost of it -- a copy, the video at the same time; the app's holder empty --
+        // slides off in its place while the slide itself comes in from the far edge.
+        var away = was < 0 ? -2 : 2;
+        if (Math.abs(was) >= 2) arrive();
+        else if (Math.abs(o) >= 2) {
+          s.style.setProperty('--off', String(away));
+          s._wrapT = setTimeout(function () { snap(s, o); }, 720);
+        } else {
+          var gh;
+          if (s.id === 'socialwrap') { gh = document.createElement('div'); gh.id = ''; gh.className = 'ghostwrap'; }
+          else {
+            gh = s.cloneNode(true);
+            gh.removeAttribute('id');
+            [].forEach.call(gh.querySelectorAll('[id]'), function (e) { e.removeAttribute('id'); });
+            var v0 = s.querySelector('video'), v1 = gh.querySelector('video');
+            if (v0 && v1) { v1.muted = true; try { v1.currentTime = v0.currentTime; } catch (e) {} v1.play().catch(function () {}); }
+          }
+          s.parentNode.insertBefore(gh, s);
+          snap(gh, was);
+          requestAnimationFrame(function () { gh.style.setProperty('--off', String(away)); });
+          setTimeout(function () { if (gh.parentNode) gh.parentNode.removeChild(gh); }, 760);
+          arrive();
+        }
+      } else s.style.setProperty('--off', String(o));
+      // NO RESTART ON A TURN (user 2026-11-07: "when I scroll it seems to reset the video"): a copy (or its original)
+      // coming into view from off the screen picks up the time its twin -- the one that was on show -- had got to, so
+      // the footage goes on where it was instead of from wherever that copy happened to be
+      if (!first && s._twin && Math.abs(o) <= 1 && (was === undefined || Math.abs(was) > 1)) {
+        var me = s.querySelector('video'), tw = s._twin.querySelector('video');
+        // ...ONLY WHEN IT HAS DRIFTED (the scroll was laggy -- a seek stalls that video's decoding mid-slide): they all start
+        // together and loop together, so a copy is nearly always within a few frames of its twin already
+        if (me && tw && isFinite(tw.currentTime) && tw.readyState > 0 && Math.abs(me.currentTime - tw.currentTime) > 0.5) {
+          try { me.currentTime = tw.currentTime; } catch (e) {}
+        }
+      }
+      s._off = o;
+    });
+  }
+  var scrub = document.getElementById('scrub'), handTimer = 0;
+  function go(n) {
+    if (slides.length < 2) return;
+    var old = pg;
+    pg = ((n % slides.length) + slides.length) % slides.length;
+    if (pg === old) return;
+    place(false);
+    // (the timeline slides off with the page it was on, then comes back on this one -- see #scrub's --soff)
+    if (scrub) {
+      clearTimeout(handTimer);
+      scrub.style.setProperty('--soff', String(offOf(old, pg)));
+      handTimer = setTimeout(function () {
+        scrub.style.transition = 'none';
+        scrub.style.setProperty('--soff', '0');
+        void scrub.offsetWidth;
+        scrub.style.transition = '';
+      }, 720);
+    }
+    slides.forEach(function (s, i) {
+      var x = media(i);
+      if (!x) return;
+      if (!isVid(x)) {
+        // the app loads when its page comes up or next to it (it makes a guest account for whoever opens it)
+        if (!x.src && Math.abs(offOf(i, pg)) <= 1 && x.getAttribute('data-src')) x.src = x.getAttribute('data-src');
+        s.classList.toggle('on', i === pg);
+        if (i === pg) { try { x.focus(); } catch (e) {} }
+        return;
+      }
+      // NOTHING PAUSES (user 2026-11-07: "the video stops when going to a new page. keep the video going"): every video in
+      // view -- the page and the two peeks -- plays, and one that has started keeps going after it leaves
+      if (x.paused) { x.preload = 'auto'; x.play().catch(function () {}); }
+    });
+    busyTill = Date.now() + 750;
+    try { window.dispatchEvent(new Event('vbpage')); } catch (e) {}
+  }
+  place(true);
+  // (EVERY VIDEO PLAYS FROM THE START -- the copies off the screen too -- so a page sliding in is already moving, not a
+  //  poster that turns into the video a moment later: "they seem to come in late on the sides"; the app next door loads)
+  slides.forEach(function (s, i) {
+    var x = media(i);
+    if (!x) return;
+    if (!isVid(x)) { if (Math.abs(offOf(i, pg)) <= 1 && !x.src && x.getAttribute('data-src')) x.src = x.getAttribute('data-src'); }
+    else { x.preload = 'auto'; x.play().catch(function () {}); }
+  });
+  function feed(d) {
+    var now = Date.now();
+    if (now < busyTill) { acc = 0; return; }
+    if (now - accT > 220) acc = 0;
+    accT = now;
+    acc += d;
+    if (Math.abs(acc) < 40) return;
+    go(pg + (acc > 0 ? 1 : -1));
+    acc = 0;
+  }
+  window.addEventListener('wheel', function (e) {
+    if (e.ctrlKey) return;   // (pinch zoom)
+    // THE WHEEL THE OTHER WAY ROUND (user 2026-11-08: "reverse the scrolling direction ... currently scrolling up goes
+    // left. make it go right instead"): wheel up = the next page (in from the right), down = the one before; a sideways
+    // swipe keeps its own direction
+    var d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
+    if (e.deltaMode === 1) d *= 33;
+    feed(d);
+  }, { passive: true });
+  // THE SOCIAL PAGE PASSES THE WHEEL UP (user 2026-11-07: "I cant scroll to another page that well on the social page"):
+  // the app is its own page in the frame, so its wheel never reached this one; social/ (embedded) sends {vbwheel: d}
+  // whenever nothing under the pointer can scroll that way any more -- the chat scrolls as ever, and past its end, or
+  // anywhere that does not scroll, the page turns. Same origin only.
+  window.addEventListener('message', function (e) {
+    if (e.origin !== location.origin || !e.data || typeof e.data.vbwheel !== 'number') return;
+    if (!isVid(media(pg))) feed(e.data.vbh ? e.data.vbwheel : -e.data.vbwheel);   // (the wheel reversed, as above; sideways as it is)
+  });
+  // (THE PEEK: a click on the edge of another page's frame goes there -- the page's own video keeps its clicks)
+  document.addEventListener('click', function (e) {
+    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label, #scrub')) return;
+    for (var i = 0; i < slides.length; ++i) {
+      if (i === pg || Math.abs(offOf(i, pg)) !== 1 || !media(i)) continue;
+      var r = media(i).getBoundingClientRect();
+      if (e.clientX >= Math.max(0, r.left) && e.clientX <= Math.min(innerWidth, r.right) && e.clientY >= r.top && e.clientY <= r.bottom) {
+        go(i);
+        return;
+      }
+    }
+  });
+  document.addEventListener('keydown', function (e) {
+    var t = e.target;
+    if (t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName))) return;
+    if (e.key === 'ArrowRight' || e.key === 'PageDown') go(pg + 1);
+    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(pg - 1);
+  });
+  var tx = null, ty = 0;
+  document.addEventListener('touchstart', function (e) {
+    if (e.touches.length === 1) { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }
+  }, { passive: true });
+  document.addEventListener('touchend', function (e) {
+    if (tx === null || !e.changedTouches.length) return;
+    var dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
+    tx = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(pg + (dx < 0 ? 1 : -1));
+  }, { passive: true });
+})();
+</script>
+<script>
 /* TAP TO MAXIMISE (user 2026-11-05: "on mobile ... the user can click into the video on screen to maximize it. then they
    can rotate it"): <main> lies over the whole page, so the video never gets the tap itself -- a tap ANYWHERE that lands
    inside the video's frame (not on a link or button) opens it fullscreen. Android: real fullscreen of the video, which
    turns with the phone (not locked -- the player rotates it); iPhone: Safari's own player (webkitEnterFullscreen), which
    rotates by itself. A tap on the fullscreen video, or back, closes it. Phones and tablets only (pointer: coarse). */
 (function () {
-  var v = document.getElementById('bgvideo');
-  if (!v) return;
+  if (!document.getElementById('bgvideo')) return;
+  var v = null;   // (the page's own video at each tap -- window.vbPageVideo, the PAGES script)
   var coarse = window.matchMedia('(pointer: coarse)');
   document.addEventListener('click', function (e) {
     if (!coarse.matches) return;
+    var fs = document.fullscreenElement || document.webkitFullscreenElement;
+    v = (fs && fs.tagName === 'VIDEO') ? fs : window.vbPageVideo();
+    if (!v) return;
     if (document.fullscreenElement === v || document.webkitFullscreenElement === v) {
       if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
       else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
@@ -1646,17 +2087,22 @@ main .row {
 /* THE SCRUB (see #scrub): <main> covers the page, so "over the video" is the pointer inside the video's rectangle (or on
    the line itself, or dragging). Click / drag = jump there; the video keeps playing. The line follows the playhead. */
 (function () {
-  var v = document.getElementById('bgvideo'), s = document.getElementById('scrub');
-  if (!v || !s) return;
+  var s = document.getElementById('scrub'), vids = [].slice.call(document.querySelectorAll('.cover video.pagevid'));
+  if (!vids.length || !s) return;
+  // (the page's own video -- the PAGES script: the scrub, the pause and the space bar follow the page you are on)
+  var v = window.vbPageVideo();
+  window.addEventListener('vbpage', function () { v = window.vbPageVideo(); inside = false; show(); mark(); });
   var drag = false, inside = false;
   function show() { s.classList.toggle('on', inside || drag); }
   document.addEventListener('mousemove', function (e) {
+    if (!v) { inside = false; show(); return; }
     var r = v.getBoundingClientRect();
     inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
     show();
   });
   document.documentElement.addEventListener('mouseleave', function () { inside = false; show(); });
   function seek(e) {
+    if (!v) return;
     var r = s.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
     if (isFinite(v.duration) && v.duration > 0) v.currentTime = f * v.duration;
     s.style.setProperty('--p', (f * 100) + '%');
@@ -1671,19 +2117,18 @@ main .row {
     show();
   });
   s.addEventListener('pointermove', function (e) { if (drag) seek(e); });
-  function end() { if (!drag) return; drag = false; s.classList.remove('drag'); v.play().catch(function () {}); show(); }
+  function end() { if (!drag) return; drag = false; s.classList.remove('drag'); if (v) v.play().catch(function () {}); show(); }
   s.addEventListener('pointerup', end);
   s.addEventListener('pointercancel', end);
   // PAUSE / PLAY (user 2026-11-05: "let the player pause and start the video"): PC only -- a click inside the video (not on
   // the scrub line, a link or a button) or the space bar flips it; the play mark shows while paused. After a scrub the
   // video plays on, so a paused video scrubbed is playing again (end() above).
   var badge = document.getElementById('playbadge'), fine = window.matchMedia('(pointer: fine)');
-  function mark() { if (badge) badge.classList.toggle('on', v.paused); }
-  function flip() { if (v.paused) v.play().catch(function () {}); else v.pause(); }
-  v.addEventListener('play', mark);
-  v.addEventListener('pause', mark);
+  function mark() { if (badge) badge.classList.toggle('on', !!v && v.paused); }
+  function flip() { if (!v) return; if (v.paused) v.play().catch(function () {}); else v.pause(); }
+  vids.forEach(function (x) { if (x) { x.addEventListener('play', mark); x.addEventListener('pause', mark); } });
   document.addEventListener('click', function (e) {
-    if (!fine.matches || drag) return;
+    if (!fine.matches || drag || !v) return;
     if (e.target.closest && e.target.closest('a, button, input, select, textarea, label, #scrub')) return;
     var r = v.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
@@ -1697,7 +2142,7 @@ main .row {
     flip();
   });
   (function tick() {
-    if (!drag && isFinite(v.duration) && v.duration > 0) {
+    if (!drag && v && isFinite(v.duration) && v.duration > 0) {
       var p = v.currentTime / v.duration * 100;
       s.style.setProperty('--p', p + '%');
       s.setAttribute('aria-valuenow', String(Math.round(p)));

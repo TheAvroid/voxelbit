@@ -99,6 +99,8 @@ if not defined DESK set "DESK=%USERPROFILE%\Desktop"
 set "OUTD=%DESK%\error_logs"
 if not exist "%OUTD%" mkdir "%OUTD%"
 copy /y "%APP%\4050-run.log" "%OUTD%\" >nul 2>&1
+REM (crash.log since 2026.11.08 -- v2-crash.log before; both, for whichever build is installed)
+copy /y "%APP%\crash.log" "%OUTD%\" >nul 2>&1
 copy /y "%APP%\v2-crash.log" "%OUTD%\" >nul 2>&1
 copy /y "%APP%\game.log" "%OUTD%\" >nul 2>&1
 copy /y "%APP%\launcher.log" "%OUTD%\" >nul 2>&1
@@ -108,7 +110,7 @@ for /f "delims=" %%F in ('dir /b /o-d "%APP%\voxelbit.exe.*.log" 2^>nul') do (
   goto :gotlog
 )
 :gotlog
-for /f "delims=" %%F in ('dir /b /o-d "%APP%\v2-crash-*.dmp" 2^>nul') do (
+for /f "delims=" %%F in ('dir /b /o-d "%APP%\crash-*.dmp" "%APP%\v2-crash-*.dmp" 2^>nul') do (
   copy /y "%APP%\%%F" "%OUTD%\" >nul 2>&1
   goto :gotdmp
 )

@@ -234,7 +234,7 @@ inline void noteDredDevice(void *nativeD3D12Device) {
 // ---------------------------------------------------------------------------
 // ...AND THE REPORT, on the way out of a removed device.
 //
-// Written to stderr AND to v2-crash.log, so it lands beside the CPU-side
+// Written to stderr AND to crash.log, so it lands beside the CPU-side
 // report and a bug report carries both halves. Silent when DRED was not on or
 // when the device never died -- this is called from the catch in main(), which
 // sees every failure and not only this one.

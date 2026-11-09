@@ -100,13 +100,15 @@ echo voxelbit ended with exit code %CODE% at %date% %time% > "%OUTD%\exit_code.t
 if "%CODE%"=="0" exit /b 0
 
 REM ...and when it did not end with a plain quit: the crash log, the newest Falcor log and the newest crash dump
+REM (crash.log since 2026.11.08 -- v2-crash.log before; both, for whichever build is installed)
+copy /y "%APP%\crash.log" "%OUTD%\" >nul 2>&1
 copy /y "%APP%\v2-crash.log" "%OUTD%\" >nul 2>&1
 for /f "delims=" %%F in ('dir /b /o-d "%APP%\voxelbit.exe.*.log" 2^>nul') do (
   copy /y "%APP%\%%F" "%OUTD%\" >nul 2>&1
   goto :gotlog
 )
 :gotlog
-for /f "delims=" %%F in ('dir /b /o-d "%APP%\v2-crash-*.dmp" 2^>nul') do (
+for /f "delims=" %%F in ('dir /b /o-d "%APP%\crash-*.dmp" "%APP%\v2-crash-*.dmp" 2^>nul') do (
   copy /y "%APP%\%%F" "%OUTD%\" >nul 2>&1
   goto :gotdmp
 )

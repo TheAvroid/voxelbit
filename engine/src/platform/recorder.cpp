@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "platform/recorder.h"
+#include <chrono>
 
 namespace vb {
 
@@ -161,6 +162,16 @@ void Recorder::tick(Falcor::RenderContext *ctx, const Falcor::ref<Texture> &src,
     }
 
     Slot *s = acquire();
+    if (!s && neverDrop) {   // (see neverDrop: wait for the slot's read-back and the encoder, up to 5 s)
+        const auto give = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!s && std::chrono::steady_clock::now() < give) {
+            Slot &w = ring_[head_ % kRing];
+            if (w.inFlight) fence_->wait(w.fenceValue);
+            harvest();
+            if (w.withEncoder.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            s = acquire();
+        }
+    }
     if (!s) {
         // Rule 4: the encoder is behind. Do not wait -- leave nextSlot_
         // where it is so the NEXT successful capture reports these slots

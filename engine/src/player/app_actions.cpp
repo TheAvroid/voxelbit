@@ -2526,6 +2526,10 @@ bool ForestApp::cabinSpot(const House &h, Vec3 *feet, float *yaw) const {
 // (THE PLAYERS' BUILD READS THE SHIPPED ONE -- the developer's cabin, copied: game/assets/build/houses.txt -- and never
 //  writes it; see loadBuildHouse)
 static std::string housesFile(bool player = false) {
+    // ...OR A LAUNCHER'S OWN (user 2026-11-08, fps.bat's forest map: the logging camp's lookouts and cabins, written by
+    // engine/tools/arcade_compose.py --buildings): V2_HOUSES_FILE, a full path -- read for the map's buildings, and where
+    // [B] saves on that map, so run.bat's own cabins file is never touched
+    if (const char *e = std::getenv("V2_HOUSES_FILE"); e && *e) return std::string(e);
     if (player) return v2::asset("game/assets/build/houses.txt");
     const char *base = std::getenv("LOCALAPPDATA");
     return base && *base ? std::string(base) + "\\voxelbit-houses-dev.txt" : std::string();
@@ -2583,6 +2587,9 @@ void ForestApp::loadHouses() {
 // where to start (pickHomeSpawn) before the cabins are loaded: /home goes to that cabin, so the ground streams in there
 bool ForestApp::savedCabin(double *wx, double *wz) const {
     if (!opt_.buildMode && !opt_.playerBuild) return false;   // (loadBuildHouse's: run.bat's, and the players' shipped one)
+    // (a launcher's own buildings -- V2_HOUSES_FILE, fps.bat's camp -- are the MAP's, not a home: the spawn stays the
+    //  place's own, spawn A)
+    if (const char *e = std::getenv("V2_HOUSES_FILE"); e && *e) return false;
     const std::string path = housesFile(opt_.playerBuild);
     FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return false;

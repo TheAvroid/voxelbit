@@ -3,6 +3,39 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<!-- IN THE LANDING PAGE'S FRAME (user 2026-11-07: "put the social media app within the same window as the other videos"):
+     voxelbit.net's third page loads this as social/?embed=1 -- html.embed lets the window sit closer to the frame (the
+     spinning apple stays behind it) -->
+<script>if (/[?&]embed=1/.test(location.search) || window.top !== window.self) document.documentElement.classList.add('embed');</script>
+<script>
+/* ...AND THE WHEEL GOES UP TO THE LANDING PAGE (user 2026-11-07: "I cant scroll to another page that well on the social
+   page"): embedded, a wheel turn that nothing under the pointer can take -- no scrollable box there, or it is already at
+   that end -- and not straight after a scroll here (a list's momentum running out must not turn the page) is sent to
+   voxelbit.net's PAGES script as {vbwheel: d}, which turns the page. */
+(function () {
+  if (window.parent === window) return;
+  var lastScroll = 0;
+  document.addEventListener('scroll', function () { lastScroll = Date.now(); }, true);
+  function canTake(el, dy) {
+    for (; el && el !== document.documentElement; el = el.parentElement) {
+      var cs = getComputedStyle(el), oy = cs.overflowY;
+      if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight + 1) {
+        if (dy > 0 ? el.scrollTop + el.clientHeight < el.scrollHeight - 1 : el.scrollTop > 0) return true;
+      }
+    }
+    return false;
+  }
+  window.addEventListener('wheel', function (e) {
+    if (e.ctrlKey) return;
+    var horiz = Math.abs(e.deltaX) > Math.abs(e.deltaY);
+    var d = horiz ? e.deltaX : e.deltaY;
+    if (e.deltaMode === 1) d *= 33;
+    if (!d) return;
+    if (!horiz && (canTake(e.target, d) || Date.now() - lastScroll < 450)) return;
+    try { window.parent.postMessage({ vbwheel: d, vbh: horiz }, location.origin); } catch (x) {}
+  }, { passive: true });
+})();
+</script>
 <title>voxelbit social</title>
 <meta name="description" content="Chat with other voxelbit players: servers, channels and direct messages.">
 <link rel="icon" href="../favicon.ico?v=round">
@@ -565,6 +598,7 @@ label.f, .hint, .back, #winbar a, .group, .ch .lock, #mebar .who small, #chathea
    never sat on its rows at every zoom): px3's own x, cell for cell -- corners, a 2x2 middle, corners -- on a 4x4 grid,
    one red a row, light at the top to deep at the foot. */
 @media (max-width: 760px) { #closex { display: none; } }   /* (a phone's own back is there; the corner is the menu) */
+#closex { display: none !important; }   /* GONE (user 2026-11-07: "remove the x in the corner of the social app") -- kept in the page, never shown */
 
 /* BLAKE'S PILLS ARE RED (user 2026-11-02: "make the blake bill a red pill gradient. make the icon the name white") --
    the admin's pills, wherever they are (members, messages, DMs, the admin's own): a red gradient, top to bottom like
@@ -614,6 +648,57 @@ body.freecur, body.freecur * { cursor: none !important; }
 #curs.sq .h2 { transform: translateY(7px); }
 #curs.sq .v1 { transform: translateX(-7px); }
 #curs.sq .v2 { transform: translateX(7px); }
+
+/* FILES IN MESSAGES (user 2026-11-07: "let me drag in files into the social screen. it should put the video into the
+   message. then the user can press enter") -- the drop veil, the waiting file over the box, and the file in the line */
+#drop { position: fixed; inset: 0; z-index: 900; display: grid; place-items: center; background: rgba(6, 8, 12, 0.72);
+        pointer-events: none; }
+#drop.hidden { display: none; }
+#drop .card { border: 2px dashed #ffd76a; border-radius: 28px; padding: 36px 56px; text-align: center; color: #ffd76a;
+              background: rgba(11, 13, 16, 0.85); }
+#drop .card b { display: block; font-size: 25px; margin-bottom: 8px; font-weight: normal; }
+#attach { display: flex; align-items: center; gap: 12px; margin: 0 0 8px; padding: 8px 12px 8px 8px;
+          border: 1.5px solid rgba(210, 164, 83, 0.55); border-radius: 18px; background: var(--raise); }
+#attach.hidden { display: none; }
+#attach .thumb { width: 96px; height: 64px; border-radius: 12px; overflow: hidden; background: #000; flex: none; }
+#attach .thumb img, #attach .thumb video { width: 100%; height: 100%; object-fit: cover; display: block; }
+#attach .info { flex: 1; min-width: 0; }
+#attach .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#attach .sub { color: var(--mute); margin-top: 4px; }
+#attach .bar { height: 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.12); margin-top: 6px; overflow: hidden; }
+#attach .bar i { display: block; height: 100%; width: 0; background: #ffd76a; transition: width 0.15s; }
+#attach .x { border: 0; background: none; color: var(--mute); width: 30px; height: 30px; border-radius: 50%; flex: none; }
+#attach .x:hover { color: var(--red); }
+.msg .att { display: block; margin-top: 6px; max-width: min(480px, 100%); max-height: 360px; border-radius: 14px;
+            background: #000; }
+.msg img.att { cursor: zoom-in; object-fit: contain; }
+/* EMBEDDED (html.embed -- see the head): the window a little in from the frame. (The landing page's white + pixels was
+   tried here as the backdrop and taken back the same evening -- user: "make the background of the social app the
+   spinning apple ... just like it was": the apple stays behind it, embedded or not.) */
+html.embed #win { top: 18px; bottom: 18px; left: 18px; right: 18px; max-width: none; }
+/* ON ITS OWN PAGE, IN THE WEBSITE'S FRAME (user 2026-11-08: "put the app in a window like the website. then put the white
+   textured background behind it"): the landing page's video frame -- its size (--fw x --fh: 92 % of the width unless the
+   height runs out, the 1920 x 1000 shape), centred, its rounded corners (--fr) and its drop shadow -- with the spinning
+   apple and the app inside it, as on voxelbit.net's own social page; round it the landing page's white + pixels.png.
+   Desktop widths only: a phone keeps the app full screen. (Not when embedded: the landing page is the frame then.) */
+@media (min-width: 761px) {
+  html:not(.embed) {
+    --fw: min(92vw, calc((100vh - 150px) * 1.92));
+    --fh: calc(var(--fw) / 1.92);
+    --ft: calc(50vh - var(--fh) / 2);
+    --fr: clamp(22px, 2.6vw, 48px);
+  }
+  html:not(.embed) body { background: url("../pixels.png?v=1") center top / 512px 512px repeat, #fff; image-rendering: pixelated; }
+  html:not(.embed) .cover {
+    inset: auto; left: calc(50vw - var(--fw) / 2); top: var(--ft); width: var(--fw); height: var(--fh);
+    border-radius: var(--fr); image-rendering: auto;
+    box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
+  }
+  html:not(.embed) #win {
+    inset: auto; left: calc(50vw - var(--fw) / 2 + 18px); top: calc(var(--ft) + 18px);
+    width: calc(var(--fw) - 36px); height: calc(var(--fh) - 36px); max-width: none; margin: 0; image-rendering: auto;
+  }
+}
 </style>
 <!-- hls.js: the live stream to the viewer by low-latency HLS (the voice channel's stage) -- fetched by startPlayer only
      when a stream is on (user 2026-11-03: "make it to where I dont have to connect to the web to work on the design"),
@@ -695,6 +780,11 @@ body.freecur, body.freecur * { cursor: none !important; }
     </div>
     <div id="scroll"></div>
     <div id="composer">
+      <div id="attach" class="hidden">
+        <div class="thumb" id="attthumb"></div>
+        <div class="info"><div class="name" id="attname"></div><div class="sub" id="attsub"></div><div class="bar"><i id="attbar"></i></div></div>
+        <button class="x" id="attx" title="remove" aria-label="remove the file">&#x2715;</button>
+      </div>
       <div class="box">
         <textarea id="input" rows="1" maxlength="2000" aria-label="message"></textarea>
         <button class="send" id="sendbtn" title="send" aria-label="send">
@@ -710,6 +800,7 @@ body.freecur, body.freecur * { cursor: none !important; }
 </div>
 
 <div id="veil" class="hidden"></div>
+<div id="drop" class="hidden"><div class="card"><b>drop to send</b>images or videos &middot; press enter to send</div></div>
 <div id="toast" class="hidden"></div>
 
 <script>
@@ -977,7 +1068,7 @@ function drawSide() {
     const add = $('#addch');
     if (add) add.onclick = newChannelModal;
   }
-  $('#mebar').innerHTML = `<div class="me tinted${me.admin ? ' admin' : ''}" style="--c:${pillColor(me)}" title="your profile">${avatar(me, true, true)}<div class="who"><b>${esc(me.name)}</b><small>${me.admin ? 'admin · ' : ''}${me.guest ? 'guest' : 'online'}</small></div>
+  $('#mebar').innerHTML = `<div class="me tinted${me.admin ? ' admin' : ''}" style="--c:${pillColor(me)}" title="your profile">${avatar(me, true, true)}<div class="who"><b>${esc(me.name)}</b><small>${me.admin ? 'creator · ' : ''}${me.guest ? 'guest' : 'online'}</small></div>
      <button class="iconbtn" id="settings" title="settings" aria-label="settings">${ICON.gear}</button></div>`;
   $('#mebar .me').onclick = () => settingsModal();   // (the whole pill, the gear in it too)
 }
@@ -1118,8 +1209,8 @@ function drawMessages(how, oldH, oldTop) {
     const canDel = mine || (me && me.admin) || (s && s.owner === (me && me.id));
     h += `<div class="msg tinted${cont ? ' cont' : ''}${mention ? ' ment' : ''}${u.admin ? ' admin' : ''}" style="--c:${pillColor(u)}" data-id="${m.id}">
       <div class="gut">${cont ? `<span class="time">${when(m.created)}</span>` : avatar(u)}</div>
-      <div class="body">${cont ? '' : `<div class="meta"><span class="author" data-user="${esc(u.name)}" style="color:${COLORS[u.color]}">${esc(u.name)}</span>${u.admin ? '<span class="tag">dev</span>' : ''}<time>${when(m.created, true)}</time></div>`}
-        <div class="text">${render(m.body)}${m.edited ? ' <span class="ed">(edited)</span>' : ''}</div></div>
+      <div class="body">${cont ? '' : `<div class="meta"><span class="author" data-user="${esc(u.name)}" style="color:${COLORS[u.color]}">${esc(u.name)}</span>${u.admin ? '<span class="tag">creator</span>' : ''}<time>${when(m.created, true)}</time></div>`}
+        <div class="text">${render(m.body)}${m.edited ? ' <span class="ed">(edited)</span>' : ''}${fileHtml(m.file)}</div></div>
       ${mine || canDel ? `<div class="tools">${mine ? '<button data-act="edit">Edit</button>' : ''}${canDel ? '<button class="danger" data-act="del">Delete</button>' : ''}</div>` : ''}
     </div>`;
     prev = m;
@@ -1185,20 +1276,125 @@ $('#sendbtn').onclick = send;
 let sending = false;
 async function send() {
   const body = input.value.trim();
-  if (!body || sending || !view.channel) return;
+  if (pending && !pending.file) { toast(pending.error ? 'that file did not upload -- remove it or drop it again' : 'still uploading...'); return; }
+  const file = pending && pending.file ? pending.file.id : 0;
+  if ((!body && !file) || sending || !view.channel) return;
   sending = true;
   $('#note').textContent = '';
   $('#note').classList.remove('err');
   try {
-    await api('send', { channel: view.channel, body });
+    await api('send', file ? { channel: view.channel, body, file } : { channel: view.channel, body });
     input.value = '';
     input.style.height = 'auto';
+    clearAttach();
     await poll(true);
   } catch (e) {
     $('#note').textContent = e.message;
     $('#note').classList.add('err');
   } finally { sending = false; }
 }
+
+// ------------------------------------------------------------------------------------------------ files
+// DRAG A FILE IN (user 2026-11-07: "let me drag in files into the social screen. it should put the video into the
+// message. then the user can press enter" -- "a png or a mp4 file for example"): dropped anywhere on the page, it uploads
+// at once (in pieces -- api.php upload_*) and waits over the box with its picture; Enter sends it with whatever is typed.
+const FILE_EXT = /\.(png|jpe?g|gif|webp|mp4|m4v|mov|webm)$/i;
+const FILE_MAX = 100 * 1024 * 1024;
+let pending = null;   // { name, size, url, kind, file (once uploaded), error, abort }
+
+function fileUrl(f) { return 'api.php?a=file&id=' + f.id; }
+function fileHtml(f) {
+  if (!f) return '';
+  if (f.mime.startsWith('video/'))
+    return `<video class="att" src="${fileUrl(f)}" controls preload="metadata" playsinline></video>`;
+  return `<img class="att" src="${fileUrl(f)}" alt="${esc(f.name)}" loading="lazy" data-full="${fileUrl(f)}">`;
+}
+function sizeText(n) { return n >= 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+
+function clearAttach() {
+  if (pending) {
+    pending.abort = true;
+    if (pending.url) URL.revokeObjectURL(pending.url);
+  }
+  pending = null;
+  $('#attach').classList.add('hidden');
+  $('#attthumb').innerHTML = '';
+}
+$('#attx').onclick = () => { clearAttach(); input.focus(); };
+
+function showAttach() {
+  const p = pending;
+  if (!p) return;
+  $('#attach').classList.remove('hidden');
+  $('#attname').textContent = p.name;
+  $('#attsub').textContent = p.error ? p.error
+    : p.file ? sizeText(p.size) + ' · ready — press enter to send'
+    : sizeText(p.size) + ' · uploading ' + Math.round(100 * (p.sent || 0) / p.size) + '%';
+  $('#attsub').style.color = p.error ? 'var(--red)' : '';
+  $('#attbar').style.width = (p.error ? 0 : Math.round(100 * (p.sent || 0) / p.size)) + '%';
+}
+
+async function attachFile(f) {
+  if (!view.channel) { toast('open a channel first'); return; }
+  if ($('#composer').classList.contains('locked')) { toast('you cannot post here'); return; }
+  if (!FILE_EXT.test(f.name)) { toast('only images (png, jpg, gif, webp) and videos (mp4, webm, mov)'); return; }
+  if (f.size > FILE_MAX) { toast('too big -- 100 MB at most'); return; }
+  clearAttach();
+  const p = pending = { name: f.name, size: f.size, url: URL.createObjectURL(f), sent: 0 };
+  const isVid = /\.(mp4|m4v|mov|webm)$/i.test(f.name);
+  $('#attthumb').innerHTML = isVid ? `<video src="${p.url}" muted preload="metadata"></video>` : `<img src="${p.url}" alt="">`;
+  showAttach();
+  input.focus();
+  try {
+    const st = await api('upload_start', { name: f.name, size: f.size });
+    const step = st.chunk || 4194304;
+    while (p.sent < f.size) {
+      if (p.abort) return;
+      const piece = f.slice(p.sent, Math.min(f.size, p.sent + step));
+      const r = await fetch('api.php?a=upload_chunk&u=' + st.upload + '&off=' + p.sent, {
+        method: 'POST', credentials: 'same-origin', body: piece,
+        headers: { 'Content-Type': 'application/octet-stream', 'X-VB-CSRF': csrf } });
+      const j = await r.json().catch(() => ({ error: 'the server sent something odd (' + r.status + ')' }));
+      if (r.status === 409 && j.have != null) { p.sent = j.have; continue; }   // (out of step: carry on from where it is)
+      if (!r.ok || j.error) throw new Error(j.error || ('error ' + r.status));
+      p.sent = j.have;
+      if (pending === p) showAttach();
+    }
+    if (p.abort) return;
+    const done = await api('upload_done', { upload: st.upload });
+    p.file = done.file;
+  } catch (e) {
+    p.error = e.message;
+  }
+  if (pending === p) showAttach();
+}
+
+// the veil while a file is dragged over the page; a drop anywhere attaches it
+let dragDepth = 0;
+const hasFiles = e => e.dataTransfer && Array.from(e.dataTransfer.types || []).includes('Files');
+window.addEventListener('dragenter', e => { if (!hasFiles(e)) return; e.preventDefault(); dragDepth++; $('#drop').classList.remove('hidden'); });
+window.addEventListener('dragover', e => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; });
+window.addEventListener('dragleave', e => { if (!hasFiles(e)) return; if (--dragDepth <= 0) { dragDepth = 0; $('#drop').classList.add('hidden'); } });
+window.addEventListener('drop', e => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  $('#drop').classList.add('hidden');
+  const files = Array.from(e.dataTransfer.files || []);
+  if (!files.length) return;
+  if (files.length > 1) toast('one file at a time -- took the first');
+  attachFile(files[0]);
+});
+// ...and a pasted picture does the same
+input.addEventListener('paste', e => {
+  const f = Array.from((e.clipboardData && e.clipboardData.files) || [])[0];
+  if (f) { e.preventDefault(); attachFile(f); }
+});
+// a picture in a message opens full size in a new tab
+$('#scroll').addEventListener('click', e => {
+  const img = e.target.closest && e.target.closest('img.att');
+  if (img) window.open(img.dataset.full, '_blank', 'noopener');
+});
 
 // ------------------------------------------------------------------------------------------------ polling
 function schedulePoll(ms) {
@@ -1266,7 +1462,7 @@ setInterval(() => { if (me && !document.hidden && view.kind === 'server') loadMe
 function drawMembers() {
   const on = members.filter(m => m.online), off = members.filter(m => !m.online);
   const row = m => `<button class="mem tinted${m.online ? '' : ' off'}${m.admin ? ' admin' : ''}" style="--c:${pillColor(m)}" data-user="${esc(m.name)}">${avatar(m, true, true)}
-      <span style="min-width:0"><span class="nm" style="color:${COLORS[m.color]}">${esc(m.name)}</span>${m.admin ? ' <span class="tag">dev</span>' : ''}
+      <span style="min-width:0"><span class="nm" style="color:${COLORS[m.color]}">${esc(m.name)}</span>${m.admin ? ' <span class="tag">creator</span>' : ''}
       ${m.about ? `<span class="about">${esc(m.about)}</span>` : ''}</span></button>`;
   $('#members').innerHTML = (on.length ? `<div class="group"><span>Online — ${on.length}</span></div>` + on.map(row).join('') : '') +
     (off.length ? `<div class="group"><span>Offline — ${off.length}</span></div>` + off.map(row).join('') : '');
@@ -1295,7 +1491,7 @@ async function profile(name, anchor) {
   const el = document.createElement('div');
   el.className = 'pop';
   el.innerHTML = `<div class="banner" style="background:${COLORS[u.color]}"></div><div class="pb">${avatar(u, false, true)}
-    <h4>${esc(u.name)} ${u.admin ? '<span class="tag">dev</span>' : ''}</h4>
+    <h4>${esc(u.name)} ${u.admin ? '<span class="tag">creator</span>' : ''}</h4>
     <div class="since">${u.online ? '● online' : 'offline'} · joined ${new Date(u.created * 1000).toLocaleDateString()}</div>
     ${u.about ? `<div class="about">${esc(u.about)}</div>` : '<div style="height:12px"></div>'}
     ${u.id !== me.id ? '<button class="btn gold" style="width:100%" id="dmbtn">Message</button>' : ''}

@@ -117,8 +117,6 @@
 #include "platform/netplay.h"   // the other players (player/app_net.cpp)
 #include "ai/bunnies.h"
 #include "ui/assetedit.h"
-#include "mods/modhost.h"   // player mods: Lua in a sandbox (2026-10-19)
-#include "mods/vibeclient.h"   // ...written by Claude from the player's words (/vibe)
 #include "ai/lake.h"
 #include "player/toolsound.h"
 #include "platform/lifesound.h"
@@ -1248,6 +1246,9 @@ struct Options {
     // it is the only way to check the level headlessly, since a key press is
     // not something --shot-frame can make.
     bool levelAtStart = false;
+    // --fps-kit (fps.bat's forest map, 2026-11-08): arrive holding the assault rifle, the pistol in the next slot, both
+    // loaded, nothing else in the wheel -- what the arcade's levels hand you at the door (standInLevel), on a terrain map
+    bool fpsKit = false;
     // ...or straight into ONE named map of it (--level-map ridgeline).
     std::string levelMapAtStart;
     // ...AND WITH THE SUBJECT ALREADY PICKED, which is what the mouse does.

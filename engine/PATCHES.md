@@ -193,3 +193,13 @@ Why (Vulkan mode, 2026-10-17, for cloud play on Linux): the game asks for its de
 in a dozen places (DRED, DLSS, DDGI, clusters, NRC SDK, the load checks). On a `--vulkan` run that
 returned the `VkDevice` handle cast to a D3D12 pointer, and the first method call through it crashed.
 With an empty answer each of those places can see that it is not on D3D12 and step aside.
+
+## 17. No NVAPI, no crash — `Core/API/Device.cpp` (the `Device` constructor)
+
+The NVAPI pipeline dispatcher is made only when `NvAPI_Initialize()` succeeds; otherwise a warning is logged and
+the device is created without it (`gfxDesc.apiCommandDispatcher` stays null).
+
+Why (2026-11-08, the RX 7600 tester's `v2-crash.log`): `PipelineCreationAPIDispatcher`'s constructor threw
+"Failed to initialize NVAPI." on every start of an AMD card -- NVAPI is NVIDIA's driver library and is not there --
+so the AMD route (FSR, AMD frame gen) never got past device creation. No shader in the game uses the NVAPI shader
+extension, and the other NVAPI calls (SER check, cluster caps) already treat a failure as "unsupported".

@@ -67,6 +67,10 @@ function db(): PDO {
     if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 1) setup($db);
     if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 4)   // (4: guests -- a database from before them)
         $db->exec('ALTER TABLE users ADD COLUMN guest INTEGER NOT NULL DEFAULT 0; PRAGMA user_version = 4;');
+    if ((int)$db->query('PRAGMA user_version')->fetchColumn() < 5)   // (5: files dropped into a message, 2026-11-07)
+        $db->exec('CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, user INTEGER NOT NULL, name TEXT NOT NULL,
+                       mime TEXT NOT NULL, size INTEGER NOT NULL, sha TEXT NOT NULL, ext TEXT NOT NULL, created INTEGER NOT NULL);
+                   ALTER TABLE messages ADD COLUMN file INTEGER; PRAGMA user_version = 5;');
     return $db;
 }
 
@@ -261,9 +265,46 @@ function invite_code(): string {
 }
 
 function message_out(array $m): array {
+    $f = null;
+    if (!empty($m['file'])) {
+        $q = db()->prepare('SELECT id, name, mime, size FROM files WHERE id = ?');
+        $q->execute([(int)$m['file']]);
+        if ($r = $q->fetch()) $f = ['id' => (int)$r['id'], 'name' => $r['name'], 'mime' => $r['mime'], 'size' => (int)$r['size']];
+    }
     return ['id' => (int)$m['id'], 'channel' => (int)$m['channel'], 'user' => (int)$m['user'], 'body' => $m['body'],
-            'created' => (int)$m['created'], 'edited' => $m['edited'] === null ? null : (int)$m['edited']];
+            'created' => (int)$m['created'], 'edited' => $m['edited'] === null ? null : (int)$m['edited'], 'file' => $f];
 }
+
+// ------------------------------------------------------------- FILES IN MESSAGES (2026-11-07, user: "let me drag in
+// files into the social screen. it should put the video into the message. then the user can press enter" -- "a png or a
+// mp4 file for example"). Images and videos only, checked by their first bytes, not their names. Kept OUTSIDE the web
+// root (private_dir()/social-files, named by sha256) and served by a=file to signed-in pages, with byte ranges so a
+// video seeks. Sent in 4 MB pieces (upload_start / upload_chunk / upload_done) so a host's post size limit never caps
+// a video.
+const MAX_FILE = 100 * 1024 * 1024;   // 100 MB
+const CHUNK = 4 * 1024 * 1024;
+const FILE_TYPES = ['png' => 'image/png', 'jpg' => 'image/jpeg', 'jpeg' => 'image/jpeg', 'gif' => 'image/gif',
+                    'webp' => 'image/webp', 'mp4' => 'video/mp4', 'm4v' => 'video/mp4', 'mov' => 'video/mp4',
+                    'webm' => 'video/webm'];
+
+function files_dir(): string {
+    $d = private_dir() . '/social-files';
+    if (!is_dir($d . '/tmp') && !@mkdir($d . '/tmp', 0700, true)) fail('cannot make the files folder', 500);
+    return $d;
+}
+
+// what the first bytes say it is -- or '' (not an image/video we take)
+function sniff(string $path): string {
+    $h = (string)@file_get_contents($path, false, null, 0, 16);
+    if (strncmp($h, "\x89PNG\r\n\x1a\n", 8) === 0) return 'png';
+    if (strncmp($h, "\xFF\xD8\xFF", 3) === 0) return 'jpg';
+    if (strncmp($h, 'GIF87a', 6) === 0 || strncmp($h, 'GIF89a', 6) === 0) return 'gif';
+    if (strncmp($h, 'RIFF', 4) === 0 && substr($h, 8, 4) === 'WEBP') return 'webp';
+    if (substr($h, 4, 4) === 'ftyp') return 'mp4';   // mp4 / m4v / mov (H.264 in a QuickTime box plays as mp4)
+    if (strncmp($h, "\x1A\x45\xDF\xA3", 4) === 0) return 'webm';
+    return '';
+}
+function file_mime(string $kind): string { return FILE_TYPES[$kind] ?? 'application/octet-stream'; }
 
 // the users behind these messages, once each
 function users_of(array $msgs): array {
@@ -341,7 +382,8 @@ $a = (string)($_GET['a'] ?? '');
 $post = $_SERVER['REQUEST_METHOD'] === 'POST';
 $in = [];
 if ($post) {
-    $in = json_decode((string)file_get_contents('php://input'), true);
+    // (a file piece is raw bytes, not JSON -- never decoded)
+    $in = $a === 'upload_chunk' ? [] : json_decode((string)file_get_contents('php://input'), true);
     if (!is_array($in)) $in = [];
     // a logged-in POST must carry the session's csrf (login/register have no session yet)
     if (!in_array($a, ['login', 'register', 'guest'], true)) {
@@ -483,7 +525,14 @@ try {
         $m = need_me();
         $c = channel_for($m, (int)($in['channel'] ?? 0));
         $body = clean_text((string)($in['body'] ?? ''), MAX_BODY);
-        if ($body === '') fail('say something');
+        // a dropped file rides along (yours, uploaded this session); a message may then be the file alone
+        $fid = (int)($in['file'] ?? 0);
+        if ($fid > 0) {
+            $q = db()->prepare('SELECT id FROM files WHERE id = ? AND user = ?');
+            $q->execute([$fid, $m['id']]);
+            if (!$q->fetchColumn()) fail('that file is not yours to send');
+        }
+        if ($body === '' && $fid <= 0) fail('say something');
         if ($c['locked'] && !$m['admin']) {
             $s = db()->prepare('SELECT owner FROM servers WHERE id = ?');
             $s->execute([$c['server']]);
@@ -491,8 +540,8 @@ try {
         }
         if (!allow('send:' . $m['id'], 6, 6) || !allow('send60:' . $m['id'], 40, 60)) fail('slow down a little', 429);
         $db = db();
-        $db->prepare('INSERT INTO messages (channel, user, body, created) VALUES (?, ?, ?, ?)')
-           ->execute([$c['id'], $m['id'], $body, time()]);
+        $db->prepare('INSERT INTO messages (channel, user, body, created, file) VALUES (?, ?, ?, ?, ?)')
+           ->execute([$c['id'], $m['id'], $body, time(), $fid > 0 ? $fid : null]);
         $id = (int)$db->lastInsertId();
         mark_read((int)$m['id'], (int)$c['id'], $id);
         out(['id' => $id]);
@@ -505,7 +554,7 @@ try {
         $msg = $q->fetch();
         if (!$msg || (int)$msg['user'] !== (int)$m['id']) fail('not your message', 403);
         $body = clean_text((string)($in['body'] ?? ''), MAX_BODY);
-        if ($body === '') fail('say something');
+        if ($body === '' && empty($msg['file'])) fail('say something');   // (a file's message may lose its words)
         db()->prepare('UPDATE messages SET body = ?, edited = ? WHERE id = ?')->execute([$body, time(), $msg['id']]);
         out(['ok' => true]);
     }
@@ -524,6 +573,103 @@ try {
         }
         db()->prepare('DELETE FROM messages WHERE id = ?')->execute([$msg['id']]);
         out(['ok' => true]);
+    }
+
+    // -- A FILE, IN PIECES (see FILE_TYPES) ---------------------------------------------------------------------------
+    case 'upload_start': {
+        $m = need_me();
+        if (!allow('upload:' . $m['id'], 20, 3600)) fail('that is a lot of files -- try again in a while', 429);
+        $name = clean_text(basename((string)($in['name'] ?? 'file')), 120);
+        $size = (int)($in['size'] ?? 0);
+        $ext = strtolower(pathinfo($name, PATHINFO_EXTENSION));
+        if (!isset(FILE_TYPES[$ext])) fail('only images (png, jpg, gif, webp) and videos (mp4, webm, mov)');
+        if ($size <= 0) fail('that file is empty');
+        if ($size > MAX_FILE) fail('too big -- ' . (MAX_FILE >> 20) . ' MB at most');
+        $tok = bin2hex(random_bytes(16));
+        $dir = files_dir();
+        file_put_contents($dir . "/tmp/$tok.part", '');
+        file_put_contents($dir . "/tmp/$tok.json", json_encode(['user' => (int)$m['id'], 'name' => $name, 'size' => $size,
+                                                               'started' => time()]));
+        out(['upload' => $tok, 'chunk' => CHUNK]);
+    }
+    case 'upload_chunk': {
+        $m = need_me();
+        $tok = (string)($_GET['u'] ?? '');
+        if (!preg_match('/^[0-9a-f]{32}$/', $tok)) fail('bad upload');
+        $dir = files_dir();
+        $meta = json_decode((string)@file_get_contents($dir . "/tmp/$tok.json"), true);
+        if (!$meta || (int)$meta['user'] !== (int)$m['id']) fail('no such upload', 404);
+        $part = $dir . "/tmp/$tok.part";
+        clearstatcache(true, $part);
+        $have = (int)@filesize($part);
+        if ((int)($_GET['off'] ?? -1) !== $have) out(['have' => $have], 409);   // (out of step: the page resumes here)
+        $data = (string)file_get_contents('php://input', false, null, 0, CHUNK + 1);
+        if ($data === '' || strlen($data) > CHUNK) fail('bad piece');
+        if ($have + strlen($data) > (int)$meta['size']) fail('more than the file said it was');
+        file_put_contents($part, $data, FILE_APPEND | LOCK_EX);
+        out(['have' => $have + strlen($data)]);
+    }
+    case 'upload_done': {
+        $m = need_me();
+        $tok = (string)($in['upload'] ?? '');
+        if (!preg_match('/^[0-9a-f]{32}$/', $tok)) fail('bad upload');
+        $dir = files_dir();
+        $meta = json_decode((string)@file_get_contents($dir . "/tmp/$tok.json"), true);
+        if (!$meta || (int)$meta['user'] !== (int)$m['id']) fail('no such upload', 404);
+        $part = $dir . "/tmp/$tok.part";
+        clearstatcache(true, $part);
+        if ((int)@filesize($part) !== (int)$meta['size']) fail('the file did not arrive whole -- drop it again');
+        $kind = sniff($part);
+        $ext = strtolower(pathinfo((string)$meta['name'], PATHINFO_EXTENSION));
+        $want = FILE_TYPES[$ext] ?? '';
+        if ($kind === '' || file_mime($kind) !== $want) {
+            @unlink($part); @unlink($dir . "/tmp/$tok.json");
+            fail('that is not really an image or video');
+        }
+        $sha = hash_file('sha256', $part);
+        $final = $dir . "/$sha.$kind";
+        if (is_file($final)) @unlink($part); else rename($part, $final);   // (the same bytes twice: kept once)
+        @unlink($dir . "/tmp/$tok.json");
+        db()->prepare('INSERT INTO files (user, name, mime, size, sha, ext, created) VALUES (?, ?, ?, ?, ?, ?, ?)')
+            ->execute([$m['id'], $meta['name'], file_mime($kind), (int)$meta['size'], $sha, $kind, time()]);
+        $id = (int)db()->lastInsertId();
+        // (pieces abandoned over a day ago go)
+        foreach (glob($dir . '/tmp/*') ?: [] as $old) if (filemtime($old) < time() - 86400) @unlink($old);
+        out(['file' => ['id' => $id, 'name' => $meta['name'], 'mime' => file_mime($kind), 'size' => (int)$meta['size']]]);
+    }
+    // A FILE, SERVED -- to signed-in pages only, with byte ranges (a video seeks; a browser asks for pieces)
+    case 'file': {
+        need_me();
+        $q = db()->prepare('SELECT * FROM files WHERE id = ?');
+        $q->execute([(int)($_GET['id'] ?? 0)]);
+        $f = $q->fetch();
+        $path = $f ? files_dir() . '/' . $f['sha'] . '.' . $f['ext'] : '';
+        if (!$f || !is_file($path)) fail('no such file', 404);
+        $size = filesize($path);
+        $from = 0; $to = $size - 1;
+        if (preg_match('/^bytes=(\d*)-(\d*)$/', (string)($_SERVER['HTTP_RANGE'] ?? ''), $r)) {
+            if ($r[1] === '' && $r[2] !== '') { $from = max(0, $size - (int)$r[2]); }
+            else { $from = (int)$r[1]; if ($r[2] !== '') $to = min($to, (int)$r[2]); }
+            if ($from > $to || $from >= $size) { header("Content-Range: bytes */$size"); http_response_code(416); exit; }
+            http_response_code(206);
+            header("Content-Range: bytes $from-$to/$size");
+        }
+        header('Content-Type: ' . $f['mime']);
+        header('Content-Length: ' . ($to - $from + 1));
+        header('Accept-Ranges: bytes');
+        header('Cache-Control: private, max-age=31536000, immutable');
+        header('X-Content-Type-Options: nosniff');
+        header('Content-Disposition: inline; filename="' . str_replace(['"', "\r", "\n"], '', $f['name']) . '"');
+        $h = fopen($path, 'rb');
+        fseek($h, $from);
+        $left = $to - $from + 1;
+        while ($left > 0 && !feof($h)) {
+            $buf = fread($h, min(1 << 16, $left));
+            echo $buf;
+            $left -= strlen($buf);
+        }
+        fclose($h);
+        exit;
     }
 
     case 'members': {

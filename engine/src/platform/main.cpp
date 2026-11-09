@@ -203,6 +203,23 @@ static void apply4050Settings(Options &o, int argc, char **argv) {
                 o.farView);
 }
 
+// A CARD THAT IS NOT NVIDIA, BUILT IN (user 2026-11-08, the friend's RX 7600 XT: "DEVICE REMOVED 0x887A0006 HUNG" --
+// then "I dont want the amd card to use a seperate bat file. everything needs to update on the exe file that he already
+// downloaded"). Measured from his game.log against the 4070 on the same map and spawn: AMD's driver asks for ~3.6x the
+// acceleration-structure BUILD memory NVIDIA's does (the prime's build buffers 7,951 MB vs 2,216 MB), so the load stood
+// at 22.5 GB on a 14 GB budget -- and the automatic lean load only switches on under 7.5 GB of budget (app_load). So on
+// any card that is not NVIDIA the game itself turns on, before the device exists:
+//   V2_LOW_VRAM + V2_FLYER_DRAIN 32 -- the load hands its build buffers back after every batch (World::addFlyerModel)
+//   V2_DRED -- if the GPU still hangs, the crash log names the GPU operation that did not finish (platform/dred.h)
+// An env var already set wins; V2_NO_AMD_SAFE=1 skips it all (to compare).
+static void applyNonNvidiaSettings(const std::string &name) {
+    static const char *kEnv[][2] = {{"V2_LOW_VRAM", "1"}, {"V2_FLYER_DRAIN", "32"}, {"V2_DRED", "1"}};
+    for (const auto &e : kEnv)
+        if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
+    std::printf("v2: %s is not an NVIDIA card -- the lean load (build buffers handed back as it goes) and the GPU hang "
+                "recorder (DRED) are on\n", name.c_str());
+}
+
 // --gpu amd|nvidia|intel -> the PCI vendor id; 0 = not a vendor name (an index, or nothing)
 static uint32_t gpuPickVendor(const std::string &p) {
     if (p == "amd" || p == "radeon") return 0x1002u;
@@ -374,7 +391,7 @@ int main(int argc, char **argv) {
     }
     // PROVE IT WORKS, ON DEMAND. A crash reporter that has never reported a
     // crash is a guess; V2_CRASH_TEST=1 faults deliberately here and the run
-    // should leave v2-crash.log and a .dmp behind and nothing else. It is an
+    // should leave crash.log and a .dmp behind and nothing else. It is an
     // env var rather than a flag so it cannot be reached by accident from the
     // launcher, and it costs one getenv.
     if (const char *ct = std::getenv("V2_CRASH_TEST"))
@@ -573,6 +590,9 @@ int main(int argc, char **argv) {
         if (c.deviceDesc.gpu < gpus.size() && gpus[c.deviceDesc.gpu].name.find("4050") != std::string::npos &&
             !std::getenv("V2_NO_4050"))
             apply4050Settings(o, argc, argv);
+        // ...and a card that is not NVIDIA (AMD, Intel): the lean load + the hang recorder, see applyNonNvidiaSettings
+        if (c.deviceDesc.gpu < gpus.size() && gpus[c.deviceDesc.gpu].vendorID != 0x10DEu && !std::getenv("V2_NO_AMD_SAFE"))
+            applyNonNvidiaSettings(gpus[c.deviceDesc.gpu].name);
 
         // Frame generation needs Streamline, which a hybrid laptop does not get
         // (see useSl above) -- so it starts off there unless --fg asked for it.
@@ -708,14 +728,14 @@ int main(int argc, char **argv) {
         // throw -- see the note in dred.h -- so the catch below is the least
         // reliable of the three.
         v2::installDeviceRemovedReporter(
-            (Falcor::getRuntimeDirectory() / "v2-crash.log").string());
+            (Falcor::getRuntimeDirectory() / "crash.log").string());
         // ...AND A FATAL ERROR LEAVES ITS WORDS (2026-10-12: the live game ended "exit code 1" twice with
         // nothing in any log): Falcor's fatal path ends in std::quick_exit(1), which flushes NOTHING -- its
         // message and the game's last lines died in the stdio buffers. This flushes them (game.log, the
         // Falcor log) and marks the crash log, so the next one says what it was.
         std::at_quick_exit([] {
             std::fflush(nullptr);
-            if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "v2-crash.log").string().c_str(), "a")) {
+            if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "crash.log").string().c_str(), "a")) {
                 const std::time_t now = std::time(nullptr);
                 char when[32] = {};
                 std::strftime(when, sizeof when, "%Y-%m-%d %H:%M:%S", std::localtime(&now));
@@ -735,7 +755,7 @@ int main(int argc, char **argv) {
         // crashlog.h appends to, so a bug report carries both halves.
         {
             const std::string log =
-                (Falcor::getRuntimeDirectory() / "v2-crash.log").string();
+                (Falcor::getRuntimeDirectory() / "crash.log").string();
             v2::reportDeviceRemoved(log.c_str());
             // ...AND THE EXCEPTION ITSELF (2026-10-11: a live session ended "exit code 1" with
             // nothing anywhere -- stderr is not in blink's game.log, so the message was lost)

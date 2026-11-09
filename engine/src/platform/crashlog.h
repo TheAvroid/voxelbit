@@ -35,10 +35,10 @@
 // WHAT IT WRITES
 // ---------------------------------------------------------------------------
 //
-//   v2-crash.log   beside the exe, APPENDED to -- one block per fault, with
+//   crash.log   beside the exe, APPENDED to -- one block per fault, with
 //                  the exception code, the faulting module and offset, the
 //                  breadcrumbs, and a symbolised stack of the faulting thread.
-//   v2-crash-<pid>-<n>.dmp   a minidump, if dbghelp will write one.
+//   crash-<pid>-<n>.dmp   a minidump, if dbghelp will write one.
 //
 // BOTH GO TO stderr AS WELL, because the console the launcher leaves in the
 // taskbar is where the user actually looks -- see v2.bat.
@@ -218,7 +218,7 @@ inline std::string writeDump(EXCEPTION_POINTERS *ep, int n) {
     auto fn = reinterpret_cast<PFN_MiniDumpWriteDump>(GetProcAddress(dbg, "MiniDumpWriteDump"));
     if (!fn) return {};
     char path[MAX_PATH];
-    std::snprintf(path, sizeof(path), "%s\\v2-crash-%lu-%d.dmp", exeDir().c_str(),
+    std::snprintf(path, sizeof(path), "%s\\crash-%lu-%d.dmp", exeDir().c_str(),
                   (unsigned long)GetCurrentProcessId(), n);
     HANDLE f = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -327,7 +327,7 @@ inline void report(EXCEPTION_POINTERS *ep, bool unhandled) {
     std::fputs(all.c_str(), stderr);
     std::fflush(stderr);
 
-    const std::string log = exeDir() + "\\v2-crash.log";
+    const std::string log = exeDir() + "\\crash.log";
     if (FILE *f = std::fopen(log.c_str(), "ab")) {
         std::fwrite(all.data(), 1, all.size(), f);
         std::fclose(f);
@@ -362,7 +362,7 @@ inline LONG WINAPI lastChance(EXCEPTION_POINTERS *ep) {
 // what Task Manager's End task (and Windows' "not responding -- close the program") leave: the game had FROZEN and was
 // ended from outside. A freeze writes nothing by itself, so this watches for one: the frame counts a beat
 // (frameBeat), and a thread that sees no beat for kFreezeS -- once the game is past its boot -- writes the freeze
-// into v2-crash.log and stdout, with a dump of every thread's stack (once a run), so the next one says where it hung.
+// into crash.log and stdout, with a dump of every thread's stack (once a run), so the next one says where it hung.
 inline std::atomic<uint64_t> gFrameBeat{0};
 inline void frameBeat() { gFrameBeat.fetch_add(1, std::memory_order_relaxed); }
 inline void startFreezeWatch() {
@@ -399,7 +399,7 @@ inline void startFreezeWatch() {
                           10, when, s, (unsigned long long)beat, dump.empty() ? "(no dump)" : dump.c_str(), 10);
             std::fputs(line, stdout);
             std::fflush(stdout);
-            if (FILE *f = std::fopen((detail::exeDir() + "/v2-crash.log").c_str(), "ab")) {
+            if (FILE *f = std::fopen((detail::exeDir() + "/crash.log").c_str(), "ab")) {
                 std::fputs(line, f);
                 std::fclose(f);
             }

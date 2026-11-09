@@ -1485,7 +1485,10 @@ constexpr int kVrBearFrames = 24;
 constexpr float kVrBearFps = 9.051f, kVrBearSpeed = 0.942f, kVrCubFps = 12.8f, kVrCubSpeed = 0.624f;
 constexpr float kVrDoeSpeed = 1.568f;   // (life/deer_doe clips.json "walk": 16 frames at 11.3, 1.57 m/s)
 // (6.5 x 1.6 at -7.5 since the nine big trees -- inside their ring, behind the bushes)
-constexpr float kVrDeerFps = 11.314f, kVrDeerSpeed = 1.45f, kVrDeerA = 6.5f, kVrDeerB = 1.6f, kVrDeerToward = -7.5f;   // (OFF -- user 2026-11-06: "remove the rotate the camera circles the headset feature")
+// ROUND THE PODIUM (user 2026-11-07: "make the deer walk around the podium instead of just back and forth"): the oval
+// (was 6.5 x 1.6 at -7.5 -- seen from the camera, side to side) is now a circle on the podium's middle, 5.6 m out:
+// clear of the three bushes behind (4.3-4.4 m) and the low one in front (3.3 m), well inside the camera (13 m)
+constexpr float kVrDeerFps = 11.314f, kVrDeerSpeed = 1.45f, kVrDeerA = 5.6f, kVrDeerB = 5.6f, kVrDeerToward = 0.0f;   // (OFF -- user 2026-11-06: "remove the rotate the camera circles the headset feature")
 constexpr float kVrHeadUp = 2.2f + 1.05f;                 // the headset's middle over the deck: over the tall podium
 constexpr float kVrLampUp = kVrHeadUp + 3.4f * kVrU;      // the lamp over the deck
 constexpr float kVrLampR = 1.2f;
@@ -1516,7 +1519,7 @@ constexpr float kVrStudioExposure = 0.3f;   // the studio's exposure (the red / 
 //  blown -- the white room's bounce was the cause: the room is an off-white now (vrheadset.h kDome), and 0.4)
 constexpr float kVrSunExposure = 0.4f;
 constexpr float kVrSkyGlow = 2.2f;
-constexpr float kVrSpinW = 0.3f;   // the headset's turn on its podium, rad/s (~21 s a turn)   // the sky's strength (Trace.cs.slang skyGlow: its horizon ~0.75 x this, linear)
+constexpr float kVrSpinW = 0.3f;   // the headset's turn on its podium, rad/s (~21 s a turn) (reversed and BACK again 2026-11-07: "revert the spin of the headset back to normal")   // the sky's strength (Trace.cs.slang skyGlow: its horizon ~0.75 x this, linear)
 constexpr float kVrWhiteSide = 6.0f, kVrWhiteWall = 12.0f;   // (fills -- were 10 / 18, before the top became the key)
 constexpr float kVrRoomR = 22.0f;
 // asseteditor.bat's room (--deck-vr-trees): the deck's trees reach ~58 m, so a cove 100 m to its curve, 60 m walls
@@ -1544,6 +1547,16 @@ const VrSprig kVrSprig[] = {
 // so it covers the podium's foot and not the headset. (Its own constant: kVrSprig growing a row is a size change a live
 // reload refuses.)
 const VrSprig kVrSprigFront = {"library/shrubs/snowberry/017_snowberry_130cm.vox", -1.3f, 3.0f};
+// THE WORD "VR" ON THE FLOOR, IN 10 cm VOXELS (user 2026-11-07: "put the text vr in the scene using 10cm voxels. put it
+// here" -- a ring drawn on the floor in front of the podium, bottom centre of the shot -- then "have the v be a red and the
+// r a lime green. make them textured as well with a smooth gradient"): px3's own "vr" (3x3-pixel.otf, the site's face;
+// 8 x 4 of its squares), each square kVrWordS x kVrWordS voxels, kVrWordD deep, standing on the floor facing the camera,
+// its middle kVrWordRight / kVrWordToward from the podium's (camera frame, metres) -- clear of the front bush (3.3 m out)
+// and inside the buck's 5.6 m walk. Each letter a gradient, light at its top left to deep at its bottom right, and every
+// voxel a touch lighter or darker over it (the headset's pixel texture) -- the red and lime of the headset's two halves.
+constexpr bool kVrWord = true;
+constexpr int kVrWordS = 3, kVrWordD = 3;
+constexpr float kVrWordRight = 0.3f, kVrWordToward = 4.4f;
 // THE TREES ROUND IT (user 2026-11-06: "put trees around the platform as well. similar to what we had before in
 // webgpu"): the page's small Sierra trees, not the tall ones -- kVrTreeN of them seeded between kVrTreeR0 and kVrTreeR1 m
 // from the podium's middle, round its sides and back (inside the buck's walk, which comes no nearer than 7.4 m)
@@ -1929,6 +1942,60 @@ void ForestApp::buildDeckVr() {
         const Vec3 off = camRight * n.right + camToward * n.toward;
         put(n, off.x, off.z, 0.0f);
     }
+    // THE WORD "VR" (kVrWord): built voxel by voxel; its colours exact (matchTol 0 -- what the wood has no room for goes in
+    // the model's own table, as the headset's do)
+    if (kVrWord && !vrTrees()) {
+        static const char *const kWord[4] = {"#..#..##", "#..#.#..", "#.#..#..", "##...#.."};   // (top row first)
+        constexpr int S = kVrWordS, D = kVrWordD, W = 8, H = 4, kLv = 8, kTx = 3;
+        VoxModel wv;
+        wv.sx = W * S, wv.sy = D, wv.sz = H * S;
+        wv.m.assign(size_t(wv.sx) * size_t(wv.sy) * size_t(wv.sz), 0);
+        static const float kHi[2][3] = {{255, 104, 92}, {206, 255, 96}}, kLo[2][3] = {{138, 18, 14}, {58, 142, 0}};
+        static const float kTex[kTx] = {0.93f, 1.0f, 1.07f};
+        for (int L = 0; L < 2; ++L)
+            for (int l = 0; l < kLv; ++l)
+                for (int k = 0; k < kTx; ++k) {
+                    const float t = float(l) / float(kLv - 1);
+                    auto ch = [&](int i) { return uint8_t(std::clamp((kHi[L][i] + (kLo[L][i] - kHi[L][i]) * t) * kTex[k], 0.0f, 255.0f)); };
+                    wv.pal[size_t(L * kLv * kTx + l * kTx + k)] = {ch(0), ch(1), ch(2), 255};
+                }
+        for (int r = 0; r < H; ++r)
+            for (int q = 0; q < W; ++q) {
+                if (kWord[r][q] != '#') continue;
+                const int L = q < 4 ? 0 : 1, lq = L ? q - 5 : q, lw = L ? 3 : 4;   // (the v: columns 0-3, the r: 5-7)
+                for (int ca = 0; ca < S; ++ca)
+                    for (int cb = 0; cb < S; ++cb) {
+                        const int vx = q * S + ca, top = r * S + cb, vz = H * S - 1 - top;
+                        // (BY THE VOXEL -- tried by the 3 x 3 block for "the texture on the vr is too tiny", then taken back the
+                        //  same evening: "no bring back the textuing of the vr text from before")
+                        const float g = 0.45f * float(lq * S + ca) / float(lw * S - 1) + 0.55f * float(top) / float(H * S - 1);
+                        const int lev = std::clamp(int(std::lround(g * float(kLv - 1))), 0, kLv - 1);
+                        for (int d = 0; d < D; ++d) {
+                            uint32_t hsh = uint32_t(vx) * 73856093u ^ uint32_t(vz) * 19349663u ^ uint32_t(d) * 83492791u ^ 0x5652u;
+                            hsh = (hsh ^ (hsh >> 13)) * 1274126177u;
+                            const int tx = int((hsh >> 9) % uint32_t(kTx));
+                            wv.m[size_t(vx) + size_t(d) * size_t(wv.sx) + size_t(vz) * size_t(wv.sx) * size_t(wv.sy)] =
+                                uint8_t(1 + L * kLv * kTx + lev * kTx + tx);
+                        }
+                    }
+            }
+        world_.beginFlyerBatch();
+        int wx = 0, wy = 0, wz = 0;
+        VrPiece pc;
+        pc.model = world_.addFlyerModel(wv, "vr word", &wx, &wy, &wz, /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+        world_.endFlyerBatch();
+        world_.assignModelTables();
+        world_.uploadMaterials();
+        if (pc.model >= 0) {
+            vrYaw(kVrCamYaw, pc.m);   // (its x along the camera's right, its depth toward the camera)
+            const Vec3 mid = camRight * kVrWordRight + camToward * kVrWordToward;
+            const Vec3 half = vrMul(pc.m, Vec3(0.5f * float(wv.sx) * VOXEL_M, 0.0f, 0.5f * float(wv.sy) * VOXEL_M));
+            pc.tx = c.x + mid.x - half.x, pc.ty = c.y + 0.012f, pc.tz = c.z + mid.z - half.z;
+            vrPieces_.push_back(pc);
+            placed.push_back({mid.x, mid.z});
+        }
+        std::printf("v2: vr showcase -- the word \"vr\" on the floor: %d x %d x %d voxels, model %d\n", wv.sx, wv.sz, wv.sy, pc.model);
+    }
     // THE TREES ROUND THE PODIUM (user 2026-11-06: "put trees around the platform as well. similar to what we had before
     // in webgpu"): the page's small Sierra trees (kVrTree), seeded round the sides and the back -- never between the
     // camera and the headset (angFrom), inside the buck's walk, apart from each other and the bushes
@@ -2290,10 +2357,19 @@ void ForestApp::publishDeckVr() {
     (void)kVrSunExposure;
     opt_.r.exposure = kVrSunlight ? vrExposure_ : kVrStudioExposure;   // (set here, so a live edit tunes it)
     const Vec3 c = World::stageCentre();
-    const float t = float(simMs_ * 0.001);
+    // THE LOOP TAKE (vrLoopSec, V2_VR_LOOP): t on a fixed step that wraps every loop, and lq() snapping a rate (cycles a
+    // second) to a whole number of cycles in it -- so the picture at t = loop is the picture at t = 0
+    const int loopFps = std::max(1, opt_.recFps);
+    const int64_t loopN = vrLoopSec() > 0.0 && !vrTrees() ? std::max<int64_t>(1, std::llround(vrLoopSec() * loopFps)) : 0;
+    const double loopL = double(loopN) / double(loopFps);
+    const float t = loopN > 0 ? float(double(vrLoopN_++ % loopN) / double(loopFps)) : float(simMs_ * 0.001);
+    auto lq = [&](float hz) {   // (a negative rate -- the reversed spin -- keeps its sign)
+        return loopN > 0 ? float(std::copysign(std::max(1.0, std::round(std::fabs(double(hz)) * loopL)), double(hz)) / loopL) : hz;
+    };
+    constexpr float kTau = 6.2831853f;
     // THE LEVITATION, PLAIN TO SEE (user 2026-11-06: "make the levitating effect more obvious? its too subtle" -- it was
     // +-5 cm on a 3 m headset): a slow rise and fall of kVrBob, a smaller quicker one over it
-    const float bob = kVrBob * std::sin(t * kVrBobW) + 0.2f * kVrBob * std::sin(t * 2.3f * kVrBobW + 1.0f);
+    const float bob = kVrBob * std::sin(t * kTau * lq(kVrBobW / kTau)) + 0.2f * kVrBob * std::sin(t * kTau * lq(2.3f * kVrBobW / kTau) + 1.0f);
     const float hx = 0.5f * float(vrSx_) * VOXEL_M, hy = 0.5f * float(vrSy_) * VOXEL_M, hz = 0.5f * float(vrSz_) * VOXEL_M;
     // THE HEADSET TURNS ON ITS PODIUM (user 2026-11-06: "make the headset itself rotate on the podium"): kVrSpinW a second
     // about the vertical through its middle -- the box's middle stays where it was (t = middle - R middle_local); the
@@ -2302,7 +2378,7 @@ void ForestApp::publishDeckVr() {
     //  turn is kept as an angle, run while vrSpinOn_, so it stops where it is and goes on from there)
     if (vrSpinMs_ >= 0.0 && vrSpinOn_) vrSpinA_ += kVrSpinW * float(std::clamp((simMs_ - vrSpinMs_) * 0.001, 0.0, 0.1));
     vrSpinMs_ = simMs_;
-    const float spin = vrSpinA_;
+    const float spin = loopN > 0 && vrSpinOn_ ? t * kTau * lq(kVrSpinW / kTau) : vrSpinA_;   // (the loop take: whole turns a loop)
     float hm[9];
     vrYaw(spin, hm);
     const Vec3 headMid(c.x, c.y + kVrHeadUp + bob, c.z), boxMid(hx, hy, hz);
@@ -2327,7 +2403,7 @@ void ForestApp::publishDeckVr() {
     // THE RINGS' CHASE (Trace.cs.slang ringChase): where each ring is, in the headset's authored frame, and the clock
     for (int s = 0; s < 2; ++s) {
         float *a = tracer_.ring[3 * s], *x = tracer_.ring[3 * s + 1], *y = tracer_.ring[3 * s + 2];
-        a[0] = vrRingC_[s].x, a[1] = vrRingC_[s].y, a[2] = vrRingC_[s].z, a[3] = t;
+        a[0] = vrRingC_[s].x, a[1] = vrRingC_[s].y, a[2] = vrRingC_[s].z, a[3] = t * lq(0.55f) / 0.55f;   // (ringChase: frac(t 0.55))
         // (the right row's w carries THE HEADSET'S TEXTURED PARTS -- Trace.cs.slang headsetTexture: the shell's, the
         //  strap's and the cushions' material bytes, packed one a byte)
         if (s == 1)   // (none in asseteditor.bat: no headset to texture)
@@ -2346,7 +2422,7 @@ void ForestApp::publishDeckVr() {
                                     : headT + vrMul(hm, vrHeadOrigin_);   // (the authored origin, turned with it)
     tracer_.panelUnit = 0.1f * kVrSize;
     tracer_.panelMtl = vrTrees() ? 1.0e6f : float(vrGlassMtl_);   // (no visor in asseteditor.bat: a byte nothing wears)
-    tracer_.panelFrame = float(int(t * 15.0f) % 300);
+    tracer_.panelFrame = float(int(t * 300.0f * lq(15.0f / 300.0f)) % 300);
     tracer_.panelCols = 40.0f;   // (vr_panel_atlas.py's COLS: 40 frames a row of 400 x 128)
     tracer_.panelGain = 3.6f;   // (over a bright room: the exposure comes down, the panel goes up)   // (the page's 2.4 over a 4-of-6 lit square, filled whole: ~1.1, a touch over)
     const int slotEnd = kDeckKitSlot0 + kDeckKitSlots;
@@ -2366,7 +2442,7 @@ void ForestApp::publishDeckVr() {
         if (p.sway > 0.0f) {
             // (the lawn's tiles all on one phase -- each its own would open a seam between them as they lean)
             const float ph = p.sway >= kVrSwayGrass ? 0.0f : 0.22f * (p.tx * kVrWindX + p.tz * kVrWindZ);
-            const float a = p.sway * (0.7f * std::sin(1.1f * t - ph) + 0.3f * std::sin(2.7f * t - 1.6f * ph));
+            const float a = p.sway * (0.7f * std::sin(kTau * lq(1.1f / kTau) * t - ph) + 0.3f * std::sin(kTau * lq(2.7f / kTau) * t - 1.6f * ph));
             for (int k = 0; k < 3; ++k) m[k] += kVrWindX * a * p.m[3 + k], m[6 + k] += kVrWindZ * a * p.m[3 + k];
             pivX = -kVrWindX * a * p.swayY0, pivZ = -kVrWindZ * a * p.swayY0;
         }
@@ -2377,11 +2453,11 @@ void ForestApp::publishDeckVr() {
     if (kVrAnimals && !vrTrees() && slot < slotEnd) {   // (kVrAnimals)
         const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw)), camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
         const float perim = 6.2831853f * std::sqrt(0.5f * (kVrDeerA * kVrDeerA + kVrDeerB * kVrDeerB));
-        const float ph = 6.2831853f * t * kVrDeerSpeed / perim;
+        const float ph = kTau * t * lq(kVrDeerSpeed / perim);
         const Vec3 mid = c + camToward * kVrDeerToward;
         const Vec3 at = mid + camRight * (kVrDeerA * std::cos(ph)) + camToward * (kVrDeerB * std::sin(ph));
         const Vec3 go = camRight * (-kVrDeerA * std::sin(ph)) + camToward * (kVrDeerB * std::cos(ph));   // (d at / d ph)
-        const VrDeerFrame &d = vrDeer_[int(t * kVrDeerFps) % kVrDeerFrames];
+        const VrDeerFrame &d = vrDeer_[int(t * kVrDeerFrames * lq(kVrDeerFps * (lq(kVrDeerSpeed / perim) * perim / kVrDeerSpeed) / kVrDeerFrames)) % kVrDeerFrames];   // (the stride kept to the pace)
         const float hyD = vrHillM(at.x - c.x, at.z - c.z);   // (over the hill)
         if (d.model >= 0) {
             float m[9];
@@ -2423,7 +2499,7 @@ void ForestApp::publishDeckVr() {
         }
     }
     // THE SONGBIRDS: their feet at the middle of the box's floor (songgen grows them so), turned to their heading
-    const float dt = vrLastMs_ < 0.0 ? 0.0f : float(std::min(0.1, (simMs_ - vrLastMs_) * 0.001));
+    const float dt = loopN > 0 ? 1.0f / float(loopFps) : vrLastMs_ < 0.0 ? 0.0f : float(std::min(0.1, (simMs_ - vrLastMs_) * 0.001));
     vrLastMs_ = simMs_;
     tickVrBirds(dt);
     for (const VrBird &b : vrBirds_) {
@@ -2480,6 +2556,12 @@ void ForestApp::publishDeckVr() {
     }
     // ...AND IT CIRCLES (kVrOrbitW), but not under a drag
     if (vrCineDone_ && !vrDrag_) cineAzUser_ += kVrOrbitW * dt;
+    // ...THE LOOP TAKE'S ONE TURN A LOOP (vrLoopSec, V2_VR_LOOP_ORBIT): set, not added -- the angle IS the loop's clock (app_cinema takes it
+    // undamped while a loop runs, so the wrap's whole turn is no swing)
+    // (ONLY WITH V2_VR_LOOP_ORBIT=1 since 2026-11-07 -- user: "dont spin the environment": the camera holds and the headset's
+    //  own turn is what goes round; tools/vr_loop.py --orbit for the circling take)
+    static const bool loopOrbit = std::getenv("V2_VR_LOOP_ORBIT") != nullptr;
+    if (vrCineDone_ && loopN > 0 && loopOrbit) cineAzUser_ = kTau * float(double(t) / loopL);
 }
 
 // THE SHOWCASE'S TITLE (the page's: "halo", and its line under it -- user 2026-11-06 "redesigning personal computers."),

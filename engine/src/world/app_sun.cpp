@@ -158,6 +158,7 @@ void ForestApp::toggleRecording() {
         std::fprintf(stderr, "v2: could not start recording\n");
         return;
     }
+    vrLoopRecT0_ = nowSec, vrLoopRecN_ = 0;   // (the loop take's clock -- vrLoopSec, app_frame)
     std::printf("v2: recording to %s -- %dx%d @ %d fps (F9 again to stop)\n", name,
                 recorder_.captureWidth(), recorder_.captureHeight(), opt_.recFps);
     std::fflush(stdout);

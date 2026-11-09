@@ -332,7 +332,7 @@ inline void liveFaultCaught(const char *where) {
     liveNotice(line, false);
     // The crash log's tap (crashlog.h) wrote this fault up as it happened, before anything could catch it. Say
     // under it that it was caught, so the log is not read later as a crash that ended a session.
-    if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "v2-crash.log").string().c_str(), "ab")) {
+    if (FILE *f = std::fopen((Falcor::getRuntimeDirectory() / "crash.log").string().c_str(), "ab")) {
         std::fprintf(f, "  ^ CAUGHT: that fault was in live-reloaded code (%s); the reload was undone and the game went on.%c%c",
                      gLiveFaultText, 13, 10);
         std::fclose(f);

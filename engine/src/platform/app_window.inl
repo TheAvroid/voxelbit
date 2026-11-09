@@ -1109,6 +1109,9 @@
     int buildKind_ = 0;   // what the hologram is (the bare wheel steps it)
     const HouseKind &houseKind(const House &h) const { return houseKinds_[size_t(h.kind)]; }
     const House *lookoutHouse() const {   // the newest fire lookout -- the cabin /home, the spawn and a death go to
+        // (none on a launcher's own map -- V2_HOUSES_FILE, fps.bat's camp: its lookouts are the map's, so the spawn, /home
+        //  and a death stay at the place's home, spawn A -- user 2026-11-08)
+        if (const char *e = std::getenv("V2_HOUSES_FILE"); e && *e) return nullptr;
         for (size_t i = houses_.size(); i-- > 0;)
             if (houses_[i].kind == 0) return &houses_[i];
         return nullptr;
