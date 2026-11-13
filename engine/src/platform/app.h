@@ -1255,6 +1255,9 @@ struct Options {
     // --bot-fight (fps.bat, 2026-11-09): the bot summoned at the level's far end with the assault rifle, fighting you
     // (/bot fight; player/app_bot.cpp) -- he shoots you, you shoot him, he respawns
     bool botFight = false;
+    // --zombie (fps.bat, 2026-11-13: "put the zombie on the fps.bat map"): one zombie walks in from the map's far end a
+    // moment after you arrive, and another comes back each time you kill him (player/app_zombie.cpp)
+    bool zombie = false;
     // --forest-sound (fps.bat, 2026-11-09: "can you give me the ambient sounds of the run.bat forest. on fps.bat"): a
     // level heard as if stood in the wood -- the birds' bed, the wind in the trees, the woods' calls (app_frame)
     bool levelForestSound = false;

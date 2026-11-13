@@ -13,6 +13,8 @@ REM NOW (user 2026-11-12): fpsmaps -- tools\fps_maps.py: THE PLATFORM with nothi
 REM right click it to drive, WASD, Q / E turn it on the spot). (The two NEON maps were on it too, removed the same day --
 REM tools/fps_maps.py --neon puts them back; [,] and [.] step between maps.) THE BOT IS OFF (no --bot-fight). fps4 kept.
 REM [TAB] = THE MAP EDITOR (2026-11-12, player\app_mapedit.cpp): fly, pick up / move / turn objects, 1-9 new ones; saved to fpsmaps.props.
+REM A ZOMBIE (2026-11-13, --zombie, player\app_zombie.cpp): walks in from the far end, claws you; another after each kill.
+REM /zombie spawns more in front of you, /zombie clear removes them.
 REM ---------------------------------------------------------------------------
 setlocal
 REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
@@ -69,7 +71,7 @@ if not exist "%EXE%" (
 set "VOXELBIT_DATA=%ROOT%"
 set "VOXELBIT_HOME=%ROOT%"
 set "V2_LEVEL_VOX=game/assets/level/fpsmaps.vox"
-set "WORLD=--no-clip --no-dome --level --no-wind --forest-sound --time 13"
+set "WORLD=--no-clip --no-dome --level --no-wind --forest-sound --time 13 --zombie"
 del "%OUT%\fps.starting" 2>nul
 echo fps: starting the map
 pushd "%OUT%\bin\Release"

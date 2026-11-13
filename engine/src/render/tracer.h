@@ -221,6 +221,12 @@ class Tracer {
     Falcor::float4 treeFilledC = Falcor::float4(0.0f);
     uint32_t treeFilledVer = 0;
     float canopyFar = 0.0f;
+    // THE FOREST'S COVER FOR THE FAR GROUND (TreeStream::coverMap_, 2026-11-12): 0..255 a cell, treeCoverC = (its corner WORLD
+    // x, z, the cell m, 1 on); TraceGround's gTreeCover tints the ground past the drawn trees by it. Uploaded once (a new Ver)
+    const std::vector<uint8_t> *treeCover = nullptr;
+    int treeCoverW = 0, treeCoverH = 0;
+    Falcor::float4 treeCoverC = Falcor::float4(0.0f);
+    uint32_t treeCoverVer = 0;
     // the old 40 km edge as a glowing line on the ground (gClip11: half side world m, half width m, nits; x 0 = off)
     Falcor::float4 oldEdge = Falcor::float4(0.0f);
     bool graniteSoil = false;   // --granite (TraceGround.slang's dirt, gClip6.y)
@@ -1026,6 +1032,8 @@ class Tracer {
     Falcor::ref<Falcor::Texture> roadSegTex_, roadCellTex_, roadIdxTex_, roadNoneF4_, roadNoneU2_;
     uint32_t roadVer_ = 0;
     uint32_t treeFilledTexVer_ = ~0u;
+    Falcor::ref<Falcor::Texture> treeCoverTex_, treeCoverNone_;   // gTreeCover
+    uint32_t treeCoverTexVer_ = ~0u;
     uint32_t caveHollowVer_ = 0;
     Falcor::ref<Falcor::Buffer> groundStats_;   // V2_GROUND_STATS: see groundStats
     void bindGround(const Falcor::ShaderVar &var, float pixelCone);

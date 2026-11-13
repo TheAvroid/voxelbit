@@ -42,12 +42,8 @@ float3 bulbTintOf(float w)
         return float3(0.27f, 1.0f, 0.012f);
     if (w >= 600.0f && w < 700.0f)   // (600+: white at its own gain -- the showcase's studio light, no halo)
         return float3(1.0f, 1.0f, 1.0f);
-    if (w >= 700.0f && w < 800.0f)   // (700+: the cliffs' glowing moss -- green, at the list's brightness; publishCliffMossLights)
-    {
-        static const float3 kMossLuma = float3(0.2126f, 0.7152f, 0.0722f);
-        static const float3 kMoss = float3(0.35f, 1.0f, 0.55f);
-        return kMoss * (dot(gParams.bulbRadiance, kMossLuma) / dot(kMoss, kMossLuma));
-    }
+    if (w >= 700.0f && w < 800.0f)   // (700+: the cliff vines' golden berries -- the list's own amber, as a cave's; coded so
+        return gParams.bulbRadiance;   //  the air's glow leaves them out: TraceFog's pointLightGlow skips 300+)
     if (w < 100.0f || w >= 300.0f)   // (300+: a spotlight, its own colour -- bulbSpot)
         return gParams.bulbRadiance;
     static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
@@ -78,6 +74,9 @@ float bulbWeight(float w)
     static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);
     return dot(bulbTintOf(w), kLuma) / max(dot(gParams.bulbRadiance, kLuma), 1e-4f);
 }
+
+// A LAMP WITH NO SHADOW RAY (set round addOneBulb by sampleBulbSplit): the cliff vines' berries, 700+ -- see there
+static bool gBulbNoShadow = false;
 
 void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 bulbE, inout float3 sumDiff,
                 inout float3 sumSpec)
@@ -126,7 +125,7 @@ void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 
     // dropped the light entirely, so walking up to a pendant turned it off. It
     // is the one place there is certainly nothing between you and the filament,
     // so the occlusion test is what gets skipped, not the light.
-    if (tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
+    if (!gBulbNoShadow && tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
         return;
 
     const float r = gParams.bulbRadius;
@@ -231,8 +230,20 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
             // outvote the lamp overhead simply by being closer -- and by the
             // surface's cosine, so a lamp behind the wall is not drawn for it
             const float cosG = dot(h.ng, dq) * rsqrt(max(d2q, 1e-8f));
+            // A LAMP REACHES kLampReachM AND NO FURTHER (2026-11-12 night, "THE GAME IS running terrible": the cliff vines'
+            // berry lights were 5.3 ms of every frame -- ANY lamp in the list sent a shadow ray from every point on the
+            // screen, a hillside 300 m off included, for light of gain / d^2: nothing). An ordinary lamp (not the coded
+            // 300+ ones) weighs nothing past it, fading over its last 6 m so there is no line; a point with no lamp in
+            // reach draws none and traces no ray
+            // ...AND A VINE'S BERRIES (700+) ONLY 10 m, WITH NO SHADOW RAY AT ALL (measured after the 30 m reach: still
+            // ~3.5 ms -- the lamp hangs 0.4 m off a grooved cliff, and every shadow ray to it skims that face, the
+            // ground's slowest walk): a berry's glow is a few metres of rock round it, which faces it or does not
+            static const float kLampReachM = 30.0f;
+            const bool berry = wSent >= 700.0f;
+            const float reachM = berry ? 10.0f : kLampReachM, fadeM = berry ? 3.0f : 6.0f;
+            const float reach = (wSent < 300.0f || berry) ? saturate((reachM * reachM - d2q) / (2.0f * fadeM * reachM)) : 1.0f;
             const float wq = w * (bothSides ? 1.0f : max(cosG, 0.0f)) / max(d2q, rr) * bulbSpot(wSent, gParams.bulbs[bi].xyz, h.p) *
-                             bulbWeight(wSent);
+                             bulbWeight(wSent) * reach;
             listHasLamp = true;
             if (wq <= 0.0f)
                 continue;
@@ -252,7 +263,7 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
     // foot): each draw lights from a random point of a flat disc round the light -- kSpotArea across for the spotlight,
     // kStudioArea for the studio's -- so a shadow's edge is a soft penumbra, as a studio's is. (Unbiased: the disc's
     // light is the average over it, and each draw is one point of it.)
-    if (haveLamp && lampW >= 300.0f)
+    if (haveLamp && lampW >= 300.0f && lampW < 700.0f)   // (not the vines' berries, 700+: points)
     {
         static const float kSpotArea = 1.1f, kStudioArea = 2.2f;   // radii, m
         const float rad = lampW < 400.0f ? kSpotArea : kStudioArea;
@@ -260,11 +271,13 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
         lampAt += float3(rr * cos(ph), 0.0f, rr * sin(ph));
     }
     // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
+    gBulbNoShadow = haveLamp && lampW >= 700.0f;
     if (haveLamp)   // (scaled by 1 / its chance of being drawn)
         addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick) * bulbSpot(lampW, lampAt, h.p),
                    sumDiff, sumSpec);
     else if (gParams.bulbMtl != kNoBulb && !listHasLamp)
         addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * lampGain, sumDiff, sumSpec);
+    gBulbNoShadow = false;
     if (emberGain > 0.0f)
         addOneBulb(h, fr, wo, inWater, emberAt, gParams.bulbRadiance * emberGain, sumDiff, sumSpec);
 }

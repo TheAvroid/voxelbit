@@ -202,8 +202,9 @@ class VolFog {
     // Fill both cascades. Run before the trace that marches them.
     // ---------------------------------------------------------------------
     void render(Falcor::RenderContext *ctx, const V6Camera &cam, const V6Sky &sky, float density,
-                float height, uint32_t frame, Falcor::RtAccelerationStructure *tlas, bool moving) {
-        if (!ready_ || !tlas) return;
+                float height, uint32_t frame, Falcor::RtAccelerationStructure *tlas, bool moving,
+                Falcor::RtAccelerationStructure *tlasFar, Falcor::float4 farHole) {
+        if (!ready_ || !tlas || !tlasFar) return;
         const uint32_t cur = cur_, prev = cur_ ^ 1u;
 
         for (int c = 0; c < VolFogGrid::kCascades; ++c) {
@@ -226,10 +227,12 @@ class VolFog {
             auto var = inject_->getRootVar();
             var["gScene"].setAccelerationStructure(
                 Falcor::ref<Falcor::RtAccelerationStructure>(tlas));
+            var["gSceneFar"].setAccelerationStructure(Falcor::ref<Falcor::RtAccelerationStructure>(tlasFar));
             var["gFogVol"].setTexture(vol_[c][cur]);
             var["gFogHistory"].setTexture(vol_[c][prev]);
             var["VolFogCB"]["gOriginWs"] = originWs_[c];
             var["VolFogCB"]["gDensity"] = density;
+            var["VolFogCB"]["gFarHole"] = farHole;   // (the far trees are not asked inside it -- World's split)
             var["VolFogCB"]["gCellSize"] = float3(cell, cell, cell);
             var["VolFogCB"]["gHeight"] = height;
             var["VolFogCB"]["gMistY"] = mistY_;   // the swamp mist -- see setMist

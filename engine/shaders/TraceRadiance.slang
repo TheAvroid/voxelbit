@@ -123,6 +123,65 @@ void smoothTriNormals(uint triOffset, uint prim, float2 bc, out float3 nFace, ou
     nShade = normalize(n0 * (1.0f - bc.x - bc.y) + n1 * bc.x + n2 * bc.y);
 }
 
+// THE FAR TREES' HOLE (World's split, world.h at treePacked_): gSceneFar holds every tree standing straight; within the
+// upright cylinder `hole` (xy its middle in x, z; z its radius squared; w 1 when there is one) the trees are gScene's
+// own swaying copies instead, so a ray asks gSceneFar only along its parts OUTSIDE the cylinder: none, one or two
+// spans of [tmin, tmax], nearest first.
+int farSpans(float4 hole, float3 o, float3 d, float tmin, float tmax, out float2 s0, out float2 s1)
+{
+    s0 = float2(tmin, tmax);
+    s1 = s0;
+    if (tmax <= tmin) return 0;
+    if (hole.w < 0.5f) return 1;
+    const float2 oc = o.xz - hole.xy;
+    const float a = dot(d.xz, d.xz), b = dot(oc, d.xz), c = dot(oc, oc) - hole.z;
+    if (a < 1e-12f) return c < 0.0f ? 0 : 1;   // (straight up or down: inside it all the way, or never)
+    const float disc = b * b - a * c;
+    if (disc <= 0.0f) return 1;
+    const float sq = sqrt(disc);
+    const float t0 = (-b - sq) / a, t1 = (-b + sq) / a;
+    int n = 0;
+    if (t0 > tmin)
+    {
+        s0 = float2(tmin, min(t0, tmax));
+        n = 1;
+    }
+    if (t1 < tmax)
+    {
+        const float2 s = float2(max(t1, tmin), tmax);
+        if (n == 0) s0 = s;
+        else s1 = s;
+        ++n;
+    }
+    return n;
+}
+// A TREE CHANGED SINCE gSceneFar WAS BUILT (World::kTreeFarStale in its info): what gSceneFar holds of it is passed
+// through -- the tree as it is now stands in gScene, as a copy. How far a ray jumps on past the old one (a crown's
+// width: face by face it would run out of steps); 0 when the instance is as built. gSceneFar's queries only.
+float treeFarStaleM(uint instId) { return (gInstances[instId].treeFlags & 32u) != 0u ? 8.0f : 0.0f; }
+// WHAT A STRUCTURE'S QUERY FOUND, as plain values: the world is in two structures (gScene, gSceneFar -- Trace.cs.slang)
+// and the nearer one's hit is the ray's, so everything past the queries reads this and not a query.
+struct SceneHit
+{
+    bool hit;
+    float t;
+    uint inst;
+    uint prim;
+    float2 bary;
+    float3x4 o2w;
+    float3x4 w2o;
+};
+#define SCENE_HIT_FROM(sh, qq) \
+    sh.hit = qq.CommittedStatus() == COMMITTED_TRIANGLE_HIT; \
+    if (sh.hit) \
+    { \
+        sh.t = qq.CommittedRayT(); \
+        sh.inst = qq.CommittedInstanceID(); \
+        sh.prim = qq.CommittedPrimitiveIndex(); \
+        sh.bary = qq.CommittedTriangleBarycentrics(); \
+        sh.o2w = qq.CommittedObjectToWorld3x4(); \
+        sh.w2o = qq.CommittedWorldToObject3x4(); \
+    }
 Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 {
     Hit h;
@@ -221,7 +280,50 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, past);
         q.Proceed();
     }
-    if (walkedFirst && groundFirst && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    // ...AND THE FAR TREES (gSceneFar): a second query AFTER the first, the first untouched (see the driver note
+    // below), no further than what the first found and not inside the hole (farSpans); the same skips for a tree past
+    // the fade and for snow not yet come
+    SceneHit sh;
+    sh.hit = false;
+    sh.t = INF;
+    sh.inst = 0u;
+    sh.prim = 0u;
+    sh.bary = float2(0.0f, 0.0f);
+    sh.o2w = float3x4(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    sh.w2o = sh.o2w;
+    SCENE_HIT_FROM(sh, q)
+    if ((instMask & MASK_WORLD) != 0u)
+    {
+        float2 fs0, fs1;
+        const int fsN = farSpans(gClip33, o, d, ray.TMin, sh.hit ? sh.t : ray.TMax, fs0, fs1);
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> qf;
+        bool farFound = false;
+        for (int si = 0; si < fsN && !farFound; ++si)
+        {
+            RayDesc fr = ray;
+            fr.TMin = si == 0 ? fs0.x : fs1.x;
+            fr.TMax = si == 0 ? fs0.y : fs1.y;
+            // (8, not 24: a far ray never hops through more -- the 11-13 crash, a frame of millions of stale trees)
+            for (int sk = 0; sk < 8 && fr.TMin < fr.TMax; ++sk)
+            {
+                qf.TraceRayInline(gSceneFar, RAY_FLAG_FORCE_OPAQUE, instMask, fr);
+                qf.Proceed();
+                if (qf.CommittedStatus() != COMMITTED_TRIANGLE_HIT) break;
+                const float farSkip = max(treeFarSkipM(qf.CommittedInstanceID(), qf.CommittedObjectToWorld3x4()),
+                                          treeFarStaleM(qf.CommittedInstanceID()));
+                if (farSkip == 0.0f &&
+                    !treeSnowHidden(qf.CommittedInstanceID(), qf.CommittedPrimitiveIndex(), qf.CommittedObjectRayOrigin(),
+                                    qf.CommittedObjectRayDirection(), qf.CommittedRayT(), qf.CommittedObjectToWorld3x4()))
+                {
+                    SCENE_HIT_FROM(sh, qf)
+                    farFound = true;
+                    break;
+                }
+                fr.TMin = qf.CommittedRayT() + max(1e-4f, farSkip);
+            }
+        }
+    }
+    if (walkedFirst && groundFirst && !sh.hit)
         return groundHit(o, d, gfT, gfN, gfC, gfL, h);
 
     // -- THE GROUND (TraceGround.slang): its columns against whatever the
@@ -242,9 +344,9 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // at -1191 -327): the mesh lies on the hydro-flattened DEM -- the water's surface -- so a refracted ray met
         // its lid inside the water and the columns walk below stopped there, short of the bed; the lid was drawn
         // instead. Under water the columns walk on to the bed (60 m) past a mesh hit.
-        const bool lidHit = wetStart && q.CommittedStatus() == COMMITTED_TRIANGLE_HIT &&
-                            gInstances[q.CommittedInstanceID()].kind == KIND_GROUNDLOD;
-        float tB = (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT && !lidHit) ? q.CommittedRayT() : INF;
+        const bool lidHit = wetStart && sh.hit &&
+                            gInstances[sh.inst].kind == KIND_GROUNDLOD;
+        float tB = (sh.hit && !lidHit) ? sh.t : INF;
         float tg;
         float3 ng;
         int2 cg;
@@ -262,15 +364,16 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         float lidT = INF;
         if (lidHit)
         {
-            lidT = q.CommittedRayT();
-            lidTri = gInstances[q.CommittedInstanceID()].triOffset;
-            lidPrim = q.CommittedPrimitiveIndex();
+            lidT = sh.t;
+            lidTri = gInstances[sh.inst].triOffset;
+            lidPrim = sh.prim;
             RayDesc past = ray;
             past.TMin = lidT;
             past.TMax = wetSharp ? 60.0f : 20.0f;
             q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, MASK_WORLD, past);
             q.Proceed();
-            if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) tB = q.CommittedRayT();
+            SCENE_HIT_FROM(sh, q)
+            if (sh.hit) tB = sh.t;
         }
         const float cone = (mask == MASK_WORLD || wetSharp) ? groundConeCamera() : groundConeBounce();
         // A BOUNCE sees the ground coarser with distance and not past kBounceGroundM
@@ -291,7 +394,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         gWalkCamRay = camRay;   // (see gWalkCamRay: the waves are the camera's alone)
         if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetSharp) ? camJump : kBounceJump))
             return groundHit(o, d, tg, ng, cg, lg, h);
-        if (lidHit && q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+        if (lidHit && !sh.hit)
             return groundLodHit(o, d, lidT, lidTri, lidPrim, h);
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
         if (camSoft < tB)
@@ -324,24 +427,24 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 #if V2_OCEAN
     if (oceanOn() && waterGrid && (mask & MASK_WORLD) != 0u)
     {
-        const bool blasHit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
-        float tEnd = blasHit ? q.CommittedRayT() : 2.0e4f;
+        const bool blasHit = sh.hit;
+        float tEnd = blasHit ? sh.t : 2.0e4f;
         if (blasHit)
         {
-            const V6Instance wi = gInstances[q.CommittedInstanceID()];
-            const uint wm = wi.kind == KIND_GROUNDLOD ? 0u : triMaterial(loadPackedTri(wi.triOffset, q.CommittedPrimitiveIndex()));
+            const V6Instance wi = gInstances[sh.inst];
+            const uint wm = wi.kind == KIND_GROUNDLOD ? 0u : triMaterial(loadPackedTri(wi.triOffset, sh.prim));
             if (wm == kWater || wm == kFoam)
                 tEnd += min((2.0f * gParams.oceanInfo.y + 1.0f) / max(abs(d.y), 0.05f), 120.0f);
         }
         // debug 7: lid hits painted by what the grid holds right there
-        if (gParams.oceanInfo.w > 6.5f && blasHit && tEnd > q.CommittedRayT() + 1e-3f)
+        if (gParams.oceanInfo.w > 6.5f && blasHit && tEnd > sh.t + 1e-3f)
         {
-            const float3 pl = o + d * q.CommittedRayT();
+            const float3 pl = o + d * sh.t;
             const float top = gridTopAt(pl.xz);
             float tW;
             float3 nW;
             const bool found = traceWaterGrid(o, d, 1e-4f, tEnd, tW, nW);
-            Hit dh = waterColumnHit(o, d, q.CommittedRayT(), float3(0.0f, 1.0f, 0.0f), h, tEnd);
+            Hit dh = waterColumnHit(o, d, sh.t, float3(0.0f, 1.0f, 0.0f), h, tEnd);
             dh.mat.type = MAT_OPAQUE;
             dh.mat.albedo = top <= kGridNoWater + 1.0f ? float3(0.1f, 0.1f, 0.9f)
                           : !found ? float3(1.0f, 1.0f, 1.0f)
@@ -368,31 +471,31 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     }
 #endif
 
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    if (!sh.hit)
         return h;
 
-    const V6Instance inst = gInstances[q.CommittedInstanceID()];
+    const V6Instance inst = gInstances[sh.inst];
     // A TILE OF THE GROUND MESH has no packed triangles -- see groundLodHit
     if (inst.kind == KIND_GROUNDLOD)
-        return groundLodHit(o, d, q.CommittedRayT(), inst.triOffset, q.CommittedPrimitiveIndex(), h);
-    const uint packed = loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex());
+        return groundLodHit(o, d, sh.t, inst.triOffset, sh.prim, h);
+    const uint packed = loadPackedTri(inst.triOffset, sh.prim);
 
     h.hit = true;
-    h.t = q.CommittedRayT();
+    h.t = sh.t;
     h.p = o + d * h.t;
 
     // Object to world for a normal. Every transform in this scene is a quarter
     // turn about Y plus a translation, so the 3x3 is orthonormal and IS its own
     // inverse transpose -- no adjugate needed, which is the other thing the
     // quarter-turn-only rule buys besides keeping the voxel silhouette crisp.
-    const float3x4 o2w = q.CommittedObjectToWorld3x4();
+    const float3x4 o2w = sh.o2w;
     float3 nObj = faceNormal(triDir(packed));
     // (the VR headset's smooth triangles -- see smoothTriNormals: the face normal for the offsets and the light's
     //  test, the interpolated one for the shading)
     const bool smoothTri = inst.kind == KIND_FLYER && triStrand(packed) == kSmoothStrand;
     float3 nsObj = nObj;
     if (smoothTri)
-        smoothTriNormals(inst.triOffset, q.CommittedPrimitiveIndex(), q.CommittedTriangleBarycentrics(), nObj, nsObj);
+        smoothTriNormals(inst.triOffset, sh.prim, sh.bary, nObj, nsObj);
     // NO normalize(). Every transform in this scene is a quarter turn about Y
     // plus a translation, so the 3x3 is a signed permutation of the identity --
     // and nObj is a unit axis. The product is therefore another unit axis with
@@ -439,7 +542,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     h.blade = inst.kind == KIND_TREE && (inst.treeFlags & 8u) != 0u;
     // (the hit voxel, in the model's own metres: half a voxel in along the face, through the inverse placement)
     {
-        const float3x4 w2o = q.CommittedWorldToObject3x4();
+        const float3x4 w2o = sh.w2o;
         const float3 pIn = h.p - ng * (0.5f * kVoxelM);
         h.voxP = mul(w2o, float4(pIn, 1.0f));
         const float3 topObj = (floor(h.voxP / kVoxelM) + 0.5f) * kVoxelM + float3(0.0f, 0.5f * kVoxelM, 0.0f);
@@ -479,7 +582,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     if ((inst.kind != KIND_FLYER && inst.kind != KIND_HELD && any(inst.flap != 0.0f)) ||
         flyerTurned)
     {
-        const float3x4 o2w = q.CommittedObjectToWorld3x4();
+        const float3x4 o2w = sh.o2w;
         const float3 r = h.p - float3(o2w[0][3], o2w[1][3], o2w[2][3]);
         const float th = length(inst.flap);
         const float3 k = inst.flap / th;
@@ -506,7 +609,7 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     // the old zero left out. See V6Params::heldPrev0.
     if (inst.kind == KIND_HELD && gParams.heldPrevValid != 0)
     {
-        float3 op = mul(q.CommittedWorldToObject3x4(), float4(h.p, 1.0f));
+        float3 op = mul(sh.w2o, float4(h.p, 1.0f));
         // (a piece that moved inside the model since last frame -- see V6Params::heldPartLo: back by its step first)
         [unroll] for (int pk = 0; pk < 2; ++pk)
             if (gParams.heldPartLo[pk].w > 0.5f && all(op >= gParams.heldPartLo[pk].xyz - 0.01f) &&
@@ -871,6 +974,88 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 // plays its punch -- its arm and the fist's copy of the tool came forward through the drawn arm and blacked it out.
 // A held hit's shadow rays leave MASK_SHADOW out (`skip`); the world still shades it.
 uint heldSkip(Hit h) { return h.held ? MASK_SHADOW : 0u; }
+// ONE STRUCTURE'S ANSWER TO A SHADOW RAY (traceOccluded asks gScene, then gSceneFar): anything that casts, a tree's
+// snow not yet come and a tree past the fade passed through
+bool occludedIn(RaytracingAccelerationStructure scene, RayDesc ray, uint kShadowMask, bool far = false)
+{
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    q.TraceRayInline(scene,
+                     RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, kShadowMask,
+                     ray);
+    q.Proceed();
+    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+    if (treeFarSkipM(q.CommittedInstanceID(), q.CommittedObjectToWorld3x4()) == 0.0f &&
+        !(far && treeFarStaleM(q.CommittedInstanceID()) > 0.0f) &&
+        !treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
+                        q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
+        return true;
+    // ...A TREE'S SNOW NOT YET COME (treeSnowHidden) casts nothing: the nearest hits instead, in order, past it
+    RayDesc sr = ray;
+    const int skips = far ? 8 : 24;   // (the far structure's: at most 8 -- see traceRadiance's)
+    for (int sk = 0; sk < skips; ++sk)
+    {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> qn;
+        qn.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, sr);
+        qn.Proceed();
+        if (qn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+        const float farSkip = max(treeFarSkipM(qn.CommittedInstanceID(), qn.CommittedObjectToWorld3x4()),
+                                  far ? treeFarStaleM(qn.CommittedInstanceID()) : 0.0f);
+        if (farSkip == 0.0f &&
+            !treeSnowHidden(qn.CommittedInstanceID(), qn.CommittedPrimitiveIndex(), qn.CommittedObjectRayOrigin(),
+                            qn.CommittedObjectRayDirection(), qn.CommittedRayT(), qn.CommittedObjectToWorld3x4()))
+            return true;
+        sr.TMin = qn.CommittedRayT() + max(1e-4f, farSkip);
+        if (sr.TMin >= sr.TMax) return false;
+    }
+    // RUN OUT INSIDE SNOW NOT YET COME: LIT, not shadowed (user 2026-10-19: "the shadows are very black" -- a sun ray
+    // up through a deep hidden drift crossed more faces than the loop had, and called the bough under it dark)
+    return false;
+}
+// (the far trees' answer: along the ray's spans outside the hole -- farSpans)
+bool occludedFar(RayDesc ray, uint kShadowMask)
+{
+    float2 s0, s1;
+    const int n = farSpans(gClip33, ray.Origin, ray.Direction, ray.TMin, ray.TMax, s0, s1);
+    for (int i = 0; i < n; ++i)
+    {
+        RayDesc r = ray;
+        r.TMin = i == 0 ? s0.x : s1.x;
+        r.TMax = i == 0 ? s0.y : s1.y;
+        if (occludedIn(gSceneFar, r, kShadowMask, /*far=*/true)) return true;
+    }
+    return false;
+}
+// ...and with water passed through (a lake is a shell -- see traceOccluded)
+bool occludedPastWaterIn(RaytracingAccelerationStructure scene, RayDesc ray, uint kShadowMask, bool far = false)
+{
+    for (int i = 0; i < 4; ++i)
+    {
+        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
+        q.TraceRayInline(scene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, ray);
+        q.Proceed();
+        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+            return false;
+
+        const V6Instance inst = gInstances[q.CommittedInstanceID()];
+        if (inst.kind == KIND_GROUNDLOD)
+            return true;   // the ground mesh: it blocks the sun
+        if (far && (inst.treeFlags & 32u) != 0u)   // (a tree changed since gSceneFar's build -- treeFarStaleM)
+        {
+            ray.TMin = q.CommittedRayT() + 8.0f;
+            if (ray.TMin >= ray.TMax)
+                return false;
+            continue;
+        }
+        const uint m = triMaterial(loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex()));
+        if (m != kWater && m != kFoam)
+            return true;  // something that really does block the sun
+
+        ray.TMin = q.CommittedRayT() + 1e-3f;
+        if (ray.TMin >= ray.TMax)
+            return false;
+    }
+    return false;
+}
 bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f, uint skip = 0u)
 {
     RayDesc ray;
@@ -919,62 +1104,25 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
     const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~skip;   // (nor the showcase's studio -- MASK_BACKDROP)
-    if (!passWater)
-    {
-        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(gScene,
-                         RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, kShadowMask,
-                         ray);
-        q.Proceed();
-        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-        if (treeFarSkipM(q.CommittedInstanceID(), q.CommittedObjectToWorld3x4()) == 0.0f &&
-            !treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
-                            q.CommittedObjectRayDirection(), q.CommittedRayT(), q.CommittedObjectToWorld3x4()))
-            return true;
-        // ...A TREE'S SNOW NOT YET COME (treeSnowHidden) casts nothing: the nearest hits instead, in order, past it
-        RayDesc sr = ray;
-        for (int sk = 0; sk < 24; ++sk)
-        {
-            RayQuery<RAY_FLAG_FORCE_OPAQUE> qn;
-            qn.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, sr);
-            qn.Proceed();
-            if (qn.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
-            const float farSkip = treeFarSkipM(qn.CommittedInstanceID(), qn.CommittedObjectToWorld3x4());
-            if (farSkip == 0.0f &&
-                !treeSnowHidden(qn.CommittedInstanceID(), qn.CommittedPrimitiveIndex(), qn.CommittedObjectRayOrigin(),
-                                qn.CommittedObjectRayDirection(), qn.CommittedRayT(), qn.CommittedObjectToWorld3x4()))
-                return true;
-            sr.TMin = qn.CommittedRayT() + max(1e-4f, farSkip);
-            if (sr.TMin >= sr.TMax) return false;
-        }
-        // RUN OUT INSIDE SNOW NOT YET COME: LIT, not shadowed (user 2026-10-19: "the shadows are very black" -- a sun ray
-        // up through a deep hidden drift crossed more faces than the loop had, and called the bough under it dark)
-        return false;
-    }
+    // BOTH STRUCTURES (gScene: what moves, the ground, the near trees; gSceneFar: the far trees -- World's split)
+    if (!passWater) return occludedIn(gScene, ray, kShadowMask) || occludedFar(ray, kShadowMask);
 
     // A lake is a shell, not a solid: the mesher emits its top, its bed-facing
     // underside and its sides, so a ray leaving the bed crosses at most a few
     // water faces before it is in open air. Four is generous; running out
     // means calling the point LIT, which errs towards the bug this fixes
     // rather than back into it.
-    for (int i = 0; i < 4; ++i)
+    if (occludedPastWaterIn(gScene, ray, kShadowMask)) return true;
     {
-        RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
-        q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, kShadowMask, ray);
-        q.Proceed();
-        if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
-            return false;
-
-        const V6Instance inst = gInstances[q.CommittedInstanceID()];
-        if (inst.kind == KIND_GROUNDLOD)
-            return true;   // the ground mesh: it blocks the sun
-        const uint m = triMaterial(loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex()));
-        if (m != kWater && m != kFoam)
-            return true;  // something that really does block the sun
-
-        ray.TMin = q.CommittedRayT() + 1e-3f;
-        if (ray.TMin >= ray.TMax)
-            return false;
+        float2 s0, s1;
+        const int n = farSpans(gClip33, ray.Origin, ray.Direction, ray.TMin, ray.TMax, s0, s1);
+        for (int i = 0; i < n; ++i)
+        {
+            RayDesc r = ray;
+            r.TMin = i == 0 ? s0.x : s1.x;
+            r.TMax = i == 0 ? s0.y : s1.y;
+            if (occludedPastWaterIn(gSceneFar, r, kShadowMask, /*far=*/true)) return true;
+        }
     }
     return false;
 }

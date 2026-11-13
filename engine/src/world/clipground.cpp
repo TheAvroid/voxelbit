@@ -1809,7 +1809,8 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // The outward depth rises x the slope, so a steep face is as grooved as a gentler one. Now on the lidar's outcrops too
     // (they are Diablo's cliffs); a boulder on level ground has no slope, so none. The walk keeps the DEM's own height.
     uint32_t rib = 0;
-    if (fam == Rock && water == 0 && !dug && cls != 12 && !(snowVox > 0)) {
+    static const bool kNoRelief = std::getenv("V2_NO_CLIFF_RELIEF") != nullptr;   // (a measuring switch: the grooves' cost)
+    if (!kNoRelief && fam == Rock && water == 0 && !dug && cls != 12 && !(snowVox > 0)) {
         const float s2 = sx * sx + sz * sz;
         if (s2 > 0.84f * 0.84f) {
             const float sl = std::sqrt(s2);
@@ -1841,6 +1842,20 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             const float depth = 0.4f + 1.4f * (patchNoise(wx, wz, 30.0, 1829u) + 0.5f);   // 0.4..1.8 m out, by patches
             const float out = depth * std::min(vg, hz) * (0.8f + 0.2f * f);
             float riseM = out * std::min(sl, 3.0f) * w;
+            // ...AND NEVER OVER THE GROUND ABOVE IT (user 2026-11-13, pillars standing over a meadow's edge and over a
+            // road's shoulder: "the cliffs seem to go past the terrain ... round out the tops of cliffs and blend it in
+            // better with the terrain"): the rise is the face pushed OUT `reach` metres, which is the ground's own height
+            // that far UPHILL -- out x slope only while the slope goes on. At a cliff's top the ground above is level, and
+            // the line ran on up past it: ribs metres over the crest. Now no column rises past the highest ground within
+            // its reach uphill, so the relief closes into the crest and the top edge is the terrain's own, rounded
+            {
+                const float ux = sx / sl, uz = sz / sl;   // uphill
+                const float reach = out * w * std::min(1.0f, 3.0f / sl);
+                float above = 0.0f;
+                for (const float t : {0.5f, 1.0f, 1.6f})
+                    above = std::max(above, float(v.heightM(wx + double(ux * reach * t), wz + double(uz * reach * t))) - asl);
+                riseM = std::min(riseM, above);
+            }
             // (THE CLIFF MOSS / VINES IN THE GROUND went the same evening -- user: "make the moss look like vines instead" +
             //  "make sure they sway in the wind": they are swaying models now, ForestApp::tickCliffVines)
             rib = uint32_t(std::max(0.0f, riseM / kCell0));

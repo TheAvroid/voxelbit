@@ -35,6 +35,9 @@
 #include "Ddgi.slang"
 
 RaytracingAccelerationStructure gScene;
+// THE FAR TREES' OWN STRUCTURE (World's split, world.h at treePacked_): built only when they change, never
+// updated -- gScene holds what moves, the ground and the trees near the eye. Every ray asks both.
+RaytracingAccelerationStructure gSceneFar;
 ByteAddressBuffer gTriPool;
 StructuredBuffer<V6Instance> gInstances;
 StructuredBuffer<V6Material> gMaterials;
@@ -278,7 +281,12 @@ bool traceOccluded(float3 o, float3 d, float tmax)
     q.TraceRayInline(gScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE,
                      0xFFu & ~MASK_BACKDROP, ray);   // (the showcase's studio shadows nothing -- MASK_BACKDROP)
     q.Proceed();
-    return q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return true;
+    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> qf;   // (the far trees -- gSceneFar)
+    qf.TraceRayInline(gSceneFar, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE,
+                      0xFFu & ~MASK_BACKDROP, ray);
+    qf.Proceed();
+    return qf.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }
 
 [numthreads(32, 1, 1)]
@@ -339,8 +347,16 @@ void main(uint3 tid: SV_DispatchThreadID)
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, 0xFF, ray);
     q.Proceed();
+    // ...and the far trees (gSceneFar), no further than that: the nearer hit is the ray's
+    const bool nearHit = q.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+    RayDesc fr = ray;
+    if (nearHit) fr.TMax = q.CommittedRayT();
+    RayQuery<RAY_FLAG_FORCE_OPAQUE> qf;
+    qf.TraceRayInline(gSceneFar, RAY_FLAG_FORCE_OPAQUE, 0xFF, fr);
+    qf.Proceed();
+    const bool farHit = qf.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 
-    if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT)
+    if (!nearHit && !farHit)
     {
         // Missed: the sky, at full distance. The distance matters as much as
         // the radiance -- the blend pass builds a depth map from it that later
@@ -349,11 +365,12 @@ void main(uint3 tid: SV_DispatchThreadID)
         return;
     }
 
-    const float t = q.CommittedRayT();
+    const float t = farHit ? qf.CommittedRayT() : q.CommittedRayT();
     const float3 p = origin + dir * t;
-    const V6Instance inst = gInstances[q.CommittedInstanceID()];
-    const uint packed = loadPackedTri(inst.triOffset, q.CommittedPrimitiveIndex());
-    const float3x4 o2w = q.CommittedObjectToWorld3x4();
+    const V6Instance inst = gInstances[farHit ? qf.CommittedInstanceID() : q.CommittedInstanceID()];
+    const uint packed = loadPackedTri(inst.triOffset, farHit ? qf.CommittedPrimitiveIndex() : q.CommittedPrimitiveIndex());
+    float3x4 o2w = q.CommittedObjectToWorld3x4();
+    if (farHit) o2w = qf.CommittedObjectToWorld3x4();
     const float3 ng = mul((float3x3)o2w, faceNormal(triDir(packed)));
 
     // A BACKFACE HIT IS A NEGATIVE DISTANCE, and that is a message rather than

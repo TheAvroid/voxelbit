@@ -1858,6 +1858,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             // shooter's x1.5 for a round in the top kHeadM of the body -- 45 / 37.5 / 30 by range
                             constexpr float kHeadM = 0.35f, kHeadMul = 1.5f;
                             if (shooter == 0) {
+                                // A ZOMBIE (player/app_zombie.cpp): the same damage by range, his head twice
+                                const int zi = zombieAt(p);
+                                if (zi >= 0) {
+                                    const Vec3 zp = zombies_[zi].walker.pos;
+                                    const float za = length(Vec3(zp.x - player_.pos.x, 0.0f, zp.z - player_.pos.z));
+                                    const bool zh = zombieHead(zi, p);
+                                    if (zh) std::printf("v2: zombie HEADSHOT\n");
+                                    zombieTakeHit(zi, p, fightDamage(za) * (zh ? 2.0f : 1.0f));
+                                    return true;
+                                }
                                 if (!botBodyAt(p)) return false;
                                 const bool head = p.y >= bot_.walker.pos.y + 1.9f - kHeadM;
                                 if (head) std::printf("v2: bot  HEADSHOT\n");
@@ -2326,6 +2336,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
+    // ...AND THE ZOMBIES (/zombie, fps.bat's --zombie -- player/app_zombie.cpp): at you, clawing -- before the flush too
+    tickZombies(dt);
     // IN A LEVEL THE DEATH CHUNKS GO AFTER 5 s (fps.bat, 2026-11-09: "make the death chunks clean up after 5 seconds
     // meaning they dissapear") -- yours and the bot's; the wood's meat stays (it is food there)
     if (world_.levelOn() && physics_.available()) world_.retireMeatOlderThan(physics_, simMs_, 5000.0);
@@ -2770,6 +2782,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
         tickCliffVines();          // the cliffs' swaying vines (world/app_cave.cpp) -- their berries' lights next
+        tickBridges();             // the map's bridges (world/app_bridge.cpp): their tiles, every frame
         publishCliffMossLights();  // ...and those berries' golden lights (world/app_cave.cpp)
         // ...AND A LEVEL'S SCREENS, animated (earth.bat's Times Square, 2026-11-10: "can you animate the bill boards") --
         // World::levelScreenMtl, the marker colour's own material; out of the table when no level is open
@@ -4650,8 +4663,24 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
             std::printf("  clipprof clip %.1f  gmesh %.1f  trees %.1f ms%c", ms(cp0, cp1), ms(cp1, cp2), ms(cp2, cp3), 10);
     }
     // the far forest's start: where the drawn trees end (none drawn: the floor is the canopy everywhere)
-    tracer_.groundFar = trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
+    // (...or, the far trees thinned -- TreeStream::thinR_ -- from a little past where the thinning starts, under them)
+    // (...THE THINNED TREES ARE AS WIDE AS THE ONES THEY STAND FOR NOW -- World::TreeSlot::wide -- so the canopy is THEM out to
+    //  where a tree is one in 64, 8 thinR_: the painted floor began at 1.3 thinR_, ~4 km, raised to the crowns' height, and
+    //  every far tree stood buried in it -- user 2026-11-13: "your still painting the distance moutains green instead of
+    //  filling it with trees")
+    tracer_.groundFar = trees_.ok && trees_.thinRadius() > 0.0f ? Falcor::float4(trees_.thinRadius() * 8.0f, pos_.x, pos_.z, 3000.0f)
+                      : trees_.ok ? Falcor::float4(trees_.radius() - 150.0f, pos_.x, pos_.z, 150.0f)
                                   : Falcor::float4(1.0f, pos_.x, pos_.z, 1.0f);
+    // ...AND THE FOREST'S COVER FOR THE GROUND PAST THEM (TreeStream::coverMap_ -- TraceGround's gTreeCover, 2026-11-12)
+    {
+        static const bool kNoCover = std::getenv("V2_NO_TREE_COVER") != nullptr;
+        if (trees_.ok && !kNoCover && trees_.coverW_ > 0 && tracer_.treeCover != &trees_.coverMap_) {
+            tracer_.treeCover = &trees_.coverMap_;
+            tracer_.treeCoverW = trees_.coverW_, tracer_.treeCoverH = trees_.coverH_;
+            tracer_.treeCoverC = Falcor::float4(float(trees_.coverX0_), float(trees_.coverZ0_), float(TreeStream::kCoverCellM), 1.0f);
+            ++tracer_.treeCoverVer;
+        }
+    }
     // ...HANDED OFF TO THE MODELS REGION BY REGION, AND GROWN OUT, NOT POPPED IN (user 2026-10-30: "the further out tree
     // band just instantly appears. it needs to load in smoothly like the inner rings. also sometimes it loads and then
     // unloads itself and then loads again"): the regions whose models are in go up as a map (TreeStream::filledMap ->

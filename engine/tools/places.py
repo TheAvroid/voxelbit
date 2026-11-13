@@ -185,7 +185,9 @@ PLACES = {
     'diablo': dict(zone=10, ce=639400, cn=5397200, dir='C:/voxelbit/source/places/diablo', prefix='dia', km=10,
                    main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16', tnm_fillers=[], fill_tag='_none_',
                    spawn=(609.0, 289.0), rock_cell=0.25, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
-                   place=dict(name='diablo', snowline=2300, desert=0, lake=0, home=(609, 289, -90), town=1)),
+                   # (snowline 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
+                   #  the same ~3% of the map above it as Tahoe's 2,706 m line -- 2,300 m left 1.3%)
+                   place=dict(name='diablo', snowline=2150, desert=0, lake=0, home=(609, 289, -90), town=1)),
     'wapass': dict(zone=10, ce=673400, cn=5376800, dir='C:/voxelbit/source/places/wapass', prefix='wap', km=5,
                    main=('WA_EasternCascades_6_2019',), fillers=('WA_NorthCentral_3_2021',), fill_tag='NorthCentral_3',
                    spawn=(0.0, 0.0), rock_cell=0.25,

@@ -57,6 +57,7 @@ target_sources(v1 PRIVATE
     src/platform/app_window.cpp
     src/player/app_actions.cpp
     src/player/app_bot.cpp
+    src/player/app_zombie.cpp
     src/player/app_car.cpp
     src/player/app_mapedit.cpp
     src/player/app_net.cpp
@@ -72,6 +73,7 @@ target_sources(v1 PRIVATE
     src/ui/app_room.cpp
     src/world/app_ground.cpp
     src/world/app_cave.cpp
+    src/world/app_bridge.cpp
     src/world/app_spawn.cpp
     src/world/app_sun.cpp
 
@@ -148,6 +150,7 @@ target_sources(v1 PRIVATE
     src/platform/app_window.inl
     src/player/app_actions.inl
     src/player/app_bot.inl
+    src/player/app_zombie.inl
     src/player/app_car.inl
     src/player/app_mapedit.inl
     src/player/botbrain.h
@@ -158,6 +161,7 @@ target_sources(v1 PRIVATE
     src/ui/app_room.inl
     src/world/app_ground.inl
     src/world/app_cave.inl
+    src/world/app_bridge.inl
     src/world/cavegen.h
     src/world/app_spawn.inl
     src/world/app_sun.inl

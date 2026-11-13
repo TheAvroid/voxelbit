@@ -71,7 +71,12 @@ def lidar_cover():
     m[(T[:, 1] // 10).astype(int).clip(0, W // 10 - 1), (T[:, 0] // 10).astype(int).clip(0, W // 10 - 1)] = True
     m = ndimage.binary_dilation(m, structure=np.ones((3, 3), bool), iterations=COVER_M // 10)
     log('lidar crowns: %d; their cover (grown %d m) %.1f%% of the %d km square' % (n, COVER_M, 100 * m.mean(), KM))
-    return np.repeat(np.repeat(m, 10, 0), 10, 1)
+    return m   # (10 m cells -- IN TILES since 50 km: the 1 m mask is cut out a tile at a time, cover_at)
+
+
+def cover_at(m10, za, zb, xa, xb):
+    """the 1 m lidar cover of block rows za..zb, columns xa..xb, from the 10 m mask"""
+    return m10[(np.arange(za, zb) // 10)[:, None], (np.arange(xa, xb) // 10)[None, :]]
 
 
 def lidar_cover_boxes():
@@ -96,12 +101,28 @@ def lidar_cover_boxes():
     return np.repeat(np.repeat(m, 10, 0), 10, 1)
 
 
-def meta_chm():
-    """Meta's CHM on the block's 1 m grid (float32 metres, north first)."""
+class MetaCHM:
+    """Meta's CHM over the block, read once (uint8 Mercator mosaic, ~4 GB at 50 km); .at(za, zb, xa, xb) = block rows
+    za..zb, columns xa..xb on the 1 m grid (float32 metres, north first) -- the block is worked IN TILES (user
+    2026-11-12, the 50 km Diablo: the whole 1 m grid at once was 10 GB a float array, several of them -- past 32 GB)"""
+    def __init__(self):
+        from pyproj import Transformer
+        self.t = Transformer.from_crs('EPSG:%d' % (26900 + P['zone']), 'EPSG:3857', always_xy=True)
+        self.mos, self.c0, self.r0, self.gc, self.gr = meta_mosaic(self.t)
+
+    def at(self, za, zb, xa, xb):
+        e = E0 + np.arange(xa, xb) + 0.5
+        n = N1 - (np.arange(za, zb) + 0.5)
+        EE, NN = np.meshgrid(e, n)
+        X, Y = self.t.transform(EE.ravel(), NN.ravel())
+        ci = (self.gc(X) - self.c0).astype(np.int64).clip(0, self.mos.shape[1] - 1)
+        ri = (self.gr(Y) - self.r0).astype(np.int64).clip(0, self.mos.shape[0] - 1)
+        return self.mos[ri, ci].reshape(zb - za, xb - xa).astype(np.float32)
+
+
+def meta_mosaic(t):
     import rasterio
     from rasterio.windows import Window
-    from pyproj import Transformer
-    t = Transformer.from_crs('EPSG:%d' % (26900 + P['zone']), 'EPSG:3857', always_xy=True)
     # the block's corners -> global zoom-9 pixel columns / rows
     cx, cy = t.transform([E0, E0 + W, E0, E0 + W], [N1, N1, N1 - W, N1 - W])
     px = TILE_PX * 2 ** Z / (2 * MERC)
@@ -123,21 +144,13 @@ def meta_chm():
                 continue
             mos[b0 - r0:b1 - r0, a0 - c0:a1 - c0] = a
             log('tile %s: %d x %d px read' % (k, a1 - a0, b1 - b0))
-    chm = np.zeros((W, W), np.float32)
-    e = E0 + np.arange(W) + 0.5
-    for j0 in range(0, W, 500):   # (in strips: 10^8 cells' projections at once is 1.6 GB)
-        n = N1 - (np.arange(j0, min(W, j0 + 500)) + 0.5)
-        EE, NN = np.meshgrid(e, n)
-        X, Y = t.transform(EE.ravel(), NN.ravel())
-        ci = (gc(X) - c0).astype(np.int64).clip(0, mos.shape[1] - 1)
-        ri = (gr(Y) - r0).astype(np.int64).clip(0, mos.shape[0] - 1)
-        chm[j0:j0 + len(n)] = mos[ri, ci].reshape(len(n), W)
-    return chm
+    return mos, c0, r0, gc, gr
 
 
-def tops_and_crowns(chm, crowns=True):
+def tops_and_crowns(chm, crowns=True, seed=12345):
     from scipy import ndimage
-    rng = np.random.default_rng(12345)
+    rng = np.random.default_rng(seed)
+    HZ, HX = chm.shape
     if SMOOTH:
         s = ndimage.convolve(chm, np.outer([1, 2, 1], [1, 2, 1]).astype(np.float32) / 16.0, mode='nearest')
     else:
@@ -159,9 +172,10 @@ def tops_and_crowns(chm, crowns=True):
     #  the 5 m+ kept: median 13 m, the lidar window's own median)
     k = h >= MIN_H
     js, is_, h = js[k], is_[k], h[k]
-    log('%d tops >= %.0f m' % (len(js), MIN_H))
     if not crowns:
         return h
+    if not len(js):   # (a tile with no canopy -- lake, rock, the lidar's -- has no tops)
+        return np.zeros((0, 4), np.float32)
     # 16 rays, 0.5 m steps
     ang = np.arange(16) * (2 * np.pi / 16)
     dx, dz = np.cos(ang), np.sin(ang)
@@ -173,8 +187,8 @@ def tops_and_crowns(chm, crowns=True):
     step = 0.5
     for k in range(1, int(math.ceil(cap.max() / step)) + 1):
         d = k * step
-        x = (is_[:, None] + 0.5 + d * dx[None, :]).astype(np.int64).clip(0, W - 1)
-        z = (js[:, None] + 0.5 + d * dz[None, :]).astype(np.int64).clip(0, W - 1)
+        x = (is_[:, None] + 0.5 + d * dx[None, :]).astype(np.int64).clip(0, HX - 1)
+        z = (js[:, None] + 0.5 + d * dz[None, :]).astype(np.int64).clip(0, HZ - 1)
         v = s[z, x]
         stop = (v < 0.5 * h[:, None]) | (v > low + 0.5) | (d > cap[:, None])
         alive &= ~stop
@@ -186,21 +200,23 @@ def tops_and_crowns(chm, crowns=True):
     return np.stack([is_ + 0.5, js + 0.5, h, r], 1).astype(np.float32)
 
 
-def calibrate(chm, cover):
+def calibrate(meta, m10):
     """(meta quantiles, lidar quantiles) of the >= MIN_H crowns' heights in up to CALIB_BOXES 1 km boxes the lidar
     covers whole and Meta sees forest in -- or None (no such box: heights left as Meta's)"""
     T = LIDAR_CROWNS
     cand = []
     for z0 in range(0, W - 999, 1000):
         for x0 in range(0, W - 999, 1000):
-            c = cover[z0:z0 + 1000, x0:x0 + 1000].mean()
-            f = (chm[z0:z0 + 1000, x0:x0 + 1000] >= MIN_H).mean()
-            if c > 0.98 and f > 0.4:
+            c = m10[z0 // 10:(z0 + 1000) // 10, x0 // 10:(x0 + 1000) // 10].mean()
+            if c <= 0.98:
+                continue
+            f = (meta.at(z0, z0 + 1000, x0, x0 + 1000) >= MIN_H).mean()
+            if f > 0.4:
                 cand.append((-f, x0, z0))
     cand.sort()
     mh, lh = [], []
     for _, x0, z0 in cand[:CALIB_BOXES]:
-        mh.append(tops_and_crowns(chm[z0:z0 + 1000, x0:x0 + 1000], crowns=False))
+        mh.append(tops_and_crowns(meta.at(z0, z0 + 1000, x0, x0 + 1000), crowns=False))
         m = (T[:, 0] >= x0) & (T[:, 0] < x0 + 1000) & (T[:, 1] >= z0) & (T[:, 1] < z0 + 1000) & (T[:, 2] >= MIN_H)
         lh.append(T[m, 2])
         log('calibrate: box (%d, %d) -- Meta %d crowns, lidar %d' % (x0, z0, len(mh[-1]), len(lh[-1])))
@@ -216,37 +232,58 @@ def calibrate(chm, cover):
     return mq, lq, len(mh) / max(1, len(lh))
 
 
+TILE, HALO = 2000, 24   # (a tile's tops kept in its core; the halo covers the widest top window, 8 m, and crown ray, ~19 m)
+
+
 def main():
-    cover = lidar_cover()
-    chm = meta_chm()
-    log('Meta CHM: %.1f%% of the square over 3 m (all of it)' % (100 * (chm >= 3).mean()))
-    cal = calibrate(chm, cover)
-    chm[cover] = 0.0
-    del cover
-    recs = tops_and_crowns(chm)
-    rng = np.random.default_rng(777)
-    # NOT IN ROWS (user 2026-11-12, a Meta-filled slope at Diablo: "you are also filling in this section poorly"): Meta's
-    # ~1.2 m Mercator pixels, read nearest onto the 1 m UTM grid, put the tops on the pixels' diagonal rows -- the forest
-    # came out in stripes. Each top moved up to ~0.6 m, so no two rows line up
-    if len(recs):
-        recs[:, 0] += rng.uniform(-0.6, 0.6, len(recs)).astype(np.float32)
-        recs[:, 1] += rng.uniform(-0.6, 0.6, len(recs)).astype(np.float32)
-    # ...AND AS THICK AS THE LIDAR'S (same): Meta finds ~70% of the crowns the lidar does where both see (calibrate's
-    # count ratio) -- a thin wood with the ground between. The rest are filled in: smaller trees under its canopy, at
-    # random points where Meta sees 5 m and over, their height a share of the canopy's there, their crowns to match
+    m10 = lidar_cover()
+    meta = MetaCHM()
+    cal = calibrate(meta, m10)
     ratio = cal[2] if cal is not None else 0.7
-    extra = int(len(recs) * max(0.0, 1.0 / max(ratio, 0.3) - 1.0))
-    if extra > 0:
-        cj, ci = np.nonzero(chm >= MIN_H)
-        if len(cj):
-            pick = rng.integers(0, len(cj), extra)
-            ex = ci[pick] + rng.random(extra)
-            ez = cj[pick] + rng.random(extra)
-            eh = chm[cj[pick], ci[pick]] * rng.uniform(0.5, 0.9, extra)
-            keep = eh >= MIN_H
-            fill = np.stack([ex[keep], ez[keep], eh[keep], 0.25 * eh[keep] + 0.8], 1).astype(np.float32)
-            log('filled in: %d smaller crowns (Meta/lidar count %.2f)' % (len(fill), ratio))
-            recs = np.concatenate([recs, fill]) if len(recs) else fill
+    parts, over3, nfill = [], 0, 0
+    tiles = [(z0, x0) for z0 in range(0, W, TILE) for x0 in range(0, W, TILE)]
+    for ti, (z0, x0) in enumerate(tiles):
+        z1, x1 = min(W, z0 + TILE), min(W, x0 + TILE)
+        za, zb, xa, xb = max(0, z0 - HALO), min(W, z1 + HALO), max(0, x0 - HALO), min(W, x1 + HALO)
+        chm = meta.at(za, zb, xa, xb)
+        core = (slice(z0 - za, z1 - za), slice(x0 - xa, x1 - xa))
+        over3 += int((chm[core] >= 3).sum())
+        chm[cover_at(m10, za, zb, xa, xb)] = 0.0
+        recs = tops_and_crowns(chm, seed=12345 + ti)
+        if len(recs):
+            recs[:, 0] += xa
+            recs[:, 1] += za
+            recs = recs[(recs[:, 0] >= x0) & (recs[:, 0] < x1) & (recs[:, 1] >= z0) & (recs[:, 1] < z1)]
+        rng = np.random.default_rng(777 + ti)
+        # NOT IN ROWS (user 2026-11-12, a Meta-filled slope at Diablo: "you are also filling in this section poorly"): Meta's
+        # ~1.2 m Mercator pixels, read nearest onto the 1 m UTM grid, put the tops on the pixels' diagonal rows -- the forest
+        # came out in stripes. Each top moved up to ~0.6 m, so no two rows line up
+        if len(recs):
+            recs[:, 0] += rng.uniform(-0.6, 0.6, len(recs)).astype(np.float32)
+            recs[:, 1] += rng.uniform(-0.6, 0.6, len(recs)).astype(np.float32)
+        # ...AND AS THICK AS THE LIDAR'S (same): Meta finds ~70% of the crowns the lidar does where both see (calibrate's
+        # count ratio) -- a thin wood with the ground between. The rest are filled in: smaller trees under its canopy, at
+        # random points where Meta sees 5 m and over, their height a share of the canopy's there, their crowns to match
+        extra = int(len(recs) * max(0.0, 1.0 / max(ratio, 0.3) - 1.0))
+        if extra > 0:
+            cc = chm[core]
+            cj, ci = np.nonzero(cc >= MIN_H)
+            if len(cj):
+                pick = rng.integers(0, len(cj), extra)
+                ex = x0 + ci[pick] + rng.random(extra)
+                ez = z0 + cj[pick] + rng.random(extra)
+                eh = cc[cj[pick], ci[pick]] * rng.uniform(0.5, 0.9, extra)
+                keep = eh >= MIN_H
+                fill = np.stack([ex[keep], ez[keep], eh[keep], 0.25 * eh[keep] + 0.8], 1).astype(np.float32)
+                nfill += len(fill)
+                recs = np.concatenate([recs, fill]) if len(recs) else fill
+        if len(recs):
+            parts.append(recs)
+        if ti % 25 == 24 or ti == len(tiles) - 1:
+            log('tiles %d of %d: %d crowns so far' % (ti + 1, len(tiles), sum(len(p) for p in parts)))
+    log('Meta CHM: %.1f%% of the square over 3 m (all of it)' % (100.0 * over3 / (W * W)))
+    log('filled in: %d smaller crowns (Meta/lidar count %.2f)' % (nfill, ratio))
+    recs = np.concatenate(parts) if parts else np.zeros((0, 4), np.float32)
     if cal is not None and len(recs):
         recs[:, 2] = np.interp(recs[:, 2], cal[0], cal[1]).astype(np.float32)
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

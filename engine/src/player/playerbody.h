@@ -74,6 +74,9 @@ class PlayerBody {
         bool riding = false;     // on a horse: `feet` is then the SADDLE, and he sits on it (poseRide)
         float spearCock = -1.0f;   // the spear wound up, 0..1 (the hand's own wind-up), < 0 none (poseSpear)
         float spearThrow = -1.0f;  // ...and thrown, 0..1 through the throw, < 0 or >= 1 none
+        bool zombie = false;       // a zombie's shamble: leaning in, head lolled, both arms out in front (poseZombie)...
+        float claw = -1.0f;        // ...and a swipe at you, 0..1 through it, < 0 or >= 1 none
+        float rise = -1.0f;        // ...and climbing out of the ground, 0..1 through it, < 0 or >= 1 none (arms clawing up)
     };
 
     // A ONE-SHOT laid over whatever he is doing: a punch, a swing, the shot, a flinch. `upper`: the arms, head and
@@ -130,6 +133,7 @@ class PlayerBody {
     // topple, so a body standing balanced on its feet goes over). False with no posed body (the grid bake, none yet).
     bool startRagdoll(const Vec3 &vel, const Vec3 &push) {
         rag_ = false;
+        ragSinkM = 0.0f;
         const size_t np = parts_.size();
         if (grid_ || np == 0 || pubs_.size() != np) return false;
         rx_.assign(np * 4, Vec3(0.0f, 0.0f, 0.0f));
@@ -221,6 +225,9 @@ class PlayerBody {
         return true;
     }
     bool ragdollOn() const { return rag_; }
+    // SINKING INTO THE GROUND (user 2026-11-13: "when the zombies die, have them sink into the ground after 5 seconds"):
+    // the ragdoll DRAWN this far under where it lies -- its own simulation keeps it on the floor (stepRagdoll)
+    float ragSinkM = 0.0f;
 
     // -- ...OR THE MEAT (user 2026-10-18: "keep the ragdoll physics in memory, but I want you to try another system.
     //    when the player dies, have the exact same effect happen to the player as the animals on death. the player
@@ -344,11 +351,22 @@ class PlayerBody {
                     }
                 }
             }
+            if (zombie_) {
+                zombify(&mo, uint32_t(p) + 1u);   // (the zombie: rotten skin, filthy torn clothes, blood)
+                if (pn == kZombieBareFoot)        // ...and one shoe gone: the foot green (zombify's skins 1 and 2)
+                    for (int z = 0; z < mo.sz; ++z)
+                        for (int y = 0; y < mo.sy; ++y)
+                            for (int x = 0; x < mo.sx; ++x) {
+                                uint8_t &v = mo.m[size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy)];
+                                if (v) v = uint8_t((zhash(x, y, z, 0xF007u) & 1u) ? 1 : 2);
+                            }
+            }
             int sx = 0, sy = 0, sz = 0;
             // (ITS VOXELS KEPT -- user 2026-11-01: "make sure that the bot has a hitbox compared to the player. make sure
             //  players have hitboxes between eachother": the walk's body walls count them, World::flyerBoxCount, and a
             //  model without its volume counts as empty. The other players' bodies are copies of this one -- asPeer)
-            const int id = world.addFlyerModel(mo, steve_ ? "bot body" : "player body", &sx, &sy, &sz, /*keepVoxels=*/true);
+            const int id = world.addFlyerModel(mo, zombie_ ? "zombie body" : steve_ ? "bot body" : "player body", &sx, &sy, &sz,
+                                               /*keepVoxels=*/true);
             if (id < 0) {
                 parts_.clear();
                 return false;
@@ -361,11 +379,11 @@ class PlayerBody {
             parts_[p].mid[1] = 0.5f * float(mo.sy) * VOXEL_M;   // (model space: m carries the scale)
             parts_[p].mid[2] = 0.5f * float(mo.sz) * VOXEL_M;   // (model space: m carries the scale)
         }
-        if (!steve_ || lime_) applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
+        if (!steve_ || lime_ || zombie_) applyEdit(world, dir);   // the head and torso as the user drew them, when there is a drawing
         if (int(parts_.size()) > kPlayerBodySlots) parts_.resize(size_t(kPlayerBodySlots));
         partVox_.resize(parts_.size());
         std::printf("  %s body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
-                    steve_ ? "bot     " : "player  ", parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames,
+                    zombie_ ? "zombie  " : steve_ ? "bot     " : "player  ", parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames,
                     clips_[kWalk].frames, double(clips_[kWalk].speed), clips_[kRun].frames, double(clips_[kRun].speed));
         return true;
     }
@@ -380,6 +398,16 @@ class PlayerBody {
         slot0_ = kBotSlot0, steve_ = true;
         lime_ = std::getenv("V2_BOT_STEVE") == nullptr;
     }
+    // THE ZOMBIE'S BODY (user 2026-11-13: "create another npc that uses the same build as the character but can you
+    // texture it too look like a zombie"): the player's own man -- his parts, his drawing, his beard, his clips -- loaded
+    // once with every colour turned (zombify): grey-green rotting skin with bruises, blood and bone showing; the red shirt
+    // and the sleeves a filthy faded tan, torn to the skin and soaked in blood; the jeans dark with dirt; the hair matted;
+    // the eyes red. Drawn in kZombieSlots, each zombie a copy of this one (asPeer). Call before load().
+    void asZombie() {
+        slot0_ = kZombieSlot0, steve_ = true, zombie_ = true;
+        lime_ = false;
+    }
+    bool isZombie() const { return zombie_; }
     // ANOTHER PLAYER (networking stage 1 -- ForestApp::tickNet): a copy of YOUR body, loaded, drawn whole in its own
     // kPlayerBodySlots from slot0 -- whatever it was doing as yours left behind
     void asPeer(int slot0) {
@@ -395,6 +423,130 @@ class PlayerBody {
     static void toLime(uint8_t *r, uint8_t *g, uint8_t *b, uint8_t red) {
         const float s = std::min(1.25f, float(red) / 175.0f);
         *r = uint8_t(std::min(255.0f, 105.0f * s)), *g = uint8_t(std::min(255.0f, 205.0f * s)), *b = uint8_t(std::min(255.0f, 35.0f * s));
+    }
+    // -- THE ZOMBIE'S COLOURS (asZombie) -------------------------------------------------------------------------------
+    // Every colour of the model sorted into what it was (skin, shirt, jeans, hair and beard and shoes, the eyes, the
+    // mouth) by the player's own palette families, then each VOXEL given a zombie's shade of it -- by a hash of where it
+    // is, so the blood lies in splotches (2-voxel cells) and the rot and bruises are scattered, not one flat colour a
+    // family. The palette is rewritten whole: 14 shades, entries 1..14.
+    // THE EYES GLOW (user 2026-11-13: "make the zombies eyes a glowing orange color, just like the spark voxels"): a
+    // colour no other model wears, which app_load sends straight to the sparks' own material (World::forceModelColour,
+    // behaviourMtl(0) -- the owl's eyes' way) while the zombie's body loads: they are spark voxels, lit and glowing
+    // (...A DARKER ORANGE, user 2026-11-13: "have the zombies eyes be a darker orange" -- was 251, 131, 17; its glow, app_load's
+    //  kZombieEyeEmit, deeper and dimmer with it. Still a colour no other model wears)
+    static constexpr uint8_t kZombieEyeRgb[3] = {196, 82, 12};
+    static constexpr float kZombieEyeEmit[3] = {6.0f, 2.1f, 0.25f};   // (the sparks' 5 / 2.6 / 0.45: redder, ~0.6 of the old 2x)
+    // ONE SHOE GONE (user 2026-11-13: "recolor one of the shoes to just be green"): this foot is bare -- the skin's greens
+    static constexpr const char *kZombieBareFoot = "foot_l";
+    static uint32_t zhash(int x, int y, int z, uint32_t s) {
+        uint32_t h = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u ^ s * 2654435761u;
+        h ^= h >> 13, h *= 0x5BD1E995u, h ^= h >> 15;
+        return h;
+    }
+    static void zombify(VoxModel *mo, uint32_t salt) {
+        enum Cls : uint8_t { kAir, kSkin, kShirt, kPants, kHair, kEye, kMouth, kOther, kClsN };
+        static const uint8_t Z[15][3] = {
+            {0, 0, 0},         // (0: air)
+            {100, 136, 80},    // 1 skin, sickly grey-green (darker than it looks: the day's exposure lifts it)
+            {84, 116, 66},     // 2 skin
+            {66, 90, 52},      // 3 skin, rotting
+            {96, 82, 94},      // 4 a bruise
+            {124, 22, 20},     // 5 blood
+            {74, 12, 12},      // 6 old blood
+            {98, 86, 68},      // 7 the shirt, faded and filthy
+            {72, 62, 50},      // 8 ...in the shade of its folds
+            {60, 66, 78},      // 9 the jeans, dark with dirt
+            {44, 48, 58},      // 10 ...darker
+            {80, 66, 46},      // 11 dirt
+            {44, 40, 35},      // 12 matted hair, the beard, the shoes
+            {kZombieEyeRgb[0], kZombieEyeRgb[1], kZombieEyeRgb[2]},   // 13 the eyes: THE SPARKS' GLOWING ORANGE (see kZombieEyeRgb)
+            {196, 188, 156},   // 14 bone
+        };
+        uint8_t cls[256] = {};
+        float lum[256] = {}, lo[kClsN], hi[kClsN];
+        for (int k = 0; k < kClsN; ++k) lo[k] = 1e9f, hi[k] = -1e9f;
+        bool used[256] = {};
+        for (uint8_t v : mo->m) used[v] = true;
+        for (int e = 1; e < 256; ++e) {
+            if (!used[e]) continue;
+            const auto &c = mo->pal[size_t(e - 1)];
+            const int r = c[0], g = c[1], b = c[2];
+            uint8_t k;
+            if (r < 24 && g < 24 && b < 24) k = kEye;
+            else if (r > 200 && g > 140 && b > 190) k = kMouth;
+            else if (isShirtRed(r, g, b) || (b > 100 && g > 90 && r < 70 && b > r + 60)) k = kShirt;   // (and the cyan sleeves)
+            else if (b > r + 40 && b >= g) k = kPants;
+            else if (r >= g && g >= b && r - b > 40 && r >= 135) k = kSkin;
+            else if (r >= g && g >= b && r < 135) k = kHair;
+            else k = kOther;
+            cls[e] = k;
+            lum[e] = 0.30f * float(r) + 0.59f * float(g) + 0.11f * float(b);
+            lo[k] = std::fmin(lo[k], lum[e]), hi[k] = std::fmax(hi[k], lum[e]);
+        }
+        for (int z = 0; z < mo->sz; ++z)
+            for (int y = 0; y < mo->sy; ++y)
+                for (int x = 0; x < mo->sx; ++x) {
+                    uint8_t &v = mo->m[size_t(x) + size_t(y) * size_t(mo->sx) + size_t(z) * size_t(mo->sx) * size_t(mo->sy)];
+                    if (!v) continue;
+                    const uint8_t k = cls[v];
+                    const bool light = lum[v] >= 0.5f * (lo[k] + hi[k]);
+                    const uint32_t n = zhash(x, y, z, salt) % 100u;
+                    const uint32_t blot = zhash(x >> 1, y >> 1, z >> 1, salt + 7u) % 100u;   // (2-voxel cells: splotches)
+                    uint8_t o;
+                    switch (k) {
+                    case kSkin: o = n < 5 ? 5 : n < 9 ? 4 : n < 12 ? 14 : light ? 1 : (n % 3 == 0 ? 3 : 2); break;
+                    case kShirt: o = blot < 22 ? (n & 1 ? 5 : 6) : n < 14 ? 2 : n < 26 ? 11 : light ? 7 : 8; break;
+                    case kPants: o = blot < 12 ? 6 : n < 25 ? 11 : light ? 9 : 10; break;
+                    case kHair: o = 12; break;
+                    case kEye: o = 13; break;
+                    case kMouth: o = 6; break;
+                    default: o = 8; break;
+                    }
+                    v = o;
+                }
+        for (int i = 1; i < 15; ++i) mo->pal[size_t(i - 1)] = {Z[i][0], Z[i][1], Z[i][2], 255};
+    }
+    // ...AND HIS CAP TAKEN OFF (user 2026-11-13: "remove the hat from the zombie"): in the head's rows (z0..z1) the
+    // drawing's cap is its red family (isShirtRed -- the shirt's red is in the chest rows, never these). A cap voxel
+    // with the head under it (the voxel below is not cap and not air) is his scalp: matted hair, bare in patches (the
+    // drawing's own hair colour and a skin colour, by a hash -- zombify turns both). Every other cap voxel -- the bill out
+    // in front, the crown on top of the cap -- is gone.
+    static void dehat(VoxModel *e, int z0, int z1) {
+        int hairE = 0, skinE = 0;
+        bool hat[256] = {};
+        for (int i = 1; i < 256; ++i) {
+            const auto &c = e->pal[size_t(i - 1)];
+            const int r = c[0], g = c[1], b = c[2];
+            hat[i] = isShirtRed(r, g, b);
+        }
+        for (uint8_t v : e->m) {   // the head's own hair and skin entries, as the drawing has them
+            if (!v || hat[v]) continue;
+            const auto &c = e->pal[size_t(v - 1)];
+            const int r = c[0], g = c[1], b = c[2];
+            if (!hairE && r >= g && g >= b && r < 135 && r > 40) hairE = v;
+            if (!skinE && r >= g && g >= b && r - b > 40 && r >= 135) skinE = v;
+        }
+        z0 = std::max(0, z0), z1 = std::min(e->sz, z1);
+        const auto at = [&](int x, int y, int z) -> uint8_t & {
+            return e->m[size_t(x) + size_t(y) * size_t(e->sx) + size_t(z) * size_t(e->sx) * size_t(e->sy)];
+        };
+        int kept = 0, gone = 0;
+        for (int z = z1 - 1; z >= z0; --z)   // (top down: the crown goes before the band under it is judged)
+            for (int y = 0; y < e->sy; ++y)
+                for (int x = 0; x < e->sx; ++x) {
+                    uint8_t &v = at(x, y, z);
+                    if (!v || !hat[v]) continue;
+                    const uint8_t below = z > 0 ? at(x, y, z - 1) : uint8_t(0);
+                    if (below && !hat[below] && (hairE || skinE)) {
+                        const bool bare = skinE && (zhash(x, y, z, 0xBA1Du) % 100u) < 35u;
+                        v = uint8_t(bare || !hairE ? skinE : hairE);
+                        ++kept;
+                    } else {
+                        v = 0;
+                        ++gone;
+                    }
+                }
+        std::printf("  zombie   no hat: %d cap voxels his scalp, %d gone\n", kept, gone);
     }
     // every slot of his off (unsummoned)
     void hide(World &world) {
@@ -564,6 +716,7 @@ class PlayerBody {
         else if (st.spearThrow >= 0.0f && st.spearThrow < 1.0f && !st.dead && !st.swimming) poseSpear(1.0f, st.spearThrow);
         else if (st.spearCock > 0.0f && !st.dead && !st.swimming) poseSpear(st.spearCock, -1.0f);
         else if (st.swing >= 0.0f && st.swing < 1.0f && !st.dead && !st.swimming) poseSwing(st.swing, fwd);
+        if (st.zombie && !st.dead && !st.swimming && !st.riding) poseZombie(st.claw, st.rise);
         // -- ...AND THE ONE-SHOT OVER IT (act): eased in and out, on the upper body alone or the whole of him ------
         if (act_ >= 0) {
             const ClipData &ac = clips_[size_t(act_)];
@@ -918,8 +1071,8 @@ class PlayerBody {
             const float tx = C.x - (m[0] * hx + m[1] * hy + m[2] * hz);
             const float ty = C.y - (m[3] * hx + m[4] * hy + m[5] * hz);
             const float tz = C.z - (m[6] * hx + m[7] * hy + m[8] * hz);
-            const float anchor[3] = {C.x, C.y, C.z};
-            world.setFlyerInstance(slot0_ + int(p), parts_[p].model, m, tx, ty, tz, nullptr, true, nullptr, anchor);
+            const float anchor[3] = {C.x, C.y - ragSinkM, C.z};
+            world.setFlyerInstance(slot0_ + int(p), parts_[p].model, m, tx, ty - ragSinkM, tz, nullptr, true, nullptr, anchor);
         }
     }
     // -- ON THE GRID (user 2026-10-12: "rebake the man at 5cm" -> "make sure its aligned to the grid") ---------------
@@ -1157,6 +1310,30 @@ class PlayerBody {
         }
         for (const Region &r : regions)
             if (!r.box && r.name == "head") addBeard(&e, r.b[4], r.b[5]);
+        // ...THE ZOMBIE (asZombie): NO HAT (user 2026-11-13: "remove the hat from the zombie") -- then the drawing
+        // turned, voxel by voxel, before it is cut into his head, torso and arms
+        if (zombie_) {
+            for (const Region &r : regions)
+                if (!r.box && r.name == "head") dehat(&e, r.b[4], r.b[5]);
+            zombify(&e, 0x5EEDu);
+            // ...AND HIS HANDS GREEN, NO GORE (user 2026-11-13: "remove the red and white voxels at the tip of the
+            // zombies hand and make it green"): the drawn arm's (the "hand" box) top three layers -- the hand, the arm's
+            // tip as both rods are cut from it -- the zombie's two lighter skins only, no blood, bone or cuff
+            for (const Region &r : regions) {
+                if (!(r.box && r.name.empty())) continue;
+                int top = -1;
+                for (int z = std::max(0, r.b[4]); z < std::min(e.sz, r.b[5]); ++z)
+                    for (int y = std::max(0, r.b[2]); y < std::min(e.sy, r.b[3]); ++y)
+                        for (int x = std::max(0, r.b[0]); x < std::min(e.sx, r.b[1]); ++x)
+                            if (e.at(x, y, z)) top = std::max(top, z);
+                for (int z = std::max(std::max(0, r.b[4]), top - 2); z <= top; ++z)
+                    for (int y = std::max(0, r.b[2]); y < std::min(e.sy, r.b[3]); ++y)
+                        for (int x = std::max(0, r.b[0]); x < std::min(e.sx, r.b[1]); ++x) {
+                            uint8_t &v = e.m[size_t(x) + size_t(y) * size_t(e.sx) + size_t(z) * size_t(e.sx) * size_t(e.sy)];
+                            if (v) v = uint8_t((zhash(x, y, z, 0x4A9Du) & 1u) ? 1 : 2);   // (zombify's skins 1 and 2)
+                        }
+            }
+        }
         const auto inBox = [&](int x, int y, int z) {
             for (const Region &r : regions)
                 if (r.box && x >= r.b[0] && x < r.b[1] && y >= r.b[2] && y < r.b[3] && z >= r.b[4] && z < r.b[5]) return true;
@@ -1590,6 +1767,72 @@ class PlayerBody {
         turnAbout(fl, M, s);
     }
 
+    // -- THE ZOMBIE'S SHAMBLE (user 2026-11-13: "give it the same behaviors as a zombie"): the library has no zombie
+    //    clip, so its walk is the walk clip under this -- the upper body leaned in about the waist (kZombieLean), the
+    //    head lolled to one side, and BOTH ARMS LAID STRAIGHT OUT IN FRONT, a little in toward each other, bobbing with
+    //    the stride (opposite arms, like the legs). The CLAW (`claw` 0..1) is both arms flung up over the head, slashed
+    //    down across the front, and back out -- the right a beat behind the left.
+    static constexpr float kZombieLean = 0.24f, kZombieHeadTilt = 0.30f, kZombieArmIn = 0.13f, kZombieArmDroop = 0.18f;
+    static constexpr float kZombieClawUp = 0.95f, kZombieClawDown = -0.80f;
+    // ...CLIMBING OUT OF THE GROUND (`rise` 0..1 -- user 2026-11-13: "can you have the zombies spawn by crawling out of the
+    // ground"): both arms reaching up over his head and clawing at the edge by turns, then, the last quarter, down to the
+    // shamble's arms out in front
+    void poseZombie(float claw, float rise = -1.0f) {
+        const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ur = partIndex("upperarm_r"),
+                  fr = partIndex("lowerarm_r"), ch = partIndex("chest"), hd = partIndex("head");
+        if (ul < 0 || fl < 0 || ur < 0 || fr < 0) return;
+        const float vs = voxM_ / VOXEL_M, pi = 3.14159265f;
+        // (the bake's space: +x his right on screen, -y forward, +z up)
+        // LEANED IN: the upper body about the chest's foot, its top toward -y (+ about +x)
+        if (ch >= 0) {
+            const float c = std::cos(kZombieLean), s = std::sin(kZombieLean);
+            const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, c, -s, 0.0f, s, c};
+            const float *md = parts_[size_t(ch)].mid;
+            const Vec3 waist = placed(ch, Vec3(md[0] * vs, md[1] * vs, 0.0f));
+            for (size_t p = 0; p < parts_.size(); ++p)
+                if (upper(p)) turnAbout(int(p), Mx, waist);
+        }
+        // THE HEAD LOLLED over to one side, about the neck (+ about the forward axis y)
+        if (hd >= 0) {
+            const float c = std::cos(kZombieHeadTilt), s = std::sin(kZombieHeadTilt);
+            const float My[9] = {c, 0.0f, s, 0.0f, 1.0f, 0.0f, -s, 0.0f, c};
+            const float *md = parts_[size_t(hd)].mid;
+            turnAbout(hd, My, placed(hd, Vec3(md[0] * vs, md[1] * vs, 0.0f)));
+        }
+        // THE ARMS, laid out from where the lean put the shoulders: upper arm along `e` (its rise over level), forearm
+        // drooping a little more
+        const float bob = 0.07f * std::sin(phase_ * 2.0f * pi);
+        for (int side = 0; side < 2; ++side) {
+            const int up = side ? ur : ul, lo = side ? fr : fl;
+            float e = -0.04f + (side ? -bob : bob);
+            float in = kZombieArmIn;
+            if (rise >= 0.0f && rise < 1.0f) {
+                // up, hauling by turns (each arm's own beat, three a climb), then down to the shamble's
+                const float haul = 1.15f + 0.35f * std::sin(rise * 2.0f * pi * 3.0f + (side ? pi : 0.0f));
+                const float w = smooth(std::fmin(1.0f, std::fmax(0.0f, (rise - 0.72f) / 0.28f)));
+                e = haul + (e - haul) * w;
+                in = 0.04f + (kZombieArmIn - 0.04f) * w;
+            }
+            if (claw >= 0.0f && claw < 1.0f) {
+                const float u = std::fmin(1.0f, std::fmax(0.0f, claw - (side ? 0.08f : 0.0f)) / 0.92f);
+                const float rest = e;
+                e = u < 0.35f   ? rest + (kZombieClawUp - rest) * smooth(u / 0.35f)
+                    : u < 0.6f  ? kZombieClawUp + (kZombieClawDown - kZombieClawUp) * smooth((u - 0.35f) / 0.25f)
+                                : kZombieClawDown + (rest - kZombieClawDown) * smooth((u - 0.6f) / 0.4f);
+                in = kZombieArmIn + 0.25f * std::sin(std::fmin(1.0f, u / 0.6f) * pi);   // (the slash crosses in front)
+            }
+            const float sx = side ? 1.0f : -1.0f;   // (in toward the middle: _l is at +x, so in is -x)
+            const auto dirAt = [&](float rise) {
+                return normalize(Vec3(sx * std::sin(in) * std::cos(rise), -std::cos(in) * std::cos(rise), std::sin(rise)));
+            };
+            const Vec3 s = placed(up, limbEnd(up, true));
+            const Vec3 d1 = dirAt(e), d2 = dirAt(e - kZombieArmDroop);
+            const Vec3 elbow = s + d1 * (2.0f * parts_[size_t(up)].mid[0] * vs);
+            shown_[size_t(up)] = limbPose(up, s, d1);
+            shown_[size_t(lo)] = limbPose(lo, elbow, d2);
+        }
+    }
+
     // the upper body, for an act() that leaves the legs to the clip under it
     bool upper(size_t p) const {
         const std::string &n = parts_[p].name;
@@ -1740,6 +1983,7 @@ class PlayerBody {
     int slot0_ = kPlayerBodySlot0;   // the first of his kPlayerBodySlots flyer slots (the bot's: kBotSlot0 -- asBot)
     bool steve_ = false;             // the bot (asBot): the baked parts as they are, drawn whole in every view
     bool lime_ = false;              // ...in the player's own drawing, his reds lime (asBot)
+    bool zombie_ = false;            // the zombie (asZombie): his colours turned (zombify)
     // first person's shadow-only body is the player's alone
     bool shadowOnly(const World &world) const { return world.playerBodyShadowOnly && !steve_; }
 };

@@ -657,6 +657,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.dim = dim;
     bindGround(var, 2.0f * cam.halfH / float(std::max(1u, dim.y)));   // the ground (TraceGround.slang)
     var["gScene"].setAccelerationStructure(world_->tlasRef());
+    var["gSceneFar"].setAccelerationStructure(world_->tlasFarRef());   // (the far trees: World's split)
     var["gTriPool"] = world_->triPool();
     var["gInstances"] = world_->instanceBuffer();
     var["gMaterials"] = world_->materialBuffer();
@@ -921,6 +922,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
 
         auto uv = sharcUpdate_->getRootVar();
         uv["gScene"].setAccelerationStructure(world_->tlasRef());
+        uv["gSceneFar"].setAccelerationStructure(world_->tlasFarRef());
         uv["gTriPool"] = world_->triPool();
         uv["gInstances"] = world_->instanceBuffer();
         uv["gMaterials"] = world_->materialBuffer();
@@ -1173,7 +1175,11 @@ void Tracer::renderVolFog(Falcor::RenderContext *ctx, const V6Camera &cam, float
     // tick_ is monotonic and never reset -- it is what the path tracer's own
     // sampler and Halton jitter already use, for exactly this reason.
     volfog_->render(ctx, cam, world_->sky.gpu(), density, height, tick_,
-                    world_->tlasRef().get(), moving);
+                    world_->tlasRef().get(), moving, world_->tlasFarRef().get(), [&] {
+                        float hole[4];
+                        world_->farHole(hole);
+                        return Falcor::float4(hole[0], hole[1], hole[2], hole[3]);
+                    }());
 }
 
 void Tracer::traceProbes(Falcor::RenderContext *ctx) {
@@ -1191,6 +1197,7 @@ void Tracer::traceProbes(Falcor::RenderContext *ctx) {
 
     auto var = probeTrace_->getRootVar();
     var["gScene"].setAccelerationStructure(world_->tlasRef());
+    var["gSceneFar"].setAccelerationStructure(world_->tlasFarRef());   // (the far trees: World's split)
     var["gTriPool"] = world_->triPool();
     var["gInstances"] = world_->instanceBuffer();
     var["gMaterials"] = world_->materialBuffer();
@@ -1605,7 +1612,11 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         var["gRoadCell"].setTexture(roadsOn ? roadCellTex_ : roadNoneU2_);
         var["gRoadIdx"].setTexture(roadsOn ? roadIdxTex_ : groundNone_);
         var["gClipCB"]["gClip29"] = roadsOn ? Falcor::float4(ground->roadX0, ground->roadZ0, ground->roadCellM, 1.0f) : Falcor::float4(0.0f);
-        var["gClipCB"]["gClip30"] = roadsOn ? Falcor::float4(float(ground->roadGW), float(ground->roadGH), 0.0f, 0.0f) : Falcor::float4(0.0f);
+        // (.z: V2_NO_ROCK_DETAIL=1 -- a measuring switch: the mountain rock's jointed look off, TraceGround.slang)
+        static const float kNoRockDetail = std::getenv("V2_NO_ROCK_DETAIL") ? 1.0f : 0.0f;
+        static const float kNoFarRr = std::getenv("V2_NO_RR_SCALE") ? 1.0f : 0.0f;   // (.w: the deep roulette's scale off -- Trace.cs.slang)
+        var["gClipCB"]["gClip30"] = roadsOn ? Falcor::float4(float(ground->roadGW), float(ground->roadGH), kNoRockDetail, kNoFarRr)
+                                            : Falcor::float4(0.0f, 0.0f, kNoRockDetail, kNoFarRr);
     }
     // THE FAR FOREST'S HAND-OFF MAP (treeFilled -- TraceGround's gTreeFilled, gClip16): uploaded once a change
     if (on && treeFilledC.z > 0.0f && treeFilled.size() == size_t(treeFilledC.z) * size_t(treeFilledC.z)) {
@@ -1619,6 +1630,29 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     } else {
         var["gTreeFilled"].setTexture(groundNone_);
         var["gClipCB"]["gClip16"] = Falcor::float4(0.0f);
+    }
+    // THE FOREST'S COVER FOR THE FAR GROUND (treeCover -- TraceGround's gTreeCover, gClip31): uploaded once a change
+    {
+        if (!treeCoverNone_) {
+            const uint8_t z1 = 0;
+            treeCoverNone_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::R8Unorm, 1, 1, &z1, Falcor::ResourceBindFlags::ShaderResource);
+        }
+        const bool coverOn = on && treeCover && treeCoverW > 0 && treeCoverH > 0 &&
+                             treeCover->size() == size_t(treeCoverW) * size_t(treeCoverH) && treeCoverC.w > 0.5f;
+        if (coverOn && (!treeCoverTex_ || treeCoverTexVer_ != treeCoverVer)) {
+            treeCoverTex_ = device_->createTexture2D(uint32_t(treeCoverW), uint32_t(treeCoverH), Falcor::ResourceFormat::R8Unorm, 1, 1,
+                                                     treeCover->data(), Falcor::ResourceBindFlags::ShaderResource);
+            treeCoverTexVer_ = treeCoverVer;
+        }
+        var["gTreeCover"].setTexture(coverOn && treeCoverTex_ ? treeCoverTex_ : treeCoverNone_);
+        var["gClipCB"]["gClip31"] = coverOn ? treeCoverC : Falcor::float4(0.0f);
+        static const float kNoLite = std::getenv("V2_NO_GROUND_LITE") ? 1.0f : 0.0f;   // (.z: a bounce's plain ground off -- measuring)
+        var["gClipCB"]["gClip32"] = coverOn ? Falcor::float4(float(treeCoverW), float(treeCoverH), kNoLite, 0.0f)
+                                            : Falcor::float4(0.0f, 0.0f, kNoLite, 0.0f);
+        // THE FAR TREES' HOLE (World's split -- gSceneFar is not asked inside it: TraceRadiance's farSpans)
+        float hole[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if (world_) world_->farHole(hole);
+        var["gClipCB"]["gClip33"] = Falcor::float4(hole[0], hole[1], hole[2], hole[3]);
     }
     // THE GRAND CANYON INSIDE A BIGGER MAP (place.h canyon, user 2026-10-31): its square (world m), its shift, the seam's
     // feather -- TraceGround's canyonHere (the place's own -- tools/tahoe_paste_canyon.py's FEATHER)

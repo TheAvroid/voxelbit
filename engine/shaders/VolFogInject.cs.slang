@@ -25,6 +25,9 @@
 #include "VolFog.slang"
 
 RaytracingAccelerationStructure gScene;
+// THE FAR TREES' OWN STRUCTURE (World's split, world.h at treePacked_): built only when they change, never
+// updated -- gScene holds what moves, the ground and the trees near the eye. Every ray asks both.
+RaytracingAccelerationStructure gSceneFar;
 RWTexture3D<float4> gFogVol;    // R sun vis, G sky vis, B spare, A density
 Texture3D<float4> gFogHistory;  // last frame's, same cascade
 
@@ -41,6 +44,7 @@ cbuffer VolFogCB {
     float gAlpha;       // how much of THIS frame survives the blend
     float gMistY;       // the swamp's floodplain water, world y (see VolFog::setMist)
     float gMistX;       // its seam: the mist is west of here; -1e30 = no swamp
+    float4 gFarHole;    // the far trees' hole (World's split): xy its middle (x, z), z its radius squared, w 1 when on
 
     // THE WORLD-CELL INDEX OF THIS VOLUME.S MIN CORNER.
     //
@@ -72,6 +76,38 @@ float3 fogCellJitter(int3 c, uint frame)
     return o;
 }
 
+// THE FAR TREES' HOLE (World's split, world.h at treePacked_): gSceneFar holds every tree standing straight; within the
+// upright cylinder `hole` (xy its middle in x, z; z its radius squared; w 1 when there is one) the trees are gScene's
+// own swaying copies instead, so a ray asks gSceneFar only along its parts OUTSIDE the cylinder: none, one or two
+// spans of [tmin, tmax], nearest first.
+int farSpans(float4 hole, float3 o, float3 d, float tmin, float tmax, out float2 s0, out float2 s1)
+{
+    s0 = float2(tmin, tmax);
+    s1 = s0;
+    if (tmax <= tmin) return 0;
+    if (hole.w < 0.5f) return 1;
+    const float2 oc = o.xz - hole.xy;
+    const float a = dot(d.xz, d.xz), b = dot(oc, d.xz), c = dot(oc, oc) - hole.z;
+    if (a < 1e-12f) return c < 0.0f ? 0 : 1;   // (straight up or down: inside it all the way, or never)
+    const float disc = b * b - a * c;
+    if (disc <= 0.0f) return 1;
+    const float sq = sqrt(disc);
+    const float t0 = (-b - sq) / a, t1 = (-b + sq) / a;
+    int n = 0;
+    if (t0 > tmin)
+    {
+        s0 = float2(tmin, min(t0, tmax));
+        n = 1;
+    }
+    if (t1 < tmax)
+    {
+        const float2 s = float2(max(t1, tmin), tmax);
+        if (n == 0) s0 = s;
+        else s1 = s;
+        ++n;
+    }
+    return n;
+}
 bool fogOccluded(float3 origin, float3 dir, float tmax)
 {
     RayDesc r;
@@ -86,7 +122,21 @@ bool fogOccluded(float3 origin, float3 dir, float tmax)
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_NONE, 0xFFu & ~MASK_HELD & ~MASK_BACKDROP, r);   // (not the camera's tool -- see traceOccluded)
     q.Proceed();
-    return q.CommittedStatus() != COMMITTED_NOTHING;
+    if (q.CommittedStatus() != COMMITTED_NOTHING) return true;
+    // ...and the far trees (gSceneFar), along the ray's spans outside their hole
+    float2 s0, s1;
+    const int n = farSpans(gFarHole, origin, dir, r.TMin, r.TMax, s0, s1);
+    for (int i = 0; i < n; ++i)
+    {
+        RayDesc fr = r;
+        fr.TMin = i == 0 ? s0.x : s1.x;
+        fr.TMax = i == 0 ? s0.y : s1.y;
+        RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_CULL_NON_OPAQUE> qf;
+        qf.TraceRayInline(gSceneFar, RAY_FLAG_NONE, 0xFFu & ~MASK_HELD & ~MASK_BACKDROP, fr);
+        qf.Proceed();
+        if (qf.CommittedStatus() != COMMITTED_NOTHING) return true;
+    }
+    return false;
 }
 
 [numthreads(4, 4, 4)]

@@ -97,6 +97,9 @@
 // Bindings
 // ---------------------------------------------------------------------------
 RaytracingAccelerationStructure gScene;
+// THE FAR TREES' OWN STRUCTURE (World's split, world.h at treePacked_): built only when they change, never
+// updated -- gScene holds what moves, the ground and the trees near the eye. Every ray asks both.
+RaytracingAccelerationStructure gSceneFar;
 
 // packTri(material, face), one uint16 per triangle, for every instance in the
 // scene at once. An instance's triOffset plus the primitive index addresses it.
@@ -798,6 +801,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     bool specularBounce = true; // the camera ray itself carries no light pdf
     bool viewChain = true;      // no diffuse bounce yet: what this segment shows is the EYE's (the shafts below)
     gSharpUnderwater = true;    // (each path starts as the eye -- see TraceRadiance)
+    gGroundLite = false;
     gViewWaterRay = false;
     float bsdfPdf = 1.0f;
     // The pdf the DOME sampler would have had for the direction this path is
@@ -2282,6 +2286,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                 d = wi;
                 specularBounce = true;
                 gSharpUnderwater = true;   // (the view goes on into the water: the bed sharp)
+                gGroundLite = false;
                 skyPdfPrev = 0.0f;  // a delta surface: no light sampler drew this
                 continue;
             }
@@ -2579,6 +2584,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         specularBounce = bs.specular;
         if (!bs.specular) viewChain = false;
         gSharpUnderwater = bs.specular;   // (a diffuse bounce walks a lake coarse -- see TraceRadiance)
+        gGroundLite = !bs.specular;   // (...and takes the ground's plain colour: TraceGround's groundHit)
         gViewWaterRay = false;
 
         const float3 wi = fr.toWorld(bs.wi);
@@ -2608,6 +2614,10 @@ void main(uint3 tid: SV_DispatchThreadID)
         if (depth >= 1 && primaryDist > kFarPathM)
             break;
 
+        // (A DISTANCE ROULETTE on the far pixels' one bounce -- taken with a chance falling to 1/4 by 1.5 km, weighed up --
+        //  was tried 2026-11-12 night and MEASURED NO GAIN, interleaved A/B x2: 16.6 / 17.1 ms with, 16.7 / 16.1 without.
+        //  A ray dropped from a warp does not shorten the warp. Taken out.)
+
         // -- UNDER A LAKE THE PATH ENDS AT THE BED (2026-10-11, the smooth water's perf pass,
         //    user: "can you optimize the smooth wave water. runs terrible") ---------------------
         // Measured over Emerald Bay from 200 m: ~36 fps against ~55 over land. With the water
@@ -2626,7 +2636,11 @@ void main(uint3 tid: SV_DispatchThreadID)
         // variance per unit time, and early roulette wins that comfortably.
         if (depth >= gParams.rrStart)
         {
-            const float q = min(0.95f, maxComp(beta));
+            // ...AND HARDER (2026-11-12 night, the same pass: --depth 2 traced in 12.8 ms, --depth 3 in 15.8 -- the second
+            // bounce on was 3 ms for the last few per cent of fill): the chance is kRrScale of the throughput, the
+            // survivor weighed up by the same -- unbiased as ever, about half the deep rays
+            const float kRrScale = gClip30.w > 0.5f ? 1.0f : 0.55f;   // (gClip30.w 1: V2_NO_RR_SCALE, a measuring switch)
+            const float q = min(0.95f, maxComp(beta)) * kRrScale;
             if (rng.nextFloat() > q)
                 break;
             beta /= q;

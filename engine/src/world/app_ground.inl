@@ -223,6 +223,7 @@
     std::vector<int> lifeWalls_;   // the animals near you this step that you are not already inside
 
     #include "world/app_cave.inl"
+    #include "world/app_bridge.inl"
 
     #include "world/app_sun.inl"
     #include "ui/app_locate.inl"
@@ -230,6 +231,7 @@
     #include "platform/app_tests_terrain.inl"
     #include "player/app_actions.inl"
     #include "player/app_bot.inl"
+    #include "player/app_zombie.inl"
     #include "player/app_car.inl"
     #include "player/app_mapedit.inl"
     #include "player/app_net.inl"

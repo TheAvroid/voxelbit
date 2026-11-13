@@ -1,0 +1,636 @@
+"""voxelize_vehicle.py -- downloaded vehicles -> the engine's 10 cm .vox pieces + a <name>.vehicle (user 2026-11-12: "find me
+a high quality sports car model and voxelize it. then texture it red" + "also find me a high quality plane model. find
+me a general aviation plane model as well" + "let me spawn in a car with /car or a plane with /plane").
+
+    py -3 tools/voxelize_vehicle.py [name ...] [--info]     (no name: all of VEHICLES)
+
+-> game/assets/vehicles/<name>_body.vox (+ <name>_wheel.vox / <name>_wheel_rear.vox for a car, <name>_prop.vox for a
+   propeller), <name>.vehicle, and source/vehicles/<name>/<name>_preview.png (four flat views; NOT shipped).
+
+voxelize_bus.py's method (the bus stays on its own script), plus what these three need that the bus did not:
+- TEXTURES: each surface sample takes its colour from the material's base-colour texture at its interpolated UV (times
+  the factor); a BLEND material's sample with alpha under 0.5 is dropped (stickers' clear margins). GLASS is left out
+  (the engine has no see-through voxel), as on the bus.
+- PAINT: a material named in `paint` is recoloured whole; `livery` rules recolour by the texture's own colour (the
+  airliner's airline titles and tail art are painted over -- a game for sale wears no airline's trademarks).
+- SCALE: every model is scaled so its length is the real aircraft's / car's (`length_m`) -- Sketchfab files come in
+  centimetres, inches or Blender units.
+- LARGER THAN 256: a .vox model is at most 256 a side; a bigger one (the A320, 376 voxels long) is written as several
+  pieces under one group, each placed by its nTRN (centre = min corner + size / 2, MagicaVoxel's integer halving) --
+  voxel/vox.h's voxLoad composes them back into one grid.
+- COLOURS: at most 48 a vehicle (median cut over the samples), each later FORCED by the engine onto the world's nearest
+  colour (ForestApp::loadCar), so a texture's thousand shades do not flood the shared table.
+
+THE .vox AXES (the bus's, what player/app_car.cpp reads): x ACROSS (+ = the vehicle's right), y ALONG with the NOSE at
+y 0 (+ = toward the back), z UP.
+"""
+import json
+import io
+import os
+import struct
+import sys
+
+import numpy as np
+from PIL import Image
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+OUT = os.path.join(ROOT, 'game', 'assets', 'vehicles')
+VOX = 0.1
+SAMPLE = 0.45
+MAX_COLOURS = 48
+RED = (178, 14, 18)
+
+# nose: which glb axis the nose points along after the file's own transforms ('+x' '-x' '+z' '-z'); y is up in glTF
+VEHICLES = {
+    'sports_car': dict(
+        src='source/vehicles/sports_car/sports_car.glb', kind='car', length_m=4.29, nose='+z',
+        credit='"FREE 1975 Porsche 911 (930) Turbo" by Karol Miklas (lionsharp)\n'
+               '    https://sketchfab.com/3d-models/free-1975-porsche-911-930-turbo-8568d9d14a994b9cae59499f0dbed21e',
+        drop={'coat', '930_lights_refraction', 'material_0'},
+        # (user 11-12: "remove the entenna from the car") -- the fender aerial: Object_49's chrome rod (5 cm, 1.02..1.96 m up)
+        # and its tip ball, which sits in Object_76 with an unrelated plastic part at the back. Cut = the triangles of these
+        # materials whose middle is in the box (file units, before the turn); the fender's paint under it is not touched
+        cut=[dict(mats={'930_chromes', '930_plastics'}, lo=(-0.90, 1.04, 1.15), hi=(-0.74, 2.10, 1.30))],
+        # (user 11-12: "make the windows made of dark grey glass" -- and "brown on the back window" was the interior seen
+        #  through the open glass)
+        paint={'paint': RED, 'glass': (44, 46, 50)},
+        tyre='930_tire',
+        # (user 11-12: "there is red on the wheels" -- the wheel boxes took in the arches' paint; only these turn)
+        wheel_mats={'930_tire', '930_rim', '930_chromes', '930_stickers'},
+        # a sports car: ~0-100 km/h in 5 s, 260 at the top, a quick tight wheel, the camera close
+        drive=(6.0, 72.0, 18.0, 4.0, 9.0), steer=(0.55, 18.0, 16.0), cam=(6.0, 1.5), reach=5.0),
+    'cessna172': dict(
+        src='source/vehicles/cessna172/cessna172.glb', kind='plane', length_m=8.28, nose='+z',
+        credit='"Cessna172" by ioai25312\n    https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4',
+        drop={'MI_Glass1', 'GlassMat_New', 'Glass_MAT'},
+        livery={'Body_MAT': 'red_keep_dark'},   # (user 11-12: "color the plane red")
+        # (user 11-12: "make the planes propeler spin off the grid") -- no node of its own: the Body_MAT triangles whose
+        # middle is within prop_front_m of the spinner's tip (the cowling ends 0.47 m back; blades r ~1.0 m)
+        prop_mat='Body_MAT', prop_front_m=0.46,
+        accents='cessna',   # (user 11-12: "add some white accents to the plane" + two photos of red-and-white high wings)
+        # a Cessna 172: rotate ~55 kn (28 m/s), cruise ~120 kn (62 m/s), stall ~48 kn (25 m/s)
+        fly=dict(vr=28.0, cruise=62.0, top=72.0, stall=24.0, thrust=4.0, turn=0.9, climb=0.35), cam=(14.0, 3.0), reach=7.0),
+    'a320': dict(
+        src='source/vehicles/a320/a320.glb', kind='plane', length_m=37.57, nose=None,
+        credit='"A320-200 with cockpit (ver VIII)" by TonyWony\n'
+               '    https://sketchfab.com/3d-models/a320-200-with-cockpit-ver-viii-8006237df31a4b1c8fd5f692194328e9',
+        drop={'Cube.012__0'},
+        livery={'fuselarge': 'red_flat_keep_dark', 'tail': (178, 14, 18), 'white': (178, 14, 18)},   # (red: user 11-12)
+        # an A320: rotate ~145 kn (75 m/s), cruise (low) ~250 kn (130 m/s), stall ~110 kn (57 m/s)
+        fly=dict(vr=72.0, cruise=130.0, top=150.0, stall=55.0, thrust=3.0, turn=0.45, climb=0.2), cam=(60.0, 12.0), reach=25.0),
+}
+
+
+# ------------------------------------------------------------------------------------------------------------ the glb
+class Glb:
+    def __init__(self, path):
+        d = open(path, 'rb').read()
+        clen = struct.unpack_from('<I', d, 12)[0]
+        self.js = json.loads(d[20:20 + clen])
+        self.bin = d[20 + clen + 8:]
+        self.parent = {}
+        for i, n in enumerate(self.js['nodes']):
+            for c in n.get('children', []):
+                self.parent[c] = i
+        self.mats = [m.get('name', '?') for m in self.js.get('materials', [])]
+        self._img = {}
+
+    def acc(self, ai):
+        js = self.js
+        a = js['accessors'][ai]
+        bv = js['bufferViews'][a['bufferView']]
+        off = bv.get('byteOffset', 0) + a.get('byteOffset', 0)
+        n = {'SCALAR': 1, 'VEC2': 2, 'VEC3': 3, 'VEC4': 4}[a['type']]
+        dt = np.dtype({5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32,
+                       5126: np.float32}[a['componentType']])
+        st = bv.get('byteStride')
+        if st and st != dt.itemsize * n:
+            raw = np.lib.stride_tricks.as_strided(np.frombuffer(self.bin, np.uint8, offset=off),
+                                                  shape=(a['count'], dt.itemsize * n), strides=(st, 1))
+            out = raw.copy().view(dt).reshape(a['count'], n)
+        else:
+            out = np.frombuffer(self.bin, dt, a['count'] * n, off).reshape(a['count'], n)
+        if a.get('normalized'):
+            out = out.astype(np.float32) / float(np.iinfo(dt).max)
+        return out
+
+    def node_mat(self, n):
+        if 'matrix' in n:
+            return np.array(n['matrix'], dtype=np.float64).reshape(4, 4).T
+        T = n.get('translation', [0, 0, 0])
+        x, y, z, w = n.get('rotation', [0, 0, 0, 1])
+        S = n.get('scale', [1, 1, 1])
+        r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        m = np.eye(4)
+        m[:3, :3] = r * np.array(S)[None, :]
+        m[:3, 3] = T
+        return m
+
+    def world_mat(self, ni):
+        m = self.node_mat(self.js['nodes'][ni])
+        while ni in self.parent:
+            ni = self.parent[ni]
+            m = self.node_mat(self.js['nodes'][ni]) @ m
+        return m
+
+    def image(self, ii):
+        if ii not in self._img:
+            im = self.js['images'][ii]
+            bv = self.js['bufferViews'][im['bufferView']]
+            raw = self.bin[bv.get('byteOffset', 0):bv.get('byteOffset', 0) + bv['byteLength']]
+            self._img[ii] = np.asarray(Image.open(io.BytesIO(raw)).convert('RGBA'))
+        return self._img[ii]
+
+    def base_texture(self, mi):
+        pb = self.js['materials'][mi].get('pbrMetallicRoughness', {})
+        t = pb.get('baseColorTexture')
+        if t is None:
+            return None
+        return self.image(self.js['textures'][t['index']]['source'])
+
+    def triangles(self):
+        """every triangle (world metres) with its material index and its UVs (or None)"""
+        out = []
+        for ni, n in enumerate(self.js['nodes']):
+            if 'mesh' not in n:
+                continue
+            M = self.world_mat(ni)
+            for pr in self.js['meshes'][n['mesh']]['primitives']:
+                if pr.get('mode', 4) != 4:
+                    continue
+                pos = self.acc(pr['attributes']['POSITION']).astype(np.float64)
+                idx = self.acc(pr['indices']).astype(np.int64).ravel() if 'indices' in pr else np.arange(len(pos))
+                idx = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+                wp = (M[:3, :3] @ pos.T).T + M[:3, 3]
+                uv = self.acc(pr['attributes']['TEXCOORD_0']).astype(np.float64) if 'TEXCOORD_0' in pr['attributes'] else None
+                out.append((wp[idx], pr.get('material', -1), uv[idx] if uv is not None else None))
+        return out
+
+
+# ------------------------------------------------------------------------------------------------------------ colour
+def srgb_mul(tex_srgb, factor_lin):
+    lin = (tex_srgb / 255.0) ** 2.2 * np.asarray(factor_lin[:3])[None, :]
+    return np.clip(lin ** (1 / 2.2) * 255.0, 0, 255)
+
+
+def livery(rule, col):
+    """recolour a texture's samples (the airliner: no airline's titles or tail art)"""
+    if isinstance(rule, tuple):
+        return np.tile(np.array(rule, np.float64), (len(col), 1))
+    if rule == 'red_flat_keep_dark':
+        # (the airliner: FLAT red, or the old airline's titles and tail art show through as shades of it)
+        mx, mn = col.max(1), col.min(1)
+        keep = (mx < 90) & (mx - mn < 28)
+        out = np.tile(np.array(RED, np.float64), (len(col), 1))
+        out[keep] = col[keep]
+        return out
+    if rule == 'red_keep_dark':
+        # (user 11-12: "color the plane red") the light paint goes red, shaded by the texture's own light; the windows,
+        # seams, tyres and every dark grey detail stay
+        mx, mn = col.max(1), col.min(1)
+        keep = (mx < 90) & (mx - mn < 28)
+        lum = np.clip(col.mean(1) / 220.0, 0.6, 1.1)
+        out = np.array(RED, np.float64)[None, :] * lum[:, None]
+        out[keep] = col[keep]
+        return out
+    if rule == 'white_keep_dark':
+        # the cabin windows, door seams and the cockpit glass stay (dark AND grey); every coloured stroke and the light
+        # body goes white
+        mx, mn = col.max(1), col.min(1)
+        keep = (mx < 90) & (mx - mn < 28)
+        out = np.tile(np.array([236.0, 238.0, 240.0]), (len(col), 1))
+        out[keep] = col[keep]
+        return out
+    return col
+
+
+def accents_cessna(pts, col, cfg):
+    """WHITE ACCENTS ON THE RED CESSNA (user 11-12, two photos: a red-and-white high wing, a red low wing with white
+    trim) -- only on the red paint (the windows, tyres and dark parts are left): the belly white under a cheatline that
+    sweeps up toward the tail, a white pinstripe over it, white wingtip bands, a white fin cap and stabilizer tips; the
+    propeller's spinner white and its blades dark grey with white tips. Heights measured off the voxel body: the belly
+    0.5 m up at the nose to 0.9 m at the tail, the cabin top 2.0-2.3 m, the fin 2.6 m."""
+    lo, hi = cfg['_box']
+    white = np.array([238.0, 238.0, 236.0])
+    out = col.copy()
+    red = (col[:, 0] > 2.0 * col[:, 1] + 20) & (col[:, 0] > 2.0 * col[:, 2] + 20)
+    along = hi[2] - pts[:, 2]                       # m from the nose
+    up = pts[:, 1] - lo[1]                          # m over the ground
+    dx = np.abs(pts[:, 0] - (lo[0] + hi[0]) / 2)    # m off the middle
+    if cfg.get('_part') == 'prop':
+        hx, hy = cfg['_hub']
+        r = np.hypot(pts[:, 0] - hx, pts[:, 1] - hy)
+        out[:] = (58.0, 60.0, 64.0)                 # the blades
+        out[r > 0.88] = white                       # their tips
+        out[r < 0.17] = white                       # the spinner
+        return out
+    half = (hi[0] - lo[0]) / 2
+    # the cheatline SWEEPS DOWN to the tail, as on the photo's high wing: the cowl white to 1.45 m, the tail all red
+    line = 1.45 - 0.11 * along
+    fus = (dx < 0.7) & (along < 7.6) & (up < 2.0)
+    w = fus & (up < line)
+    w |= fus & (up > line + 0.1) & (up < line + 0.18) & (along < 7.3)   # the pinstripe
+    wing = up > 1.7
+    w |= wing & ((dx > half - 0.3) | ((dx > half - 0.75) & (dx < half - 0.6)))   # the wingtip bands
+    w |= (along > 6.2) & (up > 2.35)                # the fin's cap
+    w |= (along > 6.8) & (up < 2.0) & (dx > 1.45)   # the stabilizer's tips
+    out[w & red] = white
+    return out
+
+
+ACCENTS = {'cessna': accents_cessna}
+
+
+# ------------------------------------------------------------------------------------------------------------ voxels
+def samples(glb, tris, cfg, origin):
+    """every surface sample -> (voxel index (N,3), colour (N,3))"""
+    idx_all, col_all = [], []
+    paint = cfg.get('paint', {})
+    liv = cfg.get('livery', {})
+    for t, mi, uv in tris:
+        mname = glb.mats[mi] if mi >= 0 else ''
+        mat = glb.js['materials'][mi] if mi >= 0 else {}
+        pb = mat.get('pbrMetallicRoughness', {})
+        factor = pb.get('baseColorFactor', [1, 1, 1, 1])
+        blend = mat.get('alphaMode') in ('BLEND', 'MASK')
+        tex = glb.base_texture(mi) if mi >= 0 and mname not in paint else None
+        v0, v1, v2 = t[:, 0], t[:, 1], t[:, 2]
+        e = np.maximum.reduce([np.linalg.norm(v1 - v0, axis=1), np.linalg.norm(v2 - v0, axis=1), np.linalg.norm(v2 - v1, axis=1)])
+        nreq = np.minimum(400, np.maximum(1, np.ceil(e / (VOX * SAMPLE)).astype(np.int64)))
+        for nn in np.unique(nreq):
+            sel = np.nonzero(nreq == nn)[0]
+            ii, jj = np.meshgrid(np.arange(nn + 1), np.arange(nn + 1), indexing='ij')
+            keep = (ii + jj) <= nn
+            a = (ii[keep] / nn)[None, :, None]
+            b = (jj[keep] / nn)[None, :, None]
+            c = 1.0 - a - b
+            pts = (v0[sel][:, None, :] * a + v1[sel][:, None, :] * b + v2[sel][:, None, :] * c).reshape(-1, 3)
+            if mname in paint:
+                col = np.tile(np.array(paint[mname], np.float64), (len(pts), 1))
+                alpha = np.ones(len(pts))
+            elif tex is not None and uv is not None:
+                u = (uv[sel][:, None, 0, :] * a + uv[sel][:, None, 1, :] * b + uv[sel][:, None, 2, :] * c).reshape(-1, 2)
+                h, w = tex.shape[:2]
+                px = (np.mod(u[:, 0], 1.0) * w).astype(np.int64).clip(0, w - 1)
+                py = (np.mod(u[:, 1], 1.0) * h).astype(np.int64).clip(0, h - 1)
+                texel = tex[py, px].astype(np.float64)
+                col = srgb_mul(texel[:, :3], factor)
+                alpha = texel[:, 3] / 255.0 * factor[3]
+            else:
+                col = np.tile(srgb_mul(np.array([[255.0, 255.0, 255.0]]), factor)[0], (len(pts), 1))
+                alpha = np.full(len(pts), factor[3])
+            if mname in liv:
+                col = livery(liv[mname], col)
+            if cfg.get('accents') and '_box' in cfg:
+                col = ACCENTS[cfg['accents']](pts, col, cfg)
+            ok = alpha >= 0.5 if blend else np.ones(len(pts), bool)
+            idx_all.append(np.floor((pts[ok] - origin) / VOX).astype(np.int64))
+            col_all.append(col[ok])
+    if not idx_all:
+        return np.zeros((0, 3), np.int64), np.zeros((0, 3))
+    return np.concatenate(idx_all), np.concatenate(col_all)
+
+
+def despeckle(v, rgb):
+    """(user 11-12: "clean up the cars design") a voxel whose colour none of its six neighbours wears, where four or
+    more of them share one, takes that one -- the stray black and grey specks a texture's seams leave on the paint"""
+    key = {tuple(p): i for i, p in enumerate(map(tuple, v))}
+    out = rgb.copy()
+    n = 0
+    for i, p in enumerate(v):
+        cols = []
+        for d in ((1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)):
+            j = key.get((p[0] + d[0], p[1] + d[1], p[2] + d[2]))
+            if j is not None:
+                cols.append(tuple(rgb[j]))
+        if len(cols) < 4 or tuple(rgb[i]) in cols:
+            continue
+        best = max(set(cols), key=cols.count)
+        if cols.count(best) >= 4:
+            out[i] = best
+            n += 1
+    print('  despeckle: %d voxels recoloured' % n)
+    return out
+
+
+def resolve(vi, col):
+    """one colour a voxel: the (5-bit) colour most of its samples wear"""
+    lo = vi.min(0)
+    vi = vi - lo
+    dims = vi.max(0) + 1
+    flat = (vi[:, 0] * dims[1] + vi[:, 1]) * dims[2] + vi[:, 2]
+    q = (np.clip(col, 0, 255).astype(np.int64) >> 3)
+    ckey = (q[:, 0] << 10) | (q[:, 1] << 5) | q[:, 2]
+    pair = flat * (1 << 15) + ckey
+    up, cnt = np.unique(pair, return_counts=True)
+    vox = up >> 15
+    order = np.lexsort((-cnt, vox))
+    up, vox = up[order], vox[order]
+    first = np.r_[True, vox[1:] != vox[:-1]]
+    vox, key = vox[first], up[first] & 0x7FFF
+    x = vox // (dims[1] * dims[2])
+    y = (vox // dims[2]) % dims[1]
+    z = vox % dims[2]
+    rgb = np.stack([(key >> 10) & 31, (key >> 5) & 31, key & 31], axis=1) * 8 + 4
+    return np.stack([x, y, z], axis=1) + lo, rgb
+
+
+# ------------------------------------------------------------------------------------------------------------ .vox
+def chunk(cid, content, children=b''):
+    return cid + struct.pack('<II', len(content), len(children)) + content + children
+
+
+def vdict(d):
+    out = struct.pack('<I', len(d))
+    for k, v in d.items():
+        out += struct.pack('<I', len(k)) + k.encode() + struct.pack('<I', len(v)) + v.encode()
+    return out
+
+
+def write_vox(path, mv, ci, pal, size=None):
+    """mv: (N,3) from 0, x across / y along / z up; split into 256-a-side pieces under one group when bigger. `size`:
+    the model's box when it must be bigger than its voxels (the propeller: centred on its hub)"""
+    size = mv.max(0) + 1 if size is None else np.maximum(np.asarray(size), mv.max(0) + 1)
+    rgba = b''.join(struct.pack('<BBBB', *(int(c) for c in (pal[i] if i < len(pal) else (0, 0, 0))), 255) for i in range(256))
+    data = np.concatenate([mv, ci[:, None].astype(np.int64)], axis=1)
+    if size.max() <= 256:
+        body = chunk(b'SIZE', struct.pack('<III', *[int(s) for s in size]))
+        body += chunk(b'XYZI', struct.pack('<I', len(data)) + data.astype(np.uint8).tobytes())
+        body += chunk(b'RGBA', rgba)
+        open(path, 'wb').write(b'VOX ' + struct.pack('<I', 150) + chunk(b'MAIN', b'', body))
+        return size, 1
+    n = [int(np.ceil(s / 256)) for s in size]
+    models, nodes, kids = b'', b'', []
+    pieces = 0
+    nid = 2                                   # 0 the root nTRN, 1 the nGRP
+    for a in range(n[0]):
+        for b in range(n[1]):
+            for c in range(n[2]):
+                lo = np.array([a, b, c]) * 256
+                m = np.all((mv >= lo) & (mv < lo + 256), axis=1)
+                if not m.any():
+                    continue
+                pv = mv[m] - lo
+                ps = np.minimum(256, size - lo)
+                models += chunk(b'SIZE', struct.pack('<III', *[int(s) for s in ps]))
+                models += chunk(b'XYZI', struct.pack('<I', int(m.sum())) +
+                                np.concatenate([pv, ci[m][:, None].astype(np.int64)], axis=1).astype(np.uint8).tobytes())
+                centre = lo + ps // 2                      # (vox.h: min corner = translation - size / 2, truncated)
+                t = '%d %d %d' % tuple(int(v) for v in centre)
+                nodes += chunk(b'nTRN', struct.pack('<i', nid) + vdict({}) + struct.pack('<iiii', nid + 1, -1, -1, 1) +
+                               vdict({'_t': t}))
+                nodes += chunk(b'nSHP', struct.pack('<i', nid + 1) + vdict({}) + struct.pack('<i', 1) +
+                               struct.pack('<i', pieces) + vdict({}))
+                kids.append(nid)
+                nid += 2
+                pieces += 1
+    head = chunk(b'nTRN', struct.pack('<i', 0) + vdict({}) + struct.pack('<iiii', 1, -1, -1, 1) + vdict({}))
+    head += chunk(b'nGRP', struct.pack('<i', 1) + vdict({}) + struct.pack('<i', len(kids)) + b''.join(struct.pack('<i', k) for k in kids))
+    body = chunk(b'PACK', struct.pack('<I', pieces)) + models + head + nodes + chunk(b'RGBA', rgba)
+    open(path, 'wb').write(b'VOX ' + struct.pack('<I', 150) + chunk(b'MAIN', b'', body))
+    return size, pieces
+
+
+def to_mv(v, ext):
+    """grid (x across, y up, z along nose +) -> MV (x across, y along nose at 0, z up), from `ext`'s corner"""
+    lo, hi = ext
+    return np.stack([v[:, 0] - lo[0], hi[2] - v[:, 2], v[:, 1] - lo[1]], axis=1)
+
+
+# ------------------------------------------------------------------------------------------------------------ one vehicle
+def build(name, info=False):
+    cfg = VEHICLES[name]
+    glb = Glb(os.path.join(ROOT, cfg['src']))
+    tris = glb.triangles()
+    drop = cfg.get('drop', set())
+    keep = [(t, mi, uv) for t, mi, uv in tris if (glb.mats[mi] if mi >= 0 else '') not in drop]
+    for c in cfg.get('cut', []):   # (boxes cut out of some materials -- a car's aerial)
+        lo_c, hi_c, cut_n, kept = np.asarray(c['lo']), np.asarray(c['hi']), 0, []
+        for t, mi, uv in keep:
+            if (glb.mats[mi] if mi >= 0 else '') in c['mats']:
+                m = t.mean(1)
+                inside = np.all((m >= lo_c) & (m <= hi_c), axis=1)
+                cut_n += int(inside.sum())
+                if inside.all():
+                    continue
+                if inside.any():
+                    t, uv = t[~inside], (uv[~inside] if uv is not None else None)
+            kept.append((t, mi, uv))
+        keep = kept
+        print('  cut %d triangles in %s..%s' % (cut_n, tuple(c['lo']), tuple(c['hi'])))
+    allp = np.concatenate([t.reshape(-1, 3) for t, _, _ in keep])
+    lo, hi = allp.min(0), allp.max(0)
+    ext = hi - lo
+    print('%s: %d triangles kept of %d; extent x %.2f y %.2f z %.2f (file units)' % (
+        name, sum(len(t) for t, _, _ in keep), sum(len(t) for t, _, _ in tris), *ext))
+    if info:
+        per = {}
+        for t, mi, uv in tris:
+            k = glb.mats[mi] if mi >= 0 else '-'
+            p = t.reshape(-1, 3)
+            a = per.setdefault(k, [0, p.min(0), p.max(0)])
+            a[0] += len(t)
+            a[1] = np.minimum(a[1], p.min(0))
+            a[2] = np.maximum(a[2], p.max(0))
+        for k, (n, a, b) in per.items():
+            print('   %-28s %8d tris  x %.2f..%.2f  y %.2f..%.2f  z %.2f..%.2f' % (k, n, a[0], b[0], a[1], b[1], a[2], b[2]))
+        return
+    # TURN: nose along +z (glTF y stays up). `nose` given, or the longer horizontal axis for a car; a plane says its own
+    nose = cfg.get('nose') or ('+z' if ext[2] >= ext[0] else '+x')
+    R = {'+z': np.eye(3), '-z': np.diag([-1.0, 1.0, -1.0]),
+         '+x': np.array([[0, 0, -1.0], [0, 1, 0], [1.0, 0, 0]]), '-x': np.array([[0, 0, 1.0], [0, 1, 0], [-1.0, 0, 0]])}[nose]
+    # (the right of a nose-along-+z vehicle, y up, is -x in glTF's right-handed frame; the .vox wants +x = right)
+    R = np.diag([-1.0, 1.0, 1.0]) @ R
+    along = ext[2] if nose[1] == 'z' else ext[0]
+    s = cfg['length_m'] / along
+    tris2 = []
+    for t, mi, uv in keep:
+        tris2.append(((t - lo) @ R.T * s, mi, uv))
+    allp = np.concatenate([t.reshape(-1, 3) for t, _, _ in tris2])
+    lo2, hi2 = allp.min(0), allp.max(0)
+    ground = lo2[1]
+    cfg['_box'] = (lo2, hi2)
+    print('  scale x%.5f -> %.2f across, %.2f up, %.2f along (m)' % (s, *(hi2 - lo2)))
+    origin = np.array([lo2[0], ground, lo2[2]])
+
+    # THE SEPARATE MOVING PIECES: a car's four wheels (each round its own hub), a plane's propeller
+    pieces = {}
+    body_tris = tris2
+    if cfg['kind'] == 'car':
+        tyre = glb.mats.index(cfg['tyre'])
+        tp = np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris2 if mi == tyre])
+        mid = (lo2 + hi2) / 2
+        boxes = {}
+        for k, sx, sz in (('front_r', 1, 1), ('front_l', -1, 1), ('rear_r', 1, -1), ('rear_l', -1, -1)):
+            q = tp[((tp[:, 0] - mid[0]) * sx > 0) & ((tp[:, 2] - mid[2]) * sz > 0)]
+            boxes[k] = (q.min(0) - 0.01, q.max(0) + 0.01)
+        groups = {k: [] for k in boxes}
+        body_tris = []
+        for t, mi, uv in tris2:
+            c = t.mean(1)
+            used = np.zeros(len(t), bool)
+            wm = cfg.get('wheel_mats')
+            turns = wm is None or glb.mats[mi] in wm
+            for k, (a, b) in boxes.items():
+                inside = np.all((t.min(1) >= a) & (t.max(1) <= b), axis=1) & ~used & turns
+                # (only what turns with the wheel: the tyre, the rim and its cap -- the brake and the arch stay)
+                if inside.any():
+                    groups[k].append((t[inside], mi, uv[inside] if uv is not None else None))
+                    used |= inside
+            if (~used).any():
+                body_tris.append((t[~used], mi, uv[~used] if uv is not None else None))
+        for k, g in groups.items():
+            allw = np.concatenate([t.reshape(-1, 3) for t, _, _ in g])
+            a, b = allw.min(0), allw.max(0)
+            c = (a + b) / 2
+            r = max(b[1] - a[1], b[2] - a[2]) / 2
+            n = int(np.ceil(r / VOX))
+            o = np.array([a[0], c[1] - n * VOX, c[2] - n * VOX])
+            vi, col = samples(glb, g, cfg, o)
+            vi[:, 1:] = np.clip(vi[:, 1:], 0, 2 * n - 1)
+            pieces[k] = (vi, col, c, n)
+    elif cfg.get('prop_mat'):
+        pm = glb.mats.index(cfg['prop_mat'])
+        pts = np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris2 if mi == pm])
+        tip = pts[np.argmax(pts[:, 2])]                 # (the spinner's point: the hub's axis)
+        zcut = tip[2] - cfg['prop_front_m']
+        g, body_tris = [], []
+        for t, mi, uv in tris2:
+            sel = (t[:, :, 2].mean(1) > zcut) if mi == pm else np.zeros(len(t), bool)
+            if sel.any():
+                g.append((t[sel], mi, uv[sel] if uv is not None else None))
+            if (~sel).any():
+                body_tris.append((t[~sel], mi, uv[~sel] if uv is not None else None))
+        allw = np.concatenate([t.reshape(-1, 3) for t, _, _ in g])
+        r = np.hypot(allw[:, 0] - tip[0], allw[:, 1] - tip[1]).max()   # (the disc spins about the long axis)
+        n = int(np.ceil(r / VOX))
+        o = np.array([tip[0] - n * VOX, tip[1] - n * VOX, allw[:, 2].min()])
+        cfg['_part'], cfg['_hub'] = 'prop', (tip[0], tip[1])
+        vi, col = samples(glb, g, cfg, o)
+        cfg['_part'] = 'body'
+        vi[:, :2] = np.clip(vi[:, :2], 0, 2 * n - 1)
+        c = np.array([tip[0], tip[1], (allw[:, 2].min() + allw[:, 2].max()) / 2])
+        pieces['prop'] = (vi, col, c, n)
+        print('  propeller: %d triangles, radius %.2f m, hub %.2f m up' % (sum(len(t) for t, _, _ in g), r, tip[1] - ground))
+
+    vi, col = samples(glb, body_tris, cfg, origin)
+    bvox, brgb = resolve(vi, col)
+    brgb = despeckle(bvox, brgb)
+    print('  body: %d voxels' % len(bvox))
+    res = {k: resolve(p[0], p[1]) for k, p in pieces.items()}
+
+    # ONE PALETTE for the vehicle, at most MAX_COLOURS (median cut over every voxel's colour)
+    allc = np.concatenate([brgb] + [r[1] for r in res.values()]).astype(np.uint8)
+    im = Image.fromarray(allc.reshape(1, -1, 3), 'RGB').quantize(MAX_COLOURS, method=Image.Quantize.MEDIANCUT)
+    pal = np.array(im.getpalette()[:3 * MAX_COLOURS], np.int64).reshape(-1, 3)
+    ids = np.asarray(im).ravel().astype(np.int64)
+    used = np.unique(ids)
+    remap = np.zeros(MAX_COLOURS, np.int64)
+    remap[used] = np.arange(1, len(used) + 1)
+    pal = pal[used]
+    ci_all = remap[ids]
+    cut = np.cumsum([len(brgb)] + [len(r[1]) for r in res.values()])
+    bci = ci_all[:cut[0]]
+    pci = {k: ci_all[cut[i]:cut[i + 1]] for i, k in enumerate(res)}
+
+    os.makedirs(OUT, exist_ok=True)
+    bext = (bvox.min(0), bvox.max(0))
+    bmv = to_mv(bvox, bext)
+    bsize, npieces = write_vox(os.path.join(OUT, name + '_body.vox'), bmv, bci, pal)
+    print('  %s_body.vox %s in %d piece(s), %d colours' % (name, tuple(int(v) for v in bsize), npieces, len(pal)))
+    bmid = (bvox.min(0) + bvox.max(0) + 1) / 2.0           # voxels, grid frame (x across, y up from the ground, z nose +)
+    lines = ['# written by tools/voxelize_vehicle.py -- read by ForestApp::readVehicle (player/app_car.cpp)',
+             '# lengths in VOXELS (10 cm) unless the key says _m; across + = the right, along + = toward the back',
+             'kind %s' % cfg['kind'], 'body game/assets/vehicles/%s_body.vox' % name, 'bodyup %.2f' % bmid[1]]
+    if cfg['kind'] == 'car':
+        def wext(v):
+            return (v.min(0), v.max(0))
+        wf = res['front_r']
+        wr = res['rear_r']
+        write_vox(os.path.join(OUT, name + '_wheel.vox'), to_mv(wf[0], wext(wf[0])), pci['front_r'], pal)
+        write_vox(os.path.join(OUT, name + '_wheel_rear.vox'), to_mv(wr[0], wext(wr[0])), pci['rear_r'], pal)
+        lines += ['wheel game/assets/vehicles/%s_wheel.vox' % name, 'rearwheel game/assets/vehicles/%s_wheel_rear.vox' % name]
+        hubs = []
+        for k in ('front_r', 'front_l', 'rear_r', 'rear_l'):
+            c, n = pieces[k][2], pieces[k][3]
+            across = (c[0] - origin[0]) / VOX - bmid[0]
+            along = bmid[2] - (c[2] - origin[2]) / VOX
+            up = (c[1] - ground) / VOX
+            hubs.append((k, along))
+            lines.append('wheelpos %.2f %.2f %.2f %d' % (across, along, up, 1 if k.startswith('front') else 0))
+        wr_m = pieces['front_r'][3] * VOX
+        fz = np.mean([h[1] for h in hubs if h[0].startswith('front')])
+        rz = np.mean([h[1] for h in hubs if h[0].startswith('rear')])
+        lines += ['wheelr_m %.3f' % wr_m, 'wheelbase_m %.2f' % ((rz - fz) * VOX),
+                  'drive_m %.2f %.2f %.2f %.2f %.2f' % cfg['drive'], 'steer %.2f %.2f %.2f' % cfg['steer']]
+    if 'prop' in pieces:
+        v = res['prop'][0]
+        n = pieces['prop'][3]
+        pext = (np.array([0, 0, v[:, 2].min()]), np.array([2 * n - 1, 2 * n - 1, v[:, 2].max()]))
+        # (the prop's own .vox: x across, y = its thin axis along the plane, z up -- spun about y by the engine)
+        write_vox(os.path.join(OUT, name + '_prop.vox'), to_mv(v, pext), pci['prop'], pal,
+                  size=np.array([2 * n, int(v[:, 2].max() - v[:, 2].min()) + 1, 2 * n]))
+        c = pieces['prop'][2]
+        lines += ['prop game/assets/vehicles/%s_prop.vox' % name,
+                  'proppos %.2f %.2f %.2f' % ((c[0] - origin[0]) / VOX - bmid[0], bmid[2] - (c[2] - origin[2]) / VOX,
+                                             (c[1] - ground) / VOX)]
+    if cfg['kind'] == 'plane':
+        f = cfg['fly']
+        lines.append('fly_m %.1f %.1f %.1f %.1f %.2f %.2f %.2f' % (f['vr'], f['cruise'], f['top'], f['stall'], f['thrust'],
+                                                                f['turn'], f['climb']))
+    lines += ['box_m %.2f %.2f %.2f' % (bsize[1] * VOX / 2, bsize[0] * VOX / 2, bsize[2] * VOX / 2),
+              'cam_m %.2f %.2f' % cfg['cam'], 'reach_m %.1f' % cfg['reach'], 'spin_dps 45']
+    open(os.path.join(OUT, name + '.vehicle'), 'w', newline='\n').write('\n'.join(lines) + '\n')
+    print('  ' + '\n  '.join(lines[2:]))
+    preview(name, bvox, brgb)
+    credits(name, cfg)
+
+
+def preview(name, v, c):
+    def view(drop, flip_cols=False, flip_rows=True, from_max=True):
+        V = v - v.min(0)
+        keep = [a for a in range(3) if a != drop]
+        depth = V[:, drop] if from_max else -V[:, drop]
+        dims = V.max(0) + 1
+        img = np.zeros((dims[keep[1]], dims[keep[0]], 3), np.uint8) + 30
+        o = np.argsort(depth)
+        sh = 0.55 + 0.45 * (depth[o] - depth.min()) / max(1, depth.max() - depth.min())
+        img[V[o, keep[1]], V[o, keep[0]]] = np.clip(c[o] * sh[:, None], 0, 255)
+        if flip_rows:
+            img = img[::-1]
+        if flip_cols:
+            img = img[:, ::-1]
+        k = max(1, 4 if dims.max() < 200 else 2)
+        return Image.fromarray(img).resize((img.shape[1] * k, img.shape[0] * k), Image.NEAREST)
+    side = view(0, flip_cols=True).rotate(90, expand=True).transpose(Image.FLIP_TOP_BOTTOM)
+    front = view(2, flip_cols=True)
+    top = view(1, flip_rows=False).rotate(90, expand=True)
+    W = max(side.width, top.width) + front.width + 30
+    H = side.height + top.height + 30
+    sheet = Image.new('RGB', (W, H), (20, 20, 22))
+    sheet.paste(side, (10, 10))
+    sheet.paste(top, (10, side.height + 20))
+    sheet.paste(front, (max(side.width, top.width) + 20, 10))
+    p = os.path.join(ROOT, 'source', 'vehicles', name, name + '_preview.png')
+    sheet.save(p)
+    print('  preview ->', p)
+
+
+def credits(name, cfg):
+    p = os.path.join(OUT, 'CREDITS.txt')
+    txt = open(p).read() if os.path.exists(p) else ''
+    tag = '[%s]' % name
+    if tag in txt:
+        return
+    txt += ('\n%s (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)\n    %s\n  Changed: voxelised at 10 cm by '
+            'tools/voxelize_vehicle.py%s, the glass left out.\n') % (
+        tag, cfg['credit'], {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)'}.get(name, ''))
+    open(p, 'w', newline='\n').write(txt)
+
+
+if __name__ == '__main__':
+    names = [a for a in sys.argv[1:] if not a.startswith('--')] or list(VEHICLES)
+    for nm in names:
+        build(nm, info='--info' in sys.argv)

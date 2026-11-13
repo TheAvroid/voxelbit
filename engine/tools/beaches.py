@@ -71,7 +71,8 @@ def main():
         shutil.copyfile(BAKE + '.vbdem', BAKE + '.vbdem.before-beaches')
     dem = np.memmap(BAKE + '.vbdem.before-beaches', np.float32, 'r', 104, (W, W))
     demOut = np.memmap(BAKE + '.vbdem', np.float32, 'r+', 104, (W, W))
-    demOut[:] = dem
+    for j0 in range(0, W, TILE):   # (in strips: the 50 km map's ground is 10 GB)
+        demOut[j0:j0 + TILE] = dem[j0:j0 + TILE]
     beach = np.zeros((W, W), bool)
     lowered = np.zeros((W, W), bool)
     for j0 in range(0, W, TILE):

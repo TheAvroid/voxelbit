@@ -830,6 +830,9 @@ std::string ForestApp::runCommand(std::string line) {
     // ...HIS ANSWER IS HIS OWN, over his head -- nothing in the console's corner (user 2026-10-30: "REMOVE THE BOT TEXT FROM
     // THE BOTTOM LEFT CORNER"); the log keeps it ([cmd-at] prints, botSay prints)
     // ...NOT THE PLAYERS' (user 2026-10-31: "dont include the bot in the player.bat"): /bot is no verb there
+    // THE ZOMBIES (user 2026-11-13: "let me spawn in a zombie with /zombie"): /zombie one more in front of you, /zombie
+    // clear every one gone -- player/app_zombie.cpp. Not the players' build (as /bot).
+    if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);
     if (verb == "bot" && !opt_.playerBuild) {
         botSay(botCommand(arg, rawArg));
         return std::string();
@@ -883,8 +886,12 @@ std::string ForestApp::runCommand(std::string line) {
         if (verb == "plane") {
             if (name.empty() || name == "cessna" || name == "cessna172" || name == "small") name = "cessna172";
             else if (name == "airliner" || name == "jet" || name == "a320" || name == "airbus") name = "a320";
-        } else if (name.empty() || name == "sports" || name == "sportscar" || name == "red") {
-            name = "sports_car";
+        } else if (name.empty() || name == "red") {
+            // THE CAR (user 2026-11-13: "replace the current car in the game with the car.vox on the desktop"): the user's
+            // own model -- source/vehicles/car/car.vox, tools/vox_vehicle.py -> game/assets/vehicles/car.vehicle
+            name = "car";
+        } else if (name == "sports" || name == "sportscar" || name == "porsche" || name == "930") {
+            name = "sports_car";   // (the voxelized 930 Turbo it replaced, still there by name)
         }
         carScript_.clear();
         return spawnVehicle(name);
@@ -1767,6 +1774,24 @@ std::string ForestApp::runCommand(std::string line) {
     // /face <yaw> [pitch] (2026-10-31, a test's hand): look that way -- a shot at a cabin's wall from inside it
     // /aimbot (2026-11-09, a test's hand for fps.bat's fight): look at the bot's chest -- then /shoot puts a round in him
     if (verb == "aimbot") {
+        // (a TEST door, as /aimbot is: "/aimbot zombie" / "/aimbot zombie head" -- the nearest standing zombie's chest or head)
+        if (arg.rfind("zombie", 0) == 0) {
+            int best = -1;
+            float bd = 1e30f;
+            for (int i = 0; i < kZombieMax; ++i)
+                if (zombies_[i].on && zombies_[i].deadUntilMs < 0.0) {
+                    const float dd = lengthSq(zombies_[i].walker.pos - player_.pos);
+                    if (dd < bd) bd = dd, best = i;
+                }
+            if (best < 0) return std::string("aimbot: no zombie");
+            const Zombie &z = zombies_[best];
+            const bool head = arg.find("head") != std::string::npos;
+            const Vec3 d = z.walker.pos + z.facing * 0.15f + Vec3(0.0f, head ? 1.7f : 1.15f, 0.0f) - pos_;
+            const float h = std::sqrt(d.x * d.x + d.z * d.z);
+            yaw_ = std::atan2(d.x, -d.z) * 57.29578f;
+            pitch_ = std::atan2(d.y, std::max(1e-3f, h)) * 57.29578f;
+            return "aimbot: on zombie " + std::to_string(best) + (head ? " (head), " : ", ") + std::to_string(int(h)) + " m";
+        }
         if (!bot_.on) return std::string("aimbot: no bot");
         const Vec3 d = bot_.walker.pos + Vec3(0.0f, 1.25f, 0.0f) - pos_;
         const float h = std::sqrt(d.x * d.x + d.z * d.z);

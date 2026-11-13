@@ -42,6 +42,7 @@
 // guidance is that this is measurable but small, and it is off unless asked
 // for -- V2_DRED=1, or --debug, which nobody has on while playing.
 // ---------------------------------------------------------------------------
+#include <map>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
@@ -285,7 +286,18 @@ inline void reportDeviceRemoved(const char *logPath) {
                         std::snprintf(line, sizeof(line), "    FAULTED ON  %s\n",
                                       detail::opName(n->pCommandHistory[done]));
                         out += line;
-                        const UINT from = done > 4 ? done - 4 : 0;
+                        {   // (...and what the list is made of: how many of each operation, done and still to do)
+                            std::map<std::string, std::pair<int, int>> kinds;
+                            for (UINT i = 0; i < n->BreadcrumbCount; ++i) {
+                                auto &k = kinds[detail::opName(n->pCommandHistory[i])];
+                                (i < done ? k.first : k.second) += 1;
+                            }
+                            for (const auto &kv : kinds) {
+                                std::snprintf(line, sizeof(line), "    made of     %-44s %6d done, %6d to do%c", kv.first.c_str(), kv.second.first, kv.second.second, 10);
+                                out += line;
+                            }
+                        }
+                        const UINT from = done > 12 ? done - 12 : 0;
                         for (UINT i = from; i < done; ++i) {
                             std::snprintf(line, sizeof(line), "    before it   %s\n",
                                           detail::opName(n->pCommandHistory[i]));

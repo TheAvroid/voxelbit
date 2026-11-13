@@ -51,6 +51,21 @@ struct TreeStream {
     // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
     float radius_ = kRadiusM;
+    uint32_t allCrowns_ = 0;   // every crown of the map, when they all fit the band (World::setFarTreeReserve)
+    // THE FAR TREES THINNED (thin_far, 2026-11-13): past thinR_ a tree region draws every step-th record, step = 2^b with
+    // b = round(kThinP * log2(d / thinR_)), d its middle's distance; 0 = off (every region whole, or the disc)
+    float thinR_ = 0.0f;
+    // (2: a pixel's trees about level with distance -- 1.5 drew 3.1 M on dia50 and left the 12 GB card no room, user
+    //  2026-11-13: "why is the game running so poorly now")
+    static constexpr float kThinP = 2.0f;
+    static constexpr int kThinMaxB = 8;
+    int treeStepAt(double d, int cur) const;   // the step for a region d m off that has cur now (0: not drawn)
+    float thinFrom() const { return thinR_; }
+    // THE FOREST'S COVER for the far ground (load): 0..255 a kCoverCellM square, row z, from (coverX0_, coverZ0_) WORLD m
+    static constexpr double kCoverCellM = 32.0;
+    std::vector<uint8_t> coverMap_;
+    int coverW_ = 0, coverH_ = 0;
+    double coverX0_ = 0.0, coverZ0_ = 0.0;
     // 4x the area: 4x the slots (x4 again 2026-10-24: twice the distance). V2_TREE_SLOTS=<n> (2026-10-30, user: "double
     // the tree render distance again ... compare lod trees against no lod trees"): a MEASURING switch -- 8388608 draws
     // every model twice as far again, the no-LOD side of that comparison (the band's arrays are all sized from it)
@@ -255,6 +270,7 @@ struct TreeStream {
 
     bool ok = false;
     float radius() const { return radius_; }
+    float thinRadius() const { return thinR_; }   // where the far trees start being thinned (0: they are not)
     // -- THE TRUNKS ARE SOLID (the Kebler prototype, user 2026-10-10: "your running
     //    into trees by the way") -- every drawn tree's trunk as a v1.6 Solid: a disc
     //    ~1.2% of its height across (8..60 cm), standing to half its height (the
@@ -958,6 +974,7 @@ struct TreeStream {
     float swayClock_ = 0.0f;
     struct Active {
         int start = 0, n = 0;
+        int step = 1;   // the tree layer's far regions: every step-th record drawn (thinR_), slot start + j = record j * step
     };
     // ONE LAYER of the band: its regions, the ones drawn, its own run of slots
     struct Layer {
@@ -1185,6 +1202,14 @@ private:
     void toRecs(int which, const std::vector<float> &rec, double offX, double offZ, uint32_t salt, std::vector<Rec> *out) const;
     int allocBlock(Layer &L, int n);
     void freeBlock(Layer &L, int start, int n);
+    // A FREED TREE BLOCK WAITS (2026-11-13, "they unload and load again"): its slots are emptied at once, but World goes
+    // on drawing a far tree that went until the far structure's next build (World::farGhost_) -- so the block is kept
+    // out of the allocator until a build has passed (World::farBuilds), or ~25 s, or the band runs out (allocBlock)
+    struct Limbo { int start = 0, n = 0; uint32_t builds = 0, tick = 0; };
+    std::vector<Limbo> limbo_;
+    uint32_t farBuildsSeen_ = 0;
+    bool limboOn_ = false;
+    void giveBack(Layer &L, int start, int len);   // a block back in the allocator, merged with its neighbours
     // (trunkOut: the trunks' grid cells handed back, not put in trunkGrid_ -- update's parallel fills merge them in order)
     void fill(ClipGround &ground, int layer, int64_t k, const Active &a, std::vector<std::pair<int64_t, int>> *trunkOut = nullptr);
     bool fillsAlone(int layer, int64_t k) const;   // no worked or saved tree in it: its fill touches only its own slots

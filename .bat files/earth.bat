@@ -27,9 +27,9 @@ set "EXE=%ENGINE%\build\bin\Release\v1.exe"
 set "LOG=%ENGINE%\build\earth.log"
 set "VOXELBIT_DATA=%VBROOT%\."
 set "VOXELBIT_HOME=%VBROOT%\."
-REM (20 x 20 km since 2026-11-12 -- source\places\diablo\chain20.sh, the 10 km's centre reused; dia10 is still on disk:
-REM  put dia10 back here to play the 10 km)
-set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia20.vbdem"
+REM (50 x 50 km since 2026-11-13 -- source\places\diablo\chain50.sh + chain50b.sh, the same centre; dia20 and dia10 are
+REM  still on disk: put dia20 or dia10 back here to play the smaller maps; the 20 km earth.bat is source\places\diablo\earth.bat.dia20)
+set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia50.vbdem"
 REM run.bat's: every tree on the asset editor's deck, the trees' reach (5.5 Mi slots: the models to ~4.7 km, no far-forest
 REM columns) and their LOD, counted online on the website
 set "V2_DECK_ALL=1"
@@ -51,7 +51,7 @@ if exist "%LOG%" copy /y "%LOG%" "%LOGS%\earth-1.log" >nul
 echo earth: %date% %time% -- Diablo Lake, %MAPDEM% > "%LOG%"
 REM (THE MAP NOT BAKED YET: source\places\diablo\chain10.log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (
-  echo earth: Diablo Lake is still baking -- see source\places\diablo\chain20.log >> "%LOG%"
+  echo earth: Diablo Lake is still baking -- see source\places\diablo\chain50.log >> "%LOG%"
   exit /b 1
 )
 if "%VOXELBIT_NOBUILD%"=="1" goto :built

@@ -236,6 +236,27 @@ void Particles::deathBurst(const Vec3 &at, double nowMs) {
     }
 }
 
+void Particles::groundDust(const Vec3 &at, double nowMs, int n, float ringR) {
+    const float a0 = rnd() * 6.2831853f;
+    for (int i = 0; i < n; ++i) {
+        const int slot = freeSmoke();
+        if (slot < 0) break;
+        // (the death poof's golden-angle spiral: no two of them start inside each other)
+        const float a = a0 + float(i) * 2.39996323f;
+        const float r = ringR * (0.55f + 0.45f * rnd());
+        P &q = p_[size_t(slot)];
+        q = P{};
+        q.live = true;
+        q.smoke = true;
+        q.p0 = Vec3(at.x + cosf(a) * r, at.y + 0.05f + 0.06f * float(i % 3), at.z + sinf(a) * r);
+        q.v = Vec3(cosf(a) * kSmokeSpread * 2.2f, kSmokeRise * (0.5f + 0.6f * rnd()), sinf(a) * kSmokeSpread * 2.2f);
+        q.born = nowMs;
+        q.life = 0.8f + rnd() * 0.6f;
+        q.ph = float(i);
+        q.spin = 2.0f + rnd() * 2.5f;
+    }
+}
+
 void Particles::publish(World &world, double nowMs) {
     // -- HOW FAR EVERYTHING TURNED SINCE THE LAST FRAME THAT DREW --------
     //

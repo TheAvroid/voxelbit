@@ -1,0 +1,10 @@
+Zombie sounds -- all CC0 (public domain), from OpenGameArt.org. Cut, made stereo 48 kHz and levelled to -20 LUFS
+(2026-11-13) for the zombie NPC (/zombie, engine/src/player/app_zombie.cpp).
+
+moan_00 .. moan_06   "Zombie moans" by Darsycho -- https://opengameart.org/content/zombie-moans (CC0)
+                     (darsycho__zombie-moans_0.ogg, cut at its silences)
+moan_07 .. moan_10   "zombies sound pack" -- https://opengameart.org/content/zombies-sound-pack (CC0)
+                     (zombies.zip: zombie-16, 17, 18, 21)
+attack_00 .. 04      same pack: zombie-10, 7, 14, 4, 6
+hurt_00 .. 03        same pack: zombie-3, 5, 11, 22
+death_00 .. 01       same pack: zombie-12, 15

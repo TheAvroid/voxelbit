@@ -151,7 +151,7 @@
     double fightHurtMs_ = -1e9;
     Vec3 fightLastSpawn_{0.0f, -1e9f, 0.0f};   // where you came back last
     static float fightDamage(float distM);                  // a round's damage at that range
-    void fightHitYou(float dmg);                             // one of his rounds struck you
+    void fightHitYou(float dmg, const char *why = "the bot shot you");   // one of his rounds struck you (or a zombie's claw)
     void fightHealYou(float dt);                             // your heal, a frame (drainVitals, in a level)
     // a spawn point in the level: open floor at `floorY`, far from `avoid`, not within 6 m of `last`, facing the middle
     bool fightSpawnPick(const Vec3 &avoid, float floorY, const Vec3 &last, Vec3 *out, float *yawDeg);

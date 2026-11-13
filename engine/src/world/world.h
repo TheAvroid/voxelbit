@@ -783,13 +783,22 @@ constexpr int kEditSlots = 96;
 // render them in the distance"): swaying vine models hung on the cliffs near you, the nearest kCliffVineSlots. After the
 // editor's, last of all. See ForestApp::tickCliffVines.
 constexpr int kCliffVineSlots = 2400;   // (400 vines x 6 pieces since 11-12: 3x the reach, swaying in pieces)
+// THE MAP'S BRIDGES (user 2026-11-13: "can you create a bridge here: and connect the road"): their drawn tiles, every
+// one published every frame. After the vines', last of all. See ForestApp::tickBridges (world/app_bridge.cpp).
+constexpr int kBridgeSlots = 512;
+// THE ZOMBIES (user 2026-11-13: "create another npc that uses the same build as the character but ... texture it too look
+// like a zombie ... let me spawn in a zombie with /zombie"): kZombieMax of them at once, each a PlayerBody (kPlayerBodySlots).
+// After the bridges', last of all. See ForestApp::tickZombies (player/app_zombie.cpp).
+constexpr int kZombieMax = 8;
+constexpr int kZombieSlots = kZombieMax * kPlayerBodySlots;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
-                                kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots + kCarSlots + kEditSlots + kCliffVineSlots;
+                                kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots + kCarSlots + kEditSlots + kCliffVineSlots +
+                                kBridgeSlots + kZombieSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -824,6 +833,8 @@ constexpr int kHouseDoorSlot0 = kBarrelSlot0 + kBarrelSlots;
 constexpr int kCarSlot0 = kHouseDoorSlot0 + kHouseDoorSlots;
 constexpr int kEditSlot0 = kCarSlot0 + kCarSlots;
 constexpr int kCliffVineSlot0 = kEditSlot0 + kEditSlots;
+constexpr int kBridgeSlot0 = kCliffVineSlot0 + kCliffVineSlots;
+constexpr int kZombieSlot0 = kBridgeSlot0 + kBridgeSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -3410,6 +3421,26 @@ class World {
     const ref<RtAccelerationStructure> &tlasRef() const {
         if (tlasWanted_) const_cast<World *>(this)->rebuildTlasNow();
         return tlas_;
+    }
+    // ...AND THE FAR TREES' (see the split at treePacked_): never null once anything was built
+    const ref<RtAccelerationStructure> &tlasFarRef() const {
+        if (tlasWanted_) const_cast<World *>(this)->rebuildTlasNow();
+        if (!tlasFar_) const_cast<World *>(this)->buildFarTlas();
+        return tlasFar_;
+    }
+    // the tree layer's slots (TreeStream, every update) and the eye (LOCAL m) the near set is taken round
+    void setFarTreeRange(int lo, int hi);
+    void setTlasEye(float x, float z) { eyeX_ = x, eyeZ_ = z; }
+    // the far structure's builds so far, and whether there is one (TreeStream's limbo_: a freed block waits for a build)
+    uint32_t farBuilds() const { return farBuildCount_; } bool farGhostsWaiting() const { return !farGhosts_.empty(); }   // (a build forced late in a frame -- the near copies full -- passes WITHOUT writing the ghosts: the blocks wait on)
+    bool farSplitOn() const { return farLo_ < farHi_ && !level_ && !stage_; }
+    // how many trees the layer will hold once every region is in (0: not known) -- the far structure's buffers are
+    // made that size once, not grown build by build through a load (each growth a second copy for a while)
+    void setFarTreeReserve(uint32_t n) { farReserve_ = n + n / 10; }
+    // THE HOLE the far trees' structure is not asked in (LOCAL m): x, z its middle, R^2, 1 when there is one
+    void farHole(float out[4]) const {
+        out[0] = anchorX_, out[1] = anchorZ_, out[2] = kNearR * kNearR;
+        out[3] = (farLo_ < farHi_ && !level_ && !stage_ && anchorX_ < 1e29f) ? 1.0f : 0.0f;
     }
     const ref<Buffer> &triPool() const { return pool_.buffer(); }
     const ref<Buffer> &instanceBuffer() const { return instanceInfo_; }
@@ -9430,6 +9461,7 @@ class World {
         double tlasAsmMs = 0.0, tlasUpMs = 0.0, tlasBuildMs = 0.0;
         double tlasBandMs = 0.0, tlasPlanMs = 0.0, tlasCopyMs = 0.0;   // ...of the list
         size_t tlasInstances = 0;   // at the last rebuild
+        uint32_t tlasFarBuilds = 0, tlasFarInstances = 0, tlasFarHeld = 0;   // the far trees' structure: builds, its instances at the last
         double meshMs = 0.0;   // worker time, for context only
         size_t blasCalls = 0, tlasCalls = 0, adopted = 0, meshed = 0;
         // THE WASTE: finished meshes thrown away because the player moved on
@@ -9882,6 +9914,14 @@ class World {
         int model = -1;           // in flyers_
         uint8_t turn = 0;         // quarter turns about y
         float x = 0, y = 0, z = 0;   // the model's corner, LOCAL metres
+        // A FAR TREE STANDING FOR THE ONES LEFT OUT (user 2026-11-13: "your still painting the distance moutains green
+        // instead of filling it with trees"): a thinned region draws every 2^wide-th of its trees (TreeStream::treeStepAt)
+        // -- one in 8 at 9 km, one in 32 at 18 -- and the slope between them was the painted floor. The one drawn is as
+        // WIDE as the crowns it stands for cover together (2^(wide/2), at most 8x) and a little taller: the canopy's
+        // cover is kept, in trees. 0: as it is. x and z are the corner of the model so scaled (TreeStream::fill)
+        uint8_t wide = 0;
+        static float wideXZ(int b) { return b <= 0 ? 1.0f : std::min(8.0f, std::pow(2.0f, 0.5f * float(b))); }
+        static float wideY(int b) { return b <= 0 ? 1.0f : std::min(1.6f, 1.0f + 0.12f * float(b)); }
     };
     // THE SLOTS CHANGED: [first, end) ranges of them (all of them when `all`).
     // Each slot is its own instance at a fixed place in the band, kept between
@@ -10096,10 +10136,88 @@ class World {
     std::vector<PendingFlyer> flyerPending_;
     int finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<uint8_t, MaterialLook>> &&priv, bool keepVoxels,
                     const std::string &what, const std::vector<uint8_t> &ids);
-    uint32_t treePacked_ = 0;                     // descs the runs hold
+    uint32_t treePacked_ = 0;                     // descs the runs hold (the near band's: see the split below)
+    // -- THE TOP LEVEL IN TWO (2026-11-12 night, user: "THE GAME IS running terrible. pursue deep optimizations" -> "go
+    //    ahead and implement bullet points 1 and 2") ------------------------------------------------------------------
+    // The one structure held every tree and was UPDATED every frame for the few things that move: ~2 ms of GPU at a
+    // million instances, 57 ms at 4.6 M -- the cost of a tree was paid every frame for good. Now two:
+    //   * tlas_ (gScene): the moving bands, the ground mesh, the band's near layers (grass, flowers, shrubs, rocks),
+    //     and a COPY of each tree within kNearR + kNearPad of an anchor near the eye, leaning as the wind has it --
+    //     updated every frame as before, a tenth the size;
+    //   * tlasFar_ (gSceneFar): EVERY tree of the tree layer -- slots [farLo_, farHi_) -- standing straight, built
+    //     only when one of them changes (a region in or out, a tree worked). Never because the eye moved: the rays
+    //     themselves leave out a HOLE in it, the upright cylinder of kNearR round the anchor (farHole -> the shaders'
+    //     farSpans), where the copies stand instead. The pad is a crown's reach: a tree just outside the hole whose
+    //     boughs lean into it is in both, the same shape in the same place.
+    //     A TREE THAT CHANGED SINCE THAT BUILD IS DRAWN RIGHT WITHOUT ONE (farStaleMark_): what the structure holds of
+    //     it is passed through by the rays -- its info carries kTreeFarStale, which only gSceneFar's queries read -- and
+    //     the tree as it is now stands as a copy in tlas_, wherever it is (the gap holds kNearCap; a region streaming
+    //     in is more than that, and waits). So nothing forces a build in the frame it happens: one is taken farEvery
+    //     frames apart while trees wait undrawn, kFarLazyFrames apart while all that changed is drawn right. A slot
+    //     written back to what was built (a crown kit opening and closing as the eye passes) is forgotten.
+    // instanceDescBuf_: [prefix][ground, kGroundCap][the near trees' copies, kNearCap][the near band, packed];
+    // farDescBuf_: the tree layer, packed on its own. A tree slot's desc in treeDescs_ is its FAR view -- upright, no
+    // lean (the copy gets the lean, uploadNearCopies). A slot's instance ID (its info) is treeBase_ + slot in both.
+    // V2_TLAS_SPLIT=0: no far range -- everything in tlas_, as before.
+    // (kNearCap: the copies' gap; kForceBuild copies standing for changed far trees, or kStaleNow far instances marked
+    //  stale -- a re-base marks them all -- build the far structure that frame. See the crash, 11-13, split_fix2)
+    static constexpr int kGroundCap = 1024, kNearCap = 131072, kForceBuild = 65536, kStaleNow = 65536, kFarLazyFrames = 3600;
+    static constexpr uint32_t kTreeFarStale = 32u;   // V6Instance::treeFlags: its instance in gSceneFar is not it any more
+    static constexpr float kNearR = 300.0f, kNearPad = 16.0f, kNearHyst = 96.0f, kFarSoftM = 1500.0f;   // (a lean lasts to 170 m from the eye: 170 + 96 + a crown < 300)
+    int farLo_ = 0, farHi_ = 0;
+    uint32_t packedB_ = 0;                        // the far band's descs
+    uint32_t bandDescBase_ = 0, tlasN0_ = 0;      // the near band's first desc; the prefix's length at the last build
+    ref<Buffer> farDescBuf_, tlasFarBuffer_, tlasFarScratch_;
+    ref<RtAccelerationStructure> tlasFar_;
+    std::vector<uint8_t> nearMask_, nearIn_;      // per slot: its mask while it has a copy; listed in nearList_ (to look at)
+    std::vector<uint32_t> nearList_;              // slots whose copy may have changed since the last upload
+    std::vector<int32_t> nearPos_;                // per slot: its copy's place in the gap (-1 none)
+    std::vector<uint32_t> nearSlotAt_, nearFreeIdx_, nearDirty_;   // per place: its slot (~0u free); free places; places to upload
+    std::vector<RtInstanceDesc> nearMirror_;      // the gap as uploaded
+    uint32_t nearHigh_ = 0;                       // places ever used (the free ones below it in nearFreeIdx_)
+    uint64_t nearFillAs_ = 0;                     // the structure the gap's reservations name
+    size_t nearSeenN_ = 0;                        // the band's length at the last upload
+    uint32_t nearUsed_ = 0, farCount_ = 0, farBuiltN_ = 0, farReserve_ = 0;
+    bool nearGapClean_ = false, reanchorPending_ = false;
+    float anchorX_ = 1e30f, anchorZ_ = 1e30f, eyeX_ = 0.0f, eyeZ_ = 0.0f;
+    std::atomic<bool> farNow_{true}, farSoft_{false}, farLazy_{false};   // a build: now; trees wait undrawn; trees changed, drawn right
+    std::atomic<int> forcedN_{0};                             // copies in tlas_ that stand for a changed far tree
+    std::atomic<int> staleN_{0};                              // far instances marked stale since the last far build
+    // GHOSTS (2026-11-13, "they unload and load again"): a far tree that went, out past kFarSoftM, is LEFT AS BUILT -- its
+    // slot's desc, info and live mark untouched, so the far structure goes on drawing it -- until the next far build
+    // writes the slot as it now is (finalizeFarGhosts, first thing in that build's frame). The trees that came in its
+    // place wait for the same build: the swap is one frame. TreeStream holds the freed block back until then (farBuilds)
+    std::vector<uint8_t> farGhost_;                           // per slot: 1 = a ghost
+    std::vector<uint32_t> farGhosts_;                         // ...listed
+    uint32_t farBuildCount_ = 0;
+    bool farDue() const {
+        return !tlasFar_ || farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames);
+    }
+    void finalizeFarGhosts();
+    std::unordered_map<uint32_t, RtInstanceDesc> farStale_;   // slot -> its desc in the far structure as built (changed since, in the hole)
+    std::vector<uint8_t> farStaleMark_;                       // per slot: 0 as built; 1 it came since (nothing built); 2 changed (in farStale_)
+    std::mutex farStaleMx_;                                   // (writeTreeSlots writes on every core)
+    static bool sameFarDesc(const RtInstanceDesc &a, const RtInstanceDesc &b) {
+        if (a.instanceMask == 0 && b.instanceMask == 0) return true;   // (neither is drawn)
+        return a.instanceMask == b.instanceMask && a.accelerationStructure == b.accelerationStructure &&
+               std::memcmp(a.transform, b.transform, sizeof a.transform) == 0;
+    }
+    // (the wait between builds for trees that came: longer the more there are -- a build is ~11 ns an instance)
+    // (MEASURED 2026-11-13, dia50 thinned: every ~85 frames a 1.4 M build was 107 builds a load and 8% hitches -- the far
+    //  trees streaming in now come in batches, 4-10 s apart; nothing near waits on it: a change near you has its copy)
+    // THE WAIT BETWEEN FAR BUILDS WHILE TREES WAIT UNDRAWN -- SECONDS, AND SHORTER THE MORE THERE ARE (user 2026-11-13, a video: a valley bare for seconds after a fast flight, then every tree at once): it was 240..600 FRAMES whatever waited -- 6 s at 40 fps, 13 s at the recorder's 19 -- and at 400 m/s 290-390 thousand trees stood loaded and undrawn. farWaitN_: the trees that came with no copy + the ghosts, since the last build; farFrameMs_: the frame, smoothed (refitTlas)
+    int farEvery() const { const uint32_t w = farWaitN_.load(std::memory_order_relaxed); const float secs = w >= 100000u ? 0.6f : w >= 20000u ? 1.2f : w >= 2000u ? 2.5f : 5.0f; return std::max(8, int(secs * 1000.0f / std::max(farFrameMs_, 4.0f))); }
+    std::atomic<uint32_t> farWaitN_{0};
+    float farFrameMs_ = 22.0f;
+    int farFramesSince_ = 1000;
+    bool isFarSlot(size_t s) const { return s >= size_t(farLo_) && s < size_t(farHi_); }
+    uint64_t fillerAs() const;
+    void tlasRescanNear();
+    void uploadNearCopies(bool whole);
+    void buildFarTlas();
     // the runs from the slots: 0 unchanged, 1 runs added at the end (*fresh: theirs, to go up whole), 2 packed afresh
     int repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh);
-    void uploadTreeDescs(size_t a, size_t b, const std::function<void(uint64_t, const void *, uint64_t)> &put);
+    void uploadTreeDescs(size_t a, size_t b, const std::function<void(bool, uint64_t, const void *, uint64_t)> &put);   // (far, at, src, bytes)
     std::vector<int> treeModels_;                 // the models the band uses
     std::vector<uint64_t> treeAsSeen_;            // their structures' addresses when written (compaction moves them)
     uint32_t tlasCount_ = 0;                      // instances in the last build (the refit's count)
@@ -10107,7 +10225,7 @@ class World {
     void writeTreeSlot(size_t s, bool keepPlace = false);   // keepPlace: an emptied slot stays where it was (a refit)
     // ...ON A WORKER (writeTreeSlots): the live count's change and the slots newly drawn kept by the caller, not in the
     // shared members -- many threads write their own slots at once
-    void writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered);
+    void writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered, std::vector<uint32_t> *nearAdd);
     void writeTreeSlots(const std::vector<uint32_t> &which);   // these slots on every core
     std::vector<float> treeLeanX_, treeLeanZ_;   // see swayTrees: each slot's lean, metres a metre
     std::vector<float> treeOffX_, treeOffZ_;     // ...and its shift, metres (a crown piece)

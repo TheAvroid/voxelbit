@@ -191,6 +191,17 @@ inline constexpr float kSfxLifeHitBase = 0.0891f;
 // 13 ... adjust the audio to match the rest of the game, it may be a little loud"): the same file, at the levelling
 // pass's -34 LUFS like every cue -- 0.0989 of the raw take, which is -13.9 LUFS on its own
 inline constexpr float kSfxPlayerHurtBase = 0.0989f;
+// -- THE ZOMBIES (user 2026-11-13: "also give the zombie zombie sounds") -- sound/zombie/<kind>_NN.wav, every take
+// levelled to -20 LUFS when it was cut, so 10^((-34 + 20)/20) = 0.1995 lands them on the bank's -34; each kind trimmed
+// from there (the groans sit under the fight, the snarl and the cries over it). See ToolSounds::zombieSound.
+inline constexpr float kSfxZombieBase = 0.1995f;
+enum class ZombieSound { Moan, Attack, Hurt, Death };
+inline constexpr int kZombieSoundKinds = 4;
+inline constexpr int kZombieTakesMax = 11;
+inline constexpr const char *kZombieSoundName[kZombieSoundKinds] = {"moan", "attack", "hurt", "death"};
+inline constexpr int kZombieTakes[kZombieSoundKinds] = {11, 5, 4, 2};
+inline constexpr int kZombieVoices[kZombieSoundKinds] = {2, 2, 2, 2};   // (eight zombies groan over each other)
+inline constexpr float kZombieKindTrim[kZombieSoundKinds] = {1.4f, 1.6f, 1.5f, 1.6f};
 
 // Five takes each, and two voices per take. BOTH numbers are that engine's and
 // the second is the one that is easy to think optional: a held swing repeats
@@ -269,6 +280,17 @@ class ToolSounds {
         lifeHit_ = sfx_.load(dir + "/life/hit.wav", kSfxLifeHitBase, 2);
         lifeKill_ = sfx_.load(dir + "/life/kill.wav", kSfxLifeKillBase, 2);
         playerHurt_ = sfx_.load(dir + "/life/kill.wav", kSfxPlayerHurtBase, 2);   // (its own voices: a kill and a bite at once)
+        // THE ZOMBIES' VOICES (user 2026-11-13: "also give the zombie zombie sounds") -- sound/zombie/, CC0 off
+        // OpenGameArt (its CREDITS.txt), every take levelled to -20 LUFS, so kSfxZombieBase puts them at the bank's -34.
+        // Optional: a build without the folder has silent zombies, nothing else changes.
+        for (int k = 0; k < kZombieSoundKinds; ++k)
+            for (int i = 0; i < kZombieTakes[k]; ++i) {
+                char p[512];
+                std::snprintf(p, sizeof(p), "%s/zombie/%s_%02d.wav", dir.c_str(), kZombieSoundName[k], i);
+                zombie_[k][i] = sfx_.load(p, kSfxZombieBase * kZombieKindTrim[k], kZombieVoices[k], /*optional=*/true);
+                if (zombie_[k][i] >= 0) ++loaded;
+            }
+        zombieLoaded_ = true;
         if (block_ >= 0) ++loaded;
         if (stretch_ >= 0) ++loaded;
         if (swish_ >= 0) ++loaded;
@@ -479,6 +501,18 @@ class ToolSounds {
     // turn of the strip and a cylinder is six. See [[v2-rifle-ammo-and-reload]].
     void gunLoaded() { sfx_.play(pickUp_); }
 
+    // A ZOMBIE'S VOICE (player/app_zombie.cpp): a take of that kind, never the one it played last, at `g` (its distance)
+    void zombieSound(ZombieSound kind, float g) {
+        const int k = int(kind);
+        if (k < 0 || k >= kZombieSoundKinds || g <= 0.0f || !zombieLoaded_) return;
+        const int n = kZombieTakes[k];
+        zombieRng_ = zombieRng_ * 1664525u + 1013904223u;
+        int i = int((zombieRng_ >> 8) % uint32_t(n));
+        if (n > 1 && i == zombieLast_[k]) i = (i + 1) % n;
+        zombieLast_[k] = i;
+        if (zombie_[k][i] >= 0) sfx_.play(zombie_[k][i], minf(1.0f, g));
+    }
+
     // -----------------------------------------------------------------------
     // WHERE IT LANDED, and how far off.
     //
@@ -501,6 +535,10 @@ class ToolSounds {
     int leaf_ = -1;   // impact_sounds/leaf/00.mp4 (a plant's blow)
     int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1, menuOpen_ = -1, death_ = -1;
     int lifeHit_ = -1, lifeKill_ = -1, playerHurt_ = -1;
+    int zombie_[kZombieSoundKinds][kZombieTakesMax] = {};   // (filled with -1 or a cue in open)
+    int zombieLast_[kZombieSoundKinds] = {-1, -1, -1, -1};
+    uint32_t zombieRng_ = 0x2B1E5EEDu;
+    bool zombieLoaded_ = false;   // (open got as far as them: zombie_ holds cues, not zeros)
     // Seeded apart, or the two sets would walk the same permutation and a
     // chop-then-mine would repeat the same index in both.
     vb::SfxBag woodBag_{kSfxTakes, 0x51ED270Bu};

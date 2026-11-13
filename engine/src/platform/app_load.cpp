@@ -1553,6 +1553,30 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // flyer model, drawn only once /bot summons him
         botBody_.asBot();
         if (!botBody_.load(world_, asset("game/assets/player"))) std::printf("v2: the bot's body did not load -- /bot is off\n");
+        // ...AND THE ZOMBIES' (player/app_zombie.cpp, user 2026-11-13): the same man again, his colours turned rotten
+        // (PlayerBody::asZombie) -- loaded now with every other flyer model, each zombie wearing a copy
+        zombieBody_.asZombie();
+        {   // HIS EYES GLOW (PlayerBody::kZombieEyeRgb): their colour minted its own id, kept from every other model and made
+            // an emitter -- the sparks' hot orange, twice as bright (user 2026-11-13: "make the zombies eyes glow. they are
+            // not glowing": on the spark's own id they were lit at the spark's level, lost in the day on the white floor).
+            // Sent there while he loads (forceModelColour), then off the list again. No room: the spark's own id.
+            const size_t forcedWas = world_.forcedColour_.size();
+            const std::array<uint8_t, 4> eye = {PlayerBody::kZombieEyeRgb[0], PlayerBody::kZombieEyeRgb[1], PlayerBody::kZombieEyeRgb[2], 255};
+            uint8_t eyeId = world_.palette.forModelColor(eye, /*conifer=*/false, /*exact=*/true);
+            if (eyeId != mat::AIR && tracer_.addEmitter(eyeId, Vec3(PlayerBody::kZombieEyeEmit[0], PlayerBody::kZombieEyeEmit[1],
+                                                                    PlayerBody::kZombieEyeEmit[2]))) {
+                world_.noteHeldMtl(eyeId);
+                world_.palette.setNoShare(eyeId);
+                world_.uploadMaterials();
+                std::printf("  zombie   eyes: their own glow, material %u\n", unsigned(eyeId));
+            } else {
+                eyeId = world_.behaviourMtl(0);
+                std::printf("  zombie   eyes: no %s -- the sparks' own glow\n", eyeId == mat::AIR ? "palette room" : "emitter slot");
+            }
+            if (eyeId != mat::AIR) world_.forceModelColour(eye[0], eye[1], eye[2], eyeId);
+            if (!zombieBody_.load(world_, asset("game/assets/player"))) std::printf("v2: the zombie's body did not load -- /zombie is off\n");
+            world_.forcedColour_.resize(forcedWas);
+        }
         // ...and his words (player/botbrain.h): an open model, loaded the first time you talk to him -- Qwen3 4B (Apache
         // 2.0; user 2026-10-30: "make the model smarter") when it is there, else the first, Qwen2.5 1.5B
         // (not in the players' build, user 2026-10-31: "dont include the bot in the player.bat" -- the body stays
@@ -2905,6 +2929,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadTrophy();       // ...and the discovery's trophy (ui/app_hud.cpp)
         loadCampfires();    // ...and a placed campfire's flame frames (ui/app_room.cpp)
         loadBuildHouse();   // ...and [B]'s cottage, run.bat's only (--build-mode, player/app_actions.cpp)
+        loadBridges();      // ...and the map's road bridges (<map>.vbbridges, world/app_bridge.cpp)
         loadNightEyes();    // ...and the life's glowing eyes after dark (ui/app_room.cpp)
         loadCrops();        // ...and the wheat a seed grows into (ui/app_room.cpp)
         loadEggs();         // ...and the hens' eggs (ui/app_room.cpp)

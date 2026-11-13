@@ -486,8 +486,14 @@ struct ClipGround {
     const RockTiles &rockTiles() const { return rocks_; }
     // the 1 m samples under a WORLD rectangle, pinned (the trees' heights)
     DemTiles::View viewWorld(double x0, double z0, double x1, double z1) { return tiles_.view(0, x0, z0, x1, z1); }
+    // ...at a coarser level d (2^d m samples): a far thinned tree region's (TreeStream::fill -- 1/4^d the samples)
+    DemTiles::View viewWorldAt(int d, double x0, double z0, double x1, double z1) { return tiles_.view(d, x0, z0, x1, z1); }
     // ...its tiles all here (a streamed map: asked for at once if not -- DemTiles::ready)
     bool viewReady(double x0, double z0, double x1, double z1) { return tiles_.ready(0, x0, z0, x1, z1); }
+    bool viewReadyAt(int d, double x0, double z0, double x1, double z1) { return tiles_.ready(d, x0, z0, x1, z1); }
+    // THE MAP'S HEIGHT 0 ABOVE SEA LEVEL (the tiles store heights above it -- DemTiles::datum, 20 m under the lowest
+    // ground): a .vbdem's own metres are sea level's (tools/osm_bridges.py's deck heights) -- subtract this
+    float demDatumAsl() const { return tiles_.datum; }
     // the DEM's own height at a WORLD point (ASL m) -- ForestApp::publishCliffMossLights finds the cliffs with it
     float demHeightM(double wx, double wz) const { return nearHeightM(wx, wz); }
     // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round

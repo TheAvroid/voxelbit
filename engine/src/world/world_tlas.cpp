@@ -9,6 +9,9 @@
 // ---------------------------------------------------------------------------
 #include <thread>
 #include "world/world.h"
+// (V2_FAR_LOG, MEASURING: the ghosts made / written at a build / given a tree before it, and far trees changed where
+//  they stood with no ghost -- since the last far build; printed with it)
+static std::atomic<uint32_t> gGhostMade{0}, gGhostDone{0}, gGhostEarly{0}, gFarChanged{0};
 
 namespace v2 {
 
@@ -478,27 +481,23 @@ void World::rebuildTlasNow() {
     }
 
     const auto tt1 = std::chrono::steady_clock::now();
-    // ...AND THE GROUND BAND after it (world/groundmesh.h), whole every build
-    const uint32_t ng = (!level_ && !stage_) ? uint32_t(groundDescs_.size()) : 0u;
-    // THE BAND PACKED (treeRuns_): the descs hold only its runs; the infos keep every slot's place
-    // (a new packing moves every desc, but no info -- an info sits at its SLOT: only the descs go up
-    // whole; the infos, ~20 MB of them, only where written -- they overflowed the upload ring)
+    // THE GROUND'S MESH (world/groundmesh.h): its tiles' instances in their own gap after the prefix -- see the split
+    const uint32_t ng = (!level_ && !stage_) ? uint32_t(std::min<size_t>(groundDescs_.size(), size_t(kGroundCap))) : 0u;
+    // THE BAND, PACKED -- the near layers into this buffer, the far trees into their own (repackTrees keeps both)
+    // (a far build due this frame: the ghosts are written as their slots now are, first -- before the pack and the uploads)
+    if (nt && !farGhosts_.empty() && farDue()) finalizeFarGhosts();
     std::vector<std::pair<uint32_t, uint32_t>> freshRuns;
     const int repacked = nt ? repackTrees(&freshRuns) : 0;
+    if (nt && reanchorPending_) tlasRescanNear();   // (after the pack: the runs hold every drawn slot)
+    reanchorPending_ = false;
     const bool descsAll = repacked == 2;
     const uint32_t np = nt ? treePacked_ : 0u;
-    const uint32_t n = n0 + np + ng;          // descs: the top level's instances
+    const uint32_t npB = nt ? packedB_ : 0u;
+    bool farBufNew = false;   // (a new far buffer holds nothing: its descs go up whole)
+    const uint32_t descBase = n0 + uint32_t(kGroundCap) + uint32_t(kNearCap);
+    const uint32_t n = descBase + np;         // descs: this structure's instances
     const uint32_t ni = n0 + nt + ng;         // infos: indexed by instance ID
-    // -- THE INSTANCES GO UP THROUGH THE STAGING RING, NOT updateBuffer (2026-10-08,
-    //    "where were we with the fps lows?") -----------------------------------------
-    // Every TLAS spike in the 1% lows runs was this upload: 19-76 ms against an
-    // average of 1.3 (V2_TLAS_PROF, running in the pines under 800-1400 MB of
-    // ballast, old build and new alike). ~70k instances is ~4.5 MB of descs plus
-    // the infos, and Falcor's updateBuffer takes an upload page of that size from
-    // its own heap -- a committed buffer made on the spot when its pages are spent,
-    // which under memory pressure is the stall. upRing_ is mapped once and recycled
-    // by epoch: a memcpy and a copy, nothing allocated. Falls back to updateBuffer
-    // when the ring is full. V2_TLAS_UPLOAD_OLD=1 is the old path, for A/B.
+    bandDescBase_ = descBase, tlasN0_ = n0;
     static const bool upOld = std::getenv("V2_TLAS_UPLOAD_OLD") != nullptr;
     if (!upRing_.buf && !upRingTried_) {
         upRingTried_ = true;
@@ -517,15 +516,19 @@ void World::rebuildTlasNow() {
         const Buffer *was = instanceDescBuf_.get();
         ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                      "v2::instanceDescs");
-        if (instanceDescBuf_.get() != was) treeAll = true;   // a new buffer holds nothing yet
+        if (instanceDescBuf_.get() != was) treeAll = true, nearGapClean_ = false;   // a new buffer holds nothing yet
+        const Buffer *wasF = farDescBuf_.get();
+        ensureBuffer(farDescBuf_, size_t(std::max({npB, farReserve_, 1u << 20})) * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
+                     "v2::farDescs");   // (room for a million from the start: a load is not a string of regrowths)
+        farBufNew = farDescBuf_.get() != wasF;
     }
-    // (on the deck, the flyer band goes up with only the deck's own slots showing -- see withStageMask)
+    // the moving bands' reservations (or, kept, whatever they last held)
     withStageMask([&] { upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n0) * sizeof(RtInstanceDesc)); });
 
     if (!instanceInfo_ || instanceInfo_->getElementCount() < ni) {
-        // HALF AGAIN, so a ring that grows by a chunk does not reallocate
-        // on every rebuild -- a committed-resource create under ~7 GB of
-        // VRAM was a 10-30 ms frame (see ensureBuffer)
+        // +50%: this is re-created whenever the list outgrows it, and a
+        // committed-resource create under ~7 GB of VRAM is the same 10-30 ms
+        // spike the pooled chunk buffers were fixed for.
         instanceInfo_ = device_->createStructuredBuffer(
             sizeof(V6Instance), std::max(ni + ni / 2, 1u), ResourceBindFlags::ShaderResource,
             Falcor::MemoryType::DeviceLocal);
@@ -533,13 +536,14 @@ void World::rebuildTlasNow() {
         treeAll = true;
     }
     if (n0 > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n0) * sizeof(V6Instance));
-    // THE TREE BAND: whole, or only the slot ranges written since the last build
+    // the tree band: every slot when the base moved, the changed runs otherwise
     if (nt) {
+        const auto putDesc = [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
+            upload(inFar ? farDescBuf_.get() : instanceDescBuf_.get(), src, bytes, at);
+        };
         auto band = [&](size_t a, size_t b) {
             if (b <= a) return;
-            uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) {
-                upload(instanceDescBuf_.get(), src, bytes, at);
-            });
+            uploadTreeDescs(a, b, putDesc);
             upload(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
                    uint64_t(n0 + a) * sizeof(V6Instance));
         };
@@ -547,14 +551,11 @@ void World::rebuildTlasNow() {
             band(0, nt);
         } else {
             if (descsAll)
-                uploadTreeDescs(0, nt, [&](uint64_t at, const void *src, uint64_t bytes) {
-                    upload(instanceDescBuf_.get(), src, bytes, at);
-                });
+                uploadTreeDescs(0, nt, putDesc);
+            else if (farBufNew)
+                uploadTreeDescs(size_t(std::max(farLo_, 0)), std::min<size_t>(size_t(std::max(farHi_, 0)), nt), putDesc);
             else   // (runs added at the end: theirs whole, their empty slots too)
-                for (const auto &r : freshRuns)
-                    uploadTreeDescs(r.first, r.second, [&](uint64_t at, const void *src, uint64_t bytes) {
-                        upload(instanceDescBuf_.get(), src, bytes, at);
-                    });
+                for (const auto &r : freshRuns) uploadTreeDescs(r.first, r.second, putDesc);
             std::sort(treeDirty_.begin(), treeDirty_.end());
             size_t a = 0, b = 0;
             for (const auto &r : treeDirty_) {
@@ -569,13 +570,25 @@ void World::rebuildTlasNow() {
         treeDirty_.clear();
         treeUpAll_ = false;
     }
-    if (ng) {
-        for (uint32_t i = 0; i < ng; ++i) groundDescs_[i].instanceID = n0 + nt + i;
-        upload(instanceDescBuf_.get(), groundDescs_.data(), uint64_t(ng) * sizeof(RtInstanceDesc),
-               uint64_t(n0 + np) * sizeof(RtInstanceDesc));
-        upload(instanceInfo_.get(), groundInfos_.data(), uint64_t(ng) * sizeof(V6Instance),
-               uint64_t(n0 + nt) * sizeof(V6Instance));
+    {   // the ground's gap, whole: its tiles, then reservations
+        RtInstanceDesc fill = {};
+        static const float kIg[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        writeTransform(fill, kIg, 0.0f, -10000.0f, 0.0f);
+        fill.instanceMask = 0;
+        fill.accelerationStructure = ng ? groundDescs_[0].accelerationStructure : fillerAs();
+        std::vector<RtInstanceDesc> gd(size_t(kGroundCap), fill);
+        for (uint32_t i = 0; i < ng; ++i) {
+            groundDescs_[i].instanceID = n0 + nt + i;
+            gd[i] = groundDescs_[i];
+        }
+        upload(instanceDescBuf_.get(), gd.data(), uint64_t(kGroundCap) * sizeof(RtInstanceDesc), uint64_t(n0) * sizeof(RtInstanceDesc));
+        if (ng)
+            upload(instanceInfo_.get(), groundInfos_.data(), uint64_t(ng) * sizeof(V6Instance),
+                   uint64_t(n0 + nt) * sizeof(V6Instance));
     }
+    uploadNearCopies(!nearGapClean_);
+    farCount_ = npB;
+    if (treeAll) farNow_ = true;   // (the instance IDs moved, or every slot was written again)
     tlasCount_ = n;
     // V2_TLAS_COUNT: what a rebuild is built over, every 60th (a MEASURING print, 2026-10-11)
     static const bool kCount = std::getenv("V2_TLAS_COUNT") != nullptr;
@@ -659,6 +672,9 @@ void World::rebuildTlasNow() {
     bd.scratchData = tlasScratch_->getGpuAddress();
     ctx_->buildAccelerationStructure(bd, 0, nullptr);
     ctx_->uavBarrier(tlasBuffer_.get());
+    // ...AND THE FAR TREES', when they changed -- see the split (world.h)
+    if (!tlasFar_ || farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames))
+        buildFarTlas();
     {
         const auto tt3 = std::chrono::steady_clock::now();
         prof_.tlasAsmMs += std::chrono::duration<double, std::milli>(tt1 - tt0).count();
@@ -717,8 +733,11 @@ namespace v2 {
 // (v2-hidden-instance-needs-live-blas).
 void World::writeTreeSlot(size_t s, bool keepPlace) {
     if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+    if (nearMask_.size() < treeDescs_.size())
+        nearMask_.resize(treeDescs_.size(), 0u), nearIn_.resize(treeDescs_.size(), 0u), farStaleMark_.resize(treeDescs_.size(), 0u),
+            nearPos_.resize(treeDescs_.size(), -1), farGhost_.resize(treeDescs_.size(), 0u);
     long long d = 0;
-    writeTreeSlotOn(s, keepPlace, &d, &treeUncovered_);
+    writeTreeSlotOn(s, keepPlace, &d, &treeUncovered_, &nearList_);
     treeLiveN_ = size_t((long long)treeLiveN_ + d);
 }
 
@@ -728,24 +747,29 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
 void World::writeTreeSlots(const std::vector<uint32_t> &which) {
     if (which.empty()) return;
     if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+    if (nearMask_.size() < treeDescs_.size())
+        nearMask_.resize(treeDescs_.size(), 0u), nearIn_.resize(treeDescs_.size(), 0u), farStaleMark_.resize(treeDescs_.size(), 0u),
+            nearPos_.resize(treeDescs_.size(), -1), farGhost_.resize(treeDescs_.size(), 0u);
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
     const size_t per = (which.size() + nt - 1) / nt;
     std::vector<long long> delta(nt, 0);
-    std::vector<std::vector<uint32_t>> unc(nt);
+    std::vector<std::vector<uint32_t>> unc(nt), nearAdd(nt);
     std::vector<std::thread> ts;
     for (unsigned t = 0; t < nt; ++t)
         ts.emplace_back([&, t] {
             const size_t a = size_t(t) * per, b = std::min(which.size(), a + per);
-            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &delta[t], &unc[t]);
+            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &delta[t], &unc[t], &nearAdd[t]);
         });
     for (auto &t : ts) t.join();
     for (unsigned t = 0; t < nt; ++t) {
         treeLiveN_ = size_t((long long)treeLiveN_ + delta[t]);
         treeUncovered_.insert(treeUncovered_.end(), unc[t].begin(), unc[t].end());
+        nearList_.insert(nearList_.end(), nearAdd[t].begin(), nearAdd[t].end());
     }
 }
 
-void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered) {
+void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered,
+                            std::vector<uint32_t> *nearAdd) {
     static const float kTurn[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1},
                                       {0, 0, 1, 0, 1, 0, -1, 0, 0},
                                       {-1, 0, 0, 0, 1, 0, 0, 0, -1},
@@ -761,8 +785,16 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         // which stays where it stands
         float R[9];
         std::memcpy(R, kTurn[ts.turn & 3], sizeof R);
-        if (s < treeLeanX_.size()) R[1] += treeLeanX_[s], R[7] += treeLeanZ_[s];
-        const float ox = s < treeOffX_.size() ? treeOffX_[s] : 0.0f, oz = s < treeOffZ_.size() ? treeOffZ_[s] : 0.0f;
+        if (ts.wide) {   // (a far thinned tree, as wide as the ones it stands for -- TreeSlot::wide)
+            const float sw = TreeSlot::wideXZ(ts.wide), sh = TreeSlot::wideY(ts.wide);
+            R[0] *= sw, R[3] *= sw, R[6] *= sw, R[2] *= sw, R[5] *= sw, R[8] *= sw;
+            R[1] *= sh, R[4] *= sh, R[7] *= sh;
+        }
+        // (...but a slot of the TREE LAYER is written upright: this is its far view, built once -- the lean goes on
+        //  its near copy every frame, uploadNearCopies)
+        const bool farS = isFarSlot(s);
+        if (!farS && s < treeLeanX_.size()) R[1] += treeLeanX_[s], R[7] += treeLeanZ_[s];
+        const float ox = (!farS && s < treeOffX_.size()) ? treeOffX_[s] : 0.0f, oz = (!farS && s < treeOffZ_.size()) ? treeOffZ_[s] : 0.0f;
         writeTransform(d, R, ts.x + ox, ts.y, ts.z + oz);
         d.instanceMask = kMaskWorld;
         d.accelerationStructure = hm->blas.as->getGpuAddress();
@@ -794,9 +826,100 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         d.accelerationStructure = treeDescs_[s].accelerationStructure;
     }
     d.instanceID = uint32_t(std::max(treeBase_, 0)) + uint32_t(s);
+    const uint8_t live = d.instanceMask != 0 ? 1u : 0u;
+    // A TREE-LAYER SLOT is in the far structure whenever it is drawn, and has a COPY in the near one while it stands
+    // within kNearR + kNearPad of the anchor -- see the split (world.h). And a slot that is NOT what the far structure
+    // was built with any more (farStaleMark_: 1 it came since, 2 it changed or went -- what was built kept in farStale_)
+    // is drawn right all the same: the rays pass through the old instance (kTreeFarStale in its info) and the tree as
+    // it is now gets a copy too, wherever it stands -- so the build can wait. Written back to what was built, it is
+    // forgotten.
+    if (isFarSlot(s) && s < nearMask_.size()) {
+        const float ex = ts.x - anchorX_, ez = ts.z - anchorZ_;
+        const float rN = kNearR + kNearPad;
+        const bool isNear = live && ex * ex + ez * ez < rN * rN;
+        const RtInstanceDesc &o = treeDescs_[s];
+        uint8_t &mk = farStaleMark_[s];
+        // A GHOST (world.h at farGhost_): a far tree that went, out past kFarSoftM, is left exactly as built -- still
+        // drawn -- until the next far build writes this slot (finalizeFarGhosts). Given a tree again before that, the
+        // slot is written as any other (its old instance passed through, below)
+        if (s < farGhost_.size()) {
+            if (farGhost_[s]) {
+                if (!live) return;
+                farGhost_[s] = 0;
+                gGhostEarly.fetch_add(1u, std::memory_order_relaxed);
+            } else if (mk == 0 && !live && o.instanceMask != 0 && !farNow_) {
+                const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
+                if (wx * wx + wz * wz >= kFarSoftM * kFarSoftM) {
+                    std::lock_guard<std::mutex> lk(farStaleMx_);
+                    farGhosts_.push_back(uint32_t(s));
+                    farGhost_[s] = 1;
+                    gGhostMade.fetch_add(1u, std::memory_order_relaxed); farWaitN_.fetch_add(1u, std::memory_order_relaxed);
+                    farSoft_ = true;
+                    return;
+                }
+            }
+        }
+        if (mk == 0) {
+            // (a build already due this frame takes it as it is -- nothing to mark. A MASS change -- a re-base moves every
+            //  tree -- builds at once: millions of stale instances would each cost a ray a retrace, the 11-13 crash)
+            if (!sameFarDesc(o, d) && !farNow_) {
+                if (o.instanceMask != 0) {
+                    std::lock_guard<std::mutex> lk(farStaleMx_);
+                    farStale_.emplace(uint32_t(s), o);
+                    mk = 2;
+                    {
+                        const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
+                        if (wx * wx + wz * wz >= kFarSoftM * kFarSoftM) gFarChanged.fetch_add(1u, std::memory_order_relaxed);
+                    }
+                    if (staleN_.fetch_add(1) + 1 >= kStaleNow) farNow_ = true;
+                } else {
+                    mk = 1;
+                }
+            }
+        } else if (mk == 1) {
+            if (!live) mk = 0;
+        } else {
+            std::lock_guard<std::mutex> lk(farStaleMx_);
+            const auto it = farStale_.find(uint32_t(s));
+            if (it == farStale_.end() || sameFarDesc(it->second, d)) {
+                if (it != farStale_.end()) farStale_.erase(it);
+                mk = 0;
+            }
+        }
+        bool forced = false;
+        if (mk != 0) {
+            if (live && !isNear) {
+                // (a copy draws it as it is now; past kForceBuild new ones the far structure is built) -- ...BUT A TREE THAT
+                // CAME (mk 1) OUT PAST kFarSoftM waits for the next far build instead, undrawn a moment: a region streaming
+                // in kilometres off is not missed, and its copies were tens of thousands rebuilt in the near structure
+                // every frame of a load (2.5 ms -- user 2026-11-13: "why is the game running so poorly now")
+                if (mk == 2 || nearPos_[s] >= 0 || ex * ex + ez * ez < kFarSoftM * kFarSoftM) {
+                    forced = true;
+                    if (nearPos_[s] < 0 && forcedN_.fetch_add(1) + 1 >= kForceBuild) farNow_ = true;
+                } else {
+                    farSoft_ = true;
+                    farWaitN_.fetch_add(1u, std::memory_order_relaxed);
+                }
+            }
+            // (a build is owed only for a change the hole does not cover: one inside it -- a crown kit open as the eye
+            //  passes, a tree being felled -- is not seen in the far structure at all, and tlasRescanNear asks for the
+            //  build when the hole has moved off it)
+            bool inHole = isNear;
+            if (!live && o.instanceMask != 0) {
+                const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
+                inHole = wx * wx + wz * wz < rN * rN;
+            } else if (!live) {
+                inHole = true;   // (gone before this write: asked for then)
+            }
+            if (!inHole) farLazy_ = true;
+            if (mk == 2) info.treeFlags |= kTreeFarStale;
+        }
+        nearMask_[s] = (isNear || forced) ? uint8_t(d.instanceMask) : uint8_t(0);
+        // (looked at again at the upload: a copy to place or move, or one to let go)
+        if ((nearMask_[s] != 0 || nearPos_[s] >= 0) && !nearIn_[s]) nearIn_[s] = 1, nearAdd->push_back(uint32_t(s));
+    }
     treeDescs_[s] = d;
     treeInfos_[s] = info;
-    const uint8_t live = d.instanceMask != 0 ? 1u : 0u;
     if (live != treeLive_[s]) {
         *liveDelta += live ? 1 : -1;
         if (live && (s >= treePos_.size() || treePos_[s] < 0)) uncovered->push_back(uint32_t(s));
@@ -827,7 +950,7 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
             const uint32_t a = u[i];
             if (a >= n || !treeLive_[a] || treePos_[a] >= 0) { ++i; continue; }
             uint32_t last = a;
-            for (++i; i < u.size() && u[i] - last <= kGap; ++i) {
+            for (++i; i < u.size() && u[i] - last <= kGap && isFarSlot(u[i]) == isFarSlot(a); ++i) {   // (never across the tree layer's edge)
                 bool clear = true;   // (no slot of a run between)
                 for (uint32_t q = last + 1; q <= u[i] && clear; ++q) clear = treePos_[q] < 0;
                 if (!clear) break;
@@ -837,11 +960,12 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
             addN += last + 1 - a;
         }
         u.clear();
-        const size_t packed = size_t(treePacked_) + addN;
+        const size_t packed = size_t(treePacked_) + size_t(packedB_) + addN;
         if (packed <= treeLiveN_ + treeLiveN_ / 4 + 4096) {   // (holes under a quarter: kept)
             if (add.empty()) return 0;
             for (const auto &r : add) {
-                for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(treePacked_++);
+                uint32_t &pk = isFarSlot(r.first) ? packedB_ : treePacked_;   // (each band packs on its own)
+                for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(pk++);
                 treeRuns_.insert(std::upper_bound(treeRuns_.begin(), treeRuns_.end(), r), r);
                 if (fresh) fresh->push_back(r);
             }
@@ -852,7 +976,9 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
     // -- PACKED AFRESH, in slot order
     std::vector<std::pair<uint32_t, uint32_t>> runs;
     if (!kPack) {
-        if (n) runs.push_back({0u, uint32_t(n)});
+        const uint32_t cut[4] = {0u, uint32_t(std::min<size_t>(size_t(std::max(farLo_, 0)), n)), uint32_t(std::min<size_t>(size_t(std::max(farHi_, 0)), n)), uint32_t(n)};
+        for (int c = 0; c < 3; ++c)
+            if (cut[c + 1] > cut[c]) runs.push_back({cut[c], cut[c + 1]});
     } else {
         size_t t = 0;
         while (t < n) {
@@ -860,7 +986,7 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
             if (t >= n) break;
             const size_t a = t;
             size_t last = t;
-            for (++t; t < n && t - last <= kGap; ++t)
+            for (++t; t < n && t - last <= kGap && isFarSlot(t) == isFarSlot(a); ++t)
                 if (treeLive_[t]) last = t;
             runs.push_back({uint32_t(a), uint32_t(last + 1)});
             t = last + 1;
@@ -870,33 +996,37 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
     for (size_t t = 0; t < n; ++t) liveN += treeLive_[t];
     treeLiveN_ = liveN;
     if (runs == treeRuns_ && treePos_.size() == n) {
-        bool inOrder = true;   // (the same runs, already at their slot-order places)
-        uint32_t p = 0;
+        bool inOrder = true;   // (the same runs, already at their slot-order places -- each band's own count)
+        uint32_t p[2] = {0u, 0u};
         for (const auto &r : treeRuns_) {
-            if (r.second > r.first && treePos_[r.first] != int32_t(p)) { inOrder = false; break; }
-            p += r.second - r.first;
+            uint32_t &pp = p[isFarSlot(r.first) ? 1 : 0];
+            if (r.second > r.first && treePos_[r.first] != int32_t(pp)) { inOrder = false; break; }
+            pp += r.second - r.first;
         }
         if (inOrder) return 0;
     }
     treeRuns_.swap(runs);
     treePos_.assign(n, -1);
-    uint32_t p = 0;
-    for (const auto &r : treeRuns_)
-        for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(p++);
-    treePacked_ = p;
+    uint32_t p[2] = {0u, 0u};
+    for (const auto &r : treeRuns_) {
+        uint32_t &pp = p[isFarSlot(r.first) ? 1 : 0];
+        for (uint32_t q = r.first; q < r.second; ++q) treePos_[q] = int32_t(pp++);
+    }
+    treePacked_ = p[0], packedB_ = p[1];
     return 2;
 }
 
 // the descs of slots [a, b) that are in the top level, each run's piece at its packed place
 // (put: byte offset in the desc buffer, source, bytes)
-void World::uploadTreeDescs(size_t a, size_t b, const std::function<void(uint64_t, const void *, uint64_t)> &put) {
+void World::uploadTreeDescs(size_t a, size_t b, const std::function<void(bool, uint64_t, const void *, uint64_t)> &put) {
     if (b <= a || treeBase_ < 0 || treeRuns_.empty()) return;
     auto it = std::upper_bound(treeRuns_.begin(), treeRuns_.end(), std::make_pair(uint32_t(a), UINT32_MAX));
     if (it != treeRuns_.begin()) --it;
     for (; it != treeRuns_.end() && it->first < b; ++it) {
         const size_t pa = std::max<size_t>(a, it->first), pb = std::min<size_t>(b, it->second);
         if (pb <= pa) continue;
-        put(uint64_t(size_t(treeBase_) + size_t(treePos_[pa])) * sizeof(RtInstanceDesc), &treeDescs_[pa],
+        const bool inFar = isFarSlot(pa);   // (a run is one band's: the far trees' buffer from 0, the near band after its gaps)
+        put(inFar, uint64_t((inFar ? size_t(0) : size_t(bandDescBase_)) + size_t(treePos_[pa])) * sizeof(RtInstanceDesc), &treeDescs_[pa],
             uint64_t(pb - pa) * sizeof(RtInstanceDesc));
     }
 }
@@ -951,7 +1081,10 @@ void World::swayTrees(const std::vector<int> &slots, const std::vector<float> &l
                 ctx_->updateBuffer(dst, src, at, bytes);
             }
         };
-        uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) { up(instanceDescBuf_.get(), src, bytes, at); });
+        // (a swaying tree is a NEAR one: its desc goes up as its copy, uploadNearCopies -- its far view is masked off)
+        uploadTreeDescs(a, b, [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
+            if (!inFar) up(instanceDescBuf_.get(), src, bytes, at);
+        });
         up(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
            uint64_t(size_t(treeBase_) + a) * sizeof(V6Instance));
     };
@@ -964,6 +1097,351 @@ void World::swayTrees(const std::vector<int> &slots, const std::vector<float> &l
         a = t, b = t + 1;
     }
     put(a, b);
+}
+
+// -- THE TOP LEVEL IN TWO: the far trees' side (see the split at treePacked_, world.h) ---------------------------------
+void World::setFarTreeRange(int lo, int hi) {
+    static const bool kSplit = !(std::getenv("V2_TLAS_SPLIT") && std::atoi(std::getenv("V2_TLAS_SPLIT")) == 0);
+    if (!kSplit) lo = hi = 0;
+    if (lo == farLo_ && hi == farHi_) return;
+    farLo_ = lo, farHi_ = hi;
+    // (every slot is placed again: the bands' packing, the near set, both structures)
+    treeRuns_.clear();
+    treePos_.clear();
+    treePacked_ = packedB_ = 0;
+    std::fill(nearMask_.begin(), nearMask_.end(), uint8_t(0));
+    std::fill(nearIn_.begin(), nearIn_.end(), uint8_t(0));
+    nearList_.clear();
+    std::fill(nearPos_.begin(), nearPos_.end(), int32_t(-1));
+    nearMirror_.clear();   // (made again, every place free, at the next upload)
+    std::fill(farGhost_.begin(), farGhost_.end(), uint8_t(0));
+    farGhosts_.clear();
+    {
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        std::fill(farStaleMark_.begin(), farStaleMark_.end(), uint8_t(0));
+        farStale_.clear();
+    }
+    treeBase_ = -1;   // (rebuildTlasNow writes every slot again at this)
+    farNow_ = true;
+    if (!treeDescs_.empty()) rebuildTlas("the far trees' range");
+}
+
+// a structure for a masked-off reservation (any one that is never released)
+uint64_t World::fillerAs() const {
+    for (int m : treeModels_)
+        if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as) return flyers_[size_t(m)].blas.as->getGpuAddress();
+    if (!flyers_.empty() && flyers_[0].blas.valid()) return flyers_[0].blas.as->getGpuAddress();
+    if (!held_.empty() && held_[0].blas.valid()) return held_[0].blas.as->getGpuAddress();
+    if (!groundDescs_.empty()) return groundDescs_[0].accelerationStructure;
+    return 0;
+}
+
+// THE GHOSTS WRITTEN AS THEIR SLOTS NOW ARE (world.h at farGhost_) -- called in the frame of a far build, before the pack
+// and the uploads; the build is then owed this frame (farNow_), so nothing here is marked stale
+void World::finalizeFarGhosts() {
+    std::vector<uint32_t> g;
+    {
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        g.swap(farGhosts_);
+    }
+    if (g.empty()) return;
+    farNow_ = true;
+    for (uint32_t s : g) {
+        if (s >= treeDescs_.size() || s >= farGhost_.size() || !farGhost_[s]) continue;
+        farGhost_[s] = 0;
+        gGhostDone.fetch_add(1u, std::memory_order_relaxed);
+        writeTreeSlot(s);
+        treeDirty_.push_back({int(s), int(s) + 1});
+    }
+}
+
+// THE NEAR SET TAKEN AGAIN round the anchor (it moved kNearHyst): every drawn tree-layer slot has a copy or not by its
+// place now. The far structure is not touched -- it holds every tree either way (and one that changed since its build
+// keeps its copy wherever the hole goes: farStaleMark_). Called from rebuildTlasNow after the pack.
+void World::tlasRescanNear() {
+    if (farLo_ >= farHi_ || treeDescs_.empty()) return;
+    const size_t n = treeDescs_.size();
+    if (nearMask_.size() < n)
+        nearMask_.resize(n, 0u), nearIn_.resize(n, 0u), farStaleMark_.resize(n, 0u), nearPos_.resize(n, -1), farGhost_.resize(n, 0u);
+    // (every drawn slot of the layer is looked at -- millions: each core its share of the runs, the few that changed
+    //  sides listed and then written here)
+    auto r0 = std::lower_bound(treeRuns_.begin(), treeRuns_.end(), std::make_pair(uint32_t(farLo_), 0u));
+    auto r1 = r0;
+    while (r1 != treeRuns_.end() && r1->first < uint32_t(farHi_)) ++r1;
+    const size_t nr = size_t(r1 - r0);
+    const float rN = kNearR + kNearPad;
+    if (nr > 0) {
+        const unsigned nth = unsigned(std::max<size_t>(1, std::min<size_t>(std::min(16u, std::thread::hardware_concurrency()), nr / 64 + 1)));
+        std::vector<std::vector<uint32_t>> flip(nth);
+        auto scan = [&](unsigned t) {
+            const size_t a = nr * t / nth, b = nr * (t + 1) / nth;
+            for (size_t i = a; i < b; ++i) {
+                const auto &run = *(r0 + ptrdiff_t(i));
+                for (size_t s = run.first; s < run.second && s < n; ++s) {
+                    bool isNear = false;
+                    if (s < treeLive_.size() && treeLive_[s]) {
+                        const float ex = treeSlots_[s].x - anchorX_, ez = treeSlots_[s].z - anchorZ_;
+                        // (...or it changed since the far structure's build and its copy stands for it -- writeTreeSlotOn)
+                        const bool inR = ex * ex + ez * ez < rN * rN;
+                        isNear = inR || (farStaleMark_[s] != 0 && nearMask_[s] != 0);
+                        if (!inR && farStaleMark_[s] != 0) farLazy_ = true;   // (the hole has moved off a changed tree: a build is owed)
+                    }
+                    if (isNear != (nearMask_[s] != 0)) flip[t].push_back(uint32_t(s));
+                }
+            }
+        };
+        if (nth == 1) scan(0);
+        else {
+            std::vector<std::thread> ts;
+            for (unsigned t = 0; t < nth; ++t) ts.emplace_back(scan, t);
+            for (auto &t : ts) t.join();
+        }
+        for (unsigned t = 0; t < nth; ++t)
+            for (uint32_t s : flip[t]) {
+                if (nearMask_[s] == 0) nearMask_[s] = uint8_t(treeDescs_[s].instanceMask);
+                else nearMask_[s] = 0;
+                if (!nearIn_[s]) nearIn_[s] = 1, nearList_.push_back(s);
+            }
+    }
+    {   // ...and off a tree that went (no slot of the runs' any more: its old instance where it was built)
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        for (const auto &kv : farStale_) {
+            if (kv.second.instanceMask == 0) continue;
+            const float wx = kv.second.transform[0][3] - anchorX_, wz = kv.second.transform[2][3] - anchorZ_;
+            if (!(wx * wx + wz * wz < rN * rN)) { farLazy_ = true; break; }
+        }
+    }
+}
+
+// THE NEAR TREES' COPIES into their gap, EACH AT ITS OWN PLACE (nearPos_): the slots looked at since the last call
+// (nearList_ -- written, swayed, near or not by the rescan, let go by a far build) are placed, moved or let go, and only
+// the places that changed go up (the sway: a few thousand a frame; the whole gap only when `whole` -- a new buffer).
+// A copy is the slot's desc with the wind's lean on it (its far view is upright).
+void World::uploadNearCopies(bool whole) {
+    if (!instanceDescBuf_ || !ctx_) return;
+    if (uint64_t(tlasN0_ + uint32_t(kGroundCap) + uint32_t(kNearCap)) * sizeof(RtInstanceDesc) > instanceDescBuf_->getSize()) return;
+    RtInstanceDesc fill = {};
+    {
+        static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        writeTransform(fill, kI, 0.0f, -10000.0f, 0.0f);
+        fill.instanceMask = 0;
+        fill.accelerationStructure = fillerAs();
+    }
+    if (nearMirror_.size() != size_t(kNearCap)) {   // (made: every place free)
+        nearMirror_.assign(size_t(kNearCap), fill);
+        nearSlotAt_.assign(size_t(kNearCap), ~0u);
+        nearFreeIdx_.clear();
+        nearHigh_ = 0;
+        nearFillAs_ = fill.accelerationStructure;
+        std::fill(nearPos_.begin(), nearPos_.end(), int32_t(-1));
+        whole = true;
+    }
+    if (fill.accelerationStructure != nearFillAs_) {   // (the reservations' structure went: they name another)
+        nearFillAs_ = fill.accelerationStructure;
+        for (size_t i = 0; i < nearMirror_.size(); ++i)
+            if (nearSlotAt_[i] == ~0u) nearMirror_[i] = fill;
+        whole = true;
+    }
+    auto letGo = [&](uint32_t p) {
+        const uint32_t s = nearSlotAt_[p];
+        if (s < nearPos_.size()) nearPos_[s] = -1;
+        nearSlotAt_[p] = ~0u;
+        nearMirror_[p] = fill;
+        nearFreeIdx_.push_back(p);
+        nearDirty_.push_back(p);
+    };
+    if (treeDescs_.size() < nearSeenN_)   // (the band got shorter: copies of slots past its end go)
+        for (uint32_t p = 0; p < nearHigh_; ++p)
+            if (nearSlotAt_[p] != ~0u && nearSlotAt_[p] >= treeDescs_.size()) letGo(p);
+    nearSeenN_ = treeDescs_.size();
+    uint32_t full = 0;
+    for (uint32_t s : nearList_) {
+        if (s < nearIn_.size()) nearIn_[s] = 0;
+        if (s >= treeDescs_.size() || s >= nearPos_.size()) continue;
+        const bool want = s < nearMask_.size() && nearMask_[s] != 0 && s < treeLive_.size() && treeLive_[s];
+        int32_t &p = nearPos_[s];
+        if (want) {
+            if (p < 0) {
+                if (!nearFreeIdx_.empty()) p = int32_t(nearFreeIdx_.back()), nearFreeIdx_.pop_back();
+                else if (nearHigh_ < uint32_t(kNearCap)) p = int32_t(nearHigh_++);
+                else { ++full; continue; }
+                nearSlotAt_[size_t(p)] = s;
+            }
+            RtInstanceDesc d = treeDescs_[s];   // (upright there: the wind's lean is this copy's -- see writeTreeSlotOn)
+            if (s < treeLeanX_.size()) d.transform[0][1] += treeLeanX_[s], d.transform[2][1] += treeLeanZ_[s];
+            if (s < treeOffX_.size()) d.transform[0][3] += treeOffX_[s], d.transform[2][3] += treeOffZ_[s];
+            d.instanceMask = nearMask_[s];
+            nearMirror_[size_t(p)] = d;
+            nearDirty_.push_back(uint32_t(p));
+        } else if (p >= 0) {
+            letGo(uint32_t(p));
+        }
+    }
+    nearList_.clear();
+    if (full) {   // (the gap is full: the far structure is built -- it holds them all -- and its build lets the copies go)
+        farNow_ = true;
+        static int told = 0;
+        if (told < 4) ++told, std::printf("v2: near copies full (%d) -- %u wait for the far build\n", kNearCap, full);
+    }
+    auto put = [&](uint32_t a, uint32_t b) {
+        const uint64_t bytes = uint64_t(b - a) * sizeof(RtInstanceDesc);
+        const uint64_t at = uint64_t(tlasN0_ + uint32_t(kGroundCap) + a) * sizeof(RtInstanceDesc);
+        uint64_t off = 0;
+        if (upRing_.buf && upRing_.alloc(bytes, epoch_, &off)) {
+            copyWide(upRing_.ptr + off, &nearMirror_[a], size_t(bytes));
+            ctx_->copyBufferRegion(instanceDescBuf_.get(), at, upRing_.buf.get(), off, bytes);
+        } else {
+            ctx_->updateBuffer(instanceDescBuf_.get(), &nearMirror_[a], at, bytes);
+        }
+    };
+    if (whole) {
+        put(0u, uint32_t(kNearCap));
+    } else if (!nearDirty_.empty()) {
+        std::sort(nearDirty_.begin(), nearDirty_.end());
+        uint32_t a = nearDirty_[0], b = a + 1;
+        for (size_t i = 1; i < nearDirty_.size(); ++i) {
+            const uint32_t q = nearDirty_[i];
+            if (q < b) continue;
+            if (q <= b + 32) { b = q + 1; continue; }   // (close enough: one copy)
+            put(a, b);
+            a = q, b = q + 1;
+        }
+        put(a, b);
+    }
+    nearDirty_.clear();
+    nearUsed_ = nearHigh_ - uint32_t(nearFreeIdx_.size());
+    nearGapClean_ = true;
+}
+
+// THE FAR TREES' STRUCTURE, built whole from their packed descs (farDescBuf_, farCount_ of them; none: one reservation).
+// Not updatable -- it is only ever built -- so it is the smaller, faster-traced kind.
+void World::buildFarTlas() {
+    if (!ctx_ || !device_) return;
+    const uint32_t cnt = (!level_ && !stage_) ? farCount_ : 0u;
+    // V2_FAR_LOG=1 (a MEASURING switch): each build of the far trees' structure, and what asked
+    static const bool kFarLog = std::getenv("V2_FAR_LOG") != nullptr;
+    if (kFarLog) {
+        std::printf("far tlas: build at frame %llu -- %u instances, %s%s, %zu changed in the hole, %d frames since the last\n",
+                    (unsigned long long)frameNo_, cnt, farNow_ ? "NOW" : "", farSoft_ ? " soft" : "", farStale_.size(),
+                    farFramesSince_);
+        std::printf("far ghosts: %u made, %u written at this build, %u given a tree early, %u far changed in place, %zu waiting\n",
+                    gGhostMade.exchange(0u), gGhostDone.exchange(0u), gGhostEarly.exchange(0u), gFarChanged.exchange(0u),
+                    farGhosts_.size());
+        {   // (...and the trees that CAME since the last build and waited for this one undrawn: no copy)
+            size_t waited = 0;
+            for (size_t q = 0; q < farStaleMark_.size() && q < nearPos_.size(); ++q) waited += (farStaleMark_[q] == 1 && nearPos_[q] < 0) ? 1 : 0;
+            std::printf("far waited: %zu trees came and waited undrawn, %u copies held\n", waited, unsigned(nearUsed_));
+        }
+        std::fflush(stdout);
+    }
+    if (!farDescBuf_) ensureBuffer(farDescBuf_, sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource, "v2::farDescs");
+    if (cnt == 0) {   // (an empty one: a single reservation nothing can hit)
+        RtInstanceDesc fill = {};
+        static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        writeTransform(fill, kI, 0.0f, -10000.0f, 0.0f);
+        fill.instanceMask = 0;
+        fill.accelerationStructure = fillerAs();
+        ctx_->updateBuffer(farDescBuf_.get(), &fill, 0, sizeof fill);
+    }
+    RtAccelerationStructureBuildInputs inputs = {};
+    inputs.kind = RtAccelerationStructureKind::TopLevel;
+    inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
+    inputs.descCount = std::max(cnt, 1u);
+    inputs.instanceDescs = farDescBuf_->getGpuAddress();
+    ctx_->resourceBarrier(farDescBuf_.get(), Falcor::Resource::State::NonPixelShader);
+    // (the sizes for as many as the layer will hold when that is known -- farReserve_: made once, not at every build of a load)
+    RtAccelerationStructureBuildInputs sized = inputs;
+    sized.descCount = std::max(inputs.descCount, farReserve_);
+    const auto pre = RtAccelerationStructure::getPrebuildInfo(device_.get(), sized);
+    if (!tlasFarScratch_ || tlasFarScratch_->getSize() < pre.scratchDataSize) {
+        tlasFarScratch_ = device_->createBuffer(pre.scratchDataSize, ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal);
+        tlasFarScratch_->setName("v2::tlasFarScratch");
+    }
+    if (!tlasFarBuffer_ || tlasFarBuffer_->getSize() < pre.resultDataMaxSize) {
+        tlasFarBuffer_ = device_->createBuffer(pre.resultDataMaxSize + (farReserve_ >= inputs.descCount ? 0 : pre.resultDataMaxSize / 4),
+                                               ResourceBindFlags::AccelerationStructure, Falcor::MemoryType::DeviceLocal);
+        tlasFarBuffer_->setName("v2::tlasFar");
+        tlasFar_ = nullptr;
+    }
+    if (!tlasFar_) {
+        RtAccelerationStructure::Desc d;
+        d.setKind(RtAccelerationStructureKind::TopLevel);
+        d.setBuffer(tlasFarBuffer_, 0, tlasFarBuffer_->getSize());
+        tlasFar_ = RtAccelerationStructure::create(device_, d);
+    } else {
+        ctx_->uavBarrier(tlasFarBuffer_.get());
+        ctx_->uavBarrier(tlasFarScratch_.get());
+    }
+    RtAccelerationStructure::BuildDesc bd = {};
+    bd.inputs = inputs;
+    bd.source = nullptr;
+    bd.dest = tlasFar_.get();
+    bd.scratchData = tlasFarScratch_->getGpuAddress();
+    ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    ctx_->uavBarrier(tlasFarBuffer_.get());
+    farNow_ = false, farSoft_ = false, farLazy_ = false;
+    forcedN_ = 0;
+    staleN_ = 0;
+    {   // EVERY SLOT IS AS BUILT AGAIN: the old instances' marks off their infos, the copies that stood for a changed tree
+        // let go (the next near-structure build drops them -- asked for here)
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        // ONE COPY A RUN OF SLOTS, NOT ONE A SLOT (user 2026-11-13: "also the game crashed" -- DEVICE REMOVED, HUNG, on the
+        // frame of a re-base in a fast flight, and the 08:16 crash before it): a re-base moves every tree, kStaleNow
+        // (65,536) of them are marked before the build is called for, and each mark came off here with its own
+        // updateBuffer -- 67,649 copies in one command list, the GPU 2,060 into them when Windows gave up on it (V2_DRED=1:
+        // "FAULTED ON CopyBufferRegion"; a 1,500 m/s flight over dia50 died at a re-base every time, frame generation on or
+        // off). Now the marked slots are sorted and sent as runs -- gaps up to 4,096 slots are sent with them when there
+        // are many (the mirror is what the buffer should hold anyway): a re-base is a handful of copies
+        std::vector<uint32_t> marked;
+        marked.reserve(farStale_.size());
+        for (const auto &kv : farStale_) {
+            const size_t s = kv.first;
+            if (s >= treeInfos_.size()) continue;
+            treeInfos_[s].treeFlags &= ~kTreeFarStale;
+            marked.push_back(uint32_t(s));
+        }
+        if (treeBase_ >= 0 && instanceInfo_ && !marked.empty()) {
+            std::sort(marked.begin(), marked.end());
+            const uint64_t cap = instanceInfo_->getElementCount();
+            auto put = [&](uint32_t r0, uint32_t r1) {   // slots [r0, r1)
+                const uint64_t e1 = std::min<uint64_t>(uint64_t(treeBase_) + r1, cap), e0 = uint64_t(treeBase_) + r0;
+                if (e1 <= e0) return;
+                ctx_->updateBuffer(instanceInfo_.get(), &treeInfos_[r0], e0 * sizeof(V6Instance), (e1 - e0) * sizeof(V6Instance));
+            };
+            const uint32_t gap = marked.size() > 1024 ? 4096u : 64u;
+            uint32_t r0 = marked[0], r1 = r0 + 1;
+            for (size_t i = 1; i < marked.size(); ++i) {
+                const uint32_t q = marked[i];
+                if (q < r1) continue;
+                if (q <= r1 + gap) { r1 = q + 1; continue; }
+                put(r0, r1);
+                r0 = q, r1 = q + 1;
+            }
+            put(r0, r1);
+        }
+        farStale_.clear();
+        std::fill(farStaleMark_.begin(), farStaleMark_.end(), uint8_t(0));
+        const float rN = kNearR + kNearPad;
+        bool dropped = false;
+        for (uint32_t p = 0; p < nearHigh_ && p < nearSlotAt_.size(); ++p) {
+            const uint32_t s = nearSlotAt_[p];
+            if (s >= nearMask_.size() || nearMask_[s] == 0 || s >= treeSlots_.size()) continue;
+            const float ex = treeSlots_[s].x - anchorX_, ez = treeSlots_[s].z - anchorZ_;
+            if (!(ex * ex + ez * ez < rN * rN)) {
+                nearMask_[s] = 0, dropped = true;
+                if (!nearIn_[s]) nearIn_[s] = 1, nearList_.push_back(s);
+            }
+        }
+        if (dropped) rebuildTlas("the far trees built");
+    }
+    farFramesSince_ = 0;
+    farBuiltN_ = cnt;
+    ++farBuildCount_;
+    farWaitN_ = uint32_t(farGhosts_.size());
+    if (!farGhosts_.empty()) farSoft_ = true;   // (ghosts made since this build's frame began: the next one)
+    ++prof_.tlasFarBuilds;
+    prof_.tlasFarInstances = cnt;
+    prof_.tlasFarHeld = uint32_t(nearUsed_);
 }
 
 void World::setGroundBand(const std::vector<GroundInst> &band) {
@@ -1000,7 +1478,10 @@ bool World::putTreeRangeLive(size_t a, size_t b) {
             ctx_->updateBuffer(dst, src, at, bytes);
         }
     };
-    uploadTreeDescs(a, b, [&](uint64_t at, const void *src, uint64_t bytes) { up(instanceDescBuf_.get(), src, bytes, at); });
+    uploadTreeDescs(a, b, [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
+        if (inFar && !farDescBuf_) return;
+        up(inFar ? farDescBuf_.get() : instanceDescBuf_.get(), src, bytes, at);
+    });
     up(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
        uint64_t(size_t(treeBase_) + a) * sizeof(V6Instance));
     return true;
@@ -1098,6 +1579,23 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
         // ...ONLY THE SLOTS THAT HOLD A TREE OR DID (user 2026-10-30, the flight's re-base hitches): an empty slot that
         // was empty is parked where it was -- 10 km down at fixed metres, no origin in it -- so ~85 % of the 5.1 M were
         // rewritten to what they already said. Every slot while there is no base yet (the first band) or past the old end
+        // A RE-BASE (`all`: every tree moved in local metres) IS A CLEAN BUILD OF THE FAR STRUCTURE, ASKED FOR BEFORE THE
+        // SLOTS ARE WRITTEN (user 2026-11-13: "also the game crashed" -- DEVICE REMOVED, HUNG; a 1,500 m/s flight over
+        // dia50 died at a re-base every run, and never with V2_TLAS_SPLIT=0): written first, the slots met farNow_ still
+        // off, so the first kStaleNow (65,536) trees were marked as changed -- each a tree the far rays hop past -- and
+        // given a copy in the near structure, 65-78 thousand copies from all over the map into one frame, and only THEN
+        // was the build called for. Now it is called for first: nothing is marked, no copy is made, the ghosts and the
+        // marks there were are dropped (every slot they stood for is written again below), and the build takes the
+        // slots as they are
+        if (all && farLo_ < farHi_ && treeBase_ >= 0) {
+            farNow_ = true;
+            std::lock_guard<std::mutex> lk(farStaleMx_);
+            std::fill(farStaleMark_.begin(), farStaleMark_.end(), uint8_t(0));
+            farStale_.clear();
+            std::fill(farGhost_.begin(), farGhost_.end(), uint8_t(0));
+            farGhosts_.clear();
+            staleN_ = 0;
+        }
         std::vector<uint32_t> which;
         which.reserve(high / 4);
         const bool every = treeBase_ < 0;

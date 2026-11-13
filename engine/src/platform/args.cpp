@@ -725,6 +725,7 @@ const Flag kFlags[] = {
     {{"--fps-kit"}, V2_FLAG { o->fpsKit = true; return Took; }},
     {{"--level-no-guns"}, V2_FLAG { o->levelNoGuns = true; return Took; }},
     {{"--bot-fight"}, V2_FLAG { o->botFight = true; return Took; }},
+    {{"--zombie"}, V2_FLAG { o->zombie = true; return Took; }},
     {{"--forest-sound"}, V2_FLAG { o->levelForestSound = true; return Took; }},
     // --level-map <name>: arrive in one named map of the arcade -- what
     // `/locate <name>` does from the console, for a headless shot of it.

@@ -416,6 +416,10 @@ class Particles {
     // animal's feet, so the plume comes off the middle of the thing that died.
     // -----------------------------------------------------------------------
     void deathBurst(const Vec3 &at, double nowMs);
+    // ...AND THE GROUND BREAKING OPEN (user 2026-11-13: "can you have the zombies spawn by crawling out of the ground"):
+    // the death poof's smoke alone, `n` voxels in a ring `ringR` round `at` (the ground), thrown out low and rising slow
+    // -- the dust off the hole a zombie climbs out of. Skipped, not stolen, when the smoke is all in use.
+    void groundDust(const Vec3 &at, double nowMs, int n, float ringR);
 
     // -----------------------------------------------------------------------
     // ONE FLINT SPARK, FALLING (user 2026-10-26: "observe where the spark is on the flint and steel... detect it, then

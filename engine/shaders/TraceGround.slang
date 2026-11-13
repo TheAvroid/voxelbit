@@ -31,6 +31,7 @@ Texture2D<uint> gCaveAir8;
 Texture2D<uint> gCaveAir64;
 Texture2D<float> gCanyonMask;   // THE CANYON'S OWN SHAPE (warp 3, gClip18.w): place.h canyonMask, 1x1 zero without one
 Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
+Texture2D<float> gTreeCover;   // THE FOREST'S COVER: how much of a cell the map's crowns cover (gClip31/32 -- groundHit's far tint)
 // THE ROADS (ClipGround::loadRoads, gClip29/30 -- roadPaint): segments 2 texels each (x0 z0 x1 z1 WORLD m; half width,
 // flags 1 yellow middle 2 white edges, the dash's phase at x0 z0) in rows of 2048; a gClip29.z m grid of (first, count)
 // into the index list (rows of 4096). 1 x 1 zeros without a map's roads
@@ -100,9 +101,12 @@ cbuffer gClipCB
     float4 gClip27;         // ...its y axis
     float4 gClip28;         // THE HEADSET'S TURN on its podium (vr.bat): x cos, y sin of its yaw (1, 0: unturned); z the cove floor's material (Trace.cs.slang floorFade)
     float4 gClip29;         // THE ROADS' GRID: xy its corner (WORLD m), z its cell (m), w 1 when the map has roads
-    float4 gClip30;         // ...x its cells across, y down
+    float4 gClip30;         // ...x its cells across, y down; z 1 = the mountain rock's detail off (V2_NO_ROCK_DETAIL, measuring)
     float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
                             // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
+    float4 gClip31;         // THE FOREST'S COVER MAP (gTreeCover): xy its corner (WORLD m), z its cell (m), w 1 when the map has one
+    float4 gClip32;         // ...x its cells across, y down
+    float4 gClip33;         // THE FAR TREES' HOLE (TraceRadiance's farSpans): xy its middle (x, z, LOCAL m), z its radius squared, w 1 when on
 };
 
 static const int kClipN = 2048;
@@ -199,6 +203,9 @@ static bool gCaveDone = false;
 // camera's smooth-wave branch, met the waves again from inside and was taken for a ray leaving the water: the bare bed,
 // bright speckles over the wave disc. Only the camera's ray meets the waves; every other ignores the sheet near its start.
 static bool gWalkCamRay = false;
+// A DIFFUSE BOUNCE'S HIT (Trace.cs.slang sets it with gSharpUnderwater): groundHit takes the ground's plain colour there --
+// see `lite`
+static bool gGroundLite = false;
 // THE LAST HIT WAS ON A FAR-FOREST BLOCK (a mip block flagged by ClipGround::mipOfTexel, taken
 // whole at a distance) -- groundHit shades it as the wood
 static bool gWalkCanopy = false;
@@ -1233,6 +1240,14 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // as Tahoe's); the darker browns are the pavement's pebbles and the rock (the volcanic block below)
     // (not its BLADES: the oasis's sward stands on the desert's own floor, user 2026-10-25: "keep it the desert terrain.
     //  just add grass on top" -- a blade is the grass's green)
+    // A DIFFUSE BOUNCE TAKES THE GROUND'S PLAIN COLOUR (2026-11-12 night, "pursue deep optimizations"): the light a bounce
+    // carries off the ground is its colour averaged over a hemisphere -- the joints, streaks, needle flecks, grains and
+    // stones below change nothing you can see in it, and were run at every bounce vertex of every pixel. Measured,
+    // three interleaved pairs: 14.1 / 15.1 / 15.1 ms of trace with, 15.0 / 16.4 / 16.1 without. The camera's own hits
+    // and a mirror's (a lake's reflection: gGroundLite is off down a specular chain) keep every detail. Kept for all:
+    // the photograph's colour above, the desert's and the canyon's colours, turned earth, snow, water.
+    // gClip32.z 1 = off (V2_NO_GROUND_LITE)
+    const bool lite = gGroundLite && !gWalkCamRay && gClip32.z < 0.5f;
     if ((fam == kGroundSand || fam == kGroundSoil) && gTexNoSnow(hv0) && !flowerHead && !h.blade)
     {
         const float3 dc = kDesertPhoto[(hv0 >> 29) & 7u];
@@ -1258,7 +1273,10 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // along the face (u, the horizontal across it) and down it (y), at each 10 cm voxel's middle so it stays voxels:
     // vertical joints (dark cracks every ~1.5-2.5 m, wandering), water streaks down the face (dark, long and thin), faint
     // bedding ledges, warm and cool patches of the stone itself, and lichen -- yellow-ochre and rust -- in clumps
-    if (fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !flowerHead && !gTexWet(hv0))
+    if (lite && fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0)) L.albedo *= 0.8f;   // (the rock's own average under its detail)
+    if (!lite)
+    {
+    if (fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !flowerHead && !gTexWet(hv0) && gClip30.z < 0.5f)
     {
         const float vs = gClipLevel[0].y;
         const int3 vc = int3(floor(pv / vs));
@@ -1538,6 +1556,35 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo = lerp(L.albedo, float3(0.030f, 0.052f, 0.026f), k);
         L.roughness = lerp(L.roughness, 0.9f, k);
     }
+    // ...AND EVERY OTHER GROUND UNDER A REAL WOOD (2026-11-12 night -- user: "increase the tree distance more: I still see
+    // patches of grass"; every tree as a model was 13 fps): past the drawn trees a meadow-class or bare slope that the
+    // map's own crowns cover (gTreeCover, TreeStream's 32 m cover map, read bilinear) wears the canopy too, by how much
+    // of it they cover -- broken a little by ~10 m patches so it is a wood's top, not a green sheet. Not water, snow, a
+    // road's paint or a flower
+    if (gClip31.w > 0.5f && gClip4.x > 1.0f && !gTexWet(hv0) && !gTexSnow(hv0) && !flowerHead)
+    {
+        const float dist = length(h.p.xz - gClip4.yz);
+        const float k = saturate((dist - gClip4.x) / max(gClip4.w, 1.0f));
+        if (k > 0.0f)
+        {
+            const float2 wp = h.p.xz + gClip10.xy;
+            const float2 g = (wp - gClip31.xy) / gClip31.z - 0.5f;
+            const int2 g0 = int2(floor(g));
+            const float2 f = g - float2(g0);
+            const int2 lim = int2(int(gClip32.x) - 1, int(gClip32.y) - 1);
+            const float c00 = gTreeCover.Load(int3(clamp(g0, int2(0, 0), lim), 0));
+            const float c10 = gTreeCover.Load(int3(clamp(g0 + int2(1, 0), int2(0, 0), lim), 0));
+            const float c01 = gTreeCover.Load(int3(clamp(g0 + int2(0, 1), int2(0, 0), lim), 0));
+            const float c11 = gTreeCover.Load(int3(clamp(g0 + int2(1, 1), int2(0, 0), lim), 0));
+            const bool inMap = all(g0 >= int2(-1, -1)) && all(g0 <= lim);
+            const float cover = inMap ? lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y) : 0.0f;
+            const float2 pc = floor(wp / 10.0f);
+            const float ph = frac(sin(dot(pc, float2(127.1f, 311.7f))) * 43758.5453f);
+            const float wood = k * smoothstep(0.08f, 0.55f, cover + 0.15f * (ph - 0.5f));
+            L.albedo = lerp(L.albedo, float3(0.030f, 0.052f, 0.026f) * (0.8f + 0.5f * ph), wood);
+            L.roughness = lerp(L.roughness, 0.9f, wood);
+        }
+    }
     // THE FAR FOREST'S CANOPY (2026-10-11, see gTexCanopyUp): a hit above its column's ground
     // is the wood itself -- the needles' deep green, an aspen stand's lighter yellow-green, a
     // crown's worth a touch lighter or darker than the next, leaning a little to the
@@ -1634,6 +1681,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // orange gradient on the terrain"): every wall, step and top, the rim's too -- all but the blades standing on it (and a
     // lake, snow, a dug hole, tilled earth, a far forest's canopy, which keep theirs)
     // (...and in the canyon laid into a bigger map, inside its square -- canyonHere, eased over the seam)
+    }   // (!lite)
     const float canyonW = canyonHere(pv);
     // (...and not its SAND: a beach on the island's canyon coast, the river's bars -- user 2026-10-31: "add sandy beaches
     //  around the island ... make the other biomes match")

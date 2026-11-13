@@ -1814,6 +1814,26 @@ void World::refitTlas() {
     // GPU; one every 240 refits is the price. V2_TLAS_REFRESH=0 turns it off.
     static const bool kRefresh = !(std::getenv("V2_TLAS_REFRESH") && std::atoi(std::getenv("V2_TLAS_REFRESH")) == 0);
     if (kRefresh && refitsSinceBuild_ >= 240) rebuildTlas("refresh after 240 refits");
+    // THE NEAR TREES' SET follows the eye (the split, world.h): the anchor moved kNearHyst -> taken again at this
+    // frame's rebuild (tlasRescanNear, after the pack)
+    ++farFramesSince_;
+    {   // (the frame's length, smoothed: farEvery turns its seconds into frames with it)
+        static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+        const auto now = std::chrono::steady_clock::now();
+        const float ms = std::chrono::duration<float, std::milli>(now - last).count();
+        last = now;
+        if (ms > 0.5f && ms < 500.0f) farFrameMs_ += (ms - farFrameMs_) * 0.1f;
+    }
+    if (farLo_ < farHi_ && !treeDescs_.empty() && !level_ && !stage_) {
+        const float ax = eyeX_ - anchorX_, az = eyeZ_ - anchorZ_;
+        if (!(ax * ax + az * az <= kNearHyst * kNearHyst)) {
+            anchorX_ = eyeX_, anchorZ_ = eyeZ_;
+            reanchorPending_ = true;
+            rebuildTlas("the near trees' set");
+        }
+    }
+    // (a far build due with ghosts to write first -- finalizeFarGhosts: through the rebuild, which uploads them)
+    if (!farGhosts_.empty() && farDue()) rebuildTlas("the far trees' ghosts");
     if (tlasWanted_) {
         rebuildTlasNow();
         return;
@@ -1829,6 +1849,12 @@ void World::refitTlas() {
         !tlasUpdateScratch_ || tlasCount_ == 0)
         return;
 
+    uploadNearCopies(false);   // the near trees' copies: the sway moved them (the split, world.h)
+    // ...and far trees that came since the far structure's last build, when their wait is up
+    if (farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames)) buildFarTlas();
+    // (its build scratch -- half the structure's own size, ~470 MB at 4.6 M trees -- let go once nothing has asked
+    //  for a build in a while; the next build makes it again)
+    if (tlasFarScratch_ && farFramesSince_ > 900 && !farSoft_ && !farNow_ && !farLazy_) tlasFarScratch_ = nullptr;
     RtAccelerationStructureBuildInputs inputs = {};
     inputs.kind = RtAccelerationStructureKind::TopLevel;
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace |

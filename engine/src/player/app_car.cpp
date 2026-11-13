@@ -228,6 +228,7 @@ bool ForestApp::carHitsWild(const Vec3 &at, float yaw) {
         for (size_t q = t0; q < sol.size(); ++q) world_.decorateSwingTree(sol[q]);
     }
     houseSolids(&sol, reach, &at);
+    bridgeSolids(&sol, reach, at);   // (its barriers stop the car; the deck is under the car's box)
     const Vec3 f(std::sin(yaw), 0.0f, std::cos(yaw)), s(std::cos(yaw), 0.0f, -std::sin(yaw));
     const float top = at.y + 2.0f * sp.halfTall;
     auto blocked = [&](const Vec3 &p) {
@@ -590,6 +591,8 @@ void ForestApp::tickCar(float dt) {
 float ForestApp::carGroundY(float x, float z, float nearY, bool water) const {
     if (world_.levelOn()) return levelGroundY(x, z, nearY);
     if (!clip_.ok) return std::numeric_limits<float>::quiet_NaN();
+    // ON A BRIDGE (world/app_bridge.cpp, user 2026-11-13): its deck's own smooth line, as a road's -- over the water too
+    if (float by; bridgeDeckY(x, z, nearY, water ? 6.0f : 2.5f, &by)) return by;
     if (water) return surfaceAt(x, z, nullptr);
     // ON A ROAD, SMOOTH (user 2026-11-12: "the car is very bumpy on the road because of the shift in voxels. make the road
     // smooth for the car"): the paved road is the DEM rounded to 10 cm columns -- on any grade a stair of 10 cm steps

@@ -995,12 +995,12 @@ float ForestApp::fightDamage(float distM) {
 
 // ONE OF HIS ROUNDS IN YOU: the 100 down by the round, the 5-point bar following it (ceil(hp / 20)) through the vitals'
 // own hurt -- so the bar, the red burst and the death (meat, curtain, respawn) are the game's as ever
-void ForestApp::fightHitYou(float dmg) {
+void ForestApp::fightHitYou(float dmg, const char *why) {
     if (vitals_.hp * 20.0f < fightHp_) fightHp_ = float(vitals_.hp) * 20.0f;   // (a fall took some: start from there)
     fightHp_ = std::max(0.0f, fightHp_ - dmg);
     fightHurtMs_ = simMs_;
     const int pts = fightHp_ <= 0.0f ? 0 : std::max(1, int(std::ceil(fightHp_ / 20.0f)));
-    if (pts < vitals_.hp) vitals_.hurt((vitals_.hp - pts) * kVitDmgPerPoint, "the bot shot you", /*bypass=*/true);
+    if (pts < vitals_.hp) vitals_.hurt((vitals_.hp - pts) * kVitDmgPerPoint, why, /*bypass=*/true);
     else vitals_.hurtT = 1.0f;   // (a round that took no whole point still flashes the hurt)
 }
 

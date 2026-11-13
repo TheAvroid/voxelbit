@@ -1,0 +1,74 @@
+// app_zombie.inl
+//
+// Lifted out of app.h's way: #included INSIDE the body of ForestApp (world/app_ground.inl, after app_bot.inl). Not a
+// standalone header and has no include guard. The bodies are in player/app_zombie.cpp.
+//
+// Contents: THE ZOMBIES (user 2026-11-13: "can you create another npc that uses the same build as the character but can
+// you texture it too look like a zombie. then give it the same behaviors as a zombie. have it walk towards the player
+// and attack the player. let me spawn in a zombie with /zombie. put the zombie on the fps.bat map" + "also give the
+// zombie zombie sounds")
+// -----------------------------------------------------------------------------
+    // -----------------------------------------------------------------------
+    // EACH IS THE PLAYER'S OWN PARTS, AS THE BOT IS: his walk a `Player` (the step, the slope, the walls), his body a copy
+    // of zombieBody_ (PlayerBody::asZombie -- the player's man turned rotten, zombify) posed by the walk clip with the
+    // zombie's shamble over it (poseZombie: leaning in, head lolled, arms out in front). He shambles straight at you,
+    // side-stepping what blocks him, and within reach CLAWS you -- a swipe that lands kZombieClawHitFrac through it if you
+    // are still in reach. Your rounds hurt him (the shooter's damage by range, a headshot double); dead, he breaks into
+    // meat as you do. He groans as he comes, snarls as he swipes, cries out when shot and when he dies (sound/zombie/).
+    //
+    // /zombie         one more, in front of you (kZombieMax at once -- the oldest goes for a new one past that)
+    // /zombie clear   every one gone
+    // --zombie        (fps.bat) one walks in from the far end of the map a moment after you arrive, and another comes
+    //                 back kZombieRespawnMs after each time you kill him
+    //                 ...AND MORE AS TIME GOES ON (user 2026-11-13: "can you also progressively spawn more zombies as
+    //                 time goes on"): one more of the map's own every kZombieWaveMs, up to kZombieMax
+    // EVERY ONE CRAWLS OUT OF THE GROUND (user 2026-11-13: "can you have the zombies spawn by crawling out of the
+    // ground"): he starts kZombieRiseDepthM under his feet and climbs up through it over kZombieRiseMs, his arms
+    // clawing up (PlayerBody::poseZombie's rise), dust coming off the hole (Particles::groundDust), a groan as he
+    // breaks through -- the ground hides what is still under it. Rising, he neither walks nor claws; only what is out
+    // of the ground can be shot.
+    // -----------------------------------------------------------------------
+    struct Zombie {
+        bool on = false;
+        bool resident = false;            // --zombie's: back at the far end after he dies (a /zombie one is gone)
+        Player walker;                    // his feet
+        Vec3 facing{0.0f, 0.0f, 1.0f};
+        std::vector<Solid> solids;        // his walk's walls, refilled every step (zombieWalkWorld)
+        float hp = 100.0f;
+        float pace = 0.25f;               // of the player's walk (~1.2 m/s) -- each his own
+        double clawT0 = -1.0;             // his swipe started then (-1: none)...
+        bool clawLanded = false;          // ...and its blow has been judged
+        double nextClawMs = 0.0;
+        double deadUntilMs = -1.0;        // dead (meat) until then -- a resident comes back; else he is gone then
+        double groanAtMs = 0.0;           // his next groan
+        double bornMs = 0.0;              // (the oldest goes first when they are all up)
+        Vec3 checkAt{0.0f, 0.0f, 0.0f};   // headway (the side step round what blocks him)
+        double checkMs = 0.0;
+        int stuck = 0;
+        double sideUntilMs = 0.0;
+        float sideSign = 1.0f;
+        Vec3 lastSpawn{0.0f, -1e9f, 0.0f};
+        double riseT0 = -1.0;             // climbing out of the ground since then (-1: out)...
+        double dustAtMs = 0.0;            // ...the next puff of dust off the hole
+        PlayerBody body;                  // a copy of zombieBody_ in his own kPlayerBodySlots (asPeer)
+    };
+    Zombie zombies_[kZombieMax];
+    PlayerBody zombieBody_;               // loaded once (app_load, after the bot's) -- each zombie wears a copy
+    bool zombieAutoDone_ = false;         // --zombie's first one, once...
+    double zombieGoMs_ = -1.0;            // ...the loading screen went then
+    uint32_t zombieRng_ = 0x2E0B1Eu;
+    double zombieWaveAtMs_ = -1.0;        // --zombie's next one more (kZombieWaveMs apart)...
+    int zombieWave_ = 0;                  // ...how many of the map's own there are now
+
+    std::string zombieCommand(const std::string &arg);   // /zombie ... (ui/app_console.cpp)
+    int zombieSpawn(bool resident);                       // one more: in front of you, or (resident) at the map's far end
+    void zombiePlace(Zombie &z, bool farEnd);                // stood on the ground there, facing you
+    void zombieClear();
+    void tickZombies(float dt);                           // once a frame, after tickBot (app_frame) -- before the band's flush
+    WalkWorld zombieWalkWorld(Zombie &z);
+    int zombieAt(const Vec3 &p) const;                    // the zombie whose body p is inside (-1: none)
+    bool zombieHead(int i, const Vec3 &p) const;          // ...is p in his head
+    void zombieTakeHit(int i, const Vec3 &at, float dmg);
+    float zombieRand();                                   // 0..1
+    float zombieSunk(const Zombie &z) const;              // how far under the ground he still is (0: out), metres
+    void zombieRiseStart(Zombie &z);                      // he starts climbing out where he stands

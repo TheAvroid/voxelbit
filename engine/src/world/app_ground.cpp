@@ -213,6 +213,7 @@ auto ForestApp::walkWorldRound(const Vec3 &c, float reachM, std::vector<Solid> *
     // ...AND THE MAP EDITOR'S OBJECTS AND THE CAR (fps.bat, user 2026-11-12: "everything should have a hitbox") -- rounds,
     // arrows and the bot's sight meet them (player/app_mapedit.cpp)
     editSolids(out, reachM, c, true);
+    bridgeSolids(out, reachM, c);   // ...and the map's bridges (world/app_bridge.cpp)
     WalkWorld w;
     w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
     w.edits = &world_.editStore();
@@ -252,6 +253,8 @@ auto ForestApp::walkWorld() -> WalkWorld {
     // ...AND THE MAP EDITOR'S OBJECTS AND THE CAR, stood on and walked into (not while flying in the editor; not the car
     // you sit in)
     if (!editOn_) editSolids(&solids_, 6.0f, player_.pos, !car_.on);
+    // ...AND THE MAP'S BRIDGES, stood on as a building's floor (world/app_bridge.cpp)
+    bridgeSolids(&solids_, 6.0f, player_.pos);
     // ...AND THE CAVES, the same (ForestApp::caveSolids)
     caveSolids(&solids_, 6.0f);
     WalkWorld w;
@@ -333,6 +336,8 @@ auto ForestApp::walkWorldWithLife() -> WalkWorld {
         }
     };
     if (bot_.on) bodyWalls(kBotSlot0);
+    for (int z = 0; z < kZombieMax; ++z)   // (the zombies too -- you cannot walk through one)
+        if (zombies_[z].on && zombies_[z].deadUntilMs < 0.0) bodyWalls(kZombieSlot0 + z * kPlayerBodySlots);
     for (const NetPeer &p : peers_)
         if (p.slot >= 0 && p.drawn) bodyWalls(kNetSlot0 + p.slot * kPlayerBodySlots);
     if (lifeWalls_.empty()) return w;

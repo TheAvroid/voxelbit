@@ -2319,6 +2319,8 @@ struct CliffVine {
     float len = 0.0f, phase = 0.0f;
     bool berries = false;
     int block = -1;      // its slot block (kVineSegMax slots from kCliffVineSlot0 + block * kVineSegMax), -1 none yet
+    float cellM = 1e9f;  // the ground column's width it was placed from (re-placed once a finer level holds it)
+    int cx = 0, cz = 0;  // its lattice cell
     bool posed = false;  // published since it took its block (a far one is posed once, then left)
 };
 std::unordered_map<uint64_t, CliffVine> gCliffVines;   // by its lattice cell -- worked out ONCE, so it never jumps
@@ -2503,6 +2505,69 @@ void ForestApp::tickCliffVines() {
                 ++it;
             }
         }
+        // WHERE ONE HANGS (its lattice cell -> the vine; false: no vine there). The ground's top and the clearance are read
+        // off the finest level that holds the point, and cellM says which -- a vine placed from a coarse far level is
+        // placed again when a finer one has it (below)
+        const auto placeVine = [&](int cx, int cz, CliffVine &v) {
+            const uint32_t h = cliffHash(cx, cz, 2251);
+            if ((h & 1023u) >= 430u) return false;
+            const double x = (double(cx) + 0.1 + 0.8 * double((h >> 10) & 1023u) / 1023.0) * kCellM;
+            const double z = (double(cz) + 0.1 + 0.8 * double((h >> 20) & 1023u) / 1023.0) * kCellM;
+            const float sx = (clip_.demHeightM(x + 1.5, z) - clip_.demHeightM(x - 1.5, z)) / 3.0f;
+            const float sz = (clip_.demHeightM(x, z + 1.5) - clip_.demHeightM(x, z - 1.5)) / 3.0f;
+            const float sl = std::sqrt(sx * sx + sz * sz);
+            if (!(sl > 1.2f)) return false;
+            uint32_t tv = 0;
+            float cellM = 1e9f;
+            if (!clip_.texelAny(x, z, &tv, &cellM)) return false;
+            if (((tv >> 19) & 7u) != uint32_t(ClipGround::Rock)) return false;   // (on the stone only -- not snow, water, a meadow)
+            const float gx = sx / sl, gz = sz / sl, n1 = std::sqrt(1.0f + sl * sl);
+            v.up = Vec3(gx / n1, sl / n1, gz / n1);
+            v.out = Vec3(-gx * sl / n1, 1.0f / n1, -gz * sl / n1);
+            v.side = normalize(cross(v.up, v.out));
+            const float topY = float(tv & 0xFFFFu) * VOXEL_M;
+            v.pivot = Vec3(float(x), topY, float(z)) + v.out * 0.2f;
+            const uint32_t h2 = cliffHash(cx, cz, 2253);
+            v.tmpl = int(h2 % uint32_t(gCliffVineTmpl.size()));
+            const CliffVineTmpl &TT = gCliffVineTmpl[size_t(v.tmpl)];
+            // ...CLEAR OF THE RIBS: the drawn ground's top read down its length and across its width, and the vine
+            // moved out along the face's normal by the deepest it would be under it
+            float deep = 0.0f;
+            for (float d = 0.3f; d <= TT.len; d += 0.3f)
+                for (const float a : {-0.5f, 0.0f, 0.5f}) {
+                    const Vec3 q = v.pivot - v.up * d + v.side * (a * TT.wid);
+                    uint32_t qv = 0;
+                    if (!clip_.texelAny(double(q.x), double(q.z), &qv)) continue;
+                    deep = std::max(deep, float(qv & 0xFFFFu) * VOXEL_M - q.y);
+                }
+            v.pivot = v.pivot + v.out * (deep / n1 + 0.2f);
+            v.berries = TT.berries;
+            v.len = TT.len;
+            v.phase = float((h2 >> 8) % 6283u) * 0.001f;
+            v.cellM = cellM;
+            v.cx = cx, v.cz = cz;
+            return true;
+        };
+        // ...PLACED AGAIN FROM THE FINE GROUND (user 2026-11-12 night: "the vines are not rendering properly when moving"):
+        // one first placed 200 m off was laid on a coarse level's columns -- metres off the face's real grooves -- and
+        // kept that place as you walked up to it, hanging in the air or sunk in the rock. Once, when a finer level holds
+        // its spot (while it is still tens of metres off), it is laid again on that
+        for (auto &kv : gCliffVines) {
+            CliffVine &v = kv.second;
+            if (v.cellM <= 0.25f) continue;
+            uint32_t tv = 0;
+            float cellNow = 1e9f;
+            const double vx = (double(v.cx) + 0.5) * kCellM, vz = (double(v.cz) + 0.5) * kCellM;
+            if (!clip_.texelAny(vx, vz, &tv, &cellNow) || cellNow >= v.cellM) continue;
+            CliffVine nv;
+            if (placeVine(v.cx, v.cz, nv)) {
+                nv.block = v.block;
+                nv.posed = false;
+                v = nv;
+            } else {
+                v.cellM = cellNow;   // (the fine ground says no vine after all: it keeps its place, asked no more at this level)
+            }
+        }
         struct NewOne {
             double d2;
             uint64_t key;
@@ -2515,43 +2580,11 @@ void ForestApp::tickCliffVines() {
             for (int cx = c0x; cx <= c1x; ++cx) {
                 const uint64_t key = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
                 if (gCliffVines.count(key)) continue;   // (worked out already: kept as it is)
-                const uint32_t h = cliffHash(cx, cz, 2251);
-                if ((h & 1023u) >= 430u) continue;
-                const double x = (double(cx) + 0.1 + 0.8 * double((h >> 10) & 1023u) / 1023.0) * kCellM;
-                const double z = (double(cz) + 0.1 + 0.8 * double((h >> 20) & 1023u) / 1023.0) * kCellM;
-                const double d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+                const double ax = (double(cx) + 0.5) * kCellM, az = (double(cz) + 0.5) * kCellM;
+                const double d2 = (ax - px) * (ax - px) + (az - pz) * (az - pz);
                 if (d2 > kReachM * kReachM) continue;
-                const float sx = (clip_.demHeightM(x + 1.5, z) - clip_.demHeightM(x - 1.5, z)) / 3.0f;
-                const float sz = (clip_.demHeightM(x, z + 1.5) - clip_.demHeightM(x, z - 1.5)) / 3.0f;
-                const float sl = std::sqrt(sx * sx + sz * sz);
-                if (!(sl > 1.2f)) continue;
-                uint32_t tv = 0;
-                if (!clip_.texelAny(x, z, &tv)) continue;
-                if (((tv >> 19) & 7u) != uint32_t(ClipGround::Rock)) continue;   // (on the stone only -- not snow, water, a meadow)
                 CliffVine v;
-                const float gx = sx / sl, gz = sz / sl, n1 = std::sqrt(1.0f + sl * sl);
-                v.up = Vec3(gx / n1, sl / n1, gz / n1);
-                v.out = Vec3(-gx * sl / n1, 1.0f / n1, -gz * sl / n1);
-                v.side = normalize(cross(v.up, v.out));
-                const float topY = float(tv & 0xFFFFu) * VOXEL_M;
-                v.pivot = Vec3(float(x), topY, float(z)) + v.out * 0.2f;
-                const uint32_t h2 = cliffHash(cx, cz, 2253);
-                v.tmpl = int(h2 % uint32_t(gCliffVineTmpl.size()));
-                const CliffVineTmpl &TT = gCliffVineTmpl[size_t(v.tmpl)];
-                // ...CLEAR OF THE RIBS: the drawn ground's top read down its length and across its width, and the vine
-                // moved out along the face's normal by the deepest it would be under it -- once
-                float deep = 0.0f;
-                for (float d = 0.3f; d <= TT.len; d += 0.3f)
-                    for (const float a : {-0.5f, 0.0f, 0.5f}) {
-                        const Vec3 q = v.pivot - v.up * d + v.side * (a * TT.wid);
-                        uint32_t qv = 0;
-                        if (!clip_.texelAny(double(q.x), double(q.z), &qv)) continue;
-                        deep = std::max(deep, float(qv & 0xFFFFu) * VOXEL_M - q.y);
-                    }
-                v.pivot = v.pivot + v.out * (deep / n1 + 0.2f);
-                v.berries = TT.berries;
-                v.len = TT.len;
-                v.phase = float((h2 >> 8) % 6283u) * 0.001f;
+                if (!placeVine(cx, cz, v)) continue;
                 fresh.push_back({d2, key, v});
             }
         std::sort(fresh.begin(), fresh.end(), [](const NewOne &a, const NewOne &b) { return a.d2 < b.d2; });
@@ -2581,7 +2614,9 @@ void ForestApp::tickCliffVines() {
         if (v.block < 0) continue;
         const double dx = double(v.pivot.x) - px, dz = double(v.pivot.z) - pz;
         const bool swayHere = dx * dx + dz * dz < kSwayM * kSwayM;
-        if (!swayHere && v.posed && !rebased) continue;
+        // (EVERY ONE EVERY FRAME, far ones at rest: a slot's motion is what its LAST publish said -- a far vine posed once and
+        //  left kept the re-base's jump as its motion for good, and the reconstruction smeared it whenever you moved)
+        (void)rebased;
         const CliffVineTmpl &T = gCliffVineTmpl[size_t(v.tmpl)];
         Vec3 pv(float(double(v.pivot.x) - clip_.originX), clip_.datumY + v.pivot.y, float(double(v.pivot.z) - clip_.originZ));
         float a = 0.0f, b = 0.0f;
@@ -2620,7 +2655,8 @@ void ForestApp::tickCliffVines() {
 void ForestApp::publishCliffMossLights() {
     static const bool kOff = std::getenv("V2_NO_CLIFF_MOSS_LIGHTS") != nullptr;
     if (kOff || !clip_.ok || gCliffVines.empty()) return;
-    constexpr size_t kMost = 24;
+    constexpr size_t kMost = 8;       // (24 -> 8 and within kLightM, 2026-11-12 night: every slot is scanned at every point)
+    constexpr double kLightM = 60.0;
     constexpr float kGain = 1.25f;   // (the caves' own -- 0.8 was faint at night)
     const size_t room = size_t(kBulbSlots) > tracer_.bulbs.size() + 4 ? size_t(kBulbSlots) - tracer_.bulbs.size() - 4 : 0;
     size_t n = 0;
@@ -2631,7 +2667,7 @@ void ForestApp::publishCliffMossLights() {
     for (const auto &kv : gCliffVines)
         if (kv.second.berries && kv.second.block >= 0) {
             const double dx = double(kv.second.pivot.x) - px, dz = double(kv.second.pivot.z) - pz;
-            berried.push_back({dx * dx + dz * dz, &kv.second});
+            if (dx * dx + dz * dz <= kLightM * kLightM) berried.push_back({dx * dx + dz * dz, &kv.second});
         }
     std::sort(berried.begin(), berried.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
     for (const auto &bv : berried) {
@@ -2639,7 +2675,7 @@ void ForestApp::publishCliffMossLights() {
         const CliffVine &v = *bv.second;
         const Vec3 at = v.pivot - v.up * (0.5f * v.len) + v.out * 0.4f;
         tracer_.bulbs.push_back(Vec3(float(double(at.x) - clip_.originX), clip_.datumY + at.y, float(double(at.z) - clip_.originZ)));
-        tracer_.bulbGain.push_back(kGain);
+        tracer_.bulbGain.push_back(kGain + 700.0f);   // (700+: amber with no air glow -- TraceLights' bulbTintOf; the halo was ~2 ms and a ring round every vine by day)
         ++n;
     }
     if (n > 0 && tracer_.bulbMtl == 0xFFFFFFFFu) {   // (the list's own radiance: the ember's, as the caves' berries)

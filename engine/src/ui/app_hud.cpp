@@ -1256,6 +1256,9 @@ void ForestApp::printProfile() {
         std::printf("  tlas      split: list %.2f  upload %.2f  build %.2f ms/rebuild, %zu instances at the last\n",
                     w.tlasAsmMs / double(w.tlasCalls), w.tlasUpMs / double(w.tlasCalls),
                     w.tlasBuildMs / double(w.tlasCalls), w.tlasInstances);
+    if (w.tlasFarBuilds)
+        std::printf("  tlas      far trees: %u build(s) of their own structure, %u instances at the last, %u near copies\n",
+                    w.tlasFarBuilds, w.tlasFarInstances, w.tlasFarHeld);
     if (w.tlasCalls)
         std::printf("  tlas      list: bands %.2f  plan %.2f  copy %.2f ms/rebuild%s",
                     w.tlasBandMs / double(w.tlasCalls), w.tlasPlanMs / double(w.tlasCalls),
