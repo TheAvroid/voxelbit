@@ -210,6 +210,9 @@ auto ForestApp::walkWorldRound(const Vec3 &c, float reachM, std::vector<Solid> *
     // ...AND [B]'S PLACED CABINS (user 2026-10-31: "arrows go straight through the cabin. fix this"): walkWorld has them
     // (6 m round the body) but this wide world -- the arrows', the rounds', a stuck shaft's footing -- did not
     houseSolids(out, reachM, &c);
+    // ...AND THE MAP EDITOR'S OBJECTS AND THE CAR (fps.bat, user 2026-11-12: "everything should have a hitbox") -- rounds,
+    // arrows and the bot's sight meet them (player/app_mapedit.cpp)
+    editSolids(out, reachM, c, true);
     WalkWorld w;
     w.terrain = (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) ? nullptr : &world_.terrain;   // no ground: see VoxelTerrain::groundless   // see walkWorld
     w.edits = &world_.editStore();
@@ -246,6 +249,9 @@ auto ForestApp::walkWorld() -> WalkWorld {
     }
     // ...AND [B]'S PLACED COTTAGES, buildings the same way (ForestApp::houseSolids)
     houseSolids(&solids_, 6.0f);
+    // ...AND THE MAP EDITOR'S OBJECTS AND THE CAR, stood on and walked into (not while flying in the editor; not the car
+    // you sit in)
+    if (!editOn_) editSolids(&solids_, 6.0f, player_.pos, !car_.on);
     // ...AND THE CAVES, the same (ForestApp::caveSolids)
     caveSolids(&solids_, 6.0f);
     WalkWorld w;

@@ -46,6 +46,17 @@ INVENTORY = PLACE + '/tnm_lpc_100km.json'
 SPAWN = P['spawn']   # world x, z the windows are baked nearest-first from (Tahoe's: /home 2)
 # (the TNM surveys -- a place's own: Yosemite's park survey, 2026-10-29, is on rockyweb only, not Amazon's copy)
 MAIN = P.get('tnm_main', 'CA_SierraNevada_B22')
+# (a place's shrub_min_multi -- Diablo 2026-11-12, user: "I dont see any bushes": its QL1 2016 survey gives the low
+#  brush almost no second returns, so lpc2trees' hard-surface test threw out ~162k of ~185k bushes; the NAIP NDVI
+#  gate already tells a bush from a boulder, so there the multi-return test is off for the SHRUBS layer only)
+SHRUB_MULTI = (['--min-multi', str(P['shrub_min_multi']), '--min-multi-steep', str(P['shrub_min_multi'])]
+               if 'shrub_min_multi' in P else [])
+# THE BAKE'S SPEED (2026-11-12, user: "anyway we can speed this up?" -> "implement all 5"): --keep-lidar keeps a baked window's
+# tiles and cache; V2_BAKE_PRIORITY=normal runs lpc2trees at normal priority (below normal keeps the PC usable while the user
+# plays -- the default); --bake-jobs N bakes N windows at once in `run` (the CPU idles under one: the disk and one core are it)
+KEEP_LIDAR = '--keep-lidar' in sys.argv
+BAKE_PRIORITY = 0x00000020 if os.environ.get('V2_BAKE_PRIORITY', '').lower() == 'normal' else 0x00004000
+RUN_BAKERS = int(sys.argv[sys.argv.index('--bake-jobs') + 1]) if '--bake-jobs' in sys.argv else 1
 FILLERS = list(P.get('tnm_fillers', ['NV_USFSR4_D23', 'NV_WestCentral_EarthMRI_2020_D20', 'NV_Reno_Carson_Urban_Lidar_2017_B17']))
 FILL_TAG = P['fill_tag']   # every filler's file name has it, the main survey's never does (lpc2trees --fill-tag is a substring)
 
@@ -354,7 +365,7 @@ def bake_window(i, j, ce, cn, tiles):
         tail += ['--max-chm', str(P['max_chm'])]
     if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
-        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
+        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P.get('min_ndvi_rock', P['min_ndvi']))]   # (min_ndvi_rock: the rocks' own -- Diablo 11-12 keeps 0.15)
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     ok = True
     # (a place's rock_cell -- Sequoia's 0.25 m, user 2026-10-29: "implement all 3 bullet points for the rocks": the rocks
@@ -362,8 +373,11 @@ def bake_window(i, j, ce, cn, tiles):
     rockArgs = ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)]
     if P.get('rock_cell'):
         rockArgs = ['--layer', 'rocks', '--cell', str(P['rock_cell']), '--origin', str(ox), str(oz)]
+    if 'rock_max_slope' in P:   # (Diablo's cliffs as rock, 2026-11-12 -- lpc2trees_new.exe's --rock-max-slope)
+        base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
+        rockArgs = rockArgs + ['--rock-max-slope', str(P['rock_max_slope'])]
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
-                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
+                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs'] + SHRUB_MULTI),
                             ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)
         if os.path.exists(dst):
@@ -372,7 +386,7 @@ def bake_window(i, j, ce, cn, tiles):
             ok = False
             break
         r = subprocess.run(base + [dst] + tail + extra, env=env, stdout=open(os.path.join(wd, 'lpc2%s.log' % lay), 'w'),
-                           stderr=subprocess.STDOUT, creationflags=0x00004000)   # BELOW_NORMAL: the PC stays usable
+                           stderr=subprocess.STDOUT, creationflags=BAKE_PRIORITY)   # BELOW_NORMAL unless V2_BAKE_PRIORITY=normal
         print('%s %s exit %d' % (name, lay, r.returncode), flush=True)
         if r.returncode != 0:
             ok = False
@@ -380,6 +394,14 @@ def bake_window(i, j, ce, cn, tiles):
     # THE RAW LIDAR GOES as soon as the window is baked: its links here, and (in run) every tile no window still needs.
     # The cache (~750 MB a window) goes too: the shrubs and rocks are made, and a re-bake fetches again.
     # ...ITS BUILDINGS KEPT FIRST (keep_buildings): the cities are made from them later
+    # ...UNLESS --keep-lidar (2026-11-12: Diablo's bushes needed a second look after the bake had thrown its points away --
+    #  another 18 GB): the window's laz links and its cache stay, so a layer can be made again without a download
+    if ok and KEEP_LIDAR:
+        lz = os.path.join(wd, 'laz')
+        if not os.path.exists(os.path.join(wd, 'buildings.npy')):
+            nb = keep_buildings([os.path.join(lz, f) for f in sorted(os.listdir(lz))], os.path.join(wd, 'buildings.npy'), wd, e0w, n1w, size)
+            print('%s buildings: %d returns kept (lidar KEPT: --keep-lidar)' % (name, nb), flush=True)
+        return ok
     if ok:
         lz = os.path.join(wd, 'laz')
         nb = keep_buildings([os.path.join(lz, f) for f in sorted(os.listdir(lz))], os.path.join(wd, 'buildings.npy'), wd, e0w, n1w, size)
@@ -474,39 +496,62 @@ def run(jobs, budget_gb):
     pool = [threading.Thread(target=worker, daemon=True) for _ in range(jobs)]
     for th in pool:
         th.start()
-    # THE BAKER: the nearest window whose tiles are in, once the ground is
+    # THE BAKERS (--bake-jobs, 1 as ever): each the nearest window whose tiles are in and no other baker has, once the
+    # ground is (2026-11-12: one bake used a core and the disk while 19 cores idled)
     left = [(i, j, ce, cn) for i, j, ce, cn in order if not baked(i, j)]
-    while left:
-        if not ground_ready():
-            time.sleep(60)
-            continue
-        progressed = False
-        for w_ in list(left):
-            i, j, ce, cn = w_
+    blk = threading.Lock()
+    busy = set()
+
+    def baker():
+        while True:
+            if not ground_ready():
+                time.sleep(60)
+                continue
+            take = None
+            with blk:
+                if not left:
+                    return
+                for w_ in left:
+                    if w_ in busy:
+                        continue
+                    ts = needs[(w_[0], w_[1])]
+                    if not ts or all(have(idx, t) for t in ts):
+                        take = w_
+                        busy.add(w_)
+                        break
+                if take is None and not busy and not any(th.is_alive() for th in pool) and not pending:
+                    print('nothing more can be fetched: %d windows wait on tiles that failed' % len(left), flush=True)
+                    left.clear()
+                    return
+            if take is None:
+                time.sleep(15)
+                continue
+            i, j, ce, cn = take
             ts = needs[(i, j)]
+            ok = True
             if not ts:
                 empty_window(i, j)
-            elif all(have(idx, t) for t in ts):
-                if not bake_window(i, j, ce, cn, ts):
-                    print('win_%d_%d FAILED -- left for the next run' % (i, j), flush=True)
-                    left.remove(w_)
-                    continue
             else:
-                continue
-            left.remove(w_)
-            progressed = True
-            for t in ts:   # a tile no window still needs goes
-                users[t] -= 1
-                if users[t] <= 0 and os.path.exists(path(t)):
-                    os.remove(path(t))
-            print('[%s] win_%d_%d baked -- %d windows left, LAZ on disk %.0f GB' %
-                  (time.strftime('%H:%M'), i, j, len(left), laz_bytes() / 1e9), flush=True)
-            break   # the order again from the nearest
-        if not progressed:
-            if not any(th.is_alive() for th in pool) and not pending:
-                print('nothing more can be fetched: %d windows wait on tiles that failed' % len(left), flush=True)
-                break
-            time.sleep(30)
+                ok = bake_window(i, j, ce, cn, ts)
+            with blk:
+                busy.discard(take)
+                if take in left:
+                    left.remove(take)
+                if not ok:
+                    print('win_%d_%d FAILED -- left for the next run' % (i, j), flush=True)
+                    continue
+                for t in ts:   # a tile no window still needs goes (unless --keep-lidar)
+                    users[t] -= 1
+                    if users[t] <= 0 and os.path.exists(path(t)) and not KEEP_LIDAR:
+                        os.remove(path(t))
+                print('[%s] win_%d_%d baked -- %d windows left, %d baking, LAZ on disk %.0f GB' %
+                      (time.strftime('%H:%M'), i, j, len(left), len(busy), laz_bytes() / 1e9), flush=True)
+
+    bakers = [threading.Thread(target=baker) for _ in range(max(1, RUN_BAKERS))]
+    for th in bakers:
+        th.start()
+    for th in bakers:
+        th.join()
     stop.set()
     print('run done', flush=True)
 
@@ -747,7 +792,7 @@ def bake_window_ept(i, j, ce, cn, lasdir):
         tail += ['--max-chm', str(P['max_chm'])]
     if 'min_ndvi' in P:   # (a place's grey scrub: the desert's creosote reads below the 0.15 default -- the new exe's flag)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
-        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P['min_ndvi'])]
+        tail += ['--min-ndvi', str(P['min_ndvi']), '--min-ndvi-rock', str(P.get('min_ndvi_rock', P['min_ndvi']))]   # (min_ndvi_rock: the rocks' own -- Diablo 11-12 keeps 0.15)
     ox, oz = (e0w - E0) - W / 2, (N1 - n1w) - W / 2
     ok = True
     # (a place's rock_cell -- Sequoia's 0.25 m, user 2026-10-29: "implement all 3 bullet points for the rocks": the rocks
@@ -755,14 +800,17 @@ def bake_window_ept(i, j, ce, cn, lasdir):
     rockArgs = ['--reuse', '--layer', 'rocks', '--origin', str(ox), str(oz)]
     if P.get('rock_cell'):
         rockArgs = ['--layer', 'rocks', '--cell', str(P['rock_cell']), '--origin', str(ox), str(oz)]
+    if 'rock_max_slope' in P:   # (Diablo's cliffs as rock, 2026-11-12 -- lpc2trees_new.exe's --rock-max-slope)
+        base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
+        rockArgs = rockArgs + ['--rock-max-slope', str(P['rock_max_slope'])]
     for lay, out, extra in (('trees', 'trees.vbtrees', []),
-                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs']),
+                            ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs'] + SHRUB_MULTI),
                             ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)
         if os.path.exists(dst):
             continue
         r = subprocess.run(base + [dst] + tail + extra, env=env, stdout=open(os.path.join(wd, 'lpc2%s.log' % lay), 'w'),
-                           stderr=subprocess.STDOUT, creationflags=0x00004000)
+                           stderr=subprocess.STDOUT, creationflags=BAKE_PRIORITY)
         print('%s %s exit %d' % (name, lay, r.returncode), flush=True)
         if r.returncode != 0:
             ok = False

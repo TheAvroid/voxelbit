@@ -681,7 +681,7 @@ inline Swing swingRayModels(const WalkWorld &w, const Vec3 &eye, const Vec3 &dir
         if (s.modelKind == kStructureKind) continue;
 
         float t = 0.0f;
-        if (s.vol) {
+        if (hasVol(s)) {
             // THE MODEL'S OWN VOXELS. First solid one along the ray, or nothing
             // -- no roots, no inside-outside case, no shape that is not the
             // rock. See rayModelVoxels.

@@ -157,6 +157,48 @@ PLACES = {
     'nyc': dict(zone=18, ce=585633, cn=4512388, dir='C:/voxelbit/source/places/nyc', prefix='nyc', km=10,
                 main=('NY_NewYorkCity',), fillers=(), fill_tag='_none_', spawn=(0.0, 0.0), rock_cell=0.5, city=True,
                 place=dict(name='nyc', snowline=4000, desert=0, lake=0, home=(0, 0, 29), life='songbirds', city=1)),   # (home: Times Square's middle, on the street, facing up the avenues (Manhattan's grid runs 29 deg east of north) to Duffy Square)
+    # MAMMOTH LAKES -- THE DIGITAL TWIN'S FIRST PLACE, earth.bat (user 2026-11-09: "we want to create a digital twim now.
+    # made of 10cm cubes" -> "restart on the terrain ... independentally of the lake tahoe map" -> a small US town, a new
+    # pipeline built for streaming, "call this new version earth.bat"): the town of Mammoth Lakes, Mono County, UTM 11, a
+    # 5 km block round its middle (Main St / Old Mammoth Rd, 37.6485 N 118.9721 W = E 326023 N 4168646, pyproj) snapped to
+    # 500 m: E 323500-328500 N 4166000-4171000 -- the town, the Village at Mammoth (E 324891 N 4168947), Mammoth Creek,
+    # the Jeffrey/lodgepole pine forest round it; Main Lodge 3 km past the west edge, Twin Lakes 1 km past the south.
+    # Amazon's EPT CA_SierraNevada_13_B22 (2022) over all 100 half-km cells (polygon-checked 11-09). city=True on the TOOLS'
+    # side only (the town KEPT -- no naturalize, its planted trees kept); the game's place gets 'town 1' (its built ground
+    # not drawn as the woods' floor) but NOT 'city' (that would turn every Jeffrey pine into a New York street tree).
+    # WASHINGTON PASS, NORTH CASCADES (user 2026-11-11: "could we do north cascades quickly?" -> the earth.bat live level
+    # (220 m) -> "4x the surface area" + "run.bat has an insane amount of surface area though?" -> the run.bat pipeline,
+    # "start now in background"): 5 km, UTM 10, the middle between the Washington Pass Overlook (OSM viewpoint
+    # E 673712 N 5377422) and Liberty Bell (E 672928 N 5376213) -- the Overlook, the visitor centre, the Highway 20
+    # hairpin, Liberty Bell and the Early Winters Spires (2380 m) all inside. Amazon's EPT WA_EasternCascades_6_2019
+    # (~43 pts/m2) flies 93% of it, WA_NorthCentral_3_2021 the filler. The east slope's spruce-fir: LANDFIRE 7055/7056
+    # -> treestream's Rockies table (Engelmann spruce, subalpine fir, Douglas-fir). No snow (summer: snowline over the
+    # spires). Home: the Overlook's rim, facing Liberty Bell (bearing 213 = -147).
+    # DIABLO LAKE, NORTH CASCADES NATIONAL PARK (user 2026-11-11, after MSFS's World Update 22 trailer: "where is this
+    # water located?" -> "I want the center to be on diablo lake" -> "could you erase whats on earth.bat... and recenter
+    # the map on the lake" + "keep the 10kmx10km"): UTM 10, the middle on the lake's middle (48.712, -121.105) -- Diablo
+    # Dam (x -1869), Ross Dam (x 2694 z -2277), the Diablo Lake Overlook (x 609 z 289), Colonial Creek, Thunder Arm all
+    # inside. Amazon's EPT has NOTHING here: the lidar is USGS TNM's WA_Western_WA_QL1_LiDAR_2016_B16 (rockyweb, 80 LAZ
+    # tiles, 16.2 GB, 66% of the square -- the lake, both dams and the overlook under it; the edges ground + photo only).
+    # 1 m DEM: WA Western North 2016. city=True TOOLS-side (no naturalize: the dams, Highway 20, Diablo town kept), place
+    # `town 1`. Home: the Overlook's pull-off, facing west down the lake to Diablo Dam.
+    'diablo': dict(zone=10, ce=639400, cn=5397200, dir='C:/voxelbit/source/places/diablo', prefix='dia', km=10,
+                   main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16', tnm_fillers=[], fill_tag='_none_',
+                   spawn=(609.0, 289.0), rock_cell=0.25, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
+                   place=dict(name='diablo', snowline=2300, desert=0, lake=0, home=(609, 289, -90), town=1)),
+    'wapass': dict(zone=10, ce=673400, cn=5376800, dir='C:/voxelbit/source/places/wapass', prefix='wap', km=5,
+                   main=('WA_EasternCascades_6_2019',), fillers=('WA_NorthCentral_3_2021',), fill_tag='NorthCentral_3',
+                   spawn=(0.0, 0.0), rock_cell=0.25,
+                   # (user 2026-11-11: "we really are aiming to match the earth this time, no naturalization" -> city=True
+                   #  TOOLS-SIDE, as Mammoth: the bake keeps the developed ground -- Highway 20, the car park, the visitor
+                   #  centre's pad -- instead of growing forest over it; place `town 1` so the engine draws no litter there
+                   #  and keeps the North Cascades' own trees, not a city's)
+                   city=True,
+                   place=dict(name='wapass', snowline=2600, desert=0, lake=0, home=(312, -622, -147), town=1)),
+    'mammoth': dict(zone=11, ce=326000, cn=4168500, dir='C:/voxelbit/source/places/mammoth', prefix='mam', km=5,
+                    main=('CA_SierraNevada_13_B22',), fillers=(), fill_tag='_none_', spawn=(0.0, 0.0), rock_cell=0.25,
+                    city=True,
+                    place=dict(name='mammoth', snowline=3400, desert=0, lake=0, home=(23, -146, -90), town=1)),   # (home PROVISIONAL: the town's middle, Main St at Old Mammoth Rd, facing west up the town toward Mammoth Mountain -- refit from the baked DEM)
     # YELLOWSTONE NATIONAL PARK (user 2026-10-29, after the Maroon Bells: "transition to yellow stone national park. get a
     # 10kmx10km area of a good center point for the 100km map"): the Grand Canyon of the Yellowstone, UTM 12 -- Lower
     # Falls E 539902 N 4951726, Upper Falls E 539660 N 4951080, Artist Point E 541230 N 4952012, Canyon Village

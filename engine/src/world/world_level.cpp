@@ -238,6 +238,10 @@ void World::loadLevelMaps() {
         std::istringstream ls(line);
         LevelMap m;
         if (!(ls >> m.name >> m.x0 >> m.z0 >> m.x1 >> m.z1)) continue;
+        {   // (an arrival of its own, optional -- see LevelMap::spawnX)
+            int sx = -1, sz = -1;
+            if (ls >> sx >> sz) m.spawnX = sx, m.spawnZ = sz;
+        }
         // A RECTANGLE THAT IS NOT INSIDE THE GRID IS A STALE SIDECAR, which
         // is the one way these two files can disagree: the .maps was
         // written for a bigger asset than the .vox beside it. Clamped and
@@ -261,6 +265,9 @@ bool World::loadLevel() {
     if (levelLoaded_) return true;
     VoxModel mo;
     std::string err;
+    // (SPARSE SINCE 2026-11-10, user: "expand the map by 4x" -- loadLevelSparse puts the file straight into bricks of
+    //  palette entries, levelSrc_; levelAsset_ keeps the dimensions only, its .a stays empty)
+    levelAsset_ = VoxAsset{};
     if (levelPrefetch_.valid()) {
         // read beside the models -- see World::build
         LevelPrefetch r = levelPrefetch_.get();
@@ -269,16 +276,18 @@ bool World::loadLevel() {
                          r.err.c_str());
             return false;
         }
-        mo = std::move(r.mo);
-        levelAsset_ = std::move(r.asset);
+        mo.pal = r.mo.pal;
+        levelSrc_ = std::move(r.src);
+        levelAsset_.sx = r.sx, levelAsset_.sy = r.sy, levelAsset_.sz = r.sz;
     } else {
-        if (!voxLoad(kLevelVox(), &mo, &err)) {
+        if (!loadLevelSparse(kLevelVox(), &levelSrc_, &levelAsset_.sx, &levelAsset_.sy, &levelAsset_.sz, &mo.pal, &err)) {
             std::fprintf(stderr, "v2: level %s: %s -- [O] will have nowhere to go\n", kLevelVox(),
                          err.c_str());
             return false;
         }
-        levelAsset_ = toWorldWhole(mo);
     }
+    std::printf("  level    held sparse: %zu of %zu bricks hold anything (%.0f MB)\n", levelSrc_.bricksLive(),
+                size_t(levelSrc_.bx()) * size_t(levelSrc_.by()) * size_t(levelSrc_.bz()), double(levelSrc_.bytes()) / 1e6);
     if (levelAsset_.sx <= 0 || levelAsset_.sy <= 0 || levelAsset_.sz <= 0) {
         std::fprintf(stderr, "v2: level %s composed to nothing\n", kLevelVox());
         return false;
@@ -334,25 +343,10 @@ bool World::buildLevelPalette() {
     // WHICH ENTRIES THE MAP WEARS, on every thread: one pass over 470 M
     // voxels was ~0.9 s of the boot on one (the boot-time pass, 2026-09-29).
     std::vector<bool> used(256, false);
-    {
-        const size_t n = levelAsset_.a.size();
-        const unsigned hw = std::thread::hardware_concurrency();
-        const int nt = std::max(1, int(hw ? hw : 4u));
-        std::vector<std::array<uint8_t, 256>> seen(static_cast<size_t>(nt));
-        auto scan = [&](int t) {
-            std::array<uint8_t, 256> &sn = seen[size_t(t)];
-            sn.fill(0);
-            const size_t k0 = n * size_t(t) / size_t(nt), k1 = n * size_t(t + 1) / size_t(nt);
-            for (size_t k = k0; k < k1; ++k) sn[levelAsset_.a[k]] = 1;
-        };
-        std::vector<std::thread> pool;
-        for (int t = 1; t < nt; ++t) pool.emplace_back(scan, t);
-        scan(0);
-        for (std::thread &th : pool) th.join();
-        for (const auto &sn : seen)
-            for (int e = 0; e < 256; ++e)
-                if (sn[size_t(e)]) used[size_t(e)] = true;
-    }
+    // (the bricks that hold anything, only -- the sparse store, 2026-11-10)
+    levelSrc_.forEachBrick([&](int, int, int, const uint8_t *d) {
+        for (int c = 0; c < SparseGrid::kB3; ++c) used[size_t(d[c])] = true;
+    });
     int asked = 0;
     int greens = 0;
 
@@ -438,7 +432,25 @@ bool World::buildLevelPalette() {
                 idOfEntry[size_t(e)] = mat::WATER;
                 continue;
             }
-            if (int(c[1]) > int(c[0]) + 24 && int(c[1]) > int(c[2]) + 24) {
+            // -- A SCREEN, ANIMATED ----------------------------------------
+            // (earth.bat's Times Square, 2026-11-10: "can you animate the bill boards".) tools/city_gen.py paints every
+            // billboard's face (1, 1, 254) -- no toned colour reaches 254 -- and it becomes ONE material of its own,
+            // dark glass to look at, which the app hands the tracer as an animated emitter (levelScreenMtl_; the shader's
+            // screenGlow draws each panel from where it is and the clock)
+            if (c[0] == 1 && c[1] == 1 && c[2] == 254) {
+                const uint8_t sid = palette.forLevelColor(c);
+                if (sid != mat::AIR) palette.setLevelLook(sid, Vec3(0.012f, 0.012f, 0.016f), 0.18f, 0.045f);
+                idOfEntry[size_t(e)] = sid;
+                levelScreenMtl_ = sid;
+                continue;
+            }
+            // (THE ARCADE'S OWN LAWNS ONLY, 2026-11-10: in any other level -- fps.bat's maps -- the grass ramp drew
+            //  WHITE, and a lime car (lambo.vox) would have gone with it; their greens keep their own colour)
+            static const bool grassRule = [] {
+                const std::string lp(kLevelVox());
+                return lp.size() >= 10 && lp.compare(lp.size() - 10, 10, "arcade.vox") == 0;
+            }();
+            if (grassRule && int(c[1]) > int(c[0]) + 24 && int(c[1]) > int(c[2]) + 24) {
                 idOfEntry[size_t(e)] = mat::BGRASS_0;
                 ++greens;
                 continue;
@@ -454,35 +466,40 @@ bool World::buildLevelPalette() {
     // ON EVERY THREAD: the level is ~470 M voxels, and this one pass over
     // it cost over a second of the boot on one (user 2026-09-27: "speed up
     // ... the initial loading screen").
-    levelVol_.resize(levelAsset_.a.size());
+    // (SPARSE, 2026-11-10: brick by brick, only the bricks that hold anything -- sparsegrid.h)
+    levelVol_.init(levelAsset_.sx, levelAsset_.sy, levelAsset_.sz);
     int lost = 0;
-    {
-        const size_t n = levelAsset_.a.size();
-        const unsigned hw = std::thread::hardware_concurrency();
-        const int nt = std::max(1, int(hw ? hw : 4u));
-        std::vector<int> lostOf(size_t(nt), 0);
-        auto slice = [&](int t) {
-            const size_t k0 = n * size_t(t) / size_t(nt), k1 = n * size_t(t + 1) / size_t(nt);
-            int l = 0;
-            for (size_t k = k0; k < k1; ++k) {
-                const uint8_t id = idOfEntry[size_t(levelAsset_.a[k])];
-                levelVol_[k] = id;
-                if (levelAsset_.a[k] && id == mat::AIR) ++l;
+    levelSrc_.forEachBrick([&](int bx, int by, int bz, const uint8_t *d) {
+        for (int c = 0; c < SparseGrid::kB3; ++c) {
+            const uint8_t e = d[c];
+            if (!e) continue;
+            const uint8_t id = idOfEntry[size_t(e)];
+            if (id == mat::AIR) {
+                ++lost;
+                continue;
             }
-            lostOf[size_t(t)] = l;
-        };
-        std::vector<std::thread> pool;
-        for (int t = 1; t < nt; ++t) pool.emplace_back(slice, t);
-        slice(0);
-        for (std::thread &th : pool) th.join();
-        for (int l : lostOf) lost += l;
-    }
+            levelVol_.set(bx * SparseGrid::kB + (c & 15), by * SparseGrid::kB + (c >> 8), bz * SparseGrid::kB + ((c >> 4) & 15), id);
+        }
+    });
     loadMark("    level: remapped");
     seatLevelOnItsFoundation();
     loadMark("    level: seated");
     markLevelGrounded();
     loadMark("    level: grounded");
-    levelColTop_ = columnTops(levelAsset_, idOfEntry);
+    {   // (THE COLUMN TOPS, off the sparse grid: every brick that holds anything, its voxels' tops -- 2026-11-10)
+        const int SX = levelAsset_.sx, SZ = levelAsset_.sz;
+        levelColTop_.assign(size_t(SX) * size_t(SZ), 0);
+        levelVol_.forEachBrick([&](int bx, int by, int bz, const uint8_t *d) {
+            for (int c = 0; c < SparseGrid::kB3; ++c) {
+                if (!d[c]) continue;
+                const int x = bx * SparseGrid::kB + (c & 15), z = bz * SparseGrid::kB + ((c >> 4) & 15);
+                const int y = by * SparseGrid::kB + (c >> 8);
+                if (x >= SX || z >= SZ) continue;
+                int16_t &t = levelColTop_[size_t(x) + size_t(z) * size_t(SX)];
+                if (y + 1 > t) t = int16_t(y + 1);
+            }
+        });
+    }
     loadMark("    level: column tops");
     // -- ...AND A COPY OF IT, WHICH IS THE ONLY WAY BACK ----------------
     //
@@ -519,6 +536,7 @@ bool World::buildLevelPalette() {
     // survives of levelAsset_ is its DIMENSIONS -- see the member.
     levelAsset_.a.clear();
     levelAsset_.a.shrink_to_fit();
+    levelSrc_.clear();   // (the file's own entries, sparse -- done with)
     levelPaletteReady_ = true;
     // -- AND THE DEVICE HAS TO BE TOLD, WHICH IT USED NOT TO NEED --------
     //
@@ -613,12 +631,12 @@ void World::loadLevelBulb() {
             }
 }
 
-void World::dressLevel(VoxAsset *a) {
+void World::dressLevel(SparseAsset *a) {
     const int SX = a->sx, SY = a->sy, SZ = a->sz;
     if (SX <= 0 || SY <= 0 || SZ <= 0 || levelColTop_.empty()) return;
-    auto at = [&](int x, int y, int z) -> uint8_t & {
-        return a->a[size_t(x) + size_t(z) * size_t(SX) + size_t(y) * size_t(SX) * size_t(SZ)];
-    };
+    // (the sparse grid's get and set -- 2026-11-10; a dense grid's element was written through a reference here)
+    auto at = [&](int x, int y, int z) -> uint8_t { return a->a.get(x, y, z); };
+    auto put = [&](int x, int y, int z, uint8_t v) { a->a.set(x, y, z, v); };
     auto solidAt = [&](int x, int y, int z) {
         return at(x, y, z) != mat::AIR;
     };
@@ -696,7 +714,7 @@ void World::dressLevel(VoxAsset *a) {
                                 if (wx2 < 0 || wz < 0 || wx2 >= SX || wz >= SZ || wy >= SY)
                                     continue;
                                 if (solidAt(wx2, wy, wz)) continue;
-                                at(wx2, wy, wz) = v;
+                                put(wx2, wy, wz, v);
                             }
                     ++flowers;
                     continue;
@@ -714,7 +732,7 @@ void World::dressLevel(VoxAsset *a) {
             const int hgt = 2 + int((h >> 20) % 5u);
             for (int k = 1; k <= hgt; ++k) {
                 if (top + k >= SY || solidAt(x, top + k, z)) break;
-                at(x, top + k, z) = mat::BGRASS_0;
+                put(x, top + k, z, mat::BGRASS_0);
             }
             ++blades;
         }
@@ -768,6 +786,30 @@ void World::dressLevel(VoxAsset *a) {
             std::printf("  level    %d baked bulb(s) name a map this arcade does not "
                         "have -- skipped\n", orphan);
         (void)placed;
+        // ...AND THE LEVEL'S OWN LIST, BESIDE IT (fps.bat's fps2, 2026-11-09: "build a new cod inspired map ... high
+        // quality" -- its rooms were black inside): <level>.bulbs, written by the map's generator (tools/fps_map2.py) --
+        // a line a lamp, "map x y z" in the seed's own terms (metres from that map's corner, y above its ground).
+        // Taken once, with the seed, and drawn by the same loop below.
+        std::string bpath(kLevelVox());
+        const size_t bdot = bpath.find_last_of('.');
+        if (bdot != std::string::npos) bpath.resize(bdot);
+        bpath += ".bulbs";
+        if (FILE *bf = std::fopen(bpath.c_str(), "r")) {
+            char line[256], name[64];
+            int fromFile = 0;
+            while (std::fgets(line, sizeof line, bf)) {
+                float bx = 0.0f, by = 0.0f, bz = 0.0f;
+                if (line[0] == '#' || std::sscanf(line, "%63s %f %f %f", name, &bx, &by, &bz) != 4) continue;
+                const LevelMap *m = findLevelMap(name);
+                if (!m || int(levelBulbs_.size()) >= kLevelBulbMax) continue;
+                levelBulbs_.push_back(Vec3(kLevelAtX + float(m->x0) * VOXEL_M + bx,
+                                           kLevelAtY + float(ground) * VOXEL_M + by,
+                                           kLevelAtZ + float(m->z0) * VOXEL_M + bz));
+                ++fromFile;
+            }
+            std::fclose(bf);
+            std::printf("  level    %d lamp(s) from %s\n", fromFile, bpath.c_str());
+        }
     }
     for (const Vec3 &bulb : levelBulbs_) stampBulbWorld(a, bulb);
     std::printf("  level    dressed: %d grass blades, %d flowers, %zu bulbs\n", blades,
@@ -775,15 +817,12 @@ void World::dressLevel(VoxAsset *a) {
     std::fflush(stdout);
 }
 
-void World::stampBulb(VoxAsset *a, int bx, int by, int bz, int roof) {
+void World::stampBulb(SparseAsset *a, int bx, int by, int bz, int roof) {
     const int SX = a->sx, SY = a->sy, SZ = a->sz;
-    auto at = [&](int x, int y, int z) -> uint8_t & {
-        return a->a[size_t(x) + size_t(z) * size_t(SX) + size_t(y) * size_t(SX) * size_t(SZ)];
-    };
     auto put = [&](int x, int y, int z, uint8_t m) {
         if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return;
-        if (at(x, y, z) != mat::AIR) return;
-        at(x, y, z) = m;
+        if (a->a.get(x, y, z) != mat::AIR) return;
+        a->a.set(x, y, z, m);
     };
     int hiY = by;
     if (levelBulbAsset_.sx > 0) {
@@ -893,7 +932,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
     //
     // So `seen` is cleared per seed, and what carries between floods is a
     // separate record of what has been DECIDED.
-    std::unordered_set<uint32_t> seen;
+    std::unordered_set<size_t> seen;
     // -- ...AND WHAT IS ALREADY KNOWN TO BE HELD UP --------------------
     //
     // Every voxel of a component this sweep has already resolved as
@@ -912,27 +951,27 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
     // is the same bargain the cap already makes: leaving a big piece
     // standing is the status quo, cutting a house loose because a flood ran
     // out of budget is a building falling out of the world.
-    std::unordered_set<uint32_t> attached;
-    std::vector<int> stack, comp;
+    std::unordered_set<size_t> attached;
+    std::vector<size_t> stack, comp;   // (64-bit cells -- a 200 m city is 9 G, 2026-11-10)
     int pieces = 0;
 
     for (int sy = maxi(0, cy - r); sy <= mini(SY - 1, cy + r) && pieces < kLevelHangMax; ++sy)
     for (int sz = maxi(0, cz - r); sz <= mini(SZ - 1, cz + r) && pieces < kLevelHangMax; ++sz)
     for (int sx = maxi(0, cx - r); sx <= mini(SX - 1, cx + r) && pieces < kLevelHangMax; ++sx) {
         if (!solid(sx, sy, sz)) continue;
-        const uint32_t s0 = uint32_t(idx(sx, sy, sz));
+        const size_t s0 = idx(sx, sy, sz);
         if (attached.count(s0)) continue;   // already decided -- see above
 
         // ---- one component, flooded until it grounds or runs out -------
         comp.clear();
         stack.clear();
         seen.clear();
-        stack.push_back(int(s0));
+        stack.push_back(s0);
         seen.insert(s0);
         bool grounded = false, capped = false;
         int lo[3] = {sx, sy, sz}, hi[3] = {sx, sy, sz};
         while (!stack.empty()) {
-            const int k = stack.back();
+            const size_t k = stack.back();
             stack.pop_back();
             const int y = int(size_t(k) / (size_t(SX) * size_t(SZ)));
             const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
@@ -963,7 +1002,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
             for (const auto &nb : kN) {
                 const int nx = x + nb[0], ny = y + nb[1], nz = z + nb[2];
                 if (!solid(nx, ny, nz)) continue;
-                const uint32_t nk = uint32_t(idx(nx, ny, nz));
+                const size_t nk = idx(nx, ny, nz);
                 // TOUCHING SOMETHING ALREADY KNOWN TO BE HELD UP IS BEING
                 // HELD UP. See `attached` -- this is the memo that makes
                 // a per-flood visited set affordable.
@@ -973,7 +1012,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
                 }
                 if (seen.count(nk)) continue;
                 seen.insert(nk);
-                stack.push_back(int(nk));
+                stack.push_back(nk);
             }
             if (met) {
                 grounded = true;
@@ -984,7 +1023,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
             // DECIDED, so neither this sweep's later seeds nor their floods
             // need to walk it again -- and, crucially, a later flood that
             // touches it is grounded rather than blocked. See `attached`.
-            for (int k : comp) attached.insert(uint32_t(k));
+            for (size_t k : comp) attached.insert(k);
             continue;
         }
         if (comp.empty()) continue;
@@ -996,7 +1035,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         // the author's geometry because a round went past.
         bool wasHeld = false;
         if (!levelGrounded_.empty())
-            for (int k : comp)
+            for (size_t k : comp)
                 if (levelGrounded_[size_t(k)]) {
                     wasHeld = true;
                     break;
@@ -1033,7 +1072,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
             static const int kNb[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                           {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
             int touching = 0;
-            for (int k : comp) {
+            for (size_t k : comp) {
                 const int y = int(size_t(k) / (size_t(SX) * size_t(SZ)));
                 const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
                 const int z = rem / SX, x = rem % SX;
@@ -1043,7 +1082,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
                     if (!solid(ax, ay, az)) continue;
                     // Its OWN voxels are not contacts -- seen holds the
                     // whole component by the time this runs.
-                    if (seen.count(uint32_t(idx(ax, ay, az)))) continue;
+                    if (seen.count((idx(ax, ay, az)))) continue;
                     met = true;
                     break;
                 }
@@ -1077,12 +1116,12 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
                     // seed inside it does not walk it again and a flood
                     // that REACHES it is grounded by it -- the same
                     // bargain `attached` already makes for a capped one.
-                    for (int k : comp) attached.insert(uint32_t(k));
+                    for (size_t k : comp) attached.insert(k);
                     continue;
                 }
                 const float held = float(touching) / maxf(1.0f, float(comp.size()));
                 if (held > kEmbeddedFrac) {   // it is part of the building
-                    for (int k : comp) attached.insert(uint32_t(k));
+                    for (size_t k : comp) attached.insert(k);
                     continue;
                 }
             }
@@ -1160,7 +1199,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         for (int y = lo[1]; y <= hi[1] && boxClear; ++y)
             for (int z = lo[2]; z <= hi[2] && boxClear; ++z)
                 for (int x = lo[0]; x <= hi[0]; ++x)
-                    if (solid(x, y, z) && !seen.count(uint32_t(idx(x, y, z)))) {
+                    if (solid(x, y, z) && !seen.count((idx(x, y, z)))) {
                         boxClear = false;
                         break;
                     }
@@ -1176,7 +1215,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         if (!whole) {
             bool hasOct[8] = {false, false, false, false, false, false, false, false};
             need = 0;
-            for (int k : comp) {
+            for (size_t k : comp) {
                 const int y = int(size_t(k) / (size_t(SX) * size_t(SZ)));
                 const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
                 const int z = rem / SX, x = rem % SX;
@@ -1248,7 +1287,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
                              int(comp.size()), need, debrisFree(), live, litter, big, kept,
                              fell, going, minVox, maxVox);
             }
-            for (int k : comp) attached.insert(uint32_t(k));
+            for (size_t k : comp) attached.insert(k);
             continue;
         }
 
@@ -1260,7 +1299,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         const int n = maxi(hi[0] - lo[0], maxi(hi[1] - lo[1], hi[2] - lo[2])) + 1;
         std::vector<uint8_t> vol(size_t(n) * size_t(n) * size_t(n), mat::AIR);
         int b0x = levelBX_, b1x = -1, b0z = levelBZ_, b1z = -1;
-        for (int k : comp) {
+        for (size_t k : comp) {
             const int y = int(size_t(k) / (size_t(SX) * size_t(SZ)));
             const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
             const int z = rem / SX, x = rem % SX;
@@ -1392,8 +1431,8 @@ size_t World::meshLevelBlock(int bi) {
     }
     const int bx = bi % levelBX_, bz = bi / levelBX_;
     const VoxMesh mesh =
-        meshAssetBlock(levelDisplay_, levelIdent_, VOXEL_M, bx * kLevelBlockVox, 0,
-                       bz * kLevelBlockVox, kLevelBlockVox, levelAsset_.sy, kLevelBlockVox);
+        meshSparseBlock(levelDisplay_, levelIdent_, VOXEL_M, bx * kLevelBlockVox, 0,
+                        bz * kLevelBlockVox, kLevelBlockVox, levelAsset_.sy, kLevelBlockVox);
     if (mesh.triCount() == 0) return 0;   // an empty block is a legal block
     levelBlockTri_[size_t(bi)] = pool_.upload(ctx_, mesh.tri);
     levelBlocks_[size_t(bi)] = buildBlas(mesh);

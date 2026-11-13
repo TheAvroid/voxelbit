@@ -33,9 +33,17 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iostream>
 #include <string>
+#include <fcntl.h>
+#include <io.h>
 
 #include "laszip_api.h"
+
+// OUT "-" (2026-11-12, the bake's speed-ups: "implement all 5"): the plain LAS to STDOUT, through a pipe straight into
+// tools/lpc2trees -- no ~1 GB LAS file written and read back a tile. The progress goes to stderr then, and the writer's
+// close (which would seek back to the header and write the EVLRs after the points) may fail on the pipe once the reader
+// has every point and lets go: that is not an error here.
 
 static int fail(laszip_POINTER h, const char *what) {
     laszip_CHAR *msg = nullptr;
@@ -52,6 +60,14 @@ int main(int argc, char **argv) {
         return 2;
     }
     const char *inPath = argv[1], *outPath = argv[2];
+    const bool toStdout = std::strcmp(outPath, "-") == 0;
+    FILE *log = toStdout ? stderr : stdout;
+    if (toStdout) {
+        _setmode(_fileno(stdout), _O_BINARY);
+        static char obuf[1 << 20];
+        std::cout.rdbuf()->pubsetbuf(obuf, sizeof obuf);
+        std::ios::sync_with_stdio(false);
+    }
 
     laszip_POINTER reader = nullptr;
     if (laszip_create(&reader)) return fail(nullptr, "laszip_create");
@@ -67,7 +83,7 @@ int main(int argc, char **argv) {
     const long long n = (hdr->number_of_point_records
                              ? (long long)hdr->number_of_point_records
                              : (long long)hdr->extended_number_of_point_records);
-    printf("in    %s\n      LAS %d.%d  point format %d  %lld points  %u VLRs\n",
+    fprintf(log, "in    %s\n      LAS %d.%d  point format %d  %lld points  %u VLRs\n",
            inPath, hdr->version_major, hdr->version_minor,
            hdr->point_data_format, n, hdr->number_of_variable_length_records);
 
@@ -79,7 +95,8 @@ int main(int argc, char **argv) {
     if (laszip_create(&writer)) return fail(nullptr, "laszip_create (writer)");
     if (laszip_set_header(writer, hdr)) return fail(writer, "set_header");
     // FALSE is the whole point: write it back out uncompressed.
-    if (laszip_open_writer(writer, outPath, 0)) return fail(writer, "cannot open output");
+    if (toStdout ? laszip_open_writer_stream(writer, std::cout, 0, 0) : laszip_open_writer(writer, outPath, 0))
+        return fail(writer, "cannot open output");
 
     long long done = 0;
     for (long long i = 0; i < n; ++i) {
@@ -92,19 +109,23 @@ int main(int argc, char **argv) {
         // USGS Entwine nodes, which carry one extra byte). set_point copies the
         // bytes into the writer's own buffer.
         if (laszip_set_point(writer, pt)) return fail(writer, "set_point");
-        if (laszip_write_point(writer)) return fail(writer, "write_point");
+        if (laszip_write_point(writer)) {
+            if (toStdout) return 0;   // (the pipe let go: the reader has what it wanted)
+            return fail(writer, "write_point");
+        }
         ++done;
         if ((done & 0xFFFFF) == 0) {
-            printf("\r      %lld / %lld", done, n);
-            fflush(stdout);
+            fprintf(log, "\r      %lld / %lld", done, n);
+            fflush(log);
         }
     }
-    printf("\r      %lld points written        \n", done);
+    fprintf(log, "\r      %lld points written        \n", done);
+    if (toStdout) std::cout.flush();
 
-    if (laszip_close_writer(writer)) return fail(writer, "close_writer");
+    if (laszip_close_writer(writer) && !toStdout) return fail(writer, "close_writer");
     laszip_destroy(writer);
     if (laszip_close_reader(reader)) return fail(reader, "close_reader");
     laszip_destroy(reader);
-    printf("out   %s\n", outPath);
+    fprintf(log, "out   %s\n", outPath);
     return 0;
 }

@@ -157,9 +157,36 @@ struct Lake {
     float topM = 0.0f;   // top of the last one -- the surface you float at
 };
 
+// ...A LEVEL'S OWN WATER (fps.bat's Tallac, user 2026-11-10): a level paints its lake as a sheet of mat::WATER voxels over
+// its bed (tools/lodge_gen.py; World::loadLevel maps the sentinel colour to it), which collide.h's volAt reads as air --
+// so the body walks the bed, and this tells it the water is there: the highest water voxel in the column under the level
+// solid's column top, and the first thing under the water that is not water or air
+static_assert(kLevelWaterId == mat::WATER, "collide.h's level water id must be mat::WATER");
+inline Lake levelLakeAt(const WalkWorld &w, float x, float z) {
+    Lake l;
+    for (int q = 0; q < w.solidCount; ++q) {
+        const Solid &s = w.solids[q];
+        if (!s.svol || !s.col) continue;
+        float px = 0.0f, pz = 0.0f;
+        solidModelSpace(s, x, z, &px, &pz);
+        const int mx = int(floorf(px / VOXEL_M)), mz = int(floorf(pz / VOXEL_M));
+        if (mx < 0 || mz < 0 || mx >= int(s.msx) || mz >= int(s.msz)) continue;
+        int y = std::min(int(s.col[size_t(mx) + size_t(mz) * size_t(s.msx)]), int(s.vsy) - 1);
+        while (y >= 0 && s.svol->get(mx, y, mz) == mat::AIR) --y;
+        if (y < 0 || s.svol->get(mx, y, mz) != mat::WATER) return l;   // (the column's top is not water: dry)
+        const int top = y;
+        while (y >= 0 && (s.svol->get(mx, y, mz) == mat::WATER || s.svol->get(mx, y, mz) == mat::AIR)) --y;
+        l.any = true;
+        l.bedM = s.baseY + float(y + 1) * VOXEL_M;
+        l.topM = s.baseY + float(top + 1) * VOXEL_M;
+        return l;
+    }
+    return l;
+}
+
 inline Lake lakeAt(const WalkWorld &w, float x, float z) {
     Lake l;
-    if (!w.terrain) return l;
+    if (!w.terrain) return levelLakeAt(w, x, z);
     const VoxelTerrain &t = *w.terrain;
     TerrainMemo memo;
     const int i = int(floorf(x / VOXEL_M)), j = int(floorf(z / VOXEL_M));
@@ -978,7 +1005,7 @@ class Player {
                     float roof = 1e30f;
                     for (int i = 0; i < w.solidCount; ++i) {
                         const Solid &s = w.solids[i];
-                        if (!s.interior || !s.vol || !overModel(s, pos.x, pos.z, VOXEL_M, hw)) continue;
+                        if (!s.interior || !hasVol(s) || !overModel(s, pos.x, pos.z, VOXEL_M, hw)) continue;
                         float cy = 0.0f;
                         if (solidBoxCeiling(s, pos.x, pos.z, wasY + tall, pos.y + tall, hw, VOXEL_M, &cy)) roof = minf(roof, cy);
                     }
@@ -1151,7 +1178,7 @@ class Player {
             // at or below the feet plus a step (ceilY), never the top of the column -- a bough over your head is not
             // your floor -- and the needles are fallen through to the wood under them. Only with a ceiling: a caller
             // asking with none would be put on the crown.
-            if (!s.standable && s.vol && ceilY < kNoCeil) {
+            if (!s.standable && hasVol(s) && ceilY < kNoCeil) {
                 if (s.top <= g.y) continue;
                 float hit = -1e9f;
                 bool any = false;
@@ -1189,7 +1216,7 @@ class Player {
             // A heightfield-only model (a mushroom: no voxels) answers with its column's top wherever you stand -- so a
             // mushroom in the cave's passage OVER yours, or a forest one on the hill over the cave, came back as a floor
             // metres overhead, the step refused it, and the body stopped at nothing. Its base above the reach: not ours.
-            if (!s.vol && s.col && ceilY < kNoCeil && s.baseY > ceilY) continue;
+            if (!hasVol(s) && s.col && ceilY < kNoCeil && s.baseY > ceilY) continue;
 
             // -- THE STONE UNDER THE FEET, NOT THE STONE OVERHEAD -------------
             //
@@ -1219,7 +1246,7 @@ class Player {
                 const float sx = x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
                 const float sz = z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
                 float y = 0.0f;
-                const bool got = (s.vol && ceilY < kNoCeil)
+                const bool got = (hasVol(s) && ceilY < kNoCeil)
                                      ? solidColumnTopBelow(s, sx, sz, ceilY, VOXEL_M, &y)
                                      : solidColumnTop(s, sx, sz, VOXEL_M, &y);
                 if (got) {
@@ -1234,7 +1261,7 @@ class Player {
             // given the right answer -- that is a body standing under an
             // overhang -- and falling back to `top` there would put it back on
             // the roof, which is the whole bug.
-            const bool hadSource = s.col || (s.vol && ceilY < kNoCeil);
+            const bool hadSource = s.col || (hasVol(s) && ceilY < kNoCeil);
             if (!any && !hadSource) {
                 hit = s.top;
                 any = true;
@@ -1375,7 +1402,7 @@ class Player {
             // standing on. The trunk branch below keeps `feet` because nothing
             // stands on a trunk.
             if (s.standable) {
-                if (s.vol && solidBoxOverlap(s, x, pos.y + stepUp, z, pos.y + kBodyHeightM,
+                if (hasVol(s) && solidBoxOverlap(s, x, pos.y + stepUp, z, pos.y + kBodyHeightM,
                                              halfWidth, VOXEL_M))
                     return true;
                 continue;
@@ -1407,7 +1434,7 @@ class Player {
             // the step-up or 60% of that, whichever is lower, so a prone body
             // still meets a log. And ANY voxel counted, needles and leaves too;
             // foliage is pushed through now (solidBoxWood) and only wood stops you.
-            if (s.vol) {
+            if (hasVol(s)) {
                 if (atBody || raised ? solidBoxTrunk(s, x, feet, z, feet + kBodyHeightM, halfWidth, VOXEL_M,
                                            w.foliage, kAirTrunkFrac)
                            : solidBoxWood(s, x, feet + minf(stepUp, 0.6f * tall), z, feet + tall, halfWidth,

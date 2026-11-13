@@ -605,6 +605,20 @@ std::string ForestApp::runCommand(std::string line) {
                         return std::string(why);
                     }
                 }
+                // IN A LEVEL, ITS OWN FLOOR (fps.bat's Tallac, 2026-11-10: teleportTo asks the wood's terrain, which a
+                // level has none of, and /tp dropped the body 2 km under the map): the first floor down from y when
+                // it is given (the eye -- a room under a roof is reached by typing a height under the roof), else from
+                // the top of the level
+                if (world_.levelOn()) {
+                    const float fy = world_.levelFloorBelowM(tx, got == 3 ? v[1] : 1.0e4f, tz);
+                    player_.pos = Vec3(tx, fy, tz);
+                    player_.vy = 0.0f;
+                    player_.onGround = true;
+                    pos_ = player_.eyePosition();
+                    char lb[96];
+                    std::snprintf(lb, sizeof(lb), "%.1f, %.1f, %.1f (the level's floor)", pos_.x, pos_.y, pos_.z);
+                    return std::string(lb);
+                }
                 teleportTo(tx, tz);
                 if (got == 3) {
                     const float feet = v[1] - player_.eyeHeight();
@@ -819,6 +833,76 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "bot" && !opt_.playerBuild) {
         botSay(botCommand(arg, rawArg));
         return std::string();
+    }
+    // /car -- THE CAR's TEST DOOR (player/app_car.cpp; a headless run has no mouse to aim and press with): "/car" in (or
+    // out), "/car w" / "/car wa" / "/car s" ... hold those keys until the next, "/car stop" lets go, "/car out" out
+    // THE MAP EDITOR'S HANDS, for a test (player/app_mapedit.cpp): "/edit" = [Tab]; "/edit new N" = [N]; "/edit click" /
+    // "/edit rclick" = the left / right button; "/edit wheel N" = N notches; "/edit del" = [Delete]; "/edit undo" = Ctrl+Z.
+    // Through the same handlers the keys and the mouse use.
+    if (verb == "edit") {
+        KeyboardEvent kev{};
+        kev.type = KeyboardEvent::Type::KeyPressed;
+        MouseEvent mev{};
+        if (arg == "click" || arg == "rclick") looking_ = true;   // (a test's click is in the view, not the one that takes the pointer)
+        if (arg.empty()) kev.key = Input::Key::Tab, editKey(kev);
+        else if (arg.rfind("new ", 0) == 0) kev.key = Input::Key(uint32_t(Input::Key::Key0) + uint32_t(std::atoi(arg.c_str() + 4))), editKey(kev);
+        else if (arg == "click" || arg == "rclick") {
+            mev.type = MouseEvent::Type::ButtonDown;
+            mev.button = arg == "click" ? Input::MouseButton::Left : Input::MouseButton::Right;
+            editMouse(mev);
+        } else if (arg.rfind("wheel ", 0) == 0) {
+            mev.type = MouseEvent::Type::Wheel;
+            const int n = std::atoi(arg.c_str() + 6);
+            for (int i = 0; i < std::abs(n); ++i) mev.wheelDelta = Falcor::float2(0.0f, n > 0 ? 1.0f : -1.0f), editMouse(mev);
+        } else if (arg == "del") kev.key = Input::Key::Del, editKey(kev);
+        else if (arg == "undo") kev.key = Input::Key::Z, kev.mods = Input::ModifierFlags::Ctrl, editKey(kev);
+        else if (arg == "where") {}
+        else return "edit: (none) | new N | click | rclick | wheel N | del | undo";
+        char at[96];   // (where you stand -- "/edit where" for a test that walks into things)
+        std::snprintf(at, sizeof at, " -- you at %.2f %.2f %.2f", double(player_.pos.x), double(player_.pos.y), double(player_.pos.z));
+        if (arg == "where") return std::string("edit:") + at;
+        return std::string("edit: ") + (editOn_ ? "ON" : "off") + ", " + std::to_string(editObjs_.size()) + " objects, held " +
+               std::to_string(editHeld_) + ", hover " + std::to_string(editHover_) + " -- " + editNote_ + at;
+    }
+    // /car [name] AND /plane [name] IN THE OPEN WORLD (user 2026-11-12: "let me spawn in a car with /car or a plane with
+    // /plane"): a vehicle in front of you and you in it -- /car the red sports car (or /car bus), /plane the Cessna 172
+    // (or /plane a320 / airliner / jet). "/car out" gets out; while you are in one, "/car w" etc. hold its keys (a test's)
+    if ((verb == "car" || verb == "plane") && !world_.levelOn()) {
+        const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
+        if (arg == "out") {
+            carScript_.clear();
+            carExit();
+            return verb + ": out";
+        }
+        if (keys) {
+            if (!car_.on) return verb + ": not in one -- /" + verb + " first";
+            carScript_ = arg == "stop" ? std::string("-") : arg;
+            return verb + ": keys " + carScript_;
+        }
+        std::string name = arg;
+        if (verb == "plane") {
+            if (name.empty() || name == "cessna" || name == "cessna172" || name == "small") name = "cessna172";
+            else if (name == "airliner" || name == "jet" || name == "a320" || name == "airbus") name = "a320";
+        } else if (name.empty() || name == "sports" || name == "sportscar" || name == "red") {
+            name = "sports_car";
+        }
+        carScript_.clear();
+        return spawnVehicle(name);
+    }
+    if (verb == "car") {
+        if (!car_.placed) return "car: this level has no car (no <level>.car)";
+        if (arg == "out") {
+            carScript_.clear();
+            carExit();
+            return "car: out";
+        }
+        if (arg.empty() || !car_.on) {
+            if (car_.on) carExit();
+            else carEnter();
+            if (arg.empty()) return car_.on ? "car: in" : "car: out";
+        }
+        carScript_ = arg == "stop" ? std::string("-") : arg;
+        return "car: keys " + carScript_;
     }
     // THE BODY'S CLIPS ON ASK (user 2026-10-12: "add all of those animations to the player model"): "/anim <name>"
     // plays one whole-body while he stands still (moving ends it -- see PlayerBody::emote), "/anim stop" ends it,
@@ -1681,6 +1765,15 @@ std::string ForestApp::runCommand(std::string line) {
     // THE DRAW'S WORTH, TESTED (2026-10-19): /arrowrange [hold s] -- the shot a hold of that long looses (HeldItem's
     // curve, kBowDrawMs), 20 degrees up; --swing-log prints where it lands ("arrow stuck at")
     // /face <yaw> [pitch] (2026-10-31, a test's hand): look that way -- a shot at a cabin's wall from inside it
+    // /aimbot (2026-11-09, a test's hand for fps.bat's fight): look at the bot's chest -- then /shoot puts a round in him
+    if (verb == "aimbot") {
+        if (!bot_.on) return std::string("aimbot: no bot");
+        const Vec3 d = bot_.walker.pos + Vec3(0.0f, 1.25f, 0.0f) - pos_;
+        const float h = std::sqrt(d.x * d.x + d.z * d.z);
+        yaw_ = std::atan2(d.x, -d.z) * 57.29578f;
+        pitch_ = std::atan2(d.y, std::max(1e-3f, h)) * 57.29578f;
+        return "aimbot: on him, " + std::to_string(int(h)) + " m";
+    }
     if (verb == "face") {
         float y = yaw_, p = pitch_;
         std::sscanf(arg.c_str(), "%f %f", &y, &p);

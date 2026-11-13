@@ -139,6 +139,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         }
         return true;
     }
+    // THE MAP EDITOR (fps.bat, user 2026-11-12): [Tab] in a level, and its keys while it is on -- player/app_mapedit.cpp.
+    // Deliberately NOT on the keybind list.
+    if (editKey(e)) return true;
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
     // TAB CRAFTS, FREE -- A DEVELOPER'S KEY (user 2026-10-18: "bring back the tab to craft anything" -> "pressing tab on
     // the crafting the item to craft it is not working" -> "only on the developer build"): with the E menu open, Tab
@@ -297,6 +300,13 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // ...[,] AND [.] STEP THROUGH THE DECK'S TREES (user 2026-10-23), the toucan's frame keys before them
     if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ && deckTreeKey(e)) {
         std::fflush(stdout);
+        return true;
+    }
+    // ...AND IN A LEVEL OF SEVERAL MAPS, THE MAP BEFORE / THE NEXT (fps.bat, user 2026-11-12: "let me swap maps with the ,
+    // and . keys") -- round the .maps' order (stepLevelMap, app_room.cpp). Deliberately NOT on the keybind list.
+    if ((e.key == Input::Key::Comma || e.key == Input::Key::Period) && world_.levelOn() && !world_.staged() &&
+        world_.levelMaps().size() > 1 && !consoleOpen_ && !menuOpen_ && !videoEdit_.isOpen()) {
+        if (e.type == KeyboardEvent::Type::KeyPressed) stepLevelMap(e.key == Input::Key::Comma ? -1 : 1);
         return true;
     }
     if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
@@ -615,7 +625,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // own arm is not an item -- a respawn hands it over as carried (app_actions), which let Q throw it like a tool
     const bool armInHand = held_.ready() && held_.tool(held_.selected()).bare >= 0 && held_.tool(held_.selected()).models.empty();
     if (e.key == Input::Key::Q && held_.ready() && held_.shown && held_.carrying() && !armInHand &&
-        looking_ && !menuOpen_ && !cinema_ && !craftOpen_) {
+        looking_ && !menuOpen_ && !cinema_ && !craftOpen_ && !car_.on && !editOn_) {   // (at the wheel Q turns the bus -- app_capture; the map editor turns its held one)
         const Vec3 dir = forward();
         const Vec3 from = pos_ + camRight() * lastHeld_.cam.x + camUp() * lastHeld_.cam.y +
                           dir * lastHeld_.cam.z;
@@ -1076,6 +1086,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // THE MAP VIEW TAKES THE MOUSE (user 2026-10-25: "dont let the player handle any of the player controls while in map
     // mode like the wasds, or mouse buttons"): no button, wheel or look is the player's while it is up
     if (mapView_ && !menuOpen_ && !consoleOpen_) return true;
+    // THE MAP EDITOR'S BUTTONS AND WHEEL while it is on (fps.bat [Tab] -- player/app_mapedit.cpp)
+    if (editMouse(e)) return true;
     // ...NOR THE VR SHOWCASE'S (vr.bat: "the player should not be able to control a player here") -- the menus' own clicks
     // still go through, so Esc's menu can quit
     // ...BUT THE PAGE'S MOUSE IS (user 2026-11-06: "let me have access to the same controls like scroll and drag with the

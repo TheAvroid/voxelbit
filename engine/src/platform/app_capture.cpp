@@ -413,6 +413,19 @@ bool ForestApp::processInput(float dt) {
     if (bunnies_.ridden() >= 0 && !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !mapHolds)
         move = rideMove(in.isKeyDown(Input::Key::W), in.isKeyDown(Input::Key::S), in.isKeyDown(Input::Key::A),
                         in.isKeyDown(Input::Key::D), dt);
+    // IN THE CAR THE KEYS DRIVE IT (player/app_car.cpp, tickCar): read here, and the walk stands still
+    if (car_.on) {
+        const bool keys = !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !mapHolds;
+        car_.w = keys && in.isKeyDown(Input::Key::W), car_.s = keys && in.isKeyDown(Input::Key::S);
+        car_.a = keys && in.isKeyDown(Input::Key::A), car_.d = keys && in.isKeyDown(Input::Key::D);
+        // (Q / E turn it on the spot -- the bus, user 2026-11-12; Q's throw is off while you drive, app_input)
+        car_.q = keys && in.isKeyDown(Input::Key::Q), car_.e = keys && in.isKeyDown(Input::Key::E);
+        if (!carScript_.empty()) {   // (/car's held keys -- a test's)
+            const auto has = [&](char k) { return carScript_.find(k) != std::string::npos; };
+            car_.w = has('w'), car_.s = has('s'), car_.a = has('a'), car_.d = has('d'), car_.q = has('q'), car_.e = has('e');
+        }
+        move = Vec3(0.0f, 0.0f, 0.0f);
+    }
 
     // -- AND A DEAD BODY ANSWERS TO WASD AND NOTHING ELSE ------------
     //
@@ -426,7 +439,7 @@ bool ForestApp::processInput(float dt) {
     // them and the rise owns the vertical now -- see Player::dead -- so
     // they are dropped at the door. `move` survives untouched, which is
     // the whole of what was asked for.
-    const bool dead = player_.dead;
+    const bool dead = player_.dead || car_.on;   // (in the car: no sprint, jump or crouch either -- tickCar seats you)
     const Vec3 before = player_.eyePosition();
     // V2_WALK_LOOPS=1: a TEST knob -- walk in slow widening loops from where you stand, sprinting, for the sink watch
     // below to meet every slope round a spot (user 2026-10-13: "I just sank in the ground full body ... I was walking")
@@ -643,6 +656,8 @@ bool ForestApp::processInput(float dt) {
     // ON A HORSE: the eye on the saddle as the horse stands, and gliding on or off it (rideViewShift)
     rideShift_ = rideViewShift(dt);
     pos_ = pos_ + rideShift_;
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickCar(dt); slowCall("tickCar", tq0_); }   // the car: driven, drawn, and its chase camera (player/app_car.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickEditor(dt); slowCall("tickEditor", tq0_); }   // the map editor and its objects (player/app_mapedit.cpp)
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
@@ -672,7 +687,9 @@ bool ForestApp::processInput(float dt) {
     // THE FPS MAP HAS NO HUNGER -- see Vitals::hunger. Set every frame off
     // the world's own state rather than latched at the door, so stepping
     // out of the map puts it back without anybody having to remember.
-    vitals_.hunger = !world_.levelOn();
+    // NO HUNGER (user 2026-11-12: "remove the hunger effects"): off everywhere -- the bar held full, no drain, no
+    // starving, none of its rims or flashes. Was !world_.levelOn() (on in the open world)
+    vitals_.hunger = false;
     vitals_.frozen = cinema_;   // no damage, hunger or death in cinema -- see Vitals::frozen
     vitals_.tick(dt, player_.pos, player_.onGround, player_.fly, player_.swimming(),
                  sprint, player_.submerged());
@@ -731,7 +748,8 @@ bool ForestApp::processInput(float dt) {
         stepLastX_ = nowAt.x;
         stepLastZ_ = nowAt.z;
         const float speed = moved / maxf(dt, 1e-4f);
-        const bool afoot = player_.onGround && !player_.fly && !player_.swimming() &&
+        // (not at the wheel -- user 2026-11-12: "remove the footsteps when driving the car": tickCar carries you, the feet don't move)
+        const bool afoot = player_.onGround && !player_.fly && !player_.swimming() && !car_.on &&
                            speed > kStepMoveMs && moved < kVitTeleportM;
         // (not on a [B] cabin -- user 2026-10-30: "im also still hearing grass and dirt footsteps on the wood cabin": this
         //  loop is the grass's rustle and asked only the sand, so it ran under the wooden footfalls on every floor of it)
@@ -781,7 +799,8 @@ bool ForestApp::processInput(float dt) {
         stepLastX_ = at.x;
         stepLastZ_ = at.z;
         const float speed = moved / maxf(dt, 1e-4f);
-        const bool grounded = player_.onGround && !player_.fly && !player_.swimming();
+        // (seated in a car or plane is never on the ground: no footfalls while driving -- user 2026-11-12)
+        const bool grounded = player_.onGround && !player_.fly && !player_.swimming() && !car_.on;
         const bool afoot = grounded && speed > kStepMoveMs && moved < kVitTeleportM;
 
         // THE GROUND UNDERFOOT, asked only when a foot is about to land
@@ -875,7 +894,7 @@ bool ForestApp::processInput(float dt) {
         } else if (grounded) {
             stepPhase_ = 0.6f;
         }
-        if (!grounded) feetAirVy_ = player_.vy;
+        if (!grounded) feetAirVy_ = car_.on ? 0.0f : player_.vy;   // (stepping out of the car is not a landing)
         feetWasGround_ = grounded;
         feet_.tick(dt);
     }
@@ -898,7 +917,7 @@ bool ForestApp::processInput(float dt) {
         // I died. make sure none of the buttons work after death") -- every mouse button
         // read below carries deathAtMs_ < 0.0
         const bool lmb = opt_.swingHold ||
-                         (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !creditsOpen_ && !craftOpen_ &&   // (the grid: no tool to swing)
+                         (!cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !creditsOpen_ && !craftOpen_ &&   // (the grid: no tool to swing)
                           in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------
@@ -935,7 +954,7 @@ bool ForestApp::processInput(float dt) {
                                 held_.selected() == bulbTool_ && held_.carrying() &&
                                 world_.levelOn();
         if (bulbInHand && (looking_ || opt_.swingHold) && !menuOpen_) {
-            const bool rmb = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
+            const bool rmb = (!cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
             if (!lmb && !rmb) bulbArmed_ = true;
             if (bulbArmed_ && (lmb || rmb)) {
                 bulbArmed_ = false;
@@ -971,7 +990,7 @@ bool ForestApp::processInput(float dt) {
         // out (user 2026-10-24: "hold down left click to flint the fishing rod. make reeling in holding right click");
         // the rod does not swing -- tickRodLine reads these. The spear: the right button cocks it over the shoulder,
         // the release throws it (throwSpear); the left still stabs.
-        const bool handFree = !cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && looking_ && !menuOpen_ && !craftOpen_;
+        const bool handFree = !cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && looking_ && !menuOpen_ && !craftOpen_;
         const bool rmbHeld = handFree && in.isMouseButtonDown(Input::MouseButton::Right) && !rmbUsed_;
         const bool rodSel = rodTool_ >= 0 && held_.ready() && held_.carrying() && held_.selected() == rodTool_;
         rodCastBtn_ = rodSel && handFree && lmb;
@@ -1166,12 +1185,13 @@ bool ForestApp::processInput(float dt) {
         // job (rmbUsed_: no draw, no bite, no sights)
         {
             static bool rideRmbWas = false;
-            const bool rideRmb = !cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 &&
+            const bool rideRmb = !cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 &&
                                  in.isMouseButtonDown(Input::MouseButton::Right) && looking_ && !menuOpen_;
-            if (rideRmb && !rideRmbWas && !rmbUsed_ && rideClick()) rmbUsed_ = true;
+            // (...and the car's: in it, or out -- player/app_car.cpp carClick)
+            if (rideRmb && !rideRmbWas && !rmbUsed_ && (carClick() || rideClick())) rmbUsed_ = true;
             rideRmbWas = rideRmb;
         }
-        const bool drawing = scripted || ((!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right)) &&
+        const bool drawing = scripted || ((!cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right)) &&
                                           looking_ && !menuOpen_ && !holdLook_ && !rmbUsed_);
         // -- WHAT THE RIGHT BUTTON IS DOING, ON THE FRAME IT GOES DOWN ---
         //
@@ -1185,7 +1205,7 @@ bool ForestApp::processInput(float dt) {
         // has, and the palette table the hand is resolving against, so one
         // press settles which of those two is wrong. V2_HELD_PROBE=1.
         {
-            const bool rmbNow = (!cinema_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
+            const bool rmbNow = (!cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && in.isMouseButtonDown(Input::MouseButton::Right));
             if (rmbNow && !rmbWas_ && held_.ready() && std::getenv("V2_HELD_PROBE")) {
                 const int selT = held_.selected();
                 const Tool &ht = held_.tool(selT);

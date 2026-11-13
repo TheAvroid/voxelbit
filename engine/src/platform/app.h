@@ -1249,6 +1249,15 @@ struct Options {
     // --fps-kit (fps.bat's forest map, 2026-11-08): arrive holding the assault rifle, the pistol in the next slot, both
     // loaded, nothing else in the wheel -- what the arcade's levels hand you at the door (standInLevel), on a terrain map
     bool fpsKit = false;
+    // --level-no-guns (earth.bat, 2026-11-10: "on earth.bat remove the guns. just have the players hand"): a level hands
+    // you the bare hand at the door, on a reset and on getting up again -- not the rifle and pistol (standInLevel)
+    bool levelNoGuns = false;
+    // --bot-fight (fps.bat, 2026-11-09): the bot summoned at the level's far end with the assault rifle, fighting you
+    // (/bot fight; player/app_bot.cpp) -- he shoots you, you shoot him, he respawns
+    bool botFight = false;
+    // --forest-sound (fps.bat, 2026-11-09: "can you give me the ambient sounds of the run.bat forest. on fps.bat"): a
+    // level heard as if stood in the wood -- the birds' bed, the wind in the trees, the woods' calls (app_frame)
+    bool levelForestSound = false;
     // ...or straight into ONE named map of it (--level-map ridgeline).
     std::string levelMapAtStart;
     // ...AND WITH THE SUBJECT ALREADY PICKED, which is what the mouse does.

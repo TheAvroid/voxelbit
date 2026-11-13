@@ -10,7 +10,7 @@
 # LAST (a page must never point at an asset that is not there yet -- Cloudflare caches the 404 for 4 h). A file over
 # 50 MB goes up as <name>.part and is renamed when whole (a half-uploaded exe was cached once, 2026-09-24).
 #
-# THE LOGIN: C:/voxelbit/website-ftp.txt (gitignored), three lines -- host, user, password -- and an optional fourth:
+# THE LOGIN: C:/voxelbit/config/website-ftp.txt (gitignored), three lines -- host, user, password -- and an optional fourth:
 # the folder public_html is in, from the login's own root. An FTP account rooted at public_html needs none; the main
 # hosting login (root /home/voxelbit) needs "domains/voxelbit.net/public_html". Never FileZilla's saved logins.
 # ---------------------------------------------------------------------------
@@ -18,7 +18,8 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 SITE="$ROOT/website"
-LOGIN="$ROOT/website-ftp.txt"
+LOGIN="$ROOT/config/website-ftp.txt"   # (in config/ since 2026-11-11 -- the main folder's loose .txt files moved; config/ is gitignored)
+[ -f "$LOGIN" ] || LOGIN="$ROOT/website-ftp.txt"
 [ -f "$LOGIN" ] || { echo "no $LOGIN -- host, user, password on three lines"; exit 2; }
 HOST="$(sed -n 1p "$LOGIN" | tr -d '\r')"
 USER_="$(sed -n 2p "$LOGIN" | tr -d '\r')"

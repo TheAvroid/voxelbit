@@ -10,6 +10,15 @@
 // Read the .inl first: he is the player's own walk and body, and his blows are the arrow's chip.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <cstdlib>
+#include <limits>
+#include <algorithm>
+#include <queue>    // the routes' search
+#include <random>   // the fight's scatter
+#include <utility>
+namespace v2 {
+bool toolInFist(const PlayerBody &body, const Tool &t, bool aiming, HeldXform *out, const Vec3 *look);   // platform/app_frame.cpp
+}
 
 namespace v2 {
 
@@ -42,8 +51,35 @@ constexpr int kBotRockBlows = 12;
 constexpr int kBotRockBiteVox = 3;
 constexpr float kBotRockGatherM = 6.0f;          // round the boulder's edge
 constexpr double kBotRockGatherWaitMs = 600.0;   // the last chip lands
+// THE FIGHT (/bot fight, fps.bat -- user 2026-11-09: "spawn a bot into the scene with an ar. let it shoot the player. the
+// player can die. also let the player shoot the bot. once the bot dies it respawns")
+// THE SHOOTER'S NUMBERS (user 2026-11-09: "make it realisitc though. make it mimic call of duties damage and heal
+// timings"): Modern Warfare's -- 100 health, an assault rifle's round 30 close / 25 mid / 20 far (4 / 4 / 5 to a kill),
+// the heal held off ~4 s after the last wound and then back to full in ~1.5 s
+constexpr float kFightHpMax = 100.0f;
+constexpr double kFightHealDelayMs = 4000.0;
+constexpr float kFightHealPerS = 67.0f;
+constexpr float kFightCloseM = 12.0f, kFightMidM = 25.0f;   // the damage's range bands
+constexpr float kFightSpawnFarM = 22.0f;   // a spawn at least this far from the other fighter (when the map has one)
+constexpr double kBotRespawnMs = 3000.0;      // dead this long, then back at his spawn
+// (MADE WORSE -- user 2026-11-09: "make the bot worse, its wayyy tooo good": a slower eye, shorter and rarer bursts,
+//  a far wider scatter that grows with range, and the first round of a burst the wildest)
+// (...THEN A LITTLE BETTER -- user, same evening: "now the bot is alot worse. make him a little better": between the two)
+constexpr double kBotReactMs = 700.0;         // you in sight this long before the first round
+constexpr double kBotLookMs = 120.0;          // how often he checks he can see you
+constexpr double kBotRoundGapMs = 165.0;      // between the rounds of a burst...
+constexpr int kBotBurstMin = 3, kBotBurstMax = 4;   // ...of this many
+constexpr double kBotBurstRestMs = 850.0;    // ...and this long (+ up to 50%) between bursts
+constexpr float kBotSpreadRad = 0.055f;       // ~3.2 degrees of scatter (+ kBotSpreadPerM a metre, x1.4 the burst's first)
+constexpr float kBotSpreadPerM = 0.0008f;
+constexpr float kBotFightRangeM = 80.0f;      // he shoots no further than this
+constexpr float kBotCloseM = 7.0f, kBotFarM = 20.0f;   // nearer than this he backs off; further, he closes in
+constexpr float kBotBodyR = 0.38f, kBotBodyH = 1.9f;   // the body a round must hit (his and yours)
 constexpr float kBotLabelM = 2.3f;            // his name, this far over his feet (he is 2.0 m)
 constexpr float kBotLabelFarM = 120.0f;       // ...and not past this
+// HIS ROUTES (a level's .nav): plan again this often while he hunts; a node is reached this near (level metres)
+constexpr double kBotPlanMs = 1000.0;
+constexpr float kBotNodeM = 1.0f;
 }   // namespace
 
 std::string ForestApp::botCommand(const std::string &arg, const std::string &rawArg) {
@@ -51,6 +87,13 @@ std::string ForestApp::botCommand(const std::string &arg, const std::string &raw
     if (!botBody_.ready()) return "bot: his body did not load (game/assets/player)";
     if (arg.empty() || arg == "summon" || arg == "dismiss" || arg == "unsummon") {
         const bool want = arg.empty() ? !b.on : arg == "summon";
+        // IN A LEVEL (fps.bat) /bot IS THE FIGHTING BOT (user 2026-11-09: "when typing bot on fps.bat it gives me the
+        // run.bat bot. I need the fps bot again"): summoned armed at the far end, as --bot-fight does
+        if (want && (world_.levelOn() || opt_.botFight)) {
+            botSummon();
+            botFightStart();
+            return "bot: armed -- he is coming for you (/bot again sends him away)";
+        }
         if (want) {
             botSummon();
             return "bot: here -- /bot wood to fell trees, /bot pause to stop, /bot again to send him away";
@@ -108,7 +151,12 @@ std::string ForestApp::botCommand(const std::string &arg, const std::string &raw
         std::printf("v2: bot  %s\n", arg.c_str()), std::fflush(stdout);
         return arg == "follow" ? "bot: following you" : "bot: coming over";
     }
-    if (arg == "help") return "bot: /bot, wood, stone, pause, follow, come, give -- or just talk to me";
+    if (arg == "fight") {
+        if (!b.on) botSummon();
+        botFightStart();
+        return "bot: armed -- he is coming for you";
+    }
+    if (arg == "help") return "bot: /bot, wood, stone, pause, follow, come, give, fight -- or just talk to me";
     // ANYTHING ELSE IS SAID TO HIM: his model picks the verb and answers (botBrain_ -- the answer lands in tickBot)
     if (!botBrain_.available()) return "bot: he has no words in this build -- " + botBrain_.whyNot() + " (/bot help)";
     if (!b.on) botSummon();
@@ -119,7 +167,8 @@ std::string ForestApp::botCommand(const std::string &arg, const std::string &raw
 // (the shape kShots in botbrain.cpp show him -- keep the two alike)
 std::string ForestApp::botSituation() {
     const Bot &b = bot_;
-    static const char *kJob[] = {"standing still", "felling trees", "following you", "walking over to you", "breaking boulders"};
+    static const char *kJob[] = {"standing still", "felling trees", "following you", "walking over to you", "breaking boulders",
+                                 "fighting you"};
     const float d = length(b.walker.pos - player_.pos);
     const int mins = int(clock_.tday * 24.0f * 60.0f) % (24 * 60);
     char buf[240];
@@ -160,6 +209,8 @@ void ForestApp::botDismiss() {
     bot_.job = BotJob::Idle;
     world_.botCollect = false;
     botBody_.hide(world_);
+    world_.setDropInstance(kBotGunDrop, 0, nullptr, 0.0f, 0.0f, 0.0f, false);   // (his rifle)
+    world_.flushDropInstances();
     tracer_.holo[kHoloBot] = V2Holo{};
     std::printf("v2: bot  sent away (%d trees down)\n", bot_.felled), std::fflush(stdout);
 }
@@ -187,6 +238,12 @@ auto ForestApp::botWalkWorld() -> WalkWorld {
     if (!player_.dead) body(player_.pos);
     for (const NetPeer &p : peers_)
         if (p.drawn) body(p.drawnAt);
+    // ...AND THE LEVEL (fps.bat's fight, 2026-11-09): it is not in a chunk, so collidersNear never has it -- one solid,
+    // as walkWorld adds it for you
+    if (world_.levelOn()) {
+        Solid lv;
+        if (world_.levelSolid(&lv)) b.solids.push_back(lv);
+    }
     WalkWorld w = groundWorld();
     if (world_.levelOn() || (world_.terrain.groundless && !world_.terrain.groundTopVox)) w.terrain = nullptr;
     w.solids = b.solids.data();
@@ -464,6 +521,18 @@ void ForestApp::tickBot(float dt) {
         }
     }
     world_.botCollect = b.on && (b.job == BotJob::Wood || b.job == BotJob::Stone);
+    // --bot-fight (fps.bat): summoned armed, once, a moment into the level
+    // NOT BEFORE YOU ARE IN (user 2026-11-09: "the bot can shoot me before I even load in. fix this"): the summon waits
+    // for the loading screen to go (bootShown_) and kBotArriveMs more
+    static constexpr double kBotArriveMs = 2500.0;
+    if (opt_.botFight && !botFightAutoDone_ && world_.levelOn() && botBody_.ready() && bootShown_) {
+        if (botFightGoMs_ < 0.0) botFightGoMs_ = simMs_;
+        if (simMs_ - botFightGoMs_ >= kBotArriveMs) {
+            botFightAutoDone_ = true;
+            if (!b.on) botSummon();
+            botFightStart();
+        }
+    }
     if (!b.on || !botBody_.ready()) return;
     // FAR BEHIND YOU (you flew, you hopped): put back beside you, as a dog would come running -- the wood is only
     // streamed round you
@@ -480,6 +549,43 @@ void ForestApp::tickBot(float dt) {
     Vec3 move{0.0f, 0.0f, 0.0f};
     bool sprint = false, jump = false;
     Vec3 look = b.facing;   // where he faces this frame (the way he goes, unless he is at work)
+    // THE FIGHT: dead, he is meat (nothing drawn) until kBotRespawnMs is up, then stands up at his spawn
+    if (b.job == BotJob::Fight) {
+        if (b.deadUntilMs >= 0.0) {
+            if (simMs_ < b.deadUntilMs) {
+                PlayerBody::State st;
+                st.dead = true;
+                botBody_.publish(world_, dt, b.walker.pos, b.facing, st, true);
+                botGun();
+                return;
+            }
+            b.deadUntilMs = -1.0;
+            b.hp = kFightHpMax;
+            b.hurtMs = -1e9;
+            // A NEW SPOT EACH TIME (user 2026-11-09: "improve the spawns. your spawning me in the same spot over and
+            // over again"): open floor, far from you, never where he came back last
+            Vec3 at = b.spawnAt;
+            float yawDeg = 0.0f;
+            if (world_.levelOn() && fightSpawnPick(player_.pos, b.spawnAt.y, b.lastSpawn, &at, &yawDeg)) b.lastSpawn = at;
+            // (a new life, a new lane taste -- navPlan)
+            b.routeSeed = b.routeSeed * 1664525u + 1013904223u;
+            b.path.clear(), b.pathAt = 0, b.planAtMs = 0.0;
+            b.walker.pos = at + Vec3(0.0f, 0.3f, 0.0f);   // (a little over it: the walk lands him -- see botFightStart)
+            b.walker.vy = 0.0f;
+            const Vec3 to(player_.pos.x - b.walker.pos.x, 0.0f, player_.pos.z - b.walker.pos.z);
+            const float tl = std::sqrt(to.x * to.x + to.z * to.z);
+            if (tl > 1e-3f) b.facing = look = to * (1.0f / tl);
+            b.seenSinceMs = -1.0, b.burstLeft = 0, b.nextShotMs = simMs_ + 600.0;
+            std::printf("v2: bot  back at (%.1f, %.1f) (%d deaths, %d kills)\n", double(b.walker.pos.x), double(b.walker.pos.z),
+                        b.deaths, b.kills), std::fflush(stdout);
+        }
+        // HIS HEAL: the shooter's -- nothing for kFightHealDelayMs after a wound, then back to full
+        if (b.hp < kFightHpMax && simMs_ - b.hurtMs >= kFightHealDelayMs) {
+            b.hp = std::min(kFightHpMax, b.hp + kFightHealPerS * dt);
+            if (b.hp >= kFightHpMax) std::printf("v2: bot  healed to full (%.1f s after his last wound)\n", (simMs_ - b.hurtMs) * 0.001), std::fflush(stdout);
+        }
+        botFight(dt, &move, &sprint, &jump, &look);
+    }
     // FOLLOW: keep by you, at your pace (the gait from the distance); COME: walk over, then wait, facing you
     if (b.job == BotJob::Follow || b.job == BotJob::Come) {
         if (botSteer(player_.pos, b.job == BotJob::Come ? 2.5f : kBotFollowM, &move, &sprint, &jump)) {
@@ -584,7 +690,9 @@ void ForestApp::tickBot(float dt) {
     }
     const float ml = std::sqrt(move.x * move.x + move.z * move.z);
     const bool punching = (b.job == BotJob::Wood || b.job == BotJob::Stone) && b.step == BotStep::Punch;
-    if (ml > 0.05f && b.step != BotStep::Punch) {
+    if (b.job == BotJob::Fight) {
+        // (botFight set `look`: at you while he strafes or backs off, the way he goes while he hunts you)
+    } else if (ml > 0.05f && b.step != BotStep::Punch) {
         look = move * (1.0f / ml);
     } else if (!punching) {
         // STANDING, HE WATCHES YOU (user 2026-11-03: "HAVE THE BOT constantly look at the player when they are
@@ -629,8 +737,520 @@ void ForestApp::tickBot(float dt) {
     PlayerBody::State st;
     st.swimming = b.walker.swimming();
     st.airborne = !b.walker.onGround && !st.swimming;
+    st.gun = b.job == BotJob::Fight;            // (the fight: the rifle's pose -- and down its sights while he sees you)
+    st.aiming = st.gun && b.sees;
     botBody_.publish(world_, dt, b.walker.pos, b.facing, st, true);
+    botGun();
     world_.botCollectAt = b.walker.pos + Vec3(0.0f, 1.1f, 0.0f);   // (the pieces fly to his chest)
+}
+
+// =====================================================================================================================
+// THE FIGHT (/bot fight; fps.bat starts it with --bot-fight -- user 2026-11-09: "spawn a bot into the scene with an ar.
+// let it shoot the player. the player can die. also let the player shoot the bot. once the bot dies it respawns")
+//
+// HE IS STILL THE PLAYER'S OWN PARTS: his feet the walk (botSteer's stuck dance included), his body the PlayerBody, his
+// rounds the player's own Bullets (launched with shooter 1 -- they fly, drop and chip the map exactly as yours do; the
+// hit test is ForestApp's hitActor in app_frame), your death the vitals' own (vitals_.hurt -> the meat, the curtain, the
+// respawn), his the same meat (bakeVolume -> shatterVolume).
+// =====================================================================================================================
+void ForestApp::botFightStart() {
+    Bot &b = bot_;
+    b.job = BotJob::Fight;
+    b.step = BotStep::Seek;
+    b.hp = kFightHpMax;
+    b.hurtMs = -1e9;
+    b.deadUntilMs = -1.0;
+    b.seenSinceMs = -1.0, b.sees = false, b.lookAtMs = 0.0, b.burstLeft = 0, b.nextShotMs = simMs_ + 800.0;
+    b.holdFireUntilMs = simMs_ + 2500.0;   // (armed, he walks in a moment before he fires)
+    b.strafeUntilMs = 0.0;
+    b.spawnAt = b.walker.pos;
+    // IN A LEVEL: his spawn is the far end -- your spawn turned through the map's middle
+    if (world_.levelOn()) {
+        const Vec3 you = player_.pos;
+        if (const World::LevelMap *m = world_.levelMapAt(you.x, you.z)) {
+            const float cx = 0.5f * (world_.levelMapMinX(*m) + world_.levelMapMaxX(*m));
+            const float cz = 0.5f * (world_.levelMapMinZ(*m) + world_.levelMapMaxZ(*m));
+            b.spawnAt = Vec3(2.0f * cx - you.x, you.y, 2.0f * cz - you.z);
+        }
+        // ...OR THE MAP'S OWN SPAWN POINTS when it has them (fps.bat's Tallac, 2026-11-10: its bounds run 300 m out over
+        // the lake, and "your spawn turned through the middle" stood him out there): fightSpawnPick, as his respawns do
+        bool fromNav = false;
+        if (!nav_.tried) loadLevelNav();
+        if (nav_.ok && !nav_.spawns.empty()) {
+            Vec3 ns;
+            float yd = 0.0f;
+            if (fightSpawnPick(you, you.y, Vec3(1.0e9f, 0.0f, 1.0e9f), &ns, &yd)) b.spawnAt = ns, fromNav = true;
+        }
+        // (NOT placeOnGround: the level is ONE solid to the walk, and its clear-spot search set him down outside it --
+        //  he fell off the map. The floor is flat: your feet's height, and the walk settles him on it)
+        {   // (on the ground there -- a hill's, not your height)
+            const float gy = levelGroundY(b.spawnAt.x, b.spawnAt.z, fromNav ? b.spawnAt.y : you.y);
+            if (std::isfinite(gy)) b.spawnAt.y = gy;
+        }
+        b.walker.pos = b.spawnAt + Vec3(0.0f, 0.05f, 0.0f);
+        b.walker.vy = 0.0f;
+        const Vec3 to(you.x - b.walker.pos.x, 0.0f, you.z - b.walker.pos.z);
+        const float tl = std::sqrt(to.x * to.x + to.z * to.z);
+        if (tl > 1e-3f) b.facing = to * (1.0f / tl);
+    }
+    std::printf("v2: bot  FIGHT -- armed at (%.1f, %.1f, %.1f), %.0f hp\n", double(b.walker.pos.x), double(b.walker.pos.y),
+                double(b.walker.pos.z), b.hp);
+    std::fflush(stdout);
+}
+
+bool ForestApp::botLooksAtYou() {
+    const Bot &b = bot_;
+    const Vec3 eye = b.walker.pos + Vec3(0.0f, 1.6f, 0.0f);
+    const Vec3 chest = player_.pos + Vec3(0.0f, 1.3f, 0.0f);
+    const Vec3 d = chest - eye;
+    const float L = length(d);
+    if (L < 1e-3f || L > kBotFightRangeM) return false;
+    static std::vector<Solid> sol;   // (the level -- and any placed cabin -- round the line's middle)
+    sol.clear();
+    const WalkWorld w = walkWorldRound(eye + d * 0.5f, 0.5f * L + 4.0f, &sol);
+    const Vec3 u = d * (1.0f / L);
+    for (float t = 0.6f; t < L - 0.6f; t += 0.25f)
+        if (insideWorld(w, eye + u * t)) return false;
+    return true;
+}
+
+void ForestApp::botShoot() {
+    Bot &b = bot_;
+    static std::mt19937 rng(0xB07u);
+    std::uniform_real_distribution<float> u01(0.0f, 1.0f);
+    const Vec3 f = b.facing;
+    const Vec3 right(-f.z, 0.0f, f.x);
+    const Vec3 muzzle = b.walker.pos + Vec3(0.0f, 1.42f, 0.0f) + f * 0.8f + right * 0.18f;
+    const Vec3 aim = player_.pos + Vec3(0.0f, 1.0f + 0.6f * u01(rng), 0.0f);
+    Vec3 dir = aim - muzzle;
+    const float L = length(dir);
+    if (L < 1e-3f) return;
+    dir = dir * (1.0f / L);
+    // THE SCATTER: a cone kBotSpreadRad wide -- he is good, not perfect (and the drop: aimed a little up, as fireGun zeroes)
+    const Vec3 up0 = std::fabs(dir.y) < 0.95f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+    const Vec3 sa = normalize(cross(dir, up0)), sb = cross(sa, dir);
+    const float cone = (kBotSpreadRad + kBotSpreadPerM * L) * (b.burstLeft >= kBotBurstMin ? 1.4f : 1.0f);
+    const float r = cone * std::sqrt(u01(rng)), a = 6.2831853f * u01(rng);
+    dir = normalize(dir + sa * (r * std::cos(a)) + sb * (r * std::sin(a)));
+    const float t = L / kMuzzleRifle;
+    dir = normalize(dir * L + Vec3(0.0f, 0.5f * kBulletDrop * t * t, 0.0f));
+    const int round = bullets_.launch(muzzle, dir, kBulletChipVox, kMuzzleRifle, /*shooter=*/1);
+    if (round >= 0 && round < kBulletRounds) roundAim_[size_t(round)].slot = -1;   // (it follows nothing -- steerRounds)
+    toolSfx_.gunFiredAt(std::clamp(10.0f / std::max(1.0f, L), 0.2f, 0.85f));
+}
+
+bool ForestApp::botBodyAt(const Vec3 &p) const {
+    const Bot &b = bot_;
+    if (!b.on || b.job != BotJob::Fight || b.deadUntilMs >= 0.0) return false;
+    const float dx = p.x - b.walker.pos.x, dz = p.z - b.walker.pos.z;
+    return dx * dx + dz * dz <= kBotBodyR * kBotBodyR && p.y >= b.walker.pos.y && p.y <= b.walker.pos.y + kBotBodyH;
+}
+
+void ForestApp::botTakeHit(const Vec3 &at, float dmg) {
+    Bot &b = bot_;
+    if (b.deadUntilMs >= 0.0) return;
+    b.hp -= dmg;
+    b.hurtMs = simMs_;
+    // THE LIFE'S OWN SOUNDS (user 2026-11-09: "put a sound effect when the bot gets shot. the same sound effect when
+    // shooting a deer for example"): a round in him is a struck deer's hit; the round that drops him, its kill
+    if (b.hp > 0.0f) toolSfx_.lifeHit();
+    else toolSfx_.lifeKilled();
+    hitMark(b.hp <= 0.0f);   // (the hitmarker round the crosshair -- red on the kill)
+    particles_.hitSparks(at, simMs_, /*red=*/true);   // (a red puff off him where it struck)
+    std::printf("v2: bot  hit for %.0f -- %.0f hp left\n", double(dmg), double(std::max(0.0f, b.hp))), std::fflush(stdout);
+    if (b.hp > 0.0f) {
+        b.seenSinceMs = std::min(b.seenSinceMs < 0.0 ? simMs_ : b.seenSinceMs, simMs_ - kBotReactMs);   // (he turns on you)
+        return;
+    }
+    // DOWN: the meat, as you break (app_actions' death block -- bakeVolume -> shatterVolume, tree-sized pieces)
+    ++b.deaths;
+    std::vector<uint8_t> vol;
+    int vx = 0, vy = 0, vz = 0;
+    Vec3 c;
+    float yaw = 0.0f;
+    if (botBody_.bakeVolume(&vol, &vx, &vy, &vz, &c, &yaw)) {
+        static constexpr int kBotChunkVox = 45;   // (the player's kPlayerChunkVox)
+        world_.shatterVolume(physics_, vol, vx, vy, vz, 0u, c, yaw, c, simMs_, kDebrisSoft, kBotChunkVox);
+        particles_.deathBurst(c, simMs_);
+        botBody_.shattered(c);
+    }
+    b.deadUntilMs = simMs_ + kBotRespawnMs;
+    b.burstLeft = 0;
+    std::printf("v2: bot  KILLED (%d deaths) -- back in %.0f s\n", b.deaths, kBotRespawnMs * 0.001), std::fflush(stdout);
+}
+
+void ForestApp::botFight(float dt, Vec3 *move, bool *sprint, bool *jump, Vec3 *look) {
+    (void)dt;
+    Bot &b = bot_;
+    const bool youUp = !player_.dead && deathAtMs_ < 0.0;
+    // (V2_BOT_TRACE=1: where he is every 2 s -- the headless check that he walks the lanes)
+    static const bool trace = [] { const char *e = std::getenv("V2_BOT_TRACE"); return e && *e == '1'; }();
+    static double traceAtMs = 0.0;
+    if (trace && simMs_ >= traceAtMs) {
+        traceAtMs = simMs_ + 2000.0;
+        std::printf("v2: bot  trace t=%.0f s at (%.1f, %.1f, %.1f) %s, route %zu/%zu, you at (%.1f, %.1f)\n", simMs_ * 0.001,
+                    double(b.walker.pos.x - nav_.mid.x + 32.0f), double(b.walker.pos.y - nav_.mid.y),
+                    double(b.walker.pos.z - nav_.mid.z + 32.0f), b.sees ? "SEES YOU" : "hunting", b.pathAt, b.path.size(),
+                    double(player_.pos.x - nav_.mid.x + 32.0f), double(player_.pos.z - nav_.mid.z + 32.0f)), std::fflush(stdout);
+    }
+    const Vec3 to(player_.pos.x - b.walker.pos.x, 0.0f, player_.pos.z - b.walker.pos.z);
+    const float d = std::sqrt(to.x * to.x + to.z * to.z);
+    const Vec3 toU = d > 1e-3f ? to * (1.0f / d) : b.facing;
+    // HE LOOKS kBotLookMs apart (a line of insideWorld probes -- cheap, not free)
+    if (simMs_ >= b.lookAtMs) {
+        b.lookAtMs = simMs_ + kBotLookMs;
+        b.sees = youUp && botLooksAtYou();
+        if (b.sees && b.seenSinceMs < 0.0) b.seenSinceMs = simMs_;
+        if (!b.sees) b.seenSinceMs = -1.0, b.burstLeft = 0;
+    }
+    if (!youUp) {   // you are down: he stands, and waits for you to come back
+        *look = b.facing;
+        return;
+    }
+    if (b.sees) {
+        // IN SIGHT: keep his distance -- in when far, back when close, else strafe from side to side -- facing you
+        *look = toU;
+        const Vec3 side(-toU.z, 0.0f, toU.x);
+        if (simMs_ >= b.strafeUntilMs) {
+            static uint32_t s = 0x5EEDu;
+            s = s * 1664525u + 1013904223u;
+            b.strafeSign = (s >> 16) & 1 ? 1.0f : -1.0f;
+            b.strafeUntilMs = simMs_ + 700.0 + double((s >> 8) % 1400u);
+        }
+        Vec3 m = side * (0.55f * b.strafeSign);
+        // (closing in: down his route where the level has one -- straight at you walked him into the low wall between,
+        //  fps6's yard, and pinned him there; botRouteGoal)
+        Vec3 inU = toU;
+        if (d > kBotFarM && world_.levelOn() && nav_.ok) {
+            float nm = 2.0f;
+            const Vec3 gp = botRouteGoal(&nm);
+            const float gl = std::hypot(gp.x - b.walker.pos.x, gp.z - b.walker.pos.z);
+            if (gl > 0.2f) inU = Vec3((gp.x - b.walker.pos.x) / gl, 0.0f, (gp.z - b.walker.pos.z) / gl);
+        }
+        if (d > kBotFarM) m = m * 0.4f + inU * 0.9f;
+        else if (d < kBotCloseM) m = m * 0.5f - toU * 0.8f;
+        // (strafed into a wall: the other way at once -- his walk would only slide along it)
+        if (b.stuck > 0) b.strafeSign = -b.strafeSign, b.stuck = 0;
+        *move = m;
+        // ...AND HE SHOOTS: after his reaction, in bursts
+        if (simMs_ - b.seenSinceMs >= kBotReactMs && simMs_ >= b.nextShotMs && simMs_ >= b.holdFireUntilMs && bootShown_) {
+            if (b.burstLeft <= 0) b.burstLeft = kBotBurstMin + int((uint32_t(simMs_) >> 3) % uint32_t(kBotBurstMax - kBotBurstMin + 1));
+            botShoot();
+            --b.burstLeft;
+            b.nextShotMs = simMs_ + (b.burstLeft > 0 ? kBotRoundGapMs : kBotBurstRestMs * (1.0 + 0.5 * double((uint32_t(simMs_) >> 4) % 100u) / 100.0));
+        }
+        // (headway for the stuck test above -- botSteer's own judge, kept up while he strafes)
+        if (simMs_ - b.checkMs >= kBotCheckMs) {
+            const float mv = length(Vec3(b.walker.pos.x - b.checkAt.x, 0.0f, b.walker.pos.z - b.checkAt.z));
+            b.stuck = mv < 0.25f ? b.stuck + 1 : 0;
+            b.checkAt = b.walker.pos, b.checkMs = simMs_;
+        }
+        return;
+    }
+    // OUT OF SIGHT: hunt you -- to where you are, round what is between (botSteer's side steps), facing his way
+    // ...DOWN THE LANES when the level has routes (fps6.nav) -- botRouteGoal
+    float nearM = 2.0f;
+    const Vec3 goal = botRouteGoal(&nearM);
+    botSteer(goal, nearM, move, sprint, jump);
+    *sprint = false;
+    const float ml = std::sqrt(move->x * move->x + move->z * move->z);
+    *look = ml > 0.05f ? *move * (1.0f / ml) : toU;
+}
+
+// THE RIFLE IN HIS HANDS: your own assault rifle's model, a held model standing in the world (World's drop instance
+// kBotGunDrop -- a dropped item's door), across his chest, its barrel along where he faces; nothing while he is dead
+void ForestApp::botGun() {
+    const Bot &b = bot_;
+    const bool show = b.on && b.job == BotJob::Fight && b.deadUntilMs < 0.0 && rifleTool_ >= 0 &&
+                      !held_.tool(rifleTool_).models.empty();
+    if (!show) {
+        world_.setDropInstance(kBotGunDrop, 0, nullptr, 0.0f, 0.0f, 0.0f, false);
+        world_.flushDropInstances();
+        return;
+    }
+    const Tool &t = held_.tool(rifleTool_);
+    // IN HIS FISTS AS YOURS IS IN YOURS (user 2026-11-09: "adjust the guns position in 3rd person ... the bot and the
+    // players gun position needs to be adjusted"): the player's own third-person hold (toolInFist, platform/app_frame.cpp)
+    // -- the rifle by its rear in his right fist, the barrel along where he looks: at your chest while he sees you (down
+    // the sights), his facing dipped to the low ready while he does not
+    Vec3 look = b.facing;
+    if (b.sees) {
+        const Vec3 d = player_.pos + Vec3(0.0f, 1.3f, 0.0f) - (b.walker.pos + Vec3(0.0f, 1.6f, 0.0f));
+        if (lengthSq(d) > 1e-4f) look = normalize(d);
+    }
+    HeldXform hx;
+    if (!toolInFist(botBody_, t, b.sees, &hx, &look)) {
+        world_.setDropInstance(kBotGunDrop, 0, nullptr, 0.0f, 0.0f, 0.0f, false);
+        world_.flushDropInstances();
+        return;
+    }
+    world_.setDropInstance(kBotGunDrop, t.models[0], hx.m, hx.tx, hx.ty, hx.tz, true);
+    world_.flushDropInstances();
+}
+
+// -- THE SHOOTER'S HEALTH -- yours (the bot's is in tickBot / botTakeHit) ------------------------------------------------
+float ForestApp::fightDamage(float distM) {
+    return distM <= kFightCloseM ? 30.0f : distM <= kFightMidM ? 25.0f : 20.0f;
+}
+
+// ONE OF HIS ROUNDS IN YOU: the 100 down by the round, the 5-point bar following it (ceil(hp / 20)) through the vitals'
+// own hurt -- so the bar, the red burst and the death (meat, curtain, respawn) are the game's as ever
+void ForestApp::fightHitYou(float dmg) {
+    if (vitals_.hp * 20.0f < fightHp_) fightHp_ = float(vitals_.hp) * 20.0f;   // (a fall took some: start from there)
+    fightHp_ = std::max(0.0f, fightHp_ - dmg);
+    fightHurtMs_ = simMs_;
+    const int pts = fightHp_ <= 0.0f ? 0 : std::max(1, int(std::ceil(fightHp_ / 20.0f)));
+    if (pts < vitals_.hp) vitals_.hurt((vitals_.hp - pts) * kVitDmgPerPoint, "the bot shot you", /*bypass=*/true);
+    else vitals_.hurtT = 1.0f;   // (a round that took no whole point still flashes the hurt)
+}
+
+// YOUR HEAL (drainVitals, in a level): nothing for kFightHealDelayMs after the last wound, then back to full at
+// kFightHealPerS; the bar shows it point by point. Dead or getting up: full again for the next life.
+void ForestApp::fightHealYou(float dt) {
+    if (player_.dead || deathAtMs_ >= 0.0 || !vitals_.alive()) {
+        fightHp_ = kFightHpMax;
+        fightHurtMs_ = -1e9;
+        return;
+    }
+    if (vitals_.hp * 20.0f < fightHp_ - 19.999f) fightHp_ = float(vitals_.hp) * 20.0f;   // (hurt some other way: a fall)
+    if (fightHp_ < kFightHpMax && simMs_ - fightHurtMs_ >= kFightHealDelayMs) {
+        fightHp_ = std::min(kFightHpMax, fightHp_ + kFightHealPerS * dt);
+        if (fightHp_ >= kFightHpMax) std::printf("v2: you healed to full (%.1f s after your last wound)\n", (simMs_ - fightHurtMs_) * 0.001), std::fflush(stdout);
+    }
+    const int pts = std::min(kVitHpMax, std::max(1, int(std::ceil(fightHp_ / 20.0f - 1e-4f))));
+    if (pts > vitals_.hp) vitals_.hp = pts;
+}
+
+// A SPAWN POINT (user 2026-11-09: "improve the spawns. your spawning me in the same spot over and over again"): the level
+// map's floor on a 3 m grid, 3 m in from the rim, every spot with room to stand (nothing solid at the knees, the chest or
+// the head, nor half a metre round), then -- of those far from `avoid` -- one at random, never within 6 m of `last`;
+// facing the map's middle. False: no level map here.
+float ForestApp::levelGroundY(float x, float z, float nearY) const {
+    bool airAbove = false;
+    for (float y = nearY + 4.0f; y > nearY - 4.0f; y -= 0.1f) {
+        const bool solid = world_.levelSolidAtM(Vec3(x, y, z));
+        if (solid && airAbove) return y + 0.05f;   // (the top of the voxel under the first air -- through a crown first)
+        if (!solid) airAbove = true;
+    }
+    return std::numeric_limits<float>::quiet_NaN();
+}
+
+bool ForestApp::fightSpawnPick(const Vec3 &avoid, float floorY, const Vec3 &last, Vec3 *out, float *yawDeg) {
+    // THE MAP'S OWN SPAWN POINTS when it has them (fps6.nav): CoD's way -- far from the other fighter AND out of his
+    // sight first, then far, then any; never within 6 m of the last; facing the middle
+    if (world_.levelOn() && !nav_.tried) loadLevelNav();
+    if (nav_.ok && !nav_.spawns.empty()) {
+        std::vector<Vec3> any, distant, hidden;
+        for (const Vec3 &p : nav_.spawns) {
+            if (std::hypot(p.x - last.x, p.z - last.z) < 6.0f) continue;
+            any.push_back(p);
+            if (std::hypot(p.x - avoid.x, p.z - avoid.z) < kFightSpawnFarM) continue;
+            distant.push_back(p);
+            if (!levelSeesLine(p + Vec3(0.0f, 1.6f, 0.0f), avoid + Vec3(0.0f, 1.5f, 0.0f))) hidden.push_back(p);
+        }
+        const std::vector<Vec3> &pool = !hidden.empty() ? hidden : !distant.empty() ? distant : any;
+        if (!pool.empty()) {
+            static std::mt19937 nrng(0x5BA4u);
+            *out = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(nrng)];
+            *yawDeg = std::atan2(nav_.mid.x - out->x, -(nav_.mid.z - out->z)) * 57.29578f;
+            std::printf("v2: fight spawn (%.1f, %.1f) of %zu (%zu far, %zu out of sight)\n", double(out->x), double(out->z),
+                        any.size(), distant.size(), hidden.size()), std::fflush(stdout);
+            return true;
+        }
+    }
+    const World::LevelMap *m = world_.levelMapAt(avoid.x, avoid.z);
+    if (!m) m = world_.levelMapAt(last.x, last.z);
+    if (!m) return false;
+    const float x0 = world_.levelMapMinX(*m) + 3.0f, x1 = world_.levelMapMaxX(*m) - 3.0f;
+    const float z0 = world_.levelMapMinZ(*m) + 3.0f, z1 = world_.levelMapMaxZ(*m) - 3.0f;
+    const float cx = 0.5f * (x0 + x1), cz = 0.5f * (z0 + z1);
+    std::vector<Vec3> roomy, distant;   // (not "far": a windows.h macro)
+    for (float z = z0; z <= z1; z += 3.0f)
+        for (float x = x0; x <= x1; x += 3.0f) {
+            // (THE GROUND HERE, not one floor: the clearing's hills -- levelGroundY)
+            const float gy = levelGroundY(x, z, floorY);
+            bool clear = std::isfinite(gy);
+            for (const float y : {0.3f, 1.0f, 1.7f})
+                for (const Vec3 &o : {Vec3(0, 0, 0), Vec3(0.5f, 0, 0), Vec3(-0.5f, 0, 0), Vec3(0, 0, 0.5f), Vec3(0, 0, -0.5f)})
+                    clear = clear && !world_.levelSolidAtM(Vec3(x + o.x, gy + y, z + o.z));
+            if (!clear) continue;
+            const Vec3 p(x, gy, z);
+            const float dl = length(Vec3(p.x - last.x, 0.0f, p.z - last.z));
+            if (dl < 6.0f) continue;
+            roomy.push_back(p);
+            if (length(Vec3(p.x - avoid.x, 0.0f, p.z - avoid.z)) >= kFightSpawnFarM) distant.push_back(p);
+        }
+    const std::vector<Vec3> &pool = distant.empty() ? roomy : distant;
+    if (pool.empty()) return false;
+    static std::mt19937 rng(0x5BA3u);
+    *out = pool[std::uniform_int_distribution<size_t>(0, pool.size() - 1)(rng)];
+    *yawDeg = std::atan2(cx - out->x, -(cz - out->z)) * 57.29578f;   // (yaw 0 = -z, as the console's /face)
+    return true;
+}
+
+// THE LEVEL'S ROUTES: <level>.nav beside the .vox (tools/fps_map6.py) -- "map <name>", then "spawn x y z" and "node x y z"
+// (metres from that map's corner, y over its ground) and "edge i j" (nodes numbered from 0). Read once, the first time
+// the fight asks; no file, or nothing in it, and nav_.ok stays false (the old ways).
+void ForestApp::loadLevelNav() {
+    nav_ = LevelNav{};
+    nav_.tried = true;
+    const char *env = std::getenv("V2_LEVEL_VOX");
+    if (!env || !*env) return;
+    std::string path = asset(env);
+    const size_t dot = path.find_last_of('.');
+    if (dot != std::string::npos) path.resize(dot);
+    path += ".nav";
+    FILE *f = std::fopen(path.c_str(), "r");
+    if (!f) return;
+    const World::LevelMap *m = nullptr;
+    const float groundY = world_.levelSpawn().y;   // (the floor's top, as the arrival stands on it)
+    Vec3 at0(0.0f, 0.0f, 0.0f);
+    char line[256], name[64];
+    std::vector<std::pair<int, int>> edges;
+    while (std::fgets(line, sizeof line, f)) {
+        float x = 0.0f, y = 0.0f, z = 0.0f;
+        int i = 0, j = 0;
+        if (line[0] == '#') continue;
+        if (std::sscanf(line, "map %63s", name) == 1) {
+            m = world_.findLevelMap(name);
+            if (m) {
+                at0 = Vec3(world_.levelMapMinX(*m), groundY, world_.levelMapMinZ(*m));
+                nav_.mid = Vec3(0.5f * (world_.levelMapMinX(*m) + world_.levelMapMaxX(*m)), groundY,
+                                0.5f * (world_.levelMapMinZ(*m) + world_.levelMapMaxZ(*m)));
+            }
+            continue;
+        }
+        if (!m) continue;
+        if (std::sscanf(line, "spawn %f %f %f", &x, &y, &z) == 3) nav_.spawns.push_back(at0 + Vec3(x, y, z));
+        else if (std::sscanf(line, "node %f %f %f", &x, &y, &z) == 3) nav_.nodes.push_back(at0 + Vec3(x, y, z));
+        else if (std::sscanf(line, "edge %d %d", &i, &j) == 2) edges.emplace_back(i, j);
+    }
+    std::fclose(f);
+    nav_.adj.assign(nav_.nodes.size(), std::vector<std::pair<int, float>>());
+    int kept = 0;
+    for (const auto &e : edges) {
+        if (e.first < 0 || e.second < 0 || size_t(e.first) >= nav_.nodes.size() || size_t(e.second) >= nav_.nodes.size()) continue;
+        const Vec3 &a = nav_.nodes[size_t(e.first)], &c = nav_.nodes[size_t(e.second)];
+        const float d = std::hypot(c.x - a.x, c.z - a.z);
+        nav_.adj[size_t(e.first)].emplace_back(e.second, d);
+        nav_.adj[size_t(e.second)].emplace_back(e.first, d);
+        ++kept;
+    }
+    nav_.ok = !nav_.nodes.empty() && kept > 0;
+    std::printf("v2: level routes %s -- %zu spawn points, %zu nodes, %d edges%s\n", path.c_str(), nav_.spawns.size(),
+                nav_.nodes.size(), kept, m ? "" : " (NO map line -- unused)"), std::fflush(stdout);
+}
+
+// A WALK FROM a TO b: nothing in the level at the knee (0.45 m) or the chest (1.2 m) over the line, nor 0.3 m to either
+// side of it -- the generator's own test (fps_map6.blocked_on), so an edge it passed passes here
+bool ForestApp::levelWalkClear(const Vec3 &a, const Vec3 &b) const {
+    const float dx = b.x - a.x, dz = b.z - a.z, L = std::hypot(dx, dz);
+    if (L < 1e-3f) return true;
+    const float px = -dz / L, pz = dx / L;
+    const int n = std::max(2, int(L / 0.15f));
+    for (int i = 0; i <= n; ++i) {
+        const float t = float(i) / float(n);
+        const Vec3 p(a.x + dx * t, a.y + (b.y - a.y) * t, a.z + dz * t);
+        for (const float h : {0.45f, 1.2f})
+            for (const float o : {-0.3f, 0.0f, 0.3f})
+                if (world_.levelSolidAtM(Vec3(p.x + px * o, p.y + h, p.z + pz * o))) return false;
+    }
+    return true;
+}
+
+bool ForestApp::levelSeesLine(const Vec3 &a, const Vec3 &b) const {
+    const Vec3 d = b - a;
+    const float L = length(d);
+    const int n = std::max(2, int(L / 0.25f));
+    for (int i = 1; i < n; ++i)
+        if (world_.levelSolidAtM(a + d * (float(i) / float(n)))) return false;
+    return true;
+}
+
+// THE NEAREST NODE p CAN WALK TO in a straight line (of its 8 nearest -- a node on the deck counts its height thrice);
+// none clear, the nearest anyway
+int ForestApp::navNearest(const Vec3 &p) const {
+    std::vector<std::pair<float, int>> by;
+    by.reserve(nav_.nodes.size());
+    for (size_t i = 0; i < nav_.nodes.size(); ++i) {
+        const Vec3 &n = nav_.nodes[i];
+        by.emplace_back(std::hypot(n.x - p.x, n.z - p.z) + 3.0f * std::fabs(n.y - p.y), int(i));
+    }
+    if (by.empty()) return -1;
+    std::sort(by.begin(), by.end());
+    for (size_t k = 0; k < by.size() && k < 8; ++k)
+        if (levelWalkClear(p, nav_.nodes[size_t(by[k].second)])) return by[k].second;
+    return by[0].second;
+}
+
+// WHERE TO WALK NEXT TOWARD YOU: in a level with routes (fps6.nav), node to node along the graph (his lane taste this
+// life, routeSeed), planned again every kBotPlanMs, skipping ahead whenever the node after is already a clear walk; the
+// last stretch -- and any level without routes -- straight at you. *nearM: how near counts as there.
+Vec3 ForestApp::botRouteGoal(float *nearM) {
+    Bot &b = bot_;
+    *nearM = 2.0f;
+    if (world_.levelOn() && !nav_.tried) loadLevelNav();
+    if (!world_.levelOn() || !nav_.ok) return player_.pos;
+    if (b.path.empty() || simMs_ >= b.planAtMs) {
+        navPlan(b.walker.pos, player_.pos);
+        b.planAtMs = simMs_ + kBotPlanMs;
+    }
+    while (b.pathAt < b.path.size()) {
+        const Vec3 &n = nav_.nodes[size_t(b.path[b.pathAt])];
+        if (std::hypot(n.x - b.walker.pos.x, n.z - b.walker.pos.z) > kBotNodeM) break;
+        ++b.pathAt;
+    }
+    if (b.pathAt + 1 < b.path.size() && simMs_ >= b.skipAtMs) {
+        b.skipAtMs = simMs_ + 250.0;
+        if (levelWalkClear(b.walker.pos, nav_.nodes[size_t(b.path[b.pathAt + 1])])) ++b.pathAt;
+    }
+    if (b.pathAt >= b.path.size()) return player_.pos;
+    *nearM = 0.3f;
+    return nav_.nodes[size_t(b.path[b.pathAt])];
+}
+
+// HIS ROUTE TO YOU: the cheapest way along the lanes from his node to yours, each edge's cost jittered 1x..1.8x by his
+// lane taste this life (routeSeed) -- one life he comes through the houses, the next down the long cut, as players do
+bool ForestApp::navPlan(const Vec3 &from, const Vec3 &to) {
+    Bot &b = bot_;
+    const int s = navNearest(from), t = navNearest(to);
+    if (s < 0 || t < 0) {
+        b.path.clear(), b.pathAt = 0;
+        return false;
+    }
+    const size_t N = nav_.nodes.size();
+    const float kInf = std::numeric_limits<float>::infinity();
+    std::vector<float> dist(N, kInf);
+    std::vector<int> prev(N, -1);
+    using QE = std::pair<float, int>;
+    std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+    dist[size_t(s)] = 0.0f;
+    q.push(QE(0.0f, s));
+    while (!q.empty()) {
+        const QE top = q.top();
+        q.pop();
+        const int u = top.second;
+        if (top.first > dist[size_t(u)]) continue;
+        if (u == t) break;
+        for (const auto &e : nav_.adj[size_t(u)]) {
+            const int v = e.first;
+            uint32_t h = b.routeSeed * 2654435761u ^ uint32_t(std::min(u, v)) * 40503u ^ uint32_t(std::max(u, v)) * 69069u;
+            h ^= h >> 15, h *= 2246822519u, h ^= h >> 13;
+            const float c = e.second * (1.0f + 0.8f * float(h & 1023u) / 1023.0f);
+            if (top.first + c < dist[size_t(v)]) {
+                dist[size_t(v)] = top.first + c;
+                prev[size_t(v)] = u;
+                q.push(QE(dist[size_t(v)], v));
+            }
+        }
+    }
+    b.path.clear(), b.pathAt = 0;
+    if (!(dist[size_t(t)] < kInf)) return false;
+    for (int k = t; k >= 0; k = prev[size_t(k)]) b.path.push_back(k);
+    std::reverse(b.path.begin(), b.path.end());
+    // (already past his first node: on to the second -- no step back each time he plans again)
+    if (b.path.size() > 1 && levelWalkClear(from, nav_.nodes[size_t(b.path[1])])) b.pathAt = 1;
+    return true;
 }
 
 void ForestApp::botLabel(const Vec3 &camPos, const Vec3 &camDir) {

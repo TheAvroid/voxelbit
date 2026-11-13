@@ -78,6 +78,8 @@ struct Place {
     bool songbirdsOnly = false;   // 'life songbirds': the songbirds and the chipmunk, nothing else (app_frame, app_load)
     bool city = false;    // 'city 1': a CITY (New York, 2026-11-04) -- its built ground stays the photograph's, not the woods'
                           // floor (ClipGround::devAt 0), its trees the city's own kinds (TreeStream::city_)
+    bool town = false;    // 'town 1': a TOWN in the woods (Mammoth Lakes, earth.bat 2026-11-09) -- its built ground its own
+                          // (devAt 0) as a city's, but the trees stay the place's own species (no city_ kinds)
 };
 
 inline Place &placeMut() {
@@ -128,6 +130,7 @@ inline bool loadPlace(const std::string &dem) {
         else if (!std::strcmp(key, "rock") && std::sscanf(line, "%*s %95s", a) == 1) p.rock = !std::strcmp(a, "redbeds") ? 1 : !std::strcmp(a, "rhyolite") ? 2 : !std::strcmp(a, "strata") ? 3 : 0;
         else if (!std::strcmp(key, "life") && std::sscanf(line, "%*s %95s", a) == 1) p.songbirdsOnly = !std::strcmp(a, "songbirds");
         else if (!std::strcmp(key, "city") && std::sscanf(line, "%*s %lf", &x) == 1) p.city = x != 0.0;
+        else if (!std::strcmp(key, "town") && std::sscanf(line, "%*s %lf", &x) == 1) p.town = x != 0.0;
         else if (!std::strcmp(key, "home") && std::sscanf(line, "%*s %lf %lf %lf", &x, &z, &y) == 3) {
             p.home = true, p.homeX = x, p.homeZ = z, p.homeYaw = float(y);
         }

@@ -15,7 +15,10 @@ REM   source is newer than its exe; one at a time. Logs: engine\build\assetedito
 REM   VOXELBIT_SHOW=1 = a visible console; VOXELBIT_NOBUILD=1 = start the last build as it is.
 REM ---------------------------------------------------------------------------
 setlocal
-set "ROOT=%~dp0"
+REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
+REM  game folder itself, C:\voxelbit, resolved once; every path is built from it)
+for %%I in ("%~dp0..") do set "VBROOT=%%~fI"
+set "ROOT=%VBROOT%\"
 if defined VOXELBIT_ROOT set "ROOT=%VOXELBIT_ROOT%"
 if "%ROOT:~-1%"=="\" set "ROOT=%ROOT:~0,-1%"
 set "ENGINE=%ROOT%\engine"

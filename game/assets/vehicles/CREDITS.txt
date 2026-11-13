@@ -1,0 +1,20 @@
+THE BUS (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Transit Bus | Two Service Doors (variant)" by kurtismedia
+    https://sketchfab.com/3d-models/transit-bus-two-service-doors-variant-80ccd0ba61af4c0cbc862db81b85a3e1
+  Changed: voxelised at 10 cm by tools/voxelize_bus.py (bus_body.vox, bus_wheel.vox, bus_wheel_rear.vox), mirrored to a
+  left-hand-drive bus, recoloured (yellow, white roof), the rig's controls and the window glass left out.
+
+[sports_car] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "FREE 1975 Porsche 911 (930) Turbo" by Karol Miklas (lionsharp)
+    https://sketchfab.com/3d-models/free-1975-porsche-911-930-turbo-8568d9d14a994b9cae59499f0dbed21e
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, repainted red, the glass left out.
+
+[cessna172] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Cessna172" by ioai25312
+    https://sketchfab.com/3d-models/cessna172-d1b15841c29c43d0862667300bad55a4
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, the glass left out.
+
+[a320] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "A320-200 with cockpit (ver VIII)" by TonyWony
+    https://sketchfab.com/3d-models/a320-200-with-cockpit-ver-viii-8006237df31a4b1c8fd5f692194328e9
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, its airline livery painted over (white, red tail), the glass left out.

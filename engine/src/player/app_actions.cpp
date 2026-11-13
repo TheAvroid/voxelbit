@@ -31,8 +31,19 @@ void ForestApp::drainVitals() {
     // see shaders/Vitals.ps.slang, where a per-frame hash would sizzle
     // instead of fade.
     if (vitals_.hp != vitLastHp_) {
-        if (vitals_.hp < vitLastHp_) vitSeed_ = (vitSeed_ * 1103515245 + 12345) & 0x7FFFFFF;
+        if (vitals_.hp < vitLastHp_) vitSeed_ = (vitSeed_ * 1103515245 + 12345) & 0x7FFFFFF, vitHurtMs_ = simMs_;
         vitLastHp_ = vitals_.hp;
+    }
+    // -- IN A LEVEL THE BODY HEALS ITSELF (fps.bat, 2026-11-09: "LET the player automatically heal after taking
+    //    damage" -> "make it mimic call of duties damage and heal timings"): the shooter's 100 and its heal -- see
+    //    fightHealYou (player/app_bot.cpp). The wood's own healing stays hunger's (eat, the starvation tick) -- untouched.
+    {
+        const float dtS = float(std::clamp((simMs_ - vitHealAtMs_) * 0.001, 0.0, 0.1));   // (vitHealAtMs_: the last call)
+        vitHealAtMs_ = simMs_;
+        if (world_.levelOn()) {
+            fightHealYou(dtS);
+            vitLastHp_ = vitals_.hp;
+        }
     }
     if (vitals_.redBursts > 0) {
         const float cp = cosf(pitch_);
@@ -168,7 +179,10 @@ void ForestApp::drainVitals() {
         // THE POOL HOLDS kDropSlots: past that a spill would recycle one already on the ground, so the rest of the pack
         // is lost with the body -- nothing is carried through a death.
         int spilled = 0, lost = 0;
-        for (int i = 0; i < held_.count(); ++i) {
+        // (IN A LEVEL nothing spills -- the fight's guns are handed back on the respawn, fps.bat 2026-11-09)
+        if (world_.levelOn())
+            for (int i = 0; i < held_.count(); ++i) held_.stow(i);
+        for (int i = 0; i < held_.count() && !world_.levelOn(); ++i) {
             const Tool &t = held_.tool(i);
             if (!t.carried || t.models.empty()) continue;
             if (spilled >= kDropSlots) {
@@ -253,7 +267,22 @@ void ForestApp::drainVitals() {
             if (physics_.available()) rebuildGroundPatch();
             tracer_.resetHistory();
         } else {
-            player_.placeOnGround(walkWorld(), vitHome_.x, vitHome_.z);
+            // IN A LEVEL, A NEW SPOT EACH TIME (user 2026-11-09: "improve the spawns. your spawning me in the same spot
+            // over and over again"): open floor far from the bot, never where you came back last, facing the middle
+            Vec3 at;
+            float yawDeg = 0.0f;
+            const Vec3 avoid = bot_.on ? bot_.walker.pos : vitHome_;
+            if (world_.levelOn() && fightSpawnPick(avoid, vitHome_.y, fightLastSpawn_, &at, &yawDeg)) {
+                fightLastSpawn_ = at;
+                bot_.holdFireUntilMs = std::max(bot_.holdFireUntilMs, simMs_ + 2000.0);   // (spawn protection: 2 s before he may fire)
+                player_.pos = at + Vec3(0.0f, 0.05f, 0.0f);
+                player_.vy = 0.0f;
+                yaw_ = yawDeg, pitch_ = 0.0f;
+                tracer_.resetHistory();
+                std::printf("v2: respawn -- the level's spot (%.1f, %.1f), facing %.0f\n", double(at.x), double(at.z), double(yawDeg));
+            } else {
+                player_.placeOnGround(walkWorld(), vitHome_.x, vitHome_.z);
+            }
         }
         respawnPicked_ = respawnMoved_ = respawnHasY_ = false;
         pos_ = player_.eyePosition();
@@ -267,6 +296,22 @@ void ForestApp::drainVitals() {
                     held_.select(i);
                     break;
                 }
+            held_.shown = true;
+        } else {
+            // ...IN A LEVEL, THE FIGHT'S KIT AGAIN (fps.bat, 2026-11-09: "the player can die" -- and gets up to fight on):
+            // the assault rifle in the hand, the pistol one scroll up, both loaded -- standInLevel's hand-over
+            for (int i = 0; i < held_.count(); ++i) held_.stow(i);
+            if (opt_.levelNoGuns) levelBareHand();   // (earth.bat: the bare hand again -- standInLevel)
+            else if (rifleTool_ >= 0) {
+                held_.give(rifleTool_);
+                held_.select(rifleTool_);
+                rifleAmmo_ = kRifleMag;
+                held_.cancelReload();
+            }
+            if (pistolTool_ >= 0 && !opt_.levelNoGuns) {
+                held_.give(pistolTool_);
+                pistolAmmo_ = kPistolMag;
+            }
             held_.shown = true;
         }
         int carried = 0;
@@ -593,6 +638,7 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
     vitals_.onAttack();
     if (!b.killed) {
         toolSfx_.lifeHit();
+        hitMark(false);   // (the hitmarker -- an animal struck too)
         static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // the hunt test counts wounds too
         if (kSay) {
             std::printf("v2: %s hit the %s -- %d of %d\n", certain ? "a round" : "an arrow", kind.name, b.hits, b.needed);
@@ -601,6 +647,7 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
         return slot;
     }
     toolSfx_.lifeKilled();
+    hitMark(true);
     v2::crumbAction("killing the %s (%s) at (%.1f, %.1f, %.1f)", kind.name, certain ? "round" : "arrow",
                     p.x, p.y, p.z);
     lastPieces_ = world_.shatterFlyer(physics_, slot, p, simMs_);
@@ -646,6 +693,7 @@ bool ForestApp::reloadGun() {
 }
 
 bool ForestApp::fireGun() {
+    if (car_.on) return false;   // (at the wheel: no shooting -- player/app_car.cpp)
     // WHICH GUN, ASKED ONCE AT THE TOP. Everything below spends THIS
     // slot's magazine, at this slot's rate -- see heldGun.
     const int tool = heldGun();
@@ -767,7 +815,7 @@ bool ForestApp::fireGun() {
     }
     Vec3 converge = pos_ + aim * convergeM;
     const bool hunt = tool == huntTool_;
-    const float muzzle = hunt ? kMuzzleHunt : kMuzzleRifle;
+    const float muzzle = hunt ? kMuzzleHunt : tool == pistolTool_ ? kMuzzlePistol : kMuzzleRifle;   // (real speeds -- bullets.h)
     {
         const float t = length(converge - from) / muzzle;
         converge.y += 0.5f * kBulletDrop * t * t;
@@ -1768,6 +1816,7 @@ bool ForestApp::strikeLife() {
     }
     if (!b.killed) {
         toolSfx_.lifeHit();
+        hitMark(false);   // (the hitmarker -- an animal struck too)
         std::printf("v2: hit the %s -- %d of %d\n", kind.name, b.hits, b.needed);
         std::fflush(stdout);
         return true;
@@ -1784,6 +1833,7 @@ bool ForestApp::strikeLife() {
     // geometry and touches the solver, so a crash in the shatter itself
     // must already be carrying the name of the animal that caused it.
     toolSfx_.lifeKilled();
+    hitMark(true);
     v2::crumbAction("killing the %s (melee) at (%.1f, %.1f, %.1f)", kind.name, pos_.x,
                     pos_.y, pos_.z);
     const int pieces = world_.shatterFlyer(physics_, slot, pos_, simMs_);
@@ -2281,6 +2331,45 @@ void ForestApp::loadBuildHouse() {
                         cozy.snowModel >= 0 ? " (+ its snow)" : "", 10);
         } else {
             std::printf("  build: no cozy cabin (cozy_cabin.vox: %s)%c", cerr.c_str(), 10);
+        }
+    }
+    // ...AND A MAP'S OWN BUILDINGS (user 2026-11-11, Washington Pass on earth.bat: "make the buildings more detailed.
+    // also there are no doors. the player cant go inside the buildings"): V2_HOUSE_KINDS names a file of kinds,
+    // "name|model.vox|footVox|door.vox|door.txt" a line (the door's two optional), appended from index 2 on -- the
+    // launcher's V2_HOUSES_FILE stands them (tools/wapass_buildings.py writes both). Hollow models with rooms: the walk
+    // goes in through the doorways, each front door swings on LMB (loadHouseDoor)
+    if (const char *kf = std::getenv("V2_HOUSE_KINDS"); kf && *kf) {
+        while (houseKinds_.size() < 2) houseKinds_.push_back(houseKinds_.front());   // (the indices the file counts from)
+        if (FILE *f = std::fopen(v2::asset(kf).c_str(), "r")) {
+            char line[1024];
+            while (std::fgets(line, sizeof line, f)) {
+                if (line[0] == '#' || line[0] == '\n' || line[0] == '\r') continue;
+                std::string s(line);
+                while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+                std::vector<std::string> fl;
+                for (size_t a = 0;;) {
+                    const size_t b = s.find('|', a);
+                    fl.push_back(s.substr(a, b == std::string::npos ? std::string::npos : b - a));
+                    if (b == std::string::npos) break;
+                    a = b + 1;
+                }
+                if (fl.size() < 2) continue;
+                VoxModel km;
+                std::string kerr;
+                HouseKind kk;
+                const int foot = fl.size() >= 3 ? std::atoi(fl[2].c_str()) : 0;
+                if (!voxLoad(v2::asset(fl[1]), &km, &kerr) || !addHouseKind(km, fl[0], foot, &kk)) {
+                    std::printf("  build: map building %s did not load (%s)%c", fl[0].c_str(), kerr.c_str(), 10);
+                    continue;
+                }
+                if (fl.size() >= 5) loadHouseDoor(&kk, fl[3], fl[4]);
+                houseKinds_.push_back(kk);
+                std::printf("  build: map building %d, %s, %d x %d x %d voxels%s%c", int(houseKinds_.size()) - 1, fl[0].c_str(),
+                            kk.sx, kk.sy, kk.sz, kk.doorModel >= 0 ? " with its door" : "", 10);
+            }
+            std::fclose(f);
+        } else {
+            std::printf("  build: V2_HOUSE_KINDS %s did not open%c", kf, 10);
         }
     }
     // ...AND THE AXE ON ITS TABLE (see houseAxeModel_) -- the cabin's only
@@ -3206,9 +3295,24 @@ bool ForestApp::houseCollapse(House &h) {
     if (loose >= 8) {
         const Vec3 mid(float(h.wx - ox) + (float(x0) + 0.5f * float(cx)) * VOXEL_M, h.baseY + (float(y0) + 0.5f * float(cy)) * VOXEL_M,
                        float(h.wz - oz) + (float(z0) + 0.5f * float(cz)) * VOXEL_M);
-        // (over AWAY FROM YOU, as a tree goes away from the axe)
+        // A RIGID BODY, NOT A TREE'S FALL (user 2026-11-08: "when I seperated the roof of the cabin from the rest of the
+        // cabin... it just fell right though the cabin and landed on the ground... all objects that are cut off from the
+        // static environment needs to turn into a rigid body with proper hitboxes to the rest of the enivornment"): it was
+        // sent "over away from you, as a tree goes" -- World::classicFell's scripted tilt, which swings a body down until
+        // it meets the TERRAIN (tiltTick's terrainAt) and lets nothing else stop it: the roof went through every floor of
+        // the lookout. No `away`: no topple -- the solver drops it onto whatever is under it (buildSolidWindow has the
+        // whole building since the same day), and it breaks on the severed clock as before.
         slot = world_.spawnSeveredBody(physics_, std::move(crop), cx, cy, cz, mid, world_.flyerMatBase(hk.model), uint8_t(kDebrisWood),
-                                       simMs_, Vec3(mid.x - pos_.x, 0.0f, mid.z - pos_.z));
+                                       simMs_, Vec3(0.0f, 0.0f, 0.0f));
+    }
+    // V2_BODY_TRACE=1 (a TEST, 2026-11-08's roof through its cabin): pumpHouseMeshes prints this body's height over the
+    // house's base twice a second, against the top of what is left standing
+    houseTraceSlot_ = slot, houseTraceBaseY_ = h.baseY, houseTraceFrame_ = 0;
+    {
+        int left = 0;
+        for (size_t i = 0; i < n; ++i)
+            if (d.ids[i] != mat::AIR) left = std::max(left, int(i / plane) + 1);
+        houseTraceLeftTop_ = float(left) * VOXEL_M;
     }
     std::printf("  house    %zu voxels cut off from the ground -> %s (%d x %d x %d at voxel %d %d %d)%c", loose,
                 slot >= 0 ? "a body, to fall and break" : (loose >= 8 ? "NO body (no slot)" : "crumbs, gone"), cx, cy, cz, x0, y0, z0, 10);
@@ -3452,6 +3556,25 @@ int ForestApp::houseSaw(int y0, int y1) {
 // again so it is drawn
 bool ForestApp::pumpHouseMeshes() {
     bool swapped = false;
+    // V2_REMESH_TEST=N (a TEST, 2026-11-08's VRAM climb while hammering): the newest hurt house re-meshed every N frames,
+    // as a hammer blow does -- with V2_BUILD_TEST=place and /housesaw to hurt it, V2_MEM_LOG=1 to watch the memory
+    static const bool kBodyTrace = std::getenv("V2_BODY_TRACE") != nullptr;
+    if (kBodyTrace && houseTraceSlot_ >= 0 && (houseTraceFrame_++ % 30) == 0) {
+        Vec3 bp;
+        if (world_.debrisPose(houseTraceSlot_, &bp, nullptr))
+            std::printf("body trace: frame %d  the cut-off body's middle %.2f m over the house's base (what stands tops out at %.2f m)\n",
+                        houseTraceFrame_ - 1, double(bp.y - houseTraceBaseY_), double(houseTraceLeftTop_));
+        else {
+            std::printf("body trace: frame %d  the body is gone (broken up)\n", houseTraceFrame_ - 1);
+            houseTraceSlot_ = -1;
+        }
+    }
+    static const int kRemeshTest = std::getenv("V2_REMESH_TEST") ? std::atoi(std::getenv("V2_REMESH_TEST")) : 0;
+    if (kRemeshTest > 0 && !houses_.empty() && houses_.back().hurt && !houses_.back().hurt->meshF.valid() &&
+        shotFrames_ % kRemeshTest == 0) {
+        const HouseKind &k = houseKind(houses_.back());
+        houses_.back().hurt->meshF = meshHouseAsync(k.sx, k.sy, k.sz, houses_.back().hurt->ids);
+    }
     for (House &h : houses_) {
         if (!h.hurt || !h.hurt->meshF.valid()) continue;
         HouseHurt &d = *h.hurt;

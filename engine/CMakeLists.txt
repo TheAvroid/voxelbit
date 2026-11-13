@@ -57,6 +57,8 @@ target_sources(v1 PRIVATE
     src/platform/app_window.cpp
     src/player/app_actions.cpp
     src/player/app_bot.cpp
+    src/player/app_car.cpp
+    src/player/app_mapedit.cpp
     src/player/app_net.cpp
     src/platform/netplay.cpp
     src/player/botbrain.cpp
@@ -146,6 +148,8 @@ target_sources(v1 PRIVATE
     src/platform/app_window.inl
     src/player/app_actions.inl
     src/player/app_bot.inl
+    src/player/app_car.inl
+    src/player/app_mapedit.inl
     src/player/botbrain.h
     src/ui/app_console.inl
     src/ui/app_gui.inl
@@ -243,6 +247,7 @@ target_sources(v1 PRIVATE
     shaders/Bloom.cs.slang
     shaders/Exposure.cs.slang
     shaders/Crosshair.ps.slang
+    shaders/Hitmarker.ps.slang   # the hitmarker round the crosshair (ui/app_hud.cpp drawCrosshair)
     shaders/Vitals.ps.slang
     shaders/GameOver.ps.slang
     shaders/WebRec.ps.slang   # the web window into a recording (ui/app_web.cpp drawWebRec)

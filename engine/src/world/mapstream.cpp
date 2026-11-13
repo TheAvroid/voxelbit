@@ -42,8 +42,15 @@ std::wstring widen(const std::string &s) {
 
 // ONE SESSION for the process (WinHTTP's own connection pool under it)
 HINTERNET session() {
-    static HINTERNET s = WinHttpOpen(L"voxelbit-map/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
-                                     WINHTTP_NO_PROXY_BYPASS, 0);
+    static HINTERNET s = [] {
+        HINTERNET h = WinHttpOpen(L"voxelbit-map/1", WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME,
+                                  WINHTTP_NO_PROXY_BYPASS, 0);
+        // (A LIVE MAP'S PIECE IS MADE WHILE ASKED FOR -- tools/livemap.py, 2026-11-11: on a 1 MB/s line with 32 tiles
+        //  asked at once one took 30 s and more, WinHTTP's default receive timeout, and 130 finished tiles were thrown
+        //  away and asked for again. Five minutes to answer; a published map's answers come in milliseconds either way)
+        if (h) WinHttpSetTimeouts(h, 0, 60000, 60000, 300000);
+        return h;
+    }();
     return s;
 }
 
@@ -217,6 +224,9 @@ bool prepare(const std::string &baseIn, std::string *localDem, std::string *err)
             gManifest[f] = {bytes, hash};
         }
         if (f.find(".sec/") != std::string::npos) continue;   // (a 5 km square's: fetched when it is near -- onDemand)
+        // (...and a live map's coarse squares, <map>.vbtrees.lod/, and anything else it makes on asking -- bytes 0: the
+        //  first live run fetched lod/0_0 here as a small file, called its size wrong, and dropped the streamed map)
+        if (f.find(".lod/") != std::string::npos || bytes == 0) continue;
         const std::string local = dir + "/" + f, hashFile = local + ".hash";
         std::string have;
         const bool fresh = readFile(hashFile, &have) && have == hash;
@@ -291,13 +301,16 @@ bool onDemand(const std::string &localPath, std::string *err) {
     }
     std::string have;
     std::error_code ec;
+    // (bytes 0: A LIVE FILE -- tools/livemap.py makes it when asked, so its size is not known ahead; any whole body will
+    //  do, kept against the manifest's hash like the rest)
+    const bool live = want.first == 0;
     if (readFile(localPath + ".hash", &have) && have == want.second && std::filesystem::exists(localPath, ec) &&
-        std::filesystem::file_size(localPath, ec) == want.first)
+        (live ? std::filesystem::file_size(localPath, ec) > 0 : std::filesystem::file_size(localPath, ec) == want.first))
         return true;
     std::filesystem::create_directories(std::filesystem::path(localPath).parent_path(), ec);
     std::vector<uint8_t> body;
     for (int attempt = 0; attempt < 3; ++attempt)
-        if (httpGet(base + name, 0, 0, &body, err) && body.size() == want.first) {
+        if (httpGet(base + name, 0, 0, &body, err) && (live ? !body.empty() : body.size() == want.first)) {
             writeFile(localPath, body.data(), body.size());
             writeFile(localPath + ".hash", want.second.data(), want.second.size());
             return true;

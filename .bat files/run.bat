@@ -12,18 +12,21 @@ REM   2. starts the game hidden from the console; the build's and the game's out
 REM      engine\build\run.log. Arguments pass through to the game.
 REM ---------------------------------------------------------------------------
 setlocal
+REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
+REM  game folder itself, C:\voxelbit, resolved once; every path is built from it)
+for %%I in ("%~dp0..") do set "VBROOT=%%~fI"
 if "%VOXELBIT_HIDDEN%"=="1" goto :run
 set "VOXELBIT_HIDDEN=1"
 set "VOXELBIT_RUNARGS=%*"
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','%~f0' -WindowStyle Hidden"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%~f0' -WindowStyle Hidden"
 exit /b 0
 
 :run
-set "ENGINE=%~dp0engine"
+set "ENGINE=%VBROOT%\engine"
 set "EXE=%ENGINE%\build\bin\Release\v1.exe"
 set "LOG=%ENGINE%\build\run.log"
-set "VOXELBIT_DATA=%~dp0."
-set "VOXELBIT_HOME=%~dp0."
+set "VOXELBIT_DATA=%VBROOT%\."
+set "VOXELBIT_HOME=%VBROOT%\."
 REM EVERY TREE ON THE ASSET EDITOR'S DECK (2026-10-29: "put all the trees in the asset editor ... I can cycle through
 REM them using , and ."): [I] opens it, , and . step round every species, whatever the map grows
 set "V2_DECK_ALL=1"

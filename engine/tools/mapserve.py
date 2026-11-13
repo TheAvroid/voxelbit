@@ -14,7 +14,9 @@ import hashlib, http.server, os, socketserver, struct, sys, time
 
 ROOT = 'C:/voxelbit/maps'
 SHIPS = ('.vbtile', '.vbtrees', '.vbshrubs', '.vbboulders', '.vbbshapes', '.vboutcrops', '.vbevt', '.vbcavesites', '.vbbed', '.vbbed.coarse', '.vbmoss',
-         '.vbplace')   # (the bake's own place file -- tahoe_finish's; the default below only when it has none)
+         '.vbplace',   # (the bake's own place file -- tahoe_finish's; the default below only when it has none)
+         '.vbtmap',    # (TreeMap's tree lists -- tools/treemap_species.py, 2026-11-12)
+         '.vbroads')   # (OpenStreetMap's roads -- tools/osm_roads.py, 2026-11-12)
 arg = lambda k, d=None: sys.argv[sys.argv.index(k) + 1] if k in sys.argv else d
 
 

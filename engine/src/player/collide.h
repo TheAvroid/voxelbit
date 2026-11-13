@@ -36,6 +36,7 @@
 
 #include "core/vecmath.h"
 #include "voxel/vox.h"
+#include "world/sparsegrid.h"
 
 namespace v2 {
 
@@ -228,6 +229,8 @@ struct Solid {
     // VoxAsset (world) layout: x + z*msx + y*msx*msz. Height is vsy; the two
     // horizontal extents are msx and msz above, shared with `col`.
     const uint8_t *vol = nullptr;
+    // ...OR A LEVEL'S SPARSE GRID (world/sparsegrid.h -- earth.bat 2026-11-10, "expand the map by 4x"): read through volAt
+    const SparseGrid *svol = nullptr;
     int16_t vsy = 0;
 
     // ---- WHICH INSTANCE THIS IS ------------------------------------------
@@ -389,18 +392,30 @@ inline void solidModelSpace(const Solid &s, float wx, float wz, float *px, float
 // model.
 // ---------------------------------------------------------------------------
 
+// ONE CELL OF THE GRID, dense or sparse (a level's is sparse -- World::levelSolid sets svol, not vol). In range.
+// A LEVEL'S WATER IS NOT A FLOOR (fps.bat's Tallac, user 2026-11-10: a lake to wade and swim in -- player.h levelLakeAt):
+// mat::WATER (voxelworld.h; player.h checks the two agree) reads as air to everything that collides with a level
+constexpr uint8_t kLevelWaterId = 26;
+inline uint8_t volAt(const Solid &s, int mx, int my, int mz) {
+    if (s.svol) {
+        const uint8_t v = s.svol->get(mx, my, mz);
+        return v == kLevelWaterId ? uint8_t(0) : v;
+    }
+    return s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) + size_t(my) * size_t(s.msx) * size_t(s.msz)];
+}
+inline bool hasVol(const Solid &s) { return s.vol || s.svol; }
+
 // One voxel of the model, in the model's own grid. False off the grid.
 inline bool solidVoxel(const Solid &s, int mx, int my, int mz) {
-    if (!s.vol || mx < 0 || my < 0 || mz < 0 || mx >= int(s.msx) || my >= int(s.vsy) ||
+    if (!hasVol(s) || mx < 0 || my < 0 || mz < 0 || mx >= int(s.msx) || my >= int(s.vsy) ||
         mz >= int(s.msz))
         return false;
-    return s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) +
-                 size_t(my) * size_t(s.msx) * size_t(s.msz)] != 0;
+    return volAt(s, mx, my, mz) != 0;
 }
 
 // Is this world point inside solid stone (or wood) of this model?
 inline bool solidAtWorld(const Solid &s, float wx, float wy, float wz, float voxel) {
-    if (!s.vol) return false;
+    if (!hasVol(s)) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, wx, wz, &px, &pz);
     return solidVoxel(s, int(floorf(px / voxel)), int(floorf((wy - s.baseY) / voxel)),
@@ -411,7 +426,7 @@ inline bool solidAtWorld(const Solid &s, float wx, float wy, float wz, float vox
 // are falling through on the mushrooms ... this needs to be fixed across the entire game and also on any future
 // implementations" -- World::buildWindow asks this of every solid it is handed, voxels or columns)
 inline bool solidAtWorldAny(const Solid &s, float wx, float wy, float wz, float voxel) {
-    if (s.vol) return solidAtWorld(s, wx, wy, wz, voxel);
+    if (hasVol(s)) return solidAtWorld(s, wx, wy, wz, voxel);
     if (!s.col || wy < s.baseY) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, wx, wz, &px, &pz);
@@ -457,7 +472,7 @@ inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float
 // nonzero = foliage) does not count at all.
 inline bool solidBoxTrunk(const Solid &s, float x, float feetY, float z, float headY, float w,
                           float voxel, const uint8_t *leaf, float minFrac) {
-    if (!s.vol) return false;
+    if (!hasVol(s)) return false;
     if (headY < s.baseY || feetY > s.top) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, x, z, &px, &pz);
@@ -478,9 +493,8 @@ inline bool solidBoxTrunk(const Solid &s, float x, float feetY, float z, float h
     for (int mz = z0; mz <= z1; ++mz)
         for (int mx = x0; mx <= x1; ++mx) {
             int n = 0;
-            const uint8_t *col = s.vol + size_t(mx) + size_t(mz) * size_t(s.msx);
             for (int my = y0; my <= y1; ++my) {
-                const uint8_t v = col[size_t(my) * layer];
+                const uint8_t v = volAt(s, mx, my, mz);
                 if (v != 0 && !(leaf && leaf[v]) && ++n >= need) return true;
             }
         }
@@ -496,7 +510,7 @@ inline bool solidBoxTrunk(const Solid &s, float x, float feetY, float z, float h
 // bough and a stem still stop the body.
 inline bool solidBoxWood(const Solid &s, float x, float feetY, float z, float headY, float w,
                          float voxel, const uint8_t *leaf) {
-    if (!s.vol) return false;
+    if (!hasVol(s)) return false;
     if (headY <= feetY || headY < s.baseY || feetY > s.top) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, x, z, &px, &pz);
@@ -512,7 +526,7 @@ inline bool solidBoxWood(const Solid &s, float x, float feetY, float z, float he
     for (int my = y0; my <= y1; ++my)
         for (int mz = z0; mz <= z1; ++mz)
             for (int mx = x0; mx <= x1; ++mx) {
-                const uint8_t v = s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) + size_t(my) * layer];
+                const uint8_t v = volAt(s, mx, my, mz);
                 if (v != 0 && !(leaf && leaf[v])) return true;
             }
     return false;
@@ -520,7 +534,7 @@ inline bool solidBoxWood(const Solid &s, float x, float feetY, float z, float he
 
 inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float headY, float wx,
                             float wz, float voxel) {
-    if (!s.vol) return false;
+    if (!hasVol(s)) return false;
     if (headY < s.baseY || feetY > s.top) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, x, z, &px, &pz);
@@ -540,8 +554,7 @@ inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float
     for (int my = y0; my <= y1; ++my)
         for (int mz = z0; mz <= z1; ++mz)
             for (int mx = x0; mx <= x1; ++mx)
-                if (s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) +
-                          size_t(my) * size_t(s.msx) * size_t(s.msz)] != 0)
+                if (volAt(s, mx, my, mz) != 0)
                     return true;
     return false;
 }
@@ -576,9 +589,11 @@ inline bool solidBoxOverlap(const Solid &s, float x, float feetY, float z, float
 // with that felled object". One march, two callers, so a standing tree and the
 // one lying beside it cannot come to disagree about where their voxels are.
 // ---------------------------------------------------------------------------
-inline bool rayVoxelGrid(const uint8_t *vol, const int n[3], const float o[3], const float d[3],
-                         float tMax, float *tHit, int *voxOut = nullptr) {
-    if (!vol || n[0] <= 0 || n[1] <= 0 || n[2] <= 0 || tMax <= 0.0f) return false;
+// (any grid: `get(x, y, z)` its cell -- a dense array's or a level's sparse grid's)
+template <class Get>
+inline bool rayVoxelGridT(const Get &get, const int n[3], const float o[3], const float d[3],
+                          float tMax, float *tHit, int *voxOut = nullptr) {
+    if (n[0] <= 0 || n[1] <= 0 || n[2] <= 0 || tMax <= 0.0f) return false;
 
     // ---- the box, so the march starts at the model and not at the eye ------
     float t0 = 0.0f, t1 = tMax;
@@ -624,8 +639,7 @@ inline bool rayVoxelGrid(const uint8_t *vol, const int n[3], const float o[3], c
     // the march ends at the model however long the reach is.
     for (int guard = 0; guard < 8192; ++guard) {
         if (t > t1) return false;
-        if (vol[size_t(v[0]) + size_t(v[2]) * size_t(n[0]) +
-                size_t(v[1]) * size_t(n[0]) * size_t(n[2])] != 0) {
+        if (get(v[0], v[1], v[2]) != 0) {
             *tHit = maxf(0.0f, t);
             if (voxOut) { voxOut[0] = v[0]; voxOut[1] = v[1]; voxOut[2] = v[2]; }
             return true;
@@ -640,18 +654,26 @@ inline bool rayVoxelGrid(const uint8_t *vol, const int n[3], const float o[3], c
     return false;
 }
 
+inline bool rayVoxelGrid(const uint8_t *vol, const int n[3], const float o[3], const float d[3],
+                         float tMax, float *tHit, int *voxOut = nullptr) {
+    if (!vol) return false;
+    return rayVoxelGridT([&](int x, int y, int z) { return vol[size_t(x) + size_t(z) * size_t(n[0]) + size_t(y) * size_t(n[0]) * size_t(n[2])]; },
+                         n, o, d, tMax, tHit, voxOut);
+}
+
 // ...AND THE MODEL'S OWN GRID, WHICH IS THAT MARCH AFTER A CHANGE OF FRAME.
 // A placement is a translation and a quarter turn, so the ray is turned into
 // the model's axes once and the march does the rest.
 inline bool rayModelVoxels(const Solid &s, const Vec3 &eye, const Vec3 &dir, float tMax,
                            float voxel, float *tHit, int *voxOut = nullptr) {
-    if (!s.vol || s.msx <= 0 || s.vsy <= 0 || s.msz <= 0) return false;
+    if (!hasVol(s) || s.msx <= 0 || s.vsy <= 0 || s.msz <= 0) return false;
     float mox = 0.0f, moz = 0.0f, mdx = 0.0f, mdz = 0.0f;
     solidModelSpace(s, eye.x, eye.z, &mox, &moz);
     solidModelDir(s, dir.x, dir.z, &mdx, &mdz);
     const float o[3] = {mox / voxel, (eye.y - s.baseY) / voxel, moz / voxel};
     const float d[3] = {mdx / voxel, dir.y / voxel, mdz / voxel};
     const int n[3] = {int(s.msx), int(s.vsy), int(s.msz)};
+    if (s.svol) return rayVoxelGridT([&](int x, int y, int z) { return s.svol->get(x, y, z); }, n, o, d, tMax, tHit, voxOut);
     return rayVoxelGrid(s.vol, n, o, d, tMax, tHit, voxOut);
 }
 
@@ -731,7 +753,7 @@ inline bool solidColumnTop(const Solid &s, float wx, float wz, float voxel, floa
 // bough under them (user 2026-10-19: "when I fall on a tree, I fall right thought it"). Null: every voxel is one.
 inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY, float voxel,
                                 float *outY, const uint8_t *leaf = nullptr) {
-    if (!s.vol) return false;
+    if (!hasVol(s)) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, wx, wz, &px, &pz);
     const int mx = int(floorf(px / voxel));
@@ -743,7 +765,7 @@ inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY,
     const size_t stride = size_t(s.msx) * size_t(s.msz);
     const size_t col = size_t(mx) + size_t(mz) * size_t(s.msx);
     for (int y = my; y >= 0; --y)
-        if (const uint8_t v = s.vol[col + size_t(y) * stride]; v && !(leaf && leaf[v])) {
+        if (const uint8_t v = volAt(s, mx, y, mz); v && !(leaf && leaf[v])) {
             // The TOP of that voxel -- a body stands on the surface, not in it.
             *outY = s.baseY + float(y + 1) * voxel;
             return true;
@@ -755,7 +777,7 @@ inline bool solidColumnTopBelow(const Solid &s, float wx, float wz, float ceilY,
 // cave's): the BOTTOM of the lowest solid voxel whose bottom lies in (fromY, toY] in this column -- what a head rising
 // from fromY to toY meets first. False: nothing in the way.
 inline bool solidCeilingAbove(const Solid &s, float wx, float wz, float fromY, float toY, float voxel, float *outY) {
-    if (!s.vol || toY <= fromY) return false;
+    if (!hasVol(s) || toY <= fromY) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, wx, wz, &px, &pz);
     const int mx = int(floorf(px / voxel));
@@ -765,7 +787,7 @@ inline bool solidCeilingAbove(const Solid &s, float wx, float wz, float fromY, f
     const size_t stride = size_t(s.msx) * size_t(s.msz);
     const size_t col = size_t(mx) + size_t(mz) * size_t(s.msx);
     for (int y = y0; y <= y1; ++y)
-        if (s.vol[col + size_t(y) * stride]) {
+        if (volAt(s, mx, y, mz)) {
             *outY = s.baseY + float(y) * voxel;   // (its BOTTOM: the head stops under it)
             return true;
         }
@@ -778,7 +800,7 @@ inline bool solidCeilingAbove(const Solid &s, float wx, float wz, float fromY, f
 // box rose into the roof, and a body already in something is let move anywhere (moveAxis's `stuck`) -- through the wall,
 // to land in the window frame. False: nothing in the way.
 inline bool solidBoxCeiling(const Solid &s, float x, float z, float fromY, float toY, float w, float voxel, float *outY) {
-    if (!s.vol || toY <= fromY) return false;
+    if (!hasVol(s) || toY <= fromY) return false;
     float px = 0.0f, pz = 0.0f;
     solidModelSpace(s, x, z, &px, &pz);
     const float ex = float(s.msx) * voxel, ez = float(s.msz) * voxel;
@@ -790,7 +812,7 @@ inline bool solidBoxCeiling(const Solid &s, float x, float z, float fromY, float
     for (int y = y0; y <= y1; ++y)
         for (int mz = z0; mz <= z1; ++mz)
             for (int mx = x0; mx <= x1; ++mx)
-                if (s.vol[size_t(mx) + size_t(mz) * size_t(s.msx) + size_t(y) * stride]) {
+                if (volAt(s, mx, y, mz)) {
                     *outY = s.baseY + float(y) * voxel;
                     return true;
                 }
@@ -853,7 +875,7 @@ inline bool solidsContain(const Solid *list, int n, float x, float y, float z, f
         const Solid &s = list[k];
         if (s.toolOnly) continue;   // a bush: hit by tools, never a wall -- see Solid::toolOnly
         if (s.hx <= 0.0f || s.hz <= 0.0f || y > s.top) continue;
-        if (s.vol) {
+        if (hasVol(s)) {
             if (solidAtWorld(s, x, y, z, voxel)) return true;
             continue;
         }

@@ -134,7 +134,12 @@ bool carrotPicked(double x, double z);
 bool vegPlanted(int veg, VoxModel *out);
 
 void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
-    std::vector<Rec> &out = lay_[kFlowerL].regions[k];
+    genFlowers(ground, k, lay_[kFlowerL].regions[k]);
+}
+
+// (into OUT, touching nothing of the stream's own -- so update can grow several regions' flowers on the pool at once,
+//  2026-11-12 earth.bat: Diablo's meadows made each update's flower fills 13 ms median, 36 ms worst, on the main thread)
+void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out) const {
     out.clear();
     const int rx = int(k >> 32), rz = int(int32_t(uint32_t(k)));
     const double x0 = rx * double(kRegionM), z0 = rz * double(kRegionM);
@@ -166,6 +171,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
             }
             if (u >= p) continue;
             if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;   // none in the peaks' snow
+            if (ground.onRoad(x, z, 0.5)) continue;   // none on a road (user 2026-11-12: "dont grow wheat on the roads")
             // the colony's two kinds, from what this ground grows
             const float pick = flNoise(x, z, 21.0, 0x5BEC1u);
             static const int kDry[3] = {4, 4, 5}, kMeadow[6] = {3, 3, 0, 2, 5, 4}, kAspenFl[4] = {3, 3, 2, 5}, kWood[2] = {2, 1};
@@ -199,6 +205,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k) {
                 const int cls = v.cover(x, z) >> 4;
                 if (cls != 1 && cls != 2 && cls != 8) continue;
                 if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;
+                if (ground.onRoad(x, z, 0.5)) continue;   // (none on a road)
                 Rec r;
                 r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
                 r.group = uint8_t(kFlowerGroup + kCarrotFlower + veg);
@@ -803,6 +810,7 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
             const int cls = v.cover(x, z) >> 4;
             if (cls != 1 && cls != 8) continue;
             if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;   // none in the peaks' snow
+            if (ground.onRoad(x, z, 0.5)) continue;   // none on a road (user 2026-11-12: "dont grow wheat on the roads")
             const float age = std::clamp(stage + 0.5f * (float((hm >> 16) & 255u) / 255.0f - 0.5f), 0.0f, 0.999f);
             Rec r;
             r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
@@ -1006,6 +1014,9 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
         if (hM >= 24.0f) return pick({{kPgLondonPlane, 50}, {kPgAmElm, 40}, {kPgPinOak, 10}});
         return pick({{kPgLondonPlane, 32}, {kPgHoneyLocust, 26}, {kPgPinOak, 22}, {kPgAmElm, 20}});
     }
+    // TREEMAP FIRST (2026-11-12): the cell's own FIA plot's trees of about this crown's height -- tmapPick; LANDFIRE's
+    // weights below only where TreeMap has no plot or no such tree there
+    if (const int k = tmapPick(x, z, hash, hM); k >= 0) return uint8_t(k);
     if (coast_) switch (c) {
         case 7015:
             if (hM >= 38.0f) return pick({{kPgCoastRedwood, 88}, {kPgDouglasFirW, 12}});
@@ -1038,6 +1049,19 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
             return pick({{kPgEngSpruce, 50}, {kPgSubFir, 30}, {kPgLimber, 20}});                // above treeline, on rock
         case 7145: case 7146: case 7107: case 7126: case 7299: case 7296:
             return pick({{kPgEngSpruce, 45}, {kPgSubFir, 35}, {kPgDougFir, 10}, {kPgLodgepole, 10}});   // meadows' edges
+        // -- THE NORTH CASCADES' EAST SLOPE (Washington Pass, wap5 -- user 2026-11-11): its own LF2023 types (none of
+        //    them on the Colorado maps, checked), from LANDFIRE's names and FEIS. NOT HERE: subalpine larch (7046's
+        //    gold), western hemlock and Pacific silver fir (7042 / 7174's) -- pinegen has no model of them, so those
+        //    types draw what of their canopy it has (mountain hemlock, the west's Douglas-fir, subalpine fir)
+        case 7046: return pick({{kPgWhitebark, 40}, {kPgSubFir, 30}, {kPgEngSpruce, 20}, {kPgHemlock, 10}});   // subalpine woodland and parkland
+        case 7041: return pick({{kPgHemlock, 60}, {kPgSubFir, 25}, {kPgEngSpruce, 15}});        // mountain hemlock forest
+        case 7042: return pick({{kPgHemlock, 45}, {kPgSubFir, 30}, {kPgDouglasFirW, 25}});      // western hemlock-silver fir
+        case 7174: return pick({{kPgDouglasFirW, 55}, {kPgHemlock, 25}, {kPgSubFir, 20}});      // dry-mesic silver fir-hemlock-Douglas-fir
+        case 7045: return pick({{kPgDouglasFirW, 50}, {kPgEngSpruce, 20}, {kPgSubFir, 15}, {kPgLodgepole, 15}});   // dry-mesic mixed conifer
+        case 7733: case 7734:   // bedrock, cliff, talus and scree: the odd crown on a ledge
+            return pick({{kPgSubFir, 40}, {kPgWhitebark, 30}, {kPgEngSpruce, 20}, {kPgHemlock, 10}});
+        case 7068: case 7171: case 7084:   // alpine dwarf-shrub, subalpine grassland, montane shrubland: their edges' trees
+            return pick({{kPgSubFir, 45}, {kPgWhitebark, 25}, {kPgEngSpruce, 20}, {kPgHemlock, 10}});
         default: return pick({{kPgEngSpruce, 55}, {kPgSubFir, 35}, {kPgLodgepole, 10}});
     }
     switch (c) {
@@ -1382,6 +1406,11 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         std::string ep = path;
         if (ep.size() > 8 && ep.compare(ep.size() - 8, 8, ".vbtrees") == 0) ep.replace(ep.size() - 8, 8, ".vbevt");
         if (loadSpecies(ep)) std::printf("  trees    species from %s (%d x %d at %.0f m)\n", ep.c_str(), evtW_, evtH_, double(evtCell_));
+        std::string tp = ep;   // (TreeMap's tree lists, beside them -- after loadSpecies: the map's kinds need its flags)
+        if (tp.size() > 6 && tp.compare(tp.size() - 6, 6, ".vbevt") == 0) tp.replace(tp.size() - 6, 6, ".vbtmap");
+        if (!std::getenv("V2_NO_TREEMAP") && loadTreeMap(tp))
+            std::printf("  trees    TreeMap 2023 plots from %s (%d x %d at %.0f m, %zu plots, %zu trees)\n", tp.c_str(), tmW_, tmH_,
+                        double(tmCell_), tmFirst_.empty() ? size_t(0) : tmFirst_.size() - 1, tmTrees_.size());
     }
     std::vector<Rec> recs(static_cast<size_t>(n));
     parallelRange(int(n), [&](int i0, int i1) {   // (each crown's group and species, from the map -- see parallelRange)
@@ -1399,12 +1428,17 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         }
     });
     std::vector<float>().swap(rec);
+    int overPlots = 0, conifers = 0;
     for (const Rec &r : recs) {   // (the counts, as the one loop kept them)
+        if (r.group == kConifer) ++conifers, overPlots += !tmGrid_.empty() && tmPlotAt(r.x, r.z) > 0;
         aspens_ += r.group == kAspen;
         desertTrees_ += r.group == kDesertTree;
         oasisTrees_ += r.group == kDesertTree && r.sp >= kOasisSp;
         if (r.group == kConifer && r.sp < 48) ++speciesCount_[r.sp];
     }
+    if (!tmGrid_.empty())
+        std::printf("  trees    TreeMap: %d of %d conifer-group crowns stand on an imputed plot (the rest: LANDFIRE)\n", overPlots,
+                    conifers);
     if (std::getenv("V2_SPECIES_CENSUS")) speciesCensus(recs, false);
     bucketInOrder(lay_[kTreeL].regions, recs,
                   [](const Rec &r) { return key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM))); });
@@ -1417,6 +1451,14 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         const double perM2 = densest / double(kRegionM * kRegionM);
         radius_ = kRadiusM;
         if (perM2 > 0.0) radius_ = float(std::min(double(kRadiusM), std::sqrt(0.8 * kSlots / (perM2 * 3.14159265))));
+        // EVERY TREE WHEN THEY ALL FIT (user 2026-11-12, Diablo's far slopes reading as grass: "increase the tree distance
+        // more"): the disc above is sized for the DENSEST region everywhere, but a small map's whole forest may be fewer
+        // crowns than the band holds -- Diablo 20 km: 3.9 M in 5.8 M slots. Then nothing need be left out: the radius is
+        // the whole map, every tree drawn at any distance, at no more slots
+        if (!sec_[1].on && n > 0 && double(n) <= 0.9 * double(kSlots)) {
+            radius_ = 40000.0f;
+            std::printf("  trees    all %d crowns fit the %d slots: every one drawn, at any distance\n", int(n), kSlots);
+        }
         if (const char *e = std::getenv("V2_TREE_RADIUS")) radius_ = float(std::atof(e));
         // ...IN SLABS when as many of the densest region's blocks fit as there can be regions in the disc (their
         // middles within it: under pi (r/R + 0.71)^2) -- else each region's own length, as before
@@ -1439,6 +1481,153 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                 double(kRegionM));
     ok = true;
     return true;
+}
+
+// -- TREEMAP (tools/treemap_species.py, USFS TreeMap 2023 -- 2026-11-12) ----------------------------------------------
+bool TreeStream::loadTreeMap(const std::string &path) {
+    tmGrid_.clear(), tmFirst_.clear(), tmTrees_.clear();
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t wh[2] = {}, cnt[2] = {};
+    float g[3] = {};
+    bool good = std::fread(magic, 8, 1, f) == 1 && std::memcmp(magic, "VBTMAP1", 7) == 0 && std::fread(wh, 4, 2, f) == 2 &&
+                std::fread(g, 4, 3, f) == 3 && std::fread(cnt, 4, 2, f) == 2 && wh[0] > 0 && wh[1] > 0 && cnt[0] >= 0 &&
+                cnt[0] < 65535 && cnt[1] >= 0;
+    if (good) {
+        tmGrid_.resize(size_t(wh[0]) * size_t(wh[1]));
+        tmFirst_.resize(size_t(cnt[0]) + 1);
+        tmTrees_.resize(size_t(cnt[1]));
+        good = std::fread(tmGrid_.data(), 2, tmGrid_.size(), f) == tmGrid_.size() &&
+               std::fread(tmFirst_.data(), 4, tmFirst_.size(), f) == tmFirst_.size() &&
+               (tmTrees_.empty() || std::fread(tmTrees_.data(), sizeof(TmTree), tmTrees_.size(), f) == tmTrees_.size());
+        static_assert(sizeof(TmTree) == 8, "VBTMAP1 tree record is 8 bytes");
+    }
+    std::fclose(f);
+    if (good)   // (every index in range, or none of it is trusted)
+        for (size_t k = 1; k < tmFirst_.size() && good; ++k) good = tmFirst_[k - 1] <= tmFirst_[k] && tmFirst_[k] <= tmTrees_.size();
+    if (!good) {
+        tmGrid_.clear(), tmFirst_.clear(), tmTrees_.clear();
+        std::printf("  trees    %s: not a VBTMAP1 -- LANDFIRE's species only\n", path.c_str());
+        return false;
+    }
+    tmW_ = wh[0], tmH_ = wh[1], tmX0_ = g[0], tmZ0_ = g[1], tmCell_ = g[2];
+    // THE KINDS THIS MAP BUILDS: generatePines' own filters (pinegen.h), so a pick never names a model that is not there
+    using namespace pinegen;
+    const bool yos = place().name == "yosemite";
+    tmKindOnMap_ = 0;
+    for (size_t i = 0; i < kPgSlots.size(); ++i) {
+        const int k = kPgSlots[i].kind;
+        if (!rockies_ && pgIsRockies(k)) continue;
+        if (rockies_ && pgIsWestSierra(k)) continue;
+        if (k == kPgSierraJuniper || pgIsRemovedSlot(int(i))) continue;
+        if (!sequoias_ && k == kPgSequoia) continue;
+        if (!coast_ && pgIsCoast(k)) continue;
+        if (!city_ && pgIsCity(k)) continue;
+        if (!yos && pgIsYosemiteSlot(int(i))) continue;
+        if (k >= 0 && k < 64) tmKindOnMap_ |= uint64_t(1) << k;
+    }
+    return true;
+}
+
+int TreeStream::tmPlotAt(float x, float z) const {
+    if (tmGrid_.empty()) return 0;
+    const int i = int(std::floor((x - tmX0_) / tmCell_)), j = int(std::floor((z - tmZ0_) / tmCell_));
+    if (i < 0 || j < 0 || i >= tmW_ || j >= tmH_) return 0;
+    return tmGrid_[size_t(j) * size_t(tmW_) + size_t(i)];
+}
+
+// FIA's species codes (REF_SPECIES) -> pinegen's kinds, each with the stand-ins a map without it draws (the first kind
+// this map builds wins). The forms follow the LANDFIRE notes in speciesAt: one genus, one shape where pinegen has no
+// model of its own (grand / noble / Pacific silver fir -> the firs; western redcedar and the cypresses -> incense
+// cedar; western hemlock -> mountain hemlock; spruces -> Engelmann). NOT DRAWN (-1): western larch (a deciduous
+// conifer -- pinegen has none), and the shrub-trees the lidar calls shrubs anyway (mountain-mahogany, mesquite).
+int TreeStream::tmapSpecies(int spcd) const {
+    using namespace pinegen;
+    auto first = [&](std::initializer_list<int> ks) -> int {
+        for (int k : ks)
+            if (k >= 0 && k < 64 && (tmKindOnMap_ >> k & 1u)) return k;
+        return -1;
+    };
+    switch (spcd) {
+        case 15: return first({kPgWhiteFir, kPgRedFir, kPgSubFir});                  // white fir
+        case 17: return first({kPgWhiteFir, kPgRedFir, kPgSubFir});                  // grand fir
+        case 11: case 22: return first({kPgRedFir, kPgWhiteFir, kPgSubFir});         // Pacific silver fir, noble fir
+        case 20: case 21: return first({kPgRedFir, kPgWhiteFir, kPgSubFir});         // California / Shasta red fir
+        case 18: case 19: return first({kPgSubFir, kPgRedFir});                      // corkbark / subalpine fir
+        case 41: case 42: case 81: case 242: case 51: case 52: case 54: case 55: case 56:   // the cedars and cypresses
+            return first({kPgIncenseCedar, kPgHemlock, kPgRedFir});
+        case 63: case 65: case 66: case 69: case 59: case 62:                        // the junipers (alligator, Utah, RM, oneseed)
+            return first({kPgJuniper});
+        case 64: return -1;   // western juniper = the Sierra juniper, which the map no longer draws (user 2026-10-25: "remove
+                              // all of the sierra juniper trees ... they look bad") -- NOT the Great Basin's Utah juniper model
+        case 93: case 94: case 95: case 98: return first({kPgEngSpruce, kPgRedFir}); // Engelmann, white, black, Sitka spruce
+        case 96: return first({kPgBlueSpruce, kPgEngSpruce});                        // blue spruce
+        case 101: case 104: return first({kPgWhitebark, kPgLimber});                 // whitebark, foxtail pine
+        case 102: case 142: case 113: return first({kPgLimber, kPgWhitebark});       // bristlecones, limber pine
+        case 106: case 133: case 134: case 140: case 143: return first({kPgPinyon}); // the pinyons
+        case 108: case 103: return first({kPgLodgepole});                            // lodgepole, knobcone
+        case 116: return first({kPgJeffrey, kPgPonderosa});                          // Jeffrey pine
+        case 117: return first({kPgSugarPine, kPgWhitePine});                        // sugar pine
+        case 119: return first({kPgWhitePine, kPgSugarPine});                        // western white pine
+        case 122: case 127: return first({kPgPonderosa, kPgJeffrey});                // ponderosa, gray pine
+        case 201: case 202:   // Douglas-fir: the Pacific slope's on a western map, the Rockies' (var. glauca) on theirs
+            return rockies_ ? first({kPgDougFir, kPgDouglasFirW}) : first({kPgDouglasFirW, kPgDougFir});
+        case 211: return first({kPgCoastRedwood});
+        case 212: return first({kPgSequoia, kPgWhiteFir, kPgRedFir});                // giant sequoia (only where a grove)
+        case 263: case 264: return first({kPgHemlock});                              // western / mountain hemlock
+        case 746: case 743: return first({kPgQAspen});                               // quaking / bigtooth aspen
+        case 747: case 741: case 742: case 745: return first({kPgCottonwood, kPgQAspen});   // the cottonwoods
+        case 351: case 352: return first({kPgWhiteAlder});                          // red / white alder
+        case 361: return first({kPgMadrone});
+        case 631: return first({kPgTanoak});
+        case 981: return first({kPgBayLaurel});
+        case 801: return first({kPgCoastLiveOak, kPgCanyonOak});
+        case 805: return first({kPgCanyonOak, kPgCoastLiveOak});
+        case 818: return first({kPgCalBlackOak});
+        case 375: return first({kPgBirch});
+        case 802: return first({kPgWhiteOak});
+        case 832: return first({kPgBurOak});
+        case 833: return first({kPgRedOak});
+        case 837: return first({kPgBlackOak});
+        case 830: return first({kPgPinOak});
+        case 400: case 401: case 402: case 403: case 404: case 405: case 407: case 409: return first({kPgHickory});
+        case 621: return first({kPgTulip});
+        case 316: case 318: case 693: case 711: return first({kPgHardwood});         // red / sugar maple, blackgum, sourwood
+        case 972: return first({kPgAmElm});
+        case 552: return first({kPgHoneyLocust});
+        default: return -1;
+    }
+}
+
+int TreeStream::tmapPick(float x, float z, uint32_t hash, float hM) const {
+    const int p = tmPlotAt(x, z);
+    if (p <= 0 || size_t(p) >= tmFirst_.size()) return -1;
+    const uint32_t a = tmFirst_[size_t(p) - 1], b = tmFirst_[size_t(p)];
+    if (a >= b) return -1;
+    // a tree of the plot about the crown's height: TPA x a Gaussian in height (sigma 20% of it, at least 2.5 m) -- the
+    // lidar sees the overstory, the plot's saplings stand for many trees per acre but never top out at 30 m
+    const float s = std::max(2.5f, 0.2f * std::max(hM, 1.0f));
+    auto weight = [&](uint32_t t, int *kind) -> double {   // (two passes over the plot: no cap on its tree count)
+        *kind = tmapSpecies(tmTrees_[t].spcd);
+        if (*kind < 0) return 0.0;
+        const float d = (float(tmTrees_[t].hdm) * 0.1f - hM) / s;
+        const double w = double(tmTrees_[t].w) * std::exp(-0.5 * double(d * d));
+        return w > 1e-6 ? w : 0.0;
+    };
+    double total = 0.0;
+    int k = -1, last = -1;
+    for (uint32_t t = a; t < b; ++t) total += weight(t, &k);
+    if (total <= 0.0) return -1;
+    double u = double((hash >> 8) & 0xFFFFFFu) / double(0x1000000u) * total;
+    for (uint32_t t = a; t < b; ++t) {
+        const double w = weight(t, &k);
+        if (w <= 0.0) continue;
+        last = k;
+        if (u < w) return k;
+        u -= w;
+    }
+    return last;
 }
 
 bool TreeStream::loadSpecies(const std::string &path) {
@@ -4205,6 +4394,10 @@ const int kBedC[4] = {1, 0, -1, 0}, kBedS[4] = {0, 1, 0, -1};   // TreeSlot's qu
 // ONE RULE, asked by the near pick and the far worker alike, so a tile is the same tile however far off it is
 struct ReedTile { double wx = 0, wz = 0; float foot = 0; int ct = 0, dn = 0, sd = 0; uint32_t hash = 0; };
 bool reedTileAt(const ClipGround &g, int64_t gi, int64_t gj, ReedTile *t) {
+    // (NONE where the launcher says so -- user 2026-11-12, Diablo Lake: "remove the reeds from the water": earth.bat's
+    //  V2_NO_REEDS=1; near beds and far beds both ask here)
+    static const bool kNoReeds = std::getenv("V2_NO_REEDS") != nullptr;
+    if (kNoReeds) return false;
     const BedSpec &sp = kBed[5];   // (kBedReedFar)
     const double cm = double(sp.cell), c0f = double(ClipGround::kCell0);
     const double wx = (double(gi) + 0.5) * cm, wz = (double(gj) + 0.5) * cm;
@@ -5674,18 +5867,33 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     secX_ = ex, secZ_ = ez;
     if (sec_[0].on || sec_[1].on) {
         startSections();
-        std::vector<std::pair<int, std::vector<Rec>>> got;
+        std::vector<SecGot> got;
         {
             std::lock_guard<std::mutex> l(secMu_);
             got.swap(secPending_);
         }
         for (auto &g : got) {
-            const int li = g.first == 1 ? kTreeL : kShrubL;
+            const int li = g.layer == 1 ? kTreeL : kShrubL;
             Layer &L = lay_[li];
             std::unordered_set<int64_t> touched;
             {
                 std::unique_lock<std::shared_mutex> wl(regionsMu_);
-                for (const Rec &r : g.second) {
+                if (g.replace) {   // (its coarse trees out: every region the square meets, the records inside the square)
+                    const int rx0 = int(std::floor(g.x0 / kRegionM)), rx1 = int(std::floor((g.x1 - 1e-3) / kRegionM));
+                    const int rz0 = int(std::floor(g.z0 / kRegionM)), rz1 = int(std::floor((g.z1 - 1e-3) / kRegionM));
+                    for (int rz = rz0; rz <= rz1; ++rz)
+                        for (int rx = rx0; rx <= rx1; ++rx) {
+                            const int64_t k = key(rx, rz);
+                            auto it = L.regions.find(k);
+                            if (it == L.regions.end()) continue;
+                            auto &v = it->second;
+                            v.erase(std::remove_if(v.begin(), v.end(), [&](const Rec &r) {
+                                        return r.x >= g.x0 && r.x < g.x1 && r.z >= g.z0 && r.z < g.z1;
+                                    }), v.end());
+                            touched.insert(k);
+                        }
+                }
+                for (const Rec &r : g.recs) {
                     const int64_t k = key(int(std::floor(r.x / kRegionM)), int(std::floor(r.z / kRegionM)));
                     L.regions[k].push_back(r);
                     touched.insert(k);
@@ -5909,6 +6117,33 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         struct Job { int64_t k; Active a; bool par, done; std::vector<std::pair<int64_t, int>> trunks; };
         std::vector<Job> jobs;
         const bool pool = !kFillSerial && (li == kTreeL || li == kShrubL);   // (the rest fill as they are picked, as ever)
+        // THE FLOWERS' REGIONS GROWN ON EVERY CORE FIRST (2026-11-12, earth.bat's hitches: genFlowers walks a region's
+        // 65,536 square metres on this thread, 13 ms median and 36 ms worst an update on Diablo's meadows). The regions the
+        // loop below may take -- the same ones, in its order, as far as its region cap reaches -- are grown here into their
+        // own vectors, then put in L.regions in that order; the loop then finds them there and grows nothing itself
+        if (li == kFlowerL && !kFillSerial) {
+            const int cap = bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate;
+            std::vector<int64_t> grow;
+            for (const auto &q : in) {
+                if (int(grow.size()) >= cap) break;
+                if (L.regions.count(q.second)) continue;
+                const int rx = int(q.second >> 32), rz = int(int32_t(uint32_t(q.second)));
+                const double pad = 32.0;
+                if (!ground.viewReady(rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad))
+                    continue;
+                grow.push_back(q.second);
+            }
+            if (grow.size() > 1) {
+                const auto tg0 = std::chrono::steady_clock::now();
+                std::vector<std::vector<Rec>> got(grow.size());
+                std::vector<size_t> idx(grow.size());
+                for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+                std::for_each(std::execution::par, idx.begin(), idx.end(),
+                              [&](size_t i) { genFlowers(ground, grow[i], got[i]); });
+                for (size_t i = 0; i < grow.size(); ++i) L.regions[grow[i]] = std::move(got[i]);
+                gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tg0).count();
+            }
+        }
         for (const auto &q : in) {
             if (fills >= (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate)) break;   // (bootRush: nobody sees these frames)
             if (!bootRush && fills > 0 && recs >= kFillRecs) break;
@@ -6095,6 +6330,24 @@ void TreeStream::toRecs(int which, const std::vector<float> &rec, double offX, d
     }
 }
 
+// V2_LIVE_FINE_M: within it a live map's tree squares are the fine ones (beyond, their coarse copies first)
+double TreeStream::liveFineM() {
+    static const double r = [] {
+        const char *e = std::getenv("V2_LIVE_FINE_M");
+        return e && *e ? std::max(0.0, std::atof(e)) : 1500.0;
+    }();
+    return r;
+}
+
+// V2_LIVE_REACH_M (earth.bat's live map): how far round the eye the squares are fetched; 0 = a published map, all of them
+double TreeStream::liveReachM() {
+    static const double r = [] {
+        const char *e = std::getenv("V2_LIVE_REACH_M");
+        return e && *e ? std::max(0.0, std::atof(e)) : 0.0;
+    }();
+    return r;
+}
+
 bool TreeStream::readSectioned(int which, const std::string &path, double offX, double offZ, std::vector<float> *rec, std::string *err) {
     std::ifstream idx(path + ".idx");
     std::string magic, word;
@@ -6105,8 +6358,12 @@ bool TreeStream::readSectioned(int which, const std::string &path, double offX, 
     }
     idx >> word >> S.sectM >> word >> S.densest;
     S.dir = path + ".sec", S.offX = offX, S.offZ = offZ, S.on = true;
+    S.lodDir = (liveReachM() > 0.0 && which == 1) ? path + ".lod" : std::string();
     // THE SQUARES NEAR THE STREAM CENTRE NOW (their records as one file's), the rest to the worker
-    const double nearM = which == 1 ? 4500.0 : 1500.0;   // (the trees' draw distance and a square; the shrubs' 484 m and more)
+    double nearM = which == 1 ? 4500.0 : 1500.0;   // (the trees' draw distance and a square; the shrubs' 484 m and more)
+    // A LIVE MAP (tools/livemap.py, earth.bat -- user 2026-11-11: "make the live converter"): every square is made from
+    // the public lidar when asked, so none is waited for at the start -- the ground comes first, the woods as they are made
+    if (liveReachM() > 0.0) nearM = 0.0;
     std::vector<std::array<int, 2>> now;
     int i = 0, j = 0, cnt = 0;
     while (idx >> i >> j >> cnt) {
@@ -6137,33 +6394,71 @@ bool TreeStream::readSectioned(int which, const std::string &path, double offX, 
 void TreeStream::startSections() {
     if (secWorker_.valid() || (sec_[0].rest.empty() && sec_[1].rest.empty())) return;
     secWorker_ = std::async(std::launch::async, [this]() {
-        for (;;) {
-            if (secQuit_) return;
-            int bw = -1;
-            size_t bi = 0;
-            double bd = 1e300;
-            for (int w = 0; w < 2; ++w)
-                for (size_t k = 0; k < sec_[w].rest.size(); ++k) {
-                    const SecLayer &S = sec_[w];
-                    const double cx = (sec_[w].rest[k][0] + 0.5) * S.sectM + S.offX, cz = (sec_[w].rest[k][1] + 0.5) * S.sectM + S.offZ;
-                    const double d = std::hypot(cx - secX_.load(), cz - secZ_.load()) * (w == 0 ? 3.0 : 1.0);   // (trees first)
-                    if (d < bd) bd = d, bw = w, bi = k;
-                }
-            if (bw < 0) return;
-            SecLayer &S = sec_[bw];
-            const std::array<int, 2> q = S.rest[bi];
-            S.rest.erase(S.rest.begin() + std::ptrdiff_t(bi));
-            const std::string lp = S.dir + "/" + std::to_string(q[0]) + "_" + std::to_string(q[1]) + ".vbtrees";
+        const bool live = liveReachM() > 0.0;
+        auto squareBox = [](const SecLayer &S, const std::array<int, 2> &q, SecGot *g) {
+            g->x0 = double(q[0]) * S.sectM + S.offX, g->z0 = double(q[1]) * S.sectM + S.offZ;
+            g->x1 = g->x0 + S.sectM, g->z1 = g->z0 + S.sectM;
+        };
+        auto fetch = [&](int w, const std::array<int, 2> &q, bool coarse, bool replace) -> bool {
+            SecLayer &S = sec_[w];
+            const std::string lp = (coarse ? S.lodDir : S.dir) + "/" + std::to_string(q[0]) + "_" + std::to_string(q[1]) + ".vbtrees";
             std::vector<float> part;
             std::string e;
             if (!mapstream::onDemand(lp, &e) || !readRecs(lp, &part, &e)) {
                 std::printf("  trees    WARNING: square %s -- %s\n", lp.c_str(), e.c_str());
+                return false;
+            }
+            SecGot g;
+            g.layer = w, g.replace = replace;
+            squareBox(S, q, &g);
+            toRecs(w, part, S.offX, S.offZ, uint32_t(q[0] * 7919 + q[1] * 104729) * 1000003u, &g.recs);
+            std::lock_guard<std::mutex> l(secMu_);
+            secPending_.push_back(std::move(g));
+            return true;
+        };
+        for (;;) {
+            if (secQuit_) return;
+            const double ex = secX_.load(), ez = secZ_.load();
+            auto dist = [&](const SecLayer &S, const std::array<int, 2> &q) {
+                const double cx = (q[0] + 0.5) * S.sectM + S.offX, cz = (q[1] + 0.5) * S.sectM + S.offZ;
+                return std::hypot(cx - ex, cz - ez);
+            };
+            // 1. A COARSE SQUARE THE EYE HAS COME NEAR: its fine trees, replacing
+            if (live) {
+                SecLayer &T = sec_[1];
+                size_t bi = 0;
+                double bd = 1e300;
+                for (size_t k = 0; k < T.fineLater.size(); ++k)
+                    if (const double d = dist(T, T.fineLater[k]); d < bd) bd = d, bi = k;
+                if (bd <= liveFineM()) {
+                    const std::array<int, 2> q = T.fineLater[bi];
+                    T.fineLater.erase(T.fineLater.begin() + std::ptrdiff_t(bi));
+                    if (!fetch(1, q, false, true)) T.fineLater.push_back(q);
+                    continue;
+                }
+            }
+            // 2. THE NEAREST SQUARE STILL TO COME that may be fetched now (trees first: a shrub square counts 3x as
+            //    far; on a live map trees within the reach, shrubs within the fine distance -- they are drawn to 446 m)
+            int bw = -1;
+            size_t bi = 0;
+            double bd = 1e300, bdist = 0.0;
+            for (int w = 0; w < 2; ++w)
+                for (size_t k = 0; k < sec_[w].rest.size(); ++k) {
+                    const double d = dist(sec_[w], sec_[w].rest[k]);
+                    if (live && d > (w == 1 ? liveReachM() : std::min(liveReachM(), liveFineM()))) continue;
+                    const double pr = d * (w == 0 ? 3.0 : 1.0);
+                    if (pr < bd) bd = pr, bw = w, bi = k, bdist = d;
+                }
+            if (bw < 0) {
+                if (!live || (sec_[0].rest.empty() && sec_[1].rest.empty() && sec_[1].fineLater.empty())) return;
+                std::this_thread::sleep_for(std::chrono::milliseconds(500));   // (nothing within reach: the eye moves on)
                 continue;
             }
-            std::vector<Rec> recs;
-            toRecs(bw, part, S.offX, S.offZ, uint32_t(q[0] * 7919 + q[1] * 104729) * 1000003u, &recs);
-            std::lock_guard<std::mutex> l(secMu_);
-            secPending_.push_back({bw, std::move(recs)});
+            SecLayer &S = sec_[bw];
+            const std::array<int, 2> q = S.rest[bi];
+            S.rest.erase(S.rest.begin() + std::ptrdiff_t(bi));
+            const bool coarse = live && bw == 1 && !S.lodDir.empty() && bdist > liveFineM();
+            if (fetch(bw, q, coarse, false) && coarse) S.fineLater.push_back(q);
         }
     });
 }

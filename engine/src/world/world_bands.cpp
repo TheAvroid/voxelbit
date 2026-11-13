@@ -773,6 +773,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         cp.win = cuts.empty() ? -1 : (corpseWin >= 0 ? corpseWin : -2);
         cp.killMs = nowMs;
         cp.ownColours = whole;
+        cp.meatLife = meatLifeOverride;
         if (whole) {   // (it drops off the hook: a small hop, a slow turn -- no burst)
             cp.vel = Vec3{jitter(0.3f), 1.2f, jitter(0.3f)};
             cp.spin = Vec3{jitter(2.0f), jitter(2.0f), jitter(2.0f)};
@@ -860,7 +861,7 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
         d.meat = true;
         d.loot = true;
         d.absorbR = kFellLootReachM;
-        d.lifeMs = kFelledLifeMs;
+        d.lifeMs = cp.meatLife > 0.0 ? cp.meatLife : kFelledLifeMs;   // (roadkill's short -- sinkExpiredMeat)
         d.noBreak = true;
         d.hurtT0 = -1e9;
         d.sinkT0 = -1e9;
@@ -1196,7 +1197,10 @@ void World::setDebrisInstance(int slot, const Vec3 &p, const float *q) {
     // something you can only see on a blow that does NOT kill. The pieces
     // carry it instead, on the same clock and the same fade, which is both
     // v1's picture and the only place left to put it.
-    instanceInfos_[idx].hurt = corpseFade(d.hurtT0, lastDebrisMs_);
+    // (NOT A MEAT PIECE -- user 2026-11-10: "when the meat chunks sink into the floor, they change its material": it is
+    //  born with no flash (spawnCorpsePiece), and its sink -- retireMeatOlderThan -- borrows the corpse branch through
+    //  hurtT0, which put this red tint over it the moment it began to sink. Meat keeps its own colours to the end)
+    instanceInfos_[idx].hurt = d.meat ? 0.0f : corpseFade(d.hurtT0, lastDebrisMs_);
     debrisDirty_ = true;
 }
 
@@ -1848,6 +1852,97 @@ void World::refitTlas() {
     ctx_->uavBarrier(tlasBuffer_.get());
 }
 
+// -- THE TABLE AS IT LAST WENT UP (uploadMaterials) -----------------------------------------------------------------------
+// So a few new models' tables can go up ON THEIR OWN (uploadMaterialsGrow, 2026-11-12, earth.bat's hitches: each cave going
+// live rebuilt and re-sent the whole table -- ~13,500 models x the palette, ~110 MB -- in one 46 ms frame). A blink reload
+// empties it (a file static), which only sends the next call down the full path.
+static std::vector<V6Material> gMatsHost;
+static V6Material toV6(const MaterialLook &m) {
+    V6Material v{};
+    v.albedo = float3(m.albedo.x, m.albedo.y, m.albedo.z);
+    v.roughness = m.roughness;
+    v.specular = m.specular;
+    v.translucency = m.translucency;
+    v.alpha = m.alpha;
+    v.ior = m.ior;
+    return v;
+}
+static bool sameV6(const V6Material &a, const V6Material &b) {
+    return a.albedo.x == b.albedo.x && a.albedo.y == b.albedo.y && a.albedo.z == b.albedo.z && a.roughness == b.roughness &&
+           a.specular == b.specular && a.translucency == b.translucency && a.alpha == b.alpha && a.ior == b.ior;
+}
+
+// THE NEW TABLES ONLY, when nothing else could have moved: the wood's and the level's halves exactly as last sent (a colour
+// minted since changes every model's copy -- the full path), no desert / arctic / tropics table among the new, no probe, no
+// batch open, room in the buffer. Each new table (and each released one handed out again) is the wood's copy with its model's
+// own colours over the top -- what the full path writes there -- and only those ranges go up. False: call uploadMaterials.
+bool World::uploadMaterialsGrow(uint32_t oldTables, const std::vector<uint32_t> &reused) {
+    static int told = 0;   // (WHY the full path, the first few times -- the log)
+    auto no = [&](const char *why) {
+        if (told < 12) ++told, std::printf("v2: materials -- the full table (%s)\n", why);
+        return false;
+    };
+    if (matBatch_ > 0) return false;   // (the batch's end uploads)
+    if (!materials_ || std::getenv("V2_TABLE_MAGENTA") || std::getenv("V2_MAT_FULL")) return no("no buffer / a switch");
+    const std::vector<MaterialLook> &wood = palette.table();
+    const size_t half = wood.size();
+    const size_t oldN = half * (2 + size_t(oldTables)), n = half * (2 + size_t(modelTables_));
+    if (half == 0 || gMatsHost.size() != oldN || n < oldN) return no("the host copy is not the last upload's");
+    if (materials_->getElementCount() < n) {
+        char why[160];
+        std::snprintf(why, sizeof why, "the buffer is full: %u -> %u tables, room for %u", oldTables, modelTables_,
+                      uint32_t(materials_->getElementCount() / half) - 2u);
+        return no(why);
+    }
+    const bool haveLevel = palette.hasLevelTable();
+    for (size_t i = 0; i < half; ++i) {
+        if (!sameV6(gMatsHost[i], toV6(wood[i]))) return no("the wood's palette changed");
+        const MaterialLook &lv = (haveLevel && palette.levelOwns(uint8_t(i))) ? palette.levelTable()[i] : wood[i];
+        if (!sameV6(gMatsHost[half + i], toV6(lv))) return no("the level's palette changed");
+    }
+    for (const uint32_t t : {desertTable_, arcticTable_, tropicsTable_})
+        if (t != 0u && size_t(t) >= oldN) return no("a new ground table");
+    for (const uint32_t r : reused)
+        if (r == 0u || size_t(r) + half > oldN || (size_t(r) % half) != 0u) return no("an odd reused table");
+    gMatsHost.resize(n);
+    auto fillWood = [&](size_t base) {
+        for (size_t i = 0; i < half; ++i) gMatsHost[base + i] = toV6(wood[i]);
+    };
+    for (size_t b = oldN; b < n; b += half) fillWood(b);
+    for (const uint32_t r : reused) fillWood(size_t(r));
+    auto fresh = [&](uint32_t mb) {
+        if (mb == 0u) return false;
+        if (size_t(mb) >= oldN) return true;
+        for (const uint32_t r : reused)
+            if (r == mb) return true;
+        return false;
+    };
+    auto layPrivate = [&](uint32_t mb, const std::vector<std::pair<uint8_t, MaterialLook>> &priv) {
+        if (!fresh(mb)) return;
+        for (const auto &p : priv)
+            if (size_t(mb) + p.first < n) gMatsHost[size_t(mb) + p.first] = toV6(p.second);
+    };
+    for (const std::vector<ModelTemplate> *v : {&pines_, &rocks_, &flowers_, &mushrooms_, &pinecones_, &cacti_, &shrubs_, &hives_,
+                                                &fruit_, &chaparral_, &structures_})
+        for (const ModelTemplate &t : *v) layPrivate(t.matBase, t.priv);
+    for (const HeldModel &h : held_) layPrivate(h.matBase, h.priv);
+    for (const HeldModel &h : flyers_) layPrivate(h.matBase, h.priv);
+    if (n > oldN)
+        ctx_->updateBuffer(materials_.get(), gMatsHost.data() + oldN, oldN * sizeof(V6Material), (n - oldN) * sizeof(V6Material));
+    // (the reused ones as RUNS -- a cave's ~2,800 tables were handed out side by side and come back so: one call a run, not
+    //  one a table -- 27 ms of 2,800 calls, 2026-11-12)
+    std::vector<uint32_t> rs(reused);
+    std::sort(rs.begin(), rs.end());
+    for (size_t k = 0; k < rs.size();) {
+        size_t e = k + 1;
+        while (e < rs.size() && size_t(rs[e]) == size_t(rs[e - 1]) + half) ++e;
+        ctx_->updateBuffer(materials_.get(), gMatsHost.data() + rs[k], size_t(rs[k]) * sizeof(V6Material),
+                           (e - k) * half * sizeof(V6Material));
+        k = e;
+    }
+    return true;
+}
+
 void World::uploadMaterials() {
     // INSIDE A BATCH IT ONLY MARKS THE TABLE STALE -- see
     // beginMaterialBatch. The upload at the batch's end is this same
@@ -2080,14 +2175,26 @@ void World::uploadMaterials() {
     // the capacity never changes with what is in it, so the update is
     // always a straight overwrite and the in-place branch always wins.
     const uint32_t n = uint32_t(mats.size());
-    if (materials_ && materials_->getElementCount() == n) {
+    // (2026-11-12: ROOM TO GROW -- 2048 tables spare, ~16 MB -- so a cave's new models fit in place and uploadMaterialsGrow
+    //  sends only them; a buffer that has the room is overwritten in place as before)
+    if (materials_ && materials_->getElementCount() >= n) {
         ctx_->updateBuffer(materials_.get(), mats.data(), 0, n * sizeof(V6Material));
+        gMatsHost = std::move(mats);
         return;
     }
-    materials_ = device_->createStructuredBuffer(sizeof(V6Material), n,
+    // (the spare: HALF the tables again, at least 4096 -- a cave going live takes ~2,700 at once (662 tiles, 2048 swaying
+    //  plants, its life), past the first 2048 spare every time: earth.log 11-12 "the full table (the buffer is full)" on
+    //  each; ~55 MB at Diablo's ~13,500. A cave's tables come back to freeTables_ when it goes, so the count settles)
+    // (...AND TWO CAVES AT ONCE: the next goes live before the last one's tables come back -- 10,615 at load, +2,777,
+    //  +2,797 = 16,933 against room for 15,922 at "half again" (earth.log 11-12) -- so as many again, at least 8192:
+    //  ~80 MB more on Diablo, of ~10 GB)
+    const uint32_t cap = n + uint32_t(palette.table().size()) * std::max(8192u, modelTables_);
+    materials_ = device_->createStructuredBuffer(sizeof(V6Material), cap,
                                                  ResourceBindFlags::ShaderResource,
-                                                 Falcor::MemoryType::DeviceLocal, mats.data());
+                                                 Falcor::MemoryType::DeviceLocal, nullptr);
     materials_->setName("v2::materials");
+    ctx_->updateBuffer(materials_.get(), mats.data(), 0, n * sizeof(V6Material));   // (no padded copy: the spare stays as made)
+    gMatsHost = std::move(mats);
 }
 
 }  // namespace v2

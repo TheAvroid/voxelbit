@@ -1,0 +1,2 @@
+# castle in grid VOXELS: name x0 z0 x1 z1 -- written by tools/vox_to_level.py from castle_source.vox
+castle 0 0 1764 1512

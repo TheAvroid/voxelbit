@@ -252,6 +252,8 @@ bool ForestApp::openAudio() {
     if (scape_.open(audio_, opt_.soundDir, opt_.ambience, world_.terrain.hasSwampMap()) &&
         scape_.has("night"))
         lifeVoices_.dropCrickets();
+    scape_.setWindOn(opt_.windOn || opt_.levelForestSound);   // (--no-wind: no wind to hear either -- fps.bat, 2026-11-09;
+                                                              //  ...unless the wood's sound is asked for: its wind is half of it)
     // -- AND THE FOOTSTEPS ------------------------------------
     //
     // v1's own level, ported as it stands: 0.372, which its note

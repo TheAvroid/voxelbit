@@ -177,6 +177,10 @@ game/assets/playertd/
 # from disk) and never go to GitHub. Every one loads as optional: a clone without
 # them plays the older beds and calls, silently.
 game/sound/nature/
+# ...and the vehicles' engine loops (2026-11-12: Pole Position's Porsche 911 SC, Sound Spark's Cessna 172,
+# ShapingWaves' Boeing 757) and their raw takes -- same licence, same rule
+game/sound/vehicles/
+source/sounds-vehicles-2026-11-12/
 
 # payments (2026-10-17): the real Stripe keys and the license book live ONLY on the server, never in git
 website/vb-private/voxelbit-stripe.php
@@ -209,3 +213,6 @@ source/pine-tls/
 source/tahoe1cm/
 library/trees1cm/
 source/fortrees/
+
+# 2026-11-12: USFS TreeMap 2023 CONUS (5.2 GB zip + rasters) -- public data, re-downloadable, never committed
+source/treemap/

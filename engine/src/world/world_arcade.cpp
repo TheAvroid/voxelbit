@@ -466,6 +466,14 @@ auto World::levelSpawn() const -> Vec3 {
     const float idealZ = kLevelAtZ + spanZ - 4.0f;
     if (levelColTop_.empty())
         return Vec3(idealX, kLevelAtY, idealZ);
+    // A MAP THAT NAMES ITS ARRIVAL IS TAKEN AT ITS WORD (LevelMap::spawnX -- earth.bat's live-data maps): on that column's
+    // top, which its generator chose as open ground
+    for (const LevelMap &m : levelMaps_)
+        if (m.spawnX >= 0 && m.spawnZ >= 0 && m.spawnX < levelAsset_.sx && m.spawnZ < levelAsset_.sz) {
+            const int t = int(levelColTop_[size_t(m.spawnX) + size_t(m.spawnZ) * size_t(levelAsset_.sx)]);
+            return Vec3(kLevelAtX + (float(m.spawnX) + 0.5f) * VOXEL_M, kLevelAtY + float(t) * VOXEL_M,
+                        kLevelAtZ + (float(m.spawnZ) + 0.5f) * VOXEL_M);
+        }
 
     // -- WHAT COUNTS AS OPEN GROUND IS MEASURED, NOT NAMED ---------------
     //
@@ -526,6 +534,13 @@ auto World::levelSpawn() const -> Vec3 {
 }
 
 auto World::levelMapSpawn(const LevelMap &m) const -> Vec3 {
+    // A MAP THAT NAMES ITS ARRIVAL IS TAKEN AT ITS WORD here too (fps.bat's maps, 2026-11-12 -- [,] / [.] arrive through
+    // this; levelSpawn already did): on that column's top
+    if (!levelColTop_.empty() && m.spawnX >= 0 && m.spawnZ >= 0 && m.spawnX < levelAsset_.sx && m.spawnZ < levelAsset_.sz) {
+        const int t = int(levelColTop_[size_t(m.spawnX) + size_t(m.spawnZ) * size_t(levelAsset_.sx)]);
+        return Vec3(kLevelAtX + (float(m.spawnX) + 0.5f) * VOXEL_M, kLevelAtY + float(t) * VOXEL_M,
+                    kLevelAtZ + (float(m.spawnZ) + 0.5f) * VOXEL_M);
+    }
     const int cx = (m.x0 + m.x1) / 2, cz = (m.z0 + m.z1) / 2;
     const float fx = kLevelAtX + (float(cx) + 0.5f) * VOXEL_M;
     const float fz = kLevelAtZ + (float(cz) + 0.5f) * VOXEL_M;
@@ -725,13 +740,16 @@ uint32_t World::assignModelTables() {
     // error -- it is the neighbouring model's colours.
     const uint32_t stride = uint32_t(palette.table().size());
     uint32_t slot = modelTables_;
+    const uint32_t oldTables = modelTables_;
     bool reused = false;
+    std::vector<uint32_t> reusedBases;   // (the released tables handed out again -- uploadMaterialsGrow rewrites them)
     auto take = [&](uint32_t &dst) {
         if (dst != 0u) return;              // already has one
         if (!freeTables_.empty()) {         // a released model's first (drainFlyerReleases)
             dst = freeTables_.back();
             freeTables_.pop_back();
             reused = true;
+            reusedBases.push_back(dst);
             return;
         }
         dst = (2u + slot) * stride;
@@ -750,7 +768,8 @@ uint32_t World::assignModelTables() {
     // ...AND THE ISLAND'S SAND AND LITTER (2026-10-01).
     if (terrain.hasTropicsMap() && terrain.joinRamp("tropics")) take(tropicsTable_);
     if (slot == modelTables_) {
-        if (reused) uploadMaterials();   // (a reused table filled with its new model's colours)
+        // (a reused table filled with its new model's colours -- only those tables up, when nothing else moved)
+        if (reused && !uploadMaterialsGrow(oldTables, reusedBases)) uploadMaterials();
         return modelTables_;             // nothing new to do
     }
     modelTables_ = slot;
@@ -758,7 +777,9 @@ uint32_t World::assignModelTables() {
     // uploadMaterials keep its in-place fast path for every later caller.
     // Both calls happen during the load, before a frame is drawn, and the
     // three shader binds all re-read materialBuffer() at dispatch.
-    uploadMaterials();
+    // ...AND A FEW NEW TABLES AT RUN TIME (a cave going live, 2026-11-12: the whole ~110 MB went up in one 46 ms frame) go
+    // up ON THEIR OWN into the buffer's spare room -- uploadMaterialsGrow; the full rebuild when it cannot
+    if (!uploadMaterialsGrow(oldTables, reusedBases)) uploadMaterials();
     return modelTables_;
 }
 
@@ -937,7 +958,7 @@ bool World::levelSolid(Solid *out) const {
     s.col = levelColTop_.data();
     s.msx = int16_t(levelAsset_.sx);
     s.msz = int16_t(levelAsset_.sz);
-    s.vol = levelVol_.data();
+    s.svol = &levelVol_;   // (sparse since 2026-11-10 -- collide.h volAt reads it)
     s.vsy = int16_t(levelAsset_.sy);
     s.yaw = 0;
     s.tx = kLevelAtX;
@@ -976,12 +997,8 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
     if (!levelLoaded_ && !levelPrefetch_.valid())
         levelPrefetch_ = std::async(std::launch::async, [path = std::string(kLevelVox())] {
             LevelPrefetch r;
-            r.ok = voxLoad(path, &r.mo, &r.err);
-            if (r.ok) {
-                r.asset = toWorldWhole(r.mo);
-                r.mo.m.clear();   // the palette is all loadLevel keeps of the file
-                r.mo.m.shrink_to_fit();
-            }
+            // (STRAIGHT INTO SPARSE BRICKS since 2026-11-10 -- loadLevelSparse: no dense copy of the map, ever)
+            r.ok = loadLevelSparse(path, &r.src, &r.sx, &r.sy, &r.sz, &r.mo.pal, &r.err);
             return r;
         });
 

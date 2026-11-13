@@ -42,6 +42,12 @@ float3 bulbTintOf(float w)
         return float3(0.27f, 1.0f, 0.012f);
     if (w >= 600.0f && w < 700.0f)   // (600+: white at its own gain -- the showcase's studio light, no halo)
         return float3(1.0f, 1.0f, 1.0f);
+    if (w >= 700.0f && w < 800.0f)   // (700+: the cliffs' glowing moss -- green, at the list's brightness; publishCliffMossLights)
+    {
+        static const float3 kMossLuma = float3(0.2126f, 0.7152f, 0.0722f);
+        static const float3 kMoss = float3(0.35f, 1.0f, 0.55f);
+        return kMoss * (dot(gParams.bulbRadiance, kMossLuma) / dot(kMoss, kMossLuma));
+    }
     if (w < 100.0f || w >= 300.0f)   // (300+: a spotlight, its own colour -- bulbSpot)
         return gParams.bulbRadiance;
     static const float3 kLuma = float3(0.2126f, 0.7152f, 0.0722f);

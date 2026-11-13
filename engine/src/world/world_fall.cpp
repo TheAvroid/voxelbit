@@ -763,28 +763,39 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     // the level is not a model and has no template to decompose. The level
     // is reached the way buildWindow reaches it: sampled through
     // solidAtWorld over a grid, exactly as the walk samples it.
+    // A VOXEL SOLID (the level, a [B] house) SAMPLED OVER A BOX OF THE WINDOW, IN kLevelWinCells TILES, TOP DOWN, until
+    // winBoxes_ reaches `cap` (2026-11-08 -- see the house block below for what one clamped pass from the bottom let fall
+    // through). True when it stopped at the cap.
+    static const bool kClampOld = std::getenv("V2_WIN_CLAMP_OLD") != nullptr;   // (A/B: the bottom tile only, as before)
+    auto tileBoxes = [&](const Solid &so, const Vec3 &o, int NX, int NY, int NZ, size_t cap) {
+        if (kClampOld) NX = mini(NX, kLevelWinCells), NY = mini(NY, kLevelWinCells), NZ = mini(NZ, kLevelWinCells);
+        std::vector<VoxBox> tBoxes;
+        for (int ty = (NY - 1) / kLevelWinCells; ty >= 0; --ty)
+            for (int tz = 0; tz * kLevelWinCells < NZ; ++tz)
+                for (int tx = 0; tx * kLevelWinCells < NX; ++tx) {
+                    const Vec3 to{o.x + float(tx * kLevelWinCells) * VOXEL_M, o.y + float(ty * kLevelWinCells) * VOXEL_M,
+                                  o.z + float(tz * kLevelWinCells) * VOXEL_M};
+                    tBoxes.clear();
+                    greedyBoxes(
+                        mini(kLevelWinCells, NX - tx * kLevelWinCells), mini(kLevelWinCells, NY - ty * kLevelWinCells),
+                        mini(kLevelWinCells, NZ - tz * kLevelWinCells), to, VOXEL_M,
+                        [&](int i, int j, int k) {
+                            return solidAtWorld(so, to.x + (float(i) + 0.5f) * VOXEL_M, to.y + (float(j) + 0.5f) * VOXEL_M,
+                                                to.z + (float(k) + 0.5f) * VOXEL_M, VOXEL_M);
+                        },
+                        &tBoxes, kStaticMaxBoxes);
+                    for (const VoxBox &tb : tBoxes) {
+                        if (winBoxes_.size() >= cap) return true;
+                        winBoxes_.push_back(tb);
+                    }
+                }
+        return false;
+    };
     if (level_) {
         Solid lv;
-        if (levelSolid(&lv)) {
-            // The window in cells, capped so a long body cannot ask for a
-            // sample count that stalls the frame it spawns on.
-            const int nx = mini(kLevelWinCells, maxi(1, int((hi.x - lo.x) / VOXEL_M)));
-            const int ny = mini(kLevelWinCells, maxi(1, int((hi.y - lo.y) / VOXEL_M)));
-            const int nz = mini(kLevelWinCells, maxi(1, int((hi.z - lo.z) / VOXEL_M)));
-            std::vector<VoxBox> lvBoxes;
-            greedyBoxes(
-                nx, ny, nz, lo, VOXEL_M,
-                [&](int i, int j, int k) {
-                    return solidAtWorld(lv, lo.x + (float(i) + 0.5f) * VOXEL_M,
-                                        lo.y + (float(j) + 0.5f) * VOXEL_M,
-                                        lo.z + (float(k) + 0.5f) * VOXEL_M, VOXEL_M);
-                },
-                &lvBoxes, kStaticMaxBoxes);
-            for (const VoxBox &b : lvBoxes) {
-                if (winBoxes_.size() >= kStaticMaxBoxes) break;
-                winBoxes_.push_back(b);
-            }
-        }
+        if (levelSolid(&lv))   // (the whole window now, tiled -- it was clamped to kLevelWinCells a side from `lo`)
+            tileBoxes(lv, lo, maxi(1, int((hi.x - lo.x) / VOXEL_M)), maxi(1, int((hi.y - lo.y) / VOXEL_M)),
+                      maxi(1, int((hi.z - lo.z) / VOXEL_M)), kStaticMaxBoxes);
     }
     // -- ...AND A [B] HOUSE, SAMPLED THE SAME WAY (user 2026-10-30: "when taking chunks out of the cabin, the chunks fall
     //    and clip through") -- a building from VoxelTerrain::bodyFloorSolids (Solid::interior) has no template for
@@ -793,25 +804,29 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
         std::vector<Solid> extra;
         terrain.bodyFloorSolids(c, reach, &extra);
         for (const Solid &hs : extra) {
-            if (!hs.interior || !hs.vol || hs.baseY > hi.y || hs.top < lo.y) continue;
+            if (!hs.interior || !hasVol(hs) || hs.baseY > hi.y || hs.top < lo.y) continue;
             const Vec3 a{maxf(lo.x, hs.tx), maxf(lo.y, hs.baseY), maxf(lo.z, hs.tz)};
             const Vec3 b{minf(hi.x, hs.tx + float(hs.msx) * VOXEL_M), minf(hi.y, hs.top), minf(hi.z, hs.tz + float(hs.msz) * VOXEL_M)};
             if (b.x <= a.x || b.y <= a.y || b.z <= a.z) continue;
             const Vec3 o{std::floor(a.x / VOXEL_M) * VOXEL_M, std::floor(a.y / VOXEL_M) * VOXEL_M, std::floor(a.z / VOXEL_M) * VOXEL_M};
-            const int nx = mini(kLevelWinCells, maxi(1, int(std::ceil((b.x - o.x) / VOXEL_M))));
-            const int ny = mini(kLevelWinCells, maxi(1, int(std::ceil((b.y - o.y) / VOXEL_M))));
-            const int nz = mini(kLevelWinCells, maxi(1, int(std::ceil((b.z - o.z) / VOXEL_M))));
-            std::vector<VoxBox> hBoxes;
-            greedyBoxes(
-                nx, ny, nz, o, VOXEL_M,
-                [&](int i, int j, int k) {
-                    return solidAtWorld(hs, o.x + (float(i) + 0.5f) * VOXEL_M, o.y + (float(j) + 0.5f) * VOXEL_M,
-                                        o.z + (float(k) + 0.5f) * VOXEL_M, VOXEL_M);
-                },
-                &hBoxes, kStaticMaxBoxes);
-            for (const VoxBox &hb : hBoxes) {
-                if (winBoxes_.size() >= kStaticMaxBoxes) break;
-                winBoxes_.push_back(hb);
+            const int NX = maxi(1, int(std::ceil((b.x - o.x) / VOXEL_M)));
+            const int NY = maxi(1, int(std::ceil((b.y - o.y) / VOXEL_M)));
+            const int NZ = maxi(1, int(std::ceil((b.z - o.z) / VOXEL_M)));
+            // THE WHOLE OF IT, IN TILES, TOP DOWN (user 2026-11-08: "when I seperated the roof of the cabin from the rest of
+            // the cabin... it just fell right though the cabin and landed on the ground"): this used to be ONE greedy pass
+            // clamped to kLevelWinCells (9.6 m) a side FROM THE WINDOW'S BOTTOM -- and a falling body's window reaches down
+            // to the ground (reachGround), so the 29-row roof off the 26 m lookout had only the tower's lowest 9.6 m (its
+            // open legs) to land on: every floor under it was missing. Now every kLevelWinCells tile of the overlap, the
+            // highest first (what a falling piece meets first), and the houses stop kHouseBoxReserve short of the cap so
+            // the ground under them still gets its boxes below.
+            constexpr size_t kHouseBoxReserve = 1500;
+            const size_t houseCap = kStaticMaxBoxes - kHouseBoxReserve;
+            const bool full = tileBoxes(hs, o, NX, NY, NZ, houseCap);
+            if (full) {
+                static int told = 0;
+                if (told++ < 5)
+                    std::printf("window: a building's boxes cut short at %zu (of %zu) -- its lowest part left out of this body's window\n",
+                                houseCap, kStaticMaxBoxes);
             }
         }
     }

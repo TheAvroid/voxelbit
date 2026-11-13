@@ -434,6 +434,7 @@ class ToolSounds {
     // same reason: a gun that is dry, busy reloading or between repeats never
     // reaches that line, so this cannot report a shot that did not happen.
     void gunFired() { sfx_.play(bullet_); }
+    void gunFiredAt(float g) { sfx_.play(bullet_, g); }   // someone else's (the bot's -- fps.bat), quieter with distance
 
     // THE DISCOVERY JINGLE, under v1's banner. See App::unlockAch.
     void discovered() { sfx_.play(discovery_); }

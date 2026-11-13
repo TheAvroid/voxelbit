@@ -59,6 +59,7 @@
 #include "core/noise.h"
 #include "core/vecmath.h"
 #include "voxel/vox.h"
+#include "world/sparsegrid.h"   // a level's voxels -- meshSparseBlock
 
 namespace v2 {
 
@@ -1308,6 +1309,13 @@ class Palette {
         haveLevel_ = true;
     }
 
+    // A LEVEL ENTRY'S LOOK SET BY HAND (World::buildLevelPalette's screen marker: dark glass, not its marker blue)
+    void setLevelLook(uint8_t id, const Vec3 &albedo, float roughness, float specular) {
+        MaterialLook &m = levelLook_[id];
+        m.albedo = albedo;
+        m.roughness = roughness;
+        m.specular = specular;
+    }
     uint8_t forLevelColor(const std::array<uint8_t, 4> &c) {
         if (!haveLevel_) return forModelColor(c, false);
         const uint32_t key = (uint32_t(c[0] / kQuantStep) << 16) |
@@ -3407,6 +3415,105 @@ inline VoxMesh meshAssetBlock(const VoxAsset &a, const std::vector<uint8_t> &idO
                 if (!solid(x, y, z - 1))
                     m.addQuad({x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}, id,
                               face::NEG_Z);
+            }
+    return m;
+}
+
+// ...AND A LEVEL'S BLOCK OFF ITS SPARSE GRID (user 2026-11-10, earth.bat: "expand the map by 4x"): the same quads as
+// meshAssetBlock, but only the 16^3 bricks that hold anything are walked -- a city block's column is mostly sky.
+inline VoxMesh meshSparseBlock(const SparseAsset &a, const std::vector<uint8_t> &idOfEntry, float scale,
+                               int bx0, int by0, int bz0, int bsx, int bsy, int bsz) {
+    VoxMesh m;
+    const float s = scale;
+    auto solid = [&](int x, int y, int z) -> bool {
+        const uint8_t v = a.at(x, y, z);      // at() answers 0 outside the grid
+        return v != 0 && idOfEntry[v] != mat::AIR;
+    };
+    const int x1e = mini(bx0 + bsx, a.sx), y1e = mini(by0 + bsy, a.sy), z1e = mini(bz0 + bsz, a.sz);
+    constexpr int B = SparseGrid::kB;
+    // GREEDY, A BRICK AT A TIME (2026-11-10: Times Square's 100 m was 34.6 M triangles, 1.8 GB of BLAS -- every voxel face
+    // two triangles; 4x the map would not fit a 12 GB card). Each face direction, each of the brick's 16 slices: the faces
+    // there as a 16 x 16 mask of material ids, merged into the fewest rectangles of one id. The corners of each merged
+    // quad are the one-voxel quad's (the same order and winding), only longer -- the shading keys on the hit point's
+    // voxel (VoxelKey.slang), not on the triangle, so nothing downstream can tell.
+    // dir: 0 +Y, 1 -Y, 2 +X, 3 -X, 4 +Z, 5 -Z; the normal axis n, the slice's own axes (u, v) -- see quad() below
+    static const int kN[6] = {1, 1, 0, 0, 2, 2}, kU[6] = {0, 0, 2, 2, 0, 0}, kV[6] = {2, 2, 1, 1, 1, 1};
+    static const int kS[6] = {1, -1, 1, -1, 1, -1};
+    for (int gy = by0 / B; gy * B < y1e; ++gy)
+        for (int gz = bz0 / B; gz * B < z1e; ++gz)
+            for (int gx = bx0 / B; gx * B < x1e; ++gx) {
+                const uint8_t *d = a.a.brickData(gx, gy, gz);
+                if (!d) continue;
+                const int o[3] = {gx * B, gy * B, gz * B};
+                auto idAt = [&](int lx, int ly, int lz) -> uint8_t {   // (the brick's own cell, as a material id)
+                    const uint8_t v = d[size_t(SparseGrid::cell(lx, ly, lz))];
+                    return v ? idOfEntry[v] : uint8_t(mat::AIR);
+                };
+                auto solidG = [&](int x, int y, int z) -> bool {    // (any cell, the brick's own read directly)
+                    if (x >= o[0] && x < o[0] + B && y >= o[1] && y < o[1] + B && z >= o[2] && z < o[2] + B)
+                        return idAt(x - o[0], y - o[1], z - o[2]) != mat::AIR;
+                    return solid(x, y, z);
+                };
+                uint8_t mask[B][B];
+                for (int dir = 0; dir < 6; ++dir) {
+                    const int n = kN[dir], u = kU[dir], v = kV[dir], sg = kS[dir];
+                    for (int t = 0; t < B; ++t) {
+                        bool any = false;
+                        for (int jv = 0; jv < B; ++jv)
+                            for (int iu = 0; iu < B; ++iu) {
+                                int l[3];
+                                l[n] = t, l[u] = iu, l[v] = jv;
+                                const int x = o[0] + l[0], y = o[1] + l[1], z = o[2] + l[2];
+                                uint8_t id = mat::AIR;
+                                if (x >= bx0 && x < x1e && y >= by0 && y < y1e && z >= bz0 && z < z1e) {
+                                    id = idAt(l[0], l[1], l[2]);
+                                    if (id != mat::AIR) {
+                                        int q[3] = {x, y, z};
+                                        q[n] += sg;
+                                        if (solidG(q[0], q[1], q[2])) id = mat::AIR;
+                                    }
+                                }
+                                mask[jv][iu] = id;
+                                any = any || id != mat::AIR;
+                            }
+                        if (!any) continue;
+                        for (int jv = 0; jv < B; ++jv)
+                            for (int iu = 0; iu < B;) {
+                                const uint8_t id = mask[jv][iu];
+                                if (id == mat::AIR) {
+                                    ++iu;
+                                    continue;
+                                }
+                                int w = 1;
+                                while (iu + w < B && mask[jv][iu + w] == id) ++w;
+                                int h = 1;
+                                for (; jv + h < B; ++h) {
+                                    bool row = true;
+                                    for (int k = 0; k < w && row; ++k) row = mask[jv + h][iu + k] == id;
+                                    if (!row) break;
+                                }
+                                for (int hh = 0; hh < h; ++hh)
+                                    for (int k = 0; k < w; ++k) mask[jv + hh][iu + k] = mat::AIR;
+                                // the rectangle's box, in the block's own metres
+                                int lo[3], hi[3];
+                                lo[n] = o[n] + t, hi[n] = o[n] + t + 1;
+                                lo[u] = o[u] + iu, hi[u] = o[u] + iu + w;
+                                lo[v] = o[v] + jv, hi[v] = o[v] + jv + h;
+                                const float x0 = float(lo[0] - bx0) * s, x1 = float(hi[0] - bx0) * s;
+                                const float y0 = float(lo[1] - by0) * s, y1 = float(hi[1] - by0) * s;
+                                const float z0 = float(lo[2] - bz0) * s, z1 = float(hi[2] - bz0) * s;
+                                switch (dir) {
+                                case 0: m.addQuad({x0, y1, z0}, {x0, y1, z1}, {x1, y1, z1}, {x1, y1, z0}, id, face::POS_Y); break;
+                                case 1: m.addQuad({x0, y0, z0}, {x1, y0, z0}, {x1, y0, z1}, {x0, y0, z1}, id, face::NEG_Y); break;
+                                case 2: m.addQuad({x1, y0, z0}, {x1, y1, z0}, {x1, y1, z1}, {x1, y0, z1}, id, face::POS_X); break;
+                                case 3: m.addQuad({x0, y0, z0}, {x0, y0, z1}, {x0, y1, z1}, {x0, y1, z0}, id, face::NEG_X); break;
+                                case 4: m.addQuad({x0, y0, z1}, {x1, y0, z1}, {x1, y1, z1}, {x0, y1, z1}, id, face::POS_Z); break;
+                                default: m.addQuad({x0, y0, z0}, {x0, y1, z0}, {x1, y1, z0}, {x1, y0, z0}, id, face::NEG_Z); break;
+                                }
+                                iu += w;
+                            }
+                    }
+                }
             }
     return m;
 }

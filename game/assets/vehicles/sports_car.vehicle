@@ -1,0 +1,19 @@
+# written by tools/voxelize_vehicle.py -- read by ForestApp::readVehicle (player/app_car.cpp)
+# lengths in VOXELS (10 cm) unless the key says _m; across + = the right, along + = toward the back
+kind car
+body game/assets/vehicles/sports_car_body.vox
+bodyup 6.50
+wheel game/assets/vehicles/sports_car_wheel.vox
+rearwheel game/assets/vehicles/sports_car_wheel_rear.vox
+wheelpos 7.10 -12.12 3.14 1
+wheelpos -8.03 -12.32 3.14 1
+wheelpos 7.29 10.49 3.14 0
+wheelpos -8.22 10.49 3.14 0
+wheelr_m 0.400
+wheelbase_m 2.27
+drive_m 6.00 72.00 18.00 4.00 9.00
+steer 0.55 18.00 16.00
+box_m 2.15 1.00 0.65
+cam_m 6.00 1.50
+reach_m 5.0
+spin_dps 45

@@ -44,7 +44,9 @@ struct TreeStream {
     // DOUBLED AGAIN (user 2026-10-24: "I want to double the render distance of the trees"): the slots x4 (the band was
     // full at 1,581 m on Tahoe's densest lidar -- see radius_), so the radius doubles with them, and the cap with it
     // (9600 since 2026-10-30: only a cap -- the density sets the radius; V2_TREE_SLOTS x4 lets it double for the no-LOD A/B)
-    static constexpr float kRadiusM = 9600.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09, 10-24)
+    // (12000 since 2026-11-12 -- user: "double the tree distance" from ~5 km: Tahoe's density at run.bat's 4x slots asks
+    //  10.25 km, over the old 9600)
+    static constexpr float kRadiusM = 12000.0f;   // a region whose middle is within this is drawn (doubled 2026-10-09, 10-24)
     // ...AS FAR AS THE SLOTS GO (the Kebler prototype, 2026-10-10): its lidar is
     // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
@@ -1014,6 +1016,7 @@ struct TreeStream {
     uint32_t rockNearGen_ = 0;
     void rebuildRockNear(const ClipGround &ground, double ex, double ez);
     void genFlowers(ClipGround &ground, int64_t k);   // a region's flowers, from the cover
+    void genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out) const;   // ...into OUT (the pool's: update)
     void genMushrooms(ClipGround &ground, int64_t k); // a region's fly agarics, under its lidar conifers
     uint8_t shrubAt(float x, float z, uint32_t hash) const;   // the species of a lidar shrub there
     uint8_t speciesAt(float x, float z, uint32_t hash, float hM = 0.0f) const;   // (hM: the crown's height -- a sequoia grove's) // the species of a lidar conifer there (pinegen's PgKind)
@@ -1046,6 +1049,22 @@ private:
     int evtW_ = 0, evtH_ = 0;
     float evtX0_ = 0, evtZ0_ = 0, evtCell_ = 30;
     bool loadSpecies(const std::string &path);
+    // <name>.vbtmap beside the .vbtrees (tools/treemap_species.py, USFS TreeMap 2023 -- 2026-11-12, user: "implement the
+    // starred ones"): under every 30 m cell the FIA plot TreeMap imputed there, and each plot's measured live trees
+    // (species SPCD, height, trees per acre). speciesAt draws a lidar crown h m tall from its cell's plot's trees about
+    // h m tall, weighted by how many the plot holds -- only species whose model this map builds (tmKindOnMap_) -- and
+    // falls back to LANDFIRE's weights where the cell has no plot or no such tree.
+    struct TmTree { uint16_t spcd, hdm; float w; };
+    std::vector<uint16_t> tmGrid_;
+    std::vector<uint32_t> tmFirst_;
+    std::vector<TmTree> tmTrees_;
+    int tmW_ = 0, tmH_ = 0;
+    float tmX0_ = 0, tmZ0_ = 0, tmCell_ = 30;
+    uint64_t tmKindOnMap_ = 0;   // bit k: pinegen kind k has a model on this map (generatePines' own filters)
+    int tmPlotAt(float x, float z) const;   // the cell's local plot number (0: none)
+    bool loadTreeMap(const std::string &path);
+    int tmapSpecies(int spcd) const;   // FIA SPCD -> the pinegen kind this map draws it as (-1: none)
+    int tmapPick(float x, float z, uint32_t hash, float hM) const;   // -1: no plot / no tree -> LANDFIRE
     uint8_t groupAt(float x, float z, uint32_t hash) const;
     int aspens_ = 0;   // trees the map puts in an aspen stand
     int oasisTrees_ = 0, oasisShrubs_ = 0;    // ...of them the oasis's
@@ -1140,15 +1159,28 @@ private:
         double offX = 0.0, offZ = 0.0;                // the records' block metres -> world
         std::vector<std::array<int, 2>> rest;         // the squares still to come
         bool on = false;
+        // A LIVE MAP'S TREES BY DISTANCE (tools/livemap.py, user 2026-11-11 "yes" to lidar LODs): a square further
+        // than liveFineM() comes first from <path>.lod (its trees found off ~6x thinner lidar), and is FETCHED AGAIN
+        // from <path>.sec when the eye comes within liveFineM() -- the fine one replaces it (SecGot::replace)
+        std::string lodDir;                           // <path>.lod, the cache's ("" when the map has no coarse copies)
+        std::vector<std::array<int, 2>> fineLater;    // squares standing on their coarse copy
     };
     SecLayer sec_[2];   // (0 the shrubs, 1 the trees)
     std::atomic<double> secX_{0.0}, secZ_{0.0};
     std::mutex secMu_;
-    std::vector<std::pair<int, std::vector<Rec>>> secPending_;   // (layer, its records)
+    struct SecGot {
+        int layer = 1;
+        std::vector<Rec> recs;
+        bool replace = false;                         // (a refined square: its old records out first)
+        double x0 = 0.0, z0 = 0.0, x1 = 0.0, z1 = 0.0;  // the square, world metres
+    };
+    std::vector<SecGot> secPending_;
     std::future<void> secWorker_;
     std::atomic<bool> secQuit_{false};
     mutable std::shared_mutex regionsMu_;   // canopyIn (the clipmap's worker) against update's merge
     bool readSectioned(int which, const std::string &path, double offX, double offZ, std::vector<float> *rec, std::string *err);
+    static double liveReachM();   // V2_LIVE_REACH_M: a live map's square reach (0: all)
+    static double liveFineM();    // V2_LIVE_FINE_M: within it a live map's trees come fine (1500)
     void startSections();
     void toRecs(int which, const std::vector<float> &rec, double offX, double offZ, uint32_t salt, std::vector<Rec> *out) const;
     int allocBlock(Layer &L, int n);

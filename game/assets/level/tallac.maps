@@ -1,0 +1,2 @@
+# tallac in grid VOXELS: name x0 z0 x1 z1 -- written by tools/vox_to_level.py from USGS 3DEP lidar + NAIP, live
+tallac 0 0 2400 5400 1205 95

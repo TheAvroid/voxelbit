@@ -72,6 +72,9 @@ struct ForestApp::CaveLoad {
     std::vector<int> top, look;   // the ground over the frame: its top (voxels over the datum, INT_MIN water), its colour
     std::future<std::shared_ptr<CaveGrown>> growF;
     std::shared_ptr<CaveGrown> g;
+    // (its walk cut, built on a worker through stage 4 -- ClipGround::buildWalkCut; stage 5 swaps it in, 2026-11-12)
+    std::future<std::shared_ptr<const ClipGround::EditMap>> walkF;
+    std::shared_ptr<const ClipGround::EditMap> walkBase;
     int next = 0;
     int calls = 0;                 // frames it has had (the log's)
     int slots = 0, noSlot = 0;     // the tiles' slots handed out (stage 4), and the tiles left without one
@@ -959,6 +962,15 @@ bool ForestApp::caveLoadStep(bool wait) {
     //    user 2026-10-28, "make the caves generate like the rest of the world"): a model loaded per tile in a flyer
     //    batch was a device wait every frame and the tile meshed twice; 3.7 s of a teleport's 9
     if (L.stage == 4) {
+        // ITS WALK CUT ON A WORKER WHILE THE TILES COME IN (2026-11-12, earth.bat: setWalkCut's ~680k columns were 74-92
+        // ms of stage 5's one frame) -- from the cut as it stands now; stage 5 takes it if nothing has changed the cut since
+        if (!L.walkF.valid() && L.g) {
+            L.walkBase = clip_.walkCutBase();
+            std::shared_ptr<CaveGrown> gp = L.g;
+            const auto base = L.walkBase;
+            const int topVox = c.baseVox;
+            L.walkF = std::async(std::launch::async, [gp, base, topVox]() { return ClipGround::buildWalkCut(base, gp->owned, topVox); });
+        }
         caveEnsureMaterials(c.pal);
         // (copied -- see the plants': the clones below grow World's flyers_ under any pointer into it)
         const std::vector<uint8_t> *baseIdsP = caveTileBase_ >= 0 ? world_.flyerEntryIds(caveTileBase_) : nullptr;
@@ -1089,7 +1101,13 @@ bool ForestApp::caveLoadStep(bool wait) {
     lap("carveColumns");
     trees_.addNoPlace(c.ci0, c.cj0, c.sx, c.sz, std::move(L.g->dugMask));   // (nothing streamed stands over the dug ground)
     lap("addNoPlace");
-    clip_.setWalkCut(L.g->owned, c.baseVox);   // (on only while the player is inside -- tickCaves)
+    if (L.walkF.valid()) {   // (stage 4's worker -- see there; the old way if the cut moved under it)
+        std::shared_ptr<const ClipGround::EditMap> wm = L.walkF.get();
+        if (clip_.walkCutBase() == L.walkBase && wm) clip_.setWalkCutMap(std::move(wm));
+        else clip_.setWalkCut(L.g->owned, c.baseVox);
+    } else {
+        clip_.setWalkCut(L.g->owned, c.baseVox);   // (on only while the player is inside -- tickCaves)
+    }
     lap("setWalkCut");
     if (caveSpans()) {
         std::vector<uint32_t> runs = caveSpanRuns(c, L.g->hollow);
@@ -1160,6 +1178,12 @@ bool ForestApp::caveLoadStep(bool wait) {
 // forgotten: grown again, it is whole
 void ForestApp::caveUnload() {
     if (caves_.empty()) return;
+    auto lap = [t = std::chrono::steady_clock::now()](const char *what) mutable {   // (its parts timed, 2026-11-12)
+        const auto n = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(n - t).count();
+        if (ms > 10.0) std::printf("slow: caveUnload -- %s %.0f ms%c", what, ms, 10), std::fflush(stdout);
+        t = n;
+    };
     CaveLive &c = caves_.front();
     const Vec3 away(0.0f, -1.0e4f, 0.0f), X(1, 0, 0), Y(0, 1, 0), Z(0, 0, 1);
     for (int ti = 0; ti < int(c.tiles.size()); ++ti) {
@@ -1175,6 +1199,7 @@ void ForestApp::caveUnload() {
         world_.publishProp(kCaveFloraSlot0 + pi, false, pl.model, pl.sx, pl.sy, pl.sz, away, X, Y, Z, false);
         world_.releaseFlyerModel(pl.model);
     }
+    lap("tiles + plants");
     if (caveDropModel_ >= 0)   // (its life's slots: the bats, the mice, the drops -- the models stay, shared)
         for (int s = kCaveLifeSlot0; s < kCaveLifeSlot0 + kCaveLifeSlots; ++s)
             world_.publishProp(s, false, caveDropModel_, caveDropDims_[0], caveDropDims_[1], caveDropDims_[2], away, X, Y, Z, false);
@@ -1182,14 +1207,24 @@ void ForestApp::caveUnload() {
     gCaveMiceSlot0 = 0, gCaveMiceN = 0;
     clip_.uncarveColumns(caveCarveUndo_, c.ci0, c.cj0, c.ci0 + c.sx, c.cj0 + c.sz);
     caveCarveUndo_.clear();
+    lap("uncarveColumns");
     clip_.clearWalkCut();
+    lap("clearWalkCut");
     clip_.setHollow(0, 0, 0, 0, {});
+    lap("setHollow");
     trees_.removeNoPlace(c.ci0, c.cj0);
     if (caveGlowWas_ >= 0.0f) opt_.r.sparkGlow = caveGlowWas_, caveGlowWas_ = -1.0f;
     caveInside_ = false;
     caveHit_ = CaveHit{};
     std::printf("  caves    site %d taken out\n", caveLiveSite_);
-    caves_.clear();
+    lap("removeNoPlace..print");
+    {   // (FREED ON A WORKER -- its ~1 GB volume and the rest took 56-60 ms of this frame, 2026-11-12; nothing reads it
+        //  after this, and its tiles' re-mesh futures were waited on above)
+        auto dead = std::make_shared<std::vector<CaveLive>>();
+        dead->swap(caves_);
+        std::thread([d = std::move(dead)]() mutable { d.reset(); }).detach();
+    }
+    lap("caves_.clear");
     caveLiveSite_ = -1;
     world_.requestTlasRebuild();
 }
@@ -1857,7 +1892,15 @@ void ForestApp::caveKeepOut() {
 }
 
 void ForestApp::tickCaves() {
+    // (its parts timed -- the earth.bat pass, 2026-11-12: "slow: tickCaves 126-160 ms" with no part named)
+    auto lap = [t = std::chrono::steady_clock::now()](const char *what) mutable {
+        const auto n = std::chrono::steady_clock::now();
+        const double ms = std::chrono::duration<double, std::milli>(n - t).count();
+        if (ms > 20.0) std::printf("slow: tickCaves -- %s %.0f ms\n", what, ms), std::fflush(stdout);
+        t = n;
+    };
     caveStream();
+    lap("caveStream");
     if (caves_.empty()) return;
     // THE WALK'S CUT ONLY WHILE INSIDE (the 2x cave, 2026-10-26): out on the hillside over the cave the ground's own
     // top stands -- for you, the life and anything dropped there (with the cut always on, all of it fell into the hill)
@@ -1868,8 +1911,11 @@ void ForestApp::tickCaves() {
     // 0.95 m is walked up, not into (Player::stepUp; 0.62 out on the ground)
     player_.stepUp = caveInside_ ? 0.95f : 0.62f;
     pumpCaveMeshes();
+    lap("pumpCaveMeshes");
     tickCaveLife();
+    lap("tickCaveLife");
     tickCaveFlora();
+    lap("tickCaveFlora");
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     // AGAIN WHEN THE ORIGIN MOVES -- AND WHENEVER A SLOT IS NOT SHOWING (the first look, 2026-10-26: the cave was never
     // drawn -- published on the first frame, before the flyer band was in the structure, World::setFlyerInstance let it
@@ -2245,6 +2291,359 @@ void ForestApp::publishCaveLights() {
         tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
         // (30 cm, not a spark's 5: the light falls off as 1 / max(d^2, r^2), and a berry a hand from the wall lit a
         //  pin-point of it thousands of times over -- every bounce that met one a bright speck, the cave's grain)
+        tracer_.bulbRadius = 0.30f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+}
+
+// THE CLIFFS' VINES (user 2026-11-12: "can you add moss to the cliffs" + "with lights, like the cave" -> "make the moss look
+// like vines instead" + "make the glow look like the cave golden berries" + "the moss should be way less on the cliffs. the
+// vines pattern should do that well. dont render them in the distance" + "make sure they sway in the wind"): not the ground
+// any more -- the ground's columns cannot move -- but swaying MODELS, as the caves' berried vines are: a few vine templates
+// (a wandering stem a voxel thick, leaves in pairs off it, some with the caves' golden glow berries -- kGlowBerryRgb, the
+// berries' emitter material), hung on a 4 m world lattice (about one cell in nine) where the DEM is a cliff (slope past
+// 1.2), from the column's top as drawn (texelAny: the grooves' rise counted), lying along the face down its fall line, and
+// swinging from where they hang -- side to side across the face, a little out from it, two slow sines and a gust, each its
+// own phase. Only within kReachM (none in the distance), the nearest kCliffVineSlots; recomputed when you have moved 4 m.
+// The berried ones' lights: publishCliffMossLights, the caves' amber at a cave berry's gain.
+namespace {
+// (SEGMENTED + STABLE, user 2026-11-12: "make the vines on the cliffs break up into more peices when they sway like the
+//  trees" + "when walking the vines glitch out" + "I want you to 3x the render distance of the vines")
+constexpr int kVineSegVox = 15;                                // a piece 1.5 m long
+constexpr int kVineSegMax = 6;                                 // a 9 m vine is six pieces
+constexpr int kVineMax = kCliffVineSlots / kVineSegMax;        // vines at once, each a block of kVineSegMax slots
+struct CliffVine {
+    Vec3 pivot;          // WORLD x, ASL y, WORLD z -- where it hangs from
+    Vec3 up, out, side;  // along the face (up it), out of the face, across it
+    int tmpl = 0;
+    float len = 0.0f, phase = 0.0f;
+    bool berries = false;
+    int block = -1;      // its slot block (kVineSegMax slots from kCliffVineSlot0 + block * kVineSegMax), -1 none yet
+    bool posed = false;  // published since it took its block (a far one is posed once, then left)
+};
+std::unordered_map<uint64_t, CliffVine> gCliffVines;   // by its lattice cell -- worked out ONCE, so it never jumps
+std::vector<int> gVineFreeBlocks;
+struct CliffVineSeg {
+    int model = -1, sx = 0, sy = 0, sz = 0;
+    float h = 0.0f;   // metres
+};
+struct CliffVineTmpl {
+    std::vector<CliffVineSeg> segs;   // top first
+    float len = 0.0f, wid = 0.0f;
+    bool berries = false;
+};
+std::vector<CliffVineTmpl> gCliffVineTmpl;
+// (clipground.cpp's hashVoxel, the same numbers -- the lattice is world-fixed)
+uint32_t cliffHash(int x, int y, int z) {
+    uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 1103515245u + uint32_t(z) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+}   // namespace
+
+void ForestApp::tickCliffVines() {
+    static const bool kOff = std::getenv("V2_NO_CLIFF_VINES") != nullptr;
+    constexpr double kReachM = 210.0, kCellM = 6.0, kSwayM = 80.0;   // (3x the 70 m -- user 2026-11-12; swung within kSwayM)
+    static bool shownAny = false;
+    const auto hideAll = [&]() {
+        if (!shownAny) return;
+        for (int i = 0; i < kCliffVineSlots; ++i)
+            world_.publishProp(kCliffVineSlot0 + i, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0),
+                               Vec3(0, 0, 1), false);
+        world_.flushFlyerInstances();
+        shownAny = false;
+    };
+    if (kOff || !clip_.ok) {
+        if (!gCliffVines.empty()) {
+            gCliffVines.clear();
+            gVineFreeBlocks.clear();
+        }
+        hideAll();
+        return;
+    }
+    // THE TEMPLATES, once -- IVY STRANDS (user 2026-11-12: "make the vines look like this" + a photo of ivy garlands --
+    // long trailing stems, distinct three-lobed leaves alternating along them, a few greens, the wall showing between --
+    // + "make them stringy" + "not patches"): twelve hangings of 1..4 long stems each, 3..9 m, wandering as they fall
+    // and now and then branching; along each stem an IVY LEAF every 2..4 voxels, alternating sides on a short stalk --
+    // an arrow or a three-lobed leaf 3..4 voxels across, its own green of five with a paler middle, some lifted off the
+    // stone; four hangings carry the caves' golden berries in small bunches. Was blob patches, then curtains, then threads
+    if (gCliffVineTmpl.empty()) {
+        world_.beginFlyerBatch();
+        for (int t = 0; t < 12; ++t) {
+            uint32_t rs = 0x9E3779B9u * uint32_t(t + 1) + 4242u;
+            const auto rnd = [&rs]() { rs = rs * 1664525u + 1013904223u; return float(rs >> 8) * (1.0f / 16777216.0f); };
+            CliffVineTmpl T;
+            T.berries = (t % 3) == 0;
+            const int nStems = 1 + int(rnd() * 4.0f);
+            const int W = 12 + nStems * 8 + int(rnd() * 8.0f);   // voxels across
+            const int L = 30 + int(rnd() * 61.0f);                // voxels down (3..9 m)
+            VoxModel m;
+            m.sx = W, m.sy = 4, m.sz = L;   // (x across, y out of the face -- 0 against the stone -- z up)
+            m.pal[0] = {70, 52, 34, 255};     // 1 a stem, brown
+            m.pal[1] = {28, 66, 24, 255};     // 2 a deep leaf
+            m.pal[2] = {40, 88, 30, 255};     // 3 a leaf
+            m.pal[3] = {56, 110, 38, 255};    // 4 a leaf
+            m.pal[4] = {78, 132, 50, 255};    // 5 a light leaf
+            m.pal[5] = {112, 154, 72, 255};   // 6 a leaf's pale middle / a new leaf
+            m.pal[6] = {cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], 255};   // 7 a golden berry
+            m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
+            const auto at = [&](int x, int y, int z) -> uint8_t & {
+                return m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy)];
+            };
+            const auto put = [&](int x, int y, int z, uint8_t v, bool over) {
+                if (x < 0 || y < 0 || z < 0 || x >= m.sx || y >= m.sy || z >= m.sz) return;
+                if (over || at(x, y, z) == 0) at(x, y, z) = v;
+            };
+            // AN IVY LEAF at (cx, cz), its point down: an arrow (3 across) or three lobes (4..5 across), y its layer
+            const auto leaf = [&](int cx, int cz, int y) {
+                const float r = rnd();
+                const uint8_t c = uint8_t(r < 0.25f ? 2 : r < 0.55f ? 3 : r < 0.82f ? 4 : 5);
+                if (rnd() < 0.5f) {   // the arrow:  #.# / ### / .#.
+                    put(cx - 1, y, cz + 1, c, false), put(cx + 1, y, cz + 1, c, false);
+                    put(cx - 1, y, cz, c, false), put(cx, y, cz, 6, false), put(cx + 1, y, cz, c, false);
+                    put(cx, y, cz - 1, c, false);
+                    if (rnd() < 0.5f) put(cx, y, cz + 1, c, false);
+                } else {              // three lobes:  .#. / ##### / .###. / ..#..
+                    put(cx, y, cz + 2, c, false);
+                    for (int dx = -2; dx <= 2; ++dx) put(cx + dx, y, cz + 1, (dx == 0) ? uint8_t(6) : c, false);
+                    for (int dx = -1; dx <= 1; ++dx) put(cx + dx, y, cz, c, false);
+                    put(cx, y, cz - 1, c, false);
+                }
+            };
+            struct Stem {
+                float x;
+                int z0, z1;
+                float dx;
+            };
+            std::vector<Stem> stems;
+            for (int k = 0; k < nStems; ++k)
+                stems.push_back({float(W) * (float(k) + 0.5f) / float(nStems) + (rnd() - 0.5f) * 4.0f, L - 1,
+                                 int(float(L) * (rnd() * 0.45f)), 0.0f});
+            for (size_t k = 0; k < stems.size() && k < 10; ++k) {
+                Stem st = stems[k];
+                int nextLeaf = 1 + int(rnd() * 2.0f), side = rnd() < 0.5f ? -1 : 1;
+                for (int z = st.z0; z >= st.z1; --z) {
+                    st.dx = std::clamp(st.dx + (rnd() - 0.5f) * 0.35f, -0.45f, 0.45f);
+                    st.x += st.dx;
+                    if (st.x < 3.0f) st.x = 3.0f, st.dx = std::fabs(st.dx);
+                    if (st.x > float(W - 4)) st.x = float(W - 4), st.dx = -std::fabs(st.dx);
+                    const int x = int(st.x);
+                    put(x, 0, z, 1, true);
+                    if (--nextLeaf <= 0) {   // a leaf off this side, on its stalk, then the other side next
+                        const int lx = x + side * (2 + int(rnd() * 1.5f));
+                        put(x + side, 0, z, 1, false);   // (the stalk)
+                        leaf(lx, z - 1, rnd() < 0.7f ? 1 : 2);
+                        side = -side;
+                        nextLeaf = 2 + int(rnd() * 3.0f);
+                    }
+                    if (T.berries && rnd() < 0.04f) {   // a small bunch of golden berries
+                        put(x + side, 2, z, 7, true);
+                        if (rnd() < 0.6f) put(x + side, 2, z - 1, 7, true);
+                        if (rnd() < 0.4f) put(x, 2, z - 1, 7, true);
+                    }
+                    if (rnd() < 0.02f && stems.size() < 10)   // a branch off it
+                        stems.push_back({st.x, z, std::max(0, z - int(float(L) * (0.15f + 0.35f * rnd()))), (rnd() < 0.5f ? -0.4f : 0.4f)});
+                }
+            }
+            // IN PIECES (user: "break up into more peices when they sway like the trees"): 1.5 m lengths from the top,
+            // each its own model, swung each from the foot of the one above (tickCliffVines)
+            const size_t forcedWas = world_.forcedColour_.size();
+            world_.forceModelColour(cave::kGlowBerryRgb[0], cave::kGlowBerryRgb[1], cave::kGlowBerryRgb[2], world_.behaviourMtl(0));
+            for (int top = L; top > 0 && int(T.segs.size()) < kVineSegMax; top -= kVineSegVox) {
+                const int z0 = std::max(0, top - kVineSegVox), hh = top - z0;
+                VoxModel sm;
+                sm.sx = W, sm.sy = m.sy, sm.sz = hh;
+                sm.pal = m.pal;
+                sm.m.assign(size_t(sm.sx) * size_t(sm.sy) * size_t(sm.sz), 0);
+                bool any = false;
+                for (int z = 0; z < hh; ++z)
+                    for (int y = 0; y < m.sy; ++y)
+                        for (int x = 0; x < W; ++x) {
+                            const uint8_t v = at(x, y, z0 + z);
+                            sm.m[size_t(x) + size_t(y) * size_t(sm.sx) + size_t(z) * size_t(sm.sx) * size_t(sm.sy)] = v;
+                            any |= v != 0;
+                        }
+                CliffVineSeg sg;
+                sg.h = float(hh) * VOXEL_M;
+                if (any) sg.model = world_.addFlyerModel(sm, "cliff ivy", &sg.sx, &sg.sy, &sg.sz, /*keepVoxels=*/false, /*matchTol=*/0);
+                T.segs.push_back(sg);
+            }
+            world_.forcedColour_.resize(forcedWas);
+            T.len = float(std::min(L, kVineSegVox * kVineSegMax)) * VOXEL_M;
+            T.wid = float(W) * VOXEL_M;
+            gCliffVineTmpl.push_back(T);
+        }
+        world_.endFlyerBatch();
+        std::printf("v2: cliff vines -- %zu ivy hangings (long strands, ivy leaves)\n", gCliffVineTmpl.size());
+        std::fflush(stdout);
+    }
+    // WHERE THEY HANG -- STABLE (user: "when walking the vines glitch out": the whole list was worked out again every
+    // 4 m, each vine's clearance read off whatever level of the ground was in by then, and the nearest set re-dealt to
+    // the slots -- vines jumped and swapped). Now a vine is worked out ONCE, when its cell first comes in reach, keeps
+    // its slot block while you are within kReachM + 20 m, and is dropped past that. 3x THE REACH (user: "I want you to
+    // 3x the render distance of the vines"): 210 m; only those within kSwayM are swung every frame, the rest posed once
+    static double atX = 1e30, atZ = 1e30, oxWas = 1e30, ozWas = 1e30;
+    const double px = double(pos_.x) + clip_.originX, pz = double(pos_.z) + clip_.originZ;
+    if (gVineFreeBlocks.empty() && gCliffVines.empty())
+        for (int b = kVineMax - 1; b >= 0; --b) gVineFreeBlocks.push_back(b);
+    const auto hideBlock = [&](int b) {
+        for (int k = 0; k < kVineSegMax; ++k)
+            world_.publishProp(kCliffVineSlot0 + b * kVineSegMax + k, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    };
+    if ((px - atX) * (px - atX) + (pz - atZ) * (pz - atZ) > 64.0) {
+        atX = px, atZ = pz;
+        // out of reach (with 20 m to spare): its block back
+        for (auto it = gCliffVines.begin(); it != gCliffVines.end();) {
+            const double dx = double(it->second.pivot.x) - px, dz = double(it->second.pivot.z) - pz;
+            if (dx * dx + dz * dz > (kReachM + 20.0) * (kReachM + 20.0)) {
+                if (it->second.block >= 0) hideBlock(it->second.block), gVineFreeBlocks.push_back(it->second.block);
+                it = gCliffVines.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        struct NewOne {
+            double d2;
+            uint64_t key;
+            CliffVine v;
+        };
+        std::vector<NewOne> fresh;
+        const int c0x = int(std::floor((px - kReachM) / kCellM)), c1x = int(std::floor((px + kReachM) / kCellM));
+        const int c0z = int(std::floor((pz - kReachM) / kCellM)), c1z = int(std::floor((pz + kReachM) / kCellM));
+        for (int cz = c0z; cz <= c1z; ++cz)
+            for (int cx = c0x; cx <= c1x; ++cx) {
+                const uint64_t key = (uint64_t(uint32_t(cx)) << 32) | uint64_t(uint32_t(cz));
+                if (gCliffVines.count(key)) continue;   // (worked out already: kept as it is)
+                const uint32_t h = cliffHash(cx, cz, 2251);
+                if ((h & 1023u) >= 430u) continue;
+                const double x = (double(cx) + 0.1 + 0.8 * double((h >> 10) & 1023u) / 1023.0) * kCellM;
+                const double z = (double(cz) + 0.1 + 0.8 * double((h >> 20) & 1023u) / 1023.0) * kCellM;
+                const double d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+                if (d2 > kReachM * kReachM) continue;
+                const float sx = (clip_.demHeightM(x + 1.5, z) - clip_.demHeightM(x - 1.5, z)) / 3.0f;
+                const float sz = (clip_.demHeightM(x, z + 1.5) - clip_.demHeightM(x, z - 1.5)) / 3.0f;
+                const float sl = std::sqrt(sx * sx + sz * sz);
+                if (!(sl > 1.2f)) continue;
+                uint32_t tv = 0;
+                if (!clip_.texelAny(x, z, &tv)) continue;
+                if (((tv >> 19) & 7u) != uint32_t(ClipGround::Rock)) continue;   // (on the stone only -- not snow, water, a meadow)
+                CliffVine v;
+                const float gx = sx / sl, gz = sz / sl, n1 = std::sqrt(1.0f + sl * sl);
+                v.up = Vec3(gx / n1, sl / n1, gz / n1);
+                v.out = Vec3(-gx * sl / n1, 1.0f / n1, -gz * sl / n1);
+                v.side = normalize(cross(v.up, v.out));
+                const float topY = float(tv & 0xFFFFu) * VOXEL_M;
+                v.pivot = Vec3(float(x), topY, float(z)) + v.out * 0.2f;
+                const uint32_t h2 = cliffHash(cx, cz, 2253);
+                v.tmpl = int(h2 % uint32_t(gCliffVineTmpl.size()));
+                const CliffVineTmpl &TT = gCliffVineTmpl[size_t(v.tmpl)];
+                // ...CLEAR OF THE RIBS: the drawn ground's top read down its length and across its width, and the vine
+                // moved out along the face's normal by the deepest it would be under it -- once
+                float deep = 0.0f;
+                for (float d = 0.3f; d <= TT.len; d += 0.3f)
+                    for (const float a : {-0.5f, 0.0f, 0.5f}) {
+                        const Vec3 q = v.pivot - v.up * d + v.side * (a * TT.wid);
+                        uint32_t qv = 0;
+                        if (!clip_.texelAny(double(q.x), double(q.z), &qv)) continue;
+                        deep = std::max(deep, float(qv & 0xFFFFu) * VOXEL_M - q.y);
+                    }
+                v.pivot = v.pivot + v.out * (deep / n1 + 0.2f);
+                v.berries = TT.berries;
+                v.len = TT.len;
+                v.phase = float((h2 >> 8) % 6283u) * 0.001f;
+                fresh.push_back({d2, key, v});
+            }
+        std::sort(fresh.begin(), fresh.end(), [](const NewOne &a, const NewOne &b) { return a.d2 < b.d2; });
+        for (NewOne &f : fresh) {   // (the nearest first take the free blocks)
+            if (gVineFreeBlocks.empty()) break;
+            f.v.block = gVineFreeBlocks.back();
+            gVineFreeBlocks.pop_back();
+            gCliffVines.emplace(f.key, f.v);
+        }
+        static size_t told = size_t(-1);
+        if (gCliffVines.size() != told) {
+            told = gCliffVines.size();
+            std::printf("v2: cliff vines -- %zu hung within %.0f m\n", gCliffVines.size(), kReachM);
+            std::fflush(stdout);
+        }
+    }
+    // THE SWAY, IN PIECES (user: "break up into more peices when they sway like the trees"): each 1.5 m piece swung from
+    // the foot of the one above, its own small lean added to the lean it hangs from -- the vine bends down its length,
+    // the bottom swinging most, a slow wind and its gusts. Within kSwayM every frame; past it posed once at rest. A
+    // re-based frame poses them all again (their local places moved)
+    const bool rebased = clip_.originX != oxWas || clip_.originZ != ozWas;
+    oxWas = clip_.originX, ozWas = clip_.originZ;
+    const float t = float(simMs_ * 0.001);
+    const float gust = 0.6f + 0.4f * std::sin(t * 0.23f) * std::sin(t * 0.61f + 1.3f);
+    for (auto &kv : gCliffVines) {
+        CliffVine &v = kv.second;
+        if (v.block < 0) continue;
+        const double dx = double(v.pivot.x) - px, dz = double(v.pivot.z) - pz;
+        const bool swayHere = dx * dx + dz * dz < kSwayM * kSwayM;
+        if (!swayHere && v.posed && !rebased) continue;
+        const CliffVineTmpl &T = gCliffVineTmpl[size_t(v.tmpl)];
+        Vec3 pv(float(double(v.pivot.x) - clip_.originX), clip_.datumY + v.pivot.y, float(double(v.pivot.z) - clip_.originZ));
+        float a = 0.0f, b = 0.0f;
+        for (int k = 0; k < kVineSegMax; ++k) {
+            const int slot = kCliffVineSlot0 + v.block * kVineSegMax + k;
+            if (k >= int(T.segs.size()) || T.segs[size_t(k)].model < 0) {
+                if (!v.posed) world_.publishProp(slot, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+                if (k < int(T.segs.size())) pv = pv - v.up * T.segs[size_t(k)].h;   // (an empty piece still has its length)
+                continue;
+            }
+            const CliffVineSeg &sg = T.segs[size_t(k)];
+            if (swayHere) {
+                const float amp = 0.035f * gust * (1.0f + 0.35f * float(k));
+                a += amp * (0.62f * std::sin(t * (1.1f + 0.13f * float(k)) + v.phase + 0.9f * float(k)) +
+                            0.38f * std::sin(t * 2.3f + 2.1f * v.phase + 1.7f * float(k)));
+                b += 0.4f * amp * (0.5f + 0.5f * std::sin(t * 0.9f + 1.7f * v.phase + 0.6f * float(k)));   // (out only)
+            }
+            Vec3 up = v.up * std::cos(a) + v.side * std::sin(a);
+            const Vec3 side = v.side * std::cos(a) - v.up * std::sin(a);
+            up = normalize(up * std::cos(b) - v.out * std::sin(b));
+            const Vec3 out = normalize(cross(side, up));
+            const Vec3 mid = pv - up * (0.5f * sg.h);
+            world_.publishProp(slot, true, sg.model, sg.sx, sg.sy, sg.sz, mid, side, up, out, false);
+            pv = pv - up * sg.h;   // (the next piece hangs from this one's foot)
+        }
+        v.posed = true;
+    }
+    shownAny = !gCliffVines.empty();
+    world_.flushFlyerInstances();
+}
+
+// THE VINES' GOLDEN BERRIES, LIT (user 2026-11-12: "with lights, like the cave" + "make the glow look like the cave golden
+// berries"): a bulb by each berried vine within kReachM, nearest first, at the caves' own berry colour (tint 0: the list's
+// radiance, the ember's -- as publishCaveLights) and a cave light's gain, hung half way down the vine and 0.4 m out from
+// the face (never in the rock: a bulb inside it leaks through the cracks as sparkles). In the slots a cave leaves.
+void ForestApp::publishCliffMossLights() {
+    static const bool kOff = std::getenv("V2_NO_CLIFF_MOSS_LIGHTS") != nullptr;
+    if (kOff || !clip_.ok || gCliffVines.empty()) return;
+    constexpr size_t kMost = 24;
+    constexpr float kGain = 1.25f;   // (the caves' own -- 0.8 was faint at night)
+    const size_t room = size_t(kBulbSlots) > tracer_.bulbs.size() + 4 ? size_t(kBulbSlots) - tracer_.bulbs.size() - 4 : 0;
+    size_t n = 0;
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    // (the nearest berried vines of the cache -- it is not sorted)
+    const double px = double(pos_.x) + clip_.originX, pz = double(pos_.z) + clip_.originZ;
+    std::vector<std::pair<double, const CliffVine *>> berried;
+    for (const auto &kv : gCliffVines)
+        if (kv.second.berries && kv.second.block >= 0) {
+            const double dx = double(kv.second.pivot.x) - px, dz = double(kv.second.pivot.z) - pz;
+            berried.push_back({dx * dx + dz * dz, &kv.second});
+        }
+    std::sort(berried.begin(), berried.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+    for (const auto &bv : berried) {
+        if (n >= std::min(kMost, room)) break;
+        const CliffVine &v = *bv.second;
+        const Vec3 at = v.pivot - v.up * (0.5f * v.len) + v.out * 0.4f;
+        tracer_.bulbs.push_back(Vec3(float(double(at.x) - clip_.originX), clip_.datumY + at.y, float(double(at.z) - clip_.originZ)));
+        tracer_.bulbGain.push_back(kGain);
+        ++n;
+    }
+    if (n > 0 && tracer_.bulbMtl == 0xFFFFFFFFu) {   // (the list's own radiance: the ember's, as the caves' berries)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
         tracer_.bulbRadius = 0.30f;
         tracer_.bulbPos = tracer_.bulbs.front();
     }

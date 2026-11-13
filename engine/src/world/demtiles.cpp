@@ -57,6 +57,24 @@ DemTiles::~DemTiles() {
 }
 
 // THE PREFETCH'S WORKERS: the nearest record queued, its blob into the disk cache (mapstream::range keeps it)
+// RECORD r's BYTES IN THE FILE, either layout: packed, its blob (packOff_); raw (VBTILE1 -- the live converter's), its
+// fixed record. False: no such record, or a packed one with no blob
+bool DemTiles::recRange(uint32_t r, uint64_t *off, uint64_t *len) const {
+    if (packed_) {
+        if (size_t(r) + 1 >= packOff_.size() || packOff_[r + 1] <= packOff_[r]) return false;
+        *off = packOff_[r], *len = packOff_[r + 1] - packOff_[r];
+        return true;
+    }
+    for (int d = kLevels - 1; d >= 0; --d)
+        if (uint64_t(r) >= levelFirst_[d]) {
+            const uint64_t k = uint64_t(r) - levelFirst_[d];
+            if (k >= uint64_t(tilesX(d)) * uint64_t(tilesY(d))) return false;
+            *off = levelBase_[d] + k * kRecord, *len = kRecord;
+            return true;
+        }
+    return false;
+}
+
 void DemTiles::pfWork() {
     for (;;) {
         uint32_t r = 0;
@@ -68,13 +86,14 @@ void DemTiles::pfWork() {
             pfQueue_.erase(pfQueue_.begin());
             ++pfBusy_;
         }
-        if (size_t(r) + 1 >= packOff_.size() || packOff_[r + 1] <= packOff_[r]) {
+        uint64_t ro = 0, rl = 0;
+        if (!recRange(r, &ro, &rl)) {
             --pfBusy_;
             continue;
         }
         std::vector<uint8_t> b;
         std::string err;
-        if (mapstream::range(url_, tileCache_, packOff_[r], packOff_[r + 1] - packOff_[r], &b, &err)) {
+        if (mapstream::range(url_, tileCache_, ro, rl, &b, &err)) {
             ++pfDone_;
             std::lock_guard<std::mutex> l(pfMu_);
             pfHave_.insert(r);
@@ -87,7 +106,7 @@ void DemTiles::pfWork() {
 }
 
 bool DemTiles::prefetchWait(double wx, double wz, double timeoutS) {
-    if (!remote_ || !packed_) return false;
+    if (!remote_) return false;
     const auto t0 = std::chrono::steady_clock::now();
     pfX_ = 1e30, pfT_ = {};   // (asked now, whatever was asked before)
     prefetch(wx, wz);
@@ -105,7 +124,7 @@ bool DemTiles::prefetchWait(double wx, double wz, double timeoutS) {
 }
 
 bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
-    if (!remote_ || !packed_) return true;
+    if (!remote_) return true;
     // (the tiles view() would read for this rectangle)
     const double s = double(1 << d);
     auto sx = [&](double x) { return (x + w0 * 0.5) / s - 0.5; };
@@ -116,7 +135,8 @@ bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
     for (int ty = b0 / kTile; ty <= b1 / kTile; ++ty)
         for (int tx = a0 / kTile; tx <= a1 / kTile; ++tx) {
             const uint32_t r = uint32_t(levelFirst_[d] + uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx));
-            if (size_t(r) + 1 >= packOff_.size() || packOff_[r + 1] <= packOff_[r]) continue;   // (no blob: nothing to wait for)
+            uint64_t ro = 0, rl = 0;
+            if (!recRange(r, &ro, &rl)) continue;   // (no blob: nothing to wait for)
             {
                 std::lock_guard<std::mutex> l(pfMu_);
                 if (pfHave_.count(r)) continue;
@@ -131,7 +151,7 @@ bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
                 asked = pfKnown_.count(r) != 0;
             }
             // (on disk from an earlier session -- once looked for, remembered)
-            if (!asked && mapstream::rangeCached(tileCache_, packOff_[r], packOff_[r + 1] - packOff_[r])) {
+            if (!asked && mapstream::rangeCached(tileCache_, ro, rl)) {
                 std::lock_guard<std::mutex> l(pfMu_);
                 pfHave_.insert(r);
                 continue;
@@ -151,7 +171,7 @@ bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
 }
 
 void DemTiles::prefetch(double wx, double wz) {
-    if (!remote_ || !packed_) return;
+    if (!remote_) return;
     // (level 0 to 1.7 km round the eye, each coarser level twice as far: what the clipmap's levels read -- its finest
     //  five are 205 m .. 3.3 km across at under 2 m a column, level 0's samples; each next one the next DEM level)
     constexpr double kAheadM = 1700.0, kLeadS = 6.0, kLeadMaxM = 1500.0;
@@ -390,6 +410,15 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
         thread_local std::vector<uint8_t> raw;
         raw.resize(kRecord);
         if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size(), codec_)) {
+            std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);
+            std::memcpy(t->c.data(), raw.data() + t->h.size() * 2, t->c.size());
+        }
+    } else if (remote_) {   // (a raw record streamed -- the live converter's, tools/livemap.py: ONE range, the
+                            //  prefetch's own, so what it put in the disk cache is what is read)
+        const uint64_t off = levelBase_[d] + (uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx)) * kRecord;
+        thread_local std::vector<uint8_t> raw;
+        raw.resize(kRecord);
+        if (readAt(off, raw.data(), kRecord)) {
             std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);
             std::memcpy(t->c.data(), raw.data() + t->h.size() * 2, t->c.size());
         }

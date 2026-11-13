@@ -1,6 +1,0 @@
-Windows Registry Editor Version 5.00
-
-; 4050-tdr-undo.reg -- back to Windows' own 2 s graphics reset (removes what 4050-tdr.reg set). Restart the PC after.
-[HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Control\GraphicsDrivers]
-"TdrDelay"=-
-"TdrDdiDelay"=-

@@ -85,11 +85,13 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         // RIGHT of the hand -- across is positive again -- and higher than
         // either of the two cuts above; the sky note still applies to
         // anything much taller than this.
-        {"assault rifle", {0.0150f, 0.145f, 0.338f, 0.000f}},
+        // ...AND MOVED IN AGAIN (the user's bake off the [K] card, 2026-11-09): across 0.145 -> 0.027, nearer the gun
+        // ...AND EVERY GUN'S NUMBER 25% SMALLER (user 2026-11-09: "make the ammo number next to gun 25% smaller"): the cell x0.75
+        {"assault rifle", {0.01125f, 0.027f, 0.338f, 0.000f, 0.000f}},
         // THE HUNTING RIFLE'S, the user's bake off the [K] card (2026-09-29),
         // with the fifth number -- `along` -- they asked for to slide it down
         // the gun's length.
-        {"hunting rifle", {0.0110f, -0.185f, -0.102f, 0.000f, -0.624f}},
+        {"hunting rifle", {0.00825f, -0.185f, -0.102f, 0.000f, -0.624f}},
         // THE PISTOL'S IS THE USER'S BAKE (2026-09-18), off the [K] card,
         // and it sits closer in and lower than anything derived would have
         // put it. What was derived first, and why it is worth keeping the
@@ -107,7 +109,7 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         //
         // If a number here ever renders as part of a glyph, it is one of
         // those two collisions and not a font bug.
-        {"pistol", {0.0150f, 0.028f, 0.272f, 0.000f}},
+        {"pistol", {0.01125f, 0.028f, 0.272f, 0.000f}},
         // THE PENCIL'S, the user's bake off the [K] card (2026-10-12)
         {"pencil", {0.0110f, 0.187f, 0.329f, 0.000f, 0.000f}},
     };
@@ -119,10 +121,38 @@ void ForestApp::setStackBadge() {
     h = V2Holo{};
     // NOTHING IN THE ROOM. The panel owns the screen there and a number
     // hanging in front of it is the hand intruding on a menu.
+    // ...AT THE WHEEL, THE SPEED INSTEAD (user 2026-11-12: "create a mph next to the car. render it like you render the gun
+    // ammo count" + "put it to the right of the car" + "same size"): the same badge -- holoSetWord, the label's ink at the
+    // gun's brightness -- reading "<n> mph", hanging just right of the car's body at its roof, facing you; its cell scaled
+    // by how far it is against how far the hand's number is, so it is the ammo count's size on the screen
+    if (car_.on && car_.shown && !pauseOpen_ && !menuOpen_ && !cinema_) {
+        int gunTool = -1;
+        for (int i = 0; i < held_.count() && gunTool < 0; ++i)
+            if (isGun(i)) gunTool = i;
+        const StackCfg &gc = stackOf(gunTool);
+        const float ya = car_.yaw;
+        const Vec3 carRight(-std::cos(ya), 0.0f, std::sin(ya));   // (player/app_car.cpp's vehicleBasis, level)
+        const Vec3 at = car_.pos + carRight * (carSpec_.halfWide + 0.6f) +
+                        Vec3(0.0f, carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
+        constexpr float kHandM = 1.8f;   // (the hand's number's size on screen: 0.45 came out ~4x the ammo count)
+        const float distM = std::max(0.5f, length(at - pos_));
+        // (the plane's a quarter smaller -- user 2026-11-12: "make the number on the plane 25% smaller")
+        const float cellM = gc.cell * distM / kHandM * (carSpec_.plane() ? 0.75f : 1.0f);
+        char word[16];
+        std::snprintf(word, sizeof(word), "%d mph", int(std::lround(std::fabs(car_.speed) * 2.23694f)));
+        const Vec3 rt = camRight(), up = camUp();
+        // (holoSetWord centres the word on `at`: moved right by half its width, so the number starts beside the car)
+        const Vec3 atL = at + rt * (0.5f * float(std::strlen(word)) * 5.0f * cellM);
+        holoSetWord(h, word, float3(atL.x, atL.y, atL.z), float3(rt.x, rt.y, rt.z), float3(up.x, up.y, up.z), cellM,
+                    float3(kLabelNits, kLabelNits, kLabelNits));
+        return;
+    }
     if (pauseOpen_ || menuOpen_ || cinema_ || !held_.ready() || !held_.shown) return;
     // ...NOR IN THE OUTSIDE VIEWS (user 2026-10-14: "remove the stack count from the hand held items in 3rd person"):
     // F5's behind and front views show the body holding the item -- the count is first person's only
     if (view_ != 0) return;
+    if (car_.on) return;   // (...nor at the car's wheel: nothing in the hand -- player/app_car.cpp)
+    if (editOn_) return;   // (...nor in the map editor: no gun -- player/app_mapedit.cpp)
     // -- THE GUN ON SCREEN, NOT THE ONE ON ORDER --------------------
     //
     // (user 2026-09-19: "when switching weapons in the fps mode, the ammo
@@ -1158,7 +1188,7 @@ void ForestApp::stageSubject() {
     // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
     // (a deck-grown tree let go first: the list is made again -- see publishDeckTree)
     releaseDeckGrown();
-    deckTrees_ = trees_.modelsLoading() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();
+    deckTrees_ = trees_.modelsLoading() || deck1cm() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();   // (the deck's own list instead: building.bat)
     if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
     // V2_DECK_TREE=n: open on tree n (1-based) -- a headless look at one model without fifty presses of [.]
     if (const char *e = std::getenv("V2_DECK_TREE"); e && !deckTrees_.empty())
@@ -1182,6 +1212,8 @@ void ForestApp::stageSubject() {
         lookAt(Vec3(c.x, c.y + 0.5f * h, c.z));
     } else if (!deckTrees_.empty())
         lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deckTrees_[size_t(deckTree_)].hM), c.z));
+    else if (deck1cm() && !deck1cm_.empty() && deck1cm_[size_t(deck1cmAt_)].cell >= 0.05f)   // (building.bat: the whole building)
+        frameDeck1cm();
     else if (deck1cm() && !deck1cm_.empty())   // (the 1 cm trees: the eye on the trunk, a third of the way up at most 6 m)
         lookAt(Vec3(c.x, c.y + std::min(6.0f, 0.33f * deck1cm_[size_t(deck1cmAt_)].hM), c.z));
     // -- AND NOTHING ELSE STANDS ON IT ------------------------------
@@ -1201,6 +1233,7 @@ void ForestApp::stageSubject() {
 // back; standing on the deck's top (stageCentre's y). Every frame on the deck, as the editor's subject was.
 void ForestApp::publishDeckTree() {
     if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
+        if (deckVr()) publishDeckVr();   // (building.bat, 2026-11-09: the asset editor's white room round them -- --deck-vr-trees too)
         publishDeck1cm();
         return;
     }
@@ -1339,6 +1372,10 @@ void ForestApp::loadDeck1cmList() {
                 ss >> t.hM;
             } else if (w == "cells") {
                 ss >> t.cells;
+            } else if (w == "cell") {   // (metres a cell -- building.bat's 10 cm buildings say 0.1)
+                ss >> t.cell;
+            } else if (w == "span") {   // (its widest footprint, metres -- frameDeck1cm)
+                ss >> t.span;
             } else if (w == "block") {
                 Deck1cmTree::Block b;
                 ss >> b.file >> b.ox >> b.oy >> b.oz;
@@ -1389,25 +1426,56 @@ void ForestApp::publishDeck1cm() {
         world_.endFlyerBatch();
         world_.assignModelTables();   // (models added after the load's tables: their own colour tables -- the caves' trap)
         deck1cmLoaded_ = deck1cmAt_;
+        // (building.bat: framed as each one COMES IN -- the stage's own framing ran before the first was loaded, and the
+        //  room's setup moved the eye after it: the opening view was the empty cove)
+        if (t.cell >= 0.05f) frameDeck1cm();
         std::printf("v2: 1 cm deck -- %s (%s), %zu blocks in %.0f ms%s\n", t.name.c_str(), t.label.c_str(), t.blocks.size(),
                     std::chrono::duration<double, std::milli>(Clk::now() - t0).count(), bad ? " -- SOME BLOCKS FAILED TO LOAD" : "");
         std::fflush(stdout);
     }
     const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
     const Vec3 c = World::stageCentre();
-    constexpr float kCell = 0.01f;            // a cell, metres
-    constexpr float kScale = kCell / VOXEL_M;  // (meshed at VOXEL_M a cell, drawn at 1 cm)
+    const float kCell = t.cell;                // a cell, metres (1 cm the scans, 10 cm building.bat's buildings)
+    const float kScale = kCell / VOXEL_M;      // (meshed at VOXEL_M a cell, drawn at its own size)
     const float m[9] = {kScale, 0, 0, 0, kScale, 0, 0, 0, kScale};
     int n = 0;
     for (const Deck1cmTree::Block &b : t.blocks) {
         if (b.model < 0 || n >= kCaveSlots) continue;
-        world_.setFlyerInstance(kCaveSlot0 + n, b.model, m, c.x + float(b.ox) * kCell, c.y + float(b.oz) * kCell,
+        // (building.bat: the FIRST block in the deck's subject slot -- the white room's cinema orbit follows kBunnySlot0,
+        //  so it frames the building, circles it slowly and turns with a drag, as the asset editor's trees; the rest in
+        //  the cave slots as before)
+        const int slot = deckVr() && n == 0 ? kBunnySlot0 : kCaveSlot0 + n;
+        world_.setFlyerInstance(slot, b.model, m, c.x + float(b.ox) * kCell, c.y + float(b.oz) * kCell,
                                 c.z + float(b.oy) * kCell, nullptr, true);
         ++n;
     }
     for (int i = n; i < deck1cmShown_; ++i) world_.setFlyerInstance(kCaveSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
     deck1cmShown_ = n;
+    // (building.bat: the room's orbit stood back for THIS building -- its distance is fixed for the trees and the headset,
+    //  and a 25 m lighthouse overflowed it; the aim at the box's middle, the orbit's anchor. Opening zoom 1.667: the whole
+    //  building fits at it, the wheel still zooms from there)
+    if (deckVr() && t.cell >= 0.05f && cinema_) {
+        const float need = std::max(t.span * 1.15f, t.hM * 1.45f) + 4.0f;
+        cineBaseDist_ = need / 1.667f;
+        cineLookUp_ = 0.42f * t.hM;   // (the anchor sits at the building's foot: aim up to its middle)
+    }
     world_.flushFlyerInstances();
+}
+
+// BUILDING.BAT'S EYE (user 2026-11-09: ten buildings to step through with , and .): flying -- the deck's fence is the
+// walker's -- stood back on the front-left diagonal (the buildings' doors face -z and -x) by enough to hold the whole
+// plot and the height in the frame, the aim at the middle of the building's height
+void ForestApp::frameDeck1cm() {
+    if (deck1cm_.empty() || deckVr()) return;   // (in the white room the cinema orbit frames it -- see publishDeck1cm)
+    const Deck1cmTree &t = deck1cm_[size_t(std::clamp(deck1cmAt_, 0, int(deck1cm_.size()) - 1))];
+    const Vec3 c = World::stageCentre();
+    const float span = t.span > 0.0f ? t.span : 20.0f, h = t.hM;
+    const float d = std::max(span * 1.05f, h * 1.15f) + 4.0f;
+    player_.fly = true;
+    player_.pos = Vec3(c.x - d * 0.62f, c.y + std::max(2.0f, h * 0.38f + span * 0.18f), c.z - d * 0.78f);
+    pos_ = player_.eyePosition();
+    held_.shown = false;   // (a picture of the building, not of the hand)
+    lookAt(Vec3(c.x, c.y + h * 0.4f, c.z));
 }
 
 // [,] the tree before, [.] the next, round the list
@@ -1432,6 +1500,7 @@ void ForestApp::stepDeckTree(int d) {
         const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
         std::printf("v2: 1 cm deck tree %d/%d -- %s %s, %.1f m\n", deck1cmAt_ + 1, n, t.name.c_str(), t.label.c_str(), double(t.hM));
         publishDeck1cm();
+        if (t.cell >= 0.05f) frameDeck1cm();   // (building.bat: each building framed whole as it comes on)
         return;
     }
     const int n = int(deckTrees_.size());
@@ -2631,6 +2700,11 @@ void ForestApp::standInLevel() {
     // wood.
     woodKit_ = held_.snapshotKit();
     for (int i = 0; i < held_.count(); ++i) held_.stow(i);
+    // ...OR THE BARE HAND (--level-no-guns, earth.bat 2026-11-10: "remove the guns. just have the players hand")
+    if (opt_.levelNoGuns) {
+        levelBareHand();
+        return;
+    }
     if (rifleTool_ >= 0) {
         held_.give(rifleTool_);
         held_.select(rifleTool_);
@@ -2678,6 +2752,18 @@ void ForestApp::standInLevel() {
     // takeLevelBulbNear, which has never cared what is in the hand.
 }
 
+// THE BARE HAND IN A LEVEL (--level-no-guns): the empty hand given and in the hand, nothing else in the wheel
+void ForestApp::levelBareHand() {
+    for (int i = 0; i < held_.count(); ++i) held_.stow(i);
+    for (int b = 0; b < held_.count(); ++b)
+        if (held_.tool(b).bare >= 0) {
+            held_.give(b);
+            held_.select(b);
+            break;
+        }
+    held_.shown = true;
+}
+
 bool ForestApp::enterLevelAt(const World::LevelMap &m) {
     if (!world_.levelOn()) {
         woodPos_ = player_.pos;
@@ -2701,6 +2787,26 @@ bool ForestApp::enterLevelAt(const World::LevelMap &m) {
     tracer_.resetAccumulation();
     volfog_.invalidate();
     return true;
+}
+
+// [,] AND [.] -- THE MAP BEFORE / AFTER THE ONE YOU STAND IN, round the .maps' order (fps.bat, user 2026-11-12: "let me
+// swap maps with the , and . keys"). Out of the car first (it stays parked on its own map); you arrive where that map
+// names (LevelMap::spawnX), facing its middle.
+void ForestApp::stepLevelMap(int d) {
+    const auto &maps = world_.levelMaps();
+    const int n = int(maps.size());
+    if (n < 2 || d == 0 || player_.dead || deathAtMs_ >= 0.0) return;
+    if (car_.on) carExit();
+    const World::LevelMap *here = world_.levelMapAt(player_.pos.x, player_.pos.z);
+    int at = 0;
+    for (int i = 0; i < n; ++i)
+        if (here && maps[size_t(i)].name == here->name) at = i;
+    const int to = ((at + d) % n + n) % n;
+    const World::LevelMap &m = maps[size_t(to)];
+    if (!enterLevelAt(m)) return;
+    std::printf("v2: map %d/%d -- %s (%.0f x %.0f m)\n", to + 1, n, m.name.c_str(), float(m.x1 - m.x0) * VOXEL_M,
+                float(m.z1 - m.z0) * VOXEL_M);
+    std::fflush(stdout);
 }
 
 void ForestApp::leaveLevel() {
@@ -2753,7 +2859,8 @@ void ForestApp::resetLevel() {
     pos_ = player_.eyePosition();
     // FRESH GUNS, for the reason standInLevel fills them at the door and
     // not at start-up: this is the moment the map becomes new again.
-    if (rifleTool_ >= 0) {
+    if (opt_.levelNoGuns) levelBareHand();
+    else if (rifleTool_ >= 0) {
         held_.select(rifleTool_);
         rifleAmmo_ = kRifleMag;
         held_.cancelReload();
@@ -6942,6 +7049,12 @@ void ForestApp::showcaseHand() {
 
 // X (crafting) / E (the inventory): opened in that mode; the other's key over it switches it; its own key puts it away
 void ForestApp::openShowcase(bool inventory) {
+    // NOT IN fps.bat (user 2026-11-09: "remove the crafting and inventoy ui's from fps.bat"): its kit is the two guns,
+    // handed over and never crafted -- X and E open nothing in a level
+    if (world_.levelOn()) {
+        if (craftOpen_) setCraftOpen(false);
+        return;
+    }
     if (craftOpen_ && invMode_ == inventory) {
         setCraftOpen(false);
         return;

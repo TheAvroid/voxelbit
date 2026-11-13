@@ -128,6 +128,7 @@ struct DemTiles {
     bool remote_ = false;
     std::string url_, tileCache_;
     bool readAt(uint64_t off, void *dst, size_t len);   // the file's or the server's bytes
+    bool recRange(uint32_t r, uint64_t *off, uint64_t *len) const;   // record r's bytes, packed or raw
     // (the prefetch's: its workers, the records queued nearest first, those already asked for or on disk)
     std::vector<std::thread> pfWorkers_;
     std::mutex pfMu_;

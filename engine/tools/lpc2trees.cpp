@@ -115,6 +115,11 @@
 #include <string>
 #include <thread>
 #include <vector>
+#define NOMINMAX
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>   // (laz2las on a pipe -- spawnLazPipe)
+#include <fcntl.h>
+#include <io.h>
 
 namespace fs = std::filesystem;
 
@@ -556,6 +561,92 @@ bool readLasHeader(FILE *f, LasInfo &L) {
     return L.recLen > 0;
 }
 
+// THE HEADER OFF A PIPE (laz2las <in> -, 2026-11-12 -- the bake's speed-ups: "implement all 5"): forward only, so the
+// header and the VLRs up to the points are read once, in order, and nothing seeks. No EVLR (it is past the points) --
+// the CRS then comes from the source .laz (readLas's wktFrom), as it always did for a tile whose WKT lives there.
+bool readLasHeaderStream(FILE *f, LasInfo &L) {
+    std::vector<uint8_t> h(375, 0);
+    if (std::fread(h.data(), 1, 227, f) != 227 || std::memcmp(h.data(), "LASF", 4) != 0) return false;
+    auto u16 = [&](int o) { uint16_t v; std::memcpy(&v, h.data() + o, 2); return v; };
+    auto u32 = [&](int o) { uint32_t v; std::memcpy(&v, h.data() + o, 4); return v; };
+    auto u64 = [&](int o) { uint64_t v; std::memcpy(&v, h.data() + o, 8); return v; };
+    auto f64 = [&](int o) { double v; std::memcpy(&v, h.data() + o, 8); return v; };
+    L.globalEnc = u16(6);
+    L.major = h[24]; L.minor = h[25];
+    L.day = u16(90); L.year = u16(92);
+    const uint16_t hdrSize = u16(94);
+    L.dataOff = u32(96);
+    const uint32_t nVlr = u32(100);
+    L.fmt = h[104] & 0x3F;
+    L.recLen = u16(105);
+    L.n = u32(107);
+    for (int k = 0; k < 3; ++k) { L.sc[k] = f64(131 + 8 * k); L.of[k] = f64(155 + 8 * k); }
+    L.mx[0] = f64(179); L.mn[0] = f64(187); L.mx[1] = f64(195); L.mn[1] = f64(203); L.mx[2] = f64(211); L.mn[2] = f64(219);
+    size_t at = 227;
+    if (hdrSize < 227 || L.dataOff < hdrSize) return false;
+    if (L.major == 1 && L.minor >= 4 && hdrSize >= 375) {
+        if (std::fread(h.data() + 227, 1, 375 - 227, f) != 375 - 227) return false;
+        at = 375;
+        const uint64_t n64 = u64(247);
+        if (n64) L.n = n64;
+    }
+    // the rest up to the points: the header's own tail, then the VLRs
+    std::vector<uint8_t> rest(size_t(L.dataOff) - at);
+    if (!rest.empty() && std::fread(rest.data(), 1, rest.size(), f) != rest.size()) return false;
+    size_t p = size_t(hdrSize) > at ? size_t(hdrSize) - at : 0;
+    for (uint32_t v = 0; v < nVlr && p + 54 <= rest.size(); ++v) {
+        uint16_t rid, len;
+        std::memcpy(&rid, &rest[p + 18], 2);
+        std::memcpy(&len, &rest[p + 20], 2);
+        const char *uid = reinterpret_cast<const char *>(&rest[p + 2]);
+        if (p + 54 + len > rest.size()) break;
+        if (std::strncmp(uid, "LASF_Projection", 15) == 0 && rid == 2112)
+            L.wkt = std::string(reinterpret_cast<const char *>(&rest[p + 54]), len).c_str();
+        p += 54 + size_t(len);
+    }
+    return L.recLen > 0;
+}
+
+// laz2las <in> - with its stdout on a pipe this end reads (nothing else inherited: two tiles' decoders running at once
+// must not each hold the other's pipe open, or neither ever sees its end). nullptr: the caller falls back to a file.
+FILE *spawnLazPipe(const fs::path &exe, const fs::path &in, HANDLE *proc) {
+    SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+    HANDLE rd = nullptr, wr = nullptr;
+    if (!CreatePipe(&rd, &wr, &sa, 1u << 22)) return nullptr;
+    SetHandleInformation(rd, HANDLE_FLAG_INHERIT, 0);
+    HANDLE nul = CreateFileA("NUL", GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING, 0, nullptr);
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    std::vector<uint8_t> attrBuf(attrSize);
+    auto *attr = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+    HANDLE inherit[2] = {wr, nul};
+    bool ok = nul != INVALID_HANDLE_VALUE && InitializeProcThreadAttributeList(attr, 1, 0, &attrSize) &&
+              UpdateProcThreadAttribute(attr, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherit, sizeof inherit, nullptr, nullptr);
+    PROCESS_INFORMATION pi{};
+    if (ok) {
+        STARTUPINFOEXA si{};
+        si.StartupInfo.cb = sizeof si;
+        si.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+        si.StartupInfo.hStdInput = nul;
+        si.StartupInfo.hStdOutput = wr;
+        si.StartupInfo.hStdError = nul;   // (its progress: nobody reads it)
+        std::string cmd = "\"" + exe.string() + "\" \"" + in.string() + "\" -";
+        ok = CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, TRUE, EXTENDED_STARTUPINFO_PRESENT | CREATE_NO_WINDOW,
+                            nullptr, nullptr, &si.StartupInfo, &pi) != 0;
+        DeleteProcThreadAttributeList(attr);
+    }
+    CloseHandle(wr);
+    if (nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    if (!ok) { CloseHandle(rd); return nullptr; }
+    CloseHandle(pi.hThread);
+    const int fd = _open_osfhandle(intptr_t(rd), _O_RDONLY | _O_BINARY);
+    FILE *f = fd >= 0 ? _fdopen(fd, "rb") : nullptr;
+    if (!f) { TerminateProcess(pi.hProcess, 1); CloseHandle(pi.hProcess); if (fd < 0) CloseHandle(rd); else _close(fd); return nullptr; }
+    std::setvbuf(f, nullptr, _IOFBF, 1u << 22);
+    *proc = pi.hProcess;
+    return f;
+}
+
 // "UTM zone 10N" in the WKT -> 10 (0 if none: refused rather than guessed).
 int utmZoneFromWkt(const std::string &w) {
     const size_t p = w.find("UTM zone ");
@@ -680,13 +771,15 @@ struct GroundSample { float gx, gz, z; };
 // whatever --src says, when the run has one (alb)
 struct ZoneLattices { const Lattice *z[3] = {nullptr, nullptr, nullptr}; const Lattice *alb = nullptr; };
 bool readLas(const fs::path &p, const ZoneLattices &lats, Grid &G, const bool canopy[256], int wantZone, Stats &st,
-             std::vector<GroundSample> &samples, std::string *wktOut, uint16_t *encOut, const fs::path *wktFrom = nullptr) {
+             std::vector<GroundSample> &samples, std::string *wktOut, uint16_t *encOut, const fs::path *wktFrom = nullptr,
+             FILE *stream = nullptr) {
     // "N": NOT INHERITED. Every laz2las a sibling thread spawns would otherwise
     // inherit this handle and hold the file open, and it could not be deleted.
-    FILE *f = std::fopen(p.string().c_str(), "rbN");
+    // (stream: laz2las's stdout -- spawnLazPipe; read forward only, closed here like the file)
+    FILE *f = stream ? stream : std::fopen(p.string().c_str(), "rbN");
     if (!f) return false;
     LasInfo L;
-    if (!readLasHeader(f, L)) { std::fclose(f); return false; }
+    if (!(stream ? readLasHeaderStream(f, L) : readLasHeader(f, L))) { std::fclose(f); return false; }
     // THE CRS MAY ONLY BE IN THE .LAZ. MN_RainyLake_2020 (LAS 1.4) keeps its
     // WKT in an EVLR at the very end of the file, and laz2las's output does
     // not carry it -- so a tile with no WKT asks its source .laz, whose EVLR
@@ -725,7 +818,7 @@ bool readLas(const fs::path &p, const ZoneLattices &lats, Grid &G, const bool ca
     const Lattice &lat = albTile ? *lats.alb : *lats.z[dz + 1];
     const bool newFmt = L.fmt >= 6;
     const int gpsAt = newFmt ? 22 : (L.fmt == 1 || L.fmt >= 3 ? 20 : -1);
-    _fseeki64(f, int64_t(L.dataOff), SEEK_SET);
+    if (!stream) _fseeki64(f, int64_t(L.dataOff), SEEK_SET);   // (a stream is there already: readLasHeaderStream read to it)
     const size_t chunk = 1 << 20;
     std::vector<uint8_t> buf(chunk * size_t(L.recLen));
     uint64_t left = L.n, seen = 0;
@@ -778,6 +871,10 @@ bool readLas(const fs::path &p, const ZoneLattices &lats, Grid &G, const bool ca
         }
     }
     std::fclose(f);
+    if (stream && left) {   // (the decoder stopped short: said, not read through a file again -- its points are in G)
+        std::fprintf(stderr, "  %s: the pipe ended %llu points short\n", p.filename().string().c_str(), (unsigned long long)left);
+        return false;
+    }
     return true;
 }
 
@@ -835,6 +932,10 @@ int main(int argc, char **argv) {
     if (const char *xp = std::strchr(argv[5], 'x')) sizeZ = std::atof(xp + 1);
     const std::string outPath = argv[6];
     double joinDx = 0, shiftX = 0, shiftZ = 0, minMulti = 0.10, minMultiSteep = 0.20, maxDz = 0.5, maxChm = 60.0;
+    // --rock-max-slope (2026-11-12, Diablo Lake, user: "cliffs should be rock"): the rocks layer's cliff cut. 0.8 kept the
+    // Sierra's granite domes and slabs; the North Cascades' rock is CLIFF, so there it is raised and the faces' own relief
+    // over the 1 m ground becomes rock cells (outcrops) instead of grey-painted terrain
+    double rockMaxSlope = 0.8;
     // --min-ndvi: a bush's leaves against bare ground and rock (the shrubs and rocks layers). 0.15 is the Sierra's green
     // brush; the Great Basin's grey sagebrush reads lower (user 2026-10-24: "its like theres no lidar data in the east
     // of the map" -- 68,151 of a Carson Valley window's tops fell under it)
@@ -868,6 +969,7 @@ int main(int argc, char **argv) {
         else if (s == "--max-chm" && a + 1 < argc) maxChm = std::atof(argv[++a]);
         else if (s == "--min-multi-steep" && a + 1 < argc) minMultiSteep = std::atof(argv[++a]);
         else if (s == "--max-dz" && a + 1 < argc) maxDz = std::atof(argv[++a]);
+        else if (s == "--rock-max-slope" && a + 1 < argc) rockMaxSlope = std::atof(argv[++a]);
         else if (s == "--threads" && a + 1 < argc) threads = unsigned(std::atoi(argv[++a]));
         else if (s == "--cell" && a + 1 < argc) kCell = std::atof(argv[++a]);
         else if (s == "--min-h" && a + 1 < argc) { gMinH = float(std::atof(argv[++a])); minHSet = true; }
@@ -1075,6 +1177,38 @@ int main(int argc, char **argv) {
                 for (size_t i = next.fetch_add(1); i < lazs.size(); i = next.fetch_add(1)) {
                     fs::path las = lazs[i];
                     bool temp = false;
+                    // ON A PIPE FIRST (2026-11-12): laz2las straight into readLas, no LAS file between (one Diablo tile
+                    // is 1.6 GB of it, written and read back); V2_LAZ_FILE=1, or a pipe that fails, = the file as before
+                    static const bool kLazFile = std::getenv("V2_LAZ_FILE") != nullptr;
+                    if (las.extension() == ".laz" && !kLazFile) {
+                        HANDLE proc = nullptr;
+                        if (FILE *s = spawnLazPipe(laz2las, lazs[i], &proc)) {
+                            Stats st;
+                            std::vector<GroundSample> smp;
+                            std::string w;
+                            uint16_t enc = 0;
+                            const bool ok = readLas(lazs[i], lats, G, canopy, zone, st, smp, &w, &enc, &lazs[i], s);
+                            WaitForSingleObject(proc, INFINITE);
+                            CloseHandle(proc);
+                            if (ok) {
+                                std::lock_guard<std::mutex> g(mu);
+                                total.add(st);
+                                samples.insert(samples.end(), smp.begin(), smp.end());
+                                if (wkt.empty()) { wkt = w; adjustedGps = (enc & 1) != 0; }
+                                ++tilesRead;
+                                std::printf("  [%2d/%zu] %s  %.1f M points (piped), %.1f M in the grid\n", tilesRead, lazs.size(),
+                                            lazs[i].filename().string().c_str(), st.points / 1e6, st.inGrid / 1e6);
+                                std::fflush(stdout);
+                                continue;
+                            }
+                            // (NOT read again through a file: whatever points it gave are in G already, and twice would be
+                            //  wrong -- the tile is FAILED, as a bad file always was)
+                            std::lock_guard<std::mutex> g(mu);
+                            std::fprintf(stderr, "  %s: FAILED (piped)\n", lazs[i].filename().string().c_str());
+                            continue;
+                        }
+                        // (the decoder would not start: the file way below)
+                    }
                     if (las.extension() == ".laz") {
                         las = tmp / (lazs[i].stem().string() + ".las");
                         const std::string exe = laz2las.string(), in = lazs[i].string(), out = las.string();
@@ -1377,7 +1511,7 @@ int main(int argc, char **argv) {
                 const float h = G.top[k] - ground(gx, gz);
                 if (h < 0.2f || h > 6.0f) continue;
                 const int c = B.cls(gx, gz);
-                if (c == Water || slopeAt(gx, gz) > 0.8) continue;
+                if (c == Water || slopeAt(gx, gz) > rockMaxSlope) continue;   // (--rock-max-slope: Diablo's cliffs, 11-12)
                 const int i1 = int(gx + kPad), j1 = int(gz + kPad);
                 const size_t k1 = size_t(j1) * size_t(W1) + size_t(i1);
                 if (G.water[k1] > 0) continue;

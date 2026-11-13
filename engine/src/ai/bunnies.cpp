@@ -558,6 +558,14 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     // ...AND THE COWS AND CHICKENS KEEP TO OPEN PASTURE (2026-10-04) the same way:
     // the forest is shut to them -- at the site, in the whisker fan, every step
     if (grazer(curKind_) && pasture && !pasture(x, z)) return true;
+    // ...AND THE ROADS, MOSTLY (user 2026-11-12: "make the life on the roads more rare"): a road is shut -- at the site,
+    // in the whisker fan, every step -- but at its CROSSINGS: one 30 m cell in eight (by its hash) lets an animal over,
+    // so a herd still crosses now and then and none stands about on the tarmac. A destination rule like the beach's: one
+    // already on a road has every heading off it open
+    if (road && road(x, z)) {
+        const uint32_t h = uint32_t(int(std::floor(x / 30.0f))) * 73856093u ^ uint32_t(int(std::floor(z / 30.0f))) * 19349663u;
+        if ((h % 8u) != 0u) return true;
+    }
     const float probeY = feetY + 0.2f;   // knee height: what a body would meet
     const float qr = maxf(hx, hz) + 0.5f;
     const std::vector<Solid> &all = solidList();

@@ -1102,7 +1102,7 @@ void World::seatLevelOnItsFoundation() {
 }
 
 void World::markLevelGrounded() {
-    levelGrounded_.assign(levelVol_.size(), false);
+    levelGrounded_.init(levelAsset_.sx, levelAsset_.sy, levelAsset_.sz);   // (sparse, 2026-11-10: all clear)
     if (levelVol_.empty()) return;
     const int SX = levelAsset_.sx, SY = levelAsset_.sy, SZ = levelAsset_.sz;
     auto idx = [&](int x, int y, int z) {
@@ -1155,7 +1155,8 @@ void World::findLevelPosts(int minH, std::vector<Vec3> *out) const {
         if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return false;
         return levelVol_[idx(x, y, z)] != mat::AIR;
     };
-    std::vector<uint8_t> claimed(levelVol_.size(), 0);
+    SparseGrid claimed;   // (sparse, 2026-11-10 -- a byte a cell of a 9 G cell city was 9 GB)
+    claimed.init(SX, SY, SZ);
     for (int z = 1; z < SZ - 1; ++z)
         for (int x = 1; x < SX - 1; ++x) {
             if (!solid(x, 0, z)) continue;
@@ -1208,27 +1209,28 @@ int World::levelHangingAbove(const Vec3 &at, int maxVox) const {
     if (sy < 0) return 0;
     static const int kNb[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                   {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-    std::unordered_set<uint32_t> seen;
-    std::vector<int> stack;
-    stack.push_back(int(idx(cx, sy, cz)));
-    seen.insert(uint32_t(idx(cx, sy, cz)));
+    // (64-bit cells, 2026-11-10: a 200 m city is 9 G cells -- a uint32 index wrapped past 4 G)
+    std::unordered_set<size_t> seen;
+    std::vector<size_t> stack;
+    stack.push_back(idx(cx, sy, cz));
+    seen.insert(idx(cx, sy, cz));
     int n = 0;
     while (!stack.empty()) {
-        const int k = stack.back();
+        const size_t k = stack.back();
         stack.pop_back();
         ++n;
         if (n > maxVox) return 0;   // structure, not a hanger
-        const int y = int(size_t(k) / (size_t(SX) * size_t(SZ)));
-        const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
+        const int y = int(k / (size_t(SX) * size_t(SZ)));
+        const int rem = int(k % (size_t(SX) * size_t(SZ)));
         const int z = rem / SX, x = rem % SX;
         if (y == 0) return 0;       // it reaches the foundation
         for (const auto &nb : kNb) {
             const int ax = x + nb[0], ay = y + nb[1], az = z + nb[2];
             if (!solid(ax, ay, az)) continue;
-            const uint32_t nk = uint32_t(idx(ax, ay, az));
+            const size_t nk = idx(ax, ay, az);
             if (seen.count(nk)) continue;
             seen.insert(nk);
-            stack.push_back(int(nk));
+            stack.push_back(nk);
         }
     }
     return n;

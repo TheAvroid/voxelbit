@@ -8,6 +8,7 @@
 // platform/netplay.h.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <filesystem>
 
 #include <fstream>
 #include <random>
@@ -34,8 +35,16 @@ constexpr int kChatRows = 5, kChatRow = 36; // the log: rows shown, glyphs a row
 constexpr uint32_t kFAir = 1, kFFly = 2, kFSwim = 4, kFDead = 8, kFGun = 16, kFAim = 32, kFBow = 64;
 
 std::string netHomeFile(const char *name) {
+    // IN config\ (user 2026-11-11: the main folder's loose .txt files -> "Move them into config\"): VOXELBIT_HOME/config/
+    // <name>, and one left in VOXELBIT_HOME itself from before is moved there the first time it is asked for
     if (const char *home = std::getenv("VOXELBIT_HOME"))
-        if (*home) return std::string(home) + "/" + name;
+        if (*home) {
+            const std::filesystem::path dir = std::filesystem::path(home) / "config", now = dir / name, was = std::filesystem::path(home) / name;
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (!std::filesystem::exists(now, ec) && std::filesystem::exists(was, ec)) std::filesystem::rename(was, now, ec);
+            return now.string();
+        }
     return name;
 }
 

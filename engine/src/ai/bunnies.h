@@ -5735,6 +5735,8 @@ class Bunnies {
     // cows in open pasture. same thing with chickens"). Set by the app; see
     // grazer() and blocked().
     std::function<bool(float, float)> pasture;
+    // ON A ROAD at a point (the app's: ClipGround::onRoad) -- see blocked(): shut but at its crossings
+    std::function<bool(float, float)> road;
     static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick || k == kMarchHorse; }
   private:
     const std::vector<Solid> &solidList() const {

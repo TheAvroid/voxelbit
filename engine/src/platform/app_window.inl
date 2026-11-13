@@ -323,6 +323,13 @@
     ArrowOffset arrowWant_;
     bool arrowDirty_ = false;
     Falcor::ref<Falcor::FullScreenPass> crosshair_;
+    // THE HITMARKER (user 2026-11-09: "make a hitmarker indicator around the crosshair like in call of duty"): its pass,
+    // when the last hit landed (-1: none) and whether it killed -- drawCrosshair shows it kHitMarkMs, fading
+    Falcor::ref<Falcor::FullScreenPass> hitMarker_;
+    double hitMarkMs_ = -1.0;
+    bool hitMarkKill_ = false;
+    static constexpr double kHitMarkMs = 250.0;
+    void hitMark(bool kill) { hitMarkMs_ = simMs_, hitMarkKill_ = kill; }
     // THE TWO BARS AND THE END OF THE RUN -- see shaders/Vitals.ps.slang and
     // shaders/GameOver.ps.slang. Both draw on the WINDOW after the blit, the
     // same position the crosshair takes and for the same three reasons.
@@ -332,6 +339,8 @@
     // sixty times a second and sizzles instead of fading.
     int vitSeed_ = 1;
     int vitLastHp_ = kVitHpMax;
+    double vitHurtMs_ = -1e9;     // the last blow (a point of health lost) -- the level's heal waits on it
+    double vitHealAtMs_ = 0.0;    // ...and its next point
     // WHEN THE RUN ENDED, or a sentinel. The screen fades in over
     // kGameOverFadeMs and the body gets up at kGameOverHoldMs.
     double deathAtMs_ = -1.0;
@@ -1134,6 +1143,8 @@
     bool hammerMend();              // ...that click: the hammer in hand and the cabin under the crosshair
     bool houseCollapse(House &h);   // what a bite cut off from the ground comes away as a body (app_actions.cpp)
     void houseSolid(const House &h, Solid *s) const;
+    int houseTraceSlot_ = -1, houseTraceFrame_ = 0;   // (V2_BODY_TRACE -- houseCollapse, pumpHouseMeshes)
+    float houseTraceBaseY_ = 0.0f, houseTraceLeftTop_ = 0.0f;
     const uint8_t *houseVol(const House &h) const;   // h's voxels, nonzero solid (its own once hurt)
     bool pumpHouseMeshes();   // true: a mesh was swapped in
     // ...KEPT BETWEEN LAUNCHES (user 2026-10-30: "can you rememeber the location of the building when I leave the game"):

@@ -379,14 +379,25 @@ class Tracer {
     // Set one, by material id. Returns false if the table is full, which is a
     // fact worth having rather than a silently dropped spark.
     // everyBounce: it lights by every bounce that meets it, not only where it is seen (Trace.cs.slang -- w 1000 + mtl)
-    bool addEmitter(uint8_t mtl, const Vec3 &radiance, bool everyBounce = false) {
+    // screen: an ANIMATED screen (w 3000 + mtl -- Trace.cs.slang screenGlow: a level's billboards, earth.bat 2026-11-10,
+    // "can you animate the bill boards"): its colour drawn per hit from where it is and the clock, `radiance` its gain
+    bool addEmitter(uint8_t mtl, const Vec3 &radiance, bool everyBounce = false, bool screen = false) {
         for (int i = 0; i < kEmitSlots; ++i) {
             if (emitters[i].mtl >= 0.0f && int(emitters[i].mtl + 0.5f) % 1000 != int(mtl)) continue;
-            emitters[i].mtl = float(mtl) + (everyBounce ? 1000.0f : 0.0f);
+            emitters[i].mtl = float(mtl) + (screen ? 3000.0f : everyBounce ? 1000.0f : 0.0f);
             emitters[i].radiance = radiance;
             return true;
         }
         return false;
+    }
+    // ...and taken out again (the table stays packed from 0: the rows after it move up)
+    void removeEmitter(uint8_t mtl) {
+        for (int i = 0; i < kEmitSlots; ++i) {
+            if (emitters[i].mtl < 0.0f || int(emitters[i].mtl + 0.5f) % 1000 != int(mtl)) continue;
+            for (int k = i; k + 1 < kEmitSlots; ++k) emitters[k] = emitters[k + 1];
+            emitters[kEmitSlots - 1] = Emit{};
+            return;
+        }
     }
     bool lit() const { return bulbMtl != 0xFFFFFFFFu; }
 
@@ -1011,6 +1022,9 @@ class Tracer {
     Falcor::ref<Falcor::Texture> canyonMaskTex_;    // the canyon's own shape (place.h canyonMask -- TraceGround's gCanyonMask)
     const float *canyonMaskSrc_ = nullptr;          // (the place's mask it was made from: a new place, a new texture)
     Falcor::ref<Falcor::Texture> treeFilledTex_;   // the far forest's hand-off map (treeFilled), uploaded once a change
+    // THE ROADS (ClipGround::roads -- TraceGround's gRoadSeg / gRoadCell / gRoadIdx, gClip29/30), uploaded once a change
+    Falcor::ref<Falcor::Texture> roadSegTex_, roadCellTex_, roadIdxTex_, roadNoneF4_, roadNoneU2_;
+    uint32_t roadVer_ = 0;
     uint32_t treeFilledTexVer_ = ~0u;
     uint32_t caveHollowVer_ = 0;
     Falcor::ref<Falcor::Buffer> groundStats_;   // V2_GROUND_STATS: see groundStats

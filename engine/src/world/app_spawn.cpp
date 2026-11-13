@@ -122,7 +122,7 @@ void ForestApp::nudgeOutOfSolids() {
         const float g = world_.terrain.heightM(x, z, nm);
         for (const Solid &s : nearby) {
             if (s.hx <= 0.0f || s.hz <= 0.0f) continue;
-            if (s.vol) {
+            if (hasVol(s)) {
                 if (solidBoxOverlap(s, x, g, z, g + kBodyHeightM, player_.halfWidth, VOXEL_M))
                     return true;
                 continue;

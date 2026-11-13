@@ -387,6 +387,7 @@ h1 .tver {
   border: 3px solid transparent;
   /* ...GOLD NOW (user 2026-11-08: "make the download button gold. keep the pixel texture"): btngold.png, the same 48 x 12
      grid in gold, lighter at the top (was btnpix.png, red | lime) */
+  /* (RED for a moment on 2026-11-12 -- btnred.png, the same cells hue-turned -- then "restore the gold download button") */
   background: url("btngold.png?v=2") 0 0 / 100% 100% no-repeat border-box, linear-gradient(180deg, #f6d060, #cc9422) border-box;
   image-rendering: pixelated;
   box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
@@ -615,7 +616,10 @@ h1 .tver {
 /* ...WITH A DROP SHADOW (user 2026-10-29: "give the player online and the number drop shadow" -> "make the drop shadow
    match the download button" -> picked from three, recordings/65): the soft shadow the button casts (0 6px 14px at
    35%), scaled to the row's height -- the number and the words cast it as one */
-.buyers { filter: drop-shadow(0 3.5px 8px rgba(0, 0, 0, 0.35)); }
+/* ...THE VIDEO'S SHADOW (user 2026-11-12: "give the (number) copies sold a drop shadow like the video has"): the frame's two
+   layers (14px 18px 38px @ 0.42 + 3px 5px 12px @ 0.22 -- down and to the right), scaled to the line's height. Was
+   drop-shadow(0 3.5px 8px rgba(0, 0, 0, 0.35)) */
+.buyers { filter: drop-shadow(3px 4px 6px rgba(0, 0, 0, 0.42)) drop-shadow(1px 1.5px 2px rgba(0, 0, 0, 0.22)); }
 /* ...IN THE BUY BUTTON'S PLACE (2026-10-19): the refusal stands where the button did, under the apple */
 .nv.bad.deny { margin: 0; width: max-content; max-width: min(92vw, 600px); white-space: normal; }
 
@@ -1030,11 +1034,15 @@ main .row {
 }
 /* PLAYERS ONLINE UNDER THE FRAME (user 2026-11-05: "at the bottom of the website under the video. relist the players
    online text from earlier") -- hidden earlier the same day; centred under the video's bottom edge */
+/* ...EVEN (user 2026-11-12: "move the players online with the 0 up a bit to be even with the screen and the bottom of the
+   monitor"): its middle halfway between the video's bottom edge and the window's -- was its top 18 px under the video */
 #onlinebox {   /* (a box around the line: its script sets the line's own position + left, a sub-pixel snap) */
   position: fixed;
   left: 50vw;
-  top: calc(var(--ft) + var(--fh) + 18px);
-  transform: translateX(-50%);
+  /* ...CLOSER (same day, a screenshot: "copies sold needs to come up more" -- halfway to the window's bottom put it under
+     the taskbar on his screen): a fixed 24 px from the video's bottom edge to the line's middle */
+  top: calc(var(--ft) + var(--fh) + var(--bt) + 24px);
+  transform: translate(-50%, -50%);
   margin: 0;
   z-index: 3;
 }
@@ -1276,12 +1284,13 @@ main .row {
     (function () {
       var el = document.getElementById('buyers');
       window.vbShowCount = function (n) {
-        // the number, and "players" over "online" (see .buyers .num / .lbl)
+        // the number, and "copies" over "sold" (see .buyers .num / .lbl) -- COPIES SOLD AGAIN (user 2026-11-12: "change it
+        // to copies sold, not players online"; it was "players" over "online")
         var num = drawCount(n), lbl = document.createElement('span');
         lbl.className = 'lbl';
         var a = document.createElement('span'), b = document.createElement('span');
-        a.textContent = n === 1 ? 'player' : 'players';
-        b.textContent = 'online';
+        a.textContent = n === 1 ? 'copy' : 'copies';
+        b.textContent = 'sold';
         lbl.appendChild(a);
         lbl.appendChild(b);
         el.textContent = '';
@@ -1321,8 +1330,10 @@ main .row {
       // LIGHTER (user 2026-11-05: "make the gold text for players online a lighter gradient") -- was #fff1b8 .. #b07a16
       var kGold = ['#fff9dc', '#fcf2cc', '#faebbb', '#f7e4aa', '#f4dd9a', '#f1d68a', '#eecf79', '#ecc868', '#e9c158'];
       var kRed = ['#ff868c', '#f6787e', '#ec6a70', '#e25c62', '#d94e54', '#d04047', '#c63239', '#bc242b', '#b3161d'];
+      // LIME (user 2026-11-12: "make the number a lime green with a gradient like the 0"): the red 0's diagonal ramp, in lime
+      var kLime = ['#e0ffa8', '#cbf295', '#b7e682', '#a2d96e', '#8ecc5b', '#7abf48', '#65b335', '#50a721', '#3c9a0e'];
       function drawCount(n) {
-        var NS = 'http://www.w3.org/2000/svg', t = String(n), w = 7 * t.length - 2, ramp = n > 0 ? kGold : kRed;
+        var NS = 'http://www.w3.org/2000/svg', t = String(n), w = 7 * t.length - 2, ramp = kRed;   // RED (user 2026-11-12: "make the copies sold number red as well") -- was kLime, before that n > 0 ? kGold : kRed
         var svg = document.createElementNS(NS, 'svg');
         svg.setAttribute('class', 'num');
         svg.setAttribute('viewBox', '0 0 ' + w + ' 5');
@@ -1347,9 +1358,10 @@ main .row {
         return svg;
       }
       var n0 = 0;   // (this browser's last-seen number while the first answer comes -- a local file has only that)
-      try { var s = localStorage.getItem('vb-online'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
+      try { var s = localStorage.getItem('vb-sold'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
       vbShowCount(n0);
-      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('online.php', { cache: 'no-store' });
+      // (STRIPE'S COUNT AGAIN, user 2026-11-12: "restore the stripe retreival" -- count.php, was online.php)
+      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('count.php', { cache: 'no-store' });
     })();
     </script>
 
@@ -1621,11 +1633,12 @@ main .row {
   function show(j) {
     if (!j || typeof j.count !== 'number') return;   // no answer: the last number stays
     window.vbShowCount(j.count);
-    try { localStorage.setItem('vb-online', String(j.count)); } catch (e) {}
+    try { localStorage.setItem('vb-sold', String(j.count)); } catch (e) {}
   }
   function ask() {
-    // (the first ask was started under the button, see the script there)
-    var req = window.vbCountFirst || fetch('online.php', { cache: 'no-store' });
+    // (the first ask was started under the button, see the script there) -- COPIES SOLD AGAIN (user 2026-11-12: "restore
+    // the stripe retreival"): count.php, Stripe's full-price unrefunded payments; was online.php's players online
+    var req = window.vbCountFirst || fetch('count.php', { cache: 'no-store' });
     window.vbCountFirst = null;
     req.then(function (r) { return r.ok ? r.json() : null; }).then(show).catch(function () {});
   }
@@ -1633,7 +1646,8 @@ main .row {
   // downloads.php; the file stays on the server, unasked)
   ask();
   // (every 15 s since 2026-10-29 -- a player who quits is off the count at once, so the page asks sooner)
-  setInterval(function () { if (!document.hidden) ask(); }, 15000);
+  // (every 30 s again with copies sold, 2026-11-12 -- count.php asks Stripe at most once a minute)
+  setInterval(function () { if (!document.hidden) ask(); }, 30000);
   document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(); });
 })();
 </script>

@@ -203,7 +203,16 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 ImDrawList *dl = ImGui::GetForegroundDrawList();
                 if (px3_) ImGui::PushFont(px3_);
                 char l1[96], l2[128];
-                if (deckTrees_.empty()) {
+                if (deck1cm()) {   // (building.bat, 2026-11-09: the deck's own .vox list -- see publishDeck1cm)
+                    if (deck1cm_.empty()) {
+                        std::snprintf(l1, sizeof l1, "BUILDINGS");
+                        std::snprintf(l2, sizeof l2, "none found");
+                    } else {
+                        const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
+                        std::snprintf(l1, sizeof l1, "%s %d / %d   ,  .", t.cell >= 0.05f ? "building" : "tree", deck1cmAt_ + 1, int(deck1cm_.size()));
+                        std::snprintf(l2, sizeof l2, "%s   %.1f m", t.label.c_str(), double(t.hM));
+                    }
+                } else if (deckTrees_.empty()) {
                     std::snprintf(l1, sizeof l1, "ASSET EDITOR");
                     std::snprintf(l2, sizeof l2, "the trees are still loading");
                 } else {
@@ -688,7 +697,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
         Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
         px3Font face(px3_);
         ImGui::SetWindowFontScale(style.scale);
-        ew.text(deck1cm() ? "1 CM TREES" : "ASSET EDITOR  [I]");
+        const bool deckBuildings = deck1cm() && !deck1cm_.empty() && deck1cm_[0].cell >= 0.05f;   // (building.bat)
+        ew.text(deckBuildings ? "BUILDINGS" : deck1cm() ? "1 CM TREES" : "ASSET EDITOR  [I]");
         ew.separator();
         if (deck1cm()) {   // (1cm.bat: the laser-scanned trees -- see publishDeck1cm)
             if (deck1cm_.empty()) {
@@ -696,13 +706,13 @@ void ForestApp::onGuiRender(Gui *pGui) {
             } else {
                 const Deck1cmTree &t = deck1cm_[size_t(deck1cmAt_)];
                 char line[128];
-                std::snprintf(line, sizeof(line), "tree %d / %d", deck1cmAt_ + 1, int(deck1cm_.size()));
+                std::snprintf(line, sizeof(line), "%s %d / %d", deckBuildings ? "building" : "tree", deck1cmAt_ + 1, int(deck1cm_.size()));
                 ew.text(line);
                 std::snprintf(line, sizeof(line), "%s   %.1f m tall", t.label.c_str(), double(t.hM));
                 ew.text(line);
-                std::snprintf(line, sizeof(line), "%.1f million 1 cm voxels", double(t.cells) * 1e-6);
+                std::snprintf(line, sizeof(line), "%.2f million %s voxels", double(t.cells) * 1e-6, deckBuildings ? "10 cm" : "1 cm");
                 ew.text(line);
-                ew.text("laser scan " + t.name + " -- Demol et al. 2021, CC BY 4.0");
+                if (!deckBuildings) ew.text("laser scan " + t.name + " -- Demol et al. 2021, CC BY 4.0");
             }
         } else if (deckTrees_.empty()) {
             ew.text("no trees -- the models are still loading");

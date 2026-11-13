@@ -65,6 +65,23 @@ float warpNoise(int cx, int cz, uint32_t salt) {
 // A SMOOTH NOISE IN WORLD METRES (-0.5..0.5) on a `cellM` lattice: the same patch
 // whatever level asks, so the coarse rings and the 10 cm one agree where a dry
 // meadow's dirt or a flower patch lies
+// A SMOOTH 3D NOISE (-0.5..0.5) on a lattice of sx x sy x sz metres -- the cliffs' grooves (texelAt): anisotropic cells
+// make features long one way and narrow the other, with no face direction needed
+static float noise3(double x, double y, double z, double sxM, double syM, double szM, uint32_t salt) {
+    const double X = x / sxM, Y = y / syM, Z = z / szM;
+    const double x0 = std::floor(X), y0 = std::floor(Y), z0 = std::floor(Z);
+    const int ix = int(x0), iy = int(y0), iz = int(z0);
+    float fx = float(X - x0), fy = float(Y - y0), fz = float(Z - z0);
+    fx = fx * fx * (3.0f - 2.0f * fx), fy = fy * fy * (3.0f - 2.0f * fy), fz = fz * fz * (3.0f - 2.0f * fz);
+    const auto h = [&](int a, int b, int c) {
+        return float(hashVoxel(ix + a, iz + c, (iy + b) * 92821 + int(salt)) & 1023u) * (1.0f / 1023.0f);
+    };
+    const float c00 = h(0, 0, 0) + (h(1, 0, 0) - h(0, 0, 0)) * fx, c10 = h(0, 1, 0) + (h(1, 1, 0) - h(0, 1, 0)) * fx;
+    const float c01 = h(0, 0, 1) + (h(1, 0, 1) - h(0, 0, 1)) * fx, c11 = h(0, 1, 1) + (h(1, 1, 1) - h(0, 1, 1)) * fx;
+    const float c0 = c00 + (c10 - c00) * fy, c1 = c01 + (c11 - c01) * fy;
+    return c0 + (c1 - c0) * fz - 0.5f;
+}
+
 float patchNoise(double wx, double wz, double cellM, uint32_t salt) {
     const double x = wx / cellM, z = wz / cellM;
     const double fx0 = std::floor(x), fz0 = std::floor(z);
@@ -244,6 +261,13 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
             std::printf("  moss     %s: %d x %d at %.0f m, %zu of %zu tiles with moss (scanned: the lidar's floor)\n", mp.c_str(),
                         mossW_, mossH_, double(mossCell_), on, moss_.size());
         }
+    }
+    {   // THE ROADS, optional: <name>.vbroads (tools/osm_roads.py) -- the ground tracer's asphalt and lines
+        const std::string rp = tp.substr(0, tp.size() - 7) + ".vbroads";
+        std::error_code rec;
+        if (!std::getenv("V2_NO_ROADS") && std::filesystem::exists(rp, rec) && loadRoads(rp))   // (V2_NO_ROADS=1: the A/B)
+            std::printf("  roads    %s: %zu segments, a %d x %d grid of %.0f m\n", rp.c_str(), roads.size(), roadGW, roadGH,
+                        double(roadCellM));
     }
     datumY = 0.0f;   // world y = height above the datum
     rampCount = tiles_.rampCount;
@@ -520,6 +544,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     const double x = originX + (double(i) + 0.5) * kCell0, z = originZ + (double(j) + 0.5) * kCell0;
     const bool builtHere = !evt_.empty() && builtAt(x, z);   // (texelAt's rule: no building-rocks, no pools)
     int rock = builtHere ? 0 : nearRockVox(x, z), wv = 0;
+    if (rock && (const_cast<DemTiles &>(tiles_).coverAt(x, z) >> 4) == 9) rock = 0;   // (none on a beach -- texelAt's rule)
     float pondL = -1.0f;
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (w && w->s.any && std::abs(x - w->x) < kNearHalfM - 2.0 && std::abs(z - w->z) < kNearHalfM - 2.0) {
@@ -590,13 +615,89 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     }
 }
 
-void ClipGround::setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox) {
-    auto m = walkCut_ ? std::make_shared<EditMap>(*walkCut_) : std::make_shared<EditMap>();
-    for (const auto &c : cols) {
-        const auto it = m->find(editKey(c.first, c.second));
-        (*m)[editKey(c.first, c.second)] = it != m->end() ? std::min(it->second, int32_t(topVox)) : int32_t(topVox);
+bool ClipGround::loadRoads(const std::string &path) {
+    roads.clear(), roadCell.clear(), roadIdx.clear(), roadGW = roadGH = 0;
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t n = 0;
+    bool good = std::fread(magic, 8, 1, f) == 1 && std::memcmp(magic, "VBROADS1", 8) == 0 && std::fread(&n, 4, 1, f) == 1 &&
+                n > 0 && n < (1 << 22);
+    if (good) {
+        roads.resize(size_t(n));
+        good = std::fread(roads.data(), sizeof(RoadSeg), roads.size(), f) == roads.size();
     }
-    walkCut_ = m;
+    std::fclose(f);
+    if (!good) {
+        roads.clear();
+        std::printf("  roads    %s: not a VBROADS1 -- no roads drawn\n", path.c_str());
+        return false;
+    }
+    static_assert(sizeof(RoadSeg) == 32, "VBROADS1 segment is 8 floats");
+    // THE GRID: every segment listed in each cell its band (half width + 1 m) touches
+    float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+    for (const RoadSeg &s : roads) {
+        const float p = s.half + 1.0f;
+        x0 = std::min(x0, std::min(s.x0, s.x1) - p), x1 = std::max(x1, std::max(s.x0, s.x1) + p);
+        z0 = std::min(z0, std::min(s.z0, s.z1) - p), z1 = std::max(z1, std::max(s.z0, s.z1) + p);
+    }
+    roadX0 = x0, roadZ0 = z0;
+    roadGW = std::max(1, int(std::ceil((x1 - x0) / roadCellM))), roadGH = std::max(1, int(std::ceil((z1 - z0) / roadCellM)));
+    std::vector<std::vector<uint32_t>> cells(size_t(roadGW) * size_t(roadGH));
+    for (size_t k = 0; k < roads.size(); ++k) {
+        const RoadSeg &s = roads[k];
+        const float p = s.half + 1.0f;
+        const int i0 = std::max(0, int(std::floor((std::min(s.x0, s.x1) - p - x0) / roadCellM)));
+        const int i1 = std::min(roadGW - 1, int(std::floor((std::max(s.x0, s.x1) + p - x0) / roadCellM)));
+        const int j0 = std::max(0, int(std::floor((std::min(s.z0, s.z1) - p - z0) / roadCellM)));
+        const int j1 = std::min(roadGH - 1, int(std::floor((std::max(s.z0, s.z1) + p - z0) / roadCellM)));
+        const float dx = s.x1 - s.x0, dz = s.z1 - s.z0, l2 = std::max(dx * dx + dz * dz, 1e-6f);
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {   // (only a cell the band really reaches: its middle within band + half a diagonal)
+                const float cx = x0 + (i + 0.5f) * roadCellM, cz = z0 + (j + 0.5f) * roadCellM;
+                const float t = std::clamp(((cx - s.x0) * dx + (cz - s.z0) * dz) / l2, 0.0f, 1.0f);
+                const float ex = cx - (s.x0 + dx * t), ez = cz - (s.z0 + dz * t);
+                if (std::sqrt(ex * ex + ez * ez) <= p + roadCellM * 0.7072f) cells[size_t(j) * size_t(roadGW) + size_t(i)].push_back(uint32_t(k));
+            }
+    }
+    roadCell.assign(size_t(roadGW) * size_t(roadGH) * 2, 0u);
+    for (size_t c = 0; c < cells.size(); ++c) {
+        roadCell[c * 2] = uint32_t(roadIdx.size()), roadCell[c * 2 + 1] = uint32_t(cells[c].size());
+        roadIdx.insert(roadIdx.end(), cells[c].begin(), cells[c].end());
+    }
+    if (roadIdx.empty()) roadIdx.push_back(0u);
+    ++roadVer;
+    return true;
+}
+
+bool ClipGround::onRoad(double wx, double wz, double pad) const {
+    if (roads.empty()) return false;
+    const int i = int(std::floor((wx - roadX0) / roadCellM)), j = int(std::floor((wz - roadZ0) / roadCellM));
+    if (i < 0 || j < 0 || i >= roadGW || j >= roadGH) return false;
+    const size_t c = (size_t(j) * size_t(roadGW) + size_t(i)) * 2;
+    for (uint32_t k = 0; k < roadCell[c + 1]; ++k) {
+        const RoadSeg &s = roads[roadIdx[roadCell[c] + k]];
+        const double dx = s.x1 - s.x0, dz = s.z1 - s.z0, l2 = std::max(dx * dx + dz * dz, 1e-6);
+        const double t = std::clamp(((wx - s.x0) * dx + (wz - s.z0) * dz) / l2, 0.0, 1.0);
+        const double ex = wx - (s.x0 + dx * t), ez = wz - (s.z0 + dz * t);
+        if (ex * ex + ez * ez <= (s.half + pad) * (s.half + pad)) return true;
+    }
+    return false;
+}
+
+void ClipGround::setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox) {
+    walkCut_ = buildWalkCut(walkCut_, cols, topVox);
+}
+
+std::shared_ptr<const ClipGround::EditMap> ClipGround::buildWalkCut(std::shared_ptr<const EditMap> base,
+                                                                    const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox) {
+    auto m = base ? std::make_shared<EditMap>(*base) : std::make_shared<EditMap>();
+    m->reserve(m->size() + cols.size());   // (no rehash on the way: one sizing for the ~680k)
+    for (const auto &c : cols) {   // (one lookup a column: the lower of what was there and topVox)
+        const auto r = m->try_emplace(editKey(c.first, c.second), int32_t(topVox));
+        if (!r.second) r.first->second = std::min(r.first->second, int32_t(topVox));
+    }
+    return m;
 }
 
 size_t ClipGround::dig(const Vec3 &p, int radiusVox) {
@@ -1312,7 +1413,7 @@ float ClipGround::mossAt(double x, double z) const {
 }
 
 float ClipGround::devAt(double x, double z) const {
-    if (evt_.empty() || place().city) return 0.0f;   // (a CITY's streets and blocks stay its own ground -- place.h city)
+    if (evt_.empty() || place().city || place().town) return 0.0f;   // (a CITY's / TOWN's streets and blocks stay its own ground -- place.h city, town)
     auto dev = [&](int i, int j) -> float {
         if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return 0.0f;
         return isDevelopedEvt(evt_[size_t(j) * size_t(evtW_) + size_t(i)]) ? 1.0f : 0.0f;
@@ -1351,6 +1452,9 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
     }
     const uint8_t cv = v.cover(fx, fz);
+    // (NO STONE ON THE SAND -- user 2026-11-12: "get the stone off the sandy beaches": a beach cell (class 9) takes no lidar
+    //  rock raise; tools/beaches.py takes the loose boulders off it too)
+    if ((cv >> 4) == 9) rock = 0;
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
     // too small to hold water -- or a pool on built land (builtWaterGone): ground
@@ -1406,7 +1510,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // 6 m noise and (at 10 cm) each column's own hash, so its edge frays into the wild ground round it instead of
     // tracing LANDFIRE's 30 m squares. Not under water.
     bool onBuilt = false;
-    if (!evt_.empty() && (puddle || (cls != 5 && !(sh && sh->any && isWater(cv))))) {
+    if (!evt_.empty() && cls != 12 && (puddle || (cls != 5 && !(sh && sh->any && isWater(cv))))) {   // (a paved road stays one)
         const double dx = wx + 10.0 * patchNoise(wx, wz, 40.0, 1601u), dz = wz + 10.0 * patchNoise(wx, wz, 40.0, 1607u);
         const float dv = devAt(dx, dz);
         if (dv > 0.0f) {
@@ -1445,6 +1549,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         if (cls == 11 && k > 0) fam = Grass;
         break;
     }
+    // A PAVED ROAD (tools/osm_roads.py, 2026-11-12: "use actual roads ... darker grey concrete"): class 12 -- plain and
+    // level, no clump, stone, moss, tuft or blade (class 6's rough bare earth stood lumps on the asphalt); its colour
+    // and lines are TraceGround.slang's roadPaint
+    case 12: fam = Soil; break;
     default: fam = Soil; break;    // bare: dirt, trails, the road
     }
     // A DRAINED LAKE'S BED (the WORLD box's water off) is the slopes' own decomposed granite, not the
@@ -1454,7 +1562,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // very stale. can you improve the terrain?"): within a class, in WORLD-metre
     // patches every level agrees on -- the dirt between a dry meadow's tufts, a
     // sunny opening's grass in the duff, a few tufts on bare ground
-    if (water == 0 && fam != Rock && fam != Sand) {
+    if (water == 0 && fam != Rock && fam != Sand && cls != 12) {
         // SCATTERED EDGES, NOT SMOOTH CURVES (user 2026-10-10: "can we make the edges of the
         // terrain scattered instead of smooth edges? this was done earlier"): at 10 cm the
         // patches are read at the column's WARPED point (fx, fz -- the cover's own patch-edge
@@ -1503,7 +1611,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     static const bool kNoMoss = std::getenv("V2_NO_MOSS") != nullptr;   // the A/B
     // ...OR WHERE THE LIDAR SAW IT (moss_, tools/moss_scan.py): the scan's own outline -- its 2 m cells broken up only
     // at the edge and into the same clumps and single-voxel holes, never moved or patterned (no stand, no noise patch)
-    if (water == 0 && fam != Rock && fam != Sand && !moss_.empty() && !kNoMoss) {
+    if (water == 0 && fam != Rock && fam != Sand && cls != 12 && !moss_.empty() && !kNoMoss) {
         const float scan = mossAt(wx + 0.8 * patchNoise(wx, wz, 3.0, 811u), wz + 0.8 * patchNoise(wx, wz, 3.0, 821u));
         if (k == 0) gMossProbe[0].fetch_add(scan > 0.0f ? 1u : 0u, std::memory_order_relaxed);
         const float inside = std::clamp((scan + 0.15f * patchNoise(fx, fz, 1.4, 853u) - 0.45f) / 0.12f, 0.0f, 1.0f);
@@ -1548,7 +1656,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // degree meadow is still grass, and was drawn as cream "rock" (2026-10-10)
     const bool leafy = cls == 1 || cls == 2 || cls == 7 || cls == 8;
     const float steep = leafy ? 1.19f : 0.84f;
-    if (sx * sx + sz * sz > steep * steep) fam = Rock;
+    if (sx * sx + sz * sz > steep * steep && cls != 12) fam = Rock;   // (a paved road stays the road on a grade)
     if (rock > 0) fam = Rock;   // a boulder: granite, no grass on it
 
     uint32_t strand = 0;
@@ -1572,7 +1680,9 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         }
         photo = uint32_t(best);
     }
-    if (k == 0 && (fam == Grass || cls == 11) && !kNoStrands && showStrands) {
+    // (NO BLADES ON A ROAD -- user 2026-11-12: "dont grow wheat on the roads": the drawn road (its segments' half width, the
+    //  paint TraceGround lays) is wider than the paved cells under it, so the dry meadow's tall straw stood in its edges)
+    if (k == 0 && (fam == Grass || cls == 11) && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
         float p = 0.15f + 0.55f * (warpNoise(int(ci), int(cj), 307u) + 0.5f);
         if (cls == 7) p *= 0.6f;          // a dry meadow: thin
         else if (cls == 8) p *= 1.25f;    // under aspens: thick
@@ -1616,7 +1726,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // ...AND THE DESERT'S PAVEMENT (user 2026-10-25: "the desert seems to be missing rocks"): its floor (class 10, sand
     // and earth alike) a tenth stones -- the bajada's angular gravel, in the volcanic colours (TraceGround.slang)
     bool pebble = false;   // (a desert pavement stone: it stands a voxel proud -- the bump below)
-    if (k == 0 && water == 0 && strand == 0 && fam != Rock && (fam != Sand || cls == 10)) {
+    if (k == 0 && water == 0 && strand == 0 && fam != Rock && (fam != Sand || cls == 10) && cls != 12) {
         const float stoneP = cls == 10 ? 0.09f : cls == 6 ? 0.07f : cls == 7 ? 0.02f : cls == 1 ? 0.012f : 0.004f;
         if (float(hashVoxel(int(ci), int(cj), 907) & 1023u) * (1.0f / 1023.0f) < stoneP) fam = Rock, pebble = cls == 10;
     }
@@ -1650,7 +1760,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         // ...BUT A BEACH LIES SMOOTH (user 2026-10-26: "make the sandy beaches smooth terrain, you seem to have voxels
         // scattered everywhere causing alot of noise in the terrain. apply this to the east side as well"): class 9 --
         // the lakes' and the east sea's beaches alike -- has no ripple and no lone grain
-        if (cls == 9) {
+        if (cls == 9 || cls == 12) {   // (and a paved road: level)
             bump = 0;
         } else if (fam == Sand && cls != 10 && cls != 11) {
             const double ph = (fx * 0.83 + fz * 0.56) / 0.6 + 3.0 * patchNoise(fx, fz, 6.0, 947u);
@@ -1682,8 +1792,62 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // turned earth, where it is a seed's) -- TraceGround.slang's snowPileRows lays no pile on it
     // ...AT EVERY LEVEL (2026-10-25): the desert's rock wears its own volcanic colours far off too (TraceGround.slang)
     const uint32_t noSnow = desertAt(wx, wz) ? (1u << 27) : 0u;
+    // THE CLIFFS' RIBS (user 2026-11-12, a North Cascades face beside a climbing photo: "make the cliffs and edges look more
+    // rocky"): the 1 m ground makes a cliff one smooth sheet. On rock past the rock cut (slope 0.84), its columns rise by a
+    // noise drawn NARROW ACROSS the face (~1.8 m) and LONG DOWN it (~7 m) -- buttresses and gullies down the fall line --
+    // to ~1.1 m, fading in with the slope; never lowered, never on water, a dug column, a road or a boulder. Every level
+    // reads the same noise (no pop). The walk keeps the DEM's own height.
+    // (A BROKEN-BLOCK / STAIRCASE version was tried 2026-11-12 evening -- user: "cliffs look terrible. restore them" --
+    //  and taken out.)
+    // ...THE GROOVES DEEPER, VARIED, AND ACROSS TOO (same evening: "just ingroove the [cliffs] like before. make the grooves
+    // deeper. make them have more variation in the shapes. let the grooves run horizontal too"): no face direction any more
+    // (on the 1 m DEM it wobbles a degree or two column to column, and turned world positions by it -- streaks). Grooves
+    // are where a 3D noise in (x, height, z) crosses zero -- V-shaped, wandering lines:
+    //   * down the face: cells narrow across (1.3 m, and 3.2 m by patches) and tall (9 m) -- the fall line's gullies;
+    //   * across the face: cells wide (9 m) and short (1.5 m) -- ledges and bedding;
+    // the face stands out between them by up to ~1.2 m (deeper by ~40 m patches), a fine set of narrower gullies on top.
+    // The outward depth rises x the slope, so a steep face is as grooved as a gentler one. Now on the lidar's outcrops too
+    // (they are Diablo's cliffs); a boulder on level ground has no slope, so none. The walk keeps the DEM's own height.
+    uint32_t rib = 0;
+    if (fam == Rock && water == 0 && !dug && cls != 12 && !(snowVox > 0)) {
+        const float s2 = sx * sx + sz * sz;
+        if (s2 > 0.84f * 0.84f) {
+            const float sl = std::sqrt(s2);
+            const float w = std::clamp((sl - 0.84f) / 0.8f, 0.0f, 1.0f);
+            const double y = double(asl);
+            // (a little warp, so no groove is a ruled line)
+            const double qx = wx + 1.2 * noise3(wx, y, wz, 5.0, 6.0, 5.0, 1801u);
+            const double qz = wz + 1.2 * noise3(wx, y, wz, 5.0, 6.0, 5.0, 1803u);
+            const double qy = y + 1.0 * noise3(wx, y, wz, 6.0, 5.0, 6.0, 1805u);
+            // (a groove: 0 where the noise crosses zero, 1 a little away -- the noise's own spread is small, ~0.1, so the
+            //  sharpness is high: narrow V grooves between broad faces, not a face that is all groove)
+            const auto groove = [](float n, float sharp) { return std::min(1.0f, std::fabs(n) * sharp); };
+            // MANY SHAPES, NOT ONE (user, same evening: "the shapes are all exactly the same. needs way more variety"):
+            // three widths of gully down the face and two of ledge across it, each weighted by its own ~20-35 m patch, so
+            // one stretch of cliff is fine-fluted, the next cut by a few wide gullies, the next banded by ledges
+            const auto wgt = [&](uint32_t salt, double cell) {
+                return std::clamp(patchNoise(wx, wz, cell, salt) * 3.0f + 0.5f, 0.0f, 1.0f);
+            };
+            const float vF = groove(noise3(qx, qy, qz, 0.7, 5.0, 0.7, 1813u), 9.0f);    // fine flutes
+            const float vM = groove(noise3(qx, qy, qz, 1.6, 10.0, 1.6, 1817u), 8.0f);   // gullies
+            const float vW = groove(noise3(qx, qy, qz, 4.0, 16.0, 4.0, 1821u), 7.0f);   // wide chutes
+            const float wF = wgt(1831u, 22.0), wM = 0.4f + 0.6f * wgt(1833u, 30.0), wW = wgt(1835u, 35.0);
+            const float vg = 1.0f - (wF * (1.0f - vF) + wM * (1.0f - vM) + wW * (1.0f - vW)) / (wF + wM + wW);
+            const float hN = groove(noise3(qx, qy, qz, 7.0, 1.0, 7.0, 1819u), 8.0f);    // thin ledges
+            const float hW = groove(noise3(qx, qy, qz, 12.0, 2.6, 12.0, 1825u), 7.0f);  // broad benches
+            const float wH = wgt(1837u, 28.0), wB = wgt(1839u, 33.0);
+            const float hz = 1.0f - std::max(wH * (1.0f - hN), wB * (1.0f - hW));
+            const float f = groove(noise3(qx, qy, qz, 0.35, 1.2, 0.35, 1823u), 6.0f);   // the stone's own roughness
+            const float depth = 0.4f + 1.4f * (patchNoise(wx, wz, 30.0, 1829u) + 0.5f);   // 0.4..1.8 m out, by patches
+            const float out = depth * std::min(vg, hz) * (0.8f + 0.2f * f);
+            float riseM = out * std::min(sl, 3.0f) * w;
+            // (THE CLIFF MOSS / VINES IN THE GROUND went the same evening -- user: "make the moss look like vines instead" +
+            //  "make sure they sway in the wind": they are swaying models now, ForestApp::tickCliffVines)
+            rib = uint32_t(std::max(0.0f, riseM / kCell0));
+        }
+    }
     if (dug) return std::min(H + bump, 65535u) | (fam << 19) | noSnow | (1u << 28) | (photo << 29);
-    return std::min(H + bump, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | noSnow | (photo << 29);
+    return std::min(H + bump + rib, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | noSnow | (photo << 29);
 }
 
 // A MIP BLOCK, PACKED (2026-10-10, user: "the water is extrememly laggy underwater"): the

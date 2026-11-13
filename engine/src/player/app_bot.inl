@@ -28,8 +28,12 @@
     //               verbs above and answers in a line (user 2026-10-30: "can you put an open an llm inside the bot")
     // EVERY ANSWER IS HIS OWN LINE OVER HIS HEAD (botSay), never the console's corner (user 2026-10-30: "REMOVE THE BOT
     // TEXT FROM THE BOTTOM LEFT CORNER")
+    // /bot fight    (fps.bat, 2026-11-09: "spawn a bot into the scene with an ar. let it shoot the player. the player can
+    //               die. also let the player shoot the bot. once the bot dies it respawns") -- he carries the assault
+    //               rifle, hunts you down, fires bursts when he can see you; your rounds hurt him; dead, he breaks into
+    //               meat as you do and is back at his spawn kBotRespawnMs later. --bot-fight summons him so at the start.
     // -----------------------------------------------------------------------
-    enum class BotJob { Idle, Wood, Follow, Come, Stone };
+    enum class BotJob { Idle, Wood, Follow, Come, Stone, Fight };
     enum class BotStep { Seek, Walk, Punch, Gather };
     struct Bot {
         bool on = false;              // summoned
@@ -65,7 +69,44 @@
         int rocks = 0;                    // boulders he has broken stone off
         int misses = 0;                   // blows in a row that took nothing (a boulder worn past his fist's reach)
         bool toldNone = false;            // said there is nothing to work here (once a job)
+        // -- THE FIGHT (/bot fight) ------------------------------------------------------------------------------------
+        float hp = 0.0f;                  // his health (kFightHpMax a life -- the shooter's 100)
+        double hurtMs = -1e9;             // his last wound -- his own heal waits on it (kFightHealDelayMs)
+        Vec3 lastSpawn{0.0f, -1e9f, 0.0f};   // where he came back last (never the same spot twice running)
+        double deadUntilMs = -1.0;        // dead, broken into meat, until then (-1: alive)
+        Vec3 spawnAt{0.0f, 0.0f, 0.0f};   // where he comes back (his first place: the far end of the map)
+        double seenSinceMs = -1.0;        // he has had you in sight since then (-1: not now) -- his reaction time
+        bool sees = false;                // ...the last look's answer (botLooksAtYou, kBotLookMs apart)
+        double lookAtMs = 0.0;            // the next look
+        double nextShotMs = 0.0;          // the next round of the burst...
+        int burstLeft = 0;                // ...rounds left in it
+        double strafeUntilMs = 0.0;       // stepping to one side until then...
+        float strafeSign = 1.0f;          // ...this side
+        int kills = 0, deaths = 0;        // you, him
+        double holdFireUntilMs = 0.0;     // he does not shoot before then (just armed; you just back -- spawn protection)
+        // -- HIS ROUTE (a level with a .nav -- fps.bat's fps6): the lane graph's nodes to you, walked one by one ---------
+        std::vector<int> path;            // node indices into nav_.nodes, his end first
+        size_t pathAt = 0;                // the one he is walking to
+        double planAtMs = 0.0;            // when to plan again (you moved)
+        double skipAtMs = 0.0;            // when to look whether the node after is already in a clear walk
+        uint32_t routeSeed = 1u;          // his lane taste this life (each edge's cost jittered by it -- a new one a spawn)
     } bot_;
+    // -- THE LEVEL'S ROUTES (fps.bat's fps6, 2026-11-10: "can you do some research into how cod maps are made step by
+    // step" -> the map planned and greyboxed as CoD's are, tools/fps_map6.py): <level>.nav beside the .vox -- the spawn
+    // points and a lane graph, every edge checked clear by the generator. Without one, the old ways (open floor on a grid,
+    // a straight walk at you).
+    struct LevelNav {
+        bool tried = false, ok = false;
+        std::vector<Vec3> spawns, nodes;                        // world metres, on the floor
+        std::vector<std::vector<std::pair<int, float>>> adj;   // node -> (node, metres)
+        Vec3 mid{0.0f, 0.0f, 0.0f};                             // the map's middle (spawns face it)
+    } nav_;
+    void loadLevelNav();
+    bool levelWalkClear(const Vec3 &a, const Vec3 &b) const;    // a walk from a to b: nothing at the knee or chest
+    bool levelSeesLine(const Vec3 &a, const Vec3 &b) const;     // an eye line from a to b: nothing solid on it
+    int navNearest(const Vec3 &p) const;                        // the nearest node in a clear walk from p (-1: none)
+    bool navPlan(const Vec3 &from, const Vec3 &to);             // bot_.path from his node to yours
+    Vec3 botRouteGoal(float *nearM);                            // the next point down his route to you (or you)
     PlayerBody botBody_;
     BotBrain botBrain_;   // his words (setModel in app_load); loaded on the first thing you say to him
     // what he is doing, in a line, for his model's prompt
@@ -96,3 +137,27 @@
     // walk/run toward `goal` until within `nearM` (true then): the move and the gait, and the stuck dance
     bool botSteer(const Vec3 &goal, float nearM, Vec3 *move, bool *sprint, bool *jump);
     void botNext(const char *why);   // the tree is over (felled, gone, given up): to the next
+    // -- THE FIGHT (/bot fight) -----------------------------------------------------------------------------------------
+    void botFightStart();                                   // the job, his health, his spawn, the rifle in his hands
+    void botFight(float dt, Vec3 *move, bool *sprint, bool *jump, Vec3 *look);   // a frame of it (tickBot)
+    bool botLooksAtYou();                                   // a clear line from his eyes to your chest
+    void botShoot();                                        // one round at you
+    bool botBodyAt(const Vec3 &p) const;                    // is p inside his body (alive, fighting)
+    void botTakeHit(const Vec3 &at, float dmg);             // one of your rounds struck him
+    // -- THE SHOOTER'S HEALTH (fps.bat, 2026-11-09: "make it mimic call of duties damage and heal timings") ----------
+    // 100 a life for you and for him; a rifle round 30 / 25 / 20 by range (4, 4, 5 to a kill); no wound for
+    // kFightHealDelayMs, then back to full at kFightHealPerS. Yours drives the vitals' 5-point bar (ceil(hp / 20)).
+    float fightHp_ = 100.0f;
+    double fightHurtMs_ = -1e9;
+    Vec3 fightLastSpawn_{0.0f, -1e9f, 0.0f};   // where you came back last
+    static float fightDamage(float distM);                  // a round's damage at that range
+    void fightHitYou(float dmg);                             // one of his rounds struck you
+    void fightHealYou(float dt);                             // your heal, a frame (drainVitals, in a level)
+    // a spawn point in the level: open floor at `floorY`, far from `avoid`, not within 6 m of `last`, facing the middle
+    bool fightSpawnPick(const Vec3 &avoid, float floorY, const Vec3 &last, Vec3 *out, float *yawDeg);
+    // the level's ground under (x, z) near `nearY` (the hills of fps.bat's pine clearing, 2026-11-09): down from 4 m
+    // over it, through any crown, to the first air-over-solid; NaN when none within 4 m under it
+    float levelGroundY(float x, float z, float nearY) const;
+    void botGun();                                          // the rifle in his hands (World's drop instance kBotGunDrop)
+    bool botFightAutoDone_ = false;                         // --bot-fight's summon, once
+    double botFightGoMs_ = -1.0;                            // ...the loading screen went then (the summon waits on it)

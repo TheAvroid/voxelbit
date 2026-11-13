@@ -90,11 +90,25 @@ static constexpr float kFistToolUp = 0.52f;   // a tool's haft over the forward,
 // ...A GUN DOWN ITS SIGHTS POINTS WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
 // it doesnt aim right"): turned with the forearm it pointed wherever the aiming clip left the hand; aiming, the frame
 // is the LOOK's (`look`, the camera's forward) at the same fist, and no tilt
+// ...AND THE SAME HOLD FOR ANY BODY AND ANY TOOL (the bot's rifle, 2026-11-09): toolInFist; heldInFist is the player's
+bool toolInFist(const PlayerBody &body, const Tool &t, bool aiming, HeldXform *out, const Vec3 *look);
 static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *out, const Vec3 *look = nullptr) {
-    float B[9], F[3];
-    if (!held.ready() || !held.shown || !body.hand(B, F)) return false;
+    if (!held.ready() || !held.shown) return false;
     const Tool &t = held.tool(held.drawnTool());
+    return toolInFist(body, t, t.ads && held.adsAmount() > 0.5f, out, look);
+}
+// A GUN IN THE FISTS, AS A SHOOTER HOLDS IT (user 2026-11-09: "adjust the guns position in 3rd person ... the bot and the
+// players gun position needs to be adjusted" -- it sat ON his face): a gun's frame is the LOOK's -- down the sights when
+// aiming, kGunLowReady lower when not -- and the fist holds its REAR (kGunGripBack of its length from the back, the
+// pistol grip), so the barrel runs out forward from the hands instead of the box's middle sitting in the fist at the face
+static constexpr float kGunLowReady = 0.35f;   // radians the barrel dips when not aiming
+static constexpr float kGunGripBack = 0.3f;    // the fist this far along the gun from its back end
+static constexpr float kGunDrop = 0.06f;       // and the gun's line this far under the fist (the grip hangs below it), m
+bool toolInFist(const PlayerBody &body, const Tool &t, bool aiming, HeldXform *out, const Vec3 *look) {
+    float B[9], F[3];
+    if (!body.hand(B, F)) return false;
     if (t.models.empty()) return false;
+    const bool gun = t.ads && look && lengthSq(*look) > 1e-8f;   // (the guns are the tools with sights)
     // -- THE BOW, IN THE OTHER FIST AND AT ITS TRUE SIZE (user 2026-10-20: "the bow is much too big, adjust the size
     //    to be correct") -- it was drawn at the first-person pose's 1.593 (16 cm voxels: a 1.4 m bow with a 2.9 m
     //    arrow box on a 2 m man); out here it is 10 cm voxels like everything else ([[ten-cm-voxel-rule]]), 0.9 m.
@@ -118,9 +132,14 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
         return true;
     }
     HeldPose pose = t.pose;
-    const bool sights = look && t.ads && held.adsAmount() > 0.5f && lengthSq(*look) > 1e-8f;
+    const bool sights = gun;   // (a gun: always the look's frame -- aimed, or kGunLowReady down from it)
     if (sights) {
-        const Vec3 f = normalize(*look);
+        Vec3 f = normalize(*look);
+        if (!aiming) {   // (the low ready: the barrel dipped under the look)
+            const Vec3 h0 = normalize(Vec3(f.x, 0.0f, f.z) + Vec3(1e-5f, 0.0f, 0.0f));
+            const float el = std::asin(std::clamp(f.y, -1.0f, 1.0f)) - kGunLowReady;
+            f = h0 * std::cos(el) + Vec3(0.0f, std::sin(el), 0.0f);
+        }
         const Vec3 r = normalize(cross(f, Vec3(0.0f, 1.0f, 0.0f)));   // forward x up: his right (setRoomOpen)
         const Vec3 u = cross(r, f);
         B[0] = r.x, B[3] = r.y, B[6] = r.z;
@@ -177,7 +196,23 @@ static bool heldInFist(const PlayerBody &body, const HeldItem &held, HeldXform *
     // (a tool by the END of its haft -- one voxel up, the haft's end flush with the back of the fist, nothing behind it)
     const float gy = t.gripY >= 0.0f ? t.gripY
                      : (!sights && t.takes != Takes::Nothing) ? std::min(1.0f, kFistGrip * float(t.sy)) : kFistGrip * float(t.sy);
-    const Vec3 grip = colX * gx + colY * gy + colZ * gz;
+    Vec3 grip = colX * gx + colY * gy + colZ * gz;
+    if (gun) {
+        // THE GUN BY ITS REAR: of its three axes the one along the look is the barrel -- the fist kGunGripBack of its
+        // length from the back end (the end AWAY from the look), the other two at their middles; the line a little low
+        const Vec3 f = normalize(*look);
+        const Vec3 cols[3] = {colX, colY, colZ};
+        const float n[3] = {float(t.sx), float(t.sy), float(t.sz)};
+        int along = 0;
+        float best = -1.0f;
+        for (int a = 0; a < 3; ++a) {
+            const float d = std::fabs(dot(normalize(cols[a]), f));
+            if (d > best) best = d, along = a;
+        }
+        float g[3] = {0.5f * n[0], 0.5f * n[1], 0.5f * n[2]};
+        g[along] = dot(cols[along], f) > 0.0f ? kGunGripBack * n[along] : (1.0f - kGunGripBack) * n[along];
+        grip = colX * g[0] + colY * g[1] + colZ * g[2] + Vec3(0.0f, kGunDrop, 0.0f);
+    }
     out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
     out->show = true;
     return true;
@@ -1402,7 +1437,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             {
                 static constexpr float kSnowCycleSec = 1800.0f, kSnowSpellSec = 300.0f;
                 snowWeatherClock_ = std::max(0.0f, snowWeatherClock_ + sdt);   // (the day's seconds since the launch)
-                const bool spell = snowWeatherClock_ >= kSnowCycleSec && std::fmod(snowWeatherClock_, kSnowCycleSec) < kSnowSpellSec;
+                // ...OFF FOR NOW (user 2026-11-12: "turn the snow off by default temporarily"): no spell comes by itself --
+                // [\] still makes it snow by hand. true brings the weather back.
+                static constexpr bool kSnowWeather = false;
+                const bool spell = kSnowWeather && snowWeatherClock_ >= kSnowCycleSec && std::fmod(snowWeatherClock_, kSnowCycleSec) < kSnowSpellSec;
                 if (spell != snowWeatherWas_) {
                     snowWeatherWas_ = spell;
                     if (spell != snowOn_) {
@@ -1808,6 +1846,35 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             const float l = length(d);
                             DebrisHit dh;
                             return l > 1e-5f && world_.debrisRay(a, d * (1.0f / l), l, &dh);
+                        },
+                        // ...AND THE FIGHTERS (fps.bat's bot, 2026-11-09: "let it shoot the player. the player can die.
+                        // also let the player shoot the bot"): your rounds hurt him, his hurt you -- a round never
+                        // strikes the one who fired it. The shooter's numbers (user 2026-11-09: "mimic call of duties
+                        // damage" + "add range to the guns, the further the person is, the less damage the gun does"):
+                        // 100 a life, a round 30 / 25 / 20 by the range between the two of you (fightDamage).
+                        [this](int shooter, const Vec3 &, const Vec3 &p) {
+                            const float apart = length(Vec3(bot_.walker.pos.x - player_.pos.x, 0.0f, bot_.walker.pos.z - player_.pos.z));
+                            // A HEADSHOT IS WORTH MORE (user 2026-11-09: "can you make headshots worth more damage"): the
+                            // shooter's x1.5 for a round in the top kHeadM of the body -- 45 / 37.5 / 30 by range
+                            constexpr float kHeadM = 0.35f, kHeadMul = 1.5f;
+                            if (shooter == 0) {
+                                if (!botBodyAt(p)) return false;
+                                const bool head = p.y >= bot_.walker.pos.y + 1.9f - kHeadM;
+                                if (head) std::printf("v2: bot  HEADSHOT\n");
+                                botTakeHit(p, fightDamage(apart) * (head ? kHeadMul : 1.0f));
+                                return true;
+                            }
+                            if (player_.dead || deathAtMs_ >= 0.0 || !bootShown_) return false;   // (nothing hurts you under the loading screen)
+                            const float dx = p.x - player_.pos.x, dz = p.z - player_.pos.z;
+                            if (dx * dx + dz * dz > 0.38f * 0.38f || p.y < player_.pos.y || p.y > player_.pos.y + 1.9f)
+                                return false;
+                            fightHitYou(fightDamage(apart) * (p.y >= player_.pos.y + 1.9f - kHeadM ? kHeadMul : 1.0f));
+                            particles_.hitSparks(p, simMs_, /*red=*/true);
+                            if (!vitals_.alive()) {
+                                ++bot_.kills;
+                                std::printf("v2: bot  got you (%d kills)\n", bot_.kills), std::fflush(stdout);
+                            }
+                            return true;
                         });
     } else {
         // THE LAST ROUND'S IMPACT IS STILL IN THE LIST. See
@@ -2259,6 +2326,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
+    // IN A LEVEL THE DEATH CHUNKS GO AFTER 5 s (fps.bat, 2026-11-09: "make the death chunks clean up after 5 seconds
+    // meaning they dissapear") -- yours and the bot's; the wood's meat stays (it is food there)
+    if (world_.levelOn() && physics_.available()) world_.retireMeatOlderThan(physics_, simMs_, 5000.0);
+    // ...AND ROADKILL EVERYWHERE (user 2026-11-12: "the meat from the roadkill is not dissapearing"): its own short life
+    if (physics_.available()) world_.sinkExpiredMeat(physics_, simMs_);
     // ...AND THE OTHER PLAYERS (player/app_net.cpp): what came in, ours out, theirs posed -- before the flush too
     tickNet(dt);
     // ...and the eagles wheeling over the birch (ai/eagles.h)
@@ -2321,6 +2393,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 //  2026-10-31: "im seeing horses on the beaches. just have the crabs on the beaches")
                 if (!world_.terrain.hasTropicsMap()) return bool(world_.terrain.groundTopVox) && !lifeSand(x, z);
                 return world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
+            };
+        if (!bunnies_.road)   // (user 2026-11-12: "make the life on the roads more rare" -- Bunnies::blocked)
+            bunnies_.road = [this](float x, float z) {
+                return clip_.ok && clip_.onRoad(double(x) + clip_.originX, double(z) + clip_.originZ, 1.5);
             };
         if (!bunnies_.waterTop)
             bunnies_.waterTop = [this](float x, float z) {
@@ -2693,6 +2769,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
+        tickCliffVines();          // the cliffs' swaying vines (world/app_cave.cpp) -- their berries' lights next
+        publishCliffMossLights();  // ...and those berries' golden lights (world/app_cave.cpp)
+        // ...AND A LEVEL'S SCREENS, animated (earth.bat's Times Square, 2026-11-10: "can you animate the bill boards") --
+        // World::levelScreenMtl, the marker colour's own material; out of the table when no level is open
+        {
+            static uint8_t screenWas = mat::AIR;
+            const uint8_t sm = world_.levelOn() ? world_.levelScreenMtl() : uint8_t(mat::AIR);
+            if (screenWas != mat::AIR && screenWas != sm) tracer_.removeEmitter(screenWas);
+            if (sm != mat::AIR) tracer_.addEmitter(sm, Vec3(2.4f, 2.4f, 2.4f), false, /*screen=*/true);
+            screenWas = sm;
+        }
         publishVrSpot();           // ...and the vr showcase's spotlight (ui/app_room.cpp)
         // (THE MENU LAMP -- a headlamp, then a torch's flame -- is gone: user 2026-10-12, "remove the torch")
     }
@@ -2717,7 +2804,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     // (a merged canyon: only in its square, eased; Antarctica: no wood's birds at all)
     const float notCanyon = (1.0f - scape_.canyonMix()) * (arcticHere_ ? 0.0f : 1.0f);
-    ambience_.update(dt, notCanyon * forestGain() * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
+    // A LEVEL HEARD AS THE WOOD (--forest-sound, fps.bat 2026-11-09: "give me the ambient sounds of the run.bat forest. on
+    // fps.bat"): there are no trees round it to measure, so it is stood in the wood outright -- the birds' bed at the
+    // hour's chorus, the wind in the trees, the woods' calls; nothing else of the place (no water, desert, snow)
+    const bool levelWood = world_.levelOn() && opt_.levelForestSound;
+    ambience_.update(dt, notCanyon * (levelWood ? 1.0f : forestGain()) * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
                              (1.0f - 0.8f * scape_.winter()) *
                              (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)) *
                              (1.0f - scape_.cave()));   // (none in a cave -- user 2026-10-26: "take the nature sounds out of the caves")
@@ -2784,6 +2875,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // in Lake Tahoe -- so the ring's own answer takes the woods away:
         // gone in the water, half at 9 m out, all back by 18 m.
         pl.woods *= 1.0f - clampf((pl.water - 0.6f) / 0.4f, 0.0f, 1.0f);
+        if (levelWood) pl = Soundscape::Place{}, pl.woods = 1.0f;   // (the level: the wood and nothing else -- see levelWood)
         scapeAt_ = pl;
         if (scapeWhy) {
             static int once = 0;
@@ -2827,17 +2919,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         const VoxelTerrain &tt = world_.terrain;
         // (the streamed ground has no stand field: the probe's woods, crowns faded by water)
-        const float woods = clip_.ok ? scapeAt_.woods
-                                     : clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
+        const float woods = levelWood ? 1.0f
+                            : clip_.ok ? scapeAt_.woods
+                                       : clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
         lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
         // (IN A CAVE THE OUTDOORS' CALLS ARE NOT HEARD -- the woods', the swamp's, the desert's, the water's birds all
         //  read nothing there; an animal in the cave with you is still heard)
         const float out = 1.0f - scape_.cave();
-        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out,
-                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon, scapeAt_.water * out,
-                         clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out);
+        const float place = levelWood ? 0.0f : 1.0f;   // (the level's wood: no swamp, desert or tropics under it)
+        lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * place,
+                         clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
+                         clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);
     }
-    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()) * notCanyon);
+    desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()) * notCanyon *
+                              (levelWood ? 0.0f : 1.0f));
     // A TREE COMING DOWN CRACKS, AND THUDS WHEN IT LANDS (user 2026-10-19) -- life on or off (World::takeFellSounds):
     // its crack from the cut, small trees their own; at the ground the crack stops and the thud plays where it lies
     {
@@ -3234,7 +3329,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // CINEMA HIDES THE TOOL HERE, AT THE DRAW, and nowhere else -- see
         // toggleCinema for why it no longer touches held_.shown.
         // (the crafting grid puts the FEATHER in the hand instead -- setCraftOpen, user 2026-10-12)
-        const bool handDrawn = hx.show && !cinema_ && view_ == 0 && !bootLoading_;   // F5's outside views show the body instead
+        const bool handDrawn = hx.show && !cinema_ && view_ == 0 && !bootLoading_ && !car_.on && !editOn_;   // F5's outside views show the body instead (and nothing in the hand at the wheel)
                                                                                        // (and the boot's 3D finish: a view, no hand)
         // ...AND THE BODY HOLDS IT THERE (user 2026-10-12: "the hand held items dont show in third person"): in its
         // right fist, as a thing in the world (heldInFist; World::setHeldInstance inWorld). The tracer is still told
@@ -4524,6 +4619,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         pos_.z -= float(dz);
         tracer_.shiftOrigin(float(dx), float(dz));
         arrows_.shiftOrigin(float(dx), float(dz));   // (the shafts too: they stood 4 km off after one)
+        if (car_.world) car_.pos.x -= float(dx), car_.pos.z -= float(dz);   // (/car's and /plane's: a plane covers km)
         ++clipRebases_;
         std::printf("clip: re-based by (%.0f, %.0f) m -- the local origin is now world (%.0f, %.0f)\n", dx, dz,
                     clip_.originX, clip_.originZ);

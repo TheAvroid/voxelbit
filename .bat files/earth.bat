@@ -1,0 +1,88 @@
+@echo off
+REM ---------------------------------------------------------------------------
+REM earth.bat -- THE DIGITAL TWIN, THE SAME GAME AS run.bat IN ANOTHER PLACE (user 2026-11-11: "setup earth.bat exactly
+REM like run.bat except its a different location. everything should load in on start" -> "could you erase whats on
+REM earth.bat... and recenter the map on the lake" + "keep the 10kmx10km").
+REM   DIABLO LAKE, NORTH CASCADES NATIONAL PARK -- 10 x 10 km round the lake (engine\tools\places.py 'diablo'): Diablo Dam,
+REM   Ross Dam, the Diablo Lake Overlook (you arrive there, looking west down the lake), Colonial Creek, Thunder Arm.
+REM   Baked like Tahoe from the public data (source\places\diablo\chain10.sh: USGS 1 m DEM + QL1 lidar 2016, NAIP,
+REM   LANDFIRE) into source\places\diablo\bake\dia10 -- read from disk at the start, no streaming, nothing made as you go.
+REM Everything else is run.bat's: the build check, the trees' reach and LODs, the deck, the online count, --granite,
+REM --build-mode, the log kept for five sessions (engine\build\logs\earth-N.log), the loading screen while it builds.
+REM The game's output goes to engine\build\earth.log. Arguments pass through to the game.
+REM ---------------------------------------------------------------------------
+setlocal
+REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
+REM  game folder itself, C:\voxelbit, resolved once; every path is built from it)
+for %%I in ("%~dp0..") do set "VBROOT=%%~fI"
+if "%VOXELBIT_HIDDEN%"=="1" goto :run
+set "VOXELBIT_HIDDEN=1"
+set "VOXELBIT_RUNARGS=%*"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%~f0' -WindowStyle Hidden"
+exit /b 0
+
+:run
+set "ENGINE=%VBROOT%\engine"
+set "EXE=%ENGINE%\build\bin\Release\v1.exe"
+set "LOG=%ENGINE%\build\earth.log"
+set "VOXELBIT_DATA=%VBROOT%\."
+set "VOXELBIT_HOME=%VBROOT%\."
+REM (20 x 20 km since 2026-11-12 -- source\places\diablo\chain20.sh, the 10 km's centre reused; dia10 is still on disk:
+REM  put dia10 back here to play the 10 km)
+set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia20.vbdem"
+REM run.bat's: every tree on the asset editor's deck, the trees' reach (5.5 Mi slots: the models to ~4.7 km, no far-forest
+REM columns) and their LOD, counted online on the website
+set "V2_DECK_ALL=1"
+set "V2_TREE_SLOTS=5767168"
+set "V2_CANOPY=0"
+set "V2_CANOPY_FAR=1.334"
+set "V2_CANOPY_LOD=-2"
+set "V2_ONLINE_FORCE=1"
+REM (no reeds in Diablo's water -- user 2026-11-12: "remove the reeds from the water")
+set "V2_NO_REEDS=1"
+set "LOGS=%ENGINE%\build\logs"
+if not exist "%LOGS%" mkdir "%LOGS%"
+if exist "%LOGS%\earth-5.log" del /q "%LOGS%\earth-5.log"
+if exist "%LOGS%\earth-4.log" move /y "%LOGS%\earth-4.log" "%LOGS%\earth-5.log" >nul
+if exist "%LOGS%\earth-3.log" move /y "%LOGS%\earth-3.log" "%LOGS%\earth-4.log" >nul
+if exist "%LOGS%\earth-2.log" move /y "%LOGS%\earth-2.log" "%LOGS%\earth-3.log" >nul
+if exist "%LOGS%\earth-1.log" move /y "%LOGS%\earth-1.log" "%LOGS%\earth-2.log" >nul
+if exist "%LOG%" copy /y "%LOG%" "%LOGS%\earth-1.log" >nul
+echo earth: %date% %time% -- Diablo Lake, %MAPDEM% > "%LOG%"
+REM (THE MAP NOT BAKED YET: source\places\diablo\chain10.log says how far its bake is -- no empty world is started)
+if not exist "%MAPDEM%" (
+  echo earth: Diablo Lake is still baking -- see source\places\diablo\chain20.log >> "%LOG%"
+  exit /b 1
+)
+if "%VOXELBIT_NOBUILD%"=="1" goto :built
+powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
+if errorlevel 1 (
+  echo earth: the build is older than the source -- building engine\build first >> "%LOG%"
+  call :presplash
+  call "%ENGINE%\build.bat" >> "%LOG%" 2>&1
+)
+:built
+if not exist "%EXE%" (
+  echo earth: no exe at %EXE% -- the build failed, see this log >> "%LOG%"
+  taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
+  exit /b 1
+)
+set "WORLD=--clip-dem %MAPDEM% --no-dome --granite --forest-spawn"
+echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
+pushd "%ENGINE%\build\bin\Release"
+REM --build-mode: [B] places the cabin, as run.bat
+"%EXE%" --loading-window --load-trace --build-mode %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
+popd
+exit /b 0
+
+REM THE LOADING SCREEN WHILE IT BUILDS: a COPY of engine\build's voxelbit-splash.exe (the build may relink the original),
+REM up at once; it goes by itself when the game's own loading screen is up over it.
+:presplash
+set "PRE=%ENGINE%\build\bin\Release\voxelbit-splash.exe"
+if not exist "%PRE%" exit /b 0
+set "PRERUN=%TEMP%\voxelbit-cache\voxelbit-splash-run.exe"
+if not exist "%TEMP%\voxelbit-cache" mkdir "%TEMP%\voxelbit-cache"
+copy /y "%PRE%" "%PRERUN%" >nul 2>&1
+echo earth: the loading screen is up while it builds >> "%LOG%"
+start "" "%PRERUN%" "%ENGINE%\assets\loading"
+exit /b 0

@@ -1,0 +1,6 @@
+fpsmaps.vox -- the two neon maps (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "FPS MAP PVP ,PVE GAME NEON" by neosearch
+    https://sketchfab.com/3d-models/fps-map-pvp-pve-game-neon-5ed434ead37d4f409de7780c72414e40
+    "FPS warface map neon pvp pve" by neosearch
+    https://sketchfab.com/3d-models/fps-warface-map-neon-pvp-pve-a2398709e28f463aab192aa2a76e8cf7
+  Changed: voxelised at 10 cm by tools/fps_maps.py (scaled x1.25 and x1.6, filled solid, floored, colours toned).

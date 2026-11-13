@@ -1576,6 +1576,37 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         var["gClipCB"]["gClip19"] = Falcor::float4(0.0f);
     }
     var["gClipCB"]["gClip13"] = Falcor::float4(cavePortalC.x, cavePortalC.y, cavePortalC.z, cavePortalShare);
+    // THE ROADS (ClipGround::loadRoads -- TraceGround's roadPaint): the segments 2 texels each in rows of 2048, the grid's
+    // (first, count) pairs, the index list in rows of 4096 -- uploaded once a change; 1 x 1 zeros without
+    {
+        if (!roadNoneF4_) {
+            const float z4[4] = {0, 0, 0, 0};
+            const uint32_t z2[2] = {0, 0};
+            roadNoneF4_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::RGBA32Float, 1, 1, z4, Falcor::ResourceBindFlags::ShaderResource);
+            roadNoneU2_ = device_->createTexture2D(1, 1, Falcor::ResourceFormat::RG32Uint, 1, 1, z2, Falcor::ResourceBindFlags::ShaderResource);
+        }
+        const bool roadsOn = on && !ground->roads.empty() && ground->roadGW > 0;
+        if (roadsOn && (!roadSegTex_ || roadVer_ != ground->roadVer)) {
+            const size_t texels = ground->roads.size() * 2, rowsS = (texels + 2047) / 2048;
+            std::vector<float> seg(rowsS * 2048 * 4, 0.0f);
+            std::memcpy(seg.data(), ground->roads.data(), ground->roads.size() * sizeof(ClipGround::RoadSeg));
+            roadSegTex_ = device_->createTexture2D(2048, uint32_t(rowsS), Falcor::ResourceFormat::RGBA32Float, 1, 1, seg.data(),
+                                                   Falcor::ResourceBindFlags::ShaderResource);
+            roadCellTex_ = device_->createTexture2D(uint32_t(ground->roadGW), uint32_t(ground->roadGH), Falcor::ResourceFormat::RG32Uint,
+                                                    1, 1, ground->roadCell.data(), Falcor::ResourceBindFlags::ShaderResource);
+            const size_t rowsI = (ground->roadIdx.size() + 4095) / 4096;
+            std::vector<uint32_t> idx(rowsI * 4096, 0u);
+            std::copy(ground->roadIdx.begin(), ground->roadIdx.end(), idx.begin());
+            roadIdxTex_ = device_->createTexture2D(4096, uint32_t(rowsI), Falcor::ResourceFormat::R32Uint, 1, 1, idx.data(),
+                                                   Falcor::ResourceBindFlags::ShaderResource);
+            roadVer_ = ground->roadVer;
+        }
+        var["gRoadSeg"].setTexture(roadsOn ? roadSegTex_ : roadNoneF4_);
+        var["gRoadCell"].setTexture(roadsOn ? roadCellTex_ : roadNoneU2_);
+        var["gRoadIdx"].setTexture(roadsOn ? roadIdxTex_ : groundNone_);
+        var["gClipCB"]["gClip29"] = roadsOn ? Falcor::float4(ground->roadX0, ground->roadZ0, ground->roadCellM, 1.0f) : Falcor::float4(0.0f);
+        var["gClipCB"]["gClip30"] = roadsOn ? Falcor::float4(float(ground->roadGW), float(ground->roadGH), 0.0f, 0.0f) : Falcor::float4(0.0f);
+    }
     // THE FAR FOREST'S HAND-OFF MAP (treeFilled -- TraceGround's gTreeFilled, gClip16): uploaded once a change
     if (on && treeFilledC.z > 0.0f && treeFilled.size() == size_t(treeFilledC.z) * size_t(treeFilledC.z)) {
         if (!treeFilledTex_ || treeFilledTexVer_ != treeFilledVer) {

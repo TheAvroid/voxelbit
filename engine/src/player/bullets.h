@@ -59,8 +59,13 @@ inline constexpr float kBulletSpeed = 120.0f;   // (the old game speed -- see kM
 // velocity"). Real muzzle speeds (853 / 940 m/s) were tried the same day and
 // taken back. Both guns fire at kBulletSpeed; the names stay so fireGun reads
 // one per gun.
-inline constexpr float kMuzzleHunt = kBulletSpeed;
-inline constexpr float kMuzzleRifle = kBulletSpeed;
+// REAL MUZZLE SPEEDS, AND NO WAIT AT THE MUZZLE (user 2026-11-09, fps.bat: "make the bullet impact hit scan" -> "and make
+// the bullet speed to match real life"): an M4-class 5.56 mm's ~910 m/s, a .308 hunting rifle's ~850, a .357 revolver's
+// ~440 -- a round crosses fps.bat's 64 m in under a tenth of a second (it lands as a hitscan would), and a long shot
+// still has its real flight and drop. kBulletSpeed (120) stays the name of the old game speed.
+inline constexpr float kMuzzleHunt = 850.0f;
+inline constexpr float kMuzzleRifle = 910.0f;
+inline constexpr float kMuzzlePistol = 440.0f;
 // how far a round is followed -- the solids gather does not reach further
 inline constexpr float kBulletRangeM = 150.0f;
 inline constexpr float kTracerGapM = 0.6f;   // the streak's spacing -- kTracerVox of them, 3 m
@@ -156,6 +161,7 @@ class Bullets {
         // barrel is 16 ms, which is a muzzle flash -- and the flash is at the
         // muzzle because that is literally where it is.
         bool born = true;
+        int from = 0;   // who fired it: 0 the player, 1 the bot (fps.bat's fight, 2026-11-09) -- see hitActor
     };
 
     // WHERE ONE STOPPED AND WHICH WAY IT WAS GOING. The direction is what the
@@ -178,7 +184,7 @@ class Bullets {
     // (user 2026-09-29: "double the size of the sphere of the chunk the hunting
     // rifle bullet takes out of the terrain").
     // Which round it is, or -1 -- see steer.
-    int launch(const Vec3 &from, const Vec3 &dir, int chip = 1, float speed = kMuzzleRifle) {
+    int launch(const Vec3 &from, const Vec3 &dir, int chip = 1, float speed = kMuzzleRifle, int shooter = 0) {
         if (!ready()) return -1;
         int slot = -1;
         float oldest = -1.0f;
@@ -200,6 +206,7 @@ class Bullets {
         b.vel = dir * (speed / l);
         b.live = true;
         b.chip = chip;
+        b.from = shooter;
         b.born = true;   // drawn at the barrel before it is allowed to travel
         return slot;
     }
@@ -248,17 +255,21 @@ class Bullets {
     // loose bodies (felled trees, their pieces, chips), which the WalkWorld
     // does not hold, and ends it WITH one (user 2026-09-29: "make sure the
     // bullet can damage everything").
-    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr, const LifeF &hitBody = nullptr) {
+    // ...AND THE FIGHTERS (fps.bat, 2026-11-09: "spawn a bot ... with an ar. let it shoot the player ... let the player
+    // shoot the bot"): (who fired it, from, to) -> true when it struck a body that is not the shooter's own (the round
+    // stops; nothing is chipped -- a hit is spent on the body, as a kill on the life is)
+    using ActorF = std::function<bool(int, const Vec3 &, const Vec3 &)>;
+
+    void update(float dt, const WalkWorld &w, const LifeF &hitLife = nullptr, const LifeF &hitBody = nullptr,
+                const ActorF &hitActor = nullptr) {
         impacts_.clear();
         if (!ready() || dt <= 0.0f) return;
         for (int i = 0; i < kBulletRounds; ++i) {
             Round &b = r_[size_t(i)];
             if (!b.live) continue;
-            // ONE FRAME AT THE MUZZLE. See Round::born.
-            if (b.born) {
-                b.born = false;
-                continue;
-            }
+            // (NO FRAME AT THE MUZZLE ANY MORE -- user 2026-11-09: "make the bullet impact hit scan": the round flies
+            //  from the frame it is fired, so the hit lands at once. Round::born is still set by launch and cleared here.)
+            b.born = false;
             b.age += dt;
             if (b.age >= kBulletLifeS || b.dist >= kBulletRangeM) {
                 b.live = false;
@@ -274,6 +285,10 @@ class Bullets {
                 b.dist += sqrtf(lengthSq(next - b.pos));
                 const float travelled = b.dist;
                 if (travelled > kBulletArmM) {
+                    if (hitActor && hitActor(b.from, b.pos, next)) {
+                        b.live = false;
+                        break;
+                    }
                     if (hitLife && hitLife(b.pos, next)) {
                         b.live = false;   // a kill digs nothing -- see update's note
                         break;

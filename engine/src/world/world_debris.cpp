@@ -155,6 +155,41 @@ int World::meatLoose() const {
     return n;
 }
 
+int World::retireMeatOlderThan(Physics &ph, double nowMs, double ageMs) {
+    // ...SINKING INTO THE GROUND, NOT BLINKING OUT (user 2026-11-09: "have the chunks sink into the ground, instead of just
+    // disspaering instantly" -- "the meat chunks I mean"): a piece past ageMs is handed to the corpse's own sink (the
+    // hurtT0 branch of updateDebris -- out of the solver, drawn down over kCorpseSinkMs, retired once under)
+    int n = 0;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        Debris &d = debris_[i];
+        if (!d.live || !d.meat || d.sinkT0 > -1e8 || nowMs - d.bornMs <= ageMs) continue;
+        d.hurtT0 = nowMs;          // (into the corpse branch)
+        d.sinkT0 = nowMs;          // ...sinking from now
+        d.sinkFrom = d.pos;
+        if (d.phys >= 0) ph.setSimulated(d.phys, false);
+        ++n;
+    }
+    return n;
+}
+
+// ROADKILL SINKS AWAY (user 2026-11-12: "the meat from the roadkill is not dissapearing"): meat with a short life of its
+// own (meatLifeOverride -- a vehicle's kill) is handed to the corpse's sink two seconds before that life is up (the
+// general expiry would blink it out); a hunt's meat (kFelledLifeMs) is left alone
+int World::sinkExpiredMeat(Physics &ph, double nowMs) {
+    int n = 0;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        Debris &d = debris_[i];
+        if (!d.live || !d.meat || d.sinkT0 > -1e8 || d.lifeMs <= 0.0 || d.lifeMs >= kFelledLifeMs) continue;
+        if (nowMs - d.bornMs <= d.lifeMs - 2000.0) continue;
+        d.hurtT0 = nowMs;          // (into the corpse branch)
+        d.sinkT0 = nowMs;          // ...sinking from now
+        d.sinkFrom = d.pos;
+        if (d.phys >= 0) ph.setSimulated(d.phys, false);
+        ++n;
+    }
+    return n;
+}
+
 void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                       const std::function<float(float, float)> &terrainAt) {
     pumpCorpse(ph, nowMs);   // a big corpse's pieces still waiting to be built -- see corpseQ_
@@ -1284,6 +1319,9 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // absorbed ... the tree absorption speed is perfect. have the meat match the trees mechanics"): it waited to
         // LAND first and then kAbsorbWaitMs -- about twice a tree piece's. Now kAbsorbWaitMs after its birth, in reach.
         if (d.meat) inReach = inReach && !std::getenv("V2_MEAT_PROBE");
+        // ...NOR IN A LEVEL (user 2026-11-10: "dont let the player pick up the meat chunks on fps.bat"): a fight's meat
+        // lies where it fell and sinks away (retireMeatOlderThan)
+        if (d.meat && level_) inReach = false;
         // ...AND SIZE MUST NOT REFUSE A PIECE OF A TREE YOU FELLED. See
         // Debris::loot, which is the whole of that exemption.
         const bool carryable = d.voxels <= kAbsorbSize || d.loot;

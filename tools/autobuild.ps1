@@ -47,7 +47,11 @@ $trees = @(
     @{ Name = 'build';      Exe = "$eng\build\bin\Release\v1.exe";      Arg = '';     Live = $false; Warm = @('--player') },       # player.bat (developer.bat runs build-live since 2026-10-11)
     @{ Name = 'build-live'; Exe = "$eng\build-live\bin\Release\v1.exe"; Arg = 'live'; Live = $true;  Warm = @('') }              # developer.bat (blink)
 )
-$world = "--clip-dem $eng\assets\dem\tahoe80.vbdem --no-dome --granite --random-spawn"   # the launchers' WORLD
+# (THE LIVE TREE RETIRED, user 2026-11-11: engine\build-live deleted -- developer.bat is gone from the launchers. A tree
+#  whose folder is missing is not rebuilt from nothing every turn; build it once by hand to bring blink back)
+$trees = @($trees | Where-Object { -not $_.Live -or (Test-Path "$eng\build-live") })
+# (tahoe80.vbdem was deleted 11-11 -- the warm-up runs on run.bat's map)
+$world = "--clip-dem $eng\assets\dem\tahoe80CC.vbdem --no-dome --granite --random-spawn"   # the launchers' WORLD
 function NewestSourceTicks {
     $t = 0L
     foreach ($i in @(Get-ChildItem "$eng\src", "$eng\shaders" -Recurse -File -ErrorAction SilentlyContinue) +

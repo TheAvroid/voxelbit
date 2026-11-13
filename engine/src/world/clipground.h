@@ -200,7 +200,29 @@ struct ClipGround {
     // ...THE WALK'S ONLY (the ground drawn as it is -- its hollow below): every height the walk, the rounds and a body
     // ask over these columns is `topVox` at most (nearColumn), where the cave's own voxels take over (ForestApp::caveSolids)
     void setWalkCut(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox);
-    void clearWalkCut() { walkCut_.reset(), walkCutOn = false; }   // (the one cave streamed out)
+    void clearWalkCut() {   // (the one cave streamed out -- its ~760k-entry map FREED ON A WORKER: 20-23 ms here, 2026-11-12)
+        if (walkCut_) std::thread([m = std::move(walkCut_)]() mutable { m.reset(); }).detach();
+        walkCut_.reset(), walkCutOn = false;
+    }
+    // ...BUILT OFF THE MAIN THREAD (2026-11-12, earth.bat's hitches: setWalkCut was 74-92 ms a cave going live -- ~680k
+    // columns hashed on this thread). buildWalkCut is setWalkCut's own merge, on any thread, from a snapshot; the caller
+    // swaps it in with setWalkCutMap only if walkCutBase() is still that snapshot (else setWalkCut, as before)
+    static std::shared_ptr<const EditMap> buildWalkCut(std::shared_ptr<const EditMap> base,
+                                                       const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox);
+    std::shared_ptr<const EditMap> walkCutBase() const { return walkCut_; }
+    // THE ROADS, optional: <name>.vbroads beside the .vbtile (tools/osm_roads.py, 2026-11-12, user: "use actual roads....
+    // darker grey concrete, with yellow doted street lines") -- drawn by the ground tracer (TraceGround's roadPaint;
+    // the tracer uploads these when roadVer moves). WORLD metres. flags: 1 the yellow middle line, 2 white edge lines
+    struct RoadSeg { float x0, z0, x1, z1, half, flags, dash0, road; };   // (flags 4 / 8: the start / end meets more of the same road; road: its id)
+    std::vector<RoadSeg> roads;
+    std::vector<uint32_t> roadCell;   // (first, count) into roadIdx a cell, roadGW x roadGH, north... rows by z
+    std::vector<uint32_t> roadIdx;
+    float roadX0 = 0.0f, roadZ0 = 0.0f, roadCellM = 32.0f;
+    int roadGW = 0, roadGH = 0;
+    uint32_t roadVer = 0;
+    bool loadRoads(const std::string &path);
+    bool onRoad(double wx, double wz, double pad = 0.0) const;   // within a road's half width (+ pad), WORLD m
+    void setWalkCutMap(std::shared_ptr<const EditMap> m) { walkCut_ = std::move(m); }
     bool walkCutOn = false;   // ...in force (ForestApp::tickCaves: only while the player is inside a cave)
     // ...AND THE HOLLOW the ground tracer leaves as air (TraceGround.slang, gCaveVoid): over WORLD columns
     // [i0, i0 + w) x [j0, j0 + d), each lo | hi << 16 voxels above the datum (0: none). One at a time (the prototype);
@@ -466,6 +488,8 @@ struct ClipGround {
     DemTiles::View viewWorld(double x0, double z0, double x1, double z1) { return tiles_.view(0, x0, z0, x1, z1); }
     // ...its tiles all here (a streamed map: asked for at once if not -- DemTiles::ready)
     bool viewReady(double x0, double z0, double x1, double z1) { return tiles_.ready(0, x0, z0, x1, z1); }
+    // the DEM's own height at a WORLD point (ASL m) -- ForestApp::publishCliffMossLights finds the cliffs with it
+    float demHeightM(double wx, double wz) const { return nearHeightM(wx, wz); }
     // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round
     // the point (any thread). The flowers and mushrooms do not grow in it.
     float peakSnowAt(const DemTiles::View &v, double wx, double wz) const;

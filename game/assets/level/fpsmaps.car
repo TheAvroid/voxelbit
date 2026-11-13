@@ -1,0 +1,2 @@
+# the drivable vehicle (player/app_car.cpp): map x z dirx dirz [vehicle] -- metres from the map corner (last moved in the map editor)
+platform 43.55 31.38 0.9378 -0.3471 bus

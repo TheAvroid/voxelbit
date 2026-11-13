@@ -1,0 +1,2 @@
+# live2 in grid VOXELS: name x0 z0 x1 z1 -- written by tools/vox_to_level.py from USGS 3DEP lidar + NAIP, live
+live2 0 0 2000 2000 1063 80

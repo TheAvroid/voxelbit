@@ -85,6 +85,7 @@
 #include <filesystem>   // the generated-model cache -- see generateModels
 #include <set>
 #include <unordered_set>   // wanted_ -- see the note over it
+#include "world/sparsegrid.h"   // a level's voxels, sparse (earth.bat 2026-11-10: "expand the map by 4x")
 #include <string>
 #include <vector>
 
@@ -606,7 +607,12 @@ constexpr int kParticleSplash = 4 * kSplashRing;
 // your own using the same positions except have the spark continue downwards onto the terrain") -- each strike's spark
 // thrown from the file's own spark voxel down onto the ground, where it lies glowing a moment. See Particles::fallingEmber.
 constexpr int kParticleEmbers = 12;
-constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
+// -- ...AND THE PLANE'S SMOKE TRAIL (user 2026-11-12: "create smoke behind the plane. the same smoke when life dies. but
+// more voxels") -- the death poof's own white smoke voxel, laid along the plane's path from its tail while the engine runs.
+// The oldest is taken when they are all up. See Particles::trail.
+constexpr int kParticleTrail = 1280;   // (512 read as a dotted line from the chase camera)
+constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers +
+                               kParticleTrail;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
 // The band lives here with the others rather than in bullets.h because THIS is
@@ -767,13 +773,23 @@ constexpr int kBarrelSlots = 32;
 // "then left click again to close"): one a placed house (kHouseSlots), swung on its hinge. After the barrels', last of
 // all. See ForestApp::tickHouseDoors.
 constexpr int kHouseDoorSlots = kHouseSlots;
+// THE DRIVABLE CAR (user 2026-11-10: "let the player right click on the car to enter it" + "make the wheels turn off
+// grid"): its body and its four wheels, each its own turn. After the doors', last of all. See ForestApp::tickCar.
+constexpr int kCarSlots = 5;
+// THE MAP EDITOR'S OBJECTS (fps.bat, user 2026-11-12: "select objects, and move them around the map and rotate them"):
+// one a placed object, in play as in the editor. After the car's, last of all. See ForestApp::tickEditor.
+constexpr int kEditSlots = 96;
+// THE CLIFFS' VINES (user 2026-11-12: "make the moss look like vines instead" + "make sure they sway in the wind" + "dont
+// render them in the distance"): swaying vine models hung on the cliffs near you, the nearest kCliffVineSlots. After the
+// editor's, last of all. See ForestApp::tickCliffVines.
+constexpr int kCliffVineSlots = 2400;   // (400 vines x 6 pieces since 11-12: 3x the reach, swaying in pieces)
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
                                 kSliderSlots + kSwitchSlots + kCraftVoxSlots + kPlayerBodySlots + kTrophySlots +
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
-                                kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots;
+                                kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots + kCarSlots + kEditSlots + kCliffVineSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -805,6 +821,9 @@ constexpr int kHouseAxeSlot0 = kTorchSlot0 + kTorchSlots;
 constexpr int kNetSlot0 = kHouseAxeSlot0 + kHouseAxeSlots;
 constexpr int kBarrelSlot0 = kNetSlot0 + kNetSlots;
 constexpr int kHouseDoorSlot0 = kBarrelSlot0 + kBarrelSlots;
+constexpr int kCarSlot0 = kHouseDoorSlot0 + kHouseDoorSlots;
+constexpr int kEditSlot0 = kCarSlot0 + kCarSlots;
+constexpr int kCliffVineSlot0 = kEditSlot0 + kEditSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -2253,7 +2272,10 @@ constexpr float kLootSleepThresh = 0.05f;
 // dropped items, reserved for the same reason every other band here is: an
 // update may not change how many instances there are, so the slots exist from
 // the first build whether or not anything has been thrown.
-constexpr int kDropInstances = 8;
+constexpr int kDropInstances = 9;
+// ...the NINTH is the bot's rifle (fps.bat's fight, 2026-11-09: "spawn a bot into the scene with an ar") -- a held
+// model standing in the world, as a dropped one is; Drops uses the first kDropSlots (8) of them
+constexpr int kBotGunDrop = 8;
 static_assert(kMaskWorld == uint8_t(MASK_WORLD), "ray masks disagree with the shader");
 // THERE IS NO LID, and the shader is written on that assumption: it takes the
 // hit point as the surface (kWaveSwellM == 0). Water meshed any higher than
@@ -3664,6 +3686,7 @@ class World {
             if (!fm.released) {
                 if (fm.tri != TriPool::kInvalid) pool_.release(fm.tri, fm.triCount);
                 fm.tri = TriPool::kInvalid;
+                looseRawPool_.release(fm.blas.buffer, epoch_, frameNo_);   // (a clone's own structure -- see below)
                 fm.blas = Blas{};
                 std::vector<uint8_t>().swap(fm.vol);
                 fm.released = true;
@@ -3681,6 +3704,14 @@ class World {
         for (size_t k = 0; k < flyerMeshRetire_.size();) {
             if (flyerMeshRetire_[k].frame > frameNo_) { ++k; continue; }
             if (flyerMeshRetire_[k].tri != TriPool::kInvalid) pool_.release(flyerMeshRetire_[k].tri, flyerMeshRetire_[k].triCount);
+            // ...AND ITS STRUCTURE'S BUFFER BACK TO THE LOOSE POOL (2026-11-08, user: "as I play the game, the game gets
+            // progressively laggier"). recordLooseBuild takes a result over kLooseSlabMaxBytes -- a whole cabin's -- from
+            // looseRawPool_, which marks the slot busy until someone releases it, and only sweepLoose (a falling BODY)
+            // ever did: every hammer blow's re-mesh of the cabin took a NEW ~17 MB buffer and the old one stayed busy for
+            // good. The user's log: VRAM 9.1 -> 13.3 GB over a 10.3 GB budget while mending, 47 -> 18 rendered fps.
+            // Fenced at this epoch, so nothing reuses it while a frame in flight still traces it; a buffer the pool
+            // never issued (a slab range) is not found and nothing happens.
+            looseRawPool_.release(flyerMeshRetire_[k].blas.buffer, epoch_, frameNo_);
             flyerMeshRetire_[k] = std::move(flyerMeshRetire_.back());
             flyerMeshRetire_.pop_back();
         }
@@ -4196,6 +4227,7 @@ class World {
         int win = -1;          // the corpse's shared window (-2: none needed) -- see spawnPiece
         double killMs = 0.0;   // its bleeding starts at the kill, not at its build (corpseFade)
         bool ownColours = false;   // the whole animal (shatterVolume's whole): loot as meat is, NOT recoloured red
+        double meatLife = 0.0;     // >0: roadkill's own life (meatLifeOverride at the kill -- the piece may be built frames later)
     };
     std::deque<CorpsePiece> corpseQ_;
     std::unordered_map<int, int> corpseWinLeft_;   // window -> its pieces still queued (the queue's hold)
@@ -4719,6 +4751,7 @@ class World {
     // acceleration structure while the level is open (see setLevel), so the
     // two can never disagree on screen about what entry 243 means.
     void uploadMaterials();
+    bool uploadMaterialsGrow(uint32_t oldTables, const std::vector<uint32_t> &reused);   // (only new / reused tables up -- false: the full path)
 
     // How many chunks the last edit asked to be re-meshed -- for --swing-log.
     int lastRemesh = 0;
@@ -6029,6 +6062,14 @@ class World {
         return slot >= 0 && slot < kDebrisInstances && debris_[size_t(slot)].live ? debris_[size_t(slot)].matBase : 0u;
     }
     int meatLoose() const;   // how many meat pieces lie loose now (the kill test counts them)
+    // ...AND THE ONES LYING LONGER THAN ageMs GO (fps.bat, 2026-11-09: "make the death chunks clean up after 5 seconds
+    // meaning they dissapear") -- retired, as [\]'s fresh start retires them; how many went
+    int retireMeatOlderThan(Physics &ph, double nowMs, double ageMs);
+    // ROADKILL GOES (user 2026-11-12: "the meat from the roadkill is not dissapearing"): >0, the meat the next shatter makes
+    // lies this long and then sinks away (sinkExpiredMeat) -- set around a vehicle's kill only; a hunt's meat is food and
+    // keeps kFelledLifeMs
+    double meatLifeOverride = 0.0;
+    int sinkExpiredMeat(Physics &ph, double nowMs);
     int spawnDebris(Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &centre,
                     const Vec3 &vel, const Vec3 &spin, double nowMs, float yawRad = 0.0f,
                     const Solid *src = nullptr, uint8_t takesAs = kDebrisStone,
@@ -8743,16 +8784,16 @@ class World {
         const int y = int((at.y - kLevelAtY) / VOXEL_M);
         const int z = int((at.z - kLevelAtZ) / VOXEL_M);
         if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return false;
-        const size_t k = size_t(x) + size_t(z) * size_t(SX) + size_t(y) * size_t(SX) * size_t(SZ);
-        return levelVol_[k] != mat::AIR || levelDisplay_.a[k] != mat::AIR;
+        return levelVol_.get(x, y, z) != mat::AIR || levelDisplay_.a.get(x, y, z) != mat::AIR;
     }
     // HOW MUCH MAP THERE IS, as one number. For --level-reset-test, which
     // has to compare the map before a carve with the map after a reset and
     // cannot do that through levelSolidAtM one point at a time.
     size_t levelSolidCount() const {
         size_t n = 0;
-        for (uint8_t m : levelVol_)
-            if (m != mat::AIR) ++n;
+        levelVol_.forEachBrick([&](int, int, int, const uint8_t *d) {
+            for (int c = 0; c < SparseGrid::kB3; ++c) n += d[c] != mat::AIR ? 1 : 0;
+        });
         return n;
     }
     float levelMinX() const { return kLevelAtX; }
@@ -8866,6 +8907,10 @@ class World {
     struct LevelMap {
         std::string name;
         int x0 = 0, z0 = 0, x1 = 0, z1 = 0;   // voxel bounds, half-open
+        // WHERE YOU ARRIVE, when the .maps names it ("name x0 z0 x1 z1 sx sz", voxels; -1: levelSpawn's ring search) --
+        // earth.bat's live-data maps (user 2026-11-10): a real town's flat roof is the commonest column top, so the
+        // search took it for the ground and stood you on the roof
+        int spawnX = -1, spawnZ = -1;
     };
     const std::vector<LevelMap> &levelMaps() const { return levelMaps_; }
     const LevelMap *findLevelMap(const std::string &name) const {
@@ -8925,6 +8970,7 @@ class World {
     // with no bulb art returns mat::AIR here and the caller leaves the light
     // off rather than lighting a material that nothing wears.
     uint8_t levelBulbMtl() const { return levelGlassMtl_; }
+    uint8_t levelScreenMtl() const { return levelScreenMtl_; }   // (mat::AIR: no screens in this level)
 
     // -- THE LEVEL'S FLOOR, FOR ANYTHING FALLING IN IT ---------------------
     //
@@ -8976,9 +9022,7 @@ class World {
         int y = int((wy - kLevelAtY) / VOXEL_M);
         if (y >= SY) y = SY - 1;
         for (; y >= 0; --y) {
-            const size_t k = size_t(x) + size_t(z) * size_t(SX) +
-                             size_t(y) * size_t(SX) * size_t(SZ);
-            if (levelVol_[k] != mat::AIR) return kLevelAtY + float(y + 1) * VOXEL_M;
+            if (levelVol_.get(x, y, z) != mat::AIR) return kLevelAtY + float(y + 1) * VOXEL_M;
         }
         return kLevelAtY;
     }
@@ -9085,7 +9129,6 @@ class World {
         levelBlockTri_.clear();
         levelBlockTris_.clear();
         levelDisplay_.a.clear();
-        levelDisplay_.a.shrink_to_fit();
         levelTris_ = 0;
         buildLevelBlas();
         rebuildTlas();
@@ -10127,7 +10170,7 @@ class World {
     std::vector<Vec3> fruitSeen_;
     // What the last level hanger sweep freed -- see lastHangVox().
     // The before picture -- see markLevelGrounded. One bit per cell.
-    std::vector<bool> levelGrounded_;
+    SparseGrid levelGrounded_;   // (sparse since 2026-11-10 -- a byte a cell where anything stands; see sparsegrid.h)
     // Which row the hinge gave at, or -1 when the flood decided. Set inside
     // fellTree and read by the split a few lines later; see kHingeFrac.
     int hingeCut_ = -1;
@@ -10307,11 +10350,14 @@ class World {
     // so this is sx/sy/sz and an empty vector. Read it for dimensions; the
     // voxels are levelVol_.
     VoxAsset levelAsset_;
-    std::vector<uint8_t> levelVol_;     // global material ids, VoxAsset layout
+    // THE FILE'S OWN PALETTE ENTRIES, SPARSE, while it loads (2026-11-10 -- levelAsset_ keeps only the dimensions; this is
+    // read once by buildLevelPalette into levelVol_ and freed)
+    SparseGrid levelSrc_;
+    SparseGrid levelVol_;     // global material ids, VoxAsset layout (sparse since 2026-11-10 -- sparsegrid.h)
     std::vector<int16_t> levelColTop_;
     // THE MAP AS IT BOOTED -- see the note where these are taken, and
     // resetLevel, which is their only reader.
-    std::vector<uint8_t> levelPristine_;
+    SparseGrid levelPristine_;   // (shares levelVol_'s bricks until a carve -- sparsegrid.h)
     std::vector<int16_t> levelColTopPristine_;
     // The maps laid out inside that one grid -- see LevelMap and loadLevelMaps.
     std::vector<LevelMap> levelMaps_;
@@ -10396,6 +10442,7 @@ class World {
     // is a copy and the palette is not touched at [O] time.
     VoxAsset levelBulbAsset_;
     uint8_t levelGlassMtl_ = mat::AIR;   // ...and the tracer's bulbMtl
+    uint8_t levelScreenMtl_ = mat::AIR;  // ...and its animated screens' material (the (1, 1, 254) marker -- buildLevelPalette)
     uint8_t levelCordMtl_ = mat::AIR;
     // The file's own palette, kept between loadLevel and buildLevelPalette --
     // see the note on why those are two functions. VoxModel::pal's own type,
@@ -10435,15 +10482,16 @@ class World {
     int levelBX_ = 0, levelBZ_ = 0;
     // The DRESSED grid -- the map plus its grass, flowers and lamps. Resident
     // while the level is open because a block rebuild has to re-read it.
-    VoxAsset levelDisplay_;
+    SparseAsset levelDisplay_;   // (sparse since 2026-11-10)
     size_t levelTris_ = 0;
     bool level_ = false;
     bool levelLoaded_ = false;
     // The level's file, read on a thread while the models load -- see build.
     struct LevelPrefetch {
         bool ok = false;
-        VoxModel mo;
-        VoxAsset asset;
+        VoxModel mo;   // (its palette only)
+        SparseGrid src;   // the file's palette entries, the world's way up, sparse (loadLevelSparse)
+        int sx = 0, sy = 0, sz = 0;
         std::string err;
     };
     std::future<LevelPrefetch> levelPrefetch_;
@@ -12532,7 +12580,7 @@ class World {
     // registered, and the bulb's two colours were minted at start-up for the
     // reason written over levelGlassMtl_.
     // -----------------------------------------------------------------------
-    void dressLevel(VoxAsset *a);
+    void dressLevel(SparseAsset *a);
 
     // The pause room's pendant, rebuilt where the room's own buildRoom put it.
     //
@@ -12572,22 +12620,21 @@ class World {
     // ...AND DRAW ONE THE LIST ALREADY HOLDS. The ceiling is found again here
     // rather than stored beside the position, so a lamp the player put under a
     // different slab still gets its fitting drawn against the right one.
-    void stampBulbWorld(VoxAsset *a, const Vec3 &w) {
+    void stampBulbWorld(SparseAsset *a, const Vec3 &w) {
         const int SX = a->sx, SY = a->sy, SZ = a->sz;
         const int bx = int((w.x - kLevelAtX) / VOXEL_M);
         const int by = int((w.y - kLevelAtY) / VOXEL_M);
         const int bz = int((w.z - kLevelAtZ) / VOXEL_M);
         if (bx < 0 || by < 0 || bz < 0 || bx >= SX || by >= SY || bz >= SZ) return;
         auto solid = [&](int y) {
-            return a->a[size_t(bx) + size_t(bz) * size_t(SX) +
-                        size_t(y) * size_t(SX) * size_t(SZ)] != mat::AIR;
+            return a->a.get(bx, y, bz) != mat::AIR;
         };
         int roof = by;
         while (roof + 1 < SY && !solid(roof + 1)) ++roof;
         stampBulb(a, bx, by, bz, roof);
     }
 
-    void stampBulb(VoxAsset *a, int bx, int by, int bz, int roof);
+    void stampBulb(SparseAsset *a, int bx, int by, int bz, int roof);
 
     // -----------------------------------------------------------------------
     // THE LEVEL'S GEOMETRY, IN BLOCKS.

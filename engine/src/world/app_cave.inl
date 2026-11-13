@@ -181,6 +181,8 @@
     void tickCaves();                                   // their slots, again whenever the local origin moves
     void caveSolids(std::vector<Solid> *out, float reachM);   // within reachM of the footprint: a building collider
     void publishCaveLights();                           // after the campfires' (app_frame.cpp)
+    void tickCliffVines();                              // the cliffs' swaying vines near you (app_cave.cpp)
+    void publishCliffMossLights();                      // ...and the cliffs' vines' golden berries (app_cave.cpp)
     // -- ITS LIFE (user 2026-10-26: "add high quality mice and bats to the insides of caves. let the bats stick to cielings
     //    and hang upside down" -- "I meant high quality mouse and bat sounds": the sounds are the bed's, tools/cave_bed.py)
     // The bats hang from the roosts (ai/batgen.h), a cluster to a roost, still but for a shiver of the wings now and then

@@ -465,6 +465,44 @@ class Particles {
         q.life = t + kEmberRestS;
     }
 
+    // -----------------------------------------------------------------------
+    // THE PLANE'S SMOKE TRAIL (user 2026-11-12: "create smoke behind the plane. the same smoke when life dies. but more
+    // voxels"): `n` of the death poof's white smoke voxels laid evenly along this frame's path from `from` to `to` (the tail
+    // last frame and now -- at 70 m/s that is a metre and more a frame, so one point a frame would be a dotted line), each a
+    // little off the line, drifting out and up slowly and spinning as the poof's do, gone after kTrailLife.. s. Its own band
+    // (kParticleTrail): a free slot, else the oldest.
+    // -----------------------------------------------------------------------
+    static constexpr float kTrailLifeLo = 2.0f, kTrailLifeHi = 3.0f;
+    // (`spread`: how wide the plume starts and opens -- 1 the plane's, ~0.3 a car's tail pipe)
+    void trail(const Vec3 &from, const Vec3 &to, int n, double nowMs, float spread = 1.0f) {
+        if (smoke_ < 0 || n <= 0) return;
+        const int base = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
+        for (int k = 0; k < n; ++k) {
+            int slot = -1;
+            double oldest = 1e300;
+            for (int i = trailNext_, c = 0; c < kParticleTrail; ++c, i = (i + 1) % kParticleTrail) {
+                const P &q = p_[size_t(base + i)];
+                if (!q.live) { slot = i; break; }
+                if (q.born < oldest) oldest = q.born, slot = i;
+            }
+            if (slot < 0) return;
+            trailNext_ = (slot + 1) % kParticleTrail;
+            const float f = (float(k) + rnd()) / float(n);
+            const Vec3 at = from + (to - from) * f;
+            const float a = rnd() * 2.0f * PI, r = (0.1f + 0.45f * std::sqrt(rnd())) * spread;   // (a puffy plume, not a thread)
+            P &q = p_[size_t(base + slot)];
+            q = P{};
+            q.live = true;
+            q.smoke = true;
+            q.p0 = Vec3(at.x + cosf(a) * r, at.y + (rnd() - 0.5f) * 0.3f, at.z + sinf(a) * r);
+            q.v = Vec3(cosf(a) * kSmokeSpread * 0.6f * spread, 0.25f + 0.25f * rnd(), sinf(a) * kSmokeSpread * 0.6f * spread);
+            q.born = nowMs - double(f) * 16.0;   // (spread over the frame, so the oldest of a frame's go first)
+            q.life = kTrailLifeLo + rnd() * (kTrailLifeHi - kTrailLifeLo);
+            q.ph = rnd() * 2.0f * PI;
+            q.spin = 2.0f + rnd() * 2.5f;
+        }
+    }
+
     // Retire whatever has run out. Kept apart from publish() so the count is
     // true whether or not anything drew this frame.
     void update(double nowMs) {
@@ -610,6 +648,7 @@ class Particles {
 
     std::vector<P> p_ = std::vector<P>(size_t(kParticleSlots));
     int spark_ = -1, red_ = -1, smoke_ = -1, tear_ = -1;
+    int trailNext_ = 0;   // (where Particles::trail looks for a slot first: a ring)
     // When publish() last ran, so the spin channel can be a delta. See there.
     double lastPub_ = 0.0;
     uint8_t sparkMtl_ = 0, redMtl_ = 0, smokeMtl_ = 0, tearMtl_ = 0;

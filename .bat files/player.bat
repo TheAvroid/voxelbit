@@ -16,6 +16,9 @@ REM switches in the settings file are left exactly as they were.
 REM The game's log goes to engine\build\player.log. Arguments pass through.
 REM ---------------------------------------------------------------------------
 setlocal
+REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
+REM  game folder itself, C:\voxelbit, resolved once; every path is built from it)
+for %%I in ("%~dp0..") do set "VBROOT=%%~fI"
 if "%VOXELBIT_HIDDEN%"=="1" goto :run
 set "VOXELBIT_HIDDEN=1"
 set "VOXELBIT_RUNARGS=%*"
@@ -25,11 +28,11 @@ start "" "%SystemRoot%\System32\conhost.exe" --headless "%ComSpec%" /c "%~f0"
 exit /b 0
 
 :run
-set "VOXELBIT_DATA=%~dp0."
-set "VOXELBIT_HOME=%~dp0."
+set "VOXELBIT_DATA=%VBROOT%\."
+set "VOXELBIT_HOME=%VBROOT%\."
 REM (THE RUGGED ISLAND since 2026-11-01, user: "do option b" -- run.bat's tahoe80OA, shipped too; was tahoe40)
-set "WORLD=--clip-dem %~dp0engine\assets\dem\tahoe80OA.vbdem --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem %VBROOT%\engine\assets\dem\tahoe80OA.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
-pushd "%~dp0engine\build\bin\Release"
-"%~dp0engine\build\bin\Release\v1.exe" --player --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%~dp0engine\build\player.log" 2>&1
+pushd "%VBROOT%\engine\build\bin\Release"
+"%VBROOT%\engine\build\bin\Release\v1.exe" --player --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%VBROOT%\engine\build\player.log" 2>&1
 popd

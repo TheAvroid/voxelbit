@@ -3,6 +3,7 @@
 // (recorder.h / recorder.cpp), and the comments there are the reasons here too.
 // ---------------------------------------------------------------------------
 #include "platform/streamer.h"
+#include <filesystem>
 
 #include "platform/screengrab.h"
 
@@ -70,8 +71,16 @@ bool writeAll(HANDLE h, const void *data, size_t n) {
 }  // namespace
 
 std::string Streamer::homeFile(const char *name) {
+    // IN config\ (user 2026-11-11: the main folder's loose .txt files -> "Move them into config\"): VOXELBIT_HOME/config/
+    // <name>, and one left in VOXELBIT_HOME itself from before is moved there the first time it is asked for
     if (const char *home = std::getenv("VOXELBIT_HOME"))
-        if (*home) return std::string(home) + "/" + name;
+        if (*home) {
+            const std::filesystem::path dir = std::filesystem::path(home) / "config", now = dir / name, was = std::filesystem::path(home) / name;
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (!std::filesystem::exists(now, ec) && std::filesystem::exists(was, ec)) std::filesystem::rename(was, now, ec);
+            return now.string();
+        }
     return name;
 }
 

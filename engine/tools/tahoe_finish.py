@@ -130,6 +130,36 @@ def trees():
     nt = L.merge_trees('trees.vbtrees', BAKE + '.vbtrees', T40 + '.vbtrees' if TAHOE else None)
     ns = L.merge_trees('shrubs.vbtrees', BAKE + '.vbshrubs', T40 + '.vbshrubs' if TAHOE else None)
     log('trees: %d trees, %d shrubs' % (nt, ns))
+    # ...AND META'S CROWNS WHERE NO LIDAR FLEW (tools/meta_canopy.py, 2026-11-12): block metres like the merge's own;
+    # meta_canopy already left out everything within 20 m of a lidar tile, so nothing is doubled
+    mt = BAKE + '.metatrees'
+    if os.path.exists(mt):
+        m = open(mt, 'rb').read()
+        k = struct.unpack('<i', m[8:12])[0]
+        b = open(BAKE + '.vbtrees', 'rb').read()
+        n0 = struct.unpack('<i', b[8:12])[0]
+        with open(BAKE + '.vbtrees', 'wb') as f:
+            f.write(b'VBTREE1\0' + struct.pack('<i', n0 + k) + b[12:12 + 16 * n0] + m[12:12 + 16 * k])
+        log('trees: + %d from Meta\'s canopy height map where no lidar flew (%d in all)' % (k, n0 + k))
+    # ...AND NONE ON A CLIFF FACE (user 2026-11-12, a North Cascades wall with firs standing on it: "remove the trees from
+    # really steep edges"): a place's max_tree_slope -- a tree or shrub whose foot's ground (the 1 m .vbdem, +-2 m) is
+    # steeper than it goes; a ledge ~4 m wide keeps its own
+    if P.get('max_tree_slope'):
+        dem = np.memmap(BAKE + '.vbdem', np.float32, 'r', 104, (L.W, L.W))
+        for ext in ('.vbtrees', '.vbshrubs'):
+            b = open(BAKE + ext, 'rb').read()
+            n = struct.unpack('<i', b[8:12])[0]
+            a = np.frombuffer(b[12:12 + 16 * n], np.float32).reshape(n, 4)
+            i = np.clip(a[:, 0].astype(np.int64), 2, L.W - 3)
+            j = np.clip(a[:, 1].astype(np.int64), 2, L.W - 3)
+            gx = (np.asarray(dem[j, i + 2]) - np.asarray(dem[j, i - 2])) / 4.0
+            gz = (np.asarray(dem[j + 2, i]) - np.asarray(dem[j - 2, i])) / 4.0
+            keep = np.hypot(gx, gz) <= float(P['max_tree_slope'])
+            k = a[keep]
+            with open(BAKE + ext, 'wb') as f:
+                f.write(b'VBTREE1\0' + struct.pack('<i', len(k)) + k.tobytes())
+            log('trees: %s -- %d of %d off faces steeper than %.2f (max_tree_slope)' % (ext, n - len(k), n, P['max_tree_slope']))
+        del dem
     if TAHOE:
         patch40()
     # PLANTED TREES OUT (user 2026-10-24, the raw Earth: Carson Valley's windbreaks stood in straight rows): every tree
@@ -446,6 +476,10 @@ def beside():
     if not TAHOE:   # (a new place: its species map; no lake survey -- its lakes' beds are the lidar's own ground)
         if not os.path.exists(BAKE + '.vbevt'):
             shutil.copyfile(PLACE + '/bake/%s.vbevt' % P['prefix'], BAKE + '.vbevt')
+        # ...and TREEMAP's tree lists (tools/treemap_species.py, 2026-11-12), when the place has them
+        tm = PLACE + '/bake/%s.vbtmap' % P['prefix']
+        if os.path.exists(tm) and not os.path.exists(BAKE + '.vbtmap'):
+            shutil.copyfile(tm, BAKE + '.vbtmap')
         # ...and THE PLACE (engine world/place.h): its snow line, desert, lake, home -- from tools/places.py
         pl = P.get('place')
         if pl:
@@ -459,6 +493,8 @@ def beside():
                     f.write('life      %s\n' % pl['life'])
                 if pl.get('city'):   # (a CITY: its built ground is not made the woods' floor -- New York, 2026-11-04)
                     f.write('city      1\n')
+                if pl.get('town'):   # (a TOWN in the woods -- Mammoth Lakes, earth.bat 2026-11-09: its built ground its own,
+                    f.write('town      1\n')   #  but the trees stay the place's own species, not New York's -- place.h town)
                 f.write('home      %g %g %g\n' % tuple(pl['home']))
         log('species map and place beside them')
         return

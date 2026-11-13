@@ -31,6 +31,12 @@ Texture2D<uint> gCaveAir8;
 Texture2D<uint> gCaveAir64;
 Texture2D<float> gCanyonMask;   // THE CANYON'S OWN SHAPE (warp 3, gClip18.w): place.h canyonMask, 1x1 zero without one
 Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
+// THE ROADS (ClipGround::loadRoads, gClip29/30 -- roadPaint): segments 2 texels each (x0 z0 x1 z1 WORLD m; half width,
+// flags 1 yellow middle 2 white edges, the dash's phase at x0 z0) in rows of 2048; a gClip29.z m grid of (first, count)
+// into the index list (rows of 4096). 1 x 1 zeros without a map's roads
+Texture2D<float4> gRoadSeg;
+Texture2D<uint2> gRoadCell;
+Texture2D<uint> gRoadIdx;
 // V2_GROUND_STATS=1 (gClip3.y): rays, steps and levels walked, by kind -- camera,
 // bounce, sun -- 3 uints each, read back once a second (Tracer::groundStats)
 RWByteAddressBuffer gGroundStats;
@@ -93,11 +99,66 @@ cbuffer gClipCB
     float4 gClip26;         // ...its x axis + its material
     float4 gClip27;         // ...its y axis
     float4 gClip28;         // THE HEADSET'S TURN on its podium (vr.bat): x cos, y sin of its yaw (1, 0: unturned); z the cove floor's material (Trace.cs.slang floorFade)
+    float4 gClip29;         // THE ROADS' GRID: xy its corner (WORLD m), z its cell (m), w 1 when the map has roads
+    float4 gClip30;         // ...x its cells across, y down
     float4 gClip18;         // ...x how far it was lowered (m: its colours stay those of its own heights), y the seam's
                             // feather (m, tools/tahoe_paste_canyon.py's), z its seam sides (1 west, 2 north, 4 east, 8 south), w its wave on
 };
 
 static const int kClipN = 2048;
+
+// A ROAD'S PAINT AT WORLD w (gRoadSeg, gClip29/30): 0 none, 1 asphalt, 2 the yellow middle line, 3 a white edge line. The
+// nearest segment within its half width decides; the dashes run 3 m on, 9 m off along it (its phase carried from the
+// way's start, so they do not restart at every bend)
+uint roadPaint(float2 w)
+{
+    if (gClip29.w < 0.5f) return 0u;
+    const int2 c = int2(floor((w - gClip29.xy) / gClip29.z));
+    if (c.x < 0 || c.y < 0 || c.x >= int(gClip30.x) || c.y >= int(gClip30.y)) return 0u;
+    const uint2 sc = gRoadCell.Load(int3(c, 0));
+    const uint n = min(sc.y, 64u);
+    // THE NEAREST SEGMENT within its half width
+    float bestD = 1e9f, bestT = 0.0f, bestAlong = 0.0f, bestHalf = 0.0f, bestRoad = -1.0f;
+    uint bestFl = 0u;
+    for (uint k = 0u; k < n; ++k)
+    {
+        const uint ii = sc.x + k;
+        const uint s = gRoadIdx.Load(int3(int(ii % 4096u), int(ii / 4096u), 0));
+        const float4 a = gRoadSeg.Load(int3(int((2u * s) % 2048u), int((2u * s) / 2048u), 0));
+        const float4 b = gRoadSeg.Load(int3(int((2u * s + 1u) % 2048u), int((2u * s + 1u) / 2048u), 0));
+        const float2 d = a.zw - a.xy;
+        const float l2 = max(dot(d, d), 1e-6f);
+        const float t = saturate(dot(w - a.xy, d) / l2);
+        const float dist = length(w - (a.xy + d * t));
+        if (dist > b.x || dist >= bestD) continue;
+        bestD = dist; bestT = t; bestAlong = b.z + t * sqrt(l2); bestHalf = b.x; bestRoad = b.w;
+        bestFl = uint(b.y + 0.5f);
+    }
+    if (bestRoad < 0.0f) return 0u;
+    // NO LINE ROUND AN END THAT GOES NOWHERE (the user's shot, 11-12: a white half circle at every way's end): flags 4 / 8
+    // say the segment's start / end meets more of the same road (tools/osm_roads.py); past an end that does not -- a dead
+    // end, a side road's mouth on the highway -- the asphalt only
+    if ((bestT <= 0.0f && (bestFl & 4u) == 0u) || (bestT >= 1.0f && (bestFl & 8u) == 0u)) return 1u;
+    if ((bestFl & 1u) != 0u && bestD < 0.11f && frac(bestAlong / 12.0f) < 0.25f) return 2u;   // (~2 voxels: 0.075 m read as nothing at 10 cm)
+    if ((bestFl & 2u) != 0u && abs(bestD - (bestHalf - 0.45f)) < 0.06f)
+    {
+        // ...AND THE EDGE LINE BROKEN WHERE ANOTHER ROAD'S ASPHALT IS (the same shot: WA 20's edge ran across a side road's
+        // mouth): any segment of another road (its id, the last float) reaching here
+        for (uint k = 0u; k < n; ++k)
+        {
+            const uint ii = sc.x + k;
+            const uint s = gRoadIdx.Load(int3(int(ii % 4096u), int(ii / 4096u), 0));
+            const float4 b = gRoadSeg.Load(int3(int((2u * s + 1u) % 2048u), int((2u * s + 1u) / 2048u), 0));
+            if (abs(b.w - bestRoad) < 0.5f) continue;
+            const float4 a = gRoadSeg.Load(int3(int((2u * s) % 2048u), int((2u * s) / 2048u), 0));
+            const float2 d = a.zw - a.xy;
+            const float t = saturate(dot(w - a.xy, d) / max(dot(d, d), 1e-6f));
+            if (length(w - (a.xy + d * t)) <= b.x + 0.3f) return 1u;
+        }
+        return 3u;
+    }
+    return 1u;
+}
 // SECONDARY RAYS' COARSENESS BY DISTANCE (traceGround's `jump`, 2026-10-10): the
 // column a bounce walks is ~t/32 wide, a sun ray's ~t/64; and a bounce stops
 // looking for the ground kBounceGroundM out (past it, it is sky)
@@ -1061,6 +1122,23 @@ float3 canyonStrata(float3 p, float along, float vj)
 
 // A ground hit, shaded the way the meshed ground was: the family through
 // groundShade (one shade per voxel), the place's material table.
+// THE CLIFFS' GLOWING MOSS CLUSTERS (user 2026-11-12: "can you add moss to the cliffs" + "with lights, like the cave"):
+// one chance a 16 m world cell (about a third), its middle somewhere in the cell, 1..3 m across -- the SAME hash as
+// clipground.cpp's hashVoxel, so ForestApp::publishCliffMossLights (world/app_cave.cpp) lights exactly these
+uint cliffHash(int x, int y, int z)
+{
+    uint hh = uint(x) * 374761393u + uint(y) * 1103515245u + uint(z) * 668265263u;
+    hh = (hh ^ (hh >> 13)) * 1274126177u;
+    return hh ^ (hh >> 16);
+}
+bool cliffMossCluster(int2 cell, out float2 ctr, out float rad)
+{
+    const uint hh = cliffHash(cell.x, cell.y, 2207);
+    ctr = (float2(cell) + 0.15f + 0.7f * float2(float((hh >> 10) & 1023u), float((hh >> 20) & 1023u)) / 1023.0f) * 16.0f;
+    rad = 1.0f + 2.0f * float(cliffHash(cell.x, cell.y, 2209) & 1023u) / 1023.0f;
+    return (hh & 1023u) < 330u;
+}
+
 Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 {
     h.hit = true;
@@ -1175,6 +1253,54 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         const float3 dark = lerp(float3(0.17f, 0.13f, 0.11f), float3(0.32f, 0.21f, 0.14f), vh);        // the varnish
         L.albedo = lerp(fresh, dark, varnish) * (0.9f + 0.2f * vh);
     }
+    // THE MOUNTAINS' ROCK, JOINTED AND WEATHERED (user 2026-11-12, a North Cascades cliff beside a climbing photo: "make
+    // the cliffs and edges look more rocky"): not one grey sheet -- on the photograph's grey, a face's own structure, read
+    // along the face (u, the horizontal across it) and down it (y), at each 10 cm voxel's middle so it stays voxels:
+    // vertical joints (dark cracks every ~1.5-2.5 m, wandering), water streaks down the face (dark, long and thin), faint
+    // bedding ledges, warm and cool patches of the stone itself, and lichen -- yellow-ochre and rust -- in clumps
+    if (fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !flowerHead && !gTexWet(hv0))
+    {
+        const float vs = gClipLevel[0].y;
+        const int3 vc = int3(floor(pv / vs));
+        const float3 q = (float3(vc) + 0.5f) * vs;
+        const float vh = frac(sin(dot(float3(vc), float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+        const float2 across = abs(n.y) < 0.5f ? normalize(float2(-n.z, n.x)) : float2(0.7071f, 0.7071f);
+        const float u = dot(q.xz, across);
+        const float y = q.y;
+        float3 c = L.albedo;
+        // the stone's own patches: cool grey to a warm tan (the photograph is display-stretched -- taken at ~0.85)
+        const float warm = wNoise2(float2(u / 7.0f, y / 9.0f));
+        c = lerp(c * 0.85f, float3(0.36f, 0.32f, 0.26f), 0.35f * warm);
+        // vertical joints: thin dark cracks, their line wandering with height
+        // (RESTORED 2026-11-12 evening -- user: "cliffs look terrible. restore them" after a broken-block try without them)
+        // ...NOT A GRID (user, same evening: "the shapes are all exactly the same. needs way more variety"): the joints'
+        // spacing wanders 1.2..4.5 m by ~25 m patches, a joint runs only in stretches (it breaks off and starts again),
+        // and the bedding's spacing (1.6..6 m) and presence the same -- was every 1.9 m and every 3.1 m, everywhere
+        const float jsp = 1.2f + 3.3f * wNoise2(float2(u / 25.0f + 3.7f, y / 30.0f));
+        const float jx = u / jsp + 0.8f * wNoise2(float2(u / 6.0f, y / 5.0f)) + 0.25f * wNoise2(float2(u / 1.3f, y / 1.1f));
+        const float jOn = smoothstep(0.35f, 0.55f, wNoise2(float2(u / 2.5f + 11.3f, y / 4.0f)));
+        float joint = frac(jx);
+        if (jOn < 0.5f) joint = 1.0f;
+        if (joint < 0.06f) c *= 0.42f + 0.25f * vh;
+        else if (joint < 0.1f) c *= 0.75f;   // (its shadowed lip)
+        // water streaks: long, thin, dark, running down the face
+        const float st = wNoise2(float2(u / 0.8f, y / 16.0f));
+        c *= lerp(1.0f, 0.55f, smoothstep(0.6f, 0.84f, st));
+        // bedding: faint ledges across the face, by stretches
+        const float bsp = 1.6f + 4.4f * wNoise2(float2(u / 35.0f, y / 28.0f + 5.1f));
+        const float bOn = wNoise2(float2(u / 6.0f + 2.9f, y / 3.0f));
+        if (bOn > 0.5f && frac(y / bsp + 0.6f * wNoise2(float2(u / 9.0f, y / 7.0f))) < 0.03f) c *= 0.72f;
+        // lichen clumps: yellow-ochre, the odd rust
+        const float li = 0.65f * wNoise2(float2(u / 2.4f, y / 2.0f)) + 0.35f * wNoise2(float2(u / 0.7f, y / 0.6f));
+        // ...DARKER GREY, NOT YELLOW (user 2026-11-12: "remove those yellow staines. make them darker grey"): the same
+        // clumps, now weathered stone a shade darker than the face -- was ochre (0.48, 0.40, 0.10) and rust (0.42, 0.22, 0.07)
+        if (li > 0.62f && joint >= 0.12f)
+        {
+            c = lerp(c, c * (0.55f + 0.1f * vh), saturate((li - 0.62f) / 0.12f) * 0.8f);
+        }
+        L.albedo = c * (0.9f + 0.2f * vh);
+        L.roughness = 0.9f;
+    }
     // THE LAKE'S BED AS TAHOE'S IS (user 2026-10-14: "add ... deep water moss beds"): a wet column's bed (sand by its
     // family) is MOSS 50..150 m down, Tahoe's deep-water moss beds, in patches -- dark greens no diver's light has bleached.
     // (The cobble beds and the algae film on them went the same day: "remove cobble and pebble beds".)
@@ -1229,6 +1355,42 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         const float3 moss = lerp(float3(0.035f, 0.075f, 0.022f), float3(0.07f, 0.12f, 0.035f), vj);
         L.albedo = lerp(L.albedo, moss * (0.85f + 0.3f * frac(vj * 7.0f)), 0.75f);
         L.roughness = 0.92f;
+        // THE CLIFFS' MOSS (bits 22..23 = 3: ClipGround::texelAt's moss standing on a cliff's stone -- user 2026-11-12: "can
+        // you add moss to the cliffs" + "with lights, like the cave" + "make sure the moss sits on top of the stone"): a
+        // touch brighter and mossier than the floor's, and within a glowing cluster (cliffMossCluster -- the same 16 m
+        // lattice ForestApp::publishCliffMossLights hangs its lights on) a speckle of luminous voxels: a NEGATIVE h.hurt,
+        // which Trace.cs.slang draws as the moss's own green glow
+        if (((hv0 >> 22) & 3u) == 3u)
+        {
+            const float k3 = frac(vj * 5.37f);
+            // (VINES now -- user 2026-11-12: "make the moss look like vines instead": leaf greens, light and deep, and the
+            //  odd woody stem voxel)
+            const float3 mg = k3 < 0.35f ? float3(0.09f, 0.19f, 0.04f)
+                            : (k3 < 0.65f ? float3(0.16f, 0.30f, 0.06f)
+                            : (k3 < 0.88f ? float3(0.22f, 0.36f, 0.08f) : float3(0.14f, 0.11f, 0.05f)));
+            L.albedo = mg * (0.85f + 0.3f * vj);
+            const float2 wp = (float3(vc) + 0.5f).xz * gClipLevel[0].y + gClip10.xy;
+            const int2 cc = int2(floor(wp / 16.0f));
+            float best = 1e9f, bestR = 1.0f;
+            for (int oz = -1; oz <= 1; ++oz)
+                for (int ox = -1; ox <= 1; ++ox)
+                {
+                    float2 ctr;
+                    float rad;
+                    if (!cliffMossCluster(cc + int2(ox, oz), ctr, rad))
+                        continue;
+                    const float d = length(wp - ctr) / rad;
+                    if (d < best)
+                        best = d, bestR = rad;
+                }
+            // (GOLDEN BERRIES -- user 2026-11-12: "make the glow look like the cave golden berries": the cave's glow-berry
+            //  colour, cavegen.h kGlowBerryRgb 255,150,40, sparser along the vines -- was a green speckle)
+            if (best < 1.0f && frac(vj * 13.71f) < 0.2f)
+            {
+                L.albedo = float3(1.0f, 0.59f, 0.16f);
+                h.hurt = -(0.55f + 0.9f * frac(vj * 3.17f)) * (1.0f - 0.6f * best);
+            }
+        }
     }
     // (the EARTH, not a blade standing on it: the oasis's sward grows on the desert's earth, user 2026-10-25 -- "the grass
     //  doesnt seem to be colored correctly": every blade there wore this dirt)
@@ -1269,6 +1431,42 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         }
         L.albedo = lerp(L.albedo, dirt, 0.8f);
         L.roughness = 0.95f;
+    }
+    // THE ROADS (user 2026-11-12: "make the roads look better. use actual roads.... darker grey concrete, with yellow doted
+    // street lines. like a road should look like"): OpenStreetMap's roads (tools/osm_roads.py -> <map>.vbroads,
+    // ClipGround::loadRoads) as asphalt, a yellow dashed middle line (3 m on, 9 m off) and white edge lines -- painted
+    // by each 10 cm voxel's own middle, so the lines are voxels too. Not on the water, a flower or a blade; a hole dug in
+    // the road is earth again (below)
+    // ...AS FAR AS THE GROUND GOES (user 2026-11-12: "give the roads the same render distance as the trees. they render way
+    // too short" -- level 0 alone is ~100 m round the eye): the asphalt on every clip level, read at the hit point past
+    // level 0 (a coarser level's column is wider than a line); the lines to level 3 (~800 m), where a 20 cm line is still
+    // more than a pixel -- past it they would only shimmer
+    // (THE CAMERA'S RAYS ONLY -- the earth.bat GPU A/B, 2026-11-12: roads on every level cost ~0.3 ms of the trace; a
+    //  bounce or sun ray off the road takes the dirt's colour under it, which no one can see in the light it brings back)
+    if (gWalkCamRay && !gTexWet(hv0) && !flowerHead && !h.blade)
+    {
+        const float vs = gClipLevel[0].y;
+        const int3 vc = int3(floor(pv / vs));
+        const float2 wxz = (lvl == 0 ? (float2(vc.xz) + 0.5f) * vs : h.p.xz) + gClip10.xy;   // (WORLD metres)
+        const uint rp0 = roadPaint(wxz);
+        const uint rp = (lvl > 3 && rp0 >= 2u) ? 1u : rp0;
+        if (rp != 0u)
+        {
+            const float vj = frac(sin(dot(float3(vc), float3(17.31f, 61.97f, 29.53f))) * 43758.5453f);
+            const float2 m = wxz / 2.5f;
+            const float2 mi = floor(m);
+            const float2 mf = m - mi;
+            const float2 ms = mf * mf * (3.0f - 2.0f * mf);
+            float4 mq = float4(dot(mi, float2(127.1f, 311.7f)), dot(mi + float2(1, 0), float2(127.1f, 311.7f)),
+                               dot(mi + float2(0, 1), float2(127.1f, 311.7f)), dot(mi + float2(1, 1), float2(127.1f, 311.7f)));
+            mq = frac(sin(mq) * 24634.6345f);
+            const float wear = lerp(lerp(mq.x, mq.y, ms.x), lerp(mq.z, mq.w, ms.x), ms.y);   // (patches, ~2.5 m)
+            const bool top = n.y > 0.5f;
+            if (rp == 2u && top) L.albedo = float3(0.62f, 0.42f, 0.035f) * (0.9f + 0.15f * vj);        // the yellow line
+            else if (rp == 3u && top) L.albedo = float3(0.62f, 0.62f, 0.60f) * (0.9f + 0.12f * vj);    // the white edge
+            else L.albedo = float3(0.060f, 0.060f, 0.064f) * (0.82f + 0.3f * wear) * (0.92f + 0.16f * vj);   // the asphalt
+            L.roughness = (rp == 1u || !top) ? 0.88f : 0.6f;
+        }
     }
     // THE EARTH UNDER THE GROUND, WHERE IT WAS DUG (user 2026-10-18: "when digging into the ground with a shovel, the
     // dirt turns much lighter"): every column wore its SURFACE all the way down -- a meadow's pale grass ramp, the

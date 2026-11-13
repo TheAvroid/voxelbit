@@ -161,6 +161,8 @@
         std::string dir, name, label;   // its folder, its scan's name (PSYLA1), what it is (Scots pine)
         float hM = 0.0f;
         long cells = 0;
+        float cell = 0.01f;   // a cell, metres: 1 cm the scans; 0.1 building.bat's buildings (tree.txt's `cell`, 2026-11-09)
+        float span = 0.0f;    // its widest footprint, metres (tree.txt's `span`; building.bat frames the camera by it)
         std::vector<Block> blocks;
     };
     std::vector<Deck1cmTree> deck1cm_;
@@ -174,6 +176,7 @@
     bool deck1cm() const { return !opt_.deck1cm.empty(); }
     void loadDeck1cmList();   // <dir>'s trees (once), pines first
     void publishDeck1cm();    // the current tree's blocks in (loading them if it changed), every staged frame
+    void frameDeck1cm();      // building.bat: the eye stood back to see the whole building, front-left, three quarters
     // -- THE VR HEADSET (vr.bat, --deck-vr; user 2026-11-05: "design a headset and put it inside the voxelbit lighting
     //    engine? this isnt made of voxels though ... opens up the asset editor but in cinema mode and centered on the
     //    headset. make it levitate off the ground"): ui/vrheadset.h's smooth mesh, cloned off a six-voxel colour model
@@ -293,6 +296,7 @@
     // enters the wheel, and leaveLevel is the only place it goes back out.
     // -----------------------------------------------------------------------
     void standInLevel();
+    void levelBareHand();   // (--level-no-guns: the empty hand instead of the guns -- earth.bat)
 
     // -----------------------------------------------------------------------
     // THE DOOR, OPENED AT A NAMED MAP -- /locate <map name>.
@@ -311,6 +315,7 @@
     // /locate canyon from inside nuketown must NOT re-save woodPos_, or the
     // way home becomes the middle of the map you just left.
     bool enterLevelAt(const World::LevelMap &m);
+    void stepLevelMap(int d);   // [,] / [.] in a level of several maps: the one before / after the map you stand in
 
     void leaveLevel();
 

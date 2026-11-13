@@ -7,18 +7,21 @@ REM given) and no dome -- the sky, sun, clouds, atmosphere and lighting only. Yo
 REM to stand on. The game's output goes to engine\build\empty.log. Arguments pass through to the game.
 REM ---------------------------------------------------------------------------
 setlocal
+REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
+REM  game folder itself, C:\voxelbit, resolved once; every path is built from it)
+for %%I in ("%~dp0..") do set "VBROOT=%%~fI"
 if "%VOXELBIT_HIDDEN%"=="1" goto :run
 set "VOXELBIT_HIDDEN=1"
 set "VOXELBIT_RUNARGS=%*"
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath $env:ComSpec -ArgumentList '/c','%~f0' -WindowStyle Hidden"
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -FilePath '%~f0' -WindowStyle Hidden"
 exit /b 0
 
 :run
-set "ENGINE=%~dp0engine"
+set "ENGINE=%VBROOT%\engine"
 set "EXE=%ENGINE%\build\bin\Release\v1.exe"
 set "LOG=%ENGINE%\build\empty.log"
-set "VOXELBIT_DATA=%~dp0."
-set "VOXELBIT_HOME=%~dp0."
+set "VOXELBIT_DATA=%VBROOT%\."
+set "VOXELBIT_HOME=%VBROOT%\."
 echo empty: %date% %time% -- no terrain, no blink > "%LOG%"
 if "%VOXELBIT_NOBUILD%"=="1" goto :built
 powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"

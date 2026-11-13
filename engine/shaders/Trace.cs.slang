@@ -590,6 +590,70 @@ static const int kPanelCw = 400, kPanelCh = 128;
 // THE EAR RINGS' RUNNING LIGHT (the page's, user 2026-11-06: "make sure it circles like it used to"): one light round and
 // round each ring, a comet's tail behind it -- how far round the hit is (its angle in the ring's own plane), against a
 // head that runs round in 1.8 s; 1 for anything that is not a ring. The page's: 0.18 + 10 exp(-9 behind)
+// -- A LEVEL'S SCREENS, ANIMATED (earth.bat's Times Square, 2026-11-10: "can you animate the bill boards") -------------
+// The emitter row w 3000 + mtl: every billboard face wears that one material (tools/city_gen.py's (1, 1, 254) marker) and
+// the picture is drawn HERE, per hit, from where on the wall it is and the wall clock (gParams.waterTime): the wall's own
+// plane (a level's walls face +-x or +-z), cut into panel cells 9 x 7 m, each with its own seed -- a new "slide" every 5
+// s, one of five kinds: bands scrolling, a pulsing disc, rows of blocky type running sideways, a colour wipe, a sparkling
+// grid. Generic pictures, no ads. Returned in HDR, times the row's gain.
+float scrHash(float2 q)
+{
+    q = frac(q * float2(123.34f, 456.21f));
+    q += dot(q, q + 45.32f);
+    return frac(q.x * q.y);
+}
+float3 scrHue(float h)
+{
+    const float3 k = saturate(abs(frac(h + float3(0.0f, 2.0f / 3.0f, 1.0f / 3.0f)) * 6.0f - 3.0f) - 1.0f);
+    return k;
+}
+float3 screenGlow(float3 p, float3 n, float t)
+{
+    const bool facesX = abs(n.x) > abs(n.z);
+    const float2 uv = facesX ? float2(p.z, p.y) : float2(p.x, p.y);
+    const float2 cellSize = float2(9.0f, 7.0f);
+    const float2 cell = floor(uv / cellSize);
+    const float side = floor((facesX ? p.x : p.z) * 0.5f);
+    const float seed = scrHash(cell + float2(side * 0.37f, facesX ? 17.3f : 3.1f));
+    const float slide = floor(t / 5.0f + seed * 7.0f);
+    const float k = scrHash(float2(seed * 91.7f, slide));
+    const float2 q = frac(uv / cellSize);
+    const float3 c1 = scrHue(frac(seed + slide * 0.27f));
+    const float3 c2 = scrHue(frac(seed + slide * 0.27f + 0.42f));
+    float3 col;
+    if (k < 0.2f)
+    {   // bands, scrolling up
+        const float v = frac(q.y * 3.0f - t * 0.6f);
+        col = lerp(c1, c2, smoothstep(0.35f, 0.65f, v));
+    }
+    else if (k < 0.4f)
+    {   // a disc, breathing
+        const float d = length((q - 0.5f) * float2(1.3f, 1.0f));
+        const float r = 0.26f + 0.07f * sin(t * 3.1f + seed * 6.0f);
+        col = d < r ? c2 * 1.3f : c1 * (0.45f + 0.15f * sin(t * 1.7f));
+    }
+    else if (k < 0.6f)
+    {   // rows of blocky type, running sideways (odd rows the other way)
+        const float rows = 6.0f;
+        const float row = floor(q.y * rows);
+        const float x = q.x * 26.0f + t * 5.0f * (fmod(row, 2.0f) < 1.0f ? 1.0f : -1.0f);
+        const float fy = frac(q.y * rows);
+        const bool glyph = scrHash(float2(floor(x), row + slide * 13.0f)) > 0.42f && frac(x) < 0.78f && fy > 0.22f && fy < 0.78f;
+        col = glyph ? float3(1.0f, 1.0f, 1.0f) : c1 * 0.3f;
+    }
+    else if (k < 0.8f)
+    {   // a colour wipe across
+        col = q.x < frac(t * 0.35f + seed) ? c1 : c2;
+    }
+    else
+    {   // a sparkling grid
+        const float2 g = floor(q * float2(18.0f, 14.0f));
+        const float b = scrHash(g + floor(t * 8.0f) * 0.731f);
+        col = lerp(c1, c2, q.y) * (0.25f + 0.75f * b * b);
+    }
+    return col;
+}
+
 float ringChase(float3 p, uint mtl)
 {
     if (!(gClip20.w > 0.0f))
@@ -1748,6 +1812,15 @@ void main(uint3 tid: SV_DispatchThreadID)
             L += beta * he;
             Lemit += beta * he;
         }
+        // THE CLIFFS' GLOWING MOSS (user 2026-11-12: "add moss to the cliffs ... with lights, like the cave"): a NEGATIVE
+        // hurt is the ground's glow (TraceGround.slang's cliff moss) -- its own colour, seen; the lights by it are bulbs
+        // (ForestApp::publishCliffMossLights)
+        if (h.hurt < 0.0f && emissiveHere)
+        {
+            const float3 me = float3(1.0f, 0.59f, 0.16f) * (4.0f * -h.hurt);   // (the cave's golden glow berries -- was green)
+            L += beta * me;
+            Lemit += beta * me;
+        }
         // THE OLD 40 km EDGE, A GLOWING BLUE LINE ON THE GROUND (user 2026-10-24: "put the blue lines in the actual world
         // and on the map" -> "just do the glowing ground line"): the minimap's blue square, where it is in the world --
         // light added over the surface, a soft core and a wider glow, the minimap's own blue
@@ -1811,8 +1884,23 @@ void main(uint3 tid: SV_DispatchThreadID)
             //  a diffuse bounce that meets it is its only way to light anything; the vr showcase's ear rings, user
             //  2026-11-06: "they should be using the same ray traced light as everything else". The sparks keep the
             //  rule above: their bulbs light by sampling, and counting both would double them.)
-            const bool everyBounce = gParams.emitters[em].w >= 1000.0f;
-            if (h.noEmit || h.mtl != (uint)(gParams.emitters[em].w - (everyBounce ? 1000.0f : 0.0f) + 0.5f)) continue;
+            // (w 3000 + the material: a level's ANIMATED SCREEN -- screenGlow; it lights by every bounce too, so the street
+            //  under a billboard takes its colours)
+            const bool screen = gParams.emitters[em].w >= 3000.0f;
+            const bool everyBounce = !screen && gParams.emitters[em].w >= 1000.0f;
+            const float wBase = screen ? 3000.0f : (everyBounce ? 1000.0f : 0.0f);
+            if (h.mtl != (uint)(gParams.emitters[em].w - wBase + 0.5f)) continue;
+            // (a screen is the LEVEL's own geometry -- scenery, which noEmit keeps dark for every other emitter; it glows
+            //  as the level's lamps do, by its material alone, never off a model's private colours)
+            if (screen ? h.privateColour : h.noEmit) continue;
+            if (screen)
+            {
+                const float3 sg = screenGlow(h.p, h.ng, gParams.waterTime) * gParams.emitters[em].xyz;
+                L += beta * sg;
+                Lemit += beta * sg;
+                emitHit = true;
+                break;
+            }
             const float chase = ringChase(h.p, h.mtl);
             if (everyBounce && !(chase > 0.0f)) continue;   // (the ring's byte off the ring: an animal's own colour, unlit)
             if (emissiveHere || everyBounce)

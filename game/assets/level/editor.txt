@@ -1,0 +1,12 @@
+# THE MAP EDITOR'S CATALOG (fps.bat: [Tab], then [1]..[9] make one of these) -- "name file" a line, in key order;
+# the file relative to the game folder (C:\voxelbit). Read by ForestApp::loadEditor (player/app_mapedit.cpp) when a
+# level first starts; a name here is what <level>.props stores, so renaming one loses the placed ones of it.
+barrel        game/assets/decoration/barrel_1.vox
+keg           game/assets/decoration/barrel_2.vox
+chest         library/props/chest_treasure_01.vox
+log           game/assets/decoration/log.vox
+boulder       library/rocks/037_boulder_140cm.vox
+big-boulder   library/rocks/061_boulder_260cm.vox
+huge-boulder  library/rocks/085_boulder_460cm.vox
+pine          game/assets/decoration/pine_skinny.vox
+cabin         game/assets/build/cozy_cabin.vox

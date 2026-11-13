@@ -381,6 +381,7 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
     }
 
     drawParrotNote(pGui, cw, ch);
+    drawEditorHud(pGui, cw, ch);   // (the map editor -- fps.bat [Tab], player/app_mapedit.cpp)
     // -- "you got skunked" UNDER THE CROSSHAIR, in the gas's own green,
     //    for two and a half seconds after you walk into a skunk's cloud --
     // ...REMOVED (user 2026-10-18: "remove the you got skunked text"): the gas still hurts, the words are gone
@@ -795,6 +796,14 @@ void ForestApp::makeCrosshair() {
                                        Falcor::BlendState::BlendFunc::Zero,
                                        Falcor::BlendState::BlendFunc::One);
     crosshair_->getState()->setBlendState(Falcor::BlendState::create(bd));
+    // THE HITMARKER'S PASS (user 2026-11-09: "make a hitmarker indicator around the crosshair like in call of duty"):
+    // an ordinary alpha blend -- it is white or red, and it fades
+    hitMarker_ = Falcor::FullScreenPass::create(getDevice(), "v1/shaders/Hitmarker.ps.slang");
+    Falcor::BlendState::Desc hb;
+    hb.setRtBlend(0, true).setRtParams(0, Falcor::BlendState::BlendOp::Add, Falcor::BlendState::BlendOp::Add,
+                                       Falcor::BlendState::BlendFunc::SrcAlpha, Falcor::BlendState::BlendFunc::OneMinusSrcAlpha,
+                                       Falcor::BlendState::BlendFunc::Zero, Falcor::BlendState::BlendFunc::One);
+    hitMarker_->getState()->setBlendState(Falcor::BlendState::create(hb));
 }
 
 void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
@@ -844,6 +853,24 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     st->setViewport(0, Falcor::GraphicsState::Viewport(x0, y0, x1 - x0, y1 - y0, 0.0f, 1.0f),
                     true);
     crosshair_->execute(ctx, target, /*autoSetVpSc=*/false);
+    // ...AND THE HITMARKER ROUND IT, a quarter second and fading (hitMarkMs_ -- the bot's and the life's hits): ticks 9..20 px
+    // out along the diagonals at 1080p, 3 px thick; red when the hit killed
+    const double hitAge = simMs_ - hitMarkMs_;
+    if (hitMarker_ && hitMarkMs_ >= 0.0 && hitAge >= 0.0 && hitAge < kHitMarkMs) {
+        auto hv = hitMarker_->getRootVar();
+        hv["gHitCB"]["gSize"] = float2(w, h);
+        hv["gHitCB"]["gAlpha"] = float(1.0 - hitAge / kHitMarkMs);
+        hv["gHitCB"]["gRed"] = hitMarkKill_ ? 1.0f : 0.0f;
+        hv["gHitCB"]["gIn"] = 9.0f * scale;
+        hv["gHitCB"]["gOut"] = 20.0f * scale;
+        hv["gHitCB"]["gHalf"] = 1.5f * scale;
+        const float reach = 20.0f * scale + 3.0f;   // (the box the ticks can reach -- as the cross's own)
+        auto hs = hitMarker_->getState();
+        hs->setFbo(target, false);
+        hs->setViewport(0, Falcor::GraphicsState::Viewport(maxf(0.0f, floorf(cx - reach)), maxf(0.0f, floorf(cy - reach)),
+                                                           2.0f * reach, 2.0f * reach, 0.0f, 1.0f), true);
+        hitMarker_->execute(ctx, target, /*autoSetVpSc=*/false);
+    }
 }
 
 // ---------------------------------------------------------------------------

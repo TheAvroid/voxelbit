@@ -1,0 +1,2 @@
+# the map editor's objects (fps.bat: [Tab]) -- kind map x z yawdeg, metres from that map's corner. Written by the game on every change (player/app_mapedit.cpp)
+barrel platform 45.11 24.16 160.0
