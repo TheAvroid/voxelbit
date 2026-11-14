@@ -37,6 +37,8 @@
         Vec3 trailAt{0.0f, 0.0f, 0.0f};   // the plane's tail last frame -- the smoke trail is laid from here (tickPlane)
         bool trailHave = false;
         float trailAcc = 0.0f;        // smoke voxels owed (a fraction carried frame to frame)
+        Vec3 tipAt[2];                // the wing tips last frame (left, right) -- their one-voxel smoke (tickPlane)
+        bool tipHave = false;
     } car_;
     // WHAT IS DRIVEN -- the lambo's numbers by default; a level's .car naming a vehicle ("map x z dirx dirz bus") reads
     // game/assets/vehicles/<name>.vehicle over them (tools/voxelize_bus.py writes bus.vehicle). Lengths as the file has
@@ -73,7 +75,8 @@
     int carBodySx_ = 0, carBodySy_ = 0, carBodySz_ = 0, carWheelSx_ = 0, carWheelSy_ = 0, carWheelSz_ = 0;
     void loadCar();                 // the two models and the level's .car (the first tickCar in a level)
     int loadVehicleModel(const std::string &file, const char *what, int *sx, int *sy, int *sz, bool keep);
-    bool loadVehicleModels();       // carSpec_'s body + wheels, once a vehicle (vehicleModels_ keeps them)
+    bool loadVehicleModels();
+    void planeCrash(const Vec3 &vel, const Vec3 &at);   // the wreck: the body in tree-sized pieces, you dead (app_car.cpp)       // carSpec_'s body + wheels, once a vehicle (vehicleModels_ keeps them)
     struct VehicleModels { int body = -1, bsx = 0, bsy = 0, bsz = 0, wheel = -1, wsx = 0, wsy = 0, wsz = 0, rear = -1, rsx = 0, rsy = 0, rsz = 0,
                            prop = -1, psx = 0, psy = 0, psz = 0; };
     int carPropModel_ = -1, carPropSx_ = 0, carPropSy_ = 0, carPropSz_ = 0;

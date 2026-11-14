@@ -51,6 +51,7 @@ struct TreeStream {
     // ~170 crowns a hectare -- 2400 m of it is ~3 M trees, six times the band. The
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
     float radius_ = kRadiusM;
+    uint32_t farReserve_ = 0;   // ...or, thinned, what the far structure is sized for once (update -> World::setFarTreeReserve)
     uint32_t allCrowns_ = 0;   // every crown of the map, when they all fit the band (World::setFarTreeReserve)
     // THE FAR TREES THINNED (thin_far, 2026-11-13): past thinR_ a tree region draws every step-th record, step = 2^b with
     // b = round(kThinP * log2(d / thinR_)), d its middle's distance; 0 = off (every region whole, or the disc)
@@ -78,7 +79,8 @@ struct TreeStream {
     }
     inline static const int kSlots = slotsFromEnv();
     static constexpr int kFillsPerUpdate = 6;      // regions filled a frame, nearest first (a 256 m step brings ~60)
-    uint32_t regionTick_ = 0, lastPublish_ = 0;    // see update: the regions' slots go up every kRegionEvery-th frame
+    uint32_t regionTick_ = 0, lastPublish_ = 0;
+    double fillAvgMs_[8] = {1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};   // a region's fill, ms, by layer (the frame's slice -- update)    // see update: the regions' slots go up every kRegionEvery-th frame
     std::vector<std::pair<int, int>> pendDirty_;   // ...written since, not yet handed to the World
     bool pendAll_ = false;
 
@@ -1002,6 +1004,8 @@ struct TreeStream {
     std::vector<char> slotPeakSnow_;   // a tree slot's pine stands in the peaks' snow (fill)
     std::vector<char> slotDesert_;
     bool city_ = false;      // a CITY place (place.h city -- New York): its own street and park trees and shrubs
+    bool east_ = false;      // THE GREAT SMOKY MOUNTAINS (place name smokies, 2026-11-13): pinegen's Smokies kinds + the Rockies'
+                             // spruce and fir for the peaks' red spruce and Fraser fir; no Sierra kinds
     bool coast_ = false;     // the map has Big Sur's coast types (LANDFIRE 7015 redwood, 7113 / 7014 live oak, 7128 coastal
                              // scrub) -- the coast redwood, coast live oak, bay laurel and coyote brush (loadSpecies)
     bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels
@@ -1210,6 +1214,9 @@ private:
     uint32_t farBuildsSeen_ = 0;
     bool limboOn_ = false;
     void giveBack(Layer &L, int start, int len);   // a block back in the allocator, merged with its neighbours
+    // ...MANY AT ONCE, in one sorted merge (2026-11-13: a load's limbo_ held thousands of blocks, and each went back with a
+    // vector insert into the free list -- O(n^2), the suspect in a ~70 ms "tree fill" frame)
+    void giveBackMany(Layer &L, std::vector<std::pair<int, int>> &blocks);
     // (trunkOut: the trunks' grid cells handed back, not put in trunkGrid_ -- update's parallel fills merge them in order)
     void fill(ClipGround &ground, int layer, int64_t k, const Active &a, std::vector<std::pair<int64_t, int>> *trunkOut = nullptr);
     bool fillsAlone(int layer, int64_t k) const;   // no worked or saved tree in it: its fill touches only its own slots

@@ -619,6 +619,7 @@ const Flag kFlags[] = {
     {{"--shot-dt"}, V2_FLAG { argFloat(argc, argv, i, &o->shotDt); return Took; }},
     {{"--stats"}, V2_FLAG { o->stats = true; return Took; }},
     {{"--clip-dem"}, V2_FLAG { if (i + 1 < argc) o->clipDem = argv[++i]; return Took; }},
+    {{"--places"}, V2_FLAG { if (i + 1 < argc) o->places = argv[++i]; return Took; }},
     {{"--map-url"}, V2_FLAG { if (i + 1 < argc) o->mapUrl = argv[++i]; return Took; }},   // (world/mapstream.h: the map streamed)
     {{"--no-clip"}, V2_FLAG { o->clipOn = false; return Took; }},
     {{"--no-dome"}, V2_FLAG { o->domeRadius = 0.0f; return Took; }},
@@ -726,6 +727,7 @@ const Flag kFlags[] = {
     {{"--level-no-guns"}, V2_FLAG { o->levelNoGuns = true; return Took; }},
     {{"--bot-fight"}, V2_FLAG { o->botFight = true; return Took; }},
     {{"--zombie"}, V2_FLAG { o->zombie = true; return Took; }},
+    {{"--tdm"}, V2_FLAG { o->tdm = true; return Took; }},
     {{"--forest-sound"}, V2_FLAG { o->levelForestSound = true; return Took; }},
     // --level-map <name>: arrive in one named map of the arcade -- what
     // `/locate <name>` does from the console, for a headless shot of it.

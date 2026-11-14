@@ -174,6 +174,13 @@ inline void enableDred(bool wanted) {
         return;
     s->SetAutoBreadcrumbsEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
     s->SetPageFaultEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+    // ...AND THE MARKS' TEXT (platform/gpumark.h, 2026-11-14): without DRED 1.2's context switch the SetMarker ops were
+    // counted in the record ("SetMarker 5 done, 1 to do") but their strings were not kept, so HUNG IN never printed
+    ID3D12DeviceRemovedExtendedDataSettings1 *s1 = nullptr;
+    if (SUCCEEDED(s->QueryInterface(IID_PPV_ARGS(&s1))) && s1) {
+        s1->SetBreadcrumbContextEnablement(D3D12_DRED_ENABLEMENT_FORCED_ON);
+        s1->Release();
+    }
     s->Release();
     detail::dredOn() = true;
     std::printf("  dred     on -- breadcrumbs and page faults will be reported\n");
@@ -272,9 +279,9 @@ inline void reportDeviceRemoved(const char *logPath) {
             // the reason the two are printed together.
             D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 bc{};
             if (SUCCEEDED(dred->GetAutoBreadcrumbsOutput1(&bc))) {
-                int lists = 0;
-                for (const D3D12_AUTO_BREADCRUMB_NODE1 *n = bc.pHeadAutoBreadcrumbNode;
-                     n && lists < 8; n = n->pNext, ++lists) {
+                // EVERY UNFINISHED LIST FIRST, then a few finished ones (user 2026-11-13, the earth.bat hang: the first 8 lists
+                // were all frame generation's -- the game's own list that hung was past the cut, unseen)
+                auto describe = [&](const D3D12_AUTO_BREADCRUMB_NODE1 *n) {
                     const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
                     std::snprintf(line, sizeof(line),
                                   "  list      %s / %s -- %u of %u operations completed\n",
@@ -286,6 +293,25 @@ inline void reportDeviceRemoved(const char *logPath) {
                         std::snprintf(line, sizeof(line), "    FAULTED ON  %s\n",
                                       detail::opName(n->pCommandHistory[done]));
                         out += line;
+                        // ...AND THE NAME BEFORE IT (platform/gpumark.h: each structure build is marked) -- the marks
+                        // up to the faulted op, the last one being whose op it is
+                        if (n->BreadcrumbContextsCount && n->pBreadcrumbContexts) {
+                            const wchar_t *lastMark = nullptr;
+                            UINT lastAt = 0;
+                            for (UINT c = 0; c < n->BreadcrumbContextsCount; ++c) {
+                                const D3D12_DRED_BREADCRUMB_CONTEXT &bx = n->pBreadcrumbContexts[c];
+                                if (!bx.pContextString) continue;
+                                std::snprintf(line, sizeof(line), "    mark @%-6u %s\n", bx.BreadcrumbIndex,
+                                              detail::narrow(bx.pContextString).c_str());
+                                out += line;
+                                if (bx.BreadcrumbIndex <= done && bx.BreadcrumbIndex >= lastAt) lastAt = bx.BreadcrumbIndex, lastMark = bx.pContextString;
+                            }
+                            if (lastMark) {
+                                std::snprintf(line, sizeof(line), "    HUNG IN     %s (its mark @%u, the faulted op @%u)\n",
+                                              detail::narrow(lastMark).c_str(), lastAt, done);
+                                out += line;
+                            }
+                        }
                         {   // (...and what the list is made of: how many of each operation, done and still to do)
                             std::map<std::string, std::pair<int, int>> kinds;
                             for (UINT i = 0; i < n->BreadcrumbCount; ++i) {
@@ -303,7 +329,28 @@ inline void reportDeviceRemoved(const char *logPath) {
                                           detail::opName(n->pCommandHistory[i]));
                             out += line;
                         }
+                        for (UINT i = done + 1; i < n->BreadcrumbCount && i < done + 6; ++i) {
+                            std::snprintf(line, sizeof(line), "    after it    %s\n",
+                                          detail::opName(n->pCommandHistory[i]));
+                            out += line;
+                        }
                     }
+                };
+                int total = 0, unfinished = 0, shown = 0;
+                for (const D3D12_AUTO_BREADCRUMB_NODE1 *n = bc.pHeadAutoBreadcrumbNode; n && total < 4096; n = n->pNext) {
+                    ++total;
+                    const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+                    if (done >= n->BreadcrumbCount) continue;
+                    ++unfinished;
+                    if (shown < 48) describe(n), ++shown;
+                }
+                std::snprintf(line, sizeof(line), "  lists     %d in the record, %d unfinished (all shown above, up to 48)\n", total, unfinished);
+                out += line;
+                int fin = 0;
+                for (const D3D12_AUTO_BREADCRUMB_NODE1 *n = bc.pHeadAutoBreadcrumbNode; n && fin < 6; n = n->pNext) {
+                    const UINT done = n->pLastBreadcrumbValue ? *n->pLastBreadcrumbValue : 0;
+                    if (done < n->BreadcrumbCount) continue;
+                    describe(n), ++fin;
                 }
             }
 

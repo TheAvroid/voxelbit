@@ -1114,14 +1114,29 @@ void World::markLevelGrounded() {
     };
     static const int kN[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                  {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+    // EACH COLUMN'S LOWEST SOLID IS ITS FOUNDATION (user 2026-11-14: the compound set into a 300 m patch of Diablo -- the
+    // mountain is a shell a few voxels deep, 42 m of relief over the grid's floor, and "0 voxels stand on the
+    // foundation": nothing could ever be cut loose). Row 0 was every map's slab; where a map has one it still is
+    levelColBot_.assign(size_t(SX) * size_t(SZ), int16_t(-1));
+    levelVol_.forEachBrick([&](int bx, int by, int bz, const uint8_t *d) {
+        for (int c = 0; c < SparseGrid::kB3; ++c) {
+            if (!d[c]) continue;
+            const int x = bx * SparseGrid::kB + (c & 15), z = bz * SparseGrid::kB + ((c >> 4) & 15);
+            const int y = by * SparseGrid::kB + (c >> 8);
+            if (x >= SX || z >= SZ) continue;
+            int16_t &b = levelColBot_[size_t(x) + size_t(z) * size_t(SX)];
+            if (b < 0 || y < b) b = int16_t(y);
+        }
+    });
     std::vector<size_t> stack;
     long long n = 0;
     for (int z = 0; z < SZ; ++z)
         for (int x = 0; x < SX; ++x) {
-            if (!solid(x, 0, z) || levelGrounded_[idx(x, 0, z)]) continue;
+            const int y0 = levelColBot_[size_t(x) + size_t(z) * size_t(SX)];
+            if (y0 < 0 || !solid(x, y0, z) || levelGrounded_[idx(x, y0, z)]) continue;
             stack.clear();
-            stack.push_back(idx(x, 0, z));
-            levelGrounded_[idx(x, 0, z)] = true;
+            stack.push_back(idx(x, y0, z));
+            levelGrounded_[idx(x, y0, z)] = true;
             while (!stack.empty()) {
                 const size_t k = stack.back();
                 stack.pop_back();

@@ -627,16 +627,34 @@ enum PgKind : int {
     kPgPinOak = 45,         // Quercus palustris, pin oak: 18-25 m; a PYRAMIDAL crown on a straight central leader -- the low
                             // limbs drooping, the middle level, the top ascending; smooth grey bark, shallow-fissured old;
                             // deeply lobed glossy dark green leaves
-    kPgAmElm = 46           // Ulmus americana, American elm: 20-30 m; the VASE -- the trunk forking low into several limbs
+    kPgAmElm = 46,          // Ulmus americana, American elm: 20-30 m; the VASE -- the trunk forking low into several limbs
                             // that rise and arch out, the twigs drooping at the rim; dark grey bark in deep interlacing
                             // ridges; dark green oval leaves
+    // THE GREAT SMOKY MOUNTAINS' (user 2026-11-13: "I want you to build the new tree models for the smokies"): the cove and
+    // northern hardwood trees the Appalachian oak wood (9..15) did not have, and the coves' conifer. USDA Silvics of North
+    // America / FEIS; the Smokies' own: Whittaker 1956 (Vegetation of the Great Smoky Mountains), the park's old-growth notes
+    kPgBeech = 47,          // Fagus grandifolia, American beech: 20-30 m; a DENSE rounded crown low on a short bole, limbs
+                            // spreading near level; SMOOTH light blue-grey "elephant skin" bark at any age; dark blue-green
+                            // toothed leaves -- the northern hardwoods' and the high gaps' (beech gaps above 1,400 m)
+    kPgBuckeye = 48,        // Aesculus flava, yellow buckeye: 20-30 (to 40) m in the coves; a tall straight bole and an OVAL
+                            // crown of stout ascending limbs; grey-brown bark broken into thin scaly plates; big palmate
+                            // leaves, a bright yellow-green
+    kPgYellowBirch = 49,    // Betula alleghaniensis, yellow birch: 18-24 (30) m; an IRREGULAR rounded crown of long spreading
+                            // limbs; BRONZE to silvery-yellow bark peeling in thin papery curls, old trunks darker plates;
+                            // often perched on a boulder or an old log; the northern hardwoods' with beech and buckeye
+    kPgEHemlock = 50        // Tsuga canadensis, eastern hemlock: 25-35 (50) m along the creeks and in the coves; a BROAD dense
+                            // pyramid of long flat sprays to near the ground, the leader NODDING; dark red-brown furrowed
+                            // bark; dark green short needles (the undersides' white lines silver it from below)
 };
 inline bool pgIsWestSierra(int k) { return k >= kPgWhiteFir && k <= kPgBayLaurel; }   // (and Big Sur's coast trees: the Pacific slope's, never on a Rockies map)
 inline bool pgIsCoast(int k) { return k >= kPgCoastRedwood && k <= kPgBayLaurel; }   // (Big Sur's own -- generatePines coast)
 inline bool pgIsCity(int k) { return k >= kPgLondonPlane && k <= kPgAmElm; }   // (New York's own -- generatePines city)
 inline bool pgIsBasin(int k) { return k == kPgPinyon || k == kPgJuniper; }
 inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce; }
-inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k); }
+// (the Smokies' own -- generatePines east: the Appalachian oak wood's seven kinds, grown as streamed slots only there, and
+//  the four new ones)
+inline bool pgIsSmokies(int k) { return (k >= kPgWhiteOak && k <= kPgTulip) || (k >= kPgBeech && k <= kPgEHemlock); }
+inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch); }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
@@ -688,6 +706,10 @@ inline const char *pgKindName(int k) {
         case kPgHoneyLocust: return "honey locust";
         case kPgPinOak: return "pin oak";
         case kPgAmElm: return "American elm";
+        case kPgBeech: return "American beech";
+        case kPgBuckeye: return "yellow buckeye";
+        case kPgYellowBirch: return "yellow birch";
+        case kPgEHemlock: return "eastern hemlock";
         default: return "?";
     }
 }
@@ -831,28 +853,28 @@ inline PgSp pgSp(int kind) {
         // England oak-hickory, ~40-55% of the height is crown): the first cut
         // started the crown at 45-65% and the forest trees read as lollipops.
         case kPgWhiteOak:
-            return {0.12f, kPgBrOak, 0.38f, 0.50f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.12f, 0.85f,
+            return {0.12f, kPgBrOak, 0.30f, 0.42f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.12f, 0.85f,
                     0.2f, 0.25f, 0.25f, 3.6f, 2.4f, 2.4f, 12, 0.3f, 0.07f, 0.2f, 0.3f, 0, 2};
         case kPgBurOak:
-            return {0.12f, kPgBrOak, 0.36f, 0.48f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.05f, 0.8f,
+            return {0.12f, kPgBrOak, 0.28f, 0.40f, 6.0f, 9.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.05f, 0.8f,
                     0.25f, 0.3f, 0.3f, 3.2f, 2.2f, 2.5f, 12, 0.3f, 0.08f, 0.25f, 0.35f, 0, 2};
         case kPgRedOak:
-            return {0.12f, kPgBrOak, 0.40f, 0.52f, 6.5f, 9.5f, 1, 3, 0.2f, 0.45f, 0.8f, 0.2f, 0.9f,
+            return {0.12f, kPgBrOak, 0.32f, 0.44f, 6.5f, 9.5f, 1, 3, 0.2f, 0.45f, 0.8f, 0.2f, 0.9f,
                     0.15f, 0.2f, 0.3f, 3.6f, 2.4f, 2.4f, 12, 0.3f, 0.07f, 0.2f, 0.3f, 0, 2};
         case kPgBlackOak:
-            return {0.12f, kPgBrOak, 0.38f, 0.50f, 6.0f, 10.0f, 1, 3, 0.3f, 0.35f, 0.95f, 0.15f, 1.0f,
+            return {0.12f, kPgBrOak, 0.30f, 0.42f, 6.0f, 10.0f, 1, 3, 0.3f, 0.35f, 0.95f, 0.15f, 1.0f,
                     0.2f, 0.25f, 0.25f, 3.4f, 2.5f, 2.3f, 12, 0.3f, 0.07f, 0.25f, 0.35f, 0, 2};
         case kPgHickory:
-            return {0.11f, kPgBrOak, 0.45f, 0.56f, 6.5f, 9.5f, 1, 2, 0.2f, 0.4f, 0.75f, 0.6f, 1.4f,
+            return {0.11f, kPgBrOak, 0.36f, 0.46f, 6.5f, 9.5f, 1, 2, 0.2f, 0.4f, 0.75f, 0.6f, 1.4f,
                     0.1f, 0.3f, 0.45f, 3.4f, 2.6f, 2.6f, 12, 0.3f, 0.06f, 0.2f, 0.3f, 0, 2};
         case kPgHardwood:
-            return {0.11f, kPgBrOak, 0.35f, 0.45f, 5.5f, 8.0f, 1, 3, 0.15f, 0.45f, 0.8f, 0.5f, 1.3f,
+            return {0.11f, kPgBrOak, 0.28f, 0.38f, 5.5f, 8.0f, 1, 3, 0.15f, 0.45f, 0.8f, 0.5f, 1.3f,
                     0.1f, 0.25f, 0.35f, 3.2f, 2.2f, 2.5f, 12, 0.3f, 0.06f, 0.15f, 0.3f, 0, 2};
         // TULIP POPLAR: the tallest hardwood in the East, a clear straight bole
         // to half its height or more and a narrow high crown of ascending limbs
         // (forest-grown live crown ratio ~0.35-0.45).
         case kPgTulip:
-            return {0.10f, kPgBrOak, 0.52f, 0.64f, 5.5f, 8.5f, 1, 2, 0.15f, 0.4f, 0.75f, 0.7f, 1.5f,
+            return {0.10f, kPgBrOak, 0.40f, 0.50f, 5.5f, 8.5f, 1, 2, 0.15f, 0.4f, 0.75f, 0.7f, 1.5f,
                     0.1f, 0.3f, 0.45f, 3.4f, 2.3f, 2.6f, 12, 0.3f, 0.05f, 0.15f, 0.3f, 0, 2};
         // THE TROPICS' BROADLEAVES. Monkeypod: a dense flat-topped dome on a short
         // bole (its slots' form spreads it); ironwood: fine and open; hau:
@@ -982,6 +1004,23 @@ inline PgSp pgSp(int kind) {
         case kPgAmElm:
             return {0.13f, kPgBrOak, 0.35f, 0.50f, 6.0f, 9.0f, 1, 3, 0.2f, 0.5f, 1.0f, 0.45f, 1.2f,
                     0.25f, 0.1f, 0.3f, 3.4f, 2.6f, 2.6f, 12, 0.3f, 0.08f, 0.15f, 0.35f, 0, 2};
+        // ...the Smokies': the beech's crown LOW and dense (shade-tolerant: a live crown ratio ~0.6-0.75), its limbs near
+        // level; the buckeye's high on a tall bole, stout ascending limbs, big leaf sprays; the yellow birch's irregular,
+        // long spreading limbs; the eastern hemlock the mountain hemlock's nodding sprays, longer and lower -- a BROAD
+        // pyramid, not the subalpine spire
+        case kPgBeech:
+            // (low limbs climbing 0.25, not 0.05: the first deck render's long low limb sagged out to the side)
+            return {0.12f, kPgBrOak, 0.20f, 0.32f, 5.0f, 7.5f, 1, 3, 0.12f, 0.45f, 0.8f, 0.25f, 0.9f,
+                    0.12f, 0.2f, 0.2f, 3.0f, 2.2f, 2.3f, 12, 0.3f, 0.07f, 0.12f, 0.3f, 0, 2};
+        case kPgBuckeye:
+            return {0.11f, kPgBrOak, 0.36f, 0.46f, 6.0f, 9.0f, 1, 2, 0.2f, 0.45f, 0.85f, 0.45f, 1.2f,
+                    0.15f, 0.28f, 0.35f, 3.6f, 2.6f, 2.8f, 14, 0.3f, 0.07f, 0.15f, 0.3f, 0, 2};
+        case kPgYellowBirch:
+            return {0.10f, kPgBrOak, 0.30f, 0.45f, 5.0f, 7.5f, 1, 3, 0.25f, 0.4f, 0.95f, 0.25f, 1.0f,
+                    0.2f, 0.2f, 0.2f, 3.0f, 2.2f, 2.3f, 12, 0.3f, 0.05f, 0.2f, 0.35f, 0, 2};
+        case kPgEHemlock:
+            return {0.14f, kPgBrHem, 0.04f, 0.12f, 4.5f, 6.5f, 4, 6, 0.1f, 0.75f, 1.15f, -0.35f, 0.08f,
+                    0.08f, -0.02f, -0.5f, 4.6f, 2.4f, 2.0f, 0, 0.15f, 0.045f, 0.15f, 0.4f, 2, 4};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -1033,8 +1072,9 @@ struct PgSlotSpec {
 //  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way; the Sierra's own
 //  thirty-nine, 2026-10-25, 75..113; the Klamath's madrone and tanoak, 2026-10-28, 114..121; the giant sequoia,
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
-//  139..150; New York's street and park trees, 2026-11-04, 151..162)
-inline constexpr int kPgLiveCount = 163;
+//  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204)
+inline constexpr int kPgLiveCount = 205;
+inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
 inline bool pgIsYosemiteSlot(int i) { return i >= kPgYosemite0 && i < kPgYosemite0 + kPgYosemiteN; }
 // SLOTS TAKEN OUT OF THE GAME (user 2026-10-30: "remove tree 10 from the map and asset editor. remove 50." -- deck 10 =
@@ -1270,6 +1310,63 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgAmElm, 26.0f, 0.95f, 0.9f, kPgUmbrella, 0, "American elm, a tall vase of arching limbs"},
     {kPgAmElm, 20.0f, 0.85f, 0.9f, kPgUmbrella, kPgFork, "elm on the Mall, forked low into a vase"},
     {kPgAmElm, 12.0f, 0.75f, 0.9f, kPgOpen, 0, "young American elm"},
+    // -- THE GREAT SMOKY MOUNTAINS': 163..204 (user 2026-11-13: "build the new tree models for the smokies") -- the Hazel
+    //    Creek oak wood's archetypes (oakgen.h, 2026-09-27) as streamed slots, and the coves' and the high hardwoods' new
+    //    four. Forest-grown forms (the coves are closed canopy); balanced from the start: no flag, one-side or lean.
+    //    tulip poplar 163..168 (2026-11-13 second cut: the first had kPgHigh -- an oak's SUPPRESSED form, its crown from
+    //    60-70% up -- and boxes 0.4-0.7 of the height: lollipops on the deck)
+    {kPgTulip, 38.0f, 0.60f, 0.9f, kPgOpen, 0, "tulip poplar, a clear bole half its height"},
+    {kPgTulip, 42.0f, 0.58f, 0.9f, kPgOpen, kPgSnags, "tall cove tulip poplar"},
+    {kPgTulip, 45.0f, 0.50f, 0.9f, kPgColumn, 0, "column of a tulip poplar in a cove"},
+    {kPgTulip, 34.0f, 0.65f, 0.9f, kPgOpen, kPgDense, "tulip poplar, full bright crown"},
+    {kPgTulip, 48.0f, 0.62f, 0.9f, kPgSparse, kPgDeadLimb, "old-growth tulip poplar, the cove giant"},
+    {kPgTulip, 14.0f, 0.55f, 0.9f, kPgColumn, 0, "tulip poplar pole racing up a gap"},
+    //    white oak 169..172
+    {kPgWhiteOak, 27.0f, 0.85f, 0.9f, kPgOpen, 0, "stand white oak, clear bole, round crown"},
+    {kPgWhiteOak, 30.0f, 0.80f, 0.9f, kPgOpen, kPgDense, "tall white oak, a full crown in the canopy"},
+    {kPgWhiteOak, 28.0f, 0.90f, 0.9f, kPgOpen, kPgFork, "forked white oak"},
+    {kPgWhiteOak, 32.0f, 0.90f, 0.9f, kPgSparse, kPgSnags, "old-growth white oak, dead limbs through the crown"},
+    //    chestnut oak 173..176
+    {kPgBurOak, 23.0f, 0.90f, 0.9f, kPgOpen, 0, "chestnut oak on a dry ridge, irregular crown"},
+    {kPgBurOak, 21.0f, 0.95f, 0.9f, kPgOpen, kPgTwin, "twin chestnut oak from an old stump"},
+    {kPgBurOak, 18.0f, 0.95f, 0.9f, kPgOpen, kPgTwist | kPgGappy, "gnarled chestnut oak on a rock outcrop"},
+    {kPgBurOak, 27.0f, 0.80f, 0.9f, kPgOpen, kPgDense, "tall chestnut oak, clean bole"},
+    //    northern red oak 177..180
+    {kPgRedOak, 30.0f, 0.85f, 0.9f, kPgOpen, 0, "straight northern red oak"},
+    {kPgRedOak, 33.0f, 0.80f, 0.9f, kPgOpen, kPgDense, "tall clean-boled red oak"},
+    {kPgRedOak, 36.0f, 0.85f, 0.9f, kPgSparse, kPgDeadLimb | kPgSnags, "old-growth red oak, a metre through"},
+    {kPgRedOak, 24.0f, 0.85f, 0.9f, kPgOpen, kPgBroken, "storm-broken red oak, new leaders"},
+    //    scarlet oak (black oak's kind) 181..183
+    {kPgBlackOak, 24.0f, 0.85f, 0.9f, kPgOpen, 0, "scarlet oak, open irregular crown"},
+    {kPgBlackOak, 22.0f, 0.85f, 0.9f, kPgOpen, kPgThin | kPgGappy, "thin-crowned scarlet oak on a dry slope"},
+    {kPgBlackOak, 21.0f, 0.85f, 0.9f, kPgOpen, kPgSpike, "scarlet oak, dead top"},
+    //    hickory 184..186
+    {kPgHickory, 27.0f, 0.65f, 0.9f, kPgColumn, 0, "pignut hickory, tall and narrow"},
+    {kPgHickory, 25.0f, 0.75f, 0.9f, kPgOpen, 0, "stand hickory, a rounded crown"},
+    {kPgHickory, 23.0f, 0.70f, 0.9f, kPgColumn, kPgFork, "forked mockernut hickory"},
+    //    red maple / blackgum / sourwood 187..191
+    {kPgHardwood, 21.0f, 0.85f, 0.9f, kPgOpen, kPgDense, "red maple, round mid-canopy crown"},
+    {kPgHardwood, 19.0f, 0.90f, 0.9f, kPgOpen, kPgTwin, "red maple, twin stems from a sprout"},
+    {kPgHardwood, 23.0f, 0.65f, 0.9f, kPgColumn, 0, "blackgum, a narrow crown"},
+    {kPgHardwood, 15.0f, 0.80f, 0.9f, kPgOpen, kPgThin, "sourwood under the canopy"},
+    {kPgHardwood, 8.0f, 0.75f, 0.9f, kPgSpire, 0, "red maple sapling, the understory's commonest tree"},
+    //    American beech 192..194
+    {kPgBeech, 24.0f, 0.95f, 0.9f, kPgOpen, kPgDense, "American beech, a dense low crown on a smooth grey bole"},
+    {kPgBeech, 28.0f, 0.95f, 0.9f, kPgSparse, kPgDeadLimb, "old beech of a high gap, a dead limb"},
+    {kPgBeech, 12.0f, 0.90f, 0.9f, kPgOpen, kPgDense, "beech from a root-sprout thicket"},
+    //    yellow buckeye 195..197
+    {kPgBuckeye, 32.0f, 0.70f, 0.9f, kPgOpen, 0, "yellow buckeye of the cove, a tall straight bole"},
+    {kPgBuckeye, 26.0f, 0.75f, 0.9f, kPgOpen, kPgDense, "yellow buckeye, an oval crown of big leaves"},
+    {kPgBuckeye, 38.0f, 0.70f, 0.9f, kPgSparse, kPgSnags, "old-growth yellow buckeye"},
+    //    yellow birch 198..200
+    {kPgYellowBirch, 22.0f, 0.85f, 0.9f, kPgOpen, 0, "yellow birch, bronze curling bark, an irregular crown"},
+    {kPgYellowBirch, 18.0f, 0.90f, 0.9f, kPgOpen, kPgTwist, "yellow birch grown over a boulder"},
+    {kPgYellowBirch, 26.0f, 0.85f, 0.9f, kPgSparse, kPgDeadLimb, "old yellow birch of the northern hardwoods"},
+    //    eastern hemlock 201..204
+    {kPgEHemlock, 32.0f, 0.40f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "eastern hemlock in the cove, a dark broad pyramid"},
+    {kPgEHemlock, 40.0f, 0.36f, 0.95f, kPgColumn, kPgNod | kPgDroop, "old-growth eastern hemlock"},
+    {kPgEHemlock, 22.0f, 0.44f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "hemlock along the creek, green to the ground"},
+    {kPgEHemlock, 10.0f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop, "young hemlock in the shade"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1339,6 +1436,10 @@ inline float pgMatureM(int kind) {
         case kPgHoneyLocust: return 18.0f;
         case kPgPinOak: return 21.0f;
         case kPgAmElm: return 24.0f;
+        case kPgBeech: return 24.0f;
+        case kPgBuckeye: return 28.0f;
+        case kPgYellowBirch: return 21.0f;
+        case kPgEHemlock: return 30.0f;
         default: return 28.0f;
     }
 }
@@ -1442,6 +1543,10 @@ inline float pgDbhM(int kind, float hM) {
     if (kind == kPgHoneyLocust) return 0.03f * hM;
     if (kind == kPgPinOak) return 0.03f * hM;
     if (kind == kPgAmElm) return 0.038f * hM;
+    // THE SMOKIES' (Silvics): a 24 m beech ~0.6-0.75 m, a 30 m cove buckeye ~0.8 m, a 21 m yellow birch ~0.55 m
+    if (kind == kPgBeech) return 0.03f * hM;
+    if (kind == kPgBuckeye) return 0.027f * hM;
+    if (kind == kPgYellowBirch) return 0.026f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -1616,7 +1721,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     // (...and the Sierra's white fir, incense cedar and Douglas-fir on the same sprays, its juniper as the Utah one)
     const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber) || kind == kPgWhiteFir ||
                      kind == kPgIncenseCedar || kind == kPgDouglasFirW,
-               hem = kind == kPgHemlock;
+               hem = kind == kPgHemlock || kind == kPgEHemlock;
     const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper || kind == kPgSequoia;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
     // THE OAK WOOD (oakgen.h): every place an oak or a hickory differs from a
@@ -1710,15 +1815,17 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             // NOT THE CHALK: (178,175,184) reads white in the sun and a white
             // oak stand read as a birch wood (2026-09-27 render). Ash-grey plates
             // with a brown cast, brown-black in the fissures.
-            cA = pal.add(kPgPaleBark), cB = pal.add(kPgW1), cC = pal.add(kPgGrey), cFis = pal.add(kPgFissure);
+            // (NOR THE WHITEBARK'S PALE as the main plate: the Smokies' deck render 2026-11-13 read every oak and tulip
+            //  trunk white -- a mid ash-grey now)
+            cA = pal.add(PgCol{124, 120, 114}), cB = pal.add(kPgW1), cC = pal.add(kPgGrey), cFis = pal.add(kPgFissure);
             cLimb = cC, cDead = cA;
             break;
         case kPgBurOak:     // CHESTNUT OAK: dark grey-brown, massive V-furrowed ridges
-            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
+            cA = pal.add(kPgGrey), cB = pal.add(PgCol{108, 102, 96}), cC = pal.add(kPgW0), cFis = pal.add(kPgFissure);
             cLimb = cA, cDead = cB;
             break;
         case kPgRedOak:     // dark grey ridges with a pale shiny stripe down each: "ski tracks"
-            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgHemBark), cFis = pal.add(kPgFissure);
+            cA = pal.add(kPgGrey), cB = pal.add(PgCol{122, 118, 114}), cC = pal.add(kPgHemBark), cFis = pal.add(kPgFissure);
             cLimb = cA, cDead = cB;
             break;
         case kPgBlackOak:   // near-black blocks, the orange inner bark in the furrows
@@ -1726,15 +1833,15 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cLimb = cB, cDead = pal.add(kPgPaleBark);
             break;
         case kPgHickory:    // grey shaggy strips peeling away
-            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cA = pal.add(PgCol{112, 106, 100}), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
             cLimb = cB, cDead = pal.add(kPgChalk);
             break;
         case kPgHardwood:   // red maple / blackgum: grey furrowed plates
-            cA = pal.add(kPgGrey), cB = pal.add(kPgPaleBark), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cA = pal.add(kPgGrey), cB = pal.add(PgCol{104, 100, 96}), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
             cLimb = cA, cDead = cB;
             break;
         case kPgTulip:      // light grey, interlacing furrows in a diamond net
-            cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cA = pal.add(PgCol{116, 112, 104}), cB = pal.add(kPgGrey), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
             cLimb = cB, cDead = cA;
             break;
         // THE TROPICS' BARKS (their own colour tables, World::privateOnly_)
@@ -1901,6 +2008,23 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cFis = pal.add(kPgFissure);
             cLimb = cA, cDead = cB;
             break;
+        // ...the Smokies': the beech's smooth blue-grey (mid grey, not the chalk -- pale bark reads white in the sun); the
+        // buckeye's grey-brown scaly plates; the yellow birch's bronze, its papery curls a lighter bronze
+        case kPgBeech:
+            cA = pal.add(PgCol{112, 112, 108}), cB = pal.add(PgCol{98, 100, 98}), cC = pal.add(PgCol{124, 122, 116});
+            cFis = pal.add(PgCol{80, 80, 76});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgBuckeye:
+            cA = pal.add(PgCol{112, 102, 92}), cB = pal.add(PgCol{94, 86, 78}), cC = pal.add(PgCol{128, 118, 106});
+            cFis = pal.add(PgCol{70, 62, 56});
+            cLimb = cA, cDead = cC;
+            break;
+        case kPgYellowBirch:
+            cA = pal.add(PgCol{156, 132, 94}), cB = pal.add(PgCol{134, 112, 80}), cC = pal.add(PgCol{176, 154, 114});
+            cFis = pal.add(PgCol{92, 76, 58});
+            cLimb = cB, cDead = cC;
+            break;
         case kPgJuniper:  // grey-brown fibrous bark shredding in long strips, grey dead wood; the BERRIES blue-grey
             // (brown and grey, the pale only in streaks: the whitebark's pale bark and chalk as the plates read as a
             //  birch's white in the sun, 2026-10-23 deck render)
@@ -2043,6 +2167,18 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         case kPgAmElm:          // dark green
             greens = {pal.add(PgCol{48, 80, 32}), pal.add(PgCol{60, 96, 40}), pal.add(PgCol{74, 110, 48}), pal.add(PgCol{90, 122, 60})};
+            break;
+        case kPgBeech:          // dark blue-green, glossy
+            greens = {pal.add(PgCol{44, 78, 40}), pal.add(PgCol{58, 94, 48}), pal.add(PgCol{74, 108, 58}), pal.add(PgCol{92, 122, 72})};
+            break;
+        case kPgBuckeye:        // big palmate leaves, a bright yellow-green
+            greens = {pal.add(PgCol{84, 120, 44}), pal.add(PgCol{100, 136, 52}), pal.add(PgCol{118, 150, 64}), pal.add(PgCol{138, 164, 80})};
+            break;
+        case kPgYellowBirch:    // medium green, finely toothed
+            greens = {pal.add(PgCol{64, 100, 42}), pal.add(PgCol{80, 116, 50}), pal.add(PgCol{98, 130, 60}), pal.add(PgCol{116, 144, 74})};
+            break;
+        case kPgEHemlock:       // dark green sprays, silvered from below
+            greens = {pal.add(PgCol{30, 56, 34}), pal.add(PgCol{40, 70, 42}), pal.add(PgCol{54, 84, 52}), pal.add(PgCol{80, 102, 76})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -2450,7 +2586,10 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgWhitePine: ps = {2.6f, 2.8f, 0.26f, 0.26f}; break;          // small squarish checkers
         case kPgRedFir: ps = {3.8f, 17.0f, 0.32f, 0.06f}; break;            // deep long furrows
         case kPgSugarPine: ps = {3.2f, 22.0f, 0.3f, 0.05f}; break;          // long purple-brown ridges
-        case kPgHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;            // deeply furrowed
+        case kPgHemlock: case kPgEHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;   // deeply furrowed
+        case kPgBeech: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;             // smooth, the faintest seams
+        case kPgBuckeye: ps = {2.4f, 3.2f, 0.24f, 0.22f}; break;            // thin scaly plates
+        case kPgYellowBirch: ps = {6.0f, 2.0f, 0.05f, 0.28f}; break;        // papery strips curling ACROSS the stem
         case kPgWhiteOak: ps = {2.6f, 4.0f, 0.2f, 0.22f}; break;            // small scaly plates, shallow
         case kPgBurOak: ps = {3.0f, 10.0f, 0.36f, 0.1f}; break;             // deep corky ridges
         case kPgRedOak: ps = {3.4f, 28.0f, 0.3f, 0.03f}; break;             // long flat ridges: ski tracks
@@ -2672,7 +2811,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             case kPgSugarPine:
                 if (fleck < 0.06f) return cC;
                 return hp < 0.6f ? cA : (hp < 0.88f ? cB : cC);
-            case kPgHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
+            case kPgHemlock: case kPgEHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
             case kPgPinyon: return hp < 0.5f ? cA : (hp < 0.85f ? cB : cC);
             case kPgJuniper:
                 if (fleck < 0.1f) return cC;
@@ -4575,7 +4714,7 @@ inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
 // each tree has its own seed and its own grid, so the order they finish in
 // changes nothing and the set is as deterministic as it was single-threaded.
 #if V2_GEN_DECL_ONLY
-std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false, bool coast = false, bool city = false);   // defined in platform/gen.cpp -- see core/gensplit.h
+std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false, bool coast = false, bool city = false, bool east = false);   // defined in platform/gen.cpp -- see core/gensplit.h
 #else
 // (rockies false: the Rockies' slots are left EMPTY -- a map with none of their types never draws them, so Lake Tahoe
 //  does not grow, mesh and hold eighteen trees it cannot use; every other slot keeps its index and seed)
@@ -4585,7 +4724,8 @@ std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool seq
 // (coast false: Big Sur's twelve EMPTY -- the coast redwood, coast live oak and bay; only a map with LANDFIRE's redwood
 //  forest or the coast's mixed evergreen woodland (7015 / 7014) grows them)
 // (city false: New York's twelve EMPTY -- only a city place (place.h city) grows them)
-V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city) {
+// (east false: the Great Smoky Mountains' forty-two EMPTY -- only the Smokies grow them (TreeStream east_))
+V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city, bool east) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
@@ -4600,6 +4740,7 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, b
             if (!all && !sequoias && kPgSlots[i].kind == kPgSequoia) continue;
             if (!all && !coast && pgIsCoast(kPgSlots[i].kind)) continue;
             if (!all && !city && pgIsCity(kPgSlots[i].kind)) continue;
+            if (!all && !east && pgIsSmokies(kPgSlots[i].kind)) continue;   // (the Smokies' 42: only their map, and the deck)
             if (!all && !yosemite && pgIsYosemiteSlot(int(i))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
         }

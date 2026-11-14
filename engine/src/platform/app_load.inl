@@ -68,6 +68,8 @@
         // onFrameRender it was spent in. (user 2026-09-27: "Im still getting
         // frame spikes ... investigate further".)
         float seg[16] = {};
+        // ...AND EACH STREAMING JOB'S MAIN-THREAD MS (platform/framebudget.h): the "pre" and "publish" above, by name
+        float job[16] = {};
         // ...AND THE GPU'S PASSES, under --profile: (event, ms) for every
         // profiled pass over 0.5 ms. A spike that lands in "pre" is Reflex
         // waiting for the device, so its cause is in here, one frame back.

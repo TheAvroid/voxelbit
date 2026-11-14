@@ -622,6 +622,10 @@ struct Options {
     // --random-spawn: a random spot in the lidar wood every spawn -- see pickRandomSpawn
     bool randomSpawn = false;
     std::string clipDem = asset("engine/assets/dem/forest.vbdem");
+    // --places "name=map.vbdem;name=map.vbdem" (user 2026-11-13: "put the smokies in the same earth.bat as washington ...
+    // on a seperate level. when I press the navigation icon in the esc menu, bring up the locations"): the Esc menu's
+    // compass lists them; picking another saves and relaunches the game on it (ui/app_locate.cpp switchPlace)
+    std::string places;
     std::string mapUrl;   // --map-url / V2_MAP_URL: the map STREAMED from a server (world/mapstream.h) -- clipDem becomes its cache
     // A MEASURED WORLD WAS ASKED FOR BY NAME (--dem, --acadia, --ouachita,
     // --lauterbrunnen): its DEM loads and the blank plane stands aside.
@@ -1258,6 +1262,8 @@ struct Options {
     // --zombie (fps.bat, 2026-11-13: "put the zombie on the fps.bat map"): one zombie walks in from the map's far end a
     // moment after you arrive, and another comes back each time you kill him (player/app_zombie.cpp)
     bool zombie = false;
+    // --tdm (fps.bat, 2026-11-14: "a 4v4 team mode. just team death match"): you + 3 red jacks v 4 greens (player/app_team.cpp)
+    bool tdm = false;
     // --forest-sound (fps.bat, 2026-11-09: "can you give me the ambient sounds of the run.bat forest. on fps.bat"): a
     // level heard as if stood in the wood -- the birds' bed, the wind in the trees, the woods' calls (app_frame)
     bool levelForestSound = false;

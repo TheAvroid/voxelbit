@@ -40,6 +40,9 @@ set "V2_CANOPY_LOD=-2"
 set "V2_ONLINE_FORCE=1"
 REM (no reeds in Diablo's water -- user 2026-11-12: "remove the reeds from the water")
 set "V2_NO_REEDS=1"
+REM (THE GPU'S OWN CRASH REPORT -- user 2026-11-13, "the game crashed": two GPU hangs that day, cause unknown -- D3D12
+REM  DRED names the GPU operation that hung in crash.log. A little slower; remove once the hang is found)
+set "V2_DRED=1"
 set "LOGS=%ENGINE%\build\logs"
 if not exist "%LOGS%" mkdir "%LOGS%"
 if exist "%LOGS%\earth-5.log" del /q "%LOGS%\earth-5.log"
@@ -69,9 +72,13 @@ if not exist "%EXE%" (
 )
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
+REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
+REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
+REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
+set "PLACES=north cascades=%MAPDEM%;smokies=%VBROOT%\source\places\smokies\bake\smk10.vbdem"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat
-"%EXE%" --loading-window --load-trace --build-mode %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
+"%EXE%" --loading-window --load-trace --build-mode --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0
 

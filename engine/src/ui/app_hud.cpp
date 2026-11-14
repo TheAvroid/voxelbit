@@ -273,6 +273,7 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
     const float cw = fbW > 0.0f ? fbW : 1280.0f;
     const float ch = fbH > 0.0f ? fbH : 720.0f;
     noticeUi_ = maxf(1.0f, ch / 1080.0f);
+    teamHud(pGui, cw, ch);   // (team deathmatch's score -- player/app_team.cpp)
 
 #if V2_LIVE
     // A LIVE RELOAD SAYS SO ON SCREEN -- the consoles that used to show it
@@ -1064,6 +1065,15 @@ void ForestApp::printHitch() {
         for (int s = 0; s < int(kSegCount); ++s)
             if (h->seg[s] >= 2.0f) std::printf("  %s %.1f", kSegName[s], double(h->seg[s]));
         std::printf("\n");
+        {   // ...and the streaming jobs in it, by name (platform/framebudget.h)
+            bool any = false;
+            for (int j = 0; j < int(kJobCount); ++j)
+                if (h->job[j] >= 1.0f) {
+                    if (!any) std::printf("          jobs:"), any = true;
+                    std::printf("  %s %.1f", kStreamJobName[j], double(h->job[j]));
+                }
+            if (any) std::printf("\n");
+        }
         // THE GPU, this frame's and the one before (a Reflex wait in "pre"
         // is the previous frame's device work), largest passes first.
         const size_t at = size_t(h - f.data());

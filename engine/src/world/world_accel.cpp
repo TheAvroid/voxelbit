@@ -7,6 +7,7 @@
 // of them recompiles this file instead of the whole engine.
 // ---------------------------------------------------------------------------
 #include "world/world.h"
+#include "platform/gpumark.h"   // (a name on each structure build for the crash report)
 
 namespace v2 {
 
@@ -257,6 +258,7 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
         pd.index = g.query;
         ctx_->buildAccelerationStructure(bd, 1, &pd);
     } else {
+        v2::gpuMark(ctx_, L"v2 build: chunk/model BLAS (recordBuild)");
         ctx_->buildAccelerationStructure(bd, 0, nullptr);
     }
     // -- THE COMPACTED SIZE, WITHOUT A QUERY POOL -- see emitCompactedSize --
@@ -343,7 +345,7 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
     RtAccelerationStructure::Desc bdc;
     bdc.setKind(RtAccelerationStructureKind::BottomLevel);
     // WHICH CLASS OF SLAB, by who will hold it -- see AsSlabHeap::kClsNear
-    const bool chunkOwned = !p.direct && p.flyer < 0 && p.held < 0 && p.horizonSub < 0;
+    const bool chunkOwned = !p.direct && p.flyer < 0 && p.held < 0 && p.levelBlock < 0 && p.horizonSub < 0;
     const int cls = !chunkOwned ? AsSlabHeap::kClsLasting
                     : p.farRing ? AsSlabHeap::kClsFar
                     : p.part == 1 ? AsSlabHeap::kClsGrass
@@ -393,6 +395,14 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
         // been rebuilt. Dropping it costs a buffer and a descriptor and
         // nothing else ever knew about it -- the same argument the chunk
         // branch below makes for an evicted chunk.
+    } else if (p.levelBlock >= 0) {
+        // A LEVEL BLOCK RE-MESHED IN PLAY (meshLevelBlock live): its compacted form, if it is still that block's newest
+        // -- and the TLAS told, since its instance names the structure's address. Stale: dropped, as the held model's.
+        if (levelLoaded_ && p.levelBlock < int(levelBlocks_.size()) && p.levelBlock < int(levelBlockGen_.size()) &&
+            levelBlockGen_[size_t(p.levelBlock)] == p.levelGen && levelBlocks_[size_t(p.levelBlock)].valid()) {
+            levelBlocks_[size_t(p.levelBlock)] = std::move(b);
+            rebuildTlas();
+        }
     }
     // (the horizon, far-ring and chunk hand-backs went with the terrain, 2026-10-09)
 }

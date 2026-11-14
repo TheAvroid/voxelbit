@@ -48,6 +48,8 @@
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <wrl/client.h>
+#include <d3d11.h>
+#include <d3d10.h>   // ID3D10Multithread -- hwDecodeManager
 
 #include <algorithm>
 #include <cmath>   // std::llround, used below -- and only reached
@@ -100,6 +102,39 @@ inline bool mfInit() {
     }();
     (void)perThread;
     return ok;
+}
+
+// -- THE GPU'S OWN DECODER, FOR THE EXPORT (user 2026-11-13: "can you speed up the exporting in the video player?") --------
+// Without a D3D device manager a source reader decodes H.264 in SOFTWARE: 6-8 ms a 4K frame, and the slower half of a
+// fast export once decode and encode ran side by side. Handed one, it uses the card's decoder (NVDEC) and gives D3D11
+// surfaces, which copyNv12 reads back through ConvertToContiguousBuffer as before. One device, made once, shared by every
+// reader that asks (multithread-protected); d3d11.dll is loaded here, so nothing new is linked. nullptr = none to be had,
+// and the reader decodes in software as it always did.
+inline IMFDXGIDeviceManager *hwDecodeManager() {
+    static IMFDXGIDeviceManager *mgr = [] () -> IMFDXGIDeviceManager * {
+        if (std::getenv("V2_EXPORT_SWDEC")) return nullptr;   // (a MEASURING switch: the software decoder)
+        HMODULE dll = ::LoadLibraryW(L"d3d11.dll");
+        if (!dll) return nullptr;
+        using CreateFn = HRESULT(WINAPI *)(IDXGIAdapter *, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL *, UINT,
+                                           UINT, ID3D11Device **, D3D_FEATURE_LEVEL *, ID3D11DeviceContext **);
+        auto create = reinterpret_cast<CreateFn>(reinterpret_cast<void *>(::GetProcAddress(dll, "D3D11CreateDevice")));
+        if (!create) return nullptr;
+        ComPtr<ID3D11Device> dev;
+        if (FAILED(create(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0,
+                          D3D11_SDK_VERSION, &dev, nullptr, nullptr)))
+            return nullptr;
+        ComPtr<ID3D10Multithread> mt;
+        if (SUCCEEDED(dev.As(&mt))) mt->SetMultithreadProtected(TRUE);
+        UINT token = 0;
+        IMFDXGIDeviceManager *m = nullptr;
+        if (FAILED(::MFCreateDXGIDeviceManager(&token, &m))) return nullptr;
+        if (FAILED(m->ResetDevice(dev.Get(), token))) {
+            m->Release();
+            return nullptr;
+        }
+        return m;   // (kept for the process)
+    }();
+    return mgr;
 }
 
 inline std::wstring widen(const std::string &s) {
@@ -470,13 +505,33 @@ class VideoReader {
 
     // `nv12`: the decoder's own NV12 instead of RGB32 (readFrameNV12) -- the export's fast path
     // (2026-10-11, user: "speed up the export"): no video processor, no RGB, nothing on the GPU
-    bool open(const std::string &path, bool nv12 = false) {
+    // `hw` (with nv12): decode on the card -- hwDecodeManager; the export's reader. A reader that cannot is opened again
+    // in software.
+    bool open(const std::string &path, bool nv12 = false, bool hw = false) {
         if (!mfInit()) return false;
         close();
         nv12_ = nv12;
+        if (hw && nv12) {
+            if (IMFDXGIDeviceManager *mgr = hwDecodeManager()) {
+                if (openWith(path, mgr)) {
+                    hw_ = true;
+                    return true;
+                }
+                std::fprintf(stderr, "v2: video -- the card's decoder refused %s; decoding in software\n", path.c_str());
+                close();
+            }
+        }
+        hw_ = false;
+        return openWith(path, nullptr);
+    }
+    bool hardware() const { return hw_; }
 
+  private:
+    bool hw_ = false;
+    bool openWith(const std::string &path, IMFDXGIDeviceManager *mgr) {
         ComPtr<IMFAttributes> attr;
-        if (FAILED(::MFCreateAttributes(&attr, 3))) return false;
+        if (FAILED(::MFCreateAttributes(&attr, 4))) return false;
+        if (mgr) attr->SetUnknown(MF_SOURCE_READER_D3D_MANAGER, mgr);
         // Lets the reader insert a video processor so an RGB output type can be
         // asked for; without it only the decoder's native NV12 is on offer and
         // the conversion would have to be done here.
@@ -538,8 +593,10 @@ class VideoReader {
         return true;
     }
 
+  public:
     void close() {
         reader_.Reset();
+        stage_.Reset();
         path_.clear();
         width_ = height_ = 0;
         frames_ = 0;
@@ -698,7 +755,50 @@ class VideoReader {
 
     // NV12 out of a decoded sample: the luma plane is `rows` tall in the buffer (the coded height,
     // a macroblock's worth over the picture), the chroma plane straight after it at the same pitch
+    // THE CARD'S PICTURE, READ BACK DIRECTLY: ConvertToContiguousBuffer on a decoder surface measured 9.95 ms a 4K frame
+    // (slower than decoding in software); one copy into our own staging texture and a Map is the same bytes
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> stage_;
+    bool copyNv12Hw(IMFSample *sample, uint8_t *dst, int w, int h) {
+        ComPtr<IMFMediaBuffer> mb;
+        if (FAILED(sample->GetBufferByIndex(0, &mb))) return false;
+        ComPtr<IMFDXGIBuffer> dx;
+        if (FAILED(mb.As(&dx))) return false;
+        ComPtr<ID3D11Texture2D> tex;
+        UINT sub = 0;
+        if (FAILED(dx->GetResource(IID_PPV_ARGS(&tex))) || FAILED(dx->GetSubresourceIndex(&sub))) return false;
+        D3D11_TEXTURE2D_DESC td{};
+        tex->GetDesc(&td);
+        if (td.Format != DXGI_FORMAT_NV12 || int(td.Width) < w || int(td.Height) < h) return false;
+        ComPtr<ID3D11Device> dev;
+        tex->GetDevice(&dev);
+        if (stage_) {
+            D3D11_TEXTURE2D_DESC sd{};
+            stage_->GetDesc(&sd);
+            if (sd.Width != td.Width || sd.Height != td.Height) stage_.Reset();
+        }
+        if (!stage_) {
+            D3D11_TEXTURE2D_DESC sd = td;
+            sd.MipLevels = 1, sd.ArraySize = 1, sd.Usage = D3D11_USAGE_STAGING, sd.BindFlags = 0;
+            sd.CPUAccessFlags = D3D11_CPU_ACCESS_READ, sd.MiscFlags = 0;
+            sd.SampleDesc.Count = 1, sd.SampleDesc.Quality = 0;
+            if (FAILED(dev->CreateTexture2D(&sd, nullptr, &stage_))) return false;
+        }
+        ComPtr<ID3D11DeviceContext> ctx;
+        dev->GetImmediateContext(&ctx);
+        ctx->CopySubresourceRegion(stage_.Get(), 0, 0, 0, 0, tex.Get(), sub, nullptr);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        if (FAILED(ctx->Map(stage_.Get(), 0, D3D11_MAP_READ, 0, &m))) return false;
+        const uint8_t *y0 = static_cast<const uint8_t *>(m.pData);
+        for (int y = 0; y < h; ++y) std::memcpy(dst + size_t(w) * size_t(y), y0 + size_t(m.RowPitch) * size_t(y), size_t(w));
+        const uint8_t *uv = y0 + size_t(m.RowPitch) * size_t(td.Height);   // (NV12's chroma: after the surface's full height)
+        uint8_t *duv = dst + size_t(w) * size_t(h);
+        for (int y = 0; y < h / 2; ++y) std::memcpy(duv + size_t(w) * size_t(y), uv + size_t(m.RowPitch) * size_t(y), size_t(w));
+        ctx->Unmap(stage_.Get(), 0);
+        return true;
+    }
+
     bool copyNv12(IMFSample *sample, uint8_t *dst, int w, int h) {
+        if (hw_ && copyNv12Hw(sample, dst, w, h)) return true;
         ComPtr<IMFMediaBuffer> buf;
         if (FAILED(sample->ConvertToContiguousBuffer(&buf))) return false;
         BYTE *scan0 = nullptr;

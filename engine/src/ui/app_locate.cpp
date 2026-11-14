@@ -722,8 +722,68 @@ void ForestApp::tickHop() {
     hop_.arrived = nullptr;
 }
 
+auto ForestApp::placeList() const -> std::vector<PlaceItem> {
+    std::vector<PlaceItem> out;
+    const std::string &s = opt_.places;
+    size_t at = 0;
+    while (at < s.size()) {
+        size_t end = s.find(';', at);
+        if (end == std::string::npos) end = s.size();
+        const std::string item = s.substr(at, end - at);
+        const size_t eq = item.find('=');
+        if (eq != std::string::npos && eq > 0 && eq + 1 < item.size()) out.push_back({item.substr(0, eq), item.substr(eq + 1)});
+        at = end + 1;
+    }
+    return out;
+}
+
+// (the same map: the two spellings of one path -- earth.bat's %VBROOT% one and whatever the args held)
+static bool samePlaceFile(const std::string &a, const std::string &b) {
+    std::error_code ea, eb;
+    const auto pa = std::filesystem::weakly_canonical(std::filesystem::path(a), ea);
+    const auto pb = std::filesystem::weakly_canonical(std::filesystem::path(b), eb);
+    if (!ea && !eb) return _wcsicmp(pa.wstring().c_str(), pb.wstring().c_str()) == 0;
+    return _stricmp(a.c_str(), b.c_str()) == 0;
+}
+
+// -- ANOTHER PLACE: SAVE AND COME BACK ON IT (user 2026-11-13: "put the smokies in the same earth.bat as washington ...
+//    but put it on a seperate level. when I press the navigation icon in the esc menu, bring up the locations") ----------
+// The map is the whole streamed world -- ground, trees, roads, caves, places -- all set up from --clip-dem at the start,
+// so a place is changed by RELAUNCHING: the quit's own path (beginQuit -> onShutdown: the position, world and kit
+// saved, each map its own position and world file), and onShutdown starts the same exe with the same arguments, the
+// --clip-dem swapped, before it leaves. The loading window comes up for the new map as at any launch.
+bool ForestApp::switchPlace(int i) {
+    const std::vector<PlaceItem> ps = placeList();
+    if (i < 0 || i >= int(ps.size())) return false;
+    const PlaceItem &p = ps[size_t(i)];
+    if (samePlaceFile(p.dem, opt_.clipDem)) return false;
+    std::error_code ec;
+    if (!std::filesystem::exists(p.dem, ec)) {
+        std::printf("v2: places -- %s is not baked yet (%s)\n", p.name.c_str(), p.dem.c_str());
+        std::fflush(stdout);
+        return false;
+    }
+    relaunchDem_ = p.dem;
+    std::printf("v2: places -- to %s (%s): saving and relaunching\n", p.name.c_str(), p.dem.c_str());
+    std::fflush(stdout);
+    beginQuit();
+    return true;
+}
+
 auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
     std::vector<BiomeItem> out;
+    // THE PLACES (--places, earth.bat): the compass lists the maps, not the woods -- see switchPlace. One not baked yet
+    // is listed with "(baking)" and does nothing.
+    if (clip_.ok && !opt_.places.empty()) {
+        const std::vector<PlaceItem> ps = placeList();
+        for (size_t i = 0; i < ps.size(); ++i) {
+            std::error_code ec;
+            const bool here = samePlaceFile(ps[i].dem, opt_.clipDem);
+            const bool baked = std::filesystem::exists(ps[i].dem, ec);
+            out.push_back({ps[i].name + (baked || here ? "" : " (baking)"), kPlaceKey0 + int(i), here});
+        }
+        if (!out.empty()) return out;
+    }
     // THE STREAMED WOOD IS ONE PINE FOREST (user 2026-10-11: "the pine teleport does not work.
     // teleport the player to a different location in the pine forest"): the band hop below waits
     // on chunks this world never makes -- see respawnToBiome
@@ -757,6 +817,14 @@ auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
 
 void ForestApp::respawnToBiome(int key) {
     if (hop_.on) return;
+    // A PLACE (--places): another map relaunches on it; this one is the old compass -- somewhere else in its wood
+    if (key >= kPlaceKey0) {
+        if (switchPlace(key - kPlaceKey0)) return;
+        const std::vector<PlaceItem> ps = placeList();
+        const int i = key - kPlaceKey0;
+        if (i < 0 || i >= int(ps.size()) || !samePlaceFile(ps[size_t(i)].dem, opt_.clipDem)) return;   // (not baked: nothing)
+        key = int(kWoodPine);
+    }
     // THE STREAMED WOOD: a fresh random spot beside a lidar tree, dry and not steep (the
     // --random-spawn pick), and there -- the /tp path, which re-centres the streamed ground
     if (clip_.ok) {

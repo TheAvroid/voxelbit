@@ -32,7 +32,7 @@ int ForestApp::cinemaAimSlot() {
     int best = -1;
     float bestT = 1e30f;
     for (int i = 0; i < kFlyerInstances; ++i) {
-        if (!lifeAtSlot(i).alive()) continue;
+        if (!cineFollowable(i)) continue;
         Vec3 mid{0, 0, 0}, half{0, 0, 0};
         if (!world_.flyerBox(i, &mid, &half)) continue;
         // FORGIVENESS THAT GROWS WITH DISTANCE: a 15 cm songbird at 60 m is a
@@ -82,6 +82,9 @@ bool ForestApp::cinemaFollow(int best) {
     cineSlot_ = best;
     cineRig_ = true;
     cinePrev_ = mid;
+    // THE PLANE YOU ARE FLYING FLIES LEVEL while it is filmed: it steers to where you look (tickPlane), the look is held
+    // for the shot, and the chase view looks a little down onto it -- held, that is a slow dive into the ground
+    if (best == kCarSlot0 && car_.on && car_.air) pitch_ = 0.0f;
     // THE DISTANCE IS DECIDED HERE, ONCE -- see the follow. The middle
     // half-extent, not the largest: a box is drawn round the whole pose, and a
     // butterfly's wings or a snake's length would put the camera back as if for
@@ -90,7 +93,8 @@ bool ForestApp::cinemaFollow(int best) {
         const float lo = minf(half.x, minf(half.y, half.z));
         const float hi = maxf(half.x, maxf(half.y, half.z));
         const float s = half.x + half.y + half.z - lo - hi;
-        cineBaseDist_ = clampf(0.6f + 3.2f * s, 1.4f, 12.0f);
+        cineBaseDist_ = best == kCarSlot0 ? clampf(1.0f + 2.6f * s, 6.0f, 90.0f)   // (a plane or a car: see cineFollowable)
+                                          : clampf(0.6f + 3.2f * s, 1.4f, 12.0f);
         cineLookUp_ = half.y * 0.3f;
     }
     cineAnchor_ = mid;
@@ -101,11 +105,13 @@ bool ForestApp::cinemaFollow(int best) {
     cineArrived_ = false;
     cineSteered_ = false;
     cineVel_ = Vec3(0, 0, 0);
+    // (a vehicle is followed from the speed it has, not from rest: the eased velocity takes ~1 s to reach a plane's)
+    if (best == kCarSlot0) cineVel_ = carForward() * car_.speed + Vec3(0.0f, car_.vy, 0.0f);
     cineAz_ = atan2f(cineCam_.x - mid.x, cineCam_.z - mid.z);
     cineAzGoal_ = cineAz_;
     cineAzVel_ = 0.0f;
     std::printf("v2: cinema -- following %s (slot %d, %.1f m, box %.2f x %.2f x %.2f)\n",
-                lifeAtSlot(best).name, best, double(length(mid - pos_)), double(half.x * 2.0f),
+                cineName(best).c_str(), best, double(length(mid - pos_)), double(half.x * 2.0f),
                 double(half.y * 2.0f), double(half.z * 2.0f));
     std::fflush(stdout);
     return true;
@@ -119,9 +125,8 @@ void ForestApp::setCineName(const Vec3 &camPos, const Vec3 &camDir, float dt) {
     }
     Vec3 mid{0, 0, 0}, half{0, 0, 0};
     if (!world_.flyerBox(cineSlot_, &mid, &half)) return;
-    const LifeKind lk = lifeKindAt(cineSlot_);
-    if (!lk.alive()) return;
-    const std::string name = lk.name;
+    if (!cineFollowable(cineSlot_)) return;
+    const std::string name = cineName(cineSlot_);
     // THE BOX BREATHES WITH THE POSE -- see "NOTHING HERE CHANGES THE DISTANCE
     // BUT YOU" -- so its top is sprung, or the word bobs on every hop.
     if (cineNameSlot_ != cineSlot_) {
@@ -189,14 +194,22 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
     dt = clampf(dt, 1e-4f, 0.1f);
     if (cineSlot_ >= 0) {
         Vec3 mid{0, 0, 0}, half{0, 0, 0};
-        const bool drawn = lifeAtSlot(cineSlot_).alive() && world_.flyerBox(cineSlot_, &mid, &half);
+        const bool drawn = cineFollowable(cineSlot_) && world_.flyerBox(cineSlot_, &mid, &half);
+        const bool ownRide = cineSlot_ == kCarSlot0 && car_.on;   // (the plane or car you are in: you are already with it)
         // THE VR SHOWCASE'S CAMERA HOLDS STILL (user 2026-11-06: "the headset bobbing up and down and making the entire
         // camera shake with it"): it frames the headset's RESTING middle (vrCamAnchor_), not the bobbing box
         if (deckVr() && drawn) mid = vrCamAnchor_;
         // A JUMP IS A DIFFERENT ANIMAL: the population recycled the slot to a
         // new site. Measured on the REAL frame time, against its own speed.
         const float reach = maxf(25.0f, (3.0f * length(cineVel_) + 40.0f) * rawDt);
-        const bool jumped = drawn && length(mid - cinePrev_) > reach;
+        bool jumped = drawn && length(mid - cinePrev_) > reach;
+        // ...BUT A VEHICLE IS ALWAYS THE SAME ONE: its jump is the clip's re-base (every 4,096 m -- a plane crosses one a
+        // minute) or a teleport, so the whole rig moves with it instead of letting go
+        if (jumped && cineSlot_ == kCarSlot0) {
+            const Vec3 j = mid - cinePrev_;
+            cineCam_ = cineCam_ + j, cineLook_ = cineLook_ + j, cineAnchor_ = cineAnchor_ + j, cinePrev_ = mid;
+            jumped = false;
+        }
         gCineGone = drawn ? 0.0f : gCineGone + rawDt;
         // THE BODY COMES ALONG -- see kCineCarryM
         {
@@ -204,7 +217,7 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             Vec3 d = cineCam_ - eye;
             d.y = 0.0f;
             const float away = length(d);   // (not `far`: a Windows macro)
-            if (away > kCineCarryM) {
+            if (away > kCineCarryM && !ownRide) {
                 const float k = (away - kCineCarryM) / away;
                 const float wx = player_.pos.x + d.x * k, wz = player_.pos.z + d.z * k;
                 float gy = walkGroundM(groundWorld(), wx, wz);
@@ -215,7 +228,7 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
                 player_.vy = 0.0f;
             }
         }
-        if (jumped || gCineGone > kCineGraceS || length(cineCam_ - player_.eyePosition()) > kCineLeashM) {
+        if (jumped || gCineGone > kCineGraceS || (!ownRide && length(cineCam_ - player_.eyePosition()) > kCineLeashM)) {
             gCineGone = 0.0f;
             cinemaRelease();
         } else if (!drawn) {
@@ -300,8 +313,11 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             if (deckVr() && vrLoopSec() > 0.0) cineAz_ = cineAzGoal_, cineAzVel_ = 0.0f;
             // A LITTLE AHEAD OF IT when it moves -- a subject framed dead
             // centre while it runs reads as the camera being dragged.
-            const Vec3 look = cineAnchor_ + Vec3(0.0f, cineLookUp_, 0.0f) +
-                              Vec3(cineVel_.x, 0.0f, cineVel_.z) * 0.2f;
+            Vec3 lead = Vec3(cineVel_.x, 0.0f, cineVel_.z) * 0.2f;
+            // (a plane's 0.2 s is 14 m -- more than the Cessna's whole framing distance: the shot drifted to 17 m from an
+            //  11 m mark. A vehicle leads by a fifth of the distance at most)
+            if (cineSlot_ == kCarSlot0 && length(lead) > 0.2f * dist) lead = lead * (0.2f * dist / length(lead));
+            const Vec3 look = cineAnchor_ + Vec3(0.0f, cineLookUp_, 0.0f) + lead;
             const WalkWorld ww = walkWorld();
             auto dirOf = [&](float el) {
                 return Vec3(cosf(el) * sinf(cineAz_), sinf(el), cosf(el) * cosf(cineAz_));
@@ -347,6 +363,10 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
                 cineCamOff_ = cineDamp(cineCamOff_, Vec3(0, 0, 0), &cineCamVel_, 0.4f, dt);
                 cineCam_ = want + cineCamOff_;
             } else {
+                // A VEHICLE'S SWOOP RIDES WITH IT: at a plane's 72 m/s a spring of 0.35-0.7 s trails it by ~30 m and
+                // never arrives (measured: the Cessna's follow did not arrive in 600 frames) -- so the camera is carried
+                // at its speed and the spring only closes the gap
+                if (cineSlot_ == kCarSlot0) cineCam_ = cineCam_ + cineVel_ * dt;
                 cineCam_ = cineDamp(cineCam_, want, &cineCamVel_,
                                     clampf(kCineCamSmooth + gap * 0.008f, kCineCamSmooth, 0.7f), dt);
             }
@@ -357,6 +377,12 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
         // -- HOME AGAIN -------------------------------------------------------
         const Vec3 eye = player_.eyePosition();
         const Vec3 at = eye + forward() * 5.0f;
+        // (IN A FLYING PLANE the eye moves at its speed: carried along, the spring only closes the gap -- else it trailed
+        //  20 m behind for the 3 s and then cut)
+        if (car_.on) {
+            const Vec3 v = carForward() * car_.speed + Vec3(0.0f, car_.vy, 0.0f);
+            cineCam_ = cineCam_ + v * dt, cineLook_ = cineLook_ + v * dt;
+        }
         cineCam_ = cineDamp(cineCam_, eye, &cineCamVel_, kCineReturnSmooth, dt);
         cineLook_ = cineDamp(cineLook_, at, &cineLookVel_, kCineReturnSmooth, dt);
         cineHomeT_ += dt;
@@ -633,10 +659,10 @@ void ForestApp::tickCinemaTest(Falcor::RenderContext *ctx) {
         Vec3 at{0, 0, 0};
         for (int i = 0; i < kFlyerInstances; ++i) {
             Vec3 mid{0, 0, 0};
-            if (!lifeAtSlot(i).alive() || !world_.flyerBox(i, &mid, nullptr)) continue;
+            if (!cineFollowable(i) || !world_.flyerBox(i, &mid, nullptr)) continue;
             // (lifeKindAt, not lifeAtSlot: the marchers' run is named per animal
-            //  there -- "squirrel", "skunk" -- and only "marcher" here)
-            if (!kind.empty() && kind != lifeKindAt(i).name) continue;
+            //  there -- "squirrel", "skunk" -- and only "marcher" here; "vehicle" = the /car or /plane)
+            if (!kind.empty() && kind != cineName(i) && !(kind == "vehicle" && i == kCarSlot0)) continue;
             const float d = length(mid - pos_);
             if (d < bestD) { bestD = d; best = i; at = mid; }
         }
@@ -646,7 +672,7 @@ void ForestApp::tickCinemaTest(Falcor::RenderContext *ctx) {
             const Vec3 look = normalize(at - pos_);
             yaw_ = atan2f(look.x, -look.z) * 180.0f / PI;
             pitch_ = asinf(look.y) * 180.0f / PI;
-            std::printf("v2: cinema test -- aimed at %s %.1f m off: %s\n", lifeAtSlot(best).name,
+            std::printf("v2: cinema test -- aimed at %s %.1f m off: %s\n", cineName(best).c_str(),
                         double(bestD), cinemaPick() ? "picked" : "MISSED");
         }
         std::fflush(stdout);

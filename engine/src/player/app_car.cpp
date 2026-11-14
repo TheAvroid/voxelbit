@@ -429,6 +429,10 @@ void ForestApp::tickCar(float dt) {
     if (c.on && (player_.dead || deathAtMs_ >= 0.0)) carExit();   // (shot dead at the wheel: out, as meat)
     if (carSpec_.plane()) {
         tickPlane(dt);
+        if (!c.placed) {   // (it crashed this frame: the wreck is all there is -- planeCrash)
+            tickVehicleSound(dt);
+            return;
+        }
         vehicleRunsOverLife(dt);
         tickVehicleSound(dt);
         return;
@@ -646,10 +650,26 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
     at.y = gy;
     Car c;
     c.world = c.placed = c.tried = true;
+    // A PLANE STARTS FLYING (user 2026-11-13: "when I type /plane let me just be going full speed in the air"): at its top
+    // speed, full throttle, level -- 120 m over the highest ground of the next 1.5 km ahead (no ridge in the first seconds)
+    if (sp.plane()) {
+        float high = gy;
+        for (float s = 0.0f; s <= 1500.0f; s += 50.0f) {
+            const Vec3 q = at + f * s;
+            const float g = carGroundY(q.x, q.z, 1.0e5f, true);
+            if (std::isfinite(g)) high = std::max(high, g);
+        }
+        at.y = high + 120.0f;
+        c.air = true;
+        c.speed = sp.flyTop;
+        c.throttle = 1.0f;
+        c.pitch = 0.0f, c.vy = 0.0f;
+    }
     c.pos = at;
     c.yaw = heading;
     car_ = c;
     carEnter();
+    if (sp.plane()) pitch_ = 0.0f;   // (it flies where you look: a look at the ground would dive it straight in)
     std::printf("v2: car -- %s %s spawned at (%.1f, %.1f, %.1f), body %d x %d x %d\n", sp.plane() ? "plane" : "car",
                 name.c_str(), double(at.x), double(at.y), double(at.z), carBodySx_, carBodySy_, carBodySz_);
     std::fflush(stdout);
@@ -697,11 +717,20 @@ void ForestApp::tickPlane(float dt) {
         wantPitch = std::clamp(wantPitch, -0.9f, sp.climb);
         pitchRate = std::clamp((wantPitch - c.pitch) * 1.6f, -sp.turn, sp.turn) * std::max(auth, c.speed < sp.stall ? 0.6f : 0.0f);
     }
+    // THE WINGS ROCK (user 2026-11-14: "make the plane tilt left and right as its flying through the air to add more
+    // movement"): two slow swells out of step (5.3 s and 2.1 s), ~10 degrees at most (7 was too little -- headless
+    // 11-14), as air under the wings -- all of it from cruise, none on the ground; the bank nudges the heading a little, as
+    // a bank does (the aim pulls it back)
+    const double ts = simMs_ * 0.001;
+    const float rock = c.air ? auth * (0.12f * float(std::sin(ts * 1.1855)) + 0.06f * float(std::sin(ts * 2.992 + 1.3))) : 0.0f;
+    if (c.air) yawRate += rock * 0.12f * sp.turn;
     c.yaw += yawRate * dt;
     c.pitch += pitchRate * dt;
-    // BANK INTO THE TURN (roll + = the right wing up = a left turn); level on the ground
-    const float wantRoll = c.air ? std::clamp(yawRate * 1.1f, -0.9f, 0.9f) : 0.0f;
-    c.roll += (wantRoll - c.roll) * std::min(1.0f, 3.0f * dt);
+    // BANK INTO THE TURN (roll + = the right wing up = a left turn): by how hard it turns against how hard it can -- up to
+    // 60 degrees at its full turn, the airliner as the Cessna; level on the ground
+    const float turnFrac = yawRate / std::max(0.05f, sp.turn);
+    const float wantRoll = c.air ? std::clamp(turnFrac * 1.05f, -1.05f, 1.05f) + rock : 0.0f;
+    c.roll += (wantRoll - c.roll) * std::min(1.0f, 4.0f * dt);
     // SPEED: thrust (falling off toward the top), drag, gravity along the climb; rolling resistance and brakes on the ground
     float acc = sp.thrust * c.throttle - sp.thrust * (c.speed / sp.flyTop) * (c.speed / sp.flyTop) - kG * std::sin(c.pitch);
     if (!c.air) {
@@ -729,13 +758,23 @@ void ForestApp::tickPlane(float dt) {
     if (std::isfinite(gy) && next.y <= gy) {
         const float down = -(fwd.y * c.speed + c.vy);
         if (c.air) {
-            if (down > 7.0f || c.pitch < -0.3f) {
-                toolSfx_.knock();
-                c.speed *= 0.15f;
-                std::printf("v2: plane -- a hard landing (%.1f m/s down, nose %.0f deg)\n", double(down), double(c.pitch * kRadToDeg));
-            } else {
-                std::printf("v2: plane -- landed at %.0f km/h, %.1f m/s down\n", double(c.speed * 3.6f), double(down));
+            // A CRASH (user 2026-11-14: "if the plane crashes into the ground in breaks into chunks. much like the trees when
+            // the get felled. then the player dies"): down too hard (over 7 m/s), nose first, a wing in the ground (banked
+            // past ~35 degrees), or flown into a hillside (the ground 2 m ahead rising over 0.45 at speed) -- not a landing
+            const Vec3 fh(std::sin(c.yaw), 0.0f, std::cos(c.yaw));
+            const float ga = carGroundY(next.x + fh.x * 2.0f, next.z + fh.z * 2.0f, next.y + 6.0f, true);
+            const bool hill = std::isfinite(ga) && (ga - gy) / 2.0f > 0.45f && c.speed > sp.stall * 0.8f;
+            const bool wing = std::fabs(c.roll) > 0.6f && c.speed > sp.stall * 0.8f;
+            if (down > 7.0f || c.pitch < -0.3f || hill || wing) {
+                std::printf("v2: plane -- CRASHED at %.0f km/h (%.1f m/s down, nose %.0f deg, bank %.0f deg%s)\n",
+                            double(c.speed * 3.6f), double(down), double(c.pitch * kRadToDeg), double(c.roll * kRadToDeg),
+                            hill ? ", into a hillside" : "");
+                std::fflush(stdout);
+                planeCrash(fwd * c.speed + Vec3(0.0f, c.vy, 0.0f), Vec3(next.x, gy, next.z));
+                return;
             }
+            // (a hard landing used to stop it dead here -- c.speed x 0.15 -- and is a crash now, above)
+            std::printf("v2: plane -- landed at %.0f km/h, %.1f m/s down\n", double(c.speed * 3.6f), double(down));
             std::fflush(stdout);
         }
         next.y = gy;
@@ -801,8 +840,11 @@ void ForestApp::tickPlane(float dt) {
         const Vec3 tail = mid - into * (sp.halfLong * 0.95f);
         const bool smoking = c.on && (c.throttle > 0.02f || c.air);
         if (smoking) {
-            c.trailAcc += dt * (300.0f + 220.0f * c.throttle);   // (~500 a second at full throttle: a thick trail)
-            const int n = std::min(int(c.trailAcc), 48);
+            // (~260 a second at full throttle -- HALF what it was: user 2026-11-13, "make the smoke 50% more sparse")
+            // (...and a quarter fewer again -- ~195 a second: user 2026-11-14, "subtract 25% of the smoke voxels from the
+            //  main propelor")
+            c.trailAcc += dt * 0.75f * (150.0f + 110.0f * c.throttle);
+            const int n = std::min(int(c.trailAcc), 24);
             c.trailAcc -= float(int(c.trailAcc));
             const Vec3 from = c.trailHave ? c.trailAt : tail;
             particles_.trail(from, tail, n, simMs_);
@@ -811,9 +853,61 @@ void ForestApp::tickPlane(float dt) {
         }
         c.trailAt = tail;
         c.trailHave = smoking;
+        // ...AND ONE VOXEL OFF EACH WING TIP (user 2026-11-14: "can you have one smoke voxel come off the tips of the right
+        // and left wings. one voxel each"): a frame, at each tip (the body model's span -- its x -- either side of the
+        // middle, a touch behind the leading edge), a thin line where the main trail is a plume. In the air only.
+        const float half = 0.5f * float(carBodySx_) * VOXEL_M * 0.96f;
+        const Vec3 tip[2] = {mid - right * half - into * 0.3f, mid + right * half - into * 0.3f};
+        const bool tips = smoking && c.air && carBodySx_ > 0;
+        if (tips)
+            for (int k = 0; k < 2; ++k)
+                particles_.trail(c.tipHave ? c.tipAt[k] : tip[k], tip[k], 1, simMs_, 0.08f);
+        c.tipAt[0] = tip[0], c.tipAt[1] = tip[1];
+        c.tipHave = tips;
     }
     world_.flushFlyerInstances();
     c.shown = true;
+}
+
+// THE WRECK (user 2026-11-14: "implement a mechanic where if the plane crashes into the ground in breaks into chunks. much
+// like the trees when the get felled. then the player dies"): the plane's own voxels (its kept body model) come apart
+// through the felled tree's partition (World::shatterWreck -- tree-sized pieces, its own red paint, a share of its speed
+// and a burst), the propeller and the body stop being drawn, smoke and the death poof over it, and the plane is gone.
+// You were in it: dead (the vitals' death -- the game-over screen, your body breaking as it does), where it came down.
+void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
+    Car &c = car_;
+    const CarSpec &sp = carSpec_;
+    Vec3 right, up, into;
+    vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
+    const Vec3 mid = Vec3(c.pos.x, std::max(c.pos.y, at.y), c.pos.z) + up * (sp.bodyUpVox * VOXEL_M);
+    const int pieces = physics_.available() ? world_.shatterWreck(physics_, carBodyModel_, mid, c.yaw, vel, simMs_) : 0;
+    // (the propeller: its few voxels go with the rest's smoke -- not drawn)
+    if (carBodyModel_ >= 0)
+        world_.publishProp(kCarSlot0, false, carBodyModel_, carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
+    if (carPropModel_ >= 0)
+        world_.publishProp(kCarSlot0 + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, mid, right, up, into, false);
+    world_.flushFlyerInstances();
+    // THE FIREBALL'S SMOKE: the poof, and a thick column of the trail's smoke off the wreck
+    for (int k = 0; k < 4; ++k)
+        particles_.deathBurst(mid + Vec3((k & 1 ? 1.5f : -1.5f), 0.5f * float(k), (k & 2 ? 1.5f : -1.5f)), simMs_);
+    particles_.trail(mid, mid + Vec3(0.0f, 6.0f, 0.0f), 140, simMs_, 2.5f);
+    toolSfx_.knock();
+    std::printf("v2: plane -- WRECKED: the %s broke into %d piece(s)\n", sp.name.c_str(), pieces);
+    std::fflush(stdout);
+    const bool aboard = c.on;
+    // THE PLANE IS GONE (an open-world /plane: as a level opening takes it -- tickCar's own reset)
+    c.on = false;
+    c.w = c.s = c.a = c.d = c.q = c.e = false;
+    c.shown = false;
+    carScript_.clear();
+    c = Car{};
+    if (aboard) {
+        // YOU, WHERE IT CAME DOWN -- and dead
+        player_.pos = Vec3(at.x, at.y + 0.05f, at.z);
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        vitals_.hurt(100000, "your plane crashed", /*bypass=*/true);
+    }
 }
 
 // THE ENGINE NOTE (user 2026-11-12: "add high quality sounds to the car and plane"): loops cut from real recordings

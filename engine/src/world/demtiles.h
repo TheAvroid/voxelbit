@@ -19,6 +19,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <unordered_set>
 #include <thread>
 #include <condition_variable>
@@ -142,6 +143,16 @@ struct DemTiles {
     double pfX_ = 1e30, pfZ_ = 1e30, pfVx_ = 0.0, pfVz_ = 0.0;
     std::chrono::steady_clock::time_point pfT_{};
     void pfWork();
+    // A MAP ON DISK, TOO (2026-11-13, the frame-budget pass: a wood region's fill read its tiles off the disk on the main
+    // thread -- one region was a 68-75 ms frame): ready() says no while a tile is not in the cache, and these workers read
+    // it in -- the region is filled a frame or two later from memory. V2_TILE_WARM=0: as before (always ready)
+    std::vector<std::thread> warmWorkers_;
+    std::mutex warmMu_;
+    std::condition_variable warmCv_;
+    std::vector<std::array<int, 3>> warmQ_;   // (d, tx, ty), the newest wanted last (taken first)
+    std::unordered_set<uint64_t> warmKnown_;
+    bool warmQuit_ = false;
+    void warmWork();
     std::mutex mu_;       // the cache -- never held across a read
     std::mutex fileMu_;   // the file -- reads only
     float sampleAt(int d, int sx, int sy);   // one level-d sample (locked cache, no window)

@@ -4,3 +4,28 @@ fpsmaps.vox -- the two neon maps (CC-BY 4.0 -- https://creativecommons.org/licen
     "FPS warface map neon pvp pve" by neosearch
     https://sketchfab.com/3d-models/fps-warface-map-neon-pvp-pve-a2398709e28f463aab192aa2a76e8cf7
   Changed: voxelised at 10 cm by tools/fps_maps.py (scaled x1.25 and x1.6, filled solid, floored, colours toned).
+
+fpsmaps.vox -- the blockout map (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Blockout (Greybox) Shooter Level Design Game Map" by Keskin
+    https://sketchfab.com/3d-models/blockout-greybox-shooter-level-design-game-map-32cddbd8fe37430cab7eb0cdab8f36d8
+  Changed: voxelised at 10 cm by tools/fps_maps.py (scaled x15, scale figure removed, filled solid, floored,
+  the floor texture redrawn as a 1 m / 4 m voxel grid, colours toned).
+
+fpsmaps.vox -- the COMPOUND map (tools/compound_assets.py + tools/fps_map7.py), these models, each CC-BY 4.0
+(https://creativecommons.org/licenses/by/4.0/):
+    "Forest house ruin" by matousekfoto -- https://sketchfab.com/3d-models/d19549af2c6c45638cedaa70f805414b
+    "Old Concrete Bunker PBR Scan" by perz_scans -- https://sketchfab.com/3d-models/e8d5052a3a8e46c3a7eecd89d01cac7f
+    "Decayed concrete train shed with graffiti" by orphanrtg -- https://sketchfab.com/3d-models/6ac088dcd828410c92f11a8710133a4d
+    "Long dirty reinforced concrete fence" by orphanrtg -- https://sketchfab.com/3d-models/7353556221504d4fbee635f9e80c552b
+    "Classic reinforced concrete fence" by orphanrtg -- https://sketchfab.com/3d-models/ba665a1b019f411980f679448197fbd8
+    "Dirty leaking concrete wall" by orphanrtg -- https://sketchfab.com/3d-models/893893fc88104dd8a3bd66333411acd2
+    "Super long brick wall with damaged plaster" by orphanrtg -- https://sketchfab.com/3d-models/b4c4862bd1aa4618ac6ef600a21adedf
+    "Freight shipping container - Rusted" by sousinho -- https://sketchfab.com/3d-models/2b787d1a02174d0bbca9eac34eb3a486
+    "Sandbag Wall - 24MB" by ahmagh2e -- https://sketchfab.com/3d-models/35f39f3b391040169eb04d9a339d88a5
+    "Destroyed Car 03 (Raw Scan)" by kryik1023 -- https://sketchfab.com/3d-models/483fe7f26336463fba66638ca4200c5a
+    "Rusty Old Truck (Free Raw Scan)" by kryik1023 -- https://sketchfab.com/3d-models/b811ddeee5db4508b3815c64a9d6ab7e
+    "Dirty stones pile" by matousekfoto -- https://sketchfab.com/3d-models/893e64e62f414b439672a8770dd2869d
+    "Waste construction lumber" by matousekfoto -- https://sketchfab.com/3d-models/c304473ac1484db7af09c0e516532f01
+    "Worn Shed PBR Game-Ready" by donnichols -- https://sketchfab.com/3d-models/be6edd62e55a4f9a99da940fc164a5b9
+  Changed: voxelised at 10 cm with their textures' colours, rescaled, turned and placed, filled solid,
+  colours reduced to a shared palette and toned; the container's operator markings painted over (rust).

@@ -188,6 +188,22 @@ PLACES = {
                    # (snowline 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
                    #  the same ~3% of the map above it as Tahoe's 2,706 m line -- 2,300 m left 1.3%)
                    place=dict(name='diablo', snowline=2150, desert=0, lake=0, home=(609, 289, -90), town=1)),
+    # GREAT SMOKY MOUNTAINS (user 2026-11-13: "could we do a 50kmx50km on the great smokey mountains" -> "put the smokies in
+    # the same earth.bat as washington ... on a seperate level" -> "could you actually just do 10km first"): UTM 17, middle
+    # E 277000 N 3943000 = the MAIN RIDGE -- the 10 km (-83.518..-83.405, 35.560..35.652) holds Clingmans Dome (x -3444
+    # z 4669), Newfound Gap (3351, -512), the Chimney Tops (-1668, -3157), Alum Cave (1000, -2568); Mt LeConte is 363 m
+    # past its north edge. (The first middle, 35.600 N 83.530 W, was for the 50 km: Cades Cove to Cherokee -- a 50 km
+    # round THIS middle loses Cades Cove off its west edge.) ALL Amazon EPT (checked 11-13 in resources.geojson): Tennessee's Eastern B16 2016 (Del2 west, Del3 east),
+    # North Carolina's Phase 5 2017 counties (Swain, Haywood, Graham, Jackson); Blount Co 2015 + TN 27-County blk1 fill.
+    # (rockyweb's copies are State Plane ft -- lpc2trees refuses them -- and 429 us anyway.) Home NEWFOUND GAP (35.611 N
+    # 83.425 W -> E 280351 N 3943512), facing north to LeConte. No snow: the peaks are ~2,000 m. Hardwoods: tree kinds of
+    # their own (user: "build the new tree models for the smokies").
+    'smokies': dict(zone=17, ce=277000, cn=3943000, dir='C:/voxelbit/source/places/smokies', prefix='smk', km=10,
+                    main=('USGS_LPC_TN_Eastern_2_16_B16_Del2', 'USGS_LPC_TN_Eastern_2_16_B16_Del3', 'NC_Phase5_Swain',
+                          'NC_Phase5_Haywood', 'NC_Phase5_Graham', 'NC_Phase5_Jackson'),
+                    fillers=('USGS_LPC_TN_BlountCo_2015', 'USGS_LPC_TN_27County_blk1'), fill_tag='_2015_',   # (both fillers' names hold _2015_, no main one does)
+                    spawn=(3351.0, -512.0), rock_cell=0.25, city=True, max_tree_slope=1.43, tree_min_multi=0.0,
+                    place=dict(name='smokies', snowline=3500, desert=0, lake=0, home=(3351, -512, 0), town=1)),
     'wapass': dict(zone=10, ce=673400, cn=5376800, dir='C:/voxelbit/source/places/wapass', prefix='wap', km=5,
                    main=('WA_EasternCascades_6_2019',), fillers=('WA_NorthCentral_3_2021',), fill_tag='NorthCentral_3',
                    spawn=(0.0, 0.0), rock_cell=0.25,

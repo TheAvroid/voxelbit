@@ -15,6 +15,8 @@ REM tools/fps_maps.py --neon puts them back; [,] and [.] step between maps.) THE
 REM [TAB] = THE MAP EDITOR (2026-11-12, player\app_mapedit.cpp): fly, pick up / move / turn objects, 1-9 new ones; saved to fpsmaps.props.
 REM A ZOMBIE (2026-11-13, --zombie, player\app_zombie.cpp): walks in from the far end, claws you; another after each kill.
 REM /zombie spawns more in front of you, /zombie clear removes them.
+REM THE BLOCKOUT MAP (2026-11-14, user: "use <Sketchfab 32cddbd8> put it on fps.bat"): Keskin's CC-BY greybox, voxelised x15
+REM by toolsps_maps.py -- you ARRIVE in it; [,] / [.] step to the platform + bus and back.
 REM ---------------------------------------------------------------------------
 setlocal
 REM (THE LAUNCHERS LIVE IN C:\voxelbit\.bat files\ since 2026-11-11 -- its space broke unquoted paths: VBROOT is the
@@ -56,7 +58,7 @@ if errorlevel 1 pause
 exit /b 0
 
 :main
-echo fps: %date% %time% -- the plain build, fpsmaps (the bare platform + the bus)
+echo fps: %date% %time% -- the plain build, fpsmaps (the blockout map, then the platform + the bus)
 if "%VOXELBIT_NOBUILD%"=="1" goto :built
 powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
 if not errorlevel 1 goto :built
@@ -71,7 +73,7 @@ if not exist "%EXE%" (
 set "VOXELBIT_DATA=%ROOT%"
 set "VOXELBIT_HOME=%ROOT%"
 set "V2_LEVEL_VOX=game/assets/level/fpsmaps.vox"
-set "WORLD=--no-clip --no-dome --level --no-wind --forest-sound --time 13 --zombie"
+set "WORLD=--no-clip --no-dome --level --no-wind --forest-sound --time 13 --tdm"
 del "%OUT%\fps.starting" 2>nul
 echo fps: starting the map
 pushd "%OUT%\bin\Release"

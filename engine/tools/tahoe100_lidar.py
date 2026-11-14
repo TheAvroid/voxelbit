@@ -51,6 +51,10 @@ MAIN = P.get('tnm_main', 'CA_SierraNevada_B22')
 #  gate already tells a bush from a boulder, so there the multi-return test is off for the SHRUBS layer only)
 SHRUB_MULTI = (['--min-multi', str(P['shrub_min_multi']), '--min-multi-steep', str(P['shrub_min_multi'])]
                if 'shrub_min_multi' in P else [])
+# ...AND THE TREES' (the Smokies 2026-11-13: a 95%-canopy hardwood forest where a crown's multi-return share runs 0.16-0.5 --
+#  the < 0.10 test threw out 507k real tops over four windows, 221k of 231k in the Clingmans Dome one). Only --min-multi:
+#  the steep-rock test (--min-multi-steep) stays
+TREE_MULTI = ['--min-multi', str(P['tree_min_multi'])] if 'tree_min_multi' in P else []
 # THE BAKE'S SPEED (2026-11-12, user: "anyway we can speed this up?" -> "implement all 5"): --keep-lidar keeps a baked window's
 # tiles and cache; V2_BAKE_PRIORITY=normal runs lpc2trees at normal priority (below normal keeps the PC usable while the user
 # plays -- the default); --bake-jobs N bakes N windows at once in `run` (the CPU idles under one: the disk and one core are it)
@@ -376,7 +380,7 @@ def bake_window(i, j, ce, cn, tiles):
     if 'rock_max_slope' in P:   # (Diablo's cliffs as rock, 2026-11-12 -- lpc2trees_new.exe's --rock-max-slope)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
         rockArgs = rockArgs + ['--rock-max-slope', str(P['rock_max_slope'])]
-    for lay, out, extra in (('trees', 'trees.vbtrees', []),
+    for lay, out, extra in (('trees', 'trees.vbtrees', TREE_MULTI),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs'] + SHRUB_MULTI),
                             ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)
@@ -803,7 +807,7 @@ def bake_window_ept(i, j, ce, cn, lasdir):
     if 'rock_max_slope' in P:   # (Diablo's cliffs as rock, 2026-11-12 -- lpc2trees_new.exe's --rock-max-slope)
         base[0] = os.path.join(TOOLS, 'lpc2trees_new.exe')
         rockArgs = rockArgs + ['--rock-max-slope', str(P['rock_max_slope'])]
-    for lay, out, extra in (('trees', 'trees.vbtrees', []),
+    for lay, out, extra in (('trees', 'trees.vbtrees', TREE_MULTI),
                             ('shrubs', 'shrubs.vbtrees', ['--reuse', '--layer', 'shrubs'] + SHRUB_MULTI),
                             ('rocks', 'rocks.vbrock', rockArgs)):
         dst = os.path.join(wd, out)

@@ -871,6 +871,7 @@ void World::buildLevelBlas() {
     levelBlocks_.assign(size_t(levelBX_) * size_t(levelBZ_), Blas{});
     levelBlockTri_.assign(levelBlocks_.size(), TriPool::kInvalid);
     levelBlockTris_.assign(levelBlocks_.size(), 0);
+    levelBlockGen_.assign(levelBlocks_.size(), 0u);
 
     const auto tMesh = std::chrono::steady_clock::now();
     size_t total = 0;
@@ -888,8 +889,159 @@ void World::buildLevelBlas() {
     std::fflush(stdout);
 }
 
+// -- A LEVEL'S TREE CUT THROUGH COMES DOWN WHOLE, AND GOES OVER (user 2026-11-14: "make sure the trees tilt over when they
+//    get seperated just like in run.bat.. fps.bat should carry over mechanics") ----------------------------------------
+// The sweep below floods a piece until it grounds or runs out of budget -- 8,000 voxels or 4.8 m, and "ran out" counts as
+// held up. A 15 m pine is tens of thousands of voxels: shot through at the trunk it was never let go, and stood on in the
+// air. So the map names its trees (<level>.trees, tools/fps_map7.py: map x z base height radius, voxels) and a carve near
+// one floods THAT TREE alone -- inside its crown's cylinder, from its top -- and if the flood cannot reach its own foot,
+// what it holds is cut free: out of the grid, and handed to spawnSeveredBody as run.bat's trees are (felled, over about
+// its foot AWAY from the cut, then into pieces on the trees' clock).
+bool World::levelTreeFoot(const Vec3 &from, Vec3 *foot) {   // (not `near`: a windows.h macro)
+    loadLevelTrees();
+    float best = 1e30f;
+    for (const LevelTree &t : levelTrees_) {
+        if (t.down) continue;
+        const Vec3 p{kLevelAtX + (float(t.x) + 0.5f) * VOXEL_M, kLevelAtY + float(t.base) * VOXEL_M, kLevelAtZ + (float(t.z) + 0.5f) * VOXEL_M};
+        const float d = (p.x - from.x) * (p.x - from.x) + (p.z - from.z) * (p.z - from.z);
+        if (d < best) best = d, *foot = p;
+    }
+    return best < 1e29f;
+}
+
+void World::loadLevelTrees() {
+    if (!levelTreesTried_) {
+        levelTreesTried_ = true;
+        std::string p(kLevelVox());
+        const size_t dot = p.find_last_of('.');
+        if (dot != std::string::npos) p.resize(dot);
+        p += ".trees";
+        if (FILE *f = std::fopen(p.c_str(), "r")) {
+            char line[256], name[64];
+            int x = 0, z = 0, base = 0, h = 0, r = 0;
+            while (std::fgets(line, sizeof line, f)) {
+                if (line[0] == '#' || std::sscanf(line, "%63s %d %d %d %d %d", name, &x, &z, &base, &h, &r) != 6) continue;
+                const LevelMap *m = findLevelMap(name);
+                if (!m) continue;
+                LevelTree t;
+                t.x = m->x0 + x, t.z = m->z0 + z, t.base = base, t.top = base + h, t.r = r;
+                levelTrees_.push_back(t);
+            }
+            std::fclose(f);
+            std::printf("  level    %zu tree(s) from %s\n", levelTrees_.size(), p.c_str());
+            std::fflush(stdout);
+        }
+    }
+}
+
+int World::fellLevelTrees(Physics &ph, const Vec3 &at, double nowMs) {
+    if (levelVol_.empty() || levelDisplay_.a.empty()) return 0;
+    loadLevelTrees();
+    if (levelTrees_.empty()) return 0;
+    const int SX = levelAsset_.sx, SY = levelAsset_.sy, SZ = levelAsset_.sz;
+    const int hx = int((at.x - kLevelAtX) / VOXEL_M), hy = int((at.y - kLevelAtY) / VOXEL_M), hz = int((at.z - kLevelAtZ) / VOXEL_M);
+    auto idx = [&](int x, int y, int z) { return size_t(x) + size_t(z) * size_t(SX) + size_t(y) * size_t(SX) * size_t(SZ); };
+    auto solid = [&](int x, int y, int z) {
+        if (x < 0 || y < 0 || z < 0 || x >= SX || y >= SY || z >= SZ) return false;
+        const size_t k = idx(x, y, z);
+        return levelVol_[k] != mat::AIR || levelDisplay_.a[k] != mat::AIR;
+    };
+    int felled = 0;
+    for (LevelTree &t : levelTrees_) {
+        if (t.down) continue;
+        const int dx = hx - t.x, dz = hz - t.z;
+        // (the cut at its trunk: within 1.2 m of its axis, between its foot and its top)
+        if (dx * dx + dz * dz > 12 * 12 || hy < t.base - 2 || hy > t.top + 2) continue;
+        const int R = t.r + 3;
+        const int x0 = maxi(0, t.x - R), x1 = mini(SX - 1, t.x + R), z0 = maxi(0, t.z - R), z1 = mini(SZ - 1, t.z + R);
+        const int y0 = maxi(0, t.base), y1 = mini(SY - 1, t.top + 3);
+        const int bx = x1 - x0 + 1, by = y1 - y0 + 1, bz = z1 - z0 + 1;
+        std::vector<uint8_t> seen(size_t(bx) * size_t(by) * size_t(bz), 0);
+        auto L = [&](int x, int y, int z) { return size_t(x - x0) + size_t(z - z0) * size_t(bx) + size_t(y - y0) * size_t(bx) * size_t(bz); };
+        auto inCyl = [&](int x, int z) { return (x - t.x) * (x - t.x) + (z - t.z) * (z - t.z) <= R * R; };
+        // the seed: the highest solid voxel near its axis, in its upper half (its crown's leader)
+        int sx = -1, sy = -1, sz = -1;
+        for (int y = y1; y >= t.base + (t.top - t.base) / 2 && sy < 0; --y)
+            for (int z = t.z - 2; z <= t.z + 2 && sy < 0; ++z)
+                for (int x = t.x - 2; x <= t.x + 2; ++x)
+                    if (solid(x, y, z)) { sx = x, sy = y, sz = z; break; }
+        if (sy < 0) continue;
+        std::vector<int> stack;
+        std::vector<size_t> comp;
+        stack.push_back(sx), stack.push_back(sy), stack.push_back(sz);
+        seen[L(sx, sy, sz)] = 1;
+        bool held = false;
+        int lo[3] = {sx, sy, sz}, hi[3] = {sx, sy, sz};
+        while (!stack.empty()) {
+            const int z = stack.back(); stack.pop_back();
+            const int y = stack.back(); stack.pop_back();
+            const int x = stack.back(); stack.pop_back();
+            if (y <= t.base + 2) { held = true; break; }   // its own foot: still standing on it
+            comp.push_back(idx(x, y, z));
+            if (comp.size() > 600000) { held = true; break; }   // (not a tree: leave it to the sweep)
+            lo[0] = mini(lo[0], x), lo[1] = mini(lo[1], y), lo[2] = mini(lo[2], z);
+            hi[0] = maxi(hi[0], x), hi[1] = maxi(hi[1], y), hi[2] = maxi(hi[2], z);
+            static const int kN[6][3] = {{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};
+            for (const auto &nb : kN) {
+                const int nx = x + nb[0], ny = y + nb[1], nz = z + nb[2];
+                if (nx < x0 || nx > x1 || ny < y0 || ny > y1 || nz < z0 || nz > z1 || !inCyl(nx, nz)) continue;
+                // BELOW THE CUT ONLY DOWN ITS OWN TRUNK: its low boughs rest on the hump it stands on, and a flood let
+                // into that soil walked down it to the foot -- "held" by a hillside (the 11-14 /treecut test)
+                if (ny < hy - 3 && (nx - t.x) * (nx - t.x) + (nz - t.z) * (nz - t.z) > 9) continue;
+                if (seen[L(nx, ny, nz)] || !solid(nx, ny, nz)) continue;
+                seen[L(nx, ny, nz)] = 1;
+                stack.push_back(nx), stack.push_back(ny), stack.push_back(nz);
+            }
+        }
+        if (held || comp.size() < 8) continue;
+        // ---- CUT THROUGH: out of the grid, into one body ----
+        const int cx = hi[0] - lo[0] + 1, cy = hi[1] - lo[1] + 1, cz = hi[2] - lo[2] + 1;
+        std::vector<uint8_t> vox(size_t(cx) * size_t(cy) * size_t(cz), mat::AIR);
+        int b0x = levelBX_, b1x = -1, b0z = levelBZ_, b1z = -1;
+        for (size_t k : comp) {
+            const int y = int(k / (size_t(SX) * size_t(SZ)));
+            const int rem = int(k % (size_t(SX) * size_t(SZ)));
+            const int z = rem / SX, x = rem % SX;
+            uint8_t m = levelDisplay_.a[k];
+            if (m == mat::AIR) m = levelVol_[k];
+            vox[size_t(x - lo[0]) + size_t(z - lo[2]) * size_t(cx) + size_t(y - lo[1]) * size_t(cx) * size_t(cz)] = m;
+            levelDisplay_.a[k] = mat::AIR;
+            levelVol_[k] = mat::AIR;
+            if (!levelGrounded_.empty()) levelGrounded_[k] = false;
+            b0x = mini(b0x, x / kLevelBlockVox), b1x = maxi(b1x, x / kLevelBlockVox);
+            b0z = mini(b0z, z / kLevelBlockVox), b1z = maxi(b1z, z / kLevelBlockVox);
+        }
+        const Vec3 mid{kLevelAtX + (float(lo[0]) + 0.5f * float(cx)) * VOXEL_M, kLevelAtY + (float(lo[1]) + 0.5f * float(cy)) * VOXEL_M,
+                       kLevelAtZ + (float(lo[2]) + 0.5f * float(cz)) * VOXEL_M};
+        // OVER AWAY FROM THE CUT: the side the blow came in on is the side nearer the hit than the axis
+        Vec3 away{float(t.x - hx), 0.0f, float(t.z - hz)};
+        if (away.x * away.x + away.z * away.z < 0.5f) away = Vec3{std::cos(float(nowMs) * 0.001f), 0.0f, std::sin(float(nowMs) * 0.001f)};
+        if (debrisFree() < 1) makeRoomForBodies(ph, 1, int(comp.size()));
+        const int slot = spawnSeveredBody(ph, std::move(vox), cx, cy, cz, mid, 0u, uint8_t(kDebrisWood), nowMs, away);
+        for (int bz2 = maxi(0, b0z); bz2 <= mini(levelBZ_ - 1, b1z); ++bz2)
+            for (int bx2 = maxi(0, b0x); bx2 <= mini(levelBX_ - 1, b1x); ++bx2)
+                meshLevelBlock(bz2 * levelBX_ + bx2, /*live=*/true);
+        for (int z = lo[2]; z <= hi[2]; ++z)
+            for (int x = lo[0]; x <= hi[0]; ++x) {
+                int top = 0;
+                for (int y = SY - 1; y >= 0; --y)
+                    if (levelVol_[idx(x, y, z)] != mat::AIR) { top = y + 1; break; }
+                levelColTop_[size_t(x) + size_t(z) * size_t(SX)] = int16_t(top);
+            }
+        t.down = true;
+        ++felled;
+        std::printf("v2: level tree at (%d, %d) cut through -- %zu voxels, %.1f m, over away from the cut (body slot %d)\n",
+                    t.x, t.z, comp.size(), double(cy) * VOXEL_M, slot);
+        std::fflush(stdout);
+    }
+    if (felled) rebuildTlas();
+    return felled;
+}
+
 int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double nowMs) {
     if (levelVol_.empty() || levelDisplay_.a.empty()) return 0;
+    // (a listed tree cut through goes over whole first -- see fellLevelTrees -- and is out of the grid before the sweep)
+    const int trees = fellLevelTrees(ph, at, nowMs);
     const int SX = levelAsset_.sx, SY = levelAsset_.sy, SZ = levelAsset_.sz;
     const int cx = int((at.x - kLevelAtX) / VOXEL_M);
     const int cy = int((at.y - kLevelAtY) / VOXEL_M);
@@ -977,7 +1129,9 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
             const int rem = int(size_t(k) % (size_t(SX) * size_t(SZ)));
             const int z = rem / SX, x = rem % SX;
             comp.push_back(k);
-            if (y == 0) { grounded = true; break; }
+            // (ITS FOUNDATION: its column's lowest solid at load -- row 0 on a slab, the shell's underside in Diablo)
+            const int16_t cb = levelColBot_.empty() ? int16_t(0) : levelColBot_[size_t(x) + size_t(z) * size_t(SX)];
+            if (y <= maxi(0, int(cb))) { grounded = true; break; }
             if (x < lo[0]) lo[0] = x;
             if (x > hi[0]) hi[0] = x;
             if (y < lo[1]) lo[1] = y;
@@ -1360,7 +1514,7 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         // failed to fall.
         for (int bz = maxi(0, b0z); bz <= mini(levelBZ_ - 1, b1z); ++bz)
             for (int bx = maxi(0, b0x); bx <= mini(levelBX_ - 1, b1x); ++bx)
-                meshLevelBlock(bz * levelBX_ + bx);
+                meshLevelBlock(bz * levelBX_ + bx, /*live=*/true);
         // ...AND THE COLUMN TOPS IT STOOD IN. The walk stands on these; a
         // pole that has fallen must stop being something to step onto.
         for (int z = lo[2]; z <= hi[2]; ++z)
@@ -1395,11 +1549,33 @@ int World::dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double n
         }
     }
     if (pieces) rebuildTlas();
-    return pieces;
+    return pieces + trees;
 }
 
-size_t World::meshLevelBlock(int bi) {
+// THE LIVE ROAD (meshLevelBlock live): the held model's -- recorded into this frame's work, the UNCOMPACTED structure
+// drawn at once, its compaction handed back by finishCompact when it lands (PendingCompact::levelBlock), no wait
+Blas World::recordLevelBuild(const VoxMesh &m, int bi) {
+    CompactGroup &grp = openGroup();
+    Staged g = recordBuild(m, &grp);
+    Blas raw;
+    raw.buffer = g.uncompacted;
+    raw.as = g.as;
+    raw.range = g.range;
+    PendingCompact p;
+    p.staged = std::move(g);
+    p.levelBlock = bi;
+    p.levelGen = levelBlockGen_[size_t(bi)];
+    grp.epoch = epoch_;
+    grp.items.push_back(std::move(p));
+    return raw;
+}
+
+size_t World::meshLevelBlock(int bi, bool live) {
     if (bi < 0 || bi >= int(levelBlocks_.size())) return 0;
+    // A NEW GENERATION FIRST: a compaction still in flight for this block is stale now (see recordLevelBuild)
+    // (one counter for every block and every load: a compaction from a map since reloaded can never match)
+    if (levelBlockGen_.size() != levelBlocks_.size()) levelBlockGen_.assign(levelBlocks_.size(), 0u);
+    levelBlockGen_[size_t(bi)] = ++levelGenSeq_;
     if (levelBlockTri_[size_t(bi)] != TriPool::kInvalid) {
         pool_.release(levelBlockTri_[size_t(bi)], levelBlockTris_[size_t(bi)]);
         levelBlockTri_[size_t(bi)] = TriPool::kInvalid;
@@ -1435,7 +1611,7 @@ size_t World::meshLevelBlock(int bi) {
                         bz * kLevelBlockVox, kLevelBlockVox, levelAsset_.sy, kLevelBlockVox);
     if (mesh.triCount() == 0) return 0;   // an empty block is a legal block
     levelBlockTri_[size_t(bi)] = pool_.upload(ctx_, mesh.tri);
-    levelBlocks_[size_t(bi)] = buildBlas(mesh);
+    levelBlocks_[size_t(bi)] = live ? recordLevelBuild(mesh, bi) : buildBlas(mesh);
     levelBlockTris_[size_t(bi)] = mesh.triCount();
     return mesh.triCount();
 }
@@ -1520,7 +1696,7 @@ bool World::carveLevel(const Vec3 &at, int radiusVox, std::vector<uint8_t> *spoi
     int rebuilt = 0;
     for (int bz = b0z; bz <= b1z; ++bz)
         for (int bx = b0x; bx <= b1x; ++bx) {
-            meshLevelBlock(bz * levelBX_ + bx);
+            meshLevelBlock(bz * levelBX_ + bx, /*live=*/true);
             ++rebuilt;
         }
     for (size_t t : levelBlockTris_) total += t;

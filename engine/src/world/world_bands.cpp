@@ -7,6 +7,7 @@
 // of them recompiles this file instead of the whole engine.
 // ---------------------------------------------------------------------------
 #include "world/world.h"
+#include "platform/gpumark.h"   // (a name on each structure build for the crash report)
 
 namespace v2 {
 
@@ -434,6 +435,23 @@ int World::shatterFlyer(Physics &ph, int slot, const Vec3 &awayFrom, double nowM
                          kFellChunkVox, whole);
 }
 
+int World::shatterWreck(Physics &ph, int model, const Vec3 &at, float yaw, const Vec3 &vel, double nowMs) {
+    if (model < 0 || size_t(model) >= flyers_.size()) return 0;
+    const HeldModel &fm = flyers_[size_t(model)];
+    if (fm.vol.empty()) return 0;   // (loaded without its voxels: a vehicle body is kept -- loadVehicleModels)
+    // ITS OWN PAINT: `vol` holds palette ENTRIES, `ids` their materials (shatterFlyer's whole branch)
+    std::vector<uint8_t> own(fm.vol.size(), uint8_t(mat::AIR));
+    for (size_t i = 0; i < own.size(); ++i) {
+        const uint8_t e = fm.vol[i];
+        if (e != 0 && e < fm.ids.size()) own[i] = fm.ids[e];
+    }
+    wreckVel_ = vel;
+    const int n = shatterVolume(ph, own, fm.sx, fm.sy, fm.sz, fm.matBase, at, yaw, at - vel, nowMs, kDebrisStone, kFellChunkVox,
+                                /*whole=*/false, /*wreck=*/true);
+    wreckVel_ = Vec3{0.0f, 0.0f, 0.0f};
+    return n;
+}
+
 // THE CORPSE ITSELF, out of any volume (user 2026-10-18: "when the player dies, have the exact same effect happen to
 // the player as the animals on death" -- the player's posed body, baked into one volume, comes apart here exactly as
 // an animal's model does): `vol` sx x sy x sz in a model's x + z*sx + y*sx*sz layout, its middle at `at`, turned by
@@ -502,7 +520,7 @@ static void splitLumps(std::vector<World::ShatterCut> *cuts) {
 
 int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
                          const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs, int chunkVox,
-                         bool whole) {
+                         bool whole, bool wreck) {
     static const bool kKillProf = std::getenv("V2_KILL_PROF") != nullptr;
     const auto kt0 = std::chrono::steady_clock::now();
     killProfMesh_ = killProfBlas_ = killProfBody_ = 0.0;
@@ -773,7 +791,14 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         cp.win = cuts.empty() ? -1 : (corpseWin >= 0 ? corpseWin : -2);
         cp.killMs = nowMs;
         cp.ownColours = whole;
+        cp.wreck = wreck;
         cp.meatLife = meatLifeOverride;
+        if (wreck) {   // (A CRASH, not a death: a share of the vehicle's own speed, and a burst out of its middle)
+            const float burst = 3.0f + 4.0f * unitRand();
+            cp.vel = Vec3{wreckVel_.x * 0.35f + (wx * 0.7f + jitter(0.6f)) * burst, 4.0f + 5.0f * unitRand() + std::max(0.0f, -wreckVel_.y) * 0.15f,
+                          wreckVel_.z * 0.35f + (wz * 0.7f + jitter(0.6f)) * burst};
+            cp.spin = Vec3{jitter(12.0f), jitter(12.0f), jitter(12.0f)};
+        }
         if (whole) {   // (it drops off the hook: a small hop, a slow turn -- no burst)
             cp.vel = Vec3{jitter(0.3f), 1.2f, jitter(0.3f)};
             cp.spin = Vec3{jitter(2.0f), jitter(2.0f), jitter(2.0f)};
@@ -806,8 +831,9 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // THE MEAT (see meatMaterial): every voxel of the piece the meat voxel's solid red, on its table
     uint8_t meatId = mat::AIR;
     uint32_t meatBase = 0;
-    const bool recolour = !cp.ownColours && meatMaterial(&meatId, &meatBase);
-    const bool meat = recolour || cp.ownColours;   // (a whole one is loot as the meat is, in its own colours)
+    const bool recolour = !cp.ownColours && !cp.wreck && meatMaterial(&meatId, &meatBase);
+    const bool meat = recolour || cp.ownColours || cp.wreck;   // (a whole one is loot as the meat is, in its own colours;
+                                                                //  a wreck's piece is built as the meat's -- a tree piece's)
     // ...MARBLED (user 2026-10-12: "it needs more texture"): each voxel one of the meat's shades, dealt by a hash of
     // where it is -- lean red mostly, darker and brighter through it, a pale streak of fat here and there
     uint8_t shade[kMeatShades];
@@ -829,7 +855,7 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
     // ...AND THE MEAT IS BUILT AS A TREE'S PIECE IS (user 2026-10-13: "model the mechanics after them? there really
     // should be one shared physics system across the game"): makeLooseBody's boxes off its own voxels, not a hull --
     // a hull of a thin slab cooked to nothing and rolled on its rim -- with the pop as its birth velocity
-    const int got = meat ? spawnLootBody(ph, cp, cp.ownColours ? cp.matBase : marbled ? shadeBase : meatBase, nowMs)
+    const int got = meat ? spawnLootBody(ph, cp, (cp.ownColours || cp.wreck) ? cp.matBase : marbled ? shadeBase : meatBase, nowMs)
                          : spawnDebris(ph, cp.cube, cp.m, cp.mid, cp.vel, cp.spin, nowMs, cp.yaw, nullptr, cp.takesAs, kAbsorbAnywhere,
                                        cp.matBase, /*severed=*/false);
     pieceWindow_ = -1;
@@ -858,6 +884,16 @@ int World::spawnCorpsePiece(Physics &ph, CorpsePiece &cp, double nowMs) {
         // breaking -- as shatterFelled's pieces. No red flash (hurtT0), no sinking away. A tree's pieces are born on
         // the ground, so the wait before a meat piece comes to you starts when it LANDS (restT0, set by updateDebris)
         Debris &d = debris_[size_t(got)];
+        if (cp.wreck) {   // (A WRECK'S PIECE: a felled tree's in all but being loot -- lies there its minute, then goes)
+            d.meat = false;
+            d.loot = false;
+            d.lifeMs = kFelledLifeMs;
+            d.noBreak = true;
+            d.hurtT0 = d.sinkT0 = d.restT0 = -1e9;
+            d.absorbNow = false;
+            markScenery(got);
+            return got;
+        }
         d.meat = true;
         d.loot = true;
         d.absorbR = kFellLootReachM;
@@ -1851,7 +1887,7 @@ void World::refitTlas() {
 
     uploadNearCopies(false);   // the near trees' copies: the sway moved them (the split, world.h)
     // ...and far trees that came since the far structure's last build, when their wait is up
-    if (farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames)) buildFarTlas();
+    if (farNow_ || (tlasFar_ && farDue())) buildFarTlas();   // (world.h -- the frame's slice asked too)
     // (its build scratch -- half the structure's own size, ~470 MB at 4.6 M trees -- let go once nothing has asked
     //  for a build in a while; the next build makes it again)
     if (tlasFarScratch_ && farFramesSince_ > 900 && !farSoft_ && !farNow_ && !farLazy_) tlasFarScratch_ = nullptr;
@@ -1874,6 +1910,7 @@ void World::refitTlas() {
     bd.source = tlas_.get();
     bd.dest = tlas_.get();
     bd.scratchData = tlasUpdateScratch_->getGpuAddress();
+    v2::gpuMark(ctx_, L"v2 build: near TLAS refit (refitTlas)");
     ctx_->buildAccelerationStructure(bd, 0, nullptr);
     ctx_->uavBarrier(tlasBuffer_.get());
 }
@@ -1936,12 +1973,13 @@ bool World::uploadMaterialsGrow(uint32_t oldTables, const std::vector<uint32_t> 
     };
     for (size_t b = oldN; b < n; b += half) fillWood(b);
     for (const uint32_t r : reused) fillWood(size_t(r));
+    // (the reused tables AS A SET: asked once a model -- ~20,000 of them -- against a cave's ~2,700 reused tables, the list
+    //  was ~54 M compares in one frame, the cave's 25-104 ms "assignModelTables" -- 2026-11-13, the frame-budget pass)
+    const std::unordered_set<uint32_t> reusedSet(reused.begin(), reused.end());
     auto fresh = [&](uint32_t mb) {
         if (mb == 0u) return false;
         if (size_t(mb) >= oldN) return true;
-        for (const uint32_t r : reused)
-            if (r == mb) return true;
-        return false;
+        return reusedSet.count(mb) != 0;
     };
     auto layPrivate = [&](uint32_t mb, const std::vector<std::pair<uint8_t, MaterialLook>> &priv) {
         if (!fresh(mb)) return;

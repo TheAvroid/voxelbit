@@ -911,6 +911,11 @@ static int gTpLiftLine = -1;
 void ForestApp::tickTeleport3d() {
     static const bool kMenuTest = std::getenv("V2_BIOME_MENU_TEST") != nullptr;   // holds it open for a --shot-ui
     if (kMenuTest && !hopPending()) biomeMenu_ = true;
+    // V2_PLACE_TEST=<i>: a TEST knob -- 20 s in, pick place i of --places, as a click on it would (switchPlace)
+    if (static const char *placeTest = std::getenv("V2_PLACE_TEST"); placeTest && relaunchDem_.empty() && simMs_ > 20000.0 && !quitting_) {
+        static bool once = false;
+        if (!once) once = true, respawnToBiome(kPlaceKey0 + std::atoi(placeTest));
+    }
     V2Holo &k = tracer_.holo[kHoloMenu0];
     auto hide = [&] {
         if (gTpShown) k = V2Holo{};
@@ -5565,6 +5570,21 @@ void ForestApp::loadCrops() {
 }
 
 void ForestApp::tickWild() {
+    // NO WILD WHEAT (user 2026-11-13: "remove the wheat from the game"): no patch grows on its own any more, and any that
+    // stands goes. (Wheat you sow from seeds still grows -- ClipGround::till / growSeeds, below in tickCrops)
+    {
+        bool gone = false;
+        for (size_t i = 0; i < crops_.size();) {
+            if (crops_[i].wild) {
+                crops_.erase(crops_.begin() + std::ptrdiff_t(i));
+                gone = true;
+                continue;
+            }
+            ++i;
+        }
+        if (gone) cropDirty_ = true;
+        return;
+    }
     if (cropModel_[0] < 0 || !clip_.ok || !trees_.ok) return;
     // (no wild wheat in a songbirds' place -- user 2026-10-30: "get the wheat out of the grand canyons"; a seed the
     //  player sows there still grows, ClipGround::till)
@@ -5635,6 +5655,9 @@ void ForestApp::tickWild() {
             // ...AND NOT IN THE DESERT (user 2026-10-25: "the wheat is still in the desert which needs to be removed") --
             // the LANDFIRE desert the cacti, the birds and the snow all go by (TreeStream::desertAt, world metres)
             if (trees_.desertAt(float(wx), float(wz))) continue;
+            // ...AND NOT ON A ROAD (user 2026-11-13, wild wheat standing on the asphalt: "remove wheat from the roads") --
+            // the OSM roads' paved half width and a metre more, as the flowers and grass keep off it (ClipGround::onRoad)
+            if (clip_.onRoad(wx, wz, 1.0)) continue;
             const float g = lifeGroundM(lx, lz);
             const float sl = std::max(std::max(std::fabs(lifeGroundM(lx + 0.5f, lz) - g), std::fabs(lifeGroundM(lx - 0.5f, lz) - g)),
                                       std::max(std::fabs(lifeGroundM(lx, lz + 0.5f) - g), std::fabs(lifeGroundM(lx, lz - 0.5f) - g)));
@@ -7766,6 +7789,14 @@ void ForestApp::pressButton(int b) {
         if (hopPending() || travelT0_ >= 0.0 || deathAtMs_ >= 0.0 || !clip_.ok || world_.levelOn()) return;
         if (menuOpen_) setMenuOpen(false);
         leaveRoom();
+        // -- ...UNLESS THERE ARE PLACES (--places, earth.bat -- user 2026-11-13: "when I press the navigation icon in the
+        //    esc menu, bring up the locations. should just be north cascades and smokies"): the gold 3D list
+        //    (tickTeleport3d) with the maps; a pick goes there (respawnToBiome -> switchPlace), ESC back to the menu
+        if (!opt_.places.empty()) {
+            setCapture(true);
+            biomeMenu_ = true;
+            return;
+        }
         respawnUsed_ = true;
         const float keepX = opt_.camX, keepZ = opt_.camZ, keepYaw = opt_.yaw;   // (the spawn's own: pickForestSpawn writes them)
         const double hereX = clip_.originX + double(player_.pos.x), hereZ = clip_.originZ + double(player_.pos.z);

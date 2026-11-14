@@ -130,7 +130,10 @@ void ForestApp::drainVitals() {
         //    burst); then he is not drawn, and the camera rising off the spot looks down at it.
         // THE RAGDOLL STAYS IN THE CODE, OFF: V2_RAGDOLL=1 lies him down instead (below).
         static const bool kRagdoll = std::getenv("V2_RAGDOLL") != nullptr;
-        if (!kRagdoll) {
+        // ...IN A LEVEL, THE RAGDOLL (user 2026-11-14, fps.bat's team deathmatch: "make sure that the players are ragdolls
+        // like the zombies"): you go down as the fighters and the zombies do, on the level's floor where you fell
+        const bool levelRag = world_.levelOn();
+        if (!kRagdoll && !levelRag) {
             std::vector<uint8_t> vol;
             int vx = 0, vy = 0, vz = 0;
             Vec3 at;
@@ -156,9 +159,16 @@ void ForestApp::drainVitals() {
             const Vec3 f = forward();
             const float fl = sqrtf(f.x * f.x + f.z * f.z);
             const Vec3 back = fl > 1e-4f ? Vec3(-f.x / fl, 0.0f, -f.z / fl) : Vec3(0.0f, 0.0f, 1.0f);
-            const WalkWorld gw = groundWorld();
-            playerBody_.ground = [gw](float x, float z) { return walkGroundM(gw, x, z); };
-            playerBody_.startRagdoll(Vec3(0.0f, minf(0.0f, player_.vy), 0.0f), back * 2.4f);
+            if (levelRag) {   // (the level's floor under you -- the zombies' ragdoll's ground; the wood's walk has none here)
+                const float gy0 = levelGroundY(player_.pos.x, player_.pos.z, player_.pos.y);
+                const float floorY = std::isfinite(gy0) ? gy0 : player_.pos.y;
+                playerBody_.ground = [floorY](float, float) { return floorY; };
+            } else {
+                const WalkWorld gw = groundWorld();
+                playerBody_.ground = [gw](float x, float z) { return walkGroundM(gw, x, z); };
+            }
+            if (!playerBody_.startRagdoll(Vec3(0.0f, minf(0.0f, player_.vy), 0.0f), back * 2.4f))
+                std::printf("v2: your body could not ragdoll (no posed body) -- the death clip\n");
         }
         // ...AND NOTHING KEEPS CHASING A BODY: the provoked bear (or moose,
         // musk ox) stands down -- see Bunnies::provoke
@@ -272,7 +282,14 @@ void ForestApp::drainVitals() {
             Vec3 at;
             float yawDeg = 0.0f;
             const Vec3 avoid = bot_.on ? bot_.walker.pos : vitHome_;
-            if (world_.levelOn() && fightSpawnPick(avoid, vitHome_.y, fightLastSpawn_, &at, &yawDeg)) {
+            // (TEAM DEATHMATCH: back at red's end, out of the greens' sight -- player/app_team.cpp)
+            if (teamOn_ && teamSpawnSpot(0, &at)) {
+                player_.pos = at + Vec3(0.0f, 0.05f, 0.0f);
+                player_.vy = 0.0f;
+                yaw_ = std::atan2(teamBase_[1].x - at.x, -(teamBase_[1].z - at.z)) * 57.29578f, pitch_ = 0.0f;
+                tracer_.resetHistory();
+                std::printf("v2: respawn -- red's end (%.1f, %.1f)\n", double(at.x), double(at.z));
+            } else if (world_.levelOn() && fightSpawnPick(avoid, vitHome_.y, fightLastSpawn_, &at, &yawDeg)) {
                 fightLastSpawn_ = at;
                 bot_.holdFireUntilMs = std::max(bot_.holdFireUntilMs, simMs_ + 2000.0);   // (spawn protection: 2 s before he may fire)
                 player_.pos = at + Vec3(0.0f, 0.05f, 0.0f);

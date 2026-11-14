@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 #include <thread>
 #include "world/world.h"
+#include "platform/gpumark.h"   // (a name on each structure build for the crash report)
 // (V2_FAR_LOG, MEASURING: the ghosts made / written at a build / given a tree before it, and far trees changed where
 //  they stood with no ghost -- since the last far build; printed with it)
 static std::atomic<uint32_t> gGhostMade{0}, gGhostDone{0}, gGhostEarly{0}, gFarChanged{0};
@@ -550,7 +551,7 @@ void World::rebuildTlasNow() {
         if (treeAll) {
             band(0, nt);
         } else {
-            if (descsAll)
+            if (descsAll || treeDescsAll_)   // (...or a re-base moved them all -- rebaseTreeBand)
                 uploadTreeDescs(0, nt, putDesc);
             else if (farBufNew)
                 uploadTreeDescs(size_t(std::max(farLo_, 0)), std::min<size_t>(size_t(std::max(farHi_, 0)), nt), putDesc);
@@ -569,6 +570,7 @@ void World::rebuildTlasNow() {
         }
         treeDirty_.clear();
         treeUpAll_ = false;
+        treeDescsAll_ = false;
     }
     {   // the ground's gap, whole: its tiles, then reservations
         RtInstanceDesc fill = {};
@@ -670,10 +672,11 @@ void World::rebuildTlasNow() {
     bd.source = nullptr;
     bd.dest = tlas_.get();
     bd.scratchData = tlasScratch_->getGpuAddress();
+    v2::gpuMark(ctx_, L"v2 build: near TLAS rebuild (rebuildTlasNow)");
     ctx_->buildAccelerationStructure(bd, 0, nullptr);
     ctx_->uavBarrier(tlasBuffer_.get());
     // ...AND THE FAR TREES', when they changed -- see the split (world.h)
-    if (!tlasFar_ || farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames))
+    if (farDue())   // (world.h -- the frame's slice asked too)
         buildFarTlas();
     {
         const auto tt3 = std::chrono::steady_clock::now();
@@ -744,6 +747,34 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
 // THE WHOLE BAND REWRITTEN ON EVERY CORE (user 2026-10-30: "do a fly over on lake tahoe and measure whats causing the
 // hitching": a re-base -- every 4096 m of flight -- rewrote all 5.1 M slots on one thread, 70-120 ms, with the trees
 // drawn twice as far). Each thread its own slots; the shared count and list merged after
+bool World::rebaseTreeBand(float dx, float dz) {
+    static const bool kOld = std::getenv("V2_REBASE_OLD") != nullptr;
+    if (kOld || treeBase_ < 0 || treeSlots_.empty() || treeDescs_.size() != treeSlots_.size()) return false;
+    const size_t n = treeSlots_.size();
+    const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    std::vector<std::thread> ts;
+    for (unsigned t = 0; t < nt; ++t)
+        ts.emplace_back([&, t] {
+            for (size_t i = n * t / nt; i < n * (t + 1) / nt; ++i) {
+                treeSlots_[i].x -= dx, treeSlots_[i].z -= dz;
+                treeDescs_[i].transform[0][3] -= dx, treeDescs_[i].transform[2][3] -= dz;   // (a parked one too: it is hidden)
+            }
+        });
+    for (auto &t : ts) t.join();
+    {   // what the far structure was built with, kept for a changed tree (farStale_): in the same frame
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        for (auto &kv : farStale_) kv.second.transform[0][3] -= dx, kv.second.transform[2][3] -= dz;
+    }
+    for (size_t p = 0; p < nearMirror_.size(); ++p)   // the near copies (their lean and offset are relative: kept)
+        nearMirror_[p].transform[0][3] -= dx, nearMirror_[p].transform[2][3] -= dz;
+    nearGapClean_ = false;   // (the gap goes up whole)
+    if (anchorX_ < 1e29f) anchorX_ -= dx, anchorZ_ -= dz;   // (the near set stays the near set)
+    treeDescsAll_ = true;
+    farNow_ = true;
+    rebuildTlas("a re-base");
+    return true;
+}
+
 void World::writeTreeSlots(const std::vector<uint32_t> &which) {
     if (which.empty()) return;
     if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
@@ -785,7 +816,8 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         // which stays where it stands
         float R[9];
         std::memcpy(R, kTurn[ts.turn & 3], sizeof R);
-        if (ts.wide) {   // (a far thinned tree, as wide as the ones it stands for -- TreeSlot::wide)
+        static const bool kNoWide = std::getenv("V2_NO_WIDE") != nullptr;   // (MEASURING: the far trees at their own size)
+        if (ts.wide && !kNoWide) {   // (a far thinned tree, as wide as the ones it stands for -- TreeSlot::wide)
             const float sw = TreeSlot::wideXZ(ts.wide), sh = TreeSlot::wideY(ts.wide);
             R[0] *= sw, R[3] *= sw, R[6] *= sw, R[2] *= sw, R[5] *= sw, R[8] *= sw;
             R[1] *= sh, R[4] *= sh, R[7] *= sh;
@@ -1317,6 +1349,7 @@ void World::uploadNearCopies(bool whole) {
 // Not updatable -- it is only ever built -- so it is the smaller, faster-traced kind.
 void World::buildFarTlas() {
     if (!ctx_ || !device_) return;
+    FrameBudget::Scope job(gFrameBudget, kJobFarTrees, /*counts=*/false);   // (booked -- platform/framebudget.h)
     const uint32_t cnt = (!level_ && !stage_) ? farCount_ : 0u;
     // V2_FAR_LOG=1 (a MEASURING switch): each build of the far trees' structure, and what asked
     static const bool kFarLog = std::getenv("V2_FAR_LOG") != nullptr;
@@ -1347,21 +1380,49 @@ void World::buildFarTlas() {
     inputs.kind = RtAccelerationStructureKind::TopLevel;
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
     inputs.descCount = std::max(cnt, 1u);
+    // NEVER GROWN IN PLAY ONCE MADE FOR THE RESERVE (user 2026-11-14 "game crashed": DEVICE REMOVED, HUNG -- V2_DRED put it
+    // in THIS build, the frame after a 4th re-base, 2,740,110 instances on a 2,188,605 reserve: the result buffer had grown
+    // to 561 MB and the scratch to 269 MB mid-flight while the 4070's budget fell to 9.8 GB with 8.4 in use). Past what the
+    // buffers were made for, the build takes the first that many and leaves the rest out until the thinning
+    // (TreeStream::update -- over the reserve, the regions that thin go first) brings the count back under. A missing far
+    // tree for a second beats a GPU that stops. V2_FAR_GROW=1: grown as before
+    static const bool kFarGrow = std::getenv("V2_FAR_GROW") != nullptr;
+    if (!kFarGrow && farReserve_ > 0 && farBufFor_ >= farReserve_ && tlasFarBuffer_ && inputs.descCount > farBufFor_) {
+        static uint64_t capped = 0;
+        if (capped++ % 120 == 0)
+            std::printf("far tlas: %u far trees, built %u -- the buffers' size, not grown in play (%llu builds capped)\n", cnt,
+                        farBufFor_, (unsigned long long)capped);
+        inputs.descCount = farBufFor_;
+    }
     inputs.instanceDescs = farDescBuf_->getGpuAddress();
     ctx_->resourceBarrier(farDescBuf_.get(), Falcor::Resource::State::NonPixelShader);
     // (the sizes for as many as the layer will hold when that is known -- farReserve_: made once, not at every build of a load)
     RtAccelerationStructureBuildInputs sized = inputs;
-    sized.descCount = std::max(inputs.descCount, farReserve_);
+    // (+1/8 OVER THE RESERVE, user 2026-11-13 "it crashed again": the 17:32 crash came 1 s after the result buffer grew in
+    //  play -- 2,194,223 instances on a 2,188,635 reserve, the ghosts' share over it -- a second 492 MB made while the old
+    //  one lived, on a 4070 at 8.7 of 9.9 GB. The headroom is ~50 MB; the growth stays for a real overrun)
+    sized.descCount = std::max(inputs.descCount, farReserve_ + farReserve_ / 8);
     const auto pre = RtAccelerationStructure::getPrebuildInfo(device_.get(), sized);
-    if (!tlasFarScratch_ || tlasFarScratch_->getSize() < pre.scratchDataSize) {
-        tlasFarScratch_ = device_->createBuffer(pre.scratchDataSize, ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal);
+    // (THE SCRATCH FOR WHAT IS BUILT, not the reserve: sized for the reserve it was 172 MB from the first build of a load,
+    //  the video memory the 11-13 DEVICE REMOVED runs were short of -- and growing it is cheap, 2-12 ms, where the
+    //  result buffer's growth was 26-44 ms and stays reserved)
+    const auto preNow = RtAccelerationStructure::getPrebuildInfo(device_.get(), inputs);
+    if (!tlasFarScratch_ || tlasFarScratch_->getSize() < preNow.scratchDataSize) {
+        const auto ta = std::chrono::steady_clock::now();
+        tlasFarScratch_ = device_->createBuffer(preNow.scratchDataSize + preNow.scratchDataSize / 4, ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal);
         tlasFarScratch_->setName("v2::tlasFarScratch");
+        std::printf("far tlas: new scratch, %.0f MB, in %.1f ms (%u instances, %u reserved)\n", double(tlasFarScratch_->getSize()) / 1048576.0,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ta).count(), cnt, farReserve_);
     }
     if (!tlasFarBuffer_ || tlasFarBuffer_->getSize() < pre.resultDataMaxSize) {
+        const auto ta = std::chrono::steady_clock::now();
         tlasFarBuffer_ = device_->createBuffer(pre.resultDataMaxSize + (farReserve_ >= inputs.descCount ? 0 : pre.resultDataMaxSize / 4),
                                                ResourceBindFlags::AccelerationStructure, Falcor::MemoryType::DeviceLocal);
         tlasFarBuffer_->setName("v2::tlasFar");
+        farBufFor_ = sized.descCount;   // (what it holds -- the cap above)
         tlasFar_ = nullptr;
+        std::printf("far tlas: new result buffer, %.0f MB, in %.1f ms (%u instances, %u reserved)\n", double(tlasFarBuffer_->getSize()) / 1048576.0,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ta).count(), cnt, farReserve_);
     }
     if (!tlasFar_) {
         RtAccelerationStructure::Desc d;
@@ -1377,6 +1438,7 @@ void World::buildFarTlas() {
     bd.source = nullptr;
     bd.dest = tlasFar_.get();
     bd.scratchData = tlasFarScratch_->getGpuAddress();
+    v2::gpuMark(ctx_, L"v2 build: far trees TLAS (buildFarTlas)");
     ctx_->buildAccelerationStructure(bd, 0, nullptr);
     ctx_->uavBarrier(tlasFarBuffer_.get());
     farNow_ = false, farSoft_ = false, farLazy_ = false;

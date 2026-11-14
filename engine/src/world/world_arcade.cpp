@@ -668,7 +668,7 @@ bool World::takeLevelBulbNear(Physics *ph, const Vec3 &at, float reach, double n
         int blocks = 0;
         for (int bz = maxi(0, b0z); bz <= mini(levelBZ_ - 1, b1z); ++bz)
             for (int bx = maxi(0, b0x); bx <= mini(levelBX_ - 1, b1x); ++bx) {
-                meshLevelBlock(bz * levelBX_ + bx);
+                meshLevelBlock(bz * levelBX_ + bx, /*live=*/true);
                 ++blocks;
             }
         size_t total = 0;
@@ -888,7 +888,9 @@ int World::carveLevelToBody(Physics &ph, const Vec3 &at, int radiusVox, double n
     // the weapon stops marking walls -- reported three times -- and the
     // seven voxels it costs are the bite itself rather than a piece of
     // architecture.
+    const auto tCarve = std::chrono::steady_clock::now();
     if (!carveLevel(at, radiusVox, &vol, &n, &spoilAt) || n <= 0) return -1;
+    chipCarveMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCarve).count();
     int solid = 0;
     for (uint8_t v : vol)
         if (v != mat::AIR) ++solid;
@@ -941,7 +943,9 @@ int World::carveLevelToBody(Physics &ph, const Vec3 &at, int radiusVox, double n
     //
     // INSIDE carveLevelToBody, so it cannot be forgotten by a caller for
     // the same reason the spawn above cannot be: they are one act.
+    const auto tHang = std::chrono::steady_clock::now();
     dropLevelHangers(ph, at, radiusVox, nowMs);
+    chipHangMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tHang).count();
     return slot;
 }
 

@@ -385,6 +385,21 @@ class PlayerBody {
         std::printf("  %s body: %zu rigid limbs at %.0f cm, %d clips -- idle %d / walk %d (%.2f m/s) / run %d (%.2f m/s) frames\n",
                     zombie_ ? "zombie  " : steve_ ? "bot     " : "player  ", parts_.size(), double(voxM_ * 100.0f), clipCount(), clips_[kIdle].frames,
                     clips_[kWalk].frames, double(clips_[kWalk].speed), clips_[kRun].frames, double(clips_[kRun].speed));
+        // V2_BODY_CLIPS=1 (a MEASURING print): each clip's hips and chest at its first frame and half way, bake space z
+        if (std::getenv("V2_BODY_CLIPS") && !zombie_ && !steve_) {
+            const int hp = partIndex("hips"), ch = partIndex("chest"), ft = partIndex("foot_l");
+            for (size_t c = 0; c < clips_.size(); ++c) {
+                if (clips_[c].frames <= 0 || hp < 0 || ch < 0) continue;
+                for (const float u : {0.0f, 0.5f}) {
+                    shown_.resize(parts_.size());
+                    for (size_t p = 0; p < parts_.size(); ++p) shown_[p] = take(clips_[c], u, p);
+                    std::printf("  body clip %-22s u %.1f  hips t.z %.3f  chest t.z %.3f  foot_l t.z %.3f  hips-chest %.3f\n",
+                                clips_[c].name.c_str(), double(u), double(shown_[size_t(hp)].t[2]), double(shown_[size_t(ch)].t[2]),
+                                ft >= 0 ? double(shown_[size_t(ft)].t[2]) : 0.0, double(shown_[size_t(ch)].t[2] - shown_[size_t(hp)].t[2]));
+                }
+            }
+            shown_.clear();
+        }
         return true;
     }
     // THE BOT'S BODY (user 2026-10-30: "make this bot the bot steve with the cyan shirt"): a second PlayerBody drawn in
@@ -704,6 +719,7 @@ class PlayerBody {
                     if (g == aim && has(tilt)) q = mix(q, take(clips_[size_t(tilt)], 0.0f, p), tw);
                     shown_[p] = q;
                 }
+                glueUpper(clips_[size_t(g)], 0.0f, 1.0f);
             }
         }
         // -- THE BOW (user 2026-10-20: "theres no animation in 3rd person. so create a correct bow/draw back animation")
@@ -729,6 +745,7 @@ class PlayerBody {
                 int laid = 0;
                 for (size_t p = 0; p < np; ++p)
                     if (!actUpper_ || upper(p)) shown_[p] = mix(shown_[p], take(ac, u, p), w), ++laid;
+                if (actUpper_) glueUpper(ac, u, w);
                 static const bool kLog = std::getenv("V2_BODY_LOG") != nullptr;
                 if (kLog && u >= 0.5f && u - dt * actRate_ / std::fmax(0.05f, ac.seconds) < 0.5f)
                     std::printf("body: %s half way -- weight %.2f on %d of %zu parts\n", ac.name.c_str(), double(w), laid, np),
@@ -1549,6 +1566,27 @@ class PlayerBody {
         const bool left = parts_[size_t(p)].name.back() == 'l';
         const float x = (left == inner) ? 0.0f : 2.0f * md[0];
         return Vec3(x * vs, md[1] * vs, md[2] * vs);
+    }
+    // THE UPPER BODY KEPT ON THE HIPS (user 2026-11-14, fps.bat, F5: "the lower portion of the body is moving away from
+    // the top portion"): the gun's clips -- and an upper-body one-shot -- lay the head, chest and arms where THEIR clip
+    // has them, which is a man standing still; the hips and legs are the run's or the sprint's, lower and further
+    // forward, so the torso floated off the belt. The top of the hips is found twice -- where the legs' clip has it now
+    // and where `src` at `u` had it -- and every upper part moved by the difference (times `w`, an eased-in one-shot's
+    // weight): the same arms and aim, on this frame's hips
+    void glueUpper(const ClipData &src, float u, float w) {
+        const int hp = partIndex("hips");
+        if (hp < 0 || size_t(hp) >= shown_.size()) return;
+        const float vs0 = voxM_ / VOXEL_M;
+        const float *md = parts_[size_t(hp)].mid;
+        const Vec3 top(md[0] * vs0, md[1] * vs0, 2.0f * md[2] * vs0);
+        const Vec3 now = placed(hp, top);
+        const Pose keep = shown_[size_t(hp)];
+        shown_[size_t(hp)] = take(src, u, size_t(hp));
+        const Vec3 was = placed(hp, top);
+        shown_[size_t(hp)] = keep;
+        const Vec3 d = (now - was) * w;
+        for (size_t p = 0; p < shown_.size(); ++p)
+            if (upper(p)) shown_[p].t[0] += d.x, shown_[p].t[1] += d.y, shown_[p].t[2] += d.z;
     }
     Vec3 placed(int p, const Vec3 &local) const {   // a point of part p, where shown_ has it (the bake's space)
         float R[9];

@@ -13,6 +13,10 @@
 #include <cstdlib>
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <limits>
+#include <queue>
+#include <vector>
 
 namespace v2 {
 
@@ -52,7 +56,248 @@ constexpr double kZombieSinkAfterMs = 5000.0;
 constexpr double kZombieSinkMs = 3000.0;
 constexpr float kZombieSinkDepthM = 2.2f;
 constexpr double kZombieRagdollMs = kZombieSinkAfterMs + kZombieSinkMs;
+// THE WAY TO YOU (ZombieNav, app_zombie.inl)
+constexpr int kNavCellVox = 4;               // a cell: 0.4 m (a 1 m door is two cells whatever its line-up)
+constexpr int kNavStepVox = 5;               // a step he takes: 0.5 m (the walk's stepUp is 0.62)
+constexpr float kNavWallCost = 2.5f;         // a cell beside a wall costs this many to cross
+constexpr double kNavHeightsMs = 1000.0;     // the heights read again this often (a wall shot through)...
+constexpr double kNavDistMs = 400.0;         // ...the distances at least this often (and whenever you change cell)
+constexpr int kNavLookCells = 12;            // he aims at the farthest cell this far down the field he can walk to straight
+constexpr float kZombieSpawnMinPathM = 14.0f;   // the map's own climb out at least this far from you, walking
+constexpr float kNavInf = std::numeric_limits<float>::infinity();
 }   // namespace
+
+// -- THE GRID AND THE DISTANCES (see ZombieNav) --------------------------------------------------------------------------
+void ForestApp::zombieNavUpdate(bool force) {
+    if (!world_.levelOn()) {
+        znav_.ok = false;
+        return;
+    }
+    const Vec3 o = World::levelOrigin();
+    // THE MAP YOU ARE IN (the .maps rectangles), or the whole level
+    int x0 = 0, z0 = 0, x1 = 0, z1 = 0;
+    if (const World::LevelMap *m = world_.levelMapAt(player_.pos.x, player_.pos.z)) {
+        x0 = m->x0, z0 = m->z0, x1 = m->x1, z1 = m->z1;
+    } else {
+        x1 = int((world_.levelMaxX() - o.x) / VOXEL_M), z1 = int((world_.levelMaxZ() - o.z) / VOXEL_M);
+    }
+    // A BIG MAP, A WINDOW OF IT (user 2026-11-14: the compound set into a 300 m patch of Diablo -- 562k cells, a Dijkstra
+    // every 0.4 s): kNavWinVox a side round you, its corner stepped kNavWinStep at a time (each step re-reads the heights)
+    {
+        constexpr int kNavWinVox = 1600, kNavWinStep = 200;
+        const int px = int((player_.pos.x - o.x) / VOXEL_M), pz = int((player_.pos.z - o.z) / VOXEL_M);
+        if (x1 - x0 > kNavWinVox) {
+            int a = ((px - kNavWinVox / 2) / kNavWinStep) * kNavWinStep;
+            a = std::clamp(a, x0, x1 - kNavWinVox);
+            x0 = a, x1 = a + kNavWinVox;
+        }
+        if (z1 - z0 > kNavWinVox) {
+            int a = ((pz - kNavWinVox / 2) / kNavWinStep) * kNavWinStep;
+            a = std::clamp(a, z0, z1 - kNavWinVox);
+            z0 = a, z1 = a + kNavWinVox;
+        }
+    }
+    const int nx = std::max(0, (x1 - x0) / kNavCellVox), nz = std::max(0, (z1 - z0) / kNavCellVox);
+    if (nx < 2 || nz < 2) {
+        znav_.ok = false;
+        return;
+    }
+    const bool newMap = !znav_.ok || x0 != znav_.x0 || z0 != znav_.z0 || nx != znav_.nx || nz != znav_.nz;
+    ZombieNav &n = znav_;
+    if (newMap || force || simMs_ - n.heightsMs >= kNavHeightsMs) {
+        n.x0 = x0, n.z0 = z0, n.nx = nx, n.nz = nz;
+        n.h.assign(size_t(nx) * size_t(nz), 0);
+        n.wall.assign(n.h.size(), 0);
+        std::vector<int> hist;
+        for (int cz = 0; cz < nz; ++cz)
+            for (int cx = 0; cx < nx; ++cx) {
+                int top = 0;
+                for (int dz = 0; dz < kNavCellVox; ++dz)
+                    for (int dx = 0; dx < kNavCellVox; ++dx) {
+                        const float wx = o.x + (float(x0 + cx * kNavCellVox + dx) + 0.5f) * VOXEL_M;
+                        const float wz = o.z + (float(z0 + cz * kNavCellVox + dz) + 0.5f) * VOXEL_M;
+                        top = std::max(top, int(std::lround((world_.levelGroundM(wx, wz) - o.y) / VOXEL_M)));
+                    }
+                n.h[size_t(cx + cz * nx)] = int16_t(std::clamp(top, 0, 32767));
+                if (size_t(top) >= hist.size()) hist.resize(size_t(top) + 1, 0);
+                ++hist[size_t(top)];
+            }
+        n.floorH = int(std::max_element(hist.begin(), hist.end()) - hist.begin());
+        for (int cz = 0; cz < nz; ++cz)
+            for (int cx = 0; cx < nx; ++cx) {
+                const int hc = n.h[size_t(cx + cz * nx)];
+                uint8_t w = 0;
+                for (int dz = -1; dz <= 1 && !w; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int ax = cx + dx, az = cz + dz;
+                        if (ax < 0 || az < 0 || ax >= nx || az >= nz) continue;
+                        if (std::abs(n.h[size_t(ax + az * nx)] - hc) > kNavStepVox) { w = 1; break; }
+                    }
+                n.wall[size_t(cx + cz * nx)] = w;
+            }
+        n.heightsMs = simMs_;
+        n.ok = true;
+        force = true;
+    }
+    const int seed = zombieNavCell(player_.pos.x, player_.pos.z);
+    if (seed < 0) {
+        n.seed = -1;
+        n.dist.assign(n.h.size(), kNavInf);
+        return;
+    }
+    if (!force && seed == n.seed && simMs_ - n.distMs < kNavDistMs) return;
+    // DIJKSTRA FROM YOUR CELL: 8 ways, a diagonal only where both its sides are open too
+    n.seed = seed, n.distMs = simMs_;
+    n.dist.assign(n.h.size(), kNavInf);
+    using QE = std::pair<float, int>;
+    std::priority_queue<QE, std::vector<QE>, std::greater<QE>> q;
+    n.dist[size_t(seed)] = 0.0f;
+    q.push({0.0f, seed});
+    const auto joined = [&](int a, int b) { return std::abs(n.h[size_t(a)] - n.h[size_t(b)]) <= kNavStepVox; };
+    while (!q.empty()) {
+        const auto [d, c] = q.top();
+        q.pop();
+        if (d > n.dist[size_t(c)]) continue;
+        const int cx = c % nx, cz = c / nx;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                if (!dx && !dz) continue;
+                const int ax = cx + dx, az = cz + dz;
+                if (ax < 0 || az < 0 || ax >= nx || az >= nz) continue;
+                const int a = ax + az * nx;
+                if (!joined(c, a)) continue;
+                if (dx && dz && (!joined(c, cx + dx + cz * nx) || !joined(c, cx + (cz + dz) * nx))) continue;
+                const float step = (dx && dz ? 1.41421f : 1.0f) * (n.wall[size_t(a)] ? kNavWallCost : 1.0f);
+                if (d + step < n.dist[size_t(a)]) n.dist[size_t(a)] = d + step, q.push({d + step, a});
+            }
+    }
+}
+
+int ForestApp::zombieNavCell(float wx, float wz) const {
+    if (!znav_.ok) return -1;
+    const Vec3 o = World::levelOrigin();
+    const int cx = int(std::floor(((wx - o.x) / VOXEL_M - float(znav_.x0)) / float(kNavCellVox)));
+    const int cz = int(std::floor(((wz - o.z) / VOXEL_M - float(znav_.z0)) / float(kNavCellVox)));
+    if (cx < 0 || cz < 0 || cx >= znav_.nx || cz >= znav_.nz) return -1;
+    return cx + cz * znav_.nx;
+}
+
+Vec3 ForestApp::zombieNavCentre(int c) const {
+    const Vec3 o = World::levelOrigin();
+    const int cx = c % znav_.nx, cz = c / znav_.nx;
+    return Vec3(o.x + (float(znav_.x0 + cx * kNavCellVox) + 0.5f * kNavCellVox) * VOXEL_M,
+                o.y + float(znav_.h[size_t(c)]) * VOXEL_M,
+                o.z + (float(znav_.z0 + cz * kNavCellVox) + 0.5f * kNavCellVox) * VOXEL_M);
+}
+
+// WHICH WAY TO WALK: down the field from his cell, kNavLookCells at most, and of those cells the farthest he can walk to
+// in a straight line (every cell the line crosses a step from the last, none of them beside a wall but his own and that
+// one) -- the corner cut, not walked into. False: no way to you from here (he goes straight at you, as before)
+bool ForestApp::zombieNavDir(const Vec3 &pos, Vec3 *dir, float *pathM) {
+    if (!znav_.ok || znav_.seed < 0) return false;
+    const ZombieNav &n = znav_;
+    const int c0 = zombieNavCell(pos.x, pos.z);
+    if (c0 < 0 || !std::isfinite(n.dist[size_t(c0)])) return false;
+    *pathM = n.dist[size_t(c0)] * float(kNavCellVox) * VOXEL_M;
+    const auto straight = [&](int from, int to) {
+        const Vec3 a = pos, b = zombieNavCentre(to);
+        const float len = std::hypot(b.x - a.x, b.z - a.z);
+        const int steps = std::max(1, int(len / (0.5f * float(kNavCellVox) * VOXEL_M)));
+        int prev = from;
+        for (int s = 1; s <= steps; ++s) {
+            const float u = float(s) / float(steps);
+            const int c = zombieNavCell(a.x + (b.x - a.x) * u, a.z + (b.z - a.z) * u);
+            if (c < 0 || !std::isfinite(n.dist[size_t(c)])) return false;
+            if (c == prev) continue;
+            if (std::abs(n.h[size_t(c)] - n.h[size_t(prev)]) > kNavStepVox) return false;
+            if (n.wall[size_t(c)] && c != to && c != from) return false;
+            prev = c;
+        }
+        return true;
+    };
+    int cur = c0, best = -1;
+    for (int k = 0; k < kNavLookCells && cur != n.seed; ++k) {
+        const int cx = cur % n.nx, cz = cur / n.nx;
+        int next = -1;
+        float nd = n.dist[size_t(cur)];
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int ax = cx + dx, az = cz + dz;
+                if ((!dx && !dz) || ax < 0 || az < 0 || ax >= n.nx || az >= n.nz) continue;
+                const int a = ax + az * n.nx;
+                if (std::abs(n.h[size_t(a)] - n.h[size_t(cur)]) > kNavStepVox) continue;
+                if (n.dist[size_t(a)] < nd) nd = n.dist[size_t(a)], next = a;
+            }
+        if (next < 0) break;
+        cur = next;
+        if (best < 0 || straight(c0, cur)) best = cur;
+        else break;   // (past the first cell the line is blocked: what was clear stays the aim)
+    }
+    if (best < 0) return false;
+    const Vec3 t = best == n.seed ? player_.pos : zombieNavCentre(best);
+    Vec3 d(t.x - pos.x, 0.0f, t.z - pos.z);
+    const float l = std::sqrt(d.x * d.x + d.z * d.z);
+    if (l < 1e-3f) return false;
+    *dir = d * (1.0f / l);
+    return true;
+}
+
+// WHERE ONE CLIMBS OUT (user 2026-11-14: "the zombies come out of the top of walls when they should come out of the
+// ground"): a cell of the GROUND -- the map's commonest height, give or take two voxels -- with all eight round it the
+// same height and none beside a wall, that can walk to you. farFromYou (the map's own): kZombieSpawnMinPathM or more
+// from you on foot, never within 6 m of `last`, out of your sight first, then any of those, at random; else (/zombie)
+// the one nearest `want`. False: the grid has none (the old pick stands)
+bool ForestApp::zombieSpawnSpot(const Vec3 &want, bool farFromYou, const Vec3 &last, Vec3 *out) {
+    zombieNavUpdate(true);
+    if (!znav_.ok) return false;
+    const ZombieNav &n = znav_;
+    const float cellM = float(kNavCellVox) * VOXEL_M;
+    // (YOU UP WHERE THEY CANNOT CLIMB -- the 3 m spawn pad, a crate: no floor cell walks to you. The floor all the same,
+    //  far by a straight line instead -- the old pick here put the 11-14 test's waves on top of things again)
+    bool anyWay = n.seed >= 0;
+    if (anyWay) {
+        anyWay = false;
+        for (size_t c = 0; c < n.h.size() && !anyWay; ++c)
+            anyWay = std::isfinite(n.dist[c]) && std::abs(n.h[c] - n.floorH) <= 2 && n.dist[c] * cellM >= kZombieSpawnMinPathM;
+    }
+    std::vector<int> hidden, open;
+    int nearest = -1;
+    float nearestD = 1e30f;
+    for (int cz = 2; cz < n.nz - 2; ++cz)
+        for (int cx = 2; cx < n.nx - 2; ++cx) {
+            const int c = cx + cz * n.nx;
+            if (std::abs(n.h[size_t(c)] - n.floorH) > 2) continue;
+            if (anyWay && !std::isfinite(n.dist[size_t(c)])) continue;
+            bool roomy = true;
+            for (int dz = -1; dz <= 1 && roomy; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int a = (cx + dx) + (cz + dz) * n.nx;
+                    if (n.wall[size_t(a)] || std::abs(n.h[size_t(a)] - n.h[size_t(c)]) > 1) { roomy = false; break; }
+                }
+            if (!roomy) continue;
+            const Vec3 p = zombieNavCentre(c);
+            if (farFromYou) {
+                if (anyWay ? n.dist[size_t(c)] * cellM < kZombieSpawnMinPathM
+                           : std::hypot(p.x - player_.pos.x, p.z - player_.pos.z) < kZombieSpawnMinPathM) continue;
+                if (std::hypot(p.x - last.x, p.z - last.z) < 6.0f) continue;
+                open.push_back(c);
+                if (!levelSeesLine(p + Vec3(0.0f, 1.6f, 0.0f), player_.pos + Vec3(0.0f, 1.5f, 0.0f))) hidden.push_back(c);
+            } else {
+                if (std::hypot(p.x - player_.pos.x, p.z - player_.pos.z) < 3.0f) continue;
+                const float d = std::hypot(p.x - want.x, p.z - want.z);
+                if (d < nearestD) nearestD = d, nearest = c;
+            }
+        }
+    int pick = nearest;
+    if (farFromYou) {
+        const std::vector<int> &pool = !hidden.empty() ? hidden : open;
+        if (pool.empty()) return false;
+        pick = pool[std::min(pool.size() - 1, size_t(zombieRand() * float(pool.size())))];
+    }
+    if (pick < 0) return false;
+    *out = zombieNavCentre(pick);
+    return true;
+}
 
 float ForestApp::zombieRand() {
     zombieRng_ = zombieRng_ * 1664525u + 1013904223u;
@@ -123,16 +368,22 @@ void ForestApp::zombiePlace(Zombie &z, bool farEnd) {
     const Vec3 ahead = fl > 1e-3f ? Vec3(f.x / fl, 0.0f, f.z / fl) : Vec3(0.0f, 0.0f, 1.0f);
     Vec3 at(you.x + ahead.x * kZombieSpawnM, you.y, you.z + ahead.z * kZombieSpawnM);
     if (world_.levelOn()) {
-        // THE MAP'S FAR END (--zombie's): an open spot far from you, never where he came back last -- the fight's spawns
-        if (farEnd) {
-            Vec3 sp;
-            float yd = 0.0f;
-            if (fightSpawnPick(you, you.y, z.lastSpawn, &sp, &yd)) at = sp, z.lastSpawn = sp;
+        // OUT OF THE GROUND, NEVER A WALL'S TOP (zombieSpawnSpot): open floor that can walk to you -- the map's own far
+        // off and out of sight, a /zombie one the floor nearest the spot in front of you
+        Vec3 sp;
+        if (zombieSpawnSpot(at, farEnd, z.lastSpawn, &sp)) {
+            at = sp;
+            if (farEnd) z.lastSpawn = sp;
+        } else {   // (no grid: the old way)
+            if (farEnd) {
+                float yd = 0.0f;
+                if (fightSpawnPick(you, you.y, z.lastSpawn, &sp, &yd)) at = sp, z.lastSpawn = sp;
+            }
+            // (NOT placeOnGround in a level: it is ONE solid to the walk, and its clear-spot search sets him outside it --
+            //  the bot's lesson. The floor under that point, and the walk settles him on it)
+            const float gy = levelGroundY(at.x, at.z, at.y);
+            if (std::isfinite(gy)) at.y = gy;
         }
-        // (NOT placeOnGround in a level: it is ONE solid to the walk, and its clear-spot search sets him outside it --
-        //  the bot's lesson. The floor under that point, and the walk settles him on it)
-        const float gy = levelGroundY(at.x, at.z, at.y);
-        if (std::isfinite(gy)) at.y = gy;
         z.walker.pos = at + Vec3(0.0f, 0.05f, 0.0f);
     } else {
         z.walker.pos = you;   // (his walk world is built round him: there first)
@@ -298,6 +549,11 @@ void ForestApp::tickZombies(float dt) {
             std::printf("v2: zombie wave -- %d of the map's own now\n", zombieWave_), std::fflush(stdout);
         }
     }
+    {   // THE WAY TO YOU (zombieNavUpdate), when any is up in a level
+        bool any = false;
+        for (const Zombie &z : zombies_) any = any || z.on;
+        if (any && world_.levelOn()) zombieNavUpdate(false);
+    }
     for (int i = 0; i < kZombieMax; ++i) {
         Zombie &z = zombies_[i];
         if (!z.on) continue;
@@ -389,9 +645,16 @@ void ForestApp::tickZombies(float dt) {
         if (z.clawT0 >= 0.0 && !clawing) z.clawT0 = -1.0;
         if (youUp) {
             look = d > 0.3f ? toU : z.facing;
-            // AT YOU: straight on, a little quicker the last few metres; blocked, a side step round it (the bot's)
+            // AT YOU: in a level down the way round the walls (zombieNavDir), else straight on; a little quicker the last
+            // few metres; blocked (another zombie, you), a side step round it (the bot's)
             if (d > kZombieReachM) {
                 Vec3 dir = toU;
+                Vec3 navDir;
+                float pathM = 0.0f;
+                if (world_.levelOn() && zombieNavDir(z.walker.pos, &navDir, &pathM)) {
+                    dir = navDir;
+                    if (d > 3.0f) look = navDir;   // (facing the way he walks round a corner, you when he is on you)
+                }
                 if (simMs_ - z.checkMs >= kZombieCheckMs) {
                     const Vec3 p = z.walker.pos;
                     const float moved = std::hypot(p.x - z.checkAt.x, p.z - z.checkAt.z);
@@ -407,7 +670,8 @@ void ForestApp::tickZombies(float dt) {
                 }
                 if (simMs_ < z.sideUntilMs) {
                     const float a = z.sideSign * 1.2f, c = std::cos(a), s = std::sin(a);
-                    dir = Vec3(toU.x * c - toU.z * s, 0.0f, toU.x * s + toU.z * c);
+                    const Vec3 b = dir;   // (the way he was going: the route's, or straight at you)
+                    dir = Vec3(b.x * c - b.z * s, 0.0f, b.x * s + b.z * c);
                 }
                 const float pace = z.pace * (d < 5.0f ? 1.25f : 1.0f) * (clawing ? 0.3f : 1.0f);
                 move = dir * pace;

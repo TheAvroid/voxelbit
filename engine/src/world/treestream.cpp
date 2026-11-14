@@ -2,6 +2,7 @@
 // treestream.cpp -- see treestream.h.
 // ---------------------------------------------------------------------------
 #include "world/treestream.h"
+#include "platform/framebudget.h"   // the frame's streaming slice -- the fills ask it
 #include "world/clipground.h"
 #include "world/pinegen.h"   // generatePines -- the tree models
 #include "world/desertgen.h"   // v1.5's Sonoran desert plants (the makeshift desert, 2026-10-24)
@@ -610,6 +611,11 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 std::string &nm = names[size_t(i - pinegen::kPgYosemite0)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Yosemite)";
                 d.name = nm.c_str();
+            } else if (pinegen::pgIsSmokies(kind)) {   // (labelled -- the Great Smoky Mountains' own, 2026-11-13)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
+                std::string &nm = names[size_t(i)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Smokies)";
+                d.name = nm.c_str();
             } else if (pinegen::pgIsCity(kind)) {   // (labelled -- New York's own, 2026-11-04)
                 static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
@@ -1017,6 +1023,30 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
     // TREEMAP FIRST (2026-11-12): the cell's own FIA plot's trees of about this crown's height -- tmapPick; LANDFIRE's
     // weights below only where TreeMap has no plot or no such tree there
     if (const int k = tmapPick(x, z, hash, hM); k >= 0) return uint8_t(k);
+    // THE GREAT SMOKY MOUNTAINS' (user 2026-11-13: "build the new tree models for the smokies") where TreeMap has no plot:
+    // LANDFIRE's Appalachian types, weighted from their BpS descriptions and Whittaker 1956 -- the coves (7318) tulip
+    // poplar over hemlock, buckeye, basswood (as buckeye) and the maples; the oak forests (7315 / 7320 / 7316) chestnut oak
+    // on the ridges, red, white and scarlet oak, hickory, red maple, blackgum and sourwood; the northern hardwoods (7309)
+    // beech, yellow birch, buckeye; the hemlock forest (7370); the spruce-fir (7350 / 7374 / 7389) red spruce (Engelmann's
+    // model) and Fraser fir (subalpine fir's) with yellow birch; the pine woodlands (7352 / 7353 / 7340) table mountain and
+    // pitch pine (lodgepole's model) among the chestnut and scarlet oaks; any other type the oak forest's mix
+    if (east_) switch (c) {
+        case 7318:
+            if (hM >= 34.0f) return pick({{kPgTulip, 60}, {kPgEHemlock, 18}, {kPgBuckeye, 12}, {kPgRedOak, 10}});
+            return pick({{kPgTulip, 30}, {kPgEHemlock, 18}, {kPgBuckeye, 14}, {kPgHardwood, 18}, {kPgBeech, 8}, {kPgYellowBirch, 6}, {kPgRedOak, 6}});
+        case 7309: return pick({{kPgBeech, 32}, {kPgYellowBirch, 30}, {kPgBuckeye, 22}, {kPgHardwood, 10}, {kPgRedOak, 6}});
+        case 7370: return pick({{kPgEHemlock, 62}, {kPgTulip, 12}, {kPgYellowBirch, 10}, {kPgHardwood, 10}, {kPgBeech, 6}});
+        case 7350: case 7374: case 7389:
+            return pick({{kPgEngSpruce, 50}, {kPgSubFir, 30}, {kPgYellowBirch, 14}, {kPgBeech, 6}});
+        case 7352: case 7353: case 7340: case 7368: case 7369: case 7377:
+            return pick({{kPgLodgepole, 45}, {kPgBurOak, 25}, {kPgBlackOak, 15}, {kPgHardwood, 15}});
+        case 7320: return pick({{kPgRedOak, 50}, {kPgBurOak, 15}, {kPgWhiteOak, 10}, {kPgHardwood, 15}, {kPgYellowBirch, 5}, {kPgBeech, 5}});
+        case 7316: return pick({{kPgWhiteOak, 30}, {kPgBeech, 22}, {kPgTulip, 18}, {kPgHardwood, 18}, {kPgHickory, 12}});
+        default:   // 7315 Southern Appalachian oak and anything else
+            if (hM >= 32.0f) return pick({{kPgTulip, 40}, {kPgRedOak, 25}, {kPgWhiteOak, 20}, {kPgEHemlock, 15}});
+            return pick({{kPgBurOak, 20}, {kPgRedOak, 16}, {kPgWhiteOak, 13}, {kPgBlackOak, 9}, {kPgHickory, 10}, {kPgHardwood, 18},
+                         {kPgTulip, 8}, {kPgEHemlock, 6}});
+    }
     if (coast_) switch (c) {
         case 7015:
             if (hM >= 38.0f) return pick({{kPgCoastRedwood, 88}, {kPgDouglasFirW, 12}});
@@ -1538,6 +1568,11 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                     }
                     thinR_ = lo;
                     radius_ = 40000.0f;
+                    // ...AND THE FAR STRUCTURE SIZED FOR IT ONCE (2026-11-13, the frame-budget pass: with no reserve its
+                    // buffers grew 15 times in a flight -- result buffers of 149-351 MB made at 26-44 ms each, mid-flight):
+                    // what the thinning draws from the middle, and a sixth more for the drawn-from-elsewhere and the
+                    // ghosts a change leaves standing until the next build (World::farGhost_)
+                    farReserve_ = uint32_t(1.15 * total(thinR_));   // (+10% more in setFarTreeReserve: ~2.2 M on dia50, its flights peak at 2.0-2.1 M)
                     std::printf("  trees    every region drawn: whole to %.0f m, then every 2^b-th tree (b = %.1f log2(d / %.0f)) -- "
                                 "%.0f of %d crowns from the map's middle\n", double(thinR_), double(kThinP), double(thinR_),
                                 total(thinR_), int(n));
@@ -1604,8 +1639,9 @@ bool TreeStream::loadTreeMap(const std::string &path) {
     tmKindOnMap_ = 0;
     for (size_t i = 0; i < kPgSlots.size(); ++i) {
         const int k = kPgSlots[i].kind;
-        if (!rockies_ && pgIsRockies(k)) continue;
-        if (rockies_ && pgIsWestSierra(k)) continue;
+        if (!(rockies_ || east_) && pgIsRockies(k)) continue;
+        if ((rockies_ || east_) && pgIsWestSierra(k)) continue;
+        if (!east_ && pgIsSmokies(k)) continue;
         if (k == kPgSierraJuniper || pgIsRemovedSlot(int(i))) continue;
         if (!sequoias_ && k == kPgSequoia) continue;
         if (!coast_ && pgIsCoast(k)) continue;
@@ -1640,7 +1676,26 @@ int TreeStream::tmapSpecies(int spcd) const {
         case 17: return first({kPgWhiteFir, kPgRedFir, kPgSubFir});                  // grand fir
         case 11: case 22: return first({kPgRedFir, kPgWhiteFir, kPgSubFir});         // Pacific silver fir, noble fir
         case 20: case 21: return first({kPgRedFir, kPgWhiteFir, kPgSubFir});         // California / Shasta red fir
-        case 18: case 19: return first({kPgSubFir, kPgRedFir});                      // corkbark / subalpine fir
+        case 18: case 19: case 16: return first({kPgSubFir, kPgRedFir});             // corkbark / subalpine fir, Fraser fir
+        // THE GREAT SMOKY MOUNTAINS' (2026-11-13): their own kinds (pinegen east), the rest of the cove and oak forests' on
+        // the nearest shape -- basswood and the magnolias as buckeye / tulip poplar, the ashes as hickory (compound leaves),
+        // black cherry, silverbell, sweetgum, sycamore as the maples' kind; the pines (table mountain, pitch, Virginia,
+        // shortleaf) as lodgepole; eastern white pine as western white pine
+        case 261: return first({kPgEHemlock, kPgHemlock});                           // eastern hemlock
+        case 531: return first({kPgBeech});                                          // American beech
+        case 330: case 331: case 332: return first({kPgBuckeye});                    // the buckeyes
+        case 371: case 372: case 370: return first({kPgYellowBirch, kPgBirch});      // yellow, sweet birch
+        case 951: case 952: case 953: return first({kPgBuckeye, kPgHardwood});       // basswood
+        case 651: case 652: case 653: case 654: case 655: return first({kPgTulip, kPgHardwood});   // the magnolias
+        case 541: case 543: case 544: return first({kPgHickory, kPgHardwood});       // the ashes
+        case 762: case 580: case 611: case 731: case 315: case 317: case 391: case 701: case 491: case 901: case 602:
+            return first({kPgHardwood});                                             // cherry, silverbell, sweetgum, sycamore...
+        case 806: return first({kPgBlackOak});                                       // scarlet oak
+        case 812: return first({kPgRedOak});                                         // southern red oak
+        case 835: return first({kPgWhiteOak});                                       // post oak
+        case 129: return first({kPgWhitePine});                                      // eastern white pine
+        case 97: return first({kPgEngSpruce, kPgRedFir});                            // red spruce
+        case 123: case 126: case 132: case 110: case 131: return first({kPgLodgepole, kPgJeffrey});   // the eastern hard pines
         case 41: case 42: case 81: case 242: case 51: case 52: case 54: case 55: case 56:   // the cedars and cypresses
             return first({kPgIncenseCedar, kPgHemlock, kPgRedFir});
         case 63: case 65: case 66: case 69: case 59: case 62:                        // the junipers (alligator, Utah, RM, oneseed)
@@ -1736,6 +1791,13 @@ bool TreeStream::loadSpecies(const std::string &path) {
     for (int16_t c : evt_) sequoias_ |= c == 9990;   // (a giant sequoia grove: tools/burn_groves.py)
     for (int16_t c : evt_) coast_ |= c == 7015 || c == 7113 || c == 7014 || c == 7128;   // (BIG SUR'S, 2026-11-04)
     city_ = place().city;   // (NEW YORK'S, 2026-11-04 -- place.h city)
+    // THE GREAT SMOKY MOUNTAINS' (user 2026-11-13: "build the new tree models for the smokies"): tulip poplar, the oaks,
+    // hickory, the maples, beech, buckeye, yellow birch, eastern hemlock -- and the Rockies' spruce/fir drawn as red spruce
+    // and Fraser fir on the peaks. A city place's street trees would replace them, so the place's city flag (kept for the
+    // developed ground: Gatlinburg, Cherokee) does NOT make this a city's trees
+    east_ = place().name == "smokies";
+    if (east_) city_ = false, coast_ = false, sierra_ = false;
+    if (east_) std::printf("  trees    the Great Smoky Mountains' species (tulip poplar, oaks, hickory, maples, beech, buckeye, yellow birch, eastern hemlock, red spruce, Fraser fir)\n");
     if (city_) coast_ = false, sierra_ = false;
     if (city_) std::printf("  trees    a city's (London plane, honey locust, pin oak, American elm)\n");
     if (coast_) std::printf("  trees    the Central Coast's species (coast redwood, coast live oak, bay laurel, coyote brush)\n");
@@ -1851,7 +1913,8 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 TreeStream::ModelGen TreeStream::generateModels() const {
     const auto t0 = std::chrono::steady_clock::now();
     ModelGen g;
-    g.pines = generatePines(0x9A1E5EEDu, rockies_, sequoias_, false, place().name == "yosemite", coast_, city_);   // (Big Sur's on a coast map, New York's on a city)   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
+    g.pines = generatePines(0x9A1E5EEDu, rockies_ || east_, sequoias_, false, place().name == "yosemite", coast_, city_, east_);   // (the Smokies' own + the Rockies' spruce/fir on the Smokies, 2026-11-13)
+    // (Big Sur's on a coast map, New York's on a city)   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
     // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
     if (!(std::getenv("V2_TREE_SNOW") && std::atoi(std::getenv("V2_TREE_SNOW")) == 0))
@@ -2666,7 +2729,10 @@ int TreeStream::allocBlock(Layer &L, int n) {
     // (the band has run out with blocks still waiting in limbo_: they come back now -- a ghost written over blinks, a
     //  region with no block is a bald patch)
     if (&L == &lay_[kTreeL] && !limbo_.empty()) {
-        for (const Limbo &b : limbo_) giveBack(L, b.start, b.n);
+        std::vector<std::pair<int, int>> back;
+        back.reserve(limbo_.size());
+        for (const Limbo &b : limbo_) back.push_back({b.start, b.n});
+        giveBackMany(L, back);
         limbo_.clear();
         return allocBlock(L, n);
     }
@@ -2691,6 +2757,24 @@ void TreeStream::freeBlock(Layer &L, int start, int n) {
         return;
     }
     giveBack(L, start, len);
+}
+
+void TreeStream::giveBackMany(Layer &L, std::vector<std::pair<int, int>> &blocks) {
+    if (blocks.empty()) return;
+    if (blocks.size() < 8) {
+        for (const auto &b : blocks) giveBack(L, b.first, b.second);
+        return;
+    }
+    auto &fr = L.free;
+    fr.insert(fr.end(), blocks.begin(), blocks.end());
+    std::sort(fr.begin(), fr.end());
+    size_t w = 0;   // (merged in place: a block touching the one before joins it)
+    for (size_t q = 0; q < fr.size(); ++q) {
+        if (fr[q].second <= 0) continue;
+        if (w > 0 && fr[w - 1].first + fr[w - 1].second == fr[q].first) fr[w - 1].second += fr[q].second;
+        else fr[w++] = fr[q];
+    }
+    fr.resize(w);
 }
 
 void TreeStream::giveBack(Layer &L, int start, int len) {
@@ -3198,6 +3282,10 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         if (hiveTurn >= 0) t.turn = uint8_t(hiveTurn);   // (a hive on its bark: turned as its tree, see above)
         // the model's corner, so its middle stands on the trunk point after the turn
         // (...a far thinned tree as WIDE as the ones it stands for -- World::TreeSlot::wide: its middle still on the trunk)
+        // (...and NOT wide everywhere else: the slot is a block another region had -- a far thinned one left its `wide`
+        //  in it, and a near region's trees stood 8x wide and 1.6x tall, squares of giant red-brown trunks from the air --
+        //  user 2026-11-13: "theres patches of red here")
+        t.wide = 0;
         if (layer == kTreeL && stepA > 1)
             for (int b = 1; b <= 8; ++b)
                 if ((1 << b) >= stepA) { t.wide = uint8_t(b); break; }
@@ -5995,17 +6083,19 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     // (the tree layer's slots and the eye, for the top level's split -- World::setFarTreeRange)
     world.setFarTreeRange(lay_[kTreeL].on ? lay_[kTreeL].base : 0, lay_[kTreeL].on ? lay_[kTreeL].base + kSlots : 0);
     world.setTlasEye(eye.x, eye.z);
-    world.setFarTreeReserve(allCrowns_);
+    world.setFarTreeReserve(allCrowns_ > 0 ? allCrowns_ : farReserve_);
     {   // the freed blocks whose wait is over (limbo_): a far build since, or ~25 s
         limboOn_ = world.farSplitOn();
         farBuildsSeen_ = world.farBuilds(); const bool ghostsWait = world.farGhostsWaiting();   // (see World::farGhostsWaiting)
         size_t w = 0;
+        std::vector<std::pair<int, int>> back;
         for (size_t q = 0; q < limbo_.size(); ++q) {
             const Limbo &b = limbo_[q];
-            if (!limboOn_ || (b.builds < farBuildsSeen_ && !ghostsWait) || regionTick_ - b.tick > 1500u) giveBack(lay_[kTreeL], b.start, b.n);
+            if (!limboOn_ || (b.builds < farBuildsSeen_ && !ghostsWait) || regionTick_ - b.tick > 1500u) back.push_back({b.start, b.n});
             else limbo_[w++] = b;
         }
         limbo_.resize(w);
+        giveBackMany(lay_[kTreeL], back);   // (one sorted merge -- giveBackMany)
     }
     if (!ok || kinds_.empty() || !ground.ok) return false;
     const auto t0 = std::chrono::steady_clock::now();
@@ -6160,7 +6250,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         for (Worked &w : worked_)
             if (w.plantS >= 0.0) w.was.x -= dx, w.was.z -= dz;
         placedOX_ = ground.originX, placedOZ_ = ground.originZ;
-        changed = all = true;
+        // (World's copy shifted where it is -- World::rebaseTreeBand; the band sent whole only when it cannot be)
+        if (!world.rebaseTreeBand(dx, dz)) changed = all = true;
     }
     // A CAVE'S DUG GROUND CAME (addNoPlace): the regions over it filled again, without what stood there
     if (noPlaceDirty_) {
@@ -6268,14 +6359,37 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         size_t newEnd = in.size();
         bool anyRe = false;
         if (thin && in.size() > 1) {
-            const auto mid = std::stable_partition(in.begin() + 1, in.end(), [&](const std::pair<double, int64_t> &q) {
+            // ...BUT OVER THE RESERVE, THE ONES THAT THIN GO FIRST (user 2026-11-14 "game crashed": DEVICE REMOVED, HUNG
+            // in the far trees' build after a 4th re-base, flying dia50 at 2,400 m -- the far count went 2.16 -> 2.53 ->
+            // 2.74 M against a 2.19 M reserve, its buffers grown twice mid-flight on a 4070 whose budget had dropped to
+            // 9.8 GB). A region to go COARSER keeps its old block drawn until the new one is in, and behind a fast flight
+            // those waited behind every new region, so the count only climbed. Over the reserve they are taken right
+            // after the nearest, before the new regions: each one in lowers the count. V2_THIN_FIRST=0: as before
+            static const bool kThinFirst = !(std::getenv("V2_THIN_FIRST") && std::atoi(std::getenv("V2_THIN_FIRST")) == 0);
+            auto it0 = in.begin() + 1;
+            if (kThinFirst && isTree && farReserve_ > 0 && count > int(farReserve_)) {
+                it0 = std::stable_partition(it0, in.end(), [&](const std::pair<double, int64_t> &q) {
+                    const auto ac = L.active.find(q.second);
+                    return ac != L.active.end() && treeStepAt(std::sqrt(q.first), ac->second.step) > ac->second.step;
+                });
+            }
+            const auto mid = std::stable_partition(it0, in.end(), [&](const std::pair<double, int64_t> &q) {
                 return L.active.find(q.second) == L.active.end();
             });
             newEnd = size_t(mid - in.begin());
             anyRe = mid != in.end();
         }
-        const int regionCap = (thin ? 16 : 1) * (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate);
+        // (V2_FAR_FILL_MULT, MEASURING: the far regions' multiple of the regions an update -- each region is a ground
+        //  view of its own, and 16x put 72 ms tree updates in a 90 m/s flight, 11-13 afternoon)
+        static const int kFarMult = std::getenv("V2_FAR_FILL_MULT") ? std::max(1, std::atoi(std::getenv("V2_FAR_FILL_MULT"))) : 16;
+        const int regionCap = (thin ? kFarMult : 1) * (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate);
         int fills = 0;
+        // THE FRAME'S SLICE (platform/framebudget.h): past the first region, another is taken only while what this
+        // layer's regions have been costing (fillAvgMs_ -- the main thread's whole share of one, pooled fills included)
+        // still fits in what the frame has left. The caps above stay the most it ever takes
+        const auto tSlice0 = std::chrono::steady_clock::now();
+        const double perRegion = std::max(0.05, fillAvgMs_[li]);
+        int notReady = 0;   // (regions whose ground is still being read in -- see the warming below)
         // ...AND A FEW THOUSAND RECORDS A FRAME, NOT ONLY A FEW REGIONS (user 2026-10-28: "when flying ... it was very
         // laggy"): a streamed square's regions, released and filled again together, were 7-11k trees a frame, 16-22 ms;
         // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
@@ -6319,6 +6433,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         for (size_t qi = 0; qi < in.size(); ++qi) {
             const auto &q = in[qi];
             if (fills >= regionCap) break;   // (bootRush: nobody sees these frames)
+            if (!bootRush && fills > 0 && double(fills + 1) * perRegion > gFrameBudget.left()) break;
             if (!bootRush && fills > 0) {
                 if (thin && qi < newEnd) {   // (the new regions' share is spent: on to the ones to fill again)
                     if (recs >= (anyRe ? kFillRecs / 2 : kFillRecs)) {
@@ -6330,11 +6445,23 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 }
             }
             {   // A STREAMED MAP'S GROUND NOT HERE YET: asked for, and this region waits (DemTiles::ready) -- never fetched
-                // on this thread (the colorado flight's 170-840 ms frames)
+                // on this thread (the colorado flight's 170-840 ms frames). ...A MAP ON DISK TOO since 11-13: its tiles read
+                // in by DemTiles' warming workers, never by this thread (a region's disk reads were 68-75 ms frames). AT THE
+                // LEVEL THE FILL READS: a far thinned region's coarser one (fill's viewD), not level 0's sixteen times the data
                 const int rx = int(q.second >> 32), rz = int(int32_t(uint32_t(q.second)));
                 const double pad = 32.0;
-                if (!ground.viewReady(rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad))
+                int vd = 0;
+                if (thin) {
+                    const auto ac = L.active.find(q.second);
+                    const int st = treeStepAt(std::sqrt(q.first), ac != L.active.end() ? ac->second.step : 0);
+                    while ((2 << vd) <= st && vd < 3) ++vd;
+                }
+                if (!ground.viewReadyAt(vd, rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad)) {
+                    // (...and not the whole list asked, every frame: a load's thousands of regions not in yet were each
+                    //  asked of the cache a frame -- ~2 ms; 48 waiting is enough to keep the warming workers busy)
+                    if (++notReady >= 48) break;
                     continue;
+                }
             }
             Active a;
             const auto tf0 = std::chrono::steady_clock::now();
@@ -6350,6 +6477,12 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             if (a.start < 0) continue;   // the band is full: this region waits
             if (!pool) fill(ground, li, q.second, a);
             gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
+            if (static const bool kSlowFill = std::getenv("V2_SLOW_FILL") != nullptr; kSlowFill) {
+                const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
+                if (ms > 10.0)
+                    std::printf("slow fill (select): layer %d region %d,%d -- %d recs, step %d, %.1f ms, pooled %d\n", li, int(q.second >> 32),
+                                int(int32_t(uint32_t(q.second))), a.n, a.step, ms, int(pool));
+            }
             jobs.push_back({q.second, a, pool && a.n > 0 && fillsAlone(li, q.second), !pool, {}});
             ++fills;
             recs += a.n;
@@ -6370,6 +6503,13 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                     std::for_each(std::execution::par, jobs.begin(), jobs.end(), [&](Job &j) {
                         if (j.par) fill(ground, li, j.k, j.a, &j.trunks);
                     });
+                }
+                if (static const bool kSlowFill = std::getenv("V2_SLOW_FILL") != nullptr; kSlowFill) {
+                    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
+                    int recsN = 0, maxStep = 0;
+                    for (const Job &j : jobs) recsN += j.par ? j.a.n : 0, maxStep = std::max(maxStep, j.a.step);
+                    if (ms > 10.0)
+                        std::printf("slow fill (pool): layer %d -- %d regions, %d recs, max step %d, %.1f ms%c", li, nPar, recsN, maxStep, ms, 10);
                 }
             }
             // (V2_FILL_CHECK=1: each pooled region filled again here, one at a time, and every slot and trunk compared)
@@ -6428,6 +6568,11 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
         }
         pendingNow += int(in.size()) - fills;
+        {   // (what this layer's fills took, booked -- and per region, for the next frame's guess)
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSlice0).count();
+            gFrameBudget.charge(li == kTreeL || li == kShrubL ? kJobTreeFill : kJobPlantFill, ms, /*counts=*/!bootRush);
+            if (fills > 0) fillAvgMs_[li] = 0.8 * fillAvgMs_[li] + 0.2 * (ms / double(fills));
+        }
     }
     activeRegions = int(lay_[kTreeL].active.size());
     pendingRegions = pendingNow;
@@ -6448,6 +6593,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     }
     bool published = false;
     const auto tp0 = std::chrono::steady_clock::now();
+    FrameBudget::Scope publishJob(gFrameBudget, kJobTreePublish, /*counts=*/false);   // (booked -- framebudget.h)
     if ((!pendDirty_.empty() || pendAll_) && (pendAll_ || regionTick_ - lastPublish_ >= uint32_t(kRegionEvery))) {
         world.setTreeBand(slots_, pendDirty_, pendAll_);
         pendDirty_.clear();

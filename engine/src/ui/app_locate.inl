@@ -387,6 +387,14 @@
     }
     std::vector<BiomeItem> biomeMenuItems() const;
     void respawnToBiome(int key);
+    // -- THE PLACES (opt_.places, --places): the compass's list on earth.bat (user 2026-11-13) -- key kPlaceKey0 + i --
+    struct PlaceItem {
+        std::string name, dem;
+    };
+    static constexpr int kPlaceKey0 = 1000;
+    std::vector<PlaceItem> placeList() const;
+    bool switchPlace(int i);           // another map: save, then relaunch on it (onShutdown) -- false if it cannot
+    std::string relaunchDem_;          // set by switchPlace: onShutdown starts the game again on this map
 
     void respawnToNextBiome(bool deferred = false);
 

@@ -99,6 +99,12 @@
                 world_.markGroundDirty(groundI0_, groundJ0_, groundI0_ + span, groundJ0_ + span);
             }
         }
+        // ...NOT FOR A FLIGHT OVER IT (user 2026-11-13: "investigate hitching in the game" -- flying at 90 m/s the 64 m patch
+        // was left every 0.7 s and each full rebuild was 15-23 ms of the frame): flying 30 m and more over the ground with
+        // nothing loose anywhere, nothing can fall on it -- it is sampled again the moment you come down or something drops
+        if (player_.fly && clip_.ok && physics_.liveBodies() == 0 &&
+            player_.pos.y - lifeGroundM(player_.pos.x, player_.pos.z) > 30.0f && !world_.groundDirty())
+            return;
         if (!physics_.groundCovers(player_.pos.x, player_.pos.z, VOXEL_M, kGroundMarginM))
             rebuildGroundPatch(true);        // the player has walked off it
         else if (world_.groundDirty())
@@ -232,6 +238,7 @@
     #include "player/app_actions.inl"
     #include "player/app_bot.inl"
     #include "player/app_zombie.inl"
+    #include "player/app_team.inl"
     #include "player/app_car.inl"
     #include "player/app_mapedit.inl"
     #include "player/app_net.inl"

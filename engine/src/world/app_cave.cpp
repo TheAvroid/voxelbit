@@ -70,6 +70,10 @@ struct ForestApp::CaveLoad {
     int64_t bi0 = 0, bj0 = 0;
     int bw = 0, bd = 0, row = 0;
     std::vector<int> top, look;   // the ground over the frame: its top (voxels over the datum, INT_MIN water), its colour
+    // ...read through ONE ground view and one rock view for the whole frame, made at the first row (2026-11-13, the frame-
+    // budget pass: a view a 16-row piece was ~20 ms each -- ~90 frames of 22 ms a cave)
+    std::shared_ptr<DemTiles::View> view;
+    std::shared_ptr<RockTiles::View> rocks;
     std::future<std::shared_ptr<CaveGrown>> growF;
     std::shared_ptr<CaveGrown> g;
     // (its walk cut, built on a worker through stage 4 -- ClipGround::buildWalkCut; stage 5 swaps it in, 2026-11-12)
@@ -390,7 +394,12 @@ int ForestApp::caveNearestSite(double wx, double wz, double *dist) const {
 
 void ForestApp::loadCaves() {
     caves_.clear(), caveSites_.clear(), caveLoad_.reset(), caveLiveSite_ = -1;
-    if (opt_.playerBuild || !clip_.ok || std::getenv("V2_NO_CAVES")) return;
+    // CAVES OFF BY DEFAULT (user 2026-11-13: "can you just toggle caves off but keep them in code incase we want to turn them
+    // back on") -- they were the GPU hangs of that day's tests (a low flight across a re-base hung 6 of 10 with caves, 0 of
+    // 5 without) and the cave-loading hitches. All the code stays: V2_CAVES=1 brings them back (V2_NO_CAVES=1 still wins)
+    static const bool kCavesOn = std::getenv("V2_CAVES") && std::atoi(std::getenv("V2_CAVES")) == 1;
+    if (!kCavesOn) caveFieldCaves_ = false;
+    if (opt_.playerBuild || !clip_.ok || std::getenv("V2_NO_CAVES") || !kCavesOn) return;
     // (a map's own sites, <map>.vbcavesites -- tools/cave_spread.py; Tahoe's also its first cave with none: 2026-10-28,
     //  the Weminuche has its own 27)
     const bool tahoeMap = opt_.clipDem.find("tahoe") != std::string::npos;
@@ -616,6 +625,14 @@ void ForestApp::caveStream() {
         }
     }
     if (caveLoad_) {
+        // (THE FRAME'S SLICE, platform/framebudget.h: a frame the streaming has already spent passes the cave's step on --
+        //  up to 4 frames running, then it goes anyway: a cave still grows in seconds, never on top of a burst of trees)
+        static int passed = 0;
+        if (gFrameBudget.spent() && passed < 4) {
+            ++passed;
+            return;
+        }
+        passed = 0;
         const int st = caveLoad_->stage;
         const auto tl = std::chrono::steady_clock::now();
         caveLoadStep(/*wait=*/false);
@@ -626,10 +643,22 @@ void ForestApp::caveStream() {
     double d = 0.0;
     const int nearest = caveNearestSite(px, pz, &d);
     if (nearest < 0 || nearest == caveLiveSite_ || d > kCaveLoadM) return;
+    // ...NOT BACK AND FORTH (user 2026-11-13: "investigate hitching in the game and optimize and smooth it out" -- the
+    // 13:11 earth.bat log grew a cave SEVEN times, sites 3, 6, 3, 6, 13, 12, 13, 4, walking between mouths 500-750 m
+    // apart: one cave lives at a time, and every change of the nearest threw it away and grew the next -- 7-14 s of
+    // workers and 20-104 ms frames each). The live one stays until another's mouth is kCaveSwitchM nearer than its own
+    constexpr double kCaveSwitchM = 400.0;
+    if (!caves_.empty() && caveLiveSite_ >= 0 && size_t(caveLiveSite_) < caveSites_.size()) {
+        const CaveSiteRec &live = caveSites_[size_t(caveLiveSite_)];
+        if (std::hypot(live.x - px, live.z - pz) < d + kCaveSwitchM) return;
+    }
     // NOT WHILE FLYING (user 2026-10-30: "do a fly over on lake tahoe and measure whats causing the hitching"): a cave's
     // tiles go in a batch a frame, and each batch waits on the device (~56 ms) -- a run of 70-95 ms frames over every
     // mouth flown past. A cave is walked into: it is grown once you are on foot within kCaveLoadM (~10 s to its walls)
     if (player_.fly) return;
+    // ...NOR IN A PLANE OR A CAR (user 2026-11-13, the 14:44 earth.bat log: a Cessna flight grew EIGHT caves one after
+    // another -- sites 3, 8, 13, 15, 16, 21, 25, 27, 31 -- each 7 s of workers and its frames, none ever walked into)
+    if (car_.placed && car_.on) return;
     if (!caves_.empty()) {
         if (caveInside_) return;   // (never pulled out from under you)
         caveUnload();
@@ -663,7 +692,8 @@ bool ForestApp::caveLoadStep(bool wait) {
     // (...ON FOOT -- user 2026-10-30, a flight over the map: flying over a mouth, the near share's 40-90 ms frames were the
     //  flight's hitches; arriving at a cave, a /tp or a walk, is on foot)
     const double stepMs = std::hypot(site.x - nearPx, site.z - nearPz) < kCaveNearM && !player_.fly ? kCaveNearStepMs : kCaveStepMs;
-    auto over = [&]() { return !wait && spent() > stepMs; };
+    // (...and never past what the frame's streaming slice has left, once a first piece is done -- platform/framebudget.h)
+    auto over = [&]() { return !wait && (spent() > stepMs || (spent() > 0.5 && spent() > gFrameBudget.left())); };
     const bool useScan = !site.scan.empty();
     ++L.calls;
     // GONE FAR WHILE IT CAME IN (a /tp, a fast flight): let go at a step of the main thread's -- never while a worker has it
@@ -787,9 +817,15 @@ bool ForestApp::caveLoadStep(bool wait) {
         while (L.row < L.bd) {
             if (over()) return false;
             const int r1 = std::min(L.bd, L.row + 16);
-            const DemTiles::View view = clip_.viewWorld(double(L.bi0) * VOXEL_M - 2.0, double(L.bj0 + L.row) * VOXEL_M - 2.0,
-                                                        double(L.bi0 + L.bw) * VOXEL_M + 2.0, double(L.bj0 + r1) * VOXEL_M + 2.0);
-            const RockTiles::View rocks = clip_.rocksOverColumns(L.bi0, L.bj0 + L.row, L.bi0 + L.bw, L.bj0 + r1);
+            if (!L.view) {   // (the whole frame's, once -- see CaveLoad::view)
+                L.view = std::make_shared<DemTiles::View>(clip_.viewWorld(double(L.bi0) * VOXEL_M - 2.0, double(L.bj0) * VOXEL_M - 2.0,
+                                                                          double(L.bi0 + L.bw) * VOXEL_M + 2.0,
+                                                                          double(L.bj0 + L.bd) * VOXEL_M + 2.0));
+                L.rocks = std::make_shared<RockTiles::View>(clip_.rocksOverColumns(L.bi0, L.bj0, L.bi0 + L.bw, L.bj0 + L.bd));
+                if (over()) return false;   // (the views were this frame's share)
+            }
+            const DemTiles::View &view = *L.view;
+            const RockTiles::View &rocks = *L.rocks;
             for (int j = L.row; j < r1; ++j)
                 for (int i = 0; i < L.bw; ++i) {
                     const size_t k = size_t(j) * size_t(L.bw) + size_t(i);
@@ -801,6 +837,7 @@ bool ForestApp::caveLoadStep(bool wait) {
                 }
             L.row = r1;
         }
+        L.view.reset(), L.rocks.reset();
         L.stage = 2;
         ended(1);
     }
@@ -1899,7 +1936,10 @@ void ForestApp::tickCaves() {
         if (ms > 20.0) std::printf("slow: tickCaves -- %s %.0f ms\n", what, ms), std::fflush(stdout);
         t = n;
     };
-    caveStream();
+    {
+        FrameBudget::Scope job(gFrameBudget, kJobCaves);   // (platform/framebudget.h)
+        caveStream();
+    }
     lap("caveStream");
     if (caves_.empty()) return;
     // THE WALK'S CUT ONLY WHILE INSIDE (the 2x cave, 2026-10-26): out on the hillside over the cave the ground's own
@@ -2311,7 +2351,8 @@ namespace {
 //  trees" + "when walking the vines glitch out" + "I want you to 3x the render distance of the vines")
 constexpr int kVineSegVox = 15;                                // a piece 1.5 m long
 constexpr int kVineSegMax = 6;                                 // a 9 m vine is six pieces
-constexpr int kVineMax = kCliffVineSlots / kVineSegMax;        // vines at once, each a block of kVineSegMax slots
+constexpr int kVineMax = kCliffVineFarSlots / kVineSegMax;     // vines at once, each a block of kVineSegMax slots
+constexpr int kStemSegVox = 8;                                 // a NEAR vine's stem piece: 0.8 m
 struct CliffVine {
     Vec3 pivot;          // WORLD x, ASL y, WORLD z -- where it hangs from
     Vec3 up, out, side;  // along the face (up it), out of the face, across it
@@ -2319,18 +2360,37 @@ struct CliffVine {
     float len = 0.0f, phase = 0.0f;
     bool berries = false;
     int block = -1;      // its slot block (kVineSegMax slots from kCliffVineSlot0 + block * kVineSegMax), -1 none yet
+    int nearBlock = -1;  // its NEAR block (stem by stem, kCliffVineNearBlock slots past the far ones), -1 none
     float cellM = 1e9f;  // the ground column's width it was placed from (re-placed once a finer level holds it)
     int cx = 0, cz = 0;  // its lattice cell
     bool posed = false;  // published since it took its block (a far one is posed once, then left)
+    // ON THE ROCK AS DRAWN (user 2026-11-13: "these vines arnt even attached" -- laid flat along the DEM's slope, a vine
+    // touched the cliff at its top and stood out over the meadow at its foot, the drawn face being far steeper): the
+    // hinges of its pieces at rest, WORLD x / ASL y / WORLD z, found by walking down the drawn ground's own top
+    std::vector<Vec3> boardH;                 // the whole hanging's (the far drawing)
+    std::vector<std::vector<Vec3>> stemH;     // each stem's (the near drawing)
+    Vec3 mid;                                 // half way down, for its berries' light
 };
 std::unordered_map<uint64_t, CliffVine> gCliffVines;   // by its lattice cell -- worked out ONCE, so it never jumps
 std::vector<int> gVineFreeBlocks;
+std::vector<int> gVineNearFree;                        // the near drawing's blocks (kCliffVineNearMax)
 struct CliffVineSeg {
     int model = -1, sx = 0, sy = 0, sz = 0;
     float h = 0.0f;   // metres
 };
+// A STEM'S PIECE (the near drawing): only that stem's voxels in its 0.8 m band, cropped across; cxOff its middle's
+// offset across from the stem's axis at the band's top, axisDx how far the axis wanders across the band (voxels)
+struct CliffStemPiece {
+    int model = -1, sx = 0, sy = 0, sz = 0;
+    float h = 0.0f, cxOff = 0.0f, axisDx = 0.0f;
+};
+struct CliffStem {
+    std::vector<CliffStemPiece> pieces;   // top first
+    float lat = 0.0f;                     // its axis at the top, across from the hanging's middle (metres)
+};
 struct CliffVineTmpl {
     std::vector<CliffVineSeg> segs;   // top first
+    std::vector<CliffStem> stems;
     float len = 0.0f, wid = 0.0f;
     bool berries = false;
 };
@@ -2359,6 +2419,7 @@ void ForestApp::tickCliffVines() {
         if (!gCliffVines.empty()) {
             gCliffVines.clear();
             gVineFreeBlocks.clear();
+            gVineNearFree.clear();
         }
         hideAll();
         return;
@@ -2392,9 +2453,15 @@ void ForestApp::tickCliffVines() {
             const auto at = [&](int x, int y, int z) -> uint8_t & {
                 return m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy)];
             };
+            // (WHOSE each voxel is -- the stem drawing it, a branch its stem's: the near drawing cuts the stems apart)
+            std::vector<int8_t> own(m.m.size(), int8_t(-1));
+            int curOwner = 0;
             const auto put = [&](int x, int y, int z, uint8_t v, bool over) {
                 if (x < 0 || y < 0 || z < 0 || x >= m.sx || y >= m.sy || z >= m.sz) return;
-                if (over || at(x, y, z) == 0) at(x, y, z) = v;
+                if (over || at(x, y, z) == 0) {
+                    at(x, y, z) = v;
+                    own[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy)] = int8_t(curOwner);
+                }
             };
             // AN IVY LEAF at (cx, cz), its point down: an arrow (3 across) or three lobes (4..5 across), y its layer
             const auto leaf = [&](int cx, int cz, int y) {
@@ -2416,13 +2483,17 @@ void ForestApp::tickCliffVines() {
                 float x;
                 int z0, z1;
                 float dx;
+                int owner;
             };
             std::vector<Stem> stems;
             for (int k = 0; k < nStems; ++k)
                 stems.push_back({float(W) * (float(k) + 0.5f) / float(nStems) + (rnd() - 0.5f) * 4.0f, L - 1,
-                                 int(float(L) * (rnd() * 0.45f)), 0.0f});
+                                 int(float(L) * (rnd() * 0.45f)), 0.0f, k});
+            // (each first stem's axis down its length -- the near drawing's hinges; -1 where it does not reach)
+            std::vector<std::vector<float>> axisAt(size_t(nStems), std::vector<float>(size_t(L), -1.0f));
             for (size_t k = 0; k < stems.size() && k < 10; ++k) {
                 Stem st = stems[k];
+                curOwner = st.owner;
                 int nextLeaf = 1 + int(rnd() * 2.0f), side = rnd() < 0.5f ? -1 : 1;
                 for (int z = st.z0; z >= st.z1; --z) {
                     st.dx = std::clamp(st.dx + (rnd() - 0.5f) * 0.35f, -0.45f, 0.45f);
@@ -2430,6 +2501,7 @@ void ForestApp::tickCliffVines() {
                     if (st.x < 3.0f) st.x = 3.0f, st.dx = std::fabs(st.dx);
                     if (st.x > float(W - 4)) st.x = float(W - 4), st.dx = -std::fabs(st.dx);
                     const int x = int(st.x);
+                    if (int(k) < nStems) axisAt[k][size_t(z)] = float(x);
                     put(x, 0, z, 1, true);
                     if (--nextLeaf <= 0) {   // a leaf off this side, on its stalk, then the other side next
                         const int lx = x + side * (2 + int(rnd() * 1.5f));
@@ -2443,8 +2515,9 @@ void ForestApp::tickCliffVines() {
                         if (rnd() < 0.6f) put(x + side, 2, z - 1, 7, true);
                         if (rnd() < 0.4f) put(x, 2, z - 1, 7, true);
                     }
-                    if (rnd() < 0.02f && stems.size() < 10)   // a branch off it
-                        stems.push_back({st.x, z, std::max(0, z - int(float(L) * (0.15f + 0.35f * rnd()))), (rnd() < 0.5f ? -0.4f : 0.4f)});
+                    if (rnd() < 0.02f && stems.size() < 10)   // a branch off it (its stem's own, in the near drawing)
+                        stems.push_back({st.x, z, std::max(0, z - int(float(L) * (0.15f + 0.35f * rnd()))), (rnd() < 0.5f ? -0.4f : 0.4f),
+                                         st.owner});
                 }
             }
             // IN PIECES (user: "break up into more peices when they sway like the trees"): 1.5 m lengths from the top,
@@ -2470,13 +2543,70 @@ void ForestApp::tickCliffVines() {
                 if (any) sg.model = world_.addFlyerModel(sm, "cliff ivy", &sg.sx, &sg.sy, &sg.sz, /*keepVoxels=*/false, /*matchTol=*/0);
                 T.segs.push_back(sg);
             }
+            // ...AND STEM BY STEM, for the near drawing (user 2026-11-13: "the vines are still swaying stiffly" -- a board
+            // 6 m across turned all its stems as one): each stem's own voxels (its branches' with it) in 0.8 m bands,
+            // cropped across to them -- a chain each stem swings on its own
+            const int Lc = std::min(L, kVineSegVox * kVineSegMax);   // (the boards' length: the same vine)
+            for (int o = 0; o < nStems; ++o) {
+                CliffStem S;
+                float axisPrev = -1.0f;
+                for (int zz = L - 1; zz >= 0 && axisPrev < 0.0f; --zz) axisPrev = axisAt[size_t(o)][size_t(zz)];
+                if (axisPrev < 0.0f) continue;
+                S.lat = (axisPrev + 0.5f - 0.5f * float(W)) * VOXEL_M;
+                int lastAny = -1;
+                for (int top = L; top > L - Lc && int(S.pieces.size()) * 4 < kCliffVineNearBlock; top -= kStemSegVox) {
+                    const int z0 = std::max(L - Lc, top - kStemSegVox), hh = top - z0;
+                    int px0 = W, px1 = -1;
+                    for (int z = z0; z < top; ++z)
+                        for (int y = 0; y < m.sy; ++y)
+                            for (int x = 0; x < W; ++x) {
+                                const size_t i = size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy);
+                                if (m.m[i] != 0 && own[i] == o) px0 = std::min(px0, x), px1 = std::max(px1, x);
+                            }
+                    // the axis at the band's top and foot (the stem's own column; where it has ended, as last seen)
+                    float aTop = axisAt[size_t(o)][size_t(top - 1)], aBot = axisAt[size_t(o)][size_t(z0)];
+                    if (aTop < 0.0f) aTop = axisPrev;
+                    if (aBot < 0.0f) aBot = aTop;
+                    CliffStemPiece pc;
+                    pc.h = float(hh) * VOXEL_M;
+                    pc.axisDx = aBot - aTop;
+                    if (px1 >= px0) {
+                        VoxModel sm;
+                        sm.sx = px1 - px0 + 1, sm.sy = m.sy, sm.sz = hh;
+                        sm.pal = m.pal;
+                        sm.m.assign(size_t(sm.sx) * size_t(sm.sy) * size_t(sm.sz), 0);
+                        for (int z = 0; z < hh; ++z)
+                            for (int y = 0; y < m.sy; ++y)
+                                for (int x = px0; x <= px1; ++x) {
+                                    const size_t i = size_t(x) + size_t(y) * size_t(m.sx) + size_t(z0 + z) * size_t(m.sx) * size_t(m.sy);
+                                    if (own[i] == o)
+                                        sm.m[size_t(x - px0) + size_t(y) * size_t(sm.sx) + size_t(z) * size_t(sm.sx) * size_t(sm.sy)] = m.m[i];
+                                }
+                        pc.cxOff = 0.5f * float(px0 + px1 + 1) - (aTop + 0.5f);
+                        pc.model = world_.addFlyerModel(sm, "cliff ivy stem", &pc.sx, &pc.sy, &pc.sz, /*keepVoxels=*/false, /*matchTol=*/0);
+                        lastAny = int(S.pieces.size());
+                    }
+                    S.pieces.push_back(pc);
+                    axisPrev = aBot;
+                }
+                S.pieces.resize(size_t(lastAny + 1));   // (none past its last voxels)
+                if (!S.pieces.empty()) T.stems.push_back(S);
+            }
             world_.forcedColour_.resize(forcedWas);
             T.len = float(std::min(L, kVineSegVox * kVineSegMax)) * VOXEL_M;
             T.wid = float(W) * VOXEL_M;
             gCliffVineTmpl.push_back(T);
         }
         world_.endFlyerBatch();
-        std::printf("v2: cliff vines -- %zu ivy hangings (long strands, ivy leaves)\n", gCliffVineTmpl.size());
+        {
+            std::string st;
+            for (const CliffVineTmpl &T : gCliffVineTmpl) {
+                size_t np = 0;
+                for (const CliffStem &S : T.stems) np += S.pieces.size();
+                st += " " + std::to_string(T.stems.size()) + "/" + std::to_string(np);
+            }
+            std::printf("v2: cliff vines -- %zu ivy hangings (long strands, ivy leaves); stems/pieces:%s\n", gCliffVineTmpl.size(), st.c_str());
+        }
         std::fflush(stdout);
     }
     // WHERE THEY HANG -- STABLE (user: "when walking the vines glitch out": the whole list was worked out again every
@@ -2486,12 +2616,20 @@ void ForestApp::tickCliffVines() {
     // 3x the render distance of the vines"): 210 m; only those within kSwayM are swung every frame, the rest posed once
     static double atX = 1e30, atZ = 1e30, oxWas = 1e30, ozWas = 1e30;
     const double px = double(pos_.x) + clip_.originX, pz = double(pos_.z) + clip_.originZ;
-    if (gVineFreeBlocks.empty() && gCliffVines.empty())
+    if (gVineFreeBlocks.empty() && gCliffVines.empty()) {
         for (int b = kVineMax - 1; b >= 0; --b) gVineFreeBlocks.push_back(b);
+        gVineNearFree.clear();
+        for (int b = kCliffVineNearMax - 1; b >= 0; --b) gVineNearFree.push_back(b);
+    }
+    const auto hideSlot = [&](int slot) {
+        world_.publishProp(slot, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    };
     const auto hideBlock = [&](int b) {
-        for (int k = 0; k < kVineSegMax; ++k)
-            world_.publishProp(kCliffVineSlot0 + b * kVineSegMax + k, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0),
-                               Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        for (int k = 0; k < kVineSegMax; ++k) hideSlot(kCliffVineSlot0 + b * kVineSegMax + k);
+    };
+    const auto nearSlot0 = [](int nb) { return kCliffVineSlot0 + kCliffVineFarSlots + nb * kCliffVineNearBlock; };
+    const auto hideNear = [&](int nb) {
+        for (int k = 0; k < kCliffVineNearBlock; ++k) hideSlot(nearSlot0(nb) + k);
     };
     if ((px - atX) * (px - atX) + (pz - atZ) * (pz - atZ) > 64.0) {
         atX = px, atZ = pz;
@@ -2500,6 +2638,7 @@ void ForestApp::tickCliffVines() {
             const double dx = double(it->second.pivot.x) - px, dz = double(it->second.pivot.z) - pz;
             if (dx * dx + dz * dz > (kReachM + 20.0) * (kReachM + 20.0)) {
                 if (it->second.block >= 0) hideBlock(it->second.block), gVineFreeBlocks.push_back(it->second.block);
+                if (it->second.nearBlock >= 0) hideNear(it->second.nearBlock), gVineNearFree.push_back(it->second.nearBlock);
                 it = gCliffVines.erase(it);
             } else {
                 ++it;
@@ -2530,17 +2669,102 @@ void ForestApp::tickCliffVines() {
             const uint32_t h2 = cliffHash(cx, cz, 2253);
             v.tmpl = int(h2 % uint32_t(gCliffVineTmpl.size()));
             const CliffVineTmpl &TT = gCliffVineTmpl[size_t(v.tmpl)];
-            // ...CLEAR OF THE RIBS: the drawn ground's top read down its length and across its width, and the vine
-            // moved out along the face's normal by the deepest it would be under it
-            float deep = 0.0f;
-            for (float d = 0.3f; d <= TT.len; d += 0.3f)
-                for (const float a : {-0.5f, 0.0f, 0.5f}) {
-                    const Vec3 q = v.pivot - v.up * d + v.side * (a * TT.wid);
+            // ON THE ROCK AS DRAWN (user 2026-11-13: "these vines arnt even attached"): the hanging's hinges are found by
+            // walking DOWNHILL from its top along the drawn ground's own top (texelAny -- the cliff relief's ribs counted, the
+            // highest of three across, so it never sinks into a groove), a point every 10 cm, a hinge every piece's length
+            // along that line; it starts where the face first falls steeper than 45 degrees and ENDS where it stops doing so
+            // -- no vine lies out over the meadow at a cliff's foot. Each hinge then 0.22 m out from the stone
+            const double hx = -double(gx), hz = -double(gz);   // downhill, level
+            const auto topAt = [&](double qx, double qz, float *hOut) {
+                float best = -1e30f;
+                for (const double a : {-0.15, 0.0, 0.15}) {
                     uint32_t qv = 0;
-                    if (!clip_.texelAny(double(q.x), double(q.z), &qv)) continue;
-                    deep = std::max(deep, float(qv & 0xFFFFu) * VOXEL_M - q.y);
+                    if (!clip_.texelAny(qx + double(v.side.x) * a, qz + double(v.side.z) * a, &qv)) continue;
+                    best = std::max(best, float(qv & 0xFFFFu) * VOXEL_M);
                 }
-            v.pivot = v.pivot + v.out * (deep / n1 + 0.2f);
+                *hOut = best;
+                return best > -1e29f;
+            };
+            const auto walk = [&](double lat, const std::vector<float> &lens, std::vector<Vec3> *out) {
+                out->clear();
+                const double sx0 = x + double(v.side.x) * lat, sz0 = z + double(v.side.z) * lat;
+                constexpr double kStep = 0.1;
+                // (the start: the first point the face falls steeply from, within 2.5 m of the top -- a crest's flat
+                //  first metre skipped)
+                double s = 0.0;
+                float h0 = 0.0f;
+                if (!topAt(sx0, sz0, &h0)) return;
+                for (;; s += kStep) {
+                    float ha = 0.0f, hb = 0.0f;
+                    if (s > 2.5 || !topAt(sx0 + hx * s, sz0 + hz * s, &ha) || !topAt(sx0 + hx * (s + 0.4), sz0 + hz * (s + 0.4), &hb))
+                        return;
+                    if ((ha - hb) / 0.4f > 1.0f) break;
+                }
+                // THE ROCK'S OUTER LINE, not every rib (2026-11-13: measured along each 10 cm up-and-down of the relief's
+                // grooves, a 4.5 m vine ran out of length in its first metre of drop): the tops ahead read first, then each
+                // the highest of it and the next 0.3 m (the ribs' tips -- the vine lies on them) and never above the one
+                // before (it only goes down)
+                std::vector<float> raw;
+                for (int i = 0; i <= 220; ++i) {
+                    float h = 0.0f;
+                    if (!topAt(sx0 + hx * (s + kStep * i), sz0 + hz * (s + kStep * i), &h)) break;
+                    raw.push_back(h);
+                }
+                if (raw.size() < 8) return;
+                std::vector<float> env(raw.size()), tip(raw.size());
+                for (size_t i = 0; i < raw.size(); ++i) {
+                    float e = raw[i];
+                    for (size_t k = i; k <= i + 3 && k < raw.size(); ++k) e = std::max(e, raw[k]);   // (ahead only: a rib's
+                    tip[i] = e;                                                                          //  tip below, not the rock above)
+                }
+                // ...AND ACROSS THE GROUND'S STEPS (its columns are cells, not 10 cm: walked in 10 cm steps a face is flats and
+                // drops -- a 0.6 m mean makes it a slope), never rising
+                for (size_t i = 0; i < raw.size(); ++i) {
+                    float sum = 0.0f;
+                    int n = 0;
+                    for (size_t k = i >= 3 ? i - 3 : 0; k <= i + 3 && k < raw.size(); ++k) sum += tip[k], ++n;
+                    const float e = std::max(sum / float(n), tip[i] - 0.1f);
+                    env[i] = i > 0 ? std::min(e, env[i - 1]) : e;
+                }
+                const double s0 = s;
+                Vec3 prev(float(sx0 + hx * s0), env[0], float(sz0 + hz * s0));
+                std::vector<Vec3> pts{prev};
+                double arc = 0.0, want = lens.empty() ? 1e9 : double(lens[0]);
+                size_t li = 0;
+                for (size_t i = 1; i < env.size() && li < lens.size(); ++i) {
+                    const float h = env[i];
+                    const Vec3 p(float(sx0 + hx * (s0 + kStep * double(i))), h, float(sz0 + hz * (s0 + kStep * double(i))));
+                    if (i >= 12 && (env[i - 12] - h) < 0.85f) break;   // (the foot: under 0.85 m down in the last 1.2 m)
+                    const double seg = double(length(p - prev));
+                    while (li < lens.size() && arc + seg >= want) {   // a hinge on this step, where the arc reaches it
+                        const float f = float((want - arc) / std::max(seg, 1e-6));
+                        pts.push_back(prev + (p - prev) * f);
+                        if (++li < lens.size()) want += double(lens[li]);
+                    }
+                    arc += seg;
+                    prev = p;
+                }
+                if (pts.size() < 2) return;
+                // 0.22 m out from the stone, each along the face's normal there (its piece's -- the last its piece above)
+                for (size_t k = 0; k < pts.size(); ++k) {
+                    const Vec3 dn = k + 1 < pts.size() ? pts[k + 1] - pts[k] : pts[k] - pts[k - 1];
+                    const Vec3 up = normalize(Vec3(0.0f, 0.0f, 0.0f) - dn);
+                    const Vec3 o = normalize(cross(v.side, up));
+                    out->push_back(pts[k] + o * 0.22f);
+                }
+            };
+            std::vector<float> lens;
+            for (const CliffVineSeg &sg : TT.segs) lens.push_back(sg.h);
+            walk(0.0, lens, &v.boardH);
+            if (v.boardH.size() < 2) return false;   // (no face falls here as drawn: no vine)
+            v.stemH.assign(TT.stems.size(), {});
+            for (size_t si = 0; si < TT.stems.size(); ++si) {
+                lens.clear();
+                for (const CliffStemPiece &pc : TT.stems[si].pieces) lens.push_back(pc.h);
+                walk(double(TT.stems[si].lat), lens, &v.stemH[si]);
+            }
+            v.pivot = v.boardH.front();
+            v.mid = v.boardH[v.boardH.size() / 2];
             v.berries = TT.berries;
             v.len = TT.len;
             v.phase = float((h2 >> 8) % 6283u) * 0.001f;
@@ -2562,10 +2786,15 @@ void ForestApp::tickCliffVines() {
             CliffVine nv;
             if (placeVine(v.cx, v.cz, nv)) {
                 nv.block = v.block;
+                nv.nearBlock = v.nearBlock;
                 nv.posed = false;
                 v = nv;
             } else {
-                v.cellM = cellNow;   // (the fine ground says no vine after all: it keeps its place, asked no more at this level)
+                // (the fine ground says no vine after all -- no face falls here as drawn: it goes, drawn nowhere; its cell
+                //  is not asked again at this level)
+                v.cellM = cellNow;
+                v.boardH.clear();
+                v.stemH.clear();
             }
         }
         struct NewOne {
@@ -2598,6 +2827,24 @@ void ForestApp::tickCliffVines() {
         if (gCliffVines.size() != told) {
             told = gCliffVines.size();
             std::printf("v2: cliff vines -- %zu hung within %.0f m\n", gCliffVines.size(), kReachM);
+            // (V2_VINE_LOG=1, a MEASURING switch: the nearest few -- where they hang, the way their face looks out, how far
+            //  down the rock as drawn their hinges run)
+            static const bool kVineLog = std::getenv("V2_VINE_LOG") != nullptr;
+            if (kVineLog) {
+                std::vector<std::pair<double, const CliffVine *>> nv;
+                for (const auto &kv : gCliffVines)
+                    if (kv.second.boardH.size() >= 2)
+                        nv.push_back({(double(kv.second.pivot.x) - px) * (double(kv.second.pivot.x) - px) +
+                                          (double(kv.second.pivot.z) - pz) * (double(kv.second.pivot.z) - pz), &kv.second});
+                std::sort(nv.begin(), nv.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+                for (size_t i = 0; i < nv.size() && i < 6; ++i) {
+                    const CliffVine &v = *nv[i].second;
+                    const Vec3 &e = v.boardH.back();
+                    std::printf("  vine at world (%.1f, %.1f, %.1f) out (%.2f, %.2f, %.2f), %zu hinges to (%.1f, %.1f, %.1f), %zu stems\n",
+                                double(v.pivot.x), double(v.pivot.y), double(v.pivot.z), double(v.out.x), double(v.out.y),
+                                double(v.out.z), v.boardH.size(), double(e.x), double(e.y), double(e.z), v.stemH.size());
+                }
+            }
             std::fflush(stdout);
         }
     }
@@ -2607,40 +2854,98 @@ void ForestApp::tickCliffVines() {
     // re-based frame poses them all again (their local places moved)
     const bool rebased = clip_.originX != oxWas || clip_.originZ != ozWas;
     oxWas = clip_.originX, ozWas = clip_.originZ;
+    (void)rebased;
     const float t = float(simMs_ * 0.001);
     const float gust = 0.6f + 0.4f * std::sin(t * 0.23f) * std::sin(t * 0.61f + 1.3f);
+    const auto local = [&](const Vec3 &w) {
+        return Vec3(float(double(w.x) - clip_.originX), clip_.datumY + w.y, float(double(w.z) - clip_.originZ));
+    };
+    // ONE CHAIN DOWN ITS HINGES (rest: hinges[k] -> hinges[k+1] each piece's line on the rock): each piece swung from
+    // the foot of the one above by the lean so far (a across the face, b out from it -- `sway` adds its own each piece),
+    // its middle cxOff across from the hinge, the next hinge axisDx across and the piece's length down from it. A chain
+    // shorter than its pieces (the face ended) draws no more
+    const auto chain = [&](const std::vector<Vec3> &H, int nPieces, const auto &pieceAt, int slot0, const auto &sway,
+                           const Vec3 &across) {
+        float a = 0.0f, b = 0.0f;
+        Vec3 cur = H.empty() ? Vec3(0.0f, 0.0f, 0.0f) : local(H[0]);
+        for (int k = 0; k < nPieces; ++k) {
+            const int slot = slot0 + k;
+            int model = -1, sx = 0, sy = 0, sz = 0;
+            float h = 0.0f, cxOff = 0.0f, axisDx = 0.0f;
+            pieceAt(k, &model, &sx, &sy, &sz, &h, &cxOff, &axisDx);
+            if (size_t(k) + 1 >= H.size()) {
+                hideSlot(slot);
+                continue;
+            }
+            const Vec3 dn = H[size_t(k) + 1] - H[size_t(k)];
+            const float chord = length(dn);
+            const Vec3 up0 = normalize(Vec3(0.0f, 0.0f, 0.0f) - dn);
+            const Vec3 out0 = normalize(cross(across, up0));   // (off the stone: across x up, as the vine's own frame)
+            const Vec3 side0 = normalize(cross(up0, out0));
+            sway(k, &a, &b);
+            Vec3 up = up0 * std::cos(a) + side0 * std::sin(a);
+            const Vec3 side = side0 * std::cos(a) - up0 * std::sin(a);
+            up = normalize(up * std::cos(b) - out0 * std::sin(b));
+            const Vec3 out = normalize(cross(side, up));
+            if (model >= 0)
+                world_.publishProp(slot, true, model, sx, sy, sz, cur + side * (cxOff * VOXEL_M) - up * (0.5f * h), side, up, out, false);
+            else
+                hideSlot(slot);
+            cur = cur + side * (axisDx * VOXEL_M) - up * chord;   // (the next piece hangs from this one's foot)
+        }
+    };
     for (auto &kv : gCliffVines) {
         CliffVine &v = kv.second;
         if (v.block < 0) continue;
         const double dx = double(v.pivot.x) - px, dz = double(v.pivot.z) - pz;
-        const bool swayHere = dx * dx + dz * dz < kSwayM * kSwayM;
-        // (EVERY ONE EVERY FRAME, far ones at rest: a slot's motion is what its LAST publish said -- a far vine posed once and
-        //  left kept the re-base's jump as its motion for good, and the reconstruction smeared it whenever you moved)
-        (void)rebased;
+        const double d2 = dx * dx + dz * dz;
         const CliffVineTmpl &T = gCliffVineTmpl[size_t(v.tmpl)];
-        Vec3 pv(float(double(v.pivot.x) - clip_.originX), clip_.datumY + v.pivot.y, float(double(v.pivot.z) - clip_.originZ));
-        float a = 0.0f, b = 0.0f;
-        for (int k = 0; k < kVineSegMax; ++k) {
-            const int slot = kCliffVineSlot0 + v.block * kVineSegMax + k;
-            if (k >= int(T.segs.size()) || T.segs[size_t(k)].model < 0) {
-                if (!v.posed) world_.publishProp(slot, false, -1, 0, 0, 0, Vec3(0.0f, -1.0e4f, 0.0f), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
-                if (k < int(T.segs.size())) pv = pv - v.up * T.segs[size_t(k)].h;   // (an empty piece still has its length)
-                continue;
+        // NEAR: STEM BY STEM, each its own chain of 0.8 m pieces (a near block, kSwayM in, kSwayM + 8 m out); FAR: the
+        // whole hanging in its 1.5 m boards, at rest on the rock. (EVERY ONE EVERY FRAME: a slot's motion is what its
+        // LAST publish said -- a far vine posed once kept a re-base's jump as its motion for good)
+        if (v.nearBlock < 0 && d2 < kSwayM * kSwayM && !gVineNearFree.empty() && !T.stems.empty() && v.boardH.size() >= 2) {
+            v.nearBlock = gVineNearFree.back(), gVineNearFree.pop_back();
+            hideBlock(v.block);       // (the boards go as the stems come -- the same voxels at rest)
+            hideNear(v.nearBlock);    // (its slots past the stems' pieces stay hidden)
+        } else if (v.nearBlock >= 0 && (d2 > (kSwayM + 8.0) * (kSwayM + 8.0) || v.boardH.size() < 2))
+            hideNear(v.nearBlock), gVineNearFree.push_back(v.nearBlock), v.nearBlock = -1;
+        if (v.boardH.size() < 2) {   // (no face as drawn: nowhere)
+            if (!v.posed) hideBlock(v.block);
+            v.posed = true;
+            continue;
+        }
+        if (v.nearBlock >= 0) {
+            int slot = nearSlot0(v.nearBlock);
+            for (size_t si = 0; si < T.stems.size() && si < v.stemH.size(); ++si) {
+                const CliffStem &S = T.stems[si];
+                const float ph = v.phase + 1.3f * float(si);
+                // THE WIND DOWN A STEM (user 2026-11-13: "the vines are still swaying stiffly"): each piece adds a lean that
+                // grows toward the tip, its phase lagging piece by piece -- a wave runs down the stem, so it curls and
+                // ripples rather than swinging as a rod; two frequencies, a slow gust, each stem its own phase
+                const auto sway = [&](int k, float *a, float *b) {
+                    const float fk = float(k);
+                    const float amp = 0.024f * gust * (1.0f + 0.22f * fk);
+                    *a += amp * (0.62f * std::sin(1.25f * t - 0.55f * fk + ph) + 0.38f * std::sin(2.5f * t - 0.95f * fk + 2.1f * ph));
+                    *b += 0.35f * amp * (0.5f + 0.5f * std::sin(0.9f * t - 0.5f * fk + 1.7f * ph));   // (out only)
+                };
+                const auto pieceAt = [&](int k, int *m, int *sx, int *sy, int *sz, float *h, float *cx, float *ax) {
+                    const CliffStemPiece &pc = S.pieces[size_t(k)];
+                    *m = pc.model, *sx = pc.sx, *sy = pc.sy, *sz = pc.sz, *h = pc.h, *cx = pc.cxOff, *ax = pc.axisDx;
+                };
+                chain(v.stemH[si], int(S.pieces.size()), pieceAt, slot, sway, v.side);
+                slot += int(S.pieces.size());
             }
-            const CliffVineSeg &sg = T.segs[size_t(k)];
-            if (swayHere) {
-                const float amp = 0.035f * gust * (1.0f + 0.35f * float(k));
-                a += amp * (0.62f * std::sin(t * (1.1f + 0.13f * float(k)) + v.phase + 0.9f * float(k)) +
-                            0.38f * std::sin(t * 2.3f + 2.1f * v.phase + 1.7f * float(k)));
-                b += 0.4f * amp * (0.5f + 0.5f * std::sin(t * 0.9f + 1.7f * v.phase + 0.6f * float(k)));   // (out only)
-            }
-            Vec3 up = v.up * std::cos(a) + v.side * std::sin(a);
-            const Vec3 side = v.side * std::cos(a) - v.up * std::sin(a);
-            up = normalize(up * std::cos(b) - v.out * std::sin(b));
-            const Vec3 out = normalize(cross(side, up));
-            const Vec3 mid = pv - up * (0.5f * sg.h);
-            world_.publishProp(slot, true, sg.model, sg.sx, sg.sy, sg.sz, mid, side, up, out, false);
-            pv = pv - up * sg.h;   // (the next piece hangs from this one's foot)
+        } else {
+            const auto still = [](int, float *, float *) {};
+            const auto pieceAt = [&](int k, int *m, int *sx, int *sy, int *sz, float *h, float *cx, float *ax) {
+                if (k >= int(T.segs.size())) {
+                    *m = -1, *h = 0.0f, *cx = 0.0f, *ax = 0.0f;
+                    return;
+                }
+                const CliffVineSeg &sg = T.segs[size_t(k)];
+                *m = sg.model, *sx = sg.sx, *sy = sg.sy, *sz = sg.sz, *h = sg.h, *cx = 0.0f, *ax = 0.0f;
+            };
+            chain(v.boardH, kVineSegMax, pieceAt, kCliffVineSlot0 + v.block * kVineSegMax, still, v.side);
         }
         v.posed = true;
     }
@@ -2665,7 +2970,7 @@ void ForestApp::publishCliffMossLights() {
     const double px = double(pos_.x) + clip_.originX, pz = double(pos_.z) + clip_.originZ;
     std::vector<std::pair<double, const CliffVine *>> berried;
     for (const auto &kv : gCliffVines)
-        if (kv.second.berries && kv.second.block >= 0) {
+        if (kv.second.berries && kv.second.block >= 0 && kv.second.boardH.size() >= 2) {
             const double dx = double(kv.second.pivot.x) - px, dz = double(kv.second.pivot.z) - pz;
             if (dx * dx + dz * dz <= kLightM * kLightM) berried.push_back({dx * dx + dz * dz, &kv.second});
         }
@@ -2673,7 +2978,7 @@ void ForestApp::publishCliffMossLights() {
     for (const auto &bv : berried) {
         if (n >= std::min(kMost, room)) break;
         const CliffVine &v = *bv.second;
-        const Vec3 at = v.pivot - v.up * (0.5f * v.len) + v.out * 0.4f;
+        const Vec3 at = v.mid + v.out * 0.2f;   // (half way down it, on the rock as drawn -- placeVine's hinges)
         tracer_.bulbs.push_back(Vec3(float(double(at.x) - clip_.originX), clip_.datumY + at.y, float(double(at.z) - clip_.originZ)));
         tracer_.bulbGain.push_back(kGain + 700.0f);   // (700+: amber with no air glow -- TraceLights' bulbTintOf; the halo was ~2 ms and a ring round every vine by day)
         ++n;

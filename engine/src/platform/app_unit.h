@@ -25,5 +25,6 @@
 #include "platform/crashlog.h"
 #include "platform/dred.h"
 #include "platform/app.h"
+#include "platform/framebudget.h"
 #include "platform/license.h"   // the buy panel holds input while the game is locked -- see LicenseUnlock
 #include "render/streamline.h"

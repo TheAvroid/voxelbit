@@ -1807,42 +1807,146 @@ void VideoEditor::startExport() {
     }
 }
 
+// DECODE AND ENCODE SIDE BY SIDE (user 2026-11-13: "can you speed up the exporting in the video player?"). Measured on
+// v2_edit_001 (3820x1990, 916 frames): 6.63 ms a frame decoding, 5.15 in the writer (its copy + the encoder), one after
+// the other on one thread -- 11.0 s. Now this thread decodes into a ring of kRing pictures and a second one writes them
+// (and the sound) in order: the slower of the two sets the pace, not their sum. V2_EXPORT_SERIAL=1 puts it back on one
+// thread, to compare.
 void VideoEditor::runExportThread() {
     const int w = exp_.w, h = exp_.h;
-    std::vector<uint8_t> buf(nv12Bytes(w, h)), black(nv12Bytes(w, h));
+    const size_t bytes = nv12Bytes(w, h);
+    std::vector<uint8_t> black(bytes);
     std::fill(black.begin(), black.begin() + size_t(w) * size_t(h), uint8_t(16));   // limited-range black
     std::fill(black.begin() + size_t(w) * size_t(h), black.end(), uint8_t(128));
+    // V2_EXPORT_PROF=1 (a MEASURING switch): where a fast export's time goes -- decode, the writer, the sound
+    static const bool kProf = std::getenv("V2_EXPORT_PROF") != nullptr;
+    static const bool kSerial = std::getenv("V2_EXPORT_SERIAL") != nullptr;
+    using clk = std::chrono::steady_clock;
+    auto since = [](clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); };
+    const auto tStart = clk::now();
+
+    // ONE OUTPUT FRAME'S ORDER: a decoded picture (in ring slot `buf`), the last picture again, or black
+    enum Kind : uint8_t { kPicture, kRepeat, kBlack };
+    struct Job { int64_t o; Kind kind; int buf; };
+    constexpr int kRing = 4;   // (~11 MB each at 4K)
+    std::vector<std::vector<uint8_t>> ring(kRing, std::vector<uint8_t>(bytes));
+    std::vector<int> freeBufs;
+    for (int i = 0; i < kRing; ++i) freeBufs.push_back(i);
+    std::vector<Job> queue;   // (FIFO: read from qHead)
+    size_t qHead = 0;
+    bool decodeDone = false;
+    std::mutex mx;
+    std::condition_variable cvJob, cvFree;
+    double msDec = 0, msEnc = 0, msAud = 0, msWait = 0;
+
+    auto writeOne = [&](const Job &j) {
+        const auto te = clk::now();
+        if (j.kind == kPicture) exp_.writer.writeFrame(ring[size_t(j.buf)].data(), bytes, j.o);
+        else if (j.kind == kRepeat && exp_.writer.hasLastFrame()) exp_.writer.repeatLast(j.o, 1);   // one picture doubled, never a frame short
+        else exp_.writer.writeFrame(black.data(), bytes, j.o);   // a gap
+        msEnc += since(te);
+        const auto ta = clk::now();
+        writeAudioFor(exp_.first + j.o, j.o);
+        msAud += since(ta);
+        exp_.frame = j.o + 1;
+        exp_.progress.store(j.o + 1);
+    };
+    // THE WRITER: in order, as they come; each ring slot handed back once the writer has copied it
+    std::thread writerTh;
+    if (!kSerial) {
+        writerTh = std::thread([&] {
+            for (;;) {
+                Job j;
+                {
+                    std::unique_lock<std::mutex> lk(mx);
+                    cvJob.wait(lk, [&] { return qHead < queue.size() || decodeDone; });
+                    if (qHead >= queue.size()) break;   // (done, and nothing left)
+                    j = queue[qHead++];
+                }
+                if (!exp_.cancel.load()) writeOne(j);
+                if (j.kind == kPicture) {
+                    std::lock_guard<std::mutex> lk(mx);
+                    freeBufs.push_back(j.buf);
+                    cvFree.notify_one();
+                }
+            }
+        });
+    }
+    auto post = [&](const Job &j) {
+        if (kSerial) {
+            writeOne(j);
+            if (j.kind == kPicture) freeBufs.push_back(j.buf);
+            return;
+        }
+        std::lock_guard<std::mutex> lk(mx);
+        queue.push_back(j);
+        cvJob.notify_one();
+    };
+    auto takeBuf = [&]() -> int {
+        std::unique_lock<std::mutex> lk(mx);
+        const auto tw = clk::now();
+        cvFree.wait(lk, [&] { return !freeBufs.empty() || exp_.cancel.load(); });
+        msWait += since(tw);
+        if (freeBufs.empty()) return -1;
+        const int b = freeBufs.back();
+        freeBufs.pop_back();
+        return b;
+    };
+
+    // THE DECODER: this thread
     int lastMedia = -1;
-    int64_t lastFrame = -1;   // what buf holds -- a file frame asked for again is written again, not re-read (see exRdFrame_)
+    int64_t lastFrame = -1;   // the file frame last decoded -- asked for again, it is the same picture again (see exRdFrame_)
     for (int64_t o = 0; o < exp_.total && !exp_.cancel.load(); ++o) {
         const int64_t f = exp_.first + o;   // (the timeline frame; o is the file's)
         const int ci = topVideo(f);
-        bool wrote = false;
-        if (ci >= 0) {
-            const TClip &c = clips_[size_t(ci)];
-            const int64_t mf = mediaFrame(c, f);
-            auto &rd = exp_.rds[size_t(c.media)];
-            if (!rd) {
-                rd = std::make_unique<VideoReader>();
-                rd->open(media_[size_t(c.media)]->path, /*nv12=*/true);
-            }
-            if (c.media == lastMedia && mf == lastFrame) {
-                exp_.writer.writeFrame(buf.data(), buf.size(), o);
-                wrote = true;
-            } else if (rd->isOpen() && rd->readFrameNV12(mf, buf.data(), w, h)) {
-                lastMedia = c.media;
-                lastFrame = mf;
-                exp_.writer.writeFrame(buf.data(), buf.size(), o);
-                wrote = true;
-            } else if (exp_.writer.hasLastFrame()) {
-                exp_.writer.repeatLast(o, 1);   // one picture doubled, never a frame short
-                wrote = true;
-            }
+        if (ci < 0) {
+            post(Job{o, kBlack, -1});
+            continue;
         }
-        if (!wrote) exp_.writer.writeFrame(black.data(), black.size(), o);   // a gap
-        writeAudioFor(f, o);
-        exp_.frame = o + 1;
-        exp_.progress.store(o + 1);
+        const TClip &c = clips_[size_t(ci)];
+        const int64_t mf = mediaFrame(c, f);
+        auto &rd = exp_.rds[size_t(c.media)];
+        if (!rd) {
+            rd = std::make_unique<VideoReader>();
+            rd->open(media_[size_t(c.media)]->path, /*nv12=*/true, /*hw=*/true);   // (the card's decoder -- hwDecodeManager)
+            if (kProf) std::printf("v2: export prof -- %s decoded %s\n", baseName(media_[size_t(c.media)]->path).c_str(),
+                                   rd->hardware() ? "on the card" : "in software");
+        }
+        if (c.media == lastMedia && mf == lastFrame) {
+            post(Job{o, kRepeat, -1});
+            continue;
+        }
+        const int b = takeBuf();
+        if (b < 0) break;   // (cancelled)
+        const auto tq = clk::now();
+        const bool got = rd->isOpen() && rd->readFrameNV12(mf, ring[size_t(b)].data(), w, h);
+        msDec += since(tq);
+        if (got) {
+            lastMedia = c.media;
+            lastFrame = mf;
+            post(Job{o, kPicture, b});
+        } else {
+            {
+                std::lock_guard<std::mutex> lk(mx);
+                freeBufs.push_back(b);
+            }
+            post(Job{o, kRepeat, -1});   // (no last picture yet: the writer makes it black)
+        }
+    }
+    if (writerTh.joinable()) {
+        {
+            std::lock_guard<std::mutex> lk(mx);
+            decodeDone = true;
+        }
+        cvJob.notify_all();
+        writerTh.join();
+    }
+    if (kProf) {
+        const double n = double(std::max<int64_t>(1, exp_.frame));
+        std::printf("v2: export prof -- %lld frames in %.1f s (%s): decode %.2f ms/frame, writer %.2f, sound %.2f, decoder waited %.2f\n",
+                    (long long)exp_.frame, since(tStart) / 1000.0, kSerial ? "one thread" : "two threads", msDec / n,
+                    msEnc / n, msAud / n, msWait / n);
+        std::fflush(stdout);
     }
     exp_.done = true;
 }

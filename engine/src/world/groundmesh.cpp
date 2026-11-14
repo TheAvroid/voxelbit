@@ -3,6 +3,7 @@
 // ---------------------------------------------------------------------------
 #include "world/groundmesh.h"
 #include "world/world.h"
+#include "platform/gpumark.h"   // (a name on each structure build for the crash report)
 
 #include <algorithm>
 #include <chrono>
@@ -358,6 +359,7 @@ void GroundMesh::update(Falcor::RenderContext *ctx, const Vec3 &eye, double orig
         bd.source = nullptr;
         bd.dest = s.as.get();
         bd.scratchData = scratch_->getGpuAddress() + uint64_t(built) * scratchStride_;
+        v2::gpuMark(ctx, L"v2 build: ground mesh BLAS");
         ctx->buildAccelerationStructure(bd, 0, nullptr);
         s.live = true;
         bandDirty_ = true;

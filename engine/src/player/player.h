@@ -617,13 +617,41 @@ class Player {
     // -----------------------------------------------------------------------
     // One tick. `move` is the desired horizontal direction, already normalised.
     // -----------------------------------------------------------------------
+    // -- THE SLIDE (user 2026-11-14, fps.bat: "have sprinting be the default... and shift is to slide") ----------------
+    // slideKey is the key's state this frame (the caller's; only a level passes it): PRESSED while moving on the ground,
+    // a burst along the way you were going -- kSlideBoost x the sprint, or what you had if more -- shed over kSlideS
+    // (eased: quick at first, a coast at the end), at the crouch's height, steering only kSlideSteer a second. A jump
+    // out of it keeps the speed (the air's own grip takes it from there); a wall stops it; kSlideGapS before the next
+    bool slideKey = false;
+    bool sliding() const { return slideRunT_ > 0.0f; }
     void update(const WalkWorld &w, Vec3 move, bool sprint, bool jump, bool down, bool crouch,
                 float dt) {
+        // (the slide: started on the key's press, run down here -- see slideKey)
+        {
+            const bool press = slideKey && !slideKeyWas_;
+            slideKeyWas_ = slideKey;
+            slideGapT_ = maxf(0.0f, slideGapT_ - dt);
+            const float hs = sqrtf(hvx_ * hvx_ + hvz_ * hvz_);
+            if (press && slideRunT_ <= 0.0f && slideGapT_ <= 0.0f && onGround && !fly && !swimming_ && !dead &&
+                lengthSq(move) > 0.25f && hs > 0.5f * walk) {
+                const float m = sqrtf(lengthSq(move));
+                // (the way you are pushing, not the way the eye looks: a slide to the side is a slide to the side)
+                slideDirX_ = move.x / m, slideDirZ_ = move.z / m;
+                slideV0_ = maxf(hs, walk * sprintMul) * kSlideBoost;
+                slideRunT_ = kSlideS;
+            }
+            if (slideRunT_ > 0.0f) {
+                slideRunT_ -= dt;
+                // a jump ends it with its speed; leaving the ground (off a ledge) too
+                if (jump || !onGround || fly || swimming_ || dead) slideRunT_ = 0.0f;
+                if (slideRunT_ <= 0.0f) slideRunT_ = 0.0f, slideGapT_ = kSlideGapS;
+            }
+        }
         // NOT WHILE FLYING, exactly as tick-body.js has it: in the air the same
         // key is a descent and there is no gait for it to shorten. The eye
         // therefore rises back to full the moment F is pressed, which is what
         // you want -- a flying crouch is a camera dropped for no reason.
-        const bool crouching = crouch && !fly;
+        const bool crouching = (crouch || slideRunT_ > 0.0f) && !fly;
         // HELD LONG ENOUGH AND THE CROUCH BECOMES A PRONE. The clock is reset by
         // the release and by taking off, so a flight always lands you standing
         // and a tap can never accumulate its way to the floor.
@@ -877,6 +905,21 @@ class Player {
             }
             // the walk's target, its uphill part cut to kSteepPush on a too-steep slope
             float tx = move.x * spd, tz = move.z * spd;
+            // SLIDING: the slide's own speed along its own way (a little steer toward the keys), held hard -- not the walk's
+            if (slideRunT_ > 0.0f) {
+                if (lengthSq(move) > 0.01f) {
+                    const float m = sqrtf(lengthSq(move));
+                    const float s = 1.0f - expf(-kSlideSteer * dt);
+                    slideDirX_ += (move.x / m - slideDirX_) * s, slideDirZ_ += (move.z / m - slideDirZ_) * s;
+                    const float l = sqrtf(slideDirX_ * slideDirX_ + slideDirZ_ * slideDirZ_);
+                    if (l > 1e-4f) slideDirX_ /= l, slideDirZ_ /= l;
+                }
+                const float u = 1.0f - slideRunT_ / kSlideS;   // 0 .. 1 through it
+                const float v = slideV0_ * (1.0f - u * u * (3.0f - 2.0f * u) * (1.0f - kSlideEndMul));
+                tx = slideDirX_ * v, tz = slideDirZ_ * v;
+                // ...A WALL STOPS IT: the speed it actually made last frame far under what it asked
+                if (slideRunT_ < kSlideS - 0.1f && sqrtf(hvx_ * hvx_ + hvz_ * hvz_) < 0.35f * v) slideRunT_ = 0.0f, slideGapT_ = kSlideGapS;
+            }
             if (steep_) {
                 const float along = tx * slideDx_ + tz * slideDz_;   // < 0: pointing uphill
                 // the push kept FADES with the steepness: kSteepPush at kSteepDeg, nothing by kSteepNoPushDeg -- a bank
@@ -887,7 +930,7 @@ class Player {
             // ...AND THE FOOTING IS LOOSE: on a too-steep slope the walk's speed changes at kSteepGrip, not the
             // ground's grip, so a run at the bank carries its momentum up it, slows, and the slide brings it back --
             // a ball thrown up a slope, not a wall met at full speed
-            const float kk = steep_ ? 1.0f - expf(-kSteepGrip * dt) : k;
+            const float kk = steep_ ? 1.0f - expf(-kSteepGrip * dt) : slideRunT_ > 0.0f ? 1.0f - expf(-kSlideGrip * dt) : k;
             hvx_ += (tx - hvx_) * kk;
             hvz_ += (tz - hvz_) * kk;
             if (steep_) slideV_ += kGravity * (sinf(steepTh) - kSlideMu * cosf(steepTh)) * dt;
@@ -1508,6 +1551,15 @@ class Player {
 
   private:
     float hvx_ = 0.0f, hvz_ = 0.0f;
+    // THE SLIDE (slideKey): its clock, the gap after it, its way and its starting speed
+    float slideRunT_ = 0.0f, slideGapT_ = 0.0f, slideDirX_ = 0.0f, slideDirZ_ = 1.0f, slideV0_ = 0.0f;
+    bool slideKeyWas_ = false;
+    static constexpr float kSlideS = 0.8f;        // how long one lasts
+    static constexpr float kSlideBoost = 2.0f;    // its start: the sprint (or more, if you had it) times this (user 11-14: "2x faster")
+    static constexpr float kSlideEndMul = 0.45f;  // ...shed to this share of it by the end
+    static constexpr float kSlideSteer = 1.5f;    // its way turns toward the keys this fast (1/s): a little
+    static constexpr float kSlideGrip = 30.0f;    // its speed held to the slide's this hard
+    static constexpr float kSlideGapS = 0.45f;    // and this long before the next
     // -- LEAVING FLIGHT KEEPS ITS MOMENTUM (user 2026-09-27: "when flying and
     //    releasing f to fall down, the momentum stops completely") ------------
     //
@@ -1741,13 +1793,16 @@ private:
     // -----------------------------------------------------------------------
     void updateBob(float dt) {
         const float spd2 = speed();
-        const float target = (onGround && !fly) ? minf(1.0f, spd2 / walk) : 0.0f;
-        bobAmp += (target - bobAmp) * (1.0f - expf(-8.0f * dt));
+        // NO STRIDE IN A SLIDE (user 2026-11-14: "when sliding its still walking (bobbing) make the slide smooth"): the
+        // bob eases out fast and the gait's phase holds where it was
+        const bool slid = slideRunT_ > 0.0f;
+        const float target = (onGround && !fly && !slid) ? minf(1.0f, spd2 / walk) : 0.0f;
+        bobAmp += (target - bobAmp) * (1.0f - expf(-(slid ? 20.0f : 8.0f) * dt));
 
         // Per METRE TRAVELLED, not per second: the bob has to stay locked to
         // the stride, or the gait would speed up and slow down with the walk
         // instead of lengthening.
-        bobPhase += spd2 * dt * kBobRate;
+        if (!slid) bobPhase += spd2 * dt * kBobRate;
         if (bobPhase > TWO_PI * 1024.0f) bobPhase -= TWO_PI * 1024.0f;  // keep float precision
 
         // Sprinting is the same curve pushed further rather than a second rule:

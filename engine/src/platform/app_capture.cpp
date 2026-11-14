@@ -475,8 +475,23 @@ bool ForestApp::processInput(float dt) {
             houseHoldMs_ = -1.0;
         }
     }
-    player_.update(lifeW, move, dead ? false : (sprint || kWalkLoops), dead ? false : (jump || (kJumpLoops && player_.onGround)),
+    // IN A LEVEL (fps.bat -- user 2026-11-14: "have sprinting be the default... and shift is to slide"): you sprint
+    // whenever you move, but not down the sights; the sprint key is the slide (Player::slideKey)
+    const bool levelRun = world_.levelOn();
+    const bool runNow = levelRun ? (held_.adsAmount() < 0.5f) : (sprint || kWalkLoops);
+    player_.slideKey = levelRun && sprint && !dead;
+    {   // V2_SLIDE_AT=<frame>: a TEST knob -- the slide key held from that frame for five
+        static const int kSlideAt = std::getenv("V2_SLIDE_AT") ? std::atoi(std::getenv("V2_SLIDE_AT")) : -1;
+        static int slideFrame = 0;
+        ++slideFrame;
+        if (kSlideAt >= 0 && slideFrame >= kSlideAt && slideFrame < kSlideAt + 5) player_.slideKey = levelRun;
+    }
+    const bool slidWas = player_.sliding();
+    player_.update(lifeW, move, dead ? false : runNow, dead ? false : (jump || (kJumpLoops && player_.onGround)),
                    dead ? false : down, dead ? false : crouch, dt);
+    if (player_.sliding() != slidWas) {
+        std::printf("v2: slide %s at %.1f m/s\n", slidWas ? "over" : "STARTED", double(player_.speed())), std::fflush(stdout);
+    }
     { const auto tq0_ = std::chrono::steady_clock::now(); pushOutOfLife(lifeW); slowCall("pushOutOfLife(life", tq0_); }
     {   // V2_PLAYER_TRACE=1: a MEASURING switch -- each frame the body's height, its rise, its footing and bounces, the
         // cave keep-out's move (2026-10-28: a walk in a cave rose 125 m up through the rock)
@@ -749,7 +764,7 @@ bool ForestApp::processInput(float dt) {
         stepLastZ_ = nowAt.z;
         const float speed = moved / maxf(dt, 1e-4f);
         // (not at the wheel -- user 2026-11-12: "remove the footsteps when driving the car": tickCar carries you, the feet don't move)
-        const bool afoot = player_.onGround && !player_.fly && !player_.swimming() && !car_.on &&
+        const bool afoot = player_.onGround && !player_.fly && !player_.swimming() && !car_.on && !player_.sliding() &&
                            speed > kStepMoveMs && moved < kVitTeleportM;
         // (not on a [B] cabin -- user 2026-10-30: "im also still hearing grass and dirt footsteps on the wood cabin": this
         //  loop is the grass's rustle and asked only the sand, so it ran under the wooden footfalls on every floor of it)
@@ -801,7 +816,7 @@ bool ForestApp::processInput(float dt) {
         const float speed = moved / maxf(dt, 1e-4f);
         // (seated in a car or plane is never on the ground: no footfalls while driving -- user 2026-11-12)
         const bool grounded = player_.onGround && !player_.fly && !player_.swimming() && !car_.on;
-        const bool afoot = grounded && speed > kStepMoveMs && moved < kVitTeleportM;
+        const bool afoot = grounded && !player_.sliding() && speed > kStepMoveMs && moved < kVitTeleportM;   // (a slide: no steps)
 
         // THE GROUND UNDERFOOT, asked only when a foot is about to land
         auto underfoot = [&]() -> Footsteps::Ground {

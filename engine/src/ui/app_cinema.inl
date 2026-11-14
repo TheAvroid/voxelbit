@@ -152,6 +152,22 @@ void toggleCinema();
 // The slot the centre of the view is on, or -1 -- the click's test.
 int cinemaAimSlot();
 
+// -- THE PLANE IS FOLLOWED LIKE LIFE (user 2026-11-13: "give me cinematic mode for the airplane. when Im pressing c then
+//    select the plane. it does the same thing for the other life when in cinema mode") ---------------------------------
+// The vehicle's body is drawn in the same band, at kCarSlot0, so the click, the rig, the zoom, WASD and the Right Shift
+// name all work on it as they do on an animal. What differs: it is filmed from further back (its size, up to 90 m for
+// the A320), its jumps are the clip's re-base and move the rig with it, and when you are IN it the body is not carried
+// or leashed -- you are with it already. In it, the plane holds the line it had (the look is held, as for an animal),
+// and the throttle where it was; the nose is levelled at the click so a long shot does not end in the ground.
+bool cineFollowable(int slot) const {
+    if (slot == kCarSlot0) return car_.placed && car_.shown;
+    return lifeAtSlot(slot).alive();
+}
+std::string cineName(int slot) const {
+    if (slot == kCarSlot0) return carSpec_.name;
+    return lifeKindAt(slot).name;
+}
+
 bool cinemaPick() {
     const int best = cinemaAimSlot();
     if (best < 0) return false;

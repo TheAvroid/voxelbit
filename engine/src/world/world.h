@@ -55,6 +55,7 @@
 #pragma once
 
 #include "Core/API/Buffer.h"
+#include "platform/framebudget.h"   // the frame's streaming slice -- the far trees' builds ask it (farDue)
 #include "Core/API/Device.h"
 #include "Core/API/RenderContext.h"
 #include "Core/API/Fence.h"
@@ -782,7 +783,11 @@ constexpr int kEditSlots = 96;
 // THE CLIFFS' VINES (user 2026-11-12: "make the moss look like vines instead" + "make sure they sway in the wind" + "dont
 // render them in the distance"): swaying vine models hung on the cliffs near you, the nearest kCliffVineSlots. After the
 // editor's, last of all. See ForestApp::tickCliffVines.
-constexpr int kCliffVineSlots = 2400;   // (400 vines x 6 pieces since 11-12: 3x the reach, swaying in pieces)
+constexpr int kCliffVineFarSlots = 2400;   // (400 vines x 6 pieces since 11-12: 3x the reach -- the far ones, still)
+// ...AND THE NEAR ONES STEM BY STEM (user 2026-11-13: "the vines are still swaying stiffly"): a vine within the sway
+// reach is drawn as its stems, each a chain of 0.8 m pieces of its own -- kCliffVineNearBlock slots a vine (4 stems x 12)
+constexpr int kCliffVineNearMax = 96, kCliffVineNearBlock = 48;
+constexpr int kCliffVineSlots = kCliffVineFarSlots + kCliffVineNearMax * kCliffVineNearBlock;
 // THE MAP'S BRIDGES (user 2026-11-13: "can you create a bridge here: and connect the road"): their drawn tiles, every
 // one published every frame. After the vines', last of all. See ForestApp::tickBridges (world/app_bridge.cpp).
 constexpr int kBridgeSlots = 512;
@@ -2283,10 +2288,12 @@ constexpr float kLootSleepThresh = 0.05f;
 // dropped items, reserved for the same reason every other band here is: an
 // update may not change how many instances there are, so the slots exist from
 // the first build whether or not anything has been thrown.
-constexpr int kDropInstances = 9;
+constexpr int kDropInstances = 16;
 // ...the NINTH is the bot's rifle (fps.bat's fight, 2026-11-09: "spawn a bot into the scene with an ar") -- a held
 // model standing in the world, as a dropped one is; Drops uses the first kDropSlots (8) of them
 constexpr int kBotGunDrop = 8;
+// ...and the next seven the team deathmatch's fighters' (player/app_team.cpp, 2026-11-14: "a 4v4 team mode")
+constexpr int kTeamGunDrop0 = 9;
 static_assert(kMaskWorld == uint8_t(MASK_WORLD), "ray masks disagree with the shader");
 // THERE IS NO LID, and the shader is written on that assumption: it takes the
 // hit point as the surface (kWaveSwellM == 0). Water meshed any higher than
@@ -2333,6 +2340,13 @@ struct UploadRing {
         while (!live.empty() && live.front().epoch <= deviceDone) live.pop_front();
         if (live.empty()) head = 0;
     }
+    // (the case the old test let through, counted: each one was live data handed out again)
+    static void byteFull() {
+        static uint64_t k = 0;
+        ++k;
+        if ((k & (k - 1)) == 0)   // (1, 2, 4, 8 ... -- it is common: a full ring at a re-base)
+            std::printf("upload ring: an alloc would have filled it to the byte -- refused (%llu so far)\n", (unsigned long long)k), std::fflush(stdout);
+    }
     // Space for `n` bytes, or false. Live ranges are [tail, head) around the ring.
     bool alloc(uint64_t n, uint64_t epoch, uint64_t *off) {
         if (!ptr) return false;
@@ -2341,12 +2355,20 @@ struct UploadRing {
         uint64_t start = head;
         if (!live.empty()) {
             const uint64_t tail = live.front().off;
+            // NEVER FILLED TO THE LAST BYTE (user 2026-11-14 "game crashed" -- DEVICE REMOVED, HUNG in a structure
+            // build, only in a re-base frame and only sometimes): a wrapped range that ended EXACTLY at the tail left
+            // head == tail, which the next alloc read as "not wrapped" and handed out [tail, ...) -- the oldest live
+            // range, still to be copied by the GPU. A re-base sends ~400 MB through this 128 MB ring in one frame, the
+            // one frame that fills it to the byte; the descs the build read were then whatever came after. Strict
+            // below: a full ring refuses (updateBuffer takes it), it is never mistaken for an empty one
             if (head >= tail) {
                 if (start + n > cap) {   // wrap to the front, below the tail
-                    if (n > tail) return false;
+                    if (n == tail) byteFull();
+                    if (n >= tail) return false;
                     start = 0;
                 }
-            } else if (head + n > tail) {
+            } else if (head + n >= tail) {
+                if (head + n == tail) byteFull();
                 return false;
             }
         } else if (start + n > cap) {
@@ -2392,12 +2414,12 @@ struct DeviceRing {
         uint64_t start = head;
         if (!live.empty()) {
             const uint64_t tail = live.front().off;
-            if (head >= tail) {
+            if (head >= tail) {   // (strict, as UploadRing::alloc: a ring full to the byte is not an empty one)
                 if (start + n > cap) {
-                    if (n > tail) return false;
+                    if (n >= tail) return false;
                     start = 0;
                 }
-            } else if (head + n > tail) {
+            } else if (head + n >= tail) {
                 return false;
             }
         } else if (start + n > cap) {
@@ -3711,8 +3733,34 @@ class World {
         flyerRelease_.push_back({i, frameNo_ + kFlyerReleaseFrames});
     }
     void drainFlyerReleases() {
+        // NOT WHILE A TREE STILL WEARS IT (user 2026-11-13: "terrain is turning red" -- stands of one kind of tree, a blob on
+        // a slope, a strip along a shore, going red as the game went on): a model given back takes its colour table with
+        // it to the next model made (assignModelTables -- a cave's hundreds of pieces as you pass), and every tree slot
+        // still pointing at it drew THAT model's colours. The tree band is asked first, once, for the models due: one a
+        // slot still wears is kept -- structure, triangles and table -- and asked again later; said in the log
+        bool anyDue = false;
+        for (const auto &r : flyerRelease_)
+            if (r.second <= frameNo_) { anyDue = true; break; }
+        std::vector<uint32_t> worn;
+        if (anyDue) {
+            std::vector<uint8_t> due(flyers_.size(), 0);
+            for (const auto &r : flyerRelease_)
+                if (r.second <= frameNo_ && r.first >= 0 && size_t(r.first) < due.size()) due[size_t(r.first)] = 1;
+            worn.assign(flyers_.size(), 0u);
+            for (const TreeSlot &ts : treeSlots_)
+                if (ts.model >= 0 && size_t(ts.model) < due.size() && due[size_t(ts.model)]) ++worn[size_t(ts.model)];
+        }
         for (size_t k = 0; k < flyerRelease_.size();) {
             if (flyerRelease_[k].second > frameNo_) { ++k; continue; }
+            if (!worn.empty() && size_t(flyerRelease_[k].first) < worn.size() && worn[size_t(flyerRelease_[k].first)] > 0) {
+                static int told = 0;
+                if (told < 24)
+                    ++told, std::printf("v2: model %d given back while %u tree slot(s) still wear it -- kept, asked again later\n",
+                                        flyerRelease_[k].first, worn[size_t(flyerRelease_[k].first)]);
+                flyerRelease_[k].second = frameNo_ + 120;
+                ++k;
+                continue;
+            }
             HeldModel &fm = flyers_[size_t(flyerRelease_[k].first)];
             if (!fm.released) {
                 if (fm.tri != TriPool::kInvalid) pool_.release(fm.tri, fm.triCount);
@@ -4239,7 +4287,13 @@ class World {
     // octants. The player's own is smaller (kPlayerChunkVox -- see the death in app_actions.cpp)
     int shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, int sy, int sz, uint32_t volBase,
                       const Vec3 &at, float yaw, const Vec3 &awayFrom, double nowMs, uint8_t takesAs = kDebrisSoft,
-                      int chunkVox = kFellChunkVox, bool whole = false);
+                      int chunkVox = kFellChunkVox, bool whole = false, bool wreck = false);
+    // A WRECK (user 2026-11-14: "if the plane crashes into the ground in breaks into chunks. much like the trees when the
+    // get felled"): a kept flyer model (a vehicle's body -- addFlyerModel keep) through shatterVolume in its OWN colours,
+    // tree-sized pieces built as a felled tree's (makeLooseBody), not meat, not loot; flung along `vel` (the vehicle's
+    // own, a share of it) with a bigger pop than a corpse's. -> the pieces made
+    int shatterWreck(Physics &ph, int model, const Vec3 &at, float yaw, const Vec3 &vel, double nowMs);
+    Vec3 wreckVel_{0.0f, 0.0f, 0.0f};   // (shatterVolume's wreck: the vehicle's velocity, for the pieces' fling)
     // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
     //    red chunks appeared, my game hitched hard") ---------------------------------------------
     // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
@@ -4258,6 +4312,7 @@ class World {
         int win = -1;          // the corpse's shared window (-2: none needed) -- see spawnPiece
         double killMs = 0.0;   // its bleeding starts at the kill, not at its build (corpseFade)
         bool ownColours = false;   // the whole animal (shatterVolume's whole): loot as meat is, NOT recoloured red
+        bool wreck = false;        // a vehicle's piece (shatterWreck): its own colours, not meat, not loot
         double meatLife = 0.0;     // >0: roadkill's own life (meatLifeOverride at the kill -- the piece may be built frames later)
     };
     std::deque<CorpsePiece> corpseQ_;
@@ -9929,6 +9984,12 @@ class World {
     // `soft`: nothing in `dirty` moved far (the swaying grass re-picked, a crown kit opened or
     // closed) -- with V2_BAND_REFIT on, the slots go straight into the live band and the frame's
     // refit takes them; a full rebuild is still taken, at most every kSoftRebuildFrames
+    // A RE-BASE, AND ONLY THAT (2026-11-13, the frame-budget pass: the 4 km re-base sent the whole band through setTreeBand
+    // -- every slot copied, scanned and written again, 78-107 ms): every tree moved by the same (dx, dz) and nothing else
+    // about it changed, so the band's positions, its descs, the near copies and the near set's anchor are shifted where
+    // they are (on every core), the descs alone go up, and the far structure is built. False: not taken (no band yet, or
+    // V2_REBASE_OLD=1) -- the caller sends the band whole, as before
+    bool rebaseTreeBand(float dx, float dz);
     void setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
                      bool soft = false);
     // THE GRASS BLADES' MODELS (TreeStream's swaying grass): their slots carry treeFlags bit 8, so the snow that lies
@@ -10016,6 +10077,10 @@ class World {
         uint32_t heldGen = 0;
         // ...or a flyer, by index, loaded inside a batch -- see beginFlyerBatch.
         int flyer = -1;
+        // ...or a level block (World::meshLevelBlock, live), by index and generation -- the held model's way: a block
+        // re-meshed again before this lands has a newer generation, and the stale compaction is dropped
+        int levelBlock = -1;
+        uint32_t levelGen = 0;
     };
 
     // A key no chunk can have, for a build whose compacted form nobody wants.
@@ -10107,6 +10172,7 @@ class World {
     std::vector<V6Instance> treeInfos_;
     std::vector<std::pair<int, int>> treeDirty_;   // slot ranges written since the last upload
     bool treeUpAll_ = true;                       // ...or all of them
+    bool treeDescsAll_ = false;                   // ...or every desc, the infos as they are (a re-base -- rebaseTreeBand)
     int treeBase_ = -1;                           // the band's first instance at the last upload
     // THE BAND PACKED (2026-10-11, the perf pass): the top level is built over the RUNS of the band
     // that hold something, not its every slot -- each pool (pieces, grass, flowers, shrubs) is sized
@@ -10178,6 +10244,7 @@ class World {
     uint64_t nearFillAs_ = 0;                     // the structure the gap's reservations name
     size_t nearSeenN_ = 0;                        // the band's length at the last upload
     uint32_t nearUsed_ = 0, farCount_ = 0, farBuiltN_ = 0, farReserve_ = 0;
+    uint32_t farBufFor_ = 0;                      // the instances tlasFarBuffer_/tlasFarScratch_ were sized for (buildFarTlas)
     bool nearGapClean_ = false, reanchorPending_ = false;
     float anchorX_ = 1e30f, anchorZ_ = 1e30f, eyeX_ = 0.0f, eyeZ_ = 0.0f;
     std::atomic<bool> farNow_{true}, farSoft_{false}, farLazy_{false};   // a build: now; trees wait undrawn; trees changed, drawn right
@@ -10191,7 +10258,12 @@ class World {
     std::vector<uint32_t> farGhosts_;                         // ...listed
     uint32_t farBuildCount_ = 0;
     bool farDue() const {
-        return !tlasFar_ || farNow_ || (farSoft_ && farFramesSince_ >= farEvery()) || (farLazy_ && farFramesSince_ >= kFarLazyFrames);
+        if (!tlasFar_ || farNow_) return true;
+        const bool soft = farSoft_ && farFramesSince_ >= farEvery(), lazy = farLazy_ && farFramesSince_ >= kFarLazyFrames;
+        if (!soft && !lazy) return false;
+        // ...IN A FRAME WITH ROOM (platform/framebudget.h): one whose streaming slice is spent passes it on -- up to twice
+        // the wait, then it is built anyway (2026-11-13, the hitch pass: a far build on a streaming frame was 19-75 ms)
+        return !gFrameBudget.spent() || farFramesSince_ >= 2 * farEvery();
     }
     void finalizeFarGhosts();
     std::unordered_map<uint32_t, RtInstanceDesc> farStale_;   // slot -> its desc in the far structure as built (changed since, in the hole)
@@ -10206,7 +10278,7 @@ class World {
     // (MEASURED 2026-11-13, dia50 thinned: every ~85 frames a 1.4 M build was 107 builds a load and 8% hitches -- the far
     //  trees streaming in now come in batches, 4-10 s apart; nothing near waits on it: a change near you has its copy)
     // THE WAIT BETWEEN FAR BUILDS WHILE TREES WAIT UNDRAWN -- SECONDS, AND SHORTER THE MORE THERE ARE (user 2026-11-13, a video: a valley bare for seconds after a fast flight, then every tree at once): it was 240..600 FRAMES whatever waited -- 6 s at 40 fps, 13 s at the recorder's 19 -- and at 400 m/s 290-390 thousand trees stood loaded and undrawn. farWaitN_: the trees that came with no copy + the ghosts, since the last build; farFrameMs_: the frame, smoothed (refitTlas)
-    int farEvery() const { const uint32_t w = farWaitN_.load(std::memory_order_relaxed); const float secs = w >= 100000u ? 0.6f : w >= 20000u ? 1.2f : w >= 2000u ? 2.5f : 5.0f; return std::max(8, int(secs * 1000.0f / std::max(farFrameMs_, 4.0f))); }
+    int farEvery() const { const uint32_t w = farWaitN_.load(std::memory_order_relaxed); const float secs = w >= 100000u ? 1.2f : w >= 20000u ? 2.0f : w >= 2000u ? 3.0f : 6.0f;   /* (0.6 / 1.2 / 2.5 / 5 s put a far build every 15-20 frames of a load, each writing up to 156k replaced slots: 19-75 ms frames -- 11-13 hitch pass) */ return std::max(8, int(secs * 1000.0f / std::max(farFrameMs_, 4.0f))); }
     std::atomic<uint32_t> farWaitN_{0};
     float farFrameMs_ = 22.0f;
     int farFramesSince_ = 1000;
@@ -10473,6 +10545,7 @@ class World {
     SparseGrid levelSrc_;
     SparseGrid levelVol_;     // global material ids, VoxAsset layout (sparse since 2026-11-10 -- sparsegrid.h)
     std::vector<int16_t> levelColTop_;
+    std::vector<int16_t> levelColBot_;   // each column's lowest solid row at load: its foundation (markLevelGrounded)
     // THE MAP AS IT BOOTED -- see the note where these are taken, and
     // resetLevel, which is their only reader.
     SparseGrid levelPristine_;   // (shares levelVol_'s bricks until a carve -- sparsegrid.h)
@@ -10575,20 +10648,29 @@ class World {
     // App points it at whichever of these is nearest the eye -- see the note
     // there. Filled by dressLevel, so empty until the first [O].
     std::vector<Vec3> levelBulbs_;
+    // THE LEVEL'S TREES (<level>.trees, tools/fps_map7.py -- user 2026-11-14: "make sure the trees tilt over when they get
+    // seperated just like in run.bat"): each pine's trunk in grid voxels -- x, z, its foot's row, its top's row, its crown's
+    // radius -- so a cut one comes down WHOLE (fellLevelTrees). The hanger sweep's flood caps at 8,000 voxels / 4.8 m and
+    // called a cut 15 m pine "attached": it stood on in the air
+    struct LevelTree { int x = 0, z = 0, base = 0, top = 0, r = 0; bool down = false; };
+    std::vector<LevelTree> levelTrees_;
+    bool levelTreesTried_ = false;
     // Whether the baked seed has been taken. After that the list above is the
     // player's -- see the note at the bulb pass in dressLevel.
     bool levelBulbsSeeded_ = false;
     // -- THE LEVEL IN BLOCKS -- see buildLevelBlas for why it is not one ----
     //
-    // 64 voxels square, full height: 6.4 m columns, 128 of them over this map.
-    // Small enough that re-meshing one after a bullet is a few milliseconds and
-    // large enough that the map is not a thousand structures.
-    static constexpr int kLevelBlockVox = 64;
+    // 32 voxels square, full height: 3.2 m columns. WAS 64 until 2026-11-14: fps.bat's 3 v 3 fires a round into a wall
+    // several times a second, and one 64-voxel column of the 25 m compound re-meshed in ~6 ms a round (headless
+    // tdm_prof, after its BLAS stopped syncing the device -- see meshLevelBlock's live). A quarter of the voxels a
+    // re-mesh; ~2,700 structures for the 304 x 90 m fpsmaps, which the TLAS does not notice.
+    static constexpr int kLevelBlockVox = 32;
 
   public:
     // One line per chip, under --swing-log. Off by default: a burst is five a
     // second and each would print.
     bool carveLog = false;
+    double chipCarveMs = 0.0, chipHangMs = 0.0;   // (V2_CHIP_PROF: carveLevelToBody's two halves, summed)
 
   private:
     // The identity material map the block mesher reads -- mat::COUNT long, built
@@ -10597,6 +10679,8 @@ class World {
     std::vector<Blas> levelBlocks_;
     std::vector<uint32_t> levelBlockTri_;
     std::vector<size_t> levelBlockTris_;
+    std::vector<uint32_t> levelBlockGen_;   // which re-mesh each block is on (see PendingCompact::levelBlock)
+    uint32_t levelGenSeq_ = 0;
     int levelBX_ = 0, levelBZ_ = 0;
     // The DRESSED grid -- the map plus its grass, flowers and lamps. Resident
     // while the level is open because a block rebuild has to re-read it.
@@ -12821,11 +12905,22 @@ class World {
     // Returns how many pieces came away.
     // -----------------------------------------------------------------------
     int dropLevelHangers(Physics &ph, const Vec3 &at, int radiusVox, double nowMs);
+    int fellLevelTrees(Physics &ph, const Vec3 &at, double nowMs);   // a listed tree cut through at `at`: over, whole
+    void loadLevelTrees();                                             // <level>.trees, once
+
+  public:
+    bool levelTreeFoot(const Vec3 &from, Vec3 *foot);                  // the nearest standing level tree's trunk foot
+  private:
 
     // One block, from the dressed grid. Returns how many triangles it holds.
     // Releasing first is what makes this callable again on a block that already
     // has geometry -- which is the whole point of it.
-    size_t meshLevelBlock(int bi);
+    // live = IN PLAY (a round's chip, a hanger, a felled tree, a bulb shot out): the structure recorded into this
+    // frame with no wait and compacted later (recordLevelBuild), not buildBlas's full device sync -- that sync was
+    // 10 ms a round, the fps.bat lag with six fighters firing (user 2026-11-14: "fps.bat is lagging hard. maybe its
+    // the bullets being fired"). The load meshes every block at once and keeps the synchronous road.
+    size_t meshLevelBlock(int bi, bool live = false);
+    Blas recordLevelBuild(const VoxMesh &m, int bi);
 
     // -----------------------------------------------------------------------
     // TAKE A CHIP OUT OF THE MAP.

@@ -833,6 +833,7 @@ std::string ForestApp::runCommand(std::string line) {
     // THE ZOMBIES (user 2026-11-13: "let me spawn in a zombie with /zombie"): /zombie one more in front of you, /zombie
     // clear every one gone -- player/app_zombie.cpp. Not the players' build (as /bot).
     if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);
+    if (verb == "tdm" && !opt_.playerBuild) return teamCommand(arg);
     if (verb == "bot" && !opt_.playerBuild) {
         botSay(botCommand(arg, rawArg));
         return std::string();
@@ -957,6 +958,22 @@ std::string ForestApp::runCommand(std::string line) {
         const int r = bullets_.launch(pos_ + forward() * 0.3f, forward(), hunt ? 2 * kBulletChipVox : kBulletChipVox,
                                       hunt ? kMuzzleHunt : kMuzzleRifle);
         return r >= 0 ? std::string("shoot: a round away") : std::string("shoot: no round free");
+    }
+    // A LEVEL TREE CUT THROUGH (a TEST door, 2026-11-14 -- World::fellLevelTrees): the nearest listed tree's trunk carved
+    // through 1.5 m up, bite by bite across it from your side, as rounds or an axe would -- the last bite lets it go
+    if (verb == "treecut") {
+        Vec3 foot;
+        if (!world_.levelOn() || !world_.levelTreeFoot(pos_, &foot)) return "treecut: no level tree here";
+        const float y = foot.y + 1.5f;
+        int bites = 0;
+        for (int i = -5; i <= 5; ++i)
+            for (int j = -5; j <= 5; ++j) {
+                world_.carveLevelToBody(physics_, Vec3(foot.x + float(i) * 0.1f, y, foot.z + float(j) * 0.1f), 2, simMs_, kArrowAbsorbM);
+                ++bites;
+            }
+        char buf[120];
+        std::snprintf(buf, sizeof buf, "treecut: %d bites through the trunk at (%.1f, %.1f, %.1f)", bites, double(foot.x), double(y), double(foot.z));
+        return buf;
     }
     // ...AND HOW MANY ARE STILL LYING THERE (a test's count, after the kill: "/meat")
     if (verb == "meat") return "meat: " + std::to_string(world_.meatLoose()) + " piece(s) loose";

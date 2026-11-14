@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <chrono>
 #include "world/world_wind.h"
 
 namespace v2 {
@@ -354,6 +355,8 @@ void ForestApp::frameBody(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &ta
 #else
 void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
 #endif
+    // THE FRAME'S STREAMING SLICE (platform/framebudget.h): limited once the game is on screen, not while it loads
+    gFrameBudget.begin(bootShown_);
     // the mouse taken when the load ends -- see "THE MOUSE IS IN THE GAME" below
     // (a static, not a member: blink reloads this function while the game runs)
     static double bootCaptureUntil = 0.0;
@@ -868,6 +871,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 std::fflush(stdout);
             }
         }
+        FrameBudget::Scope job(gFrameBudget, kJobWorld, /*counts=*/false);   // (booked: the chunks round you cannot wait)
         if (hopPending() ? world_.update(streamAt, 2, true, kHopFarBudget) : world_.update(streamAt))
             tracer_.resetAccumulation();
     }
@@ -1857,6 +1861,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             // A HEADSHOT IS WORTH MORE (user 2026-11-09: "can you make headshots worth more damage"): the
                             // shooter's x1.5 for a round in the top kHeadM of the body -- 45 / 37.5 / 30 by range
                             constexpr float kHeadM = 0.35f, kHeadMul = 1.5f;
+                            // A TEAM FIGHTER'S ROUND (player/app_team.cpp): the other team's fighters, you if he is green
+                            if (shooter >= kTeamShooter0) return teamRoundHits(shooter - kTeamShooter0, p);
+                            if (shooter == 0 && teamOn_) {
+                                // ...AND YOURS INTO A GREEN (a jack it passes through -- no friendly fire)
+                                const int fi = teamBodyAt(p, /*notTeam=*/0);
+                                if (fi >= 0) {
+                                    const float fa = length(Vec3(fighters_[fi].walker.pos.x - player_.pos.x, 0.0f,
+                                                                 fighters_[fi].walker.pos.z - player_.pos.z));
+                                    const bool fh = teamHead(fi, p);
+                                    if (fh) std::printf("v2: tdm  HEADSHOT\n");
+                                    teamTakeHit(fi, p, fightDamage(fa) * (fh ? 1.5f : 1.0f), -1);
+                                    return true;
+                                }
+                            }
                             if (shooter == 0) {
                                 // A ZOMBIE (player/app_zombie.cpp): the same damage by range, his head twice
                                 const int zi = zombieAt(p);
@@ -1955,12 +1973,32 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             held_.give(spearTool_);
             toolSfx_.pickedUp();
         }
-    for (const Bullets::Impact &im : bullets_.impactsThisTick()) {
-        if (opt_.swingLog) {
-            std::printf("v2: round hit (%.2f %.2f %.2f)\n", im.at.x, im.at.y, im.at.z);
-            std::fflush(stdout);
+    {
+        // (V2_CHIP_PROF=1: what the impacts cost, every 5 s; V2_BOT_NOCARVE=1: the fighters' rounds carve nothing)
+        static const bool kChipProf = [] { const char *e = std::getenv("V2_CHIP_PROF"); return e && *e == '1'; }();
+        static const bool kBotNoCarve = [] { const char *e = std::getenv("V2_BOT_NOCARVE"); return e && *e == '1'; }();
+        static double profMs = 0.0, profAtMs = 0.0;
+        static int profN = 0, profBotN = 0;
+        for (const Bullets::Impact &im : bullets_.impactsThisTick()) {
+            if (opt_.swingLog) {
+                std::printf("v2: round hit (%.2f %.2f %.2f)\n", im.at.x, im.at.y, im.at.z);
+                std::fflush(stdout);
+            }
+            const bool bot = im.from >= kTeamShooter0;
+            if (bot && kBotNoCarve) continue;
+            const auto t0 = std::chrono::steady_clock::now();
+            arrowChip(im.at, im.dir, im.chip);
+            profMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            ++profN, profBotN += bot ? 1 : 0;
         }
-        arrowChip(im.at, im.dir, im.chip);
+        if (kChipProf && simMs_ >= profAtMs) {
+            std::printf("v2: chip prof  %d impacts (%d bots') in 5 s, %.1f ms carving (%.2f ms each: carve+mesh %.1f, hangers %.1f ms), debris %d\n",
+                        profN, profBotN, profMs, profN ? profMs / profN : 0.0, world_.chipCarveMs, world_.chipHangMs,
+                        physics_.available() ? physics_.liveBodies() : -1);
+            world_.chipCarveMs = world_.chipHangMs = 0.0;
+            std::fflush(stdout);
+            profMs = 0.0, profN = profBotN = 0, profAtMs = simMs_ + 5000.0;
+        }
     }
 
     // ...and the flock. It gathers its OWN colliders rather than taking the
@@ -2338,6 +2376,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     tickBot(dt);
     // ...AND THE ZOMBIES (/zombie, fps.bat's --zombie -- player/app_zombie.cpp): at you, clawing -- before the flush too
     tickZombies(dt);
+    tickTeam(dt);   // (team deathmatch -- player/app_team.cpp)
     // IN A LEVEL THE DEATH CHUNKS GO AFTER 5 s (fps.bat, 2026-11-09: "make the death chunks clean up after 5 seconds
     // meaning they dissapear") -- yours and the bot's; the wood's meat stays (it is food there)
     if (world_.levelOn() && physics_.available()) world_.retireMeatOlderThan(physics_, simMs_, 5000.0);
@@ -4181,6 +4220,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         h.life = float(hLife_);
         h.pub = float(hPub_);
         for (int s = 0; s < int(kSegCount); ++s) h.seg[s] = float(segFrame_[s]);
+        for (int j = 0; j < int(kJobCount); ++j) h.job[j] = float(gFrameBudget.jobMs[size_t(j)]);   // (framebudget.h)
         if (opt_.profile)
             if (Falcor::Profiler *pr = getDevice()->getProfiler()) {
                 const auto &evs = pr->getEvents();
@@ -4642,9 +4682,15 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     // right at the moment the tree starts falling" -- /chopgo found 23-25 ms in "pre" on the frames after the tilt)
     static const bool kClipProf = std::getenv("V2_CLIP_PROF") != nullptr;
     const auto cp0 = std::chrono::steady_clock::now();
-    clip_.update(ctx, pos_);
+    {
+        FrameBudget::Scope job(gFrameBudget, kJobClip, /*counts=*/false);   // (booked: the ground under you cannot wait)
+        clip_.update(ctx, pos_);
+    }
     const auto cp1 = std::chrono::steady_clock::now();
-    gmesh_.update(ctx, pos_, clip_.originX, clip_.originZ, world_);   // the ground mesh: tiles in and out, built
+    {
+        FrameBudget::Scope job(gFrameBudget, kJobGroundMesh, /*counts=*/false);
+        gmesh_.update(ctx, pos_, clip_.originX, clip_.originZ, world_);   // the ground mesh: tiles in and out, built
+    }
     const auto cp2 = std::chrono::steady_clock::now();
     // THE DOME, in this frame's local metres (it moves with every re-base)
     if (domeOn() && opt_.domeVisible) {   // (drawn only when asked: the hold works either way)

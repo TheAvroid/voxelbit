@@ -52,6 +52,30 @@
         double dustAtMs = 0.0;            // ...the next puff of dust off the hole
         PlayerBody body;                  // a copy of zombieBody_ in his own kPlayerBodySlots (asPeer)
     };
+    // THE WAY TO YOU, ROUND THE WALLS (user 2026-11-14: "improve the ai pathfinding of the zombies. they just walk into
+    // walls towards the player"): in a level, a grid over the map you are in -- kNavCellVox voxels a cell, each the
+    // HIGHEST column top in it (a wall anywhere in the cell makes it the wall) -- two cells joined when their heights are
+    // a step apart or less. From your cell, every cell's walking distance to you (a flow field, Dijkstra); each zombie
+    // walks down it, aiming at the farthest cell along it he can walk to straight (round the corners, not into them).
+    // Cells beside a wall cost more, so they keep off the faces. The heights are read again every kNavHeightsMs (a wall
+    // shot through opens a way), the distances whenever you change cell or kNavDistMs passes. The same grid picks where
+    // they climb out: open floor, room round it, that can reach you (zombieSpawnSpot).
+    struct ZombieNav {
+        bool ok = false;
+        int x0 = 0, z0 = 0, nx = 0, nz = 0;   // the map's corner (voxels) and its size (cells)
+        int floorH = 0;                       // the commonest cell height (voxels): the ground
+        std::vector<int16_t> h;               // each cell's height, voxels over the level's base
+        std::vector<uint8_t> wall;            // a cell beside a wall (a neighbour more than a step off)
+        std::vector<float> dist;              // walking distance to your cell, cells (inf: no way)
+        int seed = -1;                        // the cell the distances are from
+        double heightsMs = -1e9, distMs = -1e9;
+    };
+    ZombieNav znav_;
+    void zombieNavUpdate(bool force);                                  // the grid and the distances, when due
+    int zombieNavCell(float wx, float wz) const;                       // the cell at a world point (-1: off the map)
+    Vec3 zombieNavCentre(int c) const;                                 // a cell's middle, on its floor
+    bool zombieNavDir(const Vec3 &pos, Vec3 *dir, float *pathM);       // which way to walk to reach you (false: no way)
+    bool zombieSpawnSpot(const Vec3 &want, bool farFromYou, const Vec3 &last, Vec3 *out);   // where one climbs out
     Zombie zombies_[kZombieMax];
     PlayerBody zombieBody_;               // loaded once (app_load, after the bot's) -- each zombie wears a copy
     bool zombieAutoDone_ = false;         // --zombie's first one, once...

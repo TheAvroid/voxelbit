@@ -1,2 +1,3 @@
 # fps.bat's maps, in grid VOXELS: name x0 z0 x1 z1 [arrive x z] -- written by tools/fps_maps.py (do not hand-edit); [,] and [.] step through them in this order
-platform 0 0 640 640 320 600
+compound 0 0 900 900 450 60
+platform 2400 130 3040 770 2720 730

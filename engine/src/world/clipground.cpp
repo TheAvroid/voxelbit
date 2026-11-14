@@ -1587,9 +1587,14 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             return u < s * s * (3.0f - 2.0f * s);
         };
         if (cls == 7 && !grassSide(p3)) fam = Soil;
+        // ...BUT A LUSH FLOOR HAS NO DIRT (tools/ground_layers.py, user 2026-11-14: "the bare patches of grass and dirt
+        // dont look great"): the cover byte's bit 3 (free: the photo index is bits 0..2) -- the lidar's understory, the
+        // fuel model's timber litter, RAP's bare percent and Sentinel-2's peak green all say the floor is duff, needles
+        // and herbs here, not bare earth, so its dirt specks are litter
+        const bool lushFloor = (cv & 8u) != 0u;
         if (cls == 1) {
             if (grassSide(p12 + 0.6f * p3)) fam = Grass;
-            else if (p3 < -0.40f) fam = Soil;
+            else if (p3 < -0.40f && !lushFloor) fam = Soil;
         }
         if (cls == 6 && p3 > 0.28f && p12 > 0.12f) fam = Grass;
         if (cls == 8 && p3 < -0.45f) fam = Litter;   // the aspens' own fallen leaves
@@ -2290,9 +2295,62 @@ void ClipGround::upload(Falcor::RenderContext *ctx, const Job &j) {
     double firstMs = 0.0;
     bool barrier = false;
     if (vk_) uploadVk(ctx, j);
+    // -- THE SLOW WAY'S RECTANGLES THROUGH AN UPLOAD BUFFER OF OUR OWN (user 2026-11-13: "earth.bat just crashed....
+    //    investigate" -- ACCESS_VIOLATION in gfx.dll + 0x24043, inside Falcor's updateSubresourceData -> gfx's
+    //    uploadTextureData, from this function at 21:13 and the same address at 17:26, both a few seconds after a re-base
+    //    in fast flight, when the staging slot was taken or full and the job went the slow way). Those rows now go into one
+    //    Upload-heap buffer, pitched as D3D12 wants, and are copied by CopyTextureRegion exactly as a staged rectangle is;
+    //    gfx's transient upload heap is no longer in the path. (Falcor releases the buffer after the GPU is done with it.)
+    //    V2_CLIP_GFX_UPLOAD=1: the old way, for an A/B.
+    static const bool kGfxUpload = std::getenv("V2_CLIP_GFX_UPLOAD") != nullptr;
+    Falcor::ref<Falcor::Buffer> own;
+    std::vector<uint64_t> ownAt(j.rects.size(), 0);
+    if (!vk_ && !kGfxUpload) {
+        uint64_t need = 0;
+        for (size_t q = 0; q < j.rects.size(); ++q) {
+            const Rect &rc = j.rects[q];
+            if (rc.pitch || rc.w <= 0 || rc.h <= 0) continue;
+            ownAt[q] = (need + 511u) & ~uint64_t(511u);
+            need = ownAt[q] + uint64_t((uint32_t(rc.w) * 4u + 255u) & ~255u) * uint64_t(rc.h);
+        }
+        if (need > 0) {
+            own = device_->createBuffer(size_t(need), Falcor::ResourceBindFlags::None, Falcor::MemoryType::Upload);
+            uint8_t *p = own ? static_cast<uint8_t *>(own->map()) : nullptr;
+            if (p) {
+                for (size_t q = 0; q < j.rects.size(); ++q) {
+                    const Rect &rc = j.rects[q];
+                    if (rc.pitch || rc.w <= 0 || rc.h <= 0) continue;
+                    const size_t pitch = (size_t(rc.w) * 4u + 255u) & ~size_t(255u);
+                    for (int yy = 0; yy < rc.h; ++yy)
+                        std::memcpy(p + ownAt[q] + size_t(yy) * pitch, &j.data[rc.at + size_t(yy) * size_t(rc.w)], size_t(rc.w) * 4u);
+                }
+                own->unmap();
+            } else {
+                own = nullptr;   // (could not map: the old way below)
+            }
+        }
+    }
     for (size_t q = 0; q < j.rects.size() && !vk_; ++q) {
         const Rect &rc = j.rects[q];
-        if (rc.pitch) {
+        if (rc.w <= 0 || rc.h <= 0) continue;   // (nothing to send -- and a zero size is no copy to record)
+        if (!rc.pitch && own) {
+            if (!barrier) ctx->resourceBarrier(tex.get(), Falcor::Resource::State::CopyDest), barrier = true;
+            ID3D12GraphicsCommandList *cmd = ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
+            D3D12_TEXTURE_COPY_LOCATION dst = {};
+            dst.pResource = tex->getNativeHandle().as<ID3D12Resource *>();
+            dst.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+            dst.SubresourceIndex = uint32_t(rc.mip) + uint32_t(j.level) * uint32_t(kMips);
+            D3D12_TEXTURE_COPY_LOCATION src = {};
+            src.pResource = own->getNativeHandle().as<ID3D12Resource *>();
+            src.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+            src.PlacedFootprint.Offset = ownAt[q];
+            src.PlacedFootprint.Footprint.Format = DXGI_FORMAT_R32_UINT;
+            src.PlacedFootprint.Footprint.Width = uint32_t(rc.w);
+            src.PlacedFootprint.Footprint.Height = uint32_t(rc.h);
+            src.PlacedFootprint.Footprint.Depth = 1;
+            src.PlacedFootprint.Footprint.RowPitch = (uint32_t(rc.w) * 4u + 255u) & ~255u;
+            cmd->CopyTextureRegion(&dst, uint32_t(rc.x), uint32_t(rc.y), 0, &src, nullptr);
+        } else if (rc.pitch) {
             // FROM THE STAGING SLOT: a copy recorded, nothing copied here
             if (!barrier) ctx->resourceBarrier(tex.get(), Falcor::Resource::State::CopyDest), barrier = true;
             ID3D12GraphicsCommandList *cmd = ctx->getLowLevelData()->getCommandBufferNativeHandle().as<ID3D12GraphicsCommandList *>();
@@ -2593,7 +2651,9 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
             // A STAGING SLOT for it, if the oldest is free (its copies kSlotLagFrames behind)
             ask_.stage = nullptr;
             const int sl = nextSlot_;
-            if (stagePtr_ && frame_ >= slotFrame_[sl] + kSlotLagFrames) {
+            // (V2_CLIP_NOSTAGE=1, a TEST knob: no slot ever -- every job the slow way, through upload()'s own buffer)
+            static const bool kNoStage = std::getenv("V2_CLIP_NOSTAGE") != nullptr;
+            if (stagePtr_ && !kNoStage && frame_ >= slotFrame_[sl] + kSlotLagFrames) {
                 ask_.stage = stagePtr_ + uint64_t(sl) * kSlot;
                 ask_.stageOff = uint64_t(sl) * kSlot;
                 slotFrame_[sl] = ~0ull >> 1;   // in use until its copies are recorded

@@ -58,6 +58,7 @@ target_sources(v1 PRIVATE
     src/player/app_actions.cpp
     src/player/app_bot.cpp
     src/player/app_zombie.cpp
+    src/player/app_team.cpp
     src/player/app_car.cpp
     src/player/app_mapedit.cpp
     src/player/app_net.cpp
@@ -151,6 +152,7 @@ target_sources(v1 PRIVATE
     src/player/app_actions.inl
     src/player/app_bot.inl
     src/player/app_zombie.inl
+    src/player/app_team.inl
     src/player/app_car.inl
     src/player/app_mapedit.inl
     src/player/botbrain.h

@@ -53,6 +53,13 @@ DemTiles::~DemTiles() {
     pfCv_.notify_all();
     for (std::thread &t : pfWorkers_)
         if (t.joinable()) t.join();
+    {
+        std::lock_guard<std::mutex> l(warmMu_);
+        warmQuit_ = true;
+    }
+    warmCv_.notify_all();
+    for (std::thread &t : warmWorkers_)
+        if (t.joinable()) t.join();
     if (f_) std::fclose(f_);
 }
 
@@ -123,8 +130,50 @@ bool DemTiles::prefetchWait(double wx, double wz, double timeoutS) {
     return true;
 }
 
+// THE WARMING WORKERS (a map on disk -- see warmWorkers_): the newest tile asked for, read into the cache
+void DemTiles::warmWork() {
+    for (;;) {
+        std::array<int, 3> t{};
+        {
+            std::unique_lock<std::mutex> l(warmMu_);
+            warmCv_.wait(l, [&] { return warmQuit_ || !warmQ_.empty(); });
+            if (warmQuit_) return;
+            t = warmQ_.back();
+            warmQ_.pop_back();
+        }
+        tile(t[0], t[1], t[2]);   // (read and cached -- tile() takes the cache's lock only round the map)
+        std::lock_guard<std::mutex> l(warmMu_);
+        warmKnown_.erase(key(t[0], t[1], t[2]));
+    }
+}
+
 bool DemTiles::ready(int d, double x0, double z0, double x1, double z1) {
-    if (!remote_) return true;
+    if (!remote_) {
+        static const bool kWarm = !(std::getenv("V2_TILE_WARM") && std::atoi(std::getenv("V2_TILE_WARM")) == 0);
+        if (!kWarm || !f_) return true;
+        const double s = double(1 << d);
+        auto sx = [&](double x) { return (x + w0 * 0.5) / s - 0.5; };
+        auto sy = [&](double z) { return (z + h0 * 0.5) / s - 0.5; };
+        const int a0 = std::clamp(int(std::floor(sx(x0))) - 1, 0, levelW(d) - 1), a1 = std::clamp(int(std::floor(sx(x1))) + 2, 0, levelW(d) - 1);
+        const int b0 = std::clamp(int(std::floor(sy(z0))) - 1, 0, levelH(d) - 1), b1 = std::clamp(int(std::floor(sy(z1))) + 2, 0, levelH(d) - 1);
+        std::vector<std::array<int, 3>> missing;
+        {
+            std::lock_guard<std::mutex> l(mu_);
+            for (int ty = b0 / kTile; ty <= b1 / kTile; ++ty)
+                for (int tx = a0 / kTile; tx <= a1 / kTile; ++tx)
+                    if (!cache_.count(key(d, tx, ty))) missing.push_back({d, tx, ty});
+        }
+        if (missing.empty()) return true;
+        {
+            std::lock_guard<std::mutex> l(warmMu_);
+            for (const auto &t : missing)
+                if (warmKnown_.insert(key(t[0], t[1], t[2])).second) warmQ_.push_back(t);
+            if (warmWorkers_.empty())
+                for (int i = 0; i < 4; ++i) warmWorkers_.emplace_back([this] { warmWork(); });
+        }
+        warmCv_.notify_all();
+        return false;
+    }
     // (the tiles view() would read for this rectangle)
     const double s = double(1 << d);
     auto sx = [&](double x) { return (x + w0 * 0.5) / s - 0.5; };

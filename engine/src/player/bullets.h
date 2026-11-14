@@ -172,6 +172,7 @@ class Bullets {
         Vec3 at{0, 0, 0};
         Vec3 dir{0, 0, 1};
         int chip = 1;   // the round's own crater -- see Round::chip
+        int from = 0;   // who fired it (launch's `shooter`)
     };
 
     // The spark's one-voxel model, borrowed rather than loaded. -1 until
@@ -295,7 +296,7 @@ class Bullets {
                     }
                     if (hitBody && hitBody(b.pos, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir, b.chip});
+                        impacts_.push_back({next, dir, b.chip, b.from});
                         break;
                     }
                     // insideWorld is the SAME test the arrow and the walk
@@ -306,7 +307,7 @@ class Bullets {
                     // from.
                     if (insideWorld(w, next)) {
                         b.live = false;
-                        impacts_.push_back({next, dir, b.chip});
+                        impacts_.push_back({next, dir, b.chip, b.from});
                         static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // where a miss went
                         if (kSay)
                             std::printf("v2: round %d stopped in the world after %.1f m at (%.1f %.1f %.1f)\n", i,

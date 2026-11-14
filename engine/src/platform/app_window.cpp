@@ -391,6 +391,42 @@ void ForestApp::onShutdown() {
                 waitedMs, teardownMs);
     std::fflush(stdout);
     std::fflush(stderr);
+    // -- ANOTHER PLACE (switchPlace, user 2026-11-13): everything above is saved; the same exe again, the same arguments
+    //    with --clip-dem swapped, the same folder, environment and log handles (earth.bat's log carries on) ---------------
+    if (!relaunchDem_.empty()) {
+        int n = 0;
+        LPWSTR *av = ::CommandLineToArgvW(::GetCommandLineW(), &n);
+        auto quote = [](const std::wstring &a) {
+            if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+            std::wstring q = L"\"";
+            for (wchar_t c : a) q += c == L'"' ? std::wstring(L"\\\"") : std::wstring(1, c);
+            return q + L"\"";
+        };
+        const std::wstring dem = std::filesystem::path(relaunchDem_).wstring();
+        std::wstring cmd;
+        bool swapped = false;
+        for (int k = 0; av && k < n; ++k) {
+            std::wstring a = av[k];
+            if (k > 0 && std::wstring(av[k - 1]) == L"--clip-dem") a = dem, swapped = true;
+            if (!cmd.empty()) cmd += L' ';
+            cmd += quote(a);
+        }
+        if (av) ::LocalFree(av);
+        if (!swapped) cmd += L" --clip-dem " + quote(dem);
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESTDHANDLES;
+        si.hStdInput = ::GetStdHandle(STD_INPUT_HANDLE);
+        si.hStdOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
+        si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
+        PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> buf(cmd.begin(), cmd.end());
+        buf.push_back(0);
+        const BOOL ok = ::CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
+        std::printf("v2: places -- relaunch on %s: %s\n", relaunchDem_.c_str(), ok ? "started" : "FAILED");
+        std::fflush(stdout);
+        if (ok) ::CloseHandle(pi.hThread), ::CloseHandle(pi.hProcess);
+    }
     if (!std::getenv("V2_SLOW_EXIT")) {
         // TerminateProcess RATHER THAN _Exit, and the code is stated: this
         // is the same "do not unwind" decision, asked of the OS directly
