@@ -1683,6 +1683,23 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
             canyonMaskSrc_ = pl.canyonMask.data();
         }
         var["gCanyonMask"].setTexture(canyonMaskTex_);
+        // THE FLOOR'S SATELLITE TINT (place.h floorTint, tools/floor_tint.py -- user 2026-11-15): uploaded once a place, an
+        // sRGB texture (the shader's Load gives linear reflectance); a 1x1 nothing without one, gClip40.w 0.
+        // V2_FLOOR_TINT=<x>: its strength (1 the default; 0 off -- the A/B)
+        static const float kFloorTint = std::getenv("V2_FLOOR_TINT") ? float(std::atof(std::getenv("V2_FLOOR_TINT"))) : 1.0f;
+        const bool hasTint = pl.floorTintN > 1 && pl.floorTint.size() == size_t(pl.floorTintN) * size_t(pl.floorTintN) * 4u;
+        if (!floorTintTex_ || floorTintSrc_ != (hasTint ? pl.floorTint.data() : nullptr)) {
+            const uint32_t zero = 0u;
+            floorTintTex_ = device_->createTexture2D(hasTint ? uint32_t(pl.floorTintN) : 1u, hasTint ? uint32_t(pl.floorTintN) : 1u,
+                                                     Falcor::ResourceFormat::RGBA8UnormSrgb, 1, 1,
+                                                     hasTint ? static_cast<const void *>(pl.floorTint.data()) : &zero,
+                                                     Falcor::ResourceBindFlags::ShaderResource);
+            floorTintSrc_ = hasTint ? pl.floorTint.data() : nullptr;
+        }
+        var["gFloorTint"].setTexture(floorTintTex_);
+        var["gClipCB"]["gClip40"] = hasTint && kFloorTint > 0.0f
+                                        ? Falcor::float4(pl.floorTintX0, pl.floorTintZ0, pl.floorTintCell, kFloorTint)
+                                        : Falcor::float4(0.0f);
     }
     var["gClipCB"]["gClip14"] = Falcor::float4(cavePortalA.x, cavePortalA.y, cavePortalA.z, 0.0f);
     // the vr showcase's front panel (panelGlow) -- w 0: off

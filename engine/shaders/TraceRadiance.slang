@@ -821,6 +821,10 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         // would otherwise show their repeat; this is enough to break it without
         // making the stand look like a paint chart.
         h.mat.albedo *= inst.tint;
+        // THE SWAYING GRASS'S BLADES TAKE THE FLOOR'S SATELLITE TINT as the turf under them does (TraceGround's
+        // floorTinted -- user 2026-11-15, "do the satellite tint"): the blade and its ground, one colour
+        if (h.blade)
+            h.mat.albedo = floorTinted(h.mat.albedo, h.p - ng * (0.5f * kVoxelM), ng, kGroundGrass, true);
 
         // -- ...AND EVERY LEAF IS ITS OWN LEAF ---------------------------
         //

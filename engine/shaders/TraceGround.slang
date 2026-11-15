@@ -32,6 +32,7 @@ Texture2D<uint> gCaveAir64;
 Texture2D<float> gCanyonMask;   // THE CANYON'S OWN SHAPE (warp 3, gClip18.w): place.h canyonMask, 1x1 zero without one
 Texture2D<uint> gTreeFilled;   // THE FAR FOREST'S HAND-OFF: 1 where a region's tree models are in (gClip16 -- gTexCanopyUp)
 Texture2D<float> gTreeCover;   // THE FOREST'S COVER: how much of a cell the map's crowns cover (gClip31/32 -- groundHit's far tint)
+Texture2D<float4> gFloorTint;  // THE FLOOR'S SATELLITE TINT (gClip40 -- floorTint): place.h floorTint, sRGB RGBA8, 1x1 without one
 // THE ROADS (ClipGround::loadRoads, gClip29/30 -- roadPaint): segments 2 texels each (x0 z0 x1 z1 WORLD m; half width,
 // flags 1 yellow middle 2 white edges, the dash's phase at x0 z0) in rows of 2048; a gClip29.z m grid of (first, count)
 // into the index list (rows of 4096). 1 x 1 zeros without a map's roads
@@ -110,6 +111,7 @@ cbuffer gClipCB
     float4 gClip34;         // THE SMOOTH WATER'S THREE TILES (m) and w 1 = NVIDIA WaveWorks 2 fills the cascades (render/waveworks.h,
                             // user 2026-11-14: "implement nvidia wave works 2 and replace our current water") -- w 0: our own
                             // FFT's 233 / 47.3 / 10.7 m (Shared.slang kOceanTile*)
+    float4 gClip40;         // THE FLOOR'S SATELLITE TINT (gFloorTint): xy its corner (WORLD m), z its cell (m), w its strength (0: none)
 };
 
 static const int kClipN = 2048;
@@ -1156,6 +1158,45 @@ bool cliffMossCluster(int2 cell, out float2 ctr, out float rad)
     return (hh & 1023u) < 330u;
 }
 
+// THE FLOOR'S SATELLITE TINT (user 2026-11-15: "im not a fan of the green and brown patches on the terrain" -> "do the
+// satellite tint"): the place's real summer colour at the scale of tens of metres -- tools/floor_tint.py, Sentinel-2's
+// median surface reflectance (an albedo as it is), 20 m, read bilinear at a LOCAL point. rgb linear, w how open the
+// ground is there (0 under shut crowns, where the colour is the open ground's round it). w < 0: no tint on this map
+float4 floorTintAt(float2 pl)
+{
+    if (gClip40.w <= 0.0f) return float4(0.0f, 0.0f, 0.0f, -1.0f);
+    uint tw, th;
+    gFloorTint.GetDimensions(tw, th);
+    const int2 lim = int2(int(tw), int(th)) - 1;
+    const float2 g = (pl + gClip10.xy - gClip40.xy) / gClip40.z - 0.5f;
+    const int2 g0 = int2(floor(g));
+    const float2 f = g - float2(g0);
+    const float4 c00 = gFloorTint.Load(int3(clamp(g0, int2(0, 0), lim), 0));
+    const float4 c10 = gFloorTint.Load(int3(clamp(g0 + int2(1, 0), int2(0, 0), lim), 0));
+    const float4 c01 = gFloorTint.Load(int3(clamp(g0 + int2(0, 1), int2(0, 0), lim), 0));
+    const float4 c11 = gFloorTint.Load(int3(clamp(g0 + int2(1, 1), int2(0, 0), lim), 0));
+    return lerp(lerp(c00, c10, f.x), lerp(c01, c11, f.x), f.y);
+}
+// ...THE LEAN: a family's own colour toward the satellite's, by how much that colour is this ground's (w: the open ground's
+// own, or a meadow's beside it under the crowns at its edge; 0 deep in a wide forest -- the satellite saw only crowns there)
+// -- grass and bare earth half (their two colours come within half of each other: the patchwork softens into the
+// hillside's real colour), the woods' litter and the rock's tops less (a cliff face is in its own shade), moss and sand (a
+// lake's bed) not at all. Each 10 cm voxel keeps a shade of its own (+-12%)
+float3 floorTinted(float3 albedo, float3 pv, float3 n, uint fam, bool blade)
+{
+    const float4 t = floorTintAt(pv.xz);
+    if (t.w <= 0.0f) return albedo;
+    float k = (blade || fam == kGroundGrass || fam == kGroundSoil) ? 0.5f * t.w
+            : fam == kGroundLitter ? 0.2f * t.w
+            : fam == kGroundRock ? 0.3f * t.w * saturate(n.y * 1.5f)
+            : 0.0f;
+    k = saturate(k * gClip40.w);
+    if (k <= 0.0f) return albedo;
+    const int3 vc = int3(floor(pv / gClipLevel[0].y));
+    const float jit = 0.88f + 0.24f * frac(sin(dot(float3(vc), float3(39.13f, 11.77f, 83.41f))) * 43758.5453f);
+    return lerp(albedo, t.rgb * jit, k);
+}
+
 Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 {
     h.hit = true;
@@ -1258,6 +1299,13 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // the photograph's colour above, the desert's and the canyon's colours, turned earth, snow, water.
     // gClip32.z 1 = off (V2_NO_GROUND_LITE)
     const bool lite = gGroundLite && !gWalkCamRay && gClip32.z < 0.5f;
+    // THE FLOOR'S SATELLITE TINT (floorTint): not on a lake, snow, the desert's floor, a far forest's canopy, turned earth or a
+    // dug hole (each keeps its own), nor a flower; the grass after its patch green below (the turf as its swaying blades,
+    // TraceRadiance's), except on a bounce, which has no patch green
+    const bool tintable = !gTexWet(hv0) && !gTexSnow(hv0) && !gTexNoSnow(hv0) && !canopyCol && !gTexDug(hv0) &&
+                          ((hv0 >> 25) & 1u) == 0u && !flowerHead && !pileSnow;
+    const bool tintGrassLate = !lite && (fam == kGroundGrass || h.blade);
+    if (tintable && !tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);
     if ((fam == kGroundSand || fam == kGroundSoil) && gTexNoSnow(hv0) && !flowerHead && !h.blade)
     {
         const float3 dc = kDesertPhoto[(hv0 >> 29) & 7u];
@@ -1358,6 +1406,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         else if (g == 2u) L.albedo *= float3(0.42f, 0.82f, 0.66f);
         else if (g == 3u) L.albedo *= float3(1.22f, 1.06f, 0.52f);
     }
+    if (tintable && tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);   // (the grass's -- see above)
     // BARE EARTH IS EARTH (2026-10-10): the photograph took a dry slope near white and
     // the dirt came out cream, a beach. The Elk Mountains' soils are grey-brown off
     // the shale and red-brown off the volcanics: the dirt leans to one of the two by a

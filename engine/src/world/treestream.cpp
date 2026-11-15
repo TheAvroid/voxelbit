@@ -1545,23 +1545,54 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                     cn += w;
                 }
                 const double mx = cn > 0 ? cxs / cn : 0.0, mz = cn > 0 ? czs / cn : 0.0;
-                auto total = [&](float rT) {
-                    const float keep = thinR_;
-                    thinR_ = rT;
+                // THE REGIONS' MIDDLES AND COUNTS, once (the sums below run them many times over)
+                struct RegN { double x, z; double n; };
+                std::vector<RegN> regs;
+                regs.reserve(lay_[kTreeL].regions.size());
+                double bx0 = 1e30, bz0 = 1e30, bx1 = -1e30, bz1 = -1e30;
+                for (const auto &kv : lay_[kTreeL].regions) {
+                    const double x = (double(int(kv.first >> 32)) + 0.5) * kRegionM, z = (double(int32_t(uint32_t(kv.first))) + 0.5) * kRegionM;
+                    regs.push_back({x, z, double(kv.second.size())});
+                    bx0 = std::min(bx0, x), bx1 = std::max(bx1, x), bz0 = std::min(bz0, z), bz1 = std::max(bz1, z);
+                }
+                // what an eye at (ex, ez) draws with the trees whole to rT (treeStepAt's rule for a region not drawn yet --
+                // here, not through it: the views below are summed on every core, and it reads thinR_)
+                auto totalAt = [&](float rT, double ex, double ez) {
                     double t = 0.0;
-                    for (const auto &kv : lay_[kTreeL].regions) {
-                        const double dx = (double(int(kv.first >> 32)) + 0.5) * kRegionM - mx;
-                        const double dz = (double(int32_t(uint32_t(kv.first))) + 0.5) * kRegionM - mz;
-                        const int st = treeStepAt(std::sqrt(dx * dx + dz * dz), 0);
-                        t += double((kv.second.size() + size_t(st) - 1) / size_t(st));
+                    for (const RegN &r : regs) {
+                        const double d = std::sqrt((r.x - ex) * (r.x - ex) + (r.z - ez) * (r.z - ez));
+                        const double c = d <= double(rT) ? 0.0 : double(kThinP) * std::log2(d / double(rT));
+                        const int st = 1 << std::clamp(int(std::floor(c + 0.5)), 0, kThinMaxB);
+                        t += std::floor((r.n + double(st) - 1.0) / double(st));
                     }
-                    thinR_ = keep;
                     return t;
+                };
+                // ...FROM THE DENSEST VIEW, NOT THE MIDDLE (user 2026-11-15, a jet over the Rockies: "the tree patches are not
+                // loading in correctly" -- bare 256 m squares in the forest): the budget held for an eye at the map's
+                // tree-weighted middle (1.73 M on rmn50), but the spawn and the flights drew ~2.5 M there, past what the far
+                // structure is built for -- and a build past it keeps the first that many and leaves the rest out, whole
+                // regions (their blocks) at a time. The radius is now the one whose WORST view of a 5 x 5 grid over the map
+                // (and the middle) fits the same budget: the same video memory, the trees thinning a little nearer
+                std::vector<std::pair<double, double>> eyes{{mx, mz}};
+                for (int gz = 0; gz < 5; ++gz)
+                    for (int gx = 0; gx < 5; ++gx)
+                        eyes.push_back({bx0 + (bx1 - bx0) * (0.1 + 0.2 * gx), bz0 + (bz1 - bz0) * (0.1 + 0.2 * gz)});
+                static const bool kMiddleOnly = std::getenv("V2_THIN_MIDDLE") != nullptr;   // (the old sizing, from the middle)
+                if (kMiddleOnly) eyes.resize(1);
+                int worstEye = 0;
+                auto total = [&](float rT) {
+                    std::vector<double> t(eyes.size());
+                    std::vector<size_t> idx(eyes.size());
+                    for (size_t i = 0; i < idx.size(); ++i) idx[i] = i;
+                    std::for_each(std::execution::par, idx.begin(), idx.end(),
+                                  [&](size_t i) { t[i] = totalAt(rT, eyes[i].first, eyes[i].second); });
+                    worstEye = int(std::max_element(t.begin(), t.end()) - t.begin());
+                    return t[size_t(worstEye)];
                 };
                 float lo = 300.0f, hi = 40000.0f;
                 const double budget = kThinShare * double(kSlots);
                 if (total(lo) <= budget) {
-                    for (int it = 0; it < 30; ++it) {
+                    for (int it = 0; it < 24; ++it) {
                         const float mid = 0.5f * (lo + hi);
                         if (total(mid) <= budget) lo = mid;
                         else hi = mid;
@@ -1570,12 +1601,14 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                     radius_ = 40000.0f;
                     // ...AND THE FAR STRUCTURE SIZED FOR IT ONCE (2026-11-13, the frame-budget pass: with no reserve its
                     // buffers grew 15 times in a flight -- result buffers of 149-351 MB made at 26-44 ms each, mid-flight):
-                    // what the thinning draws from the middle, and a sixth more for the drawn-from-elsewhere and the
+                    // what the thinning draws from the densest view, and a sixth more for the drawn-from-elsewhere and the
                     // ghosts a change leaves standing until the next build (World::farGhost_)
-                    farReserve_ = uint32_t(1.15 * total(thinR_));   // (+10% more in setFarTreeReserve: ~2.2 M on dia50, its flights peak at 2.0-2.1 M)
+                    const double worst = total(thinR_);
+                    farReserve_ = uint32_t(1.15 * worst);   // (+10% more in setFarTreeReserve)
                     std::printf("  trees    every region drawn: whole to %.0f m, then every 2^b-th tree (b = %.1f log2(d / %.0f)) -- "
-                                "%.0f of %d crowns from the map's middle\n", double(thinR_), double(kThinP), double(thinR_),
-                                total(thinR_), int(n));
+                                "%.0f of %d crowns from the densest view (%.0f, %.0f; the middle %.0f)\n", double(thinR_), double(kThinP),
+                                double(thinR_), worst, int(n), eyes[size_t(worstEye)].first, eyes[size_t(worstEye)].second,
+                                totalAt(thinR_, mx, mz));
                 }
             }
         }
@@ -6106,6 +6139,20 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     if (!ok || kinds_.empty() || !ground.ok) return false;
     const auto t0 = std::chrono::steady_clock::now();
     const double ex = ground.originX + eye.x, ez = ground.originZ + eye.z;
+    {   // HOW FAST THE EYE IS GOING over the ground (world metres a second of the clock) -- fastEye_, for the flowers' and
+        // mushrooms' regions below: on past kPlantFastMs, off under kPlantSlowMs. A hop's one frame of "speed" (G, /tp, a
+        // respawn) holds a single update's plant fills back, no more
+        static const bool kPlantFast = !(std::getenv("V2_PLANT_FAST") && std::atoi(std::getenv("V2_PLANT_FAST")) == 0);
+        constexpr double kPlantFastMs = 90.0, kPlantSlowMs = 70.0;
+        const auto now = std::chrono::steady_clock::now();
+        const double dtS = std::chrono::duration<double>(now - eyeT_).count();
+        if (eyeSeen_ && dtS > 1e-4 && dtS < 1.0) {
+            const double v = std::hypot(ex - eyeX_, ez - eyeZ_) / dtS;
+            eyeMps_ = v > 4.0 * kPlantFastMs ? eyeMps_ : 0.7 * eyeMps_ + 0.3 * v;   // (a hop is not a speed)
+            fastEye_ = kPlantFast && (fastEye_ ? eyeMps_ > kPlantSlowMs : eyeMps_ > kPlantFastMs);
+        }
+        eyeSeen_ = true, eyeX_ = ex, eyeZ_ = ez, eyeT_ = now;
+    }
     bool changed = false, all = false;
     std::vector<std::pair<int, int>> dirty;   // the slot blocks written: only they go up
     // A STREAMED MAP'S SQUARES COME IN (readSectioned, startSections): their records into their regions; a region already
@@ -6356,6 +6403,13 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             in.push_back({mx * mx + mz * mz, kv.first});
         }
         std::sort(in.begin(), in.end());
+        // NO FLOWERS OR MUSHROOMS GROWN AT A JET'S SPEED (user 2026-11-15: "the jet is still causing alot of lag"): they
+        // stand within 140-160 m, 10 cm things nobody sees at 250 m/s -- and a 256 m region of them is grown and filled on
+        // this thread, a new row every second of flight: 38-48 ms of a 75-85 ms frame, four of a jet flight's ten worst
+        // (the Rockies, --hitch). Past kPlantFastMs the regions wanted simply wait; slower again (kPlantSlowMs) they fill
+        // nearest first, as they do after a hop. (V2_PLANT_FAST=0: as before)
+        // (not counted as pending: a respawn's curtain waits on that count, and these wait on purpose)
+        if ((li == kFlowerL || li == kMushL) && fastEye_ && !bootRush) in.clear();
         // THE FAR MOUNTAINS GET THEIR TREES (user 2026-11-13: "your still painting the distance moutains green instead of
         // filling it with trees"): thinned, a far region is a few dozen trees -- but regions went in 6 a frame, nearest
         // first, and flying, the ones round the eye filled again at a new step took every frame's six: at 400 m/s only
@@ -6401,6 +6455,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
         constexpr int kFillRecs = 4000;
         int recs = 0;
+        int recsNet = 0;   // (this update's picks' net change in the layer's trees -- the far room's guard below)
         // ...ON EVERY CORE (the 10-30 optimisation pass: "optimize terrain generation"): the regions are picked and their
         // blocks taken here in the same order as ever; a tree or shrub region with no worked or saved tree in it
         // (fillsAlone) then fills on the pool, its trunks handed back and put in trunkGrid_ in the old order after --
@@ -6478,6 +6533,20 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 const auto ac = L.active.find(q.second);
                 a.step = treeStepAt(std::sqrt(q.first), ac != L.active.end() ? ac->second.step : 0);
                 a.n = (a.n + a.step - 1) / a.step;
+                // ...NEVER PAST WHAT THE FAR STRUCTURE HOLDS (user 2026-11-15: bare 256 m squares in the forest from a jet):
+                // a build past its buffers keeps the first that many trees and leaves the rest out -- whole regions, as each
+                // is one block. A region that would ADD trees over the room (new, or filled again finer) waits instead, the
+                // nearest always going in; coarser fills (fewer) and the regions left behind bring the count back down.
+                // kFarRoom of the reserve: under the far buffers' (x1.1 x1.125), with the near trees and ghosts in the count
+                static const double kFarRoom = std::getenv("V2_FAR_ROOM") ? std::atof(std::getenv("V2_FAR_ROOM")) : 1.12;
+                if (isTree && farReserve_ > 0 && fills > 0 && kFarRoom > 0.0) {
+                    const int grow = a.n - (ac != L.active.end() ? ac->second.n : 0);
+                    if (grow > 0 && double(count + recsNet + grow) > kFarRoom * double(farReserve_)) {
+                        ++heldFar_;
+                        continue;
+                    }
+                    recsNet += grow;
+                }
             }
             a.start = allocBlock(L, a.n);
             if (a.start < 0) continue;   // the band is full: this region waits
@@ -6581,6 +6650,13 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         }
     }
     activeRegions = int(lay_[kTreeL].active.size());
+    if (heldFar_ > 0 && regionTick_ - heldFarTold_ > 600u) {   // (the far room's guard, said every ~10 s it is holding)
+        heldFarTold_ = regionTick_;
+        std::printf("trees: %llu region fill(s) held for the far structure's room -- %d trees, reserve %u\n",
+                    (unsigned long long)heldFar_, activeTrees, farReserve_);
+        std::fflush(stdout);
+        heldFar_ = 0;
+    }
     pendingRegions = pendingNow;
     slotsUsed = kSlots;
     for (const auto &fr : lay_[kTreeL].free) slotsUsed -= fr.second;

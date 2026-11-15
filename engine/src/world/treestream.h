@@ -20,6 +20,7 @@
 #include "world/place.h"        // westSlope: which place the slope is
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <future>
 #include <climits>
@@ -1216,6 +1217,12 @@ private:
     std::vector<Limbo> limbo_;
     uint32_t farBuildsSeen_ = 0;
     bool limboOn_ = false;
+    // the eye's speed over the ground, and whether it is a jet's (update: no flowers or mushrooms grown past 90 m/s)
+    uint64_t heldFar_ = 0;        // region fills held back for the far structure's room (update), since the last line said
+    uint32_t heldFarTold_ = 0;
+    bool fastEye_ = false, eyeSeen_ = false;
+    double eyeX_ = 0.0, eyeZ_ = 0.0, eyeMps_ = 0.0;
+    std::chrono::steady_clock::time_point eyeT_{};
     void giveBack(Layer &L, int start, int len);   // a block back in the allocator, merged with its neighbours
     // ...MANY AT ONCE, in one sorted merge (2026-11-13: a load's limbo_ held thousands of blocks, and each went back with a
     // vector insert into the free list -- O(n^2), the suspect in a ~70 ms "tree fill" frame)

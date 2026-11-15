@@ -1029,6 +1029,8 @@ class Tracer {
     uint32_t caveHollowAirVer_ = ~0u;   // ...the coarse air map's, the hollow version it was made for
     Falcor::ref<Falcor::Texture> canyonMaskTex_;    // the canyon's own shape (place.h canyonMask -- TraceGround's gCanyonMask)
     const float *canyonMaskSrc_ = nullptr;          // (the place's mask it was made from: a new place, a new texture)
+    Falcor::ref<Falcor::Texture> floorTintTex_;     // the floor's satellite tint (place.h floorTint -- TraceGround's gFloorTint)
+    const uint8_t *floorTintSrc_ = nullptr;
     Falcor::ref<Falcor::Texture> treeFilledTex_;   // the far forest's hand-off map (treeFilled), uploaded once a change
     // THE ROADS (ClipGround::roads -- TraceGround's gRoadSeg / gRoadCell / gRoadIdx, gClip29/30), uploaded once a change
     Falcor::ref<Falcor::Texture> roadSegTex_, roadCellTex_, roadIdxTex_, roadNoneF4_, roadNoneU2_;

@@ -3978,7 +3978,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // the specks were smears of the trees below dragged into the sky -- at ~250 m/s the woods cross the screen in a
         // second, and 6x generation made five frames of guesses for each real one there (a headless frame, which has no
         // generated frames, showed a clean sky). Back to the setting as soon as you are out of it
-        if (car_.on && car_.shown && carSpec_.plane() && frameGenExtraFrames(fgWant) > 1) fgWant = frameGenForExtraFrames(1);
+        // ...TAKEN OFF (user 2026-11-15: "when flying in a jet the games fps gets dropped alot" -> asked which, with the
+        // debris named as the price: "Full 6x always"): the cap took the shown rate from ~120 to ~50 in the jet, the real
+        // one ~30 either way. The setting's own multiplier in a plane again. V2_PLANE_FG_CAP=<extra frames> brings a cap
+        // back (1: the 2x it was)
+        static const int kPlaneFgCap = std::getenv("V2_PLANE_FG_CAP") ? std::max(0, std::atoi(std::getenv("V2_PLANE_FG_CAP"))) : 0;
+        if (kPlaneFgCap > 0 && car_.on && car_.shown && carSpec_.plane() && frameGenExtraFrames(fgWant) > kPlaneFgCap)
+            fgWant = frameGenForExtraFrames(kPlaneFgCap);
         {
             const int mx = sl_.maxGeneratedFrames();
             if (mx >= 1 && frameGenExtraFrames(fgWant) > mx) fgWant = frameGenForExtraFrames(mx);

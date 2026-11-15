@@ -32,6 +32,7 @@ THE COLOUR: the 8-entry ramp rebuilt -- 4 entries for the vegetation and rock (k
 the photo's are: TraceGround takes a ramp colour at 0.5 in linear); every metre re-indexed to its nearest. Then vbtiles.exe re-packs the .vbtile.
 
     python tools/ground_layers.py --place diablo --km 10 [--fetch-only] [--no-write]
+    python tools/ground_layers.py --place rmnp --km 50 --swap      (after: the .layers side files into place, game closed)
 
 Kept once: <bake>.vbcov.before-layers, <bake>.vbtile.before-layers (a re-run starts from the before-layers cover).
 Layers cached in <dir>/layers/<km>/.
@@ -243,13 +244,55 @@ def munsell_srgb(hue, value, chroma):
     return tuple(float(np.clip(enc(c), 0, 255)) for c in (rl, gl, bl))
 
 
+MUNSELL_RE = None
+
+
+def osd_colour(name):
+    """The series' first mineral horizon's colour from the Official Series Description itself -- NRCS's own parsed copy on
+    GitHub (ncss-tech/SoilKnowledgeBase), for when SoilWeb does not answer (2026-11-15: every request timed out). The
+    TYPICAL PEDON's horizon lines read 'A--0 to 3 inches; dark grayish brown (10YR 4/2) ..., very dark ... (10YR 3/2) moist':
+    the first colour not followed by 'moist' is the dry one."""
+    import re
+    global MUNSELL_RE
+    if MUNSELL_RE is None:
+        MUNSELL_RE = re.compile(r'\(((?:\d+(?:\.\d+)?\s*(?:YR|Y|R|GY|G|BG|B))|N)\s*(\d+(?:\.\d+)?)\s*/\s*(\d*(?:\.\d+)?)\s*\)([^;,(]*)')
+    up = name.upper().replace(' ', '_')
+    j = json.loads(http('https://raw.githubusercontent.com/ncss-tech/SoilKnowledgeBase/main/inst/extdata/OSD/%s/%s.json'
+                        % (up[0], urllib.parse.quote(up)), t=30, tries=2))
+    tp = (j.get('TYPICAL PEDON') or {}).get('content') or ''
+    for line in tp.split('\n'):
+        hz = line.split('--')[0].strip()
+        if '--' not in line or not hz or hz[0] == 'O':
+            continue   # (not a horizon line, or the O's leaf mould)
+        dry = wet = None
+        for m in MUNSELL_RE.finditer(line):
+            hue, val, chroma, tail = m.group(1).replace(' ', ''), float(m.group(2)), m.group(3), m.group(4)
+            if 'moist' in tail.lower():
+                wet = wet or (hue, val, chroma or 0)
+            else:
+                dry = dry or (hue, val, chroma or 0)
+        if dry:
+            return dry
+        if wet:
+            return (wet[0], wet[1] + 1.5, wet[2])   # (dry a value lighter, as a rule of thumb)
+    return None
+
+
 def series_colour(name, cache):
     key = name.lower()
     if key in cache:
         return cache[key]
     col = None
     try:
-        j = json.loads(http('https://casoilresource.lawr.ucdavis.edu/api/soil-series.php?q=site_hz&s=%s' % urllib.parse.quote(key), t=60))
+        pick = osd_colour(name)
+        if pick:
+            col = munsell_srgb(*pick) + (pick,)
+            cache[key] = col
+            return col
+    except Exception as e:
+        log('  osd %s: %s' % (name, str(e)[:80]))
+    try:
+        j = json.loads(http('https://casoilresource.lawr.ucdavis.edu/api/soil-series.php?q=site_hz&s=%s' % urllib.parse.quote(key), t=8, tries=1))
         hz = j.get('hz') or []
         # THE FIRST MINERAL HORIZON (not the O's leaf mould): bare ground is soil the duff is off -- trail, scar, slip
         pick = None
@@ -331,11 +374,17 @@ def lidar_layers():
     if os.path.exists(out):
         z = np.load(out)
         return z['und'], z['can'], z['ok']
+    # BLOCK-WISE ON DISK (2026-11-15, the Rockies' 50 km: 25000^2 cells -- the in-RAM arrays and their filters were ~12 GB
+    # with the game running): three .npy memmaps, filled window by window, smoothed in row bands with a 1-cell halo
+    paths = [os.path.join(LAY, 'lidar_%s.npy' % k) for k in ('und', 'can', 'ok')]
+    if all(os.path.exists(p) for p in paths):
+        return tuple(np.load(p, mmap_mode='r') for p in paths)
     cell = 2.0
     n = int(round(W / cell))
-    und = np.zeros((n, n), np.float32)
-    can = np.zeros((n, n), np.float32)
-    ok = np.zeros((n, n), np.bool_)
+    fmt = np.lib.format.open_memmap
+    und = fmt(paths[0] + '.part', 'w+', np.float32, (n, n))
+    can = fmt(paths[1] + '.part', 'w+', np.float32, (n, n))
+    ok = fmt(paths[2] + '.part', 'w+', np.bool_, (n, n))
     import glob
     wins = sorted(glob.glob(os.path.join(P['dir'], 'trees', 'win_*', 'moss.npz')))
     used = 0
@@ -359,13 +408,34 @@ def lidar_layers():
         can[y0:y1, x0:x1][good] = np.nan_to_num(sc[good])
         ok[y0:y1, x0:x1] |= good
         used += 1
-    # a little smoothing: one 2 m cell's returns are a handful
-    w3 = ndimage.uniform_filter(ok.astype(np.float32), 3)
-    und = np.where(ok, ndimage.uniform_filter(np.where(ok, und, 0), 3) / np.maximum(w3, 1e-3), 0).astype(np.float32)
-    can = np.where(ok, ndimage.uniform_filter(np.where(ok, can, 0), 3) / np.maximum(w3, 1e-3), 0).astype(np.float32)
-    np.savez(out, und=und, can=can, ok=ok)
+    # a little smoothing: one 2 m cell's returns are a handful -- in row bands (a 1-row halo each side; the band's
+    # results go to a second pair so a later band reads unsmoothed neighbours)
+    und2 = fmt(paths[0] + '.sm', 'w+', np.float32, (n, n))
+    can2 = fmt(paths[1] + '.sm', 'w+', np.float32, (n, n))
+    B = 1000
+    for r0 in range(0, n, B):
+        a0, a1 = max(r0 - 1, 0), min(r0 + B + 1, n)
+        o = np.array(ok[a0:a1])
+        w3 = ndimage.uniform_filter(o.astype(np.float32), 3)
+        for srcm, dst in ((und, und2), (can, can2)):
+            v = np.where(o, ndimage.uniform_filter(np.where(o, np.array(srcm[a0:a1]), 0), 3) / np.maximum(w3, 1e-3), 0)
+            dst[r0:min(r0 + B, n)] = v[r0 - a0:r0 - a0 + min(B, n - r0)].astype(np.float32)
+    for m_ in (und, can, und2, can2, ok):
+        m_.flush()
+    # (EVERY name holding a map, the loop's too: Windows will not rename a file still mapped -- 2026-11-15, WinError 32 on
+    #  lidar_can.npy.sm, held by the band loop's srcm / dst)
+    del und, can, ok, und2, can2, srcm, dst, m_
+    import gc
+    gc.collect()
+    for p in paths[:2]:
+        os.replace(p + '.sm', p)
+        os.remove(p + '.part')
+    os.replace(paths[2] + '.part', paths[2])
+    und, can, ok = (np.load(p, mmap_mode='r') for p in paths)
+    s = (slice(None, None, 5), slice(None, None, 5))
+    ks, us, cs = np.array(ok[s]), np.array(und[s]), np.array(can[s])
     log('lidar: %d windows, %.0f%% of the grid flown, understory median %.2f where flown, canopy median %.2f' % (
-        used, 100.0 * ok.mean(), float(np.median(und[ok])) if ok.any() else 0, float(np.median(can[ok])) if ok.any() else 0))
+        used, 100.0 * ks.mean(), float(np.median(us[ks])) if ks.any() else 0, float(np.median(cs[ks])) if ks.any() else 0))
     return und, can, ok
 
 
@@ -381,9 +451,17 @@ def warp_noise(shape, j0, i0, seed, scale=24.0, amp=8.0):
 
 
 def sample(layer, cell, off, J, I, order):
-    """layer on a grid of `cell` m whose (0,0) is `off` m NW of the 1 m grid's; J, I the 1 m rows/cols (float)."""
-    return ndimage.map_coordinates(layer, [(J + 0.5 + off) / cell - 0.5, (I + 0.5 + off) / cell - 0.5], order=order,
-                                   mode='nearest')
+    """layer on a grid of `cell` m whose (0,0) is `off` m NW of the 1 m grid's; J, I the 1 m rows/cols (float).
+    Reads only the window the block covers (+2 cells): a 50 km layer may be a memmap."""
+    y, x = (J + 0.5 + off) / cell - 0.5, (I + 0.5 + off) / cell - 0.5
+    h, w = layer.shape[-2:]
+    y0, x0 = max(int(np.floor(y.min())) - 2, 0), max(int(np.floor(x.min())) - 2, 0)
+    y1, x1 = min(int(np.ceil(y.max())) + 3, h), min(int(np.ceil(x.max())) + 3, w)
+    if y1 <= y0 or x1 <= x0:   # wholly outside: the edge's value, as mode='nearest'
+        y0, x0 = min(max(y0, 0), h - 1), min(max(x0, 0), w - 1)
+        y1, x1 = y0 + 1, x0 + 1
+    win = np.ascontiguousarray(layer[y0:y1, x0:x1], dtype=np.float32)
+    return ndimage.map_coordinates(win, [y - y0, x - x0], order=order, mode='nearest')
 
 
 def main():
@@ -396,37 +474,49 @@ def main():
     und, can, lok = lidar_layers()
     if '--fetch-only' in sys.argv:
         return 0
-    # THE COVER, from its before-layers copy
-    if not os.path.exists(BAKE + '.vbcov.before-layers'):
-        shutil.copyfile(BAKE + '.vbcov', BAKE + '.vbcov.before-layers')
-    with open(BAKE + '.vbcov.before-layers', 'rb') as f:
+    # THE COVER, from its before-layers copy (or the live one, the first time). BLOCK-WISE (2026-11-15, the Rockies'
+    # 50 km: the cover is 2.5 GB a plane): the new cover is written straight into <bake>.vbcov.layers (a memmap), the
+    # soil index into a scratch memmap; --swap then moves the live files to .before-layers and these into place -- by
+    # rename, when the game is not holding them
+    SRC = BAKE + '.vbcov.before-layers' if os.path.exists(BAKE + '.vbcov.before-layers') else BAKE + '.vbcov'
+    with open(SRC, 'rb') as f:
         hd = bytearray(f.read(210))
     w_, h_ = struct.unpack_from('<ii', hd, 8)
     if (w_, h_) != (W, W):
         sys.exit('cover %dx%d, want %dx%d' % (w_, h_, W, W))
     rc = struct.unpack_from('<i', hd, 64)[0]
     ramp = np.array(list(hd[68:98]), np.float32).reshape(10, 3)
-    orig = np.memmap(BAKE + '.vbcov.before-layers', np.uint8, 'r', 210, (W, W))
-    newc = np.array(orig)   # class + photo, 100 MB
+    orig = np.memmap(SRC, np.uint8, 'r', 210, (W, W))
+    OUT = BAKE + '.vbcov.layers'
+    with open(OUT + '.part', 'wb') as fo:
+        fo.write(bytes(hd))
+        fo.truncate(210 + 2 * W * W)
+    newc = np.memmap(OUT + '.part', np.uint8, 'r+', 210, (W, W))
+    for j0 in range(0, W, 1000):
+        newc[j0:j0 + 1000] = orig[j0:j0 + 1000]
+    fbf = fb.astype(np.float32) if fb is not None else None
+    sidxf = sidx.astype(np.float32)
     # the RAP layers' nans (no data) -> neutral
     rapf = np.nan_to_num(rap, nan=0.0)
     herb = rapf[0] + rapf[3]
     s2f = np.nan_to_num(s2, nan=0.0)
     BLK = 1000
     stats = {k: 0 for k in ('6>6', '6>2', '6>1', '6>7', '7>6', '7>2', '7>1', '7>7', '2>7', '1lush', '1dirt', 'floor')}
-    soilT = np.zeros((W, W, 3), np.uint8) if False else None
-    soil_rgb_sum = np.zeros(len(scols), np.float64)
-    soil_targets = []   # (rgb, count) for the soil k-means
-    soil_meta = np.zeros((W, W), np.uint16)   # the SSURGO colour index each metre wears (0 none)
+    # the SSURGO colour index each metre wears (0 none) -- scratch, on disk
+    soil_meta = np.memmap(os.path.join(LAY, 'soil_meta.tmp'), np.uint16, 'w+', 0, (W, W))
+    veg_counts = np.zeros(8, np.float64)
+    s_counts = np.zeros(len(scols), np.float64)
+    t0 = time.time()
     for j0 in range(0, W, BLK):
         for i0 in range(0, W, BLK):
             sl = (slice(j0, j0 + BLK), slice(i0, i0 + BLK))
-            cls = newc[sl] >> 4
-            pho = newc[sl] & 7
+            blk = np.array(newc[sl])
+            cls = blk >> 4
+            pho = blk & 7
             J, I = np.meshgrid(np.arange(j0, j0 + BLK, dtype=np.float32), np.arange(i0, i0 + BLK, dtype=np.float32), indexing='ij')
             wj = J + warp_noise(J.shape, j0, i0, 11)
             wi = I + warp_noise(J.shape, j0, i0, 13)
-            fbv = sample(fb.astype(np.float32), 30.0, PAD, wj, wi, 0).astype(np.int16) if fb is not None else np.zeros(J.shape, np.int16)
+            fbv = sample(fbf, 30.0, PAD, wj, wi, 0).astype(np.int16) if fbf is not None else np.zeros(J.shape, np.int16)
             bare_p = sample(rapf[1], 30.0, PAD, wj, wi, 1)
             ltr_p = sample(rapf[2], 30.0, PAD, wj, wi, 1)
             herb_p = sample(herb + rapf[4], 30.0, PAD, wj, wi, 1)
@@ -435,7 +525,7 @@ def main():
             u = sample(und, 2.0, 0.0, J, I, 1)
             cn = sample(can, 2.0, 0.0, J, I, 1)
             lk = sample(lok.astype(np.float32), 2.0, 0.0, J, I, 0) > 0.5
-            si = sample(sidx.astype(np.float32), 10.0, PAD, wj, wi, 0).astype(np.int32)
+            si = sample(sidxf, 10.0, PAD, wj, wi, 0).astype(np.int32)
             green = np.maximum(np.maximum(smooth(nd, 0.45, 0.70), np.where(lk, smooth(u, 0.08, 0.30), 0.0)),
                                smooth(herb_p, 15.0, 45.0))
             bare = smooth(bare_p, 20.0, 55.0) * (1.0 - smooth(nd, 0.30, 0.50)) * np.where(lk, 1.0 - smooth(u, 0.04, 0.15), 1.0)
@@ -469,9 +559,13 @@ def main():
             stats['floor'] += int(np.isin(cls, (1, 2, 6, 7)).sum())
             # THE SOIL'S COLOUR on the bare and the dry meadow (and the forest floor's dirt specks)
             soily = np.isin(out, (6, 7)) | (m1 & ~l1)
-            soil_meta[sl] = np.where(soily & (si > 0), si, 0).astype(np.uint16)
+            sm = np.where(soily & (si > 0), si, 0).astype(np.uint16)
+            soil_meta[sl] = sm
             newc[sl] = (out.astype(np.uint8) << 4) | pho.astype(np.uint8) | (lush.astype(np.uint8) << 3)
-        log('  rows %d-%d' % (j0, j0 + BLK))
+            veg_counts += np.bincount(pho[sm == 0].ravel(), minlength=8)[:8]
+            s_counts += np.bincount(sm[sm > 0].ravel(), minlength=len(scols))[:len(scols)]
+        el = time.time() - t0
+        log('  rows %d-%d (%.0f s, ~%.0f min left)' % (j0, j0 + BLK, el, el / (j0 + BLK) * (W - j0 - BLK) / 60.0))
     f = stats['floor'] or 1
     log('6 bare -> bare %.2f%% meadow %.2f%% forest floor %.2f%% dry meadow %.2f%% (of the floor)' % tuple(
         100.0 * stats['6>%d' % t] / f for t in (6, 2, 1, 7)))
@@ -480,10 +574,6 @@ def main():
     log('2 meadow -> dry %.2f%%;  1 forest floor: lush (no dirt) %.2f%%, keeps its dirt %.2f%%' % (
         100.0 * stats['2>7'] / f, 100.0 * stats['1lush'] / f, 100.0 * stats['1dirt'] / f))
     # -- THE RAMP: 4 for the vegetation and rock (the photo's colours they wear), 4 for the soil -----------------------
-    cls_all = newc >> 4
-    soilm = soil_meta > 0
-    pho_all = newc & 7
-    veg_counts = np.bincount(pho_all[~soilm].ravel(), minlength=8)[:8].astype(np.float64)
     def kmeans(pts, wts, k, it=40):
         pts, wts = np.asarray(pts, np.float64), np.asarray(wts, np.float64)
         keep = wts > 0
@@ -499,7 +589,6 @@ def main():
                     c[q] = (pts[a == q] * wts[a == q, None]).sum(0) / wts[a == q].sum()
         return c
     veg = kmeans(ramp[:8], veg_counts, 4)
-    s_counts = np.bincount(soil_meta[soilm].ravel(), minlength=len(scols)).astype(np.float64)
     # (TraceGround takes a ramp colour at x0.5 IN LINEAR -- the photo is display-stretched, the soil's is true: 2^(1/2.2)
     #  in sRGB undoes it. 1.7 was tried first, 11-14: (254 246 222), a chalk-white dirt)
     BRIGHT = 2.0 ** (1.0 / 2.2)
@@ -511,35 +600,61 @@ def main():
     s2soil = np.zeros(len(scols), np.int64)
     if len(scols) > 1:
         s2soil = ((soil_pts[:, None, :] - soil[None]) ** 2).sum(-1).argmin(1) + 4
-    for j0 in range(0, W, BLK):
-        sl = slice(j0, j0 + BLK)
-        p = (newc[sl] & 7).astype(np.int64)
-        sm = soil_meta[sl]
-        idx = np.where(sm > 0, s2soil[sm], old2veg[p])
-        newc[sl] = (newc[sl] & 0xF8) | idx.astype(np.uint8)
+    for j0 in range(0, W, 200):
+        sl = slice(j0, j0 + 200)
+        b = np.array(newc[sl])
+        sm = np.array(soil_meta[sl])
+        idx = np.where(sm > 0, s2soil[sm], old2veg[(b & 7).astype(np.int64)])
+        newc[sl] = (b & 0xF8) | idx.astype(np.uint8)
     hd[68:98] = bytes(np.clip(np.vstack([new_ramp, np.zeros((2, 3))]), 0, 255).astype(np.uint8).ravel())
     struct.pack_into('<i', hd, 64, 8)
     log('ramp: vegetation %s | soil %s' % (' '.join('(%d %d %d)' % tuple(c) for c in veg.astype(int)),
                                            ' '.join('(%d %d %d)' % tuple(c) for c in soil.astype(int))))
-    log('soil colour on %.1f%% of the map' % (100.0 * soilm.mean()))
+    log('soil colour on %.1f%% of the map' % (100.0 * s_counts[1:].sum() / (veg_counts.sum() + s_counts[1:].sum())))
     c = np.bincount((newc[::4, ::4] >> 4).ravel(), minlength=16)
     log('classes after: ' + ', '.join('%d %.1f%%' % (k, 100.0 * c[k] / c.sum()) for k in range(16) if c[k]))
+    # the header (the new ramp) and the shore plane, then the tiles from it, all as side files
+    newc.flush()
+    del newc
+    del soil_meta
+    os.remove(os.path.join(LAY, 'soil_meta.tmp'))
     if '--no-write' in sys.argv:
+        os.remove(OUT + '.part')
         return 0
-    shore = np.memmap(BAKE + '.vbcov.before-layers', np.uint8, 'r', 210 + W * W, (W, W))
-    with open(BAKE + '.vbcov.part', 'wb') as fo:
+    shore = np.memmap(SRC, np.uint8, 'r', 210 + W * W, (W, W))
+    with open(OUT + '.part', 'r+b') as fo:
         fo.write(bytes(hd))
-        fo.write(newc.tobytes())
-        fo.write(np.array(shore).tobytes())
-    os.replace(BAKE + '.vbcov.part', BAKE + '.vbcov')
-    log('wrote %s' % (BAKE + '.vbcov'))
-    if not os.path.exists(BAKE + '.vbtile.before-layers') and os.path.exists(BAKE + '.vbtile'):
-        shutil.copyfile(BAKE + '.vbtile', BAKE + '.vbtile.before-layers')
-    r = subprocess.run([os.path.join(TOOLS, 'vbtiles.exe'), BAKE + '.vbdem', BAKE + '.vbcov', BAKE + '.vbtile'],
+    sh = np.memmap(OUT + '.part', np.uint8, 'r+', 210 + W * W, (W, W))
+    for j0 in range(0, W, 1000):
+        sh[j0:j0 + 1000] = shore[j0:j0 + 1000]
+    sh.flush()
+    del sh, shore, orig
+    os.replace(OUT + '.part', OUT)
+    log('wrote %s' % OUT)
+    r = subprocess.run([os.path.join(TOOLS, 'vbtiles.exe'), BAKE + '.vbdem', OUT, BAKE + '.vbtile.layers'],
                        capture_output=True, text=True)
     log('vbtiles exit %d %s' % (r.returncode, (r.stdout.strip().splitlines() or [''])[-1]))
+    if r.returncode == 0:
+        log('ready: run with --swap when the game is closed')
     return r.returncode
 
 
+def swap():
+    """the live cover and tiles -> .before-layers (once: a re-run keeps the first), the .layers files into place."""
+    for ext in ('.vbcov', '.vbtile'):
+        new = BAKE + ext + '.layers'
+        if not os.path.exists(new):
+            sys.exit('no %s' % new)
+    for ext in ('.vbcov', '.vbtile'):
+        live, back, new = BAKE + ext, BAKE + ext + '.before-layers', BAKE + ext + '.layers'
+        if os.path.exists(back):
+            os.remove(live)
+        else:
+            os.replace(live, back)
+        os.replace(new, live)
+        log('swapped %s' % live)
+    return 0
+
+
 if __name__ == '__main__':
-    sys.exit(main())
+    sys.exit(swap() if '--swap' in sys.argv else main())

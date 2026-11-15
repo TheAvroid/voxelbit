@@ -309,6 +309,7 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
     }
     while (!gBursts.empty() && t - gBursts.front().t0 > kBurstLifeS) gBursts.erase(gBursts.begin());
     const bool burner = s.burnerOn.load();
+    static double lastFireT = 0.0;
     if (gBursts.empty() && !burner) {
         if (gStep != 0) {   // (all out: say so once -- the game hides the voxels)
             auto none = std::make_shared<WindField::FireCells>();
@@ -317,8 +318,27 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
             s.fireFront = std::move(none);
             gStep = 0;
         }
+        // ...AND THE GRIDS GIVEN BACK once it has been out a while (user 2026-11-15: "when flying in a jet the games fps gets
+        // dropped alot"): made at the first fire -- the afterburner, a crash, a missile -- they held ~630 MB of video memory
+        // for the rest of the session (the census's "outside Falcor" 1583 -> 2217 MB, never back), and with the rest of a
+        // 4K session that ran the card to its budget, where the frame time went from ~40 to 55-90 ms. Made again at the next
+        // fire (a few ms, on this thread)
+        constexpr double kFireIdleS = 20.0;
+        if (gMade && t - lastFireT > kFireIdleS) {
+            loader.deviceInterface.waitIdle(queue);
+            for (Grid *g : {&gBoom, &gBurn})
+                if (g->grid) {
+                    loader.gridInterface.destroyGrid(ctx, g->grid);
+                    loader.gridParamsInterface.destroyGridParamsNamed(g->named);
+                    g->grid = nullptr, g->named = nullptr, g->gp = nullptr;
+                }
+            gMade = false;
+            std::printf("fire: NVIDIA Flow fire grids given back (out %.0f s)\n", t - lastFireT);
+            std::fflush(stdout);
+        }
         return;
     }
+    lastFireT = t;
     if (!gMade) {
         gMade = true;
         makeFireGrid(loader, ci, ctx, gBoom, "v2fire", kBoomCell, kMaxBursts * 2, true);

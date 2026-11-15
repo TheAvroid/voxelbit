@@ -80,6 +80,12 @@ struct Place {
                           // floor (ClipGround::devAt 0), its trees the city's own kinds (TreeStream::city_)
     bool town = false;    // 'town 1': a TOWN in the woods (Mammoth Lakes, earth.bat 2026-11-09) -- its built ground its own
                           // (devAt 0) as a city's, but the trees stay the place's own species (no city_ kinds)
+    // THE FLOOR'S SATELLITE TINT (user 2026-11-15: "do the satellite tint"): <dem>.vbtint, tools/floor_tint.py -- Sentinel-2's
+    // summer surface reflectance, 20 m, RGBA8 (RGB the colour sRGB-encoded, A how open the ground is), row 0 north; the
+    // grid's NW corner in WORLD m. TraceGround's floorTint leans the floor toward it. Empty: none (every other map)
+    std::vector<uint8_t> floorTint;
+    int floorTintN = 0;
+    float floorTintCell = 20.0f, floorTintX0 = 0.0f, floorTintZ0 = 0.0f;
 };
 
 inline Place &placeMut() {
@@ -153,6 +159,26 @@ inline bool loadPlace(const std::string &dem) {
             std::fclose(m);
         }
         std::printf("  place    the canyon's own shape: %s\n", p.canyonMaskN ? mp.c_str() : "MISSING -- the square instead");
+    }
+    {   // THE FLOOR'S SATELLITE TINT beside the map: <dem>.vbtint -- VBTINT01, int n, float cell, x0, z0, n x n RGBA8
+        const std::string tp = path.substr(0, path.size() - 8) + ".vbtint";
+        if (FILE *m = std::fopen(tp.c_str(), "rb")) {
+            char magic[8] = {};
+            int32_t n = 0;
+            float hd[3] = {};
+            if (std::fread(magic, 8, 1, m) == 1 && !std::memcmp(magic, "VBTINT01", 8) && std::fread(&n, 4, 1, m) == 1 &&
+                std::fread(hd, 4, 3, m) == 3 && n > 1 && n <= 16384 && hd[0] > 0.0f) {
+                p.floorTint.resize(size_t(n) * size_t(n) * 4u);
+                if (std::fread(p.floorTint.data(), 1, p.floorTint.size(), m) == p.floorTint.size())
+                    p.floorTintN = n, p.floorTintCell = hd[0], p.floorTintX0 = hd[1], p.floorTintZ0 = hd[2];
+                else
+                    p.floorTint.clear();
+            }
+            std::fclose(m);
+            if (p.floorTintN)
+                std::printf("  place    the floor's satellite tint: %s (%dx%d at %.0f m)\n", tp.c_str(), p.floorTintN, p.floorTintN,
+                            double(p.floorTintCell));
+        }
     }
     placeMut() = p;
     std::printf("  place    %s (%s): snow line %.0f m, %s, %s%s, %s cliffs\n", p.name.c_str(), path.c_str(),

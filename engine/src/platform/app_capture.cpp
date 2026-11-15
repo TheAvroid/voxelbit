@@ -630,7 +630,10 @@ bool ForestApp::processInput(float dt) {
         // and the walk measured apart (2026-10-06 lows pass)
         static const int kWalkAfter = std::getenv("V2_WALK_AFTER") ? std::atoi(std::getenv("V2_WALK_AFTER")) : 0;
         static int walkFrames = 0;
-        if (kWalkMps > 0.0f && ++walkFrames > kWalkAfter) {
+        // V2_WALK_STOP=<frames>: and stop after that many (counted from the start, as AFTER) -- the frame rate AFTER a fast
+        // flight measured against before it (2026-11-15, user: "when flying in a jet the games fps gets dropped alot")
+        static const int kWalkStop = std::getenv("V2_WALK_STOP") ? std::atoi(std::getenv("V2_WALK_STOP")) : 0;
+        if (kWalkMps > 0.0f && ++walkFrames > kWalkAfter && (kWalkStop <= 0 || walkFrames <= kWalkStop)) {
             const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
             // (V2_WALK_SIDE=1: to the right, the look held -- a camera sliding past a thing, as an orbit does; 2026-10-30, the cabin's shimmer)
             static const bool kSide = std::getenv("V2_WALK_SIDE") != nullptr;
