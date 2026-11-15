@@ -107,6 +107,9 @@ cbuffer gClipCB
     float4 gClip31;         // THE FOREST'S COVER MAP (gTreeCover): xy its corner (WORLD m), z its cell (m), w 1 when the map has one
     float4 gClip32;         // ...x its cells across, y down
     float4 gClip33;         // THE FAR TREES' HOLE (TraceRadiance's farSpans): xy its middle (x, z, LOCAL m), z its radius squared, w 1 when on
+    float4 gClip34;         // THE SMOOTH WATER'S THREE TILES (m) and w 1 = NVIDIA WaveWorks 2 fills the cascades (render/waveworks.h,
+                            // user 2026-11-14: "implement nvidia wave works 2 and replace our current water") -- w 0: our own
+                            // FFT's 233 / 47.3 / 10.7 m (Shared.slang kOceanTile*)
 };
 
 static const int kClipN = 2048;
@@ -249,6 +252,13 @@ void smoothCascade(Texture2D<float4> disp, Texture2D<float4> slope, float tile, 
 float smoothW1(float fp) { return 1.0f - smoothstep(0.6f, 2.5f, fp); }
 float smoothW2(float fp) { return 1.0f - smoothstep(0.08f, 0.35f, fp); }
 
+// the cascades' tiles: WaveWorks' own (gClip34) when it fills them, else our FFT's
+float smoothTile(int c)
+{
+    if (gClip34.w > 0.5f) return c == 0 ? gClip34.x : c == 1 ? gClip34.y : gClip34.z;
+    return c == 0 ? kOceanTile0 : c == 1 ? kOceanTile1 : kOceanTile2;
+}
+
 // THE WATER'S HEIGHT over its still line at local point pl (m), seen with a footprint of fp metres
 float smoothEta(float2 pl, float fp, out float2 sl, out float foam)
 {
@@ -258,9 +268,9 @@ float smoothEta(float2 pl, float fp, out float2 sl, out float foam)
     foam = 0.0f;
     const float w1 = smoothW1(fp), w2 = smoothW2(fp);
     const bool inv = fp < 0.5f;
-    smoothCascade(gOceanDisp0, gOceanSlope0, kOceanTile0, p, 1.0f, 1.0f, inv, eta, sl, foam);
-    smoothCascade(gOceanDisp1, gOceanSlope1, kOceanTile1, p, w1, w1, inv, eta, sl, foam);
-    smoothCascade(gOceanDisp2, gOceanSlope2, kOceanTile2, p, w2, 0.0f, inv, eta, sl, foam);
+    smoothCascade(gOceanDisp0, gOceanSlope0, smoothTile(0), p, 1.0f, 1.0f, inv, eta, sl, foam);
+    smoothCascade(gOceanDisp1, gOceanSlope1, smoothTile(1), p, w1, w1, inv, eta, sl, foam);
+    smoothCascade(gOceanDisp2, gOceanSlope2, smoothTile(2), p, w2, 0.0f, inv, eta, sl, foam);
     return eta;
 }
 
@@ -277,8 +287,8 @@ float smoothHeight(float2 pl, float fp)
 {
     const float2 p = pl + gClip10.xy;
     const bool inv = fp < 0.5f;
-    return smoothCascadeH(gOceanDisp0, kOceanTile0, p, 1.0f, inv) + smoothCascadeH(gOceanDisp1, kOceanTile1, p, smoothW1(fp), inv) +
-           smoothCascadeH(gOceanDisp2, kOceanTile2, p, smoothW2(fp), inv);
+    return smoothCascadeH(gOceanDisp0, smoothTile(0), p, 1.0f, inv) + smoothCascadeH(gOceanDisp1, smoothTile(1), p, smoothW1(fp), inv) +
+           smoothCascadeH(gOceanDisp2, smoothTile(2), p, smoothW2(fp), inv);
 }
 
 // how much of the waves' height a column `depthM` deep carries
@@ -1824,13 +1834,34 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 const float2 pw = h.p.xz + gClip10.xy;
                 const float2 q = float2(0.8f * pw.x - 0.6f * pw.y, 0.6f * pw.x + 0.8f * pw.y) * 3.7f;
                 const float wd = 0.7f * (1.0f - smoothstep(0.02f, 0.09f, fp));
-                if (wd > 0.0f) sl += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / kOceanTile2, 0.0f).xy;
+                if (wd > 0.0f) sl += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / smoothTile(2), 0.0f).xy;
             }
             // UP FROM EITHER SIDE, as v1.6's lake quad (v16WaterSurface): the tracer tells a ray going in from one
             // coming out by the geometric normal (Trace.cs, 2026-10-14) -- one flipped to face the ray said "in" both ways
             h.ng = float3(0.0f, 1.0f, 0.0f);
             h.ns = normalize(float3(-sl.x * shoal, 1.0f, -sl.y * shoal));
             if (waterOn(kWFFoam)) h.foam = saturate(foam * shoal);
+            // WAVEWORKS' FOAM, ALWAYS (user 2026-11-14, "do all 3"): its whitecaps and the streaks they leave, whatever the
+            // panel's foam row says -- broken up along the wind by a stretched noise so a patch reads as streaks of froth
+            // over green water, not a flat white blot
+            if (gClip34.w > 0.5f)
+            {
+                // ...IN VOXELS (user 2026-11-14: "can you pixelize or voxelize the foam on top"): read at the middle of its
+                // 10 cm cell of the WORLD's grid (the voxels' own -- a cell grows with range as the glint's does, so it never
+                // shrinks under a pixel and shimmers), and each cell all foam or none: on where the foam there passes the
+                // cell's own threshold, so a patch's edge frays into single voxels as the ground's patch edges do
+                const float cellM = featureSizeM(h.t, kVoxelM);
+                const float2 pw0 = h.p.xz + gClip10.xy;
+                const float2 cell = floor(pw0 / cellM);
+                const float2 pw = (cell + 0.5f) * cellM;
+                float2 slc;
+                float fc;
+                smoothEta(pw - gClip10.xy, fp, slc, fc);
+                const float streak = 0.45f + 0.9f * wNoise2(float2(pw.x * 0.9f + pw.y * 0.35f, pw.y * 2.6f - pw.x * 0.5f));
+                const float v = saturate(fc * shoal * streak);
+                const float r = frac(sin(dot(cell, float2(12.9898f, 78.233f))) * 43758.5453f);
+                h.foam = v > 0.12f + 0.6f * r ? 0.9f + 0.1f * frac(r * 7.13f) : 0.0f;
+            }
         }
 #endif
     }

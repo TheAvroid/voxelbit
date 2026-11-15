@@ -1345,6 +1345,18 @@ void main(uint3 tid: SV_DispatchThreadID)
             // dimmer than any surface, and scaled by the sun because a lake at
             // night does not glow.
             waterMediumAt(o.x, waterSigma, waterScat);
+#if V2_SMOOTH_WATER
+            // DIABLO LAKE'S OWN WATER under WaveWorks (user 2026-11-14, "do all 3": new water shading): a glacial lake -- the
+            // rock flour the Thunder Creek and Skagit glaciers grind out hangs in it and scatters the light back, so it is a
+            // milky turquoise-jade, not a clear blue, and you see 4-6 m into it, not 20. Red still goes first (the water's
+            // own absorption); green and blue are scattered back nearly alike (the flour is white) -- the in-scatter over
+            // the extinction comes out about (0.07, 1.5, 1.45): jade-cyan, about as bright as the old blue
+            if (gClip34.w > 0.5f)
+            {
+                waterSigma = float3(0.55f, 0.22f, 0.24f);
+                waterScat = float3(0.040f, 0.33f, 0.35f);
+            }
+#endif
             // ...A QUARTER CLEARER (user 2026-10-26: "make the water 25% more transparent. then let me toggle between the old
             // water and the new water with \"): V6Params::waterClear scales the absorption and the in-scatter alike -- the
             // same colour, seen a third further; 1 is the old water
@@ -1564,14 +1576,19 @@ void main(uint3 tid: SV_DispatchThreadID)
                                       : 0.0f;
                 // PIXELATED (user 2026-10-25: "can you pixelate the caustics in the water"): read once per 10 cm voxel
                 // cell -- its middle -- so every voxel's top wears one flat brightness of the web, blocky as the world is
-                const float2 cauP = (floor(h.p.xz / kVoxelM) + 0.5f) * kVoxelM;
+                // ...AND IN HARD STEPS, AS THE VOXEL FOAM IS (user 2026-11-14: "pixelize the caustics as well"): each cell
+                // one of four flat levels -- dark, dim, lit, bright -- not a smooth ramp between cells, so the web reads
+                // as blocks; the cell grows with range as the foam's (featureSizeM), so far off it never shimmers
+                const float cauCell = featureSizeM(h.t, kVoxelM);
+                const float2 cauP = (floor(h.p.xz / cauCell) + 0.5f) * cauCell;
                 if (sun > 0.0f)
+                {
                     // The webs are about 1.1 m across as authored; held to
                     // kFeaturePx pixels so they do not wash out at range.
-                    h.mat.albedo *=
-                        1.0f + 1.6f * sun *
-                                   waterCaustic(cauP, gParams.waterTime,
-                                                1.11f / featureSizeM(h.t, 1.11f));
+                    const float web = waterCaustic(cauP, gParams.waterTime, 1.11f / featureSizeM(h.t, 1.11f));
+                    const float webQ = floor(saturate(web) * 3.0f + 0.5f) / 3.0f;
+                    h.mat.albedo *= 1.0f + 1.6f * sun * webQ;
+                }
             }
         }
 
@@ -1974,7 +1991,14 @@ void main(uint3 tid: SV_DispatchThreadID)
 #else
                     const bool smoothGlint = false;
 #endif
-                    const float column = pow(max(dot(refl, gParams.sky.sunDir), 0.0f), smoothGlint ? 400.0f : 26.0f);
+                    // ...AND UNDER WAVEWORKS, GLITTER (user 2026-11-14, "do all 3"): a far tighter lobe, far brighter -- the
+                    // sun's image broken into pin-points by the ripples' facets, a path of sparks toward the sun, not a sheen
+#if V2_SMOOTH_WATER
+                    const bool wwGlitter = gClip34.w > 0.5f;
+#else
+                    const bool wwGlitter = false;
+#endif
+                    const float column = pow(max(dot(refl, gParams.sky.sunDir), 0.0f), wwGlitter ? 2200.0f : smoothGlint ? 400.0f : 26.0f);
                     if (column > 1e-4f)
                     {
                         // ONE CELL IS ONE VOXEL UNTIL A VOXEL IS TOO SMALL TO
@@ -1990,7 +2014,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                         const float pick =
                             step(0.5f, frac(sin(cell.x * 12.9898f + cell.y * 78.233f) *
                                             43758.5453f));
-                        const float spark = smoothGlint ? 2.5f : smoothstep(0.30f, 0.85f, tw) * pick;
+                        const float spark = wwGlitter ? 14.0f : smoothGlint ? 2.5f : smoothstep(0.30f, 0.85f, tw) * pick;
                         L += beta * float3(1.35f, 1.25f, 1.0f) * (spark * column * gk * 0.85f);
                     }
                 }

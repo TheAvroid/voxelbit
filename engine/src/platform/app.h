@@ -90,6 +90,7 @@
 #include "render/clusters.h"
 #include "player/physics.h"
 #include "render/tracer.h"
+#include "render/waveworks.h"
 #include "world/world.h"
 #include "world/clipground.h"   // the streamed ground (the streaming test)
 #include "world/treestream.h"   // ...and its trees, by region
@@ -338,7 +339,8 @@ struct Options {
     // PERFORMANCE BY DEFAULT (user 2026-09-23: "put it on performance mode by
     // default"). Settings are not saved between launches, so this is the mode
     // every start opens in; the menu and --dlss still change it.
-    DlssQuality dlssQuality = DlssQuality::UltraPerformance;   // user 2026-10-11: "make ultra performance the default"
+    // ...PERFORMANCE ON EVERY CARD since 2026-11-14 (user: "make 6x frame gen the default and performance on dlss default")
+    DlssQuality dlssQuality = DlssQuality::Performance;   // (was UltraPerformance, 2026-10-11, RTX 50s raised to Performance)
     // ...PER CARD since the same day (user: "ultra performance by default for 4000
     // series cards. for 5000 series card, default it to performance"): raised to
     // Performance at load on an RTX 50 or newer -- see rtxGeneration in app_load.
@@ -394,7 +396,9 @@ struct Options {
     // Reflex low latency on (Streamline::reflexOn_). --fg off|2x|4x overrides.
     // ...3x BY DEFAULT SINCE 2026-10-30 (user: "can you make 3x frame gen the default"): a card that cannot do 3x is
     // clamped to the most it does (2x on a stock RTX 40); an RTX 50 is still raised to 4x at load.
-    FrameGen frameGen = FrameGen::On3x;
+    // ...6x BY DEFAULT SINCE 2026-11-14 (user: "make 6x frame gen the default and performance on dlss default"): clamped to
+    // the most the card does (a stock RTX 40: 2x; an RTX 50: 4x; this PC's 4070 with the MFG Unlock: 6x)
+    FrameGen frameGen = FrameGen::On6x;
     // THE FRAME CAP, in frames SHOWN a second (0 = off) -- user 2026-10-06: "The
     // fps needs to become as stable as possible without sacrificing visual
     // quality" / "I can live with the current top fps count". Reflex's own
@@ -576,6 +580,10 @@ struct Options {
     // THE SMOOTH FFT WATER IS THE DEFAULT (user 2026-10-11: "make the smooth waves the default");
     // --v16-water starts on the v1.6 sheet instead, [\] swaps them live (--smooth-water: the default)
     bool smoothWater = true;
+    // --water waveworks|smooth|v16 (user 2026-11-14: "implement nvidia wave works 2 and replace our current water. let me
+    // toggle the waters"): which water to start on -- 2 NVIDIA WaveWorks 2 (render/waveworks.h), 1 our FFT lake, 0 the
+    // v1.6 sheet; -1 = as smoothWater says. [\] steps them live, /water names one
+    int waterMode = -1;
     // --edit FILE opens a take in the video editor once the first frame is
     // up; --edit-test FILE does that, keeps [N/8,3N/8) and [5N/8,7N/8), exports
     // and exits -- the headless check that the export path writes what the
@@ -1264,6 +1272,12 @@ struct Options {
     bool zombie = false;
     // --tdm (fps.bat, 2026-11-14: "a 4v4 team mode. just team death match"): you + 3 red jacks v 4 greens (player/app_team.cpp)
     bool tdm = false;
+    // --spawn-plane (earth.bat, user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what /plane does"):
+    // /plane on every spawn -- the first, and each respawn after a death (ForestApp::tickCar)
+    bool spawnPlane = false;
+    // --start-kit (earth.bat, user 2026-11-14: "in the players inventory.... spawn an axe and a hunting rifle"): the stone
+    // axe and the hunting rifle in the wheel at the start (kitTool's two), the bare hand in front -- see app_load
+    bool startKit = false;
     // --forest-sound (fps.bat, 2026-11-09: "can you give me the ambient sounds of the run.bat forest. on fps.bat"): a
     // level heard as if stood in the wood -- the birds' bed, the wind in the trees, the woods' calls (app_frame)
     bool levelForestSound = false;

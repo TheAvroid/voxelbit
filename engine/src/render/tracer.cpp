@@ -701,10 +701,16 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gCloudVol"].setTexture(clouds_->volume());
         var["gCloudSamp"] = clouds_->sampler();
     }
-    // THE DECK OVER THE MOUNTAINS (Clouds.slang, gCloudDeck): 300 m over the streamed
-    // block's tallest ground, never under v1.6's 760 m
+    // THE DECK OVER THE MOUNTAINS (Clouds.slang, gCloudDeck): its base 500 m over the MAP's highest ground (user
+    // 2026-11-14: "are the clouds at the correct height in the sky? they seem a little low to the ground" -- it was
+    // 300 m over the tallest ground LOADED so far: low over the peaks, and the whole deck jumped up whenever higher
+    // ground came in as you flew), never under v1.6's 760 m
     {
-        const float lift = ground ? std::max(0.0f, ground->datumY + float(ground->maxH) * ClipGround::kCell0 + 300.0f - 760.0f) : 0.0f;
+        float lift = 0.0f;
+        if (ground && ground->ok) {
+            const float topLocal = const_cast<ClipGround *>(ground)->mapMaxAsl() - ground->demDatumAsl() + ground->datumY;   // (cached after the first ask)
+            lift = std::max(0.0f, topLocal + 500.0f - 760.0f);
+        }
         var["gCloudCB"]["gCloudDeck"] = Falcor::float4(lift, 0.0f, 0.0f, 0.0f);
     }
     // ALWAYS BOUND when the textures exist, for the same reason the cloud
@@ -1531,6 +1537,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
                                               ground ? ground->demTiles().datum : 0.0f);
     var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
+    var["gClipCB"]["gClip34"] = smoothTiles;   // ...whose waves (WaveWorks' tiles) -- see smoothTiles
     // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
     // block of canopy whole this many mips sooner than it would bare ground)
     static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;

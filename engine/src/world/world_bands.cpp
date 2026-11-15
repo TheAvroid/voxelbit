@@ -445,8 +445,21 @@ int World::shatterWreck(Physics &ph, int model, const Vec3 &at, float yaw, const
         const uint8_t e = fm.vol[i];
         if (e != 0 && e < fm.ids.size()) own[i] = fm.ids[e];
     }
-    wreckVel_ = vel;
-    const int n = shatterVolume(ph, own, fm.sx, fm.sy, fm.sz, fm.matBase, at, yaw, at - vel, nowMs, kDebrisStone, kFellChunkVox,
+    // AT MOST ~kWreckPieces PIECES (user 2026-11-14: "when the jet crashed, it crashed the game"): the F-16's 36k voxels
+    // (49k with its hollows filled) at the tree's chunk size were 1,248 bodies born in one knot at 90 m/s -- 89k CCD pairs,
+    // PhysX steps of 3-9 SECONDS, the window hung. Bigger chunks for a bigger vehicle, and a slow fling (below)
+    constexpr int kWreckPieces = 140;
+    long solid = 0;
+    for (uint8_t v : own) solid += v != mat::AIR;
+    const int chunk = std::max(kFellChunkVox, int((solid * 13) / (10 * kWreckPieces)));   // (x1.3: the filled hollows)
+    // ...AND FLUNG SLOWLY: a third of the vehicle's own speed, at most kWreckFlingMs -- a crash's pieces carried at 90 m/s
+    // are fast-moving bodies PhysX sweeps (CCD) against every other one
+    constexpr float kWreckFlingMs = 30.0f;
+    Vec3 v = vel;
+    const float vl = length(v);
+    if (vl > kWreckFlingMs / 0.35f) v = v * ((kWreckFlingMs / 0.35f) / vl);
+    wreckVel_ = v;
+    const int n = shatterVolume(ph, own, fm.sx, fm.sy, fm.sz, fm.matBase, at, yaw, at - vel, nowMs, kDebrisStone, chunk,
                                 /*whole=*/false, /*wreck=*/true);
     wreckVel_ = Vec3{0.0f, 0.0f, 0.0f};
     return n;
@@ -625,6 +638,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
             j.nx = sx; j.ny = sy; j.nz = sz;
             j.room = room;
             j.chunkVox = chunkVox;
+            if (wreck) j.edgeMax = 40;   // (a wreck's plates may be 4 m long -- its wings halved the size back to 1,248 specks)
             ShatterDone done;
             shatterEven(j, &done);   // the one chunk rule -- see shatterEven
             if (!done.noBreak && done.cuts.size() >= 2) {
@@ -794,7 +808,7 @@ int World::shatterVolume(Physics &ph, const std::vector<uint8_t> &vol, int sx, i
         cp.wreck = wreck;
         cp.meatLife = meatLifeOverride;
         if (wreck) {   // (A CRASH, not a death: a share of the vehicle's own speed, and a burst out of its middle)
-            const float burst = 3.0f + 4.0f * unitRand();
+            const float burst = (3.0f + 4.0f * unitRand()) * wreckBurst_;
             cp.vel = Vec3{wreckVel_.x * 0.35f + (wx * 0.7f + jitter(0.6f)) * burst, 4.0f + 5.0f * unitRand() + std::max(0.0f, -wreckVel_.y) * 0.15f,
                           wreckVel_.z * 0.35f + (wz * 0.7f + jitter(0.6f)) * burst};
             cp.spin = Vec3{jitter(12.0f), jitter(12.0f), jitter(12.0f)};
@@ -1135,6 +1149,10 @@ void World::pumpCorpse(Physics &ph, double nowMs) {
         if (n >= kCorpseMinPerFrame &&
             std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= kCorpseBudgetMs)
             break;
+        // ...AND NEVER PAST THE LOOSE RING'S SHARE (2026-11-14, the missile's crater: 94 pieces in a frame or two lapped the
+        // 64-slot ring and wrote over the fire's freshly built structure -- the fireball vanished): each piece is a loose
+        // build, and a frame's loose builds stay under kLooseBuildsPerFrame
+        if (n >= 8) break;   // (8: with the dig's falling ground and the fire's own, 16 still lapped it)
         CorpsePiece cp = std::move(corpseQ_.front());
         corpseQ_.pop_front();
         spawnCorpsePiece(ph, cp, nowMs);

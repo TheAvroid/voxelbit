@@ -736,6 +736,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     // EVERY MODEL GROWN ON A WORKER FROM HERE (the 3D loading screen pass, user 2026-10-14): the
                     // pines, aspens, shrubs, boulders, flowers, mushrooms, the hive and the web grow while the
                     // ground's levels build below -- loadModels puts them in the world further down, unchanged
+                    {   // (no peak in the snow: no peak-snow copies of the trees -- TreeStream::noPeakSnow)
+                        const float top = clip_.ok ? clip_.mapMaxAsl() : 1e9f;
+                        trees_.noPeakSnow = top < place().snowLineAsl - 150.0f;
+                        std::printf("  trees    the map's highest ground %.0f m, the snow line %.0f m -- %s\n", double(top),
+                                    double(place().snowLineAsl), trees_.noPeakSnow ? "no peak-snow tree copies" : "peak-snow copies grown");
+                    }
                     treeGen_ = std::async(std::launch::async, [this] { return trees_.generateModels(); });
                     clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
                         trees_.canopyIn(x0, z0, x1, z1, out);
@@ -821,8 +827,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kSmokeCand[4][0], v2::kSmokeCand[4][1], v2::kSmokeCand[4][2], 255},
                     {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
                     {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
+                    {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
                 };
-                world_.reserveBehaviourMaterials(behEarly, 5);
+                world_.reserveBehaviourMaterials(behEarly, 6);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -1040,12 +1047,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // leaving frame generation off.
     // ...THE DEFAULT IS 3x NOW (user 2026-10-30, see Options::frameGen), and DLSS-G's own witness only counts on a card
     // whose name does not say: this PC's RTX 4070 reports 6x through the MFG Unlock addon, and stays on 3x.
-    const bool fgDefault = !opt_.frameGenGiven && opt_.frameGen == FrameGen::On3x;
-    if (fgDefault && sl_.hasFrameGeneration() &&
-        (rtxGen >= 50 || (rtxGen == 0 && sl_.maxGeneratedFrames() >= 3))) {
-        opt_.frameGen = FrameGen::On4x;
-        std::printf("  sl       multi-frame generation available: 4x by default\n");
-    }
+    // ...AND 6x SINCE 2026-11-14 (user: "make 6x frame gen the default"): nothing raised any more -- the 4x raise for an
+    // RTX 50 would now LOWER it; DLSS-G clamps 6x to what the card does, and a refused default still steps back to 2x
+    const bool fgDefault = !opt_.frameGenGiven && opt_.frameGen == FrameGen::On6x;
     if (opt_.frameGen != FrameGen::Off) {
         if (sl_.hasFrameGeneration()) {
             const uint2 out{uint32_t(opt_.r.width), uint32_t(opt_.r.height)};
@@ -1420,8 +1424,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kSmokeCand[4][0], v2::kSmokeCand[4][1], v2::kSmokeCand[4][2], 255},
                 {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
                 {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
+                {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
             };
-            world_.reserveBehaviourMaterials(beh, 5);
+            world_.reserveBehaviourMaterials(beh, 6);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
@@ -1949,6 +1954,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     for (int b = 0; b < 12; ++b) waterTerm_[b] = (opt_.waterFlags >> b) & 1u;
     tracer_.waterFlags = opt_.waterFlags;
     smoothWater_ = opt_.smoothWater;   // --smooth-water ([\] swaps it live)
+    // THE WATERS: --water's pick, else the smooth FFT's flag (WaveWorks started here only when asked for -- setWaterMode)
+    setWaterMode(opt_.waterMode >= 0 ? opt_.waterMode : (opt_.smoothWater ? 1 : 0));
     // -- AND THE WAVE HEIGHT, WHICH ONLY THE OFFLINE PATH WAS SETTING ----
     //
     // (user 2026-09-18: "you turned off the waves. turn them back on.")
@@ -2965,6 +2972,14 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             else if (opt_.tool > 0 && opt_.tool < held_.count()) held_.give(opt_.tool);
         }
         held_.select(opt_.tool);
+        // -- ...AND ON earth.bat THE AXE AND THE HUNTING RIFLE (user 2026-11-14: "in the players inventory.... spawn an
+        //    axe and a hunting rifle. only accessible when the user exits a vehcile"): --start-kit puts the wood's kit
+        //    (kitTool's two -- what a respawn hands back anyway) in the wheel, the bare hand still in front. You spawn in
+        //    the plane (--spawn-plane), where nothing comes to hand and X / E open nothing (openShowcase) -- out of it,
+        //    they are there
+        if (opt_.startKit && !toolNamed)
+            for (int i = 0; i < held_.count(); ++i)
+                if (kitTool(i)) held_.give(i);
         // -- ...AND ON run.bat AND developer.bat, THE FISHING ROD (user 2026-10-24: "on run.bat the player should spawn
         //    with a rod and nothing else" + "make sure all of this works on developer.bat as well"): the rod in the
         //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool

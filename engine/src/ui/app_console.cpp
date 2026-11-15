@@ -834,6 +834,24 @@ std::string ForestApp::runCommand(std::string line) {
     // clear every one gone -- player/app_zombie.cpp. Not the players' build (as /bot).
     if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);
     if (verb == "tdm" && !opt_.playerBuild) return teamCommand(arg);
+    // /boom (a developer's, 2026-11-14): a missile's blast on the ground 40 m ahead -- NVIDIA Flow's fireball, seen from here
+    if (verb == "boom" && !opt_.playerBuild) {
+        const Vec3 f = forward();
+        Vec3 at = pos_ + Vec3(f.x, 0.0f, f.z) * 40.0f;
+        const float gy = carGroundY(at.x, at.z, at.y + 50.0f, true);
+        if (std::isfinite(gy)) at.y = gy + 0.3f;
+        missileBurst(at);
+        return "boom";
+    }
+    // /water [waveworks|smooth|v16] -- the waters by name ([\] steps them); bare: which one is on
+    if (verb == "water" && !opt_.playerBuild && (arg.empty() || arg == "waveworks" || arg == "ww" || arg == "nvidia" ||
+                                                  arg == "smooth" || arg == "fft" || arg == "v16" || arg == "old")) {
+        if (!arg.empty()) {
+            const int want = (arg == "waveworks" || arg == "ww" || arg == "nvidia") ? 2 : (arg == "smooth" || arg == "fft") ? 1 : 0;
+            if (!setWaterMode(want)) return "water: waveworks would not start -- " + ww_.status();
+        }
+        return std::string("water: ") + (waterMode_ == 2 ? "nvidia waveworks 2 (" + ww_.status() + ")" : waterMode_ == 1 ? "smooth fft" : "v1.6");
+    }
     if (verb == "bot" && !opt_.playerBuild) {
         botSay(botCommand(arg, rawArg));
         return std::string();
@@ -872,7 +890,7 @@ std::string ForestApp::runCommand(std::string line) {
     // /plane"): a vehicle in front of you and you in it -- /car the red sports car (or /car bus), /plane the Cessna 172
     // (or /plane a320 / airliner / jet). "/car out" gets out; while you are in one, "/car w" etc. hold its keys (a test's)
     if ((verb == "car" || verb == "plane") && !world_.levelOn()) {
-        const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
+        const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqebfm-") == std::string::npos);
         if (arg == "out") {
             carScript_.clear();
             carExit();
@@ -885,8 +903,11 @@ std::string ForestApp::runCommand(std::string line) {
         }
         std::string name = arg;
         if (verb == "plane") {
-            if (name.empty() || name == "cessna" || name == "cessna172" || name == "small") name = "cessna172";
-            else if (name == "airliner" || name == "jet" || name == "a320" || name == "airbus") name = "a320";
+            // THE F-16 IS THE PLANE (user 2026-11-14: "find me a high quality f16 jet and voxelize it and replace the current
+            // plane (keep it in code)"): /plane is the jet; the Cessna and the airliner by name, as they were
+            if (name.empty() || name == "f16" || name == "f-16" || name == "jet" || name == "fighter") name = "f16";
+            else if (name == "cessna" || name == "cessna172" || name == "small") name = "cessna172";
+            else if (name == "airliner" || name == "a320" || name == "airbus") name = "a320";
         } else if (name.empty() || name == "red") {
             // THE CAR (user 2026-11-13: "replace the current car in the game with the car.vox on the desktop"): the user's
             // own model -- source/vehicles/car/car.vox, tools/vox_vehicle.py -> game/assets/vehicles/car.vehicle

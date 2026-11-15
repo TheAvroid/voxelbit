@@ -70,6 +70,19 @@ VEHICLES = {
         accents='cessna',   # (user 11-12: "add some white accents to the plane" + two photos of red-and-white high wings)
         # a Cessna 172: rotate ~55 kn (28 m/s), cruise ~120 kn (62 m/s), stall ~48 kn (25 m/s)
         fly=dict(vr=28.0, cruise=62.0, top=72.0, stall=24.0, thrust=4.0, turn=0.9, climb=0.35), cam=(14.0, 3.0), reach=7.0),
+    # THE F-16 (user 2026-11-14: "find me a high quality f16 jet and voxelize it and replace the current plane (keep it in
+    # code)"): Sketchfab's best-liked downloadable F-16 (CC-BY), a Block 60 two-seater in its own grey, its stores on.
+    # An F-16: 15.06 m long; arcade numbers -- rotate ~150 kn (75 m/s), a fast cruise ~650 km/h (180 m/s), top ~900
+    # km/h (250 m/s), stall ~120 kn (60 m/s), an afterburner's thrust, a fighter's turn and climb
+    'f16': dict(
+        src='source/vehicles/f16/f16.glb', kind='plane', length_m=15.06, nose='-z',
+        credit='"General Dynamics F-16D Block 60" by Muhamad Mirza Arrafi (MirzaArrafiERV_45)\n'
+               '    https://sketchfab.com/3d-models/general-dynamics-f-16d-block-60-ea8edb08d79e4eafa9c794c581f88cf3',
+        # (the canopy: the engine has no see-through voxel -- the cockpit shows, as the Cessna's; and wheel.0's 7 stray
+        #  triangles, which reach a metre under the real wheels -- the ground is the lowest triangle: the jet stood 2 m up)
+        drop={'glass', 'wheel.0'},
+        grey_below=48,   # (its greys made pure grey -- "the jet looks like theres green on it", 11-14)
+        fly=dict(vr=75.0, cruise=180.0, top=250.0, stall=60.0, thrust=12.0, turn=1.4, climb=0.9), cam=(24.0, 5.0), reach=12.0),
     'a320': dict(
         src='source/vehicles/a320/a320.glb', kind='plane', length_m=37.57, nose=None,
         credit='"A320-200 with cockpit (ver VIII)" by TonyWony\n'
@@ -530,6 +543,21 @@ def build(name, info=False):
     remap = np.zeros(MAX_COLOURS, np.int64)
     remap[used] = np.arange(1, len(used) + 1)
     pal = pal[used]
+    # GREY MEANS GREY (cfg grey_below -- the F-16, user 2026-11-14: "the jet looks like theres green on it"): an entry
+    # whose channels lie within grey_below of each other is a grey with a texture's faint olive or blue cast in it -- the
+    # engine reads anything past 12 apart as a COLOUR and matches it by hue onto the world's table, whose nearest olive is
+    # the grass. Such an entry becomes the pure grey of its own brightness; the real colours (the stores' orange, yellow,
+    # blue, the markings' red) stay
+    gb = cfg.get('grey_below', 0)
+    if gb:
+        greyed = 0
+        for k in range(len(pal)):
+            r, g, b = (int(v) for v in pal[k])
+            if max(r, g, b) - min(r, g, b) < gb:
+                y = int(round(0.2126 * r + 0.7152 * g + 0.0722 * b))
+                pal[k] = (y, y, y)
+                greyed += 1
+        print('  grey_below %d: %d of %d colours made pure grey' % (gb, greyed, len(pal)))
     ci_all = remap[ids]
     cut = np.cumsum([len(brgb)] + [len(r[1]) for r in res.values()])
     bci = ci_all[:cut[0]]

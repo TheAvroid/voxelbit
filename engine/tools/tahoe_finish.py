@@ -463,10 +463,17 @@ def rocks_place(naturalize, out):
         # (a rock_cell place -- Sequoia, user 2026-10-29: "implement all 3 bullet points for the rocks": the boulders' own
         #  lidar shapes for the engine's stones (.vbbshapes), and the low wide slabs up to 14 m stood as bodies too)
         extra = ['--shapes', '360', '--slab-len', '14', '--slab-area', '100', '--slab-h', '1.5'] if P.get('rock_cell') else []
+        # (max_tall: a "boulder" taller than this times its length is a post the rock rule let through -- dropped, cells and
+        #  all -- the Smokies, 2026-11-14: 82% of its 40.9 M, and 5 fps at 50 km)
+        if P.get('max_tall'):
+            extra += ['--max-tall', str(P['max_tall'])]
         run([os.path.join(TOOLS, 'rock2boulders.exe'), out, BAKE + '_split'] + extra, 'finish_rock2boulders%d.log' % KM)
         os.replace(BAKE + '_split.vbboulders', BAKE + '.vbboulders')
         if os.path.exists(BAKE + '_split.vbbshapes'):
-            os.replace(BAKE + '_split.vbbshapes', BAKE + '.vbbshapes')
+            # (grown_stones: the place wears Tahoe's GROWN stone library, not its own lidar stones -- kept aside as
+            #  .vbbshapes.lidar, which the engine does not read. Diablo, user 2026-11-14: "can you replace diablos rocks with
+            #  lake tahoes rocks")
+            os.replace(BAKE + '_split.vbbshapes', BAKE + ('.vbbshapes.lidar' if P.get('grown_stones') else '.vbbshapes'))
         run([os.path.join(TOOLS, 'vbpack.exe'), BAKE + '_split.vboutcrops', BAKE + '.vboutcrops'], 'finish_vbpack%d.log' % KM)
         os.remove(BAKE + '_split.vboutcrops')   # (unpacked: nothing reads it -- vbpack's .vboutcrops is the game's)
     log('rocks: boulders and outcrops written')

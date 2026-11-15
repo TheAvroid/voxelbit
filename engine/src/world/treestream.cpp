@@ -1925,7 +1925,7 @@ TreeStream::ModelGen TreeStream::generateModels() const {
                 continue;
             }
             g.snowy.push_back(snowDress(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i), 3));
-            g.peak.push_back(pgSnowDressed(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));   // (the peaks' own)
+            g.peak.push_back(noPeakSnow ? VoxModel{} : pgSnowDressed(g.pines[size_t(i)], 0x5A0B0000u + uint32_t(i)));   // (the peaks' own)
         }
     if ((desertTrees_ > 0 || desertShrubs_ > 0) && !std::getenv("V2_NO_DESERT")) {   // v1.5's Sonoran plants, where the map has a desert
         g.desertTrees = desertgen::generateDesertTrees(0xDE5E7u);
@@ -2209,7 +2209,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         const int i = int(r.i);
         if (pines[size_t(i)].sx <= 0) continue;   // (not grown for this map -- generatePines)
         Kind k;
-        k.model = world.addFlyerModel(pines[size_t(i)], "pine " + std::to_string(i), &k.sx, &k.sy, &k.sz,
+        k.model = world.addFlyerModel(pines[size_t(i)], "pine " + std::to_string(i) + " " + pinegen::pgKindName(pinegen::kPgSlots[size_t(i)].kind), &k.sx, &k.sy, &k.sz,
                                       /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
         if (k.model < 0) continue;
         k.hM = float(k.sy) * VOXEL_M;
@@ -2237,7 +2237,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                       size_t(i + 1) * kSnowStages <= snowy.size() ? &snowy[size_t(i) * kSnowStages] : nullptr);
         {   // ...and the peaks' always-white copy
             int psx = 0, psy = 0, psz = 0;
-            const int pm = size_t(i) < gen.peak.size()
+            const int pm = size_t(i) < gen.peak.size() && gen.peak[size_t(i)].sx > 0
                                ? world.addFlyerModel(gen.peak[size_t(i)], "pine peak snow " + std::to_string(i), &psx, &psy, &psz,
                                                      /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false)
                                : -1;
@@ -2837,13 +2837,19 @@ void TreeStream::removeNoPlace(int64_t i0, int64_t j0) {
 }
 
 bool TreeStream::noPlaceAt(double wx, double wz, float rM) const {
-    // the middle, and two rings (half way and the edge) of eight
-    for (int q = 0; q < 17; ++q) {
-        const float rr = q == 0 ? 0.0f : q <= 8 ? 0.5f * rM : rM;
-        const float ang = float(q % 8) * 0.78539816f;
-        const int64_t ci = int64_t(std::floor((wx + double(rr * std::cos(ang))) / ClipGround::kCell0));
-        const int64_t cj = int64_t(std::floor((wz + double(rr * std::sin(ang))) / ClipGround::kCell0));
-        for (const NoPlace &np : noPlace_) {
+    // (ONLY THE MASKS ROUND IT -- every bridge has one since 2026-11-14, 29 on dia50: a box test first, so a fill's record
+    //  is not sampled 17 times against every mask on the map)
+    const double r = double(rM) + 0.2;
+    const int64_t bi0 = int64_t(std::floor((wx - r) / ClipGround::kCell0)), bi1 = int64_t(std::floor((wx + r) / ClipGround::kCell0));
+    const int64_t bj0 = int64_t(std::floor((wz - r) / ClipGround::kCell0)), bj1 = int64_t(std::floor((wz + r) / ClipGround::kCell0));
+    for (const NoPlace &np : noPlace_) {
+        if (bi1 < np.i0 || bj1 < np.j0 || bi0 >= np.i0 + np.w || bj0 >= np.j0 + np.d) continue;
+        // the middle, and two rings (half way and the edge) of eight
+        for (int q = 0; q < 17; ++q) {
+            const float rr = q == 0 ? 0.0f : q <= 8 ? 0.5f * rM : rM;
+            const float ang = float(q % 8) * 0.78539816f;
+            const int64_t ci = int64_t(std::floor((wx + double(rr * std::cos(ang))) / ClipGround::kCell0));
+            const int64_t cj = int64_t(std::floor((wz + double(rr * std::sin(ang))) / ClipGround::kCell0));
             const int64_t x = ci - np.i0, z = cj - np.j0;
             if (x >= 0 && z >= 0 && x < np.w && z < np.d && np.m[size_t(x) + size_t(z) * size_t(np.w)]) return true;
         }

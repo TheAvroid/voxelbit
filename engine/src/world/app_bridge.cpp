@@ -16,7 +16,9 @@
 // V2_NO_BRIDGES=1: none.
 // ---------------------------------------------------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <algorithm>
 #include <filesystem>
+#include <tuple>
 
 namespace v2 {
 
@@ -108,7 +110,8 @@ void ForestApp::loadBridges() {
         }
         br.vox.init(br.nx, br.ny, br.nz);
         br.col.assign(size_t(br.nx) * size_t(br.nz), 0);
-        std::vector<int16_t> colLo(size_t(br.nx) * size_t(br.nz), int16_t(32767));   // (each column's lowest voxel)
+        br.colLo.assign(size_t(br.nx) * size_t(br.nz), int16_t(32767));   // (each column's lowest voxel)
+        std::vector<int16_t> &colLo = br.colLo;
         // the centreline's lengths along (for the dashes' phase)
         std::vector<float> along(br.pts.size(), 0.0f);
         for (size_t k = 1; k < br.pts.size(); ++k)
@@ -218,53 +221,159 @@ void ForestApp::loadBridges() {
                         lo = std::min(lo, int(colLo[size_t(x) + size_t(z) * size_t(br.nx)]));
                     }
                 if (hi < 0) continue;
-                VoxModel m;
-                m.pal = tm.pal;
-                m.sx = sx, m.sy = sz, m.sz = hi - lo + 1;   // (model y is world z; model z the height)
-                m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
-                size_t got = 0;
-                for (int z = 0; z < sz; ++z)
-                    for (int x = 0; x < sx; ++x) {
-                        const int c = br.col[size_t(tx + x) + size_t(tz + z) * size_t(br.nx)];
-                        for (int y = std::max(lo, int(colLo[size_t(tx + x) + size_t(tz + z) * size_t(br.nx)])); y < c; ++y)
-                            if (const uint8_t v = br.vox.get(tx + x, y, tz + z)) {
-                                m.m[size_t(x) + size_t(z) * size_t(m.sx) + size_t(y - lo) * size_t(m.sx) * size_t(m.sy)] = v;
-                                ++got;
-                            }
-                    }
-                if (!got) continue;
+                // (BUILT LATER, NEAR -- tickBridges / buildBridgeTile; here only its box)
                 Bridge::Tile t;
-                t.x0 = tx, t.z0 = tz, t.y0 = lo;
-                t.model = world_.addFlyerModel(m, "bridge", &t.sx, &t.sy, &t.sz, /*keepVoxels=*/false, /*matchTol=*/0);
-                if (t.model < 0) continue;
+                t.x0 = tx, t.z0 = tz, t.y0 = lo, t.w = sx, t.d = sz, t.h = hi - lo + 1;
                 br.tiles.push_back(t);
-                voxels += got;
                 ++tiles;
             }
     }
-    size_t used = 0;
-    for (const Bridge &br : bridges_) used += br.tiles.size();
-    if (used > size_t(kBridgeSlots))
-        std::printf("  bridges  %zu tiles for %d slots -- the last are not drawn\n", used, kBridgeSlots);
-    std::printf("  bridges  %s: %zu bridges, %zu tiles, %.1f M voxels, %.0f ms\n", path.c_str(), bridges_.size(), tiles,
-                double(voxels) / 1e6,
+    {   // (the hidden slots' model: one concrete voxel)
+        VoxModel hm;
+        hm.pal = tm.pal;
+        hm.sx = hm.sy = hm.sz = 1;
+        hm.m.assign(1, uint8_t(kConcrete));
+        int a = 0, b = 0, c = 0;
+        bridgeHoldModel_ = world_.addFlyerModel(hm, "bridge hold", &a, &b, &c, /*keepVoxels=*/false, /*matchTol=*/0);
+    }
+    bridgeSlotUsed_.assign(size_t(kBridgeSlots), 0);
+    bridgeWant_.clear();
+    // NO TREE THROUGH A DECK (user 2026-11-14: "I see trees coming out of bridges. fix this"): the lidar's and the canopy
+    // map's trees stand in the valley a bridge spans and grew up through it. Each bridge's footprint -- its deck's columns
+    // (`col`), grown kBridgeClearM every way so a crown beside it cannot reach over it either -- is a no-place mask for the
+    // streamed trees and plants (TreeStream::addNoPlace, the caves' and the tunnels' own)
+    {
+        constexpr float kBridgeClearM = 4.0f;
+        const int g = int(std::lround(kBridgeClearM / ClipGround::kCell0));
+        long cleared = 0;
+        for (const Bridge &br : bridges_) {
+            if (br.nx <= 0 || br.nz <= 0 || br.col.size() != size_t(br.nx) * size_t(br.nz)) continue;
+            const int w = br.nx + 2 * g, d = br.nz + 2 * g;
+            // (the grow: a running max along x, then along z -- separable, as a square's dilation is)
+            std::vector<uint8_t> rowGrown(size_t(w) * size_t(br.nz), 0), m(size_t(w) * size_t(d), 0);
+            for (int z = 0; z < br.nz; ++z) {
+                int last = -1000000;
+                for (int x = 0; x < w; ++x) {   // forward: the nearest deck column at or behind
+                    const int sx = x - g;
+                    if (sx >= 0 && sx < br.nx && br.col[size_t(sx) + size_t(z) * size_t(br.nx)] != 0) last = x;
+                    if (x - last <= g) rowGrown[size_t(x) + size_t(z) * size_t(w)] = 1;
+                }
+                last = 1000000;
+                for (int x = w - 1; x >= 0; --x) {   // backward: ahead
+                    const int sx = x - g;
+                    if (sx >= 0 && sx < br.nx && br.col[size_t(sx) + size_t(z) * size_t(br.nx)] != 0) last = x;
+                    if (last - x <= g) rowGrown[size_t(x) + size_t(z) * size_t(w)] = 1;
+                }
+            }
+            for (int x = 0; x < w; ++x) {
+                int last = -1000000;
+                for (int z = 0; z < d; ++z) {
+                    const int sz = z - g;
+                    if (sz >= 0 && sz < br.nz && rowGrown[size_t(x) + size_t(sz) * size_t(w)]) last = z;
+                    if (z - last <= g) m[size_t(x) + size_t(z) * size_t(w)] = 1;
+                }
+                last = 1000000;
+                for (int z = d - 1; z >= 0; --z) {
+                    const int sz = z - g;
+                    if (sz >= 0 && sz < br.nz && rowGrown[size_t(x) + size_t(sz) * size_t(w)]) last = z;
+                    if (last - z <= g) m[size_t(x) + size_t(z) * size_t(w)] = 1;
+                }
+            }
+            for (uint8_t v : m) cleared += v;
+            trees_.addNoPlace(br.i0 - g, br.j0 - g, w, d, std::move(m));
+        }
+        if (!bridges_.empty())
+            std::printf("  bridges  no trees through them: %.1f k m2 kept clear (%.0f m round each deck)\n", double(cleared) * 0.01 * 1e-3,
+                        double(kBridgeClearM));
+    }
+    (void)voxels;
+    std::printf("  bridges  %s: %zu bridges, %zu tiles (built near you, %d at most -- tickBridges), %.0f ms\n", path.c_str(),
+                bridges_.size(), tiles, kBridgeSlots,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
+// ONE TILE'S MODEL, cut from its bridge's voxels (the load used to make every one of them -- see bridgeWant_)
+bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
+    VoxModel m;
+    for (int e = 1; e < kBridgePalN; ++e)
+        m.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
+    m.sx = t.w, m.sy = t.d, m.sz = t.h;   // (model y is world z; model z the height)
+    m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
+    size_t got = 0;
+    for (int z = 0; z < t.d; ++z)
+        for (int x = 0; x < t.w; ++x) {
+            const size_t c0 = size_t(t.x0 + x) + size_t(t.z0 + z) * size_t(br.nx);
+            const int c = br.col[c0];
+            for (int y = std::max(t.y0, int(br.colLo[c0])); y < c && y < t.y0 + t.h; ++y)
+                if (const uint8_t v = br.vox.get(t.x0 + x, y, t.z0 + z)) {
+                    m.m[size_t(x) + size_t(z) * size_t(m.sx) + size_t(y - t.y0) * size_t(m.sx) * size_t(m.sy)] = v;
+                    ++got;
+                }
+        }
+    if (!got) return false;
+    t.model = world_.addFlyerModel(m, "bridge", &t.sx, &t.sy, &t.sz, /*keepVoxels=*/false, /*matchTol=*/0);
+    return t.model >= 0;
 }
 
 void ForestApp::tickBridges() {
     if (bridges_.empty() || !clip_.ok) return;
     const bool show = !world_.levelOn();
+    constexpr float kBridgeDrawM = 3000.0f, kBridgeKeepM = 3600.0f;
+    auto midOf = [&](const Bridge &br, const Bridge::Tile &t) {
+        const Vec3 corner(float(double(br.i0 + t.x0) * VOXEL_M - clip_.originX), clip_.datumY + float(double(br.y0 + t.y0) * VOXEL_M),
+                          float(double(br.j0 + t.z0) * VOXEL_M - clip_.originZ));
+        return corner + Vec3(0.5f * float(t.w) * VOXEL_M, 0.5f * float(t.h) * VOXEL_M, 0.5f * float(t.d) * VOXEL_M);
+    };
+    // WHICH: the nearest kBridgeSlots within kBridgeDrawM -- picked again every 20 frames (a jet's 250 m/s is 80 m of it);
+    // one built and now past kBridgeKeepM gives its model back
+    if (bridgeTickN_++ % 20 == 0) {
+        std::vector<std::tuple<float, int, int>> cands;
+        for (int bi = 0; bi < int(bridges_.size()); ++bi) {
+            Bridge &br = bridges_[size_t(bi)];
+            for (int ti = 0; ti < int(br.tiles.size()); ++ti) {
+                Bridge::Tile &t = br.tiles[size_t(ti)];
+                const Vec3 q = midOf(br, t) - pos_;
+                const float d2 = q.x * q.x + q.z * q.z;
+                if (d2 <= kBridgeDrawM * kBridgeDrawM) cands.emplace_back(d2, bi, ti);
+                else if (t.model >= 0 && d2 > kBridgeKeepM * kBridgeKeepM) {
+                    world_.releaseFlyerModel(t.model);   // (no slot wears it: it left the near list before it got this far)
+                    t.model = -1;
+                }
+            }
+        }
+        const size_t keep = std::min(cands.size(), size_t(kBridgeSlots));
+        std::partial_sort(cands.begin(), cands.begin() + ptrdiff_t(keep), cands.end());
+        bridgeWant_.clear();
+        for (size_t k = 0; k < keep; ++k) bridgeWant_.emplace_back(std::get<1>(cands[k]), std::get<2>(cands[k]));
+    }
+    // BUILT: nearest first -- all of them under the loading screen; else ~3 ms of them a frame
+    {
+        const auto t0 = std::chrono::steady_clock::now();
+        for (const auto &w : bridgeWant_) {
+            Bridge &br = bridges_[size_t(w.first)];
+            Bridge::Tile &t = br.tiles[size_t(w.second)];
+            if (t.model >= 0) continue;
+            buildBridgeTile(br, t);
+            if (bootShown_ && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > 3.0) break;
+        }
+    }
+    // DRAWN: the built ones of the near list in the slots; the rest of the slots dark, on the hold model
     int slot = 0;
-    for (const Bridge &br : bridges_)
-        for (const Bridge::Tile &t : br.tiles) {
-            if (slot >= kBridgeSlots) break;
-            const Vec3 corner(float(double(br.i0 + t.x0) * VOXEL_M - clip_.originX),
-                              clip_.datumY + float(double(br.y0 + t.y0) * VOXEL_M),
-                              float(double(br.j0 + t.z0) * VOXEL_M - clip_.originZ));
-            const Vec3 mid = corner + Vec3(0.5f * float(t.sx) * VOXEL_M, 0.5f * float(t.sy) * VOXEL_M, 0.5f * float(t.sz) * VOXEL_M);
-            world_.publishProp(kBridgeSlot0 + slot, show, t.model, t.sx, t.sy, t.sz, mid, Vec3(1, 0, 0), Vec3(0, 1, 0),
-                               Vec3(0, 0, 1), /*flush=*/false);
-            ++slot;
+    for (const auto &w : bridgeWant_) {
+        if (slot >= kBridgeSlots) break;
+        const Bridge &br = bridges_[size_t(w.first)];
+        const Bridge::Tile &t = br.tiles[size_t(w.second)];
+        if (t.model < 0) continue;
+        world_.publishProp(kBridgeSlot0 + slot, show, t.model, t.sx, t.sy, t.sz, midOf(br, t), Vec3(1, 0, 0), Vec3(0, 1, 0),
+                           Vec3(0, 0, 1), /*flush=*/false);
+        bridgeSlotUsed_[size_t(slot)] = 1;
+        ++slot;
+    }
+    for (; slot < kBridgeSlots && bridgeHoldModel_ >= 0; ++slot)
+        if (bridgeSlotUsed_[size_t(slot)]) {
+            world_.publishProp(kBridgeSlot0 + slot, false, bridgeHoldModel_, 1, 1, 1, Vec3(0.0f, -1000.0f, 0.0f), Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
+            bridgeSlotUsed_[size_t(slot)] = 0;
         }
     world_.flushFlyerInstances();   // (the vines flush before this is called: its own slots go up here)
     bridgesShown_ = show;

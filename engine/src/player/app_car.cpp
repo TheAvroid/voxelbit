@@ -10,7 +10,9 @@
 // the Desktop lambo.vox by tools/car_parts.py.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "world/world_wind.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -18,6 +20,8 @@
 #include <utility>
 
 namespace v2 {
+// (player/app_actions.cpp's: the streamed ground's voxels in a ball, read before a dig takes them)
+uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at, uint32_t *matBase);
 
 namespace {
 // A VEHICLE'S FRAME (the model's x right, y up, z = into, the nose at -z): heading `yaw` (forward = (sin, 0, cos)),
@@ -97,12 +101,246 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
     for (int e = 1; e <= 255; ++e) {
         if (!used[e]) continue;
         const auto &c = mo.pal[size_t(e) - 1];
-        if (const uint8_t id = world_.palette.nearestModelColor(c, 64, /*avoidFoliage=*/true))
-            world_.forceModelColour(c[0], c[1], c[2], id);
+        // EVERY COLOUR FORCED, AND A GREY ONTO A GREY (user 2026-11-14: "there are pallet issues on the jet"): the F-16 is
+        // 48 close greys. At 64 with no grey rule they took pink and lilac near-whites (nearestModelColor's hue test runs
+        // only for a coloured source); and a colour left unforced is NOT safe -- the model's own table drew a lilac jet
+        // with a magenta patch (the "stranger" above). So: the nearest of its kind within 24; else the nearest GREY of any
+        // brightness for a grey (never a tint); else the nearest of its hue at any distance
+        const uint8_t id = [&]() -> uint8_t {
+            if (const uint8_t a = world_.palette.nearestModelColor(c, 24, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return a;
+            if (const uint8_t b = world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return b;   // (450: past any RGB distance)
+            return world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/false, /*greyOnGrey=*/false);
+        }();
+        if (id) world_.forceModelColour(c[0], c[1], c[2], id);
     }
+    // (the F-16's four missiles off it, onto their own rails -- in the body's forced colours, still in force here)
+    if (file.find("f16_body") != std::string::npos && jetRackCount_ == 0) splitJetRacks(mo);
     const int model = world_.addFlyerModel(mo, what, sx, sy, sz, keep, 0);
     world_.forcedColour_.resize(forcedWas);
     return model;
+}
+
+// THE F-16'S FOUR MISSILES, CUT OUT (see JetRack): f16_body.vox (105 across, 151 along, 54 up; the wing plate at z 19-20)
+// hangs them at x 8-12 / 91-96 under the wing (z 12-16 -- the pylon above stays on the wing) and on the tips, x 0-4 /
+// 99-104 (all of them). Fired in this order: left pylon, right pylon, left tip, right tip -- side to side
+void ForestApp::splitJetRacks(VoxModel &mo) {
+    struct Cut { int x0, x1, z0, z1; bool blue; };
+    const Cut cuts[kJetRacks] = {{6, 13, 0, 16, true}, {90, 97, 0, 16, false}, {0, 4, 0, 99, true}, {99, 104, 0, 99, false}};
+    auto at = [&](int x, int y, int z) -> uint8_t & { return mo.m[size_t(x) + size_t(y) * mo.sx + size_t(z) * mo.sx * mo.sy]; };
+    for (const Cut &q : cuts) {
+        int bx0 = 1 << 30, bx1 = -1, by0 = 1 << 30, by1 = -1, bz0 = 1 << 30, bz1 = -1;
+        for (int z = q.z0; z <= std::min(q.z1, mo.sz - 1); ++z)
+            for (int y = 0; y < mo.sy; ++y)
+                for (int x = q.x0; x <= std::min(q.x1, mo.sx - 1); ++x)
+                    if (at(x, y, z)) {
+                        bx0 = std::min(bx0, x), bx1 = std::max(bx1, x), by0 = std::min(by0, y), by1 = std::max(by1, y);
+                        bz0 = std::min(bz0, z), bz1 = std::max(bz1, z);
+                    }
+        if (bx1 < 0) continue;
+        VoxModel part;
+        part.sx = bx1 - bx0 + 1, part.sy = by1 - by0 + 1, part.sz = bz1 - bz0 + 1;
+        part.pal = mo.pal;
+        part.m.assign(size_t(part.sx) * part.sy * part.sz, 0);
+        long n = 0;
+        for (int z = bz0; z <= bz1; ++z)
+            for (int y = by0; y <= by1; ++y)
+                for (int x = bx0; x <= bx1; ++x) {
+                    uint8_t &v = at(x, y, z);
+                    if (!v) continue;
+                    part.m[size_t(x - bx0) + size_t(y - by0) * part.sx + size_t(z - bz0) * part.sx * part.sy] = v;
+                    v = 0, ++n;
+                }
+        JetRack &r = jetRacks_[jetRackCount_];
+        r.model = world_.addFlyerModel(part, q.blue ? "jet missile (blue)" : "jet missile (red)", &r.dims[0], &r.dims[1], &r.dims[2], false, 0);
+        if (r.model < 0) continue;
+        // (its middle from the body's: model x -> right, model y (along) -> into, model z (up) -> up -- toWorldWhole's turn)
+        r.right = ((bx0 + bx1 + 1) * 0.5f - mo.sx * 0.5f) * VOXEL_M;
+        r.into = ((by0 + by1 + 1) * 0.5f - mo.sy * 0.5f) * VOXEL_M;
+        r.up = ((bz0 + bz1 + 1) * 0.5f - mo.sz * 0.5f) * VOXEL_M;
+        r.blue = q.blue;
+        ++jetRackCount_;
+        std::printf("v2: jet -- missile %d (%s) on its rail: %ld voxels, %d x %d x %d, at %.1f across %.1f up %.1f along\n",
+                    jetRackCount_, q.blue ? "blue" : "red", n, r.dims[0], r.dims[1], r.dims[2], double(r.right), double(r.up),
+                    double(r.into));
+    }
+    std::fflush(stdout);
+    prepareJetArms();
+}
+
+// THE JET'S ARMS, MADE WITH THE JET (user 2026-11-14: "WHEN i shoot rocket or bullets it hitches the game"): the tracer's
+// model and the missiles' two sounds were made on the FIRST shot -- a model into the flyer table and two .wav reads in
+// the middle of a fight. Now as the F-16 loads (splitJetRacks), under its loading
+void ForestApp::prepareJetArms() {
+    if (jetTracerModel_ < 0) {   // (the tracer's model: 2 across, 3 along, 2 up -- a 30 cm bolt; user 2026-11-14: "make the
+        // tracers 3 voxels in length" -- it was 6 x 200 x 6, a 20 m streak)
+        VoxModel mo;
+        mo.sx = 2, mo.sy = 3, mo.sz = 2;
+        mo.m.assign(size_t(mo.sx) * mo.sy * mo.sz, 1);
+        mo.pal[0] = {255, 214, 96, 255};
+        const size_t forcedWas = world_.forcedColour_.size();
+        // ...IT GLOWS: the sparks' own EMBER material (Particles::sparkMtl -- an emitter), so a tracer reads against any
+        // sky or hill, as a real one's burning tail does (the first, plain yellow 0.3 x 4 m, could not be seen at all)
+        if (const uint8_t ember = particles_.sparkMtl()) world_.forceModelColour(255, 214, 96, ember);
+        else if (const uint8_t id = world_.palette.nearestModelColor(mo.pal[0], 450, true, false)) world_.forceModelColour(255, 214, 96, id);
+        jetTracerModel_ = world_.addFlyerModel(mo, "jet tracer", &jetTracerDims_[0], &jetTracerDims_[1], &jetTracerDims_[2], false, 0);
+        world_.forcedColour_.resize(forcedWas);
+    }
+    // THE AFTERBURNER'S FLAMES (see jetFlameModel_): a cone 5.6 m long out of the 1 m nozzle -- the blue shell ragged (a
+    // voxel there by chance, thinner toward the tail) so the yellow core inside shows through it, the core 3 m long
+    if (jetFlameN_ == 0) {
+        const uint8_t blue = world_.behaviourMtl(5), yellow = particles_.sparkMtl();
+        bool emit = false;
+        if (blue) emit = tracer_.addEmitter(blue, Vec3(0.18f, 0.45f, 1.9f));   // (a deep blue -- brighter washed it to white)
+        constexpr int kR = 6, kW = 2 * kR + 1, kLen = 56, kCore = 30;
+        const size_t forcedWas = world_.forcedColour_.size();
+        if (blue) world_.forceModelColour(kAfterburnerBlueRgb[0], kAfterburnerBlueRgb[1], kAfterburnerBlueRgb[2], blue);
+        if (yellow) world_.forceModelColour(255, 214, 96, yellow);
+        for (int k = 0; k < kJetFlames; ++k) {
+            VoxModel mo;
+            mo.sx = kW, mo.sy = kLen, mo.sz = kW;   // (x across, y ALONG -- 0 at the nozzle, z up)
+            mo.m.assign(size_t(mo.sx) * mo.sy * mo.sz, 0);
+            mo.pal[0] = {kAfterburnerBlueRgb[0], kAfterburnerBlueRgb[1], kAfterburnerBlueRgb[2], 255};
+            mo.pal[1] = {255, 214, 96, 255};
+            uint32_t h = 0x9E3779B9u * uint32_t(k + 1);
+            auto rnd = [&] { h ^= h << 13, h ^= h >> 17, h ^= h << 5; return float(h & 0xFFFFu) / 65535.0f; };
+            for (int y = 0; y < kLen; ++y) {
+                const float f = float(y) / float(kLen - 1);
+                const float rb = 0.6f + 5.0f * std::pow(1.0f - f, 0.8f) * (0.85f + 0.3f * rnd());   // (the blue's edge, wavering)
+                const float ry = y < kCore ? 3.2f * (1.0f - float(y) / float(kCore)) : -1.0f;      // (the yellow core's)
+                const float keep = 0.6f - 0.35f * f;                                                  // (the shell's share)
+                for (int z = 0; z < kW; ++z)
+                    for (int x = 0; x < kW; ++x) {
+                        const float d = std::hypot(float(x - kR), float(z - kR));
+                        uint8_t v = 0;
+                        if (d <= ry) v = 2;
+                        else if (d <= rb && d > rb - 1.7f && rnd() < keep) v = 1;
+                        if (v) mo.m[size_t(x) + size_t(y) * mo.sx + size_t(z) * mo.sx * mo.sy] = v;
+                    }
+            }
+            jetFlameModel_[k] = world_.addFlyerModel(mo, "afterburner", &jetFlameDims_[k][0], &jetFlameDims_[k][1], &jetFlameDims_[k][2],
+                                                     false, 0);
+            if (jetFlameModel_[k] < 0) break;
+            ++jetFlameN_;
+        }
+        world_.forcedColour_.resize(forcedWas);
+        std::printf("v2: jet -- afterburner: %d flames, blue material %u (%s), yellow %u\n", jetFlameN_, unsigned(blue),
+                    emit ? "glowing" : "NOT an emitter -- the table is full", unsigned(yellow));
+        std::fflush(stdout);
+    }
+    makeFireModels();   // (the Flow fire's models, with the jet -- see makeFireModels)
+    if (!missileLoaded_) {
+        missileLoaded_ = true;
+        const std::string d = opt_.soundDir + "/vehicles/";
+        // (the cannon: -11.0 LUFS loop, brought to the engine's -16 and a touch over it; the report -22.3, lifted)
+        jetGunLoop_.open(audio_, d + "jetgun_loop.wav", 0.75f * opt_.sfx);
+        jetGunLoop_.setFade(25.0f, false);
+        jetGunTailCue_ = toolSfx_.loadCue(d + "jetgun_tail.wav", 0.55f, 2);
+        missileLaunchCue_ = toolSfx_.loadCue(d + "missile_launch.wav", 0.30f, 2);   // (-19.7 LUFS: 10^((-34+19.7)/20) = 0.19, lifted)
+        explosionCue_ = toolSfx_.loadCue(d + "explosion.wav", 0.16f, 3);           // (-11.8 LUFS: 0.078, doubled)
+    }
+}
+
+// NVIDIA FLOW'S FIRE, MESHED (see fireModel_): whenever the fire grids' newest cells land, each explosion's and the
+// afterburner's become a model again -- white-hot the sparks' yellow, fire the embers' orange, smoke the poof's grey, the
+// afterburner's cooler fire the reserved blue (every one an emitter but the smoke) -- at the cell's own size (0.5 m, 0.15 m);
+// the explosions drawn where they burn, every frame
+// THE FIRE'S MODELS (a voxel each until the first mesh replaces it): made with the F-16 (prepareJetArms -- its spawn is under
+// the loading screen; made at the first blast they were a 165-184 ms frame, each one's structure built and waited for;
+// made DURING the load's model batch they never took a new mesh -- a stale black shape)
+void ForestApp::makeFireModels() {
+    if (fireModel_[0] >= 0 || !world_.flyersLoaded()) return;
+    VoxModel mo;
+    mo.sx = mo.sy = mo.sz = 1;
+    mo.m.assign(1, 1);
+    mo.pal[0] = {255, 214, 96, 255};
+    const size_t forcedWas = world_.forcedColour_.size();
+    if (const uint8_t sp = particles_.sparkMtl()) world_.forceModelColour(255, 214, 96, sp);
+    for (int k = 0; k < kFireSlots; ++k) {
+        int a = 0, b = 0, c = 0;
+        fireModel_[k] = world_.addFlyerModel(mo, "flow fire", &a, &b, &c, false, 0);
+    }
+    world_.forcedColour_.resize(forcedWas);
+}
+
+void ForestApp::tickFlowFire() {
+    const std::shared_ptr<const WindField::FireCells> fc = windField().fireCells();
+    if (fireModel_[0] < 0 && world_.flyersLoaded() && fc && fc->step != fireStep_) makeFireModels();   // (/boom with no jet)
+    if (fc && fc->step != fireStep_) {
+        fireStep_ = fc->step;
+        std::vector<uint8_t> ids(256, mat::AIR);
+        ids[1] = particles_.sparkMtl();
+        ids[2] = world_.behaviourMtl(1) ? world_.behaviourMtl(1) : particles_.sparkMtl();
+        {   // (the smoke a dark grey of the world's own -- the poof's material drew it white)
+            static uint8_t grey = 0;
+            if (!grey) grey = world_.palette.nearestModelColor(std::array<uint8_t, 4>{78, 76, 74, 255}, 450, true, true);
+            ids[3] = grey ? grey : world_.behaviourMtl(2);
+        }
+        ids[4] = world_.behaviourMtl(5) ? world_.behaviourMtl(5) : particles_.sparkMtl();
+        auto meshBox = [&](int k, const WindField::FireBox &b) {
+            fireHas_[k] = false;
+            if (fireModel_[k] < 0 || b.count <= 0 || b.v.empty()) return;
+            VoxAsset a;
+            a.sx = b.nx, a.sy = b.ny, a.sz = b.nz;
+            a.a = b.v;
+            const VoxMesh mesh = meshAsset(a, ids, b.cell);
+            static const bool flog = std::getenv("V2_FIRE_LOG") != nullptr;
+            if (flog) {
+                static int told = 0;
+                if (told++ < 40)
+                    std::printf("v2: flow fire -- model %d slot %d: %d cells -> %zu tris at (%.1f %.1f %.1f), ids %u %u %u %u\n", fireModel_[k],
+                                fireSlot(k), b.count, mesh.triCount(), double(b.ox), double(b.oy), double(b.oz), unsigned(ids[1]),
+                                unsigned(ids[2]), unsigned(ids[3]), unsigned(ids[4]));
+            }
+            if (mesh.triCount() == 0) return;
+            world_.replaceFlyerMesh(fireModel_[k], mesh);
+            fireCorner_[k][0] = b.ox, fireCorner_[k][1] = b.oy, fireCorner_[k][2] = b.oz;
+            fireHas_[k] = true;
+        };
+        const auto tm0 = std::chrono::steady_clock::now();
+        for (int k = 0; k < kFireSlots - 1; ++k) {
+            if (k < int(fc->bursts.size())) meshBox(k, fc->bursts[size_t(k)]);
+            else fireHas_[k] = false;
+        }
+        meshBox(kFireSlots - 1, fc->burner);
+        const double mms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tm0).count();
+        if (mms > 4.0) std::printf("v2: flow fire -- meshing took %.1f ms\n", mms);
+    }
+    // THE EXPLOSIONS, where they burn (the placeholder's 1-voxel box: publishProp's corner is the middle less 5 cm)
+    const Vec3 half(0.05f, 0.05f, 0.05f);
+    for (int k = 0; k < kFireSlots - 1; ++k)
+        if (fireModel_[k] >= 0)
+            world_.publishProp(fireSlot(k), fireHas_[k] && !world_.levelOn(), fireModel_[k], 1, 1, 1,
+                               Vec3(fireCorner_[k][0], fireCorner_[k][1], fireCorner_[k][2]) + half, Vec3(1, 0, 0), Vec3(0, 1, 0),
+                               Vec3(0, 0, 1), false);
+    if (fireModel_[0] >= 0 && !(car_.placed && carSpec_.plane())) world_.flushFlyerInstances();   // (a flying jet flushes with itself)
+}
+
+// the nozzle: the model's exhaust ring (f16_body.vox: x 47-57, z 15-24, its back face at y 147) -- from the body's middle,
+// 0 across, 0.7 m down, 7.15 m back
+void ForestApp::publishJetFlame(bool show, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into) {
+    // NVIDIA FLOW'S PLUME when it has one (tickFlowFire: the burner grid's cells, in the jet's frame -- x right, y up,
+    // z back from the nozzle); else the hand-made flicker below
+    const Vec3 nozzle = mid - up * 0.7f + into * 7.15f;
+    const int fk = kFireSlots - 1;
+    const bool flow = show && fireModel_[fk] >= 0 && fireHas_[fk];
+    if (fireModel_[fk] >= 0) {
+        const Vec3 corner = nozzle + right * fireCorner_[fk][0] + up * fireCorner_[fk][1] + into * fireCorner_[fk][2];
+        world_.publishProp(fireSlot(fk), flow, fireModel_[fk], 1, 1, 1, corner + (right + up + into) * 0.05f, right, up, into, false);
+    }
+    if (jetFlameN_ <= 0) return;
+    const int k = jetFlameFrame_ % jetFlameN_;
+    const float half = 0.5f * float(jetFlameDims_[k][2]) * VOXEL_M;   // (its length's half: dims are x, UP, along)
+    const Vec3 at = nozzle + into * half;
+    world_.publishProp(kCarSlot0 + 5 + kJetTracers + kJetMissiles + kJetRacks, show && !flow, jetFlameModel_[k], jetFlameDims_[k][0],
+                       jetFlameDims_[k][1], jetFlameDims_[k][2], at, right, up, into, false);
+}
+
+void ForestApp::publishJetRacks(bool show, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into) {
+    for (int k = 0; k < jetRackCount_; ++k) {
+        const JetRack &r = jetRacks_[k];
+        world_.publishProp(kCarSlot0 + 5 + kJetTracers + kJetMissiles + k, show && car_.rackT[k] <= 0.0f, r.model, r.dims[0], r.dims[1],
+                           r.dims[2], mid + right * r.right + up * r.up + into * r.into, right, up, into, false);
+    }
 }
 
 // carSpec_'s models -- loaded once a vehicle, kept (the flyer table has no remove; /car after /plane after /car reuses them)
@@ -360,6 +598,10 @@ void ForestApp::carEnter() {
     pitch_ = -12.0f;
     toolSfx_.knock();
     c.q = c.e = false;
+    // (out of [F]'s flight at the wheel: a vehicle's crash must reach you -- see planeCrash)
+    if (player_.fly) player_.leaveFlight();
+    // (and the crafting / inventory showcase shut: none in a vehicle -- openShowcase)
+    if (craftOpen_) setCraftOpen(false);
     std::printf("v2: car -- in the %s: W drives, S brakes and reverses, A / D steer, Q / E turn it on the spot; right click to get out\n",
                 carSpec_.name.c_str()), std::fflush(stdout);
 }
@@ -397,6 +639,28 @@ void ForestApp::carExit() {
 
 void ForestApp::tickCar(float dt) {
     Car &c = car_;
+    tickJetTracers(dt);   // (the jet's tracers fly on, whether or not it does)
+    tickJetMissiles(dt);  // (...and its missiles)
+    tickFlowFire();       // (...and NVIDIA Flow's fires: the explosions and the afterburner)
+    // --spawn-plane: YOU SPAWN IN THE PLANE (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what
+    // /plane does") -- 1.5 s after the world is up (the boot's loading screen gone, or a respawn's curtain), the console's
+    // own /plane; a death arms the next one
+    if (opt_.spawnPlane && !opt_.playerBuild) {
+        const bool down = player_.dead || deathAtMs_ >= 0.0;
+        if (down) planeSpawnArmed_ = true, planeSpawnAtMs_ = -1.0;
+        else if (planeSpawnArmed_ && (bootShown_ || bootReadyT_ >= 0.0) && !world_.levelOn()) {
+            // (UNDER THE LOADING SCREEN -- user 2026-11-14: "when you load me in for the first time, you load me in as a
+            //  regular player instead of the plane briefly": it waited 1.5 s after the screen went; now the moment the
+            //  world is resident, while the screen still settles it -- the plane held still till it goes (tickPlane) --
+            //  so the first frame seen is the cockpit's)
+            if (planeSpawnAtMs_ < 0.0) planeSpawnAtMs_ = simMs_;
+            if (simMs_ >= planeSpawnAtMs_) {
+                planeSpawnArmed_ = false, planeSpawnAtMs_ = -1.0;
+                std::printf("v2: --spawn-plane -- %s\n", runCommand("plane").c_str());
+                std::fflush(stdout);
+            }
+        }
+    }
     auto hideAll = [&] {
         if (!c.shown) return;
         for (int i = 0; i < 5; ++i) {
@@ -410,7 +674,10 @@ void ForestApp::tickCar(float dt) {
         if (carSpec_.plane() && carPropModel_ >= 0)
             world_.publishProp(kCarSlot0 + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, pos_, Vec3(1, 0, 0),
                                Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        publishJetRacks(false, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));   // (the jet's missiles on their rails)
+        publishJetFlame(false, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
         world_.flushFlyerInstances();
+        carPhysSync(false, Vec3(0.0f, 0.0f, 0.0f), Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f));
         c.shown = false;
     };
     // A LEVEL'S CAR LIVES IN ITS LEVEL; /car's and /plane's in the open world -- a level opening takes those away
@@ -441,7 +708,30 @@ void ForestApp::tickCar(float dt) {
     // THE PEDALS
     const CarSpec &sp = carSpec_;
     const bool w = c.on && c.w, s = c.on && c.s;
-    if (w && !s) {
+    // THE BOOST (user 2026-11-14: "create a boost effect on the car when the player is pressing shift. only let it last
+    // briefly. much like the slide in fps.bat"): the slide's shape -- a KICK the moment Shift goes down (x1.5 what you had,
+    // at least 6 m/s, at most 1.6 x its top), then kCarBoostS of triple pull with the top raised x1.6, then the drag
+    // eases it back; kCarBoostGapS before the next. Forward only (not in reverse, not on the brake)
+    constexpr float kCarBoostS = 0.9f, kCarBoostGapS = 1.2f;
+    c.boostGap = std::max(0.0f, c.boostGap - dt);
+    const bool boostPress = c.on && c.boostKey && !c.boostWas;
+    c.boostWas = c.on && c.boostKey;
+    if (boostPress && c.boostT <= 0.0f && c.boostGap <= 0.0f && c.speed > -0.5f && !s) {
+        c.boostT = kCarBoostS;
+        c.speed = std::min(sp.top * 1.6f, std::max(6.0f, c.speed * 1.5f));
+        toolSfx_.knock();
+        std::printf("v2: car -- BOOST to %.0f km/h\n", double(c.speed * 3.6f));
+        std::fflush(stdout);
+    }
+    const bool boosting = c.boostT > 0.0f;
+    if (boosting) {
+        c.boostT -= dt;
+        if (c.boostT <= 0.0f) c.boostT = 0.0f, c.boostGap = kCarBoostGapS;
+    }
+    const float topNow = boosting ? sp.top * 1.6f : sp.top, accelNow = boosting ? sp.accel * 3.0f : sp.accel;
+    if (boosting && !s) {
+        c.speed += accelNow * std::max(0.0f, 1.0f - c.speed / topNow) * dt;
+    } else if (w && !s) {
         if (c.speed < -0.1f) c.speed = std::min(0.0f, c.speed + sp.brake * dt);
         else c.speed += sp.accel * std::max(0.0f, 1.0f - c.speed / sp.top) * dt;
     } else if (s && !w) {
@@ -481,13 +771,36 @@ void ForestApp::tickCar(float dt) {
             // THE OPEN WORLD: the clip ground under it. A rise of over 0.45 m in one step is a wall (a cliff, a boulder's
             // face, deep water) -- it stops and bounces; a drop it falls off under ONE GRAVITY and lands
             bool wet = false;
-            const float gy = carGroundY(next.x, next.z, c.pos.y, false);
+            // ON ITS WHEELS, NOT ITS MIDDLE (user 2026-11-14: "the car is clipping through the terrain ... it should be able
+            // to drive on the terrain" + "it doesnt look like the cars wheels are touching the road"): it rests on the
+            // ground under its four wheels -- their mean, so a dip is bridged instead of the nose and tail sinking into
+            // its sides -- or on its belly over a crest, whichever is higher
+            const float gc = carGroundY(next.x, next.z, c.pos.y, false);
+            float gy = gc;
+            {
+                const Vec3 f(std::sin(newYaw), 0.0f, std::cos(newYaw)), sd(std::cos(newYaw), 0.0f, -std::sin(newYaw));
+                const float L = std::max(0.6f, sp.wheelbase * 0.5f), Wd = std::max(0.4f, sp.halfWide * 0.8f);
+                const float g4[4] = {carGroundY(next.x + f.x * L, next.z + f.z * L, c.pos.y, false),
+                                     carGroundY(next.x - f.x * L, next.z - f.z * L, c.pos.y, false),
+                                     carGroundY(next.x + sd.x * Wd, next.z + sd.z * Wd, c.pos.y, false),
+                                     carGroundY(next.x - sd.x * Wd, next.z - sd.z * Wd, c.pos.y, false)};
+                if (std::isfinite(g4[0]) && std::isfinite(g4[1]) && std::isfinite(g4[2]) && std::isfinite(g4[3]) && std::isfinite(gc))
+                    gy = std::max(gc, 0.25f * (g4[0] + g4[1] + g4[2] + g4[3]));
+            }
             const float sy = surfaceAt(next.x, next.z, &wet);
             if (!std::isfinite(gy) || gy > c.pos.y + 0.45f || (wet && sy - gy > 0.6f)) {
                 if (std::fabs(c.speed) > 3.0f) toolSfx_.knock();
                 c.speed *= -0.25f;
             } else {
-                if (gy >= c.pos.y - 0.05f && c.vy >= 0.0f) next.y = c.pos.y + (gy - c.pos.y) * std::min(1.0f, 14.0f * dt), c.vy = 0.0f;
+                // ...AND ON IT, NOT CHASING IT: it was eased toward the ground at 14x a second -- uphill at speed it trailed
+                // under the rising slope (the clipping), and every step downhill began a fall from rest (the wheels a hand
+                // over the road). Now: on the ground it is AT the ground, up a rise or down a descent it can follow at its
+                // speed (to ~40 degrees); only past that -- a real edge -- does it leave it and fall
+                const float follow = 0.06f + std::fabs(c.speed) * dt * 0.85f;
+                // (SETTLED, NOT SNAPPED -- "it keeps bobbling": the body took the ground's height exactly every frame, every
+                //  few-cm step of it; now it eases toward it at 15 a second, never more than 4 cm into it)
+                if (c.vy >= 0.0f && gy >= c.pos.y - follow)
+                    next.y = std::max(c.pos.y + (gy - c.pos.y) * std::min(1.0f, 25.0f * dt), gy - 0.04f), c.vy = 0.0f;
                 else {
                     c.vy -= 9.81f * dt;
                     next.y = std::max(gy, c.pos.y + c.vy * dt);
@@ -506,9 +819,22 @@ void ForestApp::tickCar(float dt) {
         static double atMs = 0.0;
         if (trace && simMs_ >= atMs) {
             atMs = simMs_ + 1000.0;
-            std::printf("v2: car  trace t=%.0f s %s at (%.1f, %.1f) heading %.0f deg, %.0f km/h, steer %.2f, keys %d%d%d%d\n",
+            // (...and each wheel's foot against the ground under it, m: + over it, - into it)
+            float gap[4] = {0, 0, 0, 0};
+            if (c.world) {
+                Vec3 rr, uu, ii;
+                vehicleBasis(c.yaw, c.pitch, c.roll, &rr, &uu, &ii);
+                for (int k = 0; k < 4; ++k) {
+                    const CarSpec::Hub &wh = sp.hub[k];
+                    const Vec3 foot = c.pos + rr * (wh.across * VOXEL_M) + ii * (wh.along * VOXEL_M) + uu * (wh.up * VOXEL_M - sp.wheelR);
+                    gap[k] = foot.y - carGroundY(foot.x, foot.z, foot.y + 1.0f, false);
+                }
+            }
+            std::printf("v2: car  trace t=%.0f s %s at (%.1f, %.1f) heading %.0f deg, %.0f km/h, steer %.2f, keys %d%d%d%d, wheels "
+                        "%+.2f %+.2f %+.2f %+.2f m%s\n",
                         simMs_ * 0.001, c.on ? "DRIVEN" : "parked", double(c.pos.x), double(c.pos.z), double(c.yaw * kRadToDeg),
-                        double(c.speed * 3.6f), double(c.steer), int(c.w), int(c.a), int(c.s), int(c.d)), std::fflush(stdout);
+                        double(c.speed * 3.6f), double(c.steer), int(c.w), int(c.a), int(c.s), int(c.d), double(gap[0]), double(gap[1]),
+                        double(gap[2]), double(gap[3]), c.vy != 0.0f ? " (airborne)" : ""), std::fflush(stdout);
         }
     }
     c.spin += c.speed / sp.wheelR * dt;
@@ -536,8 +862,13 @@ void ForestApp::tickCar(float dt) {
         const float gl = carGroundY(c.pos.x + sd.x * Wd, c.pos.z + sd.z * Wd, c.pos.y, false);
         const float gr = carGroundY(c.pos.x - sd.x * Wd, c.pos.z - sd.z * Wd, c.pos.y, false);
         if (std::isfinite(gf) && std::isfinite(gb) && std::isfinite(gl) && std::isfinite(gr) && c.vy == 0.0f) {
-            const float tp = std::atan2(gf - gb, 2.0f * L), tr = std::atan2(gl - gr, 2.0f * Wd);
-            const float k = std::min(1.0f, 10.0f * dt);
+            // (THE ROLL'S SIGN, fixed 2026-11-14 -- "the car is clipping through the terrain" / "the wheels arent touching the
+            //  road": `sd` is the car's LEFT -- vehicleBasis's right is -x at heading 0 -- and roll + raises the RIGHT, so a
+            //  higher left side wants roll -; it was atan2(gl - gr): on every side slope the car leaned the wrong way, one
+            //  side's wheels 0.3 m into the hill and the other's 0.3 m over it, measured headless on Highway 20)
+            const float tp = std::atan2(gf - gb, 2.0f * L), tr = std::atan2(gr - gl, 2.0f * Wd);
+            const float k = std::min(1.0f, 12.0f * dt);   // (was 10: a change of grade left the nose in the slope a moment; 22 then
+                                                           //  showed every kink -- "it keeps bobbling", 11-14)
             c.pitch += (std::clamp(tp, -0.7f, 0.7f) - c.pitch) * k;
             c.roll += (std::clamp(tr, -0.7f, 0.7f) - c.roll) * k;
         }
@@ -549,10 +880,24 @@ void ForestApp::tickCar(float dt) {
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
     world_.publishProp(kCarSlot0, true, carBodyModel_, carBodySx_, carBodySy_, carBodySz_,
                        c.pos + up * (sp.bodyUpVox * VOXEL_M), right, up, into, false);
+    carPhysSync(true, c.pos + up * (sp.bodyUpVox * VOXEL_M), right, up, into);   // (the solid the chunks bounce off)
     const float cs = std::cos(c.spin), sn = std::sin(c.spin);
     for (int i = 0; i < 4; ++i) {
         const CarSpec::Hub &wh = sp.hub[i];
-        const Vec3 at = c.pos + right * (wh.across * VOXEL_M) + into * (wh.along * VOXEL_M) + up * (wh.up * VOXEL_M);
+        Vec3 at = c.pos + right * (wh.across * VOXEL_M) + into * (wh.along * VOXEL_M) + up * (wh.up * VOXEL_M);
+        // EACH WHEEL ON ITS OWN GROUND (user 2026-11-14: "improve the wheel contact with the terrain"): the body lies on
+        // the mean of the four, so a wheel over a dip hung in the air and one on a hump sat in it -- now each has its
+        // travel (kTravelM up or down along the body's up, eased) to put its tyre's foot on the ground under it
+        if (c.world && c.vy == 0.0f) {
+            constexpr float kTravelM = 0.18f;
+            const Vec3 foot = at - up * sp.wheelR;
+            const float g = carGroundY(foot.x, foot.z, foot.y + 0.5f, false);
+            const float wheelTo = std::isfinite(g) ? std::clamp((g - foot.y) / std::max(0.3f, up.y), -kTravelM, kTravelM) : 0.0f;
+            c.susp[i] += (wheelTo - c.susp[i]) * std::min(1.0f, 15.0f * dt);
+        } else {
+            c.susp[i] += (0.0f - c.susp[i]) * std::min(1.0f, 10.0f * dt);
+        }
+        at = at + up * c.susp[i];
         const float st = wh.front ? c.steer : 0.0f;
         const Vec3 iw = into * std::cos(st) + right * std::sin(st), rw = cross(up, iw);
         Vec3 u = up * cs - iw * sn, in = iw * cs + up * sn, r = rw;
@@ -567,8 +912,8 @@ void ForestApp::tickCar(float dt) {
         const Vec3 pipe = c.pos + right * (sp.halfWide * 0.55f) + into * (sp.halfLong * 0.98f) + up * 0.3f;
         if (c.on) {
             const float push = (c.w || c.s) ? 1.0f : 0.0f;
-            c.trailAcc += dt * (18.0f + 55.0f * push + 2.0f * std::min(std::fabs(c.speed), 20.0f));
-            const int n = std::min(int(c.trailAcc), 12);
+            c.trailAcc += dt * (18.0f + 55.0f * push + 2.0f * std::min(std::fabs(c.speed), 20.0f) + (c.boostT > 0.0f ? 160.0f : 0.0f));   // (a boost: a plume)
+            const int n = std::min(int(c.trailAcc), c.boostT > 0.0f ? 24 : 12);
             c.trailAcc -= float(int(c.trailAcc));
             particles_.trail(c.trailHave ? c.trailAt : pipe, pipe, n, simMs_, 0.3f);
         } else {
@@ -595,6 +940,8 @@ void ForestApp::tickCar(float dt) {
 float ForestApp::carGroundY(float x, float z, float nearY, bool water) const {
     if (world_.levelOn()) return levelGroundY(x, z, nearY);
     if (!clip_.ok) return std::numeric_limits<float>::quiet_NaN();
+    // IN A ROAD TUNNEL (world/app_tunnel.cpp): its floor, not the hill's top over it
+    if (float ty; tunnelFloorAt(x, z, nearY, &ty)) return ty;
     // ON A BRIDGE (world/app_bridge.cpp, user 2026-11-13): its deck's own smooth line, as a road's -- over the water too
     if (float by; bridgeDeckY(x, z, nearY, water ? 6.0f : 2.5f, &by)) return by;
     if (water) return surfaceAt(x, z, nullptr);
@@ -604,8 +951,21 @@ float ForestApp::carGroundY(float x, float z, float nearY, bool water) const {
     // drawn top); off the road the columns as before
     const double wx = double(x) + clip_.originX, wz = double(z) + clip_.originZ;
     // (+ one voxel: topAt's top is the column's top voxel's TOP -- (lround(h / 10 cm) + 1) x 10 cm)
-    if (clip_.onRoad(wx, wz, 0.5)) return clip_.datumY + clip_.demHeightM(wx, wz) + ClipGround::kCell0;
-    return clip_.topAt(x, z);
+    const float dem = clip_.datumY + clip_.demHeightM(wx, wz) + ClipGround::kCell0;
+    // ...AND ON IT, IRONED (user 2026-11-14: "the car is still not driving smooth on the roads. it keeps bobbling"): the
+    // DEM is 1 m cells read bilinearly -- its slope jumps at every cell line, and at speed the nose ticked up and down
+    // each metre. On a road the height is the mean of four reads a metre apart round the point: the kinks smoothed out
+    if (clip_.onRoad(wx, wz, 0.5)) {
+        const double h = 0.5;
+        return clip_.datumY + ClipGround::kCell0 +
+               0.25f * (clip_.demHeightM(wx - h, wz - h) + clip_.demHeightM(wx + h, wz - h) + clip_.demHeightM(wx - h, wz + h) +
+                        clip_.demHeightM(wx + h, wz + h));
+    }
+    // ...AND OFF IT TOO (user 2026-11-14: "smooth out the cars bumps"): the hillside is the same DEM in 10 cm steps -- the
+    // car rides its smooth line wherever the drawn top is within a step or two of it; a column well over it (a rock, a
+    // boulder, something built) or well under it (dug, a hole) is met as it is
+    const float top = clip_.topAt(x, z);
+    return std::fabs(top - dem) <= 0.25f ? dem : top;
 }
 
 void ForestApp::carHide() {
@@ -622,7 +982,10 @@ void ForestApp::carHide() {
     if (carSpec_.plane() && carPropModel_ >= 0)   // (a plane's slot 1 is its propeller)
         world_.publishProp(kCarSlot0 + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, pos_, Vec3(1, 0, 0),
                            Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    publishJetRacks(false, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));   // (the jet's missiles on their rails)
+    publishJetFlame(false, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
     world_.flushFlyerInstances();
+    carPhysSync(false, Vec3(0.0f, 0.0f, 0.0f), Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f));   // (its solid too)
     c.shown = false;
 }
 
@@ -685,6 +1048,9 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
 // a landing, hard (over 7 m/s down, or nose first) stops it dead.
 void ForestApp::tickPlane(float dt) {
     Car &c = car_;
+    // (HELD under the loading screen -- --spawn-plane puts you in it before the screen goes: no time passes for it till
+    //  then, so it neither flies off nor flies into a hill while the world settles; it is drawn where it was put)
+    if (!bootShown_) dt = 0.0f;
     const CarSpec &sp = carSpec_;
     constexpr float kG = 9.81f;
     // THROTTLE
@@ -714,16 +1080,24 @@ void ForestApp::tickPlane(float dt) {
         yawRate = std::clamp(dyaw * 1.4f, -sp.turn, sp.turn) * auth + rudder * 0.25f * sp.turn * auth;
         // UNDER THE STALL the nose drops, whatever you aim at
         if (c.speed < sp.stall) wantPitch = std::min(wantPitch, -0.35f * (1.0f - c.speed / sp.stall));
-        wantPitch = std::clamp(wantPitch, -0.9f, sp.climb);
+        // STRAIGHT UP AND STRAIGHT DOWN (user 2026-11-14: "let the plane be able to go vertical"): the nose follows your
+        // look to 89 degrees either way (the look's own limit; at 90 the heading is undefined) -- no `climb` cap any more.
+        // Whether it can HOLD a climb is its thrust against gravity (acc below): the F-16's 12 m/s2 beats g and goes up
+        // like a rocket; the Cessna's 4 bleeds its speed, stalls, and the nose falls through
+        wantPitch = std::clamp(wantPitch, -1.553f, 1.553f);
         pitchRate = std::clamp((wantPitch - c.pitch) * 1.6f, -sp.turn, sp.turn) * std::max(auth, c.speed < sp.stall ? 0.6f : 0.0f);
     }
     // THE WINGS ROCK (user 2026-11-14: "make the plane tilt left and right as its flying through the air to add more
     // movement"): two slow swells out of step (5.3 s and 2.1 s), ~10 degrees at most (7 was too little -- headless
     // 11-14), as air under the wings -- all of it from cruise, none on the ground; the bank nudges the heading a little, as
     // a bank does (the aim pulls it back)
+    // ...NEVER SETTLING (user 2026-11-14: "dont let the jet settle, it should constantly rock from one side to the other
+    // without settling"): the two swells beat -- every few seconds they cancelled to nearly level and it sat there; and
+    // the heading nudge, pulled back by the aim, banked against it. Now ONE steady swing, a side every 1.6 s, ~10 degrees
+    // each way, and no nudge
     const double ts = simMs_ * 0.001;
-    const float rock = c.air ? auth * (0.12f * float(std::sin(ts * 1.1855)) + 0.06f * float(std::sin(ts * 2.992 + 1.3))) : 0.0f;
-    if (c.air) yawRate += rock * 0.12f * sp.turn;
+    constexpr double kRockPeriodS = 3.2;
+    const float rock = c.air ? auth * 0.18f * float(std::sin(ts * (6.283185307 / kRockPeriodS))) : 0.0f;
     c.yaw += yawRate * dt;
     c.pitch += pitchRate * dt;
     // BANK INTO THE TURN (roll + = the right wing up = a left turn): by how hard it turns against how hard it can -- up to
@@ -821,6 +1195,60 @@ void ForestApp::tickPlane(float dt) {
         pos_ = cam;
     }
     world_.publishProp(kCarSlot0, true, carBodyModel_, carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
+    // THE JET'S GUNS (user 2026-11-14: "when pressing left click on the jet. have it shoot bullet. two at a time. like a real
+    // jet"): the left button held, a PAIR of rounds kJetGunHz times a second -- one each side of the nose, a little under
+    // it, straight along where the jet points, at the rifle's muzzle speed on top of the jet's own; your rounds (shooter 0:
+    // life, the bot and the fighters take them as yours). Each chips one voxel where it lands (a long burst into the hill
+    // should not dig it away). The fighter only -- the Cessna and the airliner carry none
+    if (c.on && c.fire && sp.name == "f16" && bootShown_ && !cinemaHoldsPlayer()) {
+        constexpr float kJetGunHz = 12.0f;
+        c.gunAcc += dt * kJetGunHz;
+        const Vec3 nose = into * -1.0f;
+        const float ahead = sp.halfLong * 0.55f;
+        int pairs = 0;
+        while (c.gunAcc >= 1.0f && pairs < 3) {
+            c.gunAcc -= 1.0f, ++pairs;
+            for (int side = -1; side <= 1; side += 2) {
+                const Vec3 muzzle = mid + nose * ahead + right * (0.85f * float(side)) - up * 0.35f;
+                jetShoot(muzzle, nose, kMuzzleRifle + std::max(0.0f, c.speed));   // (a hit-scan and its tracer -- see jetShoot)
+                static const bool noFlash = [] { const char *e = std::getenv("V2_JET_NOSPARK"); return e && *e == '1'; }();   // (a hitch test's)
+                if (!noFlash) particles_.muzzleFlash(muzzle, nose, simMs_, false);   // (...and the flash AT the gun)
+            }
+        }
+    } else {
+        c.gunAcc = 0.999f;   // (the first pair goes the moment the button does)
+    }
+    // ...AND ITS MISSILES (user 2026-11-14: "let me shoot the red and blue missles. with caps"): Caps Lock, one a press
+    // (held: one every kMissileGapS), off the wings in turn, red then blue -- see jetMissile / tickJetMissiles
+    c.missileCool = std::max(0.0f, c.missileCool - dt);
+    // ...FROM ITS OWN RAILS (user 2026-11-14: "HAVE THE MISSLE COME DIRECTLY FROM THE JET, then the missle auto
+    // replensishes"): the next rail that holds one, side to side; that missile leaves the rail where it hung, at the jet's
+    // speed and dropping clear, and the rail is bare until kRackReloadS later -- then it hangs there again
+    constexpr float kRackReloadS = 5.0f;
+    for (int k = 0; k < kJetRacks; ++k) c.rackT[k] = std::max(0.0f, c.rackT[k] - dt);
+    if (c.on && c.missileKey && c.missileCool <= 0.0f && sp.name == "f16" && bootShown_ && !cinemaHoldsPlayer() && jetRackCount_ > 0) {
+        int k = -1;
+        for (int n = 0; n < jetRackCount_ && k < 0; ++n) {
+            const int t = (c.rackNext + n) % jetRackCount_;
+            if (c.rackT[t] <= 0.0f) k = t;
+        }
+        if (k >= 0) {
+            constexpr float kMissileGapS = 0.6f;
+            c.missileCool = kMissileGapS;
+            c.rackT[k] = kRackReloadS;
+            c.rackNext = (k + 1) % jetRackCount_;
+            const JetRack &r = jetRacks_[k];
+            const Vec3 nose = into * -1.0f;
+            jetMissile(mid + right * r.right + up * r.up + into * r.into, nose * std::max(0.0f, c.speed) - up * 4.0f, k);
+        }
+    }
+    c.missileWas = c.missileKey;
+    publishJetRacks(sp.name == "f16", mid, right, up, into);   // (the ones still on their rails, with the jet)
+    // ...AND THE AFTERBURNER, lit with the engine: a new flame every other frame (it flickers)
+    if (sp.name == "f16") {
+        if ((++c.flameTick & 1) == 0) ++jetFlameFrame_;
+        publishJetFlame(c.on && c.throttle > 0.2f, mid, right, up, into);
+    }
     // THE PROPELLER (user 2026-11-12: "make the planes propeler spin off the grid"): its own model on the hub, turned
     // about the long axis every frame by a smooth angle -- idle ~4 turns a second, ~11 at full throttle (a real one's 40
     // would strobe at 60 fps); it winds down with the engine off
@@ -869,6 +1297,294 @@ void ForestApp::tickPlane(float dt) {
     c.shown = true;
 }
 
+void ForestApp::carPhysSync(bool on, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into) {
+    if (!on || !physics_.available() || carSpec_.plane()) {
+        if (carPhys_ >= 0) physics_.releaseBody(carPhys_), carPhys_ = -1;
+        return;
+    }
+    // its rotation, from the basis (columns x = right, y = up, z = into) -> a quaternion (x, y, z, w)
+    const float m00 = right.x, m10 = right.y, m20 = right.z, m01 = up.x, m11 = up.y, m21 = up.z, m02 = into.x, m12 = into.y,
+                m22 = into.z;
+    float q[4];
+    const float tr = m00 + m11 + m22;
+    if (tr > 0.0f) {
+        const float s = std::sqrt(tr + 1.0f) * 2.0f;
+        q[3] = 0.25f * s, q[0] = (m21 - m12) / s, q[1] = (m02 - m20) / s, q[2] = (m10 - m01) / s;
+    } else if (m00 > m11 && m00 > m22) {
+        const float s = std::sqrt(1.0f + m00 - m11 - m22) * 2.0f;
+        q[3] = (m21 - m12) / s, q[0] = 0.25f * s, q[1] = (m01 + m10) / s, q[2] = (m02 + m20) / s;
+    } else if (m11 > m22) {
+        const float s = std::sqrt(1.0f + m11 - m00 - m22) * 2.0f;
+        q[3] = (m02 - m20) / s, q[0] = (m01 + m10) / s, q[1] = 0.25f * s, q[2] = (m12 + m21) / s;
+    } else {
+        const float s = std::sqrt(1.0f + m22 - m00 - m11) * 2.0f;
+        q[3] = (m10 - m01) / s, q[0] = (m02 + m20) / s, q[1] = (m12 + m21) / s, q[2] = 0.25f * s;
+    }
+    if (carPhys_ < 0) {
+        // (its half sizes: across, up, along -- the box the run-over test uses, a touch smaller so a piece lying beside
+        //  the car is not shoved by air)
+        const Vec3 half(carSpec_.halfWide * 0.95f, carSpec_.halfTall * 0.95f, carSpec_.halfLong * 0.95f);
+        carPhys_ = physics_.addBox(mid, half, Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.0f), 900.0f, /*kinematic=*/true);
+        if (carPhys_ >= 0) std::printf("v2: car -- a solid to the loose bodies (%.1f x %.1f x %.1f m)\n", double(half.x * 2.0f),
+                                       double(half.y * 2.0f), double(half.z * 2.0f));
+    }
+    if (carPhys_ >= 0) physics_.setPose(carPhys_, mid, q);
+}
+
+// ONE ROUND OF THE JET'S GUNS: where it strikes, found NOW along its line -- the ground (a lake's surface counts) marched
+// in 6 m steps to 1.6 km and the crossing narrowed to 10 cm; the life on the line killed now (arrowKill, the arrow's own
+// kill) -- and its tracer launched down the line to that point (tickJetTracers)
+void ForestApp::jetShoot(const Vec3 &from, const Vec3 &dir, float speed) {
+    // (12 m steps, the crossing narrowed in 7 halvings to ~10 cm: half the ground reads a round of the old 6 m march)
+    constexpr float kRangeM = 1600.0f, kStepM = 12.0f;
+    float len = kRangeM;
+    bool hit = false;
+    float prevT = 0.0f;
+    for (float t = kStepM; t <= kRangeM; t += kStepM) {
+        const Vec3 p = from + dir * t;
+        const float gy = carGroundY(p.x, p.z, p.y + 2.0f, true);
+        if (std::isfinite(gy) && p.y <= gy) {
+            float lo = prevT, hi = t;
+            for (int k = 0; k < 7; ++k) {
+                const float mid = 0.5f * (lo + hi);
+                const Vec3 q = from + dir * mid;
+                const float g2 = carGroundY(q.x, q.z, q.y + 2.0f, true);
+                if (std::isfinite(g2) && q.y <= g2) hi = mid;
+                else lo = mid;
+            }
+            len = hi, hit = true;
+            break;
+        }
+        prevT = t;
+    }
+    arrowKill(from, from + dir * len, /*certain=*/true);   // (an animal on the line: down, as an arrow's)
+    if (jetTracerModel_ < 0) prepareJetArms();   // (made with the jet -- see prepareJetArms)
+    JetTracer &tr = jetTracers_[jetTracerNext_];
+    jetTracerNext_ = (jetTracerNext_ + 1) % kJetTracers;
+    // (FROM THE GUN -- user 2026-11-14: "the bullet dont seem to come from the plane but in front of it": it began 8 m out,
+    //  was first drawn a frame later, ~10 m on, and `t` was the streak's MIDDLE -- 20 m of gap before its tail. Now `t` is
+    //  its tail, 0 at the muzzle, and it is drawn this frame)
+    tr.on = true, tr.from = from, tr.dir = dir, tr.t = 0.0f, tr.len = len, tr.hit = hit;
+    // (...SEEN, NOT JUST FIRED -- user 2026-11-14: "I cant see the bullet": at the real ~1100 m/s a round is on the screen a
+    //  frame or two, 18 m a frame. The kill is already done above; the streak flies at a little over half that, so each
+    //  hangs ~10 m a frame -- a line of them, not a flicker)
+    // (...AND ONE LINE OUT OF THE GUN -- user 2026-11-14, again: "the bullet dont seem to come from the plane but in front
+    //  of it": at 0.55x a streak pulled ~30 m clear of the nose before the next pair, so the nearest was always out in
+    //  front. Now each flies only kTracerAheadMs past the jet -- ~21 m apart at 12 pairs a second, inside a 40 m streak --
+    //  so they overlap into a line from the muzzle; drawn out to kTracerSeenM)
+    constexpr float kTracerAheadMs = 250.0f;
+    tr.speed = std::max(0.0f, speed - kMuzzleRifle) + kTracerAheadMs;
+    publishJetTracer(int(&tr - jetTracers_));   // (flushed with the jet at the end of tickPlane -- once a frame, not a round)
+}
+
+// one tracer's streak: its tail `t` along its line from the muzzle, the 20 m model ahead of that (publishProp places a middle)
+void ForestApp::publishJetTracer(int i) {
+    const JetTracer &tr = jetTracers_[i];
+    static const bool off = [] { const char *e = std::getenv("V2_JET_NOTRACER"); return e && *e == '1'; }();   // (a hitch test's)
+    if (jetTracerModel_ < 0 || off) return;
+    const float half = 0.5f * float(jetTracerDims_[2]) * VOXEL_M;
+    const Vec3 into = tr.dir * -1.0f;   // (the model's z, as a vehicle's)
+    const Vec3 ref = std::fabs(into.y) < 0.95f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+    const Vec3 r = normalize(cross(ref, into)), u = cross(into, r);
+    world_.publishProp(kCarSlot0 + 5 + i, true, jetTracerModel_, jetTracerDims_[0], jetTracerDims_[1], jetTracerDims_[2],
+                       tr.from + tr.dir * (tr.t + half), r, u, into, false);
+}
+
+void ForestApp::tickJetTracers(float dt) {
+    bool any = false;
+    for (int i = 0; i < kJetTracers; ++i) {
+        JetTracer &tr = jetTracers_[i];
+        const int slot = kCarSlot0 + 5 + i;
+        if (!tr.on) continue;
+        any = true;
+        tr.t += tr.speed * dt;
+        // (its HEAD there -- the tail plus the streak: sparks where it struck the ground, and gone, not 20 m into the hill)
+        constexpr float kTracerSeenM = 800.0f;
+        if (tr.t + float(jetTracerDims_[2]) * VOXEL_M >= tr.len || tr.t >= kTracerSeenM) {
+            static const bool noSpark = [] { const char *e = std::getenv("V2_JET_NOSPARK"); return e && *e == '1'; }();
+            if (tr.hit && tr.t < kTracerSeenM && !noSpark) particles_.hitSparks(tr.from + tr.dir * tr.len, simMs_, false);
+            tr.on = false;
+            if (jetTracerModel_ >= 0)
+                world_.publishProp(slot, false, jetTracerModel_, jetTracerDims_[0], jetTracerDims_[1], jetTracerDims_[2], tr.from,
+                                   Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+            continue;
+        }
+        publishJetTracer(i);
+    }
+    if (any && !(car_.placed && carSpec_.plane())) world_.flushFlyerInstances();   // (a flying jet flushes them with itself)
+}
+
+// ONE MISSILE OFF ITS RAIL (see JetMissile, JetRack): rail `kind`'s own missile -- the F-16 model's -- leaving from where
+// it hung (sound/vehicles: Sonniss GDC -- a whoosh off the rail; the explosion's, missileBurst). Drawn this frame, so
+// it never leaves a gap between the rail it was on and the missile in flight
+void ForestApp::jetMissile(const Vec3 &from, const Vec3 &vel, int kind) {
+    if (kind < 0 || kind >= jetRackCount_) return;
+    int slot = 0;   // (a free one, else the oldest)
+    for (int i = 0; i < kJetMissiles; ++i) {
+        if (!jetMissiles_[i].on) { slot = i; break; }
+        if (jetMissiles_[i].age > jetMissiles_[slot].age) slot = i;
+    }
+    JetMissile &m = jetMissiles_[slot];
+    m.on = true, m.pos = from, m.vel = vel, m.age = 0.0f, m.kind = kind;
+    publishJetMissile(slot);
+    toolSfx_.playCue(missileLaunchCue_);
+    std::printf("v2: jet -- %s missile away off rail %d at %.0f km/h\n", jetRacks_[kind].blue ? "blue" : "red", kind,
+                double(length(vel) * 3.6f));
+    std::fflush(stdout);
+}
+
+// one missile in flight: its rail's model, nose along its velocity (or hidden, when it is gone)
+void ForestApp::publishJetMissile(int i) {
+    const JetMissile &m = jetMissiles_[i];
+    if (m.kind < 0 || m.kind >= jetRackCount_) return;
+    const JetRack &rk = jetRacks_[m.kind];
+    const float v = length(m.vel);
+    const Vec3 dir = v > 1e-3f ? m.vel * (1.0f / v) : Vec3(0.0f, 0.0f, 1.0f);
+    const Vec3 into = dir * -1.0f;   // (the model's z, as the jet's)
+    const Vec3 ref = std::fabs(into.y) < 0.95f ? Vec3(0.0f, 1.0f, 0.0f) : Vec3(1.0f, 0.0f, 0.0f);
+    const Vec3 r = normalize(cross(ref, into)), u = cross(into, r);
+    world_.publishProp(kCarSlot0 + 5 + kJetTracers + i, m.on, rk.model, rk.dims[0], rk.dims[1], rk.dims[2], m.pos, r, u, into, false);
+}
+
+void ForestApp::tickJetMissiles(float dt) {
+    constexpr float kMissileTopMs = 650.0f, kMissileBurnMs2 = 260.0f, kMissileLifeS = 6.0f, kDropS = 0.25f;
+    bool any = false;
+    for (int i = 0; i < kJetMissiles; ++i) {
+        JetMissile &m = jetMissiles_[i];
+        if (!m.on) continue;
+        any = true;
+        const Vec3 was = m.pos;
+        m.age += dt;
+        // OFF THE RAIL: it drops clear for a quarter second, then the motor lights and it burns straight down its line
+        if (m.age < kDropS) {
+            m.vel.y -= 9.8f * dt;
+        } else {
+            const float v = length(m.vel);
+            const Vec3 dir = v > 1e-3f ? m.vel * (1.0f / v) : Vec3(0.0f, 0.0f, 1.0f);
+            m.vel = dir * std::min(kMissileTopMs, v + kMissileBurnMs2 * dt);
+        }
+        m.pos = m.pos + m.vel * dt;
+        // WHAT IT MEETS this frame: an animal on the way (an arrow's test), else the ground or a lake (marched in 3 m)
+        bool burst = false;
+        Vec3 at = m.pos;
+        if (arrowKill(was, m.pos, /*certain=*/true) >= 0) burst = true;
+        if (!burst) {
+            const float span = length(m.pos - was);
+            const int steps = std::max(1, int(std::ceil(span / 3.0f)));
+            for (int s = 1; s <= steps && !burst; ++s) {
+                const Vec3 p = was + (m.pos - was) * (float(s) / float(steps));
+                const float gy = carGroundY(p.x, p.z, p.y + 2.0f, true);
+                if (std::isfinite(gy) && p.y <= gy) burst = true, at = Vec3(p.x, gy + 0.3f, p.z);
+            }
+        }
+        if (burst || m.age >= kMissileLifeS) {
+            if (burst) missileBurst(at);
+            m.on = false;
+            publishJetMissile(i);   // (hidden)
+            continue;
+        }
+        // ITS SMOKE: the plane's trail, thinner, from its tail (none in the drop -- the motor is not lit)
+        const float v = length(m.vel);
+        const Vec3 dir = v > 1e-3f ? m.vel * (1.0f / v) : Vec3(0.0f, 0.0f, 1.0f);
+        const float tail = m.kind >= 0 && m.kind < jetRackCount_ ? 0.5f * float(jetRacks_[m.kind].dims[2]) * VOXEL_M : 1.6f;
+        if (m.age >= kDropS) particles_.trail(was - dir * tail, m.pos - dir * tail, 6, simMs_, 0.35f);
+        publishJetMissile(i);
+    }
+    if (any && !(car_.placed && carSpec_.plane())) world_.flushFlyerInstances();   // (a flying jet flushes them with itself)
+}
+
+// THE BLAST: a flash, the poof and a column of smoke, a ring of dust, sparks -- and every living thing within kBlastM
+// in pieces (the run-over's shatter, the same short-lived meat). Its sound quieter the farther it is from you.
+void ForestApp::missileBurst(const Vec3 &at) {
+    constexpr float kBlastM = 15.0f;
+    windField().addExplosion(at);   // (NVIDIA Flow's fireball and smoke -- tickFlowFire)
+    // THE CRATER (user 2026-11-14: "have the missle damage the environment have chunks exploding and popping off from the
+    // environment when a missle hits. make the missles visually destructive"): the ground in a ball kCraterVox round the
+    // hit dug out -- a real hole, as a shovel's or a bullet's but 3.6 m across -- and what came out THROWN, up and out
+    // of it, in pieces (the wreck's partition: they lie their minute, then go); the ground round the hole let fall where
+    // it is undermined, and the grass over it gone. Not under water (a lake's bed: no hole in the water)
+    static const bool noCrater = std::getenv("V2_NO_CRATER") != nullptr;   // (a test's A/B)
+    if (!noCrater && clip_.ok && !world_.levelOn() && physics_.available() && !(wetColumnAt(at.x, at.z) && at.y < waterTopAt(at.x, at.z) + 0.5f)) {
+        constexpr int kCraterVox = 18;
+        const Vec3 p = at - Vec3(0.0f, 0.4f, 0.0f);
+        std::vector<uint8_t> vol;
+        int n = 0;
+        Vec3 spoilAt{0.0f, 0.0f, 0.0f};
+        const auto tq0 = std::chrono::steady_clock::now();
+        auto msSince = [](std::chrono::steady_clock::time_point t) {
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t).count();
+        };
+        clipSpoil(clip_, p, kCraterVox, &vol, &n, &spoilAt, nullptr);
+        const double tSpoil = msSince(tq0);
+        static const bool noDig = std::getenv("V2_CRATER_NODIG") != nullptr, noPieces = std::getenv("V2_CRATER_NOPIECES") != nullptr;
+        // (the pieces are clipSpoil's read of the ground, not the dig's own spoil -- thrown from the dig's, the fireball
+        //  over the hole was not drawn, A/B'd 2026-11-14; the dig's goes nowhere)
+        std::vector<uint8_t> digVol;
+        int digN = 0;
+        Vec3 digAt{0.0f, 0.0f, 0.0f};
+        const size_t dug = noDig ? size_t(1) : world_.dig(p, kCraterVox, &digVol, &digN, &digAt);
+        const double tDig = msSince(tq0);
+        if (dug) {
+            if (!noDig) {
+                trees_.grassDug(world_, clip_, clip_.originX + double(p.x), clip_.originZ + double(p.z), float(kCraterVox) * VOXEL_M + 0.3f);
+                // (no dropUndermined: the rim's falling ground is a loose build a column, and with the thrown pieces and the
+                //  fire's own they lapped the loose ring -- the fireball's structure overwritten, not drawn. A/B'd 11-14)
+            }
+            // (THE THROWN PIECES ARE OFF -- user 2026-11-14 chose it: thrown, they kept the Flow fireball from being drawn,
+            //  cause not found; V2_CRATER_PIECES=1 brings them back)
+            static const bool throwPieces = std::getenv("V2_CRATER_PIECES") != nullptr;
+            if (n > 0 && throwPieces && !noPieces) {
+                world_.wreckVel_ = Vec3(0.0f, -70.0f, 0.0f);   // (up: 4..9 + 10 m/s)
+                world_.wreckBurst_ = 3.0f;                      // (out: 9..21 m/s)
+                // (~100 pieces: the partition's target is a piece's VOXEL COUNT -- 6 made 988 specks, the count that once
+                //  froze the physics; sized as shatterWreck sizes a plane's)
+                long solid = 0;
+                for (uint8_t v : vol) solid += v != mat::AIR;
+                const int chunk = std::max(kFellChunkVox, int((solid * 13) / (10 * 100)));
+                const int pieces = world_.shatterVolume(physics_, vol, n, n, n, 0u, spoilAt, 0.0f, spoilAt - Vec3(0.0f, 3.0f, 0.0f),
+                                                        simMs_, kDebrisSoil, chunk, false, /*wreck=*/true);
+                world_.wreckVel_ = Vec3(0.0f, 0.0f, 0.0f);
+                world_.wreckBurst_ = 1.0f;
+                std::printf("v2: jet -- missile crater: %zu dug, %d piece(s) thrown (spoil %.1f ms, dig %.1f, all %.1f)\n", dug, pieces,
+                            tSpoil, tDig, msSince(tq0));
+            }
+        }
+    }
+    particles_.muzzleFlash(at, Vec3(0.0f, 1.0f, 0.0f), simMs_, true);
+    for (int k = 0; k < 5; ++k)
+        particles_.deathBurst(at + Vec3(std::cos(1.26f * float(k)) * 2.0f, 0.6f * float(k), std::sin(1.26f * float(k)) * 2.0f), simMs_);
+    particles_.trail(at, at + Vec3(0.0f, 9.0f, 0.0f), 90, simMs_, 2.2f);
+    particles_.groundDust(at, simMs_, 40, 6.0f);
+    for (int k = 0; k < 4; ++k) particles_.hitSparks(at + Vec3(0.0f, 0.5f * float(k), 0.0f), simMs_, false);
+    const float d = length(at - pos_);
+    toolSfx_.playCueAt(explosionCue_, std::clamp(1.0f - d / 2500.0f, 0.12f, 1.0f));
+    int killed = 0;
+    if (world_.flyersLoaded()) {
+        const int rideSlot = bunnies_.ridden() >= 0 ? kMarchSlot0 + bunnies_.ridden() : -1;
+        for (int i = 0; i < kFlyerInstances && killed < 12; ++i) {
+            if (i == rideSlot) continue;
+            const LifeKind kind = lifeKindAt(i);
+            if (!kind.alive()) continue;
+            Vec3 m{0.0f, 0.0f, 0.0f}, h{0.0f, 0.0f, 0.0f};
+            if (!world_.flyerBox(i, &m, &h)) continue;
+            const Vec3 q = m - at;
+            const float rr = kBlastM + length(h);
+            if (dot(q, q) > rr * rr) continue;
+            toolSfx_.lifeKilled();
+            world_.meatLifeOverride = 12000.0;
+            lastPieces_ = world_.shatterFlyer(physics_, i, at, simMs_);
+            world_.meatLifeOverride = 0.0;
+            particles_.deathBurst(m, simMs_);
+            killLifeAt(i);
+            lifeHits_.clear(i);
+            ++killed;
+        }
+    }
+    std::printf("v2: jet -- missile hit at (%.1f, %.1f, %.1f), %.0f m from you -- %d killed\n", double(at.x), double(at.y),
+                double(at.z), double(d), killed);
+    std::fflush(stdout);
+}
+
 // THE WRECK (user 2026-11-14: "implement a mechanic where if the plane crashes into the ground in breaks into chunks. much
 // like the trees when the get felled. then the player dies"): the plane's own voxels (its kept body model) come apart
 // through the felled tree's partition (World::shatterWreck -- tree-sized pieces, its own red paint, a share of its speed
@@ -881,11 +1597,14 @@ void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
     const Vec3 mid = Vec3(c.pos.x, std::max(c.pos.y, at.y), c.pos.z) + up * (sp.bodyUpVox * VOXEL_M);
     const int pieces = physics_.available() ? world_.shatterWreck(physics_, carBodyModel_, mid, c.yaw, vel, simMs_) : 0;
+    windField().addExplosion(mid);   // (NVIDIA Flow's fireball over the wreck -- tickFlowFire)
     // (the propeller: its few voxels go with the rest's smoke -- not drawn)
     if (carBodyModel_ >= 0)
         world_.publishProp(kCarSlot0, false, carBodyModel_, carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
     if (carPropModel_ >= 0)
         world_.publishProp(kCarSlot0 + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, mid, right, up, into, false);
+    publishJetRacks(false, mid, right, up, into);   // (its missiles go with it)
+    publishJetFlame(false, mid, right, up, into);
     world_.flushFlyerInstances();
     // THE FIREBALL'S SMOKE: the poof, and a thick column of the trail's smoke off the wreck
     for (int k = 0; k < 4; ++k)
@@ -898,6 +1617,7 @@ void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
     // THE PLANE IS GONE (an open-world /plane: as a level opening takes it -- tickCar's own reset)
     c.on = false;
     c.w = c.s = c.a = c.d = c.q = c.e = false;
+    carPhysSync(false, Vec3(0.0f, 0.0f, 0.0f), Vec3(1.0f, 0.0f, 0.0f), Vec3(0.0f, 1.0f, 0.0f), Vec3(0.0f, 0.0f, 1.0f));   // (no solid left)
     c.shown = false;
     carScript_.clear();
     c = Car{};
@@ -906,6 +1626,11 @@ void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
         player_.pos = Vec3(at.x, at.y + 0.05f, at.z);
         player_.vy = 0.0f;
         pos_ = player_.eyePosition();
+        // ...AND NOTHING SPARES YOU (user 2026-11-14: "the player doesnt die when the airplane crashes. let the player
+        // die"): flying ([F]) takes no damage from anything (Vitals::hurt's first gate) -- and the plane was flown with it
+        // on, so the crash wrecked the plane and left you standing. Out of the flight first, then the hit
+        if (player_.fly) player_.leaveFlight();
+        vitals_.flying = false;
         vitals_.hurt(100000, "your plane crashed", /*bypass=*/true);
     }
 }
@@ -917,8 +1642,19 @@ void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
 void ForestApp::tickVehicleSound(float dt) {
     Car &c = car_;
     const CarSpec &sp = carSpec_;
+    // THE AFTERBURNER'S FLOW GRID: lit with the F-16's engine (every frame here, so a crash or a step out puts it out)
+    // (OFF -- user 2026-11-14: "RESTORE THE burner to what it was before": the hand-made blue flame with its yellow core,
+    //  prepareJetArms; Flow keeps the explosions. The grid stays in world_wind.cpp, unasked)
+    windField().setBurner(false, 0.0f);
+    {   // THE CANNON'S SOUND: the loop up while it fires, its report as it stops (see jetGunLoop_) -- here, every frame, so
+        // a crash or a step out mid-burst lets it go too
+        const bool firing = c.placed && c.on && c.fire && sp.name == "f16" && bootShown_ && !cinemaHoldsPlayer();
+        if (jetGunLoop_.active()) jetGunLoop_.update(dt, firing ? 1.0f : 0.0f);
+        if (jetGunWas_ && !firing) toolSfx_.playCue(jetGunTailCue_);
+        jetGunWas_ = firing;
+    }
     const bool here = c.placed && c.on;
-    const std::string kind = !here ? vehSndKind_ : !sp.plane() ? "car" : sp.name == "a320" ? "jet" : "prop";
+    const std::string kind = !here ? vehSndKind_ : !sp.plane() ? "car" : sp.name == "f16" ? "fighter" : sp.name == "a320" ? "jet" : "prop";
     if (here && kind != vehSndKind_) {
         vehSndKind_ = kind;
         const std::string d = opt_.soundDir + "/vehicles/";
@@ -931,6 +1667,12 @@ void ForestApp::tickVehicleSound(float dt) {
         } else if (kind == "prop") {
             vehLow_.open(audio_, d + "prop_low.wav", g);
             vehHigh_.open(audio_, d + "prop_high.wav", g);
+        } else if (kind == "fighter") {
+            // THE F-16 (user 2026-11-14: "get me high quality jet sounds for the jet"): a Gripen's single afterburning
+            // turbofan, recorded in flight (Sonniss GDC) -- the low take the engine throttled back, the high its full
+            // roar; -11.7 / -10.2 LUFS, so brought down to the airliner's -16
+            vehLow_.open(audio_, d + "fighter_low.wav", g * 0.61f);
+            vehHigh_.open(audio_, d + "fighter_high.wav", g * 0.52f);
         } else {
             vehLow_.open(audio_, d + "jet.wav", g);
         }
@@ -970,6 +1712,15 @@ void ForestApp::tickVehicleSound(float dt) {
         const float h = std::clamp((hz - 66.0f) / 36.0f, 0.0f, 1.0f);
         rLow = hz / 58.0f, rHigh = hz / 109.0f;
         low = 0.85f * std::sqrt(1.0f - h), high = (0.7f + 0.3f * c.throttle) * std::sqrt(h);
+    } else if (here && kind == "fighter") {
+        // THE FIGHTER: the throttle spools the core (a second or so -- a fighter's engine answers faster than an airliner's),
+        // the low take giving way to the roar as it does, each pitched up a little with it
+        const float want = c.throttle;
+        if (c.rpmHz < 0.0f || c.rpmHz > 1.0f) c.rpmHz = 0.5f;
+        c.rpmHz += (want - c.rpmHz) * std::min(1.0f, 1.4f * dt);
+        const float h = std::clamp(c.rpmHz, 0.0f, 1.0f);
+        rLow = 0.88f + 0.22f * h, rHigh = 0.9f + 0.15f * h;
+        low = 0.9f * std::sqrt(1.0f - h) + 0.25f, high = std::sqrt(h);
     } else if (here) {
         // THE AIRLINER: one cruise drone, spooling with the throttle (a turbofan's whine rises with N1) -- slowly
         const float want = 0.78f + 0.3f * c.throttle;

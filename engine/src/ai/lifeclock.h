@@ -19,6 +19,23 @@
 namespace v2 {
 
 inline float gDayHour = 12.0f;   // 0..24, the world's hour -- see the note above
+// THE EYE AND WHERE IT LOOKS (user 2026-11-14: "im witnessing life dissapear while im driving"): the camera's (x, z) and its
+// level forward (x, z), set each frame (app_frame) -- an animal whose site leaves range is kept while it is in front of
+// you, to lifeKeepSeen's limit, and goes once it is behind you or past it (ai/bunnies.h recycle)
+inline float gLifeEye[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+inline bool gLifeEyeOn = false;
+// ...KEPT WHILE SEEN: a site out of range (keepM) still holds its animal while it is within kLifeSeenX x keepM AND inside
+// the camera's forward half-cone (~75 degrees either side) -- at 120 km/h a 105 m ring passed every animal beside the road
+// in three seconds, and each shrank out in plain view
+inline bool lifeKeepSeen(float ax, float az, float keepM) {
+    if (!gLifeEyeOn) return false;
+    constexpr float kLifeSeenX = 2.2f;
+    const float dx = ax - gLifeEye[0], dz = az - gLifeEye[1];
+    const float d2 = dx * dx + dz * dz;
+    if (d2 > (kLifeSeenX * keepM) * (kLifeSeenX * keepM)) return false;
+    const float d = d2 > 1e-6f ? std::sqrt(d2) : 1.0f;
+    return (dx * gLifeEye[2] + dz * gLifeEye[3]) / d > 0.26f;
+}
 
 namespace lifeclock {
 

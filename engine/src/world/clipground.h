@@ -35,6 +35,7 @@
 #include "world/bedtiles.h"
 #include "world/place.h"
 
+#include <limits>
 #include <array>
 #include <atomic>
 #include <functional>
@@ -221,6 +222,12 @@ struct ClipGround {
     int roadGW = 0, roadGH = 0;
     uint32_t roadVer = 0;
     bool loadRoads(const std::string &path);
+    // THE TUNNELS, optional: <name>.vbtunnels beside the .vbtile (tools/osm_tunnels.py, user 2026-11-14: "create an actual
+    // tunnel through the mountains where the roads are supposed to go") -- each road tunnel's centreline, WORLD metres
+    // (x, z pairs), its bore's width and crown height (m). ForestApp's world/app_tunnel.cpp digs the near one out
+    struct TunnelLine { std::vector<float> xz; float width = 9.0f, height = 6.5f; };
+    std::vector<TunnelLine> tunnels;
+    bool loadTunnels(const std::string &path);
     bool onRoad(double wx, double wz, double pad = 0.0) const;   // within a road's half width (+ pad), WORLD m
     void setWalkCutMap(std::shared_ptr<const EditMap> m) { walkCut_ = std::move(m); }
     bool walkCutOn = false;   // ...in force (ForestApp::tickCaves: only while the player is inside a cave)
@@ -494,6 +501,19 @@ struct ClipGround {
     // THE MAP'S HEIGHT 0 ABOVE SEA LEVEL (the tiles store heights above it -- DemTiles::datum, 20 m under the lowest
     // ground): a .vbdem's own metres are sea level's (tools/osm_bridges.py's deck heights) -- subtract this
     float demDatumAsl() const { return tiles_.datum; }
+    // THE MAP'S HIGHEST GROUND, m ASL (2026-11-14: the Smokies built a peak-snow copy of every tree -- 44 M triangles -- with
+    // no ground within 1,400 m of its snow line): the coarsest level's samples (32 m), so a needle peak reads a little low
+    float mapMaxAsl() {
+        if (mapTopAsl_ == mapTopAsl_) return mapTopAsl_;   // (once: the clouds ask it every frame)
+        const int d = DemTiles::kLevels - 1;
+        const double hw = 0.5 * double(tiles_.w0), hh = 0.5 * double(tiles_.h0);
+        const DemTiles::View v = tiles_.view(d, -hw, -hh, hw, hh);
+        uint16_t top = 0;
+        for (uint16_t h : v.hs) top = std::max(top, h);
+        mapTopAsl_ = tiles_.datum + float(top) * 0.1f;
+        return mapTopAsl_;
+    }
+    float mapTopAsl_ = std::numeric_limits<float>::quiet_NaN();
     // the DEM's own height at a WORLD point (ASL m) -- ForestApp::publishCliffMossLights finds the cliffs with it
     float demHeightM(double wx, double wz) const { return nearHeightM(wx, wz); }
     // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round

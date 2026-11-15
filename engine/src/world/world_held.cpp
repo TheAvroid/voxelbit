@@ -858,6 +858,11 @@ int World::finishFlyer(VoxAsset &a, const VoxMesh &mesh, std::vector<std::pair<u
         std::fprintf(stderr, "v2: flyer %s meshed to nothing -- skipped\n", what.c_str());
         return -1;
     }
+    {   // V2_MODEL_SIZES=1: every model's triangles, by name (2026-11-14: the Smokies 50 km's 6.3 GB of model structures --
+        // 613 tree models, Diablo's 559 at 1.4 GB -- which ones are the heavy ones)
+        static const bool sizes = [] { const char *e = std::getenv("V2_MODEL_SIZES"); return e && *e == '1'; }();
+        if (sizes) std::printf("  msize    %8zu tris  %4dx%4dx%4d  %s\n", mesh.triCount(), a.sx, a.sy, a.sz, what.c_str());
+    }
     HeldModel fm;
     fm.priv = std::move(priv);
     fm.tri = pool_.upload(ctx_, mesh.tri);

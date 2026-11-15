@@ -269,6 +269,13 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
             std::printf("  roads    %s: %zu segments, a %d x %d grid of %.0f m\n", rp.c_str(), roads.size(), roadGW, roadGH,
                         double(roadCellM));
     }
+    {   // THE TUNNELS, optional: <name>.vbtunnels (tools/osm_tunnels.py) -- world/app_tunnel.cpp digs them
+        const std::string tp2 = tp.substr(0, tp.size() - 7) + ".vbtunnels";
+        std::error_code tec;
+        tunnels.clear();
+        if (std::filesystem::exists(tp2, tec) && loadTunnels(tp2))
+            std::printf("  tunnels  %s: %zu road tunnel(s)\n", tp2.c_str(), tunnels.size());
+    }
     datumY = 0.0f;   // world y = height above the datum
     rampCount = tiles_.rampCount;
     std::memcpy(ramp, tiles_.ramp, sizeof ramp);
@@ -613,6 +620,26 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
         const auto it = walkCut_->find(editKey(ci, cj));
         if (it != walkCut_->end()) *top = std::min(*top, int(it->second));
     }
+}
+
+bool ClipGround::loadTunnels(const std::string &path) {
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t n = 0;
+    bool good = std::fread(magic, 1, 8, f) == 8 && std::memcmp(magic, "VBTUNL1", 7) == 0 && std::fread(&n, 4, 1, f) == 1 && n >= 0 && n < 100000;
+    for (int32_t k = 0; good && k < n; ++k) {
+        int32_t pts = 0;
+        TunnelLine t;
+        good = std::fread(&pts, 4, 1, f) == 1 && pts >= 2 && pts < 100000 && std::fread(&t.width, 4, 1, f) == 1 && std::fread(&t.height, 4, 1, f) == 1;
+        if (!good) break;
+        t.xz.resize(size_t(pts) * 2);
+        good = std::fread(t.xz.data(), 4, t.xz.size(), f) == t.xz.size();
+        if (good) tunnels.push_back(std::move(t));
+    }
+    std::fclose(f);
+    if (!good) tunnels.clear();
+    return good && !tunnels.empty();
 }
 
 bool ClipGround::loadRoads(const std::string &path) {

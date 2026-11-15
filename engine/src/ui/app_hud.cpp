@@ -1651,6 +1651,11 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
                             const uint8_t cb = v.cover(qx, qz);
                             if ((cb >> 4) == 5) continue;   // (a lake's metres: its blue is the lake's own, below)
                             const int pi = std::min(7, int(cb & 15));
+                            // (NOT A HOLE IN THE PHOTOGRAPH -- user 2026-11-14, the Smokies: "FIX THE MAP in the top right on
+                            //  the smokies. theres black squares": its aerials have missing tiles, black, and the palette
+                            //  kept a near-black colour for them (32, 27, 33) -- squares of it on the map. Such a colour is
+                            //  skipped; a pixel with nothing else keeps the height ramp's)
+                            if (int(dt->ramp[pi * 3]) + int(dt->ramp[pi * 3 + 1]) + int(dt->ramp[pi * 3 + 2]) < 120) continue;
                             for (int q = 0; q < 3; ++q) acc[q] += float(dt->ramp[pi * 3 + q]);
                             ++got;
                         }

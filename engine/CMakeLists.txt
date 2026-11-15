@@ -74,6 +74,7 @@ target_sources(v1 PRIVATE
     src/ui/app_room.cpp
     src/world/app_ground.cpp
     src/world/app_cave.cpp
+    src/world/app_tunnel.cpp
     src/world/app_bridge.cpp
     src/world/app_spawn.cpp
     src/world/app_sun.cpp
@@ -136,6 +137,7 @@ target_sources(v1 PRIVATE
     src/render/fsr.cpp
     src/platform/videoedit.cpp
     src/render/particles.cpp
+    src/render/waveworks.cpp
 
     src/platform/app.h
 
@@ -241,6 +243,7 @@ target_sources(v1 PRIVATE
     shaders/WaterWaves.cs.slang
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang
+    shaders/WaveWorksAdapt.cs.slang
     shaders/WaterGrid.cs.slang
     shaders/SurfSim.cs.slang
     shaders/VolFog.slang
@@ -333,6 +336,22 @@ if(EXISTS ${V2_NVAPI_DIR}/nvapi.h AND EXISTS ${V2_NVAPI_DIR}/amd64/nvapi64.lib)
     target_compile_definitions(v1 PRIVATE V2_HAS_NVAPI=1)
 else()
     message(STATUS "v1: no NVAPI at ${V2_NVAPI_DIR} -- building without cluster operations")
+endif()
+
+# ---------------------------------------------------------------------------
+# NVIDIA WaveWorks 2.0 (user 2026-11-14: "implement nvidia wave works 2 and replace our current water"): the 2020 static
+# D3D12 library and its NVRHI, in external/waveworks (include/ + lib/). render/waveworks.cpp drives it; absent, the game
+# builds and the water toggle skips it.
+# ---------------------------------------------------------------------------
+set(V2_WAVEWORKS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/waveworks CACHE PATH "NVIDIA WaveWorks 2")
+if(EXISTS ${V2_WAVEWORKS_DIR}/include/GFSDK_WaveWorks.h AND EXISTS ${V2_WAVEWORKS_DIR}/lib/NVWaveWorks_static.d3d12.lib)
+    message(STATUS "v1: WaveWorks 2 from ${V2_WAVEWORKS_DIR}")
+    target_include_directories(v1 PRIVATE ${V2_WAVEWORKS_DIR}/include)
+    target_link_libraries(v1 PRIVATE ${V2_WAVEWORKS_DIR}/lib/NVWaveWorks_static.d3d12.lib ${V2_WAVEWORKS_DIR}/lib/nvrhi_d3d12.lib
+                          d3d12 dxgi dxguid)
+    target_compile_definitions(v1 PRIVATE V2_HAS_WAVEWORKS=1)
+else()
+    message(STATUS "v1: no WaveWorks at ${V2_WAVEWORKS_DIR} -- the water toggle skips it")
 endif()
 
 # ---------------------------------------------------------------------------

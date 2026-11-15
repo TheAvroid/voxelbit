@@ -728,6 +728,8 @@ const Flag kFlags[] = {
     {{"--bot-fight"}, V2_FLAG { o->botFight = true; return Took; }},
     {{"--zombie"}, V2_FLAG { o->zombie = true; return Took; }},
     {{"--tdm"}, V2_FLAG { o->tdm = true; return Took; }},
+    {{"--spawn-plane"}, V2_FLAG { o->spawnPlane = true; return Took; }},
+    {{"--start-kit"}, V2_FLAG { o->startKit = true; return Took; }},
     {{"--forest-sound"}, V2_FLAG { o->levelForestSound = true; return Took; }},
     // --level-map <name>: arrive in one named map of the arcade -- what
     // `/locate <name>` does from the console, for a headless shot of it.
@@ -1142,6 +1144,12 @@ const Flag kFlags[] = {
     {{"--cam-path"}, V2_FLAG { if (i + 1 < argc) o->camPath = argv[++i]; return Took; }},
     {{"--smooth-water"}, V2_FLAG { o->smoothWater = true; return Took; }},
     {{"--v16-water"}, V2_FLAG { o->smoothWater = false; return Took; }},
+    {{"--water"}, V2_FLAG {
+        if (i + 1 >= argc) return Took;
+        const std::string w = argv[++i];
+        o->waterMode = (w == "waveworks" || w == "ww" || w == "nvidia") ? 2 : (w == "smooth" || w == "fft") ? 1 : (w == "v16" || w == "old") ? 0 : -1;
+        return Took;
+    }},
     {{"--rec-fps"}, V2_FLAG { argInt(argc, argv, i, &o->recFps); return Took; }},
     {{"--rec-width"}, V2_FLAG { argInt(argc, argv, i, &o->recMaxWidth); return Took; }},
     {{"--speed"}, V2_FLAG { argFloat(argc, argv, i, &o->speed); return Took; }},

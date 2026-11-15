@@ -18,3 +18,8 @@ THE BUS (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
     "A320-200 with cockpit (ver VIII)" by TonyWony
     https://sketchfab.com/3d-models/a320-200-with-cockpit-ver-viii-8006237df31a4b1c8fd5f692194328e9
   Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, its airline livery painted over (white, red tail), the glass left out.
+
+[f16] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "General Dynamics F-16D Block 60" by Muhamad Mirza Arrafi (MirzaArrafiERV_45)
+    https://sketchfab.com/3d-models/general-dynamics-f-16d-block-60-ea8edb08d79e4eafa9c794c581f88cf3
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, the glass left out.

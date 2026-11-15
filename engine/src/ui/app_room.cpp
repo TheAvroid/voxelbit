@@ -132,12 +132,15 @@ void ForestApp::setStackBadge() {
         const StackCfg &gc = stackOf(gunTool);
         const float ya = car_.yaw;
         const Vec3 carRight(-std::cos(ya), 0.0f, std::sin(ya));   // (player/app_car.cpp's vehicleBasis, level)
-        const Vec3 at = car_.pos + carRight * (carSpec_.halfWide + 0.6f) +
+        // (a plane's beside its body, not past its wing tip -- user 2026-11-14: "bring the mph closer to the jet")
+        const float side = carSpec_.plane() ? carSpec_.halfWide * 0.45f + 0.3f : carSpec_.halfWide + 0.6f;
+        const Vec3 at = car_.pos + carRight * side +
                         Vec3(0.0f, carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
         constexpr float kHandM = 1.8f;   // (the hand's number's size on screen: 0.45 came out ~4x the ammo count)
         const float distM = std::max(0.5f, length(at - pos_));
         // (the plane's a quarter smaller -- user 2026-11-12: "make the number on the plane 25% smaller")
-        const float cellM = gc.cell * distM / kHandM * (carSpec_.plane() ? 0.75f : 1.0f);
+        // (...and both a quarter smaller again -- user 2026-11-14: "make the mph 25% smaller next to the plane and car")
+        const float cellM = gc.cell * distM / kHandM * (carSpec_.plane() ? 0.75f : 1.0f) * 0.75f;
         char word[16];
         std::snprintf(word, sizeof(word), "%d mph", int(std::lround(std::fabs(car_.speed) * 2.23694f)));
         const Vec3 rt = camRight(), up = camUp();
@@ -7074,7 +7077,9 @@ void ForestApp::showcaseHand() {
 void ForestApp::openShowcase(bool inventory) {
     // NOT IN fps.bat (user 2026-11-09: "remove the crafting and inventoy ui's from fps.bat"): its kit is the two guns,
     // handed over and never crafted -- X and E open nothing in a level
-    if (world_.levelOn()) {
+    // ...NOR IN A VEHICLE (user 2026-11-14: "remove crafting and inventory menus when in a vehicle" + "keep esc ui for
+    // now"): at the wheel or the stick, X and E open nothing -- the Esc menu is its own path and stays
+    if (world_.levelOn() || car_.on) {
         if (craftOpen_) setCraftOpen(false);
         return;
     }

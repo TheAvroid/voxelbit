@@ -30,6 +30,13 @@ set "VOXELBIT_HOME=%VBROOT%\."
 REM (50 x 50 km since 2026-11-13 -- source\places\diablo\chain50.sh + chain50b.sh, the same centre; dia20 and dia10 are
 REM  still on disk: put dia20 or dia10 back here to play the smaller maps; the 20 km earth.bat is source\places\diablo\earth.bat.dia20)
 set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia50.vbdem"
+REM THE SMOKIES BY DEFAULT (user 2026-11-14: "open earth.bat on the smokies on default"): the game starts there; Diablo is
+REM the other place (--places). The 50 km Smokies (5 fps at first -- its 1359 bridge tiles all built at load and a peak-snow
+REM copy of every tree; both fixed 11-14: 38 fps, 9 GB). smk10 is still on disk
+set "SMKDEM=%VBROOT%\source\places\smokies\bake\smk50.vbdem"
+REM ROCKY MOUNTAIN NATIONAL PARK 50 km (user 2026-11-14, source\places\rmnp\chain50.sh, baked 11-15 05:37): Bear Lake
+REM spawn, 59.6 M trees, 37 fps / 7.8 GB headless. A place in the list, not the default
+set "RMNDEM=%VBROOT%\source\places\rmnp\bake\rmn50.vbdem"
 REM run.bat's: every tree on the asset editor's deck, the trees' reach (5.5 Mi slots: the models to ~4.7 km, no far-forest
 REM columns) and their LOD, counted online on the website
 set "V2_DECK_ALL=1"
@@ -51,7 +58,7 @@ if exist "%LOGS%\earth-3.log" move /y "%LOGS%\earth-3.log" "%LOGS%\earth-4.log" 
 if exist "%LOGS%\earth-2.log" move /y "%LOGS%\earth-2.log" "%LOGS%\earth-3.log" >nul
 if exist "%LOGS%\earth-1.log" move /y "%LOGS%\earth-1.log" "%LOGS%\earth-2.log" >nul
 if exist "%LOG%" copy /y "%LOG%" "%LOGS%\earth-1.log" >nul
-echo earth: %date% %time% -- Diablo Lake, %MAPDEM% > "%LOG%"
+echo earth: %date% %time% -- the Smokies, %SMKDEM% > "%LOG%"
 REM (THE MAP NOT BAKED YET: source\places\diablo\chain10.log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (
   echo earth: Diablo Lake is still baking -- see source\places\diablo\chain50.log >> "%LOG%"
@@ -70,15 +77,19 @@ if not exist "%EXE%" (
   taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
   exit /b 1
 )
-set "WORLD=--clip-dem %MAPDEM% --no-dome --granite --forest-spawn"
+set "WORLD=--clip-dem %SMKDEM% --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
 REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
-set "PLACES=north cascades=%MAPDEM%;smokies=%VBROOT%\source\places\smokies\bake\smk10.vbdem"
+set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat
-"%EXE%" --loading-window --load-trace --build-mode --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
+REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what /plane does"): /plane on
+REM every spawn and respawn -- kept on a place relaunch too (outside WORLD). --water waveworks (user 2026-11-14: "implement nvidia
+REM wave works 2 and replace our current water. let me toggle the waters"): NVIDIA WaveWorks 2 makes the lake's waves; [\] steps
+REM WaveWorks -> our FFT lake -> the v1.6 sheet; /water names one
+"%EXE%" --loading-window --load-trace --build-mode --spawn-plane --start-kit --water waveworks --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0
 

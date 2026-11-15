@@ -675,8 +675,10 @@ class Palette {
         return h;
     }
 
+    // greyOnGrey: a GREY colour may only become a grey entry (the F-16, 2026-11-14 "there are pallet issues on the jet":
+    // its light greys took pinkish and lilac near-whites -- the hue test below runs only for a coloured source)
     uint8_t nearestModelColor(const std::array<uint8_t, 4> &c, int tol,
-                              bool avoidFoliage = false) const {
+                              bool avoidFoliage = false, bool greyOnGrey = false) const {
         int best = tol * tol + 1, bestAny = tol * tol + 1;
         uint8_t hit = 0, hitAny = 0;
         const int cmx = maxi(int(c[0]), maxi(int(c[1]), int(c[2])));
@@ -693,6 +695,10 @@ class Palette {
             if (d < bestAny) {
                 bestAny = d;
                 hitAny = uint8_t(id);
+            }
+            if (cGrey && greyOnGrey) {
+                const int mx = maxi(r, maxi(g, b)), mn = mini(r, mini(g, b));
+                if (mx - mn >= kModelGreyDelta) continue;   // (a grey wears no hue either)
             }
             if (!cGrey) {
                 const int mx = maxi(r, maxi(g, b)), mn = mini(r, mini(g, b));

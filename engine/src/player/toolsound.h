@@ -472,6 +472,9 @@ class ToolSounds {
     void playCue(int cue) {
         if (cue >= 0) sfx_.play(cue);
     }
+    void playCueAt(int cue, float g) {   // (...at a gain: a far one quieter -- the jet's explosions)
+        if (cue >= 0) sfx_.play(cue, g);
+    }
 
     // A BLOW ON AN ANIMAL: the hit for one that wounds, the kill for the one
     // that finishes it -- never both on the same blow.

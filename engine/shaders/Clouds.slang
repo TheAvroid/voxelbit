@@ -43,7 +43,10 @@
 
 // ---- the deck, in world metres -------------------------------------------
 static const float CLOUD_LO = 760.0f;
-static const float CLOUD_HI = 1080.0f;
+// (1880, not 1080 -- user 2026-11-14: "all the clouds are rendering at the exact same level.... make the height difference in
+//  the clouds have much greator variety": the deck is 1120 m deep now and each cloud a 290..540 m share of it, its base
+//  anywhere up it -- see cgDensity's stage 4. render/clouds.h's CloudVol::kY keeps the texels 10 m)
+static const float CLOUD_HI = 1880.0f;
 // ...LIFTED OVER REAL MOUNTAINS (the Kebler prototype, 2026-10-10, user: "where did
 // the clouds go? port the clouds from v1.6"): a streamed block's world y is metres
 // over its lowest ground, so Kebler's 2 km of relief put the 760 m deck inside the
@@ -65,6 +68,15 @@ static const int CG_PER = 8;
 // Stage frequencies, and the integer period each one needs.
 static const float CG_SNOISE = 0.5f;    static const int CG_PER_N = 4;
 static const float CG_SV1 = 0.75f;      static const int CG_PER_V1 = 6;
+// THREE SIZES OF CLOUD (user 2026-11-14: "the clouds look very repetitve... they are all the same size more or less. can
+// you add much more variety to the clouds in terms in size and shape"): the one Voronoi above made every cloud one cell
+// of ~680 m. Two more, read through the same warp: BIG ones and banks (3 cells a tile, ~1.4 km, taller) and SMALL
+// fair-weather puffs (14 a tile, ~290 m, flatter); a slow selector noise says where the big ones gather and where the
+// small ones scatter -- see cgDensity's stage 2 (tuned after the first shot, 11-14: the puffs everywhere filled the
+// blue in -- now in fewer patches and sparser, the big ones in more)
+static const float CG_SVL = 0.375f;     static const int CG_PER_VL = 3;
+static const float CG_SVS = 1.75f;      static const int CG_PER_VS = 14;
+static const float CG_SSEL = 0.5f;      static const int CG_PER_SEL = 4;
 static const float CG_SV2 = 3.0f;       static const int CG_PER_V2 = 24;
 static const float CG_SREG = 0.25f;     static const int CG_PER_REG = 2;
 static const float CG_SBASE = 1.5f;     static const int CG_PER_BASE = 12;
@@ -95,8 +107,8 @@ static const float CG_DET_MAX = 0.39f;
 // world metres, so an optical depth computed in world units would be 213x too
 // large. Distances travel in world units and convert to SOURCE units wherever
 // they meet a density.
-static const float CG_U2W = (CLOUD_HI - CLOUD_LO) / 1.5f;
-static const int CG_RAY_STEPS = 28;
+static const float CG_U2W = 320.0f / 1.5f;   // (the old 320 m deck's: a metre of cloud as dense as it was)
+static const int CG_RAY_STEPS = 52;           // (28 over 320 m; the deck is 3.5x deeper, the steps not that much coarser)
 static const int CG_LIGHT_STEPS = 4;
 static const float CG_LIGHT_STEP = 32.0f;
 static const float CG_LIGHT_STEP_U = 0.15f;
@@ -217,13 +229,11 @@ float cg01(float v) { return saturate(v); }
 // covered sky and one with weather in it.
 float cgDensity(float3 p, float zn, float cut, float regVar)
 {
-    const float Z = 1.0f - saturate(zn);
 
     // STAGE 1 -- altitude mask: a ramp from (1 - lowAltDensity) up to 1 over the
     // lowest fifth of CG_ALT, times a broad noise.
-    const float altMask = cg01(CG_BASE *
-        cgMapRange(Z, 0.0f, CG_ALT / 5.0f, 1.0f - CG_LOWALT, 1.0f) *
-        cgVal(p * CG_SNOISE, CG_PER_N));
+    // (measured on the CLOUD's own height now -- stage 4 -- not the deck's)
+    const float altN = cgVal(p * CG_SNOISE, CG_PER_N);
 
     // STAGE 2 -- one cloud per cell, and every one of them different.
     //
@@ -246,8 +256,25 @@ float cgDensity(float3 p, float zn, float cut, float regVar)
                                 cgVal(wq2 + 47.9f, CG_PER_N),
                                 cgVal(wq2 + 83.5f, CG_PER_N)) - 0.5f;
 
-    const float2 vc = cgVoroF1((p + warp * CG_WARP + warp2 * CG_WARP2) * CG_SV1,
-                               CG_PER_V1, 1.0f);
+    const float3 pw = p + warp * CG_WARP + warp2 * CG_WARP2;
+    const float2 vcM = cgVoroF1(pw * CG_SV1, CG_PER_V1, 1.0f);
+    // ...AND THE OTHER TWO SIZES (see CG_SVL): where the selector says, a big cloud's cell or a small puff's competes
+    // with the medium one's; whichever stands furthest over its own cut is the cloud here -- its identity (sd), its cut
+    // and its height go on through the stages below
+    const float2 vcL = cgVoroF1((pw + float3(17.3f, 0.0f, 5.1f)) * CG_SVL, CG_PER_VL, 1.0f);
+    const float2 vcS = cgVoroF1((pw + float3(41.9f, 0.0f, 23.7f)) * CG_SVS, CG_PER_VS, 1.0f);
+    const float selL = smoothstep(0.40f, 0.60f, cgVal(p * CG_SSEL + float3(3.1f, 0.0f, 7.7f), CG_PER_SEL));
+    const float selS = smoothstep(0.56f, 0.72f, cgVal(p * CG_SSEL + float3(19.3f, 0.0f, 2.9f), CG_PER_SEL));
+    float2 vc = vcM;
+    float cutAdd = 0.16f * selL;   // (fewer medium clouds where the big ones gather)
+    float hMul = 1.0f;             // the cloud's height: < 1 taller, > 1 flatter (stage 4's cutoff)
+    {
+        const float covM0 = 1.0f - cgMapRange(vcM.x, CG_V1_LO, CG_V1_HI, 0.0f, 1.0f) - cutAdd;
+        const float covL0 = 1.0f - cgMapRange(vcL.x, CG_V1_LO, CG_V1_HI, 0.0f, 1.0f) - (0.0f + (1.0f - selL) * 1.0f);
+        const float covS0 = 1.0f - cgMapRange(vcS.x, CG_V1_LO, CG_V1_HI, 0.0f, 1.0f) - (0.28f + (1.0f - selS) * 1.0f);   // (0.28: fewer puffs in the gaps -- 2026-11-14)
+        if (covL0 > covM0 && covL0 >= covS0) { vc = vcL; cutAdd = 0.0f + (1.0f - selL); hMul = 0.62f; }
+        else if (covS0 > covM0) { vc = vcS; cutAdd = 0.28f + (1.0f - selS); hMul = 1.55f; }
+    }
     const float f1 = vc.x;
     const float sd = vc.y;                          // this cloud's identity
     const float sd2 = frac(sd * 7.31f + 0.17f);     // decorrelated draws, so size,
@@ -263,7 +290,7 @@ float cgDensity(float3 p, float zn, float cut, float regVar)
     // becomes the flat perpendicular bisector between two feature points. Clouds
     // out there come out polyhedral. So the regional term may RAISE the cut
     // freely (thinning is safe) but only dip a little.
-    const float cutC = clamp(cut + (sd - 0.5f) * CG_VARY + max(reg, -0.20f) * regVar,
+    const float cutC = clamp(cut + (sd - 0.5f) * CG_VARY + max(reg, -0.20f) * regVar + cutAdd,
                              0.30f, 0.92f);
     const float cov = 1.0f - cgMapRange(f1, CG_V1_LO, CG_V1_HI, 0.0f, 1.0f);
 
@@ -290,13 +317,18 @@ float cgDensity(float3 p, float zn, float cut, float regVar)
     // runs into CLOUD_HI at full strength and is cut flat there. Dividing by
     // (1 - lift) maps the room the cloud actually has onto its own 0..1. The
     // trade: a raised cloud is a SHORTER cloud.
-    const float bwob = (cgVal(p * CG_SBASE + float3(23.7f, 9.1f, 61.3f), CG_PER_BASE) - 0.5f) * CG_BWOB;
-    const float lift = max(frac(sd * 3.77f + 0.41f) * CG_HVAR + bwob, 0.0f);
-    const float znC = (zn - lift) / (1.0f - lift);
-    if (znC < 0.0f) return 0.0f;                    // below this cloud's own base
+    // ...AT ITS OWN HEIGHT (2026-11-14, see CLOUD_HI): each cloud a share `tf` of the deck deep (the big ones deeper, the
+    // puffs shallower -- hMul) with its base anywhere up the rest of it, wobbling -- so one sits at 800 m and the next at
+    // 1.5 km instead of every base on one plane
+    const float bwob = (cgVal(p * CG_SBASE + float3(23.7f, 9.1f, 61.3f), CG_PER_BASE) - 0.5f) * CG_BWOB * 0.35f;
+    const float tf = clamp(lerp(0.26f, 0.48f, sd2) / hMul, 0.18f, 0.62f);
+    const float lift = clamp(frac(sd * 3.77f + 0.41f) * (1.0f - tf) + bwob, 0.0f, 1.0f - tf);
+    const float znC = (zn - lift) / tf;
+    if (znC < 0.0f || znC > 1.0f) return 0.0f;      // below or above this cloud
     const float Zc = 1.0f - znC;
+    const float altMask = cg01(CG_BASE * cgMapRange(Zc, 0.0f, CG_ALT / 5.0f, 1.0f - CG_LOWALT, 1.0f) * altN);
 
-    const float cutoff = cgMapRange(Zc, CG_CUT_H * (0.40f + 1.35f * sd3), 0.0f, 0.0f, 1.0f);
+    const float cutoff = cgMapRange(Zc, saturate(CG_CUT_H * (0.40f + 1.35f * sd3) * hMul), 0.0f, 0.0f, 1.0f);
     // THE BASE COMES UP RATHER THAN STARTING. Without this every cloud is sliced
     // dead flat underneath by a horizontal plane.
     const float bSoft = smoothstep(0.0f, CG_BSOFT * (0.55f + 0.90f * sd2), znC);

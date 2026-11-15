@@ -28,7 +28,9 @@
 #pragma once
 
 #include <functional>
+#include <cstdint>
 #include <memory>
+#include <vector>
 
 #include "core/vecmath.h"
 
@@ -67,6 +69,26 @@ class WindField {
     bool ready() const;
     // A line for a log or a console: steps run, ms a step, blocks, the wind at p.
     void describe(const Vec3 &p, char *out, int n) const;
+
+    // -- FIRE (user 2026-11-14: "I want you to implement nvidia flow for the explosion and the jets fire in the back from the
+    //    engine"): two more Flow grids on the same device and thread, made the first time they are asked for -- the
+    //    EXPLOSIONS in the world (a burst of fuel and heat that burns, rises and leaves smoke), and the AFTERBURNER in the
+    //    jet's own frame (its nozzle at the origin, the exhaust blowing down +z). Their temperature and smoke come back
+    //    each step as cells the game turns into voxels (ForestApp::tickFlowFire)
+    void addExplosion(const Vec3 &at);              // a burst here (the game's local metres)
+    void setBurner(bool on, float throttle);        // the afterburner lit (0..1), or out
+    struct FireBox {
+        float ox = 0, oy = 0, oz = 0, cell = 0;     // cell (0,0,0)'s corner and the cell's size, m
+        int nx = 0, ny = 0, nz = 0;                 // x, UP, z
+        std::vector<uint8_t> v;                     // x + z nx + y nx nz: 0 air, 1 white-hot, 2 fire, 3 smoke, 4 blue
+        int count = 0;                              // cells not air
+    };
+    struct FireCells {
+        std::vector<FireBox> bursts;                // one a live explosion (world)
+        FireBox burner;                             // jet-local (origin the nozzle, +z backward); empty when out
+        uint64_t step = 0;
+    };
+    std::shared_ptr<const FireCells> fireCells() const;
 };
 
 // The one wind (there is one sky).

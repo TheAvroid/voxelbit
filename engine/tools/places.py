@@ -184,7 +184,7 @@ PLACES = {
     # `town 1`. Home: the Overlook's pull-off, facing west down the lake to Diablo Dam.
     'diablo': dict(zone=10, ce=639400, cn=5397200, dir='C:/voxelbit/source/places/diablo', prefix='dia', km=10,
                    main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16', tnm_fillers=[], fill_tag='_none_',
-                   spawn=(609.0, 289.0), rock_cell=0.25, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
+                   spawn=(609.0, 289.0), rock_cell=0.25, grown_stones=True, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
                    # (snowline 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
                    #  the same ~3% of the map above it as Tahoe's 2,706 m line -- 2,300 m left 1.3%)
                    place=dict(name='diablo', snowline=2150, desert=0, lake=0, home=(609, 289, -90), town=1)),
@@ -202,8 +202,22 @@ PLACES = {
                     main=('USGS_LPC_TN_Eastern_2_16_B16_Del2', 'USGS_LPC_TN_Eastern_2_16_B16_Del3', 'NC_Phase5_Swain',
                           'NC_Phase5_Haywood', 'NC_Phase5_Graham', 'NC_Phase5_Jackson'),
                     fillers=('USGS_LPC_TN_BlountCo_2015', 'USGS_LPC_TN_27County_blk1'), fill_tag='_2015_',   # (both fillers' names hold _2015_, no main one does)
-                    spawn=(3351.0, -512.0), rock_cell=0.25, city=True, max_tree_slope=1.43, tree_min_multi=0.0,
+                    spawn=(3351.0, -512.0), rock_cell=0.25, max_tall=1.6, grown_stones=True, city=True, max_tree_slope=1.43, tree_min_multi=0.0,
                     place=dict(name='smokies', snowline=3500, desert=0, lake=0, home=(3351, -512, 0), town=1)),
+    # ROCKY MOUNTAIN NATIONAL PARK (user 2026-11-14: "can you start on the 50kmx50km of the rocky mountains. run more
+    # connections in parrarelel to speed it up" -> "Rocky Mountain NP"): UTM 13, middle E 440000 N 4465000 (40.33 N
+    # 105.71 W), the 50 km box -106.004..-105.411, 40.106..40.560 -- the whole park: Bear Lake (x 5119 z 2268), Longs
+    # Peak (7691, 8769), Trail Ridge Road's high point (-3744, -8702), Estes Park (15714, -4755) east, Grand Lake
+    # (-10001, 8926) west. Amazon EPT (resources.geojson, 11-14): CO_NWCO_2_2020 and CO_DRCOG_3_2020 both span the box
+    # (QL2-ish, ~5-10 pts/m2); the Cameron Peak fire's 2021 re-flight fills what they leave (the South Platte 2013
+    # lots and Grand County 2010 also meet the box -- left out: one filler tag). Home BEAR LAKE's trailhead, just off the water. Snow above 3,700 m (Longs is 4,346 m; the
+    # tree line ~3,500). Towns kept (city), Tahoe's grown stones.
+    'rmnp': dict(zone=13, ce=440000, cn=4465000, dir='C:/voxelbit/source/places/rmnp', prefix='rmn', km=50,
+                 main=('CO_NWCO_2_2020', 'CO_DRCOG_3_2020'),
+                 fillers=('CO_CameronPkFire_1_2021',), fill_tag='CameronPk',   # (one filler: lpc2trees tells it by one tag)
+                 spawn=(5170.0, 2380.0), rock_cell=0.25, max_tall=1.6, grown_stones=True, city=True, max_tree_slope=1.43,
+                 tree_min_multi=0.0,
+                 place=dict(name='rmnp', snowline=3700, desert=0, lake=0, home=(5170, 2380, 0), town=1)),
     'wapass': dict(zone=10, ce=673400, cn=5376800, dir='C:/voxelbit/source/places/wapass', prefix='wap', km=5,
                    main=('WA_EasternCascades_6_2019',), fillers=('WA_NorthCentral_3_2021',), fill_tag='NorthCentral_3',
                    spawn=(0.0, 0.0), rock_cell=0.25,

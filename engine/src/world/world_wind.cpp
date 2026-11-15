@@ -5,6 +5,7 @@
 // ---------------------------------------------------------------------------
 #include "world/world_wind.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -76,6 +77,12 @@ struct State {
     std::atomic<double> stepMs{0.0};
     std::atomic<uint64_t> steps{0};
     std::atomic<uint64_t> nanoBytes{0};
+    // THE FIRE (WindField::addExplosion / setBurner / fireCells)
+    std::mutex fireMu;
+    std::vector<Vec3> fireAdd;                                  // bursts asked for, not yet taken (under fireMu)
+    std::atomic<bool> burnerOn{false};
+    std::atomic<float> burnerThrottle{0.f};
+    std::shared_ptr<const WindField::FireCells> fireFront;     // under mu
 };
 
 State &st() {
@@ -136,6 +143,39 @@ void fillField(const uint8_t *data, uint64_t size, Field *f) {
 }
 
 
+// ONE SCALAR NanoVDB (a fire grid's temperature or smoke readback), read at world points
+struct VdbScalar {
+    pnanovdb_buf_t buf{};
+    pnanovdb_grid_handle_t grid{};
+    pnanovdb_readaccessor_t acc{};
+    pnanovdb_uint32_t type = 0;
+    bool ok = false;
+    void init(const uint8_t *d, uint64_t size) {
+        ok = false;
+        if (!d || size < 64) return;
+        buf = pnanovdb_make_buf((pnanovdb_uint32_t *)d, size / 4u);
+        grid.address = pnanovdb_address_null();
+        type = pnanovdb_grid_get_grid_type(buf, grid);
+        if (type != PNANOVDB_GRID_TYPE_FLOAT) {
+            static int told = 0;
+            if (told++ < 2) std::printf("fire: a readback of grid type %u, not float -- skipped\n", unsigned(type)), std::fflush(stdout);
+            return;
+        }
+        pnanovdb_tree_handle_t tree = pnanovdb_grid_get_tree(buf, grid);
+        pnanovdb_root_handle_t root = pnanovdb_tree_get_root(buf, tree);
+        pnanovdb_readaccessor_init(PNANOVDB_REF(acc), root);
+        ok = true;
+    }
+    float at(float x, float y, float z) {
+        if (!ok) return 0.f;
+        pnanovdb_vec3_t wp = {x, y, z};
+        pnanovdb_vec3_t ip = pnanovdb_grid_world_to_indexf(buf, grid, PNANOVDB_REF(wp));
+        pnanovdb_coord_t c = {int(std::floor(ip.x)), int(std::floor(ip.y)), int(std::floor(ip.z))};
+        pnanovdb_address_t a = pnanovdb_readaccessor_get_value_address(type, buf, PNANOVDB_REF(acc), PNANOVDB_REF(c));
+        return pnanovdb_read_float(buf, a);
+    }
+};
+
 // startup stages, timed -- V2_WIND_LOG only
 void windStage(const char *what) {
     static const bool log = std::getenv("V2_WIND_LOG") != nullptr;
@@ -144,6 +184,265 @@ void windStage(const char *what) {
     std::printf("wind: %-22s %.0f ms\n", what,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     std::fflush(stdout);
+}
+
+// -- THE FIRE (WindField::addExplosion / setBurner) ---------------------------------------------------------------------
+// Two grids of their own on the wind's device, made the first time either is wanted:
+//   THE EXPLOSIONS, in the world: each a sphere of fuel and heat for its first kBurstS -- Flow burns it (combustion: the
+//   fuel burns where it is hot, the burn heats and makes smoke), the heat rises (buoyancy up +y -- Flow's own default is
+//   +z up) and cools, the smoke drifts and thins. Up to kMaxBursts at once, each read back kBurstLifeS.
+//   THE AFTERBURNER, in the jet's frame: the nozzle at the origin blowing hot fuel down +z at the throttle's speed --
+//   no gravity, no buoyancy (the plume lies along the jet's line whatever it does), cooling fast so it is a cone.
+// Every other step the latest readback of each is cut into cells (a box round each burst, the plume's box) the game makes
+// voxels of: white-hot, fire, smoke -- the plume's cooler fire is blue.
+namespace fire {
+constexpr int kMaxBursts = 3;
+constexpr float kBurstS = 0.8f, kBurstLifeS = 4.0f;   // (bigger and longer -- user 2026-11-14: "I cant clearly see explosions from the missles")
+constexpr float kBoomCell = 0.5f;                         // the explosions' cells
+// a burst's box, READ AT 0.75 m (the sim's 0.5 m cells: 120,000 of them a 13 m fireball, a mesh that filled the triangle
+// pool -- a stale black shape where the fire was): 40 x 45 x 40 of them, 30 x 34 x 30 m, from 3 m under it
+constexpr float kReadCell = 0.75f;
+constexpr int kBX = 40, kBY = 45, kBZ = 40;
+constexpr float kBurnCell = 0.15f;                    // the afterburner's cells
+constexpr int kPX = 16, kPY = 16, kPZ = 48;           // its box: 2.4 x 2.4 x 7.2 m behind the nozzle
+struct Burst { float x, y, z; double t0; };
+struct Grid {
+    NvFlowGrid *grid = nullptr;
+    NvFlowGridParamsNamed *named = nullptr;
+    NvFlowGridParams *gp = nullptr;
+    NvFlowGridSimulateLayerParams sim = NvFlowGridSimulateLayerParams_default;
+    NvFlowGridOffscreenLayerParams off = NvFlowGridOffscreenLayerParams_default;
+    NvFlowGridRenderLayerParams ren = NvFlowGridRenderLayerParams_default;
+    std::vector<NvFlowEmitterSphereParams> sph;
+    std::vector<NvFlowEmitterSphereParams *> sphPtr;
+    NvFlowUint64 version = 1;
+};
+Grid gBoom, gBurn;
+std::vector<Burst> gBursts;
+bool gMade = false;
+uint64_t gStep = 0;
+}   // namespace fire
+
+void makeFireGrid(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *ctx, fire::Grid &g, const char *name,
+                  float cell, int spheres, bool rises) {
+    NvFlowGridDesc gd = NvFlowGridDesc_default;
+    gd.maxLocations = rises ? 1024u : 128u;
+    gd.maxLocationsIsosurface = 16u;
+    g.grid = loader.gridInterface.createGrid(&ci, ctx, loader.opList_orig, loader.extOpList_orig, &gd);
+    g.named = loader.gridParamsInterface.createGridParamsNamed(name);
+    g.gp = loader.gridParamsInterface.mapGridParamsNamed(g.named);
+    g.sim.densityCellSize = cell;
+    g.sim.stepsPerSecond = windHz();
+    g.sim.maxStepsPerSimulate = 1u;
+    g.sim.physicsCollisionEnabled = NV_FLOW_FALSE;
+    g.sim.advection.combustionEnabled = NV_FLOW_TRUE;
+    g.sim.advection.gravity = NvFlowFloat3{0.f, rises ? -100.f : 0.f, 0.f};   // (buoyancy pushes against it: up +y)
+    g.sim.advection.buoyancyPerTemp = rises ? 1.5f : 0.f;
+    g.sim.advection.coolingRate = rises ? 0.7f : 2.5f;   // (the plume: gone a few metres out -- a cone, not a trail)
+    if (rises) {   // (the smoke hangs and thins slowly -- Flow's default fades it in ~2 s)
+        g.sim.advection.smoke.damping = 0.0f;
+        g.sim.advection.smoke.fade = 0.03f;
+    }
+    g.sim.nanoVdbExport.enabled = NV_FLOW_TRUE;
+    g.sim.nanoVdbExport.readbackEnabled = NV_FLOW_TRUE;
+    g.sim.nanoVdbExport.temperatureEnabled = NV_FLOW_TRUE;
+    g.sim.nanoVdbExport.smokeEnabled = rises ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+    g.sim.nanoVdbExport.velocityEnabled = NV_FLOW_FALSE;
+    g.sph.assign(size_t(spheres), NvFlowEmitterSphereParams_default);
+    g.sphPtr.resize(size_t(spheres));
+    for (int k = 0; k < spheres; ++k) {
+        NvFlowEmitterSphereParams &e = g.sph[size_t(k)];
+        e.enabled = NV_FLOW_FALSE;
+        e.velocityIsWorldSpace = NV_FLOW_TRUE;
+        e.radiusIsWorldSpace = NV_FLOW_TRUE;
+        e.temperature = e.fuel = e.burn = e.smoke = 0.f;
+        e.coupleRateVelocity = e.coupleRateDivergence = 0.f;
+        e.coupleRateTemperature = e.coupleRateFuel = e.coupleRateBurn = e.coupleRateSmoke = 0.f;
+        g.sphPtr[size_t(k)] = &e;
+    }
+}
+
+// one grid's step: its params in, simulated, and the newest readback the device has finished (temperature, smoke)
+bool simulateFireGrid(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *ctx, fire::Grid &g, double t,
+                      VdbScalar *temp, VdbScalar *smoke) {
+    NvFlowGridSimulateLayerParams *pSim = &g.sim;
+    NvFlowGridOffscreenLayerParams *pOff = &g.off;
+    NvFlowGridRenderLayerParams *pRen = &g.ren;
+    ++g.version;
+    NvFlowDatabaseTypeSnapshot ts[4] = {
+        {g.version, &NvFlowGridSimulateLayerParams_NvFlowReflectDataType, (NvFlowUint8 **)&pSim, 1u},
+        {g.version, &NvFlowGridEmitterSphereParams_NvFlowReflectDataType, (NvFlowUint8 **)g.sphPtr.data(), NvFlowUint64(g.sph.size())},
+        {g.version, &NvFlowGridOffscreenLayerParams_NvFlowReflectDataType, (NvFlowUint8 **)&pOff, 1u},
+        {g.version, &NvFlowGridRenderLayerParams_NvFlowReflectDataType, (NvFlowUint8 **)&pRen, 1u},
+    };
+    NvFlowDatabaseSnapshot snap = {g.version, ts, 4u};
+    NvFlowGridParamsDescSnapshot gs = {snap, t, 1.f / windHz(), NV_FLOW_FALSE, nullptr, 0u};
+    loader.gridParamsInterface.commitParams(g.gp, &gs);
+    NvFlowGridParamsDesc desc = {};
+    NvFlowGridRenderData rd = {};
+    NvFlowGridParamsSnapshot *ps = loader.gridParamsInterface.getParamsSnapshot(g.gp, t, 0llu);
+    if (!loader.gridParamsInterface.mapParamsDesc(g.gp, ps, &desc)) return false;
+    loader.gridInterface.simulate(ctx, g.grid, &desc, NV_FLOW_FALSE);
+    loader.gridInterface.getRenderData(ctx, g.grid, &rd);
+    loader.gridParamsInterface.unmapParamsDesc(g.gp, ps);
+    const NvFlowUint64 done = ci.getLastFrameCompleted(ctx);
+    for (NvFlowUint64 k = rd.nanoVdb.readbackCount; k-- > 0;) {
+        const auto *rb = rd.nanoVdb.readbacks + k;
+        if (done < rb->globalFrameCompleted || !rb->temperatureNanoVdbReadback) continue;
+        temp->init(rb->temperatureNanoVdbReadback, rb->temperatureNanoVdbReadbackSize);
+        if (smoke) smoke->init(rb->smokeNanoVdbReadback, rb->smokeNanoVdbReadbackSize);
+        return temp->ok;
+    }
+    return false;
+}
+
+void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *ctx, NvFlowDeviceQueue *queue, double t) {
+    using namespace fire;
+    State &s = st();
+    {
+        std::lock_guard<std::mutex> lk(s.fireMu);
+        for (const Vec3 &p : s.fireAdd) {
+            if (int(gBursts.size()) >= kMaxBursts) gBursts.erase(gBursts.begin());   // (the oldest makes room)
+            gBursts.push_back({p.x, p.y, p.z, t});
+        }
+        s.fireAdd.clear();
+    }
+    while (!gBursts.empty() && t - gBursts.front().t0 > kBurstLifeS) gBursts.erase(gBursts.begin());
+    const bool burner = s.burnerOn.load();
+    if (gBursts.empty() && !burner) {
+        if (gStep != 0) {   // (all out: say so once -- the game hides the voxels)
+            auto none = std::make_shared<WindField::FireCells>();
+            none->step = ++gStep;
+            std::lock_guard<std::mutex> lk(s.mu);
+            s.fireFront = std::move(none);
+            gStep = 0;
+        }
+        return;
+    }
+    if (!gMade) {
+        gMade = true;
+        makeFireGrid(loader, ci, ctx, gBoom, "v2fire", kBoomCell, kMaxBursts * 2, true);
+        makeFireGrid(loader, ci, ctx, gBurn, "v2burner", kBurnCell, 2, false);
+        std::printf("fire: NVIDIA Flow fire grids made (explosions %.2f m cells, afterburner %.2f m)\n", double(kBoomCell), double(kBurnCell));
+        std::fflush(stdout);
+    }
+    // THE EXPLOSIONS' EMITTERS: [2k] the burst itself for its first kBurstS -- fuel and heat, thrown outward; [2k+1] a
+    // bigger sphere that only HOLDS the grid there (no couple) while the fire rises and the smoke spreads
+    for (int k = 0; k < kMaxBursts; ++k) {
+        NvFlowEmitterSphereParams &e = gBoom.sph[size_t(2 * k)], &h = gBoom.sph[size_t(2 * k + 1)];
+        const bool live = k < int(gBursts.size());
+        const float age = live ? float(t - gBursts[size_t(k)].t0) : 1e9f;
+        e.enabled = live && age < kBurstS ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+        h.enabled = live ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+        if (!live) continue;
+        const Burst &b = gBursts[size_t(k)];
+        e.position = NvFlowFloat3{b.x, b.y + 1.f, b.z};
+        e.radius = 3.f + 6.f * std::min(1.f, age / kBurstS);   // (the fireball swelling, to 9 m -- 13 was a 30 m wall)
+        e.temperature = 3.5f, e.fuel = 6.f, e.smoke = 0.f;   // (no smoke of its own: a smoky shell hid the fire inside it)
+        e.coupleRateTemperature = e.coupleRateFuel = 12.f, e.coupleRateSmoke = 4.f;
+        e.divergence = 12.f, e.coupleRateDivergence = 3.f;   // (it blows outward)
+        e.allocationScale = 2.5f;                            // (room round it for the ball to swell into)
+        h.position = NvFlowFloat3{b.x, b.y + 12.f, b.z};
+        h.radius = 22.f;
+        h.allocationScale = 1.5f;
+        h.coupleRateSmoke = 0.001f;   // (a touch, so the grid counts it as live and keeps the room the smoke rises in)
+    }
+    // THE AFTERBURNER'S: [0] the nozzle, [1] the plume's room
+    {
+        const float th = std::clamp(s.burnerThrottle.load(), 0.f, 1.f);
+        NvFlowEmitterSphereParams &e = gBurn.sph[0], &h = gBurn.sph[1];
+        e.enabled = h.enabled = burner ? NV_FLOW_TRUE : NV_FLOW_FALSE;
+        e.position = NvFlowFloat3{0.f, 0.f, 0.25f};
+        e.radius = 0.42f;
+        e.velocity = NvFlowFloat3{0.f, 0.f, 18.f + 22.f * th};   // (a cell or two a step -- 90 m/s skipped the grid)
+        e.coupleRateVelocity = 20.f;
+        e.temperature = 3.f + 2.f * th, e.fuel = 0.8f + 0.8f * th;
+        e.coupleRateTemperature = e.coupleRateFuel = 20.f;
+        h.position = NvFlowFloat3{0.f, 0.f, 3.6f};
+        h.radius = 4.f;
+    }
+    VdbScalar bt, bs, pt;
+    const bool boomOk = !gBursts.empty() && simulateFireGrid(loader, ci, ctx, gBoom, t, &bt, &bs);
+    const bool burnOk = burner && simulateFireGrid(loader, ci, ctx, gBurn, t, &pt, nullptr);
+    NvFlowUint64 flushed = 0;
+    loader.deviceInterface.flush(queue, &flushed, nullptr, nullptr);
+    // CUT INTO CELLS, every third step (10 a second: each one a new mesh, the old kept a few frames)
+    if ((++gStep % 3) != 0) return;
+    static const bool log = std::getenv("V2_FIRE_LOG") != nullptr;
+    auto cells = std::make_shared<WindField::FireCells>();
+    cells->step = gStep;
+    float maxT = 0.f, maxS = 0.f;
+    if (boomOk) {
+        for (const Burst &b : gBursts) {
+            WindField::FireBox box;
+            box.cell = kReadCell, box.nx = kBX, box.ny = kBY, box.nz = kBZ;
+            box.ox = b.x - 0.5f * kBX * kReadCell, box.oy = b.y - 3.f, box.oz = b.z - 0.5f * kBZ * kReadCell;
+            box.v.assign(size_t(kBX) * kBY * kBZ, 0);
+            for (int y = 0; y < kBY; ++y)
+                for (int z = 0; z < kBZ; ++z)
+                    for (int x = 0; x < kBX; ++x) {
+                        const float wx = box.ox + (x + .5f) * kReadCell, wy = box.oy + (y + .5f) * kReadCell, wz = box.oz + (z + .5f) * kReadCell;
+                        const float T = bt.at(wx, wy, wz);
+                        maxT = std::max(maxT, T);
+                        uint8_t v = 0;
+                        // MOTTLED (2026-11-14: one flat orange mass -- the burst holds its gas at 1.0, so nothing passed a 1.1
+                        // white-hot): the hottest a mix of yellow and orange, the body orange, the cooling edge broken into dark
+                        uint32_t mh = uint32_t(x) * 2654435761u ^ uint32_t(y) * 40503u ^ uint32_t(z) * 97u ^ uint32_t(gStep / 3) * 0x9E3779B9u;
+                        mh ^= mh >> 15, mh *= 0x2c1b3c6du, mh ^= mh >> 12;
+                        const uint32_t r8 = mh & 255u;
+                        if (T > 0.9f) v = r8 < 110u ? 1 : 2;
+                        else if (T > 0.35f) v = r8 < 20u ? 1 : 2;
+                        else if (T > 0.12f) v = r8 < 120u ? 2 : (r8 < 200u ? 3 : 0);
+                        else if (bs.ok) {
+                            const float S = bs.at(wx, wy, wz);
+                            maxS = std::max(maxS, S);
+                            // (SPARSE: a little under half the smoke's cells drawn, by a hash of where -- whole, the
+                            //  opaque shell of it hid the fire inside; with gaps the fire glows through, as through smoke)
+                            uint32_t hsh = uint32_t(x) * 73856093u ^ uint32_t(y) * 19349663u ^ uint32_t(z) * 83492791u ^ uint32_t(gStep / 6) * 2654435761u;
+                            hsh ^= hsh >> 13, hsh *= 0x5bd1e995u, hsh ^= hsh >> 15;
+                            // (NOT DRAWN -- user 2026-11-14, a shot of the sky full of specks: "THERES STUFF FLOATING IN THE
+                            //  AIR": the sparse smoke voxels rose and drifted for seconds as scattered cubes. The smoke is
+                            //  the particles' column now; this stays to measure it)
+                            (void)hsh;
+                        }
+                        if (v) box.v[size_t(x) + size_t(z) * kBX + size_t(y) * kBX * kBZ] = v, ++box.count;
+                    }
+            cells->bursts.push_back(std::move(box));
+        }
+    }
+    float maxP = 0.f;
+    if (burnOk) {
+        WindField::FireBox &box = cells->burner;
+        box.cell = kBurnCell, box.nx = kPX, box.ny = kPY, box.nz = kPZ;
+        box.ox = -0.5f * kPX * kBurnCell, box.oy = -0.5f * kPY * kBurnCell, box.oz = 0.f;
+        box.v.assign(size_t(kPX) * kPY * kPZ, 0);
+        for (int y = 0; y < kPY; ++y)
+            for (int z = 0; z < kPZ; ++z)
+                for (int x = 0; x < kPX; ++x) {
+                    const float T = pt.at(box.ox + (x + .5f) * kBurnCell, box.oy + (y + .5f) * kBurnCell, box.oz + (z + .5f) * kBurnCell);
+                    maxP = std::max(maxP, T);
+                    // BLUE, A SMALL YELLOW CORE (user 2026-11-14: "make sure the burner on the jet is blue like it was before"):
+                    // the plume's body sits at 0.8..1.2 -- drawn blue from 0.85, yellow only where it is hottest -- inside a
+                    // cone from the nozzle (0.55 m round it, widening 9 cm a metre), so it is a jet's flame, not a column
+                    const float px = box.ox + (x + .5f) * kBurnCell, py = box.oy + (y + .5f) * kBurnCell, pz = (z + .5f) * kBurnCell;
+                    const bool inCone = px * px + py * py <= (0.55f + 0.09f * pz) * (0.55f + 0.09f * pz);
+                    const uint8_t v = !inCone ? 0 : T > 2.6f ? 1 : T > 0.85f ? 4 : 0;
+                    if (v) box.v[size_t(x) + size_t(z) * kPX + size_t(y) * kPX * kPZ] = v, ++box.count;
+                }
+    }
+    if (log) {
+        static double atT = 0.0;
+        if (t >= atT) {
+            atT = t + 1.0;
+            int n = 0;
+            for (const auto &b : cells->bursts) n += b.count;
+            std::printf("fire: t %.1f s -- %zu burst(s) %d cells (max temperature %.2f, smoke %.2f), afterburner %d cells (max %.2f)\n",
+                        t, cells->bursts.size(), n, double(maxT), double(maxS), cells->burner.count, double(maxP));
+            std::fflush(stdout);
+        }
+    }
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.fireFront = std::move(cells);
 }
 
 // Flow's world: the game's x and z, and y up -- Flow's grid is axis-free, so the
@@ -345,12 +644,20 @@ void workerMain() {
                 break;
             }
         }
+        stepFire(loader, ci, ctx, queue, t);
         if (s.steps.fetch_add(1) == 0) windStage("first step");
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts0).count();
         s.stepMs = 0.9 * s.stepMs.load() + 0.1 * ms;
     }
 
     loader.deviceInterface.waitIdle(queue);
+    for (fire::Grid *g : {&fire::gBoom, &fire::gBurn})
+        if (g->grid) {
+            loader.gridInterface.destroyGrid(ctx, g->grid);
+            loader.gridParamsInterface.destroyGridParamsNamed(g->named);
+            g->grid = nullptr;
+        }
+    fire::gMade = false;
     loader.gridInterface.destroyGrid(ctx, grid);
     loader.gridParamsInterface.destroyGridParamsNamed(named);
     NvFlowUint64 f = 0;
@@ -449,6 +756,25 @@ void WindField::describe(const Vec3 &p, char *out, int n) const {
                   running() ? (ready() ? "Flow live" : "Flow warming") : "off", (unsigned long long)s.steps.load(),
                   s.stepMs.load(), (unsigned long long)s.nanoBytes.load(), w.x, w.y, w.z, pr.x, pr.z, speed(-1.f),
                   speed(0.f), speed(3.f), speed(8.f), speed(15.f));
+}
+
+void WindField::addExplosion(const Vec3 &at) {
+    State &s = st();
+    if (!s.run.load()) return;
+    std::lock_guard<std::mutex> lk(s.fireMu);
+    s.fireAdd.push_back(at);
+}
+
+void WindField::setBurner(bool on, float throttle) {
+    State &s = st();
+    s.burnerOn = on && s.run.load();
+    s.burnerThrottle = throttle;
+}
+
+std::shared_ptr<const WindField::FireCells> WindField::fireCells() const {
+    State &s = st();
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.fireFront;
 }
 
 WindField &windField() {

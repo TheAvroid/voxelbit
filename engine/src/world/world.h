@@ -713,7 +713,11 @@ constexpr int kCampfireSlots = 8;
 // two small glowing cubes on each land animal's head, the nearest kNightEyeAnimals, after dark only. See nightEyes.
 constexpr int kNightEyeAnimals = 32;
 constexpr int kNightEyeSlots = 2 * kNightEyeAnimals;
-inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};   // its reserved colour (behaviourMtl(4) -- an emitter)
+inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};
+// THE F-16'S AFTERBURNER (user 2026-11-14: "create a blueish fire our the back of the jet. inside the blue fire let there he a
+// yellow fire"): its reserved blue (behaviourMtl(5) -- an emitter, player/app_car.cpp prepareJetArms); the yellow inside is
+// the sparks' own (behaviourMtl(0))
+inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};   // its reserved colour (behaviourMtl(4) -- an emitter)
 // THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
 // around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
 // all, after the night eyes, so nothing before them moves.
@@ -776,7 +780,7 @@ constexpr int kBarrelSlots = 32;
 constexpr int kHouseDoorSlots = kHouseSlots;
 // THE DRIVABLE CAR (user 2026-11-10: "let the player right click on the car to enter it" + "make the wheels turn off
 // grid"): its body and its four wheels, each its own turn. After the doors', last of all. See ForestApp::tickCar.
-constexpr int kCarSlots = 5;
+constexpr int kCarSlots = 5 + 48 + 4 + 4 + 1 + 4;   // the body, four wheels -- 48 jet TRACERS, 4 flying MISSILES, the 4 on its RAILS, its AFTERBURNER and 4 NVIDIA FLOW fires after them (player/app_car.cpp, 2026-11-14)
 // THE MAP EDITOR'S OBJECTS (fps.bat, user 2026-11-12: "select objects, and move them around the map and rotate them"):
 // one a placed object, in play as in the editor. After the car's, last of all. See ForestApp::tickEditor.
 constexpr int kEditSlots = 96;
@@ -4294,6 +4298,7 @@ class World {
     // own, a share of it) with a bigger pop than a corpse's. -> the pieces made
     int shatterWreck(Physics &ph, int model, const Vec3 &at, float yaw, const Vec3 &vel, double nowMs);
     Vec3 wreckVel_{0.0f, 0.0f, 0.0f};   // (shatterVolume's wreck: the vehicle's velocity, for the pieces' fling)
+    float wreckBurst_ = 1.0f;           // (...and its burst out of the middle, times this -- a missile's crater, 3)
     // -- A BIG CORPSE COMES APART OVER A FEW FRAMES (user 2026-10-11: "when I shot a moose and the
     //    red chunks appeared, my game hitched hard") ---------------------------------------------
     // The moose is 3,824 voxels = 183 tree-sized pieces (the one chunk rule), and every piece is a
@@ -5427,6 +5432,7 @@ class World {
         int nx = 0, ny = 0, nz = 0;
         int room = 0;       // decided at submit, where debrisFree() means something
         int chunkVox = 0;
+        int edgeMax = 12;   // shatterEven's longest-edge rule (kChunkEdgeMax); a wreck's is longer -- see shatterWreck
         // The palette's foliage bit, snapshot at submit: the worker may not
         // hold a reference to a live Palette.
         bool foliage[256] = {};
@@ -6041,7 +6047,7 @@ class World {
             if (out->noBreak || out->cuts.empty()) return;
             int edge = 0;
             for (const ShatterCut &c : out->cuts) edge = maxi(edge, maxi(c.sx, maxi(c.sy, c.sz)));
-            if (edge <= kChunkEdgeMax || j.chunkVox <= kChunkVoxMin) return;
+            if (edge <= maxi(kChunkEdgeMax, j.edgeMax) || j.chunkVox <= kChunkVoxMin) return;
             if (int(out->cuts.size()) >= j.room) return;   // no slots for more
             j.chunkVox = maxi(kChunkVoxMin, j.chunkVox / 2);
             ShatterDone again;
@@ -11449,8 +11455,8 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 5;   // spark, ember, smoke, glow, the night eyes' green
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0};
+    static constexpr int kBehaviourMax = 6;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

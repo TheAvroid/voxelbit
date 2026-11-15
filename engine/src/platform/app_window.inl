@@ -1035,7 +1035,13 @@
     bool streamLifeSet_ = false;      // the streamed world's species set was given -- see streamLife
     float woodYaw_ = 0.0f, woodPitch_ = 0.0f;
     bool woodFly_ = false;
-    bool smoothWater_ = false;   // [\] / --smooth-water: the FFT lake as a smooth surface -- see app_frame.cpp
+    bool smoothWater_ = false;
+    // THE WATERS (user 2026-11-14: "implement nvidia wave works 2 and replace our current water. let me toggle the waters"):
+    // 2 NVIDIA WaveWorks 2 fills the smooth water's cascades, 1 our own FFT does, 0 the v1.6 sheet -- smoothWater_ = mode != 0
+    int waterMode_ = 1;
+    WaveWorksWater ww_;
+    bool wwTried_ = false;
+    bool setWaterMode(int mode);   // (app_frame.cpp) -- false: WaveWorks would not start, left as it was   // [\] / --smooth-water: the FFT lake as a smooth surface -- see app_frame.cpp
     std::vector<Solid> perches_;  // trees a songbird may sit in -- see the note at its update
     // Where seeds have to come back out of the ground this frame -- see the
     // till revert. Cleared every tick; empty on all but a handful of them.
@@ -1204,6 +1210,7 @@
     // what inferring it cost ("when I do double esc, it crashed my
     // game"). Reset wherever the ladder is stepped off.
     int escRung_ = 0;
+    bool escQuitArmed_ = false;   // (the second Esc: quits on its RELEASE, unless Right Shift came with it -- app_input.cpp)
     // ...AND THE TWO FRUIT, which are kit slots on exactly the wheat's terms:
     // loaded at start-up, stowed, and given by picking one in the world.
     int appleTool_ = -1, orangeTool_ = -1;

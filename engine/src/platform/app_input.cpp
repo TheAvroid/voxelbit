@@ -142,7 +142,23 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // THE MAP EDITOR (fps.bat, user 2026-11-12): [Tab] in a level, and its keys while it is on -- player/app_mapedit.cpp.
     // Deliberately NOT on the keybind list.
     if (editKey(e)) return true;
+    // THE SECOND ESC QUITS AS IT IS LET GO (user 2026-11-14: "when pressing right shift and esc at the same time it goes
+    // back into the game"): "at the same time" lands as two presses, either first -- so a quit on the PRESS would leave
+    // the game on an Esc that came a hair before its Right Shift. Armed on the press, fired here, disarmed by Right Shift.
+    if (e.type == KeyboardEvent::Type::KeyReleased && e.key == Input::Key::Escape && escQuitArmed_) {
+        escQuitArmed_ = false;
+        if (!getInputState().isKeyDown(Input::Key::RightShift)) beginQuit();
+        return true;
+    }
     if (e.type != KeyboardEvent::Type::KeyPressed) return false;
+    // ...RIGHT SHIFT WITH ESC DOWN: back into the game (the Esc came first)
+    if (e.key == Input::Key::RightShift && getInputState().isKeyDown(Input::Key::Escape) && !consoleOpen_ && !deckVr()) {
+        escQuitArmed_ = false;
+        if (pauseOpen_) setRoomOpen(false);
+        setCapture(true);
+        escRung_ = 0;
+        return true;
+    }
     // TAB CRAFTS, FREE -- A DEVELOPER'S KEY (user 2026-10-18: "bring back the tab to craft anything" -> "pressing tab on
     // the crafting the item to craft it is not working" -> "only on the developer build"): with the E menu open, Tab
     // makes the item on show whatever the voxel memory holds (craftMake asks tabHeld() -- see craftAffordable); held,
@@ -563,6 +579,28 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         //    close the menu. thats it") -- no cursor rung, no quit on a third press: ESC opens the menu, ESC closes it
         //    and you are back in the game (the green button's close, then the camera has the mouse again). The red
         //    button is the only way out now.
+        // -- NO MENU AT ALL NOW (user 2026-11-14: "remove the ui from the esc menu. when pressing esc once it gives the
+        //    cursor. when pressing again it exits the game. when pressing right shift and esc at the same time it goes back
+        //    into the game"): press 1 frees the cursor, press 2 quits (on its release -- see escQuitArmed_), Right Shift +
+        //    Esc takes the cursor back. COUNTED as the old ladder was: with the cursor already loose the first press is
+        //    spent, not skipped -- two presses from anywhere. The menu's code is kept below, no longer reached.
+        if (getInputState().isKeyDown(Input::Key::RightShift)) {
+            escQuitArmed_ = false;
+            if (pauseOpen_) setRoomOpen(false);
+            setCapture(true);
+            escRung_ = 0;
+            return true;
+        }
+        if (escRung_ < 1 || looking_) {
+            if (pauseOpen_) setRoomOpen(false);
+            setCapture(false);
+            escRung_ = 1;
+            return true;
+        }
+        if (escRung_ >= 1) {
+            escQuitArmed_ = true;
+            return true;
+        }
         if (!pauseOpen_) {
             setRoomOpen(true);
             setMenuOpen(true);
@@ -743,6 +781,18 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // developer's key (not the players' build), off the controls list
     // ...OFF THE KEY (user 2026-10-26: "remove the clear water and keep it on old as default then take it off of \"):
     // behind `false &&` as the others are; [\] is unbound again
+    // [\] STEPS THE WATERS (user 2026-11-14: "implement nvidia wave works 2 and replace our current water. let me toggle
+    // the waters"): NVIDIA WaveWorks 2 -> our FFT lake -> the v1.6 sheet -> WaveWorks (one that will not start is skipped).
+    // A developer's key, off the controls list ([[new-keybinds-stay-off-the-list]])
+    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        int want = waterMode_ == 2 ? 1 : waterMode_ == 1 ? 0 : 2;
+        if (!setWaterMode(want)) setWaterMode(want = 1);
+        parrotNote_ = waterMode_ == 2 ? "water: nvidia waveworks 2" : waterMode_ == 1 ? "water: smooth fft" : "water: v1.6";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: %s\n", parrotNote_.c_str());
+        std::fflush(stdout);
+        return true;
+    }
     if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         tracer_.waterClear = tracer_.waterClear < 0.9f ? 1.0f : Tracer::kWaterClearNew;
         parrotNote_ = tracer_.waterClear < 0.9f ? "water: new (clearer)" : "water: old";
@@ -1231,7 +1281,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
                 thirdDistM_ = clampf(thirdDistM_ * (e.wheelDelta.y > 0.0f ? 1.0f / 1.15f : 1.15f), kThirdMinM, kThirdMaxM);
             return true;
         }
-        if (held_.ready() && !menuOpen_) {
+        // (...NOT IN A VEHICLE: the kit is only to hand once you are out -- user 2026-11-14, "spawn an axe and a hunting
+        //  rifle. only accessible when the user exits a vehcile")
+        if (held_.ready() && !menuOpen_ && !car_.on) {
             cycleHandInRow(e.wheelDelta.y > 0.0f ? 1 : -1);   // (the held item's inventory row -- see cycleHandInRow)
             std::printf("v2: hand %s\n", held_.name());
             std::fflush(stdout);

@@ -194,6 +194,9 @@ struct TreeStream {
     // apart into peices when the player hits it just once"): breakWeb, its worked state (kWebIdBit, genKind 4) keeping
     // it gone; and every piece of it the memory takes is STRING (World::setWebSilkModel) -- the bow's.
     void enableWebs(const std::string &spiderVox);
+    // NO PEAK SNOW ON THIS MAP (its highest ground well under the snow line -- ClipGround::mapMaxAsl): the trees' always-white
+    // peak copies are not grown (generateModels) -- nothing would ever wear one
+    bool noPeakSnow = false;
     struct Web {
         float x = 0, z = 0, y = 0;   // the model's corner, LOCAL metres (the slot's), and its bottom
         uint8_t turn = 0;            // the slot's quarter turn: the model's +x (out from the bark) is (c, -s)

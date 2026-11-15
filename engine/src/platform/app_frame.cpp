@@ -2117,6 +2117,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
     gDayHour = clock_.tday * 24.0f;   // the life's schedule -- see ai/lifeclock.h
+    {   // ...and the eye, for the life kept while seen (ai/lifeclock.h lifeKeepSeen)
+        const Vec3 fw = forward();
+        const float fl = std::sqrt(fw.x * fw.x + fw.z * fw.z);
+        gLifeEye[0] = pos_.x, gLifeEye[1] = pos_.z;
+        gLifeEye[2] = fl > 1e-4f ? fw.x / fl : 0.0f, gLifeEye[3] = fl > 1e-4f ? fw.z / fl : 1.0f;
+        gLifeEyeOn = fl > 1e-4f;
+    }
     if (arcadeLife != arcadeLifeHidden_) {
         arcadeLifeHidden_ = arcadeLife;
         if (arcadeLife) {
@@ -3670,7 +3677,23 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // upwind (Tahoe ~15 km) -- marched by the camera as one continuous surface. Its reach either
     // side of the still line is the significant height (4 sigma); full height from 3 m deep.
     tracer_.smoothWater.x = 0.0f;
-    if (smoothWater_ && ocean_.available() && clip_.ok) {
+    tracer_.smoothTiles = Falcor::float4(0.0f);
+    if (smoothWater_ && waterMode_ == 2 && ww_.available() && clip_.ok) {
+        // ...NVIDIA WAVEWORKS 2 MAKES THE WAVES (render/waveworks.h): the same lake sea state -- Flow's wind, the fetch --
+        // simulated by WaveWorks and written into the ocean's cascades; the march takes its tiles (gClip34)
+        FALCOR_PROFILE(ctx, "waveworks");
+        static const float kFetchW = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
+        static const float kWindW = std::getenv("V2_SMOOTH_WIND") ? float(std::atof(std::getenv("V2_SMOOTH_WIND"))) : -1.0f;
+        // A ROUGHER SEA (user 2026-11-14, "do all 3" -- WaveWorks' foam, a rougher sea, new water shading): the lake's waves
+        // at a fresh breeze at least -- 10 m/s, or Flow's wind x1.6 when it blows harder -- so WaveWorks' whitecaps and
+        // its foam streaks have a sea to come from (Flow's own ~5 m/s raised a 0.3 m chop that read as our FFT's).
+        // V2_WW_WIND_MIN sets the floor (0: Flow's wind as it is)
+        static const float kWindMin = std::getenv("V2_WW_WIND_MIN") ? float(std::atof(std::getenv("V2_WW_WIND_MIN"))) : 10.0f;
+        const float ws = kWindW >= 0.0f ? kWindW : std::max(kWindMin, ocean_.windSpeed() * 1.6f);
+        ww_.update(ctx, double(simMs_) * 0.001, ws, ocean_.windDirX(), ocean_.windDirZ(), kFetchW, ocean_);
+        tracer_.smoothWater = Falcor::float4(1.0f, std::max(ww_.reach(), 0.02f), 3.0f, 16.0f);
+        tracer_.smoothTiles = Falcor::float4(ww_.tile(0), ww_.tile(1), ww_.tile(2), 1.0f);
+    } else if (smoothWater_ && ocean_.available() && clip_.ok) {
         FALCOR_PROFILE(ctx, "ocean");
         static const float kFetch = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
         ocean_.setFetch(kFetch);
@@ -3951,6 +3974,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // (...and OFF under the web panel, user 2026-10-31: "so much delay in input on the web" -- generation holds every
         //  frame back one to interpolate: lag a page cannot use)
         FrameGen fgWant = webOpen_ ? FrameGen::Off : opt_.frameGen;
+        // ...AND AT MOST 2x IN A PLANE (user 2026-11-14: "theres still floating debree in the sky. it looks like foilage"):
+        // the specks were smears of the trees below dragged into the sky -- at ~250 m/s the woods cross the screen in a
+        // second, and 6x generation made five frames of guesses for each real one there (a headless frame, which has no
+        // generated frames, showed a clean sky). Back to the setting as soon as you are out of it
+        if (car_.on && car_.shown && carSpec_.plane() && frameGenExtraFrames(fgWant) > 1) fgWant = frameGenForExtraFrames(1);
         {
             const int mx = sl_.maxGeneratedFrames();
             if (mx >= 1 && frameGenExtraFrames(fgWant) > mx) fgWant = frameGenForExtraFrames(mx);
@@ -4841,4 +4869,26 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     }
 }
 
+
+// THE WATERS (user 2026-11-14: "implement nvidia wave works 2 and replace our current water. let me toggle the waters"):
+// 2 NVIDIA WaveWorks 2, 1 our FFT lake, 0 the v1.6 sheet. WaveWorks starts the first time it is asked for; if it cannot,
+// the water stays as it was and says why.
+bool ForestApp::setWaterMode(int mode) {
+    mode = std::clamp(mode, 0, 2);
+    if (mode == 2 && !ww_.available()) {
+        if (!wwTried_) {
+            wwTried_ = true;
+            const bool ok = ww_.init(getDevice(), getRenderContext());
+            std::printf("  waveworks %s%s\n", ok ? "" : "unavailable: ", ww_.status().c_str());
+            std::fflush(stdout);
+        }
+        if (!ww_.available()) {
+            if (waterMode_ == 2) waterMode_ = 1, smoothWater_ = true;
+            return false;
+        }
+    }
+    waterMode_ = mode;
+    smoothWater_ = mode != 0;
+    return true;
+}
 }  // namespace v2

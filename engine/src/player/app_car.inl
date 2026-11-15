@@ -21,6 +21,25 @@
         float steer = 0.0f;           // the front wheels' angle, rad (+ = to the left)
         float spin = 0.0f;            // the wheels' roll, rad
         bool w = false, s = false, a = false, d = false;   // the keys this frame (app_capture's walk block)
+        // SHIFT: THE BOOST (user 2026-11-14: "create a boost effect on the car when the player is pressing shift. only let
+        // it last briefly. much like the slide in fps.bat") -- see tickCar's pedals
+        bool boostKey = false, boostWas = false;
+        // LEFT CLICK: THE JET'S GUNS (user 2026-11-14: "when pressing left click on the jet. have it shoot bullet. two at a
+        // time. like a real jet") -- tickPlane
+        bool fire = false;
+        float gunAcc = 0.0f;
+        int gunSide = 0;
+        // CAPS LOCK: THE JET'S MISSILES (user 2026-11-14: "let me shoot the red and blue missles. with caps") -- tickPlane
+        bool missileKey = false, missileWas = false;
+        float missileCool = 0.0f;
+        int missileSide = 0;
+        // ...ON THEIR RAILS (user 2026-11-14: "HAVE THE MISSLE COME DIRECTLY FROM THE JET, then the missle auto
+        // replensishes"): each rail's reload left, s (0: its missile hangs there), and the rail fired next
+        float rackT[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        int rackNext = 0;
+        int flameTick = 0;
+        float susp[4] = {0.0f, 0.0f, 0.0f, 0.0f};   // each wheel's travel along the body's up, m (+ up into the arch)   // (the afterburner's flicker -- tickPlane)
+        float boostT = 0.0f, boostGap = 0.0f;   // its time left, s; and the wait before the next
         bool q = false, e = false;    // ...and Q / E: turn it on the spot (the bus, user 2026-11-12: "controls to move
                                       //  the bus around the map and rotate it")
         bool shown = false;           // its slots drawn last frame
@@ -76,7 +95,71 @@
     void loadCar();                 // the two models and the level's .car (the first tickCar in a level)
     int loadVehicleModel(const std::string &file, const char *what, int *sx, int *sy, int *sz, bool keep);
     bool loadVehicleModels();
-    void planeCrash(const Vec3 &vel, const Vec3 &at);   // the wreck: the body in tree-sized pieces, you dead (app_car.cpp)       // carSpec_'s body + wheels, once a vehicle (vehicleModels_ keeps them)
+    void planeCrash(const Vec3 &vel, const Vec3 &at);
+    // THE CAR AS A SOLID TO THE LOOSE BODIES (user 2026-11-14: "when running over life, the chunks clip through the car.
+    // have the chunks bounce off the car"): a KINEMATIC box the body's size in the physics scene, put where the body is
+    // drawn each frame -- the meat (and any chunk, a log, a chip) it meets bounces off it, and it shoves what it drives
+    // into. Cars only: a plane's one box would be mostly air between its wings. carPhysSync(false, ...) takes it out
+    int carPhys_ = -1;
+    // THE JET'S TRACERS (user 2026-11-14: "I cant see the bullet and the bullet severely lag the game"): a gun's round is a
+    // HIT-SCAN -- the ground along its line found once, the life on it killed once (arrowKill) -- and what you see is a
+    // tracer, a 0.3 x 4 m yellow streak (a prop in kCarSlot0 + 5 + i) flying down that line at its speed to where it
+    // struck, sparks there. The rifle's simulated rounds stepped 80 times a frame each, through every animal and body
+    static constexpr int kJetTracers = 48;
+    struct JetTracer { bool on = false; Vec3 from{0, 0, 0}, dir{0, 0, 1}; float t = 0.0f, len = 0.0f, speed = 1000.0f; bool hit = false; };
+    JetTracer jetTracers_[kJetTracers];
+    int jetTracerModel_ = -1, jetTracerDims_[3] = {0, 0, 0}, jetTracerNext_ = 0;
+    void jetShoot(const Vec3 &from, const Vec3 &dir, float speed);
+    void tickJetTracers(float dt);
+    void publishJetTracer(int i);
+    // THE MISSILES (user 2026-11-14: "let me shoot the red and blue missles. with caps"): Caps Lock fires one, the wings
+    // in turn, red and blue in turn -- out at the jet's speed, burning to kMissileTopMs straight down its line, a smoke
+    // trail behind; where it meets the ground (or a lake, or an animal) it bursts: fire and smoke, and every living thing
+    // within kMissileBlastM in pieces (the run-over's shatter). Gone after kMissileLifeS if it meets nothing.
+    // Its props: kCarSlot0 + 5 + kJetTracers + i
+    static constexpr int kJetMissiles = 4;
+    struct JetMissile { bool on = false; Vec3 pos{0, 0, 0}, vel{0, 0, 0}; float age = 0.0f; int kind = 0; };   // (kind: its rail)
+    JetMissile jetMissiles_[kJetMissiles];
+    // THE F-16'S OWN FOUR (its model's outer stores: a pylon and a wingtip rail each side -- the left pair blue-marked,
+    // the right orange-red), cut out of the body as it loads (loadVehicleModel) and hung on the jet as their own props --
+    // kCarSlot0 + 5 + kJetTracers + kJetMissiles + k. A rail's missile is the one that flies; it hangs again kRackReloadS
+    // later. `right/up/into`: its middle from the body's, m, along the jet's own axes
+    static constexpr int kJetRacks = 4;
+    struct JetRack { int model = -1, dims[3] = {0, 0, 0}; float right = 0.0f, up = 0.0f, into = 0.0f; bool blue = false; };
+    JetRack jetRacks_[kJetRacks];
+    int jetRackCount_ = 0;
+    void splitJetRacks(VoxModel &mo);
+    void prepareJetArms();
+    // THE AFTERBURNER (user 2026-11-14: "create a blueish fire our the back of the jet. inside the blue fire let there he a
+    // yellow fire"): kJetFlames ragged cones out of the nozzle -- a glowing blue shell (behaviourMtl(5)) with gaps, a yellow
+    // core (the sparks' material) inside it -- one drawn a frame in turn, so it flickers; slot kCarSlot0 + 5 + kJetTracers +
+    // kJetMissiles + kJetRacks. Lit with the engine, longer at full throttle
+    static constexpr int kJetFlames = 4;
+    int jetFlameModel_[kJetFlames] = {-1, -1, -1, -1}, jetFlameDims_[kJetFlames][3] = {};
+    int jetFlameN_ = 0, jetFlameFrame_ = 0;
+    void publishJetFlame(bool show, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into);
+    // NVIDIA FLOW'S FIRE AS VOXELS (user 2026-11-14: "I want you to implement nvidia flow for the explosion and the jets fire
+    // in the back from the engine"): world/world_wind.h's fire grids, read back as cells -- each explosion's and the
+    // afterburner's cells meshed again whenever a new step lands (a model a fire, its mesh replaced) and drawn: [0..2] the
+    // explosions where they burn, [3] the afterburner on the jet's nozzle (tickPlane). Slots after the hand-made flame's
+    static constexpr int kFireSlots = 4;
+    int fireModel_[kFireSlots] = {-1, -1, -1, -1};
+    bool fireHas_[kFireSlots] = {};
+    float fireCorner_[kFireSlots][3] = {};
+    uint64_t fireStep_ = 0;
+    void tickFlowFire();
+    void makeFireModels();
+    int fireSlot(int k) const { return kCarSlot0 + 5 + kJetTracers + kJetMissiles + kJetRacks + 1 + k; }
+    void publishJetRacks(bool show, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into);
+    void publishJetMissile(int i);
+    int missileLaunchCue_ = -1, explosionCue_ = -1;
+    bool missileLoaded_ = false;
+    void jetMissile(const Vec3 &from, const Vec3 &vel, int kind);
+    void tickJetMissiles(float dt);
+    void missileBurst(const Vec3 &at);
+    void carPhysSync(bool on, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into);
+    double planeSpawnAtMs_ = -1.0;   // --spawn-plane: when the next /plane is due (-1: none) -- tickCar
+    bool planeSpawnArmed_ = true;     // ...a spawn (the boot, a respawn) owes one   // the wreck: the body in tree-sized pieces, you dead (app_car.cpp)       // carSpec_'s body + wheels, once a vehicle (vehicleModels_ keeps them)
     struct VehicleModels { int body = -1, bsx = 0, bsy = 0, bsz = 0, wheel = -1, wsx = 0, wsy = 0, wsz = 0, rear = -1, rsx = 0, rsy = 0, rsz = 0,
                            prop = -1, psx = 0, psy = 0, psz = 0; };
     int carPropModel_ = -1, carPropSx_ = 0, carPropSy_ = 0, carPropSz_ = 0;
@@ -86,6 +169,12 @@
     void tickPlane(float dt);       // a plane's flight, its camera and its body (from tickCar)
     void carHide();                 // its slots off
     void tickVehicleSound(float dt);   // the engine loops, pitched by rpmHz
+    // THE JET'S CANNON (user 2026-11-14: "find a better jet sound for the bullets. high qulaity"): a held "BRRRT" -- a loop of
+    // a 30 mm automatic cannon's own crack (Fascinated Sound's MK44, Sonniss GDC 2016) at 55 a second -- while the left
+    // button is down, and the round's report rolling away when it is let go (tickPlane)
+    vb::Ambience jetGunLoop_;
+    int jetGunTailCue_ = -1;
+    bool jetGunWas_ = false;
     vb::Ambience vehLow_, vehHigh_;    // the two layers (car: Porsche 911 SC at ~1640 / ~2500 rpm; plane: Cessna low /
                                        // cruise power; the airliner: one 757 drone in vehLow_)
     std::string vehSndKind_;           // which set is open in them

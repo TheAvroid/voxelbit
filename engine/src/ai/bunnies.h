@@ -2731,7 +2731,8 @@ class Bunnies {
             // is more than kNightOnlyGoneM from you -- none vanishes in front of you
             const bool dawn = nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f &&
                               dx * dx + dz * dz > kNightOnlyGoneM * kNightOnlyGoneM;
-            const bool gone = s.stuck > kMarchStuckSec || dx * dx + dz * dz > keepM * keepM || drowned || dawn;
+            const bool gone = s.stuck > kMarchStuckSec || (dx * dx + dz * dz > keepM * keepM && !lifeKeepSeen(s.x, s.z, keepM)) ||
+                              drowned || dawn;
             if (s.stuck > kMarchStuckSec && s.dying < 0.0f && s.kind >= 0 && s.kind < kMarchKinds)
                 ++stats_[s.kind].stuckGone;
             s.age += dt;
@@ -5337,7 +5338,7 @@ class Bunnies {
         for (Bunny &b : buns_) {
             if (!b.live) continue;
             const float dx = b.sx - player.x, dz = b.sz - player.z;
-            const bool gone = dx * dx + dz * dz > kBunnyKeepM * kBunnyKeepM;
+            const bool gone = dx * dx + dz * dz > kBunnyKeepM * kBunnyKeepM && !lifeKeepSeen(b.x, b.z, kBunnyKeepM);
             b.age += dt;
             if (gone && b.dying < 0.0f) b.dying = 0.0f;
             if (!gone && b.dying >= 0.0f) b.dying = -1.0f;

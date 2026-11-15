@@ -42,7 +42,7 @@ struct CloudVol {
     // each. Roughly cubic texels, which is what keeps a cloud the same shape
     // horizontally and vertically.
     static constexpr uint32_t kX = 256;
-    static constexpr uint32_t kY = 32;
+    static constexpr uint32_t kY = 112;   // (32 for the old 320 m deck; 1120 m since 2026-11-14 -- still 10 m a texel)
     static constexpr uint32_t kZ = 256;
     // How many y slices per frame. Eight frames to fill at this rate.
     static constexpr uint32_t kSlicesPerFrame = 4;
@@ -77,13 +77,15 @@ class Clouds {
     // moving it changes how MUCH sky is cloud without changing how solid that
     // cloud is. Raising it thins toward scattered; lowering it merges cells
     // into overcast.
-    float cut = 0.45f;
+    // (0.66 since 2026-11-14 -- user: "create more variety in the space between clouds. the clouds pretty much fill up the
+    //  sky completely": more blue between them, and regVar below opens whole stretches of clear sky beside cloudy ones)
+    float cut = 0.66f;
 
     // HOW FAR COVERAGE VARIES FROM REGION TO REGION, which is what puts weather
     // in the sky instead of an even scatter everywhere. It ADDS to the
     // per-cloud spread rather than replacing it, so a sparse region still has
     // big and small clouds in it -- the two spreads are about different things.
-    float regVar = 0.26f;
+    float regVar = 0.9f;
 
     bool init(const Falcor::ref<Falcor::Device> &device) {
         device_ = device;

@@ -238,6 +238,8 @@ class Tracer {
     // either side of the still line m, full height from this depth m, the camera's march steps);
     // x 0: the v1.6 sheet. The FFT ocean (render/oceanfft.h) must be updated while it is on.
     Falcor::float4 smoothWater{0.0f, 0.0f, 0.0f, 0.0f};
+    // ...its three cascades' tiles (m) and w 1 when NVIDIA WaveWorks fills them (gClip34 -- render/waveworks.h)
+    Falcor::float4 smoothTiles{0.0f, 0.0f, 0.0f, 0.0f};
     bool smoothCompiled_ = false;   // V2_SMOOTH_WATER as last compiled (renderSample)
     // V2_GROUND_STATS: the ground walk's rays / steps / levels by kind since last asked
     bool groundStats(Falcor::RenderContext *ctx, uint32_t out[9]);

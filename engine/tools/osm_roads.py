@@ -33,8 +33,10 @@ MIRRORS = ('https://overpass-api.de/api/interpreter', 'https://overpass.private.
 UNPAVED = {'unpaved', 'dirt', 'ground', 'earth', 'gravel', 'fine_gravel', 'compacted', 'grass', 'sand', 'mud', 'pebblestone',
            'rock', 'wood', 'woodchips'}
 # class -> (half width m, flags): 1 the yellow middle line, 2 white edge lines
+# (residential: the yellow dashes too since 2026-11-14 -- user, the Smokies: "build the smokies roads like the diablo road.
+#  there should be dotted lines on them"; most of its roads are Gatlinburg's, Pigeon Forge's and Cherokee's streets)
 KIND = {'motorway': (5.5, 2), 'trunk': (5.0, 3), 'primary': (4.5, 3), 'secondary': (4.0, 3), 'tertiary': (3.25, 1),
-        'unclassified': (3.0, 1), 'residential': (3.0, 0), 'living_street': (2.5, 0), 'service': (2.0, 0),
+        'unclassified': (3.0, 1), 'residential': (3.0, 1), 'living_street': (2.5, 0), 'service': (2.0, 0),
         'motorway_link': (3.0, 2), 'trunk_link': (3.0, 2), 'primary_link': (3.0, 2), 'secondary_link': (3.0, 0),
         'tertiary_link': (3.0, 0)}
 
@@ -53,7 +55,7 @@ def lonlat_box():
 
 def fetch():
     if os.path.exists(CACHE) and '--refetch' not in sys.argv:
-        return json.load(open(CACHE))
+        return json.load(open(CACHE, encoding='utf-8'))
     s, w, n, e = lonlat_box()
     q = '[out:json][timeout:120];way["highway"](%.5f,%.5f,%.5f,%.5f);out geom tags;' % (s, w, n, e)
     for attempt in range(6):

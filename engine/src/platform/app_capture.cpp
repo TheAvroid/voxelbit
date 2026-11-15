@@ -420,9 +420,15 @@ bool ForestApp::processInput(float dt) {
         car_.a = keys && in.isKeyDown(Input::Key::A), car_.d = keys && in.isKeyDown(Input::Key::D);
         // (Q / E turn it on the spot -- the bus, user 2026-11-12; Q's throw is off while you drive, app_input)
         car_.q = keys && in.isKeyDown(Input::Key::Q), car_.e = keys && in.isKeyDown(Input::Key::E);
+        car_.boostKey = keys && (in.isKeyDown(Input::Key::LeftShift) || in.isKeyDown(Input::Key::RightShift));   // (the boost)
+        car_.fire = keys && deathAtMs_ < 0.0 && !craftOpen_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left);   // (a jet's guns)
+        car_.missileKey = keys && deathAtMs_ < 0.0 && in.isKeyDown(Input::Key::CapsLock);   // (...and its missiles)
         if (!carScript_.empty()) {   // (/car's held keys -- a test's)
             const auto has = [&](char k) { return carScript_.find(k) != std::string::npos; };
             car_.w = has('w'), car_.s = has('s'), car_.a = has('a'), car_.d = has('d'), car_.q = has('q'), car_.e = has('e');
+            car_.boostKey = has('b');   // (b: Shift's boost)
+            car_.fire = has('f');       // (f: the left button -- a jet's guns)
+            car_.missileKey = has('m');   // (m: Caps Lock -- a jet's missiles)
         }
         move = Vec3(0.0f, 0.0f, 0.0f);
     }
@@ -682,6 +688,7 @@ bool ForestApp::processInput(float dt) {
     tickBarrels();         // ...and the placed barrels' (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); tickHouseAxes(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickTunnels(); slowCall("tickTunnels", tq0_); }   // ...and the road tunnels (world/app_tunnel.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickEggs(); slowCall("tickEggs", tq0_); }          // ...and the hens' eggs hatching (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHearts(); slowCall("tickHearts", tq0_); }        // ...and a couple's hearts rising (ui/app_room.cpp)

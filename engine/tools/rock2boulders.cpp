@@ -25,6 +25,9 @@
 // writes each one's top over the ground on a grid along its long axis -- OUT_PREFIX.vbbshapes, the engine's stones
 // grown from real rocks (stonegen sgFromLidar) instead of made-up ones. --slab-*: a LOW WIDE SLAB (no longer than
 // --slab-len, no more than --slab-area, no taller than --slab-h) is a body too, not a bump in the terrain.
+// --max-tall R (2026-11-14, the Smokies 50 km at 5 fps): a "boulder" taller than R times its long axis is no rock -- a
+// stump, a post, a thicket the lidar's rock rule let through (82% of the Smokies' 40.9 M, 0.8 m across and 4 m up). It
+// is DROPPED: not a body, and its cells cleared from the terrain too (no 4 m spike left in the ground). 0: off.
 // ---------------------------------------------------------------------------
 #include <algorithm>
 #include <cmath>
@@ -47,7 +50,7 @@ int main(int argc, char **argv) {
         return 2;
     }
     const std::string inPath = argv[1], outPrefix = argv[2];
-    double maxLen = 8.0, maxArea = 40.0, minH = 0.3, slabLen = 0.0, slabArea = 0.0, slabH = 0.0;
+    double maxLen = 8.0, maxArea = 40.0, minH = 0.3, slabLen = 0.0, slabArea = 0.0, slabH = 0.0, maxTall = 0.0;
     int wantShapes = 0;
     for (int i = 3; i + 1 < argc; ++i) {
         if (!std::strcmp(argv[i], "--max-len")) maxLen = std::atof(argv[++i]);
@@ -57,6 +60,7 @@ int main(int argc, char **argv) {
         else if (!std::strcmp(argv[i], "--slab-len")) slabLen = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--slab-area")) slabArea = std::atof(argv[++i]);
         else if (!std::strcmp(argv[i], "--slab-h")) slabH = std::atof(argv[++i]);
+        else if (!std::strcmp(argv[i], "--max-tall")) maxTall = std::atof(argv[++i]);
     }
     FILE *f = std::fopen(inPath.c_str(), "rb");
     if (!f) { std::fprintf(stderr, "cannot open %s\n", inPath.c_str()); return 1; }
@@ -100,7 +104,7 @@ int main(int argc, char **argv) {
     std::vector<uint16_t> win(size_t(W) * W);
     std::vector<int32_t> lab(size_t(W) * W);
     std::vector<int32_t> stack;
-    long outcrops = 0, small = 0;
+    long outcrops = 0, small = 0, posts = 0;
     for (int b = 0; b < ty; ++b) {
         // drop the row above the window
         for (auto it = rows.begin(); it != rows.end();)
@@ -182,6 +186,16 @@ int main(int argc, char **argv) {
                     if ((len > maxLen || area > maxArea) && !slab) { ++outcrops; continue; }
                     if (hMaxM < minH) {
                         ++small;   // too low to stand up as a body: it stays a bump in the ground
+                        continue;
+                    }
+                    if (maxTall > 0.0 && hMaxM > maxTall * len) {   // (--max-tall: a post, not a rock -- gone, cells and all)
+                        ++posts;
+                        for (int32_t k : cells) {
+                            const int ci = k % W, cj = k / W;
+                            const int ta = a - 1 + ci / tc, tb = b - 1 + cj / tc;
+                            if (ta < 0 || tb < 0 || ta >= tx || tb >= ty) continue;
+                            clear[size_t(tb) * tx + ta].push_back(uint32_t((cj % tc) * tc + (ci % tc)));
+                        }
                         continue;
                     }
                     slabs += slab;
@@ -283,6 +297,7 @@ int main(int argc, char **argv) {
                     size_t(std::count_if(bk.begin(), bk.end(), [](const std::vector<size_t> &v) { return !v.empty(); })));
     }
     if (slabLen > 0.0) std::printf("slabs    %ld low wide slabs stood as bodies\n", slabs);
+    if (maxTall > 0.0) std::printf("posts    %ld taller than %.1f x their length dropped (cells cleared too)\n", posts, maxTall);
     // -- THE OUTCROPS: the same tiles, the boulders' cells cleared
     {
         const std::string p = outPrefix + ".vboutcrops";
