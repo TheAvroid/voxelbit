@@ -30,10 +30,12 @@
 #include "Core/API/Texture.h"
 #include "Core/Pass/ComputePass.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
 #include <string>
+#include <utility>
 
 namespace v2 {
 
@@ -61,6 +63,8 @@ struct CuVol {
     static constexpr uint32_t kNoise = 128, kNoiseMips = 4;
     static constexpr uint32_t kLX = 256, kLY = 80, kLZ = 256;
     static constexpr uint32_t kNvSlices = 6, kNoiseSlices = 32, kSdfSlices = 60, kLightSlices = 8;
+    // (the skip field's distance transform -- CumulusFill occMain / relaxMain: 40 iterations, a cell each, 4 a frame)
+    static constexpr uint32_t kSdfIters = 40, kSdfItersPerFrame = 4;
 };
 
 class Clouds {
@@ -210,7 +214,10 @@ class Clouds {
     // Whether the cache has anything in it yet. The march must not run against
     // a volume that is still half zeroes -- it would show as the deck growing
     // in from one end over the first few frames.
-    bool filled() const { return cumulus ? cuStage_ >= 4 : nextSlice_ >= CloudVol::kY; }
+    bool filled() const { return cumulus ? cuStage_ >= kCuDone : nextSlice_ >= CloudVol::kY; }
+    // ...BEING REBUILT over a sky that is on screen (the snow closing the deck): the NVDF is rewritten in place a few
+    // slices a frame and the skip field is still the old one's -- the march is told not to skip by it meanwhile
+    bool rebuilding() const { return cumulus && everFilledCu_ && cuStage_ < kCuDone; }
     // ...AND WHETHER IT EVER WAS: a REbuild (the snow's sky closing the deck -- user 2026-10-19, "make the sky dark and
     // cloudy when it snows") writes over a cache that already holds a sky, a few slices a frame, so the march keeps
     // reading it meanwhile -- the deck changes over ~8 frames instead of vanishing for them
@@ -268,6 +275,8 @@ class Clouds {
                 cuNoisePass_ = Falcor::ComputePass::create(device_, f, "noiseMain");
                 cuNvdfPass_ = Falcor::ComputePass::create(device_, f, "nvdfMain");
                 cuSdfPass_ = Falcor::ComputePass::create(device_, f, "sdfMain");
+                cuOccPass_ = Falcor::ComputePass::create(device_, f, "occMain");
+                cuRelaxPass_ = Falcor::ComputePass::create(device_, f, "relaxMain");
                 cuLightPass_ = Falcor::ComputePass::create(device_, f, "lightMain");
             } else {
                 fill_ = Falcor::ComputePass::create(device_, "v1/shaders/CloudFill.cs.slang", "main");
@@ -284,6 +293,9 @@ class Clouds {
             };
             cuNvdf_ = vol3(CuVol::kNvX, CuVol::kNvY, CuVol::kNvZ, Falcor::ResourceFormat::RG8Unorm, "v2::cumulusNvdf");
             cuSdf_ = vol3(CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, Falcor::ResourceFormat::R16Float, "v2::cumulusSdf");
+            // (...and the two its distance transform is worked out in -- 4.4 MB each)
+            cuSdfA_ = vol3(CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, Falcor::ResourceFormat::R16Float, "v2::cumulusSdfA");
+            cuSdfB_ = vol3(CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, Falcor::ResourceFormat::R16Float, "v2::cumulusSdfB");
             // (the noise WITH MIPS: each level written by noiseMain with that many fewer octaves -- Cumulus.slang's lod)
             cuNoise_ = device_->createTexture3D(CuVol::kNoise, CuVol::kNoise, CuVol::kNoise, Falcor::ResourceFormat::RGBA8Unorm,
                                                 CuVol::kNoiseMips, nullptr, rw);
@@ -303,12 +315,17 @@ class Clouds {
     bool cuMade_ = false, oldMade_ = false;
     bool everFilledCu_ = false, everFilledOld_ = false;
 
-    // ---- the Cumulus fill, in stages: 0 the noise cube, 1 the NVDF, 2 its SDF, 3 the light cache, 4 done ----
+    // ---- the Cumulus fill, in stages: 0 the noise cube, 1 the NVDF, 2-4 its skip field (which cells hold cloud, their
+    //      distance spread outward, the field), 5 the light cache, 6 done ----
+    static constexpr uint32_t kCuNvdf = 1, kCuOcc = 2, kCuRelax = 3, kCuSdf = 4, kCuLight = 5, kCuDone = 6;
     void cuRun(Falcor::RenderContext *ctx, const Falcor::ref<Falcor::ComputePass> &pass, const char *out,
                const Falcor::ref<Falcor::Texture> &tex, const Falcor::ref<Falcor::Texture> &inNvdf,
                const Falcor::ref<Falcor::Texture> &inNoise, uint32_t x, uint32_t y, uint32_t z, uint32_t begin, uint32_t count,
-               const float *keyDir, int mip = -1) {
+               const float *keyDir, int mip = -1, const Falcor::ref<Falcor::Texture> *inSdf = nullptr, float sdfCap = 0.0f) {
         auto var = pass->getRootVar();
+        // (the skip field's passes read one of its scratch volumes; every other pass is bound one it does not write)
+        if (auto v = var.findMember("gInSdf"); v.isValid()) v.setTexture(inSdf ? *inSdf : (tex.get() == cuSdfA_.get() ? cuSdfB_ : cuSdfA_));
+        if (auto v = var.findMember("CuFillCB"); v.isValid()) v["gSdfCap"] = sdfCap;
         if (mip >= 0) var[out].setUav(tex->getUAV(uint32_t(mip), 0, 1));
         else var[out].setTexture(tex);
         if (auto v = var.findMember("CuFillCB"); v.isValid()) v["gMip"] = uint32_t(mip < 0 ? 0 : mip);
@@ -341,16 +358,30 @@ class Clouds {
         } else if (cuStage_ == 1) {
             const uint32_t n = std::min(CuVol::kNvSlices, CuVol::kNvY - cuSlice_);
             cuRun(ctx, cuNvdfPass_, "gOutNvdf", cuNvdf_, cuSdf_, cuNoise_, CuVol::kNvX, CuVol::kNvY, CuVol::kNvZ, cuSlice_, n, key_);
-            if ((cuSlice_ += n) >= CuVol::kNvY) cuStage_ = 2, cuSlice_ = 0;
-        } else if (cuStage_ == 2) {
-            const uint32_t n = std::min(CuVol::kSdfSlices, CuVol::kSdfY - cuSlice_);
-            cuRun(ctx, cuSdfPass_, "gOutSdf", cuSdf_, cuLight_, cuNoise_, CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, cuSlice_, n, key_);
-            if ((cuSlice_ += n) >= CuVol::kSdfY) cuStage_ = 3, cuSlice_ = 0;
-        } else if (cuStage_ == 3) {
+            if ((cuSlice_ += n) >= CuVol::kNvY) cuStage_ = kCuOcc, cuSlice_ = 0;
+        } else if (cuStage_ == kCuOcc) {
+            // which cells hold cloud (the whole grid in one dispatch), into scratch A
+            cuRun(ctx, cuOccPass_, "gOutSdf", cuSdfA_, cuNvdf_, cuNoise_, CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, 0, CuVol::kSdfY, key_);
+            cuStage_ = kCuRelax, cuSlice_ = 0;
+        } else if (cuStage_ == kCuRelax) {
+            // their distance, a cell an iteration: A -> B, then the two change places (A is always the newest)
+            for (uint32_t k = 0; k < CuVol::kSdfItersPerFrame && cuSlice_ < CuVol::kSdfIters; ++k, ++cuSlice_) {
+                cuRun(ctx, cuRelaxPass_, "gOutSdf", cuSdfB_, cuNvdf_, cuNoise_, CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, 0, CuVol::kSdfY,
+                      key_, -1, &cuSdfA_);
+                std::swap(cuSdfA_, cuSdfB_);
+            }
+            if (cuSlice_ >= CuVol::kSdfIters) cuStage_ = kCuSdf, cuSlice_ = 0;
+        } else if (cuStage_ == kCuSdf) {
+            // the field itself, whole in one dispatch -- so the march never reads a half-written one
+            const float minCell = std::min(4096.0f / float(CuVol::kSdfX), std::min(1800.0f / float(CuVol::kSdfY), 4096.0f / float(CuVol::kSdfZ)));
+            cuRun(ctx, cuSdfPass_, "gOutSdf", cuSdf_, cuNvdf_, cuNoise_, CuVol::kSdfX, CuVol::kSdfY, CuVol::kSdfZ, 0, CuVol::kSdfY, key_, -1,
+                  &cuSdfA_, float(CuVol::kSdfIters) * minCell);
+            cuStage_ = kCuLight, cuSlice_ = 0;
+        } else if (cuStage_ == kCuLight) {
             const uint32_t n = std::min(CuVol::kLightSlices, CuVol::kLY - cuSlice_);
             cuLightRun(ctx, cuSlice_, n, key_);
             if ((cuSlice_ += n) >= CuVol::kLY) {
-                cuStage_ = 4, cuSlice_ = 0;
+                cuStage_ = kCuDone, cuSlice_ = 0;
                 for (int i = 0; i < 3; ++i) lit_[i] = key_[i];
                 relight_ = -1;
                 everFilledCu_ = true;
@@ -358,8 +389,8 @@ class Clouds {
         }
     }
 
-    Falcor::ref<Falcor::ComputePass> cuNoisePass_, cuNvdfPass_, cuSdfPass_, cuLightPass_;
-    Falcor::ref<Falcor::Texture> cuNvdf_, cuSdf_, cuNoise_, cuLight_;
+    Falcor::ref<Falcor::ComputePass> cuNoisePass_, cuNvdfPass_, cuSdfPass_, cuLightPass_, cuOccPass_, cuRelaxPass_;
+    Falcor::ref<Falcor::Texture> cuNvdf_, cuSdf_, cuNoise_, cuLight_, cuSdfA_, cuSdfB_;
     Falcor::ref<Falcor::Sampler> cuSampler_;
     uint32_t cuStage_ = 0, cuSlice_ = 0, cuMip_ = 0;
     float key_[3] = {0.0f, 1.0f, 0.0f}, lit_[3] = {0.0f, 1.0f, 0.0f}, litNext_[3] = {0.0f, 1.0f, 0.0f};

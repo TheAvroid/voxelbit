@@ -60,8 +60,7 @@
 #endif
 #include "Restir.slang"
 #include "VolFog.slang"
-#include "Clouds.slang"
-#include "Cumulus.slang"   // the clouds since 2026-11-17 (the Cumulus / Nubis 3 port; Clouds.slang = V2_CLOUDS_OLD)
+#include "Clouds.slang"   // (the old deck, V2_CLOUDS_OLD -- the Cumulus clouds are their own pass: CumulusComposite.cs.slang)
 #include "Ddgi.slang"
 
 // The hash cache. Included in BOTH of this file's compilations -- the query one
@@ -155,12 +154,10 @@ Texture2D<float4> gPanelTex;
 // once by CloudFill; this shader only ever reads it.
 Texture3D<float> gCloudVol;
 SamplerState gCloudSamp;
-// THE CUMULUS PORT'S VOLUMES (Cumulus.slang, filled by CumulusFill -- render/clouds.h); 1-texel stand-ins under V2_CLOUDS_OLD
-Texture3D<float2> gCuNvdf;
-Texture3D<float> gCuSdf;
-Texture3D<float4> gCuNoise;
-Texture3D<float2> gCuLight;
-SamplerState gCuSamp;   // (wrap across, clamp up and down -- render/clouds.h cuSampler)
+// THE CUMULUS CLOUDS' RAY, per pixel, for their own pass (CumulusComposite.cs.slang -- user 2026-11-17: "why does it stall
+// on 99 percent repeatedly": the march inlined here took the first frame's compile to minutes): xyz the primary ray, w
+// how far it went (1e30 the sky), < 0 no clouds
+RWTexture2D<float4> gCloudRay;
 
 // -- the irradiance probes ---------------------------------------------------
 //
@@ -250,19 +247,6 @@ cbuffer gItemGlassCB
 #include "TraceLights.slang"   // next event estimation
 #include "TraceFog.slang"   // the air
 
-// THE CUMULUS DECK DOWN A VIEW RAY, to maxT (Cumulus.slang -- the light as the old deck's sky composite set it up: the
-// unboosted key disc, the dome overhead, the horizon haze to fade into). Premultiplied rgb, coverage in a.
-float4 cumulusAlong(float3 d, float maxT, uint2 pix)
-{
-    float ta, tb;   // (the deck first: most ground pixels never reach it, and the sky's light is not free)
-    if (!cuSlab(gParams.cam.pos, d, ta, tb) || ta >= maxT) return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float3 sunC = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
-                        (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);
-    const float3 ambC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.cloudAmb;
-    const float3 hazeC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(d.x, max(d.y, 0.02f), d.z)));
-    return cumulusMarch(gCuNvdf, gCuSdf, gCuNoise, gCuLight, gCuSamp, gCloudSamp, gParams.cam.pos, d, keyDir(gParams.sky), sunC, ambC,
-                        hazeC, gParams.cloudWindT, cgIGN(float2(pix), gParams.tick), maxT, gClip10.xy);
-}
 #include "TraceOverlay.slang"   // what is drawn INTO the scene rather than lit by it
 
 // ---------------------------------------------------------------------------
@@ -2740,20 +2724,12 @@ void main(uint3 tid: SV_DispatchThreadID)
         // nothing -- from a plane over it, or at a peak inside it, the clouds were simply not there. The march runs to
         // the surface and the cloud goes over it as the fog does: the surface dimmed by what the cloud hides, the
         // cloud's own light added as emission. (Free where the camera and the hit are both under the deck.)
-        if (gParams.clouds != 0 && gCloudDeck.y > 0.5f)   // (and the SKY: primaryDist 1e5 -- the one call site)
-        {
-            const float4 deck = cumulusAlong(primaryDir, primaryDist >= 99999.0f ? 1e30f : primaryDist, pix);
-            if (deck.a > 1e-4f)
-            {
-                const float k = 1.0f - deck.a;
-                L = L * k + deck.rgb;
-                Ldiff *= k;
-                Lspec *= k;
-                Lemit = Lemit * k + deck.rgb;
-                starVis *= k;
-            }
-        }
     }
+    // (THE CLOUDS go over this in their own pass -- CumulusComposite.cs.slang -- marched to here: the sky's 1e5 is the
+    //  sky, anything nearer the surface they stand in front of)
+    gCloudRay[pix] = (gParams.clouds != 0 && gCloudDeck.y > 0.5f && primaryDist > 0.0f)
+                         ? float4(primaryDir, primaryDist >= 99999.0f ? 1e30f : primaryDist)
+                         : float4(0.0f, 0.0f, 0.0f, -1.0f);
     gStarVis[pix] = allFinite(float3(starVis)) ? saturate(starVis) : 0.0f;
 
     if (!allFinite(Ldiff)) Ldiff = float3(0.0f);

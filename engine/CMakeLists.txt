@@ -243,6 +243,7 @@ target_sources(v1 PRIVATE
     shaders/Cumulus.slang
     shaders/CumulusGen.slang
     shaders/CumulusFill.cs.slang
+    shaders/CumulusComposite.cs.slang
     shaders/WaterWaves.cs.slang
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang

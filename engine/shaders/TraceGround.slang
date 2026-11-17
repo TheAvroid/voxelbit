@@ -652,29 +652,51 @@ bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, flo
     if (t1 <= t0) return false;
     const int n = clamp(int(ceil((t1 - t0) / max(0.15f, 0.5f * t0 * cone))), 2, int(gClip9.w));
     const float dt = (t1 - t0) / float(n);
-    float ta = t0;
-    float fa = smoothF(o, d, t0, Sw, shoal, floorM, cone);
+    // ONE CALL OF smoothF, NOT THREE (user 2026-11-17: "investiage why the trace shader got 5x slower to compile"): the
+    // first sample, the march and the two refining steps each called it, and DXIL inlines every call -- smoothF carries
+    // the waves' height, the surf and the boat's wake (a 24-segment loop), and this whole function is itself inlined into
+    // every traceGround (camera, bounce, shadow): nine copies of the wake. Now one loop asks it once a turn, and a phase
+    // says what the answer was for -- the same samples, in the same order, as before.
+    float ta = t0, fa = 0.0f;
+    float a = 0.0f, b = 0.0f, va = 0.0f, vb = 0.0f;
+    int phase = 0, i = 0, j = 0;   // phase 0: the first sample, 1: marching, 2: refining a crossing
+    float tq = t0;
     [loop]
-    for (int i = 1; i <= n; ++i)
+    for (int it = 0; it < n + 4; ++it)
     {
-        const float tb = t0 + dt * float(i);
-        const float fb = smoothF(o, d, tb, Sw, shoal, floorM, cone);
-        if ((fb >= 0.0f) != (fa >= 0.0f))
+        const float f = smoothF(o, d, tq, Sw, shoal, floorM, cone);
+        if (phase == 0)
         {
-            float a = ta, b = tb, va = fa, vb = fb;
-            [unroll]
-            for (int j = 0; j < 2; ++j)
+            fa = f;
+            phase = 1;
+            i = 1;
+            tq = t0 + dt;
+            continue;
+        }
+        if (phase == 1)
+        {
+            if ((f >= 0.0f) != (fa >= 0.0f))
             {
-                const float m = a + (b - a) * va / (va - vb);
-                const float vm = smoothF(o, d, m, Sw, shoal, floorM, cone);
-                if ((vm >= 0.0f) == (va >= 0.0f)) { a = m; va = vm; }
-                else { b = m; vb = vm; }
+                a = ta; b = tq; va = fa; vb = f;
+                phase = 2;
+                j = 0;
+                tq = a + (b - a) * va / (va - vb);
+                continue;
             }
+            ta = tq;
+            fa = f;
+            if (++i > n) break;
+            tq = t0 + dt * float(i);
+            continue;
+        }
+        if ((f >= 0.0f) == (va >= 0.0f)) { a = tq; va = f; }
+        else { b = tq; vb = f; }
+        if (++j >= 2)
+        {
             tw = a + (b - a) * va / (va - vb);
             return true;
         }
-        ta = tb;
-        fa = fb;
+        tq = a + (b - a) * va / (va - vb);
     }
     // ...AND STILL NONE, COMING DOWN FROM OVER IT: the waves passed even that -- the surface is put at the slab's far side
     // (above the waves all the way) or its near side (under a crest from the start), never a hole into the water. A ray
@@ -2312,10 +2334,18 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             if (gClip39.w > 0.0f && dot(h.p.xz - gClip39.xy, h.p.xz - gClip39.xy) < 200.0f * 200.0f)
             {
                 const float e = 0.12f;
-                float fw, fd;
-                const float e0 = wakeEta(h.p.xz, fw);
-                const float ex = wakeEta(h.p.xz + float2(e, 0.0f), fd);
-                const float ez = wakeEta(h.p.xz + float2(0.0f, e), fd);
+                // (the wake's height and its two neighbours from ONE call in a loop -- three calls were three inlined
+                //  copies of its 24-segment loop: see smoothWaterHit's note)
+                float fw = 0.0f, e0 = 0.0f, ex = 0.0f, ez = 0.0f;
+                [loop]
+                for (int k = 0; k < 3; ++k)
+                {
+                    float fk;
+                    const float hk = wakeEta(h.p.xz + (k == 1 ? float2(e, 0.0f) : k == 2 ? float2(0.0f, e) : float2(0.0f, 0.0f)), fk);
+                    if (k == 0) { e0 = hk; fw = fk; }
+                    else if (k == 1) ex = hk;
+                    else ez = hk;
+                }
                 slX += float2(ex - e0, ez - e0) / e;
                 foamX = max(foamX, fw);
             }
@@ -2381,7 +2411,12 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 // three vertices from gGroundVerts -- the transform is a translation), and the
 // clipmap's column under the point for what the ground IS there, shaded the way a
 // column is (groundHit). Only a bounce or a sun ray ever gets here.
-Hit groundLodHit(float3 o, float3 d, float t, uint slot, uint prim, Hit h)
+// ...IN TWO HALVES ROUND groundHit (user 2026-11-17: "investiage why the trace shader got 5x slower to compile"): this
+// called groundHit itself, traceRadiance called it three times and groundHit twice more -- FIVE inlined copies of the
+// whole ground-and-water shading in every copy of traceRadiance, of which the trace has seven. groundLodResolve finds
+// the column (the first half), groundLodFinish lifts the point (the last), and traceRadiance's one groundHit runs between
+// them -- see GroundPick there.
+void groundLodResolve(float3 o, float3 d, float t, uint slot, uint prim, out float3 nOut, out int2 colOut, out int kOut)
 {
     const uint cell = prim >> 1u;
     const uint ci = cell % uint(kGMCells), cj = cell / uint(kGMCells);
@@ -2411,7 +2446,12 @@ Hit groundLodHit(float3 o, float3 d, float t, uint slot, uint prim, Hit h)
     // mesh coming back unlit (the shade under a pit or a riser went too dark). The
     // point goes up to the column's top (a lake's surface over its bed).
     gWalkCanopy = false;
-    Hit r = groundHit(o, d, t, n, col, k, h);
+    nOut = n;
+    colOut = col;
+    kOut = k;
+}
+Hit groundLodFinish(Hit r, int2 col, int k)
+{
     const uint hv = gClipH.Load(int4(col, k, 0));
     const float top = gClip0.x + float((hv & 0xFFFFu) + gTexWater(hv)) * gClipLevel[0].y;
     r.p.y = max(r.p.y, top + 0.01f);

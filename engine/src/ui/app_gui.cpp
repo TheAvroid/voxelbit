@@ -155,6 +155,13 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // follows the crosshair around is a number in the way.
     const float fbW = float(getTargetFbo()->getWidth());
     const float fbH = float(getTargetFbo()->getHeight());
+    // A CLEAN SCREEN WHILE A TAKE RECORDS (user 2026-11-17: "when... the player hits enter to record... remove the fps and
+    // latency and also remove the recording box with the held and dropped text. remove the cinema from the top center.
+    // remove any coords. then when hitting the enter button again to stop the recording... everything can come back"):
+    // the take is the window as the screen shows it (recorder.h screenHwnd), so whatever is drawn here is in the video.
+    // Off while recording: the frame rate and latency, the REC / held / dropped box, the cinema word, the compass with its
+    // coordinates and the place name. Back the frame the take stops.
+    const bool recClean = recorder_.recording();
 
     // THE FACE FIRST, AND NOTHING ELSE ON THE FRAME THAT BAKES IT. The
     // window is what decides the size, so this cannot be done at load
@@ -181,12 +188,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
         if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
             // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
-            const float recY = drawFpsReadout(12.0f, fbH, true, false);
+            const float recY = recClean ? 12.0f : drawFpsReadout(12.0f, fbH, true, false);
             // (the "bitlense" / "concept" title OFF again -- user 2026-11-06: "remove the text"; drawVrTitle kept, uncalled)
             // REC, as the game's badge says it (user 2026-11-06: "let me record the screen with enter"): a pulsing red
             // REC and the take's length under the frame rate, then "saving" while it is written -- on the foreground
             // list, drawn after the recorder took its frame, so the video never shows it
-            if (recorder_.recording() || recorder_.busy()) {
+            if (!recClean && recorder_.busy()) {   // ("saving..." once it stops; nothing while it records -- recClean)
                 ImDrawList *dl = ImGui::GetForegroundDrawList();
                 if (px3_) ImGui::PushFont(px3_);
                 const float pulse = 0.55f + 0.45f * std::sin(float(ImGui::GetTime()) * 4.0f);
@@ -234,7 +241,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
             if (vrLPanel_) drawVrLPanel(pGui, fbW, fbH);   // ([L] -- see drawVrLPanel)
             return;
         }
-        drawCinemaLabel(pGui, fbW, fbH);
+        if (!recClean) drawCinemaLabel(pGui, fbW, fbH);
         drawParrotNote(pGui, fbW > 0 ? float(fbW) : 1280.0f, fbH > 0 ? float(fbH) : 720.0f);
         return;
     }
@@ -773,7 +780,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // ON THE FOREGROUND LIST, like the compass, so a line can grow without a
     // window clipping it; sizes are whole pixels.
     // "FPS" and "Extra info" are separate rows under visuals.
-    if (opt_.showFps || opt_.extraInfo) below = drawFpsReadout(inset, fbH, opt_.showFps, opt_.extraInfo);   // (see there)
+    if ((opt_.showFps || opt_.extraInfo) && !recClean) below = drawFpsReadout(inset, fbH, opt_.showFps, opt_.extraInfo);   // (see there)
 
     // ---- the compass -------------------------------------------------
     //
@@ -790,7 +797,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // because they are the same kind of thing: 3x3 pixel face, gold, and
     // the two-pixel black shadow that keeps gold legible over a bright
     // sky -- but NOT in a window; see the first line inside the test.
-    if (opt_.compass) {
+    if (opt_.compass && !recClean) {
         // IT IS NOT IN A WINDOW, AND THAT IS THE WHOLE OF WHY IT WAS
         // INVISIBLE. This was first written as a bare Gui::Window with
         // nothing inside it, drawing into GetWindowDrawList() -- and a
@@ -877,7 +884,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // tables use), centred under the compass, or at the top without it.
     // Drawn exactly as the compass is: the viewport's foreground list and
     // the face's own ruler, so it is on the screen and centred.
-    {
+    if (!recClean) {   // (not while a take records -- recClean)
         const char *w = world_.terrain.woodName(pos_.x, pos_.z);
         const char *label = !std::strcmp(w, "pine")     ? "pine forest"
                             : !std::strcmp(w, "birch")  ? "birch forest"
@@ -987,8 +994,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
         savedTake_ = vb::Take{};
     if (recHintAt_ >= 0.0 && nowSeconds() - recHintAt_ >= kSavedNotice)
         recHintAt_ = -1.0;
-    if (recorder_.recording() || recorder_.busy() || savedTake_.valid() ||
-        recHintAt_ >= 0.0) {
+    if (!recClean && (recorder_.busy() || savedTake_.valid() || recHintAt_ >= 0.0)) {   // (REC's own box: not while it records)
         styleV2 style(pGui, px3_, 0.60f, fbH);  // a lighter veil than the menu's
         Gui::Window hud(pGui, "v2hud", {0, 0}, {12, 12}, kBare);
         px3Font face(px3_);

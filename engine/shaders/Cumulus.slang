@@ -70,7 +70,11 @@ static const float CU_TAU_UP = 0.010f;     // ...straight up, for the ambient (C
 static const float CU_MS = 0.10f;          // multiple scattering's share of the sun (Cumulus secondaryStrength 2 in its units)
 static const float CU_AMB_FLOOR = 0.35f;   // the ambient that reaches the darkest underside (the ground's bounce)
 static const float CU_PHASE = 0.55f;       // the phase, scaled so side-on it matches the old deck's 0.45
-static const int CU_STEPS = 128;
+// (224, each no shorter than CU_STEP0 x CU_STEP_GROW ^ its number: 15 km in all, so a ray ALWAYS reaches the end of its
+//  span -- see the march. It was 128 with no floor, and a ray among the clouds ran out a kilometre from the eye)
+static const int CU_STEPS = 224;
+static const float CU_STEP0 = 6.0f;
+static const float CU_STEP_GROW = 1.017f;
 static const float CU_GAIN = 0.62f;        // the sun's share overall: lit sides under white, not clipped (V2_CU_GAIN tries others)
 static const float CU_AMB = 1.6f;          // the sky's light on the cloud, against the old deck's 0.55 x dome
 static const float CU_NOISE_MIPS = 4.0f;   // the noise cube's mip levels -- each the same noise with fewer octaves (clouds.h)
@@ -93,42 +97,6 @@ float3 cuUVW(float3 p, float windT, float2 origin)
 {
     return float3(frac((p.x + origin.x + windT * 9.0f) / CU_TILE), (p.y - cuLo()) / cuDeckH(),
                   frac((p.z + origin.y + windT * 3.5f) / CU_TILE));
-}
-
-// THE WEATHER OVER THE MAP, NOT PERIODIC (2026-11-17, a flight over the deck: the 4 km tile's sixteen cells read as rows
-// of clouds to the horizon -- the same lattice every 4 km): a slow value noise in WORLD metres (two octaves, ~9 and
-// ~4.5 km), hashed on its own integer cells so it never repeats, 0 (clear) .. 1 (the tile's full field). The march
-// erodes the profile by it, so one stretch of sky holds only the big clouds' cores and the next the whole field.
-float cuHash2(float2 c)
-{
-    uint2 v = uint2(int2(c) + int2(40000, 40000));
-    uint h = v.x * 0x8da6b343u ^ v.y * 0xd8163841u;
-    h ^= h >> 13;
-    h *= 0x2c1b3c6du;
-    h ^= h >> 15;
-    return float(h & 0xffffffu) / 16777216.0f;
-}
-float cuVal2(float2 p)
-{
-    const float2 i = floor(p), f = p - i;
-    const float2 w = f * f * (3.0f - 2.0f * f);
-    return lerp(lerp(cuHash2(i), cuHash2(i + float2(1, 0)), w.x), lerp(cuHash2(i + float2(0, 1)), cuHash2(i + float2(1, 1)), w.x), w.y);
-}
-float cuRegion(float2 world)
-{
-    const float n = 0.65f * cuVal2(world / 9000.0f) + 0.35f * cuVal2(world / 4500.0f + 17.3f);
-    return smoothstep(0.25f, 0.75f, n);
-}
-
-// TWO COPIES OF THE FIELD (2026-11-17, still the flight: the tile repeats exactly every 4096 m, so along any line the same
-// clouds came back every 4 km -- rows converging on the horizon, which no thinning hides). A second copy, shifted by a
-// distance that is no multiple of the tile, and a slow world noise (~3.5 km) that says which copy a region shows -- 0
-// the first, 1 the second, both only in the narrow band where it crosses over. Along a line the clouds now come from
-// one copy or the other, and the 4 km repeat is broken. The light cache is the tile's, so it serves both copies.
-static const float2 CU_OFF_B = float2(1531.0f, 2789.0f);
-float cuSwap(float2 world)
-{
-    return smoothstep(0.45f, 0.55f, cuVal2(world / 3500.0f + 7.7f));
 }
 
 // Cumulus ValueErosion: the base eroded by a noise, the rest re-normalised
@@ -173,8 +141,9 @@ float cuPhase(float c)
 // Front to back through the deck -- Clouds.slang cloudMarch's contract: rgb premultiplied by a, a the coverage.
 float4 cumulusMarch(Texture3D<float2> gCuNvdf, Texture3D<float> gCuSdf, Texture3D<float4> gCuNoise, Texture3D<float2> gCuLight,
                     SamplerState gCuSamp, SamplerState nsamp, float3 ro, float3 rd, float3 sunDir, float3 sunC, float3 ambC, float3 hazeC, float windT,
-                    float dither, float maxT, float2 origin)
+                    float dither, float maxT, float2 origin, bool noSkip, out float tCloud)
 {
+    tCloud = 0.0f;   // (where the cloud IS along the ray: its opacity-weighted distance -- the motion vectors' point)
     float ta, tb;
     if (!cuSlab(ro, rd, ta, tb)) return float4(0.0f, 0.0f, 0.0f, 0.0f);
     // (maxT: the surface the view ray hit -- clouds IN FRONT of the ground, below a plane, round a peak; 1e30 for sky)
@@ -187,30 +156,31 @@ float4 cumulusMarch(Texture3D<float2> gCuNvdf, Texture3D<float> gCuSdf, Texture3
     float T = 1.0f;
     float3 acc = float3(0.0f, 0.0f, 0.0f);
     float empty = 0.0f;   // samples in a row inside a cloud's reach that found nothing (the step stretches over them)
-    for (int i = 0; i < CU_STEPS && t < tb; ++i)
+    float wSum = 0.0f, wtSum = 0.0f;
+    // THE WHOLE SPAN, ALWAYS (user 2026-11-17: "the clouds need to remain in tact at all times"): `need` is the least
+    // any step may be, and it grows 1.7% a step -- 6 m at the first, 26 m at the hundredth, 250 m at the last, 15 km
+    // summed -- so no ray can spend its budget before the end of its span, whatever it flies through. Near the eye the
+    // finer steps below still rule; only a ray that has already taken a hundred of them coarsens.
+    float need = CU_STEP0;
+    int i = 0;
+    for (i = 0; i < CU_STEPS && t < tb; ++i, need *= CU_STEP_GROW)
     {
         const float3 p = ro + rd * t;
-        // (which copy -- see cuSwap; in the cross-over both, and the skip trusts the nearer)
-        const float sw = cuSwap(p.xz + origin);
-        const float3 uvw = cuUVW(p, windT, origin), uvwB = cuUVW(p, windT, origin + CU_OFF_B);
+        const float3 uvw = cuUVW(p, windT, origin);
         // THE STEP (Cumulus ComputeAdaptiveStepSize: finer near the eye), never under 8 m nor over 120 -- (5 m and t x
         // 0.004 first: 3.5 ms more of trace on the 4070 than the old deck; this is ~half the steps for the same look)
-        const float sdfA = sw < 0.999f ? gCuSdf.SampleLevel(gCuSamp, uvw, 0.0f) : 1e9f;
-        const float sdfB = sw > 0.001f ? gCuSdf.SampleLevel(gCuSamp, uvwB, 0.0f) : 1e9f;
-        const float sdf = min(sdfA, sdfB);
+        const float sdf = gCuSdf.SampleLevel(gCuSamp, uvw, 0.0f);
         // (the stretch over empty samples only OUTSIDE a cloud's reach -- inside one it stepped over thin cloud)
-        const float adapt = clamp(t * 0.007f, 8.0f, 120.0f) * (sdf > 0.0f ? 1.0f + min(empty, 3.0f) : 1.0f);
-        if (sdf > adapt && gCloudDeck.z != 4.0f)   // (V2_CU_DEBUG=4: no skipping -- the test of the SDF)
+        const float adapt = max(clamp(t * 0.007f, 8.0f, 120.0f) * (sdf > 0.0f ? 1.0f + min(empty, 3.0f) : 1.0f), need);
+        // (noSkip: the volumes are being rebuilt -- the field is not this NVDF's yet; V2_CU_DEBUG=4: the test of the SDF)
+        if (sdf > adapt && !noSkip && gCloudDeck.z != 4.0f)
         {
             t += sdf;   // empty air: jump to the nearest cloud's reach
             continue;
         }
         const float3 sp = p + rd * (adapt * (dither - 0.5f));
-        const float3 suvw = cuUVW(sp, windT, origin), suvwB = cuUVW(sp, windT, origin + CU_OFF_B);
-        float2 nv = sw < 0.999f ? gCuNvdf.SampleLevel(gCuSamp, suvw, 0.0f) : float2(0.0f, 0.0f);
-        if (sw > 0.001f) nv = lerp(nv, gCuNvdf.SampleLevel(gCuSamp, suvwB, 0.0f), sw);
-        // (the weather: thinned where the region says -- see cuRegion; eroding only, so the SDF's promise still holds)
-        nv.x = saturate(nv.x - 0.6f * (1.0f - cuRegion(sp.xz + origin)));
+        const float3 suvw = cuUVW(sp, windT, origin);
+        const float2 nv = gCuNvdf.SampleLevel(gCuSamp, suvw, 0.0f);
         if (nv.x > 0.004f)
         {
             // THE NOISE'S LEVEL OF DETAIL (Cumulus left it at 0 -- "TODO: plug in distance-based mip"): at kilometres its
@@ -223,8 +193,7 @@ float4 cumulusMarch(Texture3D<float2> gCuNvdf, Texture3D<float> gCuSdf, Texture3
             if (dens > 1e-3f)
             {
                 const float alpha = 1.0f - exp(-dens * CU_SIGMA * adapt);
-                float2 lc = sw < 0.999f ? gCuLight.SampleLevel(gCuSamp, suvw, 0.0f) : float2(0.0f, 0.0f);
-                if (sw > 0.001f) lc = lerp(lc, gCuLight.SampleLevel(gCuSamp, suvwB, 0.0f), sw);
+                const float2 lc = gCuLight.SampleLevel(gCuSamp, suvw, 0.0f);
                 // DIRECT: Beer through the cached depth, the phase
                 const float gain = gCloudDeck.w > 0.0f ? gCloudDeck.w : CU_GAIN;
                 const float3 direct = sunC * (gain * exp(-lc.x) * ph);
@@ -241,7 +210,13 @@ float4 cumulusMarch(Texture3D<float2> gCuNvdf, Texture3D<float> gCuSdf, Texture3
                 const float3 lit = gCloudDeck.z < 0.5f ? direct + ms + amb
                                  : gCloudDeck.z < 1.5f ? exp(-lc.x).xxx
                                  : gCloudDeck.z < 2.5f ? exp(-lc.y).xxx : nv.xxx;
-                acc += T * alpha * lit;
+                // THE FADE, PER SAMPLE: toward the horizon haze by how far THIS piece of cloud is. (It was one fade for the
+                // ray, by where it entered the deck -- nothing at all from inside it, so a cloud 14 km off, where the span
+                // ends, stood at full white and popped in and out of the far edge as you flew. The colour fades, never
+                // the coverage -- Clouds.slang's rule.)
+                acc += T * alpha * (gCloudDeck.z < 0.5f ? lerp(hazeC, lit, exp(-t * 0.00028f)) : lit);
+                wSum += T * alpha;
+                wtSum += T * alpha * (t + adapt * (dither - 0.5f));
                 T *= 1.0f - alpha;
                 if (T < 0.04f) break;
             }
@@ -251,10 +226,10 @@ float4 cumulusMarch(Texture3D<float2> gCuNvdf, Texture3D<float> gCuSdf, Texture3
         t += adapt;
     }
 
-    // THE FADE (Clouds.slang's, and for its reasons): colour toward the horizon haze with distance, coverage kept
+    // (V2_CU_DEBUG=5: RED where the march ran out of steps before the end of its span -- what lay beyond was never drawn)
+    if (gCloudDeck.z == 5.0f && i >= CU_STEPS && t < tb && T >= 0.04f) return float4(1.0f, 0.0f, 0.0f, 1.0f);
     const float a = 1.0f - T;
     if (a <= 1e-4f) return float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const float3 own = acc / max(a, 1e-3f);
-    const float fade = exp(-ta * 0.00030f);
-    return float4(lerp(hazeC, own, fade) * a, a);
+    tCloud = wSum > 0.0f ? wtSum / wSum : ta;
+    return float4(acc, a);
 }

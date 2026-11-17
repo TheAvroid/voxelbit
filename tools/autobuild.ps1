@@ -90,6 +90,20 @@ function WarmTree($tr) {
         if (-not $okw) { Log "$($tr.Name): warm-up$label did NOT reach frame 3 (exit $($p.ExitCode))"; return }
         Log "$($tr.Name): shaders warmed$label in $([int]((Get-Date) - $w0).TotalSeconds) s"
     }
+    # ...AND earth.bat's (user 2026-11-17: "why does it stall on 99 percent repeatedly"): earth.bat compiles its own trace
+    # variant (no --player, the North Cascades, build mode), ~3 minutes cold, which the warm-ups above never touched -- so
+    # every shader change stalled its next launch at the loading screen's end. ".bat files\warm-earth.bat" runs it hidden.
+    $we = 'C:\voxelbit\.bat files\warm-earth.bat'
+    if ($tr.Name -eq 'build' -and (Test-Path $we)) {
+        if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- earth.bat not warmed (next batch)"; return }
+        $w0 = Get-Date
+        $wo = "$eng\build\autobuild.warm-earth.txt"
+        $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$we`"" -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
+        $null = $p.Handle
+        if (-not $p.WaitForExit(600000)) { Log "$($tr.Name): earth.bat warm-up TIMED OUT"; return }
+        if (-not (Select-String -Path $wo -Pattern 'shaders warm' -Quiet)) { Log "$($tr.Name): earth.bat warm-up did NOT reach frame 3"; return }
+        Log "$($tr.Name): shaders warmed (earth.bat) in $([int]((Get-Date) - $w0).TotalSeconds) s"
+    }
     Set-Content -Path (WarmStamp $tr) -Value ([string](BuiltTicks $tr)) -NoNewline
 }
 

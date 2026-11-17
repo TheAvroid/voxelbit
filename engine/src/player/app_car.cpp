@@ -121,17 +121,37 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
     for (int e = 1; e <= 255; ++e) {
         if (!used[e]) continue;
         const auto &c = mo.pal[size_t(e) - 1];
+        // A DARK, FAINTLY TINTED COLOUR IS A GREY (user 2026-11-17: "the red biplane colors are off. theres purple on
+        // there"): the Stearman's near-black trim (20,20,32) is 12 between channels -- just past kModelGreyDelta, so it
+        // counted as BLUE and its nearest blue in the world's table was a lavender (111,94,200); a dark olive (44,44,32)
+        // went bright khaki and a dark teal (28,44,44) matched nothing at all. Dark and under 40% chroma: matched as the
+        // grey of its own brightness (the forced key stays the authored colour)
+        std::array<uint8_t, 4> q = c;
+        {
+            const int mx = std::max({int(c[0]), int(c[1]), int(c[2])}), mn = std::min({int(c[0]), int(c[1]), int(c[2])});
+            if (mx - mn <= 12 || (mx < 96 && (mx - mn) * 100 < 40 * mx)) {
+                const uint8_t l = uint8_t(std::clamp((2126 * int(c[0]) + 7152 * int(c[1]) + 722 * int(c[2]) + 5000) / 10000, 0, 255));
+                q = {l, l, l, c[3]};
+            }
+        }
         // EVERY COLOUR FORCED, AND A GREY ONTO A GREY (user 2026-11-14: "there are pallet issues on the jet"): the F-16 is
         // 48 close greys. At 64 with no grey rule they took pink and lilac near-whites (nearestModelColor's hue test runs
         // only for a coloured source); and a colour left unforced is NOT safe -- the model's own table drew a lilac jet
         // with a magenta patch (the "stranger" above). So: the nearest of its kind within 24; else the nearest GREY of any
         // brightness for a grey (never a tint); else the nearest of its hue at any distance
         const uint8_t id = [&]() -> uint8_t {
-            if (const uint8_t a = world_.palette.nearestModelColor(c, 24, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return a;
-            if (const uint8_t b = world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return b;   // (450: past any RGB distance)
-            return world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/false, /*greyOnGrey=*/false);
+            if (const uint8_t a = world_.palette.nearestModelColor(q, 24, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return a;
+            if (const uint8_t b = world_.palette.nearestModelColor(q, 450, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return b;   // (450: past any RGB distance)
+            return world_.palette.nearestModelColor(q, 450, /*avoidFoliage=*/false, /*greyOnGrey=*/false);
         }();
         if (id) world_.forceModelColour(c[0], c[1], c[2], id);
+        // (V2_VEHICLE_COLOURS=1: what each of the model's colours became -- the biplane's "purple", 2026-11-17)
+        static const bool sayCol = std::getenv("V2_VEHICLE_COLOURS") != nullptr;
+        if (sayCol) {
+            const Vec3 a = id ? world_.palette[id].albedo : Vec3(0.0f, 0.0f, 0.0f);
+            std::printf("v2: vehicle colour %s %3d,%3d,%3d -> id %3d = %3d,%3d,%3d%c", file.c_str(), c[0], c[1], c[2], int(id),
+                        Palette::srgbByte(a.x), Palette::srgbByte(a.y), Palette::srgbByte(a.z), 10);
+        }
     }
     // (the F-16's four missiles off it, onto their own rails -- in the body's forced colours, still in force here)
     if (file.find("f16_body") != std::string::npos && jetRackCount_ == 0) splitJetRacks(mo);

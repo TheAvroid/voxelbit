@@ -263,6 +263,7 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     // less under cloud and haze, 0 on anything solid -- written by the trace,
     // read by the tone map, which draws the stars at display resolution
     starVis_ = tex(ResourceFormat::R16Float, w_, h_, "v2::starVis");
+    cloudRay_ = tex(ResourceFormat::RGBA32Float, w_, h_, "v2::cloudRay");   // (the Cumulus clouds' ray -- CumulusComposite)
     if (!buildVol_) {
         // nothing to show yet: one empty voxel keeps the binding valid
         const uint8_t empty = 0;
@@ -384,9 +385,25 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
                               nrcSdkUpdate_.get(),
 #endif
                               (ComputePass *)nullptr}) {
+#if V2_HAS_SHARC
+        // ...BUT NOT THE SHaRC UPDATE UNTIL GI MODE 2 USES IT (user 2026-11-17: "now its stalling at 81 pecent"): making its
+        // vars compiles a second copy of the whole tracer megakernel -- minutes on a cold cache -- on every first frame,
+        // though GI mode defaults to 0 and nothing runs it. Made here the first frame giMode is 2.
+        if (pass == sharcUpdate_.get() && cfg.giMode != 2) continue;
+#endif
         if (pass && (!pass->hasVars() ||
                      pass->getVars()->getReflection().get() != pass->getProgram()->getReflector().get()))
+        {
+            // (V2_SHADER_LOG=1: WHICH variant this is -- its defines, for timing the same compile outside the game)
+            static const bool say = std::getenv("V2_SHADER_LOG") != nullptr;
+            if (say) {
+                std::printf("v2: tracer program compiled with:");
+                for (const auto &kv : pass->getProgram()->getDefineList()) std::printf(" %s=%s", kv.first.c_str(), kv.second.c_str());
+                std::printf("%c", 10);
+                std::fflush(stdout);
+            }
             pass->setVars(nullptr);
+        }
     }
     // Kept for the tone-map pass, which draws the lens flare and therefore
     // needs to know where the sun lands on screen. resolve() runs after
@@ -672,6 +689,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     var["gItemGlass"] = itemGlass_;
     var["gItemGlassCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
     var["gStarVis"] = starVis_;
+    var["gCloudRay"] = cloudRay_;   // (the Cumulus clouds' own pass reads it -- runCumulus)
     var["gBuildVol"] = buildVol_;
     var["gBlueNoise"] = blueNoiseTex_;
     // Bound every frame even when demodulation is off. Slang reflects the
@@ -700,11 +718,6 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     if (clouds_ && clouds_->volume()) {
         var["gCloudVol"].setTexture(clouds_->volume());
         var["gCloudSamp"] = clouds_->sampler();
-        var["gCuNvdf"].setTexture(clouds_->cuNvdf());   // (the Cumulus port's -- 1-texel stand-ins under V2_CLOUDS_OLD)
-        var["gCuSdf"].setTexture(clouds_->cuSdf());
-        var["gCuNoise"].setTexture(clouds_->cuNoise());
-        var["gCuLight"].setTexture(clouds_->cuLight());
-        var["gCuSamp"] = clouds_->cuSampler();
     }
     // THE DECK OVER THE MOUNTAINS (Clouds.slang, gCloudDeck): its base 500 m over the MAP's highest ground (user
     // 2026-11-14: "are the clouds at the correct height in the sky? they seem a little low to the ground" -- it was
@@ -719,7 +732,8 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         // (y: 1 the Cumulus port -- Cumulus.slang; 0 the old deck, V2_CLOUDS_OLD=1)
         static const float cuDebug = std::getenv("V2_CU_DEBUG") ? float(std::atoi(std::getenv("V2_CU_DEBUG"))) : 0.0f;   // (z: a view of one term)
         static const float cuGain = std::getenv("V2_CU_GAIN") ? float(std::atof(std::getenv("V2_CU_GAIN"))) : 0.0f;   // (w: 0 = the shader's)
-        var["gCloudCB"]["gCloudDeck"] = Falcor::float4(lift, clouds_ && clouds_->cumulus ? 1.0f : 0.0f, cuDebug, cuGain);
+        cloudDeck_ = Falcor::float4(lift, clouds_ && clouds_->cumulus ? 1.0f : 0.0f, cuDebug, cuGain);
+        var["gCloudCB"]["gCloudDeck"] = cloudDeck_;
     }
     // ALWAYS BOUND when the textures exist, for the same reason the cloud
     // volume is: Trace.cs.slang DECLARES the table, and an unbound declared
@@ -992,6 +1006,44 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     {
         FALCOR_PROFILE(ctx, "camera");
         trace_->execute(ctx, uint32_t(aw_), uint32_t(ah_));
+    }
+    // THE CUMULUS CLOUDS, their own pass over what the trace made (CumulusComposite.cs.slang -- user 2026-11-17: "why does
+    // it stall on 99 percent repeatedly": the march inlined in the trace made its first-frame compile take minutes)
+    if (p.clouds != 0 && clouds_ && clouds_->cumulus && atmo_ && atmo_->skyView()) {
+        FALCOR_PROFILE(ctx, "clouds");
+        if (!cuComp_ && !cuCompFailed_) {
+            try {
+                cuComp_ = ComputePass::create(device_, "v1/shaders/CumulusComposite.cs.slang", "main");
+            } catch (const std::exception &e) {
+                cuCompFailed_ = true;
+                std::fprintf(stderr, "v2: the clouds' pass did not compile -- no clouds: %s\n", e.what());
+            }
+        }
+        if (cuComp_) {
+            auto cv = cuComp_->getRootVar();
+            cv["gParamsCB"]["gParams"].setBlob(&p, sizeof(p));
+            cv["gCuCompCB"]["gOrigin"] = ground ? Falcor::float2(float(ground->originX), float(ground->originZ)) : Falcor::float2(0.0f, 0.0f);
+            cv["gCuCompCB"]["gDemod"] = uint32_t(p.demodulate != 0 ? 1 : 0);
+            cv["gCuCompCB"]["gNoSkip"] = uint32_t(clouds_->rebuilding() ? 1 : 0);
+            cv["gCloudCB"]["gCloudDeck"] = cloudDeck_;
+            cv["gAtmoSkyView"].setTexture(atmo_->skyView());
+            cv["gAtmoSamp"] = atmo_->sampler();
+            cv["gCuNvdf"].setTexture(clouds_->cuNvdf());
+            cv["gCuSdf"].setTexture(clouds_->cuSdf());
+            cv["gCuNoise"].setTexture(clouds_->cuNoise());
+            cv["gCuLight"].setTexture(clouds_->cuLight());
+            cv["gCuSamp"] = clouds_->cuSampler();
+            cv["gCloudSamp"] = clouds_->sampler();
+            cv["gCloudRay"] = cloudRay_;
+            cv["gColor"] = color_;
+            cv["gDiffRadiance"] = diffRadiance_;
+            cv["gSpecRadiance"] = specRadiance_;
+            cv["gEmission"] = emission_;
+            cv["gStarVis"] = starVis_;
+            cv["gGuideMotion"] = guideMotion_;   // (the cloud's own depth and motion where it owns the pixel)
+            cv["gGuideDepth"] = guideDepth_;
+            cuComp_->execute(ctx, uint32_t(aw_), uint32_t(ah_));
+        }
     }
 
     // RESAMPLE WHAT THAT SAMPLE FOUND, per SAMPLE and not per frame. The

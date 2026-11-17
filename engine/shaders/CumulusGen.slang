@@ -212,17 +212,14 @@ CuSeed cuSeed(int2 cellRaw, int k, float cover)
     CuSeed s;
     const bool big = k == 0;
     // a CUMULUS (110..290 m: ~0.5..1.5 km across, towers to ~1 km) or a FAIR-WEATHER PUFF (45..95 m)
-    // (245 m at most: a cloud's reach -- 4.4 scales -- must stay inside the 3 x 3 cells cuField looks at, from anywhere
-    //  in its cell: 1.1 cells = 1126 m with the jitter below)
-    s.s = big ? lerp(110.0f, 245.0f, sqrt(h.z)) : lerp(45.0f, 95.0f, h.z);   // (sqrt: more of the big towering ones)
+    s.s = big ? lerp(110.0f, 260.0f, sqrt(h.z)) : lerp(45.0f, 95.0f, h.z);   // (sqrt: more of the big towering ones)   // (sqrt: more of the big towering ones)
     // ONE CONDENSATION LEVEL (user 2026-11-17, a shot: "the clouds are artifacting really bad" -- each seed had its own
     // base 30..200 m up, so clouds at different heights stacked into flat-bottomed slabs). Cumulus share their base: a
     // level that wanders slowly region to region, each cloud within +-12 m of it
     const float level = 70.0f + 60.0f * cgVal(float3(float(cellRaw.x), 0.0f, float(cellRaw.y)) / float(CU_CELLS) * 2.0f +
                                               float3(17.1f, 0.0f, 3.7f), 2);
-    // (across 10..90% of the cell, not 18..82: from a plane the clouds lay in rows, one near each cell's middle)
-    s.c = float3((float(cellRaw.x) + 0.1f + 0.8f * h.x) * cellM, level + (h2.x - 0.5f) * 24.0f,
-                 (float(cellRaw.y) + 0.1f + 0.8f * h.y) * cellM);
+    s.c = float3((float(cellRaw.x) + 0.18f + 0.64f * h.x) * cellM, level + (h2.x - 0.5f) * 24.0f,
+                 (float(cellRaw.y) + 0.18f + 0.64f * h.y) * cellM);
     s.sd = h2.z;
     s.on = h2.y < (big ? cover : cover * 0.75f);
     return s;
@@ -234,8 +231,7 @@ float cuCover(int2 cellRaw, float cut, float regVar)
 {
     const float3 cp = float3(float(cellRaw.x), 0.0f, float(cellRaw.y)) / float(CU_CELLS) * 2.0f;
     const float reg = cgVal(cp + float3(5.3f, 0.0f, 11.9f), 2) - 0.5f;
-    // (+0.08: the march's weather noise thins whole regions -- Cumulus.slang cuRegion)
-    return clamp(1.33f - 1.1f * cut + reg * regVar * 0.55f, 0.08f, 0.96f);
+    return clamp(1.25f - 1.1f * cut + reg * regVar * 0.55f, 0.08f, 0.96f);
 }
 
 // Cumulus SDF_Cloud, made a CUMULUS: the round cone lies on the base, its vesica segments rise from it as towers, all

@@ -979,6 +979,10 @@ class Tracer {
     // The build hologram -- see setBuildHolo / setBuildModel.
     Falcor::ref<Texture> holo_, buildVol_;
     Falcor::ref<Texture> itemGlass_;   // the E menu's glass items at DISPLAY resolution (ow_ x oh_) -- see Trace.cs.slang
+    Falcor::ref<Texture> cloudRay_;          // the primary ray + its hit distance, for the Cumulus clouds' own pass
+    Falcor::ref<ComputePass> cuComp_;        // CumulusComposite.cs.slang (made on first use)
+    bool cuCompFailed_ = false;
+    Falcor::float4 cloudDeck_ = Falcor::float4(0.0f);   // gCloudCB.gCloudDeck as bindTrace set it this frame
     Falcor::ref<Texture> starVis_;   // the trace's clear sight of the sky, per pixel: the tone map draws the stars through it (Stars.slang)
     float buildRows_[12] = {};
     bool buildOn_ = false;

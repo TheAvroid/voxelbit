@@ -182,8 +182,56 @@ struct SceneHit
         sh.o2w = qq.CommittedObjectToWorld3x4(); \
         sh.w2o = qq.CommittedWorldToObject3x4(); \
     }
-Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
+// THE GROUND HIT, PICKED BUT NOT YET SHADED (2026-11-17, the compile time -- see groundLodResolve): the trace below used
+// to end `return groundHit(...)` at two places and `return groundLodHit(...)` at three, each an inlined copy of the
+// ground's whole shading (the smooth water's waves, surf, wake and foam in it). Now each of the five says WHICH hit it
+// found and returns; traceRadiance shades it with the one groundHit. Nothing runs between the pick and the shading, so
+// the hit, its `h` and every global the shading reads are what they were.
+struct GroundPick
 {
+    int kind;      // 0: not the ground. 1: the columns (groundHit). 2: a tile of the ground mesh (groundLodHit)
+    float t;
+    float3 n;      // kind 1: the walk's normal, column and level
+    int2 c;
+    int lvl;
+    uint slot;     // kind 2: the mesh's triangle
+    uint prim;
+};
+GroundPick groundPickNone()
+{
+    GroundPick g;
+    g.kind = 0;
+    g.t = 0.0f;
+    g.n = float3(0.0f, 1.0f, 0.0f);
+    g.c = int2(0, 0);
+    g.lvl = 0;
+    g.slot = 0u;
+    g.prim = 0u;
+    return g;
+}
+GroundPick groundPickColumns(float t, float3 n, int2 c, int lvl)
+{
+    GroundPick g = groundPickNone();
+    g.kind = 1;
+    g.t = t;
+    g.n = n;
+    g.c = c;
+    g.lvl = lvl;
+    return g;
+}
+GroundPick groundPickMesh(float t, uint slot, uint prim)
+{
+    GroundPick g = groundPickNone();
+    g.kind = 2;
+    g.t = t;
+    g.slot = slot;
+    g.prim = prim;
+    return g;
+}
+
+Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundPick gp)
+{
+    gp = groundPickNone();
     Hit h;
     h.hit = false;
     h.t = 0.0f;
@@ -324,7 +372,10 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         }
     }
     if (walkedFirst && groundFirst && !sh.hit)
-        return groundHit(o, d, gfT, gfN, gfC, gfL, h);
+    {
+        gp = groundPickColumns(gfT, gfN, gfC, gfL);
+        return h;
+    }
 
     // -- THE GROUND (TraceGround.slang): its columns against whatever the
     // structure found, the nearer one wins. Only for rays that see the world
@@ -393,9 +444,15 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         const float camSoft = (camRay && groundMeshOn() && gClip5.z > 0.0f) ? gClip5.z : INF;
         gWalkCamRay = camRay;   // (see gWalkCamRay: the waves are the camera's alone)
         if (traceGround(o, d, camRay ? ray.TMin : max(ray.TMin, gClip2.w), min(tGround, camSoft), cone, /*sheets=*/true, tg, ng, cg, lg, (camRay || wetSharp) ? camJump : kBounceJump))
-            return groundHit(o, d, tg, ng, cg, lg, h);
+        {
+            gp = groundPickColumns(tg, ng, cg, lg);
+            return h;
+        }
         if (lidHit && !sh.hit)
-            return groundLodHit(o, d, lidT, lidTri, lidPrim, h);
+        {
+            gp = groundPickMesh(lidT, lidTri, lidPrim);
+            return h;
+        }
         // PAST THE CAMERA'S COLUMNS, THE MESH (V2_CAM_SOFT_M): one hardware query for the far ground
         if (camSoft < tB)
         {
@@ -408,7 +465,8 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
             if (qg.CommittedStatus() == COMMITTED_TRIANGLE_HIT)
             {
                 const V6Instance gi = gInstances[qg.CommittedInstanceID()];
-                return groundLodHit(o, d, qg.CommittedRayT(), gi.triOffset, qg.CommittedPrimitiveIndex(), h);
+                gp = groundPickMesh(qg.CommittedRayT(), gi.triOffset, qg.CommittedPrimitiveIndex());
+                return h;
             }
         }
     }
@@ -477,7 +535,10 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
     const V6Instance inst = gInstances[sh.inst];
     // A TILE OF THE GROUND MESH has no packed triangles -- see groundLodHit
     if (inst.kind == KIND_GROUNDLOD)
-        return groundLodHit(o, d, sh.t, inst.triOffset, sh.prim, h);
+    {
+        gp = groundPickMesh(sh.t, inst.triOffset, sh.prim);
+        return h;
+    }
     const uint packed = loadPackedTri(inst.triOffset, sh.prim);
 
     h.hit = true;
@@ -946,6 +1007,18 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
         h.ng = faceforward3(h.ng, -d);
     }
     return h;
+}
+
+// (the trace, and the ONE shading of a ground hit -- see GroundPick)
+Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
+{
+    GroundPick gp;
+    const Hit h = traceRadianceCore(o, d, mask, waterGrid, gp);
+    if (gp.kind == 0) return h;
+    if (gp.kind == 2) groundLodResolve(o, d, gp.t, gp.slot, gp.prim, gp.n, gp.c, gp.lvl);
+    Hit r = groundHit(o, d, gp.t, gp.n, gp.c, gp.lvl, h);
+    if (gp.kind == 2) r = groundLodFinish(r, gp.c, gp.lvl);
+    return r;
 }
 
 // The cheapest occlusion query the hardware can express: first hit ends the
