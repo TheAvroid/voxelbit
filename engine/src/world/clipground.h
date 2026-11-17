@@ -222,6 +222,18 @@ struct ClipGround {
     int roadGW = 0, roadGH = 0;
     uint32_t roadVer = 0;
     bool loadRoads(const std::string &path);
+    // THE RIVERS' FLOW, optional: <name>.vbrivers beside the .vbtile (tools/osm_rivers.py, user 2026-11-15: "bring
+    // rivers") -- OSM's waterways, each segment drawn DOWNSTREAM, WORLD metres: half its width, its speed (m/s, 0 still: a
+    // reservoir), flags 1 still / 2 rapids, its distance along the line. A grid as the roads'; the tracer uploads it when
+    // riverVer moves (TraceGround riverFlow), the physics asks riverFlowAt for the current
+    struct RiverSeg { float x0, z0, x1, z1, half, speed, flags, along; };
+    std::vector<RiverSeg> rivers;
+    std::vector<uint32_t> riverCell, riverIdx;
+    float riverX0 = 0.0f, riverZ0 = 0.0f, riverCellM = 32.0f;
+    int riverGW = 0, riverGH = 0;
+    uint32_t riverVer = 0;
+    bool loadRivers(const std::string &path);
+    bool riverFlowAt(double wx, double wz, float *vx, float *vz) const;   // WORLD m -> m/s; false: no current
     // THE TUNNELS, optional: <name>.vbtunnels beside the .vbtile (tools/osm_tunnels.py, user 2026-11-14: "create an actual
     // tunnel through the mountains where the roads are supposed to go") -- each road tunnel's centreline, WORLD metres
     // (x, z pairs), its bore's width and crown height (m). ForestApp's world/app_tunnel.cpp digs the near one out

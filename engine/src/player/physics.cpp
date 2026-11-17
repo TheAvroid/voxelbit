@@ -51,7 +51,16 @@ bool Physics::init() {
     // already owns a pool and is the thing actually competing for cores;
     // handing PhysX a thread per core would have the two fighting over the
     // same frame, and a character controller is not the load that needs it.
-    dispatcher_ = physx::PxDefaultCpuDispatcherCreate(2);
+    // ...UP TO SIX SINCE 2026-11-15 (the streaming core -- "Physics budget"): the chunk mesher went with the terrain
+    // (2026-10-09) and nothing else holds the cores on a frame; a wreck's hundred-odd bodies waking in one knot were a
+    // 21-42 ms step on two threads, on the frame's own thread. A quarter of the machine's, 2 to 6. V2_CORE_OLD=1: two
+    {
+        static const bool kOld = std::getenv("V2_CORE_OLD") != nullptr;
+        const unsigned hw = std::thread::hardware_concurrency();
+        unsigned n = kOld ? 2u : std::min(6u, std::max(2u, hw / 4u));
+        if (const char *e = std::getenv("V2_PHYS_THREADS")) n = unsigned(std::max(1, std::atoi(e)));   // (a MEASURING switch)
+        dispatcher_ = physx::PxDefaultCpuDispatcherCreate(n);
+    }
     desc.cpuDispatcher = dispatcher_;
     desc.filterShader = v2LooseFilter;   // see the note above it
     // CONTINUOUS, because the things falling here are small and the things
@@ -698,22 +707,38 @@ void Physics::printTouching(int self, float pad, int maxLines) const {
 
 void Physics::airAndWater(float h) {
 #if V2_HAS_PHYSX
+    // (the river's current, asked once a body every few steps: a sleeping log in running water is woken to be carried)
+    static int flowTick = 0;
+    const bool askFlow = waterFlow && (++flowTick % 4) == 0;
     for (physx::PxRigidDynamic *a : bodies_) {
-        if (!a || a->isSleeping()) continue;
+        if (!a) continue;
         if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) continue;
+        const bool asleep = a->isSleeping();
+        if (asleep && !askFlow) continue;
         const float m = a->getMass();
         if (m <= 0.0f) continue;
         const float rho = densityOf(a);
         const physx::PxBounds3 b = a->getWorldBounds();
         float sub = 0.0f;
+        const physx::PxVec3 c = b.getCenter();
         if (waterY) {
-            const physx::PxVec3 c = b.getCenter();
             const float wy = waterY(c.x, c.z);
             const float hgt = b.maximum.y - b.minimum.y;
             if (wy > b.minimum.y && hgt > 1e-4f) sub = std::min(1.0f, (wy - b.minimum.y) / hgt);
         }
         if (sub <= 0.0f) continue;   // in the air: gravity and nothing else
-        const physx::PxVec3 v = a->getLinearVelocity();
+        // THE CURRENT (user 2026-11-15, "bring rivers" + "floating"): the water's drag pulls a body toward the water's own
+        // velocity, not toward rest -- a log in a river goes downstream with it; still water is the old drag exactly
+        physx::PxVec3 flow(0.0f);
+        if (waterFlow) {
+            float fx = 0.0f, fz = 0.0f;
+            if (waterFlow(c.x, c.z, &fx, &fz)) flow = physx::PxVec3(fx, 0.0f, fz);
+        }
+        if (asleep) {
+            if (flow.magnitudeSquared() < 0.04f) continue;   // (still water: let it sleep)
+            a->wakeUp();
+        }
+        const physx::PxVec3 v = a->getLinearVelocity() - flow;
         const float sp = v.magnitude();
         const float k = waterDragK(m, rho) * sub;
         // an explicit step of k|v|v can overshoot through zero in thick
@@ -742,6 +767,14 @@ void Physics::step(float dt) {
     // and the bodies and the life lurched -- "PHYSICS backlog dropped" all through the user's log. Caught up on now
     const int cap = stepMs_ < kCheapStepMs ? 8 : 4;
     int guard = 0;
+    // ...AND A BUDGET OF TIME, NOT ONLY OF STEPS (the streaming core, 2026-11-15 -- "Physics budget"): four steps of a
+    // wreck's 20-40 ms were still an 80-160 ms frame before the cap dropped the rest. Once the frame's steps have taken
+    // kFrameBudgetMs no more are started: what is left is dropped as the backlog below is, and the pile settles a little
+    // behind the clock for those frames. A cheap frame never meets it (8 steps of 0.1 ms). V2_CORE_OLD=1: the cap alone
+    static const bool kTimeBudget = std::getenv("V2_CORE_OLD") == nullptr;
+    constexpr double kFrameBudgetMs = 8.0;
+    double spentMs = 0.0;
+    bool overBudget = false;
     while (acc_ >= h && guard++ < cap) {
         // -- A SOLVER STEP THAT COSTS A FRAME SAYS SO ------------------
         //
@@ -807,6 +840,11 @@ void Physics::step(float dt) {
             std::fflush(stdout);
         }
         acc_ -= h;
+        spentMs += ms;
+        if (kTimeBudget && spentMs >= kFrameBudgetMs && acc_ >= h) {
+            overBudget = true;
+            break;
+        }
     }
     // -- AND THE BACKLOG IS DROPPED, NOT CARRIED ---------------------
     //
@@ -827,7 +865,7 @@ void Physics::step(float dt) {
     // hitch, seen from the other end. Running the simulation slightly
     // behind real time for a few frames is invisible; running it four
     // times per frame to catch up is the freeze.
-    if (guard >= cap) {
+    if (guard >= cap || overBudget) {
         // SAID OUT LOUD THE FIRST FEW TIMES, because this is the difference
         // between "one slow frame" and "a second of them" and it cannot be
         // seen from outside. A run that never prints this never had the

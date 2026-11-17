@@ -29,6 +29,9 @@ namespace v2 {
 static int gCompassModel[16] = {}, gCompassSx[16] = {}, gCompassSy[16] = {}, gCompassSz[16] = {};
 static uint8_t gCompassSeq[256] = {};
 static int gCompassFrames = 0;
+// THE ESC COMPASS ALONE (user 2026-11-15: "when the users presses esc once, just show the compass, then the user can click on
+// it to show the other locations"): >= 0 -- only that button of the panel is drawn (ui/app_room.cpp picks and places it)
+int gButtonOnly = -1;
 static bool gCompassTried = false;
 static double gCompassT0 = -1.0;
 static float gCompassPivot[3] = {};   // the dial's middle, in the model's own voxels
@@ -149,6 +152,7 @@ void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &panelRight
                         right.y, up.y, into.y,
                         right.z, up.z, into.z};
     for (int b = 0; b < kButtonSlots; ++b) {
+        const bool vis = show && (gButtonOnly < 0 || b == gButtonOnly);   // (the compass alone -- gButtonOnly)
         // A HALF-BOX PER TOOL: a pencil is one voxel wide and a hammer
         // five, so one shared box would hang three of them off centre.
         const float hx = 0.5f * float(btnSx_[b]) * VOXEL_M;
@@ -186,12 +190,12 @@ void World::publishButtons(bool show, const Vec3 *centre, const Vec3 &panelRight
             setFlyerInstance(kButtonSlot0 + b, mi >= 0 ? mi : btnModel_[b], mc,
                              c.x - (mc[0] * cx + mc[1] * cy + mc[2] * cz),
                              c.y - (mc[3] * cx + mc[4] * cy + mc[5] * cz),
-                             c.z - (mc[6] * cx + mc[7] * cy + mc[8] * cz), nullptr, show && mi >= 0,
+                             c.z - (mc[6] * cx + mc[7] * cy + mc[8] * cz), nullptr, vis && mi >= 0,
                              nullptr, anchor);
             continue;
         }
         setFlyerInstance(kButtonSlot0 + b, btnModel_[b], m, c.x - ox, c.y - oy, c.z - oz,
-                         nullptr, show && btnModel_[b] >= 0, nullptr, anchor);
+                         nullptr, vis && btnModel_[b] >= 0, nullptr, anchor);
     }
     flushFlyerInstances();
 }
@@ -1032,7 +1036,7 @@ bool World::build(const ref<Device> &device, RenderContext *ctx) {
         pool_.stage = [this](Buffer *dst, size_t dstOff, const void *src, size_t bytes) {
             if (!upRing_.buf && !upRingTried_) {
                 upRingTried_ = true;
-                upRing_.init(device_, 128ull << 20);
+                upRing_.init(device_, kUpRingBytes);
             }
             uint64_t off = 0;
             if (!bytes || !upRing_.alloc(bytes, epoch_, &off)) return false;

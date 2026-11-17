@@ -1,0 +1,14 @@
+# written by tools/voxelize_vehicle.py -- read by ForestApp::readVehicle (player/app_car.cpp)
+# lengths in VOXELS (10 cm) unless the key says _m; across + = the right, along + = toward the back
+kind boat
+body game/assets/vehicles/sailboat_body.vox
+bodyup 70.00
+draft_m 1.50
+drive_m 1.60 7.00 2.50 1.00 2.00
+steer 0.55 6.00 4.00
+sail game/assets/vehicles/sailboat_main.vox 8.00 20.00 19.00 -2.00 -4.00 -55.00 0.000 -0.000 1.000
+sail game/assets/vehicles/sailboat_jib.vox 6.00 -28.00 19.00 -1.50 -50.50 -47.00 0.014 0.331 0.943
+box_m 5.85 1.75 8.50
+cam_m 18.00 6.00
+reach_m 9.0
+spin_dps 45

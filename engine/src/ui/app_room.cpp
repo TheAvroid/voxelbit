@@ -134,20 +134,58 @@ void ForestApp::setStackBadge() {
         const Vec3 carRight(-std::cos(ya), 0.0f, std::sin(ya));   // (player/app_car.cpp's vehicleBasis, level)
         // (a plane's beside its body, not past its wing tip -- user 2026-11-14: "bring the mph closer to the jet")
         const float side = carSpec_.plane() ? carSpec_.halfWide * 0.45f + 0.3f : carSpec_.halfWide + 0.6f;
+        // (a boat's by its deck, not up its mast -- the sailboat's box stands 17 m tall)
         const Vec3 at = car_.pos + carRight * side +
-                        Vec3(0.0f, carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
+                        Vec3(0.0f, carSpec_.boat() ? 1.8f : carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
         constexpr float kHandM = 1.8f;   // (the hand's number's size on screen: 0.45 came out ~4x the ammo count)
         const float distM = std::max(0.5f, length(at - pos_));
         // (the plane's a quarter smaller -- user 2026-11-12: "make the number on the plane 25% smaller")
         // (...and both a quarter smaller again -- user 2026-11-14: "make the mph 25% smaller next to the plane and car")
         const float cellM = gc.cell * distM / kHandM * (carSpec_.plane() ? 0.75f : 1.0f) * 0.75f;
         char word[16];
-        std::snprintf(word, sizeof(word), "%d mph", int(std::lround(std::fabs(car_.speed) * 2.23694f)));
+        const int mph = int(std::lround(std::fabs(car_.speed) * 2.23694f));
+        std::snprintf(word, sizeof(word), "%d mph", mph);
         const Vec3 rt = camRight(), up = camUp();
         // (holoSetWord centres the word on `at`: moved right by half its width, so the number starts beside the car)
         const Vec3 atL = at + rt * (0.5f * float(std::strlen(word)) * 5.0f * cellM);
         holoSetWord(h, word, float3(atL.x, atL.y, atL.z), float3(rt.x, rt.y, rt.z), float3(up.x, up.y, up.z), cellM,
                     float3(kLabelNits, kLabelNits, kLabelNits));
+        // THE DIGITS ROLL (see MphRoll): a place whose digit changed rolls from the old to the new over kRollS, a pixel row
+        // a step -- the two glyphs one above the other with a blank row between, slid through the glyph's own six rows. A
+        // change mid-roll starts the next roll from the digit it was rolling to
+        constexpr float kRollS = 0.13f;
+        const float dts = std::clamp(float((simMs_ - mphRollMs_) * 0.001), 0.0f, 0.1f);
+        mphRollMs_ = simMs_;
+        const int nd = std::max(0, int(std::strlen(word)) - 4);   // (the digits: all before " mph")
+        const int dir = mph > mphRollLast_ ? 1 : mph < mphRollLast_ ? -1 : 0;
+        mphRollLast_ = mph;
+        for (int p = 0; p < 4; ++p) {   // (p 0: the ones)
+            MphRoll &r = mphRoll_[p];
+            const char want = p < nd ? word[nd - 1 - p] : ' ';
+            r.t = std::min(1.0f, r.t + dts / kRollS);
+            if (want != r.to) {
+                r.from = r.to;
+                r.to = want;
+                r.t = 0.0f;
+                r.dir = dir != 0 ? dir : 1;
+            }
+        }
+        constexpr int kTravel = kHoloRows + 1;   // (the old glyph's rows, a blank row, the new one's)
+        const uint32_t rowMask = (1u << uint32_t(kHoloRows * kHoloCols)) - 1u;
+        auto shiftRows = [&](uint32_t b, int rows) -> uint32_t {   // + toward row 0 (up), - down; off the glyph is gone
+            if (rows >= kHoloRows || rows <= -kHoloRows) return 0u;
+            return rows >= 0 ? (b >> uint32_t(rows * kHoloCols)) : ((b << uint32_t(-rows * kHoloCols)) & rowMask);
+        };
+        for (int i = 0; i < nd && i < kHoloMaxGlyphs; ++i) {
+            const MphRoll &r = mphRoll_[nd - 1 - i];
+            if (r.t >= 1.0f) continue;
+            const int s = std::clamp(int(r.t * float(kTravel) + 0.5f), 0, kTravel);
+            const uint32_t from = holoPackGlyph(r.from), to = holoPackGlyph(r.to);
+            // up: the old one rises s rows, the new one comes up from (kTravel - s) rows below; down: the mirror of it
+            const uint32_t bits = r.dir > 0 ? (shiftRows(from, s) | shiftRows(to, -(kTravel - s)))
+                                            : (shiftRows(from, -s) | shiftRows(to, kTravel - s));
+            h.bits[i >> 2][i & 3] = bits;
+        }
         return;
     }
     if (pauseOpen_ || menuOpen_ || cinema_ || !held_.ready() || !held_.shown) return;
@@ -405,6 +443,7 @@ static bool gMenuHover = false;   // last frame: something of the menu under the
 static Vec3 gDragLook0, gDragSet0, gDragPanel0;
 static float gDragPitch0 = 0.0f, gDragLift0 = 0.0f;
 static float gMenuLift = 0.0f;   // metres, the whole menu up (+) or down
+extern int gButtonOnly;   // (world_arcade.cpp: >= 0, only that button -- the Esc compass alone)
 static Vec3 turnY(const Vec3 &v, float c, float sn) { return Vec3(v.x * c + v.z * sn, v.y, v.z * c - v.x * sn); }
 
 void ForestApp::tickVolume3d() {
@@ -2914,7 +2953,7 @@ void ForestApp::clampToLevel() {
 void ForestApp::setRoomOpen(bool on) {
     // The green button (and anything else that closes the panel) puts
     // the ladder back at the bottom. See escRung_.
-    if (!on) escRung_ = 0;
+    if (!on) escRung_ = 0, gButtonOnly = -1;
     if (on == pauseOpen_) return;
     pauseOpen_ = on;   // (no menu chime here -- the crafting grid's only: user 2026-10-13, "dont play the opening ui sound on
                        //  the esc menu. just the crafting menu")
@@ -2962,9 +3001,13 @@ void ForestApp::setRoomOpen(bool on) {
     captureBeforeRoom_ = looking_;
     if (!looking_) setCapture(true);
     setRoomLabels();
+    if (gButtonOnly >= 0)   // (the Esc compass alone: the other buttons' words off too)
+        for (int b = 0; b < kButtonSlots; ++b)
+            if (b != gButtonOnly) tracer_.holo[buttonHolo(b)] = V2Holo{};
 }
 
 auto ForestApp::panelButtonAt(int b) const -> Vec3 {
+    if (gButtonOnly >= 0 && b == gButtonOnly) return panelAt_;   // (the Esc compass alone stands in the middle)
     // -- THE FOURTH IS NOT ON THE ROW (user 2026-09-21: "put it under the
     //    back green sphere").
     //
@@ -3003,6 +3046,7 @@ int ForestApp::buttonUnderCrosshair() const {
     int best = -1;
     float bestT = 1e9f;
     for (int b = 0; b < kButtonSlots; ++b) {
+        if (gButtonOnly >= 0 && b != gButtonOnly) continue;   // (the Esc compass alone: nothing else to press)
         const Vec3 c = panelButtonAt(b);
         const float ox = o.x - c.x, oy = o.y - c.y, oz = o.z - c.z;
         const float half = ox * d.x + oy * d.y + oz * d.z;
@@ -3180,6 +3224,9 @@ void ForestApp::publishPanel(bool show) {
         // this follows the position without the mouse-follow that note is
         // about.
         setRoomLabels();
+        if (gButtonOnly >= 0)
+            for (int b = 0; b < kButtonSlots; ++b)
+                if (b != gButtonOnly) tracer_.holo[buttonHolo(b)] = V2Holo{};
     } else {
         // ...and their words go with them: a hidden panel leaves no label
         // hanging in the air (slots 0..kButtonSlots-1 are the panel's alone)
@@ -6401,6 +6448,10 @@ static const Craftable kCraftables[] = {
     // on the food-and-fire row (row 1, craftGroup), after the campfire -- CRAFTED NOW (user 2026-10-29: "let the player
     // craft a torch with 100 bits of coal and 100 bits of wood"; it was carried, never made)
     {"torch", "torch", {kVkCoal, kVkWood, -1}, {100u, 100u, 0u}, 1},
+    // THE HUNTING RIFLE (user 2026-11-16: "make sure theres a hunting rifle is in the inventory. I dont see it"): --start-kit
+    // and a respawn give it (kitTool), but the inventory only shows what this table names -- and the guns were taken off
+    // it with the crafting ("remove the guns from the crafting menu"). Carried, never made: on the weapons row
+    {"hunting rifle", "hunting rifle", {-1, -1, -1}, {0u, 0u, 0u}, -1, true},   // (13 glyphs: over two slots, as the flint's)
 };
 static constexpr int kCraftableN = int(sizeof(kCraftables) / sizeof(kCraftables[0]));
 

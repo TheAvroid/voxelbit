@@ -153,6 +153,18 @@ void ForestApp::toggleRecording() {
     const double nowSec =
         std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
+    // THE WINDOW AS THE SCREEN SHOWS IT (user 2026-11-16: "build window recording" -- frame generation's frames in the
+    // take; Recorder::screenHwnd): not in a --background run (nothing on a screen) and not for a lock-step take (each
+    // rendered frame IS its slot there -- vr.bat's loop, V2_REC_LOCKSTEP's website footage)
+    {
+        static const bool recLock = std::getenv("V2_REC_LOCKSTEP") != nullptr;
+        const bool lockstep = vrLoopSec() > 0.0 || recLock;
+        // (V2_REC_SCREEN=force: even in a --background run -- the test of the screen take's clock and fallback, hidden)
+        const char *rs = std::getenv("V2_REC_SCREEN");
+        const bool force = rs && std::strcmp(rs, "force") == 0;
+        recorder_.screenHwnd =
+            ((!opt_.background || force) && !lockstep && getWindow()) ? (void *)getWindow()->getApiHandle() : nullptr;
+    }
     if (!recorder_.start(name, tracer_.displayWidth(), tracer_.displayHeight(),
                          opt_.recMaxWidth, opt_.recFps, 1, nowSec)) {
         std::fprintf(stderr, "v2: could not start recording\n");

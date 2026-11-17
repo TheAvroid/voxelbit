@@ -792,6 +792,9 @@ float4 waterParticleVoxel(float3 o, float3 d, float segM, float t)
     return float4(nBest, best);
 }
 
+// THE CAUSTICS' CLOCK, in steps (2026-11-17, see the bed's caustics in Trace.cs.slang): the water's time held for 1/8 s
+float cauClock() { return floor(gParams.waterTime * 8.0f) / 8.0f; }
+
 float waterCaustic(float2 p, float t, float scale)
 {
     // scale < 1 stretches the webs, which is what keeps them resolvable far

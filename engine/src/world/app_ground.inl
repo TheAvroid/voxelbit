@@ -88,6 +88,23 @@
         // boulder is the boulder's ground line (TreeStream::rockBaseVox), off a snapshot rebuilt as the eye moves, a
         // rock is cut or comes into the stream -- a patch sampled before that held the lidar's lump inside the stone,
         // and a rock's cut-off top was born on it. Only when the set over the patch changed: walking re-samples nothing.
+        // (SAID WHEN IT IS A HITCH -- the streaming core, 2026-11-15: "phys: ground patch" worst 60-87 ms in a flight,
+        //  none of it in rebuildGroundPatch's own two timers)
+        const auto gp0 = std::chrono::steady_clock::now();
+        auto gpMs = [](std::chrono::steady_clock::time_point a) {
+            return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+        };
+        struct GpSay {
+            std::chrono::steady_clock::time_point t0;
+            double sigMs = 0.0, groundMs = 0.0;
+            int path = 0;
+            ~GpSay() {
+                const double all = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+                if (all > 20.0)
+                    std::printf("ground patch: %.1f ms -- the rocks' signature %.1f, the ground under you %.1f, path %d (0 none, 1 flying: skipped, 2 walked off, 3 dirty)%c",
+                                all, sigMs, groundMs, path, 10);
+            }
+        } gpSay{gp0};
         if (groundHave_ && trees_.ok && trees_.rockNearGen() != groundRockGen_) {
             groundRockGen_ = trees_.rockNearGen();
             const int span = kGroundPatchCols * kGroundPatchStep;
@@ -102,13 +119,19 @@
         // ...NOT FOR A FLIGHT OVER IT (user 2026-11-13: "investigate hitching in the game" -- flying at 90 m/s the 64 m patch
         // was left every 0.7 s and each full rebuild was 15-23 ms of the frame): flying 30 m and more over the ground with
         // nothing loose anywhere, nothing can fall on it -- it is sampled again the moment you come down or something drops
-        if (player_.fly && clip_.ok && physics_.liveBodies() == 0 &&
-            player_.pos.y - lifeGroundM(player_.pos.x, player_.pos.z) > 30.0f && !world_.groundDirty())
+        gpSay.sigMs = gpMs(gp0);
+        const auto gp1 = std::chrono::steady_clock::now();
+        const bool flyingHigh = player_.fly && clip_.ok && physics_.liveBodies() == 0 &&
+                                player_.pos.y - lifeGroundM(player_.pos.x, player_.pos.z) > 30.0f && !world_.groundDirty();
+        gpSay.groundMs = gpMs(gp1);
+        if (flyingHigh) {
+            gpSay.path = 1;
             return;
+        }
         if (!physics_.groundCovers(player_.pos.x, player_.pos.z, VOXEL_M, kGroundMarginM))
-            rebuildGroundPatch(true);        // the player has walked off it
+            gpSay.path = 2, rebuildGroundPatch(true);        // the player has walked off it
         else if (world_.groundDirty())
-            rebuildGroundPatch(false);       // it moved under him; keep the origin
+            gpSay.path = 3, rebuildGroundPatch(false);       // it moved under him; keep the origin
     }
 
     // -----------------------------------------------------------------------

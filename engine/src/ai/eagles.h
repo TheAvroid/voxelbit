@@ -21,9 +21,12 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <functional>
+#include <string>
 #include <vector>
 
 #include "ai/songgen.h"
@@ -45,20 +48,50 @@ class Eagles {
     // down into the gorge and up again). Set before load. A SECOND population beside the eagles (ForestApp::ravens_ --
     // user, same day: "keep the bald eagles in the canyons"), so both soar there.
     bool ravens = false;
+    // THE BAKED EAGLE (user 2026-11-17: "find a high quality 3d eagle and voxelize it. our current eagle is becoming
+    // stale. the wings are stiff"): tools/bake_eagle.py's frames from a rigged, animated bald eagle (Asim3d's "animated
+    // EAGLE", CC-BY) -- 00..15 one real wing beat in songgen::eagleFrame's layout (00 the glide, the beat ending on it),
+    // 16..19 the glide's FLEX (the beat a hair either side of 00), which put() sways through while the bird glides so
+    // its wings live instead of freezing. Set before load (the app: game/assets/life/eagle); empty, a missing frame, or
+    // V2_EAGLE_GROWN=1: the grown eagle, as before. Not the ravens.
+    std::string rigDir;
 
     bool load(World &world) {
         models_.clear();
-        for (int f = 0; f < songgen::kEagleFrames; ++f) {
-            const VoxModel mo = ravens ? songgen::ravenFrame(f) : songgen::eagleFrame(f);
+        flex_ = 0;
+        const char *grown = std::getenv("V2_EAGLE_GROWN");
+        std::vector<VoxModel> rig;
+        if (!ravens && !rigDir.empty() && !(grown && grown[0] == '1')) {
+            for (int f = 0; f < kMaxFrames; ++f) {
+                char nm[16];
+                std::snprintf(nm, sizeof nm, "/%02d.vox", f);
+                VoxModel mo;
+                std::string err;
+                if (!voxLoad(rigDir + nm, &mo, &err)) break;
+                rig.push_back(std::move(mo));
+            }
+            if (int(rig.size()) < songgen::kEagleFrames) {
+                if (!rig.empty())
+                    std::fprintf(stderr, "v2: %s has %zu eagle frames, not %d -- the grown eagle\n", rigDir.c_str(), rig.size(),
+                                 songgen::kEagleFrames);
+                rig.clear();
+            }
+        }
+        const int nf = rig.empty() ? songgen::kEagleFrames : int(rig.size());
+        for (int f = 0; f < nf; ++f) {
+            const VoxModel mo = !rig.empty() ? rig[size_t(f)] : ravens ? songgen::ravenFrame(f) : songgen::eagleFrame(f);
             int sx = 0, sy = 0, sz = 0;
             const int m = world.addFlyerModel(mo, ravens ? "raven" : "eagle", &sx, &sy, &sz, true, 1);
             if (m < 0) { models_.clear(); return false; }
             models_.push_back(m);
             hx_[f] = 0.5f * float(sx) * VOXEL_M, hy_[f] = 0.5f * float(sy) * VOXEL_M, hz_[f] = 0.5f * float(sz) * VOXEL_M;
         }
+        baked_ = !rig.empty();
+        flex_ = baked_ ? nf - songgen::kEagleFrames : 0;
         eagles_.assign(size_t(kEagleSlots), Eagle{});
-        std::printf("  eagles   %d %s, %zu grown frames (a soar and a wing beat)\n", kEagleSlots, ravens ? "common ravens" : "bald eagles",
-                    models_.size());
+        std::printf("  eagles   %d %s, %zu %s frames (a soar and a wing beat%s)\n", kEagleSlots,
+                    ravens ? "common ravens" : "bald eagles", models_.size(), baked_ ? "BAKED (tools/bake_eagle.py)" : "grown",
+                    flex_ > 0 ? ", the glide's flex" : "");
         return true;
     }
     bool ready() const { return !models_.empty(); }
@@ -109,8 +142,11 @@ class Eagles {
             // without a jump (see songgen::eagleFrame)
             if (clock_ >= e.nextFlap) {
                 e.flapFrom = clock_;
-                e.flapUntil = clock_ + float(2 + int(u01(uint32_t(i), 0xEA7Du) * (ravens ? 4.0f : 2.0f))) / beatHz();
-                e.nextFlap = clock_ + (ravens ? 4.0f + 8.0f * u01(uint32_t(i), 0xEA74u) : 12.0f + 20.0f * u01(uint32_t(i), 0xEA74u));
+                // (the baked eagle beats more, in runs of 2..5 every 5-14 s -- "the wings are stiff": the grown one beat
+                //  two or three times every 12-32 s and held its wings frozen between)
+                e.flapUntil = clock_ + float(2 + int(u01(uint32_t(i), 0xEA7Du) * (ravens || baked_ ? 4.0f : 2.0f))) / beatHz();
+                e.nextFlap = clock_ + (ravens ? 4.0f + 8.0f * u01(uint32_t(i), 0xEA74u)
+                                       : baked_ ? 5.0f + 9.0f * u01(uint32_t(i), 0xEA74u) : 12.0f + 20.0f * u01(uint32_t(i), 0xEA74u));
             }
         }
     }
@@ -158,7 +194,8 @@ class Eagles {
     };
     static constexpr float kSoarMs = 8.5f, kDriftMs = 1.5f, kGoneM = 320.0f;
     static constexpr float kBeatHz = 1.1f;   // a slow deep beat -- 1.1 a second
-    float beatHz() const { return ravens ? 2.2f : kBeatHz; }   // (a raven's beat is quicker and shallower in the eye)
+    // (the baked eagle's real beat a little quicker than the grown one's 1.1)
+    float beatHz() const { return ravens ? 2.2f : baked_ ? 1.35f : kBeatHz; }   // (a raven's beat is quicker and shallower in the eye)
 
     float u01(uint32_t i, uint32_t salt) const {
         uint32_t h = (i + 1u) * 2654435761u ^ salt * 2246822519u ^ uint32_t(clock_ * 97.0f) * 3266489917u;
@@ -197,6 +234,13 @@ class Eagles {
         int f = songgen::kEagleSoar;
         if (clock_ < e.flapUntil && e.flapFrom >= 0.0f)
             f = int((clock_ - e.flapFrom) * beatHz() * float(songgen::kEagleFrames)) % songgen::kEagleFrames;
+        else if (flex_ >= 4) {
+            // THE GLIDE'S FLEX (the baked eagle): a slow sway through 16, 17, 00, 18, 19 and back -- the primaries
+            // lifting and settling on the air, ~3.5 s a sway, each bird on its own phase
+            static const int kSway[5] = {16, 17, 0, 18, 19};
+            const float s = std::sin(clock_ * 1.8f + float(slot) * 2.3f);
+            f = kSway[std::min(4, std::max(0, int(std::lround((s + 1.0f) * 2.0f))))];
+        }
         const float Fx = std::sin(e.th), Fz = std::cos(e.th);
         const float ax = Fz, az = -Fx;
         const float bank = std::fmax(-0.6f, std::fmin(0.6f, kSoarMs * e.om / 9.81f));
@@ -216,7 +260,10 @@ class Eagles {
 
     std::vector<Eagle> eagles_;
     std::vector<int> models_;
-    float hx_[songgen::kEagleFrames] = {}, hy_[songgen::kEagleFrames] = {}, hz_[songgen::kEagleFrames] = {};
+    static constexpr int kMaxFrames = 24;   // (the grown 16, or the baked beat + its glide flex)
+    float hx_[kMaxFrames] = {}, hy_[kMaxFrames] = {}, hz_[kMaxFrames] = {};
+    bool baked_ = false;
+    int flex_ = 0;
     float clock_ = 0.0f;
 };
 

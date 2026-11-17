@@ -88,10 +88,19 @@ PLACES = {
     # on the north edge), Clouds Rest (E 280697 N 4182950) in the middle; UTM 11, looked up 2026-10-29. Its lidar is the
     # park's own survey, CA_YosemiteNP_2019_D19 (~0.5 GB a km2, 1 km tiles) -- on rockyweb only (tahoe100_lidar run),
     # B22 to fill any hole. No giant sequoias in it (the park's groves are outside). Rocks at 0.25 m, as Sequoia's.
-    'yosemite': dict(zone=11, ce=280000, cn=4185000, dir='C:/voxelbit/source/places/yosemite', prefix='yos', km=10,
-                     main=('CA_YosemiteNP_',), tnm_main='CA_YosemiteNP_2019_D19', tnm_fillers=['CA_SierraNevada_B22'],
-                     fill_tag='SierraNevada', spawn=(0.0, 0.0), rock_cell=0.25,
-                     place=dict(name='yosemite', snowline=3100, desert=0, lake=0, home=(1171, -2815, -149))),   # (home: OLMSTED POINT, E 281171 N 4187815, 2584 m, 2.2 deg, 97 m off the overlook, facing Half Dome 8.4 km SSW across Tenaya Canyon -- user 2026-10-29 "ok move the spawn"; was Tenaya Lake's SW shore, facing the map's edge 700 m off; scratchpad yos_home2.py)
+    # ...50 km (user 2026-11-17: "start on the yosemite nationalpark bake. we want 50kmx50km"): middle MOVED to E 278000
+    # N 4178000 -- E 253-303 N 4153-4203: the Valley, Half Dome, Tuolumne Meadows, Tioga Pass, Mt Lyell, and the Mariposa
+    # Grove (giant sequoias, its middle E 270000 N 4154617) whole on the south edge; Hetch Hetchy just past the north.
+    # rockyweb answered every request HTTP 429 that morning (one connection too), so the bake is the FAST MIX (user's
+    # pick): the park's 1 m DEM (prd-tnm S3, from the 2019 survey) under all of it; Amazon's 2022 Sierra surveys
+    # (CA_SierraNevada_11/13_B22 -- they skip the park: ~21% of the square) for crowns, shrubs and rocks where they flew;
+    # Meta's canopy height (meta_canopy, calibrated on those) for the trees everywhere else. The 10 km's TNM keys kept.
+    'yosemite': dict(zone=11, ce=278000, cn=4178000, dir='C:/voxelbit/source/places/yosemite', prefix='yos', km=50,
+                     main=('CA_SierraNevada_11_B22', 'CA_SierraNevada_13_B22'), fillers=(), fill_tag='_none_',
+                     tnm_main='CA_YosemiteNP_2019_D19', tnm_fillers=['CA_SierraNevada_B22'],
+                     spawn=(3171.0, -9815.0), rock_cell=0.25, max_tall=1.6, grown_stones=True, city=True,
+                     max_tree_slope=1.43, tree_min_multi=0.0, max_chm=100, ept_footprint=True,
+                     place=dict(name='yosemite', snowline=3100, desert=0, lake=0, home=(3171, -9815, -149), town=1)),   # (home: OLMSTED POINT, E 281171 N 4187815, 2584 m, 2.2 deg, 97 m off the overlook, facing Half Dome 8.4 km SSW across Tenaya Canyon -- user 2026-10-29 "ok move the spawn"; was Tenaya Lake's SW shore, facing the map's edge 700 m off; scratchpad yos_home2.py. 50 km: the same point from the new middle)
     # MAROON BELLS (user 2026-10-29, Yosemite's rockyweb lidar at ~0.7 MB/s: "find me another iconic national forest using
     # amazon" -> "what about white river national forest?" -> "pursue doing a 10kmx10km"): White River NF's
     # Maroon Bells-Snowmass Wilderness, UTM 13, the block E 325-335 km N 4325-4335 km -- Maroon Lake (E 332187

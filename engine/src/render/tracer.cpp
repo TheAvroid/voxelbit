@@ -700,6 +700,11 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     if (clouds_ && clouds_->volume()) {
         var["gCloudVol"].setTexture(clouds_->volume());
         var["gCloudSamp"] = clouds_->sampler();
+        var["gCuNvdf"].setTexture(clouds_->cuNvdf());   // (the Cumulus port's -- 1-texel stand-ins under V2_CLOUDS_OLD)
+        var["gCuSdf"].setTexture(clouds_->cuSdf());
+        var["gCuNoise"].setTexture(clouds_->cuNoise());
+        var["gCuLight"].setTexture(clouds_->cuLight());
+        var["gCuSamp"] = clouds_->cuSampler();
     }
     // THE DECK OVER THE MOUNTAINS (Clouds.slang, gCloudDeck): its base 500 m over the MAP's highest ground (user
     // 2026-11-14: "are the clouds at the correct height in the sky? they seem a little low to the ground" -- it was
@@ -711,7 +716,10 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             const float topLocal = const_cast<ClipGround *>(ground)->mapMaxAsl() - ground->demDatumAsl() + ground->datumY;   // (cached after the first ask)
             lift = std::max(0.0f, topLocal + 500.0f - 760.0f);
         }
-        var["gCloudCB"]["gCloudDeck"] = Falcor::float4(lift, 0.0f, 0.0f, 0.0f);
+        // (y: 1 the Cumulus port -- Cumulus.slang; 0 the old deck, V2_CLOUDS_OLD=1)
+        static const float cuDebug = std::getenv("V2_CU_DEBUG") ? float(std::atoi(std::getenv("V2_CU_DEBUG"))) : 0.0f;   // (z: a view of one term)
+        static const float cuGain = std::getenv("V2_CU_GAIN") ? float(std::atof(std::getenv("V2_CU_GAIN"))) : 0.0f;   // (w: 0 = the shader's)
+        var["gCloudCB"]["gCloudDeck"] = Falcor::float4(lift, clouds_ && clouds_->cumulus ? 1.0f : 0.0f, cuDebug, cuGain);
     }
     // ALWAYS BOUND when the textures exist, for the same reason the cloud
     // volume is: Trace.cs.slang DECLARES the table, and an unbound declared
@@ -1538,6 +1546,10 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
     var["gClipCB"]["gClip34"] = smoothTiles;   // ...whose waves (WaveWorks' tiles) -- see smoothTiles
+    var["gClipCB"]["gClip37"] = surf;          // ...the shore's surf -- see surf
+    for (int i = 0; i < kWakeN; ++i) var["gClipCB"]["gWake"][i] = i < wakeN ? wake[i] : Falcor::float4(0.0f);
+    var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), 0.0f, 0.0f, 0.0f);
+    var["gClipCB"]["gClip39"] = wakeBoat;      // ...and the boat's wake -- see wake
     // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
     // block of canopy whole this many mips sooner than it would bare ground)
     static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;
@@ -1624,6 +1636,30 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
         static const float kNoFarRr = std::getenv("V2_NO_RR_SCALE") ? 1.0f : 0.0f;   // (.w: the deep roulette's scale off -- Trace.cs.slang)
         var["gClipCB"]["gClip30"] = roadsOn ? Falcor::float4(float(ground->roadGW), float(ground->roadGH), kNoRockDetail, kNoFarRr)
                                             : Falcor::float4(0.0f, 0.0f, kNoRockDetail, kNoFarRr);
+    }
+    // THE RIVERS (ClipGround::loadRivers -- TraceGround's riverFlow): laid out as the roads'; 1 x 1 zeros without
+    {
+        const bool riversOn = on && !ground->rivers.empty() && ground->riverGW > 0;
+        if (riversOn && (!riverSegTex_ || riverVer_ != ground->riverVer)) {
+            const size_t texels = ground->rivers.size() * 2, rowsS = (texels + 2047) / 2048;
+            std::vector<float> seg(rowsS * 2048 * 4, 0.0f);
+            std::memcpy(seg.data(), ground->rivers.data(), ground->rivers.size() * sizeof(ClipGround::RiverSeg));
+            riverSegTex_ = device_->createTexture2D(2048, uint32_t(rowsS), Falcor::ResourceFormat::RGBA32Float, 1, 1, seg.data(),
+                                                    Falcor::ResourceBindFlags::ShaderResource);
+            riverCellTex_ = device_->createTexture2D(uint32_t(ground->riverGW), uint32_t(ground->riverGH), Falcor::ResourceFormat::RG32Uint,
+                                                     1, 1, ground->riverCell.data(), Falcor::ResourceBindFlags::ShaderResource);
+            const size_t rowsI = (ground->riverIdx.size() + 4095) / 4096;
+            std::vector<uint32_t> idx(rowsI * 4096, 0u);
+            std::copy(ground->riverIdx.begin(), ground->riverIdx.end(), idx.begin());
+            riverIdxTex_ = device_->createTexture2D(4096, uint32_t(rowsI), Falcor::ResourceFormat::R32Uint, 1, 1, idx.data(),
+                                                    Falcor::ResourceBindFlags::ShaderResource);
+            riverVer_ = ground->riverVer;
+        }
+        var["gRiverSeg"].setTexture(riversOn ? riverSegTex_ : roadNoneF4_);
+        var["gRiverCell"].setTexture(riversOn ? riverCellTex_ : roadNoneU2_);
+        var["gRiverIdx"].setTexture(riversOn ? riverIdxTex_ : groundNone_);
+        var["gClipCB"]["gClip35"] = riversOn ? Falcor::float4(ground->riverX0, ground->riverZ0, ground->riverCellM, 1.0f) : Falcor::float4(0.0f);
+        var["gClipCB"]["gClip36"] = riversOn ? Falcor::float4(float(ground->riverGW), float(ground->riverGH), 0.0f, 0.0f) : Falcor::float4(0.0f);
     }
     // THE FAR FOREST'S HAND-OFF MAP (treeFilled -- TraceGround's gTreeFilled, gClip16): uploaded once a change
     if (on && treeFilledC.z > 0.0f && treeFilled.size() == size_t(treeFilledC.z) * size_t(treeFilledC.z)) {

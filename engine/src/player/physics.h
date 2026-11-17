@@ -933,6 +933,8 @@ class Physics {
     // THE WATERLINE at (x, z), or anything very low for none -- set by the app
     // (VoxelTerrain::waterSurfaceAt). Buoyancy asks it; see airAndWater.
     std::function<float(float, float)> waterY;
+    // ...AND THE CURRENT there (m/s; false: still water) -- a river carries what floats on it (user 2026-11-15)
+    std::function<bool(float, float, float *, float *)> waterFlow;
     // -- WATER, EVERY STEP (user 2026-09-30 -- core/physrules.h) ------------
     // No air drag: the user kept buoyancy only. The part of the body under
     // the waterline is buoyed by

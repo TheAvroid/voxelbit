@@ -83,6 +83,45 @@ VEHICLES = {
         drop={'glass', 'wheel.0'},
         grey_below=48,   # (its greys made pure grey -- "the jet looks like theres green on it", 11-14)
         fly=dict(vr=75.0, cruise=180.0, top=250.0, stall=60.0, thrust=12.0, turn=1.4, climb=0.9), cam=(24.0, 5.0), reach=12.0),
+    # THE STUNT PLANE (user 2026-11-16: "find me a stunt plane and voxelize it. make the jet on /jet and make this stunt plane
+    # on /plane"): Sketchfab's "Extra 330sc - Aerobatic Aircraft" (CC-BY) -- the competition aerobatic monoplane, 6.95 m long,
+    # in its own paint. An Extra 330SC: rotate ~60 kn (31 m/s), cruise ~150 kn (77 m/s), top ~220 kn (113 m/s), stall ~55
+    # kn (28 m/s); +-10 g, a roll rate over 400 deg/s -- the quickest turn and a strong climb of any of them
+    'extra330': dict(
+        src='source/vehicles/extra330/extra330.glb', kind='plane', length_m=6.95, nose='+z',
+        credit='"Extra 330sc - Aerobatic Aircraft" by PODSHOOT (jeel4554productions)\n'
+               '    https://sketchfab.com/3d-models/extra-330sc-aerobatic-aircraft-bf7133064c934c3fa38834f22dbdbf96',
+        # (its canopy glass left out as every vehicle's, and its seated pilot -- you are the pilot; the propeller its own
+        #  material, Helice, every triangle of it the spinning piece)
+        drop={'Vitre', 'Pilote'},
+        prop_mat='Helice', prop_front_m=2.0,
+        # (the file is saved in a banked climb -- put level off its fuselage, wing, propeller and seat)
+        level=('Fuselage', 'Aile', 'Helice', 'Siege'),
+        # (NO COLOURS IN THE FILE -- every material a plain white, no textures: painted here, an Extra's livery -- white,
+        #  red sunburst panels and wing tips, blue trim, a dark propeller and tyres)
+        paint={'Fuselage': (236, 236, 232), 'Aile': (236, 236, 232), 'Peinture': RED, 'Plastic_Rouge': RED,
+               'Aile_Plactic': RED, 'Capot': RED, 'Plastic_Bleu': (28, 52, 140), 'Cache': (40, 40, 44),
+               'Metal': (150, 150, 152), 'Roue': (34, 34, 36), 'Siege': (46, 46, 50), 'Poulis': (120, 120, 124),
+               'Helice': (36, 36, 40)},
+        fly=dict(vr=31.0, cruise=77.0, top=113.0, stall=26.0, thrust=7.0, turn=2.2, climb=0.85), cam=(13.0, 3.0), reach=6.0),
+    # THE RED BIPLANE (user 2026-11-16: "remove the current plane and voxelize a high quality bi plane. make it red"):
+    # Sketchfab's best-liked downloadable biplane after a Ghibli look-alike (left alone) -- "BOEING-STEARMAN MODEL 75"
+    # (CC-BY), the 1930s trainer. The file is a SCENE: seven of them in formation in clouds and rain -- only TOT_(1) is
+    # taken. Its glass and its two seated pilots left out (you are the pilot). Yellow and navy blue in the file: painted red
+    # with a cream trim where the blue was, its navy markings painted over (livery_stearman). A Stearman PT-17: 7.54 m
+    # long, 9.81 m span; rotate ~50 kn (25 m/s), cruise ~96 mph (43 m/s), top ~124 mph (55 m/s), stall ~45 kn (23 m/s) --
+    # slow, floaty, a big wing's lazy turn
+    'stearman': dict(
+        src='source/vehicles/stearman/stearman.glb', kind='plane', length_m=7.54, nose='-z', only='TOT_(1)',
+        credit='"BOEING-STEARMAN MODEL 75" by Stephane Agullo (sa3d)\n'
+               '    https://sketchfab.com/3d-models/boeing-stearman-model-75-57035fcd89e7496aa712ca1b522700fd',
+        drop={'VERRE', 'PERSOS', 'NUAGES', 'PLUIE'},
+        # (user 2026-11-17: "remove this line connecting the front of the plane to the back" -- the radio wire from the top
+        #  wing's middle to the fin: AVION triangles at x 0, 1.15-1.35 m up, 0..450 file units back)
+        cut=[dict(mats={'AVION'}, lo=(-4.0, 108.0, 8.0), hi=(4.0, 140.0, 460.0))],
+        livery_uv={'AVION': 'stearman'},
+        prop_mat='fer_elices2', prop_front_m=0.3, prop_flat=True,
+        fly=dict(vr=25.0, cruise=45.0, top=60.0, stall=20.0, thrust=4.5, turn=1.5, climb=0.55), cam=(13.0, 3.0), reach=7.0),
     'a320': dict(
         src='source/vehicles/a320/a320.glb', kind='plane', length_m=37.57, nose=None,
         credit='"A320-200 with cockpit (ver VIII)" by TonyWony\n'
@@ -91,6 +130,20 @@ VEHICLES = {
         livery={'fuselarge': 'red_flat_keep_dark', 'tail': (178, 14, 18), 'white': (178, 14, 18)},   # (red: user 11-12)
         # an A320: rotate ~145 kn (75 m/s), cruise (low) ~250 kn (130 m/s), stall ~110 kn (57 m/s)
         fly=dict(vr=72.0, cruise=130.0, top=150.0, stall=55.0, thrust=3.0, turn=0.45, climb=0.2), cam=(60.0, 12.0), reach=25.0),
+    # THE SAILBOAT (user 2026-11-15: "find a high quality sail boat and voxelize it and replace the current boat with it" +
+    # "have the sail sway in the wind like the trees"): Sketchfab's BoatUS Foundation Irwin 38 (CC-BY), a 38 ft cruising
+    # sloop -- navy and white hull, teak, its main and jib set. The file is z-DOWN with its length along y (the bow +y: the
+    # keel and rudder run out to -y). Its glass left out as every vehicle's. The SAILS are their own pieces (sails=...) so
+    # the engine swings them in the wind. An Irwin 38: LOA 11.66 m, draft ~1.5 m; under sail ~3-4 m/s in a breeze, a
+    # cruiser's engine to ~7 m/s
+    'sailboat': dict(
+        src='source/vehicles/sailboat/sailboat.glb', kind='boat', length_m=11.66, axes=('-z', '+y'),
+        credit='"Irwin 38" by BoatUS Foundation (boatusfoundation)\n'
+               '    https://sketchfab.com/3d-models/irwin-38-d65a49c62a7a4b038d650a264df91026',
+        drop={'Clear_032Glass.001', 'Dark_032Glass.001', 'Mirror.001'},
+        draft_m=1.5, sails=True,
+        blue_to_red=True,   # (user 2026-11-15: "make it red instead of blue" -- its navy hull and stripe)
+        drive=(1.6, 7.0, 2.5, 1.0, 2.0), steer=(0.55, 6.0, 4.0), cam=(18.0, 6.0), reach=9.0),
 }
 
 
@@ -163,11 +216,23 @@ class Glb:
             return None
         return self.image(self.js['textures'][t['index']]['source'])
 
-    def triangles(self):
-        """every triangle (world metres) with its material index and its UVs (or None)"""
+    def under(self, ni, root):
+        """is node ni the node named `root` or below it"""
+        while True:
+            if self.js['nodes'][ni].get('name') == root:
+                return True
+            if ni not in self.parent:
+                return False
+            ni = self.parent[ni]
+
+    def triangles(self, only=None):
+        """every triangle (world metres) with its material index and its UVs (or None) -- only the subtree of the node
+        named `only` when given (a file that is a SCENE: the biplane's is a squadron of them in clouds and rain)"""
         out = []
         for ni, n in enumerate(self.js['nodes']):
             if 'mesh' not in n:
+                continue
+            if only and not self.under(ni, only):
                 continue
             M = self.world_mat(ni)
             for pr in self.js['meshes'][n['mesh']]['primitives']:
@@ -256,6 +321,39 @@ def accents_cessna(pts, col, cfg):
 ACCENTS = {'cessna': accents_cessna}
 
 
+# THE MARKINGS on the Stearman's 1024 texture (x0, y0, x1, y1 in texels; ground = the paint the letters sit on): its "U.S.
+# NAVY", the 985 on the band and the cowl, the N25-2 on the fin -- both fuselage sides. A game for sale wears no navy's
+# markings, and the red plane should not read "985"
+STEARMAN_MARKS = [((44, 403, 190, 438), 'red'), ((340, 410, 360, 425), 'red'),
+                  ((14, 452, 34, 466), 'trim'), ((34, 452, 46, 466), 'red'),
+                  ((544, 208, 686, 243), 'red'), ((837, 217, 856, 229), 'red'),
+                  ((512, 256, 530, 270), 'trim'), ((530, 256, 541, 270), 'red')]
+TRIM = (232, 226, 206)   # a cream
+
+
+def livery_stearman(col, px, py, size):
+    """THE RED BIPLANE (user 2026-11-16: "voxelize a high quality bi plane. make it red"): the Stearman's yellow goes red,
+    shaded by the texture's own light; its blue (the band, the fin, the wing panels) a cream trim; the tyres, wires,
+    cockpit and every dark grey detail stay; the markings painted over in the paint around them"""
+    sx, sy = px * 1024 // size[1], py * 1024 // size[0]
+    mx, mn = col.max(1), col.min(1)
+    dark = (mx < 90) & (mx - mn < 28)
+    blue = (col[:, 2] > col[:, 0] + 30) & (col[:, 2] > col[:, 1] + 20)
+    white = (mn > 170) & (mx - mn < 40)
+    lum = np.clip(col[:, :2].mean(1) / 200.0, 0.65, 1.1)
+    out = np.array(RED, np.float64)[None, :] * lum[:, None]
+    out[blue | white] = TRIM
+    out[dark] = col[dark]
+    for (x0, y0, x1, y1), ground in STEARMAN_MARKS:
+        inb = (sx >= x0) & (sx < x1) & (sy >= y0) & (sy < y1)
+        out[inb & ~blue & ~white] = RED if ground == 'red' else TRIM
+        out[inb & (blue | white)] = TRIM
+    return out
+
+
+LIVERY_UV = {'stearman': livery_stearman}
+
+
 # ------------------------------------------------------------------------------------------------------------ voxels
 def samples(glb, tris, cfg, origin):
     """every surface sample -> (voxel index (N,3), colour (N,3))"""
@@ -291,6 +389,8 @@ def samples(glb, tris, cfg, origin):
                 texel = tex[py, px].astype(np.float64)
                 col = srgb_mul(texel[:, :3], factor)
                 alpha = texel[:, 3] / 255.0 * factor[3]
+                if mname in cfg.get('livery_uv', {}):   # (a livery that needs WHERE on the texture: markings)
+                    col = LIVERY_UV[cfg['livery_uv'][mname]](col, px, py, (h, w))
             else:
                 col = np.tile(srgb_mul(np.array([[255.0, 255.0, 255.0]]), factor)[0], (len(pts), 1))
                 alpha = np.full(len(pts), factor[3])
@@ -416,7 +516,39 @@ def to_mv(v, ext):
 def build(name, info=False):
     cfg = VEHICLES[name]
     glb = Glb(os.path.join(ROOT, cfg['src']))
-    tris = glb.triangles()
+    tris = glb.triangles(cfg.get('only'))
+    # A FILE THAT IS NOT y-UP (cfg axes = (up, nose), e.g. the sailboat's ('-z', '+y')): turned first into glTF's own frame
+    # -- y up, the nose along +z, right-handed -- and then everything below runs as for any other
+    if cfg.get('axes'):
+        ax = {'+x': (1, 0, 0), '-x': (-1, 0, 0), '+y': (0, 1, 0), '-y': (0, -1, 0), '+z': (0, 0, 1), '-z': (0, 0, -1)}
+        ey, ez = np.array(ax[cfg['axes'][0]], float), np.array(ax[cfg['axes'][1]], float)
+        R0 = np.stack([np.cross(ey, ez), ey, ez])
+        tris = [(t @ R0.T, mi, uv) for t, mi, uv in tris]
+        cfg['nose'] = '+z'
+    # A FILE POSED IN FLIGHT (cfg level = (fuselage, wing, prop, seat) materials -- the stunt plane, 2026-11-16: rigged and
+    # saved banked, pitched and turned): put level from its own parts -- the fuselage's long axis is the nose line (toward
+    # the propeller), the wing's long axis across, up is what is left (toward the seat) -- turned into y up, nose +z
+    if cfg.get('level'):
+        fus, wing, prop, seat = cfg['level']
+        def pts_of(mat):
+            mi_ = glb.mats.index(mat)
+            return np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris if mi == mi_])
+        def axis(p):
+            q = p - p.mean(0)
+            return np.linalg.svd(q, full_matrices=False)[2][0]
+        fp, wp = pts_of(fus), pts_of(wing)
+        ez = axis(fp)
+        if np.dot(pts_of(prop).mean(0) - fp.mean(0), ez) < 0:
+            ez = -ez
+        ex = axis(wp)
+        ex = ex - ez * np.dot(ex, ez)
+        ex /= np.linalg.norm(ex)
+        ey = np.cross(ez, ex)
+        if np.dot(pts_of(seat).mean(0) - fp.mean(0), ey) < 0:
+            ey, ex = -ey, -ex   # (the seat is above: turn about the nose line)
+        R0 = np.stack([ex, ey, ez])
+        tris = [(t @ R0.T, mi, uv) for t, mi, uv in tris]
+        print('  levelled: nose %s, wing %s, up %s (file axes)' % (np.round(ez, 3), np.round(ex, 3), np.round(ey, 3)))
     drop = cfg.get('drop', set())
     keep = [(t, mi, uv) for t, mi, uv in tris if (glb.mats[mi] if mi >= 0 else '') not in drop]
     for c in cfg.get('cut', []):   # (boxes cut out of some materials -- a car's aerial)
@@ -508,6 +640,8 @@ def build(name, info=False):
         pm = glb.mats.index(cfg['prop_mat'])
         pts = np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris2 if mi == pm])
         tip = pts[np.argmax(pts[:, 2])]                 # (the spinner's point: the hub's axis)
+        if cfg.get('prop_flat'):   # (blades only, flat in one plane -- the biplane: the hub is their middle, not a tip)
+            tip = np.array([(pts[:, 0].min() + pts[:, 0].max()) / 2, (pts[:, 1].min() + pts[:, 1].max()) / 2, pts[:, 2].max()])
         zcut = tip[2] - cfg['prop_front_m']
         g, body_tris = [], []
         for t, mi, uv in tris2:
@@ -531,8 +665,53 @@ def build(name, info=False):
     vi, col = samples(glb, body_tris, cfg, origin)
     bvox, brgb = resolve(vi, col)
     brgb = despeckle(bvox, brgb)
+    # BLUE TO RED (cfg blue_to_red): every voxel whose blue stands clear of its red and green -- a hull's navy, its stripe --
+    # takes the vehicles' red at its own brightness (a navy's 90 the full red; the shade kept)
+    if cfg.get('blue_to_red'):
+        c = brgb.astype(np.int64)
+        blue = (c[:, 2] > c[:, 0] + 25) & (c[:, 2] > c[:, 1] + 15)
+        k = np.clip(c[blue, 2] / 90.0, 0.45, 1.25)[:, None]
+        brgb = brgb.copy()
+        brgb[blue] = np.clip(np.array(RED)[None, :] * k, 0, 255).astype(brgb.dtype)
+        print('  blue_to_red: %d voxels repainted' % int(blue.sum()))
+    # THE SAILS AS THEIR OWN PIECES (cfg sails -- user 2026-11-15: "have the sail sway in the wind like the trees"): the
+    # file's sails share meshes with the mast, so they are found in the VOXELS -- sailcloth is bright and grey-white, over
+    # the lifelines, and not the mast's column (the column with the most voxels high up). Forward of the mast: the JIB,
+    # swung about its luff (the line from its tack up to its head); aft: the MAIN, swung about the mast
+    sail_pieces = {}
+    if cfg.get('sails'):
+        c = brgb.astype(np.int64)
+        hi_y = bvox[:, 1] > 0.45 * bvox[:, 1].max()
+        cols, cnt = np.unique(bvox[hi_y][:, [0, 2]], axis=0, return_counts=True)
+        mx, mz = cols[np.argmax(cnt)]
+        # (the deck: the highest layer still a quarter as full as the fullest -- above it only the lifelines, the mast and
+        #  the sails' thin cloth)
+        layer = np.bincount(bvox[:, 1])
+        deck = int(np.nonzero(layer > 0.25 * layer.max())[0].max())
+        lum = c.min(1)
+        white = (lum > 140) & (c.max(1) - c.min(1) < 30)
+        mast = (np.abs(bvox[:, 0] - mx) <= 2) & (np.abs(bvox[:, 2] - mz) <= 2)
+        sail = white & ~mast & (bvox[:, 1] > deck + 7)   # (over the lifelines, ~0.7 m)
+        print('  sails: mast at column (%d, %d), deck ~%d voxels up; %d sail voxels' % (mx, mz, deck, int(sail.sum())))
+        for nm, sel in (('main', sail & (bvox[:, 2] < mz)), ('jib', sail & (bvox[:, 2] > mz))):
+            v = bvox[sel]
+            if not len(v):
+                continue
+            if nm == 'main':
+                piv, axis = np.array([mx + 0.5, deck, mz + 0.5]), np.array([0.0, 1.0, 0.0])
+            else:
+                head = v[np.argmax(v[:, 1])].astype(float)
+                lowf = v[v[:, 1] < np.percentile(v[:, 1], 5)]
+                tack = lowf[np.argmax(lowf[:, 2])].astype(float)
+                axis = (head - tack) / max(np.linalg.norm(head - tack), 1e-6)
+                piv = tack
+            sail_pieces[nm] = (v, brgb[sel], piv, axis)
+        keep_b = ~sail
+        bvox, brgb = bvox[keep_b], brgb[keep_b]
     print('  body: %d voxels' % len(bvox))
     res = {k: resolve(p[0], p[1]) for k, p in pieces.items()}
+    for k, (v, rgb, _, _) in sail_pieces.items():
+        res['sail_' + k] = (v, rgb)
 
     # ONE PALETTE for the vehicle, at most MAX_COLOURS (median cut over every voxel's colour)
     allc = np.concatenate([brgb] + [r[1] for r in res.values()]).astype(np.uint8)
@@ -604,6 +783,20 @@ def build(name, info=False):
         lines += ['prop game/assets/vehicles/%s_prop.vox' % name,
                   'proppos %.2f %.2f %.2f' % ((c[0] - origin[0]) / VOX - bmid[0], bmid[2] - (c[2] - origin[2]) / VOX,
                                              (c[1] - ground) / VOX)]
+    if cfg['kind'] == 'boat':
+        # (it floats at its waterline, not its keel: the body's middle that far over the water; the sails' pieces with
+        #  their middles, pivots and swing axes -- all from the body's middle, voxels: across + right, along + aft, up)
+        lines[4] = 'bodyup %.2f' % (bmid[1] - cfg['draft_m'] / VOX)
+        lines += ['draft_m %.2f' % cfg['draft_m'], 'drive_m %.2f %.2f %.2f %.2f %.2f' % cfg['drive'],
+                  'steer %.2f %.2f %.2f' % cfg['steer']]
+        for k, (v, rgb, piv, axis) in sail_pieces.items():
+            rv, _ = res['sail_' + k]
+            write_vox(os.path.join(OUT, '%s_%s.vox' % (name, k)), to_mv(rv, (rv.min(0), rv.max(0))), pci['sail_' + k], pal)
+            pm = (rv.min(0) + rv.max(0) + 1) / 2.0
+            lines.append('sail game/assets/vehicles/%s_%s.vox %.2f %.2f %.2f %.2f %.2f %.2f %.3f %.3f %.3f' % (
+                name, k, pm[0] - bmid[0], bmid[2] - pm[2], pm[1] - bmid[1], piv[0] - bmid[0], bmid[2] - piv[2],
+                piv[1] - bmid[1], axis[0], -axis[2], axis[1]))
+            print('  sail %s: %d voxels' % (k, len(rv)))
     if cfg['kind'] == 'plane':
         f = cfg['fly']
         lines.append('fly_m %.1f %.1f %.1f %.1f %.2f %.2f %.2f' % (f['vr'], f['cruise'], f['top'], f['stall'], f['thrust'],
@@ -654,7 +847,7 @@ def credits(name, cfg):
         return
     txt += ('\n%s (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)\n    %s\n  Changed: voxelised at 10 cm by '
             'tools/voxelize_vehicle.py%s, the glass left out.\n') % (
-        tag, cfg['credit'], {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)'}.get(name, ''))
+        tag, cfg['credit'], {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)', 'sailboat': ', its navy hull painted red, its sails cut out as their own pieces', 'stearman': ', one plane of its formation, repainted red with a cream trim, its markings painted over'}.get(name, ''))
     open(p, 'w', newline='\n').write(txt)
 
 

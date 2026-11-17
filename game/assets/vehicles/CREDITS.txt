@@ -23,3 +23,18 @@ THE BUS (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
     "General Dynamics F-16D Block 60" by Muhamad Mirza Arrafi (MirzaArrafiERV_45)
     https://sketchfab.com/3d-models/general-dynamics-f-16d-block-60-ea8edb08d79e4eafa9c794c581f88cf3
   Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, the glass left out.
+
+[sailboat] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Irwin 38" by BoatUS Foundation (boatusfoundation)
+    https://sketchfab.com/3d-models/irwin-38-d65a49c62a7a4b038d650a264df91026
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, its navy hull painted red, its sails cut out as their own pieces, the glass left out.
+
+[extra330] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "Extra 330sc - Aerobatic Aircraft" by PODSHOOT (jeel4554productions)
+    https://sketchfab.com/3d-models/extra-330sc-aerobatic-aircraft-bf7133064c934c3fa38834f22dbdbf96
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, the glass left out.
+
+[stearman] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "BOEING-STEARMAN MODEL 75" by Stephane Agullo (sa3d)
+    https://sketchfab.com/3d-models/boeing-stearman-model-75-57035fcd89e7496aa712ca1b522700fd
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, one plane of its formation, repainted red with a cream trim, its markings painted over, the glass left out.

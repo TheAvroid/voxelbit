@@ -994,6 +994,25 @@ struct TreeStream {
     };
     static constexpr int kShrubL = 0, kTreeL = 1, kFlowerL = 2, kRockL = 3, kMushL = 4, kLayers = 5;
     Layer lay_[kLayers];
+    // THE TREE LAYER'S FLAT INDEX (2026-11-15, the streaming core -- update's wide pass): the thinned trees' regions are
+    // the whole map's, ~37,000 of them, and asking the two maps above about each one every frame was 9-15 ms of every
+    // frame. A byte (it has crowns) and a step (drawn at it; -1: not drawn) a region over the square that holds them
+    // all, made from the maps by wideRebuild whenever they changed outside update's pass (valid, and the sizes it was
+    // made at) and kept in step by that pass (wideSet).
+    struct WideIx {
+        bool valid = false;
+        size_t regionsN = 0, activeN = 0;
+        int rx0 = 0, rz0 = 0, w = 0, h = 0;
+        std::vector<uint8_t> has;
+        std::vector<int32_t> step;
+        // ...and the nearest region wanted and not drawn, as the pass found it for that eye (filledMap's filledR)
+        bool notInValid = false;
+        double notInEx = 0.0, notInEz = 0.0, notInBest = 0.0;
+    };
+    WideIx wideIx_;
+    void wideRebuild(const Layer &L);
+    void wideSet(int64_t k, int32_t st);
+    static bool farTrunksInGrid();   // V2_CORE_OLD=1 (the far thinned trees' trunks in trunkGrid_, as before -- fill)
     struct NoPlace {
         int64_t i0 = 0, j0 = 0;
         int w = 0, d = 0;
@@ -1010,7 +1029,8 @@ struct TreeStream {
     bool city_ = false;      // a CITY place (place.h city -- New York): its own street and park trees and shrubs
     bool east_ = false;      // THE GREAT SMOKY MOUNTAINS (place name smokies, 2026-11-13): pinegen's Smokies kinds + the Rockies'
                              // spruce and fir for the peaks' red spruce and Fraser fir; no Sierra kinds
-    bool coast_ = false;     // the map has Big Sur's coast types (LANDFIRE 7015 redwood, 7113 / 7014 live oak, 7128 coastal
+    bool yos_ = false;       // YOSEMITE (place name yosemite, 2026-11-17): its foothill + Valley kinds in speciesAt's LANDFIRE picks
+    bool coast_ = false;    // the map has Big Sur's coast types (LANDFIRE 7015 redwood, 7113 / 7014 live oak, 7128 coastal
                              // scrub) -- the coast redwood, coast live oak, bay laurel and coyote brush (loadSpecies)
     bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels
     bool rockies_ = false;   // the map is the Rockies' (loadSpecies: its spruce-fir, no Sierra types) -- speciesAt     // ...a slot's plant or stone stands on the desert's shrub land: no snow (fill)
@@ -1063,7 +1083,7 @@ public:
     bool desertLifeAt(float x, float z) const;
     bool oasisAt(float x, float z) const;    // the desert's oasis (ClipGround::kOasisEvt) at WORLD x, z   // desertAt, or a woods' pocket with desert all round -- the desert's life
 private:
-    int speciesCount_[48] = {};   // conifers drawn by species, at load (the log) -- 48 since the Sierra's own (36)
+    int speciesCount_[64] = {};   // conifers drawn by species, at load (the log) -- 64 since Yosemite's foothills (56)
     // V2_SPECIES_CENSUS=1 (2026-10-25, user: "make sure all the trees and shrubbery are in the right place"): every lidar
     // crown's and shrub's species as the load gave it, counted by ZONE -- the desert, the west slope (westSlope), the
     // rest (the basin and its high country) -- with any west-slope-only species found outside it flagged, and the
@@ -1221,6 +1241,9 @@ private:
     uint64_t heldFar_ = 0;        // region fills held back for the far structure's room (update), since the last line said
     uint32_t heldFarTold_ = 0;
     bool fastEye_ = false, eyeSeen_ = false;
+public:
+    bool swayPaused() const;   // the eye is too fast for the wind's motion to be seen (sway, the grass, the seaweed)
+private:
     double eyeX_ = 0.0, eyeZ_ = 0.0, eyeMps_ = 0.0;
     std::chrono::steady_clock::time_point eyeT_{};
     void giveBack(Layer &L, int start, int len);   // a block back in the allocator, merged with its neighbours

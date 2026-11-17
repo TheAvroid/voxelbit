@@ -448,7 +448,11 @@ int World::shatterWreck(Physics &ph, int model, const Vec3 &at, float yaw, const
     // AT MOST ~kWreckPieces PIECES (user 2026-11-14: "when the jet crashed, it crashed the game"): the F-16's 36k voxels
     // (49k with its hollows filled) at the tree's chunk size were 1,248 bodies born in one knot at 90 m/s -- 89k CCD pairs,
     // PhysX steps of 3-9 SECONDS, the window hung. Bigger chunks for a bigger vehicle, and a slow fling (below)
-    constexpr int kWreckPieces = 140;
+    // ...AND HALF AS MANY AGAIN (the streaming core, 2026-11-15 -- "Physics budget. Wreck pieces merge ... with a cap on
+    // active bodies"): at 140 the F-16 still came apart in 219 bodies once its lumps were split, and the solver's steps
+    // round the wreck were 55-118 ms -- seven of a jet flight's ten worst frames (--hitch, the Rockies). 70 asks for
+    // pieces twice the size. V2_CORE_OLD=1: 140, as before
+    static const int kWreckPieces = std::getenv("V2_CORE_OLD") ? 140 : 70;
     long solid = 0;
     for (uint8_t v : own) solid += v != mat::AIR;
     const int chunk = std::max(kFellChunkVox, int((solid * 13) / (10 * kWreckPieces)));   // (x1.3: the filled hollows)

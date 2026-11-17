@@ -1192,7 +1192,9 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
 // The picture, and the selected layer's handle on it: drag to move it, roll the wheel to size it. A click
 // that does not drag plays and pauses, as it does in every player.
 void VideoEditor::drawStage(ImDrawList *dl, ImVec2 a, ImVec2 b, float u) {
-    const float r = 16.0f * u;
+    // SQUARE (user 2026-11-17: "you seemed to have curved the edges of the video on playback. remove that"): the picture
+    // was drawn with 16 px rounded corners, cutting the take's own corners off
+    const float r = 0.0f * u;
     const float W = b.x - a.x, H = b.y - a.y;
     softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.55f);
     dl->AddRectFilled(a, b, lin(0x0a0c11), r);

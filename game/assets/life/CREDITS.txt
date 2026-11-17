@@ -25,6 +25,9 @@ ANIMALS (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
   sulphur-crested cockatoo -- one model, recoloured)
     "Scarlet Macaw" by Mateus Schwaab
     https://sketchfab.com/3d-models/0bb61160866b4811bd79b6d11e3d8907
+  Bald eagle (life/eagle -- tools/bake_eagle.py, one wing beat and the glide)
+    "animated EAGLE" by Asim3d
+    https://sketchfab.com/3d-models/animated-eagle-8fb150270adb45aa9653e857f3fa351b
   Northern cardinal (life/cardinal/rig -- recoloured red from a yellow cardinal)
     "Cardenal Amarillo / Yellow cardinal on a wrench" by creativedploy
     https://sketchfab.com/3d-models/b840aef938a74b78bfa2865abd28d92f

@@ -111,6 +111,13 @@ cbuffer gClipCB
     float4 gClip34;         // THE SMOOTH WATER'S THREE TILES (m) and w 1 = NVIDIA WaveWorks 2 fills the cascades (render/waveworks.h,
                             // user 2026-11-14: "implement nvidia wave works 2 and replace our current water") -- w 0: our own
                             // FFT's 233 / 47.3 / 10.7 m (Shared.slang kOceanTile*)
+    float4 gClip35;         // THE RIVERS' GRID (gRiverSeg/Cell/Idx -- riverFlow): xy its corner (WORLD m), z its cell (m), w 1 on
+    float4 gClip36;         // ...x its cells across, y down
+    float4 gClip37;         // THE SHORE'S SURF (surfWave): x on, y the waves' height off the shore (m), z their period (s),
+                            // w the beach's run-up reach (m)
+    float4 gClip38;         // THE BOAT'S WAKE: x the trail's points in gWake
+    float4 gClip39;         // ...the bow (local x, z), heading (rad), the hull's length (m; 0: no boat)
+    float4 gWake[24];       // ...the trail, newest first: local x, z, metres behind the bow, speed (m/s)
     float4 gClip40;         // THE FLOOR'S SATELLITE TINT (gFloorTint): xy its corner (WORLD m), z its cell (m), w its strength (0: none)
 };
 
@@ -296,6 +303,326 @@ float smoothHeight(float2 pl, float fp)
 // how much of the waves' height a column `depthM` deep carries
 float smoothShoal(float depthM) { return saturate(depthM / max(gClip9.z, 0.01f)); }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// THE SHORE'S SURF, THE RIVERS' FLOW AND THE BOAT'S WAKE (user 2026-11-15, after naturallevel.dev's water: "finish the
+// shore surf... then floating and a boat with a wake.... bring rivers"). All three ride on the smooth water above: the
+// lake's cascades stay what they were in open water, and these are added where they belong --
+//  * SURF: the waves that come in from the open water to every shore, read off the BED (the water's depth here, level 3's
+//    0.8 m columns, bilinear): their phase is the integral of the local wavenumber up the depth (shallow water's
+//    k = w / sqrt(g d), deep water's w^2 / g), so the crests lie along the depth contours -- refraction for free -- and
+//    bunch up as they come in; their height grows by Green's law (d^-1/4) until it is 0.78 of the depth, where they
+//    BREAK: the crest sharpens into a plunging lip and then runs on as a bore (a sawtooth, its face toward the shore)
+//    with foam on its face and a trail of it behind. Over the last metres of dry beach the swash runs up and back
+//    (groundHit, surfSwash). gClip37 = (on, the waves' height off the shore m, their period s, the run-up reach m).
+//  * RIVERS: tools/osm_rivers.py's segments (ClipGround::loadRivers, gClip35/36 -- the roads' layout): the nearest one
+//    under a point says which way and how fast the water runs. A river carries no lake waves; its ripples and foam are
+//    the chop's own slopes ADVECTED along the flow (the flow-map method: two copies half a period apart, cross-faded),
+//    white where it runs fast or steep (flags 2: rapids).
+//  * THE WAKE: the boat's trail (gWake, newest first: local x, z, metres behind the bow, speed m/s; gClip38.x of them;
+//    gClip39 the bow, heading, length): a Kelvin wake -- the two arms at 19.47 degrees either side of the track with
+//    their divergent crests, the transverse waves between them (k = g / U^2), and the churned white strip behind.
+// ---------------------------------------------------------------------------------------------------------------------
+Texture2D<float4> gRiverSeg;
+Texture2D<uint2> gRiverCell;
+Texture2D<uint> gRiverIdx;
+
+// a column's water in metres (gTexWater's bits -- it is declared further down this file)
+float surfWaterM(uint v)
+{
+    if (((v >> 19) & 7u) != 7u) return 0.0f;
+    return float(((v >> 22) & 1023u) | (((v >> 16) & 7u) << 10)) * gClipLevel[0].y;
+}
+
+// THE WATER'S DEPTH (m) at local pl, bilinear over level k's columns; -1 off the level
+float surfDepthL(int k, float2 pl)
+{
+    const float4 L = gClipLevel[k];
+    if (L.w < 0.5f) return -1.0f;
+    const float2 g = (pl - L.xz) / L.y - 0.5f;
+    if (any(g < 1.0f) || any(g > float(kClipN) - 2.0f)) return -1.0f;
+    const int2 c0 = int2(floor(g));
+    const float2 f = g - float2(c0);
+    const int2 o = int2(gClipOff[k].xy);
+    const float d00 = surfWaterM(gClipH.Load(int4((c0 + o) & (kClipN - 1), k, 0)));
+    const float d10 = surfWaterM(gClipH.Load(int4((c0 + int2(1, 0) + o) & (kClipN - 1), k, 0)));
+    const float d01 = surfWaterM(gClipH.Load(int4((c0 + int2(0, 1) + o) & (kClipN - 1), k, 0)));
+    const float d11 = surfWaterM(gClipH.Load(int4((c0 + int2(1, 1) + o) & (kClipN - 1), k, 0)));
+    return lerp(lerp(d00, d10, f.x), lerp(d01, d11, f.x), f.y);
+}
+static const int kSurfLevel = 3;
+
+// the depth and its gradient (offshore: the way it deepens) at local pl; false: no surf data here
+bool surfField(float2 pl, out float d, out float2 grad)
+{
+    grad = float2(0.0f);
+    d = surfDepthL(kSurfLevel, pl);
+    if (d < 0.0f) return false;
+    const float e = 2.4f;   // (two of level 3's columns: the 10 cm steps of the depth do not turn the gradient)
+    const float dx0 = surfDepthL(kSurfLevel, pl - float2(e, 0.0f)), dx1 = surfDepthL(kSurfLevel, pl + float2(e, 0.0f));
+    const float dz0 = surfDepthL(kSurfLevel, pl - float2(0.0f, e)), dz1 = surfDepthL(kSurfLevel, pl + float2(0.0f, e));
+    if (min(min(dx0, dx1), min(dz0, dz1)) < 0.0f) return false;
+    grad = float2(dx1 - dx0, dz1 - dz0) / (2.0f * e);
+    return true;
+}
+
+float surfOmega() { return 6.2831853f / max(gClip37.z, 0.5f); }
+float surfReachM() { const float T = max(gClip37.z, 0.5f); return 0.5f * 9.81f * T * T / 6.2831853f; }   // half the deep wavelength
+
+// THE SURF'S PHASE a column `d` deep on a bed sloping `beta`: (radians from the shore -- the integral of k up the depth)
+// and the local wavenumber
+float surfPhase(float d, float beta, out float kLoc)
+{
+    const float w = surfOmega(), g = 9.81f;
+    const float dc = g / (w * w);   // where shallow water's k meets deep water's
+    const float dd = max(d, 0.0f);
+    kLoc = dd < dc ? w / sqrt(g * max(dd, 0.02f)) : w * w / g;
+    const float F = dd < dc ? 2.0f * w * sqrt(dd / g) : 2.0f * w * sqrt(dc / g) + (w * w / g) * (dd - dc);
+    return F / beta;
+}
+
+// ONE SURF WAVE's height over the still line at world point pw, d deep, the bed's gradient grad -- and (out) its slope
+// and foam. 0 with no surf.
+float surfWave(float2 pw, float d, float2 grad, out float2 sl, out float foam)
+{
+    sl = float2(0.0f);
+    foam = 0.0f;
+    if (gClip37.x < 0.5f || d <= 0.01f) return 0.0f;
+    const float reach = surfReachM();
+    const float fadeIn = 1.0f - smoothstep(0.55f * reach, reach, d);
+    if (fadeIn <= 0.0f) return 0.0f;
+    const float gl = length(grad);
+    // ONLY WHERE THE BED SLOPES UP TO A SHORE (the first shot, 11-15: a flat delta's shallows were all breaking, all foam,
+    // their crests scrambled by a gradient that was only noise): waves that cross a wide flat shallow broke at its edge
+    // and are spent -- a bed flatter than ~3% takes no surf
+    const float onSlope = smoothstep(0.03f, 0.08f, gl);
+    if (onSlope <= 0.0f) return 0.0f;
+    const float beta = clamp(gl, 0.03f, 0.6f);
+    const float2 off = gl > 1e-4f ? grad / gl : float2(1.0f, 0.0f);   // the way out to the open water
+    float kLoc;
+    const float psi = surfPhase(d, beta, kLoc);
+    // SHORT CRESTS: the phase wanders along the shore (no two waves the same) and the sets come and go
+    const float jit = 2.4f * wNoise2(pw * 0.021f) + 1.1f * wNoise2(pw * 0.063f + float2(3.1f, 7.7f));
+    const float t = gParams.waterTime;
+    const float th = psi + surfOmega() * t + jit;
+    const float set = 0.55f + 0.45f * sin(surfOmega() * t / 7.3f + 1.7f * wNoise2(pw * 0.011f + 5.0f));
+    // ITS HEIGHT: Green's law in from where it first feels the bed (the reach), to the breaking limit
+    const float H0 = gClip37.y * set * fadeIn * onSlope;
+    const float H1 = H0 * clamp(pow(0.5f * reach / max(d, 0.03f), 0.25f), 1.0f, 2.2f);
+    const float lim = 0.78f * d;
+    const float r = H1 / max(lim, 1e-3f);
+    const float H = min(H1, lim);
+    const float broken = smoothstep(0.85f, 1.05f, r);
+    // the unbroken wave: a crest that sharpens as it nears breaking (its trough flat and long)
+    const float p = lerp(1.2f, 6.0f, saturate(r));
+    const float mean = 0.5f * rsqrt(p);
+    const float c = 0.5f + 0.5f * cos(th);
+    const float cE = 0.5f + 0.5f * cos(th + 0.05f);
+    const float etaU = pow(c, p) - mean;
+    const float dU = (pow(cE, p) - pow(c, p)) / 0.05f;
+    // the broken one: a bore -- a sudden rise at its face (toward the shore), then a long fall behind it
+    const float fr = frac(th / 6.2831853f);
+    const float saw = (1.0f - fr) * smoothstep(0.0f, 0.04f, fr);
+    const float etaB = pow(saw, 1.4f) - 0.42f;
+    const float dB = -1.4f * pow(max(saw, 1e-3f), 0.4f) / 6.2831853f;
+    const float eta = H * lerp(etaU, etaB, broken);
+    const float dEta = H * lerp(dU, dB, broken);   // d eta / d theta
+    sl = dEta * kLoc * off;   // theta grows offshore at kLoc a metre
+    // FOAM: the plunging lip as it breaks, the bore's white face and the trail it leaves, the lace that stays
+    const float lip = smoothstep(0.8f, 1.0f, r) * (1.0f - broken) * pow(c, 10.0f);
+    const float face = broken * pow(saw, 7.0f);   // (the white of a bore is its face and a band behind it, not the whole bore)
+    const float lace = broken * smoothstep(0.6f, 0.2f, d) * 0.35f * smoothstep(0.45f, 0.75f, wNoise2(pw * 0.9f + float2(0.0f, t * 0.3f)));
+    foam = saturate((lip + face + lace) * smoothstep(0.02f, 0.12f, H));
+    return eta;
+}
+
+// THE SWASH on a DRY beach column at local pl, its top ytop (local m): how wet (0..1: the film and the wet sand) and the
+// white edge of the run-up, from the water within ~2.4 m (level 3's columns round it). false: not by any surf
+bool surfSwash(float2 pl, float ytop, out float wet, out float edge)
+{
+    wet = 0.0f;
+    edge = 0.0f;
+    if (gClip37.x < 0.5f) return false;
+    const float4 L = gClipLevel[kSurfLevel];
+    if (L.w < 0.5f) return false;
+    float line = -1.0e9f;
+    [unroll]
+    for (int s = 0; s < 5; ++s)
+    {
+        const float2 q = pl + (s == 0 ? float2(0.0f) : s == 1 ? float2(2.4f, 0.0f) : s == 2 ? float2(-2.4f, 0.0f) :
+                               s == 3 ? float2(0.0f, 2.4f) : float2(0.0f, -2.4f));
+        const int2 col = (int2(floor((q - L.xz) / L.y)) + int2(gClipOff[kSurfLevel].xy)) & (kClipN - 1);
+        const uint hv = gClipH.Load(int4(col, kSurfLevel, 0));
+        const float wm = surfWaterM(hv);
+        if (wm > 0.0f) line = max(line, gClip0.x + float(hv & 0xFFFFu) * gClipLevel[0].y + wm);
+    }
+    const float h = ytop - line;   // how far over the still line
+    const float R = gClip37.w;
+    if (line < -1.0e8f || h < -0.05f || h > R) return false;
+    const float2 pw = pl + gClip10.xy;
+    const float jit = 2.4f * wNoise2(pw * 0.021f) + 1.1f * wNoise2(pw * 0.063f + float2(3.1f, 7.7f));
+    const float t = gParams.waterTime;
+    const float set = 0.55f + 0.45f * sin(surfOmega() * t / 7.3f + 1.7f * wNoise2(pw * 0.011f + 5.0f));
+    // the run-up's front: up the beach after each wave breaks at the shore (phase 0), back down slower
+    const float ph = frac((surfOmega() * t + jit) / 6.2831853f);
+    const float up = ph < 0.35f ? sin(ph / 0.35f * 1.5707963f) : cos((ph - 0.35f) / 0.65f * 1.5707963f);
+    const float front = R * set * saturate(up);
+    wet = h < front ? 1.0f : saturate(1.0f - (h - front) / max(0.6f * R, 0.05f)) * 0.6f;   // the film, the darkened sand
+    edge = ph < 0.4f ? saturate(1.0f - abs(h - front) / 0.06f) * saturate(up * 1.5f) : 0.0f;
+    return true;
+}
+
+// THE RIVER at world point w: (velocity x, z m/s, 1 at its middle .. 0 at its bank, flags); 0 none
+float4 riverFlow(float2 w)
+{
+    if (gClip35.w < 0.5f) return float4(0.0f);
+    const int2 c = int2(floor((w - gClip35.xy) / gClip35.z));
+    if (c.x < 0 || c.y < 0 || c.x >= int(gClip36.x) || c.y >= int(gClip36.y)) return float4(0.0f);
+    const uint2 sc = gRiverCell.Load(int3(c, 0));
+    const uint n = min(sc.y, 48u);
+    float bestD = 1e9f;
+    float4 bestA = float4(0.0f), bestB = float4(0.0f);
+    for (uint k = 0u; k < n; ++k)
+    {
+        const uint ii = sc.x + k;
+        const uint s = gRiverIdx.Load(int3(int(ii % 4096u), int(ii / 4096u), 0));
+        const float4 a = gRiverSeg.Load(int3(int((2u * s) % 2048u), int((2u * s) / 2048u), 0));
+        const float4 b = gRiverSeg.Load(int3(int((2u * s + 1u) % 2048u), int((2u * s + 1u) / 2048u), 0));
+        const float2 dd = a.zw - a.xy;
+        const float l2 = max(dot(dd, dd), 1e-6f);
+        const float tt = saturate(dot(w - a.xy, dd) / l2);
+        const float dist = length(w - (a.xy + dd * tt));
+        if (dist > b.x + 1.0f || dist >= bestD) continue;
+        bestD = dist;
+        bestA = a;
+        bestB = b;
+    }
+    if (bestD > 1e8f || bestB.y <= 0.0f) return float4(0.0f);
+    const float2 dir = normalize(bestA.zw - bestA.xy);
+    const float mid = 1.0f - saturate(bestD / max(bestB.x, 0.5f));
+    return float4(dir * bestB.y * (0.33f + 0.67f * sqrt(mid)), mid, bestB.z);
+}
+
+// THE WAKE's height at local pl (and its slope, its foam); 0 away from the boat
+float wakeEta(float2 pl, out float foam)
+{
+    foam = 0.0f;
+    const int n = int(gClip38.x);
+    if (n < 2) return 0.0f;
+    // the nearest stretch of the trail
+    float best = 1e9f, sb = 0.0f, y = 0.0f, U = 0.0f;
+    for (int i = 0; i < n - 1; ++i)
+    {
+        const float4 a = gWake[i], b = gWake[i + 1];
+        const float2 dd = b.xy - a.xy;
+        const float l2 = dot(dd, dd);
+        if (l2 < 1e-6f) continue;
+        const float tt = saturate(dot(pl - a.xy, dd) / l2);
+        const float2 q = a.xy + dd * tt;
+        const float dist = length(pl - q);
+        if (dist < best)
+        {
+            best = dist;
+            sb = lerp(a.z, b.z, tt);
+            U = lerp(a.w, b.w, tt);
+            y = dist;
+        }
+    }
+    if (sb <= 0.0f || U < 0.5f) return 0.0f;
+    const float g = 9.81f;
+    const float arm = 0.354f * sb;   // tan(19.47 degrees)
+    // (the waves' length off a speed of at most 6 m/s: a planing runabout's wake is the short, steep waves its hull
+    //  throws, not the 100 m swells k = g / U^2 gives at 15 m/s)
+    const float Uk = min(U, 6.0f);
+    const float k0 = g / (Uk * Uk);
+    const float kd = k0 * 1.5f;      // the cusp's divergent waves (1 / cos^2 35 degrees)
+    const float fall = exp(-sb / (12.0f + 1.8f * U)) * rsqrt(1.0f + sb / 6.0f);
+    // ...GROWN FROM THE STEM, not switched on at it (user 2026-11-16, a shot: "the boat foam is still cut off at the front
+    // causing a straight line"): sb is measured from the BOW (publishWake's first point) and everything ahead of it reads
+    // sb = 0 and returns, so whatever the wake was at sb just past 0 stood as a ruled line square across the bow -- the
+    // transverse waves (cos 0 = full height) and the churn. Now the heights rise over the first half hull
+    const float hullL = max(gClip39.w, 2.0f);
+    const float A = min(0.06f * U * U / g * 9.0f, 0.3f) * fall * smoothstep(0.0f, 0.5f * hullL, sb);
+    // the arms: a packet of crests along each, swept back
+    const float w = 0.6f + 0.12f * sb;
+    const float onArm = exp(-pow((y - arm) / w, 2.0f));
+    const float eta1 = onArm * cos(kd * (0.816f * sb + 0.577f * y));
+    // the transverse waves between the arms, weaker
+    const float inside = smoothstep(arm + w, arm - w, y);
+    const float eta2 = 0.45f * inside * cos(k0 * sb);
+    // the churned strip behind the hull, and the bow's white water down the first few metres of each arm
+    // ...NOT A RULED LINE (user 2026-11-16: "the wakes in the front of the boat theres a straight line. make it look more
+    // organic. the foam I mean is a straight line"): the bow's white water was the arm's own Gaussian -- a band of even
+    // width laid exactly along the 19.47 degree line, a crisp V. Now the line it follows wanders (two octaves of noise in
+    // the world, drifting with the water's clock), its width breathes, it is brightest on the divergent crests (so it
+    // feathers into chevrons along the arm) and breaks into tufts between them, and its reach down the arm and the churn's
+    // edge are ragged too. The heights above are untouched: only where the foam lies
+    const float2 pw = pl + gClip10.xy;
+    const float tW = gParams.waterTime;
+    const float wob = 2.0f * wNoise2(pw * 0.45f + float2(tW * 0.12f, -tW * 0.07f)) - 1.0f;
+    const float wob2 = 2.0f * wNoise2(pw * 1.7f - float2(tW * 0.3f, tW * 0.05f)) - 1.0f;
+    const float yA = y + w * (0.6f * wob + 0.3f * wob2);
+    const float wF = w * (0.5f + 0.6f * wNoise2(pw * 0.8f + float2(3.1f, 7.7f)));
+    const float armF = exp(-pow((yA - arm) / wF, 2.0f));
+    const float crest = smoothstep(0.15f, 0.85f, 0.5f + 0.5f * cos(kd * (0.816f * sb + 0.577f * y)));
+    const float tuft = smoothstep(0.32f, 0.75f, wNoise2(pw * 2.4f + float2(tW * 0.25f, tW * 0.1f)));
+    const float bowLen = 6.0f + 6.0f * wNoise2(pw * 0.3f + float2(11.0f, 5.0f));
+    const float beam0 = max(gClip39.w * 0.2f, 0.8f) * (1.0f + sb / 25.0f);
+    // (only out on the arm, never the middle of the trail: near the bow the arm is so close to the line that its band
+    //  covered the trail too, and the first 10 m of the strip were white from side to side)
+    const float bow = armF * smoothstep(0.4f * beam0, 1.2f * beam0, y) * smoothstep(bowLen, 0.0f, sb) *
+                      (0.3f + 0.7f * max(crest * (0.5f + 0.5f * tuft), tuft)) * smoothstep(1.5f, 4.0f, U);
+    // THE CHURNED STRIP BEHIND THE HULL, the same way (the straight line was this too: a band of one width centred on the
+    // trail, solid white across -- seen from the helm, a ruled stripe down the middle of the lake). Its middle wanders a
+    // third of its width either side, its edges fray, and inside it the white comes and goes in boils that drift with the
+    // water -- solid only under the transom, opening into patches of white over green as it spreads behind
+    // ...FROM THE STERN, NOT THE BOW (2026-11-16, the shot above: this strip and its solid white were measured from the
+    // bow, so a solid sheet stood out either side of the stem and stopped dead on the line across it). sbS is metres behind
+    // the TRANSOM; the strip fades in under the hull's last quarter, its start ragged, so no edge of it is ever a line
+    const float sbS = sb - hullL;
+    const float wander = 2.0f * wNoise2(pw * 0.16f + float2(tW * 0.05f, -tW * 0.04f)) - 1.0f;
+    const float yC = abs(y + 0.35f * beam0 * wander * smoothstep(0.0f, 6.0f, max(sbS, 0.0f)));
+    const float beam = beam0 * (0.7f + 0.6f * wNoise2(pw * 0.9f + float2(tW * 0.15f, 0.0f)));
+    const float startJag = 0.15f * hullL * (2.0f * wNoise2(pw * 1.1f + float2(tW * 0.2f, 3.3f)) - 1.0f);
+    const float churnIn = smoothstep(-0.25f * hullL, 0.05f * hullL, sbS + startJag);
+    const float churnMask = smoothstep(beam, 0.3f * beam, yC) * exp(-max(sbS, 0.0f) / (10.0f + 2.5f * U)) * churnIn;
+    const float boil = 0.6f * wNoise2(pw * 0.85f + float2(tW * 0.35f, tW * 0.12f)) + 0.4f * wNoise2(pw * 2.3f - float2(tW * 0.2f, tW * 0.45f));
+    const float solid = smoothstep(2.5f, 0.3f, max(sbS, 0.0f));   // (under the transom: all white)
+    // (the boils' edges SHARP -- a soft ramp of the noise, through the foam's own cell threshold, filled the strip solid
+    //  again: a measured 2026-11-16 shot from the helm still showed the ruled band. About half the strip is a boil)
+    const float churn = churnMask * lerp(0.12f + 0.88f * smoothstep(0.47f, 0.58f, boil), 1.0f, solid);
+    const float lace = smoothstep(0.35f, 0.7f, wNoise2(pw * 1.3f + float2(tW * 0.2f, 0.0f)));
+    // (the lace along the arms faded in from the stem too, raggedly -- at sb = 0 the arm lies on the trail's own line and its
+    //  lace stopped square across the bow like the rest did)
+    const float stemIn = smoothstep(0.0f, 0.15f * hullL + 1.5f * wNoise2(pw * 1.4f + float2(5.0f, tW * 0.3f)), sb);
+    foam = saturate(churn * (0.5f + 0.5f * lace) + 0.9f * bow + armF * 0.25f * lace * fall * smoothstep(3.0f, 6.0f, U) * stemIn);
+    return A * (eta1 + eta2) - 0.08f * churnMask * min(U, 6.0f) / 6.0f;
+}
+
+// A WATER COLUMN'S EXTRA HEIGHT (surf + wake) at local pl, for the camera's march -- the surf off the entry's depth and
+// gradient carried in a straight line (gSurfLin), so a step costs no texel reads
+struct SurfLin { float on; float d0; float2 p0; float2 grad; };
+static SurfLin gSurfLin;
+float surfExtraHeight(float2 pl)
+{
+    float h = 0.0f, f;
+    float2 sl;
+    if (gSurfLin.on > 0.5f)
+    {
+        const float d = max(gSurfLin.d0 + dot(gSurfLin.grad, pl - gSurfLin.p0), 0.0f);
+        h += surfWave(pl + gClip10.xy, d, gSurfLin.grad, sl, f);
+    }
+    if (gClip39.w > 0.0f && dot(pl - gClip39.xy, pl - gClip39.xy) < 200.0f * 200.0f) h += wakeEta(pl, f);
+    return h;
+}
+// ...and how far either side of the still line it can reach (the march's slab)
+float surfExtraReach(float d0)
+{
+    float a = 0.0f;
+    if (gSurfLin.on > 0.5f) a += min(2.2f * gClip37.y, 0.78f * max(d0, 0.0f) + 0.05f) + 0.05f;
+    if (gClip39.w > 0.0f) a += 0.5f;
+    return a;
+}
+
 // THE CAMERA RAY AGAINST THE WAVES over a still line at world y Sw, the water depthM deep
 // there: the first crossing of y(t) = Sw + shoal * eta(t) inside the slab, from no nearer than
 // tLo (m). A TROUGH NEVER GOES UNDER THE BED (2026-10-11, user: "there is a dark artifact in the
@@ -305,7 +632,8 @@ float smoothShoal(float depthM) { return saturate(depthM / max(gClip9.z, 0.01f))
 // it never crosses there (a ray leaving a crest down into the water) -- the walk goes on.
 float smoothF(float3 o, float3 d, float t, float Sw, float shoal, float floorM, float cone)
 {
-    return (o.y + d.y * t) - (Sw + max(shoal * smoothHeight(o.xz + d.xz * t, t * cone), floorM));
+    const float2 q = o.xz + d.xz * t;
+    return (o.y + d.y * t) - (Sw + max(shoal * smoothHeight(q, t * cone) + surfExtraHeight(q), floorM));
 }
 bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, float tLo, float cone, out float tw)
 {
@@ -314,7 +642,7 @@ bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, flo
     // this torqious artifact"): gClip9.y is the sea's significant height, a statistic -- the cascades' troughs and
     // crests go past it, and a ray that met no crossing inside the old slab fell through into the water with no surface:
     // the sunlit sand under it, turquoise blots shaped like the troughs, wherever this march runs
-    const float A = 2.0f * gClip9.y * shoal + 0.01f;
+    const float A = 2.0f * gClip9.y * shoal + 0.01f + surfExtraReach(depthM);
     const float floorM = 0.05f - depthM;   // the surface stays 5 cm over the bed
     const float dy = abs(d.y) < 1e-5f ? -1e-5f : d.y;
     float t0 = (Sw + A - o.y) / dy, t1 = (Sw - A - o.y) / dy;
@@ -565,13 +893,41 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // the smooth branch below, so a refracted ray from a crest crossed the still sheet a few centimetres down, took it
         // for a second surface and LEFT the water there -- the bed under it seen through no water at all: bright
         // turquoise blots shaped like the crests, moving with the waves, wherever the camera's march met them
+        // (...the surf's and the wake's crests too -- 2026-11-15)
         if (crossS && gClip9.x > 0.5f && !gWalkCamRay &&
-            abs(o.y - (gClip0.x + S * L.y)) < 4.0f * gClip9.y * shoalW + 0.15f)   // (the tallest crests too)
+            abs(o.y - (gClip0.x + S * L.y)) < 4.0f * gClip9.y * shoalW + 0.15f + 2.2f * gClip37.y * gClip37.x +
+                                                   (gClip39.w > 0.0f ? 0.5f : 0.0f))
             crossS = false;
-        if (crossS && gClip9.x > 0.5f && gWalkCamRay && t * L.y * cone < gClip9.y * shoalW)
+        // THE SURF, THE RIVERS AND THE WAKE (2026-11-15): where the camera's ray crosses the still line -- a river there
+        // carries no lake waves and no surf; a shore's shallows take the surf off the bed's depth and slope there
+        float shoalM = shoalW, extraM = 0.0f;
+        gSurfLin.on = 0.0f;
+        if (crossS && gClip9.x > 0.5f && gWalkCamRay)
+        {
+            const float Sw0 = gClip0.x + S * L.y;
+            const float tS = max((Sw0 - o.y) / (abs(d.y) < 1e-5f ? -1e-5f : d.y), 0.0f);
+            const float2 p0 = o.xz + d.xz * tS;
+            const float4 rv = riverFlow(p0 + gClip10.xy);
+            const float river = dot(rv.xy, rv.xy) > 0.0025f ? saturate(0.35f + 3.0f * rv.z) : 0.0f;
+            shoalM *= 1.0f - river;
+            if (river < 0.01f && gClip37.x > 0.5f && depthM < surfReachM())
+            {
+                float dd;
+                float2 gr;
+                if (surfField(p0, dd, gr))
+                {
+                    gSurfLin.on = 1.0f;
+                    gSurfLin.d0 = dd;
+                    gSurfLin.p0 = p0;
+                    gSurfLin.grad = gr;
+                }
+            }
+            extraM = 0.5f * surfExtraReach(depthM);
+        }
+        if (crossS && gClip9.x > 0.5f && gWalkCamRay && t * L.y * cone < max(gClip9.y * shoalM, extraM))
         {
             float tw;
-            if (smoothWaterHit(o, d, gClip0.x + S * L.y, shoalW, depthM, tA, cone, tw))
+            if (smoothWaterHit(o, d, gClip0.x + S * L.y, shoalM, depthM, tA, cone, tw))
             {
                 tHit = tw;
                 nHit = float3(0.0f, D.y < 0.0f ? 1.0f : -1.0f, 0.0f);
@@ -1824,6 +2180,21 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // A LAKE'S SURFACE: a hit over a water column's bed is its sheet -- water,
     // as the meshed lakes were drawn (TraceRadiance's water branch, flat lid)
     const uint wv = gTexWater(hv0);
+#if V2_SMOOTH_WATER
+    // THE SWASH (2026-11-15, the shore's surf -- surfSwash): a dry beach column the run-up reaches is wet -- a thin film
+    // and the darkened sand it leaves -- with the white edge of the water running up and back over it
+    if (wv == 0u && n.y > 0.5f && gClip9.x > 0.5f && gClip37.x > 0.5f && h.t < 300.0f)
+    {
+        float wet, edge;
+        if (surfSwash(h.p.xz, h.p.y, wet, edge))
+        {
+            h.mat.albedo *= lerp(1.0f, 0.5f, wet);
+            h.mat.roughness = lerp(h.mat.roughness, 0.2f, wet);
+            h.mat.specular = lerp(h.mat.specular, 0.6f, wet);
+            h.mat.albedo = lerp(h.mat.albedo, float3(0.82f, 0.84f, 0.84f), edge);
+        }
+    }
+#endif
     if (wv != 0u && abs(n.y) > 0.5f && h.p.y > gClip0.x + (float(hv0 & 0xFFFFu) + 0.5f) * gClipLevel[0].y)
     {
         h.waterTop = h.p.y;
@@ -1887,8 +2258,69 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             }
             // UP FROM EITHER SIDE, as v1.6's lake quad (v16WaterSurface): the tracer tells a ray going in from one
             // coming out by the geometric normal (Trace.cs, 2026-10-14) -- one flipped to face the ray said "in" both ways
+            // THE RIVER, THE SURF AND THE WAKE (2026-11-15 -- see surfWave): a river's water runs, it carries no lake
+            // waves; a shore's shallows take the surf; the boat's trail its Kelvin wake. slX / foamX are theirs
+            const float2 pwR = h.p.xz + gClip10.xy;
+            const float4 rv = riverFlow(pwR);
+            const float rsp = length(rv.xy);
+            const float river = rsp > 0.05f ? saturate(0.35f + 3.0f * rv.z) : 0.0f;
+            sl *= 1.0f - river;
+            foam *= 1.0f - river;
+            float2 slX = float2(0.0f);
+            float foamX = 0.0f;
+            if (river > 0.0f)
+            {
+                // THE CHOP CARRIED DOWNSTREAM (flow mapping): two copies of the chop's slopes, each dragged along the
+                // flow for a period and then reset, half a period apart, cross-faded -- the ripples run with the water
+                const float P = 1.6f;
+                const float tt = gParams.waterTime / P;
+                const float ph0 = frac(tt), ph1 = frac(tt + 0.5f);
+                const float w0 = 1.0f - abs(2.0f * ph0 - 1.0f);
+                const float2 dir = rv.xy / rsp;
+                const float tile2 = smoothTile(2);
+                const float2 q0 = (pwR - rv.xy * ph0 * P) * 2.2f;
+                const float2 q1 = (pwR - rv.xy * ph1 * P) * 2.2f + float2(3.7f, 1.9f);
+                const float2 s0 = gOceanSlope2.SampleLevel(gOceanSamp, q0 / tile2, 0.0f).xy;
+                const float2 s1 = gOceanSlope2.SampleLevel(gOceanSamp, q1 / tile2, 0.0f).xy;
+                const bool rapids = rv.w > 1.5f;
+                const float amp = (0.45f + 0.5f * saturate(rsp / 2.0f) + (rapids ? 0.8f : 0.0f)) *
+                                  (1.0f - smoothstep(0.08f, 0.5f, fp));
+                slX += (s0 * w0 + s1 * (1.0f - w0)) * amp * river;
+                // ...AND ITS FOAM: streaks drawn out along the current and carried with it, thicker as it runs faster,
+                // white water in the rapids, a frill along the banks
+                const float2 perp = float2(-dir.y, dir.x);
+                const float along = dot(pwR, dir) - rsp * gParams.waterTime, across = dot(pwR, perp);
+                const float st = 0.65f * wNoise2(float2(across * 1.1f, along * 0.22f)) +
+                                 0.35f * wNoise2(float2(across * 3.1f + 7.0f, along * 0.9f));
+                const float thr = rapids ? 0.40f : lerp(0.80f, 0.62f, saturate(rsp / 2.5f));
+                const float bank = smoothstep(0.3f, 0.0f, rv.z);
+                foamX = max(foamX, saturate((st - thr) * 4.0f) * river);
+                foamX = max(foamX, saturate((st - 0.5f) * 3.0f) * bank * 0.8f);
+            }
+            if (river < 0.01f && gClip37.x > 0.5f && float(wv) * gClipLevel[0].y < surfReachM())
+            {
+                float dd;
+                float2 gr, s2;
+                float f2;
+                if (surfField(h.p.xz, dd, gr))
+                {
+                    surfWave(pwR, dd, gr, s2, f2);
+                    slX += s2;
+                    foamX = max(foamX, f2);
+                }
+            }
+            if (gClip39.w > 0.0f && dot(h.p.xz - gClip39.xy, h.p.xz - gClip39.xy) < 200.0f * 200.0f)
+            {
+                const float e = 0.12f;
+                float fw, fd;
+                const float e0 = wakeEta(h.p.xz, fw);
+                const float ex = wakeEta(h.p.xz + float2(e, 0.0f), fd);
+                const float ez = wakeEta(h.p.xz + float2(0.0f, e), fd);
+                slX += float2(ex - e0, ez - e0) / e;
+                foamX = max(foamX, fw);
+            }
             h.ng = float3(0.0f, 1.0f, 0.0f);
-            h.ns = normalize(float3(-sl.x * shoal, 1.0f, -sl.y * shoal));
+            h.ns = normalize(float3(-sl.x * shoal - slX.x, 1.0f, -sl.y * shoal - slX.y));
             if (waterOn(kWFFoam)) h.foam = saturate(foam * shoal);
             // WAVEWORKS' FOAM, ALWAYS (user 2026-11-14, "do all 3"): its whitecaps and the streaks they leave, whatever the
             // panel's foam row says -- broken up along the wind by a stretched noise so a patch reads as streaks of froth
@@ -1909,7 +2341,16 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 const float streak = 0.45f + 0.9f * wNoise2(float2(pw.x * 0.9f + pw.y * 0.35f, pw.y * 2.6f - pw.x * 0.5f));
                 const float v = saturate(fc * shoal * streak);
                 const float r = frac(sin(dot(cell, float2(12.9898f, 78.233f))) * 43758.5453f);
-                h.foam = v > 0.12f + 0.6f * r ? 0.9f + 0.1f * frac(r * 7.13f) : 0.0f;
+                h.foam = v * (1.0f - river) > 0.12f + 0.6f * r ? 0.9f + 0.1f * frac(r * 7.13f) : 0.0f;
+            }
+            // THE SURF'S, THE RIVER'S AND THE WAKE'S FOAM, in voxels as the whitecaps' (each 10 cm cell of the world's grid
+            // all foam or none, its own threshold)
+            if (foamX > 0.0f)
+            {
+                const float cellM = featureSizeM(h.t, kVoxelM);
+                const float2 cell = floor(pwR / cellM);
+                const float r = frac(sin(dot(cell, float2(27.619f, 57.583f))) * 43758.5453f);
+                if (foamX > 0.08f + 0.55f * r) h.foam = max(h.foam, 0.88f + 0.12f * frac(r * 5.71f));
             }
         }
 #endif

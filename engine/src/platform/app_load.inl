@@ -131,6 +131,7 @@
     double segFrame_[kSegCount] = {};   // this frame's, for --hitch; reset when it is recorded
     static_assert(int(kSegCount) <= 16, "HitchFrame::seg holds 16");
     long segFrames_ = 0;
+    bool rebaseSaid_ = false;   // a re-base this frame: its segments are printed at the frame's end (tickClip)
     std::chrono::steady_clock::time_point segMark_;
     // Video memory in use now, GB (DXGI's CurrentUsage); -1 if unreported.
     // The same query as the load's "gpu" line, for reports mid-game.
@@ -161,12 +162,18 @@
     // with the solver.
     enum LifeLap { kLapButterflies, kLapPerchGather, kLapBirds, kLapLake, kLapFlock,
                    kLapMammals, kLapDecorGather, kLapBees, kLapCritters, kLapParticles,
-                   kLapGround, kLapSolver, kLapDebris, kLapCount };
+                   kLapGround, kLapSolver, kLapDebris,
+                   // (THE STREAMING CORE, 2026-11-15: "pre" and "publish + refit" were 16 and 8 ms of every frame with no names in them)
+                   kLapPreHead, kLapPreGround, kLapPreTrees, kLapPreTail, kLapPubHand, kLapPubMovers, kLapPubGrass,
+                   kLapPubSway, kLapPubTlas, kLapCount };
     static constexpr const char *kLapName[kLapCount] = {
         "life: butterflies", "life: perch gather (115 m)", "life: perched birds",
         "life: lake life", "life: songbird flock", "life: bunnies + marchers",
         "life: hive/bloom/bank gathers", "life: bees", "life: critters", "life: particles",
-        "phys: ground patch", "phys: solver step", "phys: debris update"};
+        "phys: ground patch", "phys: solver step", "phys: debris update",
+        "pre: frame start, sun", "pre: ground slices + mesh", "pre: trees update", "pre: webs, filled map",
+        "pub: hand, badges, labels", "pub: movers' publish", "pub: grass + weed", "pub: tree sway",
+        "pub: top level refit/rebuild"};
     double lapSum_[kLapCount] = {}, lapWorst_[kLapCount] = {};
     std::chrono::steady_clock::time_point lapMark_;
     void lapBegin() { lapMark_ = std::chrono::steady_clock::now(); }

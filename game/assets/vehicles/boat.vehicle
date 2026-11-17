@@ -1,0 +1,13 @@
+# written by tools/boat_vox.py -- read by ForestApp::readVehicle (player/app_car.cpp)
+# lengths in VOXELS (10 cm) unless the key says _m; along + = toward the stern
+kind boat
+body game/assets/vehicles/boat_body.vox
+bodyup 2.50
+# accel top brake reverse-accel reverse-top (m/s^2, m/s): ~30 knots flat out
+drive_m 4.50 16.00 5.00 2.00 3.50
+# rudder: the most it turns (rad), the speed it fades by, the sideways grip (m/s^2)
+steer 0.60 14.00 7.00
+box_m 2.80 1.10 0.70
+cam_m 9.00 3.20
+reach_m 6.0
+spin_dps 35

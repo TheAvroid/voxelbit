@@ -61,6 +61,7 @@
 #include "Restir.slang"
 #include "VolFog.slang"
 #include "Clouds.slang"
+#include "Cumulus.slang"   // the clouds since 2026-11-17 (the Cumulus / Nubis 3 port; Clouds.slang = V2_CLOUDS_OLD)
 #include "Ddgi.slang"
 
 // The hash cache. Included in BOTH of this file's compilations -- the query one
@@ -154,6 +155,12 @@ Texture2D<float4> gPanelTex;
 // once by CloudFill; this shader only ever reads it.
 Texture3D<float> gCloudVol;
 SamplerState gCloudSamp;
+// THE CUMULUS PORT'S VOLUMES (Cumulus.slang, filled by CumulusFill -- render/clouds.h); 1-texel stand-ins under V2_CLOUDS_OLD
+Texture3D<float2> gCuNvdf;
+Texture3D<float> gCuSdf;
+Texture3D<float4> gCuNoise;
+Texture3D<float2> gCuLight;
+SamplerState gCuSamp;   // (wrap across, clamp up and down -- render/clouds.h cuSampler)
 
 // -- the irradiance probes ---------------------------------------------------
 //
@@ -242,6 +249,20 @@ cbuffer gItemGlassCB
 }
 #include "TraceLights.slang"   // next event estimation
 #include "TraceFog.slang"   // the air
+
+// THE CUMULUS DECK DOWN A VIEW RAY, to maxT (Cumulus.slang -- the light as the old deck's sky composite set it up: the
+// unboosted key disc, the dome overhead, the horizon haze to fade into). Premultiplied rgb, coverage in a.
+float4 cumulusAlong(float3 d, float maxT, uint2 pix)
+{
+    float ta, tb;   // (the deck first: most ground pixels never reach it, and the sky's light is not free)
+    if (!cuSlab(gParams.cam.pos, d, ta, tb) || ta >= maxT) return float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float3 sunC = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
+                        (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);
+    const float3 ambC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.cloudAmb;
+    const float3 hazeC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(d.x, max(d.y, 0.02f), d.z)));
+    return cumulusMarch(gCuNvdf, gCuSdf, gCuNoise, gCuLight, gCuSamp, gCloudSamp, gParams.cam.pos, d, keyDir(gParams.sky), sunC, ambC,
+                        hazeC, gParams.cloudWindT, cgIGN(float2(pix), gParams.tick), maxT, gClip10.xy);
+}
 #include "TraceOverlay.slang"   // what is drawn INTO the scene rather than lit by it
 
 // ---------------------------------------------------------------------------
@@ -1484,7 +1505,7 @@ void main(uint3 tid: SV_DispatchThreadID)
                                           float2(gParams.sky.sunDir.x, gParams.sky.sunDir.z) *
                                               (dBelow / sinEl);
                         // (on the bed's 10 cm grid, as the bed's own -- "pixelate the caustics", 2026-10-25)
-                        caW = 0.45f + 1.75f * waterCaustic((floor(up / kVoxelM) + 0.5f) * kVoxelM, gParams.waterTime,
+                        caW = 0.45f + 1.75f * waterCaustic((floor(up / kVoxelM) + 0.5f) * kVoxelM, cauClock(),
                                                            1.11f / featureSizeM(tw, 1.11f));
                     }
                     acc += scatC * wSun * caW * lightT * exp(waterSigma * -tw) *
@@ -1585,7 +1606,12 @@ void main(uint3 tid: SV_DispatchThreadID)
                 {
                     // The webs are about 1.1 m across as authored; held to
                     // kFeaturePx pixels so they do not wash out at range.
-                    const float web = waterCaustic(cauP, gParams.waterTime, 1.11f / featureSizeM(h.t, 1.11f));
+                    // ...ON A STEPPED CLOCK (user 2026-11-17: "make the causitcs pixelated in the water. I thought we did this
+                    // already. but do it again"): the blocks WERE there, but they changed every frame, and the lake is seen
+                    // through a surface the denoiser is told is a mirror (gAlbedo 0 on MAT_DIELECTRIC) -- so Ray
+                    // Reconstruction's history averaged the hard steps into a soft moving web. Each block now holds its
+                    // level for 1/8 s, pixel-art animation: long enough for the history to settle ON the block
+                    const float web = waterCaustic(cauP, cauClock(), 1.11f / featureSizeM(h.t, 1.11f));
                     const float webQ = floor(saturate(web) * 3.0f + 0.5f) / 3.0f;
                     h.mat.albedo *= 1.0f + 1.6f * sun * webQ;
                 }
@@ -1697,8 +1723,13 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // exists to prevent.
                 const float3 hazeC =
                     skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(d.x, max(d.y, 0.02f), d.z)));
-                const float4 deck =
-                    cloudMarch(gCloudVol, gCloudSamp, gParams.cam.pos, d, keyDir(gParams.sky),
+                // (gCloudDeck.y: 1 the Cumulus port -- Cumulus.slang, user 2026-11-17 "port the cumulus library to our engine
+                //  to replace our clouds"; 0 the old deck, V2_CLOUDS_OLD=1)
+                // (the Cumulus port is NOT marched here: one call after the fog serves the sky and the ground alike --
+                //  2026-11-17, a second inlined copy of its loop in this megakernel took the first frame's compile to 271 s)
+                const float4 deck = gCloudDeck.y > 0.5f
+                    ? float4(0.0f, 0.0f, 0.0f, 0.0f)
+                    : cloudMarch(gCloudVol, gCloudSamp, gParams.cam.pos, d, keyDir(gParams.sky),
                                sunC, ambC, hazeC, gParams.cloudWindT,
                                cgIGN(float2(pix), gParams.tick));
                 sky = sky * (1.0f - deck.a) + deck.rgb;
@@ -2705,6 +2736,23 @@ void main(uint3 tid: SV_DispatchThreadID)
         Lspec *= T;
         Lemit = Lemit * T + inscatter;
         starVis *= T;
+        // CLOUDS IN FRONT OF THE GROUND (the Cumulus port, 2026-11-17): the deck was only ever drawn on rays that hit
+        // nothing -- from a plane over it, or at a peak inside it, the clouds were simply not there. The march runs to
+        // the surface and the cloud goes over it as the fog does: the surface dimmed by what the cloud hides, the
+        // cloud's own light added as emission. (Free where the camera and the hit are both under the deck.)
+        if (gParams.clouds != 0 && gCloudDeck.y > 0.5f)   // (and the SKY: primaryDist 1e5 -- the one call site)
+        {
+            const float4 deck = cumulusAlong(primaryDir, primaryDist >= 99999.0f ? 1e30f : primaryDist, pix);
+            if (deck.a > 1e-4f)
+            {
+                const float k = 1.0f - deck.a;
+                L = L * k + deck.rgb;
+                Ldiff *= k;
+                Lspec *= k;
+                Lemit = Lemit * k + deck.rgb;
+                starVis *= k;
+            }
+        }
     }
     gStarVis[pix] = allFinite(float3(starVis)) ? saturate(starVis) : 0.0f;
 

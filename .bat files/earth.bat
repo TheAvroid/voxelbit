@@ -58,7 +58,7 @@ if exist "%LOGS%\earth-3.log" move /y "%LOGS%\earth-3.log" "%LOGS%\earth-4.log" 
 if exist "%LOGS%\earth-2.log" move /y "%LOGS%\earth-2.log" "%LOGS%\earth-3.log" >nul
 if exist "%LOGS%\earth-1.log" move /y "%LOGS%\earth-1.log" "%LOGS%\earth-2.log" >nul
 if exist "%LOG%" copy /y "%LOG%" "%LOGS%\earth-1.log" >nul
-echo earth: %date% %time% -- the Smokies, %SMKDEM% > "%LOG%"
+echo earth: %date% %time% -- North Cascades, %MAPDEM% > "%LOG%"
 REM (THE MAP NOT BAKED YET: source\places\diablo\chain10.log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (
   echo earth: Diablo Lake is still baking -- see source\places\diablo\chain50.log >> "%LOG%"
@@ -77,7 +77,9 @@ if not exist "%EXE%" (
   taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
   exit /b 1
 )
-set "WORLD=--clip-dem %SMKDEM% --no-dome --granite --forest-spawn"
+REM WASHINGTON ON BOOT (user 2026-11-16: "open up in washington on boot"): North Cascades, Diablo Lake (dia50) -- the
+REM Rockies (%RMNDEM%) and the Smokies stay in PLACES
+set "WORLD=--clip-dem %MAPDEM% --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's

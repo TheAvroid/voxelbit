@@ -642,11 +642,35 @@ enum PgKind : int {
     kPgYellowBirch = 49,    // Betula alleghaniensis, yellow birch: 18-24 (30) m; an IRREGULAR rounded crown of long spreading
                             // limbs; BRONZE to silvery-yellow bark peeling in thin papery curls, old trunks darker plates;
                             // often perched on a boulder or an old log; the northern hardwoods' with beech and buckeye
-    kPgEHemlock = 50        // Tsuga canadensis, eastern hemlock: 25-35 (50) m along the creeks and in the coves; a BROAD dense
+    kPgEHemlock = 50,       // Tsuga canadensis, eastern hemlock: 25-35 (50) m along the creeks and in the coves; a BROAD dense
                             // pyramid of long flat sprays to near the ground, the leader NODDING; dark red-brown furrowed
                             // bark; dark green short needles (the undersides' white lines silver it from below)
+    // YOSEMITE'S FOOTHILLS AND THE VALLEY'S UNDERSTOREY (user 2026-11-17, the 50 km bake: "make sure to generate new tree
+    // models for the yosemite national park if needed"): the 50 km square runs down the Merced canyon to El Portal (~600 m)
+    // -- LANDFIRE's oak woodland (7029), chaparral (7105 / 7097) and blue oak-foothill pine (7114), ~6% of it -- and the
+    // Valley's mixed conifer has its dogwood and maple storey; none of them had a model (gray pine drew as ponderosa).
+    // FEIS, the Jepson eFlora, Silvics of North America, NPS Yosemite's trees
+    kPgGrayPine = 51,       // Pinus sabiniana, gray (foothill) pine: 12-25 (32) m; the trunk FORKS or bends into several long
+                            // ascending stems, a SPARSE open crown you can see through; long (20-30 cm) drooping GREY-GREEN
+                            // needles in threes; dark grey-brown rough furrowed bark; heavy 15-25 cm cones
+    kPgBlueOak = 52,        // Quercus douglasii, blue oak: 6-18 (25) m; a short stout trunk under a compact ROUNDED crown;
+                            // light grey bark in small checkered scales; small shallow-lobed BLUE-GREEN leaves
+                            // (winter-deciduous) -- the foothill woodland's below ~1,200 m with the gray pine
+    kPgInteriorLiveOak = 53,// Quercus wislizeni, interior live oak: 9-22 m, a shrub on the dry rock; a DENSE rounded crown,
+                            // often several stems from the base; smooth grey bark, dark and furrowed old; flat glossy dark
+                            // green leaves (evergreen) -- the Merced canyon's foothill and lower montane slopes
+    kPgCalBuckeye = 54,     // Aesculus californica, California buckeye: 4-12 m; a BROAD rounded crown often wider than tall,
+                            // a short trunk often several; SMOOTH SILVER-GREY bark; palmate bright green leaves of five
+                            // leaflets (summer-deciduous -- bare silver limbs and hanging pear-shaped fruit by August)
+    kPgBigleafMaple = 55,   // Acer macrophyllum, bigleaf maple: 15-30 (35) m; a broad rounded crown on several trunks or
+                            // stout spreading limbs, moss-hung; grey-brown bark, ridged old; the biggest leaves of any
+                            // maple (15-30 cm), bright green -- the Valley's talus, streams and shaded canyons
+    kPgPacDogwood = 56      // Cornus nuttallii, Pacific dogwood: 6-15 (20) m under the conifers; a slender trunk and LAYERED
+                            // near-level limbs, a rounded crown; thin smooth grey-brown bark, small plates old; oval
+                            // medium green leaves (the white bracts of April and May) -- the Valley's and Wawona's
 };
-inline bool pgIsWestSierra(int k) { return k >= kPgWhiteFir && k <= kPgBayLaurel; }   // (and Big Sur's coast trees: the Pacific slope's, never on a Rockies map)
+inline bool pgIsYosFoothill(int k) { return k >= kPgGrayPine && k <= kPgPacDogwood; }   // (Yosemite's foothill + Valley kinds, 2026-11-17)
+inline bool pgIsWestSierra(int k) { return (k >= kPgWhiteFir && k <= kPgBayLaurel) || pgIsYosFoothill(k); }   // (and Big Sur's coast trees: the Pacific slope's, never on a Rockies map)
 inline bool pgIsCoast(int k) { return k >= kPgCoastRedwood && k <= kPgBayLaurel; }   // (Big Sur's own -- generatePines coast)
 inline bool pgIsCity(int k) { return k >= kPgLondonPlane && k <= kPgAmElm; }   // (New York's own -- generatePines city)
 inline bool pgIsBasin(int k) { return k == kPgPinyon || k == kPgJuniper; }
@@ -654,7 +678,7 @@ inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce;
 // (the Smokies' own -- generatePines east: the Appalachian oak wood's seven kinds, grown as streamed slots only there, and
 //  the four new ones)
 inline bool pgIsSmokies(int k) { return (k >= kPgWhiteOak && k <= kPgTulip) || (k >= kPgBeech && k <= kPgEHemlock); }
-inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch); }
+inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch) || (k >= kPgBlueOak && k <= kPgPacDogwood); }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
@@ -710,6 +734,12 @@ inline const char *pgKindName(int k) {
         case kPgBuckeye: return "yellow buckeye";
         case kPgYellowBirch: return "yellow birch";
         case kPgEHemlock: return "eastern hemlock";
+        case kPgGrayPine: return "gray pine";
+        case kPgBlueOak: return "blue oak";
+        case kPgInteriorLiveOak: return "interior live oak";
+        case kPgCalBuckeye: return "California buckeye";
+        case kPgBigleafMaple: return "bigleaf maple";
+        case kPgPacDogwood: return "Pacific dogwood";
         default: return "?";
     }
 }
@@ -1021,6 +1051,35 @@ inline PgSp pgSp(int kind) {
         case kPgEHemlock:
             return {0.14f, kPgBrHem, 0.04f, 0.12f, 4.5f, 6.5f, 4, 6, 0.1f, 0.75f, 1.15f, -0.35f, 0.08f,
                     0.08f, -0.02f, -0.5f, 4.6f, 2.4f, 2.0f, 0, 0.15f, 0.045f, 0.15f, 0.4f, 2, 4};
+        // ...YOSEMITE'S FOOTHILLS (2026-11-17): the gray pine the ponderosa's long tufts on few, widely spaced, ASCENDING
+        // limbs (pitch up the whole crown; a whorl often missing -- the see-through crown), the crown low on an open-grown
+        // bole, the twigs held low so the long needles hang; the blue oak compact and rounded on a short bole; the interior
+        // live oak dense and rounded, lower; the buckeye a broad low dome on short stems; the bigleaf maple's crown high on
+        // stout ascending limbs (the cottonwood's habit, broader); the dogwood's LAYERS -- level limbs, two or three a tier
+        case kPgGrayPine:
+            return {0.11f, kPgBrPine, 0.20f, 0.34f, 8.5f, 12.5f, 2, 4, 0.45f, 0.5f, 1.15f, 0.15f, 0.85f,
+                    0.08f, 0.35f, 0.4f, 3.6f, 4.0f, 6.0f, 10, 0.5f, 0.065f, 0.18f, 0.45f, 2, 4};
+        case kPgBlueOak:
+            // (user 2026-11-17, deck 197/198: "fix" -- a long low limb hung out to one side: the low limbs climb 0.35, not
+            //  0.15, sag 0.1, not 0.2, and no limb past 0.8 of the whorl's length -- the beech's fix, compact and round)
+            return {0.12f, kPgBrOak, 0.20f, 0.35f, 4.5f, 7.0f, 1, 3, 0.2f, 0.45f, 0.8f, 0.35f, 0.9f,
+                    0.1f, 0.25f, 0.25f, 2.8f, 2.0f, 2.0f, 12, 0.3f, 0.08f, 0.2f, 0.35f, 0, 2};
+        case kPgInteriorLiveOak:
+            return {0.13f, kPgBrOak, 0.10f, 0.22f, 4.5f, 7.0f, 1, 3, 0.15f, 0.5f, 0.95f, 0.10f, 0.8f,
+                    0.2f, 0.25f, 0.2f, 2.8f, 2.0f, 2.2f, 12, 0.3f, 0.08f, 0.2f, 0.35f, 0, 2};
+        case kPgCalBuckeye:
+            return {0.12f, kPgBrOak, 0.05f, 0.15f, 4.0f, 6.0f, 1, 3, 0.2f, 0.5f, 1.0f, 0.10f, 0.6f,
+                    0.25f, 0.25f, 0.2f, 2.8f, 2.2f, 2.4f, 12, 0.3f, 0.08f, 0.12f, 0.3f, 0, 1};
+        case kPgBigleafMaple:
+            // (user 2026-11-17, deck 205: "fix" -- a lollipop, a flat platform of level limbs on a tall bare bole: the fork
+            //  at 15-26% of the height, not 25-40%, the lowest limbs climbing 0.45, not 0.3, less sag -- a rounded crown
+            //  low on its stout limbs)
+            //  (...and no limb past 0.8 of the whorl's length: deck 207's one long low limb)
+            return {0.11f, kPgBrOak, 0.15f, 0.26f, 5.5f, 8.5f, 1, 3, 0.2f, 0.45f, 0.8f, 0.45f, 1.1f,
+                    0.1f, 0.3f, 0.3f, 3.4f, 2.6f, 2.8f, 14, 0.3f, 0.08f, 0.15f, 0.35f, 0, 2};
+        case kPgPacDogwood:
+            return {0.08f, kPgBrOak, 0.15f, 0.30f, 3.5f, 5.0f, 2, 3, 0.15f, 0.5f, 0.9f, -0.05f, 0.25f,
+                    0.1f, 0.25f, 0.2f, 2.6f, 2.0f, 2.2f, 12, 0.3f, 0.05f, 0.1f, 0.3f, 0, 1};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -1072,11 +1131,15 @@ struct PgSlotSpec {
 //  its index, its seed and so its shape; the Rockies' eighteen, 2026-10-24, are 57..74 the same way; the Sierra's own
 //  thirty-nine, 2026-10-25, 75..113; the Klamath's madrone and tanoak, 2026-10-28, 114..121; the giant sequoia,
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
-//  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204)
-inline constexpr int kPgLiveCount = 205;
+//  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204;
+//  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222)
+inline constexpr int kPgLiveCount = 223;
 inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
-inline bool pgIsYosemiteSlot(int i) { return i >= kPgYosemite0 && i < kPgYosemite0 + kPgYosemiteN; }
+inline constexpr int kPgYosFoot0 = 205, kPgYosFootN = 18;     // (...and its foothills' and Valley's, 2026-11-17 -- the same switch)
+inline bool pgIsYosemiteSlot(int i) {
+    return (i >= kPgYosemite0 && i < kPgYosemite0 + kPgYosemiteN) || (i >= kPgYosFoot0 && i < kPgYosFoot0 + kPgYosFootN);
+}
 // SLOTS TAKEN OUT OF THE GAME (user 2026-10-30: "remove tree 10 from the map and asset editor. remove 50." -- deck 10 =
 // slot 9, the 8 m krummholz mountain hemlock clump; deck 50 = slot 49, the 16 m treeline twin hemlock): left EMPTY like
 // the Sierra juniper's, so every other slot keeps its index and seed and the map's hemlocks take the other hemlock models
@@ -1367,6 +1430,35 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgEHemlock, 40.0f, 0.36f, 0.95f, kPgColumn, kPgNod | kPgDroop, "old-growth eastern hemlock"},
     {kPgEHemlock, 22.0f, 0.44f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "hemlock along the creek, green to the ground"},
     {kPgEHemlock, 10.0f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop, "young hemlock in the shade"},
+    // -- YOSEMITE'S FOOTHILLS AND THE VALLEY'S UNDERSTOREY: 205..222 (user 2026-11-17, the 50 km bake: "make sure to
+    //    generate new tree models for the yosemite national park if needed") -- grown only on the Yosemite map, as its
+    //    own twelve (pgIsYosemiteSlot), balanced from the start (no flag, one-side or lean)
+    //    gray pine 205..208
+    {kPgGrayPine, 22.0f, 0.60f, 0.95f, kPgSparse, kPgFork | kPgCones, "gray pine of the Merced canyon, forked into ascending stems"},
+    {kPgGrayPine, 28.0f, 0.55f, 0.95f, kPgOpen, kPgFork | kPgCones, "tall gray pine, a see-through crown"},
+    {kPgGrayPine, 16.0f, 0.65f, 0.95f, kPgSparse, kPgCones, "gray pine among the blue oaks, long grey needles hanging"},
+    {kPgGrayPine, 11.0f, 0.60f, 0.95f, kPgFull, 0, "young gray pine on the chaparral slope"},
+    //    blue oak 209..211
+    // (kPgOpen, not kPgDome -- user 2026-11-17 "fix": the dome's fork at 12-19% of the height swept a long limb out along
+    //  the ground on deck 197 and 199; the open form's 20-35% gave deck 198 its round crown on a short bole)
+    {kPgBlueOak, 12.0f, 0.95f, 0.9f, kPgOpen, 0, "blue oak, a compact rounded crown on a short bole"},
+    {kPgBlueOak, 16.0f, 0.90f, 0.9f, kPgOpen, kPgDeadLimb, "old blue oak of the foothill woodland"},
+    {kPgBlueOak, 8.0f, 0.95f, 0.9f, kPgOpen, kPgDense, "young blue oak on the dry grass slope"},
+    //    interior live oak 212..214
+    {kPgInteriorLiveOak, 14.0f, 1.0f, 0.9f, kPgDome, kPgDense, "interior live oak, a dense dark rounded crown"},
+    {kPgInteriorLiveOak, 18.0f, 0.90f, 0.9f, kPgOpen, kPgMulti, "interior live oak of the canyon, several stems"},
+    {kPgInteriorLiveOak, 8.0f, 1.0f, 0.9f, kPgDome, kPgMulti | kPgTwist, "shrubby interior live oak on the rock"},
+    //    California buckeye 215..216
+    {kPgCalBuckeye, 8.0f, 1.20f, 0.9f, kPgDome, kPgMulti, "California buckeye, a broad dome on silver stems"},
+    {kPgCalBuckeye, 11.0f, 1.10f, 0.9f, kPgDome, 0, "California buckeye by the Merced, wider than tall"},
+    //    bigleaf maple 217..219
+    {kPgBigleafMaple, 24.0f, 0.80f, 0.9f, kPgOpen, 0, "bigleaf maple on the Valley's talus, a broad rounded crown"},
+    {kPgBigleafMaple, 30.0f, 0.75f, 0.9f, kPgOpen, kPgMulti, "old many-trunked bigleaf maple by the creek"},
+    {kPgBigleafMaple, 16.0f, 0.85f, 0.9f, kPgOpen, kPgDense, "young bigleaf maple in the canyon shade"},
+    //    Pacific dogwood 220..222
+    {kPgPacDogwood, 12.0f, 0.85f, 0.9f, kPgOpen, 0, "Pacific dogwood under the Valley's pines, layered limbs"},
+    {kPgPacDogwood, 8.0f, 0.90f, 0.9f, kPgOpen, kPgMulti, "small dogwood of the understorey"},
+    {kPgPacDogwood, 15.0f, 0.80f, 0.9f, kPgOpen, 0, "tall Pacific dogwood by the Merced"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1440,6 +1532,12 @@ inline float pgMatureM(int kind) {
         case kPgBuckeye: return 28.0f;
         case kPgYellowBirch: return 21.0f;
         case kPgEHemlock: return 30.0f;
+        case kPgGrayPine: return 18.0f;
+        case kPgBlueOak: return 12.0f;
+        case kPgInteriorLiveOak: return 14.0f;
+        case kPgCalBuckeye: return 8.0f;
+        case kPgBigleafMaple: return 22.0f;
+        case kPgPacDogwood: return 10.0f;
         default: return 28.0f;
     }
 }
@@ -1547,6 +1645,13 @@ inline float pgDbhM(int kind, float hM) {
     if (kind == kPgBeech) return 0.03f * hM;
     if (kind == kPgBuckeye) return 0.027f * hM;
     if (kind == kPgYellowBirch) return 0.026f * hM;
+    // YOSEMITE'S FOOTHILLS (FEIS / Silvics): a 12 m blue oak ~0.45 m (short and stout), a 14 m interior live oak ~0.5 m,
+    // an 8 m buckeye ~0.3 m a stem, a 22 m bigleaf maple ~0.7 m, a 10 m dogwood ~0.25 m
+    if (kind == kPgBlueOak) return 0.038f * hM;
+    if (kind == kPgInteriorLiveOak) return 0.036f * hM;
+    if (kind == kPgCalBuckeye) return 0.036f * hM;
+    if (kind == kPgBigleafMaple) return 0.032f * hM;
+    if (kind == kPgPacDogwood) return 0.024f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -2020,6 +2125,39 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             cFis = pal.add(PgCol{70, 62, 56});
             cLimb = cA, cDead = cC;
             break;
+        // ...Yosemite's foothills: the gray pine's dark grey-brown furrowed bark; the blue oak's light grey checkered
+        // scales (mid greys -- pale bark reads white in the sun); the interior live oak's smooth grey, darker furrows; the
+        // buckeye's smooth silver-grey; the bigleaf maple's grey-brown ridges; the dogwood's thin smooth grey-brown
+        case kPgGrayPine:
+            cA = pal.add(PgCol{84, 76, 68}), cB = pal.add(PgCol{100, 92, 82}), cC = pal.add(PgCol{70, 62, 56});
+            cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cLimb = cA, cCone = pal.add(kPgW2), cCone2 = cC, cFleck = cB;
+            cPale = cDead, cChar = cFis;
+            break;
+        case kPgBlueOak:
+            cA = pal.add(PgCol{132, 130, 122}), cB = pal.add(PgCol{116, 114, 108}), cC = pal.add(PgCol{146, 142, 132});
+            cFis = pal.add(PgCol{84, 82, 78});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgInteriorLiveOak:
+            cA = pal.add(kPgGrey), cB = pal.add(PgCol{92, 88, 84}), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgCalBuckeye:
+            cA = pal.add(PgCol{150, 150, 144}), cB = pal.add(PgCol{134, 134, 128}), cC = pal.add(PgCol{164, 162, 154});
+            cFis = pal.add(PgCol{104, 104, 100});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgBigleafMaple:
+            cA = pal.add(PgCol{108, 98, 86}), cB = pal.add(PgCol{90, 82, 72}), cC = pal.add(PgCol{96, 104, 70});   // (cC: the moss)
+            cFis = pal.add(PgCol{66, 58, 50});
+            cLimb = cA, cDead = cB;
+            break;
+        case kPgPacDogwood:
+            cA = pal.add(PgCol{112, 104, 94}), cB = pal.add(PgCol{98, 90, 82}), cC = pal.add(PgCol{126, 118, 106});
+            cFis = pal.add(PgCol{76, 70, 64});
+            cLimb = cA, cDead = cB;
+            break;
         case kPgYellowBirch:
             cA = pal.add(PgCol{156, 132, 94}), cB = pal.add(PgCol{134, 112, 80}), cC = pal.add(PgCol{176, 154, 114});
             cFis = pal.add(PgCol{92, 76, 58});
@@ -2179,6 +2317,24 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         case kPgEHemlock:       // dark green sprays, silvered from below
             greens = {pal.add(PgCol{30, 56, 34}), pal.add(PgCol{40, 70, 42}), pal.add(PgCol{54, 84, 52}), pal.add(PgCol{80, 102, 76})};
+            break;
+        case kPgGrayPine:       // long GREY-GREEN needles -- the dusty sage of the foothills, not a pine's green
+            greens = {pal.add(PgCol{86, 104, 82}), pal.add(PgCol{102, 118, 94}), pal.add(PgCol{118, 132, 108}), pal.add(PgCol{134, 146, 124})};
+            break;
+        case kPgBlueOak:        // small BLUE-green leaves
+            greens = {pal.add(PgCol{70, 96, 76}), pal.add(PgCol{84, 110, 88}), pal.add(PgCol{100, 124, 102}), pal.add(PgCol{116, 136, 114})};
+            break;
+        case kPgInteriorLiveOak:   // flat glossy dark green
+            greens = {pal.add(PgCol{36, 62, 28}), pal.add(PgCol{48, 76, 34}), pal.add(PgCol{62, 90, 42}), pal.add(PgCol{80, 104, 56})};
+            break;
+        case kPgCalBuckeye:     // bright palmate green
+            greens = {pal.add(PgCol{80, 118, 44}), pal.add(PgCol{96, 134, 52}), pal.add(PgCol{114, 148, 62}), pal.add(PgCol{132, 160, 78})};
+            break;
+        case kPgBigleafMaple:   // big bright green leaves
+            greens = {pal.add(PgCol{72, 112, 40}), pal.add(PgCol{88, 128, 48}), pal.add(PgCol{106, 142, 58}), pal.add(PgCol{124, 156, 72})};
+            break;
+        case kPgPacDogwood:     // medium green oval leaves
+            greens = {pal.add(PgCol{56, 92, 40}), pal.add(PgCol{70, 106, 48}), pal.add(PgCol{86, 120, 58}), pal.add(PgCol{102, 132, 70})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -2589,6 +2745,12 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgHemlock: case kPgEHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;   // deeply furrowed
         case kPgBeech: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;             // smooth, the faintest seams
         case kPgBuckeye: ps = {2.4f, 3.2f, 0.24f, 0.22f}; break;            // thin scaly plates
+        case kPgGrayPine: ps = {2.8f, 7.0f, 0.3f, 0.14f}; break;            // rough irregular furrows
+        case kPgBlueOak: ps = {2.0f, 2.4f, 0.2f, 0.2f}; break;              // small checkered scales
+        case kPgInteriorLiveOak: ps = {3.0f, 9.0f, 0.2f, 0.1f}; break;      // smooth, shallow furrows old
+        case kPgCalBuckeye: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;        // smooth silver-grey
+        case kPgBigleafMaple: ps = {2.8f, 10.0f, 0.28f, 0.1f}; break;       // grey-brown ridges
+        case kPgPacDogwood: ps = {2.0f, 2.2f, 0.14f, 0.14f}; break;         // thin, small plates
         case kPgYellowBirch: ps = {6.0f, 2.0f, 0.05f, 0.28f}; break;        // papery strips curling ACROSS the stem
         case kPgWhiteOak: ps = {2.6f, 4.0f, 0.2f, 0.22f}; break;            // small scaly plates, shallow
         case kPgBurOak: ps = {3.0f, 10.0f, 0.36f, 0.1f}; break;             // deep corky ridges

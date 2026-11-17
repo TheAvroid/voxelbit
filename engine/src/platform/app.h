@@ -340,7 +340,10 @@ struct Options {
     // default"). Settings are not saved between launches, so this is the mode
     // every start opens in; the menu and --dlss still change it.
     // ...PERFORMANCE ON EVERY CARD since 2026-11-14 (user: "make 6x frame gen the default and performance on dlss default")
-    DlssQuality dlssQuality = DlssQuality::Performance;   // (was UltraPerformance, 2026-10-11, RTX 50s raised to Performance)
+    // ULTRA PERFORMANCE, and an RTX 50 raised to Performance at load (app_load rtxGeneration) -- user 2026-11-17: "make
+    // ultra performance the default on the 4000 series and performance the default on 5000 series" (11-14 had made
+    // Performance the default everywhere; a --dlss or a saved [Y] pick still wins)
+    DlssQuality dlssQuality = DlssQuality::UltraPerformance;
     // ...PER CARD since the same day (user: "ultra performance by default for 4000
     // series cards. for 5000 series card, default it to performance"): raised to
     // Performance at load on an RTX 50 or newer -- see rtxGeneration in app_load.

@@ -31,6 +31,7 @@ void World::rebuildTlasNow() {
             since = std::chrono::steady_clock::now();
         }
     }
+    const std::string whyNow = tlasWhy_ && *tlasWhy_ ? tlasWhy_ : "?";   // (V2_TLAS_PROF: who asked, on a slow one)
     tlasWhy_ = "";
     tlasWanted_ = false;
     refitsSinceBuild_ = 0;   // a fresh tree -- see refitTlas's refresh
@@ -486,10 +487,19 @@ void World::rebuildTlasNow() {
     const uint32_t ng = (!level_ && !stage_) ? uint32_t(std::min<size_t>(groundDescs_.size(), size_t(kGroundCap))) : 0u;
     // THE BAND, PACKED -- the near layers into this buffer, the far trees into their own (repackTrees keeps both)
     // (a far build due this frame: the ghosts are written as their slots now are, first -- before the pack and the uploads)
+    // (V2_TLAS_PROF: the "upload" stage by its parts -- the ghosts, the pack, the near set's rescan; the rest is the copies)
+    auto upMs = [](std::chrono::steady_clock::time_point a) {
+        return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
+    };
+    double upGhostMs = 0.0, upPackMs = 0.0, upRescanMs = 0.0;
     if (nt && !farGhosts_.empty() && farDue()) finalizeFarGhosts();
+    upGhostMs = upMs(tt1);
     std::vector<std::pair<uint32_t, uint32_t>> freshRuns;
     const int repacked = nt ? repackTrees(&freshRuns) : 0;
+    upPackMs = upMs(tt1) - upGhostMs;
+    const bool rescanned = nt && reanchorPending_;
     if (nt && reanchorPending_) tlasRescanNear();   // (after the pack: the runs hold every drawn slot)
+    upRescanMs = upMs(tt1) - upGhostMs - upPackMs;
     reanchorPending_ = false;
     const bool descsAll = repacked == 2;
     const uint32_t np = nt ? treePacked_ : 0u;
@@ -502,20 +512,34 @@ void World::rebuildTlasNow() {
     static const bool upOld = std::getenv("V2_TLAS_UPLOAD_OLD") != nullptr;
     if (!upRing_.buf && !upRingTried_) {
         upRingTried_ = true;
-        upRing_.init(device_, 128ull << 20);
+        upRing_.init(device_, kUpRingBytes);
     }
+    uint64_t upBytes = 0, upSlowBytes = 0;   // (V2_TLAS_PROF: what went up, and how much of it past the ring)
+    int upCalls = 0;
     auto upload = [&](Buffer *dst, const void *src, uint64_t bytes, uint64_t at = 0) {
         uint64_t off = 0;
+        upBytes += bytes, ++upCalls;
         if (!upOld && bytes && upRing_.alloc(bytes, epoch_, &off)) {
             copyWide(upRing_.ptr + off, src, size_t(bytes));
             ctx_->copyBufferRegion(dst, at, upRing_.buf.get(), off, bytes);
         } else if (bytes) {
+            upSlowBytes += bytes;
             ctx_->updateBuffer(dst, src, at, bytes);
         }
     };
     {
         const Buffer *was = instanceDescBuf_.get();
-        ensureBuffer(instanceDescBuf_, n * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
+        // ROOM FOR THE WHOLE NEAR BAND FROM THE START (the streaming core, 2026-11-15 -- "fixed memory pools": "tlasprof
+        // why 'ground band' sent 474.5 MB ... all-trees 1", a 50-70 ms frame a few seconds into every flight). The buffer
+        // was made for what the band held at the load and grown by half when the near layers outgrew it -- and a new
+        // buffer holds nothing, so EVERY tree's desc and info went up again, half a gigabyte, most of it past the ring.
+        // With the far trees in their own buffer the near band can never hold more than the slots outside their range
+        // (the pools, the flowers, shrubs, rocks and mushrooms: ~420,000 slots, 27 MB), so that is what it is made for,
+        // once. V2_CORE_OLD=1 (or no split): grown as before
+        static const bool kDescGrow = std::getenv("V2_CORE_OLD") != nullptr;
+        uint32_t nRoom = n;
+        if (!kDescGrow && farLo_ < farHi_ && nt > uint32_t(farHi_ - farLo_)) nRoom = std::max(n, descBase + (nt - uint32_t(farHi_ - farLo_)));
+        ensureBuffer(instanceDescBuf_, size_t(nRoom) * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                      "v2::instanceDescs");
         if (instanceDescBuf_.get() != was) treeAll = true, nearGapClean_ = false;   // a new buffer holds nothing yet
         const Buffer *wasF = farDescBuf_.get();
@@ -548,6 +572,7 @@ void World::rebuildTlasNow() {
             upload(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),
                    uint64_t(n0 + a) * sizeof(V6Instance));
         };
+        tlasProfFlags_ = (treeAll ? 1 : 0) | (descsAll ? 2 : 0) | (treeDescsAll_ ? 4 : 0) | (farBufNew ? 8 : 0);
         if (treeAll) {
             band(0, nt);
         } else {
@@ -687,12 +712,21 @@ void World::rebuildTlasNow() {
         // V2_TLAS_PROF: any rebuild over 5 ms, stage by stage (2026-10-06 1% lows pass)
         static const bool tp = std::getenv("V2_TLAS_PROF") != nullptr;
         const double tot = std::chrono::duration<double, std::milli>(tt3 - tt0).count();
-        if (tp && tot > 5.0)
-            std::printf("  tlasprof %.1f ms  assemble %.1f (bands %.1f plan %.1f [near %.1f far %.1f = %.2f Mcycles] copy %.1f sway %.1f)  upload %.1f  build %.1f  n %u\n", tot,
+        if (tp && tot > 5.0) {
+            std::printf("  tlasprof why '%s'  sent %.1f MB in %d (%.1f MB past the ring)  all-trees %d  all-descs %d  re-based %d  new far buffer %d  nt %u\n",
+                        whyNow.c_str(), double(upBytes) / 1048576.0, upCalls, double(upSlowBytes) / 1048576.0, tlasProfFlags_ & 1,
+                        (tlasProfFlags_ >> 1) & 1, (tlasProfFlags_ >> 2) & 1, (tlasProfFlags_ >> 3) & 1, nt);
+            std::printf("  tlasprof ring: %zu live ranges, head %.1f MB, tail %.1f MB, oldest epoch %llu, device done %llu, now %llu\n", upRing_.live.size(),
+                        double(upRing_.head) / 1048576.0, upRing_.live.empty() ? 0.0 : double(upRing_.live.front().off) / 1048576.0,
+                        (unsigned long long)(upRing_.live.empty() ? 0 : upRing_.live.front().epoch), (unsigned long long)deviceDone_,
+                        (unsigned long long)epoch_);
+            std::printf("  tlasprof %.1f ms  assemble %.1f (bands %.1f plan %.1f [near %.1f far %.1f = %.2f Mcycles] copy %.1f sway %.1f)  upload %.1f (ghosts %.1f pack %.1f rescan%s %.1f)  build %.1f  n %u\n", tot,
                         std::chrono::duration<double, std::milli>(tt1 - tt0).count(), tlasBandLast_, tlasPlanLast_,
                         tlasNearLast_, tlasFarLast_, tlasFarMcyLast_, tlasCopyLast_, tlasSwayMs_,
-                        std::chrono::duration<double, std::milli>(tt2 - tt1).count(),
+                        std::chrono::duration<double, std::milli>(tt2 - tt1).count(), upGhostMs, upPackMs,
+                        rescanned ? "" : " (none)", upRescanMs,
                         std::chrono::duration<double, std::milli>(tt3 - tt2).count(), n);
+        }
         tlasSwayMs_ = 0.0;
     }
     prof_.tlasMs +=
@@ -747,18 +781,36 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
 // THE WHOLE BAND REWRITTEN ON EVERY CORE (user 2026-10-30: "do a fly over on lake tahoe and measure whats causing the
 // hitching": a re-base -- every 4096 m of flight -- rewrote all 5.1 M slots on one thread, 70-120 ms, with the trees
 // drawn twice as far). Each thread its own slots; the shared count and list merged after
-bool World::rebaseTreeBand(float dx, float dz) {
+bool World::rebaseTreeBand(float dx, float dz, const std::vector<std::pair<uint32_t, uint32_t>> *ranges) {
     static const bool kOld = std::getenv("V2_REBASE_OLD") != nullptr;
     if (kOld || treeBase_ < 0 || treeSlots_.empty() || treeDescs_.size() != treeSlots_.size()) return false;
     const size_t n = treeSlots_.size();
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
+    // (THE SLOTS THAT HOLD SOMETHING, when TreeStream says which -- sorted runs of slots, see its re-base: three quarters
+    //  of the tree layer are free blocks. A slot left out is written whole from TreeStream's own, already moved, when
+    //  it is next given a tree -- setTreeBand)
+    std::vector<std::pair<uint32_t, uint32_t>> all(1, {0u, uint32_t(n)});
+    const std::vector<std::pair<uint32_t, uint32_t>> &rb = ranges && !ranges->empty() ? *ranges : all;
+    size_t total = 0;
+    for (const auto &r : rb) total += std::min<size_t>(r.second, n) - std::min<size_t>(r.first, n);
+    std::vector<size_t> cut(nt + 1, rb.size());
+    {
+        size_t acc = 0, q = 0;
+        for (unsigned k = 0; k < nt; ++k) {
+            cut[k] = q;
+            const size_t want = total * (k + 1) / nt;
+            while (q < rb.size() && acc < want) acc += std::min<size_t>(rb[q].second, n) - std::min<size_t>(rb[q].first, n), ++q;
+        }
+        cut[nt] = rb.size();
+    }
     std::vector<std::thread> ts;
     for (unsigned t = 0; t < nt; ++t)
         ts.emplace_back([&, t] {
-            for (size_t i = n * t / nt; i < n * (t + 1) / nt; ++i) {
-                treeSlots_[i].x -= dx, treeSlots_[i].z -= dz;
-                treeDescs_[i].transform[0][3] -= dx, treeDescs_[i].transform[2][3] -= dz;   // (a parked one too: it is hidden)
-            }
+            for (size_t q = cut[t]; q < cut[t + 1]; ++q)
+                for (size_t i = std::min<size_t>(rb[q].first, n); i < std::min<size_t>(rb[q].second, n); ++i) {
+                    treeSlots_[i].x -= dx, treeSlots_[i].z -= dz;
+                    treeDescs_[i].transform[0][3] -= dx, treeDescs_[i].transform[2][3] -= dz;   // (a parked one too: it is hidden)
+                }
         });
     for (auto &t : ts) t.join();
     {   // what the far structure was built with, kept for a changed tree (farStale_): in the same frame
@@ -1089,13 +1141,21 @@ void World::swayTrees(const std::vector<int> &slots, const std::vector<float> &l
         swayStamp_[size_t(s)] = swayGen_;
         touched.push_back(s);
     }
+    // ...ONCE (the streaming core, 2026-11-15: "[swayprof] ... world 0.68 ms a frame | 0 slots a frame"). The list kept
+    // for the next call was everything touched -- the slots that stopped as well as the ones that moved -- so a slot that
+    // stopped was "stopped" again every frame after: its info zeroed and SENT again, for the rest of the game, and the
+    // list only ever grew -- every tree, bush and blade the eye had ever passed within 150 m of. A walk's few thousand;
+    // a flight's hundreds of thousands, written and uploaded every frame. Only what moved THIS call can stop at the next.
+    // V2_CORE_OLD=1: the whole list, as before
+    static const bool kSwayLastOld = std::getenv("V2_CORE_OLD") != nullptr;
+    const size_t movedN = touched.size();
     for (int s : swayLast_)   // stopped swaying: no motion to report any more
         if (size_t(s) < n && swayStamp_[size_t(s)] != swayGen_) {
             treeInfos_[size_t(s)].flap = float3(0.0f, 0.0f, 0.0f);
             treeInfos_[size_t(s)].prevOffset = float3(0.0f, 0.0f, 0.0f);
             touched.push_back(s);
         }
-    swayLast_.assign(touched.begin(), touched.end());
+    swayLast_.assign(touched.begin(), kSwayLastOld ? touched.end() : touched.begin() + ptrdiff_t(movedN));
     if (touched.empty()) return;
     std::sort(touched.begin(), touched.end());
     // INTO THE LIVE BAND, ranges a few slots apart as one copy (the rebuild path's rule)
@@ -1178,13 +1238,33 @@ void World::finalizeFarGhosts() {
     }
     if (g.empty()) return;
     farNow_ = true;
+    // (ON EVERY CORE, AND AS RUNS -- the streaming core, 2026-11-15: a far build after a stretch of flight writes the
+    //  ghosts of every region left behind, thousands of them one writeTreeSlot at a time on this thread -- "ghosts 9-13 ms"
+    //  of a rebuild, every forty frames of a flight -- and each as a one-slot range for the upload to sort and join.
+    //  writeTreeSlots is the band's own way of writing many (each core its share); V2_CORE_OLD=1: one at a time)
+    static const bool kGhostOld = std::getenv("V2_CORE_OLD") != nullptr;
+    std::vector<uint32_t> which;
+    which.reserve(g.size());
     for (uint32_t s : g) {
         if (s >= treeDescs_.size() || s >= farGhost_.size() || !farGhost_[s]) continue;
         farGhost_[s] = 0;
         gGhostDone.fetch_add(1u, std::memory_order_relaxed);
-        writeTreeSlot(s);
-        treeDirty_.push_back({int(s), int(s) + 1});
+        which.push_back(s);
     }
+    if (which.empty()) return;
+    std::sort(which.begin(), which.end());
+    if (kGhostOld || which.size() < 512) {
+        for (uint32_t s : which) writeTreeSlot(s);
+    } else {
+        writeTreeSlots(which);
+    }
+    uint32_t a = which[0], b = a + 1;
+    for (size_t i = 1; i < which.size(); ++i) {
+        if (which[i] == b) { ++b; continue; }
+        treeDirty_.push_back({int(a), int(b)});
+        a = which[i], b = a + 1;
+    }
+    treeDirty_.push_back({int(a), int(b)});
 }
 
 // THE NEAR SET TAKEN AGAIN round the anchor (it moved kNearHyst): every drawn tree-layer slot has a copy or not by its

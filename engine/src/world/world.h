@@ -2325,6 +2325,10 @@ static_assert(kMaskBackdrop == uint8_t(MASK_BACKDROP), "ray masks disagree with 
 // not fit (the load's prime asks for 48 chunks a frame) falls back to
 // updateBuffer, which is correct, merely slower.
 // ---------------------------------------------------------------------------
+// (256 MB since 2026-11-15, the streaming core: 128 held two or three frames of a flight's uploads and no more -- a
+//  re-base alone sends 120-150 MB of the trees' descs -- and what does not fit takes updateBuffer's slow road. It is
+//  the upload heap: system memory, not the card's)
+inline constexpr uint64_t kUpRingBytes = 256ull << 20;
 struct UploadRing {
     ref<Buffer> buf;
     uint8_t *ptr = nullptr;
@@ -3897,6 +3901,12 @@ class World {
         endMaterialBatch();
         if (loadTraceOn) reportFlyerLoad();
         drainCompactions(true);
+        repointFlyerBand();
+    }
+    // (every slot of the flyer band at its model's structure AS IT IS NOW -- a batch's models were drawn uncompacted and
+    //  the drain has just swapped the compacted ones in)
+    void repointFlyerBand() {
+        flyerLanded_ = false;
         if (flyers_.empty() || flyerBase_ < 0) return;
         for (int slot = 0; slot < kFlyerInstances; ++slot) {
             const size_t idx = size_t(flyerBase_ + slot);
@@ -3908,6 +3918,19 @@ class World {
         }
         flyersDirty_ = true;
     }
+    // ...AND A BATCH ENDED WITH NO WAIT ON THE DEVICE (the streaming core, 2026-11-15: the bridges' tiles). endFlyerBatch
+    // drains with a sync point -- the frame stops until the GPU has run everything it was given, ~a frame's length in
+    // play. Here the models simply go on being drawn uncompacted, as a chunk's were for its first frames, and their
+    // compactions land in World::update's own drain a few frames on -- which re-points the band (flyerLanded_, at the
+    // end of drainCompactions) and has the top level rebuilt, before that frame's structure is built. For models whose
+    // only instances are flyer-band slots (never a tree's model: the tree band keeps addresses of its own).
+    void endFlyerBatchLazy() {
+        if (!flyerBatch_) return;
+        flyerBatch_ = false;
+        endMaterialBatch();
+    }
+    // (while on, a model added brings the material table up again only if it minted a colour -- see addFlyerModel)
+    void setLazyMaterials(bool on) { matLazy_ = on; }
     // -----------------------------------------------------------------------
     // Where a dropped item is this frame.
     //
@@ -9995,7 +10018,7 @@ class World {
     // about it changed, so the band's positions, its descs, the near copies and the near set's anchor are shifted where
     // they are (on every core), the descs alone go up, and the far structure is built. False: not taken (no band yet, or
     // V2_REBASE_OLD=1) -- the caller sends the band whole, as before
-    bool rebaseTreeBand(float dx, float dz);
+    bool rebaseTreeBand(float dx, float dz, const std::vector<std::pair<uint32_t, uint32_t>> *ranges = nullptr);
     void setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
                      bool soft = false);
     // THE GRASS BLADES' MODELS (TreeStream's swaying grass): their slots carry treeFlags bit 8, so the snow that lies
@@ -11382,6 +11405,7 @@ class World {
     int dynEnd_ = 0;  // one past the last instance place() may be called for
     bool tlasWanted_ = false;   // a rebuild has been asked for -- see rebuildTlas
     const char *tlasWhy_ = "";   // ...by whom, first this frame (V2_TLAS_WHY)
+    int tlasProfFlags_ = 0;      // (V2_TLAS_PROF: what the last rebuild sent whole -- rebuildTlasNow)
     // REFITS SINCE THE LAST FULL BUILD -- see refitTlas's refresh (2026-10-07)
     int refitsSinceBuild_ = 0;
     int bandSig_ = -1;          // the moving bands' layout at the last rebuild -- see keepPrefix
@@ -11441,6 +11465,8 @@ class World {
     std::vector<Vec3> flyerHalf_ = std::vector<Vec3>(size_t(kFlyerInstances), Vec3{0, 0, 0});
     bool flyersDirty_ = false;  // anything written since the last flush
     bool flyerBatch_ = false;   // see beginFlyerBatch
+    bool flyerLanded_ = false;  // a flyer model's compacted structure was swapped in: the band is re-pointed (repointFlyerBand)
+    bool matLazy_ = false;      // addFlyerModel sends the material table only if the model minted a colour (setLazyMaterials)
     static constexpr int kFlyerDrainEvery = 128;   // see addFlyerModel
     int flyerSinceDrain_ = 0;
     int matBatch_ = 0;          // see beginMaterialBatch
@@ -11910,7 +11936,10 @@ class World {
         submitsSinceFrame_ = 0;
         stagedSinceFrame_ = 0;
         if (!framesMarked_++) deviceFramesAtLoad_ = deviceFramesForced_;
+        ringSignalAtFrame();
     }
+    void ringSignalAtFrame();      // the staging ring's epoch told to the fence (world_stream.cpp)
+    static int ringSignalMode();   // V2_RING_SIGNAL
     // ...split at the first frame, because the load prime is SUPPOSED to hit
     // it and a walk is supposed not to.
     size_t deviceFramesForced() const { return deviceFramesForced_; }

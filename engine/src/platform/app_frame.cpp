@@ -568,6 +568,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         dynres_.notePrevFrame(segFrame_[kSegPresent], busy);
     }
     segBegin();   // see CpuSeg -- the frame split at its block boundaries
+    lapBegin();   // (...and "pre" by its parts -- kLapPreHead on)
     world_.frameMark();   // SampleApp ends this device frame -- see World::endDeviceFrameIfDue
     hPhys_ = hLife_ = hPub_ = hDebris_ = 0.0;
     // APPLIED A SECOND TIME, ON THE FIRST FRAME ONLY. onLoad runs before
@@ -671,6 +672,28 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // still talks to the device -- World::update drains compactions and
     // reads a query back, which is what the crash stack names.
     if (tickQuit(wallDt)) return;
+
+    // -- THE VIDEO EDITOR, AND NOTHING ELSE (user 2026-11-16: "the playback on the video is laggy. not smooth at all") --
+    // The editor covers the screen and the world is held still under it (Tracer::frozen, below) -- but the rest of the
+    // frame still ran: the life, the streaming, the physics, the top level, ~15 ms of main thread for a world nobody can
+    // see or move in, and the editor could only draw a take's 60 frames a second at the 35-45 that left. So once frame
+    // generation is off (the full frame below switches it off on the editor's first frame -- fgWant), a frame under the
+    // editor is the last picture, the editor's own decode and sound, and the interface over it. The world's clock waits
+    // with it. V2_EDIT_LIVE=1: the whole frame, as before
+    {
+        static const bool kEditLive = std::getenv("V2_EDIT_LIVE") != nullptr;
+        if (videoEdit_.isOpen() && !kEditLive && sl_.frameGeneration() == FrameGen::Off && !fsrfg::ready() &&
+            target->getWidth() > 0 && target->getHeight() > 0 && tracer_.display()) {
+            segEnd(kSegPre);
+            ctx->blit(tracer_.display()->getSRV(), target->getRenderTargetView(0),
+                      Falcor::uint4(0, 0, uint32_t(tracer_.displayWidth()), uint32_t(tracer_.displayHeight())));
+            const double nowSecE = std::chrono::duration<double>(now.time_since_epoch()).count();
+            videoEdit_.tick(ctx, nowSecE);
+            tickEditArgs();
+            segEnd(kSegTail);
+            return;
+        }
+    }
 
     // -- THE WEATHER'S OWN CLOCK ------------------------------------
     //
@@ -844,7 +867,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // standing when they pressed the key. Same fix as the room's, same
     // reason, and it is what makes coming back one TLAS rebuild rather than
     // a re-stream of everything you were looking at a moment ago.
+    lap(kLapPreHead);
     tickClip(ctx);   // the streamed ground: re-base, stream, upload (world/clipground.h)
+    lap(kLapPreTail);
     const Vec3 streamAt = (world_.levelOn() || world_.staged()) ? woodPos_ : pos_;
     segEnd(kSegPre);
     const auto streamT0 = std::chrono::steady_clock::now();
@@ -3346,6 +3371,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // the per-frame systems, so anything hung off this tick is absent from
     // every --out image.
     segEnd(kSegSetup);
+    lapBegin();   // ("publish + refit" by its parts -- kLapPubHand on)
     keepBareArmSlot(held_, world_.levelOn());
     reloadStoneTools();   // a stone_tools .vox saved since: read again into the hand (ui/app_room.cpp)
     {
@@ -3478,6 +3504,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 }
             flintPrevShown_ = fNow;
         }
+        lap(kLapPubHand);
         hStart();
         arrows_.publish(world_);
         bullets_.publish(world_);
@@ -3495,6 +3522,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             if (!arcticHere_) birds_.publish(world_);
         }
         hPub_ += hStop();
+        lap(kLapPubMovers);
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
         FALCOR_PROFILE(ctx, "tlas");
         if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos(), saveWindowPlacement(), saveInventory();   // ~10 s: a crash keeps it too (the window's spot and the kit as well)
@@ -3510,6 +3538,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // TreeStream's V2_TREE_SWAY=1 and this V2_GRASS_SWAY=1 bring them back)
             // ...SWITCHED ON [L]'s wind box (opt_.swayOn); V2_GRASS_SWAY=1 forces it on (a test)
             static const bool kGrassForce = std::getenv("V2_GRASS_SWAY") && std::atoi(std::getenv("V2_GRASS_SWAY")) == 1;
+            // (NOT paused with the trees' sway at a jet's speed -- TreeStream::swayPaused: the disc going to nothing flips the
+            //  trace's V2_GRASS_SWAY define, a variant compiled on the spot -- one 157 s frame, measured 2026-11-15)
             const bool on = kGrassForce || (opt_.swayOn && opt_.showGrass);   // (no blades to sway with the grass off)
             static const bool kGrassStats = std::getenv("V2_GRASS_STATS") != nullptr;
             const auto gt0 = std::chrono::steady_clock::now();
@@ -3521,7 +3551,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 tracer_.grassWind = trees_.grassUpdate(clip_, pos_, world_, windField().prevailing(), float(dt), on);
             // ...AND THE SEAWEED ON THE LAKES' BEDS (TreeStream::weedUpdate): drawn with the water, swaying with the wind box
             if (!trees_.modelsLoading())
-                trees_.weedUpdate(clip_, pos_, world_, float(dt), opt_.showWater, opt_.swayOn || kGrassForce);
+                trees_.weedUpdate(clip_, pos_, world_, float(dt), opt_.showWater, (opt_.swayOn || kGrassForce) && !trees_.swayPaused());
             if (kGrassStats) {   // V2_GRASS_STATS=1: the sway's CPU cost and its disc, every 300 frames
                 static double sum = 0.0, worst = 0.0;
                 static int n = 0;
@@ -3534,6 +3564,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 }
             }
         }
+        lap(kLapPubGrass);
         // THE STREAMED WOOD IN THE WIND (TreeStream::sway): its leans go up before the refit
         // ([L]'s wind box: one switch for the trees, bushes and flowers; V2_TREE_SWAY=1 forces it on for a test)
         static const bool kSwayForce = std::getenv("V2_TREE_SWAY") && std::atoi(std::getenv("V2_TREE_SWAY")) == 1;
@@ -3554,7 +3585,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         if (inWood && !trees_.modelsLoading())
             trees_.sway(world_, pos_, clip_.originX, clip_.originZ, clip_.datumY, windField().view(), float(dt));
+        lap(kLapPubSway);
         world_.refitTlas();
+        lap(kLapPubTlas);
     }
     segEnd(kSegPublish);
 
@@ -3647,7 +3680,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     //
     // Traced BEFORE the camera sample, so the atlas the tracer reads
     // already holds this frame's rays rather than last frame's.
-    tracer_.frozen = webOpen_ && webFocus_;   // the world held still under the web panel (Tracer::frozen)
+    // ...AND UNDER THE VIDEO EDITOR (user 2026-11-16: "the playback on the video is laggy. not smooth at all"): it covers
+    // the screen, and the world was path-traced behind it at full price -- the Rockies at 4K, ~30 ms a frame -- so the
+    // editor, drawn in the same frame, could not show more than the game's 17-21 frames a second of a 60 fps take.
+    // Frozen, every pass of the world returns at once and the last frame stays behind the editor's dimmed backdrop.
+    // V2_EDIT_LIVE=1: traced as before
+    static const bool kEditLive = std::getenv("V2_EDIT_LIVE") != nullptr;
+    tracer_.frozen = (webOpen_ && webFocus_) || (videoEdit_.isOpen() && !kEditLive);   // (Tracer::frozen)
     tickFireLive();   // V2_FIRE_LIVE only; app_tests_interaction.inl
     if (opt_.r.giMode == 1 && ddgi_.available()) {
         FALCOR_PROFILE(ctx, "probes");
@@ -3659,9 +3698,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // is complete, which is the normal state after the first few frames --
     // the deck is a periodic TILE and has no evolution clock, so there is
     // never anything to refill for either movement or time.
+    // (the Cumulus port's light cache follows the key light -- clouds.h tickLight: marched again, a few slices a frame,
+    //  once the sun or moon has moved half a degree)
+    if (clouds_.available()) {
+        const Vec3 kd = world_.sky.sunDir().y > 0.0f ? world_.sky.sunDir() : world_.sky.moonDir();
+        clouds_.setKeyDir(kd.x, kd.y, kd.z);
+    }
     if (clouds_.available() && !clouds_.filled()) {
         FALCOR_PROFILE(ctx, "cloudfill");
         clouds_.update(ctx);
+    } else if (clouds_.available()) {
+        FALCOR_PROFILE(ctx, "cloudlight");
+        clouds_.tickLight(ctx);
     }
     // THE WAVE SPECTRUM, this frame's tiles -- render/waterwaves.h
     // ONLY WHILE THE WATER IS DRAWN WITH IT (2026-10-06, "it seems my current build
@@ -3714,6 +3762,27 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         ocean_.significantHeight(), ocean_.peakLength(), pos_.y,
                         lt == ClipGround::kNoLake ? -1.0f : clip_.datumY + float(lt + 1) * ClipGround::kCell0);
             std::fflush(stdout);
+        }
+    }
+    // THE SHORE'S SURF (user 2026-11-15: "finish the shore surf" -- TraceGround's surfWave): the waves that reach every
+    // shore, from the same wind and fetch as the lake's own -- JONSWAP's fetch-limited height and peak period
+    // (g Hs / U^2 = 1.6e-3 (g F / U^2)^1/2, g Tp / U = 0.286 (g F / U^2)^1/3, capped at a fully developed sea) -- and the
+    // run-up up the beach about the waves' height. V2_SURF=0 turns it off (the A/B); V2_SURF_H=<m> sets the height
+    tracer_.surf = Falcor::float4(0.0f);
+    if (tracer_.smoothWater.x > 0.5f) {
+        static const bool kSurfOff = std::getenv("V2_SURF") && std::atoi(std::getenv("V2_SURF")) == 0;
+        static const float kSurfH = std::getenv("V2_SURF_H") ? float(std::atof(std::getenv("V2_SURF_H"))) : -1.0f;
+        static const float kFetchS = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
+        static const float kWindMinS = std::getenv("V2_WW_WIND_MIN") ? float(std::atof(std::getenv("V2_WW_WIND_MIN"))) : 10.0f;
+        if (!kSurfOff) {
+            const float U = std::max(waterMode_ == 2 ? std::max(kWindMinS, ocean_.windSpeed() * 1.6f) : ocean_.windSpeed(), 1.0f);
+            const float g = 9.81f, gF = g * kFetchS / (U * U);
+            const float Hs = std::min(1.6e-3f * std::sqrt(gF), 0.243f) * U * U / g;
+            const float Tp = std::min(0.286f * std::cbrt(gF), 8.13f) * U / g;
+            // (half the lake's significant height: the swell that outruns the chop to the shore -- 0.8 x was a 0.5 m surf
+            //  on a 400 m arm, the first shot all foam)
+            const float H0 = kSurfH >= 0.0f ? kSurfH : 0.45f * Hs;
+            tracer_.surf = Falcor::float4(1.0f, H0, std::max(Tp, 1.2f), 0.15f + 1.1f * H0);
         }
     }
     // WATER v3 (render/oceanfft.h, render/watergrid.h): the ocean, then every
@@ -3973,7 +4042,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //  playback -- "the playback is still blurry so frame generation still isnt the problem. you can bring that back")
         // (...and OFF under the web panel, user 2026-10-31: "so much delay in input on the web" -- generation holds every
         //  frame back one to interpolate: lag a page cannot use)
-        FrameGen fgWant = webOpen_ ? FrameGen::Off : opt_.frameGen;
+        // (off under the editor too: with the world frozen its motion vectors are a stale frame's, and frame generation
+        //  would smear the take being played by them -- and the editor alone runs far past the display's rate)
+        FrameGen fgWant = (webOpen_ || (videoEdit_.isOpen() && !std::getenv("V2_EDIT_LIVE"))) ? FrameGen::Off : opt_.frameGen;
         // ...AND AT MOST 2x IN A PLANE (user 2026-11-14: "theres still floating debree in the sky. it looks like foilage"):
         // the specks were smears of the trees below dragged into the sky -- at ~250 m/s the woods cross the screen in a
         // second, and 6x generation made five frames of guesses for each real one there (a headless frame, which has no
@@ -4097,10 +4168,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             recSrc = recFeed_;
         }
         // (vr.bat's loop take -- vrLoopSec: every rendered frame its own slot, on the loop's fixed step, whatever the GPU's pace)
-        const double recNow = vrLoopSec() > 0.0 && recorder_.recording()
+        // ...AND A CINEMATIC TAKE (V2_REC_LOCKSTEP=1, 2026-11-15 -- the website footage): the same lock-step for a
+        // --cam-path take, so a 4K frame that takes 80 ms is still exactly one 1/60 s slot -- pair it with --shot-dt
+        // 1/recFps (and a --shot path) so the sim steps the same 1/60 s and nothing in the take judders or is held.
+        static const bool recLock = std::getenv("V2_REC_LOCKSTEP") != nullptr;
+        const bool lockstep = vrLoopSec() > 0.0 || recLock;
+        const double recNow = lockstep && recorder_.recording()
                                   ? vrLoopRecT0_ + (double(vrLoopRecN_++) + 0.5) / double(std::max(1, opt_.recFps))
                                   : nowSec;
-        recorder_.neverDrop = vrLoopSec() > 0.0;
+        recorder_.neverDrop = lockstep;
         recorder_.tick(ctx, recSrc, recW, recH, recNow);
         // THE LIVE STREAM (platform/streamer.h): the same clean frame, live on voxelbit.net -- started here, on the first
         // frame with a picture, every launch that has a key (user 2026-11-02: "the game should go live everytime I open it")
@@ -4151,6 +4227,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     moving_ = false;  // cleared only once the frame it applied to is drawn
     drainInfoQueue();
     segEnd(kSegTail);
+    if (rebaseSaid_) {   // (a re-base's frame, by its segments -- see tickClip)
+        rebaseSaid_ = false;
+        std::printf("clip: the re-base's frame --");
+        for (int k = 0; k < int(kSegCount); ++k)
+            if (segFrame_[k] >= 1.0) std::printf("  %s %.1f", kSegName[k], segFrame_[k]);
+        std::printf(" ms%c", 10);
+        std::fflush(stdout);
+    }
     ++segFrames_;
 #if V2_LIVE
     // -- THE SLOW-FRAME LOG -- see platform/livereload.h ------------------
@@ -4708,6 +4792,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         arrows_.shiftOrigin(float(dx), float(dz));   // (the shafts too: they stood 4 km off after one)
         if (car_.world) car_.pos.x -= float(dx), car_.pos.z -= float(dz);   // (/car's and /plane's: a plane covers km)
         ++clipRebases_;
+        rebaseSaid_ = true;   // (this frame's segments are printed at its end -- what a re-base costs, by its parts)
         std::printf("clip: re-based by (%.0f, %.0f) m -- the local origin is now world (%.0f, %.0f)\n", dx, dz,
                     clip_.originX, clip_.originZ);
         std::fflush(stdout);
@@ -4726,6 +4811,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         gmesh_.update(ctx, pos_, clip_.originX, clip_.originZ, world_);   // the ground mesh: tiles in and out, built
     }
     const auto cp2 = std::chrono::steady_clock::now();
+    lap(kLapPreGround);
     // THE DOME, in this frame's local metres (it moves with every re-base)
     if (domeOn() && opt_.domeVisible) {   // (drawn only when asked: the hold works either way)
         const Vec3 c = domeLocal();
@@ -4735,6 +4821,7 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     }
     trees_.bootRush = !bootShown_;   // (the loading screen still up: fill faster -- see TreeStream::bootRush)
     if (!trees_.modelsLoading()) trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
+    lap(kLapPreTrees);
     tickWebs();                           // ...and the spider webs on them you walk through
     if (kClipProf) {
         const auto cp3 = std::chrono::steady_clock::now();

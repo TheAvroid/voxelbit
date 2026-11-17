@@ -1045,6 +1045,21 @@ def gap_pick():
     return {c: MAIN if MAIN in ss else next((s for s in FILLERS if s in ss), None) for c, ss in cov.items()}
 
 
+def footprint_windows(order, res):
+    """(windows a main survey's footprint polygon meets at all -- 0.5% of the window or more --, the rest)"""
+    from shapely.geometry import shape, box as sbox
+    from shapely.ops import unary_union
+    g = json.load(open(EPT_DIR + '/resources.geojson'))
+    polys = [shape(f['geometry']) for f in g['features'] if f['properties']['name'].startswith(P['main'] + P['fillers'])]
+    cover = unary_union(polys)
+    keep, skip = [], []
+    for w_ in order:
+        _, (lo0, lo1, la0, la1) = window_box(w_[2], w_[3])
+        b = sbox(lo0, la0, lo1, la1)
+        (keep if cover.intersection(b).area >= 0.005 * b.area else skip).append(w_)
+    return keep, skip
+
+
 def run_ept(ahead, fetchers=3, bakers=2):
     """Every window: from the TNM tiles already here (tahoe40's) when it has them all, else from Amazon. `fetchers`
     threads prepare up to `ahead` windows (nodes -> LAS) while `bakers` threads bake, nearest the spawn first.
@@ -1057,6 +1072,14 @@ def run_ept(ahead, fetchers=3, bakers=2):
     res = ept_resources()
     pick = gap_pick() if TAHOE else {}
     order = [w_ for w_ in windows() if not baked(w_[0], w_[1]) and not inner(w_[2], w_[3])]
+    if P.get('ept_footprint'):   # (Yosemite 50 km, 2026-11-17: the 2022 surveys skip the park -- ~79% of the square. A
+        # window none of the main surveys' real FOOTPRINTS meets is no lidar at all; the boxes say every window, and EPT's
+        # coarse nodes span the whole survey, so the fetch alone cannot tell. Those windows are left out -- Meta's canopy
+        # draws their trees -- and listed in WORK/nolidar.txt)
+        order, skipped = footprint_windows(order, res)
+        os.makedirs(WORK, exist_ok=True)
+        open(os.path.join(WORK, 'nolidar.txt'), 'w').write(''.join('win_%d_%d\n' % (i, j) for i, j, _, _ in skipped))
+        print('footprints: %d windows have lidar, %d none (nolidar.txt)' % (len(order), len(skipped)), flush=True)
     local = {(i, j) for i, j, ce, cn in order if need(idx, ce, cn) and all(have(idx, t) for t in need(idx, ce, cn))}
     print('windows to bake: %d (%d from the tiles already here, %d from Amazon); %d inside tahoe40 kept as they are' %
           (len(order), len(local), len(order) - len(local), sum(1 for w_ in windows() if inner(w_[2], w_[3]))), flush=True)

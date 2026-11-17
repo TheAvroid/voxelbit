@@ -17,6 +17,22 @@
 
 namespace v2 {
 
+int World::ringSignalMode() {
+    static const int kMode = std::getenv("V2_RING_SIGNAL") ? std::atoi(std::getenv("V2_RING_SIGNAL"))
+                             : std::getenv("V2_CORE_OLD") ? 0 : 2;
+    return kMode;
+}
+
+// THE STAGING RING'S EPOCH TOLD TO THE FENCE, at the top of a frame (frameMark): everything recorded under this epoch --
+// the last frame's copies out of the ring -- was submitted with that frame, so a signal queued now, with nothing of
+// this frame recorded yet, comes after all of it. No submission of its own. See update's note at the ring
+void World::ringSignalAtFrame() {
+    if (ringSignalMode() != 2 || !ctx_ || !fence_) return;
+    if (upRing_.live.empty() || upRing_.live.back().epoch < epoch_) return;
+    ctx_->signal(fence_.get(), epoch_);
+    ++epoch_;
+}
+
 bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop, int farBudget) {
     (void)camPos;
     buildTrisFrame_ = 0;   // see kBuildTrisFrame
@@ -62,7 +78,19 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop, int farBudget)
     }
     if (changed && rebuildTop) rebuildTlas();
 
-    if (recorded_) {
+    // ...OR THE STAGING RING HOLDS COPIES OF THIS EPOCH (the streaming core, 2026-11-15: "tlasprof ... sent 21.0 MB in 450
+    // (21.0 MB past the ring)" -- every one of them). A ring range is let go when the fence has passed the epoch it was
+    // taken in, and the fence was only told of an epoch HERE, on a frame a structure build had been recorded. The top
+    // level's own uploads -- the moving bands every rebuild, the trees' sway, the near copies -- record no build: standing
+    // still nothing ever let their ranges go, the ring filled once and stayed full, and from then on every upload went
+    // through updateBuffer -- Falcor's upload heap, a fresh buffer for anything past its page size -- for the rest of the
+    // game: the 12-50 ms "upload" spikes of a flight. Now the fence is told of the ring's epoch every frame -- AT THE
+    // FRAME'S START (ringSignalAtFrame, from frameMark), not here: signalling here needs this frame's open list sent
+    // first, a second submission in the middle of every frame, and with it the whole frame ran ~5 ms longer (26.9 ->
+    // 32.2 ms on the same flight, every GPU pass the same length -- the wait before the frame grew instead).
+    // V2_RING_SIGNAL: 0 never (as before 11-15), 1 here with a submit, 2 at the frame's start (the default)
+    const bool ringOwes = ringSignalMode() == 1 && !upRing_.live.empty() && upRing_.live.back().epoch >= epoch_;
+    if (recorded_ || ringOwes) {
         ctx_->submit(false);
         ctx_->signal(fence_.get(), epoch_);
         ++epoch_;

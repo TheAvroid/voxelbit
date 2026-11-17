@@ -240,6 +240,9 @@ target_sources(v1 PRIVATE
     shaders/RestirWorld.slang
     shaders/Clouds.slang
     shaders/CloudFill.cs.slang
+    shaders/Cumulus.slang
+    shaders/CumulusGen.slang
+    shaders/CumulusFill.cs.slang
     shaders/WaterWaves.cs.slang
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang

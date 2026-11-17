@@ -1,0 +1,15 @@
+{
+ "span_m": 4.4,
+ "beat_frames": 16,
+ "flex_frames": 4,
+ "grid": [
+  48,
+  26,
+  43
+ ],
+ "source": "source/animals/eagle/eagle.glb (\"animated EAGLE\" by Asim3d, CC-BY); baked by tools/bake_eagle.py",
+ "beat": [
+  98.63,
+  114.24
+ ]
+}

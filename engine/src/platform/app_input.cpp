@@ -11,6 +11,7 @@
 
 namespace v2 {
 
+extern int gButtonOnly;   // (world/world_arcade.cpp: the Esc panel shows only this button -- the compass, see the Esc ladder)
 
 void ForestApp::onDroppedFile(const std::filesystem::path &path) {
     // as UTF-8 -- what the editor's readers widen() back
@@ -591,13 +592,32 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             escRung_ = 0;
             return true;
         }
-        if (escRung_ < 1 || looking_) {
-            if (pauseOpen_) setRoomOpen(false);
-            setCapture(false);
+        // -- THE COMPASS FIRST (user 2026-11-15: "when the users presses esc once, just show the compass, then the user can
+        //    click on it to show the other locations on earth.bat. so one esc shows the compass. the next esc frees the
+        //    cursor, and the third one shuts down the game"):
+        //
+        //     press 1   the compass alone, in front of you (the panel with only button 3 -- gButtonOnly); the crosshair
+        //               picks it as it picked the menu's, and its click is pressButton(3): the places list on earth.bat
+        //               (--places), a hop elsewhere in the wood without
+        //     press 2   it goes, and the cursor is freed
+        //     press 3   quit (on its release -- escQuitArmed_)
+        //
+        //    COUNTED, three from anywhere. An Esc out of the places list closes it and lands back on press 1's rung (the
+        //    compass again -- biomeMenu_ above). Right Shift + Esc is still back into the game.
+        if (escRung_ < 1) {
+            gButtonOnly = 3;
+            setRoomOpen(true);
+            gButtonOnly = 3;   // (setRoomOpen(false) paths clear it -- held for this open)
             escRung_ = 1;
             return true;
         }
-        if (escRung_ >= 1) {
+        if (escRung_ < 2 || looking_) {
+            if (pauseOpen_) setRoomOpen(false);
+            setCapture(false);
+            escRung_ = 2;
+            return true;
+        }
+        if (escRung_ >= 2) {
             escQuitArmed_ = true;
             return true;
         }
@@ -784,7 +804,20 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // [\] STEPS THE WATERS (user 2026-11-14: "implement nvidia wave works 2 and replace our current water. let me toggle
     // the waters"): NVIDIA WaveWorks 2 -> our FFT lake -> the v1.6 sheet -> WaveWorks (one that will not start is skipped).
     // A developer's key, off the controls list ([[new-keybinds-stay-off-the-list]])
+    // ...OFF THE KEY (user 2026-11-17: "clear the \ key and let me toggle the clouds with it"): behind `false &&`
+    // as the others are; the water stays on its default
+    // [\] FLIPS THE CLOUDS (user 2026-11-17: "... label the first clouds v1, and these new clouds v2"): v1 the old deck
+    // (Clouds.slang) <-> v2 the Cumulus port -- clouds.h setCumulus. A developer's key, off the controls list
     if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        const bool want = !clouds_.cumulus;
+        if (clouds_.setCumulus(want)) parrotNote_ = want ? "clouds: v2" : "clouds: v1";
+        else parrotNote_ = "clouds: " + clouds_.status();
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: %s (%s)\n", parrotNote_.c_str(), clouds_.status().c_str());
+        std::fflush(stdout);
+        return true;
+    }
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         int want = waterMode_ == 2 ? 1 : waterMode_ == 1 ? 0 : 2;
         if (!setWaterMode(want)) setWaterMode(want = 1);
         parrotNote_ = waterMode_ == 2 ? "water: nvidia waveworks 2" : waterMode_ == 1 ? "water: smooth fft" : "water: v1.6";

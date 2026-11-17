@@ -85,7 +85,34 @@
         std::string prop;
         float propAcross = 0.0f, propAlong = 0.0f, propUp = 0.0f;
         bool plane() const { return kind == "plane"; }
+        bool boat() const { return kind == "boat"; }   // (user 2026-11-15: "/boat ... similar to how /car and /plane works")
+        // A BOAT'S KEEL (draft_m: how deep it floats -- it runs aground in water shallower than most of it) and ITS SAILS
+        // (user 2026-11-15: "have the sail sway in the wind like the trees"): each its own model, its middle, the point it
+        // swings about and the axis it swings round -- voxels from the body's middle (across + right, along + aft, up),
+        // tools/voxelize_vehicle.py's `sail` lines
+        float draft = 0.3f;
+        struct Sail { std::string file; float mid[3] = {0, 0, 0}, piv[3] = {0, 0, 0}, axis[3] = {0, 0, 1}; };
+        Sail sails[2];
+        int nSails = 0;
     } carSpec_;
+    int carSailModel_[2] = {-1, -1}, carSailDims_[2][3] = {};
+    float sailAngle_[2] = {0.0f, 0.0f}, sailVel_[2] = {0.0f, 0.0f};
+    // THE BOAT (user 2026-11-15: "a boat with a wake" -> "let me type /boat to spawn the player in a boat"): on the water
+    // only -- it floats at the line, the river's current carries it, a beach or a bank stops it -- and its trail, laid
+    // every couple of metres, is the wake the water draws behind it (tracer_.wake, TraceGround's wakeEta). WORLD metres
+    // THE SPEED'S DIGITS ROLL (user 2026-11-15: "give the mph speed a animation when it changes numbers ... the number would
+    // slide upwards and the new number would slide in place from the bottom"): each place (ones, tens, hundreds, thousands)
+    // rolls on its own, an odometer's -- the old digit up and out a pixel row at a time, the new one up from below (down
+    // and in from above when it is slowing) -- setStackBadge
+    struct MphRoll { char from = ' ', to = ' '; float t = 1.0f; int dir = 1; };
+    MphRoll mphRoll_[4];
+    int mphRollLast_ = 0;
+    double mphRollMs_ = 0.0;
+    struct WakePt { double x, z; float speed; double ms; };
+    std::vector<WakePt> boatTrail_;
+    float boatBobT_ = 0.0f;
+    void tickBoat(float dt);
+    void publishWake();
     static bool readVehicle(const std::string &path, CarSpec *sp);   // <name>.vehicle over *sp (app_car.cpp)
     int carRearWheelModel_ = -1;
     int carRearWheelSx_ = 0, carRearWheelSy_ = 0, carRearWheelSz_ = 0;
@@ -161,7 +188,7 @@
     double planeSpawnAtMs_ = -1.0;   // --spawn-plane: when the next /plane is due (-1: none) -- tickCar
     bool planeSpawnArmed_ = true;     // ...a spawn (the boot, a respawn) owes one   // the wreck: the body in tree-sized pieces, you dead (app_car.cpp)       // carSpec_'s body + wheels, once a vehicle (vehicleModels_ keeps them)
     struct VehicleModels { int body = -1, bsx = 0, bsy = 0, bsz = 0, wheel = -1, wsx = 0, wsy = 0, wsz = 0, rear = -1, rsx = 0, rsy = 0, rsz = 0,
-                           prop = -1, psx = 0, psy = 0, psz = 0; };
+                           prop = -1, psx = 0, psy = 0, psz = 0; int sail[2] = {-1, -1}, sd[2][3] = {}; };
     int carPropModel_ = -1, carPropSx_ = 0, carPropSy_ = 0, carPropSz_ = 0;
     std::map<std::string, VehicleModels> vehicleModels_;
     std::string spawnVehicle(const std::string &name);   // /car /plane: in front of you, and you in it
@@ -186,6 +213,14 @@
     // ...OR, IN THE OPEN WORLD, INTO A TREE'S WOOD OR A BOULDER (user 2026-11-12: "give the car hitboxes with trees and
     // rocks") -- the walk's own colliders, gathered round the car (carSolids_)
     bool carHitsWild(const Vec3 &at, float yaw);
+    // RAMMING (user 2026-11-16): at speed, a chunk out of what the bumper meets -- see kCarSmashMs (app_car.cpp)
+    bool carSmash(float yaw, float dt, bool grind);   // grind: pushed slowly, it goes on biting (a tree, a boulder)
+    float carSmashT_ = 0.0f;
+    Vec3 carHitAt_{0.0f, 0.0f, 0.0f};   // where carHitsWild last met something (its column's foot) -- carSmash bites there
+    float carHitTop_ = 0.0f;
+    bool carHitHave_ = false;
+    float carStuckS_ = 0.0f, carSlipS_ = 0.0f;   // pushed against something this long; let through the wild this long
+    void carBlockTrace(const char *why, const Vec3 &at);   // V2_CAR_TRACE: what stopped it
     std::vector<Solid> carSolids_;
     // RUN OVER (user 2026-11-12: "if I run into life with a car or plane, they instantly break apart into chunks like
     // when they die"): every animal the moving vehicle's box meets, shattered as a kill -- how many

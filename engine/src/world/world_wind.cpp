@@ -202,10 +202,19 @@ constexpr float kBoomCell = 0.5f;                         // the explosions' cel
 // a burst's box, READ AT 0.75 m (the sim's 0.5 m cells: 120,000 of them a 13 m fireball, a mesh that filled the triangle
 // pool -- a stale black shape where the fire was): 40 x 45 x 40 of them, 30 x 34 x 30 m, from 3 m under it
 constexpr float kReadCell = 0.75f;
-constexpr int kBX = 40, kBY = 45, kBZ = 40;
+// ...AND 64 HIGH SINCE 2026-11-16 (user: "the explosion from the rockets and planes exploding gets cut off at the top"):
+// the fireball rises on its buoyancy and its top went out through the box's lid at 31 m -- a flat-topped fire. 64 x 0.75 m
+// reaches 45 m over the blast; the grid's own room (the holding sphere below) was raised with it. V2_FIRE_TALL=0: as before
+const bool kFireTall = !(std::getenv("V2_FIRE_TALL") && std::atoi(std::getenv("V2_FIRE_TALL")) == 0);
+constexpr int kBX = 40, kBZ = 40;
+const int kBY = kFireTall ? 64 : 45;
 constexpr float kBurnCell = 0.15f;                    // the afterburner's cells
 constexpr int kPX = 16, kPY = 16, kPZ = 48;           // its box: 2.4 x 2.4 x 7.2 m behind the nozzle
-struct Burst { float x, y, z; double t0; };
+// lift: how far the burst's read box and its room have been raised to follow the fire up (2026-11-16, "the explosion ...
+// gets cut off at the top": the fireball rises on its heat, ~40 m in 2 s, and a box fixed over the blast -- 31 m, then
+// 45 m -- was always left through its lid). Raised so its top stays kFireHeadM over the highest cell read; never lowered
+struct Burst { float x, y, z; double t0; float lift = 0.f; };
+constexpr float kFireHeadM = 9.f, kFireLiftMax = 40.f;   // (at most 40 m up: the box then reaches 85 m over the blast)
 struct Grid {
     NvFlowGrid *grid = nullptr;
     NvFlowGridParamsNamed *named = nullptr;
@@ -223,6 +232,24 @@ bool gMade = false;
 uint64_t gStep = 0;
 }   // namespace fire
 
+// (the burst's fuel: 6 burned on for seconds once nothing cut the fire off -- V2_FIRE_FUEL=<x> to try another)
+float fireFuel() {
+    static const float f = std::getenv("V2_FIRE_FUEL") ? float(std::atof(std::getenv("V2_FIRE_FUEL"))) : (fire::kFireTall ? 2.5f : 6.f);
+    return f;
+}
+
+float fireCool() {
+    static const float c = std::getenv("V2_FIRE_COOL") ? float(std::atof(std::getenv("V2_FIRE_COOL")))
+                          : (fire::kFireTall ? 1.6f : 0.7f);
+    return c;
+}
+
+float fireBuoy() {
+    static const float b = std::getenv("V2_FIRE_BUOY") ? float(std::atof(std::getenv("V2_FIRE_BUOY")))
+                          : (fire::kFireTall ? 0.45f : 1.5f);
+    return b;
+}
+
 void makeFireGrid(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *ctx, fire::Grid &g, const char *name,
                   float cell, int spheres, bool rises) {
     NvFlowGridDesc gd = NvFlowGridDesc_default;
@@ -237,8 +264,13 @@ void makeFireGrid(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContex
     g.sim.physicsCollisionEnabled = NV_FLOW_FALSE;
     g.sim.advection.combustionEnabled = NV_FLOW_TRUE;
     g.sim.advection.gravity = NvFlowFloat3{0.f, rises ? -100.f : 0.f, 0.f};   // (buoyancy pushes against it: up +y)
-    g.sim.advection.buoyancyPerTemp = rises ? 1.5f : 0.f;
-    g.sim.advection.coolingRate = rises ? 0.7f : 2.5f;   // (the plume: gone a few metres out -- a cone, not a trail)
+    // (THE RISE SLOWED, 2026-11-16 -- the same "cut off at the top": at 1.5 the fireball's heat shot it past 45 m in 1.3 s, a
+    //  column of fire leaving its box and the grid's room whatever their size. Measured top over the blast (V2_FIRE_LOG):
+    //  kFireBuoy below. V2_FIRE_BUOY=<x> to try another)
+    g.sim.advection.buoyancyPerTemp = rises ? fireBuoy() : 0.f;
+    // (...and it COOLS faster when the box follows it up: with no lid to cut it off, at 0.7 the fireball went on burning and
+    //  climbing -- 68,000 cells and 90 m up at 2.7 s. V2_FIRE_COOL=<x> to try another)
+    g.sim.advection.coolingRate = rises ? fireCool() : 2.5f;   // (the plume: gone a few metres out -- a cone, not a trail)
     if (rises) {   // (the smoke hangs and thins slowly -- Flow's default fades it in ~2 s)
         g.sim.advection.smoke.damping = 0.0f;
         g.sim.advection.smoke.fade = 0.03f;
@@ -303,7 +335,7 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
         std::lock_guard<std::mutex> lk(s.fireMu);
         for (const Vec3 &p : s.fireAdd) {
             if (int(gBursts.size()) >= kMaxBursts) gBursts.erase(gBursts.begin());   // (the oldest makes room)
-            gBursts.push_back({p.x, p.y, p.z, t});
+            gBursts.push_back({p.x, p.y, p.z, t, 0.f});
         }
         s.fireAdd.clear();
     }
@@ -358,13 +390,17 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
         const Burst &b = gBursts[size_t(k)];
         e.position = NvFlowFloat3{b.x, b.y + 1.f, b.z};
         e.radius = 3.f + 6.f * std::min(1.f, age / kBurstS);   // (the fireball swelling, to 9 m -- 13 was a 30 m wall)
-        e.temperature = 3.5f, e.fuel = 6.f, e.smoke = 0.f;   // (no smoke of its own: a smoky shell hid the fire inside it)
+        e.temperature = 3.5f, e.fuel = fireFuel(), e.smoke = 0.f;   // (no smoke of its own: a smoky shell hid the fire inside it)
         e.coupleRateTemperature = e.coupleRateFuel = 12.f, e.coupleRateSmoke = 4.f;
         e.divergence = 12.f, e.coupleRateDivergence = 3.f;   // (it blows outward)
         e.allocationScale = 2.5f;                            // (room round it for the ball to swell into)
-        h.position = NvFlowFloat3{b.x, b.y + 12.f, b.z};
-        h.radius = 22.f;
-        h.allocationScale = 1.5f;
+        // (its room: to 34 m over the blast before 2026-11-16, and the fire rising past it was simply not simulated --
+        //  the other half of the flat top. Now to 52 m, the read box's 45 and a margin -- and at scale 1, not 1.5: Flow's
+        //  room for a sphere is a box of radius x scale, and 32 x 1.5 for three bursts was past the grid's 1024 blocks.
+        //  26 m round a point 26 m up: from the blast to 52 m, 52 m across -- fewer blocks than the old 66 m cube)
+        h.position = NvFlowFloat3{b.x, b.y + (kFireTall ? 26.f + b.lift : 12.f), b.z};   // (the room follows the box up -- Burst::lift)
+        h.radius = kFireTall ? 26.f : 22.f;
+        h.allocationScale = kFireTall ? 1.0f : 1.5f;
         h.coupleRateSmoke = 0.001f;   // (a touch, so the grid counts it as live and keeps the room the smoke rises in)
     }
     // THE AFTERBURNER'S: [0] the nozzle, [1] the plume's room
@@ -393,16 +429,23 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
     cells->step = gStep;
     float maxT = 0.f, maxS = 0.f;
     if (boomOk) {
-        for (const Burst &b : gBursts) {
+        for (Burst &b : gBursts) {
+            const float age = float(t - b.t0);
+            const float u = std::clamp((age - 1.0f) / 2.5f, 0.0f, 1.0f);
+            const float burnOut = kFireTall ? 1.0f + 4.0f * u * u * (3.0f - 2.0f * u) : 1.0f;
             WindField::FireBox box;
             box.cell = kReadCell, box.nx = kBX, box.ny = kBY, box.nz = kBZ;
-            box.ox = b.x - 0.5f * kBX * kReadCell, box.oy = b.y - 3.f, box.oz = b.z - 0.5f * kBZ * kReadCell;
+            box.ox = b.x - 0.5f * kBX * kReadCell, box.oy = b.y - 3.f + b.lift, box.oz = b.z - 0.5f * kBZ * kReadCell;
             box.v.assign(size_t(kBX) * kBY * kBZ, 0);
             for (int y = 0; y < kBY; ++y)
                 for (int z = 0; z < kBZ; ++z)
                     for (int x = 0; x < kBX; ++x) {
                         const float wx = box.ox + (x + .5f) * kReadCell, wy = box.oy + (y + .5f) * kReadCell, wz = box.oz + (z + .5f) * kReadCell;
-                        const float T = bt.at(wx, wy, wz);
+                        // (BURNING OUT: from 1 s the fire needs more heat to be drawn, five times as much by 3.5 s -- the
+                        //  cooler edges and the top go first, the core last. With the box following it up nothing cuts the
+                        //  fireball off any more, and the sim's own fire keeps burning and climbing for seconds -- the lid
+                        //  used to end it, flat. kFireTall only)
+                        const float T = bt.at(wx, wy, wz) / burnOut;
                         maxT = std::max(maxT, T);
                         uint8_t v = 0;
                         // MOTTLED (2026-11-14: one flat orange mass -- the burst holds its gas at 1.0, so nothing passed a 1.1
@@ -427,6 +470,20 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
                         }
                         if (v) box.v[size_t(x) + size_t(z) * kBX + size_t(y) * kBX * kBZ] = v, ++box.count;
                     }
+            {   // THE BOX FOLLOWS THE FIRE UP (see Burst::lift): its top kept kFireHeadM over the highest cell
+                int hi = -1;
+                for (size_t q = box.v.size(); q-- > 0;)
+                    if (box.v[q]) { hi = int(q / size_t(kBX * kBZ)); break; }
+                const float topM = hi < 0 ? 0.f : -3.f + b.lift + float(hi + 1) * kReadCell;   // (over the blast)
+                if (kFireTall) b.lift = std::min(kFireLiftMax, std::max(b.lift, topM + kFireHeadM - (float(kBY) * kReadCell - 3.f)));
+                if (log) {   // (what reaches the box's top layer: anything there is cut off)
+                    int top = 0;
+                    for (int z = 0; z < kBZ; ++z)
+                        for (int x = 0; x < kBX; ++x) top += box.v[size_t(x) + size_t(z) * kBX + size_t(kBY - 1) * kBX * kBZ] != 0;
+                    std::printf("fire: burst %.1f s old -- %d cells, %d in the box's top layer, the highest %.1f m over the blast, the box lifted %.1f m%c",
+                                t - b.t0, box.count, top, double(topM), double(b.lift), 10);
+                }
+            }
             cells->bursts.push_back(std::move(box));
         }
     }

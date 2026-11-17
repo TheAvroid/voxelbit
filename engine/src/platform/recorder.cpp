@@ -7,6 +7,15 @@
 // ---------------------------------------------------------------------------
 #include "platform/recorder.h"
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
+
+#include "platform/screengrab.h"
+
+#include <windows.h>
+#include <timeapi.h>
+
+#pragma comment(lib, "winmm.lib")
 
 namespace vb {
 
@@ -121,6 +130,23 @@ bool Recorder::start(const std::string &path, int srcW, int srcH, int maxWidth, 
     // THE TAP OPENS HERE AND NOT BEFORE. It is in the mastering voice's
     // chain for the whole session but writes nothing until armed, so the
     // ring holds this take's sound and not the minute before it.
+    // SCREEN OR ENGINE, for the whole take (see screenHwnd; V2_REC_SCREEN=0 turns the screen off)
+    {
+        const char *e = std::getenv("V2_REC_SCREEN");
+        screen_ = (screenHwnd && !neverDrop && !(e && e[0] == '0')) ? screenHwnd : nullptr;
+    }
+    // SQUARE CORNERS ON THE GAME'S WINDOW (user 2026-11-17: "you seemed to have curved the edges of the video on playback.
+    // remove that"): Windows 11 rounds a window's corners, and the screen take is the window as the monitor shows it, so
+    // the corners of every take showed the desktop behind them. Asked once a screen take starts, and left (harmless)
+    if (screen_) {
+        using Fn = HRESULT(WINAPI *)(HWND, DWORD, LPCVOID, DWORD);
+        static const Fn set = reinterpret_cast<Fn>(GetProcAddress(LoadLibraryW(L"dwmapi.dll"), "DwmSetWindowAttribute"));
+        const int square = 1;   // DWMWCP_DONOTROUND
+        if (set) set(static_cast<HWND>(screen_), 33 /*DWMWA_WINDOW_CORNER_PREFERENCE*/, &square, sizeof(square));
+    }
+    screenLive_.store(false, std::memory_order_relaxed);
+    fromScreen_ = 0, fromEngine_ = 0, repeats_ = 0;
+    t0Clock_ = std::chrono::steady_clock::now();
     if (audio_ && cfg.audioChannels > 0) {
         audio_->reset(audio_->channels(), audio_->rate());
         if (armTap_) armTap_(true);
@@ -159,6 +185,14 @@ void Recorder::tick(Falcor::RenderContext *ctx, const Falcor::ref<Texture> &src,
         slot -= cut;
         hold = maxHold;
         slid_ += cut;
+    }
+
+    // THE SCREEN IS FEEDING THE TAKE: the engine's picture would only be thrown away -- not converted, not copied (the
+    // slot clock still moves, so the first engine frame after the screen stops is due at once)
+    if (screen_ && screenLive_.load(std::memory_order_relaxed)) {
+        nextSlot_ = slot + 1;
+        firstFrame_ = false;
+        return;
     }
 
     Slot *s = acquire();
@@ -219,9 +253,15 @@ bool Recorder::poll(Take &out) {
     std::printf("v2: recorded %s -- %dx%d @ %.3g fps, %lld frames (%.2f s)",
                 path_.c_str(), outW_, outH_, captureFps(),
                 (long long)out.frames, out.seconds());
-    if (held_) std::printf(", %lld held", (long long)held_);
-    if (dropped_) std::printf(", %lld dropped", (long long)dropped_);
-    if (slid_) std::printf(", %lld slot(s) cut past the %.1fs hold limit",
+    if (screen_) {
+        // (screen mode: the slots are the encoder's own clock -- what each one showed)
+        std::printf(", %lld from the screen, %lld the engine's frame, %lld repeated (behind)", (long long)fromScreen_.load(),
+                    (long long)fromEngine_.load(), (long long)repeats_.load());
+    } else {
+        if (held_) std::printf(", %lld held", (long long)held_);
+        if (dropped_) std::printf(", %lld dropped", (long long)dropped_);
+    }
+    if (slid_ && !screen_) std::printf(", %lld slot(s) cut past the %.1fs hold limit",
                            (long long)slid_, kMaxHoldSeconds);
     std::printf("\n");
     if (!ok) std::fprintf(stderr, "v2: the recording did not produce a usable file\n");
@@ -267,6 +307,88 @@ void Recorder::drainAudio(VideoWriter &writer, int64_t &frames) {
     }
 }
 
+// THE SCREEN TAKE (screenHwnd -- see the header). Slot n is due at t0Clock_ + n / fps, on this thread's own clock, and
+// every slot is written exactly once, so the file's time IS the wall clock and the sound (armed at t0Clock_) stays on
+// it. Until a slot is due the engine's converted frames are taken as they come (the newest wins: the fallback picture).
+// At the slot: the window as the monitor shows it, if the game is in front and settled; else the engine's newest frame,
+// if one came since the screen last fed the take; else the last picture again. BEHIND (more than a slot late -- the
+// encoder or the grab took too long): the last picture again without a grab until caught up, NEVER a slot skipped --
+// the streamer's rule, and for its reason ("now its playing too fast": a take that drops slots to catch up is short).
+void Recorder::screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg, int64_t &written, int64_t &audioFrames) {
+    using Clock = std::chrono::steady_clock;
+    const auto secs = [this] { return std::chrono::duration<double>(Clock::now() - t0Clock_).count(); };
+    const size_t bytes = nv12Bytes(cfg.width, cfg.height);
+    std::vector<uint8_t> engine(bytes, 128), shot(bytes, 0);
+    std::fill(engine.begin(), engine.begin() + ptrdiff_t(size_t(cfg.width) * size_t(cfg.height)), uint8_t(16));   // (black)
+    bool engineNew = false;     // an engine frame came since the last picture written
+    const HWND hw = static_cast<HWND>(screen_);
+    ScreenGrab grab;
+    double focusSince = -1.0;
+    const double fps = captureFps();
+    timeBeginPeriod(1);   // (Windows' 15.6 ms tick is coarser than a slot: the frames came unevenly -- the streamer's)
+    std::vector<Job> jobs;
+    int64_t n = 0;
+    bool firstSaid = false;
+    for (;;) {
+        const double due = double(n) / fps;
+        bool stop = false;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                cv_.wait_until(lk, t0Clock_ + std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(due)),
+                               [this] { return !queue_.empty() || stopRequested_; });
+                jobs.assign(queue_.begin(), queue_.end());
+                queue_.clear();
+                stop = stopRequested_;
+            }
+            for (const Job &j : jobs) {
+                std::memcpy(engine.data(), ring_[j.ring].mapped, bytes);
+                ring_[j.ring].withEncoder.store(false, std::memory_order_release);
+                engineNew = true;
+            }
+            jobs.clear();
+            if (stop || abandon_ || secs() >= due) break;
+        }
+        if (stop || abandon_) break;
+
+        const double t = secs();
+        const bool front = GetForegroundWindow() == hw && !IsIconic(hw);
+        if (!front) focusSince = -1.0;
+        else if (focusSince < 0.0) focusSince = t;
+        const bool late = t - due > 1.0 / fps && writer.hasLastFrame();
+        bool shotOk = false;
+        if (!late && front && t - focusSince >= kFocusSettleS)
+            shotOk = grab.grab(hw, cfg.width, cfg.height, shot.data(), t) && GetForegroundWindow() == hw;
+        screenLive_.store(shotOk, std::memory_order_relaxed);
+        if (shotOk && !firstSaid) {
+            firstSaid = true;
+            std::printf("v2: recording the window as the screen shows it -- frame generation's frames and the HUD included\n");
+            std::fflush(stdout);
+        }
+        if (late) {
+            writer.repeatLast(n, 1);
+            ++repeats_;
+        } else if (shotOk) {
+            writer.writeFrame(shot.data(), bytes, n);
+            ++fromScreen_;
+            engineNew = false;
+        } else if (engineNew || !writer.hasLastFrame()) {
+            writer.writeFrame(engine.data(), bytes, n);
+            ++fromEngine_;
+            engineNew = false;
+        } else {
+            writer.repeatLast(n, 1);   // (the engine's last frame, held: no new one yet)
+            ++fromEngine_;
+        }
+        ++n;
+        written = n;
+        written_.store(written, std::memory_order_relaxed);
+        drainAudio(writer, audioFrames);
+    }
+    timeEndPeriod(1);
+    screenLive_.store(false, std::memory_order_relaxed);
+}
+
 void Recorder::encodeLoop(VideoWriter::Config cfg) {
     VideoWriter writer;
     if (!writer.open(cfg)) {
@@ -290,7 +412,9 @@ void Recorder::encodeLoop(VideoWriter::Config cfg) {
         pcm_.assign(cap, 0);
     }
 
-    for (;;) {
+    if (screen_) {
+        screenEncode(writer, cfg, written, audioFrames);
+    } else for (;;) {
         Job job;
         if (!nextJob(job)) break;
         if (abandon_) {

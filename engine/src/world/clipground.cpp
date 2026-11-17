@@ -269,6 +269,19 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
             std::printf("  roads    %s: %zu segments, a %d x %d grid of %.0f m\n", rp.c_str(), roads.size(), roadGW, roadGH,
                         double(roadCellM));
     }
+    {   // THE RIVERS' FLOW, optional: <name>.vbrivers (tools/osm_rivers.py, user 2026-11-15: "bring rivers") -- which way
+        // and how fast the water runs (TraceGround's riverFlow, the floating bodies' current)
+        const std::string vp = tp.substr(0, tp.size() - 7) + ".vbrivers";
+        std::error_code vec;
+        // ...OFF (user 2026-11-17: "remove rivers from the game. just restore those water bodies with just regular unflowing
+        // water like it was before"): the channels osm_rivers.py stamped stay WATER (that is the cover map, class 5) but
+        // nothing flows -- no current, no flow-mapped chop or foam streaks, a lake's still surface and waves.
+        // V2_RIVERS=1 loads the flow again
+        const char *rv = std::getenv("V2_RIVERS");
+        if (rv && rv[0] == '1' && !std::getenv("V2_NO_RIVERS") && std::filesystem::exists(vp, vec) && loadRivers(vp))
+            std::printf("  rivers   %s: %zu segments, a %d x %d grid of %.0f m\n", vp.c_str(), rivers.size(), riverGW, riverGH,
+                        double(riverCellM));
+    }
     {   // THE TUNNELS, optional: <name>.vbtunnels (tools/osm_tunnels.py) -- world/app_tunnel.cpp digs them
         const std::string tp2 = tp.substr(0, tp.size() - 7) + ".vbtunnels";
         std::error_code tec;
@@ -694,6 +707,87 @@ bool ClipGround::loadRoads(const std::string &path) {
     }
     if (roadIdx.empty()) roadIdx.push_back(0u);
     ++roadVer;
+    return true;
+}
+
+bool ClipGround::loadRivers(const std::string &path) {
+    rivers.clear(), riverCell.clear(), riverIdx.clear(), riverGW = riverGH = 0;
+    FILE *f = std::fopen(path.c_str(), "rb");
+    if (!f) return false;
+    char magic[8] = {};
+    int32_t n = 0;
+    bool good = std::fread(magic, 8, 1, f) == 1 && std::memcmp(magic, "VBRIVER1", 8) == 0 && std::fread(&n, 4, 1, f) == 1 &&
+                n > 0 && n < (1 << 23);
+    if (good) {
+        rivers.resize(size_t(n));
+        good = std::fread(rivers.data(), sizeof(RiverSeg), rivers.size(), f) == rivers.size();
+    }
+    std::fclose(f);
+    if (!good) {
+        rivers.clear();
+        std::printf("  rivers   %s: not a VBRIVER1 -- no flow\n", path.c_str());
+        return false;
+    }
+    static_assert(sizeof(RiverSeg) == 32, "VBRIVER1 segment is 8 floats");
+    // THE GRID, as the roads': every segment listed in each cell its band (half width + 2 m) touches
+    float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
+    for (const RiverSeg &s : rivers) {
+        const float p = s.half + 2.0f;
+        x0 = std::min(x0, std::min(s.x0, s.x1) - p), x1 = std::max(x1, std::max(s.x0, s.x1) + p);
+        z0 = std::min(z0, std::min(s.z0, s.z1) - p), z1 = std::max(z1, std::max(s.z0, s.z1) + p);
+    }
+    riverX0 = x0, riverZ0 = z0;
+    riverGW = std::max(1, int(std::ceil((x1 - x0) / riverCellM))), riverGH = std::max(1, int(std::ceil((z1 - z0) / riverCellM)));
+    std::vector<std::vector<uint32_t>> cells(size_t(riverGW) * size_t(riverGH));
+    for (size_t k = 0; k < rivers.size(); ++k) {
+        const RiverSeg &s = rivers[k];
+        const float p = s.half + 2.0f;
+        const int i0 = std::max(0, int(std::floor((std::min(s.x0, s.x1) - p - x0) / riverCellM)));
+        const int i1 = std::min(riverGW - 1, int(std::floor((std::max(s.x0, s.x1) + p - x0) / riverCellM)));
+        const int j0 = std::max(0, int(std::floor((std::min(s.z0, s.z1) - p - z0) / riverCellM)));
+        const int j1 = std::min(riverGH - 1, int(std::floor((std::max(s.z0, s.z1) + p - z0) / riverCellM)));
+        const float dx = s.x1 - s.x0, dz = s.z1 - s.z0, l2 = std::max(dx * dx + dz * dz, 1e-6f);
+        for (int j = j0; j <= j1; ++j)
+            for (int i = i0; i <= i1; ++i) {
+                const float cx = x0 + (i + 0.5f) * riverCellM, cz = z0 + (j + 0.5f) * riverCellM;
+                const float t = std::clamp(((cx - s.x0) * dx + (cz - s.z0) * dz) / l2, 0.0f, 1.0f);
+                const float ex = cx - (s.x0 + dx * t), ez = cz - (s.z0 + dz * t);
+                if (std::sqrt(ex * ex + ez * ez) <= p + riverCellM * 0.7072f) cells[size_t(j) * size_t(riverGW) + size_t(i)].push_back(uint32_t(k));
+            }
+    }
+    riverCell.assign(size_t(riverGW) * size_t(riverGH) * 2, 0u);
+    for (size_t c = 0; c < cells.size(); ++c) {
+        riverCell[c * 2] = uint32_t(riverIdx.size()), riverCell[c * 2 + 1] = uint32_t(cells[c].size());
+        riverIdx.insert(riverIdx.end(), cells[c].begin(), cells[c].end());
+    }
+    if (riverIdx.empty()) riverIdx.push_back(0u);
+    ++riverVer;
+    return true;
+}
+
+// THE CURRENT at a WORLD point: the nearest segment whose band (half width + 1 m) holds it, its speed along it, easing to
+// a third at the banks (the water drags on them). false: no river here (a still lake segment counts as none)
+bool ClipGround::riverFlowAt(double wx, double wz, float *vx, float *vz) const {
+    *vx = *vz = 0.0f;
+    if (rivers.empty()) return false;
+    const int i = int(std::floor((wx - riverX0) / riverCellM)), j = int(std::floor((wz - riverZ0) / riverCellM));
+    if (i < 0 || j < 0 || i >= riverGW || j >= riverGH) return false;
+    const size_t c = (size_t(j) * size_t(riverGW) + size_t(i)) * 2;
+    double best = 1e30;
+    const RiverSeg *bs = nullptr;
+    for (uint32_t k = 0; k < riverCell[c + 1] && k < 64; ++k) {
+        const RiverSeg &s = rivers[riverIdx[riverCell[c] + k]];
+        const double dx = s.x1 - s.x0, dz = s.z1 - s.z0, l2 = std::max(dx * dx + dz * dz, 1e-6);
+        const double t = std::clamp(((wx - s.x0) * dx + (wz - s.z0) * dz) / l2, 0.0, 1.0);
+        const double ex = wx - (s.x0 + dx * t), ez = wz - (s.z0 + dz * t);
+        const double d = std::sqrt(ex * ex + ez * ez);
+        if (d <= s.half + 1.0 && d < best) best = d, bs = &s;
+    }
+    if (!bs || bs->speed <= 0.0f) return false;
+    const float dx = bs->x1 - bs->x0, dz = bs->z1 - bs->z0, l = std::max(std::sqrt(dx * dx + dz * dz), 1e-4f);
+    const float edge = 1.0f - std::min(1.0f, float(best) / std::max(bs->half, 0.5f));
+    const float sp = bs->speed * (0.33f + 0.67f * std::sqrt(std::max(edge, 0.0f)));
+    *vx = dx / l * sp, *vz = dz / l * sp;
     return true;
 }
 

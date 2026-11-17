@@ -82,6 +82,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <cstdint>
@@ -209,6 +210,24 @@ class Recorder {
     // runs on a fixed step and each rendered frame IS a slot) waits for the encoder instead of dropping. 2026-11-07: the
     // 4070 rendered the loop at ~100 a second and the encoder dropped 13 of 3000 slots -- 13 hitches in a loop.
     bool neverDrop = false;
+
+    // -- THE WINDOW AS THE MONITOR SHOWS IT (user 2026-11-16: "the playback is still very laggy. could this be because of
+    //    frame gen?? can you make sure frame gen is included in the playback" -> "build window recording") -------------
+    //
+    // The engine's frame is what the TRACER made -- ~19 a second on the 4070 at 4K under 6x frame generation, so a 60 fps
+    // take held each one for 3 or 4 slots: the judder. DLSS-G's frames are made inside the present and never exist as a
+    // texture this side of it. So, set before start() (the game's HWND): the take's pictures come from the SCREEN --
+    // platform/screengrab.h, the live stream's desktop duplication, the window's client area cut out, scaled, NV12 on
+    // the GPU's video processor, BT.709 limited like CaptureNv12 -- on the encoder thread's own clock at the take's fps,
+    // every frame generation frame the monitor showed included. THE INTERFACE IS IN IT (the screen is the screen: the
+    // HUD, the crosshair, the REC badge); the mouse pointer is not (duplication hands it over separately).
+    //
+    // In front only: alt-tabbed, minimised, or the first kFocusSettleS after coming back, the slot takes the engine's
+    // newest frame (still converted every due paint, as before, only while the screen is not being used) -- the take
+    // never shows another window. Null (a --background run, a lock-step take, V2_REC_SCREEN=0): the engine's frame
+    // alone, exactly as before.
+    void *screenHwnd = nullptr;
+    static constexpr double kFocusSettleS = 0.4;   // (past the alt-tab's own animation -- the streamer's)
 
     enum class State { Idle, Recording, Finalizing };
 
@@ -395,6 +414,8 @@ class Recorder {
     void drainAudio(VideoWriter &writer, int64_t &frames);
 
     void encodeLoop(VideoWriter::Config cfg);
+    // (screen mode's half of encodeLoop: the slot clock, the grab, the engine's frames as the fallback)
+    void screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg, int64_t &written, int64_t &audioFrames);
 
     bool nextJob(Job &out) {
         std::unique_lock<std::mutex> lk(m_);
@@ -441,6 +462,14 @@ class Recorder {
     std::atomic<bool> done_{false};
     std::atomic<int64_t> written_{0};
     bool writerFailed_ = false;
+
+    // screen mode (screenHwnd): fixed at start(); the encoder thread's slot 0 is t0Clock_, the moment the sound's tap
+    // opened, so picture and sound share one clock
+    void *screen_ = nullptr;
+    std::chrono::steady_clock::time_point t0Clock_{};
+    // the screen is feeding the take right now (set by the encoder thread) -- tick() then skips the engine's conversion
+    std::atomic<bool> screenLive_{false};
+    std::atomic<int64_t> fromScreen_{0}, fromEngine_{0}, repeats_{0};
 };
 
 }  // namespace vb

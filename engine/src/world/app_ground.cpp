@@ -172,7 +172,8 @@ void ForestApp::rebuildGroundPatch(bool recentre) {
                     partial ? "part" : "FULL",
                     std::chrono::duration<double, std::milli>(gt1 - gt0).count(),
                     std::chrono::duration<double, std::milli>(gt2 - gt1).count());
-        std::fflush(stdout);
+        // (no flush: with the output going to a log file the flush itself was measured as a 50-70 ms frame -- the
+        //  "ground patch" spikes of a --hitch flight, 2026-11-15, neither timer above holding any of it)
     }
 }
 

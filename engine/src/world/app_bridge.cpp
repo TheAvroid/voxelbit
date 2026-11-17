@@ -294,6 +294,7 @@ void ForestApp::loadBridges() {
 
 // ONE TILE'S MODEL, cut from its bridge's voxels (the load used to make every one of them -- see bridgeWant_)
 bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
+    const auto tBuild0 = std::chrono::steady_clock::now();
     VoxModel m;
     for (int e = 1; e < kBridgePalN; ++e)
         m.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
@@ -310,8 +311,21 @@ bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
                     ++got;
                 }
         }
-    if (!got) return false;
+    // (NOTHING IN IT, or meshed to nothing: -2, never asked again -- at -1 it was cut again every frame it stayed near, and
+    //  since the frame's tiles go in one batch -- tickBridges -- each try would be a wait on the device)
+    if (!got) {
+        t.model = -2;
+        return false;
+    }
+    const auto tCut = std::chrono::steady_clock::now();
     t.model = world_.addFlyerModel(m, "bridge", &t.sx, &t.sy, &t.sz, /*keepVoxels=*/false, /*matchTol=*/0);
+    if (t.model < 0) t.model = -2;
+    {   // (what it cost this thread, when it is a hitch: the cut, then the model -- mesh and structure)
+        const double cutMs = std::chrono::duration<double, std::milli>(tCut - tBuild0).count();
+        const double modelMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCut).count();
+        if (cutMs + modelMs > 5.0)
+            std::printf("bridges: a tile %d x %d x %d, %zu voxels -- cut %.1f ms, model %.1f ms%c", t.w, t.d, t.h, got, cutMs, modelMs, 10);
+    }
     return t.model >= 0;
 }
 
@@ -347,15 +361,33 @@ void ForestApp::tickBridges() {
         for (size_t k = 0; k < keep; ++k) bridgeWant_.emplace_back(std::get<1>(cands[k]), std::get<2>(cands[k]));
     }
     // BUILT: nearest first -- all of them under the loading screen; else ~3 ms of them a frame
+    // IN ONE FLYER BATCH A FRAME (the streaming core, 2026-11-15: "bridges: a tile 179 x 28 x 12, 1060 voxels -- cut 0.0 ms,
+    // model 45.6 ms"): out of a batch addFlyerModel builds each structure with TWO waits on the device and sends the whole
+    // material table -- 45-54 ms a tile whatever its size, so flying past a bridge was five frames of 80-100 ms in a row.
+    // World::beginFlyerBatch records the structures and holds the materials to one drain and one upload when the frame's
+    // tiles are in -- the caves' way (app_cave.cpp, caveLoadStep). Opened only when there is a tile to build.
     {
         const auto t0 = std::chrono::steady_clock::now();
+        bool batch = false;
         for (const auto &w : bridgeWant_) {
             Bridge &br = bridges_[size_t(w.first)];
             Bridge::Tile &t = br.tiles[size_t(w.second)];
-            if (t.model >= 0) continue;
+            if (t.model != -1) continue;   // (built, or nothing to build -- see buildBridgeTile)
+            static const bool kBatch = std::getenv("V2_CORE_OLD") == nullptr;   // (V2_CORE_OLD=1: a wait a tile, as before)
+            if (!batch && kBatch) world_.beginFlyerBatch(), world_.setLazyMaterials(true), batch = true;
             buildBridgeTile(br, t);
-            if (bootShown_ && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > 3.0) break;
+            // (in a batch the frame's cost is its END -- one wait on the device and the material table sent once, whatever the
+            //  count -- so the tiles that are due go in together, ~5 ms each, up to 20 ms: one long frame, not one a tile)
+            if (bootShown_ && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > (batch ? 20.0 : 3.0)) break;
         }
+        // (...and ENDED WITHOUT THE WAIT: World::endFlyerBatchLazy -- the tiles are drawn uncompacted until their
+        //  compactions land in the world's own drain)
+        if (batch) world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);
+        // ...AND THEIR OWN COLOUR TABLES (user 2026-11-16: "the bridges are pink"): the palette is full, so a tile's
+        // colours the wood refused are its own -- and a model made in play has no table to hold them (matBase 0), so they
+        // were read out of the wood's table at those ids: whatever lives there, pink. The load built every tile before
+        // assignModelTables ran; since the tiles stream (11-14) none of them got one. Idempotent; only the new tables go up
+        if (batch) world_.assignModelTables();
     }
     // DRAWN: the built ones of the near list in the slots; the rest of the slots dark, on the hold model
     int slot = 0;

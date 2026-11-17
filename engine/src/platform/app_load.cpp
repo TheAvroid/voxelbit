@@ -1150,6 +1150,20 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::printf("  physx    unavailable: %s\n", physics_.status().c_str());
     // THE WATERLINE, for buoyancy (core/physrules.h): wood floats.
     physics_.waterY = [this](float x, float z) { return world_.terrain.waterSurfaceAt(x, z); };
+    // ...ON THE CLIP GROUND, ITS LAKES AND RIVERS (user 2026-11-15: "floating ... objects float based on material density"):
+    // VoxelTerrain::waterSurfaceAt is a stub there -- no water anywhere, so nothing ever floated on a baked map. The water's
+    // top is the clip ground's own (lakeTopVox), and a river's current carries what floats (ClipGround::riverFlowAt)
+    // (asked when it is: the clip ground may come up after this)
+    physics_.waterY = [this](float x, float z) {
+        if (!clip_.ok) return world_.terrain.waterSurfaceAt(x, z);
+        const int lt = clip_.lakeTopVox(int(std::floor(x / ClipGround::kCell0)), int(std::floor(z / ClipGround::kCell0)));
+        if (lt == ClipGround::kNoLake || !clip_.showWater) return -1.0e30f;
+        return clip_.datumY + float(lt + 1) * ClipGround::kCell0;
+    };
+    physics_.waterFlow = [this](float x, float z, float *vx, float *vz) {
+        if (!clip_.ok) return false;
+        return clip_.riverFlowAt(double(x) + clip_.originX, double(z) + clip_.originZ, vx, vz);
+    };
     std::fflush(stdout);
 
     // CUDA, and whether it really shares memory with the renderer.
@@ -1524,6 +1538,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         eagles_.wood = [this](float x, float z) {
             return uint8_t(world_.terrain.woodBit(x, z) | (clip_.ok ? uint8_t(kWoodBirch) : uint8_t(0)));
         };
+        eagles_.rigDir = v2::asset("game/assets/life/eagle");   // (the baked bald eagle -- tools/bake_eagle.py; ai/eagles.h)
         eagles_.load(world_);
         // ...and the Grand Canyon's ravens beside them (Eagles::ravens) and its flies, each on its own (ai/flies.h), user
         // 2026-10-30 -- only there (and in a map with the canyon inside it: shown only in its square, app_frame)

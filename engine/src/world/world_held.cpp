@@ -575,6 +575,7 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
     };
     auto fT = FClock::now();
     ++flyerLoadN_;
+    const int mintedBefore = palette.minted();   // (the table goes up again only if this model minted a colour -- below)
     VoxAsset a;
     std::vector<uint32_t> count;   // each palette entry's voxels (below) -- counted up front too, when it was made there
     {   // made up front on every core? (beginFlyerDefer)
@@ -751,7 +752,17 @@ int World::addFlyerModel(const VoxModel &mo, const std::string &what, int *sx, i
         }
         std::fflush(stdout);
     }
-    uploadMaterials();
+    // ONLY IF THE MODEL BROUGHT A COLOUR (the streaming core, 2026-11-15 -- addHeldVox's rule, above): the table is
+    // rebuilt and sent WHOLE -- a copy of the wood's for every model with a table, ~13,500 of them, ~110 MB -- and a model
+    // made in play (a bridge's tile, a cave's, a regrown mushroom) nearly always wears colours the palette already has:
+    // nothing in the table moved, and it was 45 ms of the frame anyway. A new model has no table of its own yet
+    // (matBase 0: its private colours are laid when assignModelTables gives it one, which sends them itself), so the
+    // palette's minted count is the whole of what can have changed here. V2_CORE_OLD=1: every time, as before
+    // ...AND ONLY WHERE THE CALLER SAYS SO (matLazy_ -- the bridges' tiles, tickBridges): everywhere else this upload is
+    // also what carries a material's CHANGED LOOK to the device -- the load sets an entry's alpha, its glow, its polish
+    // and then adds the models that wear it -- and skipping it there left the device's table behind the host's
+    static const bool kMatAlways = std::getenv("V2_CORE_OLD") != nullptr;
+    if (kMatAlways || !matLazy_ || !materials_ || palette.minted() != mintedBefore) uploadMaterials();
 
     // -- A LIFE MODEL THAT LOST COLOURS IS A LIFE MODEL THAT LOST VOXELS -
     //

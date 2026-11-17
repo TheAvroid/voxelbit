@@ -310,7 +310,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         };
         uint32_t wf = 0;
         for (int b = 0; b < 12; ++b) {
-            ww.checkbox(kWaterRows[b], waterTerm_[b]);
+            // (NOT ON THE PANEL -- user 2026-11-17: "remove voxel ocean (v3) from the l keybind": its row is gone, its flag
+            //  keeps its default, so the water looks as it did)
+            if (b != 11) ww.checkbox(kWaterRows[b], waterTerm_[b]);
             if (waterTerm_[b]) wf |= (1u << b);
         }
         tracer_.waterFlags = wf;

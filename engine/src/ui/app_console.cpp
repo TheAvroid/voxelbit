@@ -889,6 +889,32 @@ std::string ForestApp::runCommand(std::string line) {
     // /car [name] AND /plane [name] IN THE OPEN WORLD (user 2026-11-12: "let me spawn in a car with /car or a plane with
     // /plane"): a vehicle in front of you and you in it -- /car the red sports car (or /car bus), /plane the Cessna 172
     // (or /plane a320 / airliner / jet). "/car out" gets out; while you are in one, "/car w" etc. hold its keys (a test's)
+    // /boat (user 2026-11-15: "let me type /boat to spawn the player in a boat... similar to how /car and /plane works"):
+    // the runabout on the water in front of you (tools/boat_vox.py -> game/assets/vehicles/boat.vehicle), you at the helm
+    if (verb == "boat" && !world_.levelOn()) {
+        const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
+        if (arg == "out") {
+            carScript_.clear();
+            carExit();
+            return "boat: out";
+        }
+        if (keys) {
+            if (!car_.on || !carSpec_.boat()) return "boat: not in one -- /boat first";
+            carScript_ = arg == "stop" ? std::string("-") : arg;
+            return "boat: keys " + carScript_;
+        }
+        carScript_.clear();
+        // THE SAILBOAT IS THE BOAT (user 2026-11-15: "find a high quality sail boat and voxelize it and replace the current
+        // boat with it"): the Irwin 38 (tools/voxelize_vehicle.py sailboat); the red runabout by name, as it was
+        if (arg == "runabout" || arg == "motorboat" || arg == "speedboat" || arg == "motor") return spawnVehicle("boat");
+        return spawnVehicle("sailboat");
+    }
+    // /jet (user 2026-11-16: "make the jet on /jet and make this stunt plane on /plane"): the F-16, as /plane was -- the
+    // same verb's keys and "out" ("jet w", "jet out")
+    if (verb == "jet" && !world_.levelOn()) {
+        if (arg.empty() || arg == "f16" || arg == "f-16") return runCommand("plane f16");
+        return runCommand("plane " + arg);
+    }
     if ((verb == "car" || verb == "plane") && !world_.levelOn()) {
         const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqebfm-") == std::string::npos);
         if (arg == "out") {
@@ -903,9 +929,12 @@ std::string ForestApp::runCommand(std::string line) {
         }
         std::string name = arg;
         if (verb == "plane") {
-            // THE F-16 IS THE PLANE (user 2026-11-14: "find me a high quality f16 jet and voxelize it and replace the current
-            // plane (keep it in code)"): /plane is the jet; the Cessna and the airliner by name, as they were
-            if (name.empty() || name == "f16" || name == "f-16" || name == "jet" || name == "fighter") name = "f16";
+            // THE RED BIPLANE IS THE PLANE (user 2026-11-16: "remove the current plane and voxelize a high quality bi plane.
+            // make it red"): the Boeing-Stearman Model 75 (tools/voxelize_vehicle.py stearman). It replaces the Extra 330SC
+            // stunt plane, which had been /plane since earlier the same day -- its files are left (game/assets/vehicles/
+            // extra330.*) but no word spawns it now. The F-16 is /jet (and by name), the Cessna and the airliner by name
+            if (name.empty() || name == "biplane" || name == "bi" || name == "stearman") name = "stearman";
+            else if (name == "f16" || name == "f-16" || name == "jet" || name == "fighter") name = "f16";
             else if (name == "cessna" || name == "cessna172" || name == "small") name = "cessna172";
             else if (name == "airliner" || name == "a320" || name == "airbus") name = "a320";
         } else if (name.empty() || name == "red") {

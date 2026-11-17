@@ -97,12 +97,24 @@ def main():
     # the newest year PER STATE (Lake Tahoe, 2026-10-10: California and Nevada are
     # flown in different years -- one newest year for the box left a state blank)
     body = {"collections": ["naip"], "bbox": [w, s, e, n], "limit": 250}
+    # THE RECENT YEARS ONLY (Yosemite 50 km, 2026-11-17: the box holds NAIP from every year since ~2005 and Planetary
+    # Computer's search answered page 2 with HTTP 504 every time, ~15 s in -- the first page came in 1.3 s). Only the
+    # newest year per state is kept below anyway, so the search asks for the last 4 years (NAIP flies each state every 2-3;
+    # Yosemite's: 2024 + 2022, 198 quarter-quads, one page); with nothing there, the whole archive as before.
+    # --naip-all: always the whole archive
+    first = dict(body)
+    if "--naip-all" not in sys.argv:
+        y1 = time.gmtime().tm_year
+        body["datetime"] = "%d-01-01T00:00:00Z/%d-12-31T23:59:59Z" % (y1 - 4, y1)
     feats = []
     while True:
         page = json.load(get(PC_SEARCH, json.dumps(body).encode(), {"Content-Type": "application/json"}))
         feats += page["features"]
         nxt = next((l for l in page.get("links", []) if l.get("rel") == "next"), None)
         if not nxt or not page["features"]:
+            if not feats and "datetime" in body:   # (none in the recent years: the whole archive)
+                body = first
+                continue
             break
         body = nxt.get("body", body)
     # --naip-year Y picks a year (Minnesota's newest is 0.3 m, 1.6 GB a tile --

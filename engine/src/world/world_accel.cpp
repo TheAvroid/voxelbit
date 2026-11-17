@@ -71,7 +71,7 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
     static const bool inputsOld = std::getenv("V2_BUILD_INPUTS_OLD") != nullptr;
     if (!upRing_.buf && !upRingTried_) {
         upRingTried_ = true;
-        upRing_.init(device_, 128ull << 20);
+        upRing_.init(device_, kUpRingBytes);
     }
     {
         uint64_t vo = 0, io = 0;
@@ -99,7 +99,7 @@ auto World::recordBuild(const VoxMesh &m, CompactGroup *group, bool ownResult,
     // THROUGH THE RING when it has room -- see UploadRing.
     if (!upRing_.buf && !upRingTried_) {
         upRingTried_ = true;
-        upRing_.init(device_, 128ull << 20);
+        upRing_.init(device_, kUpRingBytes);
     }
     uint64_t vo = 0, io = 0;
     if (g.inputsInRing) {
@@ -379,8 +379,10 @@ void World::finishCompact(PendingCompact &p, CompactGroup &grp) {
     if (p.direct) {
         *p.direct = std::move(b);
     } else if (p.flyer >= 0) {
-        if (p.flyer < int(flyers_.size()) && !flyers_[size_t(p.flyer)].released)
+        if (p.flyer < int(flyers_.size()) && !flyers_[size_t(p.flyer)].released) {
             flyers_[size_t(p.flyer)].blas = std::move(b);
+            flyerLanded_ = true;   // (its slots point at the old structure until re-pointed -- drainCompactions' end)
+        }
     } else if (p.held >= 0) {
         if (p.held < int(held_.size()) && p.held < int(heldGen_.size()) &&
             heldGen_[size_t(p.held)] == p.heldGen) {
@@ -541,6 +543,10 @@ bool World::drainCompactions(bool force, int maxItems) {
         }
         groups_.pop_front();
     }
+    // (a flyer model's structure was swapped: the band's slots at the new ones NOW -- not left to their owners' next
+    //  publish, which a slot switched off this frame would never get. Not for a sway piece alone: its slots are the
+    //  tree band's, patched as ever)
+    if (flyerLanded_ && any) repointFlyerBand();
     {   // V2_DRAIN_PROF: any drain over 4 ms, what it did (2026-10-06 1% lows pass)
         static const bool dp = std::getenv("V2_DRAIN_PROF") != nullptr;
         if (dp) {

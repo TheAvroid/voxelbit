@@ -2256,22 +2256,30 @@ void ForestApp::checkDemodulation(Falcor::RenderContext *ctx) {
 // streams round the camera as it would round a player. Held at the first key
 // until the take starts and at the last once it has ended. Cinema is switched
 // on with it: no hand, no crosshair.
+//
+// A line reading `cut` (2026-11-15, the website's cinematic takes) ends a SHOT: the spline never runs across it (each
+// shot's tangents are its own, so a two-key shot stays a straight constant-speed line), and in the time between one
+// shot's last key and the next shot's first the camera WAITS at the next shot's first key -- the ground and the
+// trees stream in and the denoiser settles there, and that stretch is trimmed out of the take afterwards.
 void ForestApp::tickCamPath() {
     if (opt_.camPath.empty() || !clip_.ok) return;
-    struct Key { double t, x, z, y, yaw, pitch; bool agl; };
+    struct Key { double t, x, z, y, yaw, pitch; bool agl; int seg; };
     static std::vector<Key> keys;
     static bool loaded = false;
     if (!loaded) {
         loaded = true;
         if (FILE *f = std::fopen(opt_.camPath.c_str(), "r")) {
             char line[256];
+            int seg = 0;
             while (std::fgets(line, sizeof line, f)) {
                 if (char *h = std::strchr(line, '#')) *h = 0;
+                if (std::strncmp(line, "cut", 3) == 0) { ++seg; continue; }
                 Key k{};
                 char ys[32] = {};
                 if (std::sscanf(line, "%lf %lf %lf %31s %lf %lf", &k.t, &k.x, &k.z, ys, &k.yaw, &k.pitch) != 6) continue;
                 k.agl = ys[0] == 'g';
                 k.y = std::atof(ys + (k.agl ? 1 : 0));
+                k.seg = seg;
                 keys.push_back(k);
             }
             std::fclose(f);
@@ -2296,10 +2304,13 @@ void ForestApp::tickCamPath() {
     t = std::clamp(t, keys.front().t, keys.back().t);
     size_t i = 0;
     while (i + 2 < n && t > keys[i + 1].t) ++i;
-    const size_t j = std::min(i + 1, n - 1);
+    size_t j = std::min(i + 1, n - 1);
+    if (keys[i].seg != keys[j].seg) i = j;   // between two shots: wait at the next one's first key
     const double h = keys[j].t - keys[i].t, u = h > 0.0 ? (t - keys[i].t) / h : 0.0;
     auto tangent = [&](size_t k, double Key::*m) {
-        const size_t lo = k ? k - 1 : k, hi = std::min(k + 1, n - 1);
+        size_t lo = k ? k - 1 : k, hi = std::min(k + 1, n - 1);
+        if (keys[lo].seg != keys[k].seg) lo = k;   // (a shot's tangents never see the shot next to it)
+        if (keys[hi].seg != keys[k].seg) hi = k;
         const double dt = keys[hi].t - keys[lo].t;
         return dt > 0.0 ? (keys[hi].*m - keys[lo].*m) / dt : 0.0;
     };

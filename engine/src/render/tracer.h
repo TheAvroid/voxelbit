@@ -240,6 +240,15 @@ class Tracer {
     Falcor::float4 smoothWater{0.0f, 0.0f, 0.0f, 0.0f};
     // ...its three cascades' tiles (m) and w 1 when NVIDIA WaveWorks fills them (gClip34 -- render/waveworks.h)
     Falcor::float4 smoothTiles{0.0f, 0.0f, 0.0f, 0.0f};
+    // THE SHORE'S SURF (TraceGround surfAt, user 2026-11-15: "finish the shore surf"): gClip37 = (on, the incoming waves'
+    // height m, their period s, the beach's run-up reach m) -- set each frame by the app from the sea state
+    Falcor::float4 surf{0.0f, 0.0f, 0.0f, 0.0f};
+    // THE BOAT'S WAKE (TraceGround wakeAt, user 2026-11-15: "a boat with a wake"): its trail, newest first, LOCAL m --
+    // (x, z, age s, speed m/s); wakeN of them; wakeBoat = (bow x, z local, heading rad, length m; length 0: no boat)
+    static constexpr int kWakeN = 24;
+    Falcor::float4 wake[kWakeN] = {};
+    int wakeN = 0;
+    Falcor::float4 wakeBoat{0.0f, 0.0f, 0.0f, 0.0f};
     bool smoothCompiled_ = false;   // V2_SMOOTH_WATER as last compiled (renderSample)
     // V2_GROUND_STATS: the ground walk's rays / steps / levels by kind since last asked
     bool groundStats(Falcor::RenderContext *ctx, uint32_t out[9]);
@@ -1035,6 +1044,9 @@ class Tracer {
     // THE ROADS (ClipGround::roads -- TraceGround's gRoadSeg / gRoadCell / gRoadIdx, gClip29/30), uploaded once a change
     Falcor::ref<Falcor::Texture> roadSegTex_, roadCellTex_, roadIdxTex_, roadNoneF4_, roadNoneU2_;
     uint32_t roadVer_ = 0;
+    // THE RIVERS (ClipGround::rivers -- TraceGround's gRiverSeg / gRiverCell / gRiverIdx, gClip35/36), uploaded once a change
+    Falcor::ref<Falcor::Texture> riverSegTex_, riverCellTex_, riverIdxTex_;
+    uint32_t riverVer_ = 0;
     uint32_t treeFilledTexVer_ = ~0u;
     Falcor::ref<Falcor::Texture> treeCoverTex_, treeCoverNone_;   // gTreeCover
     uint32_t treeCoverTexVer_ = ~0u;

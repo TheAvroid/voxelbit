@@ -823,7 +823,11 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // remove the cursor from the screen when the text box is open") -- the box is where it would be (tickConsole3d)
     // ...AND NONE OVER [M]'s MAP (user 2026-10-25: "remove the crosshair in map mode, and let the current cursor in map mode
     // become the cross crosshair") -- the freed pointer is the cross there (updateMenuCursor), from the moment it rises
-    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_ || mapView_)
+    // ...AND NONE AT THE WHEEL OR THE HELM (user 2026-11-16: "remove the cross cursor when in the boat or car") -- nothing
+    // to aim there. The plane keeps it: its guns and missiles fire where it points
+    const bool driving = car_.on && !carSpec_.plane();
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_ || mapView_ ||
+        driving)
         return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
