@@ -48,6 +48,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <algorithm>
 #include <vector>
 
 #include "Core/API/Texture.h"
@@ -114,6 +115,18 @@ struct ClipGround {
     // THE FAR FOREST'S SOURCE: the lidar crowns in a WORLD rectangle (TreeStream::canopyIn),
     // asked from the worker -- set before start(). V2_CANOPY=0 leaves it out (the A/B).
     std::function<void(double, double, double, double, std::vector<CanopyCrown> *)> canopyCrowns;
+    // THE CROWNS' COVER FOR THE FLOOR (the ecological floor, 2026-11-17 -- the first renders: the photograph's "forest"
+    // class takes in whole treeless slopes, and a duff floor there was brown blotches on a meadow): how much of each
+    // kCrownCellM square the lidar crowns shade, built once from canopyCrowns over the whole map (call after it is set,
+    // before the first build). texelAt lays the woods' litter under it and a meadow's floor in the open. Empty (no
+    // trees, or a map streamed in sections): the cover class decides, as before
+    void buildCrownCover();
+    static constexpr double kCrownCellM = 8.0;
+    float crownCoverAt(double x, double z) const;   // 0..1, bilinear (0 with no cover)
+    bool hasCrownCover() const { return !crownCover_.empty(); }
+    // THE FLOOR'S WETNESS at a WORLD point (texelAt's, the same rule: under or over the ground 12 m round, the slope's
+    // facing, a ~9 m and ~2.5 m wander) -- about -1.5 a dry crest .. +1.5 a wet hollow. The understory reads it (TreeStream)
+    float floorWetAt(const DemTiles::View &v, double x, double z) const;
     // THE BOULDERS' BODIES (TreeStream::rockTopVox, 2026-10-11): the tallest body's top over a WORLD
     // point, 10 cm voxels above the datum (INT_MIN: none) -- every height the walk asks takes it.
     // Any thread. With <name>.vbboulders beside the DEM, the terrain raises only the OUTCROPS
@@ -379,6 +392,10 @@ struct ClipGround {
     int mossW_ = 0, mossH_ = 0, mossTile_ = 256, mossTX_ = 0, mossTY_ = 0;
     double mossX0_ = 0.0, mossZ0_ = 0.0;
     float mossCell_ = 2.0f;
+    // (the crowns' cover -- buildCrownCover: 0..255 a kCrownCellM square, from crownX0_ / crownZ0_ WORLD)
+    std::vector<uint8_t> crownCover_;
+    int crownW_ = 0, crownH_ = 0;
+    double crownX0_ = 0.0, crownZ0_ = 0.0;
     bool loadMoss(const std::string &path);
     float mossAt(double x, double z) const;   // 0..1, bilinear over the cells
     // how much of the stand at world (x, z) is RED FIR and HEMLOCK -- the shaded woods
@@ -516,16 +533,40 @@ struct ClipGround {
     // THE MAP'S HIGHEST GROUND, m ASL (2026-11-14: the Smokies built a peak-snow copy of every tree -- 44 M triangles -- with
     // no ground within 1,400 m of its snow line): the coarsest level's samples (32 m), so a needle peak reads a little low
     float mapMaxAsl() {
-        if (mapTopAsl_ == mapTopAsl_) return mapTopAsl_;   // (once: the clouds ask it every frame)
+        // (once: the clouds ask it every frame) -- A FLAG, NOT `x == x` (user 2026-11-17: "the yosemite clouds seem to be way
+        //  too low"): built with fast float maths, the compiler takes `NaN == NaN` as true, so the unasked NaN came back
+        //  forever -- every map's cloud deck lost its lift over the peaks and sat 1,460 m over its LOWEST ground: under
+        //  Yosemite's high country, which is 1,000 m higher than the North Cascades'
+        if (mapTopKnown_) return mapTopAsl_;
         const int d = DemTiles::kLevels - 1;
         const double hw = 0.5 * double(tiles_.w0), hh = 0.5 * double(tiles_.h0);
         const DemTiles::View v = tiles_.view(d, -hw, -hh, hw, hh);
         uint16_t top = 0;
         for (uint16_t h : v.hs) top = std::max(top, h);
         mapTopAsl_ = tiles_.datum + float(top) * 0.1f;
+        mapTopKnown_ = top > 0;   // (an empty view -- the tiles not open yet -- is asked again)
         return mapTopAsl_;
     }
-    float mapTopAsl_ = std::numeric_limits<float>::quiet_NaN();
+    float mapTopAsl_ = 0.0f;
+    bool mapTopKnown_ = false;
+    // ...AND ITS MIDDLE GROUND: the median of the whole map's coarse heights, ASL (the cloud deck's anchor -- tracer.cpp)
+    float mapMidAsl() {
+        if (mapMidKnown_) return mapMidAsl_;
+        const int d = DemTiles::kLevels - 1;
+        const double hw = 0.5 * double(tiles_.w0), hh = 0.5 * double(tiles_.h0);
+        const DemTiles::View v = tiles_.view(d, -hw, -hh, hw, hh);
+        std::vector<uint16_t> hs;
+        hs.reserve(v.hs.size());
+        for (uint16_t h : v.hs)
+            if (h > 0) hs.push_back(h);
+        if (hs.empty()) return tiles_.datum;
+        std::nth_element(hs.begin(), hs.begin() + ptrdiff_t(hs.size() / 2), hs.end());
+        mapMidAsl_ = tiles_.datum + float(hs[hs.size() / 2]) * 0.1f;
+        mapMidKnown_ = true;
+        return mapMidAsl_;
+    }
+    float mapMidAsl_ = 0.0f;
+    bool mapMidKnown_ = false;
     // the DEM's own height at a WORLD point (ASL m) -- ForestApp::publishCliffMossLights finds the cliffs with it
     float demHeightM(double wx, double wz) const { return nearHeightM(wx, wz); }
     // THE PEAKS' SNOW there, metres deep (0: bare) -- off a viewWorld view with ~20 m of margin round

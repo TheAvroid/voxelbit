@@ -2404,7 +2404,10 @@ uint32_t cliffHash(int x, int y, int z) {
 }   // namespace
 
 void ForestApp::tickCliffVines() {
-    static const bool kOff = std::getenv("V2_NO_CLIFF_VINES") != nullptr;
+    // REMOVED (user 2026-11-17, specks hanging in the open sky: "there are still vines in the air: just do me a favor and
+    // remove vines from the game"): off for good -- every one hung is taken down and the cache emptied, so the berries'
+    // lights (publishCliffMossLights, which reads the cache) go with them. V2_CLIFF_VINES=1 brings them back
+    static const bool kOff = !(std::getenv("V2_CLIFF_VINES") && std::atoi(std::getenv("V2_CLIFF_VINES")) == 1);
     constexpr double kReachM = 210.0, kCellM = 6.0, kSwayM = 80.0;   // (3x the 70 m -- user 2026-11-12; swung within kSwayM)
     static bool shownAny = false;
     const auto hideAll = [&]() {

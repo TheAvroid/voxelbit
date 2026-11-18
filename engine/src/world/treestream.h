@@ -236,6 +236,7 @@ struct TreeStream {
     };
     struct ModelGen {
         std::vector<VoxModel> pines, snowy, peak, aspens, coShrubs, sgShrubs, flowers;
+        std::vector<VoxModel> under;   // the understory's (understorygen.h), in its own order: species = the index
         std::vector<VoxModel> desertTrees, desertCacti, desertShrubs;   // desertgen's three sets (the desert's crowns)
         std::vector<VoxModel> oasisPalms, oasisBroad;   // the oasis's: palmgen's live slots, islandgen's broadleaves
         std::vector<int> aspenSlot;                 // birchgen slot of each aspen
@@ -577,6 +578,11 @@ struct TreeStream {
     }
     static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5), the carrot (6) and the onion (7)
     static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
+    // THE UNDERSTORY (the ecological floor's phase 3, user 2026-11-17: "continue with the understory plants"): ferns,
+    // huckleberry, beargrass, kinnikinnick and sedge (world/understorygen.h), in the flowers' layer -- streamed, swaying
+    // and drawn as they are -- one group, Kind::species / Rec::sp = the model (understorygen::model's index). Laid by
+    // genFlowers from the floor's wetness and the crowns' cover, every map one rule
+    static constexpr uint8_t kUnderGroup = 48;
     // which layer a model group belongs to
     static constexpr uint8_t kRockGroup = 60;     // a boulder (generateBoulderLibrary)
     static constexpr uint8_t kHiveGroup = 58;     // v1.6's beehive, in the mushrooms' layer (enableHives)

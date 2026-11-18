@@ -4,6 +4,7 @@
 #include "world/mapstream.h"
 #include "world/demtiles.h"
 #include "world/tilepack.h"   // VBTILE2's records
+#include "world/tilereduce.h"   // one sample from four: water and land not mixed (2026-11-17)
 
 #include <algorithm>
 #include <chrono>
@@ -351,9 +352,13 @@ bool DemTiles::bake(const std::string &demPath, const std::string &covPath, cons
         for (int j = 0; j < nh; ++j)
             for (int i = 0; i < nw; ++i) {
                 const int x0 = 2 * i, y0 = 2 * j, x1 = std::min(lw - 1, x0 + 1), y1 = std::min(lhh - 1, y0 + 1);
-                nhv[size_t(j) * nw + i] = 0.25f * (lh[size_t(y0) * lw + x0] + lh[size_t(y0) * lw + x1] +
-                                                   lh[size_t(y1) * lw + x0] + lh[size_t(y1) * lw + x1]);
-                ncv[size_t(j) * nw + i] = lc[size_t(y0) * lw + x0];
+                // (WATER AND LAND NOT MIXED -- world/tilereduce.h, 2026-11-17, the flat sheets of water at Diablo Dam: was
+                //  the plain 2 x 2 average with the top-left sample's cover)
+                const float h4[4] = {lh[size_t(y0) * lw + x0], lh[size_t(y0) * lw + x1], lh[size_t(y1) * lw + x0],
+                                     lh[size_t(y1) * lw + x1]};
+                const uint8_t c4[4] = {lc[size_t(y0) * lw + x0], lc[size_t(y0) * lw + x1], lc[size_t(y1) * lw + x0],
+                                       lc[size_t(y1) * lw + x1]};
+                tileReduce4(h4, c4, &nhv[size_t(j) * nw + i], &ncv[size_t(j) * nw + i]);
             }
         lh.swap(nhv);
         lc.swap(ncv);

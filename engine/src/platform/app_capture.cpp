@@ -1400,6 +1400,19 @@ bool ForestApp::processInput(float dt) {
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.
             lastSwing_ = swingRay(wideWalkWorld(kSwingWorldM), pos_, forward());
+            // ...A HOUSE IN THE WAY TAKES THE BLOW (user 2026-11-17: "make the buildings able to be hit with tools, just like
+            // the environment"): the map's buildings (world/app_bridge.cpp) -- nearer than whatever the swing found, a bite
+            // out of the wall with any tool or the bare hand, the knock, and nothing behind it struck
+            {
+                Vec3 hp;
+                float hd = 0.0f;
+                const float reach = swingReachM(forward());
+                if (houseRay(pos_, forward(), reach, &hp, &hd) && (!lastSwing_.hit || hd <= lastSwing_.dist + 0.05f) &&
+                    houseChip(hp, forward(), 4) > 0) {
+                    toolSfx_.knock();
+                    lastSwing_ = Swing{};
+                }
+            }
             // ...BUT A BOULDER'S TOP IS GROUND TO THE WALK (ClipGround::bodyTopVox -- so you can stand on it), and the
             // swing's ground march met THOSE columns first: /handtest, 6 boulders x 5 aims, 20 of 30 blows "struck the
             // ground" at the rock's own distance (user 2026-10-13: "hitting a rock with the hand only works

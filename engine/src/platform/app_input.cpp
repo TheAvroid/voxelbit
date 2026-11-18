@@ -808,7 +808,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // as the others are; the water stays on its default
     // [\] FLIPS THE CLOUDS (user 2026-11-17: "... label the first clouds v1, and these new clouds v2"): v1 the old deck
     // (Clouds.slang) <-> v2 the Cumulus port -- clouds.h setCumulus. A developer's key, off the controls list
-    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    // ...OFF THE KEY (user 2026-11-17 evening: "remove the v1 clouds from the \. make sure v2 is default. put the water
+    // toggle on the \ key"): v2 always (V2_CLOUDS_OLD=1 still starts on v1); [\] steps the waters again, just below
+    if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
         const bool want = !clouds_.cumulus;
         if (clouds_.setCumulus(want)) parrotNote_ = want ? "clouds: v2" : "clouds: v1";
         else parrotNote_ = "clouds: " + clouds_.status();
@@ -817,7 +819,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         std::fflush(stdout);
         return true;
     }
-    if (false && e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+    if (e.key == Input::Key::Backslash && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {   // (back on the key, 11-17 evening)
         int want = waterMode_ == 2 ? 1 : waterMode_ == 1 ? 0 : 2;
         if (!setWaterMode(want)) setWaterMode(want = 1);
         parrotNote_ = waterMode_ == 2 ? "water: nvidia waveworks 2" : waterMode_ == 1 ? "water: smooth fft" : "water: v1.6";
@@ -1270,6 +1272,13 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // adjust the flight speed in cinema mode").
         if (cinema_ && (cineSlot_ >= 0 || !player_.fly)) {
             cinemaZoom(e.wheelDelta.y);
+            return true;
+        }
+        // IN A VEHICLE: the wheel is the chase camera's distance (user 2026-11-17: "let me zoom out of the vehicle with the
+        // scroll wheel. the cinema is setup in a similar way") -- out 15% a notch down, in up; kept between rides
+        if (car_.on && !menuOpen_ && !consoleOpen_) {
+            const float notch = e.wheelDelta.y > 0.0f ? -1.0f : e.wheelDelta.y < 0.0f ? 1.0f : 0.0f;
+            carZoom_ = std::clamp(carZoom_ * std::pow(1.15f, notch), kCarZoomMin, kCarZoomMax);
             return true;
         }
         // FLYING: SHIFT + the wheel is the flight speed -- see

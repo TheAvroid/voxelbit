@@ -2398,10 +2398,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const float th = rideHeading();
             // (on the saddle as the horse stands, and gliding onto it -- rideShift_, the eye's own)
             playerBody_.publish(world_, dt, player_.pos + Vec3(0.0f, rideSeatM() + player_.stepLag(), 0.0f) + rideShift_,
-                                Vec3(std::sin(th), 0.0f, std::cos(th)), bs, true);
+                                Vec3(std::sin(th), 0.0f, std::cos(th)), bs, !cinema_);
         } else
-        playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, true); gLifeProf.mark("body");   // (+ the glide down off a horse)
+        playerBody_.publish(world_, dt, player_.pos + rideShift_, forward(), bs, !cinema_); gLifeProf.mark("body");   // (+ the glide down off a horse)
         // ...BUT NOT IN THE VR SHOWCASE (user 2026-11-06: "remove jack" -- the lumberjack stood in the scene in cinema)
+        // (...NOR IN CINEMA -- user 2026-11-17: "when I go in cinema mode... hide the player": following a creature the
+        //  rig's camera stood off the body and filmed it, and in F5 it stood in every shot; publish's `show` above is
+        //  !cinema_ -- the whole body, its shadow too, back the frame cinema ends)
         if (deckVr()) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush

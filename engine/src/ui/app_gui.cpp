@@ -797,7 +797,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // because they are the same kind of thing: 3x3 pixel face, gold, and
     // the two-pixel black shadow that keeps gold legible over a bright
     // sky -- but NOT in a window; see the first line inside the test.
-    if (opt_.compass && !recClean) {
+    // ...OFF THE SCREEN (user 2026-11-17: "can you remove the coords from my screen along with the compass at the top. keep
+    // the compass in the ui"): the strip is no longer drawn -- the ESC screen's compass stays. Kept, switched off.
+    if (false && opt_.compass && !recClean) {
         // IT IS NOT IN A WINDOW, AND THAT IS THE WHOLE OF WHY IT WAS
         // INVISIBLE. This was first written as a bare Gui::Window with
         // nothing inside it, drawing into GetWindowDrawList() -- and a
@@ -897,7 +899,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // 1 with the same tracking, so the two can never drift apart. Under
         // the compass's letters and arrow when it is on.
         const float cpx = px3_ ? px3_->FontSize : maxf(1.0f, v2FontPx(fbH));
-        float y = opt_.compass ? 12.0f + cpx * 1.2f + maxf(3.0f, cpx * 0.33f) * 1.5f + cpx * 0.8f : 12.0f;
+        float y = 12.0f;   // (the top: the compass strip above it is gone -- 2026-11-17)
+        (void)cpx;
         // THE COORDINATES, UNDER THE COMPASS (user 2026-10-07: "combine the compass and
         // the coords into one button. put the coords underneath the compass. put them
         // next to each other horizontally") -- x y z on one line, the biome's size,

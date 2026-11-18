@@ -47,9 +47,19 @@
         // spawned in front of you on the clip ground, not a level's -- gone when a level opens
         bool world = false;
         float pitch = 0.0f, roll = 0.0f;   // rad: nose up +, left wing down... (roll + = the right wing up)
+        // A RIGID BODY'S TURNING (user 2026-11-17: "when the car is in the air, it doesnt tilt. make it tilt corresponding to
+        // gravity... cant you make the car a rigid body?"): pitch and roll have a rate of their own -- springs to the ground
+        // under the wheels on it, carried through the air -- and spdWas the last tick's speed (its weight shifting)
+        float pitchRate = 0.0f, rollRate = 0.0f, spdWas = 0.0f;
         float vy = 0.0f;              // m/s: a car off a drop, a plane under its stall speed
+        // MOMENTUM (user 2026-11-17: "add momentum to the car. it also sticks to the ground when it should at times get
+        // some air off of a hill"): gvy -- its climb while its wheels are on the ground, m/s (what it takes with it over
+        // a crest); air -- off the ground, flying that arc; velYaw -- where it is actually GOING, easing toward where it
+        // points (the slide in a fast turn); velYawOk -- velYaw taken from the heading yet
+        float gvy = 0.0f, velYaw = 0.0f;
+        bool air = false, velYawOk = false;
         float throttle = 0.0f;        // a plane's, 0..1 (W / S)
-        bool air = false;             // a plane off the ground
+        // (air, above: a plane off the ground too -- the one flag for both)
         float rpmHz = 0.0f;           // the engine note's fundamental the sound follows (tickVehicleSound)
         float propAngle = 0.0f;       // the propeller's turn, rad -- smooth, off the voxel grid
         float propRps = 0.0f;         // ...and how fast it turns (spools with the throttle)
@@ -214,7 +224,8 @@
     // rocks") -- the walk's own colliders, gathered round the car (carSolids_)
     bool carHitsWild(const Vec3 &at, float yaw);
     // RAMMING (user 2026-11-16): at speed, a chunk out of what the bumper meets -- see kCarSmashMs (app_car.cpp)
-    bool carSmash(float yaw, float dt, bool grind);   // grind: pushed slowly, it goes on biting (a tree, a boulder)
+    bool carSmash(float yaw, float dt, bool grind, int vox = 6, bool now = false);   // grind: pushed slowly, it goes on biting (a tree, a
+    // boulder); vox the bite's radius in voxels; now: bite this frame whatever the gap (the stuck car's big bite)
     float carSmashT_ = 0.0f;
     Vec3 carHitAt_{0.0f, 0.0f, 0.0f};   // where carHitsWild last met something (its column's foot) -- carSmash bites there
     float carHitTop_ = 0.0f;
@@ -222,6 +233,10 @@
     float carStuckS_ = 0.0f, carSlipS_ = 0.0f;   // pushed against something this long; let through the wild this long
     void carBlockTrace(const char *why, const Vec3 &at);   // V2_CAR_TRACE: what stopped it
     std::vector<Solid> carSolids_;
+    // THE CHASE CAMERA'S DISTANCE, x the vehicle's own cam_m (user 2026-11-17: "let me zoom out of the vehicle with the
+    // scroll wheel. the cinema is setup in a similar way"): the wheel steps it 15% a notch, kCarZoomMin..kCarZoomMax
+    float carZoom_ = 1.0f;
+    static constexpr float kCarZoomMin = 0.5f, kCarZoomMax = 6.0f;
     // RUN OVER (user 2026-11-12: "if I run into life with a car or plane, they instantly break apart into chunks like
     // when they die"): every animal the moving vehicle's box meets, shattered as a kill -- how many
     int vehicleRunsOverLife(float dt);

@@ -724,10 +724,22 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // 300 m over the tallest ground LOADED so far: low over the peaks, and the whole deck jumped up whenever higher
     // ground came in as you flew), never under v1.6's 760 m
     {
+        // ...OVER THE MAP'S MIDDLE GROUND, NOT ITS LOWEST (user 2026-11-17: "the yosemite clouds seem to be way too low. are
+        // they the same height as north cascades?"): the rule above never ran -- mapMaxAsl came back NaN under fast float
+        // maths, the lift was 0 on every map, and the deck stood 760 m (+ Cumulus's 700) over each map's LOWEST ground:
+        // right over the North Cascades (the look approved 11-17, ~160 m over its median ground), down in Yosemite's high
+        // country (its low foothills are its datum). The base is now kDeckOverMidM over the map's MEDIAN ground --
+        // North Cascades as it was, every other map the same height over its own land
         float lift = 0.0f;
         if (ground && ground->ok) {
-            const float topLocal = const_cast<ClipGround *>(ground)->mapMaxAsl() - ground->demDatumAsl() + ground->datumY;   // (cached after the first ask)
-            lift = std::max(0.0f, topLocal + 500.0f - 760.0f);
+            constexpr float kDeckOverMidM = 160.0f, kCuLiftM = 700.0f;   // (Cumulus.slang CU_LIFT)
+            const float midLocal = const_cast<ClipGround *>(ground)->mapMidAsl() - ground->demDatumAsl() + ground->datumY;   // (cached)
+            lift = std::max(0.0f, midLocal + kDeckOverMidM - 760.0f - kCuLiftM);
+            static int told = 0;   // (what the deck was set by, once)
+            if (told++ == 0)
+                std::printf("v2: cloud deck -- the map's median ground %.0f m ASL (datum %.0f): lift %.0f m, Cumulus base %.0f m ASL%c",
+                            double(const_cast<ClipGround *>(ground)->mapMidAsl()), double(ground->demDatumAsl()), double(lift),
+                            double(ground->demDatumAsl() + 760.0f + lift + kCuLiftM), 10);
         }
         // (y: 1 the Cumulus port -- Cumulus.slang; 0 the old deck, V2_CLOUDS_OLD=1)
         static const float cuDebug = std::getenv("V2_CU_DEBUG") ? float(std::atoi(std::getenv("V2_CU_DEBUG"))) : 0.0f;   // (z: a view of one term)
@@ -1602,6 +1614,8 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     for (int i = 0; i < kWakeN; ++i) var["gClipCB"]["gWake"][i] = i < wakeN ? wake[i] : Falcor::float4(0.0f);
     var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), 0.0f, 0.0f, 0.0f);
     var["gClipCB"]["gClip39"] = wakeBoat;      // ...and the boat's wake -- see wake
+    var["gClipCB"]["gClip41"] = tunnelRoad;    // the dug road tunnel's road -- see tunnelRoad
+    for (int i = 0; i < 4; ++i) var["gClipCB"]["gTunnelPts"][i] = tunnelPts[i];
     // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
     // block of canopy whole this many mips sooner than it would bare ground)
     static const float kCanopyLod = std::getenv("V2_CANOPY_LOD") ? float(std::atof(std::getenv("V2_CANOPY_LOD"))) : 0.0f;

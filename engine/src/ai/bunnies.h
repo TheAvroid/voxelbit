@@ -2731,8 +2731,17 @@ class Bunnies {
             // is more than kNightOnlyGoneM from you -- none vanishes in front of you
             const bool dawn = nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f &&
                               dx * dx + dz * dz > kNightOnlyGoneM * kNightOnlyGoneM;
-            const bool gone = s.stuck > kMarchStuckSec || (dx * dx + dz * dz > keepM * keepM && !lifeKeepSeen(s.x, s.z, keepM)) ||
-                              drowned || dawn;
+            // ...BUT A STUCK ONE IS NOT TAKEN IN FRONT OF YOU (user 2026-11-17: "I saw animals just randomly dissapear.
+            // investigate this bug"): a land animal walked into something for kMarchStuckSec -- a house's wall, a bridge's
+            // rail, a parked car since this day's walls -- faded out wherever it stood, in plain view. Now it waits until
+            // you look away (lifeKeepSeen, the far recycle's own rule), as every other going does
+            const bool seen = lifeKeepSeen(s.x, s.z, keepM);
+            const bool gone = (s.stuck > kMarchStuckSec && !seen) || (dx * dx + dz * dz > keepM * keepM && !seen) || drowned || dawn;
+            // (and one that DOES go while you are looking -- the water's rule, the wolves' daybreak -- says so in the log, so
+            //  the next "it vanished" has a line to read)
+            if (gone && seen && s.dying < 0.0f && dx * dx + dz * dz < 150.0f * 150.0f)
+                std::printf("life: a %s (march %d) goes in view, %.0f m off -- %s\n", s.kind >= 0 && s.kind < kMarchKinds ? kMarchSpec[s.kind].name : "?",
+                            s.kind, double(std::sqrt(dx * dx + dz * dz)), drowned ? "in the water" : dawn ? "daybreak" : "stuck");
             if (s.stuck > kMarchStuckSec && s.dying < 0.0f && s.kind >= 0 && s.kind < kMarchKinds)
                 ++stats_[s.kind].stuckGone;
             s.age += dt;

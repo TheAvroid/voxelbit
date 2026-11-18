@@ -316,6 +316,14 @@ def series_colour(name, cache):
 
 def fetch_soil():
     out = os.path.join(LAY, 'soil.npz')
+    # --no-soil: NO SSURGO (Yosemite 50 km, 2026-11-17: USDA's SDA answered HTTP 502 to everything for hours -- user
+    # "finish the ground layeres"): an empty soil index, so the bare ground's 4 ramp colours come from the photo's own
+    # (the fallback below when no metre has a soil colour); the other four layers decide the classes as ever. Nothing
+    # cached, so a later run without the flag fetches the soil
+    if '--no-soil' in sys.argv and not os.path.exists(out):
+        _, n = dst_profile(10.0)
+        log('ssurgo: skipped (--no-soil) -- the bare ground keeps the photo\'s colours')
+        return np.zeros((n, n), np.uint16), np.zeros((1, 3), np.float32)
     if os.path.exists(out):
         z = np.load(out, allow_pickle=True)
         return z['idx'], z['cols']

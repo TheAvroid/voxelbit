@@ -37,6 +37,9 @@ set "SMKDEM=%VBROOT%\source\places\smokies\bake\smk50.vbdem"
 REM ROCKY MOUNTAIN NATIONAL PARK 50 km (user 2026-11-14, source\places\rmnp\chain50.sh, baked 11-15 05:37): Bear Lake
 REM spawn, 59.6 M trees, 37 fps / 7.8 GB headless. A place in the list, not the default
 set "RMNDEM=%VBROOT%\source\places\rmnp\bake\rmn50.vbdem"
+REM YOSEMITE 50 km (user 2026-11-17, source\places\yosemite\chain50.sh + chain50b.sh, baked 11-17 14:31): Olmsted Point
+REM spawn, 20.3 M trees (lidar in 39 windows, Meta canopy in 61), 18 new foothill tree models, 54 fps / 9.4 GB headless
+set "YOSDEM=%VBROOT%\source\places\yosemite\bake\yos50.vbdem"
 REM run.bat's: every tree on the asset editor's deck, the trees' reach (5.5 Mi slots: the models to ~4.7 km, no far-forest
 REM columns) and their LOD, counted online on the website
 set "V2_DECK_ALL=1"
@@ -84,7 +87,7 @@ echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
 REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
-set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
+set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%;yosemite=%YOSDEM%"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat
 REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what /plane does"): /plane on

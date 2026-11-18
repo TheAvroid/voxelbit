@@ -1274,10 +1274,32 @@ void main(uint3 tid: SV_DispatchThreadID)
         if (h.hit && h.mat.alpha < 1.0f)
         {
             float skipped = 0.0f;
-            [loop] for (int wing = 0; wing < 3; ++wing)
+            // (SIX: a window pane is one too -- a look through a house crosses two, through the car four)
+            [loop] for (int wing = 0; wing < 6; ++wing)
             {
                 if (!h.hit || h.mat.alpha >= 1.0f) break;
-                if (rng.nextFloat() < h.mat.alpha) break;   // this one stopped it
+                // CLEAR GLASS IS NOT DICED (user 2026-11-17: "theres alot of noise on the glass. fix the noise"): the
+                // windows' alpha is 0.12 (World: behaviourMtl 6), and a ray in eight stopping at the pane at random was a
+                // field of grey specks over whatever stood behind it. Every ray goes through a pane (alpha <= 0.2) and
+                // carries its tint -- the same answer every frame; only a wing still rolls
+                if (h.mat.alpha <= 0.2f)
+                {
+                    // ...BUT SEEN, NOT INVISIBLE (user 2026-11-17: "fix the glass on the car it looks invisible" -- it let
+                    // 90-95% of everything through and reflected nothing): a window is SMOKED and it MIRRORS THE SKY, as a
+                    // windshield does -- Schlick's Fresnel at the pane (8% head on, rising toward the edge-on), the sky in
+                    // the mirror direction added through what has come this far, the rest going on through a smoked
+                    // grey-green. Still one answer every frame (no dice: no noise). The houses' windows are this glass too
+                    const float3 gn = dot(d, h.ng) > 0.0f ? -h.ng : h.ng;
+                    const float cosT = saturate(-dot(d, gn));
+                    // (...A DARKER GREY, NOT WHITE -- the same evening, "make the cars tint a darker grey, not white": the
+                    //  sky in it read as a white sheet; less of it (4% head on, half strength) and a deep neutral grey tint)
+                    const float F = 0.04f + 0.96f * pow(1.0f - cosT, 5.0f);
+                    const float3 rd = reflect(d, gn);
+                    L += beta * F * 0.45f * skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(rd.x, max(rd.y, 0.02f), rd.z)));
+                    beta *= (1.0f - F) * float3(0.30f, 0.31f, 0.32f);
+                }
+                else if (wing >= 3 || rng.nextFloat() < h.mat.alpha)
+                    break;   // this one stopped it
                 // Past the face, not on it: a ray restarted exactly at the hit
                 // finds the same triangle again.
                 const float3 through = h.p + d * 0.004f;
@@ -1356,10 +1378,12 @@ void main(uint3 tid: SV_DispatchThreadID)
             // milky turquoise-jade, not a clear blue, and you see 4-6 m into it, not 20. Red still goes first (the water's
             // own absorption); green and blue are scattered back nearly alike (the flour is white) -- the in-scatter over
             // the extinction comes out about (0.07, 1.5, 1.45): jade-cyan, about as bright as the old blue
+            // ...CLEARER (user 2026-11-17: "can you make the water more transparent. I cant see the fish underwater"): the
+            // same jade -- the in-scatter over the extinction kept -- at ~40% of both, so you see ~12-15 m into it, not 4-6
             if (gClip34.w > 0.5f)
             {
-                waterSigma = float3(0.55f, 0.22f, 0.24f);
-                waterScat = float3(0.040f, 0.33f, 0.35f);
+                waterSigma = float3(0.30f, 0.088f, 0.096f);
+                waterScat = float3(0.022f, 0.132f, 0.140f);
             }
 #endif
             // ...A QUARTER CLEARER (user 2026-10-26: "make the water 25% more transparent. then let me toggle between the old
@@ -1376,7 +1400,9 @@ void main(uint3 tid: SV_DispatchThreadID)
             // (traceRadiance's cut) -- the clearest blue under 1% by ~55 m, Tahoe's real sight is ~25-30 m -- so the cut
             // is never seen, and every pixel's ray stops at 60 m instead of walking 150 m of columns. Scattering and
             // absorption scaled alike: the same colour, nearer.
-            if (depth == 0 && camUnder) { waterSigma *= 2.3f; waterScat *= 2.3f; }
+            // (1.4 since 2026-11-17, "I cant see the fish underwater" -- 2.3 drew a diver's own view to a wall of jade at a
+            //  few metres; still under 1% well inside the 60 m cut)
+            if (depth == 0 && camUnder) { waterSigma *= 1.4f; waterScat *= 1.4f; }
             const float wDist = h.hit ? h.t : 60.0f;
             // ALL WATER THE LAKES' BLUE (user 2026-10-11: "you have areas in the pine forest where the
             // water isnt blue but grey or green looking. make all water on the map all the same blue
@@ -1410,7 +1436,19 @@ void main(uint3 tid: SV_DispatchThreadID)
                 const float kWaterDepthGain = 12.0f;   // (12, restored 2026-10-14 after an evening at 6 and 3: the lakes' colour)
                 waterSigma *= max(kWaterDepthGain, kWaterTintM / max(wDist, 0.05f));
             }
-            const float3 wTr = exp(waterSigma * -wDist);
+            float3 wTr = exp(waterSigma * -wDist);
+            const float3 wTr0 = wTr;
+            float diverFade = 0.0f;
+            // A DIVER'S VIEW ENDS IN THE WATER'S OWN COLOUR (user 2026-11-17, a photo from under the lake: a strip of sky and
+            // shore between the surface's underside and the depths -- "when under water there is this rendering error"):
+            // the clearer water (same day) no longer hid what the thick one did, the rays leaving through the surface far
+            // off at a grazing angle (there it should be a mirror) and the 60 m cut. Under the surface the camera's own
+            // ray is clear to kDiverClearM, then fades to the water's in-scatter, wholly by kDiverFadeM
+            if (depth == 0 && camUnder) {
+                const float kDiverClearM = 20.0f, kDiverFadeM = 45.0f;
+                diverFade = smoothstep(kDiverClearM, kDiverFadeM, wDist);
+                wTr *= 1.0f - diverFade;
+            }
             const float wSun = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
             // (A FOG UNDER THE WATER was here 2026-10-18 -- added, halved, then removed the same evening, user:
             // "remove the fog entirely from the water")
@@ -1497,6 +1535,11 @@ void main(uint3 tid: SV_DispatchThreadID)
                     tw += dtW;
                 }
                 L += beta * acc;
+                // (...and what the faded far water would have glowed with in its place: the in-scatter of an endless
+                //  column from here -- the marched integral's own limit -- so the view ends in the lake's colour, not dark)
+                if (diverFade > 0.0f)
+                    L += beta * diverFade * wTr0 * scatC * wSun * (shafts ? kShaftMeanW : 1.0f) *
+                         exp(waterSigma * -(max(0.0f, waterEntryY - o.y) / sinEl));
                 // FLOATING PARTICLES (user 2026-10-14) -- 10 cm voxels (waterParticleVoxel), the camera's own segment
                 // only: the nearest one in front of what the view meets is a small pale cube lit by the sun through the
                 // water above it, and it hides what is behind it
@@ -2253,7 +2296,9 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // -------------------------------------------------------------
                 if (waterOn(kWFReflect) && depth == 0 && entering)
                 {
+                    gReflectTrace = true;   // (no smoke in the mirror -- MASK_CAMONLY)
                     const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, MASK_WORLD);
+                    gReflectTrace = false;
                     if (rh.hit)
                     {
                         float3 lit = float3(0.0f);

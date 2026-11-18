@@ -51,6 +51,30 @@ uint32_t hashVoxel(int x, int y, int z) {
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }
+// SCREE (the ecological floor's loose stones, user 2026-11-17): the stone a 10 cm column (its WORLD index) lies on -- the
+// nearest of a jittered grid's points, four columns apart, so the stones are a hand to a foot across and no two alike --
+// its hash, and `crack` on the seam between two. TraceGround.slang's screeStone is this, number for number (the bump
+// here, the stone's colour there)
+// (cell: the grid's spacing in columns -- 4 the scree's, 7 the talus's; crackW the seam's width in columns)
+static int64_t stoneDiv(int64_t a, int64_t b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+uint32_t screeStone(int64_t ci, int64_t cj, bool &crack, int cell = 4, float crackW = 0.9f) {
+    const int64_t gx = stoneDiv(ci, cell), gz = stoneDiv(cj, cell);
+    float best = 1e9f, second = 1e9f;
+    uint32_t id = 0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int64_t cx = gx + dx, cz = gz + dz;
+            const uint32_t h = hashVoxel(int(cx), int(cz), 1951);
+            const float fc = float(cell);
+            const float ox = float(ci - cx * cell) + 0.5f - fc * (0.15f + 0.7f * float(h & 1023u) / 1023.0f);
+            const float oz = float(cj - cz * cell) + 0.5f - fc * (0.15f + 0.7f * float((h >> 10) & 1023u) / 1023.0f);
+            const float d = std::sqrt(ox * ox + oz * oz);
+            if (d < best) second = best, best = d, id = h;
+            else if (d < second) second = d;
+        }
+    crack = second - best < crackW;
+    return id;
+}
 float warpNoise(int cx, int cz, uint32_t salt) {
     const int gx = int(std::floor(float(cx) / 5.0f)), gz = int(std::floor(float(cz) / 5.0f));
     const float fx = (float(cx) - float(gx) * 5.0f) / 5.0f, fz = (float(cz) - float(gz) * 5.0f) / 5.0f;
@@ -155,7 +179,10 @@ float peakSnowM(const HeightFn &hM, double x, double z, float h0, float datum) {
     const float eff = kLine - kAspectM * northness * std::min(1.0f, grade / 0.3f) - hollow + noise;
     float t = std::clamp((asl - (eff - kFadeM)) / kFadeM, 0.0f, 1.0f);
     if (t <= 0.0f) return 0.0f;
-    t *= std::clamp((0.9f - grade) / 0.4f, 0.0f, 1.0f);   // steep rock sheds it
+    // steep rock sheds it -- past ~56 deg (a 1.5 grade), held whole to ~42 deg (user 2026-11-17: "make the tips of the
+    // mountains snowy. they dont seem so on washington": the Cascades' summits run 0.9-1.4 grades, and the old fade, gone
+    // by 0.9, left every tip bare whatever the line)
+    t *= std::clamp((1.5f - grade) / 0.6f, 0.0f, 1.0f);
     if (t <= 0.0f) return 0.0f;
     // deeper in the hollows, thinner where it is only just holding on
     const float deep = kDeepM * (0.45f + 0.55f * (patchNoise(x, z, 9.0, 1523u) + 0.5f)) *
@@ -463,9 +490,17 @@ bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
 constexpr int kPondRimVox = 10;
 constexpr float kRiverReachM = 6.0f;
 constexpr int kFlatVox = 2;
+// ...AND NEVER FAR FROM THE WATER'S OWN HEIGHT (user 2026-11-17, Diablo Dam: "the river is still artifacting. it displays a
+// flat png over it again and again" -> "it happens right at the dam"): "flush with the lowest bank" was taken whatever the
+// bank's height -- at a coarse level a "bank" is the average of a canyon wall or a dam's face, tens of metres over or
+// under the water, and the water went there: flat sheets in the air, a different set at every level. A level rule may
+// now raise the water at most kLevelUpVox over its own DEM sample and lower it at most kLevelDownVox (the flush fit a
+// creek needs at 1 m); past that the DEM is the water's surface. (With world/tilereduce.h -- water and land no longer
+// averaged together in the pyramid -- a lake's samples are its level at every level.)
+constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 1;
+constexpr int kWaterRulesVer = 2;   // (2: the levels held to the water's own height, 2026-11-17)
 int gWaterRulesSeen20261012 = 0;
 }  // namespace
 
@@ -674,6 +709,74 @@ bool ClipGround::loadRoads(const std::string &path) {
         return false;
     }
     static_assert(sizeof(RoadSeg) == 32, "VBROADS1 segment is 8 floats");
+    // THE BENDS ROUNDED (user 2026-11-17, a shot of a road's white edge line kinked at every joint: "smooth out the road
+    // turns ... they just look like peices connected to each other"): OSM's ways are straight pieces, and the paint was
+    // drawn off them as they are. Each run of a way's segments (each starting where the last ended, the same road) has
+    // its corners replaced by a quadratic curve -- cut back at most kBendCutM along either side, one piece per ~4 degrees
+    // of turn -- and the dashes' phase carried along the new length. The grade and the cover were baked off the straight
+    // pieces; a bend's curve lies within a metre or so of them.
+    {
+        constexpr float kBendCutM = 6.0f, kBendMinDeg = 1.5f, kBendStepDeg = 4.0f;
+        std::vector<RoadSeg> out;
+        out.reserve(roads.size() * 2);
+        size_t a = 0;
+        size_t bends = 0;
+        while (a < roads.size()) {
+            size_t b = a + 1;   // the run [a, b): joined end to start, the same road
+            while (b < roads.size() && roads[b].road == roads[a].road && std::fabs(roads[b].x0 - roads[b - 1].x1) < 0.01f &&
+                   std::fabs(roads[b].z0 - roads[b - 1].z1) < 0.01f)
+                ++b;
+            // its points
+            std::vector<float> px, pz;
+            px.push_back(roads[a].x0), pz.push_back(roads[a].z0);
+            for (size_t k = a; k < b; ++k) px.push_back(roads[k].x1), pz.push_back(roads[k].z1);
+            const size_t np = px.size();
+            std::vector<float> qx, qz;
+            qx.push_back(px[0]), qz.push_back(pz[0]);
+            for (size_t i = 1; i + 1 < np; ++i) {
+                const float ax = px[i] - px[i - 1], az = pz[i] - pz[i - 1], bx = px[i + 1] - px[i], bz = pz[i + 1] - pz[i];
+                const float la = std::sqrt(ax * ax + az * az), lb = std::sqrt(bx * bx + bz * bz);
+                if (la < 1e-3f || lb < 1e-3f) continue;
+                const float cosT = std::clamp((ax * bx + az * bz) / (la * lb), -1.0f, 1.0f);
+                const float deg = std::acos(cosT) * 57.29578f;
+                if (deg < kBendMinDeg || deg > 120.0f) {   // (straight on -- or a hairpin, left as drawn)
+                    qx.push_back(px[i]), qz.push_back(pz[i]);
+                    continue;
+                }
+                const float d = std::min(kBendCutM, 0.45f * std::min(la, lb));
+                const float sx = px[i] - ax / la * d, sz = pz[i] - az / la * d, ex = px[i] + bx / lb * d, ez = pz[i] + bz / lb * d;
+                const int m = std::clamp(int(std::ceil(deg / kBendStepDeg)), 2, 12);
+                for (int j = 0; j <= m; ++j) {
+                    const float t = float(j) / float(m), u = 1.0f - t;
+                    qx.push_back(u * u * sx + 2.0f * u * t * px[i] + t * t * ex);
+                    qz.push_back(u * u * sz + 2.0f * u * t * pz[i] + t * t * ez);
+                }
+                ++bends;
+            }
+            qx.push_back(px[np - 1]), qz.push_back(pz[np - 1]);
+            const RoadSeg &first = roads[a], &last = roads[b - 1];
+            const uint32_t lines = uint32_t(first.flags) & 3u;
+            float along = first.dash0;
+            const size_t m0 = out.size();
+            for (size_t i = 0; i + 1 < qx.size(); ++i) {
+                const float L = std::hypot(qx[i + 1] - qx[i], qz[i + 1] - qz[i]);
+                if (L < 0.01f) continue;
+                RoadSeg s = first;
+                s.x0 = qx[i], s.z0 = qz[i], s.x1 = qx[i + 1], s.z1 = qz[i + 1];
+                s.dash0 = along;
+                s.flags = float(lines | 4u | 8u);
+                out.push_back(s);
+                along += L;
+            }
+            if (out.size() > m0) {   // (the run's own ends keep whether they meet more road)
+                out[m0].flags = float((uint32_t(out[m0].flags) & ~4u) | (uint32_t(first.flags) & 4u));
+                out.back().flags = float((uint32_t(out.back().flags) & ~8u) | (uint32_t(last.flags) & 8u));
+            }
+            a = b;
+        }
+        std::printf("  roads    %zu bends rounded: %zu segments -> %zu\n", bends, roads.size(), out.size());
+        roads.swap(out);
+    }
     // THE GRID: every segment listed in each cell its band (half width + 1 m) touches
     float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
     for (const RoadSeg &s : roads) {
@@ -1326,7 +1429,14 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                 for (int c : cells) oldS[size_t(c)] = (edge ? float(v.hs[size_t(c)]) : float(std::min(lo, v.hs[size_t(c)]))) * kCell0;
             }
             if (!edge && rimLo != 0xFFFFu && int(rimHi) - int(rimLo) <= kPondRimVox) {
-                const float L = float(rimLo) * kCell0;   // a pond: one level, flush with its lowest bank
+                // (a pond the DEM already holds flat keeps the DEM -- as a lake's flat does, below: one answer whether
+                //  or not the patch runs out of the view; else one level, flush with its lowest bank but never far
+                //  from its own lowest sample -- kLevelUpVox / kLevelDownVox)
+                uint16_t ownLo = 0xFFFFu, ownHi = 0;
+                for (int c : cells) ownLo = std::min(ownLo, v.hs[size_t(c)]), ownHi = std::max(ownHi, v.hs[size_t(c)]);
+                if (int(ownHi) - int(ownLo) <= kFlatVox) continue;   // (level stays -1: the DEM)
+                const int Lv = std::clamp(int(rimLo), int(ownLo) - kLevelDownVox, int(ownLo) + kLevelUpVox);
+                const float L = float(Lv) * kCell0;
                 for (int c : cells) sh.level[size_t(c)] = L;
                 continue;
             }
@@ -1379,7 +1489,8 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                     sh.level[c] = -1.0f;   // hydro-flattened: its own flat (the DEM)
                     local[c] = 0;
                 } else if (bank[c] != 0xFFFFu) {
-                    sh.level[c] = float(bank[c]) * kCell0;
+                    // (held to the water's own height -- kLevelUpVox / kLevelDownVox)
+                    sh.level[c] = float(std::clamp(int(bank[c]), int(v.hs[c]) - kLevelDownVox, int(v.hs[c]) + kLevelUpVox)) * kCell0;
                 } else {
                     dist[c] = 1e9f;   // to be carried
                 }
@@ -1401,8 +1512,12 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                         }
                     }
             }
-            for (size_t c = 0; c < n; ++c)
+            for (size_t c = 0; c < n; ++c) {
                 if (local[c] && dist[c] >= 1e9f) sh.level[c] = -1.0f;   // unreached: the DEM
+                // (a carried level -- a wide river's middle -- held to the water's own height too)
+                else if (local[c] && dist[c] > 0.0f && sh.level[c] >= 0.0f)
+                    sh.level[c] = std::clamp(sh.level[c], float(int(v.hs[c]) - kLevelDownVox) * kCell0, float(int(v.hs[c]) + kLevelUpVox) * kCell0);
+            }
         }
         // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)
         if (!oldS.empty()) {
@@ -1528,6 +1643,74 @@ float ClipGround::mossAt(double x, double z) const {
         return t.empty() ? 0.0f : float(t[size_t(j % mossTile_) * size_t(mossTile_) + size_t(i % mossTile_)]) * (1.0f / 255.0f);
     };
     const double fx = (x - mossX0_) / mossCell_ - 0.5, fz = (z - mossZ0_) / mossCell_ - 0.5;
+    const int bx = int(std::floor(fx)), bz = int(std::floor(fz));
+    const float tx = float(fx - bx), tz = float(fz - bz);
+    return (at(bx, bz) * (1.0f - tx) + at(bx + 1, bz) * tx) * (1.0f - tz) + (at(bx, bz + 1) * (1.0f - tx) + at(bx + 1, bz + 1) * tx) * tz;
+}
+
+void ClipGround::buildCrownCover() {
+    crownCover_.clear();
+    crownW_ = crownH_ = 0;
+    if (!canopyCrowns || tiles_.w0 <= 0 || tiles_.h0 <= 0 || std::getenv("V2_NO_ECO_FLOOR")) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int w = int(std::ceil(double(tiles_.w0) / kCrownCellM)) + 2, h = int(std::ceil(double(tiles_.h0) / kCrownCellM)) + 2;
+    crownX0_ = -0.5 * double(tiles_.w0) - kCrownCellM, crownZ0_ = -0.5 * double(tiles_.h0) - kCrownCellM;
+    // each crown's disc area (quarter square metres, saturating) split over the four cells round its trunk, bilinear
+    std::vector<uint16_t> area(size_t(w) * size_t(h), 0);
+    auto add = [&](int i, int j, float a) {
+        if (i < 0 || j < 0 || i >= w || j >= h) return;
+        uint16_t &c = area[size_t(j) * size_t(w) + size_t(i)];
+        c = uint16_t(std::min(65535.0f, float(c) + a * 4.0f));
+    };
+    constexpr double kBlockM = 2048.0;
+    std::vector<CanopyCrown> cs;
+    size_t n = 0;
+    for (double z0 = crownZ0_; z0 < crownZ0_ + h * kCrownCellM; z0 += kBlockM)
+        for (double x0 = crownX0_; x0 < crownX0_ + w * kCrownCellM; x0 += kBlockM) {
+            canopyCrowns(x0, z0, x0 + kBlockM, z0 + kBlockM, &cs);
+            for (const CanopyCrown &c : cs) {
+                if (c.h < 2.0f) continue;
+                const float r = std::clamp(c.r, 0.8f, 8.0f);
+                const float a = 3.14159265f * r * r;
+                const double fx = (double(c.x) - crownX0_) / kCrownCellM - 0.5, fz = (double(c.z) - crownZ0_) / kCrownCellM - 0.5;
+                const int i = int(std::floor(fx)), j = int(std::floor(fz));
+                const float tx = float(fx - i), tz = float(fz - j);
+                add(i, j, a * (1.0f - tx) * (1.0f - tz)), add(i + 1, j, a * tx * (1.0f - tz));
+                add(i, j + 1, a * (1.0f - tx) * tz), add(i + 1, j + 1, a * tx * tz);
+                ++n;
+            }
+        }
+    if (n == 0) return;
+    // (a closed canopy: crowns over ~60% of the square -- as TreeStream's far-ground cover)
+    const float full = 0.6f * float(kCrownCellM * kCrownCellM) * 4.0f;
+    crownCover_.resize(area.size());
+    for (size_t q = 0; q < area.size(); ++q) crownCover_[q] = uint8_t(std::min(255.0f, 255.0f * float(area[q]) / full));
+    crownW_ = w, crownH_ = h;
+    std::printf("  floor    the crowns' cover: %zu crowns over %d x %d cells of %.0f m (%.1f MB) in %.2f s\n", n, w, h, kCrownCellM,
+                double(crownCover_.size()) / 1048576.0,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+}
+
+float ClipGround::floorWetAt(const DemTiles::View &v, double x, double z) const {
+    constexpr double kRingM = 12.0;
+    const float asl = v.heightM(x, z);
+    const float ring = 0.25f * float(v.heightM(x + kRingM, z) + v.heightM(x - kRingM, z) + v.heightM(x, z + kRingM) +
+                                     v.heightM(x, z - kRingM));
+    const float sx = float((v.heightM(x + 1.0, z) - v.heightM(x - 1.0, z)) * 0.5);
+    const float sz = float((v.heightM(x, z + 1.0) - v.heightM(x, z - 1.0)) * 0.5);
+    const float sl = std::sqrt(sx * sx + sz * sz);
+    const float north = sl > 0.05f ? (sz / sl) * std::min(1.0f, sl / 0.3f) : 0.0f;
+    return std::clamp(-(asl - ring) / 1.5f, -1.2f, 1.2f) + 0.35f * north + 0.5f * patchNoise(x, z, 9.0, 1901u) +
+           0.25f * patchNoise(x, z, 2.5, 1907u);
+}
+
+float ClipGround::crownCoverAt(double x, double z) const {
+    if (crownCover_.empty()) return 0.0f;
+    auto at = [&](int i, int j) -> float {
+        if (i < 0 || j < 0 || i >= crownW_ || j >= crownH_) return 0.0f;
+        return float(crownCover_[size_t(j) * size_t(crownW_) + size_t(i)]) * (1.0f / 255.0f);
+    };
+    const double fx = (x - crownX0_) / kCrownCellM - 0.5, fz = (z - crownZ0_) / kCrownCellM - 0.5;
     const int bx = int(std::floor(fx)), bz = int(std::floor(fz));
     const float tx = float(fx - bx), tz = float(fz - bz);
     return (at(bx, bz) * (1.0f - tx) + at(bx + 1, bz) * tx) * (1.0f - tz) + (at(bx, bz + 1) * (1.0f - tx) + at(bx + 1, bz + 1) * tx) * tz;
@@ -1785,6 +1968,116 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     if (sx * sx + sz * sz > steep * steep && cls != 12) fam = Rock;   // (a paved road stays the road on a grade)
     if (rock > 0) fam = Rock;   // a boulder: granite, no grass on it
 
+    // THE FLOOR BY ITS PLACE IN THE LAND (user 2026-11-17: "we need better terrain then just simply green and brown
+    // patches" -> the ecological floor, "yes. continue everything"): a real floor follows the water and the sun. A WETNESS
+    // from the ground itself -- how far the column lies under the ground 12 m round it (a hollow, a swale, a draw: water
+    // gathers there) or over it (a rise, a crest: it drains), the slope's facing (a north face keeps its damp, a south one
+    // bakes; +z is south), and a ~9 m and ~2.5 m wander so no edge is ruled -- picks the floor's KIND:
+    //   * the woods' litter: damp dark HUMUS in the hollows, the fresh rusty NEEDLE MAT in patches, plain duff, CONES AND
+    //     TWIGS on the dry rises -- and the forest's old "dirt specks" are that debris now, not bare earth;
+    //   * bare earth: dark MOIST earth in a hollow, pale GRITTY soil and gravel on a rise, SCREE (screeStone) on a slope too
+    //     steep to hold soil but not yet a cliff;
+    //   * grass: a lush or blue-green SEDGE green in the wet, the OLIVE of cured grass on the dry (its green, below); a dry
+    //     meadow's floor between its tufts is that cured grass (thatch, no blade) -- bare earth only on its driest crests.
+    // Bits 22..23 of a bladeless litter or soil column (TraceGround.slang's floor kinds). Every level reads the same.
+    // V2_NO_ECO_FLOOR=1: the floor as it was (the A/B)
+    uint32_t floorVar = 0;
+    int grassWet = 0;      // -1 a dry rise, 0 between, 1 damp, 2 a wet hollow
+    bool thatch = false;   // cured grass on a dry meadow's floor: no blade
+    static const bool kNoEco = std::getenv("V2_NO_ECO_FLOOR") != nullptr;
+    if (!kNoEco && water == 0 && dryBed == 0 && !puddle && !onBuilt && cls != 9 && cls != 10 && cls != 11 && cls != 12 &&
+        (fam == Litter || fam == Soil || fam == Grass)) {
+        constexpr double kRingM = 12.0;
+        const float ring = 0.25f * float(v.heightM(wx + kRingM, wz) + v.heightM(wx - kRingM, wz) +
+                                         v.heightM(wx, wz + kRingM) + v.heightM(wx, wz - kRingM));
+        const float tpi = asl - ring;   // + a rise, - a hollow
+        const float sl = std::sqrt(sx * sx + sz * sz);
+        const float north = sl > 0.05f ? (sz / sl) * std::min(1.0f, sl / 0.3f) : 0.0f;
+        const float wet = std::clamp(-tpi / 1.5f, -1.2f, 1.2f) + 0.35f * north +
+                          0.5f * patchNoise(fx, fz, 9.0, 1901u) + 0.25f * patchNoise(fx, fz, 2.5, 1907u);
+        if (fam == Soil && cls == 1 && wet > -0.45f) fam = Litter, floorVar = 3u;
+        // ...LITTER WHERE THE CROWNS ARE, MEADOW WHERE THEY ARE NOT (the first renders, same day: the photograph's "forest"
+        // class takes in whole treeless slopes -- a duff floor there was brown blotches on a meadow -- while under a real
+        // wood half the floor was the meadow's bright green): with the lidar crowns' cover (buildCrownCover), read at a
+        // point wandered ~3 m and cut against a 3 m noise and each 10 cm column's own hash, so the edge is ragged. Under
+        // the crowns: the woods' litter, whatever the class says (an aspen stand's floor keeps its grass and forbs); the
+        // drip line's ring the fresh needle mat. In the open, the "forest" class is a meadow: grass, half of it cured thatch,
+        // gritty earth only on the driest crests. (No cover -- no trees, or a map in sections: the class decides.)
+        if (!crownCover_.empty() && (cls == 1 || cls == 2 || cls == 6 || cls == 7) && fam != Moss) {
+            const double cx = wx + 3.0 * patchNoise(wx, wz, 10.0, 1941u), cz = wz + 3.0 * patchNoise(wx, wz, 10.0, 1943u);
+            const float fray = k == 0 ? 0.2f * (float(hashVoxel(int(ci), int(cj), 1921) & 1023u) / 1023.0f - 0.5f) : 0.0f;
+            const float cov = crownCoverAt(cx, cz) + 0.25f * patchNoise(fx, fz, 3.0, 1947u) + fray;
+            if (cov > 0.42f) {
+                if (fam == Grass || fam == Soil) fam = Litter, floorVar = 0u;
+                if (cov < 0.62f) floorVar = 1u;   // (the drip line)
+            } else if (cls == 1 && cov < 0.3f) {
+                const float p3 = patchNoise(fx, fz, 3.0, 601u) + 0.5f * patchNoise(fx, fz, 1.1, 607u);
+                fam = wet < -0.8f ? Soil : Grass;
+                floorVar = 0u;
+                thatch = fam == Grass && p3 + fray < -0.05f;
+            }
+        }
+        else if (fam == Soil && cls == 7 && wet > -0.5f) fam = Grass, thatch = true;
+        if (fam == Litter && floorVar == 0u) {
+            if (wet > 0.55f) floorVar = 2u;
+            else if (wet < -0.45f) floorVar = 3u;
+            else if (patchNoise(fx, fz, 16.0, 1913u) + 0.5f * patchNoise(fx, fz, 5.0, 1917u) > 0.16f) floorVar = 1u;
+        } else if (fam == Soil) {
+            if (sl > 0.6f) floorVar = 3u;   // (under the rock cut: past it the column is Rock already)
+            else if (wet > 0.5f) floorVar = 1u;
+            else if (wet < -0.35f) floorVar = 2u;
+        } else if (fam == Grass) {
+            grassWet = wet > 0.8f ? 2 : wet > 0.35f ? 1 : wet < -0.4f ? -1 : 0;
+        }
+    }
+
+    // THE MOUNTAIN'S BARE GROUND IS TALUS, NOT SHEET ROCK (user 2026-11-17, a North Cascades slope of pale grey: "Im still
+    // not happy with the look of the bare patches"): a fifth of Diablo's land is drawn as rock, and over half of that is not
+    // a cliff -- the photograph's "rock" class on slopes under 40 degrees (talus fields, fell-fields) and the steep cut's
+    // 40..50 degree slopes -- yet it wore one smooth pale stone, and on a pale even colour the 10 cm steps of a slope read
+    // as dune ripples. Under 50 degrees it is TALUS now: broken stones ~0.7 m across (screeStone, cell 7), each its own
+    // shade with dark cracks between and a voxel to three proud near the eye (TraceGround.slang's floor kind 1 on rock);
+    // and where the water gathers (a gully, a hollow, a north face's damp) alpine grass and heather grow through it. A
+    // true cliff (past 50 degrees) and a lidar boulder keep their own rock. Every map one rule; V2_NO_ECO_FLOOR=1: as was
+    bool talus = false;
+    if (!kNoEco && fam == Rock && rock <= 0 && water == 0 && dryBed == 0 && !puddle && snowVox == 0 && cls != 4 && cls != 9 &&
+        cls != 10 && cls != 11 && cls != 12) {
+        const float sl = std::sqrt(sx * sx + sz * sz);
+        if (sl < 1.19f) {
+            const float wet = floorWetAt(v, wx, wz);
+            const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1963) & 1023u) / 1023.0f - 0.5f) : 0.0f;
+            const float veg = wet + 0.45f * patchNoise(fx, fz, 6.0, 1961u) + 0.2f * patchNoise(fx, fz, 1.5, 1967u) + fray;
+            // ...A MIXTURE, NOT A SHEET (user, the same day, a forested slope with grey rock all through it: "it looks good
+            // when stone is in the mixture"): grass and heather through ~40% of it in ragged patches, the wetter the more
+            if (veg > 0.25f && sl < 1.0f) fam = Grass, grassWet = wet > 0.6f ? 2 : 1;
+            else talus = true;
+        }
+    }
+    // ...AND THE OPEN BARE GROUND IS STONE AND GRASS, NOT PALE GRIT (the first render of the talus, the same evening: a
+    // meadow's "bare" patches -- the photograph's class 6 -- still read as pale grey-white blots): bare earth in the open
+    // (not under the crowns, not a road) is grass where the water gathers and talus where it is dry, by ragged ~4 m
+    // patches, a little earth left between
+    if (!kNoEco && fam == Soil && cls == 6 && rock <= 0 && water == 0 && dryBed == 0 && !puddle && snowVox == 0 &&
+        (crownCover_.empty() || crownCoverAt(wx, wz) < 0.3f)) {
+        const float wet = floorWetAt(v, wx, wz);
+        const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1989) & 1023u) / 1023.0f - 0.5f) : 0.0f;
+        const float pn = patchNoise(fx, fz, 4.0, 1983u) + 0.5f * patchNoise(fx, fz, 1.3, 1987u) + fray;
+        if (pn + 0.4f * wet > 0.05f) fam = Grass, grassWet = wet > 0.6f ? 2 : 1, floorVar = 0u;
+        else if (pn > -0.35f) fam = Rock, talus = true, floorVar = 0u;
+    }
+    // ...AND STONE THROUGH THE OPEN SLOPES' GRASS (the same ask, the other way round): a bare meadow on a mountainside was
+    // one green sheet beside the grey -- now talus breaks through it in patches, more the steeper it gets (none on the
+    // level, about a third by 45 degrees), fewest in the wet. Not under the crowns' cover, not a road or the desert
+    if (!kNoEco && fam == Grass && !thatch && rock <= 0 && water == 0 && dryBed == 0 && !puddle && snowVox == 0 &&
+        (cls == 2 || cls == 3 || cls == 6 || cls == 7 || (cls == 1 && crownCoverAt(wx, wz) < 0.2f && !crownCover_.empty()))) {
+        const float sl = std::sqrt(sx * sx + sz * sz);
+        if (sl > 0.45f) {
+            const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1971) & 1023u) / 1023.0f - 0.5f) : 0.0f;
+            const float st = patchNoise(fx, fz, 5.0, 1973u) + 0.5f * patchNoise(fx, fz, 1.6, 1979u) + fray - 0.15f * float(grassWet);
+            if (st > 0.42f - 0.35f * std::min(1.0f, (sl - 0.45f) / 0.55f)) fam = Rock, talus = true;
+        }
+    }
+
     uint32_t strand = 0;
     static const bool kNoStrands = std::getenv("V2_NO_STRANDS") != nullptr;   // a MEASURING switch (2026-10-10)
     // THE PHOTOGRAPH'S COLOUR here (geobake's 8-colour palette, the cover's low bits)
@@ -1808,7 +2101,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     }
     // (NO BLADES ON A ROAD -- user 2026-11-12: "dont grow wheat on the roads": the drawn road (its segments' half width, the
     //  paint TraceGround lays) is wider than the paved cells under it, so the dry meadow's tall straw stood in its edges)
-    if (k == 0 && (fam == Grass || cls == 11) && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
+    if (k == 0 && (fam == Grass || cls == 11) && !thatch && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
         float p = 0.15f + 0.55f * (warpNoise(int(ci), int(cj), 307u) + 0.5f);
         if (cls == 7) p *= 0.6f;          // a dry meadow: thin
         else if (cls == 8) p *= 1.25f;    // under aspens: thick
@@ -1880,14 +2173,33 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // soft clumps, not the beach's wind ripples and lone grains, and its pebbles lie flat (colour only, as the wood's)
     (void)pebble;
     uint32_t bump = 0;
-    if (k == 0 && strand == 0 && (fam == Sand || fam == Soil) &&
+    if (k == 0 && strand == 0 && (fam == Sand || fam == Soil || ((fam == Litter || fam == Moss) && !kNoEco) || (fam == Rock && talus)) &&
         !(edits && buildEdits_ && buildEdits_->count(editKey(ci, cj)))) {
         const float u = float(hashVoxel(int(ci), int(cj), 941) & 1023u) * (1.0f / 1023.0f);
         // ...BUT A BEACH LIES SMOOTH (user 2026-10-26: "make the sandy beaches smooth terrain, you seem to have voxels
         // scattered everywhere causing alot of noise in the terrain. apply this to the east side as well"): class 9 --
         // the lakes' and the east sea's beaches alike -- has no ripple and no lone grain
+        // THE ECOLOGICAL FLOOR'S RELIEF (2026-11-17, the floor kinds above): the duff drifts into low heaps ~0.5 m across and
+        // a dry rise's cones lie a voxel proud; moss stands in cushions; scree's stones a voxel or two over the cracks between
+        // them; damp earth lies smooth
         if (cls == 9 || cls == 12) {   // (and a paved road: level)
             bump = 0;
+        } else if (fam == Rock) {   // TALUS: each stone one to three voxels over the cracks between them
+            bool crack = false;
+            const uint32_t st = (screeStone(ci, cj, crack, 7, 1.2f) >> 20) & 3u;
+            bump = crack ? 0u : 1u + st % 3u;
+        } else if (fam == Litter) {
+            const float cl = patchNoise(fx, fz, 0.7, 1931u) + 0.5f * patchNoise(fx, fz, 2.4, 1933u);
+            bump = (cl > 0.30f && u < 0.5f) || (floorVar == 3u && u < 0.10f) ? 1u : 0u;
+        } else if (fam == Moss) {
+            const float cu = patchNoise(fx, fz, 0.45, 1937u) + 0.4f * patchNoise(fx, fz, 1.3, 1939u);
+            bump = cu > 0.14f ? 1u : 0u;
+        } else if (fam == Soil && floorVar == 3u) {
+            bool crack = false;
+            const uint32_t st = (screeStone(ci, cj, crack) >> 20) & 3u;
+            bump = crack ? 0u : st == 3u ? 2u : st != 0u ? 1u : 0u;
+        } else if (fam == Soil && floorVar == 1u) {
+            bump = u < 0.02f ? 1u : 0u;
         } else if (fam == Sand && cls != 10 && cls != 11) {
             const double ph = (fx * 0.83 + fz * 0.56) / 0.6 + 3.0 * patchNoise(fx, fz, 6.0, 947u);
             const float rip = float(ph - std::floor(ph));
@@ -1903,13 +2215,22 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // patches with a 3 m wobble, read at the column's warped point with its own jitter so a
     // border frays over a few voxels like every other patch edge. The shader (groundHit) and
     // the swaying blades (TreeStream::loadGrassModels) both tint by it: one blade, one colour.
+    // ...AND BY THE WATER (the ecological floor, 2026-11-17): a damp swale leans lush, a wet hollow to the sedges'
+    // blue-green, a dry rise to the cured olive; and the BLADELESS grass ground takes its patch's green too (at every level
+    // -- TraceGround.slang tints it a little under a blade's), so a meadow far off keeps its swales and dry knolls
     uint32_t green = 0;
-    if (strand >= 2u && strand <= 5u) {
-        const float jit = float(hashVoxel(int(ci), int(cj), 1297) & 1023u) * (0.12f / 1023.0f) - 0.06f;
-        const float g = patchNoise(fx, fz, 9.0, 1301u) + 0.4f * patchNoise(fx, fz, 3.0, 1307u) + jit;
-        if (g > 0.12f) green = patchNoise(fx, fz, 14.0, 1319u) > 0.0f ? 1u : 2u;
-        else if (g < -0.22f) green = 3u;
+    if ((strand >= 2u && strand <= 5u) || (fam == Grass && strand == 0u && !kNoEco)) {
+        const float jit = k == 0 ? float(hashVoxel(int(ci), int(cj), 1297) & 1023u) * (0.12f / 1023.0f) - 0.06f : 0.0f;
+        const float g = patchNoise(fx, fz, 9.0, 1301u) + 0.4f * patchNoise(fx, fz, 3.0, 1307u) + jit + 0.25f * float(grassWet);
+        // (NO OLIVE any more -- user 2026-11-17: "get rid of the yellowish grass strand. it looks like dead grass": the
+        //  dry rises and a meadow's thatch keep the wood's own green, 0; the swales still lush or blue-green)
+        if (thatch) green = 0u;
+        else if (g > 0.12f) green = (grassWet >= 2 || patchNoise(fx, fz, 14.0, 1319u) <= 0.0f) ? 2u : 1u;
+        else if (g < -0.22f && kNoEco) green = 3u;
     }
+    // (bits 22..23: a blade's -- or grass ground's -- green; a bladeless litter or soil column's floor kind)
+    const uint32_t bits22 = (strand != 0u || fam == Grass) ? green : (fam == Litter || fam == Soil) ? floorVar
+                            : (fam == Rock && talus) ? 1u : 0u;   // (a rock column's 1: talus)
     // DUG (user 2026-10-18: "when digging into the ground with a shovel, the dirt turns much lighter"): bit 28 -- the
     // shader draws the column, and the walls round it that the dig laid open, as the earth under the ground (its
     // subsoil), not its surface's grass or sun-bleached dirt all the way down; and no blade stands on it: the turf
@@ -1936,7 +2257,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // (they are Diablo's cliffs); a boulder on level ground has no slope, so none. The walk keeps the DEM's own height.
     uint32_t rib = 0;
     static const bool kNoRelief = std::getenv("V2_NO_CLIFF_RELIEF") != nullptr;   // (a measuring switch: the grooves' cost)
-    if (!kNoRelief && fam == Rock && water == 0 && !dug && cls != 12 && !(snowVox > 0)) {
+    if (!kNoRelief && fam == Rock && !talus && water == 0 && !dug && cls != 12 && !(snowVox > 0)) {
         const float s2 = sx * sx + sz * sz;
         if (s2 > 0.84f * 0.84f) {
             const float sl = std::sqrt(s2);
@@ -1984,11 +2305,39 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             }
             // (THE CLIFF MOSS / VINES IN THE GROUND went the same evening -- user: "make the moss look like vines instead" +
             //  "make sure they sway in the wind": they are swaying models now, ForestApp::tickCliffVines)
+            // ...BROKEN INTO STONES, AS THE TALUS IS (user 2026-11-17, a smooth grooved cliff over a road beside the talus he
+            // liked: "make the cliffs have the same rocky texture"): near the eye each ~0.6 m block of the face (screeStone,
+            // cell 6) stands out by its own one to three voxels and its seams lie a voxel back, over the grooves' flow --
+            // the face reads as stacked, broken rock rather than one smooth carved sheet. (TraceGround.slang colours the
+            // same blocks.) Not over the crest: the cap above still holds the top edge
+            if (k == 0 && !kNoEco) {
+                bool crack = false;
+                const uint32_t st = screeStone(ci, cj, crack, 6, 1.0f);
+                const float block = crack ? 0.0f : float(1u + (st >> 20) % 3u) * kCell0;
+                riseM = std::max(0.0f, riseM + block * std::min(1.0f, 2.0f * w) - (crack ? kCell0 : 0.0f));
+            }
+            // ...AND FADED OUT TOWARD THE CREST (user 2026-11-17, a row of rock pillars standing up out of the earth along a
+            // cliff's top: "smooth the cliffs into the terrain better. it shouldnt be sticking up like that"): the cap above
+            // lets a column rise to the ground's height a metre or two uphill -- but past the crest that ground is a slope of
+            // earth that is NOT pushed out, so the cliff's top row stood over the earth beside it as a lip of pillars. The
+            // relief (and its stone blocks) now fades by how much of the ground just uphill is still cliff: the slope 0.7 m
+            // and 1.5 m up the fall line against the rock cut -- none where it is earth, all where it is still the face
+            {
+                const float ux = sx / sl, uz = sz / sl;   // uphill
+                float stillCliff = 1.0f;
+                for (const float t : {0.7f, 1.5f}) {
+                    const double px = wx + double(ux * t), pz = wz + double(uz * t);
+                    const float gx = float((v.heightM(px + sp, pz) - v.heightM(px - sp, pz)) / (2.0 * sp));
+                    const float gz = float((v.heightM(px, pz + sp) - v.heightM(px, pz - sp)) / (2.0 * sp));
+                    stillCliff = std::min(stillCliff, std::clamp((std::sqrt(gx * gx + gz * gz) - 0.84f) / 0.5f, 0.0f, 1.0f));
+                }
+                riseM *= stillCliff;
+            }
             rib = uint32_t(std::max(0.0f, riseM / kCell0));
         }
     }
     if (dug) return std::min(H + bump, 65535u) | (fam << 19) | noSnow | (1u << 28) | (photo << 29);
-    return std::min(H + bump + rib, 65535u) | (strand << 16) | (fam << 19) | (green << 22) | noSnow | (photo << 29);
+    return std::min(H + bump + rib, 65535u) | (strand << 16) | (fam << 19) | (bits22 << 22) | noSnow | (photo << 29);
 }
 
 // A MIP BLOCK, PACKED (2026-10-10, user: "the water is extrememly laggy underwater"): the

@@ -249,6 +249,11 @@ class Tracer {
     Falcor::float4 wake[kWakeN] = {};
     int wakeN = 0;
     Falcor::float4 wakeBoat{0.0f, 0.0f, 0.0f, 0.0f};
+    // THE DUG ROAD TUNNEL'S ROAD (TraceGround tunnelPaint, user 2026-11-17: "make sure the road goes all the way through"):
+    // gClip41 = (points, floor top at its start, at its end (m over the datum), road half width); its centreline WORLD x z,
+    // two points a float4. Set by ForestApp::tunnelLoad / tunnelUnload
+    Falcor::float4 tunnelRoad{0.0f, 0.0f, 0.0f, 0.0f};
+    Falcor::float4 tunnelPts[4] = {};
     bool smoothCompiled_ = false;   // V2_SMOOTH_WATER as last compiled (renderSample)
     // V2_GROUND_STATS: the ground walk's rays / steps / levels by kind since last asked
     bool groundStats(Falcor::RenderContext *ctx, uint32_t out[9]);

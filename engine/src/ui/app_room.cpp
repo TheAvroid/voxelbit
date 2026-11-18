@@ -426,8 +426,10 @@ static constexpr int kToggles = kSwitchSlots;
 // the coords one (map pin) turns BOTH on and off. kShownId is each one's icon and action.
 // ...AND FOUR since the extra info one went too (user 2026-10-07: "remove the info from
 // the ui" -- opt_.extraInfo keeps its saved value, off by default)
-static constexpr int kShown = 4;
-static const int kShownId[kShown] = {1, 2, 3, 5};   // fps, fullscreen, crosshair, coords+compass
+// ...AND THREE since the coords + compass one went (user 2026-11-17: "remove the coords from my screen along with the
+// compass at the top" -- neither is drawn now; F3 still shows the coordinates)
+static constexpr int kShown = 3;
+static const int kShownId[kShown] = {1, 2, 3};   // fps, fullscreen, crosshair
 // each switch voxel's hover, 0 at rest and 1 lifted, eased like gSliderLift
 static float gToggleLift[kToggles] = {};
 // the keybind list's lifted line and how far up it is, 0..1 -- see the list below

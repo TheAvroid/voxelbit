@@ -216,3 +216,6 @@ source/fortrees/
 
 # 2026-11-12: USFS TreeMap 2023 CONUS (5.2 GB zip + rasters) -- public data, re-downloadable, never committed
 source/treemap/
+# 2026-11-17: the rifle's takes are cut from the Sonniss GDC 2016 bundle (Pole Position Remington 700) -- no redistribution
+# as standalone files; package.py ships game/sound from disk
+game/sound/gun/rifle_*.mp3

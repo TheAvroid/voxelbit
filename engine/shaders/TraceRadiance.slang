@@ -229,6 +229,9 @@ GroundPick groundPickMesh(float t, uint slot, uint prim)
     return g;
 }
 
+// (set round the water's reflection trace -- Trace.cs.slang: it asks as the camera does, but is not the camera)
+static bool gReflectTrace = false;
+
 Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundPick gp)
 {
     gp = groundPickNone();
@@ -309,7 +312,9 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     RayQuery<RAY_FLAG_FORCE_OPAQUE> q;
     // (the camera's MASK_WORLD takes in the showcase's backdrop too -- MASK_BACKDROP; `mask` itself is left as it is,
     //  since everything below asks `mask == MASK_WORLD` to mean "the camera's ray")
-    const uint instMask = mask == MASK_WORLD ? (MASK_WORLD | MASK_BACKDROP) : mask;
+    // (...and MASK_CAMONLY -- the smoke trail -- for the camera's own ray alone: not the water's reflection ray, which
+    //  also asks with MASK_WORLD (gReflectTrace), nor any bounce)
+    const uint instMask = mask == MASK_WORLD ? (MASK_WORLD | MASK_BACKDROP | (gReflectTrace ? 0u : MASK_CAMONLY)) : (mask & ~MASK_CAMONLY);
     q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, ray);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
     // A TREE'S SNOW THAT HAS NOT COME YET (treeSnowHidden): the ray goes on past it, to the bough under it (the mesher
@@ -885,7 +890,11 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
         // THE SWAYING GRASS'S BLADES TAKE THE FLOOR'S SATELLITE TINT as the turf under them does (TraceGround's
         // floorTinted -- user 2026-11-15, "do the satellite tint"): the blade and its ground, one colour
         if (h.blade)
+        {
             h.mat.albedo = floorTinted(h.mat.albedo, h.p - ng * (0.5f * kVoxelM), ng, kGroundGrass, true);
+            // ...AND THE TREES' GREEN, as the turf under it (TraceGround's grassTreeHue -- user 2026-11-17)
+            if (!groundNoSnowAt(h.p)) h.mat.albedo = grassTreeHue(h.mat.albedo);
+        }
 
         // -- ...AND EVERY LEAF IS ITS OWN LEAF ---------------------------
         //
@@ -1180,7 +1189,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // NOT THE CAMERA'S TOOL (user 2026-10-13: "the hand held objects/hand does not match the shadow"): MASK_HELD is
     // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
-    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~skip;   // (nor the showcase's studio -- MASK_BACKDROP)
+    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~skip;   // (nor the showcase's studio -- MASK_BACKDROP; nor the smoke)
     // BOTH STRUCTURES (gScene: what moves, the ground, the near trees; gSceneFar: the far trees -- World's split)
     if (!passWater) return occludedIn(gScene, ray, kShadowMask) || occludedFar(ray, kShadowMask);
 

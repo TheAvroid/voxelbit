@@ -40,7 +40,10 @@ void vehicleBasis(float yaw, float pitch, float roll, Vec3 *right, Vec3 *up, Vec
 // THE CAR'S SHAPE AND DRIVE ARE ForestApp::CarSpec (app_car.inl) -- the lambo's numbers by default (tools/car_parts.py:
 // the body's middle 7.5 voxels up, the hubs 3.5 up, 8 / -9 across, 11.5 ahead / 14.5 behind, 0.35 m wheels; 0-100 km/h in
 // ~3.5 s, ~150 at the top), a <name>.vehicle's over them (the bus -- tools/voxelize_bus.py). These stay the same for all:
-constexpr float kCarCoast = 2.5f;               // m/s^2 with neither key
+constexpr float kCarCoast = 1.1f;               // m/s^2 with neither key (2.5 until 2026-11-17, "add momentum": it rolls on)
+constexpr float kCarAirMs = 7.0f;               // faster than this a crest can throw it (tickCar: gvy, air)
+constexpr float kCarGripLo = 9.0f, kCarGripHi = 2.4f, kCarGripFadeMs = 26.0f;   // how fast its course follows its nose, 1/s:
+                                                // standing ... flat out (the slide in a fast turn)
 constexpr float kCarDrag = 0.0025f;             // x v^2
 // (2026-11-16, "the car gets stuck very easily": the step, a boulder's face or a rise, the car's wheels go over -- was 0.45)
 constexpr float kCarClimbM = 0.7f;
@@ -50,6 +53,7 @@ constexpr float kCarClimbM = 0.7f;
 constexpr float kCarSmashMs = 5.0f, kCarSmashGapS = 0.07f, kCarSmashLoss = 0.82f;
 constexpr int kCarSmashVox = 6, kCarSmashBites = 3;
 constexpr float kCarGrindGapS = 0.18f;
+constexpr int kCarStuckBiteVox = 11;   // (stuck against a trunk: a bite this big through it -- see tickCar)
 constexpr float kCarStuckS = 0.8f, kCarSlipS = 1.2f, kCarHopM = 1.4f;   // (see tickCar: never stuck for good)   // (pushed slowly against a tree or a boulder: a bite this often)
 constexpr float kCarSteerRate = 2.6f, kCarSteerBack = 4.0f;   // rad/s turning in, and straightening
 constexpr float kRadToDeg = 57.2957795f;
@@ -144,7 +148,10 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
             if (const uint8_t b = world_.palette.nearestModelColor(q, 450, /*avoidFoliage=*/true, /*greyOnGrey=*/true)) return b;   // (450: past any RGB distance)
             return world_.palette.nearestModelColor(q, 450, /*avoidFoliage=*/false, /*greyOnGrey=*/false);
         }();
-        if (id) world_.forceModelColour(c[0], c[1], c[2], id);
+        // (the car's windows: their own clear glass entry, not the nearest grey -- see kCarGlassRgb)
+        const bool glass = c[0] == kCarGlassRgb[0] && c[1] == kCarGlassRgb[1] && c[2] == kCarGlassRgb[2] && world_.behaviourMtl(6);
+        if (glass) world_.forceModelColour(c[0], c[1], c[2], world_.behaviourMtl(6));
+        else if (id) world_.forceModelColour(c[0], c[1], c[2], id);
         // (V2_VEHICLE_COLOURS=1: what each of the model's colours became -- the biplane's "purple", 2026-11-17)
         static const bool sayCol = std::getenv("V2_VEHICLE_COLOURS") != nullptr;
         if (sayCol) {
@@ -707,7 +714,7 @@ void ForestApp::carBlockTrace(const char *why, const Vec3 &at) {
     if (n++ < 2) std::printf("v2: car  blocked at (%.1f, %.1f) -- %s%c", double(at.x), double(at.z), why, 10);
 }
 
-bool ForestApp::carSmash(float yaw, float dt, bool grind) {
+bool ForestApp::carSmash(float yaw, float dt, bool grind, int vox, bool now) {
     static const bool kOff = std::getenv("V2_CAR_SMASH") && std::atoi(std::getenv("V2_CAR_SMASH")) == 0;
     Car &c = car_;
     // ...AND PUSHED SLOWLY, IT GRINDS (measured headless 2026-11-16: four bites at 51 km/h took a big pine's bark and a
@@ -717,6 +724,7 @@ bool ForestApp::carSmash(float yaw, float dt, bool grind) {
     const bool slow = std::fabs(c.speed) < kCarSmashMs;
     const bool pushing = c.on && (c.w || c.s) && grind;
     if (kOff || !c.world || world_.levelOn() || (slow && !pushing)) return false;
+    if (now) carSmashT_ = 0.0f;
     if (slow) {
         carSmashT_ -= dt;
         if (carSmashT_ > 0.0f) return true;   // (held against it, waiting for the next bite)
@@ -739,7 +747,7 @@ bool ForestApp::carSmash(float yaw, float dt, bool grind) {
             const Vec3 p(carHitAt_.x, y0 + (y1 - y0) * float(k) / 2.0f, carHitAt_.z);
             const int before = lastChipN_;
             lastChipN_ = 0;
-            arrowChip(p - dir * 0.3f, dir, kCarSmashVox);
+            arrowChip(p - dir * 0.3f, dir, vox);
             if (lastChipN_ > 0) ++bites;
             else lastChipN_ = before;
         }
@@ -750,7 +758,7 @@ bool ForestApp::carSmash(float yaw, float dt, bool grind) {
             const Vec3 p = c.pos + dir * (sp.halfLong + 0.15f) + sd * (a * sp.halfWide) + Vec3(0.0f, h, 0.0f);
             const int before = lastChipN_;
             lastChipN_ = 0;
-            arrowChip(p, dir, kCarSmashVox);
+            arrowChip(p, dir, vox);
             if (lastChipN_ > 0) ++bites;
             else lastChipN_ = before;
         }
@@ -866,7 +874,7 @@ void ForestApp::tickCar(float dt) {
     if (boostPress && c.boostT <= 0.0f && c.boostGap <= 0.0f && c.speed > -0.5f && !s) {
         c.boostT = kCarBoostS;
         c.speed = std::min(sp.top * 1.6f, std::max(6.0f, c.speed * 1.5f));
-        toolSfx_.knock();
+        toolSfx_.eat();   // (user 2026-11-17: "for the boosting sound... use the eating effect sound" -- was the knock)
         std::printf("v2: car -- BOOST to %.0f km/h\n", double(c.speed * 3.6f));
         std::fflush(stdout);
     }
@@ -902,8 +910,38 @@ void ForestApp::tickCar(float dt) {
     // Q / E: TURNED ON THE SPOT (user 2026-11-12: "give me controls to move the bus around the map and rotate it") -- not
     // a thing tyres do, a hand placing it: Q to the left, E to the right, spinDps a second, on top of the drive
     yawRate += (float(c.on && c.q) - float(c.on && c.e)) * sp.spinDps / kRadToDeg;
-    const float newYaw = c.yaw + yawRate * dt;
-    Vec3 next = c.pos + Vec3(std::sin(newYaw), 0.0f, std::cos(newYaw)) * (c.speed * dt);
+    float newYaw = c.yaw + yawRate * dt;   // (+ the drift's swing, below)
+    // ITS COURSE FOLLOWS ITS NOSE, NOT AT ONCE (see Car::velYaw): slow, it goes where it points; fast, the turn takes hold
+    // over a moment -- the tail steps out and it carries on a little the way it was going
+    // ...AND A SUBTLE DRIFT (user 2026-11-17: "add subtle drifting to the car"): past ~45 km/h a held turn steps the TAIL
+    // OUT -- the nose swings a little further round than its course turns, up to kDriftMaxRad at speed, more on the brake
+    // (the weight off the rear wheels) and the boost; let the wheel go and the tyres pull the nose back in line with where
+    // it is going. Forwards and on the ground only (in the air nothing grips). It turns the nose (yaw) after the fact, so
+    // the course below still follows it at the tyres' grip
+    float driftYaw = 0.0f;
+    if (c.world && !c.air && c.speed > 0.0f && c.velYawOk) {
+        constexpr float kDriftMaxRad = 0.24f, kDriftFromMs = 12.0f, kDriftFullMs = 30.0f, kDriftRate = 2.2f;
+        const float fast = std::clamp((c.speed - kDriftFromMs) / (kDriftFullMs - kDriftFromMs), 0.0f, 1.0f);
+        float slip = c.yaw - c.velYaw;   // (+ the nose round to the left of its course)
+        while (slip > 3.14159265f) slip -= 6.2831853f;
+        while (slip < -3.14159265f) slip += 6.2831853f;
+        const float turning = std::fabs(c.steer) > 0.02f ? (c.steer > 0.0f ? 1.0f : -1.0f) : 0.0f;
+        const float push = (c.on && c.s ? 1.6f : 1.0f) * (boosting ? 1.3f : 1.0f);
+        const float driftWant = std::clamp(turning * kDriftMaxRad * fast * push * std::min(1.0f, std::fabs(c.steer) / 0.15f), -0.35f, 0.35f);
+        driftYaw = (driftWant - slip) * kDriftRate * (turning != 0.0f ? fast : 1.0f) * dt;
+    }
+    newYaw += driftYaw;
+    if (!c.velYawOk || std::fabs(c.speed) < 1.0f) c.velYaw = newYaw, c.velYawOk = true;
+    {
+        float dy = newYaw - c.velYaw;
+        while (dy > 3.14159265f) dy -= 6.2831853f;
+        while (dy < -3.14159265f) dy += 6.2831853f;
+        const float grip = kCarGripHi + (kCarGripLo - kCarGripHi) * std::clamp(1.0f - std::fabs(c.speed) / kCarGripFadeMs, 0.0f, 1.0f);
+        c.velYaw += dy * std::min(1.0f, (c.air ? 0.0f : grip) * dt);   // (in the air nothing turns its course)
+        // (a slide scrubs speed: the more across its wheels it is going, the more)
+        if (!c.air) c.speed -= c.speed * std::min(1.0f, std::fabs(dy)) * 0.9f * dt;
+    }
+    Vec3 next = c.pos + Vec3(std::sin(c.velYaw), 0.0f, std::cos(c.velYaw)) * (c.speed * dt);
     if (std::fabs(c.speed) > 1e-3f || newYaw != c.yaw) {
         // (a tree or a boulder too -- unless it is ALREADY in one, spawned or turned into it: then it may drive out)
         // NEVER STUCK FOR GOOD (user 2026-11-16: "the car gets stuck very easily" -- measured headless: after the ram and the
@@ -915,8 +953,18 @@ void ForestApp::tickCar(float dt) {
         if (!pushingNow || std::fabs(c.speed) > 2.0f) carStuckS_ = 0.0f;
         carSlipS_ = std::max(0.0f, carSlipS_ - dt);
         const bool slipping = carSlipS_ > 0.0f;
-        if (carHits(next, newYaw) || (!slipping && carHitsWild(next, newYaw) && !carHitsWild(c.pos, c.yaw))) {
-            if (pushingNow && (carStuckS_ += dt) > kCarStuckS) carSlipS_ = kCarSlipS, carStuckS_ = 0.0f;
+        // ...AND NOT THROUGH A TREE (user 2026-11-17: "the car is clipping straight through trees. fix this" + "have the car
+        // take out chunks of the tree"): the slip above let it through any trunk it had pushed at for kCarStuckS, and once
+        // inside one it drove on through the rest. Now a car stuck against the wild takes a BIG bite (kCarStuckBiteVox --
+        // a trunk cut through falls, as a shot's carve does) and slips only when even that took nothing (a bridge's
+        // barrier); and a car already inside wood chews its way out, chunks flying, instead of passing through it
+        const bool wildNext = !carHits(next, newYaw) && carHitsWild(next, newYaw);
+        if (wildNext && carHitsWild(c.pos, c.yaw) && !slipping) carSmash(newYaw, dt, /*grind=*/true, kCarSmashVox, false);
+        if (carHits(next, newYaw) || (!slipping && wildNext && !carHitsWild(c.pos, c.yaw))) {
+            if (pushingNow && (carStuckS_ += dt) > kCarStuckS) {
+                carStuckS_ = 0.0f;
+                if (!(wildNext && carSmash(newYaw, dt, /*grind=*/true, kCarStuckBiteVox, /*now=*/true))) carSlipS_ = kCarSlipS;
+            }
             if (std::fabs(c.speed) > 3.0f) toolSfx_.knock();
             // ...AND AT SPEED IT TAKES A CHUNK OUT (user 2026-11-16: "make it to where a car can run into the terrain, trees,
             // rocks, etc, and take chunks out"): carSmash bites what is in front of the bumper -- a tree's bark, a boulder,
@@ -975,14 +1023,32 @@ void ForestApp::tickCar(float dt) {
                 const float follow = 0.06f + std::fabs(c.speed) * dt * 0.85f;
                 // (SETTLED, NOT SNAPPED -- "it keeps bobbling": the body took the ground's height exactly every frame, every
                 //  few-cm step of it; now it eases toward it at 15 a second, never more than 4 cm into it)
-                if (c.vy >= 0.0f && gy >= c.pos.y - follow)
+                // ...AND OFF A CREST IT FLIES (user 2026-11-17: "it also sticks to the ground when it should at times get some
+                // air off of a hill"): on the ground it keeps count of its own climb (gvy); when the ground ahead falls
+                // away under the arc that climb would carry it on -- a crest taken at speed, a ramp's lip, an edge -- it
+                // leaves the ground with it and falls under ONE GRAVITY until it lands. Slowly it still follows the hill
+                if (!c.air) {
+                    const float arcY = c.pos.y + c.gvy * dt - 0.5f * 9.81f * dt * dt;
+                    const bool thrown = std::fabs(c.speed) > kCarAirMs && c.gvy > 0.4f && gy < arcY - 0.05f;
+                    if (thrown || gy < c.pos.y - follow) c.air = true, c.vy = thrown ? c.gvy : std::min(c.gvy, 0.0f);
+                }
+                if (!c.air) {
                     next.y = std::max(c.pos.y + (gy - c.pos.y) * std::min(1.0f, 25.0f * dt), gy - 0.04f), c.vy = 0.0f;
-                else {
+                    const float v = dt > 1e-5f ? (next.y - c.pos.y) / dt : 0.0f;
+                    c.gvy += (std::clamp(v, -10.0f, 14.0f) - c.gvy) * std::min(1.0f, 9.0f * dt);
+                } else {
                     c.vy -= 9.81f * dt;
                     next.y = std::max(gy, c.pos.y + c.vy * dt);
-                    if (next.y <= gy + 1e-3f) {
+                    if (next.y <= gy + 1e-3f && c.vy < -5.0f) {
+                        // (A HARD LANDING BOUNCES -- the rigid body, 2026-11-17: a fifth of the fall back up off its springs,
+                        //  the springs taking the tilt back onto its wheels as it settles)
+                        toolSfx_.knock();
+                        c.vy = -0.2f * c.vy, next.y = gy + 0.01f;
+                    } else if (next.y <= gy + 1e-3f) {
                         if (c.vy < -6.0f) toolSfx_.knock();
-                        c.vy = 0.0f;
+                        c.vy = 0.0f, c.gvy = 0.0f, c.air = false;
+                    } else if (c.vy == 0.0f) {
+                        c.vy = -1e-4f;   // (never exactly 0 in the air: 0 is "on its wheels" to the lean and the trace)
                     }
                 }
                 c.pos = next, c.yaw = newYaw;
@@ -1023,7 +1089,7 @@ void ForestApp::tickCar(float dt) {
         player_.vy = 0.0f;
         yaw_ -= (c.yaw - yawWas) * kRadToDeg;
         const Vec3 mid = c.pos + Vec3(0.0f, sp.bodyUpVox * VOXEL_M, 0.0f);
-        Vec3 cam = mid + Vec3(0.0f, sp.camUp, 0.0f) - forward() * sp.camBack;
+        Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);   // (carZoom_: the wheel)
         cam.y = std::max(cam.y, c.pos.y + 0.5f);
         pos_ = cam;
     }
@@ -1037,17 +1103,52 @@ void ForestApp::tickCar(float dt) {
         const float gb = carGroundY(c.pos.x - f.x * L, c.pos.z - f.z * L, c.pos.y, false);
         const float gl = carGroundY(c.pos.x + sd.x * Wd, c.pos.z + sd.z * Wd, c.pos.y, false);
         const float gr = carGroundY(c.pos.x - sd.x * Wd, c.pos.z - sd.z * Wd, c.pos.y, false);
-        if (std::isfinite(gf) && std::isfinite(gb) && std::isfinite(gl) && std::isfinite(gr) && c.vy == 0.0f) {
+        // A RIGID BODY'S TURNING (user 2026-11-17: "when the car is in the air, it doesnt tilt. make it tilt corresponding to
+        // gravity... cant you make the car a rigid body?"): pitch and roll were eased straight to the ground's slope, and
+        // froze the moment it left the ground. Now they turn with a RATE, as a body does:
+        //   * ON ITS WHEELS -- the suspension: a spring (kSpringK) and damper (kSpringD) toward the slope under the four
+        //     wheels, so a change of grade settles with a little give; and its WEIGHT SHIFTS -- the nose lifts accelerating
+        //     and dips braking (kSquat a m/s2), the body leans out of a turn (kLean a m/s2 sideways);
+        //   * IN THE AIR -- nothing holds it: what it was turning with as it left it keeps (off a crest the nose is already
+        //     going over), and its weight, the rear wheels the last to leave, tips the nose along its fall (kAirTip toward
+        //     the flight path) -- a jump arcs nose-down as gravity bends its path;
+        //   * LANDING -- the springs take it back onto its wheels, hard ones with a bounce (below, in the fall).
+        // Substeps of at most 8 ms keep the springs steady at any frame rate. (The loose bodies' physics -- physics_ -- holds
+        // the car as a kinematic solid only; this is its own body's turning)
+        if (std::isfinite(gf) && std::isfinite(gb) && std::isfinite(gl) && std::isfinite(gr)) {
+            constexpr float kSpringK = 160.0f, kSpringD = 18.0f, kSquat = 0.006f, kLean = 0.005f, kAirTip = 2.6f, kMaxTilt = 1.3f;
             // (THE ROLL'S SIGN, fixed 2026-11-14 -- "the car is clipping through the terrain" / "the wheels arent touching the
             //  road": `sd` is the car's LEFT -- vehicleBasis's right is -x at heading 0 -- and roll + raises the RIGHT, so a
             //  higher left side wants roll -; it was atan2(gl - gr): on every side slope the car leaned the wrong way, one
             //  side's wheels 0.3 m into the hill and the other's 0.3 m over it, measured headless on Highway 20)
-            const float tp = std::atan2(gf - gb, 2.0f * L), tr = std::atan2(gr - gl, 2.0f * Wd);
-            const float k = std::min(1.0f, 12.0f * dt);   // (was 10: a change of grade left the nose in the slope a moment; 22 then
-                                                           //  showed every kink -- "it keeps bobbling", 11-14)
-            c.pitch += (std::clamp(tp, -0.7f, 0.7f) - c.pitch) * k;
-            c.roll += (std::clamp(tr, -0.7f, 0.7f) - c.roll) * k;
+            const float tp = std::clamp(std::atan2(gf - gb, 2.0f * L), -0.7f, 0.7f);
+            const float tr = std::clamp(std::atan2(gr - gl, 2.0f * Wd), -0.7f, 0.7f);
+            const bool onWheels = c.vy == 0.0f;
+            const float acc = dt > 1e-5f ? std::clamp((c.speed - c.spdWas) / dt, -12.0f, 12.0f) : 0.0f;
+            float dyaw = c.yaw - yawWas;
+            while (dyaw > 3.14159265f) dyaw -= 6.2831853f;
+            while (dyaw < -3.14159265f) dyaw += 6.2831853f;
+            const float side = dt > 1e-5f ? std::clamp(c.speed * dyaw / dt, -10.0f, 10.0f) : 0.0f;   // (+ a left turn)
+            const float dir = c.speed < 0.0f ? -1.0f : 1.0f;
+            const float flight = std::clamp(std::atan2(c.vy * dir, std::max(1.0f, std::fabs(c.speed))), -0.9f, 0.9f);
+            const int n = std::max(1, int(std::ceil(dt / 0.008f)));
+            const float h = dt / float(n);
+            for (int q = 0; q < n; ++q) {
+                float pAcc, rAcc;
+                if (onWheels) {
+                    pAcc = kSpringK * (tp + kSquat * acc - c.pitch) - kSpringD * c.pitchRate;
+                    rAcc = kSpringK * (tr - kLean * side - c.roll) - kSpringD * c.rollRate;
+                } else {
+                    pAcc = kAirTip * (flight - c.pitch) - 0.3f * c.pitchRate;
+                    rAcc = -0.3f * c.rollRate;
+                }
+                c.pitchRate += pAcc * h, c.rollRate += rAcc * h;
+                c.pitch += c.pitchRate * h, c.roll += c.rollRate * h;
+                if (std::fabs(c.pitch) > kMaxTilt) c.pitch = std::copysign(kMaxTilt, c.pitch), c.pitchRate = 0.0f;
+                if (std::fabs(c.roll) > kMaxTilt) c.roll = std::copysign(kMaxTilt, c.roll), c.rollRate = 0.0f;
+            }
         }
+        c.spdWas = c.speed;
         // (UPHILL ON THE THROTTLE IT HOLDS MORE -- user 2026-11-16, "it gets stuck easily": the slope's whole pull against the
         //  engine stalled it on any long grade over ~20 degrees; driven up, a little over half of it, as a car in a low gear)
         const float slopePull = (c.on && c.w && c.speed > 0.0f && c.pitch > 0.0f) ? 0.55f : 1.0f;
@@ -1243,7 +1344,7 @@ void ForestApp::tickBoat(float dt) {
         player_.vy = 0.0f;
         yaw_ -= (c.yaw - yawWas) * kRadToDeg;
         const Vec3 mid = c.pos + Vec3(0.0f, sp.bodyUpVox * VOXEL_M, 0.0f);
-        Vec3 cam = mid + Vec3(0.0f, sp.camUp, 0.0f) - forward() * sp.camBack;
+        Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);   // (carZoom_: the wheel)
         cam.y = std::max(cam.y, c.pos.y + 0.8f);
         pos_ = cam;
     }
@@ -1583,7 +1684,7 @@ void ForestApp::tickPlane(float dt) {
     if (c.on) {
         player_.pos = c.pos + Vec3(0.0f, 0.05f, 0.0f);
         player_.vy = 0.0f;
-        Vec3 cam = mid + Vec3(0.0f, sp.camUp, 0.0f) - forward() * sp.camBack;
+        Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);   // (carZoom_: the wheel)
         const float cg = carGroundY(cam.x, cam.z, cam.y + 5.0f, true);
         if (std::isfinite(cg)) cam.y = std::max(cam.y, cg + 1.0f);
         pos_ = cam;

@@ -1471,6 +1471,22 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     // eventually; a hole never did.
     if (wetColumnAt(at.x, at.z) && at.y < waterTopAt(at.x, at.z)) return;
     const Vec3 from = at - dir * 0.4f;
+    // A HOUSE FIRST (user 2026-11-17: "make the buildings able to be hit with tools, just like the environment"): the
+    // map's buildings are voxels of their own (world/app_bridge.cpp) -- a round, a car's bumper or a tool that meets
+    // one within the probe's reach takes its bite out of the house
+    {
+        Vec3 hp;
+        float hd = 0.0f;
+        if (houseRay(from, dir, 1.2f, &hp, &hd)) {
+            const int n = houseChip(hp, dir, chipVox);
+            if (n > 0) {
+                lastChipSlot_ = -1;
+                lastChipAt_ = hp;
+                lastChipN_ = n;
+                return;
+            }
+        }
+    }
     Swing sw = swingRay(wideWalkWorld(kArrowSolidsM), from, dir);
     // -- ...OR A LOOSE BODY, which swingRay cannot see (user 2026-09-29:
     //    "make sure the bullet can damage everything") -- a felled trunk,

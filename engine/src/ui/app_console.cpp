@@ -317,6 +317,18 @@ std::string ForestApp::runCommand(std::string line) {
             pitch_ = 0.0f;
             return at;
         }
+        // /tp capitan (user 2026-11-17: "make a command /tp capitan and teleport the player to el capitan on the map"): on
+        // the Yosemite map, El Capitan Meadow under the wall (37.72228 N 119.63604 W), looking up the face to the summit
+        // 1.3 km north; "/tp capitan top" the summit itself (37.73396 N 119.63772 W, 2307 m), looking out over the valley.
+        // WORLD m of yos50 (places.py yosemite: zone 11, ce 278000, cn 4178000)
+        if (arg == "capitan" || arg == "el capitan" || arg == "elcap" || arg == "capitan top" || arg == "el capitan top") {
+            if (place().name != "yosemite") return std::string("tp capitan: El Capitan is on the yosemite map (Esc -> places)");
+            const bool top = arg.size() > 4 && arg.compare(arg.size() - 4, 4, " top") == 0;
+            const std::string at = runCommand(top ? "tp world -10439.7 -1573.7" : "tp world -10328.1 -273.4");
+            yaw_ = top ? 175.0f : -4.9f;   // (the meadow: up the face, north; the summit: south over the valley)
+            pitch_ = top ? -12.0f : 22.0f;
+            return at + (top ? " -- El Capitan's summit" : " -- El Capitan Meadow, the wall in front of you");
+        }
         // /tp cave (user 2026-10-26: the first cave, world/app_cave.cpp): on the flat 5 m short of its mouth, looking in
         // ...and /tp cave in: dropped onto the chamber's floor under the hill, looking on into it
         // ...ALL OVER THE MAP NOW (user 2026-10-27, world/app_cave.cpp's sites -- one grown at a time, near you): /tp cave the
@@ -1747,6 +1759,13 @@ std::string ForestApp::runCommand(std::string line) {
                 const float h = std::max(half.x, half.z);
                 if (h > bestH) bestH = h, best = sl;
             }
+        // ("/lifewalk car": the parked vehicle instead -- the boat's hitbox, 2026-11-17)
+        if (arg == "car" || arg == "vehicle" || arg == "boat") {
+            Vec3 mid, half;
+            best = world_.flyerBox(kCarSlot0, &mid, &half) && !car_.on ? kCarSlot0 : -1;
+            bestH = best >= 0 ? std::max(half.x, half.z) : 0.0f;
+            if (best < 0) return "lifewalk: no parked vehicle";
+        }
         if (best < 0) return "lifewalk: no animal within 80 m";
         Vec3 body;
         if (!world_.flyerBodyMid(best, &body)) return "lifewalk: no body";
@@ -1756,7 +1775,8 @@ std::string ForestApp::runCommand(std::string line) {
             float ux = player_.pos.x - body.x, uz = player_.pos.z - body.z;
             const float ul = std::sqrt(ux * ux + uz * uz);
             ux = ul > 1e-3f ? ux / ul : 1.0f, uz = ul > 1e-3f ? uz / ul : 0.0f;
-            const float off = run == 0 ? 3.0f : 0.0f;
+            if (best == kCarSlot0) ux = -std::sin(car_.yaw), uz = -std::cos(car_.yaw);   // (a vehicle: from behind, along its road)
+            const float off = run == 0 ? (best == kCarSlot0 ? bestH + 3.0f : 3.0f) : 0.0f;
             player_.fly = false;
             player_.pos.x = body.x + ux * off, player_.pos.z = body.z + uz * off;
             player_.pos.y = player_.groundHeight(walkWorld(), player_.pos.x, player_.pos.z);
@@ -1765,7 +1785,7 @@ std::string ForestApp::runCommand(std::string line) {
             const Vec3 move(-ux, 0.0f, -uz);
             float closest = 1e9f;
             int deepest = 0, walls = 0, insideSteps = 0, pushes = 0;
-            for (int i = 0; i < 180; ++i) {
+            for (int i = 0; i < (best == kCarSlot0 ? 600 : 180); ++i) {   // (a vehicle's 3 m: 10 s of walking, not 3)
                 const WalkWorld lw = walkWorldWithLife();
                 walls = std::max(walls, int(lifeWalls_.size()));
                 if (lw.lifeIn)

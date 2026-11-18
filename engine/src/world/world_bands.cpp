@@ -71,6 +71,13 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
                            ? kMaskShadow   // (first person: the body's shadow only -- kMaskShadow)
                            : uiSlot(slot) ? kMaskHeld
                            : slot == backdropSlot ? kMaskBackdrop   // (the vr showcase's studio)
+                           // THE SMOKE TRAIL CASTS NO SHADOW (user 2026-11-17, v2_edit_009: "THERES BLACK GHosting voxels"):
+                           // each white puff behind the jet threw a hard black square on the lake, and racing over still
+                           // water the denoiser smeared those squares into dark trails. Smoke this thin shades nothing
+                           // ...NOR A REFLECTION (the same day, "theres still black shadows coming off the of smoke voxels"):
+                           // the lake's mirror ray drew each puff's unlit underside into the water -- kMaskCamOnly, the
+                           // camera's own rays alone
+                           : (slot >= kParticleSlot0 + kParticleTrailFirst && slot < kParticleSlot0 + kParticleSlots) ? kMaskCamOnly
                            : slot == shadowOnlySlot ? kMaskShadow   // (...and its shell that shuts out the sun)
                                                   : kMaskWorld;
     place(idx, ok ? m : kI, tx, ty, tz, fm, ok,

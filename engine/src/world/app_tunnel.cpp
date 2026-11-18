@@ -187,6 +187,20 @@ bool ForestApp::tunnelLoad(int idx) {
     build(64, &clip_.hollowAir64, &clip_.hollowAir64W, &clip_.hollowAir64D);
     clip_.setHollow(L.i0, L.j0, L.w, L.d, std::move(runs), K);
     tunnel_ = std::move(L);
+    // ITS ROAD, PAINTED (TraceGround tunnelPaint): the centreline (up to 8 points -- longer lines keep their first 8) and
+    // the floor's top at either end, as the columns above took it (floorV: DEM + a voxel, the top of that voxel)
+    {
+        const int np = int(std::min<size_t>(n, 8));
+        tracer_.tunnelRoad = Falcor::float4(float(np), float((std::lround(f0 / ClipGround::kCell0) + 1) * ClipGround::kCell0),
+                                            float((std::lround(f1 / ClipGround::kCell0) + 1) * ClipGround::kCell0),
+                                            std::max(1.5f, 0.5f * tl.width - 0.6f));
+        for (int k = 0; k < 4; ++k) tracer_.tunnelPts[k] = Falcor::float4(0.0f);
+        for (int k = 0; k < np; ++k) {
+            Falcor::float4 &q = tracer_.tunnelPts[k >> 1];
+            if (k & 1) q.z = tl.xz[2 * size_t(k)], q.w = tl.xz[2 * size_t(k) + 1];
+            else q.x = tl.xz[2 * size_t(k)], q.y = tl.xz[2 * size_t(k) + 1];
+        }
+    }
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     std::printf("v2: tunnel  %d dug: %.0f m long, %.1f m wide, %.1f m crown -- floor %.1f -> %.1f m over the datum, %ld bore "
                 "columns, %ld cut open at the portals, %ld under the road (%d x %d box, %.0f ms)\n",
@@ -208,6 +222,7 @@ void ForestApp::tunnelUnload() {
     clip_.hollowAir8W = clip_.hollowAir8D = clip_.hollowAir64W = clip_.hollowAir64D = 0;
     clip_.setHollow(0, 0, 0, 0, {});
     trees_.removeNoPlace(tunnel_.i0, tunnel_.j0);
+    tracer_.tunnelRoad = Falcor::float4(0.0f);   // (its road's paint off -- TraceGround tunnelPaint)
     std::printf("v2: tunnel  %d put back\n", tunnel_.idx);
     std::fflush(stdout);
     tunnel_ = TunnelLive{};

@@ -367,6 +367,8 @@ constexpr uint8_t kMaskShadow = 0x08;
 constexpr uint8_t kMaskGlass = 0x10;
 // THE VR SHOWCASE'S STUDIO (World::backdropSlot): the camera and the bounces see it, the shadow rays do not
 constexpr uint8_t kMaskBackdrop = 0x20;
+// THE SMOKE TRAIL: the camera's own rays alone (Shared.slang MASK_CAMONLY) -- no shadow, no reflection, no bounce
+constexpr uint8_t kMaskCamOnly = 0x40;
 
 // HOW MANY SHAFTS CAN BE IN THE AIR, as instances the structure reserves. It
 // is here rather than in render/arrows.h because the STRUCTURE is what the
@@ -614,6 +616,9 @@ constexpr int kParticleEmbers = 12;
 constexpr int kParticleTrail = 1280;   // (512 read as a dotted line from the chase camera)
 constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers +
                                kParticleTrail;
+// (the trail's first slot within the particles' band -- Particles::trail's `base`; its voxels cast no shadow, World's
+//  slot masks)
+constexpr int kParticleTrailFirst = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
 // -- ...AND THE ROUNDS THE RIFLE THROWS (see render/bullets.h) -------------
 //
 // The band lives here with the others rather than in bullets.h because THIS is
@@ -717,6 +722,7 @@ inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};
 // THE F-16'S AFTERBURNER (user 2026-11-14: "create a blueish fire our the back of the jet. inside the blue fire let there he a
 // yellow fire"): its reserved blue (behaviourMtl(5) -- an emitter, player/app_car.cpp prepareJetArms); the yellow inside is
 // the sparks' own (behaviourMtl(0))
+inline constexpr uint8_t kCarGlassRgb[3] = {200, 214, 216};   // THE CAR'S WINDOWS (behaviourMtl(6) -- a clear dielectric, ior 1.5)
 inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};   // its reserved colour (behaviourMtl(4) -- an emitter)
 // THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
 // around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
@@ -2308,6 +2314,7 @@ static_assert(kMaskHeld == uint8_t(MASK_HELD), "ray masks disagree with the shad
 static_assert(kMaskGround == uint8_t(MASK_GROUND), "ray masks disagree with the shader");
 static_assert(kMaskShadow == uint8_t(MASK_SHADOW), "ray masks disagree with the shader");
 static_assert(kMaskBackdrop == uint8_t(MASK_BACKDROP), "ray masks disagree with the shader");
+static_assert(kMaskCamOnly == uint8_t(MASK_CAMONLY), "ray masks disagree with the shader");
 
 // ---------------------------------------------------------------------------
 // THE STAGING RING (2026-09-27): chunk vertices and indices go up through one
@@ -9400,6 +9407,13 @@ class World {
             palette.setNoShare(id);   // ...and no model may wear it -- see Palette::setNoShare
             ++behaviourN_;
         }
+        // THE CAR'S GLASS (user 2026-11-17: "make the grey glass on the red car a transparent glass material. only for the
+        // wind shield and door windows. and back window"): the seventh entry is clear glass -- water's own refracting
+        // path (Palette::setDielectric), private to the windows that wear kCarGlassRgb
+        // ...SEE-THROUGH, NOT WATER (the houses' windows, 11-17: a dielectric here is drawn as the LAKE is -- its glacial
+        // turquoise medium behind the surface -- so every pane read as a fish tank): the stochastic pass-through instead,
+        // 12% stopped at the pane (Trace.cs: a ray goes on through a hit with alpha < 1), glossy
+        if (behaviourN_ > 6 && behaviourMtl_[6] != mat::AIR) palette.setGlass(behaviourMtl_[6], 0.12f, 0.05f, 0.9f, 1.0f);
         uploadMaterials();
     }
     // 0 if nothing was reserved, which is the signal to take the old path.
@@ -11481,8 +11495,8 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 6;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0};
+    static constexpr int kBehaviourMax = 7;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

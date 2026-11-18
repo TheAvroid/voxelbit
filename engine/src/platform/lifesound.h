@@ -400,7 +400,7 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[23] = {
+    Voice voices_[26] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
@@ -415,11 +415,20 @@ class LifeVoices {
         {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // (and the ELK itself, 2026-10-02 -- the bugle is its own call)
         {{"moose", "elk", nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
-        // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds") -- two
-        // USFWS growls and two NPS Yosemite huffing runs, see CREDITS.txt; the
-        // cub keeps the NPS cub recording it always had, on a row of its own.
+        // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds"; again 2026-11-17: "find me a better high quality
+        // bear sound. along with cub sounds") -- a Yellowstone grizzly's grunts (NPS / MSU Acoustic Atlas, public domain)
+        // and a grizzly's growl (Nivatius, CC0) for the two growls, the two NPS Yosemite huffing runs kept; see
+        // CREDITS.txt. The roars (bear_roar_1..3, provoked) are new too.
         {{"bear", nullptr, nullptr, nullptr}, {"bear_growl_1", "bear_growl_2", "bear_huff_1", "bear_huff_2"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
-        {{"cub", "bear cub", nullptr, nullptr}, {"bear", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 50.0f, kAny, 0.8f, 12.0f, 0},
+        // ...THE CUB'S OWN (2026-11-17): a real bear cub crying and bawling -- Yle Arkisto's recording (CC BY 4.0), four
+        // takes; it used to borrow the adult's old "bear" take
+        {{"cub", "bear cub", nullptr, nullptr}, {"cub_1", "cub_2", "cub_3", "cub_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.7f, 8.0f, 0},
+        // THE CHICKEN FAMILY (user 2026-11-17: "find high quality chicken sounds, chick sounds, and rooster sounds for our
+        // very own chicken family"): the hens' clucks and murmurs, the chicks' peeping close by, the rooster's crow carrying
+        // across the valley -- all Freesound CC0 (CREDITS.txt), cleaned and levelled
+        {{"chicken", nullptr, nullptr, nullptr}, {"hen_1", "hen_2", "hen_3", "hen_4"}, {}, 0, 1.2f, 35.0f, kDay, 0.55f, 3.0f, 0},
+        {{"baby chick", nullptr, nullptr, nullptr}, {"chick_1", "chick_2", "chick_3", "chick_4"}, {}, 0, 2.0f, 18.0f, kDay, 0.45f, 2.0f, 0},
+        {{"rooster", nullptr, nullptr, nullptr}, {"rooster_1", "rooster_2", "rooster_3", "rooster_4"}, {}, 0, 0.5f, 180.0f, kDay, 0.7f, 18.0f, 0},
         {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
         {{"red fox", nullptr, nullptr, nullptr}, {"fox", "nature/fox_scream_1", "nature/fox_scream_2", nullptr}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
         {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
@@ -427,9 +436,9 @@ class LifeVoices {
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's
         // chorus carries further still, at night. US FWS / NPS, public domain.
         {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
-        // ...THE WOLVES' NOW A REAL PACK (user 2026-10-31: "get me new high quality wolf sound files"): four takes off
-        // Articulated Sounds' "Winter Forest Ambience" (Sonniss GDC 2018, 96 kHz / 24-bit, North Laurentian woods,
-        // Canada) -- three lone howls and the pack's chorus, cleaned and levelled to -18 LUFS (sound/nature: Sonniss)
+        // ...THE WOLVES' NOW SHORT, SINGLE HOWLS (user 2026-11-17: "find a new wolf sound. it goes on for way too long" --
+        // the 10-31 takes ran 7.6-16.5 s): four of ~4.6 s, faded -- NaturesTemper's lone howl and three from Davyd
+        // Betchkal's Cooper Creek wolf (Freesound, CC0), cleaned and levelled to -18 LUFS
         {{"wolf", nullptr, nullptr, nullptr}, {"nature/wolf_howl_1", "nature/wolf_howl_2", "nature/wolf_howl_3", "nature/wolf_howl_4"},
          {}, 0, 0.25f, 320.0f, kNight, 0.55f, 45.0f, 0},
         // THE GREAT HORNED OWL (user 2026-10-12: "add high quality owl sounds at night"): the drawn owl's own

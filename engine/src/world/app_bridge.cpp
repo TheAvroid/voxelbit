@@ -30,9 +30,294 @@ constexpr int kBridgeWallVox = 8;         // the barrier over the deck's top
 constexpr int kBridgeGirderVox = 12;      // the girder under the deck
 constexpr int kBridgeTile = 192;          // a drawn piece's columns a side
 // (the palette: entry e is kPal[e - 1])
-enum : uint8_t { kAsphalt = 1, kAsphalt2, kYellow, kWhite, kConcrete, kConcrete2, kConcreteDark, kBridgePalN };
+enum : uint8_t {
+    kAsphalt = 1, kAsphalt2, kYellow, kWhite, kConcrete, kConcrete2, kConcreteDark,
+    // THE HOUSES' (see buildHouse): siding families (a colour and its lap line's shade), the logs, trim, roofs, glass
+    kSideWhite, kSideWhiteL, kSideCream, kSideCreamL, kSideGrey, kSideGreyL, kSideSage, kSideSageL, kSideBlue, kSideBlueL,
+    kSideRed, kSideRedL, kSideYellow, kSideYellowL, kLog, kLog2, kMetal, kMetalL,
+    kTrim, kRoofGrey, kRoofBrown, kRoofGreen, kRoofRed, kRoofMetal, kGlassPane, kDoorWood, kFloorWood, kBrick,
+    kBlanket, kPillow, kCouch, kCounter, kCounterTop, kBridgePalN
+};
 const uint8_t kBridgePal[kBridgePalN - 1][3] = {
-    {66, 66, 68}, {58, 58, 61}, {206, 173, 52}, {206, 206, 206}, {170, 168, 162}, {152, 150, 145}, {118, 116, 112}};
+    {66, 66, 68}, {58, 58, 61}, {206, 173, 52}, {206, 206, 206}, {170, 168, 162}, {152, 150, 145}, {118, 116, 112},
+    {230, 228, 220}, {204, 202, 194}, {224, 212, 180}, {198, 186, 156}, {176, 180, 178}, {152, 156, 154}, {148, 160, 136},
+    {126, 138, 116}, {126, 144, 160}, {106, 122, 138}, {150, 54, 42}, {124, 42, 32}, {212, 188, 118}, {184, 162, 98},
+    {124, 88, 58}, {100, 70, 46}, {150, 154, 158}, {128, 132, 136},
+    {238, 238, 234}, {72, 74, 78}, {94, 68, 52}, {66, 92, 72}, {126, 46, 38}, {112, 117, 122},
+    {kCarGlassRgb[0], kCarGlassRgb[1], kCarGlassRgb[2]}, {98, 64, 42}, {152, 114, 80}, {140, 72, 56},
+    {226, 226, 222}, {244, 244, 240}, {84, 98, 118}, {214, 208, 196}, {70, 70, 74}};
+
+// ONE HOUSE (user 2026-11-17, earth.bat on dia50: "are we missing buildings and houses? I see what looks like streets" ->
+// "OSM footprints + voxel houses"): tools/osm_buildings.py's footprint -- WORLD x z, its kind, roof, height and the
+// DEM's lowest and highest under it -- built on the world's 10 cm lattice into a Bridge's box (the bridges' own drawing,
+// streaming, walking and tree-clearing take it from there):
+//   * a FOUNDATION from the lowest ground to the floor (a house on a slope never floats), the floor 25 cm over the
+//     highest ground under it; a WOOD FLOOR, the inside hollow -- you can walk in through its DOOR;
+//   * WALLS 20 cm thick round the outline, in the kind's material (siding with lap lines, a cabin's logs, a warehouse's
+//     metal), white trim on the corners and round each window; WINDOWS of real glass (the car's clear dielectric --
+//     kCarGlassRgb) every ~3 m on every storey, 0.9-2.1 m over its floor;
+//   * a ROOF over its long axis (OSM's roof:shape, else the kind's): gabled -- the gable ends walled up -- hipped, or
+//     flat behind a parapet, 2 voxels thick, overhanging the walls 0.45 m; a brick CHIMNEY on some
+struct HouseRec {
+    std::vector<float> xz;
+    int kind = 0, roof = 1, levels = 1;
+    float height = 6.5f, footLo = 0.0f, footHi = 0.0f;
+    uint32_t seed = 0;
+};
+
+template <typename BridgeT>   // (ForestApp::Bridge -- private; deduced at the call)
+bool buildHouse(BridgeT &br, const HouseRec &hr, float datumAsl, bool boxOnly = false) {
+    const size_t n = hr.xz.size() / 2;
+    if (n < 3) return false;
+    auto P = [&](size_t k) { return std::pair<double, double>(hr.xz[2 * (k % n)], hr.xz[2 * (k % n) + 1]); };
+    // its long axis: the longest edge's direction; the middle
+    double ux = 1.0, uz = 0.0, best = -1.0, cx = 0.0, cz = 0.0;
+    for (size_t k = 0; k < n; ++k) {
+        const auto [ax, az] = P(k);
+        const auto [bx, bz] = P(k + 1);
+        const double L = std::hypot(bx - ax, bz - az);
+        if (L > best) best = L, ux = (bx - ax) / std::max(L, 1e-9), uz = (bz - az) / std::max(L, 1e-9);
+        cx += ax, cz += az;
+    }
+    cx /= double(n), cz /= double(n);
+    double A = 0.0, B = 0.0;   // half extents along / across
+    for (size_t k = 0; k < n; ++k) {
+        const auto [x, z] = P(k);
+        A = std::max(A, std::fabs((x - cx) * ux + (z - cz) * uz));
+        B = std::max(B, std::fabs(-(x - cx) * uz + (z - cz) * ux));
+    }
+    const int kind = hr.kind;
+    const bool flat = hr.roof == 0, hip = hr.roof == 2;
+    const double pitch = kind == 1 ? 0.35 : kind == 3 ? 0.25 : 0.62;
+    const double rise = flat ? 0.0 : std::min(4.5, (hip ? std::min(A, B) : B) * pitch);
+    const double wallH = std::max(2.4, double(hr.height) - rise);
+    const double over = flat ? 0.0 : 0.45, wallT = 0.2;
+    // the box
+    double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
+    for (size_t k = 0; k < n; ++k) {
+        const auto [x, z] = P(k);
+        x0 = std::min(x0, x), x1 = std::max(x1, x), z0 = std::min(z0, z), z1 = std::max(z1, z);
+    }
+    const double pad = over + 0.6 + (kind == 0 ? 1.0 : 0.0);
+    br.i0 = int64_t(std::floor((x0 - pad) / VOXEL_M));
+    br.j0 = int64_t(std::floor((z0 - pad) / VOXEL_M));
+    br.nx = int(std::ceil((x1 + pad) / VOXEL_M)) - int(br.i0);
+    br.nz = int(std::ceil((z1 + pad) / VOXEL_M)) - int(br.j0);
+    const double lo = double(hr.footLo) - datumAsl, hi = double(hr.footHi) - datumAsl;
+    const int floorV = int(std::lround((hi + 0.25) / VOXEL_M));                 // the floor's top (first air voxel)
+    br.y0 = int(std::floor((lo - 0.6) / VOXEL_M));
+    const int eavesV = floorV + int(std::lround(wallH / VOXEL_M));
+    const int topV = eavesV + int(std::ceil(rise / VOXEL_M)) + 14;
+    br.ny = topV - br.y0 + 2;
+    if (br.nx <= 0 || br.nz <= 0 || br.nx > 3000 || br.nz > 3000 || br.ny <= 0 || br.ny > 1200) {
+        br.nx = 0;
+        return false;
+    }
+    if (boxOnly) return true;   // (the load: its box -- the voxels when it is first wanted, ForestApp::buildBridgeTile)
+    br.half = 0.0f, br.flags = 0;
+    br.vox.init(br.nx, br.ny, br.nz);
+    br.col.assign(size_t(br.nx) * size_t(br.nz), 0);
+    br.colLo.assign(size_t(br.nx) * size_t(br.nz), int16_t(32767));
+    auto put = [&](int x, int y, int z, uint8_t v) {
+        if (x < 0 || z < 0 || x >= br.nx || z >= br.nz || y < 0 || y >= br.ny) return;
+        br.vox.set(x, y, z, v);
+        int16_t &c = br.col[size_t(x) + size_t(z) * size_t(br.nx)];
+        if (y + 1 > c) c = int16_t(y + 1);
+        int16_t &l = br.colLo[size_t(x) + size_t(z) * size_t(br.nx)];
+        if (y < l) l = int16_t(y);
+    };
+    // ITS LOOK, from its kind and its id
+    uint32_t h = hr.seed * 2654435761u ^ 0x9E3779B9u;
+    auto rnd = [&]() { h ^= h << 13, h ^= h >> 17, h ^= h << 5; return h; };
+    static const uint8_t kSidings[7][2] = {{kSideWhite, kSideWhiteL}, {kSideCream, kSideCreamL}, {kSideGrey, kSideGreyL},
+                                           {kSideSage, kSideSageL}, {kSideBlue, kSideBlueL}, {kSideRed, kSideRedL},
+                                           {kSideYellow, kSideYellowL}};
+    uint8_t wallA, wallB, roofC;
+    if (kind == 2) wallA = kLog, wallB = kLog2;
+    else if (kind == 3) wallA = kMetal, wallB = kMetalL;
+    else if (kind == 6) wallA = kSideRed, wallB = kSideRedL;
+    else {
+        const int s = int(rnd() % 7u);
+        wallA = kSidings[s][0], wallB = kSidings[s][1];
+    }
+    static const uint8_t kRoofs[4] = {kRoofGrey, kRoofBrown, kRoofGreen, kRoofRed};
+    roofC = kind == 3 ? kRoofMetal : kRoofs[rnd() % 4u];
+    const bool windows = kind != 1 || best > 6.0;
+    const bool chimney = (kind == 0 || kind == 2) && !flat && (rnd() % 3u) != 0u;
+    // the door: the middle of the longest edge
+    size_t doorEdge = 0;
+    {
+        double bl = -1.0;
+        for (size_t k = 0; k < n; ++k) {
+            const auto [ax, az] = P(k);
+            const auto [bx, bz] = P(k + 1);
+            const double L = std::hypot(bx - ax, bz - az);
+            if (L > bl) bl = L, doorEdge = k;
+        }
+    }
+    const double chimA = (double(rnd() % 1000u) / 1000.0 - 0.5) * A, chimB = (double(rnd() % 1000u) / 1000.0 - 0.5) * B * 0.5;
+    const int levels = std::max(1, std::min(hr.levels, int(wallH / 2.6)));
+    for (int z = 0; z < br.nz; ++z)
+        for (int x = 0; x < br.nx; ++x) {
+            const double wx = (double(br.i0 + x) + 0.5) * VOXEL_M, wz = (double(br.j0 + z) + 0.5) * VOXEL_M;
+            // inside (the even-odd rule) and the nearest edge: its distance, which edge, how far along it
+            bool in = false;
+            double dEdge = 1e30, tEdge = 0.0, lEdge = 0.0;
+            size_t eIdx = 0;
+            for (size_t k = 0; k < n; ++k) {
+                const auto [ax, az] = P(k);
+                const auto [bx, bz] = P(k + 1);
+                if (((az > wz) != (bz > wz)) && (wx < (bx - ax) * (wz - az) / (bz - az) + ax)) in = !in;
+                const double dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+                const double t = L2 > 1e-12 ? std::clamp(((wx - ax) * dx + (wz - az) * dz) / L2, 0.0, 1.0) : 0.0;
+                const double d = std::hypot(wx - (ax + dx * t), wz - (az + dz * t));
+                if (d < dEdge) dEdge = d, tEdge = t * std::sqrt(L2), lEdge = std::sqrt(L2), eIdx = k;
+            }
+            if (!in && dEdge > over) continue;
+            const double a = (wx - cx) * ux + (wz - cz) * uz, b = -(wx - cx) * uz + (wz - cz) * ux;
+            // the roof's surface over this column (m over the eaves)
+            double rr = 0.0;
+            if (!flat) rr = hip ? std::min((B - std::fabs(b)), (A - std::fabs(a))) * pitch : (B - std::fabs(b)) * pitch;
+            rr = std::min(rr, rise);
+            const int roofV = eavesV + int(std::floor(rr / VOXEL_M));
+            if (!in) {   // the eaves' overhang: the roof's shell only
+                put(x, roofV - br.y0, z, roofC);
+                put(x, roofV - 1 - br.y0, z, roofC);
+                // ...AND THE DOORSTEP (user 2026-11-17: "make sure ... the player can walk through the door"): a concrete
+                // stoop under the doorway, one voxel under the floor, down to the ground -- a house on a slope is stepped up to
+                if (eIdx == doorEdge && std::fabs(tEdge - 0.5 * lEdge) < 0.75 && dEdge < 0.45)
+                    for (int y = 0; y < floorV - br.y0 - 1; ++y) put(x, y, z, y == floorV - br.y0 - 2 ? kConcrete : kConcrete2);
+                continue;
+            }
+            const bool wall = dEdge <= wallT;
+            // the foundation
+            // (HOLLOW UNDER THE FLOOR: its walls go down to the ground and a slab lies under the floor -- filled solid, a
+            //  building on Gatlinburg's hillsides was a 10 m block of 3-5 million voxels, and a loading frame of them
+            //  timed the GPU out: DEVICE REMOVED, 11-17)
+            for (int y = wall ? 0 : std::max(0, floorV - br.y0 - 3); y < floorV - br.y0 - 1; ++y) put(x, y, z, wall ? kConcrete2 : kConcrete);
+            put(x, floorV - br.y0 - 1, z, wall ? kConcrete2 : kFloorWood);
+            if (wall) {
+                const bool corner = tEdge < 0.25 || tEdge > lEdge - 0.25;
+                const bool doorHere = eIdx == doorEdge && std::fabs(tEdge - 0.5 * lEdge) < 0.5;
+                for (int yv = floorV; yv < (flat ? eavesV + 4 : roofV + 1); ++yv) {
+                    const double yy = double(yv - floorV) * VOXEL_M;   // over the floor
+                    uint8_t v = ((yv - floorV) % 3 == 2) ? wallB : wallA;   // (lap lines every 30 cm)
+                    if (kind == 2) v = ((yv - floorV) / 2) % 2 ? kLog2 : kLog;
+                    if (corner) v = kind == 2 ? kLog2 : kTrim;
+                    if (doorHere && yy < 2.1) {
+                        continue;   // the doorway (air: walk in)
+                    }
+                    if (doorHere && yy < 2.25) v = kTrim;
+                    if (windows && !corner && !doorHere && yv < eavesV && lEdge > 2.2) {
+                        // windows: 1.2 m wide every ~3 m along the edge, 0.9-2.1 m over each storey's floor
+                        const double spacing = kind == 3 ? 5.0 : 3.0;
+                        const int nWin = std::max(1, int((lEdge - 0.8) / spacing));
+                        const double step = lEdge / double(nWin);
+                        const double u = std::fmod(tEdge, step) - 0.5 * step;   // (each window centred in its step)
+                        const double lvl = std::fmod(yy, 3.0);
+                        const int storey = int(yy / 3.0);
+                        if (storey < levels) {
+                            const bool inWin = std::fabs(u) < 0.6 && lvl > 0.9 && lvl < 2.1;
+                            const bool frame = !inWin && std::fabs(u) < 0.72 && lvl > 0.78 && lvl < 2.22;
+                            if (inWin) v = kGlassPane;
+                            else if (frame) v = kTrim;
+                        }
+                    }
+                    put(x, yv - br.y0, z, v);
+                }
+                if (!flat) {
+                    put(x, roofV + 1 - br.y0, z, roofC);
+                } else {
+                    put(x, eavesV + 4 - br.y0, z, kTrim);
+                }
+            } else {
+                // the roof's shell over the room (2 voxels) -- or the flat roof's slab
+                if (flat) {
+                    put(x, eavesV - br.y0, z, roofC);
+                    put(x, eavesV - 1 - br.y0, z, roofC);
+                } else {
+                    put(x, roofV - br.y0, z, roofC);
+                    put(x, roofV + 1 - br.y0, z, roofC);
+                }
+            }
+            // the chimney: 0.6 m square, a metre over the roof where it stands
+            // (from the roof up -- it ran up through the middle of the room from the floor)
+            if (chimney && std::fabs(a - chimA) < 0.3 && std::fabs(b - chimB) < 0.3)
+                for (int yv = std::max(floorV, roofV - 1); yv < roofV + 12; ++yv) put(x, yv - br.y0, z, kBrick);
+        }
+    // -- ITS ROOMS' THINGS (user 2026-11-17: "make sure all the houses have interior"): a house's and a cabin's -- a bed
+    // with its blanket and pillow, a table and two chairs, a couch, a kitchen counter -- laid along its long axis inside
+    // the walls, each where it fits (every voxel of it inside the outline, clear of the walls by 30 cm)
+    if (kind == 0 || kind == 2 || kind == 7) {
+        auto inside = [&](double wx, double wz) {
+            bool in = false;
+            double dE = 1e30;
+            for (size_t k = 0; k < n; ++k) {
+                const auto [ax, az] = P(k);
+                const auto [bx, bz] = P(k + 1);
+                if (((az > wz) != (bz > wz)) && (wx < (bx - ax) * (wz - az) / (bz - az) + ax)) in = !in;
+                const double dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz;
+                const double t = L2 > 1e-12 ? std::clamp(((wx - ax) * dx + (wz - az) * dz) / L2, 0.0, 1.0) : 0.0;
+                dE = std::min(dE, std::hypot(wx - (ax + dx * t), wz - (az + dz * t)));
+            }
+            return in && dE > 0.3;
+        };
+        // a box of furniture in the house's (a along, b across) frame, metres; y over the floor in voxels
+        auto box = [&](double a0, double a1, double b0, double b1, int y0v, int y1v, uint8_t v, bool test) -> bool {
+            for (int pass = test ? 0 : 1; pass < 2; ++pass)
+                for (double aa = a0; aa <= a1 + 1e-6; aa += VOXEL_M * 0.5)
+                    for (double bb = b0; bb <= b1 + 1e-6; bb += VOXEL_M * 0.5) {
+                        const double wx = cx + aa * ux - bb * uz, wz = cz + aa * uz + bb * ux;
+                        if (pass == 0) {
+                            if (!inside(wx, wz)) return false;
+                            continue;
+                        }
+                        const int x = int(std::floor(wx / VOXEL_M)) - int(br.i0), z = int(std::floor(wz / VOXEL_M)) - int(br.j0);
+                        for (int y = y0v; y < y1v; ++y) put(x, floorV - br.y0 + y, z, v);
+                    }
+            return true;
+        };
+        const double Ai = A - 0.5, Bi = B - 0.5;
+        if (Ai > 2.0 && Bi > 1.4) {
+            // the bed, at the far end (+a): its frame, the blanket, a pillow at its head
+            const double ba1 = Ai, ba0 = Ai - 2.0;
+            if (box(ba0, ba1, -Bi + 0.1, -Bi + 1.5, 0, 3, kDoorWood, true)) {
+                box(ba0, ba1, -Bi + 0.1, -Bi + 1.5, 3, 5, kBlanket, false);
+                box(ba1 - 0.45, ba1, -Bi + 0.25, -Bi + 1.35, 5, 6, kPillow, false);
+            }
+            // the table and two chairs, in the middle
+            const double ta = -0.2 * Ai;
+            if (box(ta - 0.6, ta + 0.6, -0.4, 0.4, 7, 8, kFloorWood, true)) {
+                box(ta - 0.55, ta - 0.45, -0.35, -0.25, 0, 7, kDoorWood, false);
+                box(ta + 0.45, ta + 0.55, -0.35, -0.25, 0, 7, kDoorWood, false);
+                box(ta - 0.55, ta - 0.45, 0.25, 0.35, 0, 7, kDoorWood, false);
+                box(ta + 0.45, ta + 0.55, 0.25, 0.35, 0, 7, kDoorWood, false);
+                for (const double cb : {-0.75, 0.75}) {
+                    if (box(ta - 0.2, ta + 0.2, cb - 0.2, cb + 0.2, 4, 5, kDoorWood, true)) {
+                        box(ta - 0.2, ta - 0.1, cb - 0.2, cb + 0.2, 0, 4, kDoorWood, false);
+                        box(ta + 0.1, ta + 0.2, cb - 0.2, cb + 0.2, 0, 4, kDoorWood, false);
+                        box(ta - 0.2, ta + 0.2, cb - 0.2, cb + 0.2, 4, 5, kDoorWood, false);
+                        box(ta - 0.2, ta + 0.2, cb + (cb > 0 ? 0.1 : -0.2), cb + (cb > 0 ? 0.2 : -0.1), 5, 10, kDoorWood, false);
+                    }
+                }
+            }
+            // the couch, against the far side (+b), toward the near end
+            const double ca = -0.65 * Ai;
+            if (box(ca - 1.0, ca + 1.0, Bi - 0.9, Bi - 0.1, 0, 4, kCouch, true)) {
+                box(ca - 1.0, ca + 1.0, Bi - 0.9, Bi - 0.1, 0, 4, kCouch, false);
+                box(ca - 1.0, ca + 1.0, Bi - 0.3, Bi - 0.1, 4, 8, kCouch, false);
+                box(ca - 1.0, ca - 0.85, Bi - 0.9, Bi - 0.1, 4, 6, kCouch, false);
+                box(ca + 0.85, ca + 1.0, Bi - 0.9, Bi - 0.1, 4, 6, kCouch, false);
+            }
+            // the kitchen counter, along the near end (-a)
+            if (box(-Ai, -Ai + 0.6, -Bi + 0.3, -Bi + 2.2, 0, 9, kCounter, true)) {
+                box(-Ai, -Ai + 0.6, -Bi + 0.3, -Bi + 2.2, 0, 9, kCounter, false);
+                box(-Ai, -Ai + 0.65, -Bi + 0.3, -Bi + 2.2, 9, 10, kCounterTop, false);
+            }
+        }
+    }
+    return true;
+}
 }   // namespace
 
 void ForestApp::loadBridges() {
@@ -41,20 +326,20 @@ void ForestApp::loadBridges() {
     std::string path = opt_.clipDem;
     const size_t dot = path.rfind('.');
     if (dot != std::string::npos) path = path.substr(0, dot);
+    const std::string housePath = path + ".vbhouses";
     path += ".vbbridges";
     std::error_code ec;
-    if (!std::filesystem::exists(path, ec)) return;
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) return;
     const auto t0 = std::chrono::steady_clock::now();
+    // (no bridges: the houses may still be -- see below; an empty bridge file is read as none)
+    FILE *f = std::filesystem::exists(path, ec) ? std::fopen(path.c_str(), "rb") : nullptr;
     char magic[8] = {};
     int32_t n = 0;
-    if (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "VBBRIDG2", 8) != 0 || std::fread(&n, 4, 1, f) != 1 || n < 0 ||
-        n > 100000) {
-        std::fclose(f);
+    if (f && (std::fread(magic, 1, 8, f) != 8 || std::memcmp(magic, "VBBRIDG2", 8) != 0 || std::fread(&n, 4, 1, f) != 1 || n < 0 ||
+              n > 100000)) {
         std::printf("  bridges  %s: not a VBBRIDG2 file -- none\n", path.c_str());
-        return;
+        n = 0;
     }
+    if (!f) n = 0;
     struct Pier { float x, z, bottom; };
     std::vector<std::vector<Pier>> piersOf;
     for (int b = 0; b < n; ++b) {
@@ -78,14 +363,51 @@ void ForestApp::loadBridges() {
         bridges_.push_back(std::move(br));
         piersOf.push_back(std::move(pq));
     }
-    std::fclose(f);
+    if (f) std::fclose(f);
+    const size_t nBridges = bridges_.size();
 
     VoxModel tm;   // (the tiles' shared palette)
     for (int e = 1; e < kBridgePalN; ++e)
         tm.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
     size_t voxels = 0, tiles = 0;
+    // THE HOUSES (<map>.vbhouses, tools/osm_buildings.py -- see buildHouse): built first, tiled with the bridges below
+    size_t nHouses = 0;
+    if (!std::getenv("V2_NO_HOUSES") && std::filesystem::exists(housePath, ec)) {
+        if (FILE *hf = std::fopen(housePath.c_str(), "rb")) {
+            char hm[8] = {};
+            int32_t hn = 0;
+            if (std::fread(hm, 1, 8, hf) == 8 && std::memcmp(hm, "VBHOUSE1", 8) == 0 && std::fread(&hn, 4, 1, hf) == 1 && hn >= 0 &&
+                hn < 2000000) {
+                const float datum = clip_.demDatumAsl();
+                for (int k = 0; k < hn; ++k) {
+                    int32_t hdrI[3] = {};
+                    float hdrF[3] = {};
+                    int32_t tail[2] = {};
+                    if (std::fread(hdrI, 4, 3, hf) != 3 || std::fread(hdrF, 4, 3, hf) != 3 || std::fread(tail, 4, 2, hf) != 2) break;
+                    if (hdrI[0] < 3 || hdrI[0] > 100000) break;
+                    HouseRec hr;
+                    hr.xz.resize(size_t(hdrI[0]) * 2);
+                    if (std::fread(hr.xz.data(), 4, hr.xz.size(), hf) != hr.xz.size()) break;
+                    hr.kind = hdrI[1], hr.roof = hdrI[2], hr.height = hdrF[0], hr.footLo = hdrF[1], hr.footHi = hdrF[2];
+                    hr.seed = uint32_t(tail[0]), hr.levels = tail[1];
+                    // (ONLY ITS BOX NOW -- the Rockies' 15,067 buildings built at the load were most of a minute of it; its
+                    //  voxels come with its first wanted tile, buildBridgeTile)
+                    Bridge house;
+                    if (buildHouse(house, hr, datum, /*boxOnly=*/true)) {
+                        house.hxz = std::move(hr.xz);
+                        house.hKind = hr.kind, house.hRoof = hr.roof, house.hLevels = hr.levels;
+                        house.hH = hr.height, house.hLo = hr.footLo, house.hHi = hr.footHi, house.hDatum = datum, house.hSeed = hr.seed;
+                        bridges_.push_back(std::move(house)), ++nHouses;
+                    }
+                }
+            }
+            std::fclose(hf);
+        }
+    }
     for (size_t bi = 0; bi < bridges_.size(); ++bi) {
         Bridge &br = bridges_[bi];
+        if (bi >= nBridges) goto tiles;   // (a house: its voxels are in -- only its tiles below)
+        {
         const std::vector<Pier> &pq = piersOf[bi];
         const float hw = br.half + kBridgeCurbM + kBridgeWallM;   // the whole width's half
         // ITS BOX: the centreline's, out by the width and a metre; down to the deepest pier's foot
@@ -206,19 +528,27 @@ void ForestApp::loadBridges() {
                         for (int y = foot; y < capBot; ++y) put(x, y, z, kConcrete2);
                 }
         }
+        }
+    tiles:
         // -- DRAWN IN TILES: each kBridgeTile columns a side, as tall as what is in it
-        for (int tz = 0; tz < br.nz; tz += kBridgeTile)
-            for (int tx = 0; tx < br.nx; tx += kBridgeTile) {
+        // (A HOUSE IN ONE TILE: turned on the lattice and padded for its eaves, an ordinary house's box is just over a
+        //  bridge tile's 19.2 m -- it came out as FOUR tiles, the Smokies' 8,072 houses as 31,000, and 512 slots drew
+        //  ~130 houses. A house's tile is 38.4 m)
+        const int kTile = br.hKind >= 0 ? 2 * kBridgeTile : kBridgeTile;
+        for (int tz = 0; tz < br.nz; tz += kTile)
+            for (int tx = 0; tx < br.nx; tx += kTile) {
                 // (+1: each tile takes its +x and +z neighbours' first voxels too -- the seams' faces coincide, the same
                 //  colour, so nothing shows; without it the float corners left hairline gaps a ray fell through)
-                const int sx = std::min(kBridgeTile + 1, br.nx - tx), sz = std::min(kBridgeTile + 1, br.nz - tz);
+                const int sx = std::min(kTile + 1, br.nx - tx), sz = std::min(kTile + 1, br.nz - tz);
                 int lo = br.ny, hi = -1;
+                if (br.col.empty()) lo = 0, hi = br.ny - 1;   // (a house not built yet: its whole box)
+                else
                 for (int z = tz; z < tz + sz; ++z)
                     for (int x = tx; x < tx + sx; ++x) {
                         const int c = br.col[size_t(x) + size_t(z) * size_t(br.nx)];
                         if (c <= 0) continue;
                         hi = std::max(hi, c - 1);
-                        lo = std::min(lo, int(colLo[size_t(x) + size_t(z) * size_t(br.nx)]));
+                        lo = std::min(lo, int(br.colLo[size_t(x) + size_t(z) * size_t(br.nx)]));
                     }
                 if (hi < 0) continue;
                 // (BUILT LATER, NEAR -- tickBridges / buildBridgeTile; here only its box)
@@ -237,6 +567,7 @@ void ForestApp::loadBridges() {
         bridgeHoldModel_ = world_.addFlyerModel(hm, "bridge hold", &a, &b, &c, /*keepVoxels=*/false, /*matchTol=*/0);
     }
     bridgeSlotUsed_.assign(size_t(kBridgeSlots), 0);
+    bridgeSlotOwner_.assign(size_t(kBridgeSlots), std::pair<int, int>(-1, -1));
     bridgeWant_.clear();
     // NO TREE THROUGH A DECK (user 2026-11-14: "I see trees coming out of bridges. fix this"): the lidar's and the canopy
     // map's trees stand in the valley a bridge spans and grew up through it. Each bridge's footprint -- its deck's columns
@@ -247,6 +578,7 @@ void ForestApp::loadBridges() {
         const int g = int(std::lround(kBridgeClearM / ClipGround::kCell0));
         long cleared = 0;
         for (const Bridge &br : bridges_) {
+            if (br.hKind >= 0) continue;   // (a house's trees are taken off its footprint in the bake -- osm_buildings.py)
             if (br.nx <= 0 || br.nz <= 0 || br.col.size() != size_t(br.nx) * size_t(br.nz)) continue;
             const int w = br.nx + 2 * g, d = br.nz + 2 * g;
             // (the grow: a running max along x, then along z -- separable, as a square's dilation is)
@@ -287,14 +619,24 @@ void ForestApp::loadBridges() {
                         double(kBridgeClearM));
     }
     (void)voxels;
-    std::printf("  bridges  %s: %zu bridges, %zu tiles (built near you, %d at most -- tickBridges), %.0f ms\n", path.c_str(),
-                bridges_.size(), tiles, kBridgeSlots,
+    std::printf("  bridges  %s: %zu bridges + %zu houses, %zu tiles (built near you, %d at most -- tickBridges), %.0f ms\n",
+                path.c_str(), nBridges, nHouses, tiles, kBridgeSlots,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
 // ONE TILE'S MODEL, cut from its bridge's voxels (the load used to make every one of them -- see bridgeWant_)
 bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
     const auto tBuild0 = std::chrono::steady_clock::now();
+    if (br.hKind >= 0 && br.col.empty()) {   // (a house's voxels, the first time it is wanted -- see loadBridges)
+        HouseRec hr;
+        hr.xz = br.hxz;
+        hr.kind = br.hKind, hr.roof = br.hRoof, hr.levels = br.hLevels;
+        hr.height = br.hH, hr.footLo = br.hLo, hr.footHi = br.hHi, hr.seed = br.hSeed;
+        if (!buildHouse(br, hr, br.hDatum) || br.col.empty()) {
+            t.model = -2;
+            return false;
+        }
+    }
     VoxModel m;
     for (int e = 1; e < kBridgePalN; ++e)
         m.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
@@ -318,7 +660,11 @@ bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
         return false;
     }
     const auto tCut = std::chrono::steady_clock::now();
+    // (a house's windows: the clear glass -- the car's own reserved dielectric, kCarGlassRgb / behaviourMtl(6))
+    const size_t forcedWas = world_.forcedColour_.size();
+    if (const uint8_t glass = world_.behaviourMtl(6)) world_.forceModelColour(kCarGlassRgb[0], kCarGlassRgb[1], kCarGlassRgb[2], glass);
     t.model = world_.addFlyerModel(m, "bridge", &t.sx, &t.sy, &t.sz, /*keepVoxels=*/false, /*matchTol=*/0);
+    world_.forcedColour_.resize(forcedWas);
     if (t.model < 0) t.model = -2;
     {   // (what it cost this thread, when it is a hitch: the cut, then the model -- mesh and structure)
         const double cutMs = std::chrono::duration<double, std::milli>(tCut - tBuild0).count();
@@ -359,6 +705,25 @@ void ForestApp::tickBridges() {
         std::partial_sort(cands.begin(), cands.begin() + ptrdiff_t(keep), cands.end());
         bridgeWant_.clear();
         for (size_t k = 0; k < keep; ++k) bridgeWant_.emplace_back(std::get<1>(cands[k]), std::get<2>(cands[k]));
+        // A TILE KEEPS ITS SLOT (user 2026-11-17, v2_edit_010: "the houses are glitching" -- a house missing one frame,
+        // smeared the next): the built tiles of the near list used to be dealt into the slots IN LIST ORDER every frame,
+        // so each re-sort by distance (every 20 frames) and each newly built tile renumbered every slot after it -- a
+        // slot's instance jumped from one house to another, and the denoiser dragged each across the screen. Now a
+        // tile owns its slot from the frame it is first drawn until it leaves the near list; only then is it handed on
+        for (Bridge &br : bridges_)
+            for (Bridge::Tile &t : br.tiles) t.want = false;
+        for (const auto &w : bridgeWant_) bridges_[size_t(w.first)].tiles[size_t(w.second)].want = true;
+        for (int s = 0; s < kBridgeSlots; ++s) {
+            auto &own = bridgeSlotOwner_[size_t(s)];
+            if (own.first < 0) continue;
+            Bridge::Tile &t = bridges_[size_t(own.first)].tiles[size_t(own.second)];
+            if (t.want && t.model >= 0) continue;
+            t.slot = -1;
+            own = {-1, -1};
+            if (bridgeHoldModel_ >= 0)   // (dark, on the hold model -- a hidden instance still needs a living structure)
+                world_.publishProp(kBridgeSlot0 + s, false, bridgeHoldModel_, 1, 1, 1, Vec3(0.0f, -1000.0f, 0.0f), Vec3(1, 0, 0),
+                                   Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
+        }
     }
     // BUILT: nearest first -- all of them under the loading screen; else ~3 ms of them a frame
     // IN ONE FLYER BATCH A FRAME (the streaming core, 2026-11-15: "bridges: a tile 179 x 28 x 12, 1060 voxels -- cut 0.0 ms,
@@ -378,7 +743,9 @@ void ForestApp::tickBridges() {
             buildBridgeTile(br, t);
             // (in a batch the frame's cost is its END -- one wait on the device and the material table sent once, whatever the
             //  count -- so the tiles that are due go in together, ~5 ms each, up to 20 ms: one long frame, not one a tile)
-            if (bootShown_ && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > (batch ? 20.0 : 3.0)) break;
+            // (...AND UNDER THE LOADING SCREEN TOO, 60 ms of them a frame: with no cap there a town's 512 tiles went to the
+            //  GPU as ONE frame's structures -- seconds of builds, the driver's timeout, the device removed)
+            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > (!bootShown_ ? 60.0 : batch ? 20.0 : 3.0)) break;
         }
         // (...and ENDED WITHOUT THE WAIT: World::endFlyerBatchLazy -- the tiles are drawn uncompacted until their
         //  compactions land in the world's own drain)
@@ -389,32 +756,144 @@ void ForestApp::tickBridges() {
         // assignModelTables ran; since the tiles stream (11-14) none of them got one. Idempotent; only the new tables go up
         if (batch) world_.assignModelTables();
     }
-    // DRAWN: the built ones of the near list in the slots; the rest of the slots dark, on the hold model
-    int slot = 0;
+    // DRAWN: each built tile of the near list in ITS OWN slot (see the near list above) -- a free one taken the first
+    // frame it is built, nearest first
+    int freeAt = 0;
     for (const auto &w : bridgeWant_) {
-        if (slot >= kBridgeSlots) break;
-        const Bridge &br = bridges_[size_t(w.first)];
-        const Bridge::Tile &t = br.tiles[size_t(w.second)];
+        Bridge &br = bridges_[size_t(w.first)];
+        Bridge::Tile &t = br.tiles[size_t(w.second)];
         if (t.model < 0) continue;
-        world_.publishProp(kBridgeSlot0 + slot, show, t.model, t.sx, t.sy, t.sz, midOf(br, t), Vec3(1, 0, 0), Vec3(0, 1, 0),
-                           Vec3(0, 0, 1), /*flush=*/false);
-        bridgeSlotUsed_[size_t(slot)] = 1;
-        ++slot;
-    }
-    for (; slot < kBridgeSlots && bridgeHoldModel_ >= 0; ++slot)
-        if (bridgeSlotUsed_[size_t(slot)]) {
-            world_.publishProp(kBridgeSlot0 + slot, false, bridgeHoldModel_, 1, 1, 1, Vec3(0.0f, -1000.0f, 0.0f), Vec3(1, 0, 0),
-                               Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
-            bridgeSlotUsed_[size_t(slot)] = 0;
+        if (t.slot < 0) {
+            while (freeAt < kBridgeSlots && bridgeSlotOwner_[size_t(freeAt)].first >= 0) ++freeAt;
+            if (freeAt >= kBridgeSlots) continue;   // (every slot owned: it waits for one to come free)
+            t.slot = freeAt;
+            bridgeSlotOwner_[size_t(freeAt)] = {w.first, w.second};
         }
+        world_.publishProp(kBridgeSlot0 + t.slot, show, t.model, t.sx, t.sy, t.sz, midOf(br, t), Vec3(1, 0, 0), Vec3(0, 1, 0),
+                           Vec3(0, 0, 1), /*flush=*/false);
+    }
     world_.flushFlyerInstances();   // (the vines flush before this is called: its own slots go up here)
     bridgesShown_ = show;
+}
+
+bool ForestApp::houseRay(const Vec3 &from, const Vec3 &dir, float reachM, Vec3 *at, float *dist) const {
+    if (bridges_.empty() || !clip_.ok || world_.levelOn()) return false;
+    const double ox = double(from.x) + clip_.originX, oz = double(from.z) + clip_.originZ;
+    float best = reachM + 1.0f;
+    for (const Bridge &br : bridges_) {
+        if (br.hKind < 0 || br.col.empty() || br.nx <= 0) continue;
+        // (its box, grown by the reach)
+        const double bx0 = double(br.i0) * VOXEL_M, bz0 = double(br.j0) * VOXEL_M;
+        if (ox < bx0 - reachM || oz < bz0 - reachM || ox > bx0 + double(br.nx) * VOXEL_M + reachM ||
+            oz > bz0 + double(br.nz) * VOXEL_M + reachM)
+            continue;
+        const float by0 = clip_.datumY + float(br.y0) * VOXEL_M;
+        // a march a quarter voxel a step (a house's walls are 2 voxels thick -- nothing is stepped over)
+        const float step = 0.25f * VOXEL_M;
+        for (float t = 0.0f; t <= reachM && t < best; t += step) {
+            const int x = int(std::floor((ox + double(dir.x) * t) / VOXEL_M)) - int(br.i0);
+            const int z = int(std::floor((oz + double(dir.z) * t) / VOXEL_M)) - int(br.j0);
+            const int y = int(std::floor((from.y + dir.y * t - by0) / VOXEL_M));
+            if (x < 0 || z < 0 || y < 0 || x >= br.nx || z >= br.nz || y >= br.ny) continue;
+            if (br.vox.get(x, y, z)) {
+                best = t;
+                break;
+            }
+        }
+    }
+    if (best > reachM) return false;
+    if (at) *at = from + dir * best;
+    if (dist) *dist = best;
+    return true;
+}
+
+int ForestApp::houseChip(const Vec3 &at, const Vec3 &dir, int radiusVox) {
+    if (bridges_.empty() || !clip_.ok || world_.levelOn()) return 0;
+    const Vec3 p = at + dir * (0.5f * VOXEL_M);   // (into the struck voxel)
+    const double wx = double(p.x) + clip_.originX, wz = double(p.z) + clip_.originZ;
+    const int r = std::clamp(radiusVox, 1, 14);
+    for (size_t bi = 0; bi < bridges_.size(); ++bi) {
+        Bridge &br = bridges_[bi];
+        if (br.hKind < 0 || br.col.empty() || br.nx <= 0) continue;
+        const int cx = int(std::floor(wx / VOXEL_M)) - int(br.i0), cz = int(std::floor(wz / VOXEL_M)) - int(br.j0);
+        const int cy = int(std::floor((p.y - clip_.datumY) / VOXEL_M)) - br.y0;
+        if (cx < -r || cz < -r || cy < -r || cx >= br.nx + r || cz >= br.nz + r || cy >= br.ny + r) continue;
+        // THE BITE: a ball of r voxels, what it held kept as the body's own cube (x, z, then up -- World::carveLevel's)
+        const int sn = 2 * r + 1;
+        std::vector<uint8_t> spoil(size_t(sn) * size_t(sn) * size_t(sn), mat::AIR);
+        int n = 0;
+        for (int dy = -r; dy <= r; ++dy)
+            for (int dz = -r; dz <= r; ++dz)
+                for (int dx = -r; dx <= r; ++dx) {
+                    if (dx * dx + dy * dy + dz * dz > r * r + r) continue;
+                    const int x = cx + dx, y = cy + dy, z = cz + dz;
+                    if (x < 0 || z < 0 || y < 0 || x >= br.nx || z >= br.nz || y >= br.ny) continue;
+                    const uint8_t v = br.vox.get(x, y, z);
+                    if (!v) continue;
+                    // (its colour as a world material -- the nearest the world holds, asked once an entry)
+                    if (v < 64 && !houseMat_[v] && v < kBridgePalN) {
+                        const std::array<uint8_t, 4> c = {kBridgePal[v - 1][0], kBridgePal[v - 1][1], kBridgePal[v - 1][2], 255};
+                        uint8_t id = world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/true, /*greyOnGrey=*/true);
+                        if (!id) id = world_.palette.nearestModelColor(c, 450, /*avoidFoliage=*/false, /*greyOnGrey=*/false);
+                        houseMat_[v] = id ? id : uint8_t(mat::ROCK);
+                    }
+                    spoil[size_t(dx + r) + size_t(dz + r) * size_t(sn) + size_t(dy + r) * size_t(sn) * size_t(sn)] =
+                        v < 64 && houseMat_[v] ? houseMat_[v] : uint8_t(mat::ROCK);
+                    br.vox.set(x, y, z, 0);
+                    ++n;
+                }
+        if (!n) continue;
+        // its columns' tops, where the bite took them (what is stood on)
+        for (int z = std::max(0, cz - r); z <= std::min(br.nz - 1, cz + r); ++z)
+            for (int x = std::max(0, cx - r); x <= std::min(br.nx - 1, cx + r); ++x) {
+                int16_t &c = br.col[size_t(x) + size_t(z) * size_t(br.nx)];
+                while (c > 0 && !br.vox.get(x, c - 1, z)) --c;
+            }
+        // its tiles the bite reaches: meshed again, each in the slot it holds; the old model let go after
+        for (size_t ti = 0; ti < br.tiles.size(); ++ti) {
+            Bridge::Tile &t = br.tiles[ti];
+            if (cx + r < t.x0 || cz + r < t.z0 || cx - r >= t.x0 + t.w || cz - r >= t.z0 + t.d) continue;
+            if (t.model == -1) continue;   // (not built now: it is cut from the carved voxels when it is)
+            const int old = t.model;
+            t.model = -1;
+            world_.beginFlyerBatch(), world_.setLazyMaterials(true);
+            buildBridgeTile(br, t);
+            world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);
+            world_.assignModelTables();
+            if (t.slot >= 0) {
+                const Vec3 corner(float(double(br.i0 + t.x0) * VOXEL_M - clip_.originX), clip_.datumY + float(double(br.y0 + t.y0) * VOXEL_M),
+                                  float(double(br.j0 + t.z0) * VOXEL_M - clip_.originZ));
+                const Vec3 mid = corner + Vec3(0.5f * float(t.w) * VOXEL_M, 0.5f * float(t.h) * VOXEL_M, 0.5f * float(t.d) * VOXEL_M);
+                if (t.model >= 0)
+                    world_.publishProp(kBridgeSlot0 + t.slot, !world_.levelOn(), t.model, t.sx, t.sy, t.sz, mid, Vec3(1, 0, 0), Vec3(0, 1, 0),
+                                       Vec3(0, 0, 1), /*flush=*/false);
+                else if (bridgeHoldModel_ >= 0) {   // (nothing left of it)
+                    world_.publishProp(kBridgeSlot0 + t.slot, false, bridgeHoldModel_, 1, 1, 1, Vec3(0.0f, -1000.0f, 0.0f), Vec3(1, 0, 0),
+                                       Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
+                    bridgeSlotOwner_[size_t(t.slot)] = {-1, -1};
+                    t.slot = -1;
+                }
+                world_.flushFlyerInstances();
+            }
+            if (old >= 0) world_.releaseFlyerModel(old);
+        }
+        // what came out: a loose body, as the ground's and a tree's chunks are
+        const Vec3 centre(float((double(br.i0 + cx) + 0.5) * VOXEL_M - clip_.originX), clip_.datumY + (float(br.y0 + cy) + 0.5f) * VOXEL_M,
+                          float((double(br.j0 + cz) + 0.5) * VOXEL_M - clip_.originZ));
+        if (world_.debrisFree() < 1) world_.makeRoomForBodies(physics_, 1, n);
+        const Vec3 kNone{0.0f, 0.0f, 0.0f};
+        world_.spawnDebris(physics_, spoil, sn, centre, kNone, kNone, simMs_, 0.0f, nullptr, uint8_t(kDebrisStone), kArrowAbsorbM);
+        static int told = 0;
+        if (told < 6) ++told, std::printf("v2: house -- a bite of %d voxels out of a building%c", n, 10);
+        return n;
+    }
+    return 0;
 }
 
 void ForestApp::bridgeSolids(std::vector<Solid> *out, float reachM, const Vec3 &at) const {
     if (bridges_.empty() || !clip_.ok || world_.levelOn()) return;
     for (const Bridge &br : bridges_) {
-        if (br.nx <= 0) continue;
+        if (br.nx <= 0 || br.col.empty()) continue;   // (a house not built yet: nothing there)
         const float tx = float(double(br.i0) * VOXEL_M - clip_.originX), tz = float(double(br.j0) * VOXEL_M - clip_.originZ);
         const float hx = 0.5f * float(br.nx) * VOXEL_M, hz = 0.5f * float(br.nz) * VOXEL_M;
         if (std::fabs(at.x - (tx + hx)) > hx + reachM || std::fabs(at.z - (tz + hz)) > hz + reachM) continue;

@@ -17,6 +17,7 @@
 // Build: tools/vbtiles.bat
 // ---------------------------------------------------------------------------
 #include "world/tilepack.h"
+#include "world/tilereduce.h"   // one sample from four: water and land not mixed (2026-11-17)
 
 #include <algorithm>
 #include <atomic>
@@ -111,8 +112,11 @@ void emitTileRow(int d) {
 
 void push(int d, std::vector<float> &&h, std::vector<uint8_t> &&c);
 
-// the pair (even row a, odd row b) -> level d + 1's row, DemTiles::bake's 2 x 2 average (b == a: a level's odd last row)
-void pairUp(int d, const std::vector<float> &a, const std::vector<uint8_t> &ac, const std::vector<float> &b) {
+// the pair (even row a, odd row b) -> level d + 1's row, DemTiles::bake's rule (b == a: a level's odd last row)
+// ...WATER AND LAND NOT MIXED (world/tilereduce.h, 2026-11-17 -- the flat sheets of water at Diablo Dam): was the plain
+// 2 x 2 average with the top-left sample's cover
+void pairUp(int d, const std::vector<float> &a, const std::vector<uint8_t> &ac, const std::vector<float> &b,
+            const std::vector<uint8_t> &bc) {
     if (d + 1 >= kLevels) return;
     const Level &lv = L[d];
     const int nw = (lv.w + 1) / 2;
@@ -120,8 +124,9 @@ void pairUp(int d, const std::vector<float> &a, const std::vector<uint8_t> &ac, 
     std::vector<uint8_t> nc(static_cast<size_t>(nw));
     for (int i = 0; i < nw; ++i) {
         const int x0 = 2 * i, x1 = std::min(lv.w - 1, x0 + 1);
-        nh[size_t(i)] = 0.25f * (a[size_t(x0)] + a[size_t(x1)] + b[size_t(x0)] + b[size_t(x1)]);
-        nc[size_t(i)] = ac[size_t(x0)];
+        const float h4[4] = {a[size_t(x0)], a[size_t(x1)], b[size_t(x0)], b[size_t(x1)]};
+        const uint8_t c4[4] = {ac[size_t(x0)], ac[size_t(x1)], bc[size_t(x0)], bc[size_t(x1)]};
+        v2::tileReduce4(h4, c4, &nh[size_t(i)], &nc[size_t(i)]);
     }
     push(d + 1, std::move(nh), std::move(nc));
 }
@@ -133,10 +138,10 @@ void push(int d, std::vector<float> &&h, std::vector<uint8_t> &&c) {
     // the level above, from this row's pair
     if (d + 1 < kLevels) {
         if ((r & 1) == 0) {
-            if (last) pairUp(d, h, c, h);   // an odd height: the last row is its own pair (y1 = min(h - 1, y0 + 1))
+            if (last) pairUp(d, h, c, h, c);   // an odd height: the last row is its own pair (y1 = min(h - 1, y0 + 1))
             else lv.evenH = h, lv.evenC = c, lv.haveEven = true;
         } else {
-            pairUp(d, lv.evenH, lv.evenC, h);
+            pairUp(d, lv.evenH, lv.evenC, h, c);
             lv.haveEven = false;
         }
     }

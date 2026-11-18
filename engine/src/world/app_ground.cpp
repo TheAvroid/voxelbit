@@ -336,6 +336,20 @@ auto ForestApp::walkWorldWithLife() -> WalkWorld {
             if (dx * dx + dz * dz <= 8.0f * 8.0f) lifeWalls_.push_back(s);
         }
     };
+    // ...AND THE VEHICLE YOU ARE NOT IN (user 2026-11-17: "the boat should have a hitbox to the player so the player cant
+    // stand on it" -> "same goes for the plane and jet and any future vehicle" -> "Im still clipping through the boat"):
+    // its body's own voxels, a wall as an animal is. The first try was a row of circle solids down the hull -- and the
+    // walk lets a body already IN a solid step anywhere (Player::moveAxis's `stuck`), so once a shoulder was in one
+    // circle the chain of them let you walk the boat's length. A life wall lets a step only go OUT of it, by depth, and
+    // pushOutOfLife moves you clear. Every kind: the car, the boat, the planes, whatever is added later
+    if (car_.placed && car_.world && !car_.on && car_.shown) {
+        Vec3 mid, half;
+        if (world_.flyerBox(kCarSlot0, &mid, &half)) {
+            const float dx = mid.x - player_.pos.x, dz = mid.z - player_.pos.z;
+            const float reach = std::max(half.x, half.z) + 8.0f;
+            if (dx * dx + dz * dz <= reach * reach) lifeWalls_.push_back(kCarSlot0);
+        }
+    }
     if (bot_.on) bodyWalls(kBotSlot0);
     for (int z = 0; z < kZombieMax; ++z)   // (the zombies too -- you cannot walk through one)
         if (zombies_[z].on && zombies_[z].deadUntilMs < 0.0) bodyWalls(kZombieSlot0 + z * kPlayerBodySlots);
@@ -373,7 +387,8 @@ void ForestApp::pushOutOfLife(const WalkWorld &w) {
     ax /= l, az /= l;
     // straight away first, then fanned 30 / 60 degrees either side -- whichever clears in the shortest move
     static const float kFan[5] = {0.0f, 0.5236f, -0.5236f, 1.0472f, -1.0472f};
-    for (float d = 0.02f; d <= 1.0f; d += 0.02f)
+    // (to 3 m, not 1: a boat's hull is 3.5 m across -- a body dropped onto its deck is clear of it only past its side)
+    for (float d = 0.02f; d <= 3.0f; d += d < 1.0f ? 0.02f : 0.05f)
         for (float f : kFan) {
             const float c = cosf(f), s = sinf(f);
             const float x = player_.pos.x + (ax * c - az * s) * d, z = player_.pos.z + (ax * s + az * c) * d;

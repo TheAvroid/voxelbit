@@ -1278,7 +1278,13 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
 
     // THE BODY STAYS UNDER THE SURFACE AND OFF THE BED. See kFishBedClearM
     // for why the clearance below is twice what it was.
-    const float lo = bedM + fishBedClearM(f->species), hi = topM - 0.14f;
+    float lo = bedM + fishBedClearM(f->species);
+    const float hi = topM - 0.14f;
+    // ...IN A DEEP LAKE, THE TOP OF IT (user 2026-11-17: "I still cant see fish underwater"): a fish swam at its hold's
+    // fraction of the WHOLE column -- in Diablo Lake's 58 m, 9 to 43 m down, where no light and no eye reaches. In open
+    // water (the streamed maps' lakes) the band is the top kOpenFishBandM, as a lake's fish keep to its sunlit upper water
+    constexpr float kOpenFishBandM = 6.0f;
+    if (openWater) lo = std::max(lo, hi - kOpenFishBandM);
     const float prevY = f->y;
     if (hi > lo) {
         f->y += (lo + (hi - lo) * f->hold - f->y) * (1.0f - expf(-1.8f * dt));

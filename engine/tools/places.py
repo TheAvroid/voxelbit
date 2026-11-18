@@ -1,4 +1,4 @@
-"""THE PLACES the world is built from (user 2026-10-24: "change our map plan to cover colorado, not california" ->
+﻿"""THE PLACES the world is built from (user 2026-10-24: "change our map plan to cover colorado, not california" ->
 "begin with 50kmx50km" -> "I want a brand new dataset for colorado").
 
 Every block tool (tahoe100_lidar, tahoe_sections, tahoe_finish, landfire_evt) reads its place from --place NAME
@@ -194,9 +194,9 @@ PLACES = {
     'diablo': dict(zone=10, ce=639400, cn=5397200, dir='C:/voxelbit/source/places/diablo', prefix='dia', km=10,
                    main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16', tnm_fillers=[], fill_tag='_none_',
                    spawn=(609.0, 289.0), rock_cell=0.25, grown_stones=True, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
-                   # (snowline 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
+                   # (snowline 1600 since 2026-11-17 (1850 tried first: still bare tips in the renders) -- user: "make the tips of the mountains snowy. they dont seem so on washington": 2150 left 1.1% of the ground round the lake white; 1850 is the Cascades' real summer snow, ~8% there. Was 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
                    #  the same ~3% of the map above it as Tahoe's 2,706 m line -- 2,300 m left 1.3%)
-                   place=dict(name='diablo', snowline=2150, desert=0, lake=0, home=(609, 289, -90), town=1)),
+                   place=dict(name='diablo', snowline=1600, desert=0, lake=0, home=(609, 289, -90), town=1)),
     # GREAT SMOKY MOUNTAINS (user 2026-11-13: "could we do a 50kmx50km on the great smokey mountains" -> "put the smokies in
     # the same earth.bat as washington ... on a seperate level" -> "could you actually just do 10km first"): UTM 17, middle
     # E 277000 N 3943000 = the MAIN RIDGE -- the 10 km (-83.518..-83.405, 35.560..35.652) holds Clingmans Dome (x -3444

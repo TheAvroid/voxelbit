@@ -32,15 +32,17 @@ W = KM * 1000
 BAKE = P['dir'] + '/bake/%s%d' % (P['prefix'], KM)
 TOOLS = os.path.dirname(os.path.abspath(__file__))
 UNDO = BAKE + '.shoresand-undo.npz'
-TILE, PAD = 2000, 120
+TILE, PAD = 2000, 400   # (the pad > the reach: a tile sees every way its sand joins the water -- 120 left straight seams)
 kMinWaterM2 = 4000      # a lake, a river's reach (cells are 1 m2)
-kReachM = 60.0          # the most sand a bank gets, metres from the water
+kReachM = 250.0         # the most sand a bank gets, metres from the water (user 11-17: wide shore meadows too -- "just sandy beaches up to the shoreline")
 kRiseM = 30.0           # ...and the highest it climbs over the water's level (Diablo's banks: half the open strip is 5+ m up)
 kMaxSlope = 1.2         # steeper (~50 deg) keeps its own ground -- a cliff into the lake stays rock
 kCloseM = 5             # crowns closer than 2x this are one forest edge
 kFrayM = 3.0
 kCrownK = 0.8           # a crown's disc on the ground, x its radius (the canopy's outer twigs are not the trunk line)
 kOpenSlackM = 15.0      # (see the tree-line test in sand_mask)
+kBankM = 60.0           # the bank proper: within this, any open ground to the trees (kRiseM, kMaxSlope)
+kFlatRiseM, kFlatSlope = 3.0, 0.2   # past it, only flats this low over the water and this level
 kStandM2 = 400         # a stand smaller than this (a lone tree, a pair) stands IN the sand -- it is not the tree line
 
 
@@ -115,10 +117,17 @@ def sand_mask(cov, dem, trees, a0, a1, b0, b1, stats):
     fdist = ndimage.distance_transform_edt(~forest) if forest.any() else np.full(c.shape, 1e9, np.float32)
     cand &= ~((fdist <= kFrayM) & (fr < 0.5 * (1.0 - fdist / kFrayM)))
     cand &= dist <= kReachM - kFrayM * fr
+    # ...PAST THE BANK, ONLY THE FLATS AT THE WATER'S LEVEL (the 250 m reach on its own spread round blobs of sand up open
+    # alpine slopes): beyond kBankM a cell is sand only kFlatRiseM or less over the water and nearly level -- a delta's or
+    # a shore meadow's flat, as the user's photo (11-17: a wide meadow left grass between the lake and the trees)
+    cand &= (dist <= kBankM) | ((rise <= kFlatRiseM) & (slope <= kFlatSlope))
     # ...AND ONLY WHERE THERE IS A TREE LINE TO RUN UP TO (the first full run: 11 km2, a third of it ringing the alpine
     # lakes over 1000 m, where no tree stopped it and every talus shore went sand out to kReachM): a cell's way on to the
     # forest's edge must end within reach of the water
-    cand &= dist + fdist <= kReachM + kOpenSlackM
+    # (the bank's own sand needs trees within kBankM + slack of the water -- an open alpine lake keeps its shore; only a
+    #  flat at the water's level may run the whole kReachM to a tree line)
+    flat = (rise <= kFlatRiseM) & (slope <= kFlatSlope)
+    cand &= (dist + fdist <= kBankM + kOpenSlackM) | (flat & (dist + fdist <= kReachM + kOpenSlackM))
     # ...only what touches the water through other sand
     lab, n = ndimage.label(cand | water)
     touch = np.zeros(n + 1, bool)

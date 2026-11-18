@@ -18,8 +18,16 @@ struct Bridge {
         int model = -1, sx = 0, sy = 0, sz = 0;   // a drawn piece (addFlyerModel's dims: x, UP, z); -1 not built now
         int x0 = 0, y0 = 0, z0 = 0;               // its corner in the bridge's box, voxels
         int w = 0, h = 0, d = 0;                  // its box, voxels (x, UP, z) -- known before it is built
+        int slot = -1;                            // the flyer slot it is drawn in while it is wanted (-1 none) -- ITS OWN
+        bool want = false;                        // in the near list now (tickBridges)
     };
     std::vector<Tile> tiles;
+    // A HOUSE (tools/osm_buildings.py's .vbhouses -- app_bridge.cpp buildHouse): its footprint and look, kept so its voxels
+    // are made the first time one of its tiles is wanted (hKind -1: a bridge). Until then col is empty
+    std::vector<float> hxz;
+    int hKind = -1, hRoof = 0, hLevels = 1;
+    float hH = 0.0f, hLo = 0.0f, hHi = 0.0f, hDatum = 0.0f;
+    uint32_t hSeed = 0;
 };
 std::vector<Bridge> bridges_;
 bool bridgesShown_ = false;
@@ -30,10 +38,17 @@ bool bridgesShown_ = false;
 // hidden instance must still point at a living structure)
 std::vector<std::pair<int, int>> bridgeWant_;   // (bridge, tile), nearest first
 std::vector<uint8_t> bridgeSlotUsed_;
+std::vector<std::pair<int, int>> bridgeSlotOwner_;   // each slot's (bridge, tile), (-1, -1) free
 int bridgeHoldModel_ = -1;
 long bridgeTickN_ = 0;
 bool buildBridgeTile(Bridge &br, Bridge::Tile &t);
 void loadBridges();                                                              // the map's, at load
+// A HOUSE STRUCK (user 2026-11-17: "make the buildings able to be hit with tools, just like the environment"): houseRay --
+// the first house voxel a ray meets within reachM (its point and distance); houseChip -- a round bite out of the house's
+// own voxels there, its tile meshed again in the same slot, what came out a loose body. Voxels out, or 0
+bool houseRay(const Vec3 &from, const Vec3 &dir, float reachM, Vec3 *at, float *dist) const;
+int houseChip(const Vec3 &at, const Vec3 &dir, int radiusVox);
+uint8_t houseMat_[64] = {};   // a tile-palette entry's world material (0: not asked yet)
 void tickBridges();                                                              // their tiles published (every frame)
 void bridgeSolids(std::vector<Solid> *out, float reachM, const Vec3 &at) const;  // the ones within reachM of at (local)
 // THE DECK UNDER (x, z) (LOCAL m): its top's height (smooth, as carGroundY's road), if one is there within the deck's

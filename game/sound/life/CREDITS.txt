@@ -190,3 +190,39 @@ frog_ribbit_1..3.mp3  <-  "Frog.ogg" by egomassive, https://freesound.org/s/5367
   a frog". High-passed at 180 Hz, cut to the call, faded, levelled to the other calls' active RMS (~-17.5 dBFS);
   take 2 resampled 6 % up, take 3 7 % down. (Freesound's HQ preview was the source.) In place of frog_tree /
   frog_pig, which stay on disk unused (2026-10-11).
+
+-- 2026-11-17: the chicken family, the bear's new voice, the cub (cut, cleaned with noisereduce, levelled with ffmpeg loudnorm) --
+
+rooster_1..4.mp3  (Freesound, CC0 https://creativecommons.org/publicdomain/zero/1.0/)
+  "Rooster_crowing.wav" by Lydmakeren  https://freesound.org/s/510906/
+  "crowing_cock.wav" by alice_d25  https://freesound.org/s/245830/
+  "Rooster Crowing_27112016 [Processed]" by cabled_mess  https://freesound.org/s/391313/
+  "Rooster crow" by jsbarrett  https://freesound.org/s/200339/
+hen_1..4.mp3  (Freesound, CC0)
+  "Chicken" by D4XX  https://freesound.org/s/607245/
+  "Chickens_waiting_to_be_fed_farm_light_wind_bird_song" by nickmaysoundmusic  https://freesound.org/s/724216/
+  "Chickens in the coop, morning" by fthgurdy  https://freesound.org/s/536693/ (two takes)
+chick_1..4.mp3  (Freesound, CC0)
+  "Chicks very young.wav" by AGFX  https://freesound.org/s/43380/ (two takes)
+  "Fowl - Chicken; Baby Chick, Peep" by TheKingOfGeeks360  https://freesound.org/s/826677/
+  "Chick chirping" by jsbarrett  https://freesound.org/s/200331/
+bear_growl_1.mp3, bear_roar_1.mp3, bear_roar_2.mp3
+  "Yellowstone sound library - Grizzly Bear vocalizations - 001" and "... Grizzly Bears Roar - 001"
+  NPS & MSU Acoustic Atlas (Jennifer Jerrett), public domain
+  https://commons.wikimedia.org/wiki/File:Yellowstone_sound_library_-_Grizzly_Bear_vocalizations_-_001.mp3
+  https://commons.wikimedia.org/wiki/File:Yellowstone_sound_library_-_Grizzly_Bears_Roar_-_001.mp3
+bear_growl_2.mp3
+  "Grizzly Bear growl eating" by Nivatius  https://freesound.org/s/519599/  CC0
+bear_roar_3.mp3
+  "R19-13-Bear Roaring.wav" by craigsmith  https://freesound.org/s/479825/  CC0
+cub_1..4.mp3
+  "Karhunpentu huutaa hädissään / A bear cub crying, yelling" by YleArkisto (Yle Archives)
+  CC BY 4.0 https://creativecommons.org/licenses/by/4.0/  https://freesound.org/s/249442/
+  (four calls cut from 274 s, isolated and levelled)
+
+../nature/wolf_howl_1..4.mp3  (Freesound, CC0) -- replace the 10-31 Sonniss takes (kept in source/audio/backup-2026-11-17)
+  "Wolf howl" by NaturesTemper  https://freesound.org/s/398430/
+  "Cooper Creek 20160313_014852 solitary wolf howl very clear.wav" by betchkal  https://freesound.org/s/500646/ (three takes)
+../gun/rifle_1..4.mp3
+  Pole Position Production "Remington 700 7.62x51mm" (Sonniss GDC 2016 Game Audio Bundle -- royalty-free, no redistribution
+  as standalone files): the 1 m and 50 m-behind takes of the same shots, mixed

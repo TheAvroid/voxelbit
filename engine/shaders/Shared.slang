@@ -309,6 +309,12 @@ static const uint MASK_GLASS = 0x10;
 // soft boxes -- reflections show them), the SHADOW rays and the probes' occlusion do not, so the room round the scene
 // does not put out the moon that lights it (traceRadiance widens the camera's MASK_WORLD to take it in)
 static const uint MASK_BACKDROP = 0x20;
+// THE SMOKE TRAIL'S VOXELS (World: the particles' trail slots; user 2026-11-17: "theres still black shadows coming off the
+// of smoke voxels ... whether you are in a car, jet or plane"): the CAMERA'S OWN rays alone see them. They had already
+// left the shadow rays (11-17 midday), and the dark squares stayed -- the water's reflection ray (Trace.cs, kWFReflect)
+// met each puff from below, its unlit underside, and drew it into the lake near-black; a bounce ray did the same to
+// the ground's sky light. Out of every reflection, bounce, shadow, probe and fog ray (traceRadiance, gReflectTrace)
+static const uint MASK_CAMONLY = 0x40;
 
 // ---------------------------------------------------------------------------
 // The camera, as the tracer wants it: a basis and two half-extents, with none

@@ -9,6 +9,7 @@
 #include "world/birchgen.h"  // ...and the quaking aspens (the Kebler prototype)
 #include "world/shrubgen.h"  // ...and the Colorado shrubs
 #include "world/plantgen.h"  // ...and v1.6's flowers
+#include "world/understorygen.h"  // ...and the forest floor's understory
 #include "world/stonegen.h"  // ...and the boulders (generateBoulderLibrary)
 #include "world/place.h"     // ...and the map's place (Yosemite's own trees -- generateModels)
 #include "world/desertstone.h"   // ...and the desert's volcanic stones (v1.5's, restored 2026-10-25)
@@ -153,11 +154,90 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
     constexpr int kRowsPer = 16;
     const int nRows = int(kRegionM), nPieces = (nRows + kRowsPer - 1) / kRowsPer;
     std::vector<std::vector<Rec>> pieces(static_cast<size_t>(nPieces));
+    // THE UNDERSTORY (kUnderGroup, world/understorygen.h -- the ecological floor's phase 3, user 2026-11-17: "continue with
+    // the understory plants" + "add pinecones to the forest floor"): a 1 m lattice of its own, each spot's chances by
+    // where it is -- under the lidar crowns (ClipGround::crownCoverAt), at the woods' edge, or in the open -- and by the
+    // floor's wetness (floorWetAt, the floor's own rule): sword ferns and sedge in the damp shade, huckleberry through the
+    // woods' middle, beargrass and kinnikinnick on the dry rises and edges, sedge in a meadow's wet hollows, and fallen
+    // cones under every crown. Each plant in its own ~8 m colonies (none outside them, twice at their hearts) so a slope
+    // is a fern bank here and a huckleberry thicket there; the cones strewn evenly. Every map one rule (no crown cover --
+    // a map streamed in sections: the "forest" class stands in for the crowns). V2_NO_UNDERSTORY=1: none (the A/B)
+    static const bool kNoUnder = std::getenv("V2_NO_UNDERSTORY") != nullptr;
+    // ...THE CONES ONLY UNDER A TREE (user, the same day: "only add pinecones where there are trees"): a 1 m mask of this
+    // region's real crowns -- every lidar crown's disc (canopyIn: the trees loaded, any map) -- and a cone only inside it
+    std::vector<uint8_t> crownMask;
+    const int x0i = int(std::floor(x0)), z0i = int(std::floor(z0));
+    if (!kNoUnder) {
+        crownMask.assign(size_t(kRegionM) * size_t(kRegionM), 0);
+        std::vector<CanopyCrown> cs;
+        canopyIn(x0 - 9.0, z0 - 9.0, x0 + kRegionM + 9.0, z0 + kRegionM + 9.0, &cs);
+        for (const CanopyCrown &cc : cs) {
+            if (cc.h < 2.0f) continue;
+            const float r = std::clamp(cc.r, 1.0f, 8.0f);
+            const int i0 = std::max(0, int(std::floor(cc.x - r)) - x0i), i1 = std::min(int(kRegionM) - 1, int(std::floor(cc.x + r)) - x0i);
+            const int j0 = std::max(0, int(std::floor(cc.z - r)) - z0i), j1 = std::min(int(kRegionM) - 1, int(std::floor(cc.z + r)) - z0i);
+            for (int j = j0; j <= j1; ++j)
+                for (int i = i0; i <= i1; ++i) {
+                    const float dx = float(x0i + i) + 0.5f - cc.x, dz = float(z0i + j) + 0.5f - cc.z;
+                    if (dx * dx + dz * dz <= r * r) crownMask[size_t(j) * size_t(kRegionM) + size_t(i)] = 1;
+                }
+        }
+    }
+    auto underCrown = [&](double x, double z) {
+        const int i = int(std::floor(x)) - x0i, j = int(std::floor(z)) - z0i;
+        return i >= 0 && j >= 0 && i < int(kRegionM) && j < int(kRegionM) && crownMask[size_t(j) * size_t(kRegionM) + size_t(i)];
+    };
+    auto growUnder = [&](int gx, int gz, std::vector<Rec> &mine) {
+        const uint32_t h = flHash(gx, gz, 0x0DE57u);
+        const float u = float(h & 4095u) / 4095.0f;
+        if (u > 0.45f) return;   // (the most any spot asks for, a cheap early out)
+        const double x = gx + 0.1 + 0.8 * float((h >> 12) & 255u) / 255.0f, z = gz + 0.1 + 0.8 * float((h >> 20) & 255u) / 255.0f;
+        const int cls = v.cover(x, z) >> 4;
+        if (cls != 1 && cls != 2 && cls != 6 && cls != 7 && cls != 8) return;
+        const float sx = float(v.heightM(x + 1.0, z) - v.heightM(x - 1.0, z)) * 0.5f;
+        const float sz = float(v.heightM(x, z + 1.0) - v.heightM(x, z - 1.0)) * 0.5f;
+        if (sx * sx + sz * sz > 1.0f) return;   // (past 45 degrees: scree and rock)
+        const float c = ground.hasCrownCover() ? ground.crownCoverAt(x, z) : (cls == 1 ? 0.7f : 0.0f);
+        const float wet = ground.floorWetAt(v, x, z);
+        float pr[understorygen::kPlants] = {};   // a square metre's chance of each, before the colonies
+        float &pF = pr[understorygen::kFern], &pH = pr[understorygen::kHuckle], &pB = pr[understorygen::kBeargrass];
+        float &pK = pr[understorygen::kKinnik], &pS = pr[understorygen::kSedge], &pC = pr[understorygen::kCones];
+        if (underCrown(x, z)) pC = 0.06f;   // (a tree's own crown over it, whatever the cover round it)
+        if (c > 0.4f) {   // under the crowns
+            if (wet > 0.3f) pF = 0.12f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
+            else if (wet > -0.3f) pH = 0.05f, pF = 0.03f, pB = 0.006f;
+            else pK = 0.03f, pB = 0.025f, pH = 0.015f;
+        } else if (c > 0.12f) {   // the woods' edge, open woods
+            pH = 0.05f, pB = wet < 0.2f ? 0.03f : 0.008f;
+            pF = wet > 0.0f ? 0.03f : 0.0f, pK = wet < -0.3f ? 0.02f : 0.0f;
+        } else {   // the open
+            pS = wet > 0.5f ? 0.06f : 0.0f, pH = 0.003f;
+            if (cls != 2 && cls != 8) pB = wet < -0.2f ? 0.006f : 0.0f;
+            if (cls == 6) pK = wet < 0.0f ? 0.01f : 0.0f;
+        }
+        float acc = 0.0f;
+        for (int p = 0; p < understorygen::kPlants; ++p) {
+            if (pr[p] <= 0.0f) continue;
+            const float col = p == understorygen::kCones
+                                  ? 1.0f
+                                  : std::clamp((flNoise(x, z, 8.0, 0xC0100u + uint32_t(p) * 977u) - 0.35f) * 4.0f, 0.0f, 2.0f);
+            acc += pr[p] * col;
+            if (u >= acc) continue;
+            if (ground.peakSnowAt(v, x, z) >= 0.05f || ground.onRoad(x, z, 0.8)) return;
+            Rec r;
+            r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
+            r.group = kUnderGroup;
+            r.sp = uint8_t(understorygen::firstOf(p) + int((h >> 28) % uint32_t(understorygen::kVariants[p])));
+            mine.push_back(r);
+            return;
+        }
+    };
     auto grow = [&](int piece) {
     std::vector<Rec> &mine = pieces[size_t(piece)];
     for (int j = piece * kRowsPer; j < std::min(nRows, (piece + 1) * kRowsPer); ++j)
         for (int i = 0; i < int(kRegionM); ++i) {
             const int gx = int(std::floor(x0)) + i, gz = int(std::floor(z0)) + j;
+            if (!kNoUnder) growUnder(gx, gz, mine);
             const uint32_t h = flHash(gx, gz, 0xF10u);
             const float u = float(h & 4095u) / 4095.0f;
             if (u > 0.18f) continue;   // the most any class asks for, a cheap early out
@@ -2144,6 +2224,8 @@ TreeStream::ModelGen TreeStream::generateModels() const {
         }
     }
     if (lay_[kFlowerL].on) {
+        if (!std::getenv("V2_NO_UNDERSTORY"))   // (the A/B)
+            for (int i = 0; i < understorygen::kCount; ++i) g.under.push_back(understorygen::model(i));
         g.flowers = generateFlowers(0xF10E5u);
         VoxModel cm;
         for (int veg = 0; veg < kVegKinds; ++veg)   // (in order: a kind's slot is kCarrotFlower + veg)
@@ -2229,6 +2311,8 @@ void TreeStream::beginModels(World &world, ModelGen gen) {
                 if (b.len > 0.0f && b.high > 0.0f) world.premintFlyerColours(b.model, tol, false);
         if (lay_[kFlowerL].on)
             for (size_t i = 0; i < g.flowers.size() && i < size_t(kCarrotFlower + kVegKinds); ++i) world.premintFlyerColours(g.flowers[i], tol, false);
+        if (lay_[kFlowerL].on)
+            for (const VoxModel &m : g.under) world.premintFlyerColours(m, tol, false);
         if (lay_[kMushL].on) {
             for (const auto &mu : g.mush)
                 for (const VoxModel &m : mu) world.premintFlyerColours(m, tol, false);
@@ -2559,7 +2643,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             ++nRock;
         }
     }
-    r.phase = 4, r.i = 0;
+    r.phase = 4, r.i = 0, r.j = 0;
     }
         [[fallthrough]];
     case 4: {   // v1.6's FLOWERS
@@ -2581,6 +2665,22 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
             kinds_.push_back(k);
             ++nFlower;
+        }
+        // ...AND THE UNDERSTORY'S (kUnderGroup): one kind a model, its species the model's index
+        for (; r.i >= fl.size() || r.i >= size_t(kCarrotFlower + kVegKinds); ) {
+            if (r.j >= gen.under.size()) break;
+            if (out()) return false;
+            ++r.done;
+            const size_t i = r.j++;
+            Kind k;
+            k.group = kUnderGroup;
+            k.species = int(i);
+            k.model = world.addFlyerModel(gen.under[i], std::string(understorygen::name(understorygen::plantOf(int(i)))), &k.sx,
+                                          &k.sy, &k.sz, /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+            if (k.model < 0) continue;
+            k.hM = float(k.sy) * VOXEL_M;
+            k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+            kinds_.push_back(k);
         }
     }
     // THE FOREST FLOOR'S MUSHROOMS (plantgen's plShroomRaw, 2026-10-11): every variant of the four
@@ -2771,6 +2871,11 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         std::printf("  snow     %d of %d tree/bush/mushroom/rock kinds wear %d snow stages%c", dressed, dressed + bare, kSnowStages, 10);
     }
     if (nFlower) std::printf("  flowers  %d of v1.6's flower models, grown from the cover to %.0f m\n", nFlower, double(lay_[kFlowerL].radius));
+    {
+        int nUnder = 0;
+        for (const Kind &kk : kinds_) nUnder += kk.group == kUnderGroup;
+        if (nUnder) std::printf("  under    %d understory models (ferns, huckleberry, beargrass, kinnikinnick, sedge, pinecones)\n", nUnder);
+    }
     if (nMush) setMushBuiltRev(kMushGenRev);   // grown by this revision (see kMushGenRev)
     if (nMush) std::printf("  mushrooms %d models (fly agaric %d, spring king %d, slippery jack %d, honey tuft %d), under the lidar conifers to %.0f m\n",
                            nMush, mushCount_[0], mushCount_[1], mushCount_[2], mushCount_[3], double(lay_[kMushL].radius));

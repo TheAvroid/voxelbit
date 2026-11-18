@@ -119,6 +119,9 @@ cbuffer gClipCB
     float4 gClip39;         // ...the bow (local x, z), heading (rad), the hull's length (m; 0: no boat)
     float4 gWake[24];       // ...the trail, newest first: local x, z, metres behind the bow, speed (m/s)
     float4 gClip40;         // THE FLOOR'S SATELLITE TINT (gFloorTint): xy its corner (WORLD m), z its cell (m), w its strength (0: none)
+    float4 gClip41;         // THE DUG ROAD TUNNEL'S ROAD (tunnelPaint): x its points (0: none dug), y / z its floor's top at its two
+                            // ends (m over the datum), w the road's half width (m)
+    float4 gTunnelPts[4];   // ...its centreline, WORLD x z, two points a float4 (up to 8)
 };
 
 static const int kClipN = 2048;
@@ -126,6 +129,47 @@ static const int kClipN = 2048;
 // A ROAD'S PAINT AT WORLD w (gRoadSeg, gClip29/30): 0 none, 1 asphalt, 2 the yellow middle line, 3 a white edge line. The
 // nearest segment within its half width decides; the dashes run 3 m on, 9 m off along it (its phase carried from the
 // way's start, so they do not restart at every bend)
+// THE ROAD THROUGH A TUNNEL (user 2026-11-17, a photo from inside SR 20's short tunnel: "the road doesnt go through the
+// caves: make sure the road goes all the way through"): osm_roads.py leaves tunnel ways out of the road paint -- the hill
+// over them would wear the asphalt -- so the dug bore's floor was the hill's own grass and rock. The dug tunnel's line
+// (gClip41, gTunnelPts -- ForestApp::tunnelLoad) paints the same asphalt and lines, but only on a surface at its floor's
+// height there (+- 0.35 m): the floor and the open cuts at its portals, never the hillside over it
+uint tunnelPaint(float2 w, float y)
+{
+    const int n = int(gClip41.x + 0.5f);
+    if (n < 2)
+        return 0u;
+    float best = 1e9f, bestS = 0.0f, s = 0.0f;
+    for (int k = 0; k + 1 < n; ++k)
+    {
+        const float4 pa = gTunnelPts[k >> 1];
+        const float4 pb = gTunnelPts[(k + 1) >> 1];
+        const float2 a = (k & 1) != 0 ? pa.zw : pa.xy;
+        const float2 b = ((k + 1) & 1) != 0 ? pb.zw : pb.xy;
+        const float2 d = b - a;
+        const float L = length(d);
+        const float t = saturate(dot(w - a, d) / max(L * L, 1e-6f));
+        const float dist = length(w - (a + d * t));
+        if (dist < best)
+        {
+            best = dist;
+            bestS = s + t * L;
+        }
+        s += L;
+    }
+    const float half = gClip41.w;
+    if (best > half)
+        return 0u;
+    const float floorY = lerp(gClip41.y, gClip41.z, s > 1e-3f ? saturate(bestS / s) : 0.0f);
+    if (abs(y - floorY) > 0.35f)
+        return 0u;
+    if (best < 0.11f && frac(bestS / 12.0f) < 0.25f)
+        return 2u;
+    if (abs(best - (half - 0.45f)) < 0.06f)
+        return 3u;
+    return 1u;
+}
+
 uint roadPaint(float2 w)
 {
     if (gClip29.w < 0.5f) return 0u;
@@ -1535,6 +1579,30 @@ bool cliffMossCluster(int2 cell, out float2 ctr, out float rad)
     rad = 1.0f + 2.0f * float(cliffHash(cell.x, cell.y, 2209) & 1023u) / 1023.0f;
     return (hh & 1023u) < 330u;
 }
+// SCREE (the ecological floor's loose stones, 2026-11-17 -- clipground.cpp screeStone, number for number): the stone a 10 cm
+// column (its WORLD index) lies on, the nearest of a jittered 4-column grid's points; crack on the seam between two
+int floorDivI(int a, int b) { return a >= 0 ? a / b : -((-a + b - 1) / b); }
+// (cell: the grid's spacing in columns -- 4 the scree's, 7 the talus's; crackW the seam's width in columns)
+uint screeStone(int2 col, out bool crack, int cell = 4, float crackW = 0.9f)
+{
+    const int2 g = int2(floorDivI(col.x, cell), floorDivI(col.y, cell));
+    float best = 1e9f, second = 1e9f;
+    uint id = 0u;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx)
+        {
+            const int2 cc = g + int2(dx, dz);
+            const uint hh = cliffHash(cc.x, cc.y, 1951);
+            const float fc = float(cell);
+            const float ox = float(col.x - cc.x * cell) + 0.5f - fc * (0.15f + 0.7f * float(hh & 1023u) / 1023.0f);
+            const float oz = float(col.y - cc.y * cell) + 0.5f - fc * (0.15f + 0.7f * float((hh >> 10) & 1023u) / 1023.0f);
+            const float d = sqrt(ox * ox + oz * oz);
+            if (d < best) { second = best; best = d; id = hh; }
+            else if (d < second) second = d;
+        }
+    crack = second - best < crackW;
+    return id;
+}
 
 // THE FLOOR'S SATELLITE TINT (user 2026-11-15: "im not a fan of the green and brown patches on the terrain" -> "do the
 // satellite tint"): the place's real summer colour at the scale of tens of metres -- tools/floor_tint.py, Sentinel-2's
@@ -1575,8 +1643,34 @@ float3 floorTinted(float3 albedo, float3 pv, float3 n, uint fam, bool blade)
     return lerp(albedo, t.rgb * jit, k);
 }
 
+// THE GRASS IN THE TREES' GREEN (user 2026-11-17: "can you make the grass match the color of the trees. the grass terrain
+// and strands"): the turf, its strands and the swaying blades (TraceRadiance) take the conifers' own blue-green -- pinegen's
+// needles, kPgBG0 (40, 72, 52) and kPgBG1 (58, 92, 68), whose hue is this one -- at each voxel's own brightness, a little
+// darker; a sixth of their old hue is kept so the patches still differ. Not the desert oasis's lime (its own ask)
+// ...THE NEEDLES' OWN COLOURS, NOTHING YELLOW LEFT (the same evening: "I want to get rid of the yellowish grass strand. it
+// looks like dead grass" + "again just use the tree colors as a guide"): no share of the old hue is kept -- a voxel's
+// brightness picks its colour between the deep needle (kPgBG0, linear) for the dark ones and the lighter needle (kPgBG1)
+// for the bright ones, lifted a little toward the light (a blade in the sun is brighter than a needle in a crown's shade)
+float3 grassTreeHue(float3 a)
+{
+    const float L = dot(a, float3(0.2126f, 0.7152f, 0.0722f));
+    const float t = saturate((L - 0.04f) / 0.30f);
+    // (the needles' greens with their blue taken down -- the first render, the same evening, under a blue sky's light the
+    //  blades read cyan and mint beside the trees; and lifted less in the sun: a pale mint sheet from the air)
+    const float3 bg0 = float3(0.0212f, 0.0648f, 0.0262f), bg1 = float3(0.0450f, 0.1100f, 0.0350f);
+    return lerp(bg0, bg1, t) * (1.1f + 0.5f * t);
+}
+// the desert's shrub land at a LOCAL point, by level 0's column (a swaying blade stands only there)
+bool groundNoSnowAt(float3 p)
+{
+    const float4 L = gClipLevel[0];
+    const int2 col = (int2(floor((p.xz - L.xz) / L.y)) + int2(gClipOff[0].xy)) & (kClipN - 1);
+    return gTexNoSnow(gClipH.Load(int4(col, 0, 0)));
+}
+
 Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 {
+    const int2 c0 = c;   // (the column -- the rock's block below names a colour c)
     h.hit = true;
     h.t = t;
     h.p = o + d * t;
@@ -1684,6 +1778,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                           ((hv0 >> 25) & 1u) == 0u && !flowerHead && !pileSnow;
     const bool tintGrassLate = !lite && (fam == kGroundGrass || h.blade);
     if (tintable && !tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);
+    const bool treeHued = (fam == kGroundGrass || h.blade) && !flowerHead && !pileSnow && !gTexWet(hv0) && !gTexNoSnow(hv0) &&
+                          !gTexSnow(hv0) && !gTexDug(hv0) && !canopyCol && ((hv0 >> 25) & 1u) == 0u;   // (grassTreeHue)
+    if (lite && treeHued) L.albedo = grassTreeHue(L.albedo);   // (a bounce: the same green)
     if ((fam == kGroundSand || fam == kGroundSoil) && gTexNoSnow(hv0) && !flowerHead && !h.blade)
     {
         const float3 dc = kDesertPhoto[(hv0 >> 29) & 7u];
@@ -1709,10 +1806,49 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // along the face (u, the horizontal across it) and down it (y), at each 10 cm voxel's middle so it stays voxels:
     // vertical joints (dark cracks every ~1.5-2.5 m, wandering), water streaks down the face (dark, long and thin), faint
     // bedding ledges, warm and cool patches of the stone itself, and lichen -- yellow-ochre and rust -- in clumps
-    if (lite && fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0)) L.albedo *= 0.8f;   // (the rock's own average under its detail)
+    // TALUS (ClipGround::texelAt, user 2026-11-17: "Im still not happy with the look of the bare patches" + "it looks good
+    // when stone is in the mixture"): a rock column's floor kind 1 -- the mountain's bare ground under 50 degrees, broken
+    // stones ~0.7 m across (screeStone, cell 7, texelAt's bumps the same stones): each a weathered grey of its own, light to
+    // dark, warm or cool, one in eight rust-stained; dark lichen crusts and the odd pale green-grey rosette on its top, its
+    // sides in their own shade, near-black cracks between. Far off (level 2 out, a column wider than a stone) their average,
+    // by the stone under the hit so it still breaks up. A ~23 / 41 m drift over it all, as the living floor's
+    const bool talusK = fam == kGroundRock && ((hv0 >> 22) & 3u) == 1u && !gTexSnow(hv0) && !gTexNoSnow(hv0) && !gTexWet(hv0) &&
+                        !canopyCol && !flowerHead;
+    if (lite && talusK) L.albedo = float3(0.13f, 0.125f, 0.118f);   // (a bounce: the stones' average)
+    else if (lite && fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0))   // (the rock's own average under its detail --
+        L.albedo = lerp(L.albedo * 0.8f, float3(0.13f, 0.125f, 0.118f), 0.85f); //  the stone blocks' since 2026-11-17)
+    if (!lite && talusK)
+    {
+        const float vs = gClipLevel[0].y;
+        const int2 wc = int2(floor((pv.xz + gClip10.xy) / vs));
+        const int vy = int(floor((pv.y - gClip0.x) / vs));
+        const uint vh = cliffHash(wc.x, vy, wc.y ^ 0x7A1D);
+        const float r0 = float(vh & 1023u) / 1023.0f, r1 = float((vh >> 10) & 1023u) / 1023.0f;
+        bool crack;
+        const uint st = screeStone(wc, crack, 7, 1.2f);
+        const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f, s2 = float((st >> 2) & 1023u) / 1023.0f;
+        const float2 wxz = (float2(wc) + 0.5f) * vs;
+        float3 tc = lerp(float3(0.085f, 0.085f, 0.082f), float3(0.23f, 0.22f, 0.20f), s0) *
+                    lerp(float3(1.05f, 1.0f, 0.93f), float3(0.94f, 1.0f, 1.07f), s1);
+        if (s2 < 0.12f) tc = lerp(tc, float3(0.20f, 0.12f, 0.07f), 0.6f);   // rust
+        if (n.y > 0.5f)
+        {
+            const float li = wNoise2(wxz / 0.35f + s1 * 17.0f);
+            if (li > 0.68f) tc *= 0.55f;                                                 // a dark crust
+            else if (li < 0.1f) tc = lerp(tc, float3(0.20f, 0.23f, 0.17f), 0.7f);        // a pale rosette
+        }
+        else
+            tc *= 0.72f;   // a stone's side
+        tc *= 0.9f + 0.2f * r0;
+        if (crack) tc = float3(0.022f, 0.02f, 0.018f) * (0.8f + 0.4f * r1);
+        if (lvl >= 2) tc = lerp(tc, float3(0.13f, 0.125f, 0.118f) * (0.8f + 0.4f * s0), 0.65f);
+        tc *= (0.88f + 0.24f * wNoise2(wxz / 23.0f)) * lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 41.0f + 5.3f));
+        L.albedo = tc;
+        L.roughness = 0.9f;
+    }
     if (!lite)
     {
-    if (fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !flowerHead && !gTexWet(hv0) && gClip30.z < 0.5f)
+    if (fam == kGroundRock && !talusK && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !flowerHead && !gTexWet(hv0) && gClip30.z < 0.5f)
     {
         const float vs = gClipLevel[0].y;
         const int3 vc = int3(floor(pv / vs));
@@ -1753,6 +1889,67 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             c = lerp(c, c * (0.55f + 0.1f * vh), saturate((li - 0.62f) / 0.12f) * 0.8f);
         }
         L.albedo = c * (0.9f + 0.2f * vh);
+        // ...THE SAME BROKEN STONE AS THE TALUS (user 2026-11-17, a smooth grooved cliff beside the road's talus: "make the
+        // cliffs have the same rocky texture"): the face is coloured by the very blocks ClipGround::texelAt now stands out
+        // of it (screeStone, cell 6 -- a column's block, so the colour and the relief agree): each its own weathered grey,
+        // warm or cool, the odd rust stain, near-black seams between; on a face the block is cut into courses 0.4..0.9 m
+        // high with dark horizontal seams (stacked rock, not a vertical stripe a column), lichen on the tops; the water
+        // streaks down the face kept over it. Mostly the stone; a little of the old jointed face under it
+        {
+            const int2 wcol = int2(floor((pv.xz + gClip10.xy) / vs));
+            bool seam;
+            const uint blk = screeStone(wcol, seam, 6, 1.0f);
+            const float b0 = float(blk >> 22) / 1023.0f, b1 = float((blk >> 12) & 1023u) / 1023.0f, b2 = float((blk >> 2) & 1023u) / 1023.0f;
+            float3 sc = lerp(float3(0.085f, 0.085f, 0.082f), float3(0.23f, 0.22f, 0.20f), b0) *
+                        lerp(float3(1.05f, 1.0f, 0.93f), float3(0.94f, 1.0f, 1.07f), b1);
+            if (b2 < 0.12f) sc = lerp(sc, float3(0.20f, 0.12f, 0.07f), 0.6f);   // rust
+            if (abs(n.y) < 0.5f)
+            {
+                const float bh = 0.4f + 0.5f * b1;
+                const float yy = pv.y / bh + 3.0f * b2;
+                const uint rh = cliffHash(int(blk & 0xFFFFu), int(floor(yy)), 77);
+                sc *= 0.82f + 0.36f * float(rh & 255u) / 255.0f;   // each course its own shade
+                if (frac(yy) < 0.1f) sc *= 0.35f;                   // the seam under it
+                sc *= 0.8f;                                          // a face in its own shade
+                sc *= lerp(1.0f, 0.55f, smoothstep(0.6f, 0.84f, st));   // the water streaks
+            }
+            else
+            {
+                const float li = wNoise2((float2(wcol) + 0.5f) * vs / 0.35f + b1 * 17.0f);
+                if (li > 0.68f) sc *= 0.55f;
+                else if (li < 0.1f) sc = lerp(sc, float3(0.20f, 0.23f, 0.17f), 0.7f);
+            }
+            if (seam) sc = float3(0.022f, 0.02f, 0.018f) * (0.8f + 0.4f * vh);
+            L.albedo = lerp(L.albedo, sc * (0.9f + 0.2f * vh), 0.85f);
+        }
+        // THE STONE INTO THE GROUND (user 2026-11-17, a pale outcrop standing sheer out of the forest floor: "you still need
+        // to blend the cliff stone better with the terrain"): near the eye, a face's foot -- a side voxel within 0.9 m over
+        // the ground beside it -- takes the earth splashed up it (moss under the trees), fading up the face; and a top under
+        // the crowns lies under needles and moss in patches, so the rock sits IN the floor rather than on it
+        if (lvl == 0)
+        {
+            const float4 ft = floorTintAt(pv.xz);
+            const float under = ft.w >= 0.0f ? saturate(1.0f - ft.w) : 0.3f;   // (how shut the crowns are over it)
+            if (abs(n.y) < 0.5f)
+            {
+                const int2 cn = (c0 + int2(int(round(n.x)), int(round(n.z)))) & int2(kClipN - 1, kClipN - 1);
+                const uint hn = gClipH.Load(int4(cn, lvl, 0));
+                const float above = pv.y - (gClip0.x + float(hn & 0xFFFFu) * vs);
+                if (above < 0.9f)
+                {
+                    float k2 = saturate(1.0f - above / 0.9f);
+                    k2 = k2 * k2 * (0.65f + 0.35f * vh);
+                    const float3 stain = wNoise2(q.xz / 0.7f + q.y) < under ? float3(0.045f, 0.075f, 0.03f) : float3(0.07f, 0.055f, 0.04f);
+                    L.albedo = lerp(L.albedo, stain, 0.85f * k2);
+                }
+            }
+            else if (under > 0.25f)
+            {
+                const float m = 0.7f * wNoise2(q.xz / 0.9f) + 0.3f * vh;
+                if (m < 0.5f * under)
+                    L.albedo = vh < 0.5f ? float3(0.05f, 0.085f, 0.03f) * (0.8f + 0.4f * vh) : float3(0.11f, 0.07f, 0.04f) * (0.8f + 0.4f * vh);
+            }
+        }
         L.roughness = 0.9f;
     }
     // THE LAKE'S BED AS TAHOE'S IS (user 2026-10-14: "add ... deep water moss beds"): a wet column's bed (sand by its
@@ -1776,15 +1973,21 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // (and a blade on the desert's floor -- the oasis's sward, 2026-10-25 -- as any meadow's; and the GROUND under a
     //  blade, its own column's patch green, so the sward and its turf are one colour -- "make the terrain baked grass match
     //  the grass strands laying ontop of it")
-    if ((fam == kGroundGrass || (h.blade && gTexNoSnow(hv0))) && !flowerHead && !gTexWet(hv0) &&
-        (h.blade || (lvl == 0 && gTexStrand(hv0) != 0u)))
+    // (...AND THE BLADELESS GRASS GROUND, at every level, a little under a blade's -- the ecological floor, 2026-11-17:
+    //  ClipGround::texelAt gives it its patch's green, damp swales lush, wet hollows the sedges' blue-green, dry rises and
+    //  a dry meadow's thatch the cured olive)
+    if ((fam == kGroundGrass || (h.blade && gTexNoSnow(hv0))) && !flowerHead && !gTexWet(hv0) && !canopyCol)
     {
         const uint g = (hv0 >> 22) & 3u;
-        if (g == 1u) L.albedo *= float3(0.62f, 1.20f, 0.58f);
-        else if (g == 2u) L.albedo *= float3(0.42f, 0.82f, 0.66f);
-        else if (g == 3u) L.albedo *= float3(1.22f, 1.06f, 0.52f);
+        const float gk = (h.blade || (lvl == 0 && gTexStrand(hv0) != 0u)) ? 1.0f : 0.35f;
+        float3 gm = float3(1.0f, 1.0f, 1.0f);
+        if (g == 1u) gm = float3(0.62f, 1.20f, 0.58f);
+        else if (g == 2u) gm = float3(0.42f, 0.82f, 0.66f);
+        else if (g == 3u) gm = float3(1.22f, 1.06f, 0.52f);
+        L.albedo *= lerp(float3(1.0f, 1.0f, 1.0f), gm, gk);
     }
     if (tintable && tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);   // (the grass's -- see above)
+    if (treeHued) L.albedo = grassTreeHue(L.albedo);   // (the trees' green -- see grassTreeHue)
     // BARE EARTH IS EARTH (2026-10-10): the photograph took a dry slope near white and
     // the dirt came out cream, a beach. The Elk Mountains' soils are grey-brown off
     // the shale and red-brown off the volcanics: the dirt leans to one of the two by a
@@ -1865,7 +2068,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         // ...OR THE SIERRA'S DECOMPOSED GRANITE (--granite, gClip6.y): pale grey-tan grus,
         // lighter where it is fresh, a little warmer where it has weathered
         if (gClip6.y > 0.5f)
-            dirt = lerp(float3(0.20f, 0.185f, 0.16f), float3(0.24f, 0.205f, 0.165f), pn) * (0.85f + 0.3f * vj);
+            // (darker since 2026-11-17 -- "Im still not happy with the look of the bare patches": 0.20..0.24 read as a
+            //  bleached sheet in the sun)
+            dirt = lerp(float3(0.13f, 0.12f, 0.105f), float3(0.16f, 0.14f, 0.11f), pn) * (0.85f + 0.3f * vj);
         // ...AND NOT ONE FLAT SHADE (user 2026-10-10: "the dirt ... looks a little flat/stale"):
         // a 1.5 m mottle of damper (darker) and drier ground, and per 10 cm voxel the odd dark
         // fleck of needles and twigs and the odd pale grain (the quartz in granite grus), so a
@@ -1887,6 +2092,79 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo = lerp(L.albedo, dirt, 0.8f);
         L.roughness = 0.95f;
     }
+    // THE FLOOR'S KINDS (user 2026-11-17: "we need better terrain then just simply green and brown patches" -> the
+    // ecological floor; "make sure all the maps share similar rules"): ClipGround::texelAt reads each column's wetness off
+    // the map's own ground (hollow or rise, north or south face) and writes a bladeless litter or soil column's KIND in
+    // bits 22..23 -- every map, one rule. Litter: 0 duff, 1 the fresh rusty needle mat, 2 damp dark humus (moss creeping in,
+    // a crumb of rotten wood), 3 cones and grey twigs on the dry rises. Soil: 0 the dirt, 1 dark moist earth, 2 pale gritty
+    // soil and gravel, 3 SCREE (screeStone: a grey stone a column group, warm or cool, dark cracks between). And on every
+    // living floor -- grass, litter, soil, moss -- a 3 m mottle on the duff and a ~27 / 47 m DRIFT, a shade lighter or darker
+    // and a touch warmer or cooler, so no wide stretch is one flat colour. Per voxel by an integer hash of its WORLD index
+    if (!gTexWet(hv0) && !canopyCol && !h.blade && !flowerHead && !gTexNoSnow(hv0) && !gTexSnow(hv0) && !gTexDug(hv0) &&
+        ((hv0 >> 25) & 1u) == 0u && !pileSnow &&
+        (fam == kGroundLitter || fam == kGroundSoil || fam == kGroundGrass || fam == kGroundMoss))
+    {
+        const float vs = gClipLevel[0].y;
+        const int2 wc = int2(floor((pv.xz + gClip10.xy) / vs));   // (the voxel's WORLD column)
+        const int vy = int(floor((pv.y - gClip0.x) / vs));
+        const uint vh = cliffHash(wc.x, vy, wc.y ^ 0x5BD1);
+        const float r0 = float(vh & 1023u) / 1023.0f, r1 = float((vh >> 10) & 1023u) / 1023.0f;
+        const float2 wxz = (float2(wc) + 0.5f) * vs;
+        const uint kind = ((fam == kGroundLitter || fam == kGroundSoil) && gTexStrand(hv0) == 0u) ? (hv0 >> 22) & 3u : 0u;
+        if (fam == kGroundLitter)
+        {
+            L.albedo *= 0.82f + 0.36f * wNoise2(wxz / 3.2f);   // (the duff's damper and drier drifts)
+            if (kind == 1u)
+            {
+                // (toned down, the same day: from the air every crown wore a rust-orange ring -- a browner, duller mat)
+                float3 c = lerp(float3(0.10f, 0.065f, 0.038f), float3(0.135f, 0.088f, 0.05f), r0);
+                if (r1 < 0.22f) c = float3(0.17f, 0.125f, 0.072f);        // a straw-pale needle
+                else if (r1 > 0.86f) c = float3(0.05f, 0.033f, 0.022f);   // one shadowed under the mat
+                L.albedo = lerp(L.albedo, c, 0.6f);
+            }
+            else if (kind == 2u)
+            {
+                float3 c = lerp(float3(0.034f, 0.026f, 0.018f), float3(0.055f, 0.040f, 0.026f), r0);
+                if (wNoise2(wxz / 0.9f) > 0.6f && r1 < 0.7f) c = lerp(float3(0.035f, 0.07f, 0.02f), float3(0.06f, 0.11f, 0.03f), r1);
+                else if (r1 > 0.95f) c = float3(0.15f, 0.075f, 0.03f);   // rotten wood
+                L.albedo = lerp(L.albedo, c, 0.8f);
+                L.roughness = 0.97f;
+            }
+            else if (kind == 3u)
+            {
+                L.albedo *= 0.9f;
+                if (wNoise2(wxz / 0.8f + 7.3f) > 0.55f && r1 < 0.35f)
+                    L.albedo = lerp(float3(0.09f, 0.045f, 0.022f), float3(0.14f, 0.075f, 0.035f), r0);   // a cone's scales
+                else if (r1 > 0.93f)
+                    L.albedo = float3(0.20f, 0.18f, 0.15f) * (0.8f + 0.4f * r0);   // a grey weathered twig
+            }
+        }
+        else if (fam == kGroundSoil && kind == 1u)
+        {
+            L.albedo *= float3(0.55f, 0.55f, 0.6f);
+            if (r1 > 0.94f) L.albedo = float3(0.04f, 0.075f, 0.022f);   // a speck of moss
+        }
+        else if (fam == kGroundSoil && kind == 2u)
+        {
+            // (darker and greyer, the same day: the pale tan read as a bleached sheet)
+            L.albedo = lerp(L.albedo, float3(0.14f, 0.13f, 0.112f) * (0.85f + 0.3f * r0), 0.6f);
+            if (r1 < 0.22f) L.albedo = lerp(float3(0.07f, 0.068f, 0.064f), float3(0.24f, 0.225f, 0.20f), r0);   // gravel
+        }
+        else if (fam == kGroundSoil && kind == 3u)
+        {
+            bool crack;
+            const uint st = screeStone(wc, crack);
+            const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f;
+            float3 c = lerp(float3(0.12f, 0.12f, 0.12f), float3(0.32f, 0.30f, 0.27f), s0) *
+                       lerp(float3(1.04f, 1.0f, 0.94f), float3(0.95f, 1.0f, 1.06f), s1) * (0.9f + 0.2f * r0);
+            if (crack) c = float3(0.025f, 0.022f, 0.02f) * (0.8f + 0.4f * r0);
+            else if (n.y < 0.5f) c *= 0.8f;   // a stone's side
+            L.albedo = c;
+            L.roughness = 0.88f;
+        }
+        L.albedo *= (0.9f + 0.2f * wNoise2(wxz / 27.0f)) *
+                    lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 47.0f + 3.1f));
+    }
     // THE ROADS (user 2026-11-12: "make the roads look better. use actual roads.... darker grey concrete, with yellow doted
     // street lines. like a road should look like"): OpenStreetMap's roads (tools/osm_roads.py -> <map>.vbroads,
     // ClipGround::loadRoads) as asphalt, a yellow dashed middle line (3 m on, 9 m off) and white edge lines -- painted
@@ -1898,12 +2176,46 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // more than a pixel -- past it they would only shimmer
     // (THE CAMERA'S RAYS ONLY -- the earth.bat GPU A/B, 2026-11-12: roads on every level cost ~0.3 ms of the trace; a
     //  bounce or sun ray off the road takes the dirt's colour under it, which no one can see in the light it brings back)
+    // ...AND THE GROUND AT ITS FOOT (the same ask): what falls off a face lies round its foot -- a ground voxel's top
+    // within ~0.5 m of a rock column standing 40 cm or more over it is stones (screeStone, small: cell 3) and gravel,
+    // thick against the face and thinning out, so the floor runs up into the stone instead of stopping at a wall.
+    // The camera's rays, level 0 (the near ground) only: eight neighbour reads
+    if (gWalkCamRay && lvl == 0 && n.y > 0.5f && !gTexWet(hv0) && !gTexSnow(hv0) && !canopyCol && !flowerHead && !h.blade &&
+        (fam == kGroundLitter || fam == kGroundSoil || fam == kGroundGrass || fam == kGroundMoss))
+    {
+        const uint own = hv0 & 0xFFFFu;
+        float nearR = 0.0f;
+        for (int q = 0; q < 8; ++q)
+        {
+            const int dd = q < 4 ? 2 : 5;
+            const int qq = q & 3;
+            const int2 o = int2(qq == 0 ? dd : qq == 1 ? -dd : 0, qq == 2 ? dd : qq == 3 ? -dd : 0);
+            const uint hn = gClipH.Load(int4((c0 + o) & int2(kClipN - 1, kClipN - 1), lvl, 0));
+            if (((hn >> 19) & 7u) == kGroundRock && ((hn >> 24) & 1u) == 0u && (hn & 0xFFFFu) >= own + 4u)
+                nearR = max(nearR, q < 4 ? 1.0f : 0.5f);
+        }
+        if (nearR > 0.0f)
+        {
+            const float vs = gClipLevel[0].y;
+            const int2 wc = int2(floor((pv.xz + gClip10.xy) / vs));
+            bool crack;
+            const uint st = screeStone(wc, crack, 3, 0.7f);
+            const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f;
+            if (!crack && s1 < 0.75f * nearR)
+                L.albedo = lerp(float3(0.08f, 0.078f, 0.074f), float3(0.22f, 0.21f, 0.19f), s0);   // a fallen stone
+            else if (s1 < nearR)
+                L.albedo = lerp(L.albedo, float3(0.10f, 0.095f, 0.085f), 0.6f);                      // gravel and grit
+        }
+    }
+    bool paved = false;   // (a road's voxel: not the dug earth below)
     if (gWalkCamRay && !gTexWet(hv0) && !flowerHead && !h.blade)
     {
         const float vs = gClipLevel[0].y;
         const int3 vc = int3(floor(pv / vs));
         const float2 wxz = (lvl == 0 ? (float2(vc.xz) + 0.5f) * vs : h.p.xz) + gClip10.xy;   // (WORLD metres)
-        const uint rp0 = roadPaint(wxz);
+        uint rp0 = roadPaint(wxz);
+        if (rp0 == 0u && gClip41.x > 1.5f)
+            rp0 = tunnelPaint(wxz, h.p.y - gClip0.x);
         const uint rp = (lvl > 3 && rp0 >= 2u) ? 1u : rp0;
         if (rp != 0u)
         {
@@ -1921,6 +2233,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             else if (rp == 3u && top) L.albedo = float3(0.62f, 0.62f, 0.60f) * (0.9f + 0.12f * vj);    // the white edge
             else L.albedo = float3(0.060f, 0.060f, 0.064f) * (0.82f + 0.3f * wear) * (0.92f + 0.16f * vj);   // the asphalt
             L.roughness = (rp == 1u || !top) ? 0.88f : 0.6f;
+            paved = true;
         }
     }
     // THE EARTH UNDER THE GROUND, WHERE IT WAS DUG (user 2026-10-18: "when digging into the ground with a shovel, the
@@ -1930,7 +2243,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // own top voxel -- the turf's line stays) are the subsoil: a moist, darker brown-grey earth, a voxel a touch damper
     // or drier than the next. Natural steps on a slope look into undug columns and keep their colours.
     if (lvl == 0 && !gTexWet(hv0) && !canopyCol && !gTexSnow(hv0) && fam != kGroundRock && fam != kGroundSand &&
-        ((hv0 >> 25) & 1u) == 0u && !flowerHead)
+        ((hv0 >> 25) & 1u) == 0u && !flowerHead && !paved)
     {
         bool sub = gTexDug(hv0);
         if (!sub && abs(n.y) < 0.5f)

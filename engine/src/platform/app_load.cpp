@@ -358,7 +358,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // still build the old ground for now.
     world_.terrain.groundless = true;   // always: there is no terrain left to build (the old flags do nothing)
 
-    showCoords_ = opt_.coords;
+    // (NOT ON AT START any more -- user 2026-11-17: "can you remove the coords from my screen": F3 still shows them
+    //  when asked, the saved setting no longer does)
+    showCoords_ = false;
     world_.terrain.grassDensity = clampf(opt_.grass, 0.0f, 1.0f);
     world_.flowerDensity = clampf(opt_.flowers, 0.0f, 1.0f);
     world_.rockDensity = clampf(opt_.rocks, 0.0f, 1.0f);
@@ -746,6 +748,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     clip_.canopyCrowns = [this](double x0, double z0, double x1, double z1, std::vector<CanopyCrown> *out) {
                         trees_.canopyIn(x0, z0, x1, z1, out);
                     };
+                    // THE CROWNS' COVER FOR THE FLOOR (the ecological floor, 2026-11-17): litter under the lidar's crowns,
+                    // a meadow's floor in the open -- every map whose crowns are all here (TreeStream's own far-ground
+                    // cover is the same test: none for a map streamed in sections)
+                    if (trees_.coverW_ > 0) clip_.buildCrownCover();
                 } else if (!terr.empty()) {
                     std::printf("  trees    OFF: %s\n", terr.c_str());
                 }
@@ -828,8 +834,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
                     {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
                     {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
+                    {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
                 };
-                world_.reserveBehaviourMaterials(behEarly, 6);
+                world_.reserveBehaviourMaterials(behEarly, 7);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -1439,8 +1446,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kGlowRgb[0], v2::kGlowRgb[1], v2::kGlowRgb[2], 255},
                 {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
                 {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
+                {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
             };
-            world_.reserveBehaviourMaterials(beh, 6);
+            world_.reserveBehaviourMaterials(beh, 7);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),

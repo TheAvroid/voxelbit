@@ -279,12 +279,12 @@ bool traceOccluded(float3 o, float3 d, float tmax)
     ray.TMax = tmax;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
     q.TraceRayInline(gScene, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE,
-                     0xFFu & ~MASK_BACKDROP, ray);   // (the showcase's studio shadows nothing -- MASK_BACKDROP)
+                     0xFFu & ~MASK_BACKDROP & ~MASK_CAMONLY, ray);   // (the showcase's studio shadows nothing -- MASK_BACKDROP)
     q.Proceed();
     if (q.CommittedStatus() == COMMITTED_TRIANGLE_HIT) return true;
     RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> qf;   // (the far trees -- gSceneFar)
     qf.TraceRayInline(gSceneFar, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE,
-                      0xFFu & ~MASK_BACKDROP, ray);
+                      0xFFu & ~MASK_BACKDROP & ~MASK_CAMONLY, ray);
     qf.Proceed();
     return qf.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
 }

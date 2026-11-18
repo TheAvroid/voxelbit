@@ -268,6 +268,14 @@ class ToolSounds {
         // the pistol are the guns. A second file is what a second gun would
         // need if one is ever recorded; nothing here is keyed to which is up.
         bullet_ = sfx_.load(dir + "/gun/bullet.mp4", kSfxBulletBase, kSfxGunVoices);
+        // ...A REAL RIFLE NOW (user 2026-11-17: "find a more realistic hunting rifle sound. the current bullet sounds
+        // weak" -- bullet.mp4 is 0.41 s, the crack alone): a Remington 700 .308 (Pole Position Production, Sonniss GDC
+        // 2016 -- royalty-free), the crack from 1 m beside the gun with the same shot heard from 50 m behind under it --
+        // its boom and the open air's tail, 2.2 s. Four shots, taken in turn; bullet.mp4 stays the fallback
+        for (int k = 0; k < kRifleTakes; ++k) {
+            const int c = sfx_.load(dir + "/gun/rifle_" + std::to_string(k + 1) + ".mp3", kSfxBulletBase, kSfxGunVoices, /*optional=*/true);
+            if (c >= 0) rifle_[rifles_++] = c;
+        }
         // ONE VOICE. A discovery retitles the banner rather than queueing, so
         // a second one cuts the first off -- which is what one voice does.
         discovery_ = sfx_.load(dir + "/high_score.mp4", kSfxDiscoveryBase, 1);
@@ -455,8 +463,9 @@ class ToolSounds {
     // and held_.kick -- the same rule the arrow's whoosh follows, and for the
     // same reason: a gun that is dry, busy reloading or between repeats never
     // reaches that line, so this cannot report a shot that did not happen.
-    void gunFired() { sfx_.play(bullet_); }
-    void gunFiredAt(float g) { sfx_.play(bullet_, g); }   // someone else's (the bot's -- fps.bat), quieter with distance
+    void gunFired() { sfx_.play(shotCue()); }
+    void gunFiredAt(float g) { sfx_.play(shotCue(), g); }
+    int shotCue() { return rifles_ > 0 ? rifle_[(rifleNext_++) % rifles_] : bullet_; }   // (the rifle's takes in turn)   // someone else's (the bot's -- fps.bat), quieter with distance
 
     // THE DISCOVERY JINGLE, under v1's banner. See App::unlockAch.
     void discovered() { sfx_.play(discovery_); }
@@ -536,6 +545,10 @@ class ToolSounds {
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
     int leaf_ = -1;   // impact_sounds/leaf/00.mp4 (a plant's blow)
+    static constexpr int kRifleTakes = 4;
+    int rifle_[kRifleTakes] = {-1, -1, -1, -1};
+    int rifles_ = 0;
+    unsigned rifleNext_ = 0;
     int eat_ = -1, bullet_ = -1, discovery_ = -1, uiHover_ = -1, menuOpen_ = -1, death_ = -1;
     int lifeHit_ = -1, lifeKill_ = -1, playerHurt_ = -1;
     int zombie_[kZombieSoundKinds][kZombieTakesMax] = {};   // (filled with -1 or a cue in open)
