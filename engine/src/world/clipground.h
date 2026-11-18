@@ -253,7 +253,16 @@ struct ClipGround {
     struct TunnelLine { std::vector<float> xz; float width = 9.0f, height = 6.5f; };
     std::vector<TunnelLine> tunnels;
     bool loadTunnels(const std::string &path);
-    bool onRoad(double wx, double wz, double pad = 0.0) const;   // within a road's half width (+ pad), WORLD m
+    bool onRoad(double wx, double wz, double pad = 0.0) const;   // within a road's half width (+ pad, at most kRoadNearM), WORLD m
+    static constexpr float kRoadNearM = 14.0f;   // (the road grid lists a segment this far past its edge -- onRoad's pad; 6 m until roadRockKeep's wider fade, 2026-11-18)
+    // HOW MUCH OF THE LIDAR'S ROCK AND THE CLIFFS' RELIEF STANDS HERE, 0..1 (user 2026-11-17, a row of stone pillars along
+    // a highway's edge: "theres spikes off the cliff edges STILL ... it should blend it much better with the terrain. this
+    // has been a problem repeadetly"): none on a road's shoulder -- within its half width + kRoadRockClearM -- easing to
+    // all of it kRoadRockFadeM further out. The roadside's "rocks" are its concrete barriers, guard rails and the blasted
+    // faces of its cuts, raised as boulders out of a road that was graded flat. texelAt, nearRockVox and
+    // groundTopVoxRock all take it, so the walk and the eye agree
+    static constexpr float kRoadRockClearM = 3.0f, kRoadRockFadeM = 10.0f;   // (2 + 3 m until 2026-11-18: a road cut's face runs 10 m and more from the asphalt, and stood as needles past the 5 m -- "again... clean up these spikes")
+    float roadRockKeep(double wx, double wz) const;
     void setWalkCutMap(std::shared_ptr<const EditMap> m) { walkCut_ = std::move(m); }
     bool walkCutOn = false;   // ...in force (ForestApp::tickCaves: only while the player is inside a cave)
     // ...AND THE HOLLOW the ground tracer leaves as air (TraceGround.slang, gCaveVoid): over WORLD columns

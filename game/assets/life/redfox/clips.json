@@ -3,13 +3,13 @@
   "frames": 16,
   "fps": 9.051,
   "loopFrom": 0,
-  "speed": 0.753
+  "speed": 0.695
  },
  "run": {
   "frames": 10,
   "fps": 18.856,
   "loopFrom": 0,
-  "speed": 8.137
+  "speed": 7.549
  },
  "idle": {
   "frames": 24,
@@ -36,9 +36,9 @@
   "speed": 0.0
  },
  "body": {
-  "hx": 0.149,
+  "hx": 0.146,
   "hz": 0.9,
   "withers": 1.8,
-  "scale": 1.6941
+  "scale": 1.5876
  }
 }

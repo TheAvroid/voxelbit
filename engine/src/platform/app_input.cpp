@@ -90,7 +90,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // here"): no walk, no tool, no leaving the cinema or the deck -- only Esc (the menu, to quit) and the console's
     // [L] -- THE SHOWCASE'S OWN SETTINGS (user 2026-11-06: "let me press l for these settings"): the headset's turn on
     // and off, and how far out the camera sits -- drawVrLPanel
-    if (deckVr() && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ &&
+    if (vrOrbit() && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ &&
         !videoEdit_.isOpen()) {
         vrLPanel_ = !vrLPanel_;
         return true;
@@ -98,7 +98,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // (...AND THE RECORDER, as in the game -- user 2026-11-06: "let me record the screen with enter. same thing as in the
     //  real game. bring up the editor as well": Enter (and F9) start and stop a take, which opens in the video editor;
     //  while the editor is up every key is its own -- editorKey, below)
-    if (deckVr() && !consoleOpen_ && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole) &&
+    if (vrOrbit() && !consoleOpen_ && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole) &&
         !bindHit(e.key, kBindSettings) &&   // (and [Y], its DLSS panel -- user 2026-11-06)
         !bindHit(e.key, kBindRecord) && e.key != Input::Key::F9 && !videoEdit_.isOpen() &&
         !(vrTrees() && (e.key == Input::Key::Comma || e.key == Input::Key::Period)))   // (asseteditor.bat: , and . step the trees)
@@ -255,7 +255,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // the i key"). U OPENED IT TOO until 2026-10-07 (user: "remove u from the
     // asset editor") -- [I] is the one door now; the notes below that say [U]
     // mean this key.
-    if (bindHit(e.key, kBindEditor) && !consoleOpen_ && !opt_.playerBuild) {   // (a developer's key -- player.bat, 2026-10-11)
+    if (bindHit(e.key, kBindEditor) && !consoleOpen_ && !opt_.playerBuild && !deckCow()) {   // (a developer's key -- player.bat, 2026-10-11; not in asseteditor.bat's animal room: no wood to go back to)
         // -- THE TWO PLACES ARE EXCLUSIVE, AND THE WOOD IS BETWEEN THEM ---
         //
         // "Make sure that the esc menu and the asset editor are seperate
@@ -326,7 +326,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         if (e.type == KeyboardEvent::Type::KeyPressed) stepLevelMap(e.key == Input::Key::Comma ? -1 : 1);
         return true;
     }
-    if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
+    if (world_.staged() && !deckCow() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
         edit_.key(e)) {
         std::fflush(stdout);
         return true;
@@ -401,7 +401,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // building you float through is not a building. Solid::interior is
     // what makes the walk read the level's voxels instead; see collide.h.
     // -----------------------------------------------------------------
-    if (bindHit(e.key, kBindArcade) && !consoleOpen_ && !opt_.playerBuild) {   // the arcade stays in code
+    // [O] NO LONGER TAKES YOU IN (user 2026-11-18: "I accidentally went to the arcade from earth.bat.... what button did I
+    // hit??? can you remove whatever keybind thats on"): it only brings you back OUT of a level you are already in (so
+    // nobody is stranded there); V2_ARCADE_KEY=1 gives it back its way in. arcade.bat / fps.bat open their levels by
+    // their own flags, not by this key
+    static const bool kArcadeKey = std::getenv("V2_ARCADE_KEY") != nullptr;
+    if (bindHit(e.key, kBindArcade) && !consoleOpen_ && !opt_.playerBuild && (kArcadeKey || world_.levelOn())) {   // the arcade stays in code
         if (pauseOpen_) setRoomOpen(false);
         if (world_.staged()) leaveStage();
         const bool on = !world_.levelOn();
@@ -437,7 +442,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // THE SHOWCASE'S ESC (user 2026-11-06: "remove the esc ui on vr.bat. one esc to get the cursor, and another esc to exit
     // it"): no cinema to leave, no menu, no pause room -- a panel closes first; then the first press frees the cursor and
     // the second quits. (The video editor takes its own Esc, above.)
-    if (deckVr() && e.key == Input::Key::Escape && e.type == KeyboardEvent::Type::KeyPressed && !consoleOpen_) {
+    if (vrOrbit() && e.key == Input::Key::Escape && e.type == KeyboardEvent::Type::KeyPressed && !consoleOpen_) {
         if (vrLPanel_ || gCapPanelOpen) {
             vrLPanel_ = false;
             setCapPanelOpen(false);
@@ -448,13 +453,18 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         }
         return true;
     }
-    if (deckVr() && e.key == Input::Key::Escape && !consoleOpen_)
+    if (vrOrbit() && e.key == Input::Key::Escape && !consoleOpen_)
         return true;   // (its release, too)
     if (e.key == Input::Key::Escape) {
         // THE CINEMA FIRST OF ALL (user 2026-10-12: "the game got stuck in cinema mode"): ESC leaves it, as it
         // leaves every other mode, before it starts on the panels and the pause room
+        // ...IN TWO PRESSES (user 2026-11-18: "in cinema mode let me hit esc once to free the cursor and then esc again to
+        // exit"): the first hands the cursor back and stays in the cinema; the next (the cursor already free) leaves it
         if (cinema_) {
-            toggleCinema();
+            if (e.type == KeyboardEvent::Type::KeyPressed) {
+                if (looking_) setCapture(false);
+                else toggleCinema();
+            }
             return true;
         }
         // A PANEL FIRST, ALWAYS. ESC dismisses whatever is over the screen
@@ -1179,7 +1189,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // mouse"): its OrbitControls -- a left drag turns the camera round the headset (a window's height of drag is a full
     // turn, as three's is) and up and down (from just over the floor to near overhead), the wheel goes in and out over
     // the page's 3 to 11 (kVrZoomMin/Max). The cursor is never captured here (setCapture), so it drags like a page.
-    if (deckVr() && !menuOpen_ && !consoleOpen_ && !pauseOpen_ && !videoEdit_.isOpen()) {   // (the editor's own mouse while it is up)
+    if (vrOrbit() && !menuOpen_ && !consoleOpen_ && !pauseOpen_ && !videoEdit_.isOpen()) {   // (the editor's own mouse while it is up)
         if (e.type == MouseEvent::Type::Wheel) {
             // X + THE WHEEL RUNS THE DAY, as in the game (user 2026-11-06: "let me scroll the lighting with x + scroll
             // wheel just like in the actual game") -- the same clock_.nudgeSpeed the wood's X + wheel calls
@@ -1233,7 +1243,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // THE ASSET EDITOR'S DECK: THE WHEEL DOES NOTHING (user 2026-10-29: "remove the scroll wheel from the asset
         // editor"; it stepped the trees from 10-26) -- [,] [.] step them, and the hand stays bare (see deckHandWas_)
-        if (world_.staged() && !consoleOpen_ && !menuOpen_) return true;
+        if (world_.staged() && !deckCow() && !consoleOpen_ && !menuOpen_) return true;   // (asseteditor.bat's animals: the wheel is the game's -- the hand's items, as on earth.bat)
         // [B] BUILD MODE: THE WHEEL STEPS THE BUILDING, SHIFT + THE WHEEL RAISES AND LOWERS IT (user 2026-11-02: "let me
         // cycle through the buildings using the scroll wheel. when I do shift + scroll wheel... that adjusts they position
         // of the building like before") -- the fire lookout, the cozy cabin (houseKinds_), round and round; the height a
@@ -1428,7 +1438,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (e.button == Input::MouseButton::Right) cinemaRelease();
         return true;
     }
-    if (world_.staged() && looking_ && e.button == Input::MouseButton::Left) {
+    if (world_.staged() && !deckCow() && looking_ && e.button == Input::MouseButton::Left) {
         if (e.type == MouseEvent::Type::ButtonDown) {
             if (edit_.click(pos_, Camera::direction(yaw_, pitch_))) {
                 std::fflush(stdout);

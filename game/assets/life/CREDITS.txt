@@ -90,3 +90,18 @@ SEA TURTLE (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
     https://sketchfab.com/3d-models/sea-turtle-23dcb315dea44f5082b020b04710bd31
   Voxelised at 10 cm by tools/bake_animals.py (its swim loop), the tropics' sea.
 
+
+cod_hq -- "Cod" by Amy Scott-Murray (https://sketchfab.com/amyscottmurray), CC BY 4.0, https://sketchfab.com/3d-models/cod-c5b7542e148c40838d1519bf8a35c57e -- voxelised; swim made by tools/fish_swim.py
+salmon_hq -- "pink salmon" by kubAZ (https://sketchfab.com/az15042009), CC BY 4.0, https://sketchfab.com/3d-models/pink-salmon-1e106d9fb65b41588816f250675f1efb -- voxelised; swim made by tools/fish_swim.py
+bass_hq -- "Largemouth bass" by faerbogdan99 (https://sketchfab.com/faerbogdan99), CC BY 4.0, https://sketchfab.com/3d-models/largemouth-bass-87a588ddfe904fc8a578082fcc5ebb66 -- voxelised; swim made by tools/fish_swim.py
+owl_hq -- "Owl" by Horton (https://sketchfab.com/Horton), CC BY 4.0, https://sketchfab.com/3d-models/owl-f54db6b8e26f427b9ba93ca993dc234a -- voxelised
+turkey -- "Turkey (Rigged)" by Dreaming In Alternation 27 (https://sketchfab.com/DreamingInAlternation27), CC BY 4.0, https://sketchfab.com/3d-models/turkey-rigged-eb134287d1b548bb86148f6fb0c50352 -- voxelised at 10 cm by tools/bake_animals.py
+cod_hq (11-18 later) -- "Pacific Cod, Gadus macrocephalus" by ffish.asia / floraZia.com, CC0, https://sketchfab.com/3d-models/cf5d4d0e5a814a7fad01acde343f0a57 (replaces the Amy Scott-Murray cod above)
+salmon_hq (11-18 later) -- "Biwa Masu Salmon" by ffish.asia / floraZia.com, CC0, https://sketchfab.com/3d-models/126ba459d6dd4d2db660882a3c68a17b (replaces the kubAZ pink salmon above)
+flamingo_hq -- "Flamingosf" by kenchoo (https://sketchfab.com/kenchoo), CC BY 4.0, https://sketchfab.com/3d-models/flamingosf-1e3177972173413c9533f59395bd4910 -- voxelised at 10 cm by tools/bake_animals.py
+seagull_hq -- "Seagull All animation Little nighmares" by alex.andain.777 (https://sketchfab.com/alex.andain.777), CC BY 4.0, https://sketchfab.com/3d-models/a52b09af8aed4c2aa4f6da043b0872c9 -- voxelised at 10 cm by tools/bake_animals.py
+catfish_hq -- "Channel catfish" by faerbogdan99 (https://sketchfab.com/faerbogdan99), CC BY 4.0, https://sketchfab.com/3d-models/038752a9cd3445feb074a569671c27f1 -- voxelised at 10 cm by tools/bake_animals.py
+pelican_hq -- "Great White Pelican - Flying Rigged Bird" by s8819296 (https://sketchfab.com/s8819296), CC BY 4.0, https://sketchfab.com/3d-models/2675d53944cb4a6186873a09416638cb -- voxelised at 10 cm by tools/bake_animals.py
+walrus_hq -- "Walrus (Odobenus rosmarus)" by MUVHN (https://sketchfab.com/MUVHN), CC BY 4.0, https://sketchfab.com/3d-models/14861dc81071430e9ecac668864ea743 -- voxelised at 10 cm by tools/bake_animals.py
+flamingo_lesser -- "Lesser flamingo" by faerbogdan99, CC BY 4.0, https://sketchfab.com/3d-models/ea0e7178b2214ad69bdbc1ec51e3566f (baked, hidden)
+flamingo_greater -- "Greater Flamingo - Resting Rigged Bird" by s8819296, CC BY 4.0, https://sketchfab.com/3d-models/1c54310c3877422497d37512f0ba33dc (baked, hidden)

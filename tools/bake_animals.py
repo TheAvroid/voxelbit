@@ -97,6 +97,16 @@ ANIMALS = {
     # the hump, at 1.5 -- 2.9 m. Its antlers are the Chifre_ mesh (left out of
     # the withers measure, as the buck's).
     'moose':     ('wildmesh/Moose 1.0/Moose Animated.fbx', 'moose.spec.json', 2.90, [], 1.5),
+    # THE 100-MODEL PACK'S MOOSE, NOT SWAPPED IN (user 2026-11-18: "dont we have a better moose in wildmesh that we are not
+    # using?" -> "dont swap the new moose in yet... put it in the asset editor first"): Realistic/Moose (SK_Moose, 99
+    # actions, 105 bones -- the black bear's rig family), baked to life/moose_wm, which only asseteditor.bat shows; the
+    # game's moose is still the row above. Same size as it (2.90 at 1.5); its Antler_Moose mesh is left out of the measure.
+    'moose_wm':  ('wildmesh100/WildMesh3D/Realistic Animals/Moose/SK_Moose.fbx', 'moose_wm.spec.json', 2.90, [], 1.5),
+    # A HIGH QUALITY CRAB (user 2026-11-18: "create me a new high quality crab"): WildMesh's Crab_Stylized (10 actions:
+    # Walk, Strafe -- its sideways scuttle, the walk here -- Idle, Attack1-4, HitBack, Die, Defeated), 0.9 m across as drawn -- the beach crab's size (user 2026-11-18: "its way too big... revoxelize it to be smaller like the 27 crab") -- its skin drawn whole (spec surface)
+    # (the generated beach crab is 0.9) so its legs and claws carry voxels; to life/crab_wm, the asset editor's only, until
+    # it is put in the game's row.
+    'crab_wm':   ('wildmesh100/WildMesh3D/Stylized Animals/Crab_Stylized/SK_Crab_Stylized.fbx', 'crab_wm.spec.json', ('length', 0.90), [], 1.0),
     # RED FOX (user 2026-10-02: "redo the redfox. find a high quality fox model
     # on sketchfab like you did the deer"). "Animated Red Fox - 3D Animal Model"
     # by AnimalMesh 3D (CC-BY, 65 actions); its fur cards (Object_98) are left
@@ -182,6 +192,80 @@ ANIMALS = {
     # THE COW (user 2026-10-04: "use wildmesh's cow model and put it in the tropics. put
     # them in groups of 2-4") -- Kualoa is a working cattle ranch
     'cow':       ('wildmesh100/WildMesh3D/Realistic Animals/Cow/SK_Cow.fbx', 'cow_wm.spec.json', 2.50, [], 2.0),
+    # THE CALF (user 2026-11-18: "generate a calf next to the cow. high quality based off the mother"): the mother's own
+    # model, spec and clean-up (cow_wm: the open throat's winding cut), at a calf's 1.4 m at the shoulder -- same frames npz,
+    # so no bone_scale here (it would bake into the cow's cache too). To life/calf; asseteditor.bat's "cow and calf".
+    # ...THE PACK'S OWN CALF (2026-11-18, same day): WildMesh Realistic/Calf (24 actions, the cow's clip names), a calf's
+    # proportions rather than the cow's shrunk; same clean-up as the cow (calf_wm: solidify + the open throat's winding cut)
+    'calf':      ('wildmesh100/WildMesh3D/Realistic Animals/Calf/SK_Calf.fbx', 'calf_wm.spec.json', 1.40, [], 2.0),
+    # THE CUBS AND THE BABY CAMEL (user 2026-11-18: "create jaguar cubs and black panther cubs" / "create a baby camel"): the
+    # parents' own models, specs and coats at a cub's / a calf's size -- asseteditor.bat's families
+    'jaguar_cub':  ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 0.70, [], 2.0),
+    'panther_cub': ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 0.90, [], 2.0),   # (0.70 -> 0.90: "refine the black panthers cubs more", 2026-11-18 -- more voxels to the body, and its mother's eyes)
+    'camel_calf':  ('camel', 'camel.spec.json', 1.15, [], 1.0),
+    # THE POLAR BEAR (user 2026-11-18: "find me a high quality polar bear model and voxelize it ... and replace our current
+    # model"): WildMesh Realistic/Bear (90 actions -- the stand-up onto its hind legs among them) in a polar bear's white
+    # coat (paint_polar); to life/polarbear, which the wood's "polar bear" row (polarbear/walk) wears from now on instead of
+    # the generator's. (Sketchfab's best, cedes' "Polar Bear", is CC BY-SA -- left out: share-alike in a sold game.)
+    # ...THE GAME'S OWN BLACK BEAR, REPAINTED (user 2026-11-18, the same day: "the texturing on the polar bear seems off.. what
+    # if you just used the existing bear and repaint it white"): WildMesh BlackBear with its spec -- the generated stand-up
+    # (Gen_StandUp) and all -- at a polar bear's 3.8 m, in paint_polar's white. (The brown Bear's fur cards came out mottled;
+    # its spec stays as polarbear_wm.spec.json, unused.)
+    'polarbear': ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 3.80), [], 2.0),
+    # POLAR BEAR CUBS (user 2026-11-18: "also create polar bear cubs"): the same bear at a cub's 1.65 m, as bear_cub is
+    'polarbear_cub': ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 1.65), [], 1.0),
+    # A HIGH QUALITY BASS AND OWL (user 2026-11-18): Sketchfab CC-BY scans, unrigged -- tools/fish_swim.py makes the bass's
+    # swim, the owl stands (fish_swim --still). Credits: source/animals/<dir>/SOURCE.txt and game/assets/life/CREDITS.txt
+    # A CHANNEL CATFISH (user 2026-11-18: "find me a high quality catfish and voxelize it and replace our current catfish"):
+    # faerbogdan99's scan (CC BY, the bass's author), unrigged -- glb_static + fish_swim --amp 0.16; 1.0 m, as the bass
+    'catfish_hq': ('fish_catfish/catfish', 'fish_catfish.spec.json', ('length', 1.00), [], 1.0),
+    'bass_hq':   ('fish_bass/bass', 'fish_bass.spec.json', ('length', 1.00), [], 1.0),   # (0.6 -> 1.0 m: "make the bass a little bigger for more detail", 2026-11-18; swim --amp 0.16)   # (REAL SIZE -- user 2026-11-18: "the bass is too big... it should match real size": a big adult largemouth; 3.6 m was 1240 vox, this ~25)   # (1.6 -> 2.4 m: "refine the bass model more", 190 -> ~480 voxels)
+    'owl_hq':    ('owl_horton/owl', 'owl_hq.spec.json', ('length', 0.65), [], 1.0),   # (~0.7 m tall: 1.10 stood ~1.9 m -- "it should be much smaller")
+    # A HIGH QUALITY TURKEY (user 2026-11-18): Sketchfab "Turkey (Rigged)" by Dreaming In Alternation 27 (CC-BY), a tom, two
+    # walks (feathers down; tail fanned -- the strut, its idle and alert); its fence, ground and sky sphere left out.
+    'turkey':    ('turkey/turkey', 'turkey.spec.json', ('length', 1.60), [], 2.0),
+    # A HIGH QUALITY FLAMINGO (user 2026-11-18: "find me a high quality flamingo and voxelize it and replace our current
+    # flamingo in the asset editor"): Sketchfab "Flamingosf" by kenchoo (CC-BY), rigged, one 386-frame animation sampled
+    # in three stretches; a real flamingo's height (~1.3 m long). To life/flamingo_hq
+    # A BETTER FLAMINGO (user 2026-11-18: "find me a new flamingo a better one"): s8819296's "Greater Flamingo" (CC BY),
+    # a detailed rigged model with no clips -- glb_static (decimate 0.02 of ~2M faces) + owl_head.py --lo 0.70 --hi 0.80
+    # --deg 45 (the head looks round); ~1.6 m tall. To life/flamingo_greater
+    'flamingo_greater': ('flamingo_greater/flamingo', 'flamingo_greater.spec.json', ('length', 1.70), [], 1.0),   # (0.55 stood 0.65 m: its wings and neck make it as long as it is tall)
+    # ...THE ONE KEPT: faerbogdan99's "Lesser flamingo" (CC BY, the bass's and catfish's author) -- upright, its neck up (the
+    # greater's resting pose tucked the neck into a pink ball at 10 cm); glb_static + owl_head.py --lo 0.80 --hi 0.88
+    # --deg 45; ~1.85 m tall. To life/flamingo_lesser
+    'flamingo_lesser': ('flamingo_lesser/flamingo', 'flamingo_lesser.spec.json', ('length', 1.10), [], 1.0),
+    # A PELICAN AND A WALRUS (user 2026-11-18: "find a high quality pelican and replace our current pelican" / "find me a new
+    # walrus of high quality as well and bake it and replace it"): s8819296's Great White Pelican (CC BY, a gliding pose --
+    # tools/bird_flap.py beats its wings) and MUVHN's walrus sculpture (CC BY, its ice base cut off -- owl_head.py turns its
+    # head). To life/pelican_hq, life/walrus_hq
+    'pelican_hq': ('pelican_white/pelican', 'pelican_hq.spec.json', ('length', 2.00), [], 1.0),   # (1.6 -> 2.0: "retry the pelican. it currently looks terrible", 2026-11-18 -- more voxels, and paint_pelican)
+    'walrus_hq': ('walrus_rt/walrus', 'walrus_hq.spec.json', ('length', 3.00), [], 1.0),   # (2026-11-18 "the walrus looks terrible. try again": rt699448's walrus, CC BY -- the MUVHN sculpture, walrus_muvhn, dropped)
+    'flamingo_hq': ('flamingo_kenchoo/flamingo', 'flamingo_hq.spec.json', ('length', 1.30), [], 1.0),
+    # A SEAGULL (user 2026-11-18: "find me a high quality seagull and bake it. replace our current one with the new one"):
+    # alex.andain.777's gull (CC BY), idle / walk / eat / look / take-off; a herring gull's ~0.6 m. To life/seagull_hq
+    'seagull_hq': ('gull_andain/seagull', 'seagull_hq.spec.json', ('length', 0.85), [], 1.0),   # (0.62, a real gull, was 5 voxels tall and lost its beak: the old seagull's size)
+    # (...AGAIN, 2026-11-18 ~11:40: "the cod and salmon look terrible... try again" -- now ffish.asia's CC0 PHOTO SCANS of real
+    #  fish: "Pacific Cod, Gadus macrocephalus" and "Biwa Masu Salmon"; the earlier Amy Scott-Murray cod and kubAZ pink salmon
+    #  kept beside them as *_unused.glb, their credits in SOURCE_previous.txt. 2.6 m: a slender fish at 2 m was 4 voxels tall)
+    # HIGH QUALITY COD AND SALMON (user 2026-11-18: "find me a high quality cod and salmon fish and voxelize it. replace the
+    # current models on the asset editor"): Sketchfab CC-BY scans -- "Cod" by Amy Scott-Murray, "salmon Fish" by Mostafa
+    # (patroo); credits in source/animals/fish_*/SOURCE.txt -- unrigged, so tools/fish_swim.py made their swim and idle
+    # (glb_static.py -> *_static.npz -> *_frames.npz). 2.0 m long (1.2 m was 3 voxels tall); spec surface keeps the fins; the salmon scene's board and garnish left out at export. To life/cod_hq, salmon_hq.
+    # THE TROUT AS THE COD AND THE SALMON (user 2026-11-18, the third time: "find me new cod and salmon models. these look
+    # terrible"): WildMesh Realistic/Trout (Swim, Swim_Fast) -- the pack's own quality and a real swim -- in each fish's
+    # coat (paint_fish by name); cod_wm / salmon_wm
+    'cod_wm':    ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 0.80), [], 1.0),   # (real size, 2026-11-18: "way too big")
+    'salmon_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 0.80), [], 1.0),   # (real size)
+    'trout_wm':  ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 2.40), [], 1.0),
+    # A BEAVER WITH A REAL TAIL (user 2026-11-18: "find me a different beaver model. the tail needs to be much larger. find a high
+    # quality beaver model"): WildMesh Realistic/Beaver (20 actions), its tail grown 1.8x at Tail_1 (spec bone_scale -- the
+    # whole paddle, every frame); to life/beaver_wm, the asset editor's, the wood's generated beaver row untouched
+    'beaver_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Beaver/SK_Beaver.fbx', 'beaver_wm.spec.json', ('length', 2.20), [], 2.0),
+    # (a trout-as-bass, bass_wm, was tried 2026-11-18 for "refine the bass model more" -- too slim, a pike; the scan at 2.4 m
+    #  (bass_hq, below) kept instead; paint_fish still knows the coat)
+    'cod_hq':    ('fish_cod/cod', 'fish_cod.spec.json', ('length', 2.60), [], 1.0),
+    'salmon_hq': ('fish_salmon/salmon', 'fish_salmon.spec.json', ('length', 2.60), [], 1.0),
     # THE HORSE (user 2026-10-19: "go ahead and voxelize me the horse. make sure to give me a /tp horse command"):
     # WildMesh 3D's realistic "Horse" (54 actions: walk, trot, canter, gallop, idles and fidgets), its two saddles
     # left out -- the Virginia Range's wild horses, over the hill from Tahoe. 2.8 m at the withers, between the elk
@@ -198,6 +282,9 @@ ANIMALS = {
 # animals whose head is NOT the higher end of the body -- see the orientation
 FLIP = {'gator_b'}   # by SOURCE: Muhammad's gator (the WildMesh one's head is the higher end)
 FLIP.add('shark/shark')   # the great white's tail fin stands higher than its snout (2026-10-05)
+# ...AND BY NAME: the cod and the salmon, the WildMesh trout in their coats -- its tail stands higher than its head, so the
+# higher end put the head at the back and they swam tail first (user 2026-11-18: "the cod and salmon are going the wrong way")
+FLIP_NAMES = {'cod_wm', 'salmon_wm'}
 
 
 def export_frames(src, spec):
@@ -262,6 +349,23 @@ def coverage(Vp, F, dims):
     votes = sum(parity_inside(T, Q, ax).astype(int) for ax in range(3))
     ins[near] = votes >= 2
     return ins.reshape(SX, SUB, SY, SUB, SZ, SUB).sum((1, 3, 5)) / float(SUB ** 3)
+
+
+def winding_number(Vp, F, Q, chunk=2048):
+    """the generalised winding number of the mesh about each point of Q (Van Oosterom-Strackee solid angles / 4 pi);
+    ~1 inside, ~0 outside, and it degrades gracefully where the mesh is open -- the parity vote does not"""
+    T = Vp[F]
+    out = np.zeros(len(Q))
+    for i in range(0, len(Q), chunk):
+        q = Q[i:i + chunk]
+        a = T[None, :, 0, :] - q[:, None, :]
+        b = T[None, :, 1, :] - q[:, None, :]
+        c = T[None, :, 2, :] - q[:, None, :]
+        la, lb, lc = np.linalg.norm(a, axis=2), np.linalg.norm(b, axis=2), np.linalg.norm(c, axis=2)
+        num = np.einsum('ijk,ijk->ij', a, np.cross(b, c))
+        den = la * lb * lc + np.einsum('ijk,ijk->ij', a, b) * lc + np.einsum('ijk,ijk->ij', b, c) * la +             np.einsum('ijk,ijk->ij', c, a) * lb
+        out[i:i + chunk] = np.abs((2.0 * np.arctan2(num, den)).sum(1) / (4.0 * np.pi))
+    return out
 
 
 def surface_mask(Vp, F, dims):
@@ -628,6 +732,116 @@ def paint_gator(Pm, F, Frgb, back=None, belly_cols=None, belly_nz=-0.35):
     print('           alligator coat: %d tris, belly %d' % (len(F), int(belly.sum())))
 
 
+LEG_COVERAGE = {'camel_calf': 0.03, 'jaguar_cub': 0.04, 'panther_cub': 0.04, 'calf': 0.02, 'polarbear_cub': 0.04}   # (calf: "missing voxels in its leg as well" at the spec's 0.04)   # (rows baked small: thin legs -- see the voxel loop)
+LEG_SKIN = {'calf'}   # (the legs' skin filled: only these -- the cubs' legs went to blobs with it, user 2026-11-18)
+CAT_COLOURS['jaguar_cub'] = CAT_COLOURS['jaguar']    # (the cubs wear their parents' coats -- 2026-11-18)
+CAT_COLOURS['panther_cub'] = CAT_COLOURS['panther']
+
+
+# THE TROUT IN A COD'S OR A SALMON'S COAT (user 2026-11-18: "find me new cod and salmon models. these look terrible" -- the
+# WildMesh trout is the pack's quality and swims; see the cod_wm / salmon_wm rows). Painted on the TRIANGLES in the rest
+# pose, by height in the body (the back over ~62% of it, the belly under ~33%), the texture's own light and dark kept as a
+# modulation: the SALMON a steel blue-grey back with black X-spots over the lateral line, silver flanks, a white belly; the
+# COD a mottled olive-brown back, a pale lateral line, a cream belly
+# THE CATFISH DARK GREY (user 2026-11-18: "make the catfish a dark grey.... add white whiskers"): on the TRIANGLES in the
+# rest pose, by height in the body -- a dark slate back, a grey flank, a pale grey belly -- the scan's own light and dark
+# kept as a modulation (the whiskers are voxels, spec "whiskers")
+def paint_catfish(Pm, F, Frgb):
+    z = Pm[F].mean(1)[:, 2]
+    z0, z1 = np.percentile(z, 2), np.percentile(z, 98)
+    h = np.clip((z - z0) / max(1e-6, z1 - z0), 0.0, 1.0)[:, None]
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    mod = np.clip(0.85 + 0.30 * (lum - lum.mean()) / max(1.0, lum.std() * 2.0), 0.72, 1.12)[:, None]
+    back, flank, belly = np.array([46, 48, 52.0]), np.array([74, 76, 80.0]), np.array([150, 150, 148.0])
+    t_back = np.clip((h - 0.50) / 0.20, 0.0, 1.0)
+    t_belly = np.clip((0.30 - h) / 0.15, 0.0, 1.0)
+    col = flank * (1.0 - t_back) + back * t_back
+    col = col * (1.0 - t_belly) + belly * t_belly
+    Frgb[:] = np.clip(col * mod, 0, 255)
+    print('           catfish: dark grey coat')
+
+
+def paint_fish(name, Pm, F, Frgb):
+    cen = Pm[F].mean(1)
+    z = cen[:, 2]
+    z0, z1 = np.percentile(z, 2), np.percentile(z, 98)
+    h = np.clip((z - z0) / max(1e-6, z1 - z0), 0.0, 1.0)
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    mod = np.clip(0.80 + 0.40 * (lum - lum.mean()) / max(1.0, lum.std() * 2.0), 0.65, 1.15)[:, None]
+    # a cell noise over the body, for the spots and the mottle (metres, the rest pose)
+    cell = np.floor(cen / np.array([0.07, 0.07, 0.07])).astype(np.int64)
+    hsh = ((cell[:, 0] * 73856093) ^ (cell[:, 1] * 19349663) ^ (cell[:, 2] * 83492791)) & 1023
+    r = hsh / 1023.0
+    # (2026-11-18, "salmon should be a reddish color with a greenish head and the cod should be a tanish color": the salmon a
+    #  spawning sockeye -- red body, a darker red back, a green head; the cod tan)
+    if name == 'salmon_wm':
+        back, flank, belly, spot = np.array([128, 34, 30.0]), np.array([190, 52, 42.0]), np.array([214, 168, 150.0]), np.array([96, 24, 22.0])
+    elif name in ('bass_wm', 'bass_hq'):   # the largemouth: a dark olive back, green-gold flanks, a broken black stripe along the side
+        back, flank, belly, spot = np.array([48, 70, 34.0]), np.array([128, 146, 72.0]), np.array([232, 228, 200.0]), np.array([28, 34, 20.0])
+    else:   # cod_wm -- tan
+        back, flank, belly, spot = np.array([146, 122, 84.0]), np.array([198, 174, 130.0]), np.array([234, 224, 200.0]), np.array([112, 92, 60.0])
+    t_back = np.clip((h - 0.52) / 0.18, 0.0, 1.0)[:, None]
+    t_belly = np.clip((0.40 - h) / 0.14, 0.0, 1.0)[:, None]
+    col = flank * (1.0 - t_back) + back * t_back
+    col = col * (1.0 - t_belly) + belly * t_belly
+    if name == 'salmon_wm':
+        spots = (h > 0.58) & (r < 0.06)   # (a sockeye in red: few spots)
+    elif name in ('bass_wm', 'bass_hq'):
+        spots = (np.abs(h - 0.50) < 0.09) & (r < 0.62)   # (the lateral blotches, a broken band at mid-height)
+    else:
+        spots = (h > 0.45) & (r < 0.34)            # the cod's mottle, denser
+        line = np.abs(h - 0.48) < 0.035              # ...and its pale lateral line
+        col[line] = np.array([214, 206, 176.0])
+    col[spots] = spot * (1.0 if name == 'salmon_wm' else 1.15)
+    # THE SOCKEYE'S GREEN HEAD: the front ~22% of the length -- the LOW y end of the placed pose, the nose's, now that
+    #  FLIP_NAMES turns the trout head-first (it was the high end while the fish swam tail first), darker on top
+    if name == 'salmon_wm':
+        y = cen[:, 1]
+        a = (y - y.min()) / max(1e-6, y.max() - y.min())
+        head = a < 0.22
+        green = np.array([66, 96, 56.0]) * (1.0 - t_belly[:, 0])[:, None] + np.array([170, 176, 150.0]) * t_belly
+        col[head] = green[head] * np.where(h[head] > 0.6, 0.85, 1.0)[:, None]
+        print('           salmon: %d head triangles green' % int(head.sum()))
+    if name == 'bass_hq':   # (the scan's own texture kept under it, half and half -- its gill plate, its fins' edges)
+        Frgb[:] = np.clip(0.5 * Frgb + 0.5 * col * mod, 0, 255)
+    else:
+        Frgb[:] = np.clip(col * mod, 0, 255)
+    print('           %s coat: %d spots, back %d, belly %d' % (name, int(spots.sum()), int((h > 0.62).sum()), int((h < 0.33).sum())))
+
+
+# A POLAR BEAR'S BLACK NOSE AND SOLES (user 2026-11-18, with a photo): on the TRIANGLES in the placed rest pose -- the nose the
+# front ~4% of the length at head height (the rest pose faces -y), the soles the bottom ~3.5% of the height
+def paint_polar_marks(Pm, F, Frgb):
+    cen = Pm[F].mean(1)
+    y0, y1 = cen[:, 1].min(), cen[:, 1].max()
+    z1 = cen[:, 2].max()
+    nose = (cen[:, 1] < y0 + 0.04 * (y1 - y0)) & (cen[:, 2] > 0.30 * z1)
+    soles = cen[:, 2] < 0.035 * z1
+    Frgb[nose] = np.array([18.0, 16.0, 16.0])
+    Frgb[soles] = np.array([30.0, 27.0, 26.0])
+    print('           polar marks: nose %d, soles %d triangles black' % (int(nose.sum()), int(soles.sum())))
+
+
+# THE TURKEY'S LEGS LIGHT ORANGE (user 2026-11-18: "make the turkeys legs a light orange"): every triangle under ~28% of its
+# height in the placed rest pose -- the shanks and feet; the fan and the wattle are high
+def paint_turkey_legs(Pm, F, Frgb):
+    cen = Pm[F].mean(1)
+    legs = cen[:, 2] < 0.28 * cen[:, 2].max()
+    lum = Frgb[legs] @ np.array([0.299, 0.587, 0.114])
+    Frgb[legs] = np.clip(np.array([236.0, 162.0, 98.0])[None, :] * (0.88 + 0.12 * lum[:, None] / max(1.0, float(lum.max()))), 0, 255)
+    print('           turkey: %d leg triangles light orange' % int(legs.sum()))
+
+
+class _NpzDict(dict):   # (a loaded npz turned editable, its .files kept)
+    @property
+    def files(self):
+        return list(self.keys())
+
+
+def specj_early(spec):
+    return json.load(open('%s/%s' % (SRC, spec)))
+
+
 def paint_cat(name, Pm, F, Frgb, d, size):
     """THE JAGUAR'S COAT on the leopard (user 2026-10-04): the texture's
     rosettes are a quarter of a voxel and average to mud at 10 cm, so the coat
@@ -729,8 +943,28 @@ def bake(name, only_clip=None, meta_only=False):
     src, spec, withers, drop, size = ANIMALS[name]
     d = export_frames(src, spec)
     specj = json.load(open('%s/%s' % (SRC, spec)))
+    # "hover": [clip, ...] -- A CLIP HELD WHERE IT STARTED, UP AND DOWN (user 2026-11-18, the seagull: its take-off climbs
+    # ~15 m, and the one grid every frame shares grew 154 voxels tall): each frame's vertices moved so their median height
+    # is the clip's first frame's -- it flaps and lifts its feet where it stands, as the editor plays everything stationary
+    if specj_early(spec).get('hover'):
+        d = _NpzDict({k: d[k] for k in d.files})
+        for c in specj_early(spec)['hover']:
+            k = 'clip_' + c
+            if k in d and len(d[k]):
+                A = np.array(d[k], np.float64)
+                z0 = np.median(A[0][:, 2])
+                A[:, :, 2] -= (np.median(A[:, :, 2], axis=1) - z0)[:, None]
+                d[k] = A.astype(np.float32)
+                print('           hover %s: held at its first frame height' % c)
     tris, trgb, tobj, objs = d['tris'], d['tri_rgb'], d['tri_obj'], [str(o) for o in d['objs']]
     keep = np.array([objs[o] not in drop for o in tobj])
+    # "dropMarks": [mark, ...] -- A PART LEFT OUT by its vertex group (exported as a mark): every triangle touching it goes
+    # (user 2026-11-18, the turkey: "the turkey still has some loose voxels here" -- its chest beard, a hair tuft far under a
+    # voxel, hung in loose voxels and touched the body at a corner, so dropSpecks kept it)
+    for mk in specj.get('dropMarks', []):
+        if ('mark_' + mk) in d and len(d['mark_' + mk]):
+            keep &= ~np.isin(tris, d['mark_' + mk]).any(1)
+            print('           dropped the %s: %d triangles' % (mk, int(np.isin(tris, d['mark_' + mk]).any(1).sum())))
     F = tris[keep]
     Frgb = trgb[keep].astype(np.float64)
     # "material_tint": {material: [r, g, b]} -- each multiplies its triangles' texture colour, as the pack's own
@@ -750,7 +984,83 @@ def bake(name, only_clip=None, meta_only=False):
                 sel = tm == mats.index(mname)
                 Frgb[sel] = np.clip(Frgb[sel] * np.array(tint, np.float64), 0, 255)
                 print('           tint %s x(%.2f %.2f %.2f) on %d triangles' % ((mname,) + tuple(tint) + (int(sel.sum()),)))
+    # "paintMarks": {mark: [r, g, b]} -- A PART PAINTED BY ITS VERTEX GROUP (exported as a mark): every triangle with two
+    # of its corners in the group takes the colour, the texture's light and dark kept as a slight modulation (user
+    # 2026-11-18: "work on the red fox.... refine it" -- its black stockings, black ear backs and white tail tip, which
+    # the texture has but which a 10 cm voxel's colour average lost into the orange)
+    for mk, rgb in specj.get('paintMarks', {}).items():
+        if ('mark_' + mk) in d and len(d['mark_' + mk]):
+            sel = np.isin(F, d['mark_' + mk]).sum(1) >= 2
+            lum = Frgb[sel] @ np.array([0.299, 0.587, 0.114])
+            mod = (0.92 + 0.16 * lum / max(1.0, float(lum.max()))) if len(lum) else lum
+            Frgb[sel] = np.clip(np.array(rgb, np.float64)[None, :] * mod[:, None], 0, 255)
+            print('           paint %s (%d %d %d) on %d triangles' % ((mk,) + tuple(rgb) + (int(sel.sum()),)))
+    # "paletteFrom": {"npz": <another bake's frames npz, under SRC>, "split": [keyword, ...]} -- ANOTHER MODEL'S COLOURS,
+    # PUT WHERE THEY WERE ON IT (user 2026-11-18: "take the mooses color on 51 and apply those colors to the new moose on
+    # 52"): both models' first idle (or walk) frame turned head-forward the way orient() turns them (long axis, the head the
+    # higher end) and scaled into one box; every triangle here takes the colour of the NEAREST triangle there, part to part
+    # (a part: the objects a keyword names -- the antlers, Antler_Moose here and Chifre_Moose there -- and the rest). A
+    # brightness-rank match was tried first and inverted the coat: this texture's legs are its lightest part.
+    if specj.get('paletteFrom'):
+        pf = specj['paletteFrom']
+        od = np.load('%s/%s' % (SRC, pf['npz']), allow_pickle=False)
+        oobjs = [str(o) for o in od['objs']]
+        keys = pf.get('split', [])
+
+        def boxed(P):
+            xy = P[:, :2] - P[:, :2].mean(0)
+            ev, evec = np.linalg.eigh(np.cov(xy.T))
+            ax = evec[:, np.argmax(ev)]
+            t = xy @ ax
+            lo, hi = np.percentile(t, 12), np.percentile(t, 88)
+            if P[t > hi, 2].mean() < P[t < lo, 2].mean():
+                ax = -ax
+            side = np.array([-ax[1], ax[0]])
+            Q = np.stack([xy @ side, xy @ ax, P[:, 2]], -1)
+            return (Q - Q.min(0)) / np.maximum(Q.max(0) - Q.min(0), 1e-6)
+
+        def first(dd):
+            return dd['clip_idle'][0] if 'clip_idle' in dd else dd['clip_walk'][0]
+
+        nP, oP = boxed(first(d)), boxed(first(od))
+        nC = nP[tris[keep]].mean(1)
+        oC = oP[od['tris']].mean(1)
+        newObjOf = tobj[keep]
+        for kw in (True, False):
+            sel = np.array([any(k in objs[o] for k in keys) == kw for o in newObjOf])
+            osel = np.array([any(k in oobjs[o] for k in keys) == kw for o in od['tri_obj']])
+            # (...NOT ITS MOUTH: the old one's tongue and gums -- a strong red -- put a red patch on the new muzzle)
+            orgb = od['tri_rgb'].astype(np.float64)
+            osel &= ~((orgb[:, 0] > 1.8 * orgb[:, 1]) & (orgb[:, 2] >= 0.8 * orgb[:, 1]) & (orgb[:, 0] > 70))   # (its crimson, ~(83, 23, 27): blue up with green, where the fur's reds have it well under)
+            if not sel.any() or not osel.any():
+                continue
+            _, idx = cKDTree(oC[osel]).query(nC[sel], k=3)
+            Frgb[sel] = od['tri_rgb'][osel].astype(np.float64)[idx].mean(1)
+            print('           palette from %s: %s %d triangles from the nearest of %d' % (
+                pf['npz'], 'the ' + '/'.join(keys) if kw else 'the rest', int(sel.sum()), int(osel.sum())))
+    # THE POLAR BEAR'S COAT (see its row): the brown bear's texture kept for its light and dark, the hue taken off -- a
+    # warm white by the fur's brightness, the darkest (the nose, the eyes, the claws, the lips) left dark
+    if name in ('polarbear', 'polarbear_cub'):
+        lum = Frgb @ np.array([0.299, 0.587, 0.114])
+        fur = lum >= 0   # (ALL of it cream: the texture's darkest 7%, kept dark, sat scattered in the fur and averaged to grey blotches -- the eyes, nose and soles are painted after, paint_polar_marks)
+        rel = np.clip(lum / max(1.0, float(np.percentile(lum[fur], 75))), 0.0, 1.15)
+        # (CREAM -- user 2026-11-18 with a photo: "make the polar bear a cream color ... black eyes a black nose and black on
+        #  their feet" -- the warm yellow-white of the fur; the eyes, the nose and the soles are paint_polar_marks')
+        Frgb[fur] = np.clip(np.array([238.0, 226.0, 196.0])[None, :] * (0.88 + 0.12 * rel[fur, None]), 0, 255)
+        Frgb[~fur] = np.minimum(Frgb[~fur], 40.0) * 0.6
+        print('           polar bear: %d fur triangles to white, %d left dark' % (int(fur.sum()), int((~fur).sum())))
+    # THE CALF HAS NO UDDER (it is the mother's model -- see its row): her pink udder's triangles (pink: red over green,
+    # blue up with green, light) take the cream of her belly
+    if name == 'calf' and 'Cow/' in src:
+        pink = (Frgb[:, 0] > 1.18 * Frgb[:, 1]) & (Frgb[:, 2] >= 0.85 * Frgb[:, 1]) & (Frgb @ np.array([0.299, 0.587, 0.114]) > 95)
+        Frgb[pink] = np.array([214.0, 204.0, 188.0])
+        print('           calf: %d pink (udder) triangles to the belly cream' % int(pink.sum()))
     clips = [c for c in specj['clips'] if 'clip_' + c in d]
+    # (the in-betweens glb_frames made -- spec "transitions": trans_<a>_<b>, each its own folder; their spec is a one-pass clip)
+    clips += sorted(k[5:] for k in d.files if k.startswith('clip_trans_'))
+    for c in clips:
+        if c.startswith('trans_'):
+            specj['clips'].setdefault(c, {'loop': False})
     # -- ORIENTATION AND SIZE, from the first frame of the idle (or walk) ----
     ref = d['clip_' + ('idle' if 'idle' in clips else 'walk')][0]
     used = np.unique(F)
@@ -765,10 +1075,17 @@ def bake(name, only_clip=None, meta_only=False):
     t = xy @ ax
     lo, hi = np.percentile(t, 12), np.percentile(t, 88)
     headHigh = R[t > hi, 2].mean() > R[t < lo, 2].mean()
+    # "forward": [x, y] -- THE WAY IT FACES, given (the pelican, 2026-11-18: its wingspan is its longest axis, so the long
+    # axis and the higher end would have flown it sideways): the raw model's horizontal direction of its head
+    if specj.get('forward'):
+        ax = np.array(specj['forward'], np.float64)
+        ax = ax / np.linalg.norm(ax)
+        t = xy @ ax
+        headHigh = True
     fwd = ax if headHigh else -ax
     # ...EXCEPT THE ALLIGATOR, whose tail rides higher than its flat head: the
     # rule put its tail tip in front and walked it backwards
-    if src in FLIP:
+    if src in FLIP or name in FLIP_NAMES:
         fwd = -fwd
     yaw = math.atan2(fwd[0], fwd[1])   # turn fwd onto +y, then flip to -y
 
@@ -790,12 +1107,15 @@ def bake(name, only_clip=None, meta_only=False):
     print('%-9s withers %.2f model units -> x%.3f; length %.2f m' % (name, wz, k, L * k))
     legZ = 0.45 * wz * k   # the band "legCoverage" applies to: under the belly
 
-    def place(P):
+    def place(P, keep=False):
         # IN PLACE: an animation that travels (root motion) is re-centred on
         # its own middle every frame -- the game moves the animal, not the clip
+        # ...EXCEPT a clip in spec "noRecentre" (`keep`): one with no root motion whose middle MOVES as it should -- the
+        # bear rising onto its hind legs (2026-11-18): re-centred, its feet slid back as its body went up
         Q = orient(P)
         Q[..., 2] -= ground
-        Q[..., :2] -= Q[..., :2].reshape(-1, 2).mean(0) - Ro[:, :2].mean(0)
+        if not keep:
+            Q[..., :2] -= Q[..., :2].reshape(-1, 2).mean(0) - Ro[:, :2].mean(0)
         return Q * k
     # -- THE DOE'S WHITE SPOTS (user 2026-10-02: "add white spots to the doe")
     #    Painted on the TRIANGLES, in the rest pose, so they ride the body
@@ -803,6 +1123,29 @@ def bake(name, only_clip=None, meta_only=False):
     if name == 'deer_doe':
         paint_spots(place(ref), F, Frgb, withers if not isinstance(withers, tuple) else 1.8)
     # -- THE JAGUAR'S AND THE PANTHER'S COATS (see paint_cat) ---------------
+    if name in ('polarbear', 'polarbear_cub'):
+        paint_polar_marks(place(ref), F, Frgb)
+    if name == 'turkey':
+        paint_turkey_legs(place(ref), F, Frgb)
+    # THE PELICAN WHITE (user 2026-11-18: "retry the pelican. it currently looks terrible" -- the scan's white plumage came
+    # out a muddy beige-grey at 10 cm): every pale, unsaturated triangle a clean white with a little of its own shading;
+    # the black flight feathers, the yellow-orange pouch and bill and the orange legs (saturated) are left their own, the
+    # pouch and legs brightened
+    if name == 'pelican_hq':
+        lum = Frgb @ np.array([0.299, 0.587, 0.114])
+        mx, mn = Frgb.max(1), Frgb.min(1)
+        sat = (mx - mn) / np.maximum(mx, 1.0)
+        plume = (sat < 0.38) & (lum > 70)
+        Frgb[plume] = np.clip(np.array([244.0, 242.0, 236.0])[None, :] * (0.88 + 0.12 * np.clip(lum[plume, None] / 180.0, 0, 1)), 0, 255)
+        warm = (sat >= 0.38) & (Frgb[:, 0] > Frgb[:, 2] + 40)
+        Frgb[warm] = np.clip(Frgb[warm] * 1.25, 0, 255)
+        dark = lum <= 70
+        Frgb[dark] = np.minimum(Frgb[dark], 40.0)
+        print('           pelican: %d white, %d pouch/legs, %d black' % (int(plume.sum()), int(warm.sum()), int(dark.sum())))
+    if name in ('cod_wm', 'salmon_wm', 'bass_wm', 'bass_hq'):
+        paint_fish(name, place(ref), F, Frgb)
+    if name == 'catfish_hq':
+        paint_catfish(place(ref), F, Frgb)
     if name in CAT_COLOURS:
         paint_cat(name, place(ref), F, Frgb, d, size)
     # -- THE ALLIGATOR'S GREEN AND ITS TAN BELLY (see paint_gator) -----------
@@ -843,7 +1186,8 @@ def bake(name, only_clip=None, meta_only=False):
     markIdx = lambda mk: eyeMarks[mk] if mk in eyeMarks else d['mark_' + mk]
     hasMark = lambda mk: mk in eyeMarks or (('mark_' + mk) in d and len(d['mark_' + mk]) > 0)
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------
-    allP = np.concatenate([place(fr) for c in clips for fr in d['clip_' + c]], 0)
+    keepc = set(specj.get('noRecentre', []))
+    allP = np.concatenate([place(fr, c in keepc) for c in clips for fr in d['clip_' + c]], 0)
     cx, cy = place(R)[:, 0].mean(), place(R)[:, 1].mean()
     # ...THE BOX'S MIDDLE for the shark: its head is dense with teeth, eye and lip
     # vertices, so the mean sat a metre forward and the grid carried 2 m of empty
@@ -851,7 +1195,7 @@ def bake(name, only_clip=None, meta_only=False):
     if name == 'shark':
         Rp = place(R)
         cx, cy = 0.5 * (Rp[:, 0].min() + Rp[:, 0].max()), 0.5 * (Rp[:, 1].min() + Rp[:, 1].max())
-    half = np.max(np.abs(allP[:, :2] - [cx, cy]), 0) + 0.15
+    half = np.max(np.abs(allP[:, :2] - [cx, cy]), 0) + 0.15 + 0.1 * int(specj.get('whiskers', {}).get('len', 0)) + 0.1 * int(specj.get('tailFin', {}).get('len', 0))   # (room for drawn whiskers)
     dims = (int(math.ceil(2 * half[0] / V)) | 1, int(math.ceil(2 * half[1] / V)), int(math.ceil(allP[:, 2].max() / V)) + 1)
     off = np.array([dims[0] * V * 0.5 - cx, dims[1] * V * 0.5 - cy, 0.0])
     print('           grid %s' % (dims,))
@@ -935,7 +1279,7 @@ def bake(name, only_clip=None, meta_only=False):
         for f in range(len(fr)):
             if PREVIEW and (c != PREVIEW[0] or f != PREVIEW[1]):
                 continue
-            P = place(fr[f]) + off
+            P = place(fr[f], c in keepc) + off
             cov = coverage(P, F[~sheet] if sheet.any() else F, dims)
             cen = P[F].mean(1)
             tree = cKDTree(cen)
@@ -947,9 +1291,18 @@ def bake(name, only_clip=None, meta_only=False):
             # floating dots mid-stride; lowering it everywhere would fatten
             # the whole body by a layer.
             keepm = cov >= 0.12
-            if 'legCoverage' in specj:
+            # (...AND A ROW'S OWN, for a model baked small from a parent's spec -- LEG_COVERAGE: the baby camel's legs, under a
+            #  voxel through at half the camel's size, broke at the 12% bar -- user 2026-11-18: "the baby camel has missing voxels
+            #  in its leg"; the camel's spec, and so the camel, untouched)
+            legCov = LEG_COVERAGE.get(name, specj.get('legCoverage'))
+            if legCov is not None:
                 zlim = int(round(legZ / V))
-                keepm[:, :, :zlim] |= cov[:, :, :zlim] >= float(specj['legCoverage'])
+                keepm[:, :, :zlim] |= cov[:, :, :zlim] >= float(legCov)
+                # ...AND, FOR THOSE ROWS, THE LEGS' SKIN ITSELF under the belly: a calf's shin is far under a voxel through, and
+                # no coverage bar held it whole ("the cow baby is missing voxels in its leg as well" at 0.02) -- every voxel the
+                # skin passes through below the leg band's top is kept
+                if name in LEG_SKIN:
+                    keepm[:, :, :zlim] |= surface_mask(P, F, dims)[:, :, :zlim]
             # "surface": every voxel the SKIN passes through, everywhere -- for an
             # animal thinner than half a voxel (2026-10-05, the manta: its wings
             # are a few centimetres through, the inside vote kept the body's
@@ -969,14 +1322,61 @@ def bake(name, only_clip=None, meta_only=False):
                 # the DEWLAP hangs under the neck as a picket of strips one or two
                 # voxels apart: closed in its own plane (across y and z, not x),
                 # in the front quarter only, it is one hanging flap
+                # ("dewlapClose": false -- user 2026-11-18: "theres a square of pixels hanging off the neck": the closing
+                #  bridged the throat's strips into a flat slab down to the belly line; off, the throat is its skin)
                 from scipy.ndimage import binary_closing as _bc
-                front = np.zeros_like(keepm)
-                front[:, yc < y0 + 0.25 * (y1 - y0), :] = True
-                pad = np.pad(keepm & front, 3)
-                keepm |= _bc(pad, structure=np.ones((1, 5, 5), bool))[3:-3, 3:-3, 3:-3] & front
+                front = np.zeros_like(keepm) if specj.get('dewlapClose', True) else None
+                if front is not None:
+                    front[:, yc < y0 + 0.25 * (y1 - y0), :] = True
+                    pad = np.pad(keepm & front, 3)
+                    keepm |= _bc(pad, structure=np.ones((1, 5, 5), bool))[3:-3, 3:-3, 3:-3] & front
                 keepm = solidify(keepm)
             if sheet.any():
                 keepm |= surface_mask(P, F[sheet], dims)
+            # "dropSpecks": n -- LOOSE BITS OFF (user 2026-11-18, the turkey: "theres also some voxels floating right here" -- its
+            # chest beard, a hair tuft far under a voxel, broke into loose voxels under the body): every piece of n voxels or
+            # fewer not joined to the rest (26-connected) goes
+            if specj.get('dropSpecks'):
+                from scipy.ndimage import label as _lab2
+                lab, nlab = _lab2(keepm, structure=np.ones((3, 3, 3), bool))
+                if nlab > 1:
+                    sizes = np.bincount(lab.reshape(-1))
+                    small = np.nonzero(sizes <= int(specj['dropSpecks']))[0]
+                    small = small[small > 0]
+                    if len(small):
+                        keepm &= ~np.isin(lab, small)
+            # "winding": w -- THE OPEN HEAD'S LEAK, cut by the generalised winding number (user 2026-11-18, the cow: "theres a
+            # square of pixels hanging off the neck. we encountered this problem with the horses"): the head and throat
+            # mesh is OPEN, so the parity vote counted a vertical ray through the head as inside all the way down and the
+            # solidify pass closed that into a flat slab from the chin to the belly line. In the front 35%, above the leg
+            # band, a voxel stays only if the mesh wraps its centre by more than w (an open mesh still wraps its own
+            # inside ~1; the air under the chin ~0); one wrapped past 0.5 that the vote missed comes in.
+            if specj.get('winding'):
+                wcut = float(specj['winding'])
+                y0, y1 = P[:, 1].min(), P[:, 1].max()
+                zlim = int(round(legZ / V))
+                xs, ys, zs = np.meshgrid(np.arange(dims[0]), np.arange(dims[1]), np.arange(dims[2]), indexing='ij')
+                cen = (np.stack([xs, ys, zs], -1).reshape(-1, 3) + 0.5) * V
+                # (the front 30% to the ground -- no legs there, only the chin's strip at the belly line -- and on to 35%
+                #  above the leg band)
+                sel = (cen[:, 1] < y0 + 0.30 * (y1 - y0)) | ((cen[:, 1] < y0 + 0.35 * (y1 - y0)) & (zs.reshape(-1) >= zlim))
+                w = np.zeros(len(cen))
+                w[sel] = winding_number(P, F, cen[sel])
+                w = w.reshape(dims)
+                selm = sel.reshape(dims)
+                keepm = np.where(selm, (keepm & (w > wcut)) | (w > 0.5), keepm)
+                # (...the front legs' skin back after the cut, for the rows baked small: the cut runs to the ground in the front
+                #  30% and shaved a calf's forelegs -- its legs' skin is never the open head's leak)
+                if name in LEG_SKIN:
+                    keepm[:, :, :zlim] |= surface_mask(P, F, dims)[:, :, :zlim]
+                # ...and what the cut left loose there (a speck under the chin) goes: pieces of 8 voxels or fewer
+                from scipy.ndimage import label as _lab
+                lab, nlab = _lab(keepm, structure=np.ones((3, 3, 3), bool))
+                if nlab > 1:
+                    sizes = np.bincount(lab.reshape(-1))
+                    for li in range(1, nlab + 1):
+                        if sizes[li] <= 8 and (selm & (lab == li)).any():
+                            keepm[lab == li] = False
             for x, y, z in zip(*np.nonzero(keepm)):
                 q = np.array([(x + 0.5) * V, (y + 0.5) * V, (z + 0.5) * V])
                 _, idx = tree.query(q, k=6)
@@ -1002,8 +1402,10 @@ def bake(name, only_clip=None, meta_only=False):
             mcs = specj.get('markColour', {})
             # (user 2026-10-04: "remove the black eyes" -- the specs carry no eye
             # colour any more; only the panther keeps its own yellow-green eyes)
-            if name == 'panther':
+            if name in ('panther', 'panther_cub'):
                 mcs = {'eyeL': (180, 176, 56), 'eyeR': (180, 176, 56)}
+            if name in ('polarbear', 'polarbear_cub'):   # (black eyes on the cream -- the user's photo)
+                mcs = {'eyeL': (14, 13, 13), 'eyeR': (14, 13, 13)}
             mpts = {mk: P[markIdx(mk)].mean(0) for mk in mcs if hasMark(mk)}
             midx = np.mean([p[0] for p in mpts.values()]) if mpts else 0.0
             # -- spec "eyesRow": THE TWO EYES ON ONE ROW OF THE HEAD (user
@@ -1075,6 +1477,56 @@ def bake(name, only_clip=None, meta_only=False):
                     continue
                 taken.add(pick)
                 marks.setdefault(c, {}).setdefault(f, {})[pick] = tuple(mcs[mk])
+            # "beakMark": {"mark": m, "rgb": [r, g, b]} -- A BEAK THAT STICKS OUT (user 2026-11-18: "can you add a beak to the
+            # seagull" -- a 4 cm beak never wins a 10 cm voxel, and growing it shrank the bird, its length taken nose to
+            # tail): each frame, the voxels at the beak's middle and at its tip (the beak vertex farthest from the body's
+            # middle) are set to the colour, added where the grid was empty -- a one-or-two-voxel beak out of the head
+            # "whiskers": {"rgb": [r, g, b], "len": n} -- A CATFISH'S BARBELS (user 2026-11-18: "add white whiskers"): a
+            # 1 cm barbel is far under a voxel, so they are drawn as voxels -- each frame, from the mouth's two corners (the
+            # outer voxels of the lowest row of the front two slices -- the nose is the grid's y = 0 end) n voxels out to
+            # the side and back along the head, the last one dropping a row; and one under the chin each side
+            wk = specj.get('whiskers')
+            if wk and vox:
+                ks = np.array(list(vox.keys()))
+                y0 = ks[:, 1].min()
+                fr2 = ks[ks[:, 1] <= y0 + 1]
+                zlo = fr2[:, 2].min()
+                row = fr2[fr2[:, 2] <= zlo + 1]
+                wcol = tuple(int(x) for x in wk['rgb'])
+                n = int(wk.get('len', 3))
+                for side, xe in ((-1, row[:, 0].min()), (1, row[:, 0].max())):
+                    yc = int(row[row[:, 0] == xe][:, 1].min())
+                    zc = int(row[row[:, 0] == xe][:, 2].min())
+                    pts = [(int(xe) + side * (i + 1), yc + i, zc) for i in range(n)]   # (level, sweeping back: the fish's lowest row is the grid's floor)
+                    for kk in pts:
+                        if all(0 <= kk[i] < dims[i] for i in range(3)) and kk not in vox:
+                            marks.setdefault(c, {}).setdefault(f, {})[kk] = wcol
+            # "tailFin": {"rgb": [r, g, b], "len": n} -- A FISH'S TAIL FIN AS VOXELS (user 2026-11-18: "add a tail to the
+            # catfish" -- the scan's caudal fin is a sheet far thinner than a voxel and came out a stub): each frame, behind
+            # the body's last slice (the grid's high-y end), n slices of fin centred on that slice's middle (so it swings
+            # with the swim), widening upward like a fan -- 2 voxels tall, then 3, ...
+            tf = specj.get('tailFin')
+            if tf and vox:
+                ks = np.array(list(vox.keys()))
+                y1 = ks[:, 1].max()
+                last = ks[ks[:, 1] >= y1 - 1]
+                xc = int(round(last[:, 0].mean()))
+                zc = int(round(last[:, 2].mean()))
+                tcol = tuple(int(x) for x in tf['rgb'])
+                for i in range(int(tf.get('len', 2))):
+                    for z in range(zc - (i + 1) // 2, zc + 2 + i):
+                        kk = (xc, int(y1) + 1 + i, z)
+                        if all(0 <= kk[q] < dims[q] for q in range(3)) and kk not in vox:
+                            marks.setdefault(c, {}).setdefault(f, {})[kk] = tcol
+            bk = specj.get('beakMark')
+            if bk and hasMark(bk['mark']) and vox:
+                Bp = P[markIdx(bk['mark'])]
+                body = (np.array(list(vox.keys()), np.float64) + 0.5).mean(0) * V
+                tip = Bp[np.argmax(((Bp - body) ** 2).sum(1))]
+                for pt in (Bp.mean(0), tip):
+                    kk = tuple(int(x) for x in np.floor(pt / V))
+                    if all(0 <= kk[i] < dims[i] for i in range(3)):
+                        marks.setdefault(c, {}).setdefault(f, {})[kk] = tuple(int(x) for x in bk['rgb'])
             allrgb.extend(vox.values())
             out.append(vox)
         per[c] = out

@@ -30,9 +30,179 @@
   "speed": 0.0
  },
  "alert": {
-  "frames": 24,
-  "fps": 13.576,
-  "loopFrom": 12,
+  "frames": 21,
+  "fps": 9.504,
+  "loopFrom": 10,
+  "speed": 0.0,
+  "hold": 10,
+  "down": 11
+ },
+ "trans_alert_drink": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_alert_graze": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_alert_idle": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_alert_run": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_alert_walk": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_drink_alert": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_drink_graze": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_drink_idle": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_drink_run": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_drink_walk": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_graze_alert": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_graze_drink": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_graze_idle": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_graze_run": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_graze_walk": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_idle_alert": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_idle_drink": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_idle_graze": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_idle_run": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_idle_walk": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_run_alert": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_run_drink": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_run_graze": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_run_idle": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_walk_alert": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_walk_drink": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_walk_graze": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
+  "speed": 0.0
+ },
+ "trans_walk_idle": {
+  "frames": 6,
+  "fps": 8.485,
+  "loopFrom": 3,
   "speed": 0.0
  },
  "body": {

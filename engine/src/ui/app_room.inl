@@ -183,7 +183,12 @@
     //    (vrBase_) for its material table, in the deck's slot (kBunnySlot0) vr::kFloatM over the deck with a slow bob,
     //    and cinema mode following it once it has been drawn a moment. Built after onLoad, as the 1 cm trees are.
     bool deckVr() const { return opt_.deckVr; }
-    bool vrTrees() const { return opt_.deckVrTrees; }   // (asseteditor.bat: the deck's trees in the showcase's room)
+    bool vrTrees() const { return opt_.deckVrTrees; }
+    bool deckCow() const { return opt_.deckCow; }   // (asseteditor.bat: the cow alone -- publishDeckCow)
+    // THE SHOWCASE'S ORBIT CAMERA AND ITS TAKEN KEYS: vr.bat and the trees' asseteditor -- NOT the cow's room, where you
+    // walk in first person as in the game (user 2026-11-18: "on the asset editor let me walk around in first person like
+    // on the earth.bat"): every key, the mouse look, Esc's ladder and the cursor are the game's own there
+    bool vrOrbit() const { return opt_.deckVr && !opt_.deckCow; }   // (asseteditor.bat: the deck's trees in the showcase's room)
     int vrBase_ = -1, vrModel_ = -1, vrSx_ = 0, vrSy_ = 0, vrSz_ = 0, vrFrames_ = 0;
     bool vrTried_ = false, vrCineDone_ = false;
     void buildDeckVr();
@@ -225,7 +230,34 @@
     uint8_t vrRingMtl_[2] = {0, 0};
     struct VrDeerFrame { int model = -1, sx = 0, sy = 0, sz = 0; };
     VrDeerFrame vrDeer_[16];                 // the buck's walk (buildDeckVr / publishDeckVr)
-    VrDeerFrame vrBear_[24], vrCub_[24];     // ...and the sow's and her cubs' (life/bear, life/bear_cub walk)
+    VrDeerFrame vrBear_[24], vrCub_[24];
+    // ...EVERY CLIP IT HAS, ONE AFTER ANOTHER, IN PLACE (user 2026-11-18: "let the life go through all of their animations
+    // .... but let them do it stationary" / "when it comes to fish... make them float and go through their animations")
+    struct DeckClip { std::string name; float fps = 10.0f; std::vector<VrDeerFrame> fr; bool owned = true; float scale = 1.0f;
+                      bool once = false; };   // (once: an in-between, played one pass)   // (owned false: the wood's models -- never released here)
+    std::vector<DeckClip> deckClips_;        // the shown animal's clips (publishDeckCow)
+    int deckClip_ = 0;
+    double deckClipT0_ = 0.0;                // (sim seconds the clip began)
+    bool deckFloat_ = false;                 // a swimmer: held a metre off the floor
+    bool deckCowTried_ = false;              // (the list made)
+    // THE ANIMALS ON THE DECK (user 2026-11-18: "put the bear on the asseteditor.bat too. let me cycle through different
+    // animals with the keys , and ."): every baked life folder with an idle clip -- the cow first, the bear next, the rest
+    // by name; the one shown loaded as it comes up, the one before let go
+    std::vector<std::string> deckAnimals_;
+    std::vector<int> deckKinds_;             // ...its marcher kind (the wood's own frames), -1: a life folder's strips, <= -2: a family
+    // A FAMILY ON ONE ENTRY (user 2026-11-18: "put the adult bear with the cubs on one thing... put the chicken family on one
+    // thing"): the first member is deckClips_, the rest stand round it, each playing the clip of the same name
+    struct DeckMember { std::vector<DeckClip> clips; float right = 0.0f, toward = 0.0f, up = 0.0f; };
+    std::vector<DeckMember> deckExtra_;
+    int deckAnimal_ = 0, deckAnimalShown_ = -1;
+    // EACH ONE ROAMS THE FLOOR (user 2026-11-18: "can you let the life move through the platform.... just like how the life
+    // moves in earth.bat on the terrain... let it move freely"): the shown animal [0] and its family [1..], each walking to
+    // a spot of its own, turned the way it goes, then stopping a while to play its other clips -- publishDeckCow
+    struct DeckActor { float x = 0.0f, z = 0.0f, th = 0.0f, tx = 0.0f, tz = 0.0f, lift = 0.0f; bool moving = false;
+                       double waitUntil = 0.0, clipT0 = 0.0; int clip = 0; };
+    std::vector<DeckActor> deckActors_;      // (cleared on a switch)
+    double deckRoamT_ = 0.0;
+    float deckCowFps_ = 1.7f, deckCowH_ = 0.0f, deckCowL_ = 0.0f;   // its clip's rate, its height and length (m)     // ...and the sow's and her cubs' (life/bear, life/bear_cub walk)
     VrDeerFrame vrDoe_[16];                  // ...and the doe's, with the buck (life/deer_doe walk)
     std::vector<Vec3> vrRingPts_[2];         // the ear rings' lights, in its box (vr::Built::ringPts)
     Vec3 vrHeadOrigin_{0.0f, 0.0f, 0.0f};   // where the headset's authored origin sits in its box (the panel's frame)
@@ -269,6 +301,7 @@
     float drawFpsReadout(float inset, float fbH, bool showFps, bool extraInfo);       // the corner's frame rate (app_gui.cpp)
     float stageHoldY_ = std::numeric_limits<float>::quiet_NaN();   // the deck's walker's floor when flight ended under it (clampToStage)
     void publishDeckTree();
+    void publishDeckCow();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);
     void stepDeckTree(int d);   // d trees on, round the list ([,] [.])
     // THE DECK SHOWS THE BARE HAND (user 2026-10-29: "in the asset editor, just show the players hand, nothing in

@@ -284,6 +284,9 @@ enum MarchKind {
     // ...AND THE HORSE (user 2026-10-19: "go ahead and voxelize me the horse. make sure to give me a /tp horse command")
     // -- WildMesh's realistic horse, baked (tools/bake_animals.py horse)
     kMarchHorse,
+    // ...AND THE WILD TURKEY (user 2026-11-18: "update earth.bat ... add in the turkey") -- the asset editor's bake
+    // (Dreaming In Alternation's rigged turkey, tools/bake_animals.py turkey: its tail always fanned, a pink head)
+    kMarchTurkey,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -296,7 +299,7 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchMonkey || k == kMarchGorilla || k == kMarchSilverback || k == kMarchOrangutan || k == kMarchJaguar ||
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
            k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon || k == kMarchWolfPup ||
-           k == kMarchCow || k == kMarchChick || k == kMarchHorse;
+           k == kMarchCow || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey;
 }
 
 struct MarchSpec {
@@ -902,7 +905,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // tools/bake_animals.py moose -- walk 24 frames, its own run, idle, eating
     // (graze), ground-feeding (drink) and head-up (alert). The grown moose is
     // gone from the game; gen_moose loads only if these files are missing.
-    {"moose/walk",      "moose",     24, 5, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f,
+    {"moose_wm/walk",   "moose",     24, 5, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f,
      uint8_t(kWoodPine | kWoodBirch), 1, false, 7, 0.50f},
     // ...AND THE WOODS' GECKO, the desert row's numbers on its own lattice
     // (not the birch, 2026-09-30: Minnesota has no geckos)
@@ -944,7 +947,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // jaguar's, one heart -- bitten only by a pack that hunts (packHunts) or a wolf provoked.
     {"wolf/walk",          "wolf",     24, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
      false, 2, 0.35f},
-    {"beaver_gen/walk",    "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
+    {"beaver_wm/walk",     "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
      false, 0, 0.45f},
     {"hare_gen/walk",      "hare",     11, 6, 18.0f, 0x4A2Eu, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodBirch, 1,
      false, 0, 0.45f},
@@ -1112,6 +1115,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     //  grown one. Re-baked, and back in.)
     {"horse/walk",      "horse",     16, 6, 80.0f, 0x4025u, 1.6f, 10.5f, 11.3f, 21.2f, 16.0f, 24.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
+    // THE WILD TURKEY (user 2026-11-18: "update earth.bat ... add in the turkey. find high quality noises for the turkey"):
+    // the asset editor's bake (life/turkey, 1.6 m -- the woods' birds are drawn large, as the chicken). Eight at once in
+    // FLOCKS of one to four (groupKind) on a 70 m lattice in the pine, birch and oak -- the eastern woods' and the
+    // Rockies' Merriam's; by day; pecks the ground (graze) a good half of it; runs off at 4 m/s inside 9 m
+    {"turkey/walk",     "turkey",    16, 8, 70.0f, 0x7C4Eu, 0.29f, 4.0f, 6.5f, 8.8f, 9.0f, 14.0f,
+     uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.55f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1164,7 +1173,8 @@ inline float marchActivity(int k, float h) {
     case kMarchGorilla: case kMarchSilverback: case kMarchOrangutan: case kMarchGorillaBaby: return lifeclock::diurnal(h);
     case kMarchJaguar: case kMarchPanther: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchWildBoar: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
-    case kMarchIguana: case kMarchChicken: case kMarchRooster: case kMarchCow: case kMarchChick: case kMarchHorse: return lifeclock::diurnal(h);
+    case kMarchIguana: case kMarchChicken: case kMarchRooster: case kMarchCow: case kMarchChick: case kMarchHorse: case kMarchTurkey:
+        return lifeclock::diurnal(h);
     case kMarchSkunk: case kMarchArmadillo: case kMarchPorcupine: case kMarchMouse: case kMarchRaccoon:
         return lifeclock::nocturnal(h);
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
@@ -2519,6 +2529,8 @@ class Bunnies {
         bool wasFlee = false;        // ...last frame, for the alert on the edge
         int clip = kClipWalk;        // which clip is drawn -- see advanceClip
         float cf = 0.0f;             // ...and where in it
+        int8_t trFrom = -1, trTo = -1;   // an in-between playing (trans_), from clip trFrom to trTo; -1 none
+        float trT = 0.0f;                // ...seconds into it
         int act = kClipIdle;         // what a rest is spent doing
         float alertT = 0.0f;         // seconds left frozen (deer) or reared up (bear)
         float alertCool = 0.0f;      // ...and when it may do that again
@@ -2839,6 +2851,7 @@ class Bunnies {
                kind == kMarchChicken ||     // (a flock of one to four, 2026-10-04)
                kind == kMarchCow ||         // (a herd of two to four, 2026-10-04)
                kind == kMarchHorse ||       // (a band of one to four, 2026-10-19)
+               kind == kMarchTurkey ||      // (a flock of one to four, 2026-11-18)
                kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
@@ -4664,7 +4677,7 @@ class Bunnies {
         return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
                : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5
                : kind == kMarchWolfPup ? 5 : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
-               : kind == kMarchCow ? 8 : kind == kMarchHorse ? 9 : 0;
+               : kind == kMarchCow ? 8 : kind == kMarchHorse ? 9 : kind == kMarchTurkey ? 10 : 0;
     }
     // A DOE'S BUCK, and a buck's doe (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"):
     // the buck is born at her side with her (fillSkunks -> bornLitter), never on his own lattice, and keeps to her
@@ -4835,6 +4848,32 @@ class Bunnies {
     // WHO BIT, on the last update -- for the message. See biteDamage.
     const char *biteBy() const { return biteBy_; }
 
+    // THE ASSET EDITOR'S LOOK AT A SPECIES (asseteditor.bat, user 2026-11-18: "the rooster doesnt match the rooster in the
+    // earth.bat" / "the turtle has the wrong color pallette"): the frames the wood itself draws -- baked or generated,
+    // recoloured, at the row's own colour tolerance -- and each clip's rate. Read only; the models stay the wood's.
+    bool deckHasClips(int kind) const {
+        return kind >= 0 && kind < kMarchKinds && (!clips_[kind][kClipIdle].empty() || !march_[kind].empty());
+    }
+    // the walk is the row's strip (march_), apart from the other clips (user 2026-11-18: "the gecko is using the .vox file.
+    // use the gecko thats already in the game" / "same goes for grass snake" -- generated reptiles have only that)
+    const std::vector<Frame> &deckWalk(int kind) const { return march_[kind]; }
+    float deckWalkFps(int kind) const { return fps_[kind]; }
+    int deckFirstModel(int kind) const {
+        if (!clips_[kind][kClipIdle].empty()) return clips_[kind][kClipIdle].front().model;
+        return march_[kind].empty() ? -1 : march_[kind].front().model;
+    }
+    bool deckBaked(int kind) const { return kind >= 0 && kind < kMarchKinds && baked_[kind]; }   // (its bake loaded, not the generator)
+    const std::vector<Frame> &deckClip(int kind, int clip) const { return clips_[kind][clip]; }
+    const std::vector<Frame> &deckTrans(int kind, int a, int b) const { return trans_[kind][a][b]; }
+    // the horse's white (which 0) or black (1) twin of a bay frame's model (-1: none -- see addCoats)
+    int deckCoat(int model, int which) const {
+        const auto it = coatModel_.find(model);
+        return (it == coatModel_.end() || which < 0 || which > 1) ? -1 : it->second[size_t(which)];
+    }
+    static constexpr float kTransFps = 12.0f;   // (the in-betweens' rate -- see trans_)
+    float deckClipFps(int kind, int clip) const { return clipSpec_[kind][clip].fps; }
+    static const char *deckClipName(int clip) { return clipName(clip); }
+
   private:
     bool hasClips(int kind) const { return !clips_[kind][kClipIdle].empty(); }
 
@@ -4959,6 +4998,8 @@ class Bunnies {
     }
     // <base>/<clip>/NN.vox, every one there is
     void loadBakedClip(World &world, const std::string &base, int clip, std::vector<Frame> *out, const char *what);
+    // ...the same for a named folder under base (the in-betweens: trans_<a>_<b>)
+    void loadBakedDir(World &world, const std::string &base, const std::string &sub, std::vector<Frame> *out, const char *what);
     // clips.json: {"walk": {"frames":16,"fps":..,"loopFrom":0,"speed":..}, ...,
     //              "body": {"hx":..,"hz":..}} -- written by tools/bake_animals.py
     void readManifest(int k, const std::string &path);
@@ -5747,7 +5788,7 @@ class Bunnies {
     std::function<bool(float, float)> pasture;
     // ON A ROAD at a point (the app's: ClipGround::onRoad) -- see blocked(): shut but at its crossings
     std::function<bool(float, float)> road;
-    static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick || k == kMarchHorse; }
+    static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey; }
   private:
     const std::vector<Solid> &solidList() const {
         static const std::vector<Solid> kNone;
@@ -5831,6 +5872,10 @@ class Bunnies {
     // ...AND THE OTHER CLIPS, for a species that has them (kClipWalk is
     // march_ and stays empty here). See ai/mammalgen.h.
     std::vector<Frame> clips_[kMarchKinds][kClipCount];
+    // THE IN-BETWEENS (user 2026-11-18: "smooth the transitions between animations ... for the bear and polar bear"): a
+    // baked clip from each clip's first pose into another's (tools/glb_frames.py spec "transitions" -> <base>/trans_<a>_<b>),
+    // played once, at kTransFps, when the clip changes from a to b -- see advanceClip and putSkunk. Empty: a cut, as before
+    std::vector<Frame> trans_[kMarchKinds][kClipCount][kClipCount];
     // ...AND WHAT THEY PLAY AT: the generator's table, or a baked manifest's
     mammalgen::ClipSpec clipSpec_[kMarchKinds][kClipCount] = {};
     // THE PACE, per kind: kMarchSpec's, unless a baked animal measured its own
@@ -5893,7 +5938,10 @@ class Bunnies {
                       kMarchCamel, kMarchCobra, kMarchScorpion, kMarchGecko,
                       // (+ user 2026-10-26: "get life off of the beaches and put crabs" -- the tropics' ghost crab, on the
                       //  beach class and nowhere else: see blocked and siteWoods)
-                      kMarchCrab});
+                      kMarchCrab,
+                      // (+ user 2026-11-18: "update earth.bat ... raccoons ... add in the turkey ... import the armadillo" --
+                      //  the asset editor's: the WildMesh raccoon, the turkey's bake, the grown armadillo)
+                      kMarchRaccoon, kMarchTurkey, kMarchArmadillo});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;

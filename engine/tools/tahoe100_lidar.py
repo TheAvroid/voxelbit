@@ -237,10 +237,14 @@ def fetch(url, dst, want):
     if os.path.exists(dst) and (not want or os.path.getsize(dst) == want):
         return 0
     tmp = dst + '.part'
-    for attempt in range(6):
+    # (rockyweb's HTTP 429 -- "too many requests" -- is not a failure, it is a queue: Yosemite's park survey, 2026-11-17, is
+    #  on rockyweb alone, which serves ~4 connections at ~0.11 MB/s each and refuses the rest. A refused or dropped fetch
+    #  waits and resumes -- up to a minute and a half between tries, a few hours in all -- before the tile is given up on)
+    for attempt in range(200):
         try:
             have_b = os.path.getsize(tmp) if os.path.exists(tmp) else 0
             hdr = {'Range': 'bytes=%d-' % have_b} if have_b else {}
+            hdr['User-Agent'] = 'lidar-fetch/1.0'
             with urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=300) as r:
                 mode = 'ab' if have_b and r.status == 206 else 'wb'
                 with open(tmp, mode) as f:
@@ -254,8 +258,9 @@ def fetch(url, dst, want):
             os.replace(tmp, dst)
             return want or os.path.getsize(dst)
         except Exception as e:   # a dropped connection: resume from what came
-            print('  retry %s (%s)' % (os.path.basename(dst), e), flush=True)
-            time.sleep(5 * (attempt + 1))
+            if attempt < 3 or attempt % 20 == 0:
+                print('  retry %s (%s)' % (os.path.basename(dst), e), flush=True)
+            time.sleep(min(90, 5 * (attempt + 1)))
     return -1
 
 
@@ -643,7 +648,9 @@ def ept_info(name, url):
 
 def ept_page(name, url, key):
     p = os.path.join(EPT_DIR, name, 'h', key + '.json')
-    if not os.path.exists(p):
+    # (an EMPTY page is no page: Yellowstone 2026-11-17's full disk left five 0-byte pages, and every window under
+    #  them died "JSONDecodeError" run after run)
+    if not os.path.exists(p) or os.path.getsize(p) == 0:
         # (2026-10-31: two windows wrote the same page's .part at once and the replace died "Permission denied" -- the
         #  part is the thread's own now, and a page another thread already put down is taken as it is)
         part = '%s.%d.part' % (p, threading.get_ident())
@@ -747,6 +754,8 @@ def ept_to_las(nodes, out):
 
 # Amazon connections a window's nodes come down on (--conn; user 2026-10-23: "raise the parallel connection to amazon")
 CONN = int(sys.argv[sys.argv.index('--conn') + 1]) if '--conn' in sys.argv else 96
+# a window's fetch waits for this much free disk (GB) -- run_ept's fetcher
+MIN_FREE_GB = float(sys.argv[sys.argv.index('--min-free-gb') + 1]) if '--min-free-gb' in sys.argv else 60.0
 
 
 def ept_prepare(i, j, ce, cn, res, gapPick):
@@ -1096,6 +1105,11 @@ def run_ept(ahead, fetchers=3, bakers=2):
                 i, j, ce, cn = next(todo, (None,) * 4)
             if i is None:
                 return
+            # ...NOT ON A FULL DISK (Yellowstone 2026-11-17: ~1 billion points a window, ~30 GB of LAS each -- 12
+            # fetchers filled the C: drive and every window after died "No space left on device"): a new window's
+            # fetch waits while the disk has under --min-free-gb (60) free; the bakes in flight free it as they finish
+            while shutil.disk_usage(WORK).free < MIN_FREE_GB * 1e9:
+                time.sleep(30)
             t0 = time.time()
             # (2026-10-31: a fetch that threw killed its thread and never marked its window -- the baker waited on it
             #  for ever; it is FAILED now, tried again next run)

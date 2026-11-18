@@ -150,7 +150,18 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
         }();
         // (the car's windows: their own clear glass entry, not the nearest grey -- see kCarGlassRgb)
         const bool glass = c[0] == kCarGlassRgb[0] && c[1] == kCarGlassRgb[1] && c[2] == kCarGlassRgb[2] && world_.behaviourMtl(6);
-        if (glass) world_.forceModelColour(c[0], c[1], c[2], world_.behaviourMtl(6));
+        // THE RED CAR'S LIGHTS GLOW (user 2026-11-18: "make the orange voxels in the front of the red car emmsive... like the
+        // lightbulb. also make the tail lights emmisive"): car_body.vox's front oranges (143,42,26 / 121,35,22 / 131,73,38 --
+        // the headlight clusters, the front fifth) to the reserved amber, its two rear reds (92,24,24 / 109,19,19, the tail
+        // lights at the back) to the reserved red -- each an emitter (see the end of this loader)
+        const auto is = [&](int r, int g, int b) { return c[0] == r && c[1] == g && c[2] == b; };
+        const bool carBody = file.find("car_body.vox") != std::string::npos && file.find("sports") == std::string::npos;
+        const uint8_t frontL = world_.behaviourMtl(7), tailL = world_.behaviourMtl(8);
+        const bool front = carBody && frontL && (is(143, 42, 26) || is(121, 35, 22) || is(131, 73, 38));
+        const bool tail = carBody && tailL && (is(92, 24, 24) || is(109, 19, 19));
+        if (front) world_.forceModelColour(c[0], c[1], c[2], frontL);
+        else if (tail) world_.forceModelColour(c[0], c[1], c[2], tailL);
+        else if (glass) world_.forceModelColour(c[0], c[1], c[2], world_.behaviourMtl(6));
         else if (id) world_.forceModelColour(c[0], c[1], c[2], id);
         // (V2_VEHICLE_COLOURS=1: what each of the model's colours became -- the biplane's "purple", 2026-11-17)
         static const bool sayCol = std::getenv("V2_VEHICLE_COLOURS") != nullptr;
@@ -164,6 +175,20 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
     if (file.find("f16_body") != std::string::npos && jetRackCount_ == 0) splitJetRacks(mo);
     const int model = world_.addFlyerModel(mo, what, sx, sy, sz, keep, 0);
     world_.forcedColour_.resize(forcedWas);
+    // ...AND THE CAR'S LIGHTS ARE EMITTERS (see THE RED CAR'S LIGHTS above): once, the first time the red car loads -- an
+    // amber at the front, a red at the back, about the afterburner's brightness
+    if (file.find("car_body.vox") != std::string::npos && file.find("sports") == std::string::npos) {
+        static bool lit = false;
+        if (!lit) {
+            lit = true;
+            const uint8_t frontL = world_.behaviourMtl(7), tailL = world_.behaviourMtl(8);
+            const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(2.4f, 1.3f, 0.35f));
+            const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(2.2f, 0.18f, 0.12f));
+            std::printf("v2: car -- its lights: front %u %s, tail %u %s\n", unsigned(frontL), okF ? "glowing" : "NOT glowing",
+                        unsigned(tailL), okT ? "glowing" : "NOT glowing");
+            std::fflush(stdout);
+        }
+    }
     return model;
 }
 
@@ -834,6 +859,7 @@ void ForestApp::tickCar(float dt) {
         hideAll();
         if (c.world) c = Car{};
         publishWake();
+        tickVehicleSound(dt);   // (and its engine note fades: this path never ticked it, so a loop playing here held on)
         return;
     }
     publishWake();   // (the boat's wake to the water -- none without one)
@@ -911,6 +937,12 @@ void ForestApp::tickCar(float dt) {
     // a thing tyres do, a hand placing it: Q to the left, E to the right, spinDps a second, on top of the drive
     yawRate += (float(c.on && c.q) - float(c.on && c.e)) * sp.spinDps / kRadToDeg;
     float newYaw = c.yaw + yawRate * dt;   // (+ the drift's swing, below)
+    // (...and what is left of a knock's spin -- see carImpact below; the tyres kill it in a moment, faster when slow)
+    if (c.hitSpin != 0.0f) {
+        newYaw += c.hitSpin * dt;
+        c.hitSpin *= std::exp(-(c.air ? 0.5f : 4.0f) * dt);
+        if (std::fabs(c.hitSpin) < 0.02f) c.hitSpin = 0.0f;
+    }
     // ITS COURSE FOLLOWS ITS NOSE, NOT AT ONCE (see Car::velYaw): slow, it goes where it points; fast, the turn takes hold
     // over a moment -- the tail steps out and it carries on a little the way it was going
     // ...AND A SUBTLE DRIFT (user 2026-11-17: "add subtle drifting to the car"): past ~45 km/h a held turn steps the TAIL
@@ -959,6 +991,53 @@ void ForestApp::tickCar(float dt) {
         // a trunk cut through falls, as a shot's carve does) and slips only when even that took nothing (a bridge's
         // barrier); and a car already inside wood chews its way out, chunks flying, instead of passing through it
         const bool wildNext = !carHits(next, newYaw) && carHitsWild(next, newYaw);
+        // A KNOCK, NOT A WALL OF GLUE (user 2026-11-18: "add realisitc physics to the car when it bumps into something. the
+        // car needs to behave better in regards to the world"): what a blocked step did was reverse the car at a quarter of
+        // its speed, straight back the way it came, whatever the angle. Now the obstacle is felt round the course: the
+        // nearest open way within 60 degrees either side of where it was going is the surface it glanced off -- it SLIDES
+        // that way (its course turned onto it, its speed scrubbed by the angle: a scrape keeps most, a square hit little),
+        // the body knocked round toward it and given a spin the tyres then kill; nothing open within 60 degrees is head-on --
+        // it rebounds (a third of its speed back, more for a fast hit) with a spin off the side the hit was on. Big hits
+        // knock louder. The bumper's bite (carSmash) still comes first at speed: this is what happens when nothing gives
+        const float riseNow = (slipping ? kCarHopM : kCarClimbM) + std::fabs(c.speed) * dt * 1.2f;
+        const auto carImpact = [&](const char *what) {
+            const float v = c.speed, av = std::fabs(v);
+            const auto open = [&](float a) {
+                const float vy = c.velYaw + a;
+                const Vec3 p = c.pos + Vec3(std::sin(vy), 0.0f, std::cos(vy)) * (v * dt + (v >= 0.0f ? 0.05f : -0.05f));
+                if (carHits(p, c.yaw) || carHitsWild(p, c.yaw)) return false;
+                if (c.world) {
+                    const float g = carGroundY(p.x, p.z, c.pos.y, false);
+                    if (!std::isfinite(g) || g > c.pos.y + riseNow) return false;
+                }
+                return true;
+            };
+            if (av > 0.5f) {
+                for (const float a : {0.3f, 0.6f, 1.05f})
+                    for (const float sgn : {1.0f, -1.0f})
+                        if (open(sgn * a)) {
+                            c.velYaw += sgn * a;                                   // (its course along the surface)
+                            c.speed = v * std::cos(a) * (0.92f - 0.25f * (a / 1.05f));   // (scrubbed by the angle of the hit)
+                            const float kick = sgn * a * std::min(1.0f, av / 12.0f);
+                            if (!carHits(c.pos, c.yaw + 0.35f * kick) && !carHitsWild(c.pos, c.yaw + 0.35f * kick)) c.yaw += 0.35f * kick;
+                            c.hitSpin += 1.6f * kick;
+                            if (av > 3.0f) toolSfx_.knock();
+                            carBlockTrace(what, next);
+                            return;
+                        }
+            }
+            // HEAD ON: a rebound and a spin off the side it was struck on (the side whose corner is the more blocked)
+            const Vec3 sd(std::cos(c.yaw), 0.0f, -std::sin(c.yaw)), fw(std::sin(c.yaw), 0.0f, std::cos(c.yaw));
+            const Vec3 tip = c.pos + fw * ((v >= 0.0f ? 1.0f : -1.0f) * (sp.halfLong + 0.2f));
+            const bool leftHit = carHitsWild(tip + sd * (0.7f * sp.halfWide), c.yaw) || carHits(tip + sd * (0.7f * sp.halfWide), c.yaw);
+            const bool rightHit = carHitsWild(tip - sd * (0.7f * sp.halfWide), c.yaw) || carHits(tip - sd * (0.7f * sp.halfWide), c.yaw);
+            const float side = leftHit == rightHit ? 0.0f : (leftHit ? -1.0f : 1.0f);
+            c.speed = -v * std::min(0.45f, 0.25f + av * 0.008f);
+            c.hitSpin += side * std::min(2.5f, av * 0.12f) * (v >= 0.0f ? 1.0f : -1.0f);
+            c.velYaw = c.yaw;
+            if (av > 3.0f) toolSfx_.knock();
+            carBlockTrace(what, next);
+        };
         if (wildNext && carHitsWild(c.pos, c.yaw) && !slipping) carSmash(newYaw, dt, /*grind=*/true, kCarSmashVox, false);
         if (carHits(next, newYaw) || (!slipping && wildNext && !carHitsWild(c.pos, c.yaw))) {
             if (pushingNow && (carStuckS_ += dt) > kCarStuckS) {
@@ -970,10 +1049,7 @@ void ForestApp::tickCar(float dt) {
             // rocks, etc, and take chunks out"): carSmash bites what is in front of the bumper -- a tree's bark, a boulder,
             // the hill -- as a round does, and the car loses some of its speed instead of bouncing; the next frames bite
             // again until there is room to go on. Slower than kCarSmashMs it stops and bounces as before
-            if (!carSmash(newYaw, dt, /*grind=*/true)) {
-                c.speed *= -0.25f;
-                carBlockTrace("a tree, a boulder or a wall (nothing taken)", next);
-            }
+            if (!carSmash(newYaw, dt, /*grind=*/true)) carImpact("a tree, a boulder or a wall (nothing taken)");
         } else if (!c.world) {
             const float gy = levelGroundY(next.x, next.z, c.pos.y);
             if (std::isfinite(gy) && std::fabs(gy - c.pos.y) < 0.6f) next.y = c.pos.y + (gy - c.pos.y) * std::min(1.0f, 12.0f * dt);
@@ -1009,11 +1085,10 @@ void ForestApp::tickCar(float dt) {
                 if (std::fabs(c.speed) > 3.0f) toolSfx_.knock();
                 if (pushingNow && (carStuckS_ += dt) > kCarStuckS) carSlipS_ = kCarSlipS, carStuckS_ = 0.0f;
                 if (!(std::isfinite(gy) && !(wet && sy - gy > 0.6f) && carSmash(newYaw, dt, /*grind=*/false))) {
-                    c.speed *= -0.25f;
                     char why[96];
                     std::snprintf(why, sizeof why, "the ground rises %.2f m (it climbs %.2f)%s", double(gy - c.pos.y), double(rise),
                                   wet && sy - gy > 0.6f ? ", deep water" : "");
-                    carBlockTrace(why, next);
+                    carImpact(why);
                 }
             } else {
                 // ...AND ON IT, NOT CHASING IT: it was eased toward the ground at 14x a second -- uphill at speed it trailed
@@ -1195,7 +1270,9 @@ void ForestApp::tickCar(float dt) {
             c.trailAcc += dt * (18.0f + 55.0f * push + 2.0f * std::min(std::fabs(c.speed), 20.0f) + (c.boostT > 0.0f ? 160.0f : 0.0f));   // (a boost: a plume)
             const int n = std::min(int(c.trailAcc), c.boostT > 0.0f ? 24 : 12);
             c.trailAcc -= float(int(c.trailAcc));
-            particles_.trail(c.trailHave ? c.trailAt : pipe, pipe, n, simMs_, 0.3f);
+            // (the BOOST's plume light blue -- user 2026-11-18: "when the car does boost... spit out light blue voxels out the
+            //  exaust pipe... just like the smoke voxels")
+            particles_.trail(c.trailHave ? c.trailAt : pipe, pipe, n, simMs_, 0.3f, c.boostT > 0.0f);
         } else {
             c.trailAcc = 0.0f;
         }
@@ -1622,6 +1699,34 @@ void ForestApp::tickPlane(float dt) {
     }
     const Vec3 fwd(std::sin(c.yaw) * std::cos(c.pitch), std::sin(c.pitch), std::cos(c.yaw) * std::cos(c.pitch));
     Vec3 next = c.pos + fwd * (c.speed * dt) + Vec3(0.0f, c.vy * dt, 0.0f);
+    // THE TREES BRING IT DOWN (user 2026-11-18: "HAVE THE PLANES AND JETS hit the trees and crash"): a plane flew through
+    // every crown and trunk -- only the ground stopped it. Now, moving faster than a taxi (8 m/s), the trees round where it
+    // will be this step (the streamed wood's own, dressed in their voxels -- carHitsWild's) are asked at its nose, its tail,
+    // its middle and along each wing, at the body's height, 30 cm up and down: wood or LEAF, either -- a crown at 70 m/s is
+    // not flown through. A hit is the ground's crash: it breaks into chunks and you die (planeCrash)
+    if (c.world && !world_.levelOn() && clip_.ok && trees_.ok && c.speed > 8.0f) {
+        const float reach = std::max(sp.halfLong, sp.halfWide) + 2.0f;
+        std::vector<Solid> &sol = carSolids_;
+        sol.clear();
+        trees_.trunksNear(clip_.originX + next.x, clip_.originZ + next.z, reach, clip_.originX, clip_.originZ, clip_.datumY, &sol);
+        if (!sol.empty()) {
+            for (Solid &so : sol) world_.decorateSwingTree(so);
+            const Vec3 mid = next + Vec3(0.0f, sp.bodyUpVox * VOXEL_M, 0.0f);
+            const Vec3 fh(std::sin(c.yaw), 0.0f, std::cos(c.yaw)), sd(std::cos(c.yaw), 0.0f, -std::sin(c.yaw));
+            const Vec3 pts[7] = {mid, mid + fh * sp.halfLong, mid - fh * (0.85f * sp.halfLong), mid + sd * (0.95f * sp.halfWide),
+                                 mid - sd * (0.95f * sp.halfWide), mid + sd * (0.5f * sp.halfWide), mid - sd * (0.5f * sp.halfWide)};
+            for (const Vec3 &q : pts)
+                for (const Solid &so : sol) {
+                    if (so.toolOnly && !hasVol(so)) continue;
+                    if (!solidBoxWood(so, q.x, q.y - 0.3f, q.z, q.y + 0.3f, 0.15f, VOXEL_M, nullptr)) continue;
+                    std::printf("v2: plane -- CRASHED into a tree at %.0f km/h (%.0f m up)\n", double(c.speed * 3.6f),
+                                double(q.y - carGroundY(q.x, q.z, q.y + 5.0f, true)));
+                    std::fflush(stdout);
+                    planeCrash(fwd * c.speed + Vec3(0.0f, c.vy, 0.0f), next);   // (where it was going -- the body is raised in there)
+                    return;
+                }
+        }
+    }
     // THE GROUND (a lake's surface counts)
     const float gy = carGroundY(next.x, next.z, next.y + 5.0f, true);
     if (std::isfinite(gy) && next.y <= gy) {
@@ -2106,6 +2211,15 @@ void ForestApp::planeCrash(const Vec3 &vel, const Vec3 &at) {
         particles_.deathBurst(mid + Vec3((k & 1 ? 1.5f : -1.5f), 0.5f * float(k), (k & 2 ? 1.5f : -1.5f)), simMs_);
     particles_.trail(mid, mid + Vec3(0.0f, 6.0f, 0.0f), 140, simMs_, 2.5f);
     toolSfx_.knock();
+    // THE ENGINE DIES WITH IT (user 2026-11-18: "even after the jet has been destroyed on earth.bat.... it keeps playing the
+    // jet sound"): the loops were only ever faded by tickVehicleSound, a frame at a time -- and after the crash you are
+    // dead, and the frames that tick it stop, so the roar held at full throttle. Cut here, at the wreck: the engine's two
+    // takes stopped (vehSndKind_ cleared, so the next vehicle opens its own) and the cannon's loop let go
+    vehLow_.stop();
+    vehHigh_.stop();
+    vehSndKind_.clear();
+    if (jetGunLoop_.active()) jetGunLoop_.update(10.0f, 0.0f);
+    jetGunWas_ = false;
     std::printf("v2: plane -- WRECKED: the %s broke into %d piece(s)\n", sp.name.c_str(), pieces);
     std::fflush(stdout);
     const bool aboard = c.on;

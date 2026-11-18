@@ -470,6 +470,8 @@ class Recorder {
     // the screen is feeding the take right now (set by the encoder thread) -- tick() then skips the engine's conversion
     std::atomic<bool> screenLive_{false};
     std::atomic<int64_t> fromScreen_{0}, fromEngine_{0}, repeats_{0};
+    // (...and of the screen's slots, those that HELD the picture before -- ScreenGrab::fresh; the longest run of them)
+    std::atomic<int64_t> screenHeld_{0}, screenHeldRun_{0};
 };
 
 }  // namespace vb

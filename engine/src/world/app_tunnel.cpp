@@ -98,6 +98,19 @@ bool ForestApp::tunnelLoad(int idx) {
         return double(clip_.demHeightM(tl.xz[2 * b] + dx / l * 8.0, tl.xz[2 * b + 1] + dz / l * 8.0));
     };
     const double f0 = outside(1, 0), f1 = outside(n - 2, n - 1);
+    // ...MET AT THE MOUTH EXACTLY (user 2026-11-18, a shot of the portal: "theres artifacts in front of the cave entrance:
+    // blend it in better"): the grade above is the DEM 8 m out, and the road climbs over those 8 m -- the cut's floor met
+    // the asphalt a few voxels high or low, a stair-stepped seam across the road and the centre line broken by it. Each
+    // end's floor is now the road's own TOP VOXEL just outside its mouth (1.5 m out, the ground as drawn), the floor
+    // between laid straight from one to the other in voxels; the DEM's grade stays the fallback (water, nothing loaded)
+    auto mouthV = [&](size_t a, size_t b, double fallbackM) {
+        const double dx = tl.xz[2 * b] - tl.xz[2 * a], dz = tl.xz[2 * b + 1] - tl.xz[2 * a + 1];
+        const double l = std::max(1e-6, std::sqrt(dx * dx + dz * dz));
+        const double wx = tl.xz[2 * b] + dx / l * 1.5, wz = tl.xz[2 * b + 1] + dz / l * 1.5;
+        const int t = clip_.groundTopVox(int64_t(std::floor(wx / ClipGround::kCell0)), int64_t(std::floor(wz / ClipGround::kCell0)));
+        return t == INT_MIN ? double(std::lround(fallbackM / ClipGround::kCell0) + 1) : double(t);
+    };
+    const double v0 = mouthV(1, 0, f0), v1 = mouthV(n - 2, n - 1, f1);
     // THE BOX: the line's, out to the bore's sides
     double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
     for (size_t k = 0; k < n; ++k)
@@ -135,8 +148,7 @@ bool ForestApp::tunnelLoad(int idx) {
             // half-disc in front of it cut down under the road: a black pit at the mouth, 2026-11-14)
             if (s <= 1e-3 || s >= len - 1e-3) continue;
             const double u = len > 1e-6 ? std::clamp(s / len, 0.0, 1.0) : 0.0;
-            const double floorM = f0 + (f1 - f0) * u;
-            const int floorV = int(std::lround(floorM / ClipGround::kCell0)) + 1;   // (the road's top: DEM + a voxel, as carGroundY)
+            const int floorV = int(std::lround(v0 + (v1 - v0) * u));   // (the road's top at each mouth, straight between)
             const double e = d / half;
             const double roofM = double(kTunnelWallM) + (crown - double(kTunnelWallM)) * std::sqrt(std::max(0.0, 1.0 - e * e));
             const int roofV = floorV + int(std::lround(roofM / ClipGround::kCell0));
@@ -191,8 +203,7 @@ bool ForestApp::tunnelLoad(int idx) {
     // the floor's top at either end, as the columns above took it (floorV: DEM + a voxel, the top of that voxel)
     {
         const int np = int(std::min<size_t>(n, 8));
-        tracer_.tunnelRoad = Falcor::float4(float(np), float((std::lround(f0 / ClipGround::kCell0) + 1) * ClipGround::kCell0),
-                                            float((std::lround(f1 / ClipGround::kCell0) + 1) * ClipGround::kCell0),
+        tracer_.tunnelRoad = Falcor::float4(float(np), float(v0 * ClipGround::kCell0), float(v1 * ClipGround::kCell0),   // (the mouths')
                                             std::max(1.5f, 0.5f * tl.width - 0.6f));
         for (int k = 0; k < 4; ++k) tracer_.tunnelPts[k] = Falcor::float4(0.0f);
         for (int k = 0; k < np; ++k) {
@@ -205,7 +216,7 @@ bool ForestApp::tunnelLoad(int idx) {
     std::printf("v2: tunnel  %d dug: %.0f m long, %.1f m wide, %.1f m crown -- floor %.1f -> %.1f m over the datum, %ld bore "
                 "columns, %ld cut open at the portals, %ld under the road (%d x %d box, %.0f ms)\n",
                 idx, [&] { double d, s, l; tunnelNearest(tl.xz, tl.xz[0], tl.xz[1], &d, &s, &l); return l; }(), double(tl.width),
-                crown, f0, f1, nBore, nCut, nLow, tunnel_.w, tunnel_.d, ms);
+                crown, v0 * ClipGround::kCell0, v1 * ClipGround::kCell0, nBore, nCut, nLow, tunnel_.w, tunnel_.d, ms);
     // (its two portals in the LOCAL frame -- where /tp stands you at its mouths)
     std::printf("v2: tunnel  %d portals (local): (%.1f, %.1f, %.1f) and (%.1f, %.1f, %.1f)\n", idx,
                 double(tl.xz[0]) - clip_.originX, double(clip_.datumY) + f0 + 0.1, double(tl.xz[1]) - clip_.originZ,

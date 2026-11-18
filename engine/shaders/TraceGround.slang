@@ -161,7 +161,11 @@ uint tunnelPaint(float2 w, float y)
     if (best > half)
         return 0u;
     const float floorY = lerp(gClip41.y, gClip41.z, s > 1e-3f ? saturate(bestS / s) : 0.0f);
-    if (abs(y - floorY) > 0.35f)
+    // (DOWN TO 1.2 m UNDER IT, up to 0.35 m over -- user 2026-11-18: "theres still a checkboard pattern on the cave floor
+    //  where there should be a road": the ground in front of a mouth that already lay under the floor is left as it was
+    //  -- ForestApp::tunnelLoad's "under the road" columns -- and failed a +-0.35 m test, the bare ground's grey checker
+    //  between the asphalt's patches. The hillside over the bore is metres above, still never painted)
+    if (y - floorY > 0.35f || floorY - y > 1.2f)
         return 0u;
     if (best < 0.11f && frac(bestS / 12.0f) < 0.25f)
         return 2u;
@@ -1604,6 +1608,32 @@ uint screeStone(int2 col, out bool crack, int cell = 4, float crackW = 0.9f)
     return id;
 }
 
+// ...IN THREE DIMENSIONS, FOR THE TALUS (user 2026-11-18: "you seem to stretch the rock texture on the cliffs: dont do
+// that. fix it") -- clipground.cpp screeStone3, number for number: the jittered points in a 3D grid, the same spacing up
+// as across, so a cliff's stones break with height instead of running its whole face
+uint screeStone3(int3 col, out bool crack, int cell, float crackW)
+{
+    const int3 g = int3(floorDivI(col.x, cell), floorDivI(col.y, cell), floorDivI(col.z, cell));
+    float best = 1e9f, second = 1e9f;
+    uint id = 0u;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+            {
+                const int3 cc = g + int3(dx, dy, dz);
+                const uint hh = cliffHash(cc.x, cc.z, 1951 + cc.y * 7919);
+                const float fc = float(cell);
+                const float ox = float(col.x - cc.x * cell) + 0.5f - fc * (0.15f + 0.7f * float(hh & 1023u) / 1023.0f);
+                const float oz = float(col.z - cc.z * cell) + 0.5f - fc * (0.15f + 0.7f * float((hh >> 10) & 1023u) / 1023.0f);
+                const float oy = float(col.y - cc.y * cell) + 0.5f - fc * (0.15f + 0.7f * float((hh >> 20) & 1023u) / 1023.0f);
+                const float d = sqrt(ox * ox + oy * oy + oz * oz);
+                if (d < best) { second = best; best = d; id = hh; }
+                else if (d < second) second = d;
+            }
+    crack = second - best < crackW;
+    return id;
+}
+
 // THE FLOOR'S SATELLITE TINT (user 2026-11-15: "im not a fan of the green and brown patches on the terrain" -> "do the
 // satellite tint"): the place's real summer colour at the scale of tens of metres -- tools/floor_tint.py, Sentinel-2's
 // median surface reflectance (an albedo as it is), 20 m, read bilinear at a LOCAL point. rgb linear, w how open the
@@ -1660,6 +1690,44 @@ float3 grassTreeHue(float3 a)
     const float3 bg0 = float3(0.0212f, 0.0648f, 0.0262f), bg1 = float3(0.0450f, 0.1100f, 0.0350f);
     return lerp(bg0, bg1, t) * (1.1f + 0.5f * t);
 }
+// A STONE'S OWN COLOUR BY THE PLACE'S ROCK (user 2026-11-17, Yellowstone: "will there be orange colors in the terrain?"
+// -> "implement 1 and 2"): the talus, the cliffs' stone blocks, the scree and the stones at a face's foot were the Sierra's
+// grey granite on every map, so the Grand Canyon of the Yellowstone's yellow and orange walls would have baked grey -- the
+// place's rock (the .vbplace's rock, gClip6.z -- the deep cliff faces' palette below) now colours ALL its stone. s0 a
+// stone's light-to-dark, s1 its warm-to-cool, s2 its odd one out, each 0..1 (the stone's hash).
+//   0 granite: grey, warm or cool, one in eight rust-stained (as it was)
+//   1 the Maroon Formation's red beds: maroon mudstone, the odd pale grey-tan sandstone
+//   2 Yellowstone's canyon rhyolite: cream and pale yellow to deep ochre, one in four orange or salmon where the iron
+//     came through, the odd white of the unaltered rock
+// `mean`: the place's average stone (a bounce's colour, the far levels' blend)
+float3 rockStone(float s0, float s1, float s2)
+{
+    const int kind = int(gClip6.z + 0.5f);
+    float3 c;
+    if (kind == 2)
+    {
+        c = lerp(float3(0.55f, 0.48f, 0.31f), float3(0.44f, 0.30f, 0.11f), s0);   // cream .. ochre
+        if (s2 < 0.18f) c = lerp(float3(0.50f, 0.22f, 0.08f), float3(0.56f, 0.31f, 0.20f), s1);   // orange, salmon
+        else if (s2 > 0.94f) c = float3(0.62f, 0.60f, 0.54f);                                      // unaltered, white
+        return c * (0.92f + 0.16f * s1);
+    }
+    if (kind == 1)
+    {
+        c = lerp(float3(0.10f, 0.05f, 0.045f), float3(0.24f, 0.14f, 0.12f), s0);
+        if (s2 < 0.12f) c = float3(0.28f, 0.24f, 0.19f) * (0.85f + 0.3f * s1);   // a sandstone bed's stone
+        return c;
+    }
+    c = lerp(float3(0.085f, 0.085f, 0.082f), float3(0.23f, 0.22f, 0.20f), s0) *
+        lerp(float3(1.05f, 1.0f, 0.93f), float3(0.94f, 1.0f, 1.07f), s1);
+    if (s2 < 0.12f) c = lerp(c, float3(0.20f, 0.12f, 0.07f), 0.6f);   // rust
+    return c;
+}
+float3 rockStoneMean()
+{
+    const int kind = int(gClip6.z + 0.5f);
+    return kind == 2 ? float3(0.47f, 0.36f, 0.19f) : kind == 1 ? float3(0.17f, 0.10f, 0.085f) : float3(0.13f, 0.125f, 0.118f);
+}
+
 // the desert's shrub land at a LOCAL point, by level 0's column (a swaying blade stands only there)
 bool groundNoSnowAt(float3 p)
 {
@@ -1814,9 +1882,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // by the stone under the hit so it still breaks up. A ~23 / 41 m drift over it all, as the living floor's
     const bool talusK = fam == kGroundRock && ((hv0 >> 22) & 3u) == 1u && !gTexSnow(hv0) && !gTexNoSnow(hv0) && !gTexWet(hv0) &&
                         !canopyCol && !flowerHead;
-    if (lite && talusK) L.albedo = float3(0.13f, 0.125f, 0.118f);   // (a bounce: the stones' average)
+    if (lite && talusK) L.albedo = rockStoneMean();   // (a bounce: the stones' average -- the place's rock)
     else if (lite && fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0))   // (the rock's own average under its detail --
-        L.albedo = lerp(L.albedo * 0.8f, float3(0.13f, 0.125f, 0.118f), 0.85f); //  the stone blocks' since 2026-11-17)
+        L.albedo = lerp(L.albedo * 0.8f, rockStoneMean(), 0.85f);              //  the stone blocks' since 2026-11-17)
     if (!lite && talusK)
     {
         const float vs = gClipLevel[0].y;
@@ -1825,12 +1893,10 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         const uint vh = cliffHash(wc.x, vy, wc.y ^ 0x7A1D);
         const float r0 = float(vh & 1023u) / 1023.0f, r1 = float((vh >> 10) & 1023u) / 1023.0f;
         bool crack;
-        const uint st = screeStone(wc, crack, 7, 1.2f);
+        const uint st = screeStone3(int3(wc.x, vy, wc.y), crack, 7, 1.2f);   // (3D: a cliff's stones not streaked)
         const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f, s2 = float((st >> 2) & 1023u) / 1023.0f;
         const float2 wxz = (float2(wc) + 0.5f) * vs;
-        float3 tc = lerp(float3(0.085f, 0.085f, 0.082f), float3(0.23f, 0.22f, 0.20f), s0) *
-                    lerp(float3(1.05f, 1.0f, 0.93f), float3(0.94f, 1.0f, 1.07f), s1);
-        if (s2 < 0.12f) tc = lerp(tc, float3(0.20f, 0.12f, 0.07f), 0.6f);   // rust
+        float3 tc = rockStone(s0, s1, s2);   // (the place's rock -- rockStone)
         if (n.y > 0.5f)
         {
             const float li = wNoise2(wxz / 0.35f + s1 * 17.0f);
@@ -1841,10 +1907,51 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             tc *= 0.72f;   // a stone's side
         tc *= 0.9f + 0.2f * r0;
         if (crack) tc = float3(0.022f, 0.02f, 0.018f) * (0.8f + 0.4f * r1);
-        if (lvl >= 2) tc = lerp(tc, float3(0.13f, 0.125f, 0.118f) * (0.8f + 0.4f * s0), 0.65f);
+        if (lvl >= 2) tc = lerp(tc, rockStoneMean() * (0.8f + 0.4f * s0), 0.65f);
         tc *= (0.88f + 0.24f * wNoise2(wxz / 23.0f)) * lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 41.0f + 5.3f));
         L.albedo = tc;
         L.roughness = 0.9f;
+    }
+    // THE HOT GROUND (tools/thermal_paint.py -- user 2026-11-17, Yellowstone: "will there be orange colors in the terrain?"
+    // -> "implement 1 and 2"): a geyser basin's bare ground inside the USGS / NPS thermal-area map, the sand family with its
+    // kind in bits 22..23 (ClipGround::texelAt, cover class 13). 1 SINTER: the white-grey crust, cream by ~1.7 m patches,
+    // grey where it is wet (~6 m), the odd speck of sulfur yellow. 2 ORANGE MATS round the hot pools and down their
+    // runoff: yellow-orange to orange in ~1.7 m streaks, rust where it thickens. 3 BROWN MATS further out: brown, the odd
+    // olive-green film. A little sheen on the wet mats. Per 10 cm voxel by an integer hash of its WORLD column
+    const uint hotK = (fam == kGroundSand && !gTexWet(hv0) && !canopyCol && !flowerHead && !gTexSnow(hv0) && !gTexDug(hv0))
+                          ? (hv0 >> 22) & 3u : 0u;
+    if (lite && hotK != 0u)
+        L.albedo = hotK == 1u ? float3(0.54f, 0.52f, 0.47f) : hotK == 2u ? float3(0.60f, 0.32f, 0.07f) : float3(0.33f, 0.19f, 0.07f);
+    if (!lite && hotK != 0u)
+    {
+        const float vs = gClipLevel[0].y;
+        const int2 wc = int2(floor((pv.xz + gClip10.xy) / vs));
+        const uint vh = cliffHash(wc.x, int(floor((pv.y - gClip0.x) / vs)), wc.y ^ 0x4073);
+        const float r0 = float(vh & 1023u) / 1023.0f, r1 = float((vh >> 10) & 1023u) / 1023.0f;
+        const float2 wxz = (float2(wc) + 0.5f) * vs;
+        const float m1 = wNoise2(wxz / 1.7f), m2 = wNoise2(wxz / 6.0f + 3.3f), m3 = wNoise2(wxz / 0.6f + 9.1f);
+        float3 hc;
+        if (hotK == 1u)
+        {
+            hc = lerp(float3(0.50f, 0.49f, 0.46f), float3(0.62f, 0.58f, 0.50f), m1);
+            if (m2 > 0.72f) hc = lerp(hc, float3(0.38f, 0.37f, 0.35f), 0.6f);              // wet crust, grey
+            if (m3 > 0.88f && r1 < 0.5f) hc = float3(0.60f, 0.52f, 0.16f);                 // sulfur
+            L.roughness = 0.85f;
+        }
+        else if (hotK == 2u)
+        {
+            hc = lerp(float3(0.66f, 0.42f, 0.08f), float3(0.58f, 0.22f, 0.05f), smoothstep(0.3f, 0.7f, m1));
+            hc = lerp(hc, float3(0.42f, 0.15f, 0.05f), 0.6f * saturate((m2 - 0.6f) * 3.0f));   // rust where it thickens
+            L.roughness = 0.45f;
+        }
+        else
+        {
+            hc = lerp(float3(0.30f, 0.15f, 0.06f), float3(0.40f, 0.24f, 0.09f), m1);
+            if (m2 > 0.7f) hc = lerp(hc, float3(0.20f, 0.22f, 0.08f), 0.6f);              // an olive-green film
+            L.roughness = 0.55f;
+        }
+        L.albedo = hc * (0.92f + 0.16f * r0);
+        L.translucency = 0.0f;
     }
     if (!lite)
     {
@@ -1900,9 +2007,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             bool seam;
             const uint blk = screeStone(wcol, seam, 6, 1.0f);
             const float b0 = float(blk >> 22) / 1023.0f, b1 = float((blk >> 12) & 1023u) / 1023.0f, b2 = float((blk >> 2) & 1023u) / 1023.0f;
-            float3 sc = lerp(float3(0.085f, 0.085f, 0.082f), float3(0.23f, 0.22f, 0.20f), b0) *
-                        lerp(float3(1.05f, 1.0f, 0.93f), float3(0.94f, 1.0f, 1.07f), b1);
-            if (b2 < 0.12f) sc = lerp(sc, float3(0.20f, 0.12f, 0.07f), 0.6f);   // rust
+            float3 sc = rockStone(b0, b1, b2);   // (the place's rock -- rockStone)
             if (abs(n.y) < 0.5f)
             {
                 const float bh = 0.4f + 0.5f * b1;
@@ -2155,8 +2260,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             bool crack;
             const uint st = screeStone(wc, crack);
             const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f;
-            float3 c = lerp(float3(0.12f, 0.12f, 0.12f), float3(0.32f, 0.30f, 0.27f), s0) *
-                       lerp(float3(1.04f, 1.0f, 0.94f), float3(0.95f, 1.0f, 1.06f), s1) * (0.9f + 0.2f * r0);
+            float3 c = rockStone(s0, s1, float((st >> 2) & 1023u) / 1023.0f) * 1.25f * (0.9f + 0.2f * r0);   // (the place's rock)
             if (crack) c = float3(0.025f, 0.022f, 0.02f) * (0.8f + 0.4f * r0);
             else if (n.y < 0.5f) c *= 0.8f;   // a stone's side
             L.albedo = c;
@@ -2202,7 +2306,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             const uint st = screeStone(wc, crack, 3, 0.7f);
             const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f;
             if (!crack && s1 < 0.75f * nearR)
-                L.albedo = lerp(float3(0.08f, 0.078f, 0.074f), float3(0.22f, 0.21f, 0.19f), s0);   // a fallen stone
+                L.albedo = rockStone(s0, s1, float((st >> 2) & 1023u) / 1023.0f);   // a fallen stone (the place's rock)
             else if (s1 < nearR)
                 L.albedo = lerp(L.albedo, float3(0.10f, 0.095f, 0.085f), 0.6f);                      // gravel and grit
         }

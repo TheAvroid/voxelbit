@@ -2405,7 +2405,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // (...NOR IN CINEMA -- user 2026-11-17: "when I go in cinema mode... hide the player": following a creature the
         //  rig's camera stood off the body and filmed it, and in F5 it stood in every shot; publish's `show` above is
         //  !cinema_ -- the whole body, its shadow too, back the frame cinema ends)
-        if (deckVr()) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
+        // (...BUT asseteditor.bat's animal room HAS HIM -- user 2026-11-18: "the asset editor doesnt have a player in 3rd
+        //  person. port in the jack player": F5 shows the body there, as on earth.bat -- vrOrbit is vr.bat and the trees only)
+        if (vrOrbit()) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
@@ -2457,7 +2459,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         publishDeckTree();
         // ...and the bare hand, whatever the kit holds (see deckHandWas_)
-        if (held_.ready() && held_.bareTool() >= 0) {
+        if (held_.ready() && held_.bareTool() >= 0 && !deckCow()) {   // (asseteditor.bat's animal room: your kit, as on earth.bat)
             if (deckHandWas_ < 0) deckHandWas_ = held_.selected();
             held_.select(held_.bareTool());
         }

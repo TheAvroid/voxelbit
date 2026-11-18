@@ -432,6 +432,20 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
     // distance terms: past the world, inside the far plane, and tolerant of a
     // linear tap that straddles a leaf and the sky.
     const float kFlareSkyDepth = 0.99999f;
+    // ── ...AND A FAR MOUNTAIN IS NOT SKY EITHER ─────────────────────────────
+    //
+    // (user 2026-11-18: "the sun is showing through the mountain".)
+    //
+    // "Past the world" stopped being true with the 50 km places: 0.99999 is in
+    // fact z > ~3.1 km, and ndcDepth SATURATES, so a ridge past the 8 km far
+    // plane writes exactly the miss value 1.0. Every mountain further than 3 km
+    // voted clear sky and the glare drew over it -- the same mistake as the
+    // 50 m one, three kilometres out. No depth threshold can fix it (at 8 km a
+    // hit and a miss are the same number), so the tap must ALSO have escaped:
+    // gStarVis is exactly 0 wherever the primary ray hit anything, and on a
+    // miss it is what the haze and the clouds leave clear. The depth test stays
+    // for what writes depth without being a hit (a near cloud).
+    const float kFlareSkyVis = 1e-4f;
     float sv = 0.0f;
     float wsum = 0.0f;
     {
@@ -455,7 +469,8 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
                 const float2 uv = (sunPix + o) / dim;
                 if (ring > 0 && (any(uv < 0.0f) || any(uv > 1.0f))) continue;
                 const float d = gFlareDepth.SampleLevel(gFlareSamp, renderUv(saturate(uv)), 0.0f);
-                sv += ringW[ring] * (d >= kFlareSkyDepth ? 1.0f : 0.0f);
+                const float seen = gStarVis.SampleLevel(gFlareSamp, renderUv(saturate(uv)), 0.0f);
+                sv += ringW[ring] * ((d >= kFlareSkyDepth && seen > kFlareSkyVis) ? 1.0f : 0.0f);
                 wsum += ringW[ring];
             }
         }

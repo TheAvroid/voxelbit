@@ -162,6 +162,11 @@ class Bullets {
         // muzzle because that is literally where it is.
         bool born = true;
         int from = 0;   // who fired it: 0 the player, 1 the bot (fps.bat's fight, 2026-11-09) -- see hitActor
+        // HIT-SCAN (user 2026-11-18: "make sure that guns are hit scans just like the zombies mode was"): the whole
+        // flight is marched the frame the round is fired (resolve) -- what it strikes is struck then, wherever it
+        // is. After that it is only the tracer, flying straight to `endDist` along its line with no more tests.
+        bool spent = false;
+        float endDist = 0.0f;
     };
 
     // WHERE ONE STOPPED AND WHICH WAY IT WAS GOING. The direction is what the
@@ -224,7 +229,7 @@ class Bullets {
     bool steer(int i, const Vec3 &to) {
         if (i < 0 || i >= kBulletRounds) return false;
         Round &b = r_[size_t(i)];
-        if (!b.live) return false;
+        if (!b.live || b.spent) return false;   // (a hit-scan round has already landed -- see Round::spent)
         const Vec3 d = to - b.pos;
         const float dl = sqrtf(maxf(1e-8f, lengthSq(d))), sp = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
         const float cosA = (d.x * b.vel.x + d.y * b.vel.y + d.z * b.vel.z) / (dl * sp);
@@ -276,48 +281,81 @@ class Bullets {
                 b.live = false;
                 continue;
             }
-            const float dist = sqrtf(maxf(1e-8f, lengthSq(b.vel))) * dt;
-            const int steps = maxi(1, int(dist / kBulletStepM + 0.5f));
-            const float h = dt / float(steps);
-            const Vec3 dir = b.vel * (1.0f / sqrtf(maxf(1e-8f, lengthSq(b.vel))));
-            for (int s = 0; s < steps && b.live; ++s) {
-                b.vel.y -= kBulletDrop * h;
-                const Vec3 next = b.pos + b.vel * h;
-                b.dist += sqrtf(lengthSq(next - b.pos));
-                const float travelled = b.dist;
-                if (travelled > kBulletArmM) {
-                    if (hitActor && hitActor(b.from, b.pos, next)) {
-                        b.live = false;
-                        break;
-                    }
-                    if (hitLife && hitLife(b.pos, next)) {
-                        b.live = false;   // a kill digs nothing -- see update's note
-                        break;
-                    }
-                    if (hitBody && hitBody(b.pos, next)) {
-                        b.live = false;
-                        impacts_.push_back({next, dir, b.chip, b.from});
-                        break;
-                    }
-                    // insideWorld is the SAME test the arrow and the walk
-                    // ask -- see player.h. And the impact is recorded at
-                    // `next`, the first point INSIDE the material, not at the
-                    // last one outside it: a carve wants the voxel actually
-                    // struck, which is Arrows' own note on the line this comes
-                    // from.
-                    if (insideWorld(w, next)) {
-                        b.live = false;
-                        impacts_.push_back({next, dir, b.chip, b.from});
-                        static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // where a miss went
-                        if (kSay)
-                            std::printf("v2: round %d stopped in the world after %.1f m at (%.1f %.1f %.1f)\n", i,
-                                        double(b.dist), double(next.x), double(next.y), double(next.z));
-                        break;
-                    }
-                }
-                b.pos = next;
+            if (!b.spent) resolve(i, b, w, hitLife, hitBody, hitActor);
+            // ...THE TRACER: straight down its line from the muzzle to where it landed, at the gun's speed
+            const float sp = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
+            b.dist += sp * dt;
+            if (b.dist >= b.endDist) {
+                b.live = false;
+                continue;
             }
+            b.pos = b.pos + b.vel * dt;
         }
+    }
+
+    // THE WHOLE FLIGHT, AT ONCE (see Round::spent): marched as before -- voxel steps, the same drop, the same tests in
+    // the same order -- to the first thing it meets or kBulletRangeM. The fine step asks only the cheap point tests
+    // (the fighters, the world); the life and the loose bodies are asked once per kResolveBlock steps over the segment
+    // walked, because LifeHits::along walks every flyer slot and 1,500 of those in one frame was a hitch. A body met
+    // in a block is found again step by step there, so its crater lands on it.
+    static constexpr int kResolveBlock = 20;   // 2 m at kBulletStepM
+    void resolve(int i, Round &b, const WalkWorld &w, const LifeF &hitLife, const LifeF &hitBody, const ActorF &hitActor) {
+        const Vec3 start = b.pos;
+        const float speed = sqrtf(maxf(1e-8f, lengthSq(b.vel)));
+        const float h = kBulletStepM / speed;
+        Vec3 path[kResolveBlock + 1];
+        int n = 0;   // the armed positions walked this block (path[0] is where it began)
+        Vec3 end = b.pos;
+        bool impact = false;
+        Vec3 impactDir = b.vel * (1.0f / speed);
+        int stop = 0;   // 0 flying, 1 a fighter, 2 the world, 3 out of range
+        while (stop == 0) {
+            b.vel.y -= kBulletDrop * h;
+            const Vec3 next = b.pos + b.vel * h;
+            b.dist += sqrtf(lengthSq(next - b.pos));
+            const Vec3 dir = b.vel * (1.0f / sqrtf(maxf(1e-8f, lengthSq(b.vel))));
+            if (b.dist > kBulletArmM) {
+                if (n == 0) path[0] = b.pos;
+                path[++n] = next;
+                if (hitActor && hitActor(b.from, b.pos, next)) stop = 1;
+                else if (insideWorld(w, next)) stop = 2;
+            }
+            if (stop == 0 && b.dist >= kBulletRangeM) stop = 3;
+            if (n > 0 && (stop != 0 || n >= kResolveBlock)) {
+                // the life on this block's segment, nearer than whatever stopped it (a kill digs nothing)
+                if (hitLife && hitLife(path[0], path[n])) {
+                    end = path[n];
+                    stop = 4;
+                    break;
+                }
+                if (hitBody && hitBody(path[0], path[n])) {
+                    int k = 1;
+                    while (k < n && !hitBody(path[k - 1], path[k])) ++k;
+                    end = path[k];
+                    impact = true, impactDir = dir;
+                    stop = 5;
+                    break;
+                }
+                path[0] = path[n];
+                n = 0;
+            }
+            b.pos = next;
+            end = next;
+            if (stop == 2) impact = true, impactDir = dir;
+        }
+        if (impact) impacts_.push_back({end, impactDir, b.chip, b.from});
+        static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // where a miss went
+        if (kSay && stop == 2)
+            std::printf("v2: round %d stopped in the world after %.1f m at (%.1f %.1f %.1f)\n", i, double(b.dist),
+                        double(end.x), double(end.y), double(end.z));
+        // ...and from here the round is its tracer: back at the muzzle, aimed straight at where it landed
+        const Vec3 line = end - start;
+        const float len = sqrtf(maxf(1e-8f, lengthSq(line)));
+        b.spent = true;
+        b.pos = start;
+        b.dist = 0.0f;
+        b.endDist = len;
+        b.vel = line * (speed / len);
     }
 
     // One flyer slot per round, exactly as the sparks are drawn -- see

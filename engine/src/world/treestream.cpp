@@ -3124,7 +3124,26 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         //    end first by the hash; its ground line on the LOWEST ground under the footprint, so it
         //    never stands on air (the buried part tapers into the slope)
         if (layer == kRockL) {
-            const float len = std::max(0.3f, 2.0f * r.r), wid = std::max(0.2f, len * float(r.aux) / 255.0f), high = std::max(0.1f, r.h);
+            const float len = std::max(0.3f, 2.0f * r.r), wid = std::max(0.2f, len * float(r.aux) / 255.0f);
+            float high = std::max(0.1f, r.h);
+            // NONE BESIDE A ROAD (user 2026-11-18, pale stone spikes standing at a cliff's top by the highway: "keep blending
+            // in the cliff side with the terrain"): the lidar's "boulders" along a road are its guard rails, barriers, signs and
+            // the blasted faces of its cuts -- the ground's own rock and relief were cleared there (roadRockKeep), the stones
+            // were not. None within the road's half width + kRoadRockClearM + 2 m
+            if (ground.onRoad(r.x, r.z, double(ClipGround::kRoadRockClearM) + 2.0)) {
+                slots_[size_t(a.start + j)] = World::TreeSlot{};
+                continue;
+            }
+            // ...AND NO NEEDLES (same day; tools/boulder_spikes.py did this to one Tahoe map's file only, 10-31): a "boulder"
+            // much taller than it is wide is a dead snag or a trunk the rock finder read as stone, and grown to that it is a
+            // spike. Under 1 m2 of footprint and over a metre tall: none; otherwise no taller than 1.2 x its width
+            if (high > 1.0f && high > 1.5f * wid) {
+                if (len * wid < 1.0f) {
+                    slots_[size_t(a.start + j)] = World::TreeSlot{};
+                    continue;
+                }
+                high = 1.2f * wid;
+            }
             // ON BUILT LAND (user 2026-10-12: "remove [the housing neighborhoods] and make it look natural"): the lidar's
             // "boulders" there are roofs, walls and cars -- none
             if (!evt_.empty()) {

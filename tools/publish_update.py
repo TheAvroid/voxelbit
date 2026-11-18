@@ -55,10 +55,13 @@ LAUNCHER_EXE = os.path.join(ROOT, 'updater', 'voxelbit.exe')
 DOWNLOAD = os.path.join(OUT, 'download', 'voxelbit.exe')
 # what the installed game is started with -- the installer's shortcut line ({app} is the install folder)
 RUN_EXE = 'voxelbit.exe'
-# (the map is package.py's MAP -- the one it ships -- since 2026-11-01's island, tahoe80OA; was tahoe40 written out)
-RUN_MAP = re.search(r"^MAP = '([^']+)'", open(os.path.join(ROOT, 'tools', 'package.py'), encoding='utf-8').read(), re.M).group(1)
-RUN_ARGS = ('--player --loading-window --clip-dem "{app}\\data\\engine\\assets\\dem\\%s.vbdem" --no-dome '
-            '--granite --forest-spawn' % RUN_MAP)
+# THE FOUR PLACES (2026-11-17, package.PLACES): booted on package.MAP (North Cascades), the rest in the Esc compass's list
+# (--places), WaveWorks on the water as earth.bat. No --spawn-plane / --start-kit / --build-mode: earth.bat's developer
+# extras -- a player spawns with nothing and types /plane or /car (the T box, ui/app_gui.cpp). Was the island, tahoe80OA.
+_DEMDIR = '{app}\\data\\engine\\assets\\dem\\'
+RUN_ARGS = ('--player --loading-window --water waveworks --places "%s" --clip-dem "%s%s.vbdem" --no-dome --granite '
+            '--forest-spawn' % (';'.join('%s=%s%s.vbdem' % (n, _DEMDIR, stem) for n, stem, _ in package.PLACES),
+                                _DEMDIR, package.MAP))
 
 
 def keygen():

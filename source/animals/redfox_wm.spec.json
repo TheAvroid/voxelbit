@@ -6,7 +6,32 @@
  "legCoverage": 0.04,
  "marks": {
   "eyeL": "RigLEyelid",
-  "eyeR": "RigREyelid"
+  "eyeR": "RigREyelid",
+  "stockings": [
+   "RigRFLeg2",
+   "RigRFLegAnkle",
+   "RigRFLegDigit11",
+   "RigLFLeg2",
+   "RigLFLegAnkle",
+   "RigLFLegDigit11",
+   "RigRBLegAnkle",
+   "RigRBLegDigit11",
+   "RigLBLegAnkle",
+   "RigLBLegDigit11"
+  ],
+  "ears": [
+   "RigLEar1",
+   "RigREar1"
+  ],
+  "tailtip": [
+   "RigTail5"
+  ],
+  "tail": [
+   "RigTail1",
+   "RigTail2",
+   "RigTail3",
+   "RigTail4"
+  ]
  },
  "clips": {
   "walk": {
@@ -33,5 +58,39 @@
    "action": "SK-Fox|SK-Fox|Idle_2",
    "frames": 24
   }
- }
+ },
+ "paintMarks": {
+  "stockings": [
+   30,
+   22,
+   18
+  ],
+  "ears": [
+   34,
+   24,
+   20
+  ],
+  "tail": [
+   178,
+   80,
+   34
+  ],
+  "tailtip": [
+   240,
+   234,
+   222
+  ]
+ },
+ "bone_scale": {
+  "RigTail1": [
+   1.0,
+   1.8,
+   1.8
+  ],
+  "RigHead": 1.12,
+  "RigLEar1": 1.5,
+  "RigREar1": 1.5
+ },
+ "dropSpecks": 4,
+ "_refined": "2026-11-18: bushy tail (thicker, not longer), black stockings + ear backs, white tail tip, bigger ears"
 }

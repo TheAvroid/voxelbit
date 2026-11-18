@@ -17,6 +17,8 @@
 #include <filesystem>         // reloadStoneTools: the .vox files' times
 #include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
 #include <sstream>
+#include <random>
+#include <thread>          // (the editor's read-ahead of the life folder)          // the asset editor's roaming (publishDeckCow)
 
 namespace v2 {
 
@@ -1236,6 +1238,14 @@ void ForestApp::stageSubject() {
     // THE TREES, NOT THE TOUCAN (user 2026-10-23): the editor is not entered, so its toucan, its handles and its keys
     // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
     // (a deck-grown tree let go first: the list is made again -- see publishDeckTree)
+    // THE COW AND NOTHING ELSE (--deck-cow, asseteditor.bat): no tree list -- publishDeckTree hands over to publishDeckCow
+    if (deckCow()) {
+        releaseDeckGrown();
+        deckTrees_.clear();
+        edit_.publish(world_, kBunnySlot0);
+        publishDeckTree();
+        return;
+    }
     releaseDeckGrown();
     deckTrees_ = trees_.modelsLoading() || deck1cm() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();   // (the deck's own list instead: building.bat)
     if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
@@ -1289,6 +1299,10 @@ void ForestApp::publishDeckTree() {
     if (deckVr()) {    // (vr.bat: the headset, not the trees -- see publishDeckVr)
         publishDeckVr();
         if (!vrTrees()) return;   // (asseteditor.bat: the room drawn, then the tree in it, below)
+        if (deckCow()) {          // (--deck-cow: the cow in it instead -- see publishDeckCow)
+            publishDeckCow();
+            return;
+        }
     }
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     // (the deck can open before the boot's tree models are in -- --stage, or [I] in the first seconds: take them then)
@@ -1541,6 +1555,12 @@ bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
 // is every tree model the world has (TreeStream::deckTrees: the conifers, the aspens, the Sierra's and the Great
 // Basin's species, the desert's cacti and palo verdes)
 void ForestApp::stepDeckTree(int d) {
+    if (deckCow()) {   // (asseteditor.bat: the animals -- see publishDeckCow)
+        if (d == 0 || deckAnimals_.empty()) return;
+        deckAnimal_ += d;
+        publishDeckTree();
+        return;
+    }
     if (deck1cm()) {
         loadDeck1cmList();
         const int n = int(deck1cm_.size());
@@ -2512,7 +2532,11 @@ void ForestApp::publishDeckVr() {
     vrCamAnchor_ = Vec3(c.x, c.y + kVrHeadUp, c.z);                    // (the camera's: the headset at rest -- app_cinema)
     // ASSETEDITOR.BAT'S CAMERA ON THE TREE: aimed at 45% of its height, stood off by it (0.65 h + 2 m, the zoom on that),
     // so a 7 m pine and a 58 m fir both fill the frame
-    if (vrTrees() && !deckTrees_.empty()) {
+    if (deckCow() && deckCowH_ > 0.0f) {   // (--deck-cow: framed on the cow -- its length counts, it stands side-on)
+        const float h = std::max(2.0f, std::max(deckCowH_, 0.75f * deckCowL_));
+        vrCamAnchor_ = Vec3(c.x, c.y + 0.45f * deckCowH_, c.z);
+        if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;
+    } else if (vrTrees() && !deckTrees_.empty()) {
         const float h = std::max(2.0f, deckTrees_[size_t(deckTree_)].hM);
         vrCamAnchor_ = Vec3(c.x, c.y + 0.48f * h, c.z);
         if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;   // (the whole tree in the frame at the zoom it opens on, a 62 m redwood too)
@@ -2651,8 +2675,18 @@ void ForestApp::publishDeckVr() {
         // THE LIGHT HOLDS STILL (user 2026-11-06: "keep the lighting still on vr.bat"): the day clock stopped at its
         // --time -- the sun and every shadow where they are; X + the wheel steps it by hand (app_input.cpp)
         clock_.paused = true;
-        if (!cinema_) toggleCinema();
-        if (cinemaFollow(kBunnySlot0)) {
+        // THE COW'S ROOM IS WALKED, NOT FILMED (vrOrbit): stood on the floor 5 m off her side, facing her -- no cinema
+        if (deckCow()) {
+            const Vec3 sc = World::stageCentre();
+            const Vec3 camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+            if (cinema_) toggleCinema();
+            player_.fly = false;
+            player_.pos = Vec3(sc.x + camToward.x * 5.0f, World::stageFloorY(), sc.z + camToward.z * 5.0f);
+            player_.vy = 0.0f;
+            pos_ = player_.eyePosition();
+            lookAt(Vec3(sc.x, sc.y + 0.5f * std::max(1.0f, deckCowH_), sc.z));
+        } else if (!cinema_) toggleCinema();
+        if (!deckCow() && cinemaFollow(kBunnySlot0)) {
             cineBaseDist_ = kVrCamDist;
             cineLookUp_ = kVrLookUp;
             cineElevGoal_ = cineElev_ = kVrCamPitch;
@@ -2673,7 +2707,7 @@ void ForestApp::publishDeckVr() {
         }
     }
     // ...AND IT CIRCLES (kVrOrbitW), but not under a drag
-    if (vrCineDone_ && !vrDrag_) cineAzUser_ += kVrOrbitW * dt;
+    if (vrCineDone_ && !vrDrag_ && vrOrbit()) cineAzUser_ += kVrOrbitW * dt;
     // ...THE LOOP TAKE'S ONE TURN A LOOP (vrLoopSec, V2_VR_LOOP_ORBIT): set, not added -- the angle IS the loop's clock (app_cinema takes it
     // undamped while a loop runs, so the wrap's whole turn is no swing)
     // (ONLY WITH V2_VR_LOOP_ORBIT=1 since 2026-11-07 -- user: "dont spin the environment": the camera holds and the headset's
@@ -3269,7 +3303,8 @@ void ForestApp::publishPanel(bool show) {
     // ...AND EVERY ICON TURNING SLOWLY (user 2026-11-01: "make the globe spin slowly like the inventory items" / "have
     // all the icons on the middle esc menu, turns slowly") -- kCraftSpinRad's 0.45 rad/s on the buttons' own clock;
     // the words stay square to you
-    world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_, 0.45f * btnClock_);
+    // (held still since 2026-11-18: "stop rotating objects in the ui")
+    world_.publishButtons(show, at, panelRight_, panelUp_, panelInto_, 0.0f);
 }
 
 void ForestApp::setCraftOpen(bool on) {
@@ -6728,7 +6763,8 @@ static void craftBowBaseLive(World &world, HeldItem &held, std::vector<Show> &sh
 // HOW FAST THE SHOWCASE TURNS, radians a second -- the item and the cost voxels under it alike. 0.45, down from 0.7:
 // less turn a frame is less for Ray Reconstruction to blend across (user 2026-10-12: "better motion vectors on the
 // rotating items ... better then it was before but could use improvements")
-static constexpr float kCraftSpinRad = 0.45f;
+// 0 since 2026-11-18 (user: "stop rotating objects in the ui"): the items, cost voxels and empty squares hold still
+static constexpr float kCraftSpinRad = 0.0f;
 
 // THE SHOWCASE'S NUMBERS, WHOLE (user 2026-10-12: "remove the decimal in the crafting menu"): rounded DOWN, so it never
 // shows more than you have -- 96 760 bits is "96 kb"
@@ -8044,6 +8080,733 @@ void ForestApp::tickTravel() {
     } else if (simMs_ - travelDoneMs_ >= kTravelFadeMs) {
         travelT0_ = travelDoneMs_ = -1.0;   // the curtain is up again
     }
+}
+
+// THE FAMILIES ON ONE ENTRY (user 2026-11-18: "put the adult bear with the cubs on one thing... put the chicken family on
+// one thing"): the wood's rows by name -- the first in the middle, the rest at (right, toward the camera) metres
+struct DeckFamilyMember { const char *name; float right, toward, up; };   // (up: metres over the first -- a school's depths)
+struct DeckFamily { const char *label; DeckFamilyMember members[12]; };
+// A MEMBER IS: a wood row by its name ("bear"), or by its dir ("dir:gen_greengecko" -- two rows called "gecko"), a field
+// Birds species ("bird:3"), or a life folder ("file:blue_bird" -- the user's own .vox strips)
+static const DeckFamily kDeckFamilies[] = {
+    {"bear family", {{"bear", 0.0f, 0.0f}, {"cub", -1.6f, 2.6f}, {"cub", 1.4f, 2.9f}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (two BABY CHICKS -- the row named "chick" is the arctic's penguin chick, penguin_gen/chick: user 2026-11-18, "theres a
+    //  baby penguin with the chicken family, remove it")
+    {"chicken family", {{"chicken", 0.0f, 0.0f}, {"rooster", 1.3f, -1.2f}, {"baby chick", -0.6f, 1.0f}, {"baby chick", 0.5f, 1.2f},
+                        {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put the grass snake on the same slot as the cobra") -- the row named "snake" is the grass snake
+    {"cobra and grass snake", {{"cobra", 0.0f, 0.0f}, {"snake", 0.0f, 1.6f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put the desert and green lizard on one slot") -- both rows are named "gecko"
+    {"lizards", {{"dir:gen_gecko", 0.0f, 0.0f}, {"dir:gen_greengecko", 0.0f, 1.4f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put the gorilla family on one slot")
+    {"gorilla family", {{"silverback", 0.0f, 0.0f}, {"gorilla", -1.8f, 1.6f}, {"baby gorilla", 1.2f, 2.2f}, {nullptr, 0, 0},
+                        {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put the baby penguin with the penguin") -- the row named "chick" is the penguin's (penguin_gen/chick)
+    {"penguins", {{"penguin", 0.0f, 0.0f}, {"chick", -0.9f, 1.0f}, {"chick", 0.8f, 1.2f}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put all the song birds in one slot" / "pull my .vox song birds. the pink one is good"): the user's
+    //  own hand-made blue bird, robin, cardinal and pink bird (life/<name>: rotate + flight) -- the field's pink bird (bird:3)
+    //  stood still: its perched cycle is ONE model turned at draw time ("the pink bird isnt moving like the other song birds")
+    {"songbirds", {{"file:blue_bird", 0.0f, 0.0f}, {"file:robin", 0.9f, 0.6f}, {"file:cardinal", -0.9f, 0.6f}, {"file:pink_bird", 0.0f, 1.2f},
+                   {nullptr, 0, 0}}},
+    // (user 2026-11-18: "put the wolf and wolf pup on one")
+    {"wolves", {{"wolf", 0.0f, 0.0f}, {"wolf pup", -1.3f, 1.8f}, {"wolf pup", 1.2f, 2.1f}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-11-18: "generate a calf next to the cow. high quality based off the mother") -- life/cow (the WildMesh cow,
+    //  out of the wood since 10-04) and life/calf, the same model baked at a calf's size (bake_animals.py 'calf')
+    {"cow and calf", {{"file:cow", 0.0f, 0.0f}, {"file:calf", 0.6f, 2.6f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-11-18: "find me a high quality salmon and cod and voxelize it ... replace our current cod and salmon ... put
+    //  the salmon and cod on one slot") -- life/cod_hq and life/salmon_hq (Sketchfab CC-BY scans, tools/fish_swim.py's swim)
+    // (...apart: two 2 m fish side on, 1.8 m toward the camera, read as one through the other -- "the cod and salmon dont look
+    //  right"; now 3 m apart and the salmon a metre higher)
+    // (...the THIRD cod and salmon, 2026-11-18 "find me new cod and salmon models. these look terrible": the WildMesh trout in
+    //  each one's coat -- bake_animals cod_wm / salmon_wm, paint_fish)
+    {"cod and salmon", {{"file:cod_wm", 0.0f, 0.0f}, {"file:salmon_wm", 0.0f, 1.2f, 0.4f}}},   // (real size, 0.8 m: closer)
+    // (user 2026-11-18: "put all the small tropical fish on one slot") -- the reef's six (swim) and the tropics' six (dory
+    //  among them), a school of twelve in a 4 x 3 block, floating with the first
+    // (...one of each, spread out at different depths -- user 2026-11-18: "spread out the tropical fish much more.... different
+    //  heights... I also see duplicates. clean it up": the tropics' set repeated the reef's five; its dory stays)
+    {"tropical fish", {{"file:reef/clownfish", 0.0f, 0.0f, 0.0f}, {"file:reef/blue_tang", -2.0f, 0.6f, 0.9f},
+                       {"file:reef/butterflyfish", 2.0f, 0.4f, -0.4f}, {"file:reef/moorish_idol", -1.2f, 2.6f, 0.3f},
+                       {"file:reef/royal_gramma", 1.3f, 2.4f, 1.3f}, {"file:reef/red_snapper", 0.2f, 4.2f, 0.6f}}},   // (no dory: Dory IS a blue tang -- the reef's is here -- user 2026-11-18: "you still have duplicates")
+    // (user 2026-11-18: "put the ant, spider, and worm on one slot") -- their life folders' strips
+    // (...and "put the fly and bee and dragon fly with the other insects")
+    // (...spread out -- user 2026-11-18, "spread out the insects slot more": 1.8 m apart, the fliers in the air)
+    // (spread AWAY from the camera, not toward it -- user 2026-11-18: "zoom me out more on the insects panel... its sits too
+    //  close to face": the back rows stood 4.6 m toward a player stood 5 m off, in his face)
+    {"insects", {{"file:spider", 0.0f, 0.0f}, {"file:ant", -1.8f, -1.2f}, {"file:worm", 1.8f, -1.2f}, {"file:fly", -1.8f, -3.0f, 1.2f},
+                 {"file:bee", 0.0f, -3.0f, 1.0f}, {"file:dragonfly", 1.8f, -3.0f, 1.4f},
+                 {"file:firefly", 0.0f, -4.6f, 1.6f}, {"file:butterfly", -1.8f, -4.6f, 1.3f}}},   // (+ the butterfly, 2026-11-18)   // (+ the firefly -- user 2026-11-18, "put the firefly with the other insects")
+    // (user 2026-11-18: "put the fox and arctic fox in one slot")
+    // (the "foxes" slot is THE REFINED RED FOX alone now -- user 2026-11-18: "instead of the foxes on 25.... replace it with the
+    //  45 redfox.... no arctic fox yet": life/redfox, its own entry taken off by this one; both rows hidden, kDeckHiddenRows)
+    {"red fox", {{"file:redfox", 0.0f, 0.0f}}},
+    // (user 2026-11-18: "put the buck and doe in one slot") -- the couple of the wood's rows (deer_buck + deer_doe; the
+    //  whitetail buck keeps its own slot)
+    {"buck and doe", {{"dir:deer_buck", 0.0f, 0.0f}, {"dir:deer_doe", 0.0f, 2.2f}}},
+    // (user 2026-11-18: "create jaguar cubs and black panther cubs" / "create a baby camel") -- the wood's adults and the
+    //  parents' models baked small (life/jaguar_cub, panther_cub, camel_calf)
+    {"polar bears", {{"polar bear", 0.0f, 0.0f}, {"file:polarbear_cub", -1.6f, 2.6f}, {"file:polarbear_cub", 1.4f, 2.9f}}},
+    {"jaguar and cubs", {{"jaguar", 0.0f, 0.0f}, {"file:jaguar_cub", -1.4f, 2.4f}, {"file:jaguar_cub", 1.3f, 2.7f}}},
+    {"black panther and cubs", {{"panther", 0.0f, 0.0f}, {"file:panther_cub", -1.4f, 2.4f}, {"file:panther_cub", 1.3f, 2.7f}}},
+    {"camel and calf", {{"camel", 0.0f, 0.0f}, {"file:camel_calf", 0.8f, 3.0f}}},
+    // (user 2026-11-18: "put the parrots on one slot") -- the field's macaws and cockatoo
+    {"parrots", {{"bird:5", 0.0f, 0.0f}, {"bird:6", 1.1f, 0.7f}, {"bird:7", -1.1f, 0.7f}, {"bird:8", 0.0f, 1.4f}, {nullptr, 0, 0}}},
+    // THE THREE HORSES (user 2026-11-18: "put the black horse and the white horse on the same level as the horse. put the
+    // other 2 on either side of the brown one and slightly behind"): the bay in the middle, the game's own white and black
+    // coats of it (Bunnies::addCoats -- "coat:<row>:<0 white | 1 black>") a horse's width and more to each side, a little back
+    // (IN A LINE, nose to tail as they stand side-on, a metre and more between -- user 2026-11-18: "put the 3 horses in a
+    //  line next to each other. make sure theres enough space")
+    {"horses", {{"horse", 0.0f, 0.0f}, {"coat:horse:0", 6.5f, 0.0f}, {"coat:horse:1", -6.5f, 0.0f}}},   // (a horse is 4.1-5.4 m nose to tail at its run)
+};
+// the wood row a member names (-1: none, or not a row)
+static int deckMemberKind(const Bunnies &b, const char *nm) {
+    if (!nm || std::strncmp(nm, "bird:", 5) == 0 || std::strncmp(nm, "file:", 5) == 0) return -1;
+    std::string coatRow;   // ("coat:horse:1" -> the row "horse")
+    if (std::strncmp(nm, "coat:", 5) == 0) {
+        coatRow = nm + 5;
+        coatRow = coatRow.substr(0, coatRow.find(':'));
+        nm = coatRow.c_str();
+    }
+    const bool byDir = std::strncmp(nm, "dir:", 4) == 0;
+    for (int k = 0; k < kMarchKinds; ++k) {
+        if (!b.deckHasClips(k)) continue;
+        if (byDir) {
+            const std::string d = kMarchSpec[k].dir;
+            if (d.substr(0, d.find('/')) == nm + 4) return k;
+        } else if (std::strcmp(kMarchSpec[k].name, nm) == 0) {
+            return k;
+        }
+    }
+    return -1;
+}
+static constexpr int kDeckFamilyN = int(sizeof kDeckFamilies / sizeof kDeckFamilies[0]);
+static constexpr int kDeckFrogKind = -900000;   // (the woods frog's entry -- publishDeckCow; checked before the birds' <= -1000)
+
+// THE ANIMAL ON THE COVE'S FLOOR (--deck-cow, asseteditor.bat -- user 2026-11-18: "import the cow into the asset editor.
+// nothing else in the asset editor ... the cow we imported before", then "put the bear on the asseteditor.bat too. let me
+// cycle through different animals with the keys , and .", then "let the life go through all of their animations.... but
+// let them do it stationary. when it comes to fish... make them float and go through their animations"): ALL of the
+// game's baked life under game/assets/life -- a folder is an animal when it, or a folder in it, holds a 00.vox strip
+// (the WildMesh cow first, the black bear next, the rest by path: the marchers' clip folders, the critters' and fish's
+// loose strips, the birds' flight/rotate, the reef's and the tropics' own folders). Its clips play one after another IN
+// PLACE -- idle, walk, run, graze, drink, alert, swim, then any others -- each for at least kDeckClipSec in whole loops,
+// at its clips.json rate (10 a second without one). A swimmer (a swim clip, a fish's folder, the reef, the tropical fish)
+// floats kDeckFloatM over the floor. Loaded as it comes up, the one before let go.
+void ForestApp::publishDeckCow() {
+    namespace fs = std::filesystem;
+    static constexpr double kDeckClipSec = 3.0;
+    static constexpr float kDeckFloatM = 1.0f;
+    const fs::path root = fs::path(asset("game/assets/life"));
+    const auto hasStrip = [](const fs::path &d) { std::error_code e; return fs::exists(d / "00.vox", e); };
+    const auto subdirs = [](const fs::path &d) {
+        std::vector<fs::path> v;
+        std::error_code e;
+        for (const auto &s : fs::directory_iterator(d, e)) {
+            std::error_code e2;
+            if (s.is_directory(e2)) v.push_back(s.path());
+        }
+        std::sort(v.begin(), v.end());
+        return v;
+    };
+    if (!deckCowTried_) {
+        deckCowTried_ = true;
+        // EVERY STRIP READ ONCE, OFF THE FRAME (user 2026-11-18: "game freezing when switching life"): a switch reads its
+        // animal's .vox files on the frame, and the FIRST read of a folder waits on the disk -- the beaver's 132 small
+        // files (557 KB) took 21.6 s while a map bake was reading lidar off the same drive, and 66 ms the second time. A
+        // thread reads the whole life folder (~60 MB, ~7000 files) once as the editor opens, so the switch finds them in
+        // the system's cache; nothing is kept here
+        std::thread([root]() {
+            const auto t0 = std::chrono::steady_clock::now();
+            std::error_code e;
+            size_t files = 0, bytes = 0;
+            std::vector<char> buf(1 << 16);
+            for (fs::recursive_directory_iterator it(root, e), end; it != end; it.increment(e)) {
+                if (e) break;
+                std::error_code e2;
+                if (!it->is_regular_file(e2)) continue;
+                if (FILE *f = std::fopen(it->path().string().c_str(), "rb")) {
+                    for (size_t r; (r = std::fread(buf.data(), 1, buf.size(), f)) > 0;) bytes += r;
+                    std::fclose(f);
+                    ++files;
+                }
+            }
+            std::printf("v2: asset editor -- %zu life files (%.0f MB) read ahead in %.1f s\n", files, double(bytes) / 1048576.0,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+            std::fflush(stdout);
+        }).detach();
+        std::function<void(const fs::path &, int)> scan = [&](const fs::path &d, int depth) {
+            const std::vector<fs::path> subs = subdirs(d);
+            // A COLLECTION, NOT AN ANIMAL: each folder in it is one (tropical_life's coconut, crab, flamingo and starfish
+            // were played as one animal's clips -- user 2026-11-18, "remove the coconut")
+            static const char *kCollections[] = {"tropical_life", "reef"};
+            for (const char *col : kCollections)
+                if (d.filename().string() == col) {
+                    for (const fs::path &s2 : subs) scan(s2, depth + 1);
+                    return;
+                }
+            bool clips = hasStrip(d);
+            for (const fs::path &s : subs) clips = clips || hasStrip(s);
+            std::error_code e;
+            if (clips) {
+                deckAnimals_.push_back(fs::relative(d, root, e).generic_string());
+                return;
+            }
+            if (depth < 3)
+                for (const fs::path &s : subs) scan(s, depth + 1);
+        };
+        for (const fs::path &d : subdirs(root)) scan(d, 1);
+        // THE WOOD'S OWN SPECIES ARE SHOWN AS THE WOOD DRAWS THEM (user 2026-11-18: "the rooster doesnt match the rooster in
+        // the earth.bat" -- its row is rooster_gen, GENERATED at load, and life/rooster a bake no row reads; the turtle the
+        // same, gen_turtle): every marcher kind with clips loaded is an entry of its own, its frames the wood's (Bunnies::
+        // deckClip). A life folder that is a row's own (its dir) or carries a row's name is dropped -- the row stands for it
+        std::vector<std::pair<std::string, int>> all;
+        std::vector<std::string> taken;
+        std::vector<int> seenModels;
+        std::vector<std::string> seenDirs;
+        for (int k = 0; k < kMarchKinds; ++k) {
+            if (!bunnies_.deckHasClips(k)) continue;
+            const std::string dir = kMarchSpec[k].dir;
+            // ...BUT A ROW THE WOOD NEVER LOADED ITS BAKE FOR (count 0 -- the cow, out of the game since 10-04 -- keeps only
+            // the generator's stand-in, a caribou: user 2026-11-18 "the cow in game is showing a deer like animal"): its
+            // folder stands for it, as baked
+            if (!bunnies_.deckBaked(k) && hasStrip(root / fs::path(dir))) continue;
+            // ...AND ONE ENTRY A MODEL (user 2026-11-18: "32 and 33 are the same animal" -- two rows, "deer", wear the doe's
+            // one strip): a row whose first idle frame is a model already listed is the same animal
+            {
+                const int m0 = bunnies_.deckFirstModel(k);
+                if (std::find(seenModels.begin(), seenModels.end(), m0) != seenModels.end()) continue;
+                if (std::find(seenDirs.begin(), seenDirs.end(), dir) != seenDirs.end()) continue;
+                seenModels.push_back(m0);
+                seenDirs.push_back(dir);
+            }
+            taken.push_back(dir.substr(0, dir.find('/')));
+            taken.push_back(kMarchSpec[k].name);
+            bool dup = false;
+            for (const auto &a : all) dup = dup || a.first == kMarchSpec[k].name;
+            // (the row named "chick" is the penguin's -- penguin_gen/chick -- said so on the list)
+            const std::string nm = std::strcmp(kMarchSpec[k].name, "chick") == 0 && dir.rfind("penguin", 0) == 0 ? std::string("penguin chick")
+                                                                                                                  : std::string(kMarchSpec[k].name);
+            all.push_back({dup ? nm + " (" + dir.substr(0, dir.find('/')) + ")" : nm, k});
+        }
+        // THE FIELD'S BIRDS AS THE FIELD WEARS THEM (Birds::deckPerched): the songbirds (0-3) on one entry (kDeckFamilies),
+        // the rest each on their own; their life folders off the list
+        for (int s = 0; s < kBirdSpecies; ++s) {
+            if (birds_.deckPerched(s) <= 0) continue;
+            if (s >= 4) all.push_back({Birds::deckName(s), -1000 - s});   // (the owl too: user 2026-11-18, "bring me back the original owl" -- owl_hq hidden)
+        }
+        // THE WOODS FROG (user 2026-11-18: "add the frog to the asset editor"): the game's own -- Critters' hop, ribbet and
+        // tongue out of life/frog.vox (one file of shapes, so no folder of strips for the scan above to find)
+        {
+            if (!critters_.deckFrogStrip(0).empty()) all.push_back({"frog", kDeckFrogKind});
+        }
+        static const char *kBirdDirs[] = {"blue_bird", "robin", "cardinal", "pink_bird", "toucan", "scarlet_macaw", "blue_macaw",
+                                          "green_macaw", "cockatoo"};
+        for (const char *b : kBirdDirs) taken.push_back(b);
+        // (...AND THE ONES TAKEN OFF THE DECK BY NAME -- user 2026-11-18, "remove 60": penguin_baby, an old hand-made strip;
+        //  grass_snake and gecko: the field's own stand for them, "snake" and "gecko". Off the list only; the files stay)
+        static const char *kDeckHidden[] = {"penguin_baby", "grass_snake", "gecko", "tropical_life/coconut", "cod", "salmon",
+                                            "crab_wm", "bass", "cod_hq", "salmon_hq", "trout_wm", "desert_mouse", "betta", "flamingo", "tropical_life/flamingo", "tropical_life/seagull", "owl_hq", "catfish", "flamingo_greater", "flamingo_lesser", "tropical_life/pelican"};   // (flamingo_hq is the one kept -- its neck grown, 2026-11-18)   // (+ owl_hq: the original owl back; catfish: catfish_hq stands for it)   // (+ the old seagull: seagull_hq stands for it, 2026-11-18)   // (+ the old flamingos: flamingo_hq stands for them)   // (+ "remove 22": desert_mouse; "remove 7": betta)
+        for (const char *h : kDeckHidden) taken.push_back(h);
+        for (const std::string &f : deckAnimals_) {
+            const std::string top = f.substr(0, f.find('/'));
+            // (and the tropics' small fish one by one -- user 2026-11-18: "remove the independent small tropical fish.... leave
+            //  the grouped one": the "tropical fish" school stands for them)
+            if (f.rfind("tropical_life/tropical_fish", 0) == 0) continue;
+            if (std::find(taken.begin(), taken.end(), top) == taken.end() && std::find(taken.begin(), taken.end(), f) == taken.end())
+                all.push_back({f, -1});
+        }
+        // (the wood's rows taken off by name: the game's moose -- user 2026-11-18, "take the mooses color on 51 and apply those
+        //  colors to the new moose on 52. then remove the 51 moose": moose_wm wears its coat now)
+        static const char *kDeckHiddenRows[] = {"caribou", "mouse", "horse", "red fox", "arctic fox", "walrus"};   // (walrus: walrus_hq, 2026-11-18)   // (horse: the "horses" family)   // (beaver: beaver_wm stands for it)   // (+ "remove 21 mouse", 2026-11-18)
+        for (const char *h : kDeckHiddenRows)
+            for (size_t i = 0; i < all.size(); ++i)
+                if (all[i].second >= 0 && all[i].first == h) {
+                    all.erase(all.begin() + std::ptrdiff_t(i));
+                    break;
+                }
+        // THE FAMILIES (kDeckFamilies): an entry of their own, their members' single entries off the list
+        for (int g = 0; g < kDeckFamilyN; ++g) {
+            bool any = false;
+            for (const DeckFamilyMember &mb : kDeckFamilies[g].members) {
+                if (!mb.name) continue;
+                if (std::strncmp(mb.name, "bird:", 5) == 0) {
+                    const int sp = std::atoi(mb.name + 5);
+                    any = any || birds_.deckPerched(sp) > 0;
+                    for (size_t i = 0; i < all.size(); ++i)   // (its own entry off -- the field's bird)
+                        if (all[i].second == -1000 - sp) {
+                            all.erase(all.begin() + std::ptrdiff_t(i));
+                            break;
+                        }
+                } else if (std::strncmp(mb.name, "file:", 5) == 0) {
+                    any = any || hasStrip(root / fs::path(mb.name + 5)) || !subdirs(root / fs::path(mb.name + 5)).empty();
+                    for (size_t i = 0; i < all.size(); ++i)   // (its folder's own entry off)
+                        if (all[i].second == -1 && all[i].first == mb.name + 5) {
+                            all.erase(all.begin() + std::ptrdiff_t(i));
+                            break;
+                        }
+                } else {
+                    const int k = deckMemberKind(bunnies_, mb.name);
+                    if (k < 0) continue;
+                    any = true;
+                    for (size_t i = 0; i < all.size(); ++i)
+                        if (all[i].second == k) {
+                            all.erase(all.begin() + std::ptrdiff_t(i));
+                            break;
+                        }
+                }
+            }
+            if (any) all.push_back({kDeckFamilies[g].label, -2 - g});
+        }
+        // (the polar bears right after the bear -- user 2026-11-18)
+        const auto rank = [](const std::string &s) { return s == "cow and calf" ? 0 : s == "bear family" ? 1 : s == "polar bears" ? 2 : 3; };
+        std::stable_sort(all.begin(), all.end(), [&](const auto &a, const auto &b) {
+            return rank(a.first) != rank(b.first) ? rank(a.first) < rank(b.first) : a.first < b.first;
+        });
+        deckAnimals_.clear();
+        deckKinds_.clear();
+        for (const auto &a : all) deckAnimals_.push_back(a.first), deckKinds_.push_back(a.second);
+        if (const char *e = std::getenv("V2_DECK_ANIMAL"))   // (a headless look at one: its name, or its path under life/)
+            for (size_t i = 0; i < deckAnimals_.size(); ++i)
+                if (deckAnimals_[i] == e) deckAnimal_ = int(i);
+        std::printf("v2: asset editor -- %zu animals on the deck (, and . to step)\n", deckAnimals_.size());
+        std::fflush(stdout);
+    }
+    if (!deckAnimals_.empty()) deckAnimal_ = ((deckAnimal_ % int(deckAnimals_.size())) + int(deckAnimals_.size())) % int(deckAnimals_.size());
+    const double now = simMs_ * 0.001;
+    if (deckAnimalShown_ != deckAnimal_ && !deckAnimals_.empty()) {
+        // ...THE ONE BEFORE LET GO, this one loaded -- every clip
+        world_.setFlyerInstance(kBunnySlot0, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+        for (const DeckClip &cl : deckClips_)
+            if (cl.owned)
+                for (const VrDeerFrame &fr : cl.fr)
+                    if (fr.model >= 0) world_.releaseFlyerModel(fr.model);
+        for (const DeckMember &mb : deckExtra_)
+            for (const DeckClip &cl : mb.clips)
+                if (cl.owned)
+                    for (const VrDeerFrame &fr : cl.fr)
+                        if (fr.model >= 0) world_.releaseFlyerModel(fr.model);
+        deckClips_.clear();
+        deckExtra_.clear();
+        deckClip_ = 0;
+        deckClipT0_ = now;
+        deckCowH_ = deckCowL_ = 0.0f;
+        deckAnimalShown_ = deckAnimal_;
+        const std::string rel = deckAnimals_[size_t(deckAnimal_)];
+        const int kind = size_t(deckAnimal_) < deckKinds_.size() ? deckKinds_[size_t(deckAnimal_)] : -1;
+        const fs::path dir = root / fs::path(kind != -1 ? std::string("-") : rel);
+        int frames = 0;
+        // A LIFE FOLDER'S STRIPS: the folder's own, then each folder in it with one -- in the marchers' order, at its
+        // clips.json rates (10 a second without). Loaded in ONE batch a switch (batchOn), ended without a wait (below)
+        bool batchOn = false;
+        double tLoad = 0.0;
+        const auto folderClips = [&](const fs::path &fd, std::vector<DeckClip> &out) {
+            const auto tf = std::chrono::steady_clock::now();
+            std::string js;
+            if (FILE *f = std::fopen((fd / "clips.json").string().c_str(), "rb")) {
+                char buf[4096];
+                for (size_t r; (r = std::fread(buf, 1, sizeof buf, f)) > 0;) js.append(buf, r);
+                std::fclose(f);
+            }
+            // (THE INSECTS AT 24 A SECOND -- user 2026-11-18: "make sure the insects play at 24 fps": their strips have no
+            //  clips.json, and 10 was the default)
+            // (...AND THE USER'S SONGBIRDS -- "make sure the song birds are showing 24 fps": their rotate / flight strips too)
+            // (...AND THE REEF'S SMALL FISH -- "make sure the small tropical fish play at 24 fps": reef/<fish>, by its folder's parent)
+            static const char *kInsects[] = {"ant", "spider", "worm", "fly", "bee", "dragonfly", "firefly", "ladybug", "butterfly",
+                                             "blue_bird", "robin", "cardinal", "pink_bird", "reef"};
+            float dflt = 10.0f;
+            for (const char *in : kInsects)
+                if (fd.filename().string() == in || fd.parent_path().filename().string() == in) dflt = 24.0f;
+            const auto fpsOf = [&](const std::string &clip) {
+                const size_t at = js.find("\"" + clip + "\"");
+                if (at == std::string::npos) return dflt;
+                const size_t fp = js.find("\"fps\"", at), end = js.find('}', at);
+                if (fp == std::string::npos || fp > end) return 10.0f;
+                return std::clamp(float(std::atof(js.c_str() + js.find(':', fp) + 1)), 0.1f, 60.0f);
+            };
+            std::vector<std::pair<std::string, fs::path>> want;
+            if (hasStrip(fd)) want.push_back({"frames", fd});
+            for (const fs::path &sd : subdirs(fd))
+                if (hasStrip(sd)) want.push_back({sd.filename().string(), sd});
+            static const char *kOrder[] = {"idle", "walk", "run", "graze", "drink", "alert", "swim", "rotate", "flight", "frames"};
+            const auto order = [](const std::string &n) {
+                for (int i = 0; i < int(sizeof kOrder / sizeof kOrder[0]); ++i)
+                    if (n == kOrder[i]) return i;
+                return 100;
+            };
+            std::stable_sort(want.begin(), want.end(), [&](const auto &a, const auto &b) {
+                return order(a.first) != order(b.first) ? order(a.first) < order(b.first) : a.first < b.first;
+            });
+            if (!want.empty() && !batchOn) world_.beginFlyerBatch(), batchOn = true;
+            for (const auto &w : want) {
+                DeckClip cl;
+                cl.name = w.first;
+                cl.fps = fpsOf(w.first);
+                for (int i = 0; i < 256; ++i) {
+                    char nm[16];
+                    std::snprintf(nm, sizeof nm, "%02d.vox", i);
+                    VoxModel v;
+                    std::string err;
+                    if (!voxLoad((w.second / nm).string(), &v, &err)) break;   // (the clip's end)
+                    VrDeerFrame fr;
+                    fr.model = world_.addFlyerModel(v, "deck animal", &fr.sx, &fr.sy, &fr.sz, false, World::kLifeMatch, false);
+                    if (fr.model < 0) continue;
+                    deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
+                    deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
+                    cl.fr.push_back(fr);
+                }
+                // THE EAGLE'S STRIP IS TWO CLIPS (ai/eagles.h; user 2026-11-18: "the eagle doesnt seem to cycle its flying
+                // animation smoothly"): 00-15 one wing beat, flown at 1.35 a second; 16-19 the glide's flex, swayed 16 17 00
+                // 18 19 and back -- played as one 20-frame clip at 10 a second it lurched from the beat into the glide
+                if (cl.name == "frames" && fd.filename().string() == "eagle" && cl.fr.size() >= 20) {
+                    DeckClip flap, glide;
+                    flap.name = "flap", flap.fps = 1.35f * 16.0f;
+                    flap.fr.assign(cl.fr.begin(), cl.fr.begin() + 16);
+                    glide.name = "glide", glide.fps = 2.3f;
+                    for (const int k : {16, 17, 0, 18, 19, 18, 0, 17}) glide.fr.push_back(cl.fr[size_t(k)]);
+                    frames += int(cl.fr.size());
+                    out.push_back(std::move(flap));
+                    out.push_back(std::move(glide));
+                    continue;
+                }
+                frames += int(cl.fr.size());
+                if (!cl.fr.empty()) out.push_back(std::move(cl));
+            }
+            tLoad += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf).count();
+        };
+        // THE WOOD'S OWN: a kind's clips in the marchers' order, the frames it draws, its rates
+        const auto woodClips = [&](int k, std::vector<DeckClip> &out) {
+            static const int kWood[] = {kClipIdle, kClipWalk, kClipRun, kClipGraze, kClipDrink, kClipAlert, kClipClimb, kClipSwing};
+            for (const int c : kWood) {
+                // (the walk is the row's own strip, kept apart from the clips -- Bunnies::deckWalk)
+                const bool walk = c == kClipWalk && bunnies_.deckClip(k, c).empty();
+                const auto &src = walk ? bunnies_.deckWalk(k) : bunnies_.deckClip(k, c);
+                if (src.empty()) continue;
+                DeckClip cl;
+                cl.name = Bunnies::deckClipName(c);
+                cl.fps = std::clamp(walk ? bunnies_.deckWalkFps(k) : bunnies_.deckClipFps(k, c), 0.1f, 60.0f);
+                cl.owned = false;
+                for (const auto &f : src) {
+                    if (f.model < 0) continue;
+                    VrDeerFrame fr;
+                    fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                    deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
+                    deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
+                    cl.fr.push_back(fr);
+                }
+                frames += int(cl.fr.size());
+                if (!cl.fr.empty()) out.push_back(std::move(cl));
+            }
+            // ...AND THE IN-BETWEENS (Bunnies::deckTrans) between each clip and the next, round the list, played once each
+            std::vector<DeckClip> withTr;
+            const auto ci = [&](const std::string &nm) {
+                for (int c = 0; c < kClipCount; ++c)
+                    if (nm == Bunnies::deckClipName(c)) return c;
+                return -1;
+            };
+            for (size_t i = 0; i < out.size(); ++i) {
+                withTr.push_back(out[i]);
+                const int a = ci(out[i].name), b = ci(out[(i + 1) % out.size()].name);
+                if (a < 0 || b < 0 || a == b) continue;
+                const auto &tr = bunnies_.deckTrans(k, a, b);
+                if (tr.empty()) continue;
+                DeckClip t;
+                t.name = std::string("to ") + out[(i + 1) % out.size()].name;
+                t.fps = Bunnies::kTransFps, t.owned = false, t.once = true;
+                for (const auto &f : tr) {
+                    VrDeerFrame fr;
+                    fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                    t.fr.push_back(fr);
+                }
+                withTr.push_back(std::move(t));
+            }
+            if (withTr.size() > out.size()) out.swap(withTr);
+        };
+        const auto birdClips = [&](int sp, std::vector<DeckClip> &out) {
+            for (int part = 0; part < 2; ++part) {
+                const int n = part == 0 ? birds_.deckPerched(sp) : birds_.deckAir(sp);
+                DeckClip cl;
+                cl.name = part == 0 ? "perched" : "flight";
+                cl.fps = part == 0 ? 24.0f : 12.0f;
+                cl.owned = false;
+                cl.scale = birds_.deckScale(sp);
+                for (int f = 0; f < n; ++f) {
+                    VrDeerFrame fr;
+                    fr.model = part == 0 ? birds_.deckPerchedModel(sp, f, &fr.sx, &fr.sy, &fr.sz) : birds_.deckAirModel(sp, f, &fr.sx, &fr.sy, &fr.sz);
+                    if (fr.model < 0) continue;
+                    deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M * cl.scale);
+                    deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M * cl.scale);
+                    cl.fr.push_back(fr);
+                }
+                frames += int(cl.fr.size());
+                if (!cl.fr.empty()) out.push_back(std::move(cl));
+            }
+        };
+        const auto t0 = std::chrono::steady_clock::now();
+        if (kind >= 0) {
+            woodClips(kind, deckClips_);
+        } else if (kind == kDeckFrogKind) {   // THE WOODS FROG -- Critters' own three cycles (before the birds: its id is lower)
+            static const char *kFrogClip[3] = {"hop", "ribbet", "tongue"};
+            for (int c = 0; c < 3; ++c) {
+                DeckClip cl;
+                cl.name = kFrogClip[c];
+                cl.fps = kFrogFps;
+                cl.owned = false;
+                for (const auto &f : critters_.deckFrogStrip(c)) {
+                    if (f.model < 0) continue;
+                    VrDeerFrame fr;
+                    fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                    deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
+                    deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
+                    cl.fr.push_back(fr);
+                }
+                frames += int(cl.fr.size());
+                if (!cl.fr.empty()) deckClips_.push_back(std::move(cl));
+            }
+        } else if (kind <= -1000) {   // ONE OF THE FIELD'S BIRDS
+            birdClips(-1000 - kind, deckClips_);
+        } else if (kind <= -2) {   // A FAMILY: the first member in the middle, the rest round it
+            bool first = true;
+            for (const DeckFamilyMember &mb : kDeckFamilies[-2 - kind].members) {
+                if (!mb.name) continue;
+                std::vector<DeckClip> got;
+                if (std::strncmp(mb.name, "bird:", 5) == 0) {
+                    const int sp = std::atoi(mb.name + 5);
+                    if (birds_.deckPerched(sp) > 0) birdClips(sp, got);
+                } else if (std::strncmp(mb.name, "file:", 5) == 0) {
+                    folderClips(root / fs::path(mb.name + 5), got);
+                } else {
+                    const int k = deckMemberKind(bunnies_, mb.name);
+                    if (k >= 0) woodClips(k, got);
+                    // ...IN ANOTHER COAT: every frame's model swapped for its twin (a frame with none keeps the bay)
+                    if (std::strncmp(mb.name, "coat:", 5) == 0) {
+                        const char *w = std::strrchr(mb.name, ':');
+                        const int which = w ? std::atoi(w + 1) : 0;
+                        for (auto &cl : got)
+                            for (auto &fr : cl.fr) {
+                                const int t = bunnies_.deckCoat(fr.model, which);
+                                if (t >= 0) fr.model = t;
+                            }
+                    }
+                }
+                if (got.empty()) continue;
+                if (first) {
+                    deckClips_ = std::move(got);
+                    first = false;
+                } else {
+                    DeckMember m;
+                    m.right = mb.right, m.toward = mb.toward, m.up = mb.up;
+                    m.clips = std::move(got);
+                    deckExtra_.push_back(std::move(m));
+                    // THE WHOLE GROUP IN THE FRAME: its spread counts as the animal's length, so the cinema stands off
+                    // for all of it (user 2026-11-18, the insects: "zoom me out more ... its sits too close to face")
+                    deckCowL_ = std::max(deckCowL_, std::max(2.0f * std::fabs(mb.right) + 1.0f, std::fabs(mb.toward) + 1.0f));
+                }
+            }
+        } else {
+            folderClips(dir, deckClips_);
+        }
+        // THE SWITCH FROZE THE GAME (user 2026-11-18: "when switching life,,, the game freezes" -- twice): (1) every step ran
+        // assignModelTables over every model and sent the whole material buffer again, for the wood's own species too,
+        // which load nothing -- now only a folder's strips pay it; (2) endFlyerBatch DRAINS WITH A SYNC POINT, the frame
+        // held until the GPU has compacted every new structure -- 14.8 s for the WildMesh crab's 148 frames. The lazy end
+        // (the bridges' tiles') lets them draw uncompacted and the compactions land in World::update's own drain
+        double tEnd = 0.0, tTables = 0.0;
+        if (batchOn) {
+            auto ts = std::chrono::steady_clock::now();
+            world_.endFlyerBatchLazy();
+            tEnd = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
+            ts = std::chrono::steady_clock::now();
+            world_.assignModelTables();
+            world_.uploadMaterials();
+            tTables = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ts).count();
+        }
+        const double loadMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        // ...AND IT OPENS MOVING (user 2026-11-18: "remove the idle poses in the beginning. keep the animations rolling on
+        // start of the slot"): the first clip that is not a rest -- the walk, as a rule -- and the idle comes round last
+        for (size_t i = 0; i < deckClips_.size(); ++i)
+            if (deckClips_[i].name != "idle" && deckClips_[i].name != "perched") {
+                deckClip_ = int(i);
+                break;
+            }
+        deckActors_.clear();   // (the roaming starts over -- see FREE ROAMING below)
+        // A SWIMMER FLOATS: a swim clip, a fish's own folder, the reef's and the tropics' fish
+        static const char *kFish[] = {"bass", "betta", "blue_gill", "catfish", "cod", "koi", "minnow", "salmon", "goldfish",
+                                      "dolphin", "shark", "turtle"};
+        deckFloat_ = kind < 0 && (rel.rfind("reef", 0) == 0 || rel.find("tropical_fish") != std::string::npos);
+        for (const char *k : kFish) deckFloat_ = deckFloat_ || (kind < 0 && rel == k);
+        for (const DeckClip &cl : deckClips_) deckFloat_ = deckFloat_ || cl.name == "swim";
+        std::string names;
+        for (const DeckClip &cl : deckClips_) names += (names.empty() ? "" : ", ") + cl.name + " " + std::to_string(cl.fr.size());
+        std::printf("v2: asset editor -- animal %d/%zu %s%s: %d frames (%s), %.2f m tall, %.2f m long -- %.0f ms (files %.0f, end %.0f, "
+                    "tables %.0f)\n",
+                    deckAnimal_ + 1, deckAnimals_.size(), rel.c_str(), deckFloat_ ? " (floats)" : "", frames, names.c_str(),
+                    double(deckCowH_), double(deckCowL_), loadMs, tLoad, tEnd, tTables);
+        std::fflush(stdout);
+    }
+    for (int i = 0; i < kDeckKitSlots - 1; ++i)   // (no crown kit; the band's last slot is the room's cove)
+        world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+    if (deckClips_.empty()) {
+        world_.setFlyerInstance(kBunnySlot0, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+        world_.flushFlyerInstances();
+        return;
+    }
+    // FREE ROAMING (user 2026-11-18: "can you let the life move through the platform.... just like how the life moves in
+    // earth.bat on the terrain... let it move freely"): the shown animal and each of its family walk the floor on their own
+    // -- to a spot within kRoamR of the middle, turned toward it at kRoamTurn (on the spot first when it is behind), on
+    // the walk clip (else swim, run, flight) at a pace off its own length; there it stops for 2.5-6 s and plays its other
+    // clips, each kDeckClipSec in whole loops, then picks the next spot. FACING IS THE ENGINE'S RULE: the nose at local -z
+    // along the way it goes (Bunnies::poseOf, LakeLife::yawMat). A bird with only a flight clip rises as it goes.
+    // Anything with one clip and no walk stays where it is, as before.
+    static constexpr float kRoamR = 16.0f, kRoamTurn = 1.6f;
+    const Vec3 c = World::stageCentre();
+    const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw));
+    const Vec3 camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+    const size_t nAct = 1 + std::min(deckExtra_.size(), size_t(kDeckKitSlots - 1));
+    const float rdt = deckRoamT_ > 0.0 ? float(std::clamp(now - deckRoamT_, 0.0, 0.1)) : 0.0f;
+    deckRoamT_ = now;
+    static std::mt19937 rng(20261118u);
+    const auto rnd = [&](float a, float b) { return std::uniform_real_distribution<float>(a, b)(rng); };
+    const auto clipsOf = [&](size_t i) -> const std::vector<DeckClip> & { return i == 0 ? deckClips_ : deckExtra_[i - 1].clips; };
+    const auto mover = [&](const std::vector<DeckClip> &cs) {
+        for (const char *nm : {"walk", "swim", "run", "flight", "fly"})
+            for (size_t k = 0; k < cs.size(); ++k)
+                if (!cs[k].once && cs[k].name == nm && cs[k].fr.size() > 1) return int(k);
+        return -1;
+    };
+    const auto rest = [&](const std::vector<DeckClip> &cs, int mv, int was) {   // (the next clip to stand in, round the list)
+        for (size_t s = 1; s <= cs.size(); ++s) {
+            const int k = int((size_t(std::max(0, was)) + s) % cs.size());
+            if (k != mv && !cs[size_t(k)].once) return k;
+        }
+        return std::max(0, mv);
+    };
+    const auto spot = [&](DeckActor &a) {
+        for (int t = 0; t < 12; ++t) {
+            const float r = kRoamR * std::sqrt(rnd(0.0f, 1.0f)), ang = rnd(0.0f, 6.2831853f);
+            a.tx = r * std::sin(ang), a.tz = r * std::cos(ang);
+            if ((a.tx - a.x) * (a.tx - a.x) + (a.tz - a.z) * (a.tz - a.z) > 9.0f) break;
+        }
+    };
+    (void)spot, (void)kRoamTurn;   // (the roaming's, unused while the life is kept in place)
+    if (deckActors_.size() != nAct) {
+        deckActors_.assign(nAct, DeckActor{});
+        for (size_t i = 0; i < nAct; ++i) {
+            DeckActor &a = deckActors_[i];
+            if (i > 0) {
+                const Vec3 o = camRight * deckExtra_[i - 1].right + camToward * deckExtra_[i - 1].toward;
+                a.x = o.x, a.z = o.z;
+            }
+            a.th = std::atan2(camRight.x, camRight.z);   // (it opens side-on, as it always did)
+            const int mv = mover(clipsOf(i));
+            a.moving = mv >= 0;
+            a.clip = mv >= 0 ? mv : std::clamp(deckClip_, 0, int(clipsOf(i).size()) - 1);
+            a.clipT0 = now;
+            a.waitUntil = now + double(rnd(4.0f, 7.0f));   // (it opens on its walk, in place)
+        }
+    }
+    for (size_t i = 0; i < nAct; ++i) {
+        const std::vector<DeckClip> &cs = clipsOf(i);
+        DeckActor &a = deckActors_[i];
+        const int mv = mover(cs);
+        a.clip = std::clamp(a.clip, 0, int(cs.size()) - 1);
+        if (mv < 0) {
+            a.moving = false;
+            const DeckClip &k = cs[size_t(a.clip)];
+            const double loop = double(k.fr.size()) / double(k.fps);
+            const double len = k.once ? loop : std::max(1.0, std::ceil(kDeckClipSec / std::max(1e-3, loop))) * loop;
+            if (now - a.clipT0 >= len || now < a.clipT0) a.clip = (a.clip + 1) % int(cs.size()), a.clipT0 = now;
+        } else if (a.moving) {
+            // KEPT IN PLACE (user 2026-11-18, after the roaming went in: "actually keep all the life forms in place.. dont
+            // let them move out of position. the only exception is the y axis"): the walk plays where it stands, facing as
+            // it opened, for its turn (waitUntil), then it stands and plays its others -- no step across the floor and no
+            // turn; only a flier still goes up while it flies (lift, below). (The roaming's spot and turn, kept unused:
+            // spot, kRoamTurn, tx/tz)
+            if (a.clip != mv) a.clip = mv, a.clipT0 = now;
+            if (now >= a.waitUntil) {
+                a.moving = false;
+                a.waitUntil = now + double(rnd(2.5f, 6.0f));
+                a.clip = rest(cs, mv, mv);
+                a.clipT0 = now;
+            }
+        } else {
+            const DeckClip &k = cs[size_t(a.clip)];
+            const double loop = double(k.fr.size()) / double(k.fps);
+            const double len = std::max(1.0, std::ceil(kDeckClipSec / std::max(1e-3, loop))) * loop;
+            if (now - a.clipT0 >= len || now < a.clipT0) a.clip = rest(cs, mv, a.clip), a.clipT0 = now;
+            if (now >= a.waitUntil) {
+                a.moving = true;
+                a.waitUntil = now + double(rnd(4.0f, 7.0f));   // (its walk's turn, in place)
+                a.clip = mv, a.clipT0 = now;
+            }
+        }
+        // (a flier with no feet goes up as it goes, and comes down to stand)
+        const bool flies = a.moving && mv >= 0 && cs[size_t(mv)].name == "flight";
+        a.lift += std::clamp((flies ? 1.5f : 0.0f) - a.lift, -1.2f * rdt, 1.2f * rdt);
+        const DeckClip &k = cs[size_t(a.clip)];
+        const VrDeerFrame &e = k.fr[size_t(int64_t(std::max(0.0, now - a.clipT0) * double(k.fps)) % int64_t(k.fr.size()))];
+        const Vec3 h(std::sin(a.th), 0.0f, std::cos(a.th));
+        float m[9];
+        vrYaw(std::atan2(-h.x, -h.z), m);
+        for (float &q : m) q *= k.scale;   // (the field's birds: their own voxel -- Birds::deckScale)
+        const Vec3 at(c.x + a.x, c.y, c.z + a.z);
+        const Vec3 ef = vrMul(m, Vec3(0.5f * float(e.sx) * VOXEL_M, 0.0f, 0.5f * float(e.sz) * VOXEL_M));
+        const float up = (deckFloat_ ? kDeckFloatM : 0.012f) + (i > 0 ? deckExtra_[i - 1].up : 0.0f) + a.lift;
+        const float ea[3] = {at.x, at.y + up, at.z};
+        world_.setFlyerInstance(i == 0 ? kBunnySlot0 : kDeckKitSlot0 + int(i) - 1, e.model, m, at.x - ef.x, at.y + up - ef.y,
+                                at.z - ef.z, nullptr, true, nullptr, ea);
+        if (i == 0) deckClip_ = a.clip, deckClipT0_ = a.clipT0;   // (the label's)
+    }
+    // THE CINEMA ON THE MAIN ANIMAL (user 2026-11-18: "have the cinema camera following the main adult life form"): the
+    // shown animal -- a family's first member, the adult -- whatever was clicked, and again after every switch
+    if (cinema_ && cineSlot_ != kBunnySlot0 && cinemaFollow(kBunnySlot0)) cineSteered_ = true;
+    world_.flushFlyerInstances();
+    return;
+#if 0   // (THE OLD STATIONARY SHOW -- every clip in place, side-on: kept for reference, not compiled)
+    // THE CLIP NOW: kDeckClipSec at least, in whole loops of it, then the next (round the list)
+    deckClip_ = std::clamp(deckClip_, 0, int(deckClips_.size()) - 1);
+    {
+        const DeckClip &cl = deckClips_[size_t(deckClip_)];
+        const double loop = double(cl.fr.size()) / double(cl.fps);
+        const double len = cl.once ? loop : std::max(1.0, std::ceil(kDeckClipSec / std::max(1e-3, loop))) * loop;
+        if (now - deckClipT0_ >= len || now < deckClipT0_) {
+            deckClip_ = (deckClip_ + 1) % int(deckClips_.size());
+            deckClipT0_ = now;
+        }
+    }
+    const DeckClip &cl = deckClips_[size_t(deckClip_)];
+    const VrDeerFrame &d = cl.fr[size_t(int64_t((now - deckClipT0_) * double(cl.fps)) % int64_t(cl.fr.size()))];
+    const Vec3 c = World::stageCentre();
+    // SIDE-ON TO THE CAMERA: the nose (local -z) along the camera's right, so the whole body is seen at the zoom it opens on
+    const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw));
+    float m[9];
+    vrYaw(std::atan2(-camRight.x, -camRight.z), m);
+    float m0[9];
+    std::copy(m, m + 9, m0);
+    for (float &v : m) v *= cl.scale;   // (the field's birds: their own voxel -- Birds::deckScale)
+    const Vec3 foot = vrMul(m, Vec3(0.5f * float(d.sx) * VOXEL_M, 0.0f, 0.5f * float(d.sz) * VOXEL_M));
+    const float lift = deckFloat_ ? kDeckFloatM : 0.012f;
+    const float anchor[3] = {c.x, c.y + lift, c.z};
+    world_.setFlyerInstance(kBunnySlot0, d.model, m, c.x - foot.x, c.y + lift - foot.y, c.z - foot.z, nullptr, true, nullptr,
+                            anchor);
+    // ...AND THE FAMILY ROUND IT (kDeckFamilies): each the clip of the same name (else its first), on the same clock, in the
+    // kit's slots (none used here -- the crown kit is the trees')
+    const Vec3 camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+    for (size_t i = 0; i < deckExtra_.size() && int(i) < kDeckKitSlots - 1; ++i) {
+        const DeckMember &mb = deckExtra_[i];
+        const DeckClip *mc = &mb.clips.front();
+        for (const DeckClip &x : mb.clips)
+            if (x.name == cl.name) mc = &x;
+        const VrDeerFrame &e = mc->fr[size_t(int64_t((now - deckClipT0_) * double(mc->fps)) % int64_t(mc->fr.size()))];
+        const Vec3 at = c + camRight * mb.right + camToward * mb.toward;
+        float me[9];
+        for (int q = 0; q < 9; ++q) me[q] = m0[q] * mc->scale;
+        const Vec3 ef = vrMul(me, Vec3(0.5f * float(e.sx) * VOXEL_M, 0.0f, 0.5f * float(e.sz) * VOXEL_M));
+        const float up = lift + mb.up;   // (a family of swimmers floats whole -- the cod and salmon; each member its own depth)
+        const float ea[3] = {at.x, at.y + up, at.z};
+        world_.setFlyerInstance(kDeckKitSlot0 + int(i), e.model, me, at.x - ef.x, at.y + up - ef.y, at.z - ef.z, nullptr, true,
+                                nullptr, ea);
+    }
+    world_.flushFlyerInstances();
+#endif
 }
 
 }  // namespace v2

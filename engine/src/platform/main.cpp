@@ -593,6 +593,10 @@ int main(int argc, char **argv) {
         // ...and a card that is not NVIDIA (AMD, Intel): the lean load + the hang recorder, see applyNonNvidiaSettings
         if (c.deviceDesc.gpu < gpus.size() && gpus[c.deviceDesc.gpu].vendorID != 0x10DEu && !std::getenv("V2_NO_AMD_SAFE"))
             applyNonNvidiaSettings(gpus[c.deviceDesc.gpu].name);
+        // THE PLACES' OWN SETTING, WITHOUT earth.bat (user 2026-11-17: "make sure the current game is updated and published"
+        // -- the shipped game is earth.bat's four places now, and the launcher cannot hand the exe an environment): a
+        // --places launch has no reeds, as earth.bat's V2_NO_REEDS=1 (user 2026-11-12: "remove the reeds from the water")
+        if (!o.places.empty() && !std::getenv("V2_NO_REEDS")) _putenv_s("V2_NO_REEDS", "1");
 
         // Frame generation needs Streamline, which a hybrid laptop does not get
         // (see useSl above) -- so it starts off there unless --fg asked for it.

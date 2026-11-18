@@ -535,6 +535,12 @@ void VideoEditor::openPicker() {
 // per frame
 // ===========================================================================
 
+// (V2_EDIT_PROBE's playback counters -- 2026-11-17, "the playback is still lagging": the pictures that reached the screen
+//  this second, the frames the playhead passed without one, the longest run of those, the pictures shown behind the
+//  playhead; and the worker's decode times)
+static std::atomic<int> gEditProbeShown{0}, gEditProbeSkipped{0}, gEditProbeRun{0}, gEditProbeLate{0}, gEditProbeDecN{0};
+static std::atomic<long long> gEditProbeDecUs{0}, gEditProbeDecWorstUs{0};
+
 void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
     // V2_EDIT_PROBE=1: what the editor costs the render thread, a line a second -- the worst tick and the mean
     // (user 2026-10-12: "the video editor is insanely laggy")
@@ -554,6 +560,11 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
                 std::printf("[edit] tick worst %.1f ms, mean %.2f ms over %d ticks; playhead %lld, %zu clips%s%s\n",
                             probeMax, probeSum / std::max(1, probeTicks), probeTicks, (long long)e->playhead_,
                             e->clips_.size(), e->playing_ ? " playing" : "", e->dragging() ? " dragging" : "");
+                const int dn = gEditProbeDecN.exchange(0);
+                std::printf("[edit] shown %d pictures, skipped %d (longest run %d), late %d; decoded %d, mean %.1f ms, worst %.1f ms\n",
+                            gEditProbeShown.exchange(0), gEditProbeSkipped.exchange(0), gEditProbeRun.exchange(0),
+                            gEditProbeLate.exchange(0), dn, double(gEditProbeDecUs.exchange(0)) / 1000.0 / double(std::max(1, dn)),
+                            double(gEditProbeDecWorstUs.exchange(0)) / 1000.0);
                 std::fflush(stdout);
                 probeAt = now, probeMax = probeSum = 0.0, probeTicks = 0;
             }
@@ -580,6 +591,8 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
     // picture -- the playhead normally, the edge being trimmed while a handle
     // is held, so the cut can be placed by eye.
     const int64_t f = dragPreview_ >= 0 ? dragPreview_ : playhead_;
+    static const bool kNoAhead = std::getenv("V2_EDIT_NO_AHEAD") != nullptr;
+    const bool playAhead = playing_ && !dragging() && dragPreview_ < 0 && !kNoAhead;
     for (int t = 0; t < kMaxTracks; ++t) {
         if (vHidden_[size_t(t)]) continue;
         const int ci = clipOn(false, t, f);
@@ -587,7 +600,56 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
         const TClip &c = clips_[size_t(ci)];
         TrackDec &d = dec(t);
         const int64_t mf = mediaFrame(c, f);
-        if (d.askedMedia != c.media || d.asked != mf) post(d, c.media, mf, dragging());
+        // PLAYING: THE PICTURES COME OUT OF THE WORKER'S READ-AHEAD (TrackDec::ahead) -- the newest not past the playhead
+        // goes up, the older ones go back; the worker is asked again only when it is not reading ahead here (the first
+        // tick of a play, a jump, a cut to another file, the playhead far off what it holds)
+        // (PAUSED ON THE PICTURE ON SHOW, the ring is kept and the worker idles on it full -- play again and the next
+        //  pictures are already there; the reader has run ahead of the playhead, so asking it for this frame again would
+        //  be a seek back to the keyframe at every pause and every play)
+        bool served = false, force = false;
+        const bool ringOn = playAhead || (!playing_ && !dragging() && dragPreview_ < 0 && !kNoAhead && d.playWas &&
+                                          d.askedMedia == c.media && d.shownIdx == mf);
+        if (ringOn) {
+            int w = 0, h = 0;
+            bool took = false;
+            {
+                std::lock_guard<std::mutex> lk(d.mu);
+                d.play = true, d.playAt = mf;
+                while (d.ahead.size() >= 2 && d.ahead[1].idx <= mf) {
+                    d.spare.push_back(std::move(d.ahead.front().px));
+                    d.ahead.pop_front();
+                    if (kProbe) ++gEditProbeSkipped;
+                }
+                if (!d.ahead.empty() && d.ahead.front().idx <= mf) {
+                    if (kProbe) {
+                        ++gEditProbeShown;
+                        if (d.ahead.front().idx < mf) ++gEditProbeLate;
+                    }
+                    d.shownIdx = d.ahead.front().idx;
+                    d.up.swap(d.ahead.front().px);
+                    d.spare.push_back(std::move(d.ahead.front().px));
+                    d.ahead.pop_front();
+                    w = d.readyW, h = d.readyH;
+                    took = true;
+                }
+                served = d.aheadMedia == c.media && mf >= d.aheadNext - int64_t(TrackDec::kAheadPics) - 2 && mf <= d.aheadNext + 45;
+            }
+            d.cv.notify_all();   // (room in the ring)
+            if (took) upload(ctx, d, d.up.data(), w, h);
+            force = !d.playWas;
+            d.playWas = true;
+        } else if (d.playWas) {
+            std::lock_guard<std::mutex> lk(d.mu);
+            d.play = false;
+            d.playWas = false;
+        }
+        // (the first tick of a play on the frame already asked for and shown asks for the NEXT one: the reader stands on
+        //  this one, and asking for it again would be a seek)
+        // (...and while the ring is on, an ask one frame ahead of the playhead -- that kick -- is not stale: asking again
+        //  for the frame behind it would be the seek it was made to avoid)
+        const bool askStale = ringOn ? (d.asked < mf || d.asked > mf + 1) : d.asked != mf;
+        if (!served && (force || d.askedMedia != c.media || askStale))
+            post(d, c.media, (force && d.askedMedia == c.media && d.asked == mf) ? mf + 1 : mf, dragging());
     }
     // ...AND WHAT THE WORKERS FINISHED goes up -- the newest only; the buffers trade places, nothing is copied
     for (auto &dp : dec_) {
@@ -598,10 +660,23 @@ void VideoEditor::tick(Falcor::RenderContext *ctx, double now) {
         {
             std::lock_guard<std::mutex> lk(d.mu);
             if (d.fresh) {
-                d.up.swap(d.ready);
-                w = d.readyW, h = d.readyH;
                 d.fresh = false;
-                got = true;
+                // (playing ahead, a picture older than the one on show stays down -- the ring is past it)
+                if (!(d.play && d.readyIdx < d.shownIdx)) {
+                    d.up.swap(d.ready);
+                    w = d.readyW, h = d.readyH;
+                    got = true;
+                    if (kProbe) {
+                        ++gEditProbeShown;
+                        if (playing_ && d.shownIdx >= 0 && d.readyIdx > d.shownIdx + 1) {
+                            const int gap = int(d.readyIdx - d.shownIdx - 1);
+                            gEditProbeSkipped += gap;
+                            int r = gEditProbeRun.load();
+                            while (gap > r && !gEditProbeRun.compare_exchange_weak(r, gap)) {}
+                        }
+                    }
+                    d.shownIdx = d.readyIdx;
+                }
             }
         }
         if (got) upload(ctx, d, d.up.data(), w, h);
@@ -641,6 +716,10 @@ void VideoEditor::post(TrackDec &d, int media, int64_t frame, bool scrub) {
         d.want = frame;
         d.scrub = scrub;
         ++d.seq;
+        // (a new ask is a new place: what was read ahead of the old one goes back -- see TrackDec::ahead)
+        for (TrackDec::Pic &p : d.ahead) d.spare.push_back(std::move(p.px));
+        d.ahead.clear();
+        d.aheadMedia = -1;
     }
     d.cv.notify_all();
     d.askedMedia = media;
@@ -674,7 +753,13 @@ void VideoEditor::trackLoop(TrackDec *d) {
             path = d->wantPath;
         }
         if (media != open) {
-            open = rd.open(path, /*nv12=*/true) ? media : -1;   // the decoder's own format -- see upload
+            // (IN SOFTWARE STILL -- 2026-11-17, "the playback is still lagging": decoding on the card, as the export's
+            //  reader does, was tried here and MEASURED on a 3820x1990 take, 15 s of play: 6.5 ms a picture against
+            //  software's 4.1 (the copy back off the card), and one stall the software path did not have -- 39 of 60
+            //  pictures in a second. V2_EDIT_HWDEC=1 decodes on the card, for a file software cannot keep up with)
+            static const bool kHwDec = std::getenv("V2_EDIT_HWDEC") != nullptr;
+            open = rd.open(path, /*nv12=*/true, /*hw=*/kHwDec) ? media : -1;   // the decoder's own format -- see upload
+            if (kProbe && open >= 0) std::printf("[edit] worker: %s decodes %s%c", path.c_str(), rd.hardware() ? "on the card" : "in software", 10);
             if (open < 0) {
                 std::fprintf(stderr, "v2: video editor: a track worker could not open %s\n", path.c_str());
                 continue;
@@ -695,10 +780,25 @@ void VideoEditor::trackLoop(TrackDec *d) {
             continue;
         }
         bool keyShown = !(seeked && scrub);   // a scrub's seek shows its keyframe first
+        int64_t lastGot = -1;
+        bool reached = false;
+        auto timedRead = [&](int64_t from, int64_t *got, bool *copied) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const bool ok = rd.readNext(from, px, got, copied);
+            if (kProbe) {
+                const long long us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count();
+                gEditProbeDecUs += us, ++gEditProbeDecN;
+                long long w = gEditProbeDecWorstUs.load();
+                while (us > w && !gEditProbeDecWorstUs.compare_exchange_weak(w, us)) {}
+            }
+            return ok;
+        };
         for (;;) {
             int64_t got = -1;
             bool copied = false;
-            if (!rd.readNext(keyShown ? target : 0, px, &got, &copied)) break;
+            if (!timedRead(keyShown ? target : 0, &got, &copied)) break;
+            lastGot = got;
+            if (copied && got >= target) reached = true;
             if (copied) {
                 publish(got);
                 if (got >= target) break;
@@ -717,6 +817,43 @@ void VideoEditor::trackLoop(TrackDec *d) {
                 }
                 // ...but a STEP finishes its frame first -- an arrow held down asks for a new one every key
                 // repeat, and dropping each catch-up for the next would show nothing until it was let go
+            }
+        }
+        // PLAYING: IT READS ON AHEAD (see TrackDec::ahead) -- the pictures after the one asked for, into the ring, until
+        // the panel asks for somewhere else, stops playing, or the file ends. A picture the playhead has passed is
+        // decoded and not copied; a full ring waits for the panel to take one
+        static const bool kNoAhead = std::getenv("V2_EDIT_NO_AHEAD") != nullptr;
+        while (reached && !kNoAhead) {
+            int64_t from;
+            {
+                std::unique_lock<std::mutex> lk(d->mu);
+                if (d->stop) return;
+                if (!d->play || d->scrub || d->wantMedia != media || d->seq != seen) {
+                    d->aheadMedia = -1;
+                    break;
+                }
+                d->aheadMedia = media, d->aheadNext = lastGot + 1;
+                if (int(d->ahead.size()) >= TrackDec::kAheadPics) {
+                    d->cv.wait_for(lk, std::chrono::milliseconds(2));
+                    continue;
+                }
+                from = std::max(lastGot + 1, d->playAt);
+                if (px.empty() && !d->spare.empty()) px = std::move(d->spare.back()), d->spare.pop_back();
+            }
+            int64_t got = -1;
+            bool copied = false;
+            if (!timedRead(from, &got, &copied)) {
+                std::lock_guard<std::mutex> lk(d->mu);
+                d->aheadMedia = -1;
+                break;   // the file's end
+            }
+            lastGot = got;
+            if (copied) {
+                std::lock_guard<std::mutex> lk(d->mu);
+                if (d->seq == seen && d->play) {   // (not after a new ask: that emptied the ring -- post)
+                    d->ahead.push_back(TrackDec::Pic{got, std::move(px)});
+                    px.clear();
+                }
             }
         }
     }

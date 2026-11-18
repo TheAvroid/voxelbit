@@ -30,9 +30,12 @@ exit /b 0
 :run
 set "VOXELBIT_DATA=%VBROOT%\."
 set "VOXELBIT_HOME=%VBROOT%\."
-REM (THE RUGGED ISLAND since 2026-11-01, user: "do option b" -- run.bat's tahoe80OA, shipped too; was tahoe40)
-set "WORLD=--clip-dem %VBROOT%\engine\assets\dem\tahoe80OA.vbdem --no-dome --granite --forest-spawn"
+REM (THE FOUR PLACES since 2026-11-17, user: "make sure the current game is updated and published" -> "All 4 places":
+REM  earth.bat's maps, as the published game -- booted on North Cascades, the rest in the Esc compass's list; WaveWorks
+REM  water; no reeds (the exe sets that itself for a --places launch). Was the rugged island, tahoe80OA)
+set "PLACES=north cascades=%VBROOT%\source\places\diablo\bake\dia50.vbdem;smokies=%VBROOT%\source\places\smokies\bake\smk50.vbdem;rocky mountains=%VBROOT%\source\places\rmnp\bake\rmn50.vbdem;yosemite=%VBROOT%\source\places\yosemite\bake\yos50.vbdem"
+set "WORLD=--clip-dem %VBROOT%\source\places\diablo\bake\dia50.vbdem --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 pushd "%VBROOT%\engine\build\bin\Release"
-"%VBROOT%\engine\build\bin\Release\v1.exe" --player --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%VBROOT%\engine\build\player.log" 2>&1
+"%VBROOT%\engine\build\bin\Release\v1.exe" --player --water waveworks --places "%PLACES%" --loading-window %WORLD% %VOXELBIT_RUNARGS% > "%VBROOT%\engine\build\player.log" 2>&1
 popd

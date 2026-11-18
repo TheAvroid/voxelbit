@@ -151,15 +151,35 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 # ...AND SINCE 2026-11-01, THE RUGGED ISLAND (user: "do option b" -- play together on the island run.bat has): tahoe80OA,
 # the same kind of files, ~11.3 GB raw -- and its .vbplace (sea level, the canyon corner, the home spot) and .vbcavesites,
 # which tahoe40 never had. The installer is SPLIT now (voxelbit.iss DiskSpanning): one Setup.exe stops near 4 GB.
-MAP = 'tahoe80OA'
-DEM = [
-    MAP + '.vbtile',                           # the ground and its cover, tiled (7.8 GB raw)
-    MAP + '.vboutcrops', MAP + '.vbboulders',  # the lidar rock: outcrops in the ground, boulders as bodies
-    MAP + '.vbbed', MAP + '.vbbed.coarse',     # the lakes' surveyed beds (+ the coarse cache, newer than it)
-    MAP + '.vbevt',                            # the stands -- the floor's moss
-    MAP + '.vbtrees', MAP + '.vbshrubs',       # the lidar crowns and shrubs
-    MAP + '.vbplace', MAP + '.vbcavesites',    # the place (sea, canyon, home) and its caves' sites
+# ...AND SINCE 2026-11-17, EARTH.BAT'S FOUR PLACES (user: "make sure the current game is updated and published on the
+# website" -> "All 4 places"): North Cascades (Diablo Lake, the boot place -- earth.bat opens there since 11-16), the
+# Smokies, Rocky Mountain NP and Yosemite, 50 km each, switched from the Esc menu's compass (--places; a pick saves and
+# relaunches the game on that map). Each ships what the engine opens off its .vbdem's name and nothing it was baked
+# from: NOT the .vbdem (10 GB) or .vbcov (5 GB) -- the .vbtile is what reads them, and it ships -- and NOT the .vbrocks
+# (RMNP 71 GB, Yosemite 23 GB; read only without the .vboutcrops + .vbboulders pair, which every place has), the .vbndvi,
+# the metatrees, the *.before-* / *-undo backups or the .done stamps. A place's list check accepts its .vbtile when the
+# .vbdem is not there (ui/app_locate.cpp placeBaked). They land in data/engine/assets/dem/ as the island did.
+PLACES = [   # (the name the compass lists, the files' stem, the bake folder under the repo)
+    ('north cascades', 'dia50', 'source/places/diablo/bake'),
+    ('smokies', 'smk50', 'source/places/smokies/bake'),
+    ('rocky mountains', 'rmn50', 'source/places/rmnp/bake'),
+    ('yosemite', 'yos50', 'source/places/yosemite/bake'),
 ]
+MAP = 'dia50'   # the place the game boots on (publish_update.py's run line; earth.bat's WORLD)
+PLACE_EXT = [
+    '.vbtile',                               # the ground and its cover, tiled (LZMS in the stage)
+    '.vboutcrops', '.vbboulders',            # the lidar rock: outcrops in the ground, boulders as bodies
+    '.vbbed', '.vbbed.coarse',               # a lake's surveyed bed (where one was baked)
+    '.vbevt', '.vbmoss',                     # the stands and the floor's moss
+    '.vbtrees', '.vbshrubs', '.vbtmap', '.vbtint',   # the crowns, shrubs, the species map and the floor tint
+    '.vbplace', '.vbcavesites',              # the place (snow line, sea, home) and its caves' sites
+    '.vbroads', '.vbbridges', '.vbtunnels', '.vbrivers', '.vbhouses',   # roads, bridges, tunnels, rivers, houses
+]
+DEM = []   # (src under the repo, name in data/engine/assets/dem) for every place file that exists
+for _name, _stem, _dir in PLACES:
+    for _ext in PLACE_EXT:
+        if os.path.exists(os.path.join(ROOT, _dir, _stem + _ext)):
+            DEM.append((_dir + '/' + _stem + _ext, _stem + _ext))
 
 CONTENT = [
     # THE NOTICES TRAVEL WITH THE BINARY, and that is not a nicety: the cloud
@@ -167,8 +187,16 @@ CONTENT = [
     # substantial portions of the work "in binary form" too. Unpacked beside
     # the game so a player has it without going to the repository. See
     # section 6 of the licence itself, which names what voxelbit.exe carries.
-    ('license', 'license.txt'),
-    ('readme.md', 'readme.txt'),
+    # INTO app/, NOT THE STAGE'S TOP (2026-11-18): the installer (voxelbit.iss) and the updater (publish_update.py) ship
+    # only stage\app\* and stage\data\* -- a license.txt at the top reached the zip alone, so no installed game had it.
+    # app/ lands at the install root in all three.
+    # (readme.md stays OUT: it is the developers' page -- build steps, the $10/Tahoe text of before -- and was never in
+    # an installed game either; it went to the zip only, and goes there no more.)
+    ('license', 'app/license.txt'),
+    # ...AND THE LICENCES' OWN TEXTS (2026-11-18, user: "fix all the notice items now"): BSD, Apache, MIT and the NVIDIA
+    # SDK licences want their words beside the binaries, not "in this repository" (which is private). Built by
+    # tools/collect_notices.py -- rerun it after adding a DLL or an SDK.
+    ('notices', 'app/third-party-notices'),
     ('game/assets', 'data/game/assets'),
     ('game/sound', 'data/game/sound'),
     ('game/3x3-pixel.otf', 'data/game/3x3-pixel.otf'),
@@ -185,7 +213,7 @@ CONTENT = [
     # THE LOADING SCREEN -- the backgrounds and the title, see
     # engine/src/platform/splash.h. A new biome shot is a new bg_*.jpg here.
     ('engine/assets/loading', 'data/engine/assets/loading'),
-] + [('engine/assets/dem/' + f, 'data/engine/assets/dem/' + f) for f in DEM]
+] + [(src, 'data/engine/assets/dem/' + name) for src, name in DEM]
 
 SKIP_EXES = {
     'CudaInterop.exe', 'FalcorTest.exe', 'HelloDXR.exe', 'ImageCompare.exe', 'Mogwai.exe',
@@ -203,12 +231,20 @@ SKIP_EXES = {
 #                          ASKS whether SR is supported, for a report line.
 #   usd_ms.dll      14 MB  Falcor's USD runtime; no USD importer is built.
 SKIP_FILES = {'nvngx_dlss.dll', 'usd_ms.dll'}
+# (2026-11-18) the neural radiance cache's per-run log, written beside the exe -- this machine's paths, not the game's
+SKIP_FILES |= {'nrc_session_log.txt'}
 # THE 3X/4X ON RTX 40 (2026-10-30, "lets do MFGAdaunlock"): ReShade, as dxgi.dll,
 # loads the MFG Unlock addon (renodx-mfgunlock.addon64), which patches DLSS-G in
-# memory so an RTX 40 runs 3x+. SHIPPED SINCE 2026-11-01 (user: "can you make sure
-# players get it") -- dxgi.dll, the .addon64 and ReShade.ini (TutorialProgress=4,
-# so no tutorial banner) go out; their notices are in LICENSE section 6. Still
-# skipped: a preset, the XeSS frame-gen libraries and ReShade's rotated logs.
+# memory so an RTX 40 runs 3x+. Shipped 2026-11-01 .. 2026-11-18. TAKEN OUT OF THE
+# SHIPPED GAME 2026-11-18 (user: "take frame gen unlock out of the shipped game but
+# keep it for developing"): the DLSS SDK licence, clause 2d -- "You may not bypass,
+# disable, or circumvent any technical limitation" -- and NVIDIA may end the licence
+# over it (clause 12). The files stay in engine/build/bin/Release for run.bat and
+# player.bat on this PC; the updater removes them from players' folders on the next
+# publish (a file the last manifest had and this one does not is deleted), and
+# voxelbit.iss [InstallDelete] does the same for an install over an old one. Without
+# the addon, sl_.maxGeneratedFrames() is the card's own (2x on RTX 40, up to 6x on 50).
+SKIP_FILES |= {'dxgi.dll', 'renodx-mfgunlock.addon64', 'ReShade.ini'}
 SKIP_FILES |= {'ReShadePreset.ini', 'MFGAdaUnlock.ini', 'libxess_fg.dll', 'libxell.dll'}
 # THE BOT'S BRAIN (2026-10-31, "dont include the bot in the player.bat"): llama.cpp
 # is delay-loaded and the players' build never asks for it (no /bot there).
@@ -225,11 +261,17 @@ SKIP_DIRS = {'usd', 'reshade-shaders'}
 # engine/tools/vbpack, every tile verified. tahoe80OA: ground 7.7 -> ~4.5 GB, outcrops 0.90 -> 0.63 GB; the engine
 # reads both kinds (world/tilepack.h). Cached in dist/lzms-cache/<name>, redone only when the source's size or
 # time changes (the ground takes ~10 min on every core).
-LZMS_DEM = {MAP + '.vbtile', MAP + '.vboutcrops'}
+LZMS_DEM = {stem + ext for _, stem, _ in PLACES for ext in ('.vbtile', '.vboutcrops')}
 LZMS_CACHE = os.path.join(CACHE, 'lzms')   # (was dist/lzms-cache -- swept away after every publish; see CACHE)
 
 
 def lzms_twin(src):
+    # ALREADY LZMS SHIPS AS IT IS (2026-11-17, the four places): their bakes write the outcrops as VBROCKS3 themselves,
+    # and vbpack refuses a file that is already a 3 ("already LZMS?") -- the magic's last character says
+    with open(src, 'rb') as f:
+        magic = f.read(8).rstrip(b'\0')
+    if magic in (b'VBTILE3', b'VBROCKS3'):
+        return src
     os.makedirs(LZMS_CACHE, exist_ok=True)
     out = os.path.join(LZMS_CACHE, os.path.basename(src))
     st = os.stat(src)

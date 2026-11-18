@@ -746,6 +746,16 @@ static bool samePlaceFile(const std::string &a, const std::string &b) {
     return _stricmp(a.c_str(), b.c_str()) == 0;
 }
 
+// A PLACE IS THERE when its .vbdem is -- or, in the SHIPPED game, its .vbtile: the players' install carries the baked
+// ground and not the 10 GB height map it was baked from (tools/package.py PLACES; user 2026-11-17: the four places ship)
+static bool placeBaked(const std::string &dem) {
+    std::error_code ec;
+    if (std::filesystem::exists(dem, ec)) return true;
+    if (dem.size() > 6 && _stricmp(dem.c_str() + dem.size() - 6, ".vbdem") == 0)
+        return std::filesystem::exists(dem.substr(0, dem.size() - 6) + ".vbtile", ec);
+    return false;
+}
+
 // -- ANOTHER PLACE: SAVE AND COME BACK ON IT (user 2026-11-13: "put the smokies in the same earth.bat as washington ...
 //    but put it on a seperate level. when I press the navigation icon in the esc menu, bring up the locations") ----------
 // The map is the whole streamed world -- ground, trees, roads, caves, places -- all set up from --clip-dem at the start,
@@ -757,8 +767,7 @@ bool ForestApp::switchPlace(int i) {
     if (i < 0 || i >= int(ps.size())) return false;
     const PlaceItem &p = ps[size_t(i)];
     if (samePlaceFile(p.dem, opt_.clipDem)) return false;
-    std::error_code ec;
-    if (!std::filesystem::exists(p.dem, ec)) {
+    if (!placeBaked(p.dem)) {
         std::printf("v2: places -- %s is not baked yet (%s)\n", p.name.c_str(), p.dem.c_str());
         std::fflush(stdout);
         return false;
@@ -777,9 +786,8 @@ auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
     if (clip_.ok && !opt_.places.empty()) {
         const std::vector<PlaceItem> ps = placeList();
         for (size_t i = 0; i < ps.size(); ++i) {
-            std::error_code ec;
             const bool here = samePlaceFile(ps[i].dem, opt_.clipDem);
-            const bool baked = std::filesystem::exists(ps[i].dem, ec);
+            const bool baked = placeBaked(ps[i].dem);
             out.push_back({ps[i].name + (baked || here ? "" : " (baking)"), kPlaceKey0 + int(i), here});
         }
         if (!out.empty()) return out;

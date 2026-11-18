@@ -505,7 +505,8 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)
+constexpr int kMarchSlots = 468;   // + 8 turkeys (2026-11-18)
+// was: constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)
 // was: constexpr int kMarchSlots = 454;   // + 12 hens grown from chicks, + 16 chicks out of eggs -- the farm; + 1, the deer
                                    //   as couples (8 + 8 pine, 6 + 6 birch) -- 2026-10-17
 // was: constexpr int kMarchSlots = 425;   // + 8 cows, the tropics' (2026-10-04)
@@ -723,6 +724,11 @@ inline constexpr uint8_t kNightEyeGreenRgb[3] = {70, 255, 120};
 // yellow fire"): its reserved blue (behaviourMtl(5) -- an emitter, player/app_car.cpp prepareJetArms); the yellow inside is
 // the sparks' own (behaviourMtl(0))
 inline constexpr uint8_t kCarGlassRgb[3] = {200, 214, 216};   // THE CAR'S WINDOWS (behaviourMtl(6) -- a clear dielectric, ior 1.5)
+// THE RED CAR'S LIGHTS (user 2026-11-18: "make the orange voxels in the front of the red car emmsive... like the lightbulb.
+// also make the tail lights emmisive"): reserved colours (behaviourMtl(7) / (8)), emitters -- ForestApp::loadVehicleModel
+// sends the car's authored front oranges and rear reds to them
+inline constexpr uint8_t kCarFrontLightRgb[3] = {255, 150, 48};
+inline constexpr uint8_t kCarTailLightRgb[3] = {230, 24, 20};
 inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};   // its reserved colour (behaviourMtl(4) -- an emitter)
 // THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
 // around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
@@ -11495,8 +11501,9 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 7;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0};
+    static constexpr int kBehaviourMax = 9;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass,
+                                              // the car's front and tail lights (2026-11-18)
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

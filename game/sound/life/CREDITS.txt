@@ -226,3 +226,15 @@ cub_1..4.mp3
 ../gun/rifle_1..4.mp3
   Pole Position Production "Remington 700 7.62x51mm" (Sonniss GDC 2016 Game Audio Bundle -- royalty-free, no redistribution
   as standalone files): the 1 m and 50 m-behind takes of the same shots, mixed
+
+2026-11-18 (earth.bat life update) -- all Freesound, CC0 1.0 (public domain), cut to the loudest calls and levelled to -18 LUFS:
+  fox_call_1, fox_call_2  -- "red fox screeching.mp3" by craigsays, https://freesound.org/s/537587/
+  fox_call_3              -- "Urban Fox Barking at Night" by qubodup, https://freesound.org/s/854733/
+  fox_call_4              -- "urban fox call" by timsc, https://freesound.org/s/546948/
+  raccoon_1, raccoon_3    -- "120827 Raccoon, bark, screech, yelp, squeal, backyard, Toronto.wav" by TRP, https://freesound.org/s/616622/
+  raccoon_2               -- "180530 Raccoons, scream growl bark whine, falls out of tree 2am TORONTO.flac" by TRP, https://freesound.org/s/570989/
+  raccoon_4               -- "230127 Raccoon calls, noisy world, EMT272s, roof, Toronto 10pm" by TRP, https://freesound.org/s/717839/
+  turkey_1                -- "Turkey - Gobble 3 - 96kHz.wav" by JarredGibb, https://freesound.org/s/233125/
+  turkey_2                -- "Turkey - Gobble 5 - 96kHz.wav" by JarredGibb, https://freesound.org/s/233120/
+  turkey_3                -- "Fowl - Turkey Gobble, Close Perspective, Take 2" by TheKingOfGeeks360, https://freesound.org/s/874270/
+  turkey_4                -- "Turkey - Gobble" (233126) by JarredGibb, https://freesound.org/s/233126/

@@ -183,7 +183,7 @@ void ForestApp::setCapture(bool on) {
     if (opt_.background) on = false;
     // ...NOR DOES THE VR SHOWCASE (vr.bat): its mouse drags the camera round the headset, as the page's does -- a free
     // cursor (mouseBody)
-    if (deckVr()) on = false;
+    if (vrOrbit()) on = false;   // (the cow's room walks in first person: the game's own capture -- vrOrbit)
     if (on == looking_) return;
     looking_ = on;
 

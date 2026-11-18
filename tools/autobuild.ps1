@@ -184,6 +184,10 @@ try {
                 continue
             }
             if ($tr.Live -and ($procs | Where-Object { $_.Name -eq 'blink.exe' })) { Log "$($tr.Name): blink is running (it reloads edits itself) -- skipped"; continue }
+            # ...AND WHILE asseteditor.bat IS STILL BUILDING ITS OWN START (2026-11-18: both ran live-compile.ps1 at once and one was
+            # refused the /Z7 PCH -- "Permission denied"): its mark under 15 minutes old means the launcher owns build-live
+            $aeMark = Join-Path (Split-Path (Split-Path (Split-Path $tr.Exe))) 'asseteditor.starting'
+            if ($tr.Live -and (Test-Path $aeMark) -and ((Get-Date) - (Get-Item $aeMark).LastWriteTime).TotalMinutes -lt 15) { Log "$($tr.Name): asseteditor.bat is starting (it builds this tree itself) -- skipped"; continue }
             $w0 = Get-Date
             while ((Get-CimInstance Win32_Process -Filter "Name='ninja.exe'" -ErrorAction SilentlyContinue) -and ((Get-Date) - $w0).TotalMinutes -lt 10) { Start-Sleep -Seconds 3 }
 

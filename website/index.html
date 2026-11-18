@@ -1,2169 +1,475 @@
 <!doctype html>
+<!-- voxelbit.net = the Desktop 2.html draft (user 2026-11-17: "take 2.html and its contents and put it on voxelbit.net").
+     Its voxelbit.net/ asset URLs made relative, the download -> the launcher voxelbit.exe?v=17, timeline2.webm added for the
+     game's Chromium (no H.264). The page this replaced: C:/voxelbit/source/website-backup/index-2026-11-17-before-2html.html -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>voxelbit</title>
-<meta name="description" content="A voxel world path traced in real time. No rasteriser and no textures - every frame casts rays through a grid of 10 cm voxels on the GPU.">
+<meta name="description" content="voxelbit - a world path traced in real time. The full game for $25: no subscriptions, free updates, 30 minute free trial. Requires a GeForce RTX 5000 series card or newer.">
 <link rel="icon" href="favicon.ico?v=round">
-<link rel="icon" type="image/png" sizes="256x256" href="icon-256.png?v=1">
-<link rel="apple-touch-icon" href="icon-256.png?v=1">
-
-<meta property="og:title" content="voxelbit">
-<meta property="og:description" content="A voxel world path traced in real time.">
+<meta property="og:title" content="voxelbit - now showing, $25">
+<meta property="og:description" content="A world path traced in real time. No subscriptions, free updates, 30 minute free trial.">
 <meta property="og:image" content="logo.png">
 <meta property="og:type" content="website">
-
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=League+Gothic&family=Inter:wght@400;500&family=Instrument+Serif&family=Great+Vibes&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
 <style>
-/* ---------------------------------------------------------------------------
-   THE WORDMARK IS v1's, NOT A REDRAW.
-
-   Every rule under "the wordmark" is lifted from src/ui/style-base.css as it
-   stood at 7064cff^ -- the same three-layer stack the title screen and the
-   loading screen both used: a gold bevel painted as eight hard text-shadows
-   underneath, the crimson/lime face painted as a gradient clipped to the
-   glyphs on top, and one drop-shadow filter composited behind the lot.
-
-   THE ONE CHANGE IS THE UNIT. v1 fixed the font at 60px and wrote the bevel
-   offsets and the drop shadow in px to match. A homepage wants the mark much
-   larger and fluid, so those constants are in `em` here: 4px/60px = 0.0667em,
-   and the shadow's 5/6/4 likewise. At 60px this computes back to v1's exact
-   numbers; at any other size the bevel stays in proportion instead of
-   thinning out.
---------------------------------------------------------------------------- */
-
-@font-face {
-  font-family: 'px3';
-  src: url('3x3-pixel.otf') format('opentype');
-  font-display: block;   /* the mark is the brand -- no fallback flash */
-}
-
 :root {
-  --gold: #ffd76a;
-  --blurple: #5865F2;
-  --ink: #e8edf4;
+  --black: #000;
+  --night: #07070a;
+  --ink: #f2efe9;
+  --ink-2: rgba(242, 239, 233, 0.62);
+  --ink-3: rgba(242, 239, 233, 0.38);
+  --rule: rgba(242, 239, 233, 0.12);
+  --gold: #e9c46a;
+  --gold-hi: #fbe3a1;
+  --bulb: #ffd98a;
+  --title: 'Jost', 'Futura', 'Century Gothic', sans-serif;
+  --gothic: 'League Gothic', 'Impact', 'Arial Narrow', sans-serif;
+  --body: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --serif: 'Instrument Serif', 'Times New Roman', Georgia, serif;
+  --mono: 'DM Mono', ui-monospace, Consolas, monospace;
+  --gut: clamp(16px, 3.2vw, 48px);
+  --fr: clamp(22px, 2.6vw, 48px);   /* the main site's frame corners: plain circular arcs */
 }
 
 * { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--black); color: var(--ink); }
+body { font-family: var(--body); font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+img, video, svg { display: block; }
+a { color: inherit; }
+button { font: inherit; color: inherit; }
 
-html, body {
-  margin: 0;
-  padding: 0;
-  height: 100%;
-  background: #c4c4c4;   /* the snap's own grey, so nothing flashes before it paints (2026-10-19) */
+/* film grain over everything */
+body::after {
+  content: ""; position: fixed; inset: -50%; z-index: 100; pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  animation: grain 0.9s steps(5) infinite;
+}
+@keyframes grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-3%, 2%); } 40% { transform: translate(2%, -3%); }
+  60% { transform: translate(-2%, -1%); } 80% { transform: translate(3%, 3%); } 100% { transform: translate(0, 0); }
 }
 
-body {
-  color: var(--ink);
-  font-family: 'px3', Consolas, monospace;
-  /* v1 put a crosshair on everything. Kept for the page, but NOT on the
-     controls -- a button that does not say "clickable" is a worse joke than
-     the joke is good. */
-  cursor: crosshair;
-  overflow: hidden;
-}
+.tracked { font-family: var(--title); font-weight: 400; text-transform: uppercase; letter-spacing: 0.42em; }
+.kick { font-family: var(--title); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.36em; color: var(--ink-3); }
 
-/* ---- the cursor, which is v1's ------------------------------------------ */
+/* ---- the wordmark: px3 pixels as solid squares ------------------------- */
+.vb-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.vb { display: block; width: 100%; height: auto; aspect-ratio: 6.4; overflow: visible; }
 
-/* FOUR BARS THAT MAKE A CROSS, THEN A SQUARE.
-   Lifted from v1's free-mouse cursor. Two horizontals sit on top of each other
-   on the centre line and read as one bar, the two verticals likewise, so at
-   rest it is an ordinary crosshair. Over something clickable they slide apart
-   to the four edges and it becomes a square outline -- one transform
-   transition on the same four elements, nothing added or removed.
-
-   THE DOM IS THE POINT: a native cursor cannot tween between two shapes, so
-   the real one is hidden and this is drawn instead.
-
-   mix-blend-mode: difference is what lets it stay visible over a bright sky
-   and dark grass in the same frame without picking a colour. */
-#curs {
-  position: fixed;
-  left: 0;
-  top: 0;
-  width: 16px;
-  height: 16px;
-  margin: -8px 0 0 -8px;
-  mix-blend-mode: difference;
-  pointer-events: none;
-  z-index: 9999;
-  display: none;
-}
-
-/* ONLY WITH A REAL POINTER -- see the script. On a phone there is no cursor to
-   replace and an un-driven one would sit in the top-left corner for ever. */
-body.freecur #curs { display: block; }
-body.freecur, body.freecur * { cursor: none !important; }
-
-#curs i {
-  position: absolute;
-  background: #fff;
-  transition: transform 0.19s cubic-bezier(0.4, 0, 0.2, 1);
-}
-#curs .h { left: 0; right: 0; height: 2px; top: 7px; }
-#curs .v { top: 0; bottom: 0; width: 2px; left: 7px; }
-
-#curs.sq .h1 { transform: translateY(-7px); }
-#curs.sq .h2 { transform: translateY(7px); }
-#curs.sq .v1 { transform: translateX(-7px); }
-#curs.sq .v2 { transform: translateX(7px); }
-
-/* ---- the cover ---------------------------------------------------------- */
-
-/* THE SNAP, NOT THE VIDEO (user 2026-10-19: "take my snap photo on the desktop and make the website home screen
-   that. remove the white pixel effects"): home.png is the 2048x1152 MagicaVoxel render (the apple) from the
-   desktop. Its backdrop is one flat grey, #c4c4c4 (sampled: 196 at the top, 195 below), so the cover is that grey
-   too -- object-fit: contain then shows the whole picture at any window shape, and the bars it leaves blend into
-   it instead of cropping the apple. The video (cover.mp4) and the game's hurt pixels are off the page; the
-   file is still in the folder. */
-.cover {
-  position: fixed;
-  inset: 0;
-  overflow: hidden;
-  background: #c4c4c4;
-}
-
-/* LIVE: the stream over the apple while it runs (the LIVE script) -- filling the screen, the apple hidden under it */
-#livecover { display: none; object-fit: contain !important; background: #000; }   /* (the WHOLE picture -- "too zoomed in. its not cropped properly": cover cropped it to the screen) */
-.cover.live #livecover { display: block; }
-.cover.live video:not(#livecover) { visibility: hidden; }
-#livepill { position: fixed; left: calc(14px + env(safe-area-inset-left)); top: calc(14px + env(safe-area-inset-top));
-            z-index: 60; display: none; align-items: center; gap: 8px;
-            border: 0; border-radius: 999px; padding: 7px 14px 7px 12px; cursor: pointer;
-            background: linear-gradient(#ff6a5f, #c9221a); color: #fff; font: inherit; font-size: 13px; cursor: default;
-            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35); transition: transform 0.16s ease, box-shadow 0.16s ease; }
-#livepill:hover { transform: translateY(-3px); box-shadow: 0 7px 14px rgba(0, 0, 0, 0.4); }
-#livepill i { width: 9px; height: 9px; border-radius: 50%; background: #fff; opacity: 0.75; }
-#livepill b { font-weight: inherit; }
-/* LIVE: lime green, dark ink (white is unreadable on lime), the dot pulsing */
-body.islive #livepill { background: linear-gradient(#c6ff5a, #6fd400); color: #0f2a00; cursor: pointer; }
-body.islive #livepill i { background: #0f2a00; opacity: 1; animation: livepulse 1.4s ease-in-out infinite; }
-#livepill span { opacity: 0.85; display: none; }   /* ("remove the click for sound text from the pill") */
-/* GONE (user 2026-11-03: "remove the ofline and live pill box on the website in the top left corner"): kept in the page,
-   never shown -- the LIVE script still reads it; the stream simply takes the page when it runs */
-#livepill { display: none !important; }
-@keyframes livepulse { 50% { opacity: 0.3; } }
-/* PHONES (user 2026-11-02: "make sure it works for mobile" + "the player can tilt the phone to make the video full
-   screen"). Upright, the wide picture is shown whole (contain), over the page's own grey, the page on top as ever.
-   Tipped sideways while live, the page steps aside -- wordmark, buttons, social row, copyright -- and the picture has
-   the whole screen; a tap then asks for true fullscreen (a page may only ask on a tap -- the LIVE script). */
-@media (orientation: portrait) {
-  #livecover { object-fit: contain !important; background: transparent; }
-}
-@media (orientation: landscape) and (pointer: coarse) {
-  #livecover { object-fit: contain !important; background: #000; }
-  body.isplaying main, body.isplaying #copyr, body.isplaying .top { visibility: hidden; }
-  body.isplaying .cover { z-index: 40; }
-  body.isplaying #livepill { opacity: 0.85; }
-}
-/* data saver on: no autoplay -- the pill offers it instead */
-#livepill.offer span { display: inline; }
-.cover img, .cover video {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: contain;
-  user-select: none;
-  -webkit-user-drag: none;
-}
-/* THE v1.7 FOOTAGE AS THE BACKGROUND (user 2026-11-05: "take v1.7.mp4 and put it as the website background"): the
-   game itself, filling the window (cover: cropped at the edges, never letterboxed) over black instead of the grey */
-
-/* NO SCRIM (user 2026-10-17: "can you remove the darkness?" -- with the v1.7 cover). It was a radial well
-   behind the middle (0.72 -> 0.06) plus a top/bottom band (0.34 / 0.55) of rgba(5,7,10), tuned for the old noon
-   cover; the video now plays at full brightness and the words carry on their own shadows. */
-
-/* ---- the middle --------------------------------------------------------- */
-
-main {
-  position: relative;
-  z-index: 2;
-  height: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 34px;
-  padding: 24px 16px 0;    /* 16px side gutter, phone included */
-  text-align: center;
-}
-
-/* ---- the wordmark (v1, src/ui/style-base.css) ---------------------------- */
-
-h1 {
-  position: relative;
-  font: clamp(23px, 5.5vw, 66px) 'px3', Consolas, monospace;   /* half of v1's hero size */
-  letter-spacing: 0.0667em;               /* v1: 4px at 60px */
-  margin: 0;
-  text-shadow: none;                      /* must stay -- see v1's note */
-  filter: drop-shadow(0.083em 0.1em 0.067em rgba(0,0,0,0.60));
-  /* The mark is an image, not a paragraph: nothing here should be selectable
-     (v1 2026-08-09 -- clicking it painted the whole h1 browser-blue). */
-  user-select: none;
-  -webkit-user-select: none;
-}
-
-h1 .tv, h1 .tb {
-  position: relative;
-  display: inline-block;
-  background: none;
-  color: transparent;
-}
-
-h1 .tv::before, h1 .tb::before,
-h1 .tv::after,  h1 .tb::after {
-  content: attr(data-t);
-  position: absolute;
-  left: 0;
-  top: 0;
-  white-space: pre;
-}
-
-/* THE GOLD BEVEL -- eight hard shadows, no blur, lit from the top-left. */
-h1 .tv::before, h1 .tb::before {
-  z-index: 1;
-  color: transparent;
-  text-shadow:
-     0em     -0.0667em 0 #ffe6a8,
-    -0.0667em -0.0667em 0 #ffeec2,
-     0.0667em -0.0667em 0 #f7d288,
-    -0.0667em  0em      0 #eec684,
-     0.0667em  0em      0 #d2a453,
-    -0.0667em  0.0667em 0 #ab7d31,
-     0em       0.0667em 0 #916522,
-     0.0667em  0.0667em 0 #754e17;
-}
-
-/* THE FACE -- a sheen raked across a vertical ramp, clipped to the glyphs. */
-h1 .tv::after, h1 .tb::after {
-  z-index: 2;
-  color: transparent;
-  -webkit-background-clip: text;
-  background-clip: text;
-}
-
-h1 .tv::after {
-  background-image:
-    linear-gradient(104deg, rgba(255,255,255,0) 34%, rgba(255,255,255,0.30) 46%, rgba(255,255,255,0) 56%),
-    linear-gradient(180deg, #ffc8ce 0%, #ff7a8a 16%, #c8263a 58%, #7d0c1c 100%);
-}
-
-h1 .tb::after {
-  background-image:
-    linear-gradient(104deg, rgba(255,255,255,0) 34%, rgba(255,255,255,0.30) 46%, rgba(255,255,255,0) 56%),
-    linear-gradient(180deg, #e6ffbe 0%, #b8ff6e 16%, #5cbc26 58%, #2a7d10 100%);
-}
-
-/* THE VERSION BADGE. Absolute at left:100% so it hangs off the right edge at
-   zero layout width -- in flow it widens the h1 and shoves the wordmark off
-   centre, and the WORDMARK is what has to be centred. The rest of the
-   arithmetic is v1's and measured; see its note. */
-h1 .tver {
-  position: absolute;
-  left: 100%;
-  /* v1's optical nudges were -2px and -3px against a 12px badge (h1 at 60px).
-     Written in the BADGE's own em they survive the clamp: 2/12 and 3/12. In
-     px they would shrink against a 132px mark and the tag would ride high. */
-  top: calc(2.4167em - 0.1667em);
-  margin-left: calc(0.35em - 0.25em);
-  white-space: nowrap;
-  font-size: 0.2em;
-  letter-spacing: 2px;
-  line-height: 2;                         /* MUST be 2 -- see v1's note */
-  background: linear-gradient(180deg, #c6ced8 0%, #6d757f 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-/* THE ROLLING DRUM -- one window per digit; the strip inside it slides by
-   exactly one cell so the old number leaves as the new one arrives.
-   overflow:hidden is what makes it a window rather than a list. */
-.tver .vd  { display: inline-block; overflow: hidden; vertical-align: top; }
-.tver .vdr { display: block; will-change: transform; }
-
-/* THE GRADIENT LIVES ON EACH DIGIT, NOT THE PARENT: background-clip:text
-   clips to the element's own box, and a digit halfway through the window
-   would otherwise be masked by the parent's box instead of its own. */
-.tver .vdr i {
-  display: block;
-  font-style: normal;
-  background: linear-gradient(180deg, #c6ced8 0%, #6d757f 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-}
-
-/* ---- the two buttons ---------------------------------------------------- */
-
-.row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-}
-
-/* BOTH ARE PILLS. The ask names one by its shape and one by its colour, and
-   those are the two things that actually tell them apart in a row of two --
-   giving the second a different radius as well would read as a mistake
-   rather than as a second kind of button. */
+/* ---- buttons ------------------------------------------------------------- */
 .btn {
-  display: inline-flex;
-  align-items: center;
-  padding: 6.5px 22.5px;
-  border: 0;
-  border-radius: 999px;
-  font-family: 'px3', Consolas, monospace;
-  /* Half the original ramp, then back up by 50%. px3 is a pixel face built
-     for exactly this range -- v1 sets the HUD at 7px and the watermark at
-     5.25px -- so it stays crisp rather than turning to mush the way a
-     hinted text face would. */
-  font-size: clamp(7.5px, 1.125vw, 9.75px);
-  letter-spacing: 2.25px;
-  text-decoration: none;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: transform 0.16s ease, box-shadow 0.16s ease, filter 0.16s ease;
+  display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+  height: 50px; padding: 0 30px;
+  font-family: var(--title); font-weight: 500; font-size: 13px; text-transform: uppercase; letter-spacing: 0.26em;
+  text-decoration: none; white-space: nowrap; cursor: pointer;
+  border: 1px solid transparent; border-radius: 999px; background: none;
+  transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
 }
+.btn:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 4px; }
+.btn.gold { background: linear-gradient(180deg, var(--gold-hi), var(--gold)); color: #1b1305; box-shadow: 0 0 0 rgba(233,196,106,0); }
+.btn.gold:hover { box-shadow: 0 0 36px rgba(233,196,106,0.45); }
+.top-dl { justify-self: end; }
+/* the top right: the Discord circle, then the Download button. The circle is the button's height (50 px) and made the way
+   the button is -- NO pixel texture (user 2026-11-17: "no pixel texture. same button gradeint as the download. but discord
+   color"; it had the live page's discpix.png for a minute): the gold button's top-to-bottom gradient in Discord's blurple
+   (#5865F2 at the foot, the same step lighter at the top that --gold-hi is over --gold), no shadow at rest, the button's
+   own glow on hover in blurple; the mark white on top. */
+.top-right { justify-self: end; display: flex; align-items: center; gap: 12px; }
+.top-discord { flex: none; display: flex; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 50%; color: #fff;
+  background: linear-gradient(180deg, #949df9, #5865F2); box-shadow: 0 0 0 rgba(88,101,242,0); transition: box-shadow 0.25s ease; }
+.top-discord svg { width: 56%; height: auto; }
+.top-discord:hover { box-shadow: 0 0 36px rgba(88,101,242,0.6); }
+.top-discord:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+.btn.line { border-color: rgba(242,239,233,0.45); color: var(--ink); }
+.btn.line:hover { border-color: var(--ink); background: rgba(242,239,233,0.08); }
 
-.btn:hover  { transform: translateY(-3px); }   /* doubled (user) */
-.btn:active { transform: translateY(0); }
-
-.btn:focus-visible {
-  outline: 2px solid #fff;
-  outline-offset: 3px;
-}
-
-/* THE BUY BUTTON, PREMIUM (user 2026-10-19: "create the buy button to have this premium feel to it. Try to copy this
-   image" -- a rose-gold "Subscribe" tile): a rounded rectangle, not a pill; champagne-to-rose metal lit from the top
-   left (a soft sheen over the gradient), a thin light rim, a little depth along its foot, and the word in a bold
-   deep violet sans. .btn.dl so it wins over .btn's pixel face; .btn.off below still greys it when the hardware check
-   says no. (Was: the engine's gold pill, px3 -- linear-gradient #ffe9a6 / --gold / #e0a72e.) */
-/* ...THEN GOLD, AT ITS OLD SIZE (user 2026-10-19: "make it gold, and make the button the same size as it was. make the
-   10% the same color as it was"): .btn's own px3 face, size and padding again, the word in the old #241a05 -- the
-   premium finish (sheen, rim, depth, the rounded corners) kept, on the engine's gold. */
-.btn.dl {
-  /* ...HUGGING THE WORD (user 2026-10-19: "the button needs to hug the text"): 10 px a side, the right one less the
-     2.25 px .btn's letter-spacing leaves after the last letter, so the word sits in the middle */
-  padding: 6px calc(7.75px + 2mm) 6px calc(10px + 2mm);   /* + 5 mm a side, then 3 mm back (user 2026-10-19: "come back 3mm on each side") */
-  border-radius: 999px;   /* a pill again (user 2026-10-19: "make it pill shapped") */
-  /* A RED GLASS PILL IN A GOLD FRAME (user 2026-10-19: "make a button like this" -- the red-and-gold bevel button):
-     the red is glossy -- lighter over the top half, a hard line across the middle where the gloss ends, deep at the
-     foot -- and the frame is a bevelled gold band (bright top, darker middle, lit again low down), thicker at the
-     bottom where the metal turns under. The word in gold on it, the red's shadow under it. */
-  color: #ffd86e;
-  text-shadow: 0 1px 0 #4a0303, 0 0 4px rgba(255, 200, 80, 0.25);
-  border: 3px solid transparent;
+/* ---- 1. the opening: the footage fills the screen ----------------------- */
+.open { position: relative; width: 100%; aspect-ratio: 2560 / 1334; min-height: 520px; overflow: hidden; background: #000; color: #fff; }
+.hero-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: #000; }
+.hero-shade {
+  position: absolute; inset: 0; pointer-events: none;
   background:
-    linear-gradient(180deg, #ea3c45 0%, #d02b33 46%, #a30f14 52%, #8a0b0d 78%, #6c0707 100%) padding-box,
-    linear-gradient(180deg, #fbe7a1 0%, #e6bd4e 22%, #b8861b 50%, #d9ab3c 72%, #f6d98a 86%, #9c6c14 100%) border-box;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 190, 190, 0.45),
-    inset 0 -2px 4px rgba(40, 0, 0, 0.35),
-    0 2px 0 #9a6a14,
-    0 3px 0 #6f4a0c,
-    0 6px 14px rgba(0, 0, 0, 0.35);
+    linear-gradient(90deg, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.52) 28%, rgba(0,0,0,0.14) 56%, rgba(0,0,0,0) 72%),
+    /* THE FOOT GOES ALL THE WAY TO BLACK (user 2026-11-17: "make this line softer between the 2 pages"): it stopped at 55%,
+       so the footage ended in a straight edge on the black page under it. Eased down to solid #000 over the last third, it
+       now sinks into the dark the next page's photo rises out of. (was: ... rgba(0,0,0,0) 70%, rgba(0,0,0,0.55) 100%) */
+    linear-gradient(180deg, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 66%, rgba(0,0,0,0.12) 74%, rgba(0,0,0,0.34) 82%, rgba(0,0,0,0.62) 89%, rgba(0,0,0,0.86) 95%, rgba(0,0,0,0.97) 98.5%, #000 100%);
 }
-.btn.dl:hover {
-  filter: brightness(1.08);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 190, 190, 0.5),
-    inset 0 -2px 4px rgba(40, 0, 0, 0.35),
-    0 2px 0 #9a6a14,
-    0 3px 0 #6f4a0c,
-    0 9px 18px rgba(0, 0, 0, 0.4);
-}
-/* FLAT, PIXELLED, RED | LIME (user 2026-11-08: "give me the same pill shaped download button, but make it flat like the
-   discord. give the button a pixelated texture. make the left side red and the right side a lime green. make the download
-   text white"): the same pill at the same size (the 3 px border kept, transparent, the face drawn under it), no gloss, no
-   gold bevel, no inset light -- btnpix.png across it, 48 x 12 cells (~3 px each), red left, lime right, the seam dithered
-   like the headset's halves, each cell a touch lighter or darker; the word white with a dark edge; the Discord circle's
-   drop shadow, deeper on the hover's lift. (The red glass + gold frame above it is what this overrides.) */
-.btn.dl {
-  color: #fff;
-  text-shadow: 0 1px 0 rgba(70, 40, 0, 0.75), 0 0 2px rgba(70, 40, 0, 0.4);   /* (a darker edge: white on gold needs it) */
-  border: 3px solid transparent;
-  /* ...GOLD NOW (user 2026-11-08: "make the download button gold. keep the pixel texture"): btngold.png, the same 48 x 12
-     grid in gold, lighter at the top (was btnpix.png, red | lime) */
-  /* (RED for a moment on 2026-11-12 -- btnred.png, the same cells hue-turned -- then "restore the gold download button") */
-  background: url("btngold.png?v=2") 0 0 / 100% 100% no-repeat border-box, linear-gradient(180deg, #f6d060, #cc9422) border-box;
-  image-rendering: pixelated;
-  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
-}
-.btn.dl:hover {
-  filter: brightness(1.08);
-  box-shadow: 0 9px 18px rgba(0, 0, 0, 0.4);
-}
-/* THE GOLD PIXEL ICON beside it: out of the flow, so the centred row still centres the button alone */
-.buywrap { position: relative; display: inline-flex; }
-.buyicon {
-  position: absolute;
-  left: calc(100% + 10px);
-  top: 50%;
-  transform: translateY(-50%);
-  width: calc(clamp(7.5px, 1.125vw, 9.75px) * 2.6);
-  height: auto;
-  display: block;   /* a link to the discord now (user 2026-10-20: "link the discord link to that button") */
-  line-height: 0;
-  shape-rendering: crispEdges;
-  /* the hover's brighter gold IS the colour (user 2026-10-20: "the color of the icon when hovering over it, I want
-     that to be the default color. then dont change the color when the player hovers over it") */
-  filter: brightness(1.08) drop-shadow(0 1px 0 rgba(0, 0, 0, 0.45));
-  transition: transform 0.16s ease, filter 0.16s ease;
-}
-/* ...LIFTS LIKE THE BUTTON (user 2026-10-20: "give the icon a hovering effect when the cursor is over it") */
-.buyicon:hover {
-  transform: translateY(calc(-50% - 3px));
-  filter: brightness(1.08) drop-shadow(0 4px 3px rgba(0, 0, 0, 0.4));   /* same gold, only the lift's deeper shadow */
-}
-.buyicon svg { display: block; width: 100%; height: auto; }
-.buyicon:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-/* THE ROUND DISCORD LOGO (user 2026-11-08) -- the live page's handset is Discord's own round logo now: a little bigger
-   than the pixel phone was (a circle reads smaller than a square), drawn smooth (not crispEdges), its blurple untouched
-   (no brightness filter -- the gold's), the same lift on hover */
-.buyicon.discord {
-  /* THE DOWNLOAD PILL'S HEIGHT (user 2026-11-08: "make the discord button have the same height as the download button.
-     also give it a drop shadow"): .buywrap is exactly the button's box, so 100% of it is the pill's height at any size;
-     a circle that tall, with the pill's own drop shadow (0 6px 14px .35, deeper on the hover's lift as the pill's is) */
-  height: 100%; width: auto; aspect-ratio: 1 / 1; border-radius: 50%; shape-rendering: auto; filter: none;
-  /* ...PIXELLED LIKE THE PILL (user 2026-11-08: "make the discord logo a texture too. same colors"): discpix.png, 12 x 12
-     cells of Discord's blurple in 4 shades, clipped round by the border-radius; the white mark (the svg) over it */
-  background: url("discpix.png?v=2") 0 0 / 100% 100% no-repeat, #5865F2;
-  image-rendering: pixelated; overflow: hidden;
-  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.35);
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
-}
-.buyicon.discord svg { width: 100%; height: 100%; image-rendering: auto; }
-.buyicon.discord:hover { filter: none; box-shadow: 0 9px 18px rgba(0, 0, 0, 0.4); }
-.btn.off {
-  color: #2a2f36;
-  background: linear-gradient(180deg, #d9dde3 0%, #aeb5bf 46%, #8a929d 100%);
-  cursor: default;
-  pointer-events: none;
-}
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
-/* ---- the credit under the download ------------------------------------- */
-/*
-   (user 2026-09-22: "under the download button ... put the text 'powered by
-   nvidia' put it in grey text. put some extra spacing in between the words".)
+.top { position: absolute; z-index: 3; top: 0; left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 20px; padding: clamp(18px, 2.6vw, 36px) var(--gut); }
+.top-logo { justify-self: start; display: block; width: clamp(120px, 11vw, 170px); color: #f4f0e8; }
+.top-nav { display: flex; gap: clamp(24px, 3.2vw, 50px); }
+.top-nav a, .hero-foot, .pill { font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: 0.22em; text-transform: uppercase; text-decoration: none; }
+.top-nav a { color: rgba(255,255,255,0.8); transition: color 0.2s ease; }
+.top-nav a:hover { color: #fff; }
+.pill { justify-self: end; display: inline-flex; align-items: center; gap: 14px; height: 42px; padding: 0 22px 0 24px; border-radius: 999px; background: #f4f0e8; color: #0b0b0b; font-weight: 500; white-space: nowrap; transition: background-color 0.25s ease, box-shadow 0.25s ease; }
+.pill:hover { background: #fff; box-shadow: 0 0 30px rgba(255,255,255,0.25); }
+.pill svg { width: 16px; height: 10px; transition: transform 0.25s ease; }
+.pill:hover svg { transform: translateX(3px); }
+.pill:focus-visible, .hero-foot:focus-visible, .top-nav a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
 
-   GREY AND NOT GOLD, deliberately: gold is what the page spends on the two
-   things you can ACT on -- the download and the watermark -- and a credit is
-   read once and never clicked. #8d97a5 sits between --ink and the background
-   at about 4.6:1 on the video's darkest frames, which is still legible when
-   the footage behind it is bright.
+.hero { position: absolute; z-index: 2; left: var(--gut); top: min(50%, 50svh); transform: translateY(-50%); width: min(58vw, 1060px); }
+.hero-mark { margin: 0; width: 75%; color: #f4f0e8; filter: drop-shadow(0 6px 26px rgba(0,0,0,0.35)); }
+/* THE CURSIVE LINE'S OWN CUT OF GREAT VIBES (user 2026-11-17: "smooth this w out" + "can you remove these on the text", the r's
+   ear circled). Great Vibes (SIL OFL 1.1, The Great Vibes Pro Project Authors) cut down to the letters of "discover wonder."
+   with three of them redrawn, embedded so the page needs no second file:
+     o -- ("remove the loops from the o too") the curl inside the bowl is gone: the counter's right side, which went
+          248,129 -> 227,194 -> 257,233 -> 281,221 -> 285,260 round a teardrop, is one curve 248,129 (285,212) 285,260
+     r -- the teardrop ear that stood over the shoulder is gone: from 60,196 the hairline runs (68,213 88,266) to 98,290 and
+          turns (109,318) into the shoulder at 135,318; the rest of the letter is untouched
+     w -- the step on the first stem's left edge (71,184 -> 59,193, the entry stroke's nub) is gone: 24,64 (24,106) 44,150,
+          then a straight edge to 123,324
+   No alternates or ligatures are kept (kerning is), so the line is always set in these letters. Any OTHER letter typed into
+   the line falls back to Google's Great Vibes -- add it to TEXT in the generator (scratch tools/build.py) and re-embed. */
+@font-face { font-family: 'VB Wonder Script'; font-style: normal; font-weight: 400; font-display: block; src: url(data:font/woff;base64,d09GRgABAAAAAAmgAA4AAAAAC+wAARpeAAAAAAAAAAAAAAAAAAAAAAAAAABHREVGAAAJAAAAABwAAAAcABwADUdQT1MAAAkcAAAAUwAAAF4szSR/R1NVQgAACXAAAAAvAAAAMCN+JIxPUy8yAAABuAAAAEYAAABgYVVUQWNtYXAAAAI8AAAATgAAAGQBQQIVZ2FzcAAACPgAAAAIAAAACAAAABBnbHlmAAACrAAABagAAAeUXoBwX2hlYWQAAAFEAAAANgAAADYoAGEhaGhlYQAAAXwAAAAgAAAAJAVnA7pobXR4AAACAAAAADwAAAA8EDkBfWxvY2EAAAKMAAAAIAAAACAPCBDJbWF4cAAAAZwAAAAcAAAAIAAYAJRuYW1lAAAIVAAAAI8AAAD8EY0krHBvc3QAAAjkAAAAEwAAACD/pAAjAAEAAAABGl6Ja5uiXw889QAPA+gAAAAA36m1QQAAAADnIk44/9v/8QI2AnYAAAAGAAIAAAAAAAB4nGNgZGBgDv6Xz8DAxPf/9n83JjPmFwyogB8AkbEGJnicY2BkYGDgZ0hgYGEwYmBiAPEQAMgHAA/oAK14nGNgYZJlnMDAysDA1MUUwcDA4A2hGeMYnBn9GVABIzLH3d/fneEAgwJDOXPwv3wGBpYOJj+YGkYPpndASoGBGQDI+ApDAAACDgAsAQcAJQF0AB0BAAAjALAAFACwABQBUv/bAVIAJwEDADcBC//0ATUAJQHvABgAqwAAAM0ARgAAABR4nGNgYGBiYGBgBmIRIMkIplkYAoC0ABCCxBUY9BhSGTIZ8hmKGcr//4eKJANF8hiKGMr+////5v/9//P+z/4/4/+0/1PAZqAAAPvqFUoAAAAAADQAdADWAR0BKAFfAcUCDAJQAroDGgOeA54DtAPKeJxtlMmP29Ydx9/jvm/vcROphaTERSNxNNo48igaW+PxTDupHduNm4wDJIiLHIwCOWU55NZ7iwIBgiBHO7kUKJL/oX9A770VyD0BArQFGquP0ngpUEAS+CQK/HyX3w8wYAAA/Af1MeCBDHQQADDJzCpyTb4XmZFL3lXlVlmV8Rnv8lNBgF+L4rPfws+f/S6Bd559d3b5EF1eooeX5FOkHkniz18JBvVm9+cfTp48iZ9+nTx9mjz5BkDQ2/wH3obv189z43Q2nc+r+XwydmzMcUmc1cfZNIk1ysbOZEyO5CeN+lM1s1pW81Y3jbAvCpxgMYzXrIZB0C5WI4sR8PyUuXbgLldethc5doQ5KVQVpTG6uJ90+rO7fZobP5gCCjQBoErqIzAHZwBEW4JKo5I4JVcrajJ2V/QOqNK4LcKKqsa2RmfjGrRKU8JG2xh24g5Fa739phr56frXw25Hj+MGrwdIDlS2Oz1ajEJFQ3mvyStiKz/4m9b3wvOENzS3ItxlW0SSM8uUONp7780ZCk9vLvQEsZA9fPvxhx/cxipKF5Up2qtl0WrH+acnHJetzk+8nGhIiIdn8AOQgIMrF2vy2kKeSOH+D3dtKcdz3O97R73XLlLUTRO9LHVWxEG0GHZERY2Gx0ttHTRCQ+m3UcyMDop37k6cwF82ZKwque3n6bWlLYbrRe9b23Ur5HRS73CzARgA8E/4PZUCllxxQPuMVOnq20vQI03auVwHm2bVnHDytYUvGX/Ta/HsCS1Rla7yUhy5qmEX3basSJ3iYC/U2+qfBU7SaQqKHGd456+vLdWKpsuG6F9fpORpm79v/gW/hPfAOQD880ZNxiTY+rSNdaTR/P8Yk+yo5q/as3v1uusEh65giRytDUsL9X3v5DriaSeKA4ZWeJJqR1bkqBg38R7DCo7P07KYNPzTIW/qkiX84o83uk0WCsf3um5p28MWzI7PbjiqbEjxjGAHN66lYSr7Oi5zWWEU7HtvPVApCCFJNyOCvoTvkqaOrryrXsRbjwShJ12IM/Ix3o0L6eQWnMj7pMh0Y3EaFxk2VS/MkYIOUlcPfxW4ZSr0ELbLQlc166if9cvX9w/3WuuO2i3Fcg+q5bGTja37o0bUXfbaleu3SI7VZgN/CddgH4CtVxOnNnbXNRLijufKzRVVJ0xQ4qWAJbkhOep+SekC44UIo5sxsSwvfZR6LW/YtSzB+Ks580IIOY5Wc0PcP1rgxtu3xeD6otdO2kfTXLEMWA5IlejNT6Tzd+EfwBBcBxfPd8ekerk+CAGxwcYtqma74iKDnXEZdtw64/Rq2HmHr3tAZnnGcW8UExdBp/Dtg0gIRd5kUcPyrF4Lzk5jBZWrITLcvtNsNBUVQqsXazhyHEm0yRpiJqGbUfn9/WzMy4Iw8IO9vPBGR/qjN8Thg0OGfewNZP04Dq8dOrzMBudrm75reJSaNyR7uwv/DT+DH4Kbz/VU8WwLmo2IqK0u/ipYd7cMtwtzMq6XJU/a8KIORKZGvdP2LF0WkCDYHsNJjMQTYEl1ZIFzB5nKGXGAUMtkaMYxcIIUYxjGullWfMdvrAsJTzqGQzEMhEbgnzXiWy7m6MFx0+3Et/ZNZnkvFQTT7g3EfJQkxznh9zbPqDnhfxcANk6zK3/rLmyvycRPJgR0RCyvNRDLd8t1spu0lzt++89aVh3Oq6I4DrqcyPuIZcSwm9t2l4UQ31HDlRlgzbZ5SXIN7B6UXZE1jdc4V9YcxLhYM8JJoUK6iJFqN1TaMV8IDi7InLHDhtEm50HLc1iR6Q/+4qjtIuwPDCfVEuzceevCkmVOs7yiEKcr38Dlui205RsPTbpYrpums/Nhfqfedbc2P4KvSIryi15up/WxgduWgVs61nGIdNTa7kX4BXgEv6/vRa/cO1VRaGo4hF9gzQwszQr/Cxd7DfJ4nIWOwQqCQBiEP1ODLj6Bhz0mROArdMhLICTo2WqJICrU8G161sbNw946/fMNMzsLxOwICaIVAQZmvSAR/XTIi+2sIy+zJOVDrb6h4cmDC5ZOVHHWvak3cJR35c2dVt6/tGFNIbJKT1TLP4l6NqKSPQfdXP/JnTP1W/eWYXRspTt5o9zM7flr3tYXmR4iTgB4nGNgZgCD/wsZlBmwAAApuwHHAAABAAH//wAPAAEAAAAMAAAAAAAAAAIAAgABAAQAAQAGAAsAAXicY2BkYGDgYlBhMGJgcnHzCWHgy0ksyWPgY2ABijP8/88AkmfMTi3KY+AAscCYhYEJyGMEYx6wSkYGISBmZOBlYAbK2TCwMVQwcDLkAQDvxQiXAHicY2BkYGDgYtBh0GNgdnHzCWEQSa4symGQy0ksyWOQY2AByjL8/88ABwCuWQdOAA==) format('woff'); }
+.hero-serif { white-space: nowrap; margin: clamp(18px, 2.2vw, 34px) 0 0; font-family: 'VB Wonder Script', 'Great Vibes', 'Segoe Script', cursive; font-weight: 400;   /* CURSIVE (user 2026-11-17: "actually make it cursive"). GREAT VIBES, the first pick, BROUGHT BACK ("bring back the first cursive font") after two others: Sacramento ("looks immature") and Pinyon Script (the closest formal pen with cleaner joins). Its o-n join leaves a small spur under the line and the s leans into the c -- the user saw that ("has errors in it") and still chose it. -- was Jost 500 for a minute, before that var(--serif) 400, Instrument Serif */ font-size: clamp(42px, 5.2vw, 94px); line-height: 0.98; letter-spacing: 0; color: #fff; text-shadow: 0 2px 24px rgba(0,0,0,0.3); }
+.hero-mono { margin: clamp(22px, 2.6vw, 40px) 0 0; font-family: var(--mono); font-size: clamp(10px, 0.8vw, 12.5px); letter-spacing: 0.24em; text-transform: uppercase; line-height: 1.75; color: rgba(255,255,255,0.84); }
 
-   TWO KINDS OF SPACING, because "between the words" is the word gap and the
-   button above it is already tracked out. letter-spacing keeps it in the same
-   family as the button; word-spacing is the part that was asked for, and at
-   0.5em the three words read as three rather than as one long run.
+.hero-foot { position: absolute; z-index: 3; bottom: max(clamp(20px, 3.4vw, 44px), calc(52.11vw - 100svh + clamp(20px, 3.4vw, 44px))); display: flex; align-items: center; gap: 22px; color: rgba(255,255,255,0.86); }
+.hero-foot.left { left: var(--gut); }
+.hero-foot.right { right: var(--gut); }
+.hero-foot .arrow { width: 78px; height: 9px; transition: transform 0.3s ease; }
+a.hero-foot:hover { color: #fff; }
+a.hero-foot:hover .arrow { transform: translateX(6px); }
+.hero-foot .rule { display: block; width: 84px; height: 1px; background: rgba(255,255,255,0.55); }
+/* A WHITE LED RUNS THE LINE, 2024 -> 2026 (user 2026-11-17: "have a white led traveling through the line between 2024 and
+   2026"): a 5 x 3 px white light with a glow, carried the line's 84 px (less its own 5) every 2.6 s, fading in as it leaves
+   2024 and out as it reaches 2026. Reduced motion: no light, the line as it was. */
+.hero-foot .rule { position: relative; }
+.hero-foot .rule::after { content: ""; position: absolute; left: 0; top: -1px; width: 5px; height: 3px; border-radius: 1px; background: #fff;
+  box-shadow: 0 0 5px 1px rgba(255,255,255,0.95), 0 0 12px 3px rgba(255,255,255,0.5); animation: led 2.6s linear infinite; }
+@keyframes led { 0% { transform: translateX(0); opacity: 0; } 10% { opacity: 1; } 88% { opacity: 1; } 100% { transform: translateX(79px); opacity: 0; } }
+/* THE WAY DOWN (user 2026-11-17: "an animated v symbol that points downwards at the bottom center of the page indicating there
+   another page beneath. have it animated up and down. make it pixelated like an arrow" + "but no tail on the arrow"): a pixel
+   chevron, 9 x 5 cells, ONE cell thick ("make the arrow thinner" / "one voxel thick"; it was two), no shaft -- drawn 4 px a cell (3 px on phones) so every cell is a whole square.
+   Centred by its margins, not a transform: the foot's entrance animation owns the transform. The svg inside does the bobbing.
+   A click goes to the next page (#cards); the 12 px of padding is only to make it easier to hit. */
+/* (HALF AS FAR FROM THE BOTTOM as the other feet -- user 2026-11-17: "put the arrow closer to the bottom. about half way":
+   the feet's own rule with every length halved, 22 px at desktop widths where they sit at 44) */
+.hero-foot.down { left: 0; right: 0; margin: 0 auto -12px; width: 36px; padding: 12px; box-sizing: content-box; justify-content: center;
+  bottom: max(clamp(10px, 1.7vw, 22px), calc(52.11vw - 100svh + clamp(10px, 1.7vw, 22px))); }
+.hero-foot.down svg { display: block; width: 100%; height: auto; filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5)); animation: downbob 0.9s ease-in-out infinite alternate; }
+@keyframes downbob { from { transform: translateY(-5px); } to { transform: translateY(5px); } }
+@media (max-width: 720px) { .hero-foot.down { width: 27px; } }
+/* GONE ONCE THEY SCROLL (user 2026-11-17: "make it where, when they scroll down, the arrow pointing down dissapears"): html.scrolled
+   (set by the script past 20 px, cleared back at the top) fades the arrow out. The svg fades, not the link -- the foot's entrance
+   animation holds the link's opacity at 1 (fill-mode both, and .skipped forces it). */
+.hero-foot.down svg { transition: opacity 0.35s ease; }
+.scrolled .hero-foot.down { pointer-events: none; }
+.scrolled .hero-foot.down svg { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 
-   THE SAME px3 FACE the rest of the page uses, at the copyright's size -- it
-   is the same weight of statement. */
-.nv {
-  margin: 14px 0 0;
-  text-align: center;
-  color: #8d97a5;
-  font: 6px/1.6 'px3', Consolas, monospace;
-  letter-spacing: 2.25px;
-  word-spacing: 0.5em;
-  text-transform: lowercase;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
-  user-select: none;
-}
+.js .hero > *, .js .top, .js .hero-foot { animation: heroin 1.4s cubic-bezier(.2,.7,.2,1) both; }
+.js .hero-mark { animation-delay: 4.75s; }
+.js .hero-serif { animation-delay: 5.0s; }
+.hero-serif .spark { display: inline-block; width: 0.8em; height: 0.8em; vertical-align: -0.02em; margin-left: 0.14em; filter: drop-shadow(0 2px 12px rgba(0,0,0,0.3)); }
+.js .hero-mono { animation-delay: 5.2s; }
+.js .top { animation-delay: 5.4s; }
+.js .hero-foot { animation-delay: 5.6s; }
+@keyframes heroin { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 
-/* ---- the rule on each side of it --------------------------------------- */
-/*
-   (user 2026-09-22: "can you put -- on each side of the nvidia text. so it
-   should read: -- powered by nvidia --".)
+/* the opening sequence: black, "voxelbit presents", then the footage fades up */
+.seq { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
+.js .seq { background: #000; animation: seqout 2.2s ease 4.3s both; }
+@keyframes seqout { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+.seq p { position: absolute; margin: 0; padding: 0 20px 0 calc(20px + 0.42em); font-size: clamp(12px, 1.3vw, 17px); color: var(--ink); opacity: 0; }
+/* the pixel wordmark in the "presents" line, a letter at a time. SIZE: a cell is 0.1765em (3 px at the line's 17 px), so the
+   small letters (4 cells) stand exactly as tall as PRESENTS' capitals (Jost's cap height, 0.7em) and l, b, t rise one cell over;
+   feet on the text's baseline. SPREAD: the gap after each letter opens 0.36em -> 0.56em on the card's own clock and easing --
+   the same 0.2em per letter the caps' letter-spacing grows by (0.3em -> 0.5em, see @keyframes card). letter-spacing itself is
+   zeroed in here so it cannot be added to the gaps a second time. */
+.seq-vb { letter-spacing: 0; }
+.seq-vb svg { display: inline-block; height: 0.8825em; width: calc(var(--w) * 0.1765em); vertical-align: baseline; overflow: hidden; margin-right: 0.25em; }
+.js .seq-vb svg { animation: cardgap 2.2s ease 0.3s both; }
+@keyframes cardgap { from { margin-right: 0.25em; } to { margin-right: 0.45em; } }
+.js .seq p:nth-child(1) { animation: card 2.2s ease 0.3s both; }
+.js .seq p:nth-child(2) { animation: card 2.2s ease 2.4s both; }
+@keyframes card { 0% { opacity: 0; letter-spacing: 0.3em; } 25%, 70% { opacity: 1; } 100% { opacity: 0; letter-spacing: 0.5em; } }
+.skip { position: absolute; z-index: 6; right: 20px; bottom: 20px; border: 0; background: none; cursor: pointer; font-family: var(--title); font-size: 11px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--ink-3); opacity: 0; visibility: hidden; }
+.js .skip { visibility: visible; animation: skipfade 4.6s linear both; }
+@keyframes skipfade { 0%, 6% { opacity: 0; } 12%, 88% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+.skipped .seq, .skipped .skip { display: none; }
+.skipped .hero > *, .skipped .top, .skipped .hero-foot { animation: none !important; opacity: 1 !important; transform: none !important; }
 
-   DRAWN, NOT TYPED, AND THE FONT IS THE REASON. 3x3-pixel.otf HAS NO EM DASH
-   and no en dash either -- checked against its cmap, which carries U+002D and
-   neither U+2013 nor U+2014. An &mdash; here would fall out of 'px3' and be
-   served by Consolas, so the one smooth glyph on the page would sit between
-   two pixel words.
+/* ---- 2. the promises, as title cards ------------------------------------- */
+.cards { position: relative; background: var(--black); }
+.cards .stage { position: relative; overflow: hidden; }
+/* (THE WHOLE SCREEN now -- user 2026-11-17: "increase the size of the photo though. its not much of the screen": was inset
+   clamp(12px, 2vw, 28px) with the frame's rounded corners; the fades below reach #000 at every side, so there is no rim to round) */
+.cards .frame-bg { position: absolute; inset: 0; overflow: hidden; }
+/* THE FOOTAGE, NOT A STILL (user 2026-11-17: "can you play the video on the bottom page instead of the static image"): .bg is a
+   <video> now -- bg17-60, the footage the still (bg17.jpg, kept as its poster) was a frame of, and a different film from the
+   landing page's. Same dimming as the still had. It is fetched and played only while this page is on screen (see the script). */
+.cards .bg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; background: #000; opacity: 0.4; filter: saturate(0.85); }   /* (0.32 -> 0.4, user 2026-11-17: "lighten the last page by 25%. it looks too dark") */
+/* NO EDGE (user 2026-11-17: "make the image at the bottom of the website blend in better with the black surroundings. I clearly
+   see the hard line"): the vignette stopped at 90% black, so the picture's rim still showed as a rectangle on the page's
+   black. Two more layers over it take all four sides the rest of the way to solid #000 -- eased, not straight ramps, so no
+   new line appears where the fade begins -- and the picture now simply comes up out of the dark. */
+.cards .frame-bg::after { content: ""; position: absolute; inset: 0; background:
+  /* (BIGGER, same ask: the fades were 40% of the height and 30% of the width a side, and the vignette went to 90% -- the
+     picture was a glow in the middle. Now 20% / 12% a side and a vignette that only reaches 60%, far out.) */
+  linear-gradient(180deg, #000 0%, rgba(0,0,0,0.9) 2.5%, rgba(0,0,0,0.68) 6%, rgba(0,0,0,0.4) 10%, rgba(0,0,0,0.16) 14.5%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.16) 85.5%, rgba(0,0,0,0.4) 90%, rgba(0,0,0,0.68) 94%, rgba(0,0,0,0.9) 97.5%, #000 100%),
+  linear-gradient(90deg, #000 0%, rgba(0,0,0,0.9) 1.5%, rgba(0,0,0,0.68) 3.5%, rgba(0,0,0,0.4) 6%, rgba(0,0,0,0.16) 9%, rgba(0,0,0,0) 12%, rgba(0,0,0,0) 88%, rgba(0,0,0,0.16) 91%, rgba(0,0,0,0.4) 94%, rgba(0,0,0,0.68) 96.5%, rgba(0,0,0,0.9) 98.5%, #000 100%),
+  radial-gradient(ellipse 100% 95% at 50% 50%, rgba(0,0,0,0.2) 0%, rgba(0,0,0,0.6) 100%); }
+.card { position: relative; z-index: 2; min-height: 80vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 80px 20px; }
+.card .n { margin-bottom: 30px; }
+.card h2 { margin: 0; font-family: var(--title); font-weight: 300; text-transform: uppercase; letter-spacing: 0.2em; font-size: clamp(30px, 5.4vw, 84px); line-height: 1.12; padding-left: 0.2em; }
+.card h2 em { font-style: normal; color: var(--gold-hi); }
+.card p { margin: 26px 0 0; max-width: 30rem; color: var(--ink-2); font-size: 17px; }
 
-   #copyr ALREADY SOLVES THIS ONCE, for the same reason: that face has no
-   copyright glyph either, so the ring is stroked by hand around a bare c. This
-   is the same answer for the same gap.
+/* JS on: one sticky stage, the cards cross-fade with the scroll */
+.js .cards { height: 420vh; }
+.js .cards .stage { position: sticky; top: 0; height: 100vh; height: 100svh; }
+/* (the still's slow zoom -- kenburns, 40 s, scale 1 -> 1.12 -- is gone with the still: the footage moves by itself) */
+.js .card { position: absolute; inset: 0; min-height: 0; opacity: 0; transform: scale(1.03); transition: opacity 0.9s ease, transform 1.4s ease; }
+.js .card.on { opacity: 1; transform: none; }
+.reel-dots { display: none; }
+.js .reel-dots { display: flex; position: absolute; z-index: 3; left: 50%; bottom: 44px; transform: translateX(-50%); gap: 10px; }
+.reel-dots i { width: 28px; height: 4px; border-radius: 999px; background: var(--rule); transition: background-color 0.4s ease; }
+.reel-dots i.on { background: var(--gold); }
+.cards-dl { position: absolute; z-index: 3; left: 50%; bottom: 92px; transform: translateX(-50%); }
+html:not(.js) .cards-dl { position: relative; display: flex; width: max-content; left: auto; bottom: auto; transform: none; margin: 0 auto 80px; }
 
-   A BOX IS EXACTLY WHAT A PIXEL DASH IS -- a solid bar one pixel tall -- so
-   drawing it loses nothing and cannot be hinted into a different weight than
-   the letters beside it. currentColor keeps it on the text, so the grey only
-   has to be right in one place.
-
-   THE MARGIN IS THE WORD GAP, matching word-spacing: the dash reads as another
-   word in the line rather than as a rule butted against one. */
-.nv::before,
-.nv::after {
-  content: "";
-  display: inline-block;
-  width: 1.4em;
-  height: 1px;
-  background: currentColor;
-  vertical-align: middle;
-  /* DOUBLED (user 2026-09-22: "double the spacing of the -- from the words"). */
-  margin: 0 1em;
-}
-
-/*
-   ...AND THE TWO SIDES ARE EQUAL NOW (same ask: "make sure the spacing is equal
-   on both sides of the text").
-
-   THEY WERE NOT, AND IT IS letter-spacing. Measured off a 4x render, the ink
-   gap was 12 device pixels on the left and 26 on the right -- better than two
-   to one, which is what was noticed.
-
-   letter-spacing IS APPLIED AFTER EVERY CHARACTER, INCLUDING THE LAST. So the
-   run "powered by nvidia" carries a trailing 2.25px that nothing balances at
-   its head, and the right-hand dash is pushed out by exactly that much before
-   its own margin even starts.
-
-   TAKEN BACK AT THE SOURCE rather than by shaving the dash's margin. A negative
-   margin on the dash would be a number that has to be kept equal to
-   letter-spacing by hand, and would go wrong the moment either moved; a wrapper
-   that cancels its own trailing space is the same correction expressed once,
-   where the cause is.
-
-   WHAT IS LEFT IS GLYPH BEARING -- the white space built into the right of "a"
-   against the left of "p" -- and that belongs to the typeface, not to the
-   layout. It is well under a pixel at this size.
-*/
-.nv > span {
-  margin-right: -2.25px;   /* == letter-spacing, cancelled at the tail */
-}
-
-/* ---- ...AND ON A PHONE -------------------------------------------------- */
-/*
-   (2026-09-23) The line is now "requires an nvidia 4000 series or higher" --
-   40 characters where the credit was 17. At the desktop tracking it measured
-   about 395 CSS px with its dashes against 358 inside a 390 px phone's
-   gutters, and the right-hand dash wrapped onto a line of its own under
-   "4000". Tighter tracking keeps it one line with both dashes down to about
-   360 px; below that the dashes go and the words wrap, centred -- better than
-   a dash stranded by itself. The span's tail correction moves with the
-   tracking, for the reason given above.
-*/
-@media (max-width: 480px) {
-  .nv { letter-spacing: 1.5px; word-spacing: 0.3em; }
-  .nv > span { margin-right: -1.5px; }
-  .nv::before,
-  .nv::after { width: 1em; margin: 0 0.6em; }
-}
-@media (max-width: 359px) {
-  .nv::before,
-  .nv::after { display: none; }
-}
-
-/* ---- ...GREEN WHEN THIS PC HAS THE CARD (2026-10-17) -- see the hardware check at the bottom --------------- */
-/* (user: "only display the green text instead of the grey text. if they dont have the right graphics card just
-   display the grey text") -- the same line, its words swapped for "rtx 4070 found" and its grey (dashes too,
-   they are currentColor) turned green. Anything else leaves it exactly as it was. */
-.nv.ok { color: #7fe08f; }
-
-/* ---- ...RED, AND THE BUY BUTTON DEAD, WHEN IT DOES NOT (2026-10-18) ------------------------------------------ */
-/* (user: "make it where it stops them from buying the game if they dont have the right card. make it say something
-   like: '(gpu) detected. game requires atleast a 4000 series card to run'. make this text red.") -- the red of the old
-   checkout note and its dark pane (red on the video's lit grass all but vanished), and allowed to wrap: it is a sentence now, so the
-   drawn dashes go. */
-.nv.bad {
-  color: #ff5c5c;
-  max-width: min(92vw, 600px);
-  margin: 14px auto 0;
-  background: rgba(5,7,10,0.62);
-  padding: 6px 12px;
-  border-radius: 6px;
-  line-height: 1.9;
-}
-.nv.bad::before,
-.nv.bad::after { display: none; }
-/* THE PURCHASER COUNT under the button (2026-10-19): the page's pixel face, a quiet grey that still reads on the
-   apple's light backdrop */
-.buyers {
-  margin: 0;
-  color: #6d737c;
-  font: clamp(6px, 0.75vw, 7.5px)/1.6 'px3', Consolas, monospace;
-  letter-spacing: 2px;
-  text-transform: lowercase;
-  user-select: none;
-}
-/* ...PLAYERS ONLINE (user 2026-10-29: "# players online"; its lime pixel, fading in and out to the left, went the same
-   day -- "remove the square pixel to the left") */
-/* ...THE NUMBER BESIDE TWO LINES (user 2026-10-29: "players" over "online", centred, the number as tall as the two
-   lines together): one centred row -- the number, the stacked words */
-.buyers { display: flex; align-items: center; justify-content: center; }
-.buyers[hidden] { display: none; }
-.buyers .num { font-size: 2.45em; margin-right: 0.35em; }
-/* ...ON WHOLE PIXELS (2026-10-29): px3's pixel is a fifth of the font, so the number's size is rounded to a whole CSS
-   pixel a font pixel (4 px at the page's full 7.5 px) -- its squares then come out the same size each -- and the words'
-   line gap follows, so the two lines stay as tall as the number (their ink is the line gap + 0.967em) */
-@supports (font-size: round(nearest, 1.5px, 1px)) {
-  .buyers .num { font-size: calc(round(nearest, 0.49em, 1px) * 5); }
-  .buyers .lbl { line-height: calc(round(nearest, 0.49em, 1px) * 5 - 0.967em) !important; }
-}
-/* ...IN LIME (user 2026-10-29: "have the number be lime green"), THEN GOLD ("make the lime green number gold instead.
-   put a pixel gradient on it like earlier"), ON THE DIAGONAL ("make the gradient go diagonal like the empty white menu
-   squares. keep it gold"), and a 0 in the download button's red, the same way ("put the same red gradient on the 0
-   number"): every pixel of the digit one flat colour by its column + row, light top left to dark bottom right.
-   DRAWN, NOT TYPED (user 2026-10-29, a screenshot: "the pixel colors are alittle off centered"): it was px3 text with
-   the colours laid behind it (background-clip: text), lined up by measurement -- right at 100% and 200%, off at the
-   scales between. Now each pixel is its own square in an SVG (vbShowCount, below: px3's own 5 x 5 digits, a pixel of
-   space between), so a colour cannot leave its pixel at any zoom. 1em tall = the glyph's height as text. */
-.buyers .num { display: block; height: 1em; shape-rendering: crispEdges; position: relative; top: 0.5px; }   /* (measured: level with the words) */
-.buyers .lbl { display: flex; flex-direction: column; line-height: 1.5; text-align: left; }
-/* ...WITH A DROP SHADOW (user 2026-10-29: "give the player online and the number drop shadow" -> "make the drop shadow
-   match the download button" -> picked from three, recordings/65): the soft shadow the button casts (0 6px 14px at
-   35%), scaled to the row's height -- the number and the words cast it as one */
-/* ...THE VIDEO'S SHADOW (user 2026-11-12: "give the (number) copies sold a drop shadow like the video has"): the frame's two
-   layers (14px 18px 38px @ 0.42 + 3px 5px 12px @ 0.22 -- down and to the right), scaled to the line's height. Was
-   drop-shadow(0 3.5px 8px rgba(0, 0, 0, 0.35)) */
-.buyers { filter: drop-shadow(3px 4px 6px rgba(0, 0, 0, 0.42)) drop-shadow(1px 1.5px 2px rgba(0, 0, 0, 0.22)); }
-/* ...IN THE BUY BUTTON'S PLACE (2026-10-19): the refusal stands where the button did, under the apple */
-.nv.bad.deny { margin: 0; width: max-content; max-width: min(92vw, 600px); white-space: normal; }
-
-/* ---- the social row, under the nvidia line ------------------------------ */
-
-/* IN THE MIDDLE STACK, NOT PINNED (user 2026-09-30: "put the 3 social icons
-   aligned horizontally beside each other underneath the nvidia text"). It was
-   a fixed column in the bottom-right corner; now it is the last item in
-   <main>, so main's centring and gap place it and nothing here positions it.
-   Source order is left-to-right.
-
-   ONE FLEX ROW OWNS THE SPACING, NOT THE BUTTONS: the badges are sized by a
-   clamp, so the gap is laid out by the flow and survives every viewport width
-   the clamp passes through. */
-.social {
-  display: flex;
-  flex-direction: row;
-  justify-content: center;
-  align-items: center;
-  /* SCALED WITH THE BADGE, not a fixed px: at the clamp's floor a 12px gap is
-     38% of a button and the row reads as loose dots. 30% of the badge holds
-     the grouping at both ends of the range. */
-  gap: clamp(9.5px, 0.95vw, 12px);
-}
-
-/* ...NOW AT THE BOTTOM OF THE SCREEN (user 2026-10-19: "put the social media buttons at the bottom of the screen
-   in the white section. keep the hovering waving effects").
-   Still a child of <main>, so the click-to-hide fade takes it with everything else; position: fixed lifts it out
-   of main's centred stack. The transform is on the ROW -- the badges' wave runs on their own translate/rotate
-   and is untouched. 50px keeps the bob clear of the watermark under it. */
-main .social {
-  position: fixed;
-  left: 50%;
-  bottom: 50px;
-  transform: translate(-50%, 50%);
-}
-
-/* THE SHARED BADGE. .dc keeps its name -- it is what the reduced-motion rule
-   and v1's notes already refer to -- and is now the shape only; the colour is
-   the per-brand class beside it.
-   SIZED IN ITS OWN RIGHT, not off .btn: it shares none of the pill's box, so
-   inheriting the pill's padding and clamped font would only fight it. */
-.dc {
-  /* 25% SMALLER (user 2026-09-22). All three terms of the clamp scaled by
-     0.75, so the badge keeps the same behaviour across viewport widths -- it
-     still grows with the page between the floor and the ceiling, just from a
-     smaller one to a smaller one. Scaling only the ceiling would have left it
-     the old size on a phone, which is where it is most in the way. */
-  width:  clamp(31.5px, 3.15vw, 40.5px);
-  height: clamp(31.5px, 3.15vw, 40.5px);
-  flex: 0 0 auto;          /* a flex child may not shrink its own circle */
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  color: #fff;             /* EVERY mark is white -- the paths are currentColor */
-  box-shadow: 0 4.5px 15px rgba(0,0,0,0.45), inset 0 1px 0 rgba(255,255,255,0.28);
-  cursor: pointer;
-  transition: transform 0.16s ease, box-shadow 0.16s ease;
-}
-
-/* THE BRAND FACES. Each is the house colour under the same top-lit ramp the
-   discord badge already had -- lighter at 0%, the brand at 52%, darker at the
-   foot -- so three different palettes still read as one row of buttons.
-   Instagram is the exception and has to be: its mark IS the corner-to-corner
-   gradient, and a vertical ramp through those hues is unrecognisable. */
-.dc-discord   { background: linear-gradient(180deg, #7b86ff 0%, var(--blurple) 52%, #404ec9 100%); }
-.dc-instagram { background: linear-gradient(135deg, #feda75 0%, #fa7e1e 25%, #d62976 60%, #962fbf 82%, #4f5bd5 100%); }
-/* TikTok's ground is black, which a drop shadow cannot separate from a dark
-   page. The ramp stops at #0b0b0b rather than #000 and the inset highlight
-   above does the rest -- the badge keeps an edge without turning grey. */
-.dc-tiktok    { background: linear-gradient(180deg, #3d3d3d 0%, #161616 52%, #0b0b0b 100%); }
-
-/* A PERCENTAGE, not an em: the circle is sized in px here, so the mark has to
-   follow the circle rather than a font-size it no longer has any relation to.
-   55% leaves the ring of brand colour that makes it read as a badge. */
-.dc svg { width: 55%; height: 55%; }
-
-/* TIKTOK RUNS SMALLER. 55% is tuned to the discord mark, which is a wide,
-   squat wordless shape with its own built-in margin. The tiktok note is TALL;
-   at a flat 55% it crowds the rim while discord and instagram sit comfortably
-   inside it. Optical size, not geometric -- the number that matters is how
-   much ring is left, and the note needs a smaller box to leave the same amount. */
-.dc-tiktok svg { width: 48%; height: 48%; }
-
-/* THE IDLE BOB (user 2026-09-30: "make the social icons hover up and down").
-   ON `translate`, NOT `transform`: the hover lift below owns `transform`, and
-   an animation on the same property would override it for as long as it runs,
-   which is always. The two properties compose, so the badge still lifts 3px
-   off wherever the bob has it.
-
-   A SNAKE, NOT A BOB (same day: "in a snake pattern"). The row is one sine
-   wave travelling left to right: each badge runs the same up-and-down 0.3 s
-   behind the one on its left (67.5 degrees of a 1.6 s cycle), so the crest
-   visibly slides along the row. Evenly spaced thirds of the cycle, which is
-   what this had, wrap round on three badges and read as random bobbing.
-   ease-in-out between the two extremes is close enough to a sine.
-
-   AND EACH BADGE TILTS TO THE SLOPE, on `rotate` (again composing with the
-   hover's `transform`). Tilt is the curve's gradient, which is a quarter
-   cycle behind the height -- level at a crest or trough, steepest crossing
-   the middle -- so dc-tilt runs 0.4 s after dc-bob. Clockwise when the curve
-   falls to the right. Every delay is negative (a full cycle taken off) so the
-   wave is already running on the first frame instead of starting in steps. */
-@keyframes dc-bob {
-  0%, 100% { translate: 0 -4px; }
-  50%      { translate: 0  4px; }
-}
-@keyframes dc-tilt {
-  0%, 100% { rotate: -9deg; }
-  50%      { rotate:  9deg; }
-}
-.dc {
-  animation: dc-bob 1.6s ease-in-out infinite, dc-tilt 1.6s ease-in-out infinite;
-  animation-delay: -2.2s, -1.8s;
-}
-.dc:nth-child(2) { animation-delay: -1.9s, -1.5s; }
-.dc:nth-child(3) { animation-delay: -1.6s, -1.2s; }
-
-.dc:hover  { transform: translateY(-3px); box-shadow: 0 7.5px 19.5px rgba(0,0,0,0.5), inset 0 1px 0 rgba(255,255,255,0.34); }
-.dc:active { transform: translateY(0); }
-.dc:focus-visible { outline: 2px solid #fff; outline-offset: 3px; }
-
-/* ---- the watermark (v1, src/ui/style-console.css) ------------------------ */
-
-/* The (c) is a px3 "c" with a CSS ring round it, because the 3x3 face has no
-   copyright glyph -- anything else is a different typeface mid-word. */
-#copyr {
-  position: fixed;
-  left: 50%;
-  bottom: 10px;
-  transform: translateX(-50%);
-  z-index: 11;
-  pointer-events: none;
-  color: var(--gold);
-  opacity: 0.64;
-  font: 5.25px/1.6 'px3', Consolas, monospace;
-  letter-spacing: 2px;
-  text-shadow: 0 1px 2px rgba(0,0,0,0.6);
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-#copyr .cmark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1.6em;
-  height: 1.6em;
-  font-size: 1em;
-  line-height: 1;
-  box-sizing: border-box;
-  margin-right: 6px;
-  letter-spacing: 0;
-  text-align: center;
-  position: relative;
-  top: 0;
-}
-
-#copyr .cmark::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 1px;
-  width: 100%;
-  height: 100%;
-  border: 0.14em solid currentColor;
-  border-radius: 50%;
-  box-sizing: border-box;
-}
-
-/* ---- the top pair (2026-10-19) ------------------------------------------ */
-/*
-   (user, with a screenshot: "copy this to the top middle") -- a black "Download the game" pill and a pale grey
-   "Buy a key" pill, centred at the top of the screen. A plain sans, not px3: that is what the screenshot sets
-   them in. z-index over <main>, which covers the whole screen and would otherwise take their clicks.
-*/
-.top {
-  position: fixed;
-  /* CENTRED (same day: left side for a while, then "put the buttons in the middle") */
-  left: 50%;
-  top: 45px;
-  transform: translate(-50%, -50%);
-  z-index: 12;
-  display: flex;
-  gap: 10px;
-  white-space: nowrap;
-}
-.top a {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 18px;
+/* ---- 4. the box office: a marquee sign and two showings ----------------- */
+.box { padding: clamp(100px, 12vw, 170px) clamp(16px, 4vw, 60px); background: var(--night); }
+.marquee {
+  position: relative; max-width: 980px; margin: 0 auto; padding: 28px 34px;
+  background: #2a2117;
   border-radius: 999px;
-  font: 500 14px/1 -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, Roboto, Helvetica, Arial, sans-serif;
-  letter-spacing: -0.01em;
-  text-decoration: none;
-  cursor: pointer;
-  transition: background-color 0.16s ease, transform 0.16s ease;
+  box-shadow: 0 0 80px rgba(255, 200, 110, 0.12), inset 0 0 0 2px #3a2e20;
 }
-.top a:active { transform: scale(0.97); }
-.top a:focus-visible { outline: 2px solid #111; outline-offset: 3px; }
-/* 18px (same day: "increase the icons by 50%", from 12). The icon's pixels land 1.5 screen px wide at this size,
-   so crispEdges snaps them to whole pixels rather than letting each step blur. */
-.top svg { width: 18px; height: 18px; flex: 0 0 auto; shape-rendering: crispEdges; }
-.top svg.dn { transform: rotate(90deg); }   /* the same chevron, pointing down for the download */
-.top .get { background: #111; color: #fff; }
-.top .get:hover { background: #2b2b2b; }
-.top .key { background: #f1f1f1; color: #111; }
-.top .key:hover { background: #e4e4e4; }
-/* the GPU check's no-sale state (see the hardware check at the bottom), on this pill too */
-.top .key.off { color: #9a9a9a; background: #f4f4f4; cursor: default; pointer-events: none; }
-
-/* ---- short screens and phones ------------------------------------------- */
-
-@media (max-height: 560px) {
-  main { gap: 22px; }
+/* the bulbs: two staggered rows of dots that chase */
+.marquee::before, .marquee::after {
+  content: ""; position: absolute; inset: 8px; border-radius: 999px; pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  padding: 10px;
 }
+.marquee::before { background: radial-gradient(circle, var(--bulb) 0 3.5px, rgba(255,217,138,0.35) 4.5px, transparent 7px) 0 0 / 24px 24px; animation: bulbs 1.2s steps(1) infinite; }
+.marquee::after { background: radial-gradient(circle, var(--bulb) 0 3.5px, rgba(255,217,138,0.35) 4.5px, transparent 7px) 12px 12px / 24px 24px; animation: bulbs 1.2s steps(1) infinite 0.6s; }
+@keyframes bulbs { 0% { opacity: 1; } 50% { opacity: 0.25; } }
+.board { position: relative; z-index: 1; background: #f4efe4; border-radius: 999px; padding: clamp(22px, 3vw, 38px) clamp(60px, 9vw, 110px); text-align: center; box-shadow: inset 0 0 40px rgba(255, 220, 160, 0.6), 0 0 40px rgba(255, 220, 160, 0.25); }
+.board .row { font-family: var(--gothic); text-transform: uppercase; color: #141210; line-height: 1; letter-spacing: 0.04em; }
+.board .row + .row { margin-top: 14px; padding-top: 14px; border-top: 2px solid rgba(20,18,16,0.12); }
+.board .r1 { font-size: clamp(22px, 2.4vw, 32px); letter-spacing: 0.3em; padding-left: 0.3em; }
+.board .r2 { font-size: clamp(64px, 10vw, 136px); }
+.board .r3 { font-size: clamp(26px, 3.2vw, 44px); letter-spacing: 0.12em; }
+.board .r3 b { color: #b3261e; font-weight: normal; }
 
+.showings { max-width: 980px; margin: 44px auto 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.show { border: 1px solid var(--rule); border-radius: 999px; padding: 22px clamp(36px, 4vw, 56px); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: clamp(18px, 3vw, 40px); background: rgba(255,255,255,0.015); }
+.show.feature { border-color: rgba(233,196,106,0.45); background: linear-gradient(180deg, rgba(233,196,106,0.08), rgba(233,196,106,0.02)); }
+.show h3 { margin: 8px 0 4px; font-family: var(--gothic); font-weight: normal; text-transform: uppercase; font-size: 38px; line-height: 1; letter-spacing: 0.03em; }
+.show .price { font-family: var(--gothic); font-size: 64px; line-height: 1; color: var(--ink); }
+.show.feature .price { color: var(--gold-hi); }
+.show p { margin: 0; color: var(--ink-2); font-size: 15px; }
+.dl-row { display: flex; justify-content: center; margin-top: 34px; }
+.dl-row .btn { min-width: 260px; }
+
+/* ---- 5. the poster and the credits -------------------------------------- */
+.poster-sec { padding: clamp(100px, 12vw, 170px) clamp(16px, 4vw, 60px); background: var(--black); }
+.poster-grid { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: clamp(40px, 6vw, 100px); align-items: center; }
+.poster {
+  position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--fr);
+  background: #0b0b0b url('bg17.jpg?v=1') 62% center / cover no-repeat;
+  box-shadow: 0 50px 120px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.05);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 9% 7% 6%;
+}
+.poster::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 46%, rgba(0,0,0,0.8) 72%, #000 100%); }
+.poster > * { position: relative; }
+.poster .tl { font-size: clamp(9px, 0.9vw, 12px); padding-left: 0.42em; color: rgba(255,255,255,0.85); }
+.poster .vb-wrap { margin-top: auto; width: 84%; color: #f4f0e8; }
+.poster .date { margin: 18px 0 22px; font-family: var(--title); font-weight: 500; text-transform: uppercase; letter-spacing: 0.34em; font-size: clamp(10px, 1vw, 13px); color: var(--gold-hi); padding-left: 0.34em; }
+.billing { font-family: var(--gothic); text-transform: uppercase; color: rgba(255,255,255,0.72); font-size: clamp(10px, 1.02vw, 13.5px); line-height: 1.15; letter-spacing: 0.02em; max-width: 92%; }
+.billing b { font-weight: normal; color: #fff; font-size: 1.25em; }
+.poster .rate { display: flex; align-items: stretch; gap: 0; margin-top: 16px; border: 1px solid rgba(255,255,255,0.7); border-radius: 999px; overflow: hidden; font-family: var(--gothic); text-transform: uppercase; color: #fff; line-height: 1; }
+.poster .rate span { padding: 6px 10px 6px 14px; font-size: clamp(16px, 1.6vw, 22px); background: #fff; color: #000; display: flex; align-items: center; }
+.poster .rate small { padding: 6px 16px 6px 10px; font-size: clamp(9px, 0.85vw, 11px); letter-spacing: 0.04em; text-align: left; line-height: 1.15; display: flex; align-items: center; }
+
+.credits h2 { margin: 18px 0 40px; font-family: var(--title); font-weight: 300; text-transform: uppercase; letter-spacing: 0.2em; font-size: clamp(26px, 3vw, 44px); line-height: 1.15; }
+.credits dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 28px; }
+.credits dt, .credits dd { margin: 0; padding: 13px 0; border-bottom: 1px solid var(--rule); }
+.credits dt { text-align: right; font-family: var(--title); font-size: 12px; text-transform: uppercase; letter-spacing: 0.28em; color: var(--ink-3); padding-top: 16px; }
+.credits dd { font-family: var(--title); font-size: 19px; font-weight: 400; letter-spacing: 0.02em; }
+.credits dd em { font-style: normal; color: var(--gold-hi); }
+.credits .cta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 40px; }
+
+/* ---- the end ------------------------------------------------------------- */
+.end { padding: 110px 20px 50px; text-align: center; background: var(--black); border-top: 1px solid var(--rule); }
+.end .fin { font-family: var(--title); font-weight: 300; font-size: clamp(30px, 4vw, 54px); letter-spacing: 0.5em; text-transform: uppercase; padding-left: 0.5em; margin: 0 0 40px; color: var(--ink-2); }
+.end .vb-wrap { width: 190px; margin: 0 auto; color: var(--ink-2); }
+.end small { display: block; margin-top: 18px; color: var(--ink-3); font-size: 12px; letter-spacing: 0.2em; text-transform: uppercase; font-family: var(--title); }
+
+/* ---- reveal -------------------------------------------------------------- */
+.rv { opacity: 0; transform: translateY(22px); transition: opacity 0.9s ease, transform 0.9s ease; }
+.rv.in { opacity: 1; transform: none; }
+html:not(.js) .rv { opacity: 1; transform: none; }
+
+/* ---- smaller screens ----------------------------------------------------- */
+@media (max-width: 980px) {
+  .top-nav { display: none; }
+  .top { display: flex; justify-content: space-between; }
+  .hero { width: min(80vw, 760px); }
+  .poster-grid { grid-template-columns: minmax(0, 1fr); }
+  .poster { max-width: 460px; width: 100%; margin: 0 auto; }
+}
+@media (max-width: 700px) {
+  .hero { width: calc(100vw - 2 * var(--gut)); }
+  .open { aspect-ratio: auto; height: 100svh; min-height: 600px; }
+  .hero-shade { background: linear-gradient(180deg, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.1) 22%, rgba(0,0,0,0.25) 48%, rgba(0,0,0,0.78) 100%); }
+  .pill { height: 38px; padding: 0 16px 0 18px; gap: 10px; }
+  .hero-foot .arrow { width: 48px; }
+  .hero-foot .rule { width: 40px; }
+  .hero-foot { gap: 14px; }
+  .show { grid-template-columns: minmax(0, 1fr); border-radius: var(--fr); padding: 28px 24px; gap: 16px; }
+  .marquee { border-radius: var(--fr); }
+  .marquee::before, .marquee::after { border-radius: calc(var(--fr) - 8px); }
+  .board { border-radius: max(10px, calc(var(--fr) - 20px)); padding: 22px 16px; }
+  .credits dl { grid-template-columns: minmax(0, 1fr); }
+  .credits dt { text-align: left; border-bottom: 0; padding-bottom: 0; }
+  .credits dd { padding-top: 4px; }
+  .credits .cta { flex-direction: column; }
+  .credits .cta .btn, .dl-row .btn { width: 100%; }
+  .marquee { padding: 20px; }
+  .card h2 { letter-spacing: 0.12em; padding-left: 0.12em; }
+  .board .r1 { font-size: 18px; letter-spacing: 0.16em; padding-left: 0.16em; }
+  .board .r3 .sep { display: none; }
+  .board .r3 .nb { display: block; margin-top: 8px; font-size: 0.72em; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .btn, .buyicon, .dc, #curs i, main, #copyr, .top, .top a { transition: none; }
-  .dc { animation: none; }
+  body::after { animation: none; }
+  .js .hero > *, .js .top, .js .hero-foot { animation: none; }
+  .hero-foot.down svg { animation: none; }
+  .hero-foot .rule::after { display: none; }
+  .seq, .skip { display: none; }
+  .js .cards .bg { animation: none; }
+  .marquee::before, .marquee::after { animation: none; }
+  .rv { opacity: 1; transform: none; transition: none; }
 }
-
-/* THE BUY SIGN ALONE (user 2026-10-19: "remove everything from the screen except the buy sign" -- the gold $10): the
-   wordmark, the socials, the copyright and the top pair hidden, not deleted -- delete this rule to bring them back.
-   The backdrop stays. */
-main h1, nav.social, #copyr, nav.top { display: none !important; }
-/* (the top bar's "Download the game" was shown again for a minute, then -- user 2026-10-19: "I dont want that button.
-    I just want grey text under the buy button that says: # copies sold") -- hidden with the rest */
-
-/* ...AND IT STANDS UNDER THE APPLE (user 2026-10-19: "move the buy sign under the apple properly"). The picture is
-   2048x1152, object-fit: contain, so it is drawn at --s CSS px a picture px, centred in the window; the apple
-   (measured: its coloured voxels x 952..1033, y 506..603) has its foot 27 px below the picture's middle and its own
-   middle 31.5 px left of it. The button hangs from that foot, a quarter of the apple's height under it (26 picture
-   px, never under 14 CSS px), centred on the apple -- at every window shape, since it rides the same scale. */
-:root { --s: min(100vw / 2048, 100vh / 1152); }
-main .row {
-  flex-direction: column;   /* (the button, the purchaser count under it) */
-  gap: 18px;                /* doubled (user 2026-10-19: "double the space between the grey text and the buy sign") */
-  position: fixed;
-  /* (the spinning apple, landing.mp4: turns about the picture's own middle, its lowest voxel 36 px under it --
-     measured over its 120 frames: x 964..1083, y 482..612) */
-  left: 50vw;
-  top: calc(50vh + 36 * var(--s) + max(14px, 26 * var(--s)));
-  transform: translateX(-50%);
-  margin: 0;
-}
-
-/* THE FOOTAGE IN A FRAME (user 2026-11-05: "put the video inside of a rectangle on the website with rounded corners.
-   similar to the rounded corners on the linux os. the corners followed a circular shape. then at the top left above the
-   video. put the download link along with the phone icon. remove the players online text for now. keep it in code"):
-   the video is a rounded rectangle (plain circular arcs -- border-radius, not a squircle) centred on the site's grey,
-   its own shape kept (1920 x 1000); the download pill + the gold handset sit just over its top-left corner. --fw / --fh
-   are the frame's size, --ft its top: as wide as fits (92 % of the window) unless the height runs out first, with
-   room above for the button row. */
-:root {
-  --fw: min(92vw, calc((100vh - 150px) * 1.92));
-  --fh: calc(var(--fw) / 1.92);
-  --ft: calc(50vh - var(--fh) / 2);   /* dead centre (user 2026-11-05: "theres more space at the top then at the bottom. just center it") -- was + 34px */
-  --fr: clamp(22px, 2.6vw, 48px);   /* (user: "make the corners of the video more round ... make the circle larger") -- was clamp(10px, 1.1vw, 18px) */
-  --step: 100vw;   /* (the PAGES: one page to the next -- a whole screen on a phone; see THE PEEK) */
-  /* THE RED | LIME RIM (user 2026-11-07: "put a somewhat thick red and lime green outlines around the videos. half and
-     half"): --bt thick, round every frame just outside it, the left half the headset's red and the right half its lime,
-     split down the middle; the drop shadow is the rim's now (it is the outermost edge) */
-  --bt: 0px;   /* OFF (user 2026-11-07: "remove the red and lime green outlines from the videos") -- was clamp(6px, 0.6vw, 12px) */
-  --rim: linear-gradient(90deg, #e0352b 0 50%, #8fe02a 50% 100%);
-  /* ...IN THE HEADSET'S PIXEL TEXTURE (user 2026-11-07: "give it the same pixel texture as the headset"): rimpix.png --
-     the headset's own look (Trace.cs.slang hsHalfColour x hsPixel): square cells, red left / lime right with a dithered
-     seam, each cell one of its four shades (0.74/0.88/1/1.14); 256 x 134 cells over the whole rim, pixelated (made by a
-     seeded script, scratch rimpix.py). --rim stays as the plain fallback under it */
-  --rimpix: url("rimpix.png?v=1") 0 0 / 100% 100% no-repeat;
-}
-/* THE PEEK (user 2026-11-07: "put say an inch of the video on the right side of the landing page. the person should see
-   the other videos on the main video"): on a screen wide enough, the next page's frame shows 1 in at the right edge (and
-   the one before it at the left, past the first page) -- --step puts the next frame's left edge 1 in short of the
-   screen's right. The frame leaves room for it: never closer than 1 in + 24 px to either side, so the gap between two
-   frames is always 24 px or more (it is the height that limits the frame on most desktops, and that is unchanged).
-   Phones keep the whole-screen step: an inch there would be a quarter of the screen. A click on the peek goes to it. */
-@media (min-width: 900px) {
-  :root {
-    --fw: min(92vw, 100vw - 2 * (1in + 24px), calc((100vh - 150px) * 1.92));
-    --step: calc(50vw + var(--fw) / 2 - 1in);
-  }
-}
-/* TWO PAGES, ONE FRAME (user 2026-11-07: "put the headset video on the website as well. put it next to the landing page
-   video on the page to the right. give it its own page ... same window ... use the scroll wheel to cycle to the next
-   page"): #vrvideo (bitlense -- vr.bat's seamless loop, tools/vr_loop.py) sits in the same frame one screen to the
-   right; the PAGES script slides them (--off on each .slide, below), so the wheel carries the frame
-   sideways to the next and back round. The download pill, the handset and players online stay where they are.
-   (The step is --step since THE PEEK, not a whole screen.)
-   A RING SINCE 2026-11-07 (user: "make it where the user can just keep cycling pages. so there should always be a page on
-   either side of them"): each page is a .slide (its video and anything over it), and the PAGES script gives every slide
-   --off, how many steps it is from the page on show the SHORT way round the ring -- so there is always one to the left
-   and one to the right; with two pages the script adds still copies so both sides have one. */
-.slide {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  transform: translateX(calc(var(--off, 0) * var(--step)));
-  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
-  /* SMOOTHER TURNS (user 2026-11-07: "when scrolling on the website it is a bit laggy"): each slide its own GPU layer
-     from the start, so a turn only moves layers -- before, the browser made them as the slide began, a stall on its
-     first frames */
-  will-change: transform;
-}
-.cover video.pagevid {
-  inset: auto;
-  left: calc(50vw - var(--fw) / 2);
-  top: var(--ft);
-  width: var(--fw);
-  height: var(--fh);
-  object-fit: cover;
-  border-radius: var(--fr);
-  background: #000;
-  /* STRONGER (user 2026-11-07: "is there a drop shadow on the video boxes? ... make the current shadow stronger"): still to
-     the bottom right, a deeper cast + a tight contact shade -- was 9px 11px 24px rgba(0,0,0,.2) ("make it subtle", 11-05) */
-  box-shadow: none;   /* (the shadow is the rim's -- .slide::before) */
-}
-/* THE RIM BEHIND EACH PAGE'S VIDEO (see --rim): the slide's own ::before, the frame grown by --bt all round, its corners
-   rounded by --fr + --bt so the band is even round the curve */
-.slide::before {
-  content: '';
-  position: absolute;
-  left: calc(50vw - var(--fw) / 2 - var(--bt));
-  top: calc(var(--ft) - var(--bt));
-  width: calc(var(--fw) + 2 * var(--bt));
-  height: calc(var(--fh) + 2 * var(--bt));
-  border-radius: calc(var(--fr) + var(--bt));
-  background: #000;   /* (the rim is off -- --bt 0 -- so this is the video's own shape, carrying the shadow; the rim was var(--rimpix), var(--rim)) */
-  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
-}
-.cover.live .slide::before { visibility: hidden; }
-/* "VR CONCEPT" OVER THE HEADSET (user 2026-11-07: "put text that says vr concept above the headset in dark grey pixel
-   letters. put it as a overlay on top of the video"): the site's pixel face (px3), lowercase, dark grey, centred across
-   the frame a little over a quarter of the way down -- above the headset, which floats at ~45 % of the frame's height.
-   It rides with the headset's slide and takes no clicks. */
-.vrtitle {
-  position: absolute;
-  left: calc(50vw - var(--fw) / 2);
-  top: calc(var(--ft) + var(--fh) * 0.09);   /* (higher -- user 2026-11-07: "move the vr concept text higher on the page"; was 0.2) */
-  width: var(--fw);
-  margin: 0;
-  text-align: center;
-  font-family: 'px3', Consolas, monospace;
-  font-weight: normal;
-  font-size: calc(var(--fh) * 0.075);
-  line-height: 1;
-  letter-spacing: 0;   /* (0, not 0.06em: the texture's squares must stay on every letter's own grid -- see the span) */
-  color: #3c3c3c;
-  pointer-events: none;
-  user-select: none;
-}
-/* ...PIXELLED (user 2026-11-07: "give the vr concept text a pixelated texture. make sure the pixels are as big as the
-   pixels on the letters" -> "the texture looks wrong on the text"): a texture laid over the font drifted off its grid at
-   some sizes and zooms (the image and the font are rasterised apart). So the words ARE squares now: the PIXEL TITLE
-   script reads px3's own grid off a canvas once and draws each letter pixel as its own square -- one square, one shade,
-   at any size; the shades a gradient down each letter (see the script). The text stays in the span until the squares replace it. */
-.vrtitle svg { display: inline-block; vertical-align: top; shape-rendering: crispEdges; overflow: visible; }
-.cover.live .vrtitle { visibility: hidden; }
-/* PAGE THREE: VOXELBIT SOCIAL (user 2026-11-07: "can you put the social media app within the same window as the other
-   videos. then put the same pixelated background on it" -- LOCAL ONLY for now: "dont upload the social one to the
-   website yet"; tools: the upload strips the SOCIAL-PAGE block, so the live page has two pages): the app itself in the
-   same frame, one more step round the ring, the spinning apple behind it as ever (social/ ?embed=1). Over <main>
-   (z 3) so it takes its own clicks -- but only while it is the page: a peeking frame passes them to the PEEK click.
-   THE HOLDER CARRIES THE ROUNDING AND THE SHADOW (user 2026-11-07: "the edges on the social app are odd: theres black
-   outlines"): rounded and shadowed on the iframe itself, the browser's clip of the page let the dark shadow show through
-   the corner's edge pixels -- a thin black arc. #socialwrap (grey, overflow hidden) is rounded and shadowed now, and the
-   iframe inside is a plain rectangle, so its edge meets the holder's grey. */
-#socialwrap {
-  position: fixed;
-  left: calc(50vw - var(--fw) / 2 - var(--bt));
-  top: calc(var(--ft) - var(--bt));
-  width: var(--fw);
-  height: var(--fh);
-  border: var(--bt) solid transparent;   /* (THE RIM -- see --rim: the band in the border, the apple's grey inside it) */
-  border-radius: calc(var(--fr) + var(--bt));
-  overflow: hidden;
-  background: linear-gradient(#c4c4c4, #c4c4c4) padding-box, url("rimpix.png?v=1") border-box 0 0 / 100% 100% no-repeat, var(--rim) border-box;   /* (the apple's grey until the app paints) */
-  image-rendering: pixelated;
-  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
-  z-index: 3;
-  pointer-events: none;
-  isolation: isolate;
-  will-change: transform;   /* (its own layer -- see .slide) */
-  transform: translateX(calc(var(--off, 0) * var(--step)));
-  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
-}
-#socialwrap iframe { display: block; width: 100%; height: 100%; border: 0; background: #c4c4c4; }
-#socialwrap.on { pointer-events: auto; }
-/* (the app's stand-in while it goes round the back of a three-page ring -- the PAGES script's ghost: its holder, empty) */
-.ghostwrap {
-  position: fixed; left: calc(50vw - var(--fw) / 2 - var(--bt)); top: calc(var(--ft) - var(--bt)); width: var(--fw); height: var(--fh);
-  border: var(--bt) solid transparent; border-radius: calc(var(--fr) + var(--bt));
-  background: linear-gradient(#c4c4c4, #c4c4c4) padding-box, url("rimpix.png?v=1") border-box 0 0 / 100% 100% no-repeat, var(--rim) border-box;
-  image-rendering: pixelated; z-index: 3; pointer-events: none;
-  box-shadow: 14px 18px 38px rgba(0, 0, 0, 0.42), 3px 5px 12px rgba(0, 0, 0, 0.22);
-  transform: translateX(calc(var(--off, 0) * var(--step)));
-  transition: transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
-}
-@media (prefers-reduced-motion: reduce) { .slide, #socialwrap { transition: none; } }
-main .row {
-  /* CENTRED OVER THE FRAME (user 2026-11-05: "move the download and the phone icon to the middle of the screen at the
-     top") -- was the frame's top-left. The PAIR is centred: the handset hangs off the button's right (.buyicon,
-     absolute), so the row goes left by half of the handset + its 10 px gap */
-  left: 50vw;
-  top: calc(var(--ft) - 16px);
-  transform: translate(calc(-50% - (clamp(7.5px, 1.125vw, 9.75px) * 2.6 + 10px) / 2), -100%);
-  align-items: center;
-}
-/* PLAYERS ONLINE UNDER THE FRAME (user 2026-11-05: "at the bottom of the website under the video. relist the players
-   online text from earlier") -- hidden earlier the same day; centred under the video's bottom edge */
-/* ...EVEN (user 2026-11-12: "move the players online with the 0 up a bit to be even with the screen and the bottom of the
-   monitor"): its middle halfway between the video's bottom edge and the window's -- was its top 18 px under the video */
-#onlinebox {   /* (a box around the line: its script sets the line's own position + left, a sub-pixel snap) */
-  position: fixed;
-  left: 50vw;
-  /* ...CLOSER (same day, a screenshot: "copies sold needs to come up more" -- halfway to the window's bottom put it under
-     the taskbar on his screen): a fixed 24 px from the video's bottom edge to the line's middle */
-  top: calc(var(--ft) + var(--fh) + var(--bt) + 24px);
-  transform: translate(-50%, -50%);
-  margin: 0;
-  z-index: 3;
-}
-/* THE PAGE: CRIMSON | LIME, PIXELLED (user 2026-11-05: "make the left half of the website a crimson red and make the
-   right side a lime green. half and half. then give it a pixel texture on both sides"): a hard split down the middle,
-   and over it pixels.png -- 32 x 32 cells, each a little darker or lighter (tools: made by a seeded script, 1.5 KB),
-   drawn 16 CSS px a cell (was 8 -- user: "make the pixels twice as big"), pixelated. The video keeps smooth scaling. */
-.cover {
-  /* THE MIDDLE, DITHERED (user 2026-11-05: "make the center blended better instead of a straight line"): blend.png, a
-     384 px band of 16 px squares, each red or green -- more green to the right (smoothstep) -- over the split. Both
-     tiles are centred, so their 16 px squares line up */
-  /* WHITE NOW (user 2026-11-05: "make the background white but keep the pixelated texture so some lighter greys"):
-     the same pixels.png over plain white -- its darker cells come out as light greys (~#dedede..#fdfdfd), its lighter
-     ones vanish into the white. The red | lime split + blend.png band it replaced:
-     url("blend.png?v=1") center top / 384px 512px repeat-y, linear-gradient(90deg, #b22222 50%, #32cd32 50%) */
-  background: url("pixels.png?v=1") center top / 512px 512px repeat, #fff;
-  image-rendering: pixelated;
-}
-.cover video.pagevid { image-rendering: auto; }
-/* FULLSCREEN ON A TAP (phones -- see the TAP TO MAXIMISE script): the whole screen, the whole picture, no frame */
-.cover video.pagevid:fullscreen { transform: none; inset: 0; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
-                      object-fit: contain; background: #000; }
-.cover video.pagevid:-webkit-full-screen { transform: none; left: 0; top: 0; width: 100%; height: 100%; border-radius: 0; box-shadow: none;
-                               object-fit: contain; background: #000; }
-@media (pointer: coarse) { .cover video.pagevid { cursor: pointer; } }
-/* THE SCRUB (PC only -- pointer: fine): a thin line along the video's bottom, inside its rounded corners, the played part
-   white, a round knob at the playhead; shown while the mouse is over the video (class "on", the SCRUB script). Click or
-   drag to move through the footage. Nothing else: no buttons, no time. --p = how far, 0..100%. */
-#scrub {
-  --p: 0%;
-  position: fixed;
-  z-index: 5;
-  left: calc(50vw - var(--fw) / 2 + var(--fr));
-  width: calc(var(--fw) - 2 * var(--fr));
-  top: calc(var(--ft) + var(--fh) - 34px);
-  height: 22px;
-  display: none;
-  opacity: 0;
-  /* IT GOES WITH ITS VIDEO (user 2026-11-07: "the scrolling timeline on the video doesnt go with the video"): --soff is the
-     page the line belongs to (the PAGES script), so on a turn it slides away with that page's frame, same step and
-     easing, and is put back -- unseen, no transition -- on the new page's frame once the slide is over (--soff: the
-     steps it is off the frame, set by the PAGES script) */
-  transform: translateX(calc(var(--soff, 0) * var(--step)));
-  transition: opacity 0.2s ease, transform 0.7s cubic-bezier(0.65, 0, 0.35, 1);
-}
-@media (pointer: fine) { #scrub { display: block; } }
-#scrub.on { opacity: 1; }
-#scrub::before, #scrub .fill {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  height: 4px;
-  border-radius: 2px;
-  transform: translateY(-50%);
-  transition: height 0.12s ease;
-}
-/* RED LINE, WHITE KNOB (user 2026-11-13: "make the slider on the website red. keep the knob white") -- was white 0.35 / #fff */
-#scrub::before { right: 0; background: rgba(255, 255, 255, 0.35); box-shadow: 0 1px 4px rgba(0, 0, 0, 0.35); }
-#scrub .fill { width: var(--p); background: #e0352b; }
-#scrub .knob {
-  position: absolute;
-  left: var(--p);
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.45);
-  transform: translate(-50%, -50%);
-  transition: transform 0.12s ease;
-}
-#scrub:hover::before, #scrub:hover .fill, #scrub.drag::before, #scrub.drag .fill { height: 6px; }
-#scrub:hover .knob, #scrub.drag .knob { transform: translate(-50%, -50%) scale(1.3); }
-/* PAUSE / PLAY (PC): a click on the video or the space bar (the SCRUB script); while paused, a round play mark sits in
-   the middle of the video. Clicks pass through it. */
-#playbadge {
-  position: fixed;
-  z-index: 5;
-  left: 50vw;
-  top: calc(var(--ft) + var(--fh) / 2);
-  width: clamp(56px, 6vw, 84px);
-  height: clamp(56px, 6vw, 84px);
-  border-radius: 50%;
-  background: rgba(0, 0, 0, 0.45);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.35);
-  transform: translate(-50%, -50%) scale(0.85);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.18s ease, transform 0.18s ease;
-  display: grid;
-  place-items: center;
-}
-#playbadge svg { width: 46%; height: 46%; }
-#playbadge.on { opacity: 1; transform: translate(-50%, -50%) scale(1); }
-
 </style>
+<script>document.documentElement.classList.add('js');</script>
 </head>
-
 <body>
 
-<div id="curs"><i class="h h1"></i><i class="h h2"></i><i class="v v1"></i><i class="v v2"></i></div>
+<!-- the wordmark, drawn once: px3 pixels as voxels -->
+<svg class="vb-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><symbol id="vb-logo" viewBox="0 0 1280 200"><g shape-rendering="crispEdges"><rect x="0" y="40" width="40" height="40" fill="#f6787e"/><rect x="0" y="80" width="40" height="40" fill="#ec6a70"/><rect x="0" y="120" width="40" height="40" fill="#e25c62"/><rect x="0" y="160" width="40" height="40" fill="#d94e54"/><rect x="40" y="160" width="40" height="40" fill="#d04047"/><rect x="80" y="120" width="40" height="40" fill="#d04047"/><rect x="120" y="40" width="40" height="40" fill="#d94e54"/><rect x="120" y="80" width="40" height="40" fill="#d04047"/><rect x="200" y="80" width="40" height="40" fill="#ec6a70"/><rect x="200" y="120" width="40" height="40" fill="#e25c62"/><rect x="240" y="40" width="40" height="40" fill="#ec6a70"/><rect x="240" y="160" width="40" height="40" fill="#d04047"/><rect x="280" y="40" width="40" height="40" fill="#e25c62"/><rect x="280" y="160" width="40" height="40" fill="#c63239"/><rect x="320" y="80" width="40" height="40" fill="#d04047"/><rect x="320" y="120" width="40" height="40" fill="#c63239"/><rect x="400" y="40" width="40" height="40" fill="#f6787e"/><rect x="400" y="160" width="40" height="40" fill="#d94e54"/><rect x="440" y="80" width="40" height="40" fill="#e25c62"/><rect x="440" y="120" width="40" height="40" fill="#d94e54"/><rect x="480" y="80" width="40" height="40" fill="#d94e54"/><rect x="480" y="120" width="40" height="40" fill="#d04047"/><rect x="520" y="40" width="40" height="40" fill="#d94e54"/><rect x="520" y="160" width="40" height="40" fill="#bc242b"/><rect x="600" y="80" width="40" height="40" fill="#ec6a70"/><rect x="600" y="120" width="40" height="40" fill="#e25c62"/><rect x="640" y="40" width="40" height="40" fill="#ec6a70"/><rect x="640" y="80" width="40" height="40" fill="#e25c62"/><rect x="640" y="160" width="40" height="40" fill="#d04047"/><rect x="680" y="40" width="40" height="40" fill="#e25c62"/><rect x="680" y="80" width="40" height="40" fill="#d94e54"/><rect x="680" y="160" width="40" height="40" fill="#c63239"/><rect x="720" y="40" width="40" height="40" fill="#d94e54"/><rect x="720" y="80" width="40" height="40" fill="#d04047"/><rect x="720" y="160" width="40" height="40" fill="#bc242b"/><rect x="800" y="0" width="40" height="40" fill="#ff868c"/><rect x="800" y="40" width="40" height="40" fill="#f6787e"/><rect x="800" y="80" width="40" height="40" fill="#ec6a70"/><rect x="800" y="120" width="40" height="40" fill="#e25c62"/><rect x="800" y="160" width="40" height="40" fill="#d94e54"/><rect x="880" y="0" width="40" height="40" fill="#e0ffa8"/><rect x="880" y="40" width="40" height="40" fill="#cbf295"/><rect x="880" y="80" width="40" height="40" fill="#b7e682"/><rect x="880" y="120" width="40" height="40" fill="#a2d96e"/><rect x="880" y="160" width="40" height="40" fill="#8ecc5b"/><rect x="920" y="40" width="40" height="40" fill="#b7e682"/><rect x="920" y="160" width="40" height="40" fill="#7abf48"/><rect x="960" y="40" width="40" height="40" fill="#a2d96e"/><rect x="960" y="160" width="40" height="40" fill="#65b335"/><rect x="1000" y="80" width="40" height="40" fill="#7abf48"/><rect x="1000" y="120" width="40" height="40" fill="#65b335"/><rect x="1080" y="0" width="40" height="40" fill="#e0ffa8"/><rect x="1080" y="80" width="40" height="40" fill="#b7e682"/><rect x="1080" y="120" width="40" height="40" fill="#a2d96e"/><rect x="1080" y="160" width="40" height="40" fill="#8ecc5b"/><rect x="1160" y="40" width="40" height="40" fill="#cbf295"/><rect x="1200" y="0" width="40" height="40" fill="#cbf295"/><rect x="1200" y="40" width="40" height="40" fill="#b7e682"/><rect x="1200" y="80" width="40" height="40" fill="#a2d96e"/><rect x="1200" y="120" width="40" height="40" fill="#8ecc5b"/><rect x="1240" y="40" width="40" height="40" fill="#a2d96e"/><rect x="1240" y="160" width="40" height="40" fill="#65b335"/></g></symbol></svg>
 
-<div class="cover">
-  <!-- (2026-10-19) the snap in place of the video -- see .cover. alt is empty: it is the backdrop, and the
-       wordmark over it already says what the page is. -->
-  <!-- (2026-10-19, user: "take all the frames located here: C:/voxelbit/website/apple stitch them together to make a
-       spinning apple and make that the background video for the landing page"; then the same from C:/voxelbit/website/landing:
-       landing.mp4, which replaced apple.mp4 the same afternoon): those 120 MagicaVoxel
-       frames at 30 fps -- a 4 s turn that loops -- H.264, faststart, no sound (ffmpeg -framerate 30 -i "snap... (%04d).png"
-       -c:v libx264 -preset slow -crf 18 -pix_fmt yuv420p -movflags +faststart -an). muted + playsinline are what let it
-       autoplay (phones included); home.png stands in as the poster until the first frame is up. -->
-  <!-- (2026-10-31, user: "why does my apple not spin on my website when I go through our web in the game"): the game's
-       browser is open Chromium (CEF), which has no H.264 -- the same 120 frames as VP9 (landing.webm: ffmpeg -framerate 30
-       -i "snap... (%04d).png" -c:v libvpx-vp9 -b:v 0 -crf 30 -row-mt 1 -pix_fmt yuv420p -an) FIRST, the mp4 for Safari after -->
-  <!-- (2026-11-05, user: "take v1.7.mp4 and put it as the website background"): Downloads/v1.7.mp4 (HEVC 3820x1990
-       60 fps, 882 MB, 3:41) -> 1920 wide, 30 fps, no sound: bg17.webm (VP9 -b:v 4M -crf 34, for the game's CEF) first,
-       bg17.mp4 (H.264 crf 23 maxrate 5M faststart) after; poster bg17.jpg = its frame at 3 s.
-       ...AT 60 FPS (user: "it seems slow. it should be running at 120 fps" -- the source is 60, so 60 is its most):
-       bg17-60.webm (VP9 -b:v 6M -crf 34) + bg17-60.mp4 (H.264 crf 23 maxrate 8M), -r 60. Loops (loop attribute). The spinning apple
-       (landing.webm / landing.mp4 / home.png) is still in the folder: put these three lines back to return to it:
-       poster="home.png?v=1" ... <source src="landing.webm?v=1"> <source src="landing.mp4?v=2"> -->
-  <div class="slide" id="slide0" style="--off: 0">
-  <video id="bgvideo" class="pagevid" poster="bg17.jpg?v=1" autoplay muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true">
-    <!-- MP4 FIRST (2026-11-05, user: "when I try to scrub it, it does nothing, the knob just goes back to the start"): the
-         host sends this 173 MB webm chunked, with NO byte ranges (200, never 206), so a browser can't seek in it and every
-         scrub snapped back to 0; the mp4 answers ranges (206). Every desktop browser plays H.264 and takes it; the game's
-         CEF (open Chromium, no H.264) answers "" to the codecs string and falls through to the webm -->
-    <source src="bg17-60.mp4?v=2" type='video/mp4; codecs="avc1.640032"'>
-    <source src="bg17-60.webm?v=2" type="video/webm">
+<!-- 1. THE OPENING -->
+<section class="open" id="open">
+  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline2.jpg?v=3" aria-hidden="true">
+    <source src="timeline2.mp4?v=3" type="video/mp4">
+    <source src="timeline2.webm?v=1" type="video/webm">
   </video>
+  <div class="hero-shade" aria-hidden="true"></div>
+  <div class="seq" aria-hidden="true">
+    <!-- THE WORDMARK, NOT TYPE (user 2026-11-17: "make the voxelbit on the voxelbit presents page using the same font on the landing page"): the hero's pixel logo, red voxel + lime bit, in the line -->
+    <!-- ...LETTER BY LETTER ("make sure the voxelbit word expands like the presents word" + "the same size as the presents word"): each pixel letter is its own crop of #vb-logo (viewBox = that letter's columns, --w = how many), so the gaps between them can open as the caps' tracking does. NO whitespace between the svgs. -->
+    <p class="tracked"><span class="seq-vb"><svg viewBox="0 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="200 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="400 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="600 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="800 0 40 200" style="--w:1"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="880 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="1080 0 40 200" style="--w:1"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="1160 0 120 200" style="--w:3"><use href="#vb-logo" width="1280" height="200"/></svg></span> presents</p>
+    <p class="tracked">a voxel world path traced in real time</p>
   </div>
-  <!-- PAGE TWO: THE HEADSET (user 2026-11-07) -- vr.bat's 42 s seamless loop (two turns of the bitlense headset, the buck
-       round its podium) -- v=2 ("the vr video seems like its lower quality?"): recorded at 4K, cut ONCE to 2560 wide (lanczos)
-       by tools/vr_loop.py --web, 60 fps: bitlense.mp4 (H.264 High 5.1 crf 17 maxrate 16M faststart) first for the byte ranges,
-       bitlense.webm (VP9 -crf 24 -b:v 14M) for the game's CEF; poster bitlense.jpg = its first frame. preload="metadata":
-       it loads and plays when its page comes up (the PAGES script) -->
-  <!--VR-PAGE-START (OFF THE LIVE SITE for now -- user 2026-11-08: "remove the vr window for now from the website": the upload
-       strips this block, so voxelbit.net shows the landing footage alone; it stays here, so putting it back = uploading without
-       the strip) -->
-  <div class="slide" id="slide1" style="--off: 1">
-  <video id="vrvideo" class="pagevid" poster="bitlense.jpg?v=5" muted loop playsinline preload="metadata" disablepictureinpicture aria-hidden="true">
-    <source src="bitlense.mp4?v=5" type='video/mp4; codecs="avc1.640033"'>
-    <source src="bitlense.webm?v=5" type="video/webm">
-  </video>
-  <!-- (the "vr concept" title over this video -- #vrtitle, the PIXEL TITLE script -- is OFF since 2026-11-07: user "remove the vr
-       concept text from the top of the video now", with "vr" built into the scene itself in 10 cm voxels. Put back:
-       <p id="vrtitle" class="vrtitle" aria-label="vr concept"><span>vr concept</span></p> -->
+  <button class="skip" type="button" id="skip">Skip intro</button>
+
+  <header class="top">
+    <span aria-hidden="true"></span>
+    <nav class="top-nav" aria-label="Sections">
+    </nav>
+    <!-- THE DISCORD CIRCLE, left of the Download button (user 2026-11-17: "put the discord logo with a purple circle around it
+         like before and put it to the left of the download button at the top right"): voxelbit.net's own -- Discord's mark
+         in white on its blurple circle (the live page's pixel texture, discpix.png), the button's height, the same invite -->
+    <div class="top-right"><a class="top-discord" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg></a><a class="btn gold top-dl" href="voxelbit.exe?v=17" download="voxelbit.exe">Download</a></div>
+  </header>
+
+  <div class="hero">
+    <h1 class="hero-mark"><span class="sr">voxelbit</span><svg class="vb" aria-hidden="true"><use href="#vb-logo" width="100%" height="100%"/></svg></h1>
+    <p class="hero-serif">discover wonder.<svg class="spark" viewBox="0 0 16 16" aria-hidden="true" shape-rendering="crispEdges"><rect x="12" y="1" width="1" height="1" fill="#efc463"/><rect x="11" y="2" width="1" height="1" fill="#efc463"/><rect x="12" y="2" width="1" height="1" fill="#efc463"/><rect x="13" y="2" width="1" height="1" fill="#efc463"/><rect x="6" y="3" width="1" height="1" fill="#f6d47f"/><rect x="10" y="3" width="1" height="1" fill="#efc463"/><rect x="11" y="3" width="1" height="1" fill="#efc463"/><rect x="12" y="3" width="1" height="1" fill="#efc463"/><rect x="13" y="3" width="1" height="1" fill="#e6b24a"/><rect x="14" y="3" width="1" height="1" fill="#e6b24a"/><rect x="6" y="4" width="1" height="1" fill="#f6d47f"/><rect x="11" y="4" width="1" height="1" fill="#efc463"/><rect x="12" y="4" width="1" height="1" fill="#e6b24a"/><rect x="13" y="4" width="1" height="1" fill="#e6b24a"/><rect x="6" y="5" width="1" height="1" fill="#f6d47f"/><rect x="12" y="5" width="1" height="1" fill="#e6b24a"/><rect x="5" y="6" width="1" height="1" fill="#f6d47f"/><rect x="6" y="6" width="1" height="1" fill="#efc463"/><rect x="7" y="6" width="1" height="1" fill="#efc463"/><rect x="5" y="7" width="1" height="1" fill="#efc463"/><rect x="6" y="7" width="1" height="1" fill="#efc463"/><rect x="7" y="7" width="1" height="1" fill="#efc463"/><rect x="3" y="8" width="1" height="1" fill="#f6d47f"/><rect x="4" y="8" width="1" height="1" fill="#efc463"/><rect x="5" y="8" width="1" height="1" fill="#efc463"/><rect x="6" y="8" width="1" height="1" fill="#efc463"/><rect x="7" y="8" width="1" height="1" fill="#efc463"/><rect x="8" y="8" width="1" height="1" fill="#e6b24a"/><rect x="9" y="8" width="1" height="1" fill="#e6b24a"/><rect x="0" y="9" width="1" height="1" fill="#f6d47f"/><rect x="1" y="9" width="1" height="1" fill="#f6d47f"/><rect x="2" y="9" width="1" height="1" fill="#f6d47f"/><rect x="3" y="9" width="1" height="1" fill="#efc463"/><rect x="4" y="9" width="1" height="1" fill="#efc463"/><rect x="5" y="9" width="1" height="1" fill="#efc463"/><rect x="6" y="9" width="1" height="1" fill="#efc463"/><rect x="7" y="9" width="1" height="1" fill="#e6b24a"/><rect x="8" y="9" width="1" height="1" fill="#e6b24a"/><rect x="9" y="9" width="1" height="1" fill="#e6b24a"/><rect x="10" y="9" width="1" height="1" fill="#e6b24a"/><rect x="11" y="9" width="1" height="1" fill="#d99d33"/><rect x="12" y="9" width="1" height="1" fill="#d99d33"/><rect x="3" y="10" width="1" height="1" fill="#efc463"/><rect x="4" y="10" width="1" height="1" fill="#efc463"/><rect x="5" y="10" width="1" height="1" fill="#efc463"/><rect x="6" y="10" width="1" height="1" fill="#e6b24a"/><rect x="7" y="10" width="1" height="1" fill="#e6b24a"/><rect x="8" y="10" width="1" height="1" fill="#e6b24a"/><rect x="9" y="10" width="1" height="1" fill="#e6b24a"/><rect x="5" y="11" width="1" height="1" fill="#e6b24a"/><rect x="6" y="11" width="1" height="1" fill="#e6b24a"/><rect x="7" y="11" width="1" height="1" fill="#e6b24a"/><rect x="13" y="11" width="1" height="1" fill="#c98a24"/><rect x="5" y="12" width="1" height="1" fill="#e6b24a"/><rect x="6" y="12" width="1" height="1" fill="#e6b24a"/><rect x="7" y="12" width="1" height="1" fill="#e6b24a"/><rect x="12" y="12" width="1" height="1" fill="#c98a24"/><rect x="13" y="12" width="1" height="1" fill="#c98a24"/><rect x="14" y="12" width="1" height="1" fill="#c98a24"/><rect x="6" y="13" width="1" height="1" fill="#e6b24a"/><rect x="13" y="13" width="1" height="1" fill="#c98a24"/><rect x="6" y="14" width="1" height="1" fill="#d99d33"/><rect x="6" y="15" width="1" height="1" fill="#d99d33"/></svg></p>
+    <!-- (the mono caps line "A world path traced in real time. / Built on 10cm voxels." sat here -- removed, user 2026-11-17) -->
   </div>
-  <!--VR-PAGE-END-->
-  <!-- THE STREAM TAKES THE PAGE (user 2026-11-02: "can you take over my website landing page when the stream is going.
-       then return it to the spinning apple when the stream is over"): the game, live, over the apple -- see the LIVE
-       script at the foot -->
-  <video id="livecover" muted playsinline disablepictureinpicture aria-label="voxelbit, live"></video>
-</div>
-<!--SOCIAL-PAGE-START (local only until social/ goes live: tools strip this block from the upload) -->
-<div id="socialwrap" style="--off: -1"><iframe id="socialframe" title="voxelbit social" data-src="social/?embed=1" tabindex="-1"></iframe></div>
-<!--SOCIAL-PAGE-END-->
-<button id="livepill" type="button" aria-label="stream status"><i></i><b>offline</b><span></span></button>
 
-<main>
-  <!-- The wordmark, exactly as v1's title screen writes it. The data-t values
-       must match the text content -- the bevel and the face are both drawn
-       from attr(data-t), so a mismatch prints two different words on top of
-       each other. -->
-  <h1><span class="tv" data-t="voxel">voxel</span><span class="tb" data-t="bit">bit</span><sup class="tver">v<span class="vd"><span class="vdr"><i>0</i></span></span>.<span class="vd"><span class="vdr"><i>0</i></span></span></sup></h1>
+  <a class="hero-foot down" href="#cards" aria-label="Next page"><svg viewBox="0 0 9 5" aria-hidden="true" shape-rendering="crispEdges" fill="currentColor"><rect x="0" y="0" width="1" height="1"/><rect x="1" y="1" width="1" height="1"/><rect x="2" y="2" width="1" height="1"/><rect x="3" y="3" width="1" height="1"/><rect x="4" y="4" width="1" height="1"/><rect x="5" y="3" width="1" height="1"/><rect x="6" y="2" width="1" height="1"/><rect x="7" y="1" width="1" height="1"/><rect x="8" y="0" width="1" height="1"/></svg></a>
+  <!-- (2024 - 2026, the long rule as the dash between them -- user 2026-11-17; was "2026" then the rule) -->
+  <div class="hero-foot right" aria-hidden="true">2024 <span class="rule"></span> 2026</div>
+</section>
 
-  <div class="row">
-    <!-- THE REAL BUILD, right here. This used to say the exe lived at the
-         repository root -- while linking to it RELATIVELY, which meant the
-         site was already serving the copy beside it and the root one was half
-         a gigabyte nothing pointed at. The installer is built straight into
-         this folder now; see OutputDir in tools/voxelbit.iss, which has to
-         agree with the href below.
-         The `download` attribute is what makes the click SAVE the file instead
-         of navigating to it, and naming it explicitly means it lands as
-         voxelbit.exe whatever the URL ends up looking like.
-         AN INSTALLER, NOT THE OLD SELF-EXTRACTING EXE. That one was an
-         unsigned launcher stub with the game appended after its PE image --
-         structurally what a dropper does, which is why Defender's classifier
-         scored it Trojan:Win32/Sabsik.FL.A!ml and DELETED it on download
-         rather than warning. The game binary was never the problem; the
-         wrapper was. This is built by tools/package.py --installer and
-         passes a clean Defender scan.
-         STILL UNSIGNED, so first run shows SmartScreen's "unrecognized app"
-         -- a click-through, not a deletion. A certificate removes that.
-         ?v= IS THE RELEASE NUMBER, AND IT GOES UP WITH EVERY UPLOAD. Cloudflare
-         sits in front of this site and keeps a copy of the exe for hours; a new
-         query string is a new copy, so bumping it is the purge. Upload the exe
-         FIRST, then this page -- a link opened before its file exists gets the
-         404 cached for four hours. -->
-    <!-- BUY, NOT DOWNLOAD (user 2026-10-17: "replace the download button with the buy button" -- $10 for the
-         game). The download (voxelbit.exe?v=11, its notes above) is what a buyer gets AFTER paying, with a
-         license key, so it is off the front page. buy.php makes the Stripe Checkout and sends the browser to it
-         (then thanks.php shows the key + the download; stripe-webhook.php issues/revokes; license.php is what the
-         game asks). Same gold .dl class, so the button looks as before. -->
-    <!-- (2026-10-18: briefly a straight "download" of voxelbit.exe?v=13 while the fixed installer was tested,
-         then back to buying. Maintenance version, if ever needed: <span class="btn off" id="buy">down for maintenance</span>) -->
-    <!-- (2026-10-19, user: "remove the buy sign and just have the $10") -- and "purchased" once this browser has
-         bought, see the script after the hardware check. -->
-    <!-- THE GOLD PIXEL ICON (user 2026-10-20: "a gold pixel icon next to the 10 dollar button, dont move the button
-         ... put the icon to the right of it ... a gold gradient"): the wrap is exactly the button's box, the icon hangs
-         off its right edge, absolutely placed, so the button stays centred where it was -->
-    <!-- DOWNLOAD AGAIN (user 2026-10-23: "change the websites button to say download"): the gold button hands out
-         the installer, as the top pair's "Download the game" does (same ?v=, bump them together); the game asks for a
-         key on first run, and "Buy a key" up top is the checkout. Was: <a class="btn dl" href="buy.php" id="buy">$10</a> -->
-    <!-- THE HANDSET OPENS voxelbit social (user 2026-11-02: "have the telephone icon go to the social part"; was the discord
-         invite -- discord keeps its own icon in the bottom row) -->
-    <!-- ...BACK TO DISCORD (user 2026-11-04: "the discord link doesnt work on the website"): social/ was never uploaded,
-         so the handset 404'd -- and the bottom row is display:none, so this is the only discord link on the page.
-         Point it at social/ again once that is live. -->
-    <span class="buywrap"><a class="btn dl" href="voxelbit.exe?v=17" download="voxelbit.exe" id="buy">download</a><!-- (the phone opens voxelbit social again -- user 2026-11-07, LOCAL ONLY for now: "in my local version. make the phone hook into the new social website"; it was https://discord.gg/AtW5fWZtSG. Upload social/ BEFORE this file goes live, or the phone is a 404) --><a class="buyicon" href="social/" aria-label="voxelbit social" title="voxelbit social"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="buygold" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fff1b8"/><stop offset="0.35" stop-color="#ffd86e"/><stop offset="0.7" stop-color="#e0a72e"/><stop offset="1" stop-color="#9c6c14"/></linearGradient></defs><path fill="url(#buygold)" d="M21 22h-9v-2h9v2Zm-9-2h-2v-2h2v2Zm11 0h-2v-5h2v5Zm-13-2H8v-2h2v2Zm7-1h-4v-2h4v2Zm-9-1H6v-2h2v2Zm5-1h-2v-2h2v2Zm8 0h-4v-2h4v2ZM6 14H4v-2h2v2Zm5-1H9v-2h2v2Zm-7-1H2V3h2v9Zm5-1H7V7h2v4Zm9 0h-2V8h2v3Zm4 0h-2V6h2v5Zm-6-3h-3V6h3v2Zm-5-1H9V3h2v4Zm9-1h-2V4h2v2Zm-2-2h-5V2h5v2ZM9 3H4V1h5v2Z"/></svg></a></span>
-    <!-- THE PURCHASER COUNT (user 2026-10-19: "a live purchaser counter underneath the buy button in grey") -- filled
-         from count.php by the script at the bottom; hidden until it has a number -->
-    <!-- ...NOW THE DOWNLOAD COUNT (user 2026-10-23: "change the text underneath to say '(#) copies downloaded'"):
-         downloads.php, and ALWAYS SHOWN -- "actually display that text in my index.html in my local files": opened
-         as a file there is no server to ask, so it reads this browser's last-seen number, or 1 (the one buyer) -->
-    <!-- ...BACK TO COPIES SOLD (user 2026-10-24: "change ... 'number of copies downloaded' to copies sold, like
-         before"): count.php again -- Stripe's full-price, unrefunded payments, so a player who downloads, gets the
-         game's buy panel (buy.php?pc=) and pays is one more. Downloads are not counted at all since 2026-10-29. -->
-    <!-- ...THEN PLAYERS ONLINE (user 2026-10-29, after a minute of downloads: "instead of copies downloaded... do #
-         players online, with a lime green pixel fading in and out to the left"): online.php -- installed games that
-         said they were running in the last two and a half minutes. count.php and downloads.php stay on the server;
-         download clicks are still tallied, unshown. -->
-    <!-- (2026-11-05) #buyers moved out of this row to just under it: see "UNDER THE FRAME" -->
-
+<!-- 2. THE PROMISES, AS TITLE CARDS -->
+<section class="cards" id="cards" aria-label="The deal">
+  <div class="stage">
+    <div class="frame-bg" aria-hidden="true"><video class="bg" id="cardsvid" muted loop playsinline preload="none" disablepictureinpicture poster="bg17.jpg?v=1"><source src="bg17-60.mp4?v=2" type="video/mp4"><source src="bg17-60.webm?v=2" type="video/webm"></video></div>
+    <div class="card on"><span class="kick n">01 / 04</span><h2>The full game.<br><em>No subscriptions.</em></h2><p>One $25 payment, and the whole world is yours to keep.</p></div>
+    <div class="card"><span class="kick n">02 / 04</span><h2>Every update.<br><em>Free.</em></h2><p>New places and features arrive through the launcher, already paid for.</p></div>
+    <div class="card"><span class="kick n">03 / 04</span><h2>RTX 5000 series.<br><em>Minimum.</em></h2><p>voxelbit strives to constantly push the limits of graphical technology without being constrained by older hardware.</p></div>
+    <div class="card"><span class="kick n">04 / 04</span><h2>30 minutes<br><em>On us.</em></h2><p>Play the full game free for 30 minutes before you buy.</p></div>
+    <a class="btn gold cards-dl" href="voxelbit.exe?v=17" download="voxelbit.exe">Download</a>
+    <div class="reel-dots" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
   </div>
-  <!-- PLAYERS ONLINE, UNDER THE FRAME (user 2026-11-05: "at the bottom of the website under the video. relist the players
-       online text from earlier"): the same line and script, out of the button row so it can sit under the video -->
-  <div id="onlinebox"><p class="buyers" id="buyers"></p></div>
-  <!-- THE SCRUB (user 2026-11-05: "if the user on pc hovers over the video, theres a built in video player that can scrub
-       over the timeline. just the scrub, nothing else") -- see #scrub + the SCRUB script -->
-  <div id="scrub" role="slider" aria-label="scrub the video" aria-valuemin="0" aria-valuemax="100" tabindex="-1"><i class="fill"></i><i class="knob"></i></div>
-  <!-- PAUSED (user 2026-11-05: "let the player pause and start the video on the website"): shown only while paused -->
-  <div id="playbadge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M8 5.5v13l11-6.5z" fill="#fff"/></svg></div>
-  <!-- (its script came along -- it fills the line, so it must run after the line exists) -->
-    <!-- ...AT ONCE (user 2026-10-19: "the 1 copy sold takes a second to load"): the ask starts here, the moment the
-         line exists, not after the whole page's script -- and this browser's last-seen number shows meanwhile -->
-    <script>
-    (function () {
-      var el = document.getElementById('buyers');
-      window.vbShowCount = function (n) {
-        // the number, and "copies" over "sold" (see .buyers .num / .lbl) -- COPIES SOLD AGAIN (user 2026-11-12: "change it
-        // to copies sold, not players online"; it was "players" over "online")
-        var num = drawCount(n), lbl = document.createElement('span');
-        lbl.className = 'lbl';
-        var a = document.createElement('span'), b = document.createElement('span');
-        a.textContent = n === 1 ? 'copy' : 'copies';
-        b.textContent = 'sold';
-        lbl.appendChild(a);
-        lbl.appendChild(b);
-        el.textContent = '';
-        el.appendChild(num);
-        el.appendChild(lbl);
-        el.hidden = false;
-        snap();
-        if (ro) ro.observe(lbl);   // (again when the words' face comes in and changes their width)
-      };
-      // ON A WHOLE SCREEN PIXEL: the centred row puts the number a fraction of one off as often as not, and its outer
-      // squares' edges then fall half on the backdrop. The row is moved by that fraction (in the layout -- position,
-      // not a transform), at any zoom.
-      function snap() {
-        var num = el.querySelector('.num');
-        if (!num) return;
-        el.style.position = 'relative';
-        el.style.left = '0px';
-        num.style.top = '';   // (the stylesheet's half pixel down, level with the words)
-        var d = window.devicePixelRatio || 1, r = num.getBoundingClientRect();
-        var fx = r.left * d - Math.round(r.left * d), fy = r.top * d - Math.round(r.top * d);
-        if (Math.abs(fx) > 0.01) el.style.left = (-fx / d) + 'px';
-        if (Math.abs(fy) > 0.01) num.style.top = (0.5 - fy / d) + 'px';   // ...and its top on a whole one too
-      }
-      var ro = window.ResizeObserver ? new ResizeObserver(function () { snap(); }) : null;
-      if (document.fonts && document.fonts.ready) document.fonts.ready.then(snap);
-      window.addEventListener('load', snap);
-      window.addEventListener('resize', snap);
-      // THE NUMBER AS SQUARES (see .buyers .num): px3's digits, read off the font (5 x 5 pixels, # = ink), a digit every
-      // 7 pixels (px3's 6 and the one it had as letter-spacing); each square coloured by its column + row in the digit
-      var kDigits = {
-        '0': ['.###.', '#...#', '#...#', '#...#', '.###.'], '1': ['..#..', '###..', '..#..', '..#..', '#####'],
-        '2': ['####.', '....#', '.###.', '#....', '#####'], '3': ['####.', '....#', '.###.', '....#', '####.'],
-        '4': ['..##.', '.#.#.', '#..#.', '#####', '...#.'], '5': ['####.', '#....', '####.', '....#', '####.'],
-        '6': ['.###.', '#....', '####.', '#...#', '.###.'], '7': ['#####', '....#', '...#.', '..#..', '.#...'],
-        '8': ['.###.', '#...#', '.###.', '#...#', '.###.'], '9': ['.###.', '#...#', '.####', '....#', '.###.']
-      };
-      // LIGHTER (user 2026-11-05: "make the gold text for players online a lighter gradient") -- was #fff1b8 .. #b07a16
-      var kGold = ['#fff9dc', '#fcf2cc', '#faebbb', '#f7e4aa', '#f4dd9a', '#f1d68a', '#eecf79', '#ecc868', '#e9c158'];
-      var kRed = ['#ff868c', '#f6787e', '#ec6a70', '#e25c62', '#d94e54', '#d04047', '#c63239', '#bc242b', '#b3161d'];
-      // LIME (user 2026-11-12: "make the number a lime green with a gradient like the 0"): the red 0's diagonal ramp, in lime
-      var kLime = ['#e0ffa8', '#cbf295', '#b7e682', '#a2d96e', '#8ecc5b', '#7abf48', '#65b335', '#50a721', '#3c9a0e'];
-      function drawCount(n) {
-        var NS = 'http://www.w3.org/2000/svg', t = String(n), w = 7 * t.length - 2, ramp = kRed;   // RED (user 2026-11-12: "make the copies sold number red as well") -- was kLime, before that n > 0 ? kGold : kRed
-        var svg = document.createElementNS(NS, 'svg');
-        svg.setAttribute('class', 'num');
-        svg.setAttribute('viewBox', '0 0 ' + w + ' 5');
-        svg.setAttribute('role', 'img');
-        svg.setAttribute('aria-label', t);
-        svg.style.width = (w / 5) + 'em';
-        for (var i = 0; i < t.length; ++i) {
-          var g = kDigits[t.charAt(i)];
-          if (!g) continue;
-          for (var r = 0; r < 5; ++r)
-            for (var c = 0; c < 5; ++c) {
-              if (g[r].charAt(c) !== '#') continue;
-              var q = document.createElementNS(NS, 'rect');
-              q.setAttribute('x', 7 * i + c);
-              q.setAttribute('y', r);
-              q.setAttribute('width', 1);
-              q.setAttribute('height', 1);
-              q.setAttribute('fill', ramp[c + r]);
-              svg.appendChild(q);
-            }
-        }
-        return svg;
-      }
-      var n0 = 0;   // (this browser's last-seen number while the first answer comes -- a local file has only that)
-      try { var s = localStorage.getItem('vb-sold'); if (s !== null && /^\d+$/.test(s)) n0 = +s; } catch (e) {}
-      vbShowCount(n0);
-      // (STRIPE'S COUNT AGAIN, user 2026-11-12: "restore the stripe retreival" -- count.php, was online.php)
-      if (window.fetch && location.protocol !== 'file:') window.vbCountFirst = fetch('count.php', { cache: 'no-store' });
-    })();
-    </script>
-
-  <!-- OUTSIDE .row, not in it. That row is a centred flex line and the button
-       is its only child; adding a second one puts the credit BESIDE the
-       download at any width wide enough to fit both, which is every desktop.
-       A block after the row is under it at every width. -->
-  <!-- A REQUIREMENT, NOT A CREDIT (user 2026-09-23: "instead of saying powered
-       by nvidia on the website, have it say 'requires an nvidia 4000 series or
-       higher'"). Same line, same grey, same drawn dashes: .nv styles it and
-       its notes still hold -- the tail correction on the span is per LINE, not
-       per word, so it is right for any text. -->
-  <!-- HIDDEN, NOT DELETED (user 2026-10-19: "remove the rtx 4070 found text. dont display anymore text there"):
-       no line shows here in any state -- found, refused or unknown. The element stays because the hardware check
-       at the bottom keys off it (it returns early without #req, which would also drop the no-sale gate on the
-       buy buttons). -->
-  <p class="nv" id="req" hidden><span>requires an nvidia 4000 series or higher</span></p>
-
-<!-- The last item in the centred stack, under the nvidia line.
-
-     EVERY MARK IS AN INLINE PATH, NOT AN ICON FONT OR AN <img>. The page ships
-     four files and adding a sprite sheet or a webfont for four glyphs would be
-     a fifth request for ~1 KB of geometry. Inline also means fill="currentColor"
-     can take the white from the badge's own `color`, which is the one thing
-     that has to be true of all four of them.
-
-     `aria-hidden` on the svg with the label on the <a>: the mark is not content,
-     it is the button's face, and a screen reader that reads both says the name
-     twice.
-
-     SOURCE ORDER IS LEFT-TO-RIGHT on screen. -->
-<nav class="social" aria-label="voxelbit elsewhere">
-
-  <a class="dc dc-discord" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="discord" title="discord">
-    <svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg>
-  </a>
-
-  <!-- TODO(links): the two hrefs below are the voxelbit handle guessed from
-       the name -- nothing in the tree records the real accounts. Correct any
-       that are wrong before this goes up; the markup does not care. -->
-  <a class="dc dc-tiktok" href="https://www.tiktok.com/@voxelbit" target="_blank" rel="noopener noreferrer" aria-label="tiktok" title="tiktok">
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12.525.02c1.31-.02 2.61-.01 3.91-.02.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07z"/></svg>
-  </a>
-
-  <a class="dc dc-instagram" href="https://www.instagram.com/voxelbit" target="_blank" rel="noopener noreferrer" aria-label="instagram" title="instagram">
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 0C8.74 0 8.333.015 7.053.072 5.775.132 4.905.333 4.14.63c-.789.306-1.459.717-2.126 1.384S.935 3.35.63 4.14C.333 4.905.131 5.775.072 7.053.012 8.333 0 8.74 0 12s.015 3.667.072 4.947c.06 1.277.261 2.148.558 2.913.306.788.717 1.459 1.384 2.126.667.666 1.336 1.079 2.126 1.384.766.296 1.636.499 2.913.558C8.333 23.988 8.74 24 12 24s3.667-.015 4.947-.072c1.277-.06 2.148-.262 2.913-.558.788-.306 1.459-.718 2.126-1.384.666-.667 1.079-1.335 1.384-2.126.296-.765.499-1.636.558-2.913.06-1.28.072-1.687.072-4.947s-.015-3.667-.072-4.947c-.06-1.277-.262-2.149-.558-2.913-.306-.789-.718-1.459-1.384-2.126C21.319 1.347 20.651.935 19.86.63c-.765-.297-1.636-.499-2.913-.558C15.667.012 15.26 0 12 0zm0 2.16c3.203 0 3.585.016 4.85.071 1.17.055 1.805.249 2.227.415.562.217.96.477 1.382.896.419.42.679.819.896 1.381.164.422.36 1.057.413 2.227.057 1.266.07 1.646.07 4.85s-.015 3.585-.074 4.85c-.061 1.17-.256 1.805-.421 2.227-.224.562-.479.96-.899 1.382-.419.419-.824.679-1.38.896-.42.164-1.065.36-2.235.413-1.274.057-1.649.07-4.859.07-3.211 0-3.586-.015-4.859-.074-1.171-.061-1.816-.256-2.236-.421-.569-.224-.96-.479-1.379-.899-.421-.419-.69-.824-.9-1.38-.165-.42-.359-1.065-.42-2.235-.045-1.26-.061-1.649-.061-4.844 0-3.196.016-3.586.061-4.861.061-1.17.255-1.814.42-2.234.21-.57.479-.96.9-1.381.419-.419.81-.689 1.379-.898.42-.166 1.051-.361 2.221-.421 1.275-.045 1.65-.06 4.859-.06l.045.03zm0 3.678a6.162 6.162 0 1 0 0 12.324 6.162 6.162 0 0 0 0-12.324zM12 16a4 4 0 1 1 0-8 4 4 0 0 1 0 8zm7.846-10.405a1.441 1.441 0 1 1-2.88 0 1.44 1.44 0 0 1 2.88 0z"/></svg>
-  </a>
-
-</nav>
-<!-- (2026-10-18: the red "checkout is newly launched ... contact us on discord" note that sat here was taken down,
-     user: "remove the checkout is newly launched text".) -->
-</main>
-
-<div id="copyr"><span class="cmark">c</span>2026 voxelbit - all rights reserved</div>
-
-<!-- THE TOP PAIR (user 2026-10-19). The download is the same installer a buyer gets (?v= matches
-     vb-private/voxelbit-stripe.php -- bump both together); the game asks for a key on first run, so handing it out
-     here gives nothing away. "Buy a key" is the same checkout as the gold button. -->
-<nav class="top" aria-label="get voxelbit">
-  <!-- ONE ICON FOR BOTH (user: "use this one for both button ... just change the rotation for the other"): a pixel
-       chevron pointing right on "Buy a key", turned a quarter to point down on the download (.dn). -->
-  <a class="get" href="voxelbit.exe?v=17" download="voxelbit.exe">Download the game
-    <svg class="dn" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
-  <!-- ("Buy a key" BACK 2026-11-07 -- user: 10 free minutes in the game, then $10 through Stripe; removed 11-06 when the
-       game was free) -->
-  <a class="key" href="buy.php" id="buykey">Buy a key
-    <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M16 13v-2h-2v2h2Zm-2-2V9h-2v2h2Zm0 4v-2h-2v2h2Zm-2-6V7h-2v2h2Zm0 8v-2h-2v2h2ZM10 7V5H8v2h2Zm0 12v-2H8v2h2Z"/></svg></a>
-</nav>
-
+</section>
 
 <script>
-/* ---------------------------------------------------------------------------
-   THE VERSION COUNTS UP -- v1's loading-screen drum, lifted from
-   src/core/boot.js at 7064cff^ and cut down to the one thing it did.
-
-   Over there the tag ticked while the world generated; there is no world to
-   generate here, so the clock is the page load itself. The MECHANISM is
-   unchanged, including the two things its notes say were bought the hard way:
-
-     * THE STEP IS MEASURED, NOT DERIVED. px3 declares a 2.0em content box, so
-       the drum has to move by whatever the row's offsetHeight actually is.
-     * BOTH DIGITS MOVE TOGETHER OR NEITHER DOES. Rolling them independently
-       showed a literal "v1.9" -- the units cell took its 1 while the tenths
-       cell was still mid-roll on its 9, so for one frame the drum read a
-       version that never shipped. The busy gate covers the whole number.
-
-   ONE DEVIATION. v1 ran a 150 ms tick against a 1500 ms clock, which samples
-   0.0 -> 1.4 ten times and therefore skips a few tenths; on the loading
-   screen the bar was the thing being read and nobody noticed. Here the count
-   IS the feature, so it steps every tenth instead -- 16 steps at v1's own
-   150 ms, which is the cadence its note pins down (the 95 ms roll has to
-   finish well inside the tick; at 140 ms it measured the drum dropping 0.6).
---------------------------------------------------------------------------- */
 (function () {
-  var VER_TO   = 1.8;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
-  var STEP_MS  = 150;    // v1's tick; the roll below must land well inside it
+  var root = document.documentElement;
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  var tver  = document.querySelector('.tver');
-  var cells = tver ? [].slice.call(tver.querySelectorAll('.vd')) : [];
-  if (cells.length !== 2) return;   // no drum in the markup -- leave the tag alone
+  // skip the opening sequence (button, a key, or any scroll)
+  function skip() { root.classList.add('skipped'); }
+  document.getElementById('skip').addEventListener('click', skip);
+  window.addEventListener('keydown', skip, { once: true });
+  window.addEventListener('scroll', function () { if (window.scrollY > 20) skip(); }, { passive: true });
 
-  // Slide ONE cell to a new digit: stack the newcomer under the current row,
-  // translate up by exactly one cell, then drop the old row and reset.
-  function verRoll(cell, ch) {
-    var strip = cell.firstElementChild;
-    if (cell.dataset.v === ch || strip.dataset.busy) return;
-    cell.dataset.v = ch;
+  // the down arrow goes once the page is scrolled, and comes back at the top
+  function arrow() { root.classList.toggle('scrolled', window.scrollY > 20); }
+  window.addEventListener('scroll', arrow, { passive: true });
+  arrow();
 
-    var row = document.createElement('i');
-    row.textContent = ch;
-    strip.appendChild(row);
-
-    var h = strip.firstElementChild.offsetHeight;
-    if (!cell.style.height) cell.style.height = h + 'px';
-
-    strip.dataset.busy = '1';
-
-    // THE MOVE GOES IN A FRAME CALLBACK; THE CLEANUP DOES NOT.
-    //
-    // v1 nested the whole thing inside requestAnimationFrame, which is fine on
-    // a loading screen nobody tabs away from. A landing page is not that: rAF
-    // does NOT fire in a background tab, so the busy flag set above would
-    // never be cleared, the gate would stay shut, and the drum would rest for
-    // good on whatever digit it had when the tab lost focus. Measured here --
-    // headless throttles rAF the same way, and the count froze at v0.1.
-    //
-    // So the timeout is scheduled unconditionally. If the frame never comes,
-    // the transform is never applied and the digit simply arrives without
-    // sliding, which is the right thing to degrade to.
-    requestAnimationFrame(function () {
-      if (!strip.dataset.busy) return;   // the cleanup already ran; do not re-offset a reset strip
-      strip.style.transition = 'transform 0.09s cubic-bezier(0.3, 0.85, 0.35, 1)';
-      strip.style.transform  = 'translateY(' + (-h) + 'px)';
-    });
-    setTimeout(function () {
-      strip.style.transition = 'none';
-      strip.style.transform  = 'translateY(0)';
-      while (strip.children.length > 1) strip.removeChild(strip.firstElementChild);
-      delete strip.dataset.busy;
-    }, 95);
-  }
-
-  // vs is "1.4": [0] is the units, [2] the tenths. Gate on EITHER strip.
-  function verSet(vs) {
-    if (cells.some(function (c) { return c.firstElementChild.dataset.busy; })) return;
-    verRoll(cells[0], vs[0]);
-    verRoll(cells[1], vs[2]);
-  }
-
-  // THE FONT HAS TO BE THERE FIRST. offsetHeight is the step, and measuring a
-  // row still set in the fallback face gives the wrong one -- the drum then
-  // slides by a distance that is not a cell and the digit sits half out of
-  // its window. document.fonts settles this; where it is missing the load
-  // event is close enough.
-  function run() {
-    var n = 0, total = Math.round(VER_TO * 10), want = VER_TO.toFixed(1);
-    (function tick() {
-      verSet((n / 10).toFixed(1));
-      if (n++ < total) { setTimeout(tick, STEP_MS); return; }
-
-      // PIN THE LAST NUMBER, AND KEEP ASKING UNTIL IT TAKES. A tick that
-      // lands while a strip is still rolling is dropped by the busy gate --
-      // harmless in the middle of the count, but if it is the FINAL tick the
-      // drum rests on 1.3 and stays there. v1 had the same hole and closed it
-      // the same way: finishLoad re-asserts VER_TO rather than trusting the
-      // last tick to have landed.
-      (function settle() {
-        if (cells[0].dataset.v === want[0] && cells[1].dataset.v === want[2]) return;
-        verSet(want);
-        setTimeout(settle, STEP_MS);
-      })();
-    })();
-  }
-
-  if (document.fonts && document.fonts.ready) document.fonts.ready.then(run);
-  else window.addEventListener('load', run);
-})();
-</script>
-
-
-<script>
-/* ---------------------------------------------------------------------------
-   THE CURSOR FOLLOWS, AND SQUARES OVER ANYTHING CLICKABLE -- v1's input.js,
-   cut down to the half a page needs.
-
-   Over there it also had to know about pointer lock, because the game takes
-   the mouse and gives it back. A page never does, so `freecur` is simply on
-   from the first frame.
-
-   ONLY WITH A FINE POINTER. On a touch screen there is no cursor to stand in
-   for, and an un-driven one parks in the top-left corner and stays there --
-   the class is what gates both the bars and the `cursor: none` that hides the
-   real one, so a phone keeps its ordinary behaviour entirely.
---------------------------------------------------------------------------- */
-(function () {
-  if (!window.matchMedia || !matchMedia('(pointer: fine)').matches) return;
-  var el = document.getElementById('curs');
-  if (!el) return;
-  document.body.classList.add('freecur');
-
-  // WHAT SQUARES IT. v1's CURS_HIT, minus the controls this page has not got.
-  // Genuinely clickable things only -- the note over its copy is emphatic that
-  // squaring the cursor across a whole panel makes the shape mean nothing.
-  var HIT = 'a, button, [role="button"], #scrub';   /* (#scrub: the video's scrub line, 2026-11-05) */
-
-  // POINTERMOVE, NOT MOUSEMOVE (user 2026-11-07: "when I drag the knob on the video, the cursor doesnt go with it"): the
-  // scrub takes the pointer (setPointerCapture) and cancels its pointerdown, and a cancelled pointerdown stops the
-  // browser sending mousemove until the button is up -- the bars froze where the drag began. pointermove keeps coming.
-  addEventListener('pointermove', function (e) {
-    if (e.pointerType === 'touch') return;
-    // translate3d, not left/top: this runs on every mouse event and a
-    // transform is the one property that moves an element without asking the
-    // page to lay itself out again.
-    el.style.transform = 'translate3d(' + e.clientX + 'px,' + e.clientY + 'px,0)';
-    var t = e.target;
-    el.classList.toggle('sq', !!(t && t.closest && t.closest(HIT)));
-  }, { passive: true });
-
-  // LEAVING THE WINDOW PUTS IT BACK TO A CROSS. Without this it keeps the
-  // square it had when the pointer crossed the edge over a button, and comes
-  // back wrong on the next entry.
-  addEventListener('mouseleave', function () { el.classList.remove('sq'); });
-})();
-</script>
-
-<!-- NO HARDWARE GATE (user 2026-10-29: "remove the download barrier from the website that checks the device. anyone
-     can download the game, doesnt matter what hardware they have"): the WILL IT RUN HERE? script (2026-10-17..23) that
-     read the browser's GPU and refused the download / buy on a wrong card, a phone or a software renderer is gone.
-     #req stays hidden. -->
-
-<script>
-/* ---------------------------------------------------------------------------
-   "PURCHASED" ON THE GOLD BUTTON (user 2026-10-19: "when its bought, have the website say purchased in the gold
-   text").
-
-   thanks.php sets vb-purchased in this browser once Stripe has confirmed the payment and the key is shown; from
-   then on the $10 pill reads "purchased" and is a label, not a link. AFTER the hardware check on purpose: a buyer
-   whose browser cannot see their card would otherwise get a greyed button over a game they own.
-   PER BROWSER -- a buyer on another device or in a private window sees $10, and that is harmless: the key is
-   what matters and it was emailed. The top "Buy a key" pill is left alone (a second key is a fair thing to buy).
---------------------------------------------------------------------------- */
-(function () {
-  var owned = false;
-  try { owned = localStorage.getItem('vb-purchased') === '1'; } catch (e) {}
-  var buy = document.getElementById('buy');
-  // OFF while the gold button is the DOWNLOAD (2026-10-23): a buyer must still be able to click it
-  if (buy && buy.hasAttribute('download')) return;
-  if (!owned || !buy) return;
-  buy.textContent = 'purchased';
-  buy.classList.remove('off');
-  buy.removeAttribute('href');
-  buy.removeAttribute('aria-disabled');
-  buy.style.cursor = 'default';
-  buy.style.pointerEvents = 'none';
-})();
-</script>
-
-<script>
-/* ---------------------------------------------------------------------------
-   THE PURCHASER COUNT, LIVE (user 2026-10-19: "can you place a live purchaser counter underneath the buy button in
-   grey?"). count.php answers {"count":N} -- Stripe's full-price, unrefunded payments (the owner's $1 test left out) -- and the line under the button says
-   "N copies sold", asked again every 30 s while the page is open (and at once when the tab is looked at again).
-   No answer (opened from a file, the server down): the line stays hidden. None sold yet: "0 copies sold".
-   ...PLAYERS ONLINE (user 2026-10-29): the line is online.php's "N players online" now, asked the same way.
---------------------------------------------------------------------------- */
-(function () {
-  var el = document.getElementById('buyers');
-  if (!el || !window.fetch || location.protocol === 'file:') return;   // (a local file: the line keeps its number)
-  function show(j) {
-    if (!j || typeof j.count !== 'number') return;   // no answer: the last number stays
-    window.vbShowCount(j.count);
-    try { localStorage.setItem('vb-sold', String(j.count)); } catch (e) {}
-  }
-  function ask() {
-    // (the first ask was started under the button, see the script there) -- COPIES SOLD AGAIN (user 2026-11-12: "restore
-    // the stripe retreival"): count.php, Stripe's full-price unrefunded payments; was online.php's players online
-    var req = window.vbCountFirst || fetch('count.php', { cache: 'no-store' });
-    window.vbCountFirst = null;
-    req.then(function (r) { return r.ok ? r.json() : null; }).then(show).catch(function () {});
-  }
-  // (DOWNLOADS ARE NOT COUNTED since 2026-10-29, user: "dont count downloads" -- the click no longer tells
-  // downloads.php; the file stays on the server, unasked)
-  ask();
-  // (every 15 s since 2026-10-29 -- a player who quits is off the count at once, so the page asks sooner)
-  // (every 30 s again with copies sold, 2026-11-12 -- count.php asks Stripe at most once a minute)
-  setInterval(function () { if (!document.hidden) ask(); }, 30000);
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) ask(); });
-})();
-</script>
-
-<script>
-/* ---------------------------------------------------------------------------
-   LIVE (user 2026-11-02: "can you take over my website landing page when the stream is going. then return it to the
-   spinning apple when the stream is over").
-
-   Every 15 s the page asks the relay VPS whether the game is streaming (update.voxelbit.net/live-status, MediaMTX's
-   path status). Live: hls.js plays the low-latency HLS (TCP, ~3 s behind; the same feed as the social page) into
-   #livecover, which covers the apple once its first frame is up -- the apple never blinks out for a stream that is
-   still connecting. Over (or a fatal error): the player goes and the apple is back. Muted, as browsers autoplay only
-   silent video; the red pill turns the sound on.
-
-   ONLY WHERE H.264 PLAYS: the game's own browser (CEF, open Chromium) has none, so in-game the page keeps its apple
-   rather than a black screen. hls.js is fetched only the first time the stream is seen.
---------------------------------------------------------------------------- */
-(function () {
-  // PARKED (user 2026-11-03: "remove the streaming feature for now from the website. we're just going to park it until
-  // we have better internet"): the page never asks whether the game is live and never plays it -- the apple always.
-  // false brings it all back as it was.
-  var PARKED = true;
-  if (PARKED) return;
-  var STATUS = 'https://update.voxelbit.net/live-status';
-  var SRC = 'https://update.voxelbit.net/live/voxelbit/index.m3u8';
-  var HLSJS = 'https://cdn.jsdelivr.net/npm/hls.js@1.5.20/dist/hls.min.js';
-  var cover = document.querySelector('.cover'), vid = document.getElementById('livecover'), pill = document.getElementById('livepill');
-  if (!cover || !vid || !pill) return;
-  var mse = window.MediaSource && MediaSource.isTypeSupported && MediaSource.isTypeSupported('video/mp4; codecs="avc1.640028"');
-  var native = vid.canPlayType('application/vnd.apple.mpegurl') !== '';
-  var canPlay = mse || native;   // (no: the game's own browser -- the pill still says live, the apple stays)
-  var word = pill.querySelector('b');
-  function setLive(yes) {
-    document.body.classList.toggle('islive', yes);
-    word.textContent = yes ? 'live' : 'offline';
-  }
-  var on = false, hls = null, fails = 0, offered = false;
-  // DATA SAVER: was offered by the pill instead of started -- the pill is gone (2026-11-03), so nothing could start it:
-  // it plays for everyone now
-  var saveData = false;
-
-  function withHls(cb) {
-    if (window.Hls || !mse) return cb();
-    var sc = document.createElement('script');
-    sc.src = HLSJS;
-    sc.onload = cb;
-    document.head.appendChild(sc);
-  }
-  function start() {
-    if (saveData && !offered) {   // (the pill asks first)
-      pill.classList.add('offer');
-      pill.querySelector('span').textContent = 'tap to watch';
-      return;
+  // title cards: pick the card from how far through the section we are
+  var sec = document.getElementById('cards');
+  var cards = sec.querySelectorAll('.card');
+  var dots = sec.querySelectorAll('.reel-dots i');
+  var cur = 0;
+  function onScroll() {
+    var r = sec.getBoundingClientRect();
+    var span = sec.offsetHeight - window.innerHeight;
+    var p = span > 0 ? Math.min(0.999, Math.max(0, -r.top / span)) : 0;
+    var i = Math.floor(p * cards.length);
+    if (i !== cur) {
+      cards[cur].classList.remove('on'); dots[cur].classList.remove('on');
+      cards[i].classList.add('on'); dots[i].classList.add('on');
+      cur = i;
     }
-    withHls(function () {
-      if (!on || hls) return;
-      if (window.Hls && Hls.isSupported()) {
-        var h = hls = new Hls({ lowLatencyMode: true, liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 6,
-                                maxLiveSyncPlaybackRate: 1.1, backBufferLength: 10 });
-        h.on(Hls.Events.ERROR, function (e, d) { if (d.fatal && hls === h) { fails++; stopPlayer(); soon(1000); } });   // (ask the relay again now)
-        h.on(Hls.Events.MANIFEST_PARSED, tryPlay);
-        h.loadSource(SRC);
-        h.attachMedia(vid);
-      } else {   // (Safari: HLS by itself)
-        vid.src = SRC;
-        hls = { destroy: function () { vid.removeAttribute('src'); vid.load(); } };
-        tryPlay();
-      }
-    });
   }
-  // SOUND ON BY DEFAULT (user 2026-11-02: "can you turn on volume by default"): with sound first -- browsers allow it
-  // on a page the visitor has engaged with -- else silent, and the sound comes on at the first click, tap or key
-  // anywhere on the page (no browser lets a page start sound before one)
-  var wantSound = true;
-  function tryPlay() {
-    vid.muted = !wantSound;
-    vid.play().then(function () { pill.classList.toggle('sound', !vid.muted); }).catch(function () {
-      vid.muted = true;
-      pill.classList.remove('sound');
-      vid.play().catch(function () {});
-      armSound();
-    });
+  window.addEventListener('scroll', onScroll, { passive: true });
+  window.addEventListener('resize', onScroll);
+  onScroll();
+
+  // the bottom page's footage: nothing is fetched until that page comes on screen (preload="none" -- the file is ~200 MB,
+  // streamed), it plays while the page is in view and pauses when it is not. Reduced motion keeps the poster still.
+  // bg17-60 ends on a few black frames, so it is sent back to the start just before them rather than left to loop itself.
+  var cv = document.getElementById('cardsvid');
+  if (cv && !reduce && 'IntersectionObserver' in window) {
+    cv.addEventListener('timeupdate', function () { if (cv.duration && cv.currentTime > cv.duration - 0.4) cv.currentTime = 0; });
+    new IntersectionObserver(function (es) {
+      if (es[0].isIntersecting) { var pl = cv.play(); if (pl && pl.catch) pl.catch(function () {}); }
+      else cv.pause();
+    }, { threshold: 0.02 }).observe(sec);
   }
-  var armed = false;
-  function armSound() {
-    if (armed) return;
-    armed = true;
-    var go = function (e) {
-      if (e && e.target && e.target.closest && e.target.closest('#livepill')) return;   // (the pill does its own)
-      ['pointerdown', 'keydown', 'touchend'].forEach(function (t) { document.removeEventListener(t, go, true); });
-      armed = false;
-      if (!wantSound || !cover.classList.contains('live')) return;
-      vid.muted = false;
-      pill.classList.add('sound');
-      vid.play().catch(function () {});
-    };
-    ['pointerdown', 'keydown', 'touchend'].forEach(function (t) { document.addEventListener(t, go, true); });
+
+  // reveals
+  var items = document.querySelectorAll('.rv');
+  if (!('IntersectionObserver' in window) || reduce) {
+    items.forEach(function (el) { el.classList.add('in'); });
+  } else {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+    }, { threshold: 0.12 });
+    items.forEach(function (el) { io.observe(el); });
   }
-  // THE PICTURE AND THE STATUS ARE APART: a player that hiccups (the first seconds of a stream, before its first
-  // segment, answer "not there yet") stops only the picture -- the pill keeps saying what the relay says
-  function stopPlayer() {
-    if (hls) { var h = hls; hls = null; h.destroy(); }
-    cover.classList.remove('live');
-    document.body.classList.remove('isplaying');
-    vid.muted = true;
-    pill.classList.remove('sound');
-  }
-  function stop() {
-    stopPlayer();
-    pill.classList.remove('offer');
-    setLive(false);
-  }
-  vid.addEventListener('playing', function () {
-    if (!on) return;
-    fails = 0;
-    cover.classList.add('live');
-    document.body.classList.add('isplaying');
-  });
-  // SAFARI'S OWN PLAYER FAILING (an older iPhone that cannot decode the stream): the apple stays, and after two tries
-  // this visit stops asking
-  vid.addEventListener('error', function () {
-    if (!on || !hls) return;
-    fails++;
-    stopPlayer();
-    soon(1000);
-  });
-  pill.addEventListener('click', function () {
-    if (!document.body.classList.contains('islive') || !canPlay) return;   // (offline: nothing to do)
-    if (pill.classList.contains('offer')) {   // (data saver: the tap that starts it)
-      offered = true;
-      pill.classList.remove('offer');
-      pill.querySelector('span').textContent = '';
-      start();
-      return;
-    }
-    vid.muted = !vid.muted;
-    wantSound = !vid.muted;
-    pill.classList.toggle('sound', !vid.muted);
-    vid.play().catch(function () {});
-  });
-  // TIPPED SIDEWAYS, A TAP ON THE PICTURE GOES TRULY FULLSCREEN (Android: the cover; iPhone: the video's own); tipped
-  // back upright, fullscreen ends by itself
-  var landscape = window.matchMedia('(orientation: landscape) and (pointer: coarse)');
-  vid.addEventListener('click', function () {
-    if (!landscape.matches || !cover.classList.contains('live')) return;
-    if (vid.muted) { vid.muted = false; pill.classList.add('sound'); }
-    if (cover.requestFullscreen) cover.requestFullscreen().catch(function () {});
-    else if (vid.webkitEnterFullscreen) vid.webkitEnterFullscreen();
-  });
-  function upright() {
-    if (!landscape.matches && document.fullscreenElement && document.exitFullscreen) document.exitFullscreen().catch(function () {});
-  }
-  if (landscape.addEventListener) landscape.addEventListener('change', upright);
-  function check() {
-    // (two failed plays: this browser cannot play it -- the status still shows, the picture is not tried again)
-    fetch(STATUS, { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (j) {
-      var now = !!(j && j.ready);
-      if (now) {
-        on = true;
-        setLive(true);
-        if (canPlay && !hls && fails < 4) start();   // (a few tries: an old phone that can't play it gives up)
-      } else if (on) { on = false; stop(); }
-    }).catch(function () {}).then(function () { soon(10000); });
-  }
-  // WHEN TO ASK AGAIN (user 2026-11-02: "when going offline the top left pill doesnt update to the offline pill"): every
-  // 10 s -- but a browser stretches a background tab's timers to a minute, so the tab coming back into view asks at
-  // once, and a picture that stops or errors asks within a second
-  var timer = 0;
-  function soon(ms) { clearTimeout(timer); timer = setTimeout(check, ms); }
-  document.addEventListener('visibilitychange', function () { if (!document.hidden) soon(0); });
-  vid.addEventListener('ended', function () { soon(1000); });
-  vid.addEventListener('stalled', function () { soon(1000); });
-  check();
-})();
-</script>
-<script>
-/* THE PIXEL TITLE (see #vrtitle svg): "vr concept" as px3 draws it, square by square -- FIXED DATA since 2026-11-07 (user:
-   "the p in the text seems to be cutoff on mobile"): it was read off a canvas on each visit, and a phone's canvas can draw
-   before the pixel face is in, with a fallback font, which cut the p's tail. The grid below is px3's own (3x3-pixel.otf:
-   640 units an em, a square 128; the p 512 high over 128 under the line, the t one square taller), so every device draws
-   the same squares, 0.2em each -- as big as the font's -- with an empty row under the p's tail, so no rounding can clip it.
-   Each letter a gradient, lighter top left to darker bottom right (user: "a smooth gradient on the text, not random"):
-   the players-online digits' ramp[column + row] in the letter's own 6-square cell. */
-(function () {
-  var host = document.querySelector('#vrtitle span');
-  if (!host) return;
-  var G = [
-    '.............................................#.',
-    '#..#..##.......###..##...##...###..###.###..###',
-    '#..#.#........#....#..#.#..#.#....####.#..#..#.',
-    '#.#..#........#....#..#.#..#.#....#....#..#..#.',
-    '##...#.........###..##..#..#..###..###.###....#',
-    '.......................................#.......'
-  ];
-  var ramp = ['#646464', '#5a5a5a', '#515151', '#484848', '#3f3f3f', '#373737', '#2f2f2f', '#282828', '#222222', '#1d1d1d'];
-  var cols = G[0].length, rows = G.length, pad = 1;
-  var NS = 'http://www.w3.org/2000/svg', svg = document.createElementNS(NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 ' + cols + ' ' + (rows + pad));
-  svg.setAttribute('role', 'img');
-  svg.setAttribute('aria-label', host.textContent);
-  svg.style.width = (cols * 0.2) + 'em';
-  svg.style.height = ((rows + pad) * 0.2) + 'em';
-  for (var r = 0; r < rows; ++r)
-    for (var q = 0; q < cols; ++q) {
-      if (G[r].charAt(q) !== '#') continue;
-      var s = document.createElementNS(NS, 'rect');
-      s.setAttribute('x', q); s.setAttribute('y', r); s.setAttribute('width', 1); s.setAttribute('height', 1);
-      s.setAttribute('fill', ramp[Math.min(ramp.length - 1, Math.min(4, q % 6) + r)]);
-      svg.appendChild(s);
-    }
-  host.textContent = '';
-  host.appendChild(svg);
-})();
-</script>
-<script>
-/* THE PAGES (user 2026-11-07: "use the scroll wheel to cycle to the next page"): page 0 the landing footage, page 1 the
-   headset (#vrvideo) -- one notch of the wheel (a trackpad's swipe gathered into one) goes to the next, round and round;
-   the arrow keys and a sideways swipe on a phone do the same. Every video in view plays and none is paused by a turn
-   (user 2026-11-07). Each slide's --off places it round the ring (see .slide). */
-(function () {
-  // THE RING (user 2026-11-07: "make it where the user can just keep cycling pages. so there should always be a page on
-  // either side of them"): the slides in order -- the footage, the headset, and the social app's holder where it is
-  // (local only) -- each placed at its short-way distance round the ring from the page on show (--off). Two pages make
-  // a ring with nothing on one side, so then each slide gets a copy (no ids; playing like the rest) and the ring is four.
-  var cover = document.querySelector('.cover');
-  var slides = [].slice.call(document.querySelectorAll('.cover .slide'));
-  var sw = document.getElementById('socialwrap');
-  if (sw) slides.push(sw);
-  if (slides.length === 2 && cover) {
-    var before = document.getElementById('livecover');
-    [slides[0], slides[1]].forEach(function (src) {
-      var c = src.cloneNode(true);
-      c.removeAttribute('id');
-      [].forEach.call(c.querySelectorAll('[id]'), function (e) { e.removeAttribute('id'); });
-      [].forEach.call(c.querySelectorAll('video'), function (v) { v.muted = true; v.preload = 'auto'; });
-      cover.insertBefore(c, before);
-      slides.push(c);
-      src._twin = c; c._twin = src;   // (its original -- a copy coming into view takes up its time: see place)
-    });
-  }
-  var vids = slides;   // (the PEEK and the rest go by slide)
-  function media(i) { var s = slides[i]; return s ? s.querySelector('video, iframe') : null; }
-  function isVid(x) { return x && x.tagName === 'VIDEO'; }
-  var pg = 0, busyTill = 0, acc = 0, accT = 0;
-  // (the page's video, or null on a page that is not one -- the scrub, the pause and the tap leave those alone)
-  window.vbPageVideo = function () { var x = media(pg); return isVid(x) ? x : null; };
-  function offOf(i, at) {
-    var n = slides.length, m = (((i - at) % n) + n) % n;
-    return m <= Math.floor(n / 2) ? m : m - n;
-  }
-  function snap(s, o) {   // (no slide: straight there)
-    s.style.transition = 'none';
-    s.style.setProperty('--off', String(o));
-    void s.offsetWidth;
-    s.style.transition = '';
-  }
-  // NEVER SEEN JUMPING (user 2026-11-07: "sometimes the video shows up before it slides to the center"): a slide that goes
-  // round the back of the ring -- more than one step at once -- slides off its own side to two steps out (off the
-  // screen), is moved there to the far side, two steps out, and slides in from it; before, it jumped straight into the
-  // other peek. (Every slide also starts where it belongs -- its style="--off" in the page -- so nothing sits in the
-  // middle before this script runs.)
-  function place(first) {
-    slides.forEach(function (s, i) {
-      var o = offOf(i, pg), was = s._off;
-      clearTimeout(s._wrapT);
-      if (first) snap(s, o);
-      else if (was !== undefined && Math.abs(o - was) > 1) {
-        var inn = o < 0 ? Math.min(o - 1, -2) : Math.max(o + 1, 2);
-        var arrive = function () {   // (from two steps out on the far side, or straight there if it stays off the screen)
-          if (Math.abs(o) >= 2) { snap(s, o); return; }
-          snap(s, inn);
-          requestAnimationFrame(function () { s.style.setProperty('--off', String(o)); });
-        };
-        // AT ONCE (user 2026-11-07: "when sliding the videos, they seem to come in late on the sides. make them come in
-        // instantly") -- AND NOT GONE TOO SOON ("now the video is dissapearing too soon when scolling away from it"): a
-        // slide that is going round the back slides off its own side first, the whole way. If it only goes somewhere
-        // off the screen (four slides), it moves there after that, unseen. If it must come in on the other side at the
-        // same moment (three slides), a ghost of it -- a copy, the video at the same time; the app's holder empty --
-        // slides off in its place while the slide itself comes in from the far edge.
-        var away = was < 0 ? -2 : 2;
-        if (Math.abs(was) >= 2) arrive();
-        else if (Math.abs(o) >= 2) {
-          s.style.setProperty('--off', String(away));
-          s._wrapT = setTimeout(function () { snap(s, o); }, 720);
-        } else {
-          var gh;
-          if (s.id === 'socialwrap') { gh = document.createElement('div'); gh.id = ''; gh.className = 'ghostwrap'; }
-          else {
-            gh = s.cloneNode(true);
-            gh.removeAttribute('id');
-            [].forEach.call(gh.querySelectorAll('[id]'), function (e) { e.removeAttribute('id'); });
-            var v0 = s.querySelector('video'), v1 = gh.querySelector('video');
-            if (v0 && v1) { v1.muted = true; try { v1.currentTime = v0.currentTime; } catch (e) {} v1.play().catch(function () {}); }
-          }
-          s.parentNode.insertBefore(gh, s);
-          snap(gh, was);
-          requestAnimationFrame(function () { gh.style.setProperty('--off', String(away)); });
-          setTimeout(function () { if (gh.parentNode) gh.parentNode.removeChild(gh); }, 760);
-          arrive();
-        }
-      } else s.style.setProperty('--off', String(o));
-      // NO RESTART ON A TURN (user 2026-11-07: "when I scroll it seems to reset the video"): a copy (or its original)
-      // coming into view from off the screen picks up the time its twin -- the one that was on show -- had got to, so
-      // the footage goes on where it was instead of from wherever that copy happened to be
-      if (!first && s._twin && Math.abs(o) <= 1 && (was === undefined || Math.abs(was) > 1)) {
-        var me = s.querySelector('video'), tw = s._twin.querySelector('video');
-        // ...ONLY WHEN IT HAS DRIFTED (the scroll was laggy -- a seek stalls that video's decoding mid-slide): they all start
-        // together and loop together, so a copy is nearly always within a few frames of its twin already
-        if (me && tw && isFinite(tw.currentTime) && tw.readyState > 0 && Math.abs(me.currentTime - tw.currentTime) > 0.5) {
-          try { me.currentTime = tw.currentTime; } catch (e) {}
-        }
-      }
-      s._off = o;
-    });
-  }
-  var scrub = document.getElementById('scrub'), handTimer = 0;
-  function go(n) {
-    if (slides.length < 2) return;
-    var old = pg;
-    pg = ((n % slides.length) + slides.length) % slides.length;
-    if (pg === old) return;
-    place(false);
-    // (the timeline slides off with the page it was on, then comes back on this one -- see #scrub's --soff)
-    if (scrub) {
-      clearTimeout(handTimer);
-      scrub.style.setProperty('--soff', String(offOf(old, pg)));
-      handTimer = setTimeout(function () {
-        scrub.style.transition = 'none';
-        scrub.style.setProperty('--soff', '0');
-        void scrub.offsetWidth;
-        scrub.style.transition = '';
-      }, 720);
-    }
-    slides.forEach(function (s, i) {
-      var x = media(i);
-      if (!x) return;
-      if (!isVid(x)) {
-        // the app loads when its page comes up or next to it (it makes a guest account for whoever opens it)
-        if (!x.src && Math.abs(offOf(i, pg)) <= 1 && x.getAttribute('data-src')) x.src = x.getAttribute('data-src');
-        s.classList.toggle('on', i === pg);
-        if (i === pg) { try { x.focus(); } catch (e) {} }
-        return;
-      }
-      // NOTHING PAUSES (user 2026-11-07: "the video stops when going to a new page. keep the video going"): every video in
-      // view -- the page and the two peeks -- plays, and one that has started keeps going after it leaves
-      if (x.paused) { x.preload = 'auto'; x.play().catch(function () {}); }
-    });
-    busyTill = Date.now() + 750;
-    try { window.dispatchEvent(new Event('vbpage')); } catch (e) {}
-  }
-  place(true);
-  // (EVERY VIDEO PLAYS FROM THE START -- the copies off the screen too -- so a page sliding in is already moving, not a
-  //  poster that turns into the video a moment later: "they seem to come in late on the sides"; the app next door loads)
-  slides.forEach(function (s, i) {
-    var x = media(i);
-    if (!x) return;
-    if (!isVid(x)) { if (Math.abs(offOf(i, pg)) <= 1 && !x.src && x.getAttribute('data-src')) x.src = x.getAttribute('data-src'); }
-    else { x.preload = 'auto'; x.play().catch(function () {}); }
-  });
-  function feed(d) {
-    var now = Date.now();
-    if (now < busyTill) { acc = 0; return; }
-    if (now - accT > 220) acc = 0;
-    accT = now;
-    acc += d;
-    if (Math.abs(acc) < 40) return;
-    go(pg + (acc > 0 ? 1 : -1));
-    acc = 0;
-  }
-  window.addEventListener('wheel', function (e) {
-    if (e.ctrlKey) return;   // (pinch zoom)
-    // THE WHEEL THE OTHER WAY ROUND (user 2026-11-08: "reverse the scrolling direction ... currently scrolling up goes
-    // left. make it go right instead"): wheel up = the next page (in from the right), down = the one before; a sideways
-    // swipe keeps its own direction
-    var d = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? -e.deltaY : e.deltaX;
-    if (e.deltaMode === 1) d *= 33;
-    feed(d);
-  }, { passive: true });
-  // THE SOCIAL PAGE PASSES THE WHEEL UP (user 2026-11-07: "I cant scroll to another page that well on the social page"):
-  // the app is its own page in the frame, so its wheel never reached this one; social/ (embedded) sends {vbwheel: d}
-  // whenever nothing under the pointer can scroll that way any more -- the chat scrolls as ever, and past its end, or
-  // anywhere that does not scroll, the page turns. Same origin only.
-  window.addEventListener('message', function (e) {
-    if (e.origin !== location.origin || !e.data || typeof e.data.vbwheel !== 'number') return;
-    if (!isVid(media(pg))) feed(e.data.vbh ? e.data.vbwheel : -e.data.vbwheel);   // (the wheel reversed, as above; sideways as it is)
-  });
-  // (THE PEEK: a click on the edge of another page's frame goes there -- the page's own video keeps its clicks)
-  document.addEventListener('click', function (e) {
-    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label, #scrub')) return;
-    for (var i = 0; i < slides.length; ++i) {
-      if (i === pg || Math.abs(offOf(i, pg)) !== 1 || !media(i)) continue;
-      var r = media(i).getBoundingClientRect();
-      if (e.clientX >= Math.max(0, r.left) && e.clientX <= Math.min(innerWidth, r.right) && e.clientY >= r.top && e.clientY <= r.bottom) {
-        go(i);
-        return;
-      }
-    }
-  });
-  document.addEventListener('keydown', function (e) {
-    var t = e.target;
-    if (t && (t.isContentEditable || /^(input|textarea|select)$/i.test(t.tagName))) return;
-    if (e.key === 'ArrowRight' || e.key === 'PageDown') go(pg + 1);
-    else if (e.key === 'ArrowLeft' || e.key === 'PageUp') go(pg - 1);
-  });
-  var tx = null, ty = 0;
-  document.addEventListener('touchstart', function (e) {
-    if (e.touches.length === 1) { tx = e.touches[0].clientX; ty = e.touches[0].clientY; }
-  }, { passive: true });
-  document.addEventListener('touchend', function (e) {
-    if (tx === null || !e.changedTouches.length) return;
-    var dx = e.changedTouches[0].clientX - tx, dy = e.changedTouches[0].clientY - ty;
-    tx = null;
-    if (Math.abs(dx) > 50 && Math.abs(dx) > 1.5 * Math.abs(dy)) go(pg + (dx < 0 ? 1 : -1));
-  }, { passive: true });
-})();
-</script>
-<script>
-/* TAP TO MAXIMISE (user 2026-11-05: "on mobile ... the user can click into the video on screen to maximize it. then they
-   can rotate it"): <main> lies over the whole page, so the video never gets the tap itself -- a tap ANYWHERE that lands
-   inside the video's frame (not on a link or button) opens it fullscreen. Android: real fullscreen of the video, which
-   turns with the phone (not locked -- the player rotates it); iPhone: Safari's own player (webkitEnterFullscreen), which
-   rotates by itself. A tap on the fullscreen video, or back, closes it. Phones and tablets only (pointer: coarse). */
-(function () {
-  if (!document.getElementById('bgvideo')) return;
-  var v = null;   // (the page's own video at each tap -- window.vbPageVideo, the PAGES script)
-  var coarse = window.matchMedia('(pointer: coarse)');
-  document.addEventListener('click', function (e) {
-    if (!coarse.matches) return;
-    var fs = document.fullscreenElement || document.webkitFullscreenElement;
-    v = (fs && fs.tagName === 'VIDEO') ? fs : window.vbPageVideo();
-    if (!v) return;
-    if (document.fullscreenElement === v || document.webkitFullscreenElement === v) {
-      if (document.exitFullscreen) document.exitFullscreen().catch(function () {});
-      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
-      return;
-    }
-    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label')) return;
-    var r = v.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
-    v.play().catch(function () {});
-    if (v.requestFullscreen) v.requestFullscreen({ navigationUI: 'hide' }).catch(function () {
-      if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-    });
-    else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen();
-    else if (v.webkitEnterFullscreen) v.webkitEnterFullscreen();
-  });
-})();
-</script>
-<script>
-/* THE SCRUB (see #scrub): <main> covers the page, so "over the video" is the pointer inside the video's rectangle (or on
-   the line itself, or dragging). Click / drag = jump there; the video keeps playing. The line follows the playhead. */
-(function () {
-  var s = document.getElementById('scrub'), vids = [].slice.call(document.querySelectorAll('.cover video.pagevid'));
-  if (!vids.length || !s) return;
-  // (the page's own video -- the PAGES script: the scrub, the pause and the space bar follow the page you are on)
-  var v = window.vbPageVideo();
-  window.addEventListener('vbpage', function () { v = window.vbPageVideo(); inside = false; show(); mark(); });
-  var drag = false, inside = false;
-  function show() { s.classList.toggle('on', inside || drag); }
-  document.addEventListener('mousemove', function (e) {
-    if (!v) { inside = false; show(); return; }
-    var r = v.getBoundingClientRect();
-    inside = e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom;
-    show();
-  });
-  document.documentElement.addEventListener('mouseleave', function () { inside = false; show(); });
-  function seek(e) {
-    if (!v) return;
-    var r = s.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
-    if (isFinite(v.duration) && v.duration > 0) v.currentTime = f * v.duration;
-    s.style.setProperty('--p', (f * 100) + '%');
-  }
-  s.addEventListener('pointerdown', function (e) {
-    if (e.button !== 0) return;
-    drag = true;
-    s.classList.add('drag');
-    try { s.setPointerCapture(e.pointerId); } catch (x) {}
-    seek(e);
-    e.preventDefault();
-    show();
-  });
-  s.addEventListener('pointermove', function (e) { if (drag) seek(e); });
-  function end() { if (!drag) return; drag = false; s.classList.remove('drag'); if (v) v.play().catch(function () {}); show(); }
-  s.addEventListener('pointerup', end);
-  s.addEventListener('pointercancel', end);
-  // PAUSE / PLAY (user 2026-11-05: "let the player pause and start the video"): PC only -- a click inside the video (not on
-  // the scrub line, a link or a button) or the space bar flips it; the play mark shows while paused. After a scrub the
-  // video plays on, so a paused video scrubbed is playing again (end() above).
-  var badge = document.getElementById('playbadge'), fine = window.matchMedia('(pointer: fine)');
-  function mark() { if (badge) badge.classList.toggle('on', !!v && v.paused); }
-  function flip() { if (!v) return; if (v.paused) v.play().catch(function () {}); else v.pause(); }
-  vids.forEach(function (x) { if (x) { x.addEventListener('play', mark); x.addEventListener('pause', mark); } });
-  document.addEventListener('click', function (e) {
-    if (!fine.matches || drag || !v) return;
-    if (e.target.closest && e.target.closest('a, button, input, select, textarea, label, #scrub')) return;
-    var r = v.getBoundingClientRect();
-    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
-    flip();
-  });
-  document.addEventListener('keydown', function (e) {
-    if (e.code !== 'Space' || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
-    var t = e.target;
-    if (t && (t.isContentEditable || /^(input|textarea|select|button)$/i.test(t.tagName))) return;
-    e.preventDefault();
-    flip();
-  });
-  (function tick() {
-    if (!drag && v && isFinite(v.duration) && v.duration > 0) {
-      var p = v.currentTime / v.duration * 100;
-      s.style.setProperty('--p', p + '%');
-      s.setAttribute('aria-valuenow', String(Math.round(p)));
-    }
-    requestAnimationFrame(tick);
-  })();
 })();
 </script>
 </body>

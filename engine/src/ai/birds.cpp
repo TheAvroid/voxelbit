@@ -45,7 +45,10 @@ bool Birds::init(World &world, const std::string &dir) {
     // blue bird, and a robin"): the blue bird, robin and cardinal slots wear the grown hummingbird's
     // body in their own colours (songgen::bird's paintAs) -- perched at the songbirds' half-speed
     // turn, flying the songbirds' flight. V2_SONGBIRD_HAND=1 brings back the hand-made ones.
-    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HAND") != nullptr;
+    // ...AND THE HAND-MADE ONES BY DEFAULT AGAIN (user 2026-11-18: "update earth.bat ... update the song birds" -- the asset
+    // editor's songbirds are the user's own .vox blue bird, robin, cardinal and pink bird, life/<name>/rotate + flight):
+    // V2_SONGBIRD_HUM=1 brings back the repainted hummingbirds
+    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HUM") == nullptr;
     for (int s = 0; s < kBirdSpecies; ++s) {
         const bool humPaint = s <= 2 && !kHandBirds && !grown && !(s == 2 && (cardGrown || cardRig));
         const bool gen = grown || tropicalBird(s) || s == kBirdOwl || (s == 2 && cardGrown) || humPaint;   // (the owl: grown only)

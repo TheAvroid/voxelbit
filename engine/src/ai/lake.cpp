@@ -80,19 +80,28 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     // day -- "revert to the old model"; its bake is kept in source/animals/ray.)
     loadGen(world, fishgen::kStingray, &stingray_, "stingray");
     loadGen(world, fishgen::kOctopus, &octopus_, "day octopus");
+    // THE ASSET EDITOR'S FOUR FIRST (user 2026-11-18: "update earth.bat ... updaate the bass, catfish, salmon, and cod. leave
+    // out the tropical fish"): their bakes' swims -- the largemouth (bass_hq, 1.0 m), the channel catfish (catfish_hq, dark
+    // grey, whiskers and tail fin drawn), the sockeye and the cod (salmon_wm / cod_wm, the WildMesh trout in their coats,
+    // 0.8 m) -- in BOTH branches below (the hand-made one is the default, oldFish), each the old fish when its folder is
+    // missing. Their noses at local -z, as every strip here (yawMat)
+    const auto baked = [&](const char *dir, std::vector<FishFrame> *out, const char *what) {
+        loadStrip(world, lifeDir + "/" + dir + "/swim", 16, out, what);
+        return !out->empty();
+    };
     if (!oldFish()) {
-        loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
-        loadGen(world, fishgen::kBass, &bass_, "bass");
+        if (!baked("salmon_wm", &salmon_, "salmon")) loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
+        if (!baked("bass_hq", &bass_, "bass")) loadGen(world, fishgen::kBass, &bass_, "bass");
         loadGen(world, fishgen::kKoi, &koi_, "koi");
         loadGen(world, fishgen::kMinnow, &minnow_, "minnow");
-        loadGen(world, fishgen::kCatfish, &catfish_, "catfish");
+        if (!baked("catfish_hq", &catfish_, "catfish")) loadGen(world, fishgen::kCatfish, &catfish_, "catfish");
         loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
-        loadGen(world, fishgen::kBetta, &betta_, "betta");
-        loadGen(world, fishgen::kCod, &cod_, "cod");
+        // (NO BETTA -- user 2026-11-18: "remove the betta fish": not loaded at all; its band was never filled since 10-24)
+        if (!baked("cod_wm", &cod_, "cod")) loadGen(world, fishgen::kCod, &cod_, "cod");
         loadGoldfish(world, lifeDir);
     } else {
-    loadStrip(world, lifeDir + "/salmon", kSalmonFrames, &salmon_, "salmon");
-    loadStrip(world, lifeDir + "/bass", kSalmonFrames, &bass_, "bass");
+    if (!baked("salmon_wm", &salmon_, "salmon")) loadStrip(world, lifeDir + "/salmon", kSalmonFrames, &salmon_, "salmon");
+    if (!baked("bass_hq", &bass_, "bass")) loadStrip(world, lifeDir + "/bass", kSalmonFrames, &bass_, "bass");
     // -- THE KOI'S TWELVE FRAMES ARE INSIDE ONE FILE ------------------
     //
     // It is loaded by hand rather than through loadStrip, and not because
@@ -117,10 +126,12 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     // translation, and every frame is centred on it.
     loadFrames(world, lifeDir + "/koi.vox", &koi_, "koi");
     loadStrip(world, lifeDir + "/minnow", kSalmonFrames, &minnow_, "minnow");
-    loadStrip(world, lifeDir + "/catfish", kSalmonFrames, &catfish_, "catfish");
+    if (!baked("catfish_hq", &catfish_, "catfish")) loadStrip(world, lifeDir + "/catfish", kSalmonFrames, &catfish_, "catfish");
     loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
-    loadStrip(world, lifeDir + "/betta", kBettaFrames, &betta_, "betta");
-    loadStrip(world, lifeDir + "/cod", kCodFrames, &cod_, "cod");
+    // (NO BETTA -- user 2026-11-18: "remove the betta fish": not loaded at all, so nothing can draw one; its band was
+    //  never filled since 2026-10-24 -- kBettaFrames stays for the old strip on disk)
+    (void)kBettaFrames;
+    if (!baked("cod_wm", &cod_, "cod")) loadStrip(world, lifeDir + "/cod", kCodFrames, &cod_, "cod");
     loadGoldfish(world, lifeDir);
     }   // the hand-made fish
 

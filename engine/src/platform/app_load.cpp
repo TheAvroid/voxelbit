@@ -835,8 +835,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
                     {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
                     {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
+                    {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
+                    {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
                 };
-                world_.reserveBehaviourMaterials(behEarly, 7);
+                world_.reserveBehaviourMaterials(behEarly, 9);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -1057,6 +1059,20 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // ...AND 6x SINCE 2026-11-14 (user: "make 6x frame gen the default"): nothing raised any more -- the 4x raise for an
     // RTX 50 would now LOWER it; DLSS-G clamps 6x to what the card does, and a refused default still steps back to 2x
     const bool fgDefault = !opt_.frameGenGiven && opt_.frameGen == FrameGen::On6x;
+    // ...BUT 2x ON YOSEMITE UNDER 12 GB (user 2026-11-18: "game crashed" -- the place switch to Yosemite died on its first
+    // present inside DLSS-G's own model DLL, a read of 0x18 / 0x98: a null pointer in NVIDIA's code, the same fault as on
+    // 11-15 and 11-17. Yosemite already runs over the 4070's ~9.8 GB budget (fg-off-when-vram-over-budget), and 6x asks
+    // DLSS-G for the most frame buffers. The default only -- an --fg given is kept; V2_FG_FULL=1 keeps 6x there too)
+    {
+        const bool yosemite = opt_.clipDem.find("yos") != std::string::npos;
+        float vramUse = 0.0f, vramGB = 0.0f;
+        vramNow(&vramUse, &vramGB);
+        if (fgDefault && yosemite && vramGB > 0.0f && vramGB < 12.0f && !std::getenv("V2_FG_FULL")) {
+            opt_.frameGen = FrameGen::On2x;
+            std::printf("  sl       frame generation 2x on this map (%.1f GB of video memory -- Yosemite asks more of it)\n",
+                        double(vramGB));
+        }
+    }
     if (opt_.frameGen != FrameGen::Off) {
         if (sl_.hasFrameGeneration()) {
             const uint2 out{uint32_t(opt_.r.width), uint32_t(opt_.r.height)};
@@ -1447,8 +1463,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kNightEyeGreenRgb[0], v2::kNightEyeGreenRgb[1], v2::kNightEyeGreenRgb[2], 255},   // the night eyes
                 {v2::kAfterburnerBlueRgb[0], v2::kAfterburnerBlueRgb[1], v2::kAfterburnerBlueRgb[2], 255},   // the jet's afterburner
                 {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
+                {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
+                {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
             };
-            world_.reserveBehaviourMaterials(beh, 7);
+            world_.reserveBehaviourMaterials(beh, 9);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),

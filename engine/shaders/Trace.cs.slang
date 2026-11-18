@@ -2136,7 +2136,13 @@ void main(uint3 tid: SV_DispatchThreadID)
             // ray going INTO the lake was taken for one leaving it: inWater false, no medium, the sunlit bed seen
             // bare -- turquoise blots shaped like the back slopes. The geometric normal says which side the ray is on;
             // the wave's own normal, bent to face the ray, still bends it (wn below).
-            const bool entering = dot(d, h.ng) < 0.0f;
+            // A DIVER'S RAY ONLY EVER LEAVES (user 2026-11-18, under the lake: a white band of sky with the shore's weeds in
+            // silhouette between the surface's underside and the depths -- "underwater is still artifacting"): seen from
+            // below at a grazing angle, a wave's facet on the underside can face back toward the eye, and the facet's
+            // normal called the hit ENTERING -- refracted down, with the mirror traced up into the shore and sky. The
+            // camera's own ray under the surface is in the water, so its surface hit is the way OUT: past the critical
+            // angle that is total internal reflection, the water's own colour (selfR), as a real view from under a lake
+            const bool entering = dot(d, h.ng) < 0.0f && !(depth == 0 && camUnder);
             float3 wn = entering ? h.ns : -h.ns;
             {
                 const float fc = dot(-d, wn);

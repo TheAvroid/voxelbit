@@ -618,6 +618,7 @@ float rideHeading() { return gRideTh; }
 
 int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shots) {
     if (!world_.flyersLoaded()) return -1;
+    if (deckCow()) return -1;   // (asseteditor.bat's animals cannot be killed -- user 2026-11-18: "dont let me be able to kill the life")
     const int slot = lifeHits_.along(world_, from, p);
     if (slot < 0) return -1;
     const LifeKind kind = lifeKindAt(slot);
@@ -1722,6 +1723,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchRooster:    return {"rooster", true, true};
         case kMarchChick:      return {"chick", false, true};   // one blow; no meat on it
         case kMarchRaccoon:    return {"raccoon", true, false};
+        case kMarchTurkey:     return {"turkey", true, true};   // one blow, one steak, as the chicken (2026-11-18)
         case kMarchCow:        return {"cow", true, false};
         // THE BOUNDARY WATERS' (2026-09-30): the whitetail is a deer by the
         // deer's rules; the wolf is big enough for them too; the beaver,
@@ -1797,6 +1799,7 @@ bool ForestApp::killLifeAt(int slot) {
 }
 
 bool ForestApp::strikeLife() {
+    if (deckCow()) return false;   // (asseteditor.bat's animals cannot be killed -- see arrowKill)
     if (!world_.flyersLoaded()) return false;
     // ...WITH THE ANIMAL THAT WAS UNDER THE CROSSHAIR A MOMENT AGO -- see
     // kStickyM in ai/lifehit.h.

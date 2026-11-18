@@ -478,7 +478,10 @@ class Particles {
     // -----------------------------------------------------------------------
     static constexpr float kTrailLifeLo = 2.0f, kTrailLifeHi = 3.0f;
     // (`spread`: how wide the plume starts and opens -- 1 the plane's, ~0.3 a car's tail pipe)
-    void trail(const Vec3 &from, const Vec3 &to, int n, double nowMs, float spread = 1.0f) {
+    // (`blue`: the car's BOOST -- light blue voxels out of the tail pipe in place of the white, the same smoke otherwise;
+    //  user 2026-11-18: "when the car does boost... spit out light blue voxels out the exaust pipe... just like the smoke
+    //  voxels" -- blue_, made in load)
+    void trail(const Vec3 &from, const Vec3 &to, int n, double nowMs, float spread = 1.0f, bool blue = false) {
         if (smoke_ < 0 || n <= 0) return;
         const int base = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
         for (int k = 0; k < n; ++k) {
@@ -498,6 +501,7 @@ class Particles {
             q = P{};
             q.live = true;
             q.smoke = true;
+            q.blue = blue;
             q.p0 = Vec3(at.x + cosf(a) * r, at.y + (rnd() - 0.5f) * 0.3f, at.z + sinf(a) * r);
             q.v = Vec3(cosf(a) * kSmokeSpread * 0.6f * spread, 0.25f + 0.25f * rnd(), sinf(a) * kSmokeSpread * 0.6f * spread);
             q.born = nowMs - double(f) * 16.0;   // (spread over the frame, so the oldest of a frame's go first)
@@ -551,6 +555,7 @@ class Particles {
         bool smoke = false;
         bool red = false;
         bool tear = false;
+        bool blue = false;   // (smoke in the boost's light blue -- trail)
         Vec3 p0{0.0f, 0.0f, 0.0f};
         Vec3 v{0.0f, 0.0f, 0.0f};
         double born = 0.0;
@@ -652,6 +657,7 @@ class Particles {
 
     std::vector<P> p_ = std::vector<P>(size_t(kParticleSlots));
     int spark_ = -1, red_ = -1, smoke_ = -1, tear_ = -1;
+    int blue_ = -1;   // the boost's light blue smoke voxel (load; a plain colour, no behaviour -- folded onto the nearest)
     int trailNext_ = 0;   // (where Particles::trail looks for a slot first: a ring)
     // When publish() last ran, so the spin channel can be a delta. See there.
     double lastPub_ = 0.0;

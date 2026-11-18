@@ -213,6 +213,27 @@ inline constexpr int kBirdLift[kBirdFrames] = {0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0};
 class Birds {
   public:
     bool ready() const { return ready_; }
+    // THE ASSET EDITOR'S LOOK AT A SPECIES (asseteditor.bat, user 2026-11-18: "put all the song birds in one slot"): the
+    // models the field wears -- the perched cycle (the hummingbird's body repainted for the blue bird, robin and cardinal
+    // by default) and the first heading's flight poses -- and the draw scale. Read only; the models stay the field's.
+    int deckPerched(int s) const { return (s >= 0 && s < kBirdSpecies && species_[s].ok) ? species_[s].frames : 0; }
+    int deckPerchedModel(int s, int f, int *bx, int *by, int *bz) const {
+        const Species &sp = species_[s];
+        *bx = sp.bx[f], *by = sp.by[f], *bz = sp.bz[f];
+        return sp.model[f];
+    }
+    int deckAir(int s) const { return (s >= 0 && s < kBirdSpecies && species_[s].ok && species_[s].airYaws > 0) ? songgen::kAirFrames : 0; }
+    int deckAirModel(int s, int f, int *bx, int *by, int *bz) const {
+        const Species &sp = species_[s];
+        *bx = sp.abx[0], *by = sp.aby[0], *bz = sp.abz[0];
+        return sp.air[0][f];
+    }
+    float deckScale(int s) const { return s <= 3 ? drawScale_ : 1.0f; }
+    static const char *deckName(int s) {
+        static const char *kN[kBirdSpecies] = {"blue bird", "robin", "cardinal", "pink bird", "toucan", "scarlet macaw",
+                                               "blue macaw", "green macaw", "cockatoo", "hummingbird", "owl"};
+        return (s >= 0 && s < kBirdSpecies) ? kN[s] : "?";
+    }
     float drawScale_ = 1.0f;   // see init: the songbirds' voxel over VOXEL_M
     int count() const {
         int n = 0;

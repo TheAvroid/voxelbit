@@ -21,6 +21,16 @@ void ForestApp::toggleCinema() {
         // ...AND THE MOUSE IS TAKEN BACK: out of cinema is back in play
         if (!looking_ && !menuOpen_ && !pauseOpen_) setCapture(true);
     }
+    // THE ASSET EDITOR'S ANIMAL, AT ONCE (asseteditor.bat, user 2026-11-18: "let me be able to walk around as the player
+    // but also press c to observe the animals in cinema mode"): the cinema follows the deck's animal (kBunnySlot0 --
+    // publishDeckCow) the moment it starts, stood off by its size as the trees were (publishDeckVr keeps that distance)
+    if (cinema_ && deckCow() && cinemaFollow(kBunnySlot0)) {
+        const float h = std::max(2.0f, std::max(deckCowH_, 0.75f * deckCowL_));
+        cineBaseDist_ = 0.72f * h + 2.0f;
+        cineLookUp_ = 0.0f;
+        cineZoom_ = cineZoomSm_ = 1.667f;
+        cineSteered_ = true;   // (held: W/S/A/D and the wheel move it, as on vr.bat)
+    }
     std::printf("v2: cinema %s\n", cinema_ ? "ON -- click life to follow it, right click to let go"
                                            : "off");
     std::fflush(stdout);
@@ -280,10 +290,11 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             // THREE-QUARTERS BEHIND when it goes somewhere; a slow orbit when it
             // does not -- a camera that sits dead still on a grazing rabbit
             // reads as a paused game. Unless you have placed it: see cineSteered_.
-            if (speedH > 0.4f)
+            // NO AUTOMATIC TURN AT ALL (user 2026-11-18: "in cinema mode stop the camera from auto rotating"): the slow
+            // orbit round a still animal is gone everywhere; in the asset editor, whose animals play in place, the swing
+            // behind a heading goes too (a clip's box shifting read as a walk) -- only A/D and the mouse turn it there
+            if (speedH > 0.4f && !deckCow())
                 cineAzAuto_ = atan2f(-cineVel_.x, -cineVel_.z) + 0.5f;
-            else if (!cineSteered_)
-                cineAzAuto_ += kCineOrbitRad * dt;
             // -- WASD: round it and up and down -- see kCineSteerRad. D moves
             // the camera to ITS right, which is +azimuth: d(pos)/d(az) is
             // (cos az, 0, -sin az), camRight()'s own formula for this view.

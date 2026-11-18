@@ -248,11 +248,22 @@ PLACES = {
     # Heart Lakes) -- Mammoth, the Lamar, Old Faithful, Norris, Yellowstone Lake, West Yellowstone (naturalize) -- 95% of
     # it under lidar (polygon-checked). Amazon's EPT: WY_YellowstoneNP_2_2020 flies all of the 10 km (~20+ pts/m2 est.);
     # NP_3 (the south half) the filler. Rocks at 0.25 m. Cliff faces the canyon's altered rhyolite (yellow, cream, orange).
-    'yellowstone': dict(zone=12, ce=540000, cn=4950000, dir='C:/voxelbit/source/places/yellowstone', prefix='yel', km=10,
-                        main=('WY_YellowstoneNP_2_2020',), fillers=('WY_YellowstoneNP_3_2020',), fill_tag='YellowstoneNP_3',
-                        spawn=(0.0, 0.0), rock_cell=0.25,
-                        place=dict(name='yellowstone', snowline=3100, desert=0, lake=0, home=(1230, -2012, -102),
-                                   rock='rhyolite')),   # (home: ARTIST POINT, E 541230 N 4952012, facing the Lower Falls 1.36 km WSW -- provisional, refit from the DEM)
+    # ...50 km (user 2026-11-17: "I want you to start baking ... do 50kmx50km overnight. make sure to continue the use of
+    # all the modern map techniques and rules" -> "wait I meant 50kmx50km for yellowstone"): the middle moved 5 km west
+    # and 9 km south of the 10 km plan's (E 540000 N 4950000 -- a 50 km square on it misses Old Faithful by 1.5 km) to
+    # E 535000 N 4941000: the box E 510-560 N 4916-4966, lon -110.8744..-110.2408, lat 44.3972..44.8449 -- Old Faithful
+    # and the Upper Geyser Basin (x -21300 z 17700), Grand Prismatic, Madison, Norris, Gibbon Falls, the Grand Canyon of
+    # the Yellowstone with both falls and Artist Point (the home), Hayden Valley, Mt Washburn, Fishing Bridge / Lake
+    # Village and the lake's north-west half with West Thumb. Mammoth and the Lamar are off the north edge. Amazon's EPT
+    # flies 100% of it (1 km grid, polygons -- scratch yelcov.py): YellowstoneNP_2 72%, NP_3 32%, GrandTetonNP_3_D22 9%
+    # (the south edge); both fillers' names hold NP_3 and the main's does not. The Rockies' options (rmnp).
+    'yellowstone': dict(zone=12, ce=535000, cn=4941000, dir='C:/voxelbit/source/places/yellowstone', prefix='yel', km=50,
+                        main=('WY_YellowstoneNP_2_2020',), fillers=('WY_YellowstoneNP_3_2020', 'WY_GrandTetonNP_3_D22'),
+                        fill_tag='NP_3',
+                        spawn=(6230.0, -11012.0), rock_cell=0.25, max_tall=1.6, grown_stones=True, city=True,
+                        max_tree_slope=1.43, tree_min_multi=0.0,
+                        place=dict(name='yellowstone', snowline=3100, desert=0, lake=0, home=(6230, -11012, -102),
+                                   rock='rhyolite', town=1)),   # (home: ARTIST POINT, E 541230 N 4952012, facing the Lower Falls 1.36 km WSW -- provisional, refit from the DEM)
     # THE GRAND CANYON (user 2026-10-30: "do we have good data on the grand canyon" -> its own map, "do 10km", "call it
     # canyon.bat"): the South Rim's middle, UTM 12. Amazon's EPT AZ_GrandCanyonNP_1_2019 (~15 pts/m2, polygon area) --
     # but it never flew the inner canyon WEST of the Bright Angel corridor (Plateau Point, the Tonto west of Indian

@@ -478,7 +478,7 @@ def sample_rest(c):
     for bn, ks in spec.get('bone_scale', {}).items():
         pb = arm.pose.bones.get(bn)
         if pb is not None:
-            pb.scale = (ks, ks, ks)
+            pb.scale = tuple(ks) if isinstance(ks, list) else (ks, ks, ks)
     bpy.context.view_layer.update()
     print('CLIP rest (bind pose)')
     return [posed()], 1.0
@@ -542,11 +542,13 @@ def sample_action(c):
         # "bone_scale": {bone: k} -- a bone (and all it carries) grown in every
         # frame, over whatever the action keyed: the Quaternius superhero's head
         # is three voxels across at 10 cm and read as a pin
+        # (a LIST [x, y, z] scales the bone's own axes, y along it -- the red fox's tail made BUSHY, thicker and no
+        #  longer: its fur cards are left out, and the bare tail under them was one voxel thin. User 2026-11-18)
         if spec.get('bone_scale'):
             for bn, ks in spec['bone_scale'].items():
                 pb = arm.pose.bones.get(bn)
                 if pb is not None:
-                    pb.scale = (ks, ks, ks)
+                    pb.scale = tuple(ks) if isinstance(ks, list) else (ks, ks, ks)
             bpy.context.view_layer.update()
         frames.append(posed())
     if r:
@@ -565,6 +567,207 @@ def sample_action(c):
     return frames, abs(a1 - a0) / fps
 
 
+# "generate": {action: {"stand": {...}}} -- AN ACTION MADE HERE, for a move the rig never shipped (user 2026-11-18: "can
+# you just rig the current bear model to stand up?" -- WildMesh's black bear has no rear-up, only additive A_StandStraight
+# layers, and the pack's bears that do are another skeleton). Keyed bone by bone over the "base" action (its idle, so it
+# still breathes): the PELVIS pitched up about the hind legs' heads by `pitch` degrees x a weight that rises over `rise`
+# frames, holds `hold`, comes down over `down`; the hind legs kept as they were in the world (they stand straight under
+# it, the feet where they were); the front legs pitched back by `armsBack` of it (hanging in front of the chest); the
+# neck and head pitched back by `neckBack` / `headBack` of it (it looks ahead, not at the sky).
+def _gen_stand(gname, st):
+    from mathutils import Matrix
+    base = bpy.data.actions.get(st['base'])
+    if base is None:
+        print('GENERATE', gname, '-- no base action', st['base'])
+        return
+    R1, H1, D1 = int(st['rise']), int(st['hold']), int(st['down'])
+    total = R1 + H1 + D1
+    pitch = math.radians(float(st['pitch']))
+    pb = arm.pose.bones
+    AW = arm.matrix_world
+    AWi = AW.inverted()
+    X = __import__('mathutils').Vector((1.0, 0.0, 0.0))   # (world x: across the body -- the bones run along y, z up)
+    if arm.animation_data is None:
+        arm.animation_data_create()
+
+    def use(act):
+        arm.animation_data.action = act
+        try:
+            if act.slots and arm.animation_data.action_slot is None:
+                arm.animation_data.action_slot = act.slots[0]
+        except AttributeError:
+            pass
+
+    def wmat(n):
+        return AW @ pb[n].matrix
+
+    def setw(n, M):
+        pb[n].matrix = AWi @ M
+        bpy.context.view_layer.update()
+
+    def about(M, P, ang):
+        return Matrix.Translation(P) @ Matrix.Rotation(ang, 4, X) @ Matrix.Translation(-P) @ M
+
+    hind = [n for n in st.get('hindLegs', ['LegBL1', 'LegBR1']) if n in pb]
+    fore = [n for n in st.get('foreLegs', ['LegFL1', 'LegFR1']) if n in pb]
+    b0, b1 = base.frame_range
+    blen = max(1, int(b1 - b0))
+    # which way is UP for the front: the sign that raises the head (checked, not assumed -- the FBX axes)
+    use(base)
+    scene.frame_set(int(b0))
+    hz0 = wmat(st.get('head', 'Head')).translation.z
+    P = sum((wmat(n).translation for n in hind), __import__('mathutils').Vector()) / len(hind)
+    sgn = 1.0
+    test = about(wmat(st.get('pelvis', 'Pelvis')), P, 0.5)
+    setw(st.get('pelvis', 'Pelvis'), test)
+    if wmat(st.get('head', 'Head')).translation.z < hz0:
+        sgn = -1.0
+    keys = []   # per frame: {bone: matrix_basis}
+    for f in range(total + 1):
+        if f <= R1:
+            u = f / max(1, R1)
+        elif f <= R1 + H1:
+            u = 1.0
+        else:
+            u = 1.0 - (f - R1 - H1) / max(1, D1)
+        w = u * u * (3.0 - 2.0 * u)
+        a = sgn * pitch * w
+        use(base)
+        scene.frame_set(int(b0) + (f % blen))
+        oldH = {n: wmat(n).copy() for n in hind}
+        P = sum((m.translation for m in oldH.values()), __import__('mathutils').Vector()) / len(oldH)
+        setw(st.get('pelvis', 'Pelvis'), about(wmat(st.get('pelvis', 'Pelvis')), P, a))
+        for n in hind:
+            setw(n, oldH[n])
+        for n in fore:
+            M = wmat(n)
+            setw(n, about(M, M.translation.copy(), -a * float(st.get('armsBack', 0.6))))
+        for n, k in ((st.get('neck', 'Neck1'), float(st.get('neckBack', 0.4))), (st.get('head', 'Head'), float(st.get('headBack', 0.3)))):
+            if n in pb:
+                M = wmat(n)
+                setw(n, about(M, M.translation.copy(), -a * k))
+        keys.append({b.name: b.matrix_basis.copy() for b in pb})
+    act = bpy.data.actions.new(gname)
+    use(act)
+    for b in pb:
+        b.rotation_mode = 'QUATERNION'
+    for f, km in enumerate(keys):
+        for b in pb:
+            b.matrix_basis = km[b.name]
+            b.keyframe_insert('location', frame=1 + f)
+            b.keyframe_insert('rotation_quaternion', frame=1 + f)
+            b.keyframe_insert('scale', frame=1 + f)
+    arm.animation_data.action = None
+    print('GENERATE', gname, '%d frames (rise %d, hold %d, down %d), pitch %.0f deg, sign %+d' % (total + 1, R1, H1, D1, math.degrees(pitch), int(sgn)))
+
+
+# "generate": {action: {"walk": {...}}} -- A WALK MADE HERE, for a two-legged rig that never shipped one (user 2026-11-18:
+# "make the flamingo walk and run animations" -- the kenchoo flamingo's one action is a stand, a preen and a look). From
+# the base action's `baseFrame` pose: over `frames` frames, a full stride -- each THIGH swung about the hips' lateral axis
+# (the line between the two thighs' heads) by +-`swing` degrees, the legs half a cycle apart; the leg in its forward half
+# has its `ankles` bone folded by up to `lift` degrees (a bird's visible "knee" -- its ankle -- lifting the foot off the
+# ground); the PELVIS bobbing `bob` (a fraction of the leg's length) twice a stride; the `neck` bone nodding `neckSwing`
+# degrees with each step. Each sign is TESTED on the rig (the toe must go toward the head, the ankle fold must raise the
+# toe), not assumed from the FBX/glTF axes.
+def _gen_walk(gname, st):
+    from mathutils import Matrix, Vector
+    base = bpy.data.actions.get(st['base'])
+    if base is None:
+        print('GENERATE', gname, '-- no base action', st['base'])
+        return
+    N = int(st.get('frames', 24))
+    pb = arm.pose.bones
+    AW = arm.matrix_world
+    AWi = AW.inverted()
+    if arm.animation_data is None:
+        arm.animation_data_create()
+
+    def use(act):
+        arm.animation_data.action = act
+        try:
+            if act.slots and arm.animation_data.action_slot is None:
+                arm.animation_data.action_slot = act.slots[0]
+        except AttributeError:
+            pass
+
+    def wmat(n):
+        return AW @ pb[n].matrix
+
+    def setw(n, M):
+        pb[n].matrix = AWi @ M
+        bpy.context.view_layer.update()
+
+    def about(M, P, ang, axis):
+        return Matrix.Translation(P) @ Matrix.Rotation(ang, 4, axis) @ Matrix.Translation(-P) @ M
+
+    thighs, ankles, toes = st['thighs'], st['ankles'], st['toes']
+    pel, neck, head = st['pelvis'], st.get('neck'), st['head']
+    f0 = int(st.get('baseFrame', base.frame_range[0]))
+
+    def rest():
+        use(base)
+        scene.frame_set(f0)
+        bpy.context.view_layer.update()
+
+    rest()
+    lat = (wmat(thighs[0]).translation - wmat(thighs[1]).translation)
+    lat.z = 0.0
+    lat.normalize()
+    fwd = wmat(head).translation - wmat(pel).translation
+    fwd.z = 0.0
+    fwd.normalize()
+    legLen = wmat(thighs[0]).translation.z - wmat(toes[0]).translation.z
+    # the signs, tested
+    t0 = wmat(toes[0]).translation.copy()
+    setw(thighs[0], about(wmat(thighs[0]), wmat(thighs[0]).translation.copy(), 0.3, lat))
+    sSwing = 1.0 if (wmat(toes[0]).translation - t0).dot(fwd) > 0 else -1.0
+    rest()
+    t0 = wmat(toes[0]).translation.copy()
+    setw(ankles[0], about(wmat(ankles[0]), wmat(ankles[0]).translation.copy(), 0.3, lat))
+    sLift = 1.0 if wmat(toes[0]).translation.z > t0.z else -1.0
+    rest()
+    sw, lf = math.radians(float(st.get('swing', 25))), math.radians(float(st.get('lift', 40)))
+    bob = float(st.get('bob', 0.02)) * legLen
+    nk = math.radians(float(st.get('neckSwing', 5)))
+    keys = []
+    for f in range(N):
+        ph = 2.0 * math.pi * f / N
+        rest()
+        Mp = wmat(pel)
+        setw(pel, Matrix.Translation(Vector((0.0, 0.0, -bob * abs(math.cos(ph))))) @ Mp)
+        for i in range(2):
+            a = ph + math.pi * i
+            M = wmat(thighs[i])
+            setw(thighs[i], about(M, M.translation.copy(), sSwing * sw * math.sin(a), lat))
+            # (the foot comes forward while the swing's sine rises: lift it then)
+            k = max(0.0, math.cos(a))
+            M = wmat(ankles[i])
+            setw(ankles[i], about(M, M.translation.copy(), sLift * lf * k, lat))
+        if neck and neck in pb:
+            M = wmat(neck)
+            setw(neck, about(M, M.translation.copy(), sSwing * nk * math.sin(2.0 * ph), lat))
+        keys.append({b.name: b.matrix_basis.copy() for b in pb})
+    act = bpy.data.actions.new(gname)
+    use(act)
+    for b in pb:
+        b.rotation_mode = 'QUATERNION'
+    for f, km in enumerate(keys + keys[:1]):
+        for b in pb:
+            b.matrix_basis = km[b.name]
+            b.keyframe_insert('location', frame=1 + f)
+            b.keyframe_insert('rotation_quaternion', frame=1 + f)
+            b.keyframe_insert('scale', frame=1 + f)
+    arm.animation_data.action = None
+    print('GENERATE', gname, 'walk %d frames, swing %.0f lift %.0f, signs %+d %+d' % (N, math.degrees(sw), math.degrees(lf), int(sSwing), int(sLift)))
+
+
+for _gname, _g in spec.get('generate', {}).items():
+    if 'stand' in _g:
+        _gen_stand(_gname, _g['stand'])
+    if 'walk' in _g:
+        _gen_walk(_gname, _g['walk'])
+
+
 # A clip is one action, or PARTS played one after another (the bear's rise
 # onto its hind legs, then the hold).
 for cname, c in spec['clips'].items():
@@ -581,6 +784,59 @@ for cname, c in spec['clips'].items():
         # how long the artist made it, and where its first part ends
         result['dur_' + cname] = np.array([secs, first], np.float32)
         result['parts_' + cname] = np.array(lens, np.int32)
+
+# "transitions": {"frames": n, "fps": f} -- AN IN-BETWEEN FOR EVERY PAIR OF CLIPS (user 2026-11-18: "smooth the transitions
+# between animations. there should be a transition animation between all animations. do this for the bear and polar bear"):
+# each clip's FIRST pose (its first part's action at its range's start) taken bone by bone, and for each ordered pair (a, b)
+# n frames of every bone going from a's pose to b's -- location and scale lerped, rotation slerped, on a smoothstep -- as
+# clip_trans_<a>_<b>. Walk <-> run is left out: the game carries the stride's phase across those two already.
+if spec.get('transitions'):
+    tr = spec['transitions']
+    tn = int(tr.get('frames', 6))
+    tfps = float(tr.get('fps', 12.0))
+    first_pose = {}
+    for cname, c in spec['clips'].items():
+        part = (c.get('parts') or [c])[0]
+        act = bpy.data.actions.get(part.get('action', ''))
+        if act is None:
+            continue
+        if arm.animation_data is None:
+            arm.animation_data_create()
+        arm.animation_data.action = act
+        try:
+            if act.slots and arm.animation_data.action_slot is None:
+                arm.animation_data.action_slot = act.slots[0]
+        except AttributeError:
+            pass
+        a0 = (part.get('range') or list(act.frame_range))[0]
+        scene.frame_set(int(round(a0)))
+        bpy.context.view_layer.update()
+        first_pose[cname] = {pb.name: pb.matrix_basis.decompose() for pb in arm.pose.bones}
+    arm.animation_data.action = None
+    names = list(first_pose)
+    made = 0
+    for a in names:
+        for b in names:
+            if a == b or {a, b} == {'walk', 'run'}:
+                continue
+            frames = []
+            for i in range(1, tn + 1):
+                u = i / (tn + 1.0)
+                w = u * u * (3.0 - 2.0 * u)
+                for pb in arm.pose.bones:
+                    la, ra, sa = first_pose[a][pb.name]
+                    lb, rb, sb = first_pose[b][pb.name]
+                    from mathutils import Matrix as _M
+                    pb.matrix_basis = (_M.Translation(la.lerp(lb, w)) @ ra.slerp(rb, w).to_matrix().to_4x4() @
+                                       _M.Diagonal(sa.lerp(sb, w).to_4d()))
+                bpy.context.view_layer.update()
+                frames.append(posed())
+            key = 'trans_%s_%s' % (a, b)
+            result['clip_' + key] = np.array(frames, np.float32)
+            result['dur_' + key] = np.array([tn / tfps, tn], np.float32)
+            result['parts_' + key] = np.array([tn], np.int32)
+            made += 1
+    print('TRANSITIONS', made, 'pairs of', tn, 'frames')
 
 np.savez_compressed(out, **result)
 print('WROTE', out, len(tris), 'tris')

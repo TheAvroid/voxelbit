@@ -225,14 +225,16 @@ void ForestApp::tickEditArgs() {
         const double t = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count() -
                          editScriptT0_;
         const int64_t n = videoEdit_.frameCount();
-        if (t < 3.0) return;
-        if (t < 5.0) {
+        // (V2_EDIT_TEST_PLAY_S=<s>: how long the script plays before it drags -- 3 s, or longer to measure the playback)
+        static const double playS = [] { const char *e = std::getenv("V2_EDIT_TEST_PLAY_S"); return e ? std::max(1.0, std::atof(e)) : 3.0; }();
+        if (t < playS) return;
+        if (t < playS + 2.0) {
             if (videoEdit_.isPlaying()) videoEdit_.togglePlay();
-            videoEdit_.testScrubTo(int64_t(double(n) * (0.9 - 0.4 * (t - 3.0))));
+            videoEdit_.testScrubTo(int64_t(double(n) * (0.9 - 0.4 * (t - playS))));
             return;
         }
         videoEdit_.testRelease();
-        if (t < 6.0 || videoEdit_.importing()) return;
+        if (t < playS + 3.0 || videoEdit_.importing()) return;
         editScriptT0_ = -1.0;
         // Two separated quarters, so the export has to jump a gap and
         // butt two clips together -- the one thing a single range

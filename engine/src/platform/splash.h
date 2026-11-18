@@ -859,6 +859,32 @@ class Splash {
         }
     }
 
+    // THE CREDITS LINE (2026-11-18, user: "fix all the notice items now"): what the licences ask to be SHOWN, not only
+    // shipped in a text file. The DLSS SDK licence (its supplement, 6.1(b)): the NVIDIA marks "on splash screens ... and
+    // in credits for game applications". ODbL: the roads, houses, bridges, tunnels and rivers of every shipped place are
+    // OpenStreetMap's. Copernicus: the Sentinel-2 floor tint. CC BY 4.0: the Meta/WRI canopy height that places the trees
+    // where no lidar flew. Everything else is credited in license.txt beside the game (LICENSE section 6).
+    static void drawCredits(Gdiplus::Graphics &g, const Scene &sc) {
+        using namespace Gdiplus;
+        static const wchar_t *kLine =
+            L"Powered by NVIDIA® DLSS   ·   Map data © OpenStreetMap contributors (ODbL)   ·   "
+            L"Contains modified Copernicus Sentinel data 2023–2024   ·   "
+            L"Canopy height © Meta & World Resources Institute (CC BY 4.0)   ·   Full credits in license.txt";
+        const float px = std::max(10.0f, float(sc.H) * 0.0125f);
+        FontFamily fam(L"Segoe UI");
+        Font font(&fam, px, FontStyleRegular, UnitPixel);
+        StringFormat fmt;
+        fmt.SetAlignment(StringAlignmentCenter);
+        fmt.SetLineAlignment(StringAlignmentFar);
+        g.SetTextRenderingHint(TextRenderingHintAntiAliasGridFit);
+        const RectF box(px, 0.0f, float(sc.W) - 2.0f * px, float(sc.H) - px * 0.9f);
+        RectF under = box;
+        under.Offset(1.0f, 1.0f);
+        SolidBrush shade(Color(150, 0, 0, 0)), ink(Color(190, 235, 235, 235));
+        g.DrawString(kLine, -1, &font, under, &fmt, &shade);
+        g.DrawString(kLine, -1, &font, box, &fmt, &ink);
+    }
+
     // One frame into sc->frame: the background of the moment (and the next one
     // fading in), then the bar, `shown` of the way full.
     static void drawFrame(Scene &sc, double t, float shown, int64_t seq = -1, const std::string &word = {}) {
@@ -922,6 +948,7 @@ class Splash {
         }
         // THE BAR: the game's voxel bar (drawVoxelBar) -- the gold pill below is kept for V2_SPLASH_PILL=1
         Graphics g(sc.frame.dc);
+        drawCredits(g, sc);
         static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
         if (!kPill) {
             drawVoxelBar(g, sc, t, shown, word);

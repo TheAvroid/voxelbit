@@ -105,7 +105,7 @@ here.
 
    The MIT licence requires its notice to travel with substantial portions of
    the work, including in binary form -- which is why a copy of this file ships
-   inside voxelbit.exe and is unpacked beside the game. The licence text below
+   beside voxelbit.exe as license.txt. The licence text below
    applies to both files:
 
      MIT License
@@ -170,7 +170,7 @@ here.
      LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
      FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
      DEALINGS IN THE SOFTWARE.
-
+
    ── The Yale Bright Star Catalogue ─────────────────────────────────────────
    The night sky's stars are the Yale Bright Star Catalogue, 5th Revised
    Edition (Hoffleit & Warren, 1991), as distributed by the CDS, Strasbourg
@@ -314,18 +314,92 @@ here.
    CC BY-SA, and section 3 does not restrict what their licences permit for
    them.
 
-   ── The nature sounds and footsteps (game/sound/nature) ────────────────────
-   Cut, looped, layered and levelled from the Sonniss.com GDC Game Audio
-   Bundles (2015-2020), licensed royalty-free for use in this game. They are
-   the property of their original authors, not of the copyright holder, and
-   their licence forbids using or redistributing them as standalone sound
-   files -- so section 3d and 3h apply to them in full.
+   ── The Sonniss sounds (game/sound/nature, game/sound/vehicles, the rifle) ──
+   The nature sounds and footsteps, the vehicles' engines and the jets, and
+   the hunting rifle's shots (game/sound/gun/rifle_*) were cut, looped,
+   layered and levelled from the Sonniss.com GDC Game Audio Bundles
+   (2015-2020), licensed royalty-free for use in this game. They are the
+   property of their original authors, not of the copyright holder, and their
+   licence forbids using or redistributing them as standalone sound files --
+   so sections 3d and 3h apply to them in full.
 
-   ── Terrain data ───────────────────────────────────────────────────────────
-   Lake Tahoe -- the world the game ships -- is built from USGS 3DEP lidar and
-   elevation, with the tree, boulder and shrub positions measured from that
-   lidar and the species read from LANDFIRE's existing-vegetation map
-   (USGS / U.S. Forest Service). These are U.S. government works in the public
+   ── The interface sounds ───────────────────────────────────────────────────
+   The 8-bit interface cues (opening a menu, a death, not enough bits and the
+   like) are from "UI Retro 8 bit" by SilverPlatterAudio
+   (https://silverplatteraudio.com/products/ui-retro-8-bit), Copyright 2021
+   SilverPlatterAudio, all rights reserved, PURCHASED and used under its
+   licence. They are not the copyright
+   holder's to relicense, so sections 3d and 3h apply to them in full.
+
+   ── Other sounds ───────────────────────────────────────────────────────────
+   The fishing reel (game/sound/fishing) is from Pixabay, under the Pixabay
+   Content License; the zombies' voices (game/sound/zombie) are CC0 from
+   OpenGameArt.org. Each folder's SOURCES.txt or CREDITS.txt, which ship with
+   the game, names the recordings.
+
+   ── The vehicles, the arena maps and the caves (CC BY 4.0 and others) ──────
+   The vehicles were voxelised from Sketchfab models, and the arena maps
+   (game/assets/level) from Sketchfab models and scans, published under the
+   Creative Commons Attribution 4.0 International licence (CC BY 4.0,
+   https://creativecommons.org/licenses/by/4.0/). Each model's title, author,
+   link and what was changed are in game/assets/vehicles/CREDITS.txt and
+   game/assets/level/CREDITS.txt, which ship with the game; the voxelised
+   results are covered by CC BY 4.0 as adaptations, and section 3 does not
+   restrict what CC BY 4.0 permits for them. The vehicles are generic
+   in-game objects: no maker of a real car or aircraft endorses or is
+   connected with this game, and any make or model named in those credits is
+   its owner's trademark, named only to credit the 3D model it came from.
+   The caves' shape is a laser scan of the Creux des Elaphes (EDYTEM / USMB /
+   CNRS), under the Etalab Licence Ouverte 2.0, credited in
+   game/assets/caves/CREDITS.txt.
+
+   ── Map data: the four places (North Cascades, the Smokies, the Rocky
+      Mountains, Yosemite) ─────────────────────────────────────────────────
+   OPENSTREETMAP. The roads, bridges, tunnels, rivers and buildings are built
+   from OpenStreetMap data:
+
+     Map data © OpenStreetMap contributors, available under the Open
+     Database License (ODbL) 1.0 -- https://www.openstreetmap.org/copyright,
+     https://opendatacommons.org/licenses/odbl/1-0/
+
+   The files the game reads them from (data/engine/assets/dem/*.vbroads,
+   .vbbridges, .vbtunnels, .vbrivers and .vbhouses) are derived from that
+   data and are licensed under the ODbL 1.0, not under this licence; section
+   3 does not restrict what the ODbL permits for them. On request (see
+   section 7) the copyright holder will supply them, and how they were made
+   from OpenStreetMap, in a readable form.
+
+   CANOPY HEIGHT. Where no lidar flew, the trees stand where Meta and the
+   World Resources Institute's 1 m canopy height map puts them:
+
+     High Resolution Canopy Height Maps, © Meta and World Resources
+     Institute (WRI), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/);
+     Tolan et al., "Very high resolution canopy height maps from RGB imagery
+     using self-supervised vision transformer and convolutional decoder
+     trained on aerial lidar", Remote Sensing of Environment 300 (2024).
+     Changed: crowns detected in it, sized and given species for the game.
+
+   SENTINEL-2. The ground's colour in the Rocky Mountains and Yosemite, and
+   its greenness everywhere, are leaned on summer Sentinel-2 imagery:
+
+     Contains modified Copernicus Sentinel data 2023-2024.
+
+   RANGELAND COVER. The floor's cover classes use the Rangeland Analysis
+   Platform's vegetation cover v3 (CC0 1.0), which asks to be credited to
+   Allred, B.W. et al. 2021, "Improving Landsat predictions of rangeland
+   fractional cover with multitask learning and uncertainty", Methods in
+   Ecology and Evolution.
+
+   PUBLIC DOMAIN. The ground, the boulders, the outcrops and most trees and
+   shrubs are USGS 3DEP lidar and elevation; the species are read from USDA
+   Forest Service TreeMap 2023 and LANDFIRE (USGS / U.S. Forest Service); the
+   floor from LANDFIRE fuel models, USDA NAIP imagery and USDA NRCS soil
+   surveys (SSURGO and the Official Soil Series Descriptions); the caves'
+   sites from the USGS karst map (Weary and Doctor, 2014). These are U.S.
+   government works in the public domain.
+
+   Lake Tahoe, the earlier world (still in the repository), is built from
+   USGS 3DEP lidar and elevation, LANDFIRE and USDA NAIP, in the public
    domain.
 
    The Arctic island in the repository is Deception Island, cut from the
@@ -339,8 +413,6 @@ here.
      delegation do not incur any liability for any use of the Copernicus
      WorldDEM-30.
 
-   The United States terrain comes from USGS 3DEP elevation and USDA NAIP
-   imagery, which are in the public domain.
 
    ── Lua ────────────────────────────────────────────────────────────────────
    The engine compiles Lua 5.4.7 (https://www.lua.org) into voxelbit.exe, its
@@ -379,89 +451,50 @@ here.
    oidn-web (MIT, Copyright (c) 2024 Dennis Smolek; its licence is
    LICENSE-denoiser.txt in that folder), ONNX Runtime Web (MIT, Copyright (c)
    Microsoft Corporation) and the Intel Open Image Denoise network weights
-   (Apache-2.0, Copyright Intel Corporation).
+   (Apache-2.0, Copyright Intel Corporation). Beside it, game/assets/lib holds
+   the browser engine's physics, JoltPhysics.js (MIT, Copyright 2022-2024
+   Jorrit Rouwe, https://github.com/jrouwe/JoltPhysics.js), its notice in the
+   file's own header.
 
    -- THE COMPONENTS voxelbit.exe REDISTRIBUTES --------------------------------
    The packaged build is not source. It carries third-party BINARIES, and each
    of them travels under its own licence, which this one does not override:
 
      NVIDIA         DLSS and DLSS Ray Reconstruction, Streamline (frame
-                    generation and Reflex), NGX, NRD, the RTXGI libraries, the
-                    neural radiance cache, SHaRC, NVAPI and the CUDA runtime --
-                    under the NVIDIA licences accepted when those SDKs were
-                    obtained.
+                    generation and Reflex), NGX, NRD, RTXDI, the RTXGI
+                    libraries, the neural radiance cache, SHaRC, NVAPI, the
+                    Texture Tools, Flow and the CUDA runtime -- under the
+                    NVIDIA licences accepted when those SDKs were obtained.
+                    This game uses NVIDIA DLSS. NVIDIA, the NVIDIA logo,
+                    DLSS, GeForce RTX and Reflex are trademarks and/or
+                    registered trademarks of NVIDIA Corporation in the U.S.
+                    and other countries.
      AMD FSR        AMD FidelityFX / FSR SDK 2.3.0 -- amd_fidelityfx_loader_dx12.dll,
                     amd_fidelityfx_upscaler_dx12.dll and
                     amd_fidelityfx_framegeneration_dx12.dll, used on AMD
                     graphics cards -- in binary form only, under AMD's
                     licence, Copyright (C) Advanced Micro Devices, Inc. Its
                     full permission notice and disclaimers are shipped beside
-                    them as app/amd_fidelityfx_license.txt.
+                    them as amd_fidelityfx_license.txt.
      PhysX 5        NVIDIA's physics engine, BSD-3-Clause.
-     Falcor         NVIDIA's rendering framework, BSD-3-Clause. Its notice is
-                    at engine/external/falcor/LICENSE.md in this repository and
-                    travels with the framework it covers.
+     Falcor         NVIDIA's rendering framework, BSD-3-Clause.
      Slang          the shader compiler and its runtime, Apache-2.0.
+     DXC            the DirectX Shader Compiler, University of Illinois/NCSA.
      CPython        the embedded interpreter Falcor initialises at startup,
                     under the PSF licence. Its own package notices are shipped
-                    beside it in app/pythondist/PACKAGE-LICENSES.
-     Others         FreeImage, OpenEXR/Imath, assimp, OpenVDB and the D3D12
-                    Agility SDK, each under its own terms.
-     ReShade        app/dxgi.dll (ReShade 6.8.0, addon build), which loads
-                    the frame-generation unlock below. BSD-3-Clause, notice
-                    follows.
-     MFG Unlock     app/renodx-mfgunlock.addon64 (MFGAdaUnlock-RenoDx 1.7.0,
-                    https://github.com/mavismmg/MFGAdaUnlock-RenoDx). MIT,
-                    notice follows.
+                    beside it in pythondist/PACKAGE-LICENSES.
+     Chromium (CEF) the web panel (libcef.dll, voxelbit-web.exe and their
+                    files): the Chromium Embedded Framework, BSD-3-Clause, and
+                    Chromium, whose own credits list every component it
+                    carries.
+     Others         assimp, FreeImage and its codecs, OpenEXR/Imath, OpenVDB,
+                    HDF5, Blosc, TBB, Boost, freeglut, zlib, GLFW, Dear ImGui,
+                    {fmt}, pybind11, the Vulkan headers, the PIX event runtime
+                    and the D3D12 Agility SDK, each under its own terms.
 
-     Copyright 2014 Patrick Mours. All rights reserved.
-
-     Redistribution and use in source and binary forms, with or without
-     modification, are permitted provided that the following conditions are
-     met:
-     1. Redistributions of source code must retain the above copyright notice,
-        this list of conditions and the following disclaimer.
-     2. Redistributions in binary form must reproduce the above copyright
-        notice, this list of conditions and the following disclaimer in the
-        documentation and/or other materials provided with the distribution.
-     3. Neither the name of the copyright holder nor the names of its
-        contributors may be used to endorse or promote products derived from
-        this software without specific prior written permission.
-
-     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS
-     IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
-     THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
-     PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR
-     CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
-     EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
-     PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
-     PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
-     LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
-     NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
-     SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-     MIT License
-
-     Copyright (c) 2026 ImDreamt
-
-     Permission is hereby granted, free of charge, to any person obtaining a
-     copy of this software and associated documentation files (the
-     "Software"), to deal in the Software without restriction, including
-     without limitation the rights to use, copy, modify, merge, publish,
-     distribute, sublicense, and/or sell copies of the Software, and to permit
-     persons to whom the Software is furnished to do so, subject to the
-     following conditions:
-
-     The above copyright notice and this permission notice shall be included
-     in all copies or substantial portions of the Software.
-
-     THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS
-     OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
-     MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN
-     NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
-     DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
-     OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE
-     USE OR OTHER DEALINGS IN THE SOFTWARE.
+   THE LICENCES' OWN TEXTS for every component above -- the BSD, MIT, Apache
+   and NVIDIA licences, Chromium's credits and the rest -- ship beside the
+   game in the third-party-notices folder.
 
    This section is a statement of what is in the file, not a grant. Section 3
    still applies to voxelbit itself: being handed a copy of the game does not

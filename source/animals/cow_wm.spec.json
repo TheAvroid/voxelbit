@@ -31,5 +31,6 @@
    "frames": 24
   }
  },
- "solidify": true
+ "solidify": true,
+ "winding": 0.3
 }

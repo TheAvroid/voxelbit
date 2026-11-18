@@ -6,6 +6,7 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ai/bunnies.h"
+#include <filesystem>
 #include "ai/roostergen.h"   // the rooster, grown from the hen
 
 namespace v2 {
@@ -90,7 +91,10 @@ bool Bunnies::load(World &world, const std::string &dir) {
             // fallback below grows gen_redfox -- THE DEFAULT AGAIN (user 2026-10-12: "give me the
             // original fox that you made on a previous version": mammalgen's kRedFox of 09-29, orange
             // with black stockings). V2_REDFOX_BAKED=1 wears the baked Sketchfab fox (redfox/walk).
-            if (k == kMarchRedFox && (grownRedFox() || std::getenv("V2_REDFOX_BAKED") == nullptr)) continue;
+            // ...AND THE BAKED ONE BY DEFAULT NOW (user 2026-11-18: "the old fox is still in earth.bat.... update it with the
+            // redfox"): life/redfox is the asset editor's refined WildMesh fox (its bushy tail, black stockings, white tip);
+            // V2_REDFOX_GEN=1 grows the 09-29 fox again
+            if (k == kMarchRedFox && grownRedFox()) continue;
             if ((k == kMarchJaguar || k == kMarchPanther) && grownCats()) continue;   // ...and the grown cats
             loadStrip(world, life + "/" + sp.dir, sp.frames, &march_[k], sp.name,
                       &marchHX_[k], &marchHZ_[k], sp.matchTol);
@@ -136,6 +140,18 @@ bool Bunnies::load(World &world, const std::string &dir) {
                 if (clips_[k][c].empty() && mammal)
                     loadGenClip(world, speciesOf(k), c, &clips_[k][c], kMarchSpec[k].name, kMarchSpec[k].matchTol);
             }
+            // ...AND ITS IN-BETWEENS, where it has them (trans_<a>_<b> beside its clips) -- ONCE, after the clips (2026-11-18:
+            // inside the clip loop each was read seven times over, 42 frames for 6, and a bear "got stuck in a sequence")
+            if (baked_[k])
+                for (int a = 0; a < kClipCount; ++a)
+                    for (int b = 0; b < kClipCount; ++b) {
+                        if (a == b) continue;
+                        const std::string sub = std::string("trans_") + clipName(a) + "_" + clipName(b);
+                        std::error_code ec;
+                        trans_[k][a][b].clear();
+                        if (std::filesystem::exists(base + "/" + sub + "/00.vox", ec))
+                            loadBakedDir(world, base, sub, &trans_[k][a][b], kMarchSpec[k].name);
+                    }
         }
         // -- THE BODY, NOT ITS GRID (user 2026-09-28: "the camel is getting
         //    stuck on foilage") -------------------------------------------
@@ -191,6 +207,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         if (!baked_[kMarchWildBoar]) body(kMarchWildBoar, 0.34f, 1.20f);
         if (!baked_[kMarchElk]) body(kMarchElk, 0.46f, 1.90f);   // (the caribou's, its fallback)
         if (!baked_[kMarchHorse]) body(kMarchHorse, 0.46f, 1.90f);   // (likewise)
+        if (!baked_[kMarchTurkey]) body(kMarchTurkey, 0.22f, 0.45f);
         for (int k = 0; k < kMarchKinds; ++k)
             if (baked_[k] && manBodyHX_[k] > 0.0f) marchHX_[k] = manBodyHX_[k], marchHZ_[k] = manBodyHZ_[k];
         // ...BUT THE BAKED IGUANA'S BOX IS ITS SPRAWL: the measured half-width is
@@ -817,6 +834,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchRaccoon ? mammalgen::kSkunk   // (no grown raccoon: the skunk, if the bake is missing)
            : kind == kMarchCow ? mammalgen::kCaribou     // (no grown cow: the caribou, likewise)
            : kind == kMarchHorse ? mammalgen::kCaribou   // (no grown horse: the caribou, likewise)
+           : kind == kMarchTurkey ? mammalgen::kGrouse   // (no grown turkey: the grouse, if the bake is missing)
                                    : mammalgen::kDoe;
 }
 
@@ -1116,6 +1134,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchChicken: return "gen_grouse";   // (the fallback only -- the chicken is baked)
         case kMarchCow: return "gen_caribou";      // (the fallback only -- the cow is baked)
         case kMarchHorse: return "gen_caribou";    // (the fallback only -- the horse is baked)
+        case kMarchTurkey: return "gen_grouse";    // (the fallback only -- the turkey is baked)
         case kMarchRooster: return "gen_grouse";
         case kMarchRaccoon: return "gen_skunk";   // (the fallback only -- the raccoon is baked)
         case kMarchAlligator: return "alligator";   // the hand-made strip
@@ -1124,6 +1143,10 @@ auto Bunnies::genDirOf(int k) -> const char * {
 }
 
 void Bunnies::loadBakedClip(World &world, const std::string &base, int clip, std::vector<Frame> *out, const char *what) {
+    loadBakedDir(world, base, clipName(clip), out, what);
+}
+
+void Bunnies::loadBakedDir(World &world, const std::string &base, const std::string &sub, std::vector<Frame> *out, const char *what) {
     // READ ON EVERY CORE, REGISTERED IN ORDER (the boot-time pass,
     // 2026-09-29): the camel's, deer's and bears' ~750 baked frames were
     // read one file at a time. The registration below is untouched -- it
@@ -1131,7 +1154,7 @@ void Bunnies::loadBakedClip(World &world, const std::string &base, int clip, std
     std::vector<std::future<std::pair<bool, VoxModel>>> reads;
     for (int f = 0; f < 64; ++f) {
         char path[600];
-        std::snprintf(path, sizeof path, "%s/%s/%02d.vox", base.c_str(), clipName(clip), f);
+        std::snprintf(path, sizeof path, "%s/%s/%02d.vox", base.c_str(), sub.c_str(), f);
         reads.push_back(std::async(std::launch::async, [p = std::string(path)] {
             std::pair<bool, VoxModel> r;
             std::string err, q = p;
@@ -1480,6 +1503,14 @@ bool Bunnies::thirstThink(March *s, uint32_t i, float hz) {
 
 void Bunnies::advanceClip(March *s, float dt, bool open, bool turnStep) {
     const int kd = s->kind;
+    // AN IN-BETWEEN PLAYING (trans_ -- see the clip change below): it runs out at kTransFps, and the clip it leads into waits
+    // at its first frame until it has
+    if (s->trFrom >= 0) {
+        const auto &tr = trans_[kd][s->trFrom][s->trTo];
+        s->trT += dt;
+        if (tr.empty() || s->trT * kTransFps >= float(tr.size()) || s->clip != s->trTo) s->trFrom = s->trTo = -1;
+        else return;
+    }
     const bool old = marchOldTurn();
     int want = kClipWalk;
     // STILL MOVING, IT KEEPS ITS LEGS: a rest that begins at a walk used to
@@ -1520,6 +1551,13 @@ void Bunnies::advanceClip(March *s, float dt, bool open, bool turnStep) {
                 s->frame = fmodf(s->cf, float(nRun)) / float(nRun) * float(nWalk), s->cf = 0.0f;
             else
                 s->cf = 0.0f;
+            // ...THROUGH AN IN-BETWEEN, where one was baked (trans_): the old clip's pose into the new one's, once
+            if (s->clip >= 0 && s->clip < kClipCount && !trans_[kd][s->clip][want].empty()) {
+                s->trFrom = int8_t(s->clip), s->trTo = int8_t(want), s->trT = 0.0f;
+                s->cf = 0.0f;
+            } else {
+                s->trFrom = s->trTo = -1;
+            }
             s->clip = want;
             s->clipAt = clock_;
         }
@@ -1634,9 +1672,11 @@ void Bunnies::putSkunk(World &world, int slot, const March &s) const {
     // THE CLIP IT IS IN -- walk unless advanceClip says otherwise.
     const bool inClip = s.clip != kClipWalk && s.clip >= 0 && s.clip < kClipCount &&
                         !clips_[s.kind][s.clip].empty();
-    const std::vector<Frame> &strip = inClip ? clips_[s.kind][s.clip] : march_[s.kind];
+    // (an in-between playing draws instead -- trans_, advanceClip)
+    const bool inTrans = s.trFrom >= 0 && s.trTo >= 0 && !trans_[s.kind][s.trFrom][s.trTo].empty();
+    const std::vector<Frame> &strip = inTrans ? trans_[s.kind][s.trFrom][s.trTo] : inClip ? clips_[s.kind][s.clip] : march_[s.kind];
     const int n = int(strip.size());
-    const int fi = maxi(0, mini(n - 1, int(inClip ? s.cf : s.frame)));
+    const int fi = maxi(0, mini(n - 1, int(inTrans ? s.trT * kTransFps : inClip ? s.cf : s.frame)));
     // THE SLOT IS WHEN, `src` IS WHICH FRAME PLAYS THEN -- see BunnyBake.
     // So the walk clock picks the SLOT and the table picks the frame, and
     // a reorder exported off the deck is expressible without touching a

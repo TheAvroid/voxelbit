@@ -29,6 +29,10 @@ class ScreenGrab {
     // can be duplicated, the duplication was lost to a mode change or the secure desktop, ...) -- opening again is
     // tried at most once a second (`now`, in seconds, any clock).
     bool grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now);
+    // ...and whether that call put a NEW picture in `nv12` -- false: the last one stands (a still screen, or the card
+    // had not finished the next read-back). A take counts these: a held picture in a 60 fps take is its judder
+    // (user 2026-11-17: "the playback is still lagging")
+    bool fresh() const { return fresh_; }
     void close();
 
   private:
@@ -37,6 +41,7 @@ class ScreenGrab {
     struct Impl;
     Impl *p_ = nullptr;
     double retryAt_ = 0.0;
+    bool fresh_ = false;
 };
 
 }  // namespace vb

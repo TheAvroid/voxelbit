@@ -60,7 +60,7 @@ if ($cached && time() - (int)$cached['t'] < kPeriod) { echo json_encode(['count'
 // EVERY CHARGE, a hundred a page -- Stripe's own HTTPS call here, not vb_stripe, so a failure keeps the last number
 // instead of answering 502
 $c = vb_config();
-$price = (int)($c['price_cents'] ?? 1000);
+$price = 1000;   // THE LOWEST PRICE A COPY EVER SOLD AT ($10), not the current one -- at $25 (2026-11-17) the $10 sales still count
 $currency = strtolower((string)($c['currency'] ?? 'usd'));
 $n = 0;
 $after = '';

@@ -720,6 +720,14 @@ const Flag kFlags[] = {
         o->stageAtStart = true;
         return Took;
     }},
+    // --deck-cow: that room with THE COW in it and nothing else -- see Options::deckCow
+    {{"--deck-cow"}, V2_FLAG {
+        o->deckVr = true;
+        o->deckVrTrees = true;
+        o->deckCow = true;
+        o->stageAtStart = true;
+        return Took;
+    }},
     // --level: arrive in the building rather than the wood. See --stage, and
     // Options::levelAtStart for why a key alone is not enough.
     {{"--level"}, V2_FLAG { o->levelAtStart = true; return Took; }},

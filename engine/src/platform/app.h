@@ -1255,6 +1255,9 @@ struct Options {
     // ...or the ASSET EDITOR'S TREES in that showcase's room instead (--deck-vr-trees, asseteditor.bat): no headset, no
     // podium, no bushes, no buck -- the deck's tree on the cove's floor, , and . to step (deckVr is set with it)
     bool deckVrTrees = false;
+    // ...and THE COW ALONE in that room instead of the trees (--deck-cow, asseteditor.bat since 2026-11-18 -- user: "import
+    // the cow into the asset editor. nothing else in the asset editor"): the game's own life/cow, its idle clip
+    bool deckCow = false;
     // ...and straight into the building level, which is what O does. Same
     // reason --stage exists: a shot of the level has to be a shot of the place
     // the key opens, not of a second arrangement that can drift from it -- and

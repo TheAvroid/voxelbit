@@ -57,6 +57,9 @@
         // a crest); air -- off the ground, flying that arc; velYaw -- where it is actually GOING, easing toward where it
         // points (the slide in a fast turn); velYawOk -- velYaw taken from the heading yet
         float gvy = 0.0f, velYaw = 0.0f;
+        // THE KNOCK'S SPIN (user 2026-11-18: "add realisitc physics to the car when it bumps into something"): rad/s of
+        // yaw a hit put into the body, dying away (tickCar -- carImpact)
+        float hitSpin = 0.0f;
         bool air = false, velYawOk = false;
         float throttle = 0.0f;        // a plane's, 0..1 (W / S)
         // (air, above: a plane off the ground too -- the one flag for both)

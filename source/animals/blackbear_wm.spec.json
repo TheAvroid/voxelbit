@@ -34,10 +34,70 @@
    ]
   },
   "alert": {
-   "action": "Bear|Bear|ClackTeeth_x3",
-   "frames": 24,
-   "loop": false
+   "loop": false,
+   "parts": [
+    {
+     "action": "Bear|Bear|Gen_StandUp",
+     "range": [
+      1,
+      31
+     ],
+     "frames": 10,
+     "loop": false
+    },
+    {
+     "action": "Bear|Bear|Gen_StandUp",
+     "range": [
+      31,
+      31
+     ],
+     "frames": 1,
+     "loop": false
+    },
+    {
+     "action": "Bear|Bear|Gen_StandUp",
+     "range": [
+      61,
+      91
+     ],
+     "frames": 10,
+     "loop": false
+    }
+   ],
+   "speedup": 1.6
   }
  },
- "texture": "Textures/T_BlackBear.png"
+ "texture": "Textures/T_BlackBear.png",
+ "generate": {
+  "Bear|Bear|Gen_StandUp": {
+   "stand": {
+    "base": "Bear|Bear|Idle_Breathing",
+    "rise": 30,
+    "hold": 30,
+    "down": 30,
+    "pitch": 68,
+    "pelvis": "Pelvis",
+    "hindLegs": [
+     "LegBL1",
+     "LegBR1"
+    ],
+    "foreLegs": [
+     "LegFL1",
+     "LegFR1"
+    ],
+    "neck": "Neck1",
+    "head": "Head",
+    "armsBack": 0.6,
+    "neckBack": 0.4,
+    "headBack": 0.3
+   }
+  }
+ },
+ "noRecentre": [
+  "alert"
+ ],
+ "transitions": {
+  "frames": 6,
+  "fps": 12.0
+ }
 }

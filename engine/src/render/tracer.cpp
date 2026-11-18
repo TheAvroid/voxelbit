@@ -735,6 +735,18 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             constexpr float kDeckOverMidM = 160.0f, kCuLiftM = 700.0f;   // (Cumulus.slang CU_LIFT)
             const float midLocal = const_cast<ClipGround *>(ground)->mapMidAsl() - ground->demDatumAsl() + ground->datumY;   // (cached)
             lift = std::max(0.0f, midLocal + kDeckOverMidM - 760.0f - kCuLiftM);
+            // ...AND OVER THE HIGH COUNTRY ON A HIGH MAP (user 2026-11-18: "the clouds seem way too low on yosemite.. fix the
+            // height"): 160 m over Yosemite's median ground (2428 m) is a base at ~2590 m ASL, down among its domes with its
+            // high country to ~3990 m over it -- the Sierra's summer cumulus sit near 3600-4300 m. On a map whose median
+            // ground is over kHighMapM (Yosemite, Rocky Mountain, Yellowstone) the base is at least kUnderTopM under its
+            // highest ground; North Cascades and the Smokies (medians ~1370 m and ~1000 m) keep the approved deck exactly
+            constexpr float kHighMapM = 2000.0f, kUnderTopM = 300.0f;
+            const float midAsl = const_cast<ClipGround *>(ground)->mapMidAsl();
+            const float maxAsl = const_cast<ClipGround *>(ground)->mapMaxAsl();
+            if (midAsl > kHighMapM && maxAsl > midAsl) {
+                const float maxLocal = maxAsl - ground->demDatumAsl() + ground->datumY;
+                lift = std::max(lift, maxLocal - kUnderTopM - 760.0f - kCuLiftM);
+            }
             static int told = 0;   // (what the deck was set by, once)
             if (told++ == 0)
                 std::printf("v2: cloud deck -- the map's median ground %.0f m ASL (datum %.0f): lift %.0f m, Cumulus base %.0f m ASL%c",

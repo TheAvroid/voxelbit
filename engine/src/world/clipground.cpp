@@ -75,6 +75,31 @@ uint32_t screeStone(int64_t ci, int64_t cj, bool &crack, int cell = 4, float cra
     crack = second - best < crackW;
     return id;
 }
+// ...AND IN THREE DIMENSIONS, FOR THE TALUS (user 2026-11-18, a cliff of talus drawn as long vertical streaks: "you seem
+// to stretch the rock texture on the cliffs: dont do that. fix it"): the stones above are cells of the MAP, so on a wall
+// one stone ran the whole height of the face. Here the jittered points stand in a 3D grid -- `cy` the column's height in
+// voxels, the same spacing up as across -- so on level ground they are the same broken stones and up a cliff they break
+// with height too. TraceGround.slang's screeStone3 is this, number for number (the bump here, the colour there)
+uint32_t screeStone3(int64_t ci, int64_t cy, int64_t cj, bool &crack, int cell, float crackW) {
+    const int64_t gx = stoneDiv(ci, cell), gy = stoneDiv(cy, cell), gz = stoneDiv(cj, cell);
+    float best = 1e9f, second = 1e9f;
+    uint32_t id = 0;
+    for (int dy = -1; dy <= 1; ++dy)
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int64_t cx = gx + dx, cyy = gy + dy, cz = gz + dz;
+                const uint32_t h = hashVoxel(int(cx), int(cz), int(1951 + cyy * 7919));
+                const float fc = float(cell);
+                const float ox = float(ci - cx * cell) + 0.5f - fc * (0.15f + 0.7f * float(h & 1023u) / 1023.0f);
+                const float oz = float(cj - cz * cell) + 0.5f - fc * (0.15f + 0.7f * float((h >> 10) & 1023u) / 1023.0f);
+                const float oy = float(cy - cyy * cell) + 0.5f - fc * (0.15f + 0.7f * float((h >> 20) & 1023u) / 1023.0f);
+                const float d = std::sqrt(ox * ox + oy * oy + oz * oz);
+                if (d < best) second = best, best = d, id = h;
+                else if (d < second) second = d;
+            }
+    crack = second - best < crackW;
+    return id;
+}
 float warpNoise(int cx, int cz, uint32_t salt) {
     const int gx = int(std::floor(float(cx) / 5.0f)), gz = int(std::floor(float(cz) / 5.0f));
     const float fx = (float(cx) - float(gx) * 5.0f) / 5.0f, fz = (float(cz) - float(gz) * 5.0f) / 5.0f;
@@ -344,7 +369,8 @@ bool ClipGround::beachAt(double wx, double wz) const {
 int ClipGround::nearRockVox(double wx, double wz) const {
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (!w || std::abs(wx - w->x) >= kNearHalfM - 2.0 || std::abs(wz - w->z) >= kNearHalfM - 2.0) return 0;
-    return int(std::lround(w->r.raiseM(wx, wz) / kCell0));
+    const float r = w->r.raiseM(wx, wz);
+    return r > 0.0f ? int(std::lround(r * roadRockKeep(wx, wz) / kCell0)) : 0;   // (none on a road's shoulder -- roadRockKeep)
 }
 
 RockTiles::View ClipGround::rockViewFor(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1) {
@@ -777,10 +803,11 @@ bool ClipGround::loadRoads(const std::string &path) {
         std::printf("  roads    %zu bends rounded: %zu segments -> %zu\n", bends, roads.size(), out.size());
         roads.swap(out);
     }
-    // THE GRID: every segment listed in each cell its band (half width + 1 m) touches
+    // THE GRID: every segment listed in each cell its band (half width + kRoadNearM -- was + 1 m; roadRockKeep asks
+    // further out than that, 2026-11-17) touches
     float x0 = 1e30f, z0 = 1e30f, x1 = -1e30f, z1 = -1e30f;
     for (const RoadSeg &s : roads) {
-        const float p = s.half + 1.0f;
+        const float p = s.half + kRoadNearM;
         x0 = std::min(x0, std::min(s.x0, s.x1) - p), x1 = std::max(x1, std::max(s.x0, s.x1) + p);
         z0 = std::min(z0, std::min(s.z0, s.z1) - p), z1 = std::max(z1, std::max(s.z0, s.z1) + p);
     }
@@ -789,7 +816,7 @@ bool ClipGround::loadRoads(const std::string &path) {
     std::vector<std::vector<uint32_t>> cells(size_t(roadGW) * size_t(roadGH));
     for (size_t k = 0; k < roads.size(); ++k) {
         const RoadSeg &s = roads[k];
-        const float p = s.half + 1.0f;
+        const float p = s.half + kRoadNearM;
         const int i0 = std::max(0, int(std::floor((std::min(s.x0, s.x1) - p - x0) / roadCellM)));
         const int i1 = std::min(roadGW - 1, int(std::floor((std::max(s.x0, s.x1) + p - x0) / roadCellM)));
         const int j0 = std::max(0, int(std::floor((std::min(s.z0, s.z1) - p - z0) / roadCellM)));
@@ -894,6 +921,15 @@ bool ClipGround::riverFlowAt(double wx, double wz, float *vx, float *vz) const {
     return true;
 }
 
+float ClipGround::roadRockKeep(double wx, double wz) const {
+    if (roads.empty()) return 1.0f;
+    if (onRoad(wx, wz, kRoadRockClearM)) return 0.0f;
+    if (onRoad(wx, wz, kRoadRockClearM + kRoadRockFadeM / 3.0f)) return 0.33f;
+    if (onRoad(wx, wz, kRoadRockClearM + kRoadRockFadeM * 2.0f / 3.0f)) return 0.66f;
+    if (onRoad(wx, wz, kRoadRockClearM + kRoadRockFadeM)) return 0.85f;
+    return 1.0f;
+}
+
 bool ClipGround::onRoad(double wx, double wz, double pad) const {
     if (roads.empty()) return false;
     const int i = int(std::floor((wx - roadX0) / roadCellM)), j = int(std::floor((wz - roadZ0) / roadCellM));
@@ -965,7 +1001,8 @@ int ClipGround::groundTopVoxRock(int64_t ci, int64_t cj, const RockTiles::View &
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (w && std::abs(x - w->x) < kNearHalfM - 2.0 && std::abs(z - w->z) < kNearHalfM - 2.0) return t;   // (counted already)
     if (!evt_.empty() && builtAt(x, z)) return t;   // (texelAt's rule: no building-rocks)
-    return t + int(std::lround(rv.raiseM(x, z) / kCell0));
+    const float r = rv.raiseM(x, z);
+    return t + (r > 0.0f ? int(std::lround(r * roadRockKeep(x, z) / kCell0)) : 0);   // (roadRockKeep: none on a road's shoulder)
 }
 
 void ClipGround::carveColumns(const std::vector<std::pair<int64_t, int64_t>> &cols, int topVox, int64_t i0, int64_t j0,
@@ -1748,7 +1785,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // A LIDAR ROCK stands the column that much taller (the walk's topVox adds the same) -- not on built land, where
     // the "rocks" are buildings (builtAt)
     const bool builtHere = !evt_.empty() && builtAt(wx, wz);
-    int rock = (r && !builtHere) ? int(std::lround(r->raiseM(wx, wz) / kCell0)) : 0;
+    int rock = 0;
+    if (r && !builtHere) {   // (none on a road's shoulder: its barriers and cut faces -- roadRockKeep)
+        const float rm = r->raiseM(wx, wz);
+        if (rm > 0.0f) rock = int(std::lround(rm * roadRockKeep(wx, wz) / kCell0));
+    }
     long top = std::lround(asl / kCell0);
     double fx = wx, fz = wz;
     if (k == 0) {
@@ -1857,6 +1898,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // level, no clump, stone, moss, tuft or blade (class 6's rough bare earth stood lumps on the asphalt); its colour
     // and lines are TraceGround.slang's roadPaint
     case 12: fam = Soil; break;
+    // THE HOT GROUND (tools/thermal_paint.py, user 2026-11-17, Yellowstone: "will there be orange colors in the terrain?"
+    // -> "implement 1 and 2"): class 13 -- a geyser basin's bare ground inside the USGS / NPS thermal-area map -- is the
+    // sand family with its kind in bits 22..23 (the cover's low two bits: 1 sinter, 2 orange mats, 3 brown mats),
+    // TraceGround.slang's colours. Smooth (no ripple, no stone), no grass, moss or talus on it
+    case 13: fam = Sand; break;
     default: fam = Soil; break;    // bare: dirt, trails, the road
     }
     // A DRAINED LAKE'S BED (the WORLD box's water off) is the slopes' own decomposed granite, not the
@@ -2039,17 +2085,22 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // shade with dark cracks between and a voxel to three proud near the eye (TraceGround.slang's floor kind 1 on rock);
     // and where the water gathers (a gully, a hollow, a north face's damp) alpine grass and heather grow through it. A
     // true cliff (past 50 degrees) and a lidar boulder keep their own rock. Every map one rule; V2_NO_ECO_FLOOR=1: as was
+    // ...AND EVERY ROCK IS TALUS NOW, THE CLIFFS AND THE OUTCROPS TOO (user 2026-11-18, two shots side by side: "IT SEEMS
+    // YOUR USING 2 different rocky sets for the terrain?" -- the talus's broken stones, "this is what we want everywhere",
+    // and the cliffs' fluted ribs, "not this"): no slope limit (was under 50 degrees) and the lidar's outcrops wear it as
+    // well (was `rock <= 0`), so the cliff relief below never runs on rock (V2_NO_ECO_FLOOR=1 brings it back with the
+    // rest). The grass and heather through it stay the gentler bare ground's only
     bool talus = false;
-    if (!kNoEco && fam == Rock && rock <= 0 && water == 0 && dryBed == 0 && !puddle && snowVox == 0 && cls != 4 && cls != 9 &&
+    if (!kNoEco && fam == Rock && water == 0 && dryBed == 0 && !puddle && snowVox == 0 && cls != 4 && cls != 9 &&
         cls != 10 && cls != 11 && cls != 12) {
         const float sl = std::sqrt(sx * sx + sz * sz);
-        if (sl < 1.19f) {
+        {
             const float wet = floorWetAt(v, wx, wz);
             const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1963) & 1023u) / 1023.0f - 0.5f) : 0.0f;
             const float veg = wet + 0.45f * patchNoise(fx, fz, 6.0, 1961u) + 0.2f * patchNoise(fx, fz, 1.5, 1967u) + fray;
             // ...A MIXTURE, NOT A SHEET (user, the same day, a forested slope with grey rock all through it: "it looks good
             // when stone is in the mixture"): grass and heather through ~40% of it in ragged patches, the wetter the more
-            if (veg > 0.25f && sl < 1.0f) fam = Grass, grassWet = wet > 0.6f ? 2 : 1;
+            if (veg > 0.25f && sl < 1.0f && rock <= 0) fam = Grass, grassWet = wet > 0.6f ? 2 : 1;
             else talus = true;
         }
     }
@@ -2182,11 +2233,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         // THE ECOLOGICAL FLOOR'S RELIEF (2026-11-17, the floor kinds above): the duff drifts into low heaps ~0.5 m across and
         // a dry rise's cones lie a voxel proud; moss stands in cushions; scree's stones a voxel or two over the cracks between
         // them; damp earth lies smooth
-        if (cls == 9 || cls == 12) {   // (and a paved road: level)
+        if (cls == 9 || cls == 12 || cls == 13) {   // (and a paved road, and the hot ground's crust: level)
             bump = 0;
         } else if (fam == Rock) {   // TALUS: each stone one to three voxels over the cracks between them
             bool crack = false;
-            const uint32_t st = (screeStone(ci, cj, crack, 7, 1.2f) >> 20) & 3u;
+            const uint32_t st = (screeStone3(ci, int64_t(H), cj, crack, 7, 1.2f) >> 20) & 3u;   // (3D: not streaked up a cliff)
             bump = crack ? 0u : 1u + st % 3u;
         } else if (fam == Litter) {
             const float cl = patchNoise(fx, fz, 0.7, 1931u) + 0.5f * patchNoise(fx, fz, 2.4, 1933u);
@@ -2230,7 +2281,8 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     }
     // (bits 22..23: a blade's -- or grass ground's -- green; a bladeless litter or soil column's floor kind)
     const uint32_t bits22 = (strand != 0u || fam == Grass) ? green : (fam == Litter || fam == Soil) ? floorVar
-                            : (fam == Rock && talus) ? 1u : 0u;   // (a rock column's 1: talus)
+                            : (fam == Rock && talus) ? 1u   // (a rock column's 1: talus)
+                            : (fam == Sand && cls == 13) ? uint32_t(cv & 3u) : 0u;   // (the hot ground's kind)
     // DUG (user 2026-10-18: "when digging into the ground with a shovel, the dirt turns much lighter"): bit 28 -- the
     // shader draws the column, and the walls round it that the dig laid open, as the earth under the ground (its
     // subsoil), not its surface's grass or sun-bleached dirt all the way down; and no blade stands on it: the turf
@@ -2279,15 +2331,23 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             const float vF = groove(noise3(qx, qy, qz, 0.7, 5.0, 0.7, 1813u), 9.0f);    // fine flutes
             const float vM = groove(noise3(qx, qy, qz, 1.6, 10.0, 1.6, 1817u), 8.0f);   // gullies
             const float vW = groove(noise3(qx, qy, qz, 4.0, 16.0, 4.0, 1821u), 7.0f);   // wide chutes
-            const float wF = wgt(1831u, 22.0), wM = 0.4f + 0.6f * wgt(1833u, 30.0), wW = wgt(1835u, 35.0);
+            // NO PILLARS ON A SLOPE THAT IS NOT A WALL (user 2026-11-18, a rock slope over a road stood up as a field of
+            // 1-2 m needles: "again... clean up these spikes generated by the rocky cliffs" -- the fourth time): a rib is a
+            // rib only on a near-vertical face. On a 45-55 degree slope a metre of height is a metre of ground, so the
+            // LEDGES (a groove every 1-2.6 m of height) chopped each rib into metre-long pieces and the FINE FLUTES (0.7 m
+            // across) made the pieces narrow -- pillars, seen from above. `wallK` is 0 at slope 1.5 (56 degrees), 1 at 2.7
+            // (70): under it no ledges and no fine flutes -- the ribs run unbroken down the fall line, 1.6 m and 4 m
+            // across -- and the push outward is 40% of a wall's; a wall keeps everything it had
+            const float wallK = std::clamp((sl - 1.5f) / 1.2f, 0.0f, 1.0f);
+            const float wF = wgt(1831u, 22.0) * wallK, wM = 0.4f + 0.6f * wgt(1833u, 30.0), wW = wgt(1835u, 35.0);
             const float vg = 1.0f - (wF * (1.0f - vF) + wM * (1.0f - vM) + wW * (1.0f - vW)) / (wF + wM + wW);
             const float hN = groove(noise3(qx, qy, qz, 7.0, 1.0, 7.0, 1819u), 8.0f);    // thin ledges
             const float hW = groove(noise3(qx, qy, qz, 12.0, 2.6, 12.0, 1825u), 7.0f);  // broad benches
             const float wH = wgt(1837u, 28.0), wB = wgt(1839u, 33.0);
-            const float hz = 1.0f - std::max(wH * (1.0f - hN), wB * (1.0f - hW));
+            const float hz = 1.0f - wallK * std::max(wH * (1.0f - hN), wB * (1.0f - hW));
             const float f = groove(noise3(qx, qy, qz, 0.35, 1.2, 0.35, 1823u), 6.0f);   // the stone's own roughness
             const float depth = 0.4f + 1.4f * (patchNoise(wx, wz, 30.0, 1829u) + 0.5f);   // 0.4..1.8 m out, by patches
-            const float out = depth * std::min(vg, hz) * (0.8f + 0.2f * f);
+            const float out = depth * std::min(vg, hz) * (0.8f + 0.2f * f) * (0.4f + 0.6f * wallK);
             float riseM = out * std::min(sl, 3.0f) * w;
             // ...AND NEVER OVER THE GROUND ABOVE IT (user 2026-11-13, pillars standing over a meadow's edge and over a
             // road's shoulder: "the cliffs seem to go past the terrain ... round out the tops of cliffs and blend it in
@@ -2295,13 +2355,19 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             // that far UPHILL -- out x slope only while the slope goes on. At a cliff's top the ground above is level, and
             // the line ran on up past it: ribs metres over the crest. Now no column rises past the highest ground within
             // its reach uphill, so the relief closes into the crest and the top edge is the terrain's own, rounded
+            // (...AND A LITTLE UNDER IT -- user 2026-11-18, a cliff's top row standing as a palisade of pillars: "the spikes are
+            //  still coming up on the cliff caused by the new stones ... smooth out the spikes": a column could rise to the
+            //  ground's full height uphill, so each flute's top met the crest line on its own and the top edge was a row of
+            //  posts; 70% of it leaves a rounded lip under the crest. capM is applied again after the stones)
+            float capM = 1e9f;
             {
                 const float ux = sx / sl, uz = sz / sl;   // uphill
                 const float reach = out * w * std::min(1.0f, 3.0f / sl);
                 float above = 0.0f;
                 for (const float t : {0.5f, 1.0f, 1.6f})
                     above = std::max(above, float(v.heightM(wx + double(ux * reach * t), wz + double(uz * reach * t))) - asl);
-                riseM = std::min(riseM, above);
+                capM = 0.7f * above;
+                riseM = std::min(riseM, capM);
             }
             // (THE CLIFF MOSS / VINES IN THE GROUND went the same evening -- user: "make the moss look like vines instead" +
             //  "make sure they sway in the wind": they are swaying models now, ForestApp::tickCliffVines)
@@ -2310,11 +2376,18 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             // cell 6) stands out by its own one to three voxels and its seams lie a voxel back, over the grooves' flow --
             // the face reads as stacked, broken rock rather than one smooth carved sheet. (TraceGround.slang colours the
             // same blocks.) Not over the crest: the cap above still holds the top edge
-            if (k == 0 && !kNoEco) {
+            // (...GENTLER, ON WALLS ONLY, AND UNDER THE CAP -- user 2026-11-18, the stones stood as spikes on a rocky slope and
+            //  over a cliff's top: "the spikes are still coming up on the cliff caused by the new stones ... smooth out the
+            //  spikes": a block stood out one to three voxels, on any rock past the cut and AFTER the cap above, so on a
+            //  45-60 degree slope each 0.6 m block was its own step and at the crest they stood over the edge. Now a block
+            //  stands out ONE voxel and a seam lies one back, both x wallK -- none on a slope that is not a wall -- and the cap
+            //  holds them too)
+            if (k == 0 && !kNoEco && wallK > 0.0f) {
                 bool crack = false;
                 const uint32_t st = screeStone(ci, cj, crack, 6, 1.0f);
-                const float block = crack ? 0.0f : float(1u + (st >> 20) % 3u) * kCell0;
-                riseM = std::max(0.0f, riseM + block * std::min(1.0f, 2.0f * w) - (crack ? kCell0 : 0.0f));
+                const float block = crack ? 0.0f : float((st >> 20) & 1u) * kCell0;
+                riseM = std::max(0.0f, riseM + (block * std::min(1.0f, 2.0f * w) - (crack ? kCell0 : 0.0f)) * wallK);
+                riseM = std::min(riseM, capM);
             }
             // ...AND FADED OUT TOWARD THE CREST (user 2026-11-17, a row of rock pillars standing up out of the earth along a
             // cliff's top: "smooth the cliffs into the terrain better. it shouldnt be sticking up like that"): the cap above
@@ -2333,6 +2406,9 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
                 }
                 riseM *= stillCliff;
             }
+            // ...AND NONE BESIDE A ROAD (user 2026-11-17, pillars along a highway's edge: "theres spikes off the cliff edges
+            // STILL"): a road's cut and fill slopes are the graded ground beside it, not a cliff to carve
+            if (riseM > 0.0f) riseM *= roadRockKeep(wx, wz);
             rib = uint32_t(std::max(0.0f, riseM / kCell0));
         }
     }

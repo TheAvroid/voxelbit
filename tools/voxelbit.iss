@@ -177,6 +177,13 @@ Filename: "{app}\{#AppExe}"; Parameters: "--player --loading-window --clip-dem "
 ; until the game moved to tahoe40, and [Files] no longer names it, so an
 ; install over an old one would leave it there forever.
 Type: files; Name: "{app}\data\engine\assets\dem\forest.*"
+; THE FRAME-GEN UNLOCK, gone on an upgrade (2026-11-18): ReShade (dxgi.dll) and
+; the MFG Unlock addon shipped 11-01 .. 11-18; the DLSS licence forbids getting
+; round its limits, so package.py no longer ships them. Their logs go with them.
+Type: files; Name: "{app}\dxgi.dll"
+Type: files; Name: "{app}\renodx-mfgunlock.addon64"
+Type: files; Name: "{app}\ReShade.ini"
+Type: files; Name: "{app}\ReShade.log*"
 
 [UninstallDelete]
 ; THE GAME WRITES BESIDE ITSELF and none of it is in [Files], so without these

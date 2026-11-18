@@ -146,6 +146,7 @@ bool Recorder::start(const std::string &path, int srcW, int srcH, int maxWidth, 
     }
     screenLive_.store(false, std::memory_order_relaxed);
     fromScreen_ = 0, fromEngine_ = 0, repeats_ = 0;
+    screenHeld_ = 0, screenHeldRun_ = 0;
     t0Clock_ = std::chrono::steady_clock::now();
     if (audio_ && cfg.audioChannels > 0) {
         audio_->reset(audio_->channels(), audio_->rate());
@@ -257,6 +258,9 @@ bool Recorder::poll(Take &out) {
         // (screen mode: the slots are the encoder's own clock -- what each one showed)
         std::printf(", %lld from the screen, %lld the engine's frame, %lld repeated (behind)", (long long)fromScreen_.load(),
                     (long long)fromEngine_.load(), (long long)repeats_.load());
+        // (the honest count -- 2026-11-17: a screen slot whose read-back was not ready holds the picture before it)
+        std::printf("; of the screen's, %lld HELD the picture before (longest run %lld)", (long long)screenHeld_.load(),
+                    (long long)screenHeldRun_.load());
     } else {
         if (held_) std::printf(", %lld held", (long long)held_);
         if (dropped_) std::printf(", %lld dropped", (long long)dropped_);
@@ -327,7 +331,7 @@ void Recorder::screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg,
     const double fps = captureFps();
     timeBeginPeriod(1);   // (Windows' 15.6 ms tick is coarser than a slot: the frames came unevenly -- the streamer's)
     std::vector<Job> jobs;
-    int64_t n = 0;
+    int64_t n = 0, heldRun = 0;
     bool firstSaid = false;
     for (;;) {
         const double due = double(n) / fps;
@@ -372,6 +376,12 @@ void Recorder::screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg,
             writer.writeFrame(shot.data(), bytes, n);
             ++fromScreen_;
             engineNew = false;
+            if (!grab.fresh()) {
+                ++screenHeld_;
+                if (++heldRun > screenHeldRun_.load()) screenHeldRun_ = heldRun;
+            } else {
+                heldRun = 0;
+            }
         } else if (engineNew || !writer.hasLastFrame()) {
             writer.writeFrame(engine.data(), bytes, n);
             ++fromEngine_;

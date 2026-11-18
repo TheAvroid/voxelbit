@@ -15,6 +15,15 @@ bool Particles::load(World &world, Tracer *tracer) {
     spark_ = one(world, kSparkCand, 5, &sparkMtl_, &sparkShared_, sparkRgb_, 0);
     red_ = one(world, kSparkRedCand, 5, &redMtl_, &redShared_, nullptr, 1);
     smoke_ = one(world, kSmokeCand, 5, &smokeMtl_, &smokeShared_, nullptr, 2);
+    {   // THE BOOST'S LIGHT BLUE (see trail's `blue`): one voxel, a colour and nothing more -- so not one of the reserved
+        // behaviour ids above; it takes the palette's nearest light blue (the ice's, the water's) at the life's tolerance
+        VoxModel mo;
+        mo.sx = mo.sy = mo.sz = 1;
+        mo.m.assign(1, 1);
+        mo.pal[0] = {150, 212, 250, 255};
+        int bx = 0, by = 0, bz = 0;
+        blue_ = world.addFlyerModel(mo, "boost smoke", &bx, &by, &bz, /*keepVoxels=*/false);
+    }
     // -- ...AND THE TEAR IS THE SMOKE'S OWN VOXEL ----------------------
     //
     // (user 2026-09-15: "the wheat is missing all of its voxel besides the
@@ -276,7 +285,7 @@ void Particles::publish(World &world, double nowMs) {
     const float turnDt = dt > 0.25f ? 0.0f : dt;
     for (int i = 0; i < kParticleSlots; ++i) {
         const P &q = p_[size_t(i)];
-        const int model = q.smoke ? smoke_ : (q.tear ? tear_ : (q.red ? red_ : spark_));
+        const int model = q.blue && blue_ >= 0 ? blue_ : q.smoke ? smoke_ : (q.tear ? tear_ : (q.red ? red_ : spark_));
         if (!q.live || model < 0) {
             world.setFlyerInstance(kParticleSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
                                    false);

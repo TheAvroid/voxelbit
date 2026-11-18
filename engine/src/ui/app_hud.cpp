@@ -570,7 +570,7 @@ void ForestApp::tickDiscovery(float dt) {
     const Vec3 nm = mid - U * (3.0f * kWordCell + 3.0f * kNameCell + 0.05f);
     holoSetWord(name, achLabel_, float3(nm.x, nm.y, nm.z), r3, u3, kNameCell, float3(k, k, k) * a);
     // THE TROPHY over the words, turning about the view's up (kCraftSpinRad's 0.45 rad/s), bobbing as the showcase does
-    const float spin = 0.45f * trophySpin_;
+    const float spin = 0.0f;   // held still since 2026-11-18 (user: "stop rotating objects in the ui"); still bobs
     const Vec3 tr = R * cosf(spin) + F * sinf(spin), ti = F * cosf(spin) - R * sinf(spin);
     const Vec3 tc = mid + U * (3.0f * kWordCell + 0.18f + 0.5f * float(trophySy_) * VOXEL_M + 0.04f * sinf(1.6f * trophySpin_));
     // ...TILTED TOWARDS YOU a little, its top coming at you (user 2026-10-13: "then rotate it forward a little" -> "or tilt

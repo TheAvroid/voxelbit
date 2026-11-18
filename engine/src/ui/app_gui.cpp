@@ -219,6 +219,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
                         std::snprintf(l1, sizeof l1, "%s %d / %d   ,  .", t.cell >= 0.05f ? "building" : "tree", deck1cmAt_ + 1, int(deck1cm_.size()));
                         std::snprintf(l2, sizeof l2, "%s   %.1f m", t.label.c_str(), double(t.hM));
                     }
+                } else if (deckCow()) {   // (--deck-cow: the animals, , and . to step)
+                    std::snprintf(l1, sizeof l1, "animal %d / %d   ,  .", deckAnimal_ + 1, int(deckAnimals_.size()));
+                    std::snprintf(l2, sizeof l2, "%s   %s   %.1f m",
+                                  deckAnimals_.empty() ? "none" : deckAnimals_[size_t(deckAnimal_)].c_str(),
+                                  deckClips_.empty() ? "" : deckClips_[size_t(std::clamp(deckClip_, 0, int(deckClips_.size()) - 1))].name.c_str(),
+                                  double(deckCowH_));
                 } else if (deckTrees_.empty()) {
                     std::snprintf(l1, sizeof l1, "ASSET EDITOR");
                     std::snprintf(l2, sizeof l2, "the trees are still loading");
@@ -244,6 +250,26 @@ void ForestApp::onGuiRender(Gui *pGui) {
         if (!recClean) drawCinemaLabel(pGui, fbW, fbH);
         drawParrotNote(pGui, fbW > 0 ? float(fbW) : 1280.0f, fbH > 0 ? float(fbH) : 720.0f);
         return;
+    }
+    // ASSETEDITOR.BAT'S ANIMAL, NAMED, WHILE YOU WALK (the cinema's branch above draws it in cinema): which of them, its
+    // name and height, and the keys -- top right, on the foreground list
+    if (deckCow() && !recClean && !menuOpen_ && !consoleOpen_) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        if (px3_) ImGui::PushFont(px3_);
+        char l1[96], l2[128];
+        std::snprintf(l1, sizeof l1, "animal %d / %d   ,  .    c  cinema", deckAnimal_ + 1, int(deckAnimals_.size()));
+        std::snprintf(l2, sizeof l2, "%s   %s   %.1f m", deckAnimals_.empty() ? "none" : deckAnimals_[size_t(deckAnimal_)].c_str(),
+                      deckClips_.empty() ? "" : deckClips_[size_t(std::clamp(deckClip_, 0, int(deckClips_.size()) - 1))].name.c_str(),
+                      double(deckCowH_));
+        const float lh = ImGui::GetFontSize() * 1.35f;
+        for (int k = 0; k < 2; ++k) {
+            const char *s = k == 0 ? l1 : l2;
+            const ImVec2 sz = ImGui::CalcTextSize(s);
+            const ImVec2 at(fbW - sz.x - 16.0f, 14.0f + lh * float(k));
+            dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 150), s);
+            dl->AddText(at, IM_COL32(240, 242, 246, 255), s);
+        }
+        if (px3_) ImGui::PopFont();
     }
 
     // NO TITLE BAR, NO MOVE, NO RESIZE GRIP on either panel. v2 drew its
@@ -1459,9 +1485,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 std::string v = typed.substr(vAt, vEnd == std::string::npos ? std::string::npos : vEnd - vAt);
                 for (char &c : v) c = char(tolower((unsigned char)c));
                 consoleMsg_ = v == "join" || v == "leave" || v == "name" || v == "login" || v == "logout" || v == "players" || v == "say" || v == "web" ||
-                                      v == "youtube" || v == "home"
+                                      v == "youtube" || v == "home" ||
+                                      // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
+                                      // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
+                                      v == "car" || v == "plane" || v == "jet" || v == "boat"
                                   ? runCommand(typed)
-                                  : "/home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
+                                  : "/car, /plane, /jet, /boat, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
             } else
                 consoleMsg_ = runCommand(typed);
             std::memset(consoleBuf_, 0, sizeof consoleBuf_);   // (all of it: a /login's password is not left lying in it)
@@ -2763,7 +2792,7 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
         static float buyEase = 0.0f;
         const float bh = ImGui::GetFrameHeight() * 1.5f;
         ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - w * 0.6f) * 0.5f);
-        if (goldPill(u.waiting() ? "open checkout again##buy" : "buy  $10##buy", w * 0.6f, bh, buyEase)) u.buy();
+        if (goldPill(u.waiting() ? "open checkout again##buy" : "buy  $25##buy", w * 0.6f, bh, buyEase)) u.buy();
         ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() * 0.3f));
 
         const std::string msg = u.message();

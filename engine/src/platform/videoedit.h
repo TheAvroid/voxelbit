@@ -70,6 +70,7 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -528,7 +529,27 @@ class VideoEditor {
         int readyMedia = -1, readyW = 0, readyH = 0;
         int64_t readyIdx = -1;
         bool fresh = false;
+        // PLAYBACK READS AHEAD (user 2026-11-17: "the playback is still lagging. investigate this and fix it"): a frame was
+        // asked for only when the playhead reached it, decoded in software at 4K (~14 ms of a 16.7 ms frame) -- any hiccup
+        // was a skipped picture, and there was no slack to hide one. While the panel PLAYS, the worker now goes on past
+        // the frame asked for into `ahead` (up to kAheadPics pictures, oldest first) and the panel takes each as its
+        // playhead reaches it; a picture the playhead has already passed is decoded but not copied (it catches up rather
+        // than falling behind the sound). A new ask (a jump, a cut, a loop) empties it. `spare`: the buffers, reused.
+        // V2_EDIT_NO_AHEAD=1: as it was (the A/B)
+        static constexpr int kAheadPics = 6;
+        struct Pic {
+            int64_t idx = -1;
+            std::vector<uint8_t> px;
+        };
+        bool play = false;        // the panel is playing this track forward
+        int64_t playAt = -1;      // ...and the file frame its playhead is on
+        std::deque<Pic> ahead;
+        std::vector<std::vector<uint8_t>> spare;
+        int aheadMedia = -1;      // the file the worker is reading ahead in (-1: it is not)
+        int64_t aheadNext = -1;   // ...and the next frame it will decode
         // the render thread's side
+        bool playWas = false;     // (it was playing ahead last tick: the first tick of a play wakes the worker)
+        int64_t shownIdx = -1;    // the picture on show (a reader-ahead picture is never followed by an older one)
         int askedMedia = -1;
         int64_t asked = -1;
         std::vector<uint8_t> up;

@@ -9,6 +9,7 @@
 #include <wrl/client.h>
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 #pragma comment(lib, "d3d11.lib")
@@ -36,7 +37,8 @@ struct ScreenGrab::Impl {
     // ...READ BACK WITHOUT WAITING (user 2026-11-02: "now its pplaying too fast" -- a Map that waited for the GPU took
     // longer than a frame while the game kept the card busy, the picture thread fell behind, and the stream ran short of
     // real time): a ring of staging copies, each taken once the GPU has finished it, never before
-    static constexpr int kStage = 3;
+    // (SIX since 2026-11-17, and taken IN ORDER -- see grab's read-back)
+    static constexpr int kStage = 6;
     ComPtr<ID3D11Texture2D> staging[kStage];
     uint64_t issued = 0, taken = 0;
     int cutW = 0, cutH = 0;            // what `copy` holds (0: nothing yet)
@@ -82,6 +84,25 @@ bool ScreenGrab::open(void *hwnd, int outW, int outH) {
     bool ok = SUCCEEDED(D3D11CreateDevice(adapter.Get(), D3D_DRIVER_TYPE_UNKNOWN, nullptr,
                                           D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT, levels,
                                           UINT(sizeof levels / sizeof levels[0]), D3D11_SDK_VERSION, &p->dev, nullptr, &p->ctx));
+    // ITS COPIES GO AHEAD OF THE GAME'S OWN WORK ON THE CARD (user 2026-11-17: "the playback is still lagging. investigate
+    // this and fix it"): the read-back never waits (DO_NOT_WAIT, below), so a slot whose copy the card has not finished
+    // holds the last picture -- and this device stood at the SAME priority as the path tracer, whose frame keeps the card
+    // ~45 ms at a time (the log's "gpu wait"): the copies finished in bursts, and a 60 fps take held one picture for two
+    // or three slots and then jumped -- judder at the game's real ~20 frames a second, in a take that counted every one
+    // of those slots as "from the screen". The grab's device now asks the card's scheduler for the highest thread
+    // priority (its work is a 4K copy and a blit: nothing the game will miss); 5, then the default, if it is refused
+    if (ok) {
+        ComPtr<IDXGIDevice> dx;
+        int got = 0;
+        if (SUCCEEDED(p->dev.As(&dx)))
+            for (const int pr : {7, 5, 2})
+                if (SUCCEEDED(dx->SetGPUThreadPriority(pr))) {
+                    got = pr;
+                    break;
+                }
+        std::printf("  screen   grab: its device's GPU thread priority +%d%c", got, 10);
+        std::fflush(stdout);
+    }
     ok = ok && SUCCEEDED(output1->DuplicateOutput(p->dev.Get(), &p->dupl));
     DXGI_OUTDUPL_DESC dd{};
     if (ok) p->dupl->GetDesc(&dd);
@@ -161,6 +182,7 @@ bool ScreenGrab::open(void *hwnd, int outW, int outH) {
 }
 
 bool ScreenGrab::grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now) {
+    fresh_ = false;
     const HWND hw = static_cast<HWND>(hwnd);
     // moved to another monitor, or a new size: open again
     if (p_ && (MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST) != p_->mon || outW != p_->outW || outH != p_->outH)) close();
@@ -216,14 +238,19 @@ bool ScreenGrab::grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now)
             p.fresh = false;
         }
     }
-    // -- the newest the GPU has finished, read back, un-strided; none finished: the caller's last picture stands --
+    // -- the OLDEST the GPU has finished, read back, un-strided; none finished: the caller's last picture stands --
+    // IN ORDER, ONE A CALL (user 2026-11-17: "the playback is still lagging"): the card finishes the copies in bursts
+    // while the game holds it, and taking only the newest of a burst threw the others away -- the picture held for two
+    // or three slots, then jumped. Each call now takes the next one in line, so a burst comes out a picture a slot: the
+    // same pictures, evenly, a few slots behind the screen (the sound leads by under 0.1 s). Only when the ring is nearly
+    // full and the one behind is finished too is one passed over, so the delay cannot grow past the ring
     bool got = false;
     while (p.taken < p.issued) {
         ID3D11Texture2D *st = p.staging[p.taken % Impl::kStage].Get();
         D3D11_MAPPED_SUBRESOURCE m{};
         if (p.ctx->Map(st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m) != S_OK) break;   // (still drawing)
         ++p.taken;
-        if (p.taken < p.issued) {   // (a newer one may be done too: only the newest is copied out)
+        if (p.issued - p.taken >= uint64_t(Impl::kStage - 2)) {   // (crowded: is the next one done too?)
             ID3D11Texture2D *next = p.staging[p.taken % Impl::kStage].Get();
             D3D11_MAPPED_SUBRESOURCE m2{};
             if (p.ctx->Map(next, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m2) == S_OK) {
@@ -243,6 +270,7 @@ bool ScreenGrab::grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now)
         p.shown = true;
         break;
     }
+    fresh_ = got;
     return got || p.shown;   // (true: `nv12` holds a picture of the window -- this call's, or the last one's)
 }
 

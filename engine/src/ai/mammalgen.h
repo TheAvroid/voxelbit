@@ -5226,8 +5226,10 @@ inline VoxModel penguinFrame(bool chick, int clip, int f, int frames) {
                         break;
                     }
                     case 2: {   // the bill
-                        c = black0;
-                        if (!chick && (hq.z - (bill0.z + bill1.z) * 0.5f) < -0.004f * S) c = billStripe;
+                        // THE ADULT'S BILL ORANGE, ALL OF IT (user 2026-11-18: "on the adult penguin... keep the orange nose
+                        // showing at all times... it keeps changing to black"): the stripe was the voxels under the bill's
+                        // mid-line, and a bill about a voxel thick had none under it in some frames of the bob -- black
+                        c = chick ? black0 : billStripe;
                         break;
                     }
                     case 3: c = chick ? down1 : (h < 0.5f ? black0 : slate); break;

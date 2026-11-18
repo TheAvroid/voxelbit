@@ -400,7 +400,7 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[26] = {
+    Voice voices_[28] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
@@ -430,7 +430,16 @@ class LifeVoices {
         {{"baby chick", nullptr, nullptr, nullptr}, {"chick_1", "chick_2", "chick_3", "chick_4"}, {}, 0, 2.0f, 18.0f, kDay, 0.45f, 2.0f, 0},
         {{"rooster", nullptr, nullptr, nullptr}, {"rooster_1", "rooster_2", "rooster_3", "rooster_4"}, {}, 0, 0.5f, 180.0f, kDay, 0.7f, 18.0f, 0},
         {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
-        {{"red fox", nullptr, nullptr, nullptr}, {"fox", "nature/fox_scream_1", "nature/fox_scream_2", nullptr}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
+        // THE RED FOX'S NEW CALLS (user 2026-11-18: "update earth.bat ... use our redfox. find high quality fox sounds"): a
+        // red fox's scream, twice (craigsays), an urban fox's bark at night (qubodup) and its call (timsc) -- Freesound CC0,
+        // the loudest calls cut and levelled to -18 LUFS (CREDITS.txt). Was {"fox", "nature/fox_scream_1", "..._2"}
+        {{"red fox", nullptr, nullptr, nullptr}, {"fox_call_1", "fox_call_2", "fox_call_3", "fox_call_4"}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
+        // THE RACCOON (same day: "raccoons. find high quality raccoon sounds"): TRP's Toronto backyard raccoons -- barks,
+        // screeches and squeals at night (Freesound CC0, CREDITS.txt), heard across a clearing, after dark
+        {{"raccoon", nullptr, nullptr, nullptr}, {"raccoon_1", "raccoon_2", "raccoon_3", "raccoon_4"}, {}, 0, 0.6f, 60.0f, kNight, 0.6f, 8.0f, 0},
+        // THE WILD TURKEY (same day: "add in the turkey. find high quality noises for the turkey"): a tom's gobble, four
+        // takes (JarredGibb's 96 kHz gobbles, TheKingOfGeeks360's close one -- Freesound CC0), carrying through the wood by day
+        {{"turkey", nullptr, nullptr, nullptr}, {"turkey_1", "turkey_2", "turkey_3", "turkey_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 10.0f, 0},
         {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
         // THE BOUNDARY WATERS' TWO (2026-09-30): the loon's wail and tremolo
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's
