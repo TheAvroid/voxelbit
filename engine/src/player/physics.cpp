@@ -792,6 +792,7 @@ void Physics::step(float dt) {
         // question: a slow step with forty bodies is a different fault
         // from a slow step with five hundred.
         const auto t0 = std::chrono::steady_clock::now();
+        if (preStep) preStep(h);   // (the car's wheels -- see preStep)
         liftTimber();
         airAndWater(h);
         scene_->simulate(h);

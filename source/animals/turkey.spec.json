@@ -1,0 +1,65 @@
+{
+ "exclude": [
+  "Fence.001_Fence_0",
+  "Ground_Ground_0",
+  "Icosphere",
+  "Sphere_Background_0"
+ ],
+ "clips": {
+  "walk": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 16
+  },
+  "run": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 12,
+   "speedup": 1.8
+  },
+  "idle": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 24
+  },
+  "graze": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 24
+  },
+  "drink": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 24
+  },
+  "alert": {
+   "action": "Turkey Armature|Turkey Walking Feathers Spread",
+   "frames": 24
+  }
+ },
+ "legCoverage": 0.04,
+ "_note": "tail fanned in every clip (user 2026-11-18: keep the tail fanned out at all times)",
+ "dropSpecks": 8,
+ "marks": {
+  "beard1": "Beard.001_047",
+  "beard2": "Beard.002_048",
+  "beard3": "Beard.003_049",
+  "head": [
+   "Head_020",
+   "Nexk.003_019"
+  ]
+ },
+ "dropMarks": [
+  "beard1",
+  "beard2",
+  "beard3"
+ ],
+ "bone_scale": {
+  "Head_020": 1.7,
+  "Nexk.003_019": 1.15
+ },
+ "_head": "2026-11-18: \"make the head more pronounced\" -- the head (and the snood, beak and eyes it carries) x1.7",
+ "paintMarks": {
+  "head": [
+   238,
+   150,
+   158
+  ]
+ },
+ "_headPink": "2026-11-18: \"the head looks purple... make it pinker\" -- the head painted pink; the wattle and snood keep their red"
+}

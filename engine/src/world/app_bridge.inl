@@ -30,6 +30,12 @@ struct Bridge {
     uint32_t hSeed = 0;
 };
 std::vector<Bridge> bridges_;
+// A HOUSE'S FOOTPRINT AS A WALL TO LIFE (user 2026-11-18: "I saw a deer go right through a house.. prevent that from
+// happening"): is the local point (x, z) inside a house's outline, or within `pad` metres of it? A 64 m grid of the
+// houses' boxes (houseGrid_, built when the houses are in) keeps it to the few near. Bunnies::building asks it
+bool houseBlocksAt(float x, float z, float pad);
+std::map<int64_t, std::vector<int>> houseGrid_;
+size_t houseGridOf_ = size_t(-1);
 bool bridgesShown_ = false;
 // THE TILES STREAM (2026-11-14, the Smokies 50 km at 5 fps: its 420 bridges were 1359 tiles, 105 M triangles, ALL built
 // at load -- 23 s of it -- for 512 slots handed out in file order, so the ones drawn were not even the near ones): only

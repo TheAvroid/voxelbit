@@ -812,6 +812,12 @@ constexpr int kBridgeSlots = 512;
 // After the bridges', last of all. See ForestApp::tickZombies (player/app_zombie.cpp).
 constexpr int kZombieMax = 8;
 constexpr int kZombieSlots = kZombieMax * kPlayerBodySlots;
+// THE AI'S VEHICLES (user 2026-11-18: "add a sailboat to north cascades... without the player having to be in it... let a npc
+// drive it.... same thing for the car.... same thing for the plane"): kAiVehMax of them, each its body and four more pieces
+// (wheels, a propeller, sails) -- as the player's own (kCarSlot0 + 0..4). After the zombies', last of all. See
+// ForestApp::tickAiVehicles (player/app_car.cpp).
+constexpr int kAiVehMax = 5;   // (the car, the plane and THREE sailboats -- user 2026-11-18: "add 2 more sailboats to the north cascades lake")
+constexpr int kAiVehSlots = kAiVehMax * 5;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
@@ -819,7 +825,7 @@ constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFloc
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
                                 kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots + kCarSlots + kEditSlots + kCliffVineSlots +
-                                kBridgeSlots + kZombieSlots;
+                                kBridgeSlots + kZombieSlots + kAiVehSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -856,6 +862,7 @@ constexpr int kEditSlot0 = kCarSlot0 + kCarSlots;
 constexpr int kCliffVineSlot0 = kEditSlot0 + kEditSlots;
 constexpr int kBridgeSlot0 = kCliffVineSlot0 + kCliffVineSlots;
 constexpr int kZombieSlot0 = kBridgeSlot0 + kBridgeSlots;
+constexpr int kAiVehSlot0 = kZombieSlot0 + kZombieSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -4623,6 +4630,14 @@ class World {
         }
         return n;
     }
+    // EVERY LIVE PIECE, for the app's splash into water (user 2026-11-18: "when chunks fell into the water.. have them create
+    // a splash effect"): f(slot, its body's position, when it was born -- a reused slot is a new piece)
+    template <class F> void forEachLiveDebris(F &&f) const {
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (d.live && !d.absorbing && !d.unseen) f(i, d.pos, d.bornMs);
+        }
+    }
     int debrisShownCount() const {
         int n = 0;
         for (int i = 0; i < kDebrisInstances; ++i)
@@ -7047,7 +7062,8 @@ class World {
 
     int buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool skipTrees = false,
                          bool reachGround = false, Vec3 *loOut = nullptr,
-                         bool skipStumps = false, long long skipChunk = 0, int skipSlot = -1);
+                         bool skipStumps = false, long long skipChunk = 0, int skipSlot = -1,
+                         bool skipGround = false);   // (the car's window inside the solver's ground patch -- ForestApp::carRbWindow)
 
     // -----------------------------------------------------------------------
     // HOW MUCH OF A FALLEN BODY IS INSIDE SOMETHING IT SHOULD NOT BE.

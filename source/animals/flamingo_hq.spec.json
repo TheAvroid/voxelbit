@@ -1,0 +1,99 @@
+{
+ "exclude": [
+  "Icosphere"
+ ],
+ "legCoverage": 0.04,
+ "clips": {
+  "walk": {
+   "action": "Gen_Walk",
+   "frames": 16
+  },
+  "idle": {
+   "action": "Animation",
+   "frames": 48
+  },
+  "graze": {
+   "action": "Animation",
+   "frames": 32,
+   "range": [
+    130,
+    260
+   ]
+  },
+  "alert": {
+   "action": "Animation",
+   "frames": 24,
+   "range": [
+    260,
+    386
+   ],
+   "loop": false
+  },
+  "run": {
+   "action": "Gen_Run",
+   "frames": 12,
+   "speedup": 1.6
+  }
+ },
+ "surface": true,
+ "bone_scale": {
+  "flamingo_Neck1_bone_27": 1.6,
+  "flamingo_Head_bone_15": 0.72
+ },
+ "_neck": "2026-11-18: \"it just needs a proper neck that extends out more\" -- the neck x1.6 from its base (longer, and thick enough to read at 10 cm); the head x0.72 under it, ~1.15 net",
+ "generate": {
+  "Gen_Walk": {
+   "walk": {
+    "thighs": [
+     "flamingo_l_Thigh_bone_9",
+     "flamingo_r_Thigh_bone_4"
+    ],
+    "ankles": [
+     "flamingo_l_Ankle_bone_7",
+     "flamingo_r_Ankle_bone_2"
+    ],
+    "toes": [
+     "flamingo_l_Toe_bone_6",
+     "flamingo_r_Toe_bone_1"
+    ],
+    "pelvis": "flamingo_Pelvis_bone_33",
+    "neck": "flamingo_Neck1_bone_27",
+    "head": "flamingo_Head_bone_15",
+    "base": "Animation",
+    "baseFrame": 1,
+    "frames": 24,
+    "swing": 24,
+    "lift": 45,
+    "bob": 0.03,
+    "neckSwing": 6
+   }
+  },
+  "Gen_Run": {
+   "walk": {
+    "thighs": [
+     "flamingo_l_Thigh_bone_9",
+     "flamingo_r_Thigh_bone_4"
+    ],
+    "ankles": [
+     "flamingo_l_Ankle_bone_7",
+     "flamingo_r_Ankle_bone_2"
+    ],
+    "toes": [
+     "flamingo_l_Toe_bone_6",
+     "flamingo_r_Toe_bone_1"
+    ],
+    "pelvis": "flamingo_Pelvis_bone_33",
+    "neck": "flamingo_Neck1_bone_27",
+    "head": "flamingo_Head_bone_15",
+    "base": "Animation",
+    "baseFrame": 1,
+    "frames": 16,
+    "swing": 38,
+    "lift": 70,
+    "bob": 0.06,
+    "neckSwing": 9
+   }
+  }
+ },
+ "_walk": "2026-11-18: \"make the flamingo walk and run animations\" -- generated (glb_frames _gen_walk); the old \"walk\" range was a stand"
+}

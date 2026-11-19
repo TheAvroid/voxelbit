@@ -1,0 +1,36 @@
+{
+ "exclude": [],
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "LEye",
+  "eyeR": "REye"
+ },
+ "clips": {
+  "walk": {
+   "action": "SKM_Calf|SKM_Calf|Walk_60",
+   "frames": 16
+  },
+  "run": {
+   "action": "SKM_Calf|SKM_Calf|Run_400",
+   "frames": 12
+  },
+  "idle": {
+   "action": "SKM_Calf|SKM_Calf|Idle",
+   "frames": 48
+  },
+  "graze": {
+   "action": "SKM_Calf|SKM_Calf|Idle_2",
+   "frames": 48
+  },
+  "drink": {
+   "action": "SKM_Calf|SKM_Calf|Idle_3",
+   "frames": 36
+  },
+  "alert": {
+   "action": "SKM_Calf|SKM_Calf|Alert",
+   "frames": 24
+  }
+ },
+ "solidify": true,
+ "winding": 0.3
+}

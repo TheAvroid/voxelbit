@@ -1,0 +1,38 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "eye_L",
+  "eyeR": "eye_R"
+ },
+ "legCoverage": 0.04,
+ "bone_scale": {
+  "Tail_1": 1.8
+ },
+ "clips": {
+  "walk": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Walk_F_IP",
+   "frames": 16
+  },
+  "run": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Run_F_IP",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Idle",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Idle_2",
+   "frames": 24
+  },
+  "drink": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Idle_2",
+   "frames": 24
+  },
+  "alert": {
+   "action": "Mesh_Beaver|Mesh_Beaver|Attack",
+   "frames": 24,
+   "loop": false
+  }
+ }
+}

@@ -262,6 +262,12 @@ void ForestApp::drainVitals() {
         // ...AND THE BODY IS SOLID AGAIN. Cleared before placeOnGround, or
         // the place lands a body that still refuses to be on the ground.
         player_.dead = false;
+        // ...AND ON earth.bat THE AXE AND THE HUNTING RIFLE AGAIN (user 2026-11-18: "even on death... spawn the player with
+        // a axe and hunting rifle"): --start-kit's two (kitTool) back in the wheel as you get up -- what spilled where you
+        // died stays there to be found. (The bare hand still in front, as the opening kit has it)
+        if (opt_.startKit && !world_.levelOn())
+            for (int i = 0; i < held_.count(); ++i)
+                if (kitTool(i)) held_.give(i);
         if (respawnPicked_) {   // where it was loaded (see respawnPicked_)
             player_.fly = false;
             if (respawnHasY_) {   // on the cabin's floor, as /home puts you (placeOnGround would find the ground under it)

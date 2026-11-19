@@ -8124,17 +8124,14 @@ static const DeckFamily kDeckFamilies[] = {
     //  among them), a school of twelve in a 4 x 3 block, floating with the first
     // (...one of each, spread out at different depths -- user 2026-11-18: "spread out the tropical fish much more.... different
     //  heights... I also see duplicates. clean it up": the tropics' set repeated the reef's five; its dory stays)
-    {"tropical fish", {{"file:reef/clownfish", 0.0f, 0.0f, 0.0f}, {"file:reef/blue_tang", -2.0f, 0.6f, 0.9f},
-                       {"file:reef/butterflyfish", 2.0f, 0.4f, -0.4f}, {"file:reef/moorish_idol", -1.2f, 2.6f, 0.3f},
-                       {"file:reef/royal_gramma", 1.3f, 2.4f, 1.3f}, {"file:reef/red_snapper", 0.2f, 4.2f, 0.6f}}},   // (no dory: Dory IS a blue tang -- the reef's is here -- user 2026-11-18: "you still have duplicates")
-    // (user 2026-11-18: "put the ant, spider, and worm on one slot") -- their life folders' strips
+    // (THE TROPICAL FISH SLOT TAKEN APART AGAIN -- user 2026-11-18: "do the same for the small tropical fish" (each on its
+    //  own slot, no group): the reef's six are their own entries, as their folders)
     // (...and "put the fly and bee and dragon fly with the other insects")
     // (...spread out -- user 2026-11-18, "spread out the insects slot more": 1.8 m apart, the fliers in the air)
     // (spread AWAY from the camera, not toward it -- user 2026-11-18: "zoom me out more on the insects panel... its sits too
     //  close to face": the back rows stood 4.6 m toward a player stood 5 m off, in his face)
-    {"insects", {{"file:spider", 0.0f, 0.0f}, {"file:ant", -1.8f, -1.2f}, {"file:worm", 1.8f, -1.2f}, {"file:fly", -1.8f, -3.0f, 1.2f},
-                 {"file:bee", 0.0f, -3.0f, 1.0f}, {"file:dragonfly", 1.8f, -3.0f, 1.4f},
-                 {"file:firefly", 0.0f, -4.6f, 1.6f}, {"file:butterfly", -1.8f, -4.6f, 1.3f}}},   // (+ the butterfly, 2026-11-18)   // (+ the firefly -- user 2026-11-18, "put the firefly with the other insects")
+    // (THE INSECTS SLOT TAKEN APART -- user 2026-11-18: "put the insects on seperate slots. remove them as a group": each its
+    //  own entry again, as its life folder)
     // (user 2026-11-18: "put the fox and arctic fox in one slot")
     // (the "foxes" slot is THE REFINED RED FOX alone now -- user 2026-11-18: "instead of the foxes on 25.... replace it with the
     //  45 redfox.... no arctic fox yet": life/redfox, its own entry taken off by this one; both rows hidden, kDeckHiddenRows)
@@ -8148,14 +8145,16 @@ static const DeckFamily kDeckFamilies[] = {
     {"jaguar and cubs", {{"jaguar", 0.0f, 0.0f}, {"file:jaguar_cub", -1.4f, 2.4f}, {"file:jaguar_cub", 1.3f, 2.7f}}},
     {"black panther and cubs", {{"panther", 0.0f, 0.0f}, {"file:panther_cub", -1.4f, 2.4f}, {"file:panther_cub", 1.3f, 2.7f}}},
     {"camel and calf", {{"camel", 0.0f, 0.0f}, {"file:camel_calf", 0.8f, 3.0f}}},
-    // (user 2026-11-18: "put the parrots on one slot") -- the field's macaws and cockatoo
-    {"parrots", {{"bird:5", 0.0f, 0.0f}, {"bird:6", 1.1f, 0.7f}, {"bird:7", -1.1f, 0.7f}, {"bird:8", 0.0f, 1.4f}, {nullptr, 0, 0}}},
+    // (THE PARROTS TAKEN OFF -- user 2026-11-19: "remove the parrots from the asset editor"; they were one slot, user
+    //  2026-11-18 "put the parrots on one slot": {"parrots", bird:5 6 7 8} -- the field's macaws and cockatoo, still in the game)
     // THE THREE HORSES (user 2026-11-18: "put the black horse and the white horse on the same level as the horse. put the
     // other 2 on either side of the brown one and slightly behind"): the bay in the middle, the game's own white and black
     // coats of it (Bunnies::addCoats -- "coat:<row>:<0 white | 1 black>") a horse's width and more to each side, a little back
     // (IN A LINE, nose to tail as they stand side-on, a metre and more between -- user 2026-11-18: "put the 3 horses in a
     //  line next to each other. make sure theres enough space")
-    {"horses", {{"horse", 0.0f, 0.0f}, {"coat:horse:0", 6.5f, 0.0f}, {"coat:horse:1", -6.5f, 0.0f}}},   // (a horse is 4.1-5.4 m nose to tail at its run)
+    // (...THE BROWN ONE ALONE -- user 2026-11-18: "on the horses tab... just show the brown one"; the white and black coats
+    //  were {"coat:horse:0", 6.5f, 0.0f}, {"coat:horse:1", -6.5f, 0.0f})
+    {"horses", {{"horse", 0.0f, 0.0f}}},   // (a horse is 4.1-5.4 m nose to tail at its run)
 };
 // the wood row a member names (-1: none, or not a row)
 static int deckMemberKind(const Bunnies &b, const char *nm) {
@@ -8191,6 +8190,42 @@ static constexpr int kDeckFrogKind = -900000;   // (the woods frog's entry -- pu
 // PLACE -- idle, walk, run, graze, drink, alert, swim, then any others -- each for at least kDeckClipSec in whole loops,
 // at its clips.json rate (10 a second without one). A swimmer (a swim clip, a fish's folder, the reef, the tropical fish)
 // floats kDeckFloatM over the floor. Loaded as it comes up, the one before let go.
+// THE VOICE AN ENTRY OF THE DECK SPEAKS WITH (user 2026-11-18: "can you also add all the life sounds to the asset editor"):
+// its label (a row's name, a family's, a life folder's) to the census name its calls are filed under in LifeSound --
+// nullptr for the silent (the cats, the fish, most of the rest)
+static const char *deckVoiceFor(std::string l) {
+    for (char &ch : l) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    const auto has = [&](const char *w) { return l.find(w) != std::string::npos; };
+    if (has("jaguar") || has("panther") || has("lion") || has("leopard")) return nullptr;   // (the cats are silent)
+    if (has("rooster")) return "rooster";
+    if (has("chick") && !has("chicken")) return "baby chick";
+    if (has("chicken") || has("hen")) return "chicken";
+    if (has("turkey")) return "turkey";
+    if (has("raccoon")) return "raccoon";
+    if (has("fox")) return "red fox";
+    if (has("wolf")) return "wolf";
+    if (has("gorilla") || has("silverback")) return "silverback";
+    if (has("orangutan")) return "orangutan";
+    if (has("monkey")) return "monkey";
+    if (has("cub")) return "cub";
+    if (has("bear")) return "bear";
+    if (has("moose") || has("elk")) return "moose";
+    if (has("deer") || has("buck") || has("doe") || has("whitetail")) return "deer";
+    if (has("squirrel")) return "squirrel";
+    if (has("loon")) return "loon";
+    if (has("owl")) return "owl";
+    if (has("toucan")) return "toucan";
+    if (has("macaw") || has("parrot")) return "macaw";
+    if (has("cockatoo")) return "cockatoo";
+    if (has("frog")) return "frog";
+    if (has("alligator") || has("gator")) return "alligator";
+    if (has("raven")) return "raven";
+    if (has("robin") || has("cardinal") || has("blue bird") || has("bluebird") || has("songbird") || has("pink bird")) return "songbird";
+    if (l == "bee" || l == "file:bee" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/bee") == 0)) return "bee";
+    if (l == "fly" || l == "file:fly" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/fly") == 0)) return "fly";
+    return nullptr;
+}
+
 void ForestApp::publishDeckCow() {
     namespace fs = std::filesystem;
     static constexpr double kDeckClipSec = 3.0;
@@ -8291,6 +8326,7 @@ void ForestApp::publishDeckCow() {
         // the rest each on their own; their life folders off the list
         for (int s = 0; s < kBirdSpecies; ++s) {
             if (birds_.deckPerched(s) <= 0) continue;
+            if (s >= 5 && s <= 8) continue;   // (the parrots -- the macaws and the cockatoo: off the deck, user 2026-11-19)
             if (s >= 4) all.push_back({Birds::deckName(s), -1000 - s});   // (the owl too: user 2026-11-18, "bring me back the original owl" -- owl_hq hidden)
         }
         // THE WOODS FROG (user 2026-11-18: "add the frog to the asset editor"): the game's own -- Critters' hop, ribbet and
@@ -8304,7 +8340,7 @@ void ForestApp::publishDeckCow() {
         // (...AND THE ONES TAKEN OFF THE DECK BY NAME -- user 2026-11-18, "remove 60": penguin_baby, an old hand-made strip;
         //  grass_snake and gecko: the field's own stand for them, "snake" and "gecko". Off the list only; the files stay)
         static const char *kDeckHidden[] = {"penguin_baby", "grass_snake", "gecko", "tropical_life/coconut", "cod", "salmon",
-                                            "crab_wm", "bass", "cod_hq", "salmon_hq", "trout_wm", "desert_mouse", "betta", "flamingo", "tropical_life/flamingo", "tropical_life/seagull", "owl_hq", "catfish", "flamingo_greater", "flamingo_lesser", "tropical_life/pelican"};   // (flamingo_hq is the one kept -- its neck grown, 2026-11-18)   // (+ owl_hq: the original owl back; catfish: catfish_hq stands for it)   // (+ the old seagull: seagull_hq stands for it, 2026-11-18)   // (+ the old flamingos: flamingo_hq stands for them)   // (+ "remove 22": desert_mouse; "remove 7": betta)
+                                            "crab_wm", "bass", "cod_hq", "salmon_hq", "trout_wm", "desert_mouse", "betta", "flamingo", "tropical_life/flamingo", "tropical_life/seagull", "owl_hq", "catfish", "flamingo_greater", "flamingo_lesser", "tropical_life/pelican", "pelican_hq"};   // (+ pelican_hq: "just remove the pelican from the asset editor", 2026-11-19 -- files kept)   // (flamingo_hq is the one kept -- its neck grown, 2026-11-18)   // (+ owl_hq: the original owl back; catfish: catfish_hq stands for it)   // (+ the old seagull: seagull_hq stands for it, 2026-11-18)   // (+ the old flamingos: flamingo_hq stands for them)   // (+ "remove 22": desert_mouse; "remove 7": betta)
         for (const char *h : kDeckHidden) taken.push_back(h);
         for (const std::string &f : deckAnimals_) {
             const std::string top = f.substr(0, f.find('/'));
@@ -8754,6 +8790,27 @@ void ForestApp::publishDeckCow() {
         world_.setFlyerInstance(i == 0 ? kBunnySlot0 : kDeckKitSlot0 + int(i) - 1, e.model, m, at.x - ef.x, at.y + up - ef.y,
                                 at.z - ef.z, nullptr, true, nullptr, ea);
         if (i == 0) deckClip_ = a.clip, deckClipT0_ = a.clipT0;   // (the label's)
+    }
+    // ITS VOICE (user 2026-11-18: "can you also add all the life sounds to the asset editor"): its own call a moment after
+    // it comes up, and again every 6-10 s while it is shown -- from where it stands (deckVoiceFor, LifeSound::deckCall)
+    {
+        static double callAt = 0.0;
+        static int callFor = -1;
+        if (callFor != deckAnimal_) {
+            // (the one before falls silent first -- user 2026-11-19: "sounds should stop when I switch to a new animal")
+            if (callFor >= 0) lifeVoices_.hushAll();
+            callFor = deckAnimal_, callAt = now + 0.8;
+        }
+        if (now >= callAt && !deckAnimals_.empty()) {
+            callAt = now + 6.0 + 4.0 * std::fmod(now * 7.31, 1.0);
+            if (const char *voice = deckVoiceFor(deckAnimals_[size_t(deckAnimal_)])) {
+                lifeVoices_.setListener(pos_, forward());
+                const bool said = lifeVoices_.deckCall(voice, c + Vec3(0.0f, 1.0f, 0.0f));
+                std::printf("v2: asset editor -- %s calls (%s)%s\n", deckAnimals_[size_t(deckAnimal_)].c_str(), voice,
+                            said ? "" : " -- no take loaded");
+                std::fflush(stdout);
+            }
+        }
     }
     // THE CINEMA ON THE MAIN ANIMAL (user 2026-11-18: "have the cinema camera following the main adult life form"): the
     // shown animal -- a family's first member, the adult -- whatever was clicked, and again after every switch

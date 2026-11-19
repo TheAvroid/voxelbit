@@ -58,6 +58,7 @@ const uint8_t kBridgePal[kBridgePalN - 1][3] = {
 //     kCarGlassRgb) every ~3 m on every storey, 0.9-2.1 m over its floor;
 //   * a ROOF over its long axis (OSM's roof:shape, else the kind's): gabled -- the gable ends walled up -- hipped, or
 //     flat behind a parapet, 2 voxels thick, overhanging the walls 0.45 m; a brick CHIMNEY on some
+
 struct HouseRec {
     std::vector<float> xz;
     int kind = 0, roof = 1, levels = 1;
@@ -371,7 +372,7 @@ void ForestApp::loadBridges() {
         tm.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
     size_t voxels = 0, tiles = 0;
     // THE HOUSES (<map>.vbhouses, tools/osm_buildings.py -- see buildHouse): built first, tiled with the bridges below
-    size_t nHouses = 0;
+    size_t nHouses = 0, housesWet = 0;
     if (!std::getenv("V2_NO_HOUSES") && std::filesystem::exists(housePath, ec)) {
         if (FILE *hf = std::fopen(housePath.c_str(), "rb")) {
             char hm[8] = {};
@@ -390,6 +391,32 @@ void ForestApp::loadBridges() {
                     if (std::fread(hr.xz.data(), 4, hr.xz.size(), hf) != hr.xz.size()) break;
                     hr.kind = hdrI[1], hr.roof = hdrI[2], hr.height = hdrF[0], hr.footLo = hdrF[1], hr.footHi = hdrF[2];
                     hr.seed = uint32_t(tail[0]), hr.levels = tail[1];
+                    // NOT IN THE WATER (user 2026-11-18, a white block standing in Diablo Lake off the beach: "remove houses out
+                    // of water"): OSM's footprint where the lake is (a drowned building, a boathouse, a footprint traced
+                    // against an older shoreline) -- its middle on water, or 40% or more of its outline (corners and the
+                    // middles of its sides): left out. A house at the shore with its feet on dry ground stays
+                    {
+                        const size_t nv = hr.xz.size() / 2;
+                        double cx = 0.0, cz = 0.0;
+                        for (size_t q = 0; q < nv; ++q) cx += hr.xz[2 * q], cz += hr.xz[2 * q + 1];
+                        cx /= double(nv), cz /= double(nv);
+                        const auto wet = [&](double wx, double wz) {
+                            const int i = int(std::floor((wx - clip_.originX) / VOXEL_M)), j = int(std::floor((wz - clip_.originZ) / VOXEL_M));
+                            return clip_.lakeTopVox(i, j) != ClipGround::kNoLake;
+                        };
+                        int pts = 0, wetN = 0;
+                        for (size_t q = 0; q < nv; ++q) {
+                            const double ax = hr.xz[2 * q], az = hr.xz[2 * q + 1];
+                            const double bx = hr.xz[2 * ((q + 1) % nv)], bz = hr.xz[2 * ((q + 1) % nv) + 1];
+                            wetN += wet(ax, az) ? 1 : 0;
+                            wetN += wet(0.5 * (ax + bx), 0.5 * (az + bz)) ? 1 : 0;
+                            pts += 2;
+                        }
+                        if (wet(cx, cz) || wetN * 10 >= pts * 4) {
+                            ++housesWet;
+                            continue;
+                        }
+                    }
                     // (ONLY ITS BOX NOW -- the Rockies' 15,067 buildings built at the load were most of a minute of it; its
                     //  voxels come with its first wanted tile, buildBridgeTile)
                     Bridge house;
@@ -403,6 +430,7 @@ void ForestApp::loadBridges() {
             }
             std::fclose(hf);
         }
+        if (housesWet) std::printf("v2: houses -- %zu standing in water left out\n", housesWet), std::fflush(stdout);
     }
     for (size_t bi = 0; bi < bridges_.size(); ++bi) {
         Bridge &br = bridges_[bi];
@@ -942,6 +970,48 @@ bool ForestApp::bridgeDeckY(float x, float z, float nearY, float below, float *y
     }
     if (found) *y = best;
     return found;
+}
+
+
+// (see houseBlocksAt in app_bridge.inl -- user 2026-11-18: "I saw a deer go right through a house")
+bool ForestApp::houseBlocksAt(float x, float z, float pad) {
+    constexpr double kCell = 64.0;
+    if (houseGridOf_ != bridges_.size()) {   // (the houses in or changed: the grid again)
+        houseGrid_.clear();
+        houseGridOf_ = bridges_.size();
+        for (size_t b = 0; b < bridges_.size(); ++b) {
+            const std::vector<float> &xz = bridges_[b].hxz;
+            if (xz.size() < 6) continue;
+            double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
+            for (size_t q = 0; q + 1 < xz.size(); q += 2)
+                x0 = std::min(x0, double(xz[q])), x1 = std::max(x1, double(xz[q])), z0 = std::min(z0, double(xz[q + 1])),
+                z1 = std::max(z1, double(xz[q + 1]));
+            for (int64_t cz = int64_t(std::floor((z0 - 2.0) / kCell)); cz <= int64_t(std::floor((z1 + 2.0) / kCell)); ++cz)
+                for (int64_t cx = int64_t(std::floor((x0 - 2.0) / kCell)); cx <= int64_t(std::floor((x1 + 2.0) / kCell)); ++cx)
+                    houseGrid_[(cx << 32) ^ (cz & 0xFFFFFFFFll)].push_back(int(b));
+        }
+    }
+    if (houseGrid_.empty() || !clip_.ok) return false;
+    const double wx = double(x) + clip_.originX, wz = double(z) + clip_.originZ;
+    const int64_t cx = int64_t(std::floor(wx / kCell)), cz = int64_t(std::floor(wz / kCell));
+    const auto it = houseGrid_.find((cx << 32) ^ (cz & 0xFFFFFFFFll));
+    if (it == houseGrid_.end()) return false;
+    for (const int b : it->second) {
+        const std::vector<float> &xz = bridges_[size_t(b)].hxz;
+        const size_t n = xz.size() / 2;
+        bool in = false;
+        double near2 = 1e30;
+        for (size_t q = 0, r = n - 1; q < n; r = q++) {
+            const double ax = xz[2 * q], az = xz[2 * q + 1], bx = xz[2 * r], bz = xz[2 * r + 1];
+            if (((az > wz) != (bz > wz)) && (wx < (bx - ax) * (wz - az) / (bz - az) + ax)) in = !in;
+            const double ex = bx - ax, ez = bz - az, el2 = std::max(1e-9, ex * ex + ez * ez);
+            const double t = std::clamp(((wx - ax) * ex + (wz - az) * ez) / el2, 0.0, 1.0);
+            const double dx = ax + ex * t - wx, dz = az + ez * t - wz;
+            near2 = std::min(near2, dx * dx + dz * dz);
+        }
+        if (in || near2 < double(pad) * double(pad)) return true;
+    }
+    return false;
 }
 
 }   // namespace v2

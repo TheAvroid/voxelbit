@@ -14,7 +14,12 @@
 //   * the sample is WATER when three or more of its four are (a strict majority: a river thinner than the sample goes
 //     to land at that level rather than widening into a band or breaking into dashes), and its height is the mean of its
 //     WATER samples only -- a lake keeps its exact level to its last sample at the dam; if those stand at two levels
-//     (over kSplit apart: a lake and the river below it in one sample), the higher group's;
+//     (over kSplit apart: a lake and the river below it in one sample), the group with MORE samples, the LOWER on a tie
+//     (user 2026-11-18, a flat sheet of ground over Gorge Lake at Diablo Lake's height beside the dam: "theres also still
+//     the flat png bug at the dam. fix it" -- the higher group won even when it was ONE of the four, so the reservoir's
+//     level crept over the lake below one sample further at every coarser level: hundreds of metres of Gorge Lake (and its
+//     shore, read from the cover at those points) drawn as a sheet 100 m in the air. A majority cannot creep, and a tie
+//     going down sinks an edge of the upper lake at the dam rather than floating the lower one);
 //   * otherwise it is LAND: the mean of its land samples, the cover of the first of them.
 // Heights in the tiles' units (10 cm). Header-only.
 // ---------------------------------------------------------------------------
@@ -37,12 +42,20 @@ inline void tileReduce4(const float h[4], const uint8_t c[4], float *oh, uint8_t
         for (int q = 0; q < 4; ++q)
             if (tileCoverWater(c[q]) == water) lo = h[q] < lo ? h[q] : lo, hi = h[q] > hi ? h[q] : hi;
         const bool split = water && hi - lo > kSplit;
+        // (on a split: the side with more samples -- the lower on a tie)
+        bool keepHigh = false;
+        if (split) {
+            int nh = 0, nl = 0;
+            for (int q = 0; q < 4; ++q)
+                if (tileCoverWater(c[q])) (h[q] >= 0.5f * (lo + hi) ? nh : nl) += 1;
+            keepHigh = nh > nl;
+        }
         float sum = 0.0f;
         int n = 0;
         bool picked = false;
         for (int q = 0; q < 4; ++q) {
             if (tileCoverWater(c[q]) != water) continue;
-            if (split && h[q] < 0.5f * (lo + hi)) continue;
+            if (split && ((h[q] >= 0.5f * (lo + hi)) != keepHigh)) continue;
             sum += h[q], ++n;
             if (!picked) *oc = c[q], picked = true;
         }

@@ -1886,6 +1886,16 @@ std::string ForestApp::runCommand(std::string line) {
         pitch_ = std::atan2(d.y, std::max(1e-3f, h)) * 57.29578f;
         return "aimbot: on him, " + std::to_string(int(h)) + " m";
     }
+    // /ypanel [off]: the [Y] panel open (or shut) -- a headless shot's way to it (2026-11-19, the 2D sliders + keybinds box)
+    if (verb == "ypanel") {
+        setCapPanelOpen(arg != "off");
+        return arg == "off" ? std::string("ypanel: shut") : std::string("ypanel: open");
+    }
+    // /minimap [off]: the minimap on (or off), as M -- ui.bat turns it on at the start (2026-11-19)
+    if (verb == "minimap") {
+        minimapOn_ = arg != "off";
+        return minimapOn_ ? std::string("minimap: on") : std::string("minimap: off");
+    }
     if (verb == "face") {
         float y = yaw_, p = pitch_;
         std::sscanf(arg.c_str(), "%f %f", &y, &p);

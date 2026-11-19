@@ -239,7 +239,7 @@ ANIMALS = {
     # walrus of high quality as well and bake it and replace it"): s8819296's Great White Pelican (CC BY, a gliding pose --
     # tools/bird_flap.py beats its wings) and MUVHN's walrus sculpture (CC BY, its ice base cut off -- owl_head.py turns its
     # head). To life/pelican_hq, life/walrus_hq
-    'pelican_hq': ('pelican_white/pelican', 'pelican_hq.spec.json', ('length', 2.00), [], 1.0),   # (1.6 -> 2.0: "retry the pelican. it currently looks terrible", 2026-11-18 -- more voxels, and paint_pelican)
+    'pelican_hq': ('pelican_wasis/pelican', 'pelican_hq.spec.json', ('length', 1.80), [], 1.0),   # (2026-11-19 "find me a new high quality pelican": wasis007's STANDING one, tools/pelican_walk.py's waddle -- was ('pelican_white/pelican', ..., ('length', 2.00)), s8819296's glider)   # (1.6 -> 2.0: "retry the pelican. it currently looks terrible", 2026-11-18 -- more voxels, and paint_pelican)
     'walrus_hq': ('walrus_rt/walrus', 'walrus_hq.spec.json', ('length', 3.00), [], 1.0),   # (2026-11-18 "the walrus looks terrible. try again": rt699448's walrus, CC BY -- the MUVHN sculpture, walrus_muvhn, dropped)
     'flamingo_hq': ('flamingo_kenchoo/flamingo', 'flamingo_hq.spec.json', ('length', 1.30), [], 1.0),
     # A SEAGULL (user 2026-11-18: "find me a high quality seagull and bake it. replace our current one with the new one"):
@@ -1183,6 +1183,24 @@ def bake(name, only_clip=None, meta_only=False):
             dd = ((H - np.array([xs, y, z])) ** 2).sum(1)
             eyeMarks[mk] = hv[np.argsort(dd)[:3]]
         print('           eyes from the head at %.0f%% back, %.0f%% up' % (back * 100, up * 100))
+    # -- spec "eyesAt": [back, up] -- EYES FOUND ON THE BODY, for a scan with no rig at all (the bass, user 2026-11-18: "make
+    #    the basses eye black"): `back` of the body's length behind its front (the placed rest pose faces -y) and `up` of its
+    #    height; each eye the few vertices nearest that point on the body's own side, at its outer surface there
+    if specj.get('eyesAt'):
+        back, up = specj['eyesAt']
+        Pr = place(ref)
+        uv = np.unique(F)
+        Q = Pr[uv]
+        y0, y1, z0, z1 = Q[:, 1].min(), Q[:, 1].max(), Q[:, 2].min(), Q[:, 2].max()
+        ey, ez = y0 + back * (y1 - y0), z0 + up * (z1 - z0)
+        sl = (np.abs(Q[:, 1] - ey) < 0.05 * (y1 - y0)) & (np.abs(Q[:, 2] - ez) < 0.12 * (z1 - z0))
+        mx = Q[:, 0].mean()
+        for mk, sd in (('eyeL', 1.0), ('eyeR', -1.0)):
+            S = Q[sl & (sd * (Q[:, 0] - mx) > 0)]
+            xs = (S[:, 0].max() if sd > 0 else S[:, 0].min()) if len(S) else mx
+            dd = ((Q - np.array([xs, ey, ez])) ** 2).sum(1)
+            eyeMarks[mk] = uv[np.argsort(dd)[:3]]
+        print('           eyes on the body at %.0f%% back, %.0f%% up' % (back * 100, up * 100))
     markIdx = lambda mk: eyeMarks[mk] if mk in eyeMarks else d['mark_' + mk]
     hasMark = lambda mk: mk in eyeMarks or (('mark_' + mk) in d and len(d['mark_' + mk]) > 0)
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------

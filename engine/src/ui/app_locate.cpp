@@ -783,7 +783,9 @@ auto ForestApp::biomeMenuItems() const -> std::vector<BiomeItem> {
     std::vector<BiomeItem> out;
     // THE PLACES (--places, earth.bat): the compass lists the maps, not the woods -- see switchPlace. One not baked yet
     // is listed with "(baking)" and does nothing.
-    if (clip_.ok && !opt_.places.empty()) {
+    // (...WITH OR WITHOUT GROUND -- user 2026-11-19: "the teleport tab is missing the other locations.. add the other locations
+    //  including yellowstone": ui.bat's empty world has no clip ground, and the maps were listed only over one)
+    if (!opt_.places.empty()) {
         const std::vector<PlaceItem> ps = placeList();
         for (size_t i = 0; i < ps.size(); ++i) {
             const bool here = samePlaceFile(ps[i].dem, opt_.clipDem);

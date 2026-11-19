@@ -1,0 +1,27 @@
+{
+ "exclude": [],
+ "surface": true,
+ "dropSpecks": 10,
+ "clips": {
+  "idle": {
+   "action": "-",
+   "frames": 32
+  },
+  "alert": {
+   "action": "-",
+   "frames": 16,
+   "loop": false
+  },
+  "walk": {
+   "action": "-",
+   "frames": 16
+  },
+  "run": {
+   "action": "-",
+   "frames": 12
+  }
+ },
+ "material_tint": {},
+ "_note": "2026-11-18 \"find me a new walrus of high quality as well and bake it and replace it\": MUVHN sculpture, base cut off",
+ "_note2": "2026-11-18 \"the walrus doesnt move at all. add movement animations\": walk + run from tools/walrus_move.py"
+}

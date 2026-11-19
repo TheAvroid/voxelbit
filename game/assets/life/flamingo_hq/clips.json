@@ -1,0 +1,38 @@
+{
+ "walk": {
+  "frames": 16,
+  "fps": 16.0,
+  "loopFrom": 0,
+  "speed": 1.853
+ },
+ "idle": {
+  "frames": 48,
+  "fps": 2.994,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "graze": {
+  "frames": 32,
+  "fps": 5.908,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "alert": {
+  "frames": 24,
+  "fps": 4.571,
+  "loopFrom": 12,
+  "speed": 0.0
+ },
+ "run": {
+  "frames": 12,
+  "fps": 28.8,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "body": {
+  "hx": 0.106,
+  "hz": 0.65,
+  "withers": 1.3,
+  "scale": 0.0113
+ }
+}

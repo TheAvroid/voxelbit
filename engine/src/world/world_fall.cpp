@@ -616,7 +616,7 @@ bool World::stumpBox(const Solid &sl, VoxBox *out) const {
 
 int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool skipTrees,
                          bool reachGround, Vec3 *loOut,
-                         bool skipStumps, long long skipChunk, int skipSlot) {
+                         bool skipStumps, long long skipChunk, int skipSlot, bool skipGround) {
     if (!ph.available()) return -1;
     static const bool wprof = std::getenv("V2_DEBRIS_PROF") != nullptr;
     const auto wT0 = std::chrono::steady_clock::now();
@@ -861,7 +861,7 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     const auto wT3 = std::chrono::steady_clock::now();
     const size_t groundBox0 = winBoxes_.size();
     int topLo = INT_MAX, topHi = INT_MIN;
-    {
+    if (!skipGround) {   // (skipGround: the solver's height-field patch is the ground there -- the car, 2026-11-19)
         TerrainMemo memo;
         const int i0 = int(std::floor(lo.x / VOXEL_M));
         const int i1 = int(std::floor(hi.x / VOXEL_M));
@@ -968,7 +968,7 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     // A WINDOW WITH NO GROUND IN IT SAYS SO -- a body given one falls
     // through the world. (Found by "the birch trees are getting hung in
     // the air": a felled birch was handed 0 boxes and went through.)
-    if (winBoxes_.size() == groundBox0 && !level_) {
+    if (winBoxes_.size() == groundBox0 && !level_ && !skipGround) {
         static int told = 0;
         if (told++ < 8) {
             std::printf("  window   NO GROUND: y %.2f..%.2f, terrain tops %.2f..%.2f m "

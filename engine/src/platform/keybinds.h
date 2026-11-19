@@ -105,7 +105,7 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindCraft, "craft", false},   // (user 2026-10-12: "add this to the players keybind list")
     {nullptr, kBindInventory, "inventory", false},   // (user 2026-10-25: "add e = inventory in the keybinds list on the esc menu")
     {"f5", -1, "view", false},   // first / third person (user 2026-10-15: "add a keybind to the keybind list for f5")
-    {"esc", -1, "menu", false},   // (a toggle since 2026-10-18: open, close -- see app_input)
+    {"esc", -1, "settings", false},   // (a toggle since 2026-10-18: open, close -- see app_input; the [Y] panel since 2026-11-19)
     {nullptr, kBindFly, "fly", true},
     {"shift+wheel", -1, "fly speed", true},
     {"x + wheel", -1, "day speed", true},

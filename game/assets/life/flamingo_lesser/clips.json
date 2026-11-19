@@ -1,0 +1,20 @@
+{
+ "idle": {
+  "frames": 32,
+  "fps": 8.0,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "alert": {
+  "frames": 16,
+  "fps": 11.429,
+  "loopFrom": 8,
+  "speed": 0.0
+ },
+ "body": {
+  "hx": 0.216,
+  "hz": 0.55,
+  "withers": 1.1,
+  "scale": 0.9748
+ }
+}

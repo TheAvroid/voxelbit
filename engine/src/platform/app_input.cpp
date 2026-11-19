@@ -342,7 +342,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     //  remove the y keybind from the players build". A developer's key again.)
     // (2026-10-19, OPEN TO PLAYERS AGAIN -- user: "can you leave the y setting to adjust the dlss setting in the players
     //  game?" -- the panel is the DLSS row only, so nothing a developer's)
-    if (bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_) {
+    // (OFF Y -- user 2026-11-19: "move the y settings menu to the esc button and take it off of y": Esc opens it now)
+    constexpr bool kYOpensSettings = false;
+    if (kYOpensSettings && bindHit(e.key, kBindSettings) && !consoleOpen_ && !menuOpen_) {
         setCapPanelOpen(!gCapPanelOpen);
         return true;
     }
@@ -487,10 +489,13 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             setWaterPanelOpen(false);
             return true;
         }
-        if (gCapPanelOpen) {   // ...and the frame cap's
-            setCapPanelOpen(false);
-            return true;
-        }
+        // THE SETTINGS ARE ON ESC (user 2026-11-19: "move the y settings menu to the esc button and take it off of y"): Esc
+        // opens the panel and Esc shuts it again (back into the game, the mouse given back to the look) -- the ladder
+        // below (free the cursor, quit) is no longer reached; quitting is the panel's EXIT
+        setCapPanelOpen(!gCapPanelOpen);
+        escRung_ = 0;
+        escQuitArmed_ = false;
+        return true;
         // ...AND THE COMPASS'S TELEPORT LIST GOES BACK TO THE MENU IT CAME FROM: it
         // closes, and the press carries on down the ladder, whose first rung (the
         // menu closed) opens the menu again
@@ -614,7 +619,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         //
         //    COUNTED, three from anywhere. An Esc out of the places list closes it and lands back on press 1's rung (the
         //    compass again -- biomeMenu_ above). Right Shift + Esc is still back into the game.
-        if (escRung_ < 1) {
+        // (THE COMPASS GONE -- user 2026-11-19: "remove the 3d compass from the esc button": press 1 frees the cursor, press
+        //  2 quits; the places are on the [Y] panel's TELEPORT page now. The step is kept, switched off)
+        constexpr bool kEscCompass = false;
+        if (kEscCompass && escRung_ < 1) {
             gButtonOnly = 3;
             setRoomOpen(true);
             gButtonOnly = 3;   // (setRoomOpen(false) paths clear it -- held for this open)

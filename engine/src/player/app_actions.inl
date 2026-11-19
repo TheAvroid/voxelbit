@@ -22,7 +22,9 @@
     // death keeps and a respawn hands back.
     bool kitTool(int i) const {
         if (i < 0 || i >= held_.count() || world_.levelOn()) return false;   // the arcade has its own
-        return i == huntTool_ || std::string(held_.tool(i).name) == "stone axe";
+        // (...AND THE FISHING ROD -- user 2026-11-18: "give the player a fishing rod on spawn... keep it in inventory even
+        //  on death like the other items": --start-kit's third, handed back on every respawn as the axe and rifle are)
+        return i == huntTool_ || i == rodTool_ || std::string(held_.tool(i).name) == "stone axe";
     }
 
     void publishLife();

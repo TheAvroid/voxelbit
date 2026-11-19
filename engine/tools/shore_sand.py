@@ -44,6 +44,12 @@ kOpenSlackM = 15.0      # (see the tree-line test in sand_mask)
 kBankM = 60.0           # the bank proper: within this, any open ground to the trees (kRiseM, kMaxSlope)
 kFlatRiseM, kFlatSlope = 3.0, 0.2   # past it, only flats this low over the water and this level
 kStandM2 = 400         # a stand smaller than this (a lone tree, a pair) stands IN the sand -- it is not the tree line
+# THE VALLEY'S OPEN SHORES (user 2026-11-18, a point and an island on Diablo Lake grey gravel and grass to the water's edge:
+# "go around north cascades and clean up the beaches ... make the beaches sandy"): no tree line to run up to, so the rule
+# below left them. On a lake under kLowLakeM (the valley's reservoirs -- Diablo 367 m, Gorge, Ross 490 m -- not the alpine
+# lakes that rule was kept off) a bank kOpenBandM deep, at most kOpenRiseM over the water and gently sloped is sand too
+kLowLakeM = 900.0
+kOpenBandM, kOpenRiseM, kOpenSlope = 45.0, 8.0, 0.6
 
 
 def log(s):
@@ -117,6 +123,7 @@ def sand_mask(cov, dem, trees, a0, a1, b0, b1, stats):
     fdist = ndimage.distance_transform_edt(~forest) if forest.any() else np.full(c.shape, 1e9, np.float32)
     cand &= ~((fdist <= kFrayM) & (fr < 0.5 * (1.0 - fdist / kFrayM)))
     cand &= dist <= kReachM - kFrayM * fr
+    openShore = cand & (h[ni, nj] < kLowLakeM) & (dist <= kOpenBandM - kFrayM * fr) & (rise <= kOpenRiseM) & (slope <= kOpenSlope)
     # ...PAST THE BANK, ONLY THE FLATS AT THE WATER'S LEVEL (the 250 m reach on its own spread round blobs of sand up open
     # alpine slopes): beyond kBankM a cell is sand only kFlatRiseM or less over the water and nearly level -- a delta's or
     # a shore meadow's flat, as the user's photo (11-17: a wide meadow left grass between the lake and the trees)
@@ -128,6 +135,7 @@ def sand_mask(cov, dem, trees, a0, a1, b0, b1, stats):
     #  flat at the water's level may run the whole kReachM to a tree line)
     flat = (rise <= kFlatRiseM) & (slope <= kFlatSlope)
     cand &= (dist + fdist <= kBankM + kOpenSlackM) | (flat & (dist + fdist <= kReachM + kOpenSlackM))
+    cand |= openShore
     # ...only what touches the water through other sand
     lab, n = ndimage.label(cand | water)
     touch = np.zeros(n + 1, bool)

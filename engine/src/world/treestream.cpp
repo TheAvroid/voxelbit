@@ -307,6 +307,15 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
                 if (cls != 1 && cls != 2 && cls != 8) continue;
                 if (ground.peakSnowAt(v, x, z) >= 0.05f) continue;
                 if (ground.onRoad(x, z, 0.5)) continue;   // (none on a road)
+                // ...AND NONE ON A CLIFF (user 2026-11-18, a patch of carrots up a talus face: "make sure carrots dont spawn in
+                // the cliff"): the ground goes to rock and talus with the slope (ClipGround::texelAt -- talus through the grass
+                // from 0.45, all rock past 0.84-1.19), whatever the photograph's class says -- so only gentle ground, under
+                // ~22 degrees over the DEM's own metre, grows them
+                {
+                    const float gx = float((v.heightM(x + 1.0, z) - v.heightM(x - 1.0, z)) * 0.5);
+                    const float gz = float((v.heightM(x, z + 1.0) - v.heightM(x, z - 1.0)) * 0.5);
+                    if (gx * gx + gz * gz > 0.40f * 0.40f) continue;
+                }
                 Rec r;
                 r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
                 r.group = uint8_t(kFlowerGroup + kCarrotFlower + veg);

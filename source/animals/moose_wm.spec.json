@@ -1,0 +1,49 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "EyeL",
+  "eyeR": "EyeR"
+ },
+ "clips": {
+  "walk": {
+   "action": "Moose|Moose|WalkMedium_F",
+   "frames": 24
+  },
+  "run": {
+   "action": "Moose|Moose|RunFast_F",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Moose|Moose|Idle_Breathing",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Moose|Moose|GrazingOnSpotA_1",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "drink": {
+   "action": "Moose|Moose|GrazingOnSpotB_1",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "alert": {
+   "action": "Moose|Moose|GrazingOnSpotA2IdleThreat",
+   "frames": 24,
+   "loop": false
+  }
+ },
+ "paletteFrom": {
+  "npz": "wildmesh/Moose 1.0/Moose Animated.fbx_frames.npz",
+  "split": [
+   "Antler",
+   "Chifre"
+  ]
+ }
+}

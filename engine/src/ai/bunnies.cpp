@@ -542,6 +542,9 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     // whisker fan will not point at a lake, a hop will not be taken into
     // one, and a site on one is never claimed.
     if (wet_ && !wetOk_ && wet_(x, z)) return true;   // (not to a swimmer -- see swims)
+    // ...AND A HOUSE IS A WALL (user 2026-11-18: "I saw a deer go right through a house.. prevent that from happening"): the
+    // OSM houses' footprints, the body's own half width round them -- at the site, in the whisker fan, every step
+    if (building && building(x, z)) return true;
     // -- ...AND SO IS THE BEACH (user 2026-09-14: "avoid putting
     //    landmammals on the sand banks") -----------------------------
     //
@@ -581,7 +584,7 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     // already on a road has every heading off it open
     if (road && road(x, z)) {
         const uint32_t h = uint32_t(int(std::floor(x / 30.0f))) * 73856093u ^ uint32_t(int(std::floor(z / 30.0f))) * 19349663u;
-        if ((h % 8u) != 0u) return true;
+        if ((h % 16u) != 0u) return true;   // (1 in 16 since 2026-11-19 -- "reduce the life on the roads by 50%": was 1 in 8)
     }
     const float probeY = feetY + 0.2f;   // knee height: what a body would meet
     const float qr = maxf(hx, hz) + 0.5f;

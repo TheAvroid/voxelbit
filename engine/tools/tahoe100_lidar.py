@@ -756,6 +756,8 @@ def ept_to_las(nodes, out):
 CONN = int(sys.argv[sys.argv.index('--conn') + 1]) if '--conn' in sys.argv else 96
 # a window's fetch waits for this much free disk (GB) -- run_ept's fetcher
 MIN_FREE_GB = float(sys.argv[sys.argv.index('--min-free-gb') + 1]) if '--min-free-gb' in sys.argv else 60.0
+# ...plus this much for each other fetch still in flight (they grow after the check; 0 = the old guard)
+FETCH_RESERVE_GB = float(sys.argv[sys.argv.index('--fetch-reserve-gb') + 1]) if '--fetch-reserve-gb' in sys.argv else 0.0
 
 
 def ept_prepare(i, j, ce, cn, res, gapPick):
@@ -1096,6 +1098,7 @@ def run_ept(ahead, fetchers=3, bakers=2):
     cv = threading.Condition()
 
     todo = iter([w_ for w_ in order if (w_[0], w_[1]) not in local])
+    inflight = [0]
 
     def fetcher():   # two of them, taking the windows in order: one converts its nodes while the other downloads
         while True:
@@ -1108,8 +1111,11 @@ def run_ept(ahead, fetchers=3, bakers=2):
             # ...NOT ON A FULL DISK (Yellowstone 2026-11-17: ~1 billion points a window, ~30 GB of LAS each -- 12
             # fetchers filled the C: drive and every window after died "No space left on device"): a new window's
             # fetch waits while the disk has under --min-free-gb (60) free; the bakes in flight free it as they finish
-            while shutil.disk_usage(WORK).free < MIN_FREE_GB * 1e9:
+            # (2026-11-18, 8 fetchers: the other fetches IN FLIGHT still grow -- each holds back --fetch-reserve-gb more)
+            while shutil.disk_usage(WORK).free < (MIN_FREE_GB + FETCH_RESERVE_GB * inflight[0]) * 1e9:
                 time.sleep(30)
+            with cv:
+                inflight[0] += 1
             t0 = time.time()
             # (2026-10-31: a fetch that threw killed its thread and never marked its window -- the baker waited on it
             #  for ever; it is FAILED now, tried again next run)
@@ -1119,6 +1125,7 @@ def run_ept(ahead, fetchers=3, bakers=2):
                 print('win_%d_%d fetch died: %r -- tried again next run' % (i, j, e), flush=True)
                 las = None
             with cv:
+                inflight[0] -= 1
                 ready[(i, j)] = las if las else 'FAILED'
                 cv.notify_all()
             if las:
@@ -1126,27 +1133,32 @@ def run_ept(ahead, fetchers=3, bakers=2):
 
     for _ in range(max(1, fetchers)):
         threading.Thread(target=fetcher, daemon=True).start()
-    queue = iter(order)
+    remaining = list(order)
     done = [0]
     qlock = threading.Lock()
 
-    def baker():   # takes the windows in order, as each is fetched
+    def baker():   # takes the nearest window that is READY, whichever it is
+        # (2026-11-18 Yellowstone: the bakers took the windows strictly in order, so a fetched window sat in `ready` while
+        #  both bakers waited on slower fetches of earlier ones -- and, sitting there, it held every fetcher back (`ahead`).
+        #  A local window is always ready; an Amazon one once its fetch is in `ready`)
         while True:
-            with qlock:
-                w_ = next(queue, None)
-            if w_ is None:
-                return
-            i, j, ce, cn = w_
             while not ground_ready():
                 time.sleep(60)
+            with cv:
+                while True:
+                    if not remaining:
+                        return
+                    w_ = next((w for w in remaining if (w[0], w[1]) in local or (w[0], w[1]) in ready), None)
+                    if w_ is not None:
+                        break
+                    cv.wait(60)
+                remaining.remove(w_)
+                i, j, ce, cn = w_
+                las = None if (i, j) in local else ready.pop((i, j))
+                cv.notify_all()
             if (i, j) in local:
                 ok = bake_window(i, j, ce, cn, need(idx, ce, cn))
             else:
-                with cv:
-                    while (i, j) not in ready:
-                        cv.wait()
-                    las = ready.pop((i, j))
-                    cv.notify_all()
                 if las == 'FAILED':
                     print('win_%d_%d skipped (fetch failed) -- the next run tries again' % (i, j), flush=True)
                     continue

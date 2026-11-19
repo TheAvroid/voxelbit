@@ -933,6 +933,49 @@ class Physics {
     // THE WATERLINE at (x, z), or anything very low for none -- set by the app
     // (VoxelTerrain::waterSurfaceAt). Buoyancy asks it; see airAndWater.
     std::function<float(float, float)> waterY;
+    // ONCE A SOLVER STEP, BEFORE IT (h: the step, s): the car's wheels -- ForestApp::carRbStep pushes its springs and tyres
+    // into its body every 60th of a second the solver runs, so they are as steady as the solver at any frame rate
+    std::function<void(float)> preStep;
+
+    // A PUSH AT A POINT (an impulse, N s, at a world point) -- the car's wheels on its body. Wakes it
+    void impulseAt(int h, const Vec3 &J, const Vec3 &at) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        if (a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) return;
+        physx::PxRigidBodyExt::addForceAtPos(*a, physx::PxVec3(J.x, J.y, J.z), physx::PxVec3(at.x, at.y, at.z),
+                                             physx::PxForceMode::eIMPULSE, true);
+#else
+        (void)h; (void)J; (void)at;
+#endif
+    }
+    float massOf(int h) const {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return 0.0f;
+        return bodies_[size_t(h)]->getMass();
+#else
+        (void)h;
+        return 0.0f;
+#endif
+    }
+    // A VEHICLE'S BODY (the car, 2026-11-19): its weight low (`comLocal`, from the box's middle), pushed out of what it is
+    // driven into at a car's pace not a chip's (`depenMs`), continuous collision so a fast one does not pass through a
+    // trunk between steps, and never put to sleep under its own wheels' pushes
+    void tuneVehicle(int h, const Vec3 &comLocal, float depenMs) {
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        a->setCMassLocalPose(physx::PxTransform(physx::PxVec3(comLocal.x, comLocal.y, comLocal.z)));
+        a->setMaxDepenetrationVelocity(depenMs);
+        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+        a->setSleepThreshold(0.0f);
+        a->setAngularDamping(0.05f);
+        a->setLinearDamping(0.0f);
+        a->setSolverIterationCounts(8, 2);
+#else
+        (void)h; (void)comLocal; (void)depenMs;
+#endif
+    }
     // ...AND THE CURRENT there (m/s; false: still water) -- a river carries what floats on it (user 2026-11-15)
     std::function<bool(float, float, float *, float *)> waterFlow;
     // -- WATER, EVERY STEP (user 2026-09-30 -- core/physrules.h) ------------

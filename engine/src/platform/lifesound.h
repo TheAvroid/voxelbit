@@ -96,7 +96,18 @@ class LifeVoices {
             }
         // THE GRIZZLY'S ROAR -- not a call it makes on its own: roar() plays it
         // when a bear is provoked (see App's provoke path)
+        // ...THE ATTACK, NEW (user 2026-11-18: "the bear sound is terrible.... when it attacks.. get a new one"): the old
+        // roars were the Yellowstone carcass recording, its hiss 24 dB under the roar and the brightest thing in it. Now
+        // studio-dry roars and a beast's attack from the Sonniss GDC bundles (RDGSFX002 Creatures, SmartSoundFX Monsters),
+        // a bear's weight given them (down two semitones, +4 dB under 150 Hz), -16 LUFS -- under sound/nature (Sonniss: no
+        // redistribution, git-ignored). The old bear_roar_1..3 still play where these are missing
         for (int k = 0; k < 3; ++k) {
+            char nm[40];
+            std::snprintf(nm, sizeof(nm), "nature/bear_attack_%d", k + 1);
+            const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
+            if (c >= 0) roar_[roars_++] = c, ++n;
+        }
+        for (int k = 0; k < 3 && roars_ == 0; ++k) {
             char nm[32];
             std::snprintf(nm, sizeof(nm), "bear_roar_%d", k + 1);
             const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
@@ -232,6 +243,31 @@ class LifeVoices {
             return;
         }
     }
+    // THE ASSET EDITOR'S CALL (user 2026-11-18: "can you also add all the life sounds to the asset editor"): the shown
+    // animal's own voice, at any hour and anywhere -- the voice whose census names hold `what`, its next take, from where it
+    // stands. False: no voice of that name (the cats are silent, the fish too)
+    bool deckCall(const char *what, const Vec3 &at) {
+        for (Voice &v : voices_) {
+            if (v.takes == 0 || !named(v, what)) continue;
+            deckNext_ = (deckNext_ + 1) % v.takes;
+            const float p[3] = {at.x, at.y, at.z};
+            const int id = sfx_.playAt(v.cue[deckNext_], v.gain, p, std::max(v.rangeM, 40.0f), /*floor=*/0.3f);
+            if (id) deckIds_.push_back(id);
+            return id != 0;
+        }
+        return false;
+    }
+    // ...AND HUSHED ON A SWITCH (user 2026-11-19: "when on the turkey tab it plays the turkey sound, but when I change to a
+    // different animal slot it keeps playing the turkey... sounds should stop when I switch to a new animal"): every call
+    // still sounding -- the deck's own and any the census started -- faded out now
+    void hushAll() {
+        for (const int id : deckIds_)
+            if (sfx_.liveAlive(id)) sfx_.stopLive(id);
+        deckIds_.clear();
+        for (const Follow &f : follow_)
+            if (sfx_.liveAlive(f.id)) sfx_.stopLive(f.id);
+        follow_.clear();
+    }
     // WHERE YOU ARE LISTENING FROM -- the eye and the way it looks; every call
     // below is placed against it (user 2026-09-30: "make it surround sound")
     void setListener(const Vec3 &eye, const Vec3 &front) {
@@ -350,6 +386,8 @@ class LifeVoices {
     }
 
   private:
+    int deckNext_ = 0;   // (deckCall's take in turn)
+    std::vector<int> deckIds_;   // (deckCall's calls, for hushAll)
     static bool named(const Voice &v, const char *what) {
         for (int k = 0; k < 4 && v.what[k]; ++k)
             if (std::strcmp(v.what[k], what) == 0) return true;
@@ -419,7 +457,9 @@ class LifeVoices {
         // bear sound. along with cub sounds") -- a Yellowstone grizzly's grunts (NPS / MSU Acoustic Atlas, public domain)
         // and a grizzly's growl (Nivatius, CC0) for the two growls, the two NPS Yosemite huffing runs kept; see
         // CREDITS.txt. The roars (bear_roar_1..3, provoked) are new too.
-        {{"bear", nullptr, nullptr, nullptr}, {"bear_growl_1", "bear_growl_2", "bear_huff_1", "bear_huff_2"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
+        // (THE BEAR'S NEW CALLS -- user 2026-11-18: "the bear sounds sound terrible.... find a better bear sound": Yle's zoo brown
+        //  bears growling (CC BY 4.0) and a wild black bear (CC0), lightly cleaned -- CREDITS.txt; the old growls and huffs kept)
+        {{"bear", nullptr, nullptr, nullptr}, {"bear_call_1", "bear_call_2", "bear_call_3", "bear_call_4"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
         // ...THE CUB'S OWN (2026-11-17): a real bear cub crying and bawling -- Yle Arkisto's recording (CC BY 4.0), four
         // takes; it used to borrow the adult's old "bear" take
         {{"cub", "bear cub", nullptr, nullptr}, {"cub_1", "cub_2", "cub_3", "cub_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.7f, 8.0f, 0},

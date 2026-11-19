@@ -1,0 +1,11 @@
+{
+ "exclude": [],
+ "surface": true,
+ "dropSpecks": 6,
+ "clips": {
+  "idle": {"action": "-", "frames": 24},
+  "walk": {"action": "-", "frames": 16},
+  "run": {"action": "-", "frames": 12}
+ },
+ "_note": "2026-11-19 \"find me a new high quality pelican and put it in the asset editor\": wasis007's standing great white pelican (CC BY, pelican_wasis/), walk / run / idle from tools/pelican_walk.py; the old s8819296 flying one's spec kept as pelican_hq.spec.json.s8819296"
+}

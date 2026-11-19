@@ -80,7 +80,19 @@ uint32_t screeStone(int64_t ci, int64_t cj, bool &crack, int cell = 4, float cra
 // one stone ran the whole height of the face. Here the jittered points stand in a 3D grid -- `cy` the column's height in
 // voxels, the same spacing up as across -- so on level ground they are the same broken stones and up a cliff they break
 // with height too. TraceGround.slang's screeStone3 is this, number for number (the bump here, the colour there)
-uint32_t screeStone3(int64_t ci, int64_t cy, int64_t cj, bool &crack, int cell, float crackW) {
+// ...STONES OF MANY SIZES (user 2026-11-18: "anyway you could improve the talus texture?"): each point carries a weight
+// (bits 27-31 of its hash) taken off its distance, up to 0.3 of a cell -- a heavy point's stone grows into its
+// neighbours', a light one's shrinks to a chip -- so the field is blocks and gravel together, not one size; `edge` the
+// distance to the nearest other stone (0 on a crack's middle), for the crown's raise and the rim's shade
+// ONE ROCK FOR ALL THE GROUND (user 2026-11-19, the scree's small square stones beside the talus's round ones: "theres 2
+// different types of patterns here: I need you to make a universal pattern of rock texture. the circles texture is closer
+// to what we want... there is less dark grey in between the rocks. I also want you to add variation in rock sizes and make
+// the rocks round like the bottom pattern"): the talus AND the soil's scree (floor kind 3) are these stones now -- round
+// (screeStone3), sizes from a chip to a block (kRockWeight), a seam a voxel wide (kRockCrackW, was 1.2), each stone one
+// or two voxels proud (was up to three: deep cracks drew dark). TraceGround.slang's kRock* are the same numbers
+static constexpr int kRockCell = 7;
+static constexpr float kRockCrackW = 0.8f, kRockWeight = 0.5f, kRockCrownE = 2.2f;
+uint32_t screeStone3(int64_t ci, int64_t cy, int64_t cj, bool &crack, int cell, float crackW, float *edge = nullptr) {
     const int64_t gx = stoneDiv(ci, cell), gy = stoneDiv(cy, cell), gz = stoneDiv(cj, cell);
     float best = 1e9f, second = 1e9f;
     uint32_t id = 0;
@@ -93,11 +105,13 @@ uint32_t screeStone3(int64_t ci, int64_t cy, int64_t cj, bool &crack, int cell, 
                 const float ox = float(ci - cx * cell) + 0.5f - fc * (0.15f + 0.7f * float(h & 1023u) / 1023.0f);
                 const float oz = float(cj - cz * cell) + 0.5f - fc * (0.15f + 0.7f * float((h >> 10) & 1023u) / 1023.0f);
                 const float oy = float(cy - cyy * cell) + 0.5f - fc * (0.15f + 0.7f * float((h >> 20) & 1023u) / 1023.0f);
-                const float d = std::sqrt(ox * ox + oy * oy + oz * oz);
+                // (weight up to HALF a cell -- user 2026-11-19, "add variation in rock sizes": was 0.3)
+                const float d = std::sqrt(ox * ox + oy * oy + oz * oz) - fc * kRockWeight * float((h >> 27) & 31u) / 31.0f;
                 if (d < best) second = best, best = d, id = h;
                 else if (d < second) second = d;
             }
     crack = second - best < crackW;
+    if (edge) *edge = second - best;
     return id;
 }
 float warpNoise(int cx, int cz, uint32_t salt) {
@@ -2235,10 +2249,27 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         // them; damp earth lies smooth
         if (cls == 9 || cls == 12 || cls == 13) {   // (and a paved road, and the hot ground's crust: level)
             bump = 0;
-        } else if (fam == Rock) {   // TALUS: each stone one to three voxels over the cracks between them
-            bool crack = false;
-            const uint32_t st = (screeStone3(ci, int64_t(H), cj, crack, 7, 1.2f) >> 20) & 3u;   // (3D: not streaked up a cliff)
-            bump = crack ? 0u : 1u + st % 3u;
+        } else if (fam == Rock || (fam == Soil && floorVar == 3u)) {   // TALUS (and the scree, since 2026-11-19: one rock -- kRockCell)
+            // ...ITS STONE ASKED AT ITS OWN TOP (user 2026-11-18: "carve out the rocks one voxel deep" -> "now theres too much
+            // dark grey on the talus texture"): the raise b (0 a crack, 1-3 a stone) is the one whose own top's stone gives
+            // it -- screeStone3 at H + b says crack for b 0, or a stone raised b -- so TraceGround reads the stone straight off
+            // the column's top and its colour IS its relief, crack for crack. (It had been asked at H and the shader had to
+            // guess the raise back; its guess took many stones for cracks: dark everywhere.) None of 0-3 agreeing (rare):
+            // level, a stone's colour on it
+            bump = 0u;
+            // (...A STONE'S CROWN OVER ITS RIM -- user 2026-11-18, "improve the talus texture": one or two voxels at the rim
+            //  by the stone's hash, one more where it is over 2.6 voxels in from its edge -- a big stone domes, a chip lies flat)
+            // (ONE OR TWO -- user 2026-11-19, "less dark grey in between the rocks": a stone 1, its crown 2 where it is over
+            //  kRockCrownE in from its edge; was 1-3 by the hash as well, the cracks deep and dark)
+            for (uint32_t t = 0; t <= 2u; ++t) {
+                bool cr = false;
+                float e = 0.0f;
+                (void)screeStone3(ci, int64_t(H) + int64_t(t), cj, cr, kRockCell, kRockCrackW, &e);   // (3D: not streaked up a cliff)
+                if ((cr ? 0u : (e > kRockCrownE ? 2u : 1u)) == t) {
+                    bump = t;
+                    break;
+                }
+            }
         } else if (fam == Litter) {
             const float cl = patchNoise(fx, fz, 0.7, 1931u) + 0.5f * patchNoise(fx, fz, 2.4, 1933u);
             bump = (cl > 0.30f && u < 0.5f) || (floorVar == 3u && u < 0.10f) ? 1u : 0u;
@@ -3014,6 +3045,33 @@ void ClipGround::finishStart(Falcor::RenderContext *ctx) {
     std::printf("  clip     %d levels built in %.2f s (tallest %.1f m); then %d-column steps, the strip only\n",
                 kLevels, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), maxH * kCell0,
                 kStep);
+    // V2_TEXEL_PROBE=x0,z0,x1,z1,step (a MEASURING switch, WORLD m): every level's STORED column top (its mirror) beside a
+    // fresh texelAt of the same column and the DEM's own height, on a grid -- where a level's data is wrong, and which
+    // (the flat sheet at Diablo Dam, 2026-11-18)
+    if (const char *tp = std::getenv("V2_TEXEL_PROBE")) {
+        double x0 = 0, z0 = 0, x1 = 0, z1 = 0, st = 50;
+        if (std::sscanf(tp, "%lf,%lf,%lf,%lf,%lf", &x0, &z0, &x1, &z1, &st) == 5)
+            for (double z = z0; z <= z1 + 1e-6; z += st)
+                for (double x = x0; x <= x1 + 1e-6; x += st) {
+                    std::printf("probe (%7.1f, %7.1f) dem %7.2f |", x, z, double(nearHeightM(x, z)));
+                    for (int k = 0; k < 5; ++k) {
+                        const int64_t ci = int64_t(std::floor(x / double(cellM(k)))), cj = int64_t(std::floor(z / double(cellM(k))));
+                        if (mirror_[k].empty() || ci < cornerI[k] || cj < cornerJ[k] || ci >= cornerI[k] + kN || cj >= cornerJ[k] + kN) {
+                            std::printf("  L%d --", k);
+                            continue;
+                        }
+                        const uint32_t mv = mirror_[k][size_t(wrapN(cj)) * kN + size_t(wrapN(ci))];
+                        const DemTiles::View v = viewFor(k, ci - 64, cj - 64, ci + 64, cj + 64);
+                        Shore sh = shoreOf(v);
+                        if (sh.any) sh.bed = bedViewFor(k, ci - 64, cj - 64, ci + 64, cj + 64);
+                        const uint32_t fv = texelAt(k, ci, cj, v, nullptr, &sh);
+                        std::printf("  L%d %7.2f/%7.2f%s", k, double(texelTop(mv)) * kCell0, double(texelTop(fv)) * kCell0,
+                                    texelWet(mv) ? "w" : " ");
+                    }
+                    std::printf("\n");
+                }
+        std::fflush(stdout);
+    }
     if (std::getenv("V2_MOSS_PROBE"))
         std::printf("  moss     fir share at the eye %.2f; level 0: %llu columns in a fir stand, %llu moss\n",
                     double(firAt(originX + eye.x, originZ + eye.z)), (unsigned long long)gMossProbe[0].load(),

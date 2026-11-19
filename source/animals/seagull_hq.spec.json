@@ -1,0 +1,89 @@
+{
+ "exclude": [
+  "Icosphere"
+ ],
+ "_note": "SEAGULL (user 2026-11-18: 'find me a high quality seagull and bake it. replace our current one'): alex.andain.777's CC BY gull, 8 clips",
+ "legCoverage": 0.04,
+ "dropSpecks": 4,
+ "clips": {
+  "idle": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_Idle",
+   "frames": 32
+  },
+  "walk": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_IdleWalk",
+   "frames": 16
+  },
+  "graze": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_IdleEat01",
+   "frames": 16
+  },
+  "drink": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_IdleEat02",
+   "frames": 12
+  },
+  "alert": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_IdleLookL",
+   "frames": 10
+  },
+  "run": {
+   "action": "SKM_Seagull.ao|ANIM_Seagull_FlyLifting",
+   "frames": 32
+  }
+ },
+ "hover": [
+  "run"
+ ],
+ "marks": {
+  "head": [
+   "Head_04"
+  ],
+  "beak": [
+   "Beak_05"
+  ],
+  "wingtips": [
+   "Finger1_R_09",
+   "Finge2_R_010",
+   "Finger1_L_014",
+   "Finge2_L_015"
+  ],
+  "legs": [
+   "Knee_R_019",
+   "Foot_R_020",
+   "Toe_R_021",
+   "Knee_L_00",
+   "Foot_L_023",
+   "Toe_L_024"
+  ]
+ },
+ "paintMarks": {
+  "head": [
+   242,
+   242,
+   238
+  ],
+  "beak": [
+   238,
+   196,
+   52
+  ],
+  "wingtips": [
+   32,
+   32,
+   36
+  ],
+  "legs": [
+   232,
+   146,
+   96
+  ]
+ },
+ "beakMark": {
+  "mark": "beak",
+  "rgb": [
+   240,
+   200,
+   50
+  ]
+ }
+}

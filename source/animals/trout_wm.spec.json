@@ -1,0 +1,23 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "Eye_L",
+  "eyeR": "Eye_R"
+ },
+ "surface": true,
+ "clips": {
+  "swim": {
+   "action": "SKM_Trout|SKM_Trout|Swim",
+   "frames": 16
+  },
+  "run": {
+   "action": "SKM_Trout|SKM_Trout|Swim_Fast",
+   "frames": 12
+  },
+  "idle": {
+   "action": "SKM_Trout|SKM_Trout|Swim",
+   "frames": 16,
+   "speedup": 0.4
+  }
+ }
+}

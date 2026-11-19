@@ -27,6 +27,7 @@
         std::vector<int32_t> floorV, roofV;   // ...its floor's top and roof, voxels above the datum
         std::vector<std::pair<uint64_t, int64_t>> undo;   // the cut's columns as they were (uncarveColumns)
         bool inside = false;
+        double floor0V = 0.0, floor1V = 0.0, crownM = 0.0, halfM = 0.0;   // (its floor at each mouth, its crown, half width)
     };
     TunnelLive tunnel_;
     double tunnelCheckMs_ = -1e9;

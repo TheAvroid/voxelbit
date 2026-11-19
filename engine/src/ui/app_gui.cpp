@@ -188,7 +188,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
         if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
             // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
-            const float recY = recClean ? 12.0f : drawFpsReadout(12.0f, fbH, true, false);
+            const float recY = recClean ? 12.0f : drawFpsReadout(12.0f, fbH, opt_.showFps, false);
             // (the "bitlense" / "concept" title OFF again -- user 2026-11-06: "remove the text"; drawVrTitle kept, uncalled)
             // REC, as the game's badge says it (user 2026-11-06: "let me record the screen with enter"): a pulsing red
             // REC and the take's length under the frame rate, then "saving" while it is written -- on the foreground
@@ -243,7 +243,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 }
                 if (px3_) ImGui::PopFont();
             }
-            if (gCapPanelOpen) drawYPanel(pGui, fbW, fbH);
+            drawYPanel(pGui, fbW, fbH);   // (every frame: it slides out as it closes -- see drawYPanel's yOpen)
             if (vrLPanel_) drawVrLPanel(pGui, fbW, fbH);   // ([L] -- see drawVrLPanel)
             return;
         }
@@ -315,7 +315,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // Frames SHOWN a second through Reflex's limiter -- see Options::fpsCap; it
     // applies on the next frame and is saved as the panel closes. Centred, set every
     // frame for the reason the water panel's corner is.
-    if (gCapPanelOpen) drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel)
+    drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel; every frame: it slides out as it closes)
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
@@ -2825,36 +2825,940 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
 // [Y]: THE DLSS PANEL (the frame cap's old window -- see gCapPanelOpen), drawn by guiBody and, in the vr showcase,
 // by its cinema branch too (user 2026-11-06: "let me bring up the y menu to adjust the dlss settings")
 void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
+    // =================================================================================================================
+    // [Y], REDESIGNED (user 2026-11-19: "can you redesign the 2d ui layout... make it more modern and clean"): two cards
+    // of one style -- SETTINGS and KEYBINDS -- side by side, centred as a block the first time and dragged as you like
+    // after (the keybinds follow the settings). Each card a dark translucent panel with rounded corners and a hairline
+    // edge; inside it sections under small gold headings with a rule (DISPLAY, CONTROLS, AUDIO, WORLD), and every row
+    // the same: its name on the left, its control on the right --
+    //   * a dropdown for the DLSS mode and frame generation;
+    //   * a SLIDER as a thin track with the gold fill up to a round knob (bigger when held or hovered), its value read
+    //     out to the right of the track (it used to sit inside the gold, white on gold: unreadable);
+    //   * a pill SWITCH (gold when on) for the coordinates, with a COPY chip beside it.
+    // The keybinds as KEYCAPS: each key on a small rounded cap in gold, what it does beside it.
+    // The text is the website's Download button's (yFont_ -- Jost, capitals, tracked). Drawn by hand on ImGui's draw list
+    // over invisible buttons (ImGui's own sliders put the value inside the bar and the name after it).
+    // =================================================================================================================
     const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
+    // THICK GLASS (user 2026-11-19: "can you make the ui panel a 3dish? can you make it look like thick glass"): drawn by
+    // hand under the card's contents (its ImGui fill and border cleared) -- a soft shadow under it lifting it off the
+    // screen, a dark tinted body deepening toward the bottom, a sheen over the top half, and the EDGE'S THICKNESS: a bright
+    // outer rim, a faint band and a fainter inner rim a few pixels in, the top edge catching the light and the bottom one
+    // in shade. (No blur of what is behind -- the frame is not ours to sample here.) The pills the same, smaller.
+    // ...WITH AN iPHONE'S CORNERS (user 2026-11-19: "make the corners of the ui the same roundess as an iphone corners"): an
+    // iPhone's screen corner is ~14% of its width -- the card's radius kCardRound x the text's line, ~10% of its ~26-line
+    // width, as round as ImGui's circular corners can carry it without the sides going flat-ended
+    // (SECOND TRY, the same day -- user: "the pills looks fine but the main panel looks bad. try again": the first card had
+    //  hard-edged overlays -- a darker lower half and two sheens ending in lines across it, a thick grey band round the
+    //  edge, a heavy shadow. Now the card is made the way the pills are, which the user liked: one fill, ONE soft rounded
+    //  sheen inside the top, a thin bright rim and a faint inner one, a fine light along the top edge, a soft low shadow)
+    // A SOFT SHEEN (user 2026-11-19, a pill's lighter band with a crisp edge: "can you make the lighter color in the pill
+    // blend in better with the rest of the pill ... remove the hard edges and make them softer"): `n` faint layers, each
+    // smaller than the last -- they add up to `alpha` in the middle and thin to nothing at the edge, so no line shows
+    const auto softSheen = [](ImDrawList *d, ImVec2 a, ImVec2 b, float rr, int alpha, int n) {
+        const float w = b.x - a.x, h = b.y - a.y;
+        const int each = std::max(1, alpha / n);
+        for (int k = 0; k < n; ++k) {
+            const float t = float(k) / float(n);
+            const float ix = 0.5f * w * 0.70f * t, iy = 0.5f * h * 0.80f * t;
+            if (b.x - ix <= a.x + ix || b.y - iy <= a.y + iy) break;
+            d->AddRectFilled(ImVec2(a.x + ix, a.y + iy), ImVec2(b.x - ix, b.y - iy), IM_COL32(255, 255, 255, each), maxf(0.0f, rr - iy));
+        }
+    };
+    const auto glass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float r, float u, ImU32 body) {
+        const float h = b.y - a.y;
+        d->PushClipRectFullScreen();
+        // (THE SHADOW AS RINGS OUTSIDE THE EDGE ONLY -- user 2026-11-19, the card's corner with a second, squarer dark shape
+        //  inside it: "the corners are wrong on the main panel". The shadow was filled shapes UNDER the card, shifted down,
+        //  and the translucent glass showed them -- their own corners inside its corner. Now nothing lies under the glass:
+        //  ten thin rings round its outline, darkest against it, fading outward)
+        for (int i = 0; i < 10; ++i) {
+            const float st = u * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), r + g, 0, st + 0.5f);
+        }
+        // (THE WHOLE GLASS UNCLIPPED -- user 2026-11-19, the grey stopping short of the card's sides: "your not coloring in
+        //  the sides with grey". A window's draw list clips to its inner rect, which ImGui sets HALF THE PADDING in from the
+        //  left and right edges: the body was cut off down both sides, the rim with it, while the shadow -- drawn here
+        //  unclipped -- traced the true outline outside them)
+        d->AddRectFilled(a, b, body, r);
+        // (NO SHEEN ON THE DARK GLASS -- user 2026-11-19, a third report of steps across the card's top: "the top part of the
+        //  panel is still not blended well...". It was not the shape (stacked layers, then gradient boxes, then a fine mesh
+        //  -- all showed the same steps): the UI is blended in LINEAR light on an sRGB screen, and near black one step of
+        //  8-bit white is a big jump in brightness, so ANY faint light over the dark glass bands. The card is plain dark
+        //  glass; its life is the LED round its edge)
+        // (THE BUBBLE ON THE CARD TOO -- user 2026-11-19: "can you add bubble effects to the main panel": the pills' soft
+        //  sheen, a gentler one, across the card's top -- on the darkest glass it may show a faint step, as told)
+        // (...BLENDED FINER -- user 2026-11-19: "the bubble effect on the main panel needs to be blended better": 18 layers
+        //  of ONE level each, not 6 of three -- the finest step the screen has -- over a little more of the card, so each
+        //  edge is a hair's change)
+        softSheen(d, ImVec2(a.x + r * 0.35f, a.y + u * 0.15f), ImVec2(b.x - r * 0.35f, a.y + minf(h * 0.36f, u * 9.5f)), r * 0.85f, 18, 18);
+        // (NO OUTLINES -- user 2026-11-19: "remove the outlines from the ui panel": the rim, the inner rim and the lit top
+        //  line are gone; the LED round the edge is the card's edge now -- see the card)
+        d->PopClipRect();
+    };
+    const auto pillGlass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float u, ImU32 fill) {
+        const float h = b.y - a.y, r = 0.5f * h;
+        d->PushClipRectFullScreen();
+        for (int i = 0; i < 6; ++i) {   // (rings outside the edge only -- nothing under the glass; see `glass`)
+            const float st = u * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
+        }
+        d->AddRectFilled(a, b, fill, r);
+        // (THE BUBBLE BACK -- user 2026-11-19: "can you re add the bubble effect you had on the pills": the soft sheen in the
+        //  top half, as before it was taken off with the card's)
+        softSheen(d, ImVec2(a.x + r * 0.35f, a.y + h * 0.04f), ImVec2(b.x - r * 0.35f, a.y + h * 0.56f), h * 0.26f, 30, 8);
+        d->AddRect(a, b, IM_COL32(255, 255, 255, 72), r, 0, 1.25f);
+        d->AddRect(ImVec2(a.x + 2.0f, a.y + 2.0f), ImVec2(b.x - 2.0f, b.y - 2.0f), IM_COL32(255, 255, 255, 18), r - 2.0f, 0, 1.0f);
+        d->PopClipRect();   // (the whole pill unclipped: lifted on hover it stands over its own window's edge)
+    };
+    constexpr float kCardRound = 2.6f;
+    // THE LED (Gemini's glow -- see the card): a rounded outline [a, b] of radius r, walked by arc length, as a ribbon mesh
+    // (three vertices a point: in, on, out along the normal -- nothing overlaps, soft by construction), a glow fading to
+    // nothing either way and a thin bright core; Google blue, violet, pink, warm peach flowing round once every ~4 s,
+    // breathing a little. `size` scales its widths (1 the card's, less a pill's), `phase` shifts its colours along
+    // ...THE GLOW HALVED (user 2026-11-19: "reduce the glow in half"): 0.42 -> 0.21 at the edge
+    const auto led = [](ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase) {
+        // SEEN BY DAY (user 2026-11-19: "the led looks good at night but in the day time I cant see it well" / "how can we make
+        // the leds more noticable during the day time?"): (1) it runs just INSIDE the edge, on the dark glass, never over
+        // the bright sky behind it; (2) a soft dark line under it -- an outline, as text has -- that travels with the comet
+        // (...BACK ON THE OUTSIDE -- user 2026-11-19: "keep the leds on the outside": half its width out from the edge, so
+        //  it hugs the outline from outside; the dark line under it stays, for the day)
+        // (...ON THE EDGE'S MIDDLE -- user 2026-11-19: "make the led sit in the middle of the edge. not completely on the
+        //  outside": the line's centre on the outline itself, half in, half out)
+        const float inset = 0.0f;
+        la = ImVec2(la.x + inset, la.y + inset), lb = ImVec2(lb.x - inset, lb.y - inset);
+        rIn = maxf(0.0f, rIn - inset);
+        const float r = minf(rIn, 0.5f * minf(lb.x - la.x, lb.y - la.y));
+        const float sw = maxf(0.0f, (lb.x - la.x) - 2.0f * r), sh = maxf(0.0f, (lb.y - la.y) - 2.0f * r), arc = 1.5707963f * r;
+        const float L = 2.0f * sw + 2.0f * sh + 4.0f * arc;
+        if (L <= 1.0f) return;
+        const auto at = [&](float s) {
+            s = fmodf(s, L);
+            if (s < 0.0f) s += L;
+            const float rr = maxf(r, 1e-3f);
+            const auto corner = [&](float cx, float cy, float ang) { return ImVec2(cx + r * cosf(ang), cy + r * sinf(ang)); };
+            if (s < sw) return ImVec2(la.x + r + s, la.y);
+            s -= sw;
+            if (s < arc) return corner(lb.x - r, la.y + r, -1.5707963f + s / rr);
+            s -= arc;
+            if (s < sh) return ImVec2(lb.x, la.y + r + s);
+            s -= sh;
+            if (s < arc) return corner(lb.x - r, lb.y - r, s / rr);
+            s -= arc;
+            if (s < sw) return ImVec2(lb.x - r - s, lb.y);
+            s -= sw;
+            if (s < arc) return corner(la.x + r, lb.y - r, 1.5707963f + s / rr);
+            s -= arc;
+            if (s < sh) return ImVec2(la.x, lb.y - r - s);
+            s -= sh;
+            return corner(la.x + r, la.y + r, 3.14159265f + s / rr);
+        };
+        static const int kStops[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
+        const auto colourAt = [&](float t, float alpha) {
+            t = t - floorf(t);
+            const float f = t * 4.0f;
+            const int k = std::min(3, int(f));
+            const float m = f - float(k);
+            const ImVec4 c0 = ui::rgb(kStops[k][0], kStops[k][1], kStops[k][2]);
+            const ImVec4 c1 = ui::rgb(kStops[k + 1][0], kStops[k + 1][1], kStops[k + 1][2]);
+            // (BRIGHTER -- user 2026-11-19: "can you make the leds brighter": the colour lifted a quarter toward white, so it
+            //  reads as light, not as a mid-tone)
+            const float lift = 0.25f;
+            const float rr2 = c0.x + (c1.x - c0.x) * m, gg2 = c0.y + (c1.y - c0.y) * m, bb2 = c0.z + (c1.z - c0.z) * m;
+            return ImGui::GetColorU32(ImVec4(rr2 + (1.0f - rr2) * lift, gg2 + (1.0f - gg2) * lift, bb2 + (1.0f - bb2) * lift, alpha));
+        };
+        const float now = float(ImGui::GetTime());
+        const float flow = now * 0.25f + phase, breathe = 0.85f + 0.15f * sinf(now * 1.7f);
+        constexpr int kN = 320;
+        ImVec2 P[kN], Nm[kN];
+        for (int i = 0; i < kN; ++i) P[i] = at(L * float(i) / float(kN));
+        for (int i = 0; i < kN; ++i) {
+            const ImVec2 t(P[(i + 1) % kN].x - P[(i + kN - 1) % kN].x, P[(i + 1) % kN].y - P[(i + kN - 1) % kN].y);
+            const float tl = maxf(1e-4f, sqrtf(t.x * t.x + t.y * t.y));
+            Nm[i] = ImVec2(t.y / tl, -t.x / tl);   // (outward: the path runs clockwise on the screen)
+        }
+        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+        // GOING ROUND, NOT LIT ALL ROUND (user 2026-11-19: "the led should be going around the panels... not solid 100% of
+        // the time"): a comet -- its head travels the edge once every ~3 s, a tail fading behind it over 40% of the way,
+        // the rest of the edge dark; the head itself eases in over a short run ahead of it (no hard front)
+        const float head = (now / 3.0f + phase) - floorf(now / 3.0f + phase);
+        const auto comet = [&](int i) {
+            const float f = float(i) / float(kN);
+            float behind = head - f;
+            behind -= floorf(behind);
+            float ahead = f - head;
+            ahead -= floorf(ahead);
+            constexpr float kTail = 0.40f, kFront = 0.02f;
+            const float tail = behind < kTail ? powf(1.0f - behind / kTail, 1.6f) : 0.0f;
+            const float front = ahead < kFront ? 1.0f - ahead / kFront : 0.0f;
+            return maxf(tail, front);
+        };
+        const auto band = [&](float wIn, float wOut, float aMid, bool dark) {
+            dl->PrimReserve(kN * 12, kN * 3);
+            const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+            for (int i = 0; i < kN; ++i) {
+                const float c = float(i) / float(kN) + flow;
+                const ImU32 mid = dark ? IM_COL32(0, 0, 0, int(255.0f * clampf(aMid * comet(i), 0.0f, 1.0f))) : colourAt(c, aMid * comet(i));
+                const ImU32 off = dark ? IM_COL32(0, 0, 0, 0) : colourAt(c, 0.0f);
+                dl->PrimWriteVtx(ImVec2(P[i].x - Nm[i].x * wIn, P[i].y - Nm[i].y * wIn), white, off);
+                dl->PrimWriteVtx(P[i], white, mid);
+                dl->PrimWriteVtx(ImVec2(P[i].x + Nm[i].x * wOut, P[i].y + Nm[i].y * wOut), white, off);
+            }
+            for (int i = 0; i < kN; ++i) {
+                const ImDrawIdx v = ImDrawIdx(base + 3 * i), w = ImDrawIdx(base + 3 * ((i + 1) % kN));
+                dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 1));
+                dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(w + 1)), dl->PrimWriteIdx(w);
+                dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 2));
+                dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 1));
+            }
+        };
+        dl->PushClipRectFullScreen();
+        // (NO GLOW -- user 2026-11-19: "reduce the glow in half", then "actually remove the glow entirely": the core alone)
+        // (50% THICKER -- user 2026-11-19: "make the led line 50% thicker": 0.07 -> 0.105 of a line, at least 1.5 px)
+        const float cw = maxf(1.5f, u * 0.105f * size);
+        band(cw * 2.4f, cw * 2.4f, 0.60f, true);           // (the dark line under it -- read by day)
+        (void)breathe;
+        band(cw, cw, 1.0f, false);                        // (the core, at full -- brighter: no breathing dim)
+        dl->PopClipRect();
+    };
+    // (colours: the swapchain is sRGB and ImGui's are written as they are, so a mid grey reads light -- the quiet tones
+    //  are WHITE AT AN ALPHA, the dark fill is near black, and the gold is ui::kGold(), the panels' own)
+    const ImU32 cGold = ImGui::GetColorU32(ui::kGold());
+    const ImU32 cGoldDim = ImGui::GetColorU32(ImVec4(ui::kGold().x, ui::kGold().y, ui::kGold().z, 0.80f));
+    const ImU32 cText = IM_COL32(255, 255, 255, 235), cQuiet = IM_COL32(255, 255, 255, 150), cFaint = IM_COL32(255, 255, 255, 34);
+    const ImU32 cTrack = IM_COL32(255, 255, 255, 40), cCap = IM_COL32(255, 255, 255, 22);
+    // THE CARD'S LOOK, pushed BEFORE each window and popped after it (a struct made first is destroyed last -- see
+    // v2-settings-cards: ImGui reads these at Begin and they must outlive End)
+    struct CardStyle {
+        int nv = 0, nc = 0;
+        CardStyle(float u) {
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, floorf(u * 2.6f)), ++nv;   // (kCardRound: the glass's own corners)
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(floorf(u * 1.4f), floorf(u * 1.2f))), ++nv;
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 1.0f), ++nv;
+            // (PILLS -- user 2026-11-19: "make these boxes pill shaped. also for dlss and frame gen as well": ImGui
+            //  clamps a frame's rounding to half its height, so this is a full pill whatever the size; the open list a
+            //  rounded panel)
+            ImGui::PushStyleVar(ImGuiStyleVar_FrameRounding, floorf(u * 8.0f)), ++nv;
+            ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, floorf(u * 1.4f)), ++nv;
+            ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(floorf(u * 0.6f), floorf(u * 0.35f))), ++nv;
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(floorf(u * 0.5f), 0.0f)), ++nv;
+            ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)), ++nc;   // (the glass is drawn -- see `glass`)
+            ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.006f, 0.007f, 0.010f, 0.96f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(1.0f, 1.0f, 1.0f, 0.06f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.10f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(1.0f, 1.0f, 1.0f, 0.12f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(1.0f, 1.0f, 1.0f, 0.06f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.10f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(1.0f, 1.0f, 1.0f, 0.08f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_HeaderHovered, ImVec4(1.0f, 1.0f, 1.0f, 0.12f)), ++nc;
+            ImGui::PushStyleColor(ImGuiCol_HeaderActive, ImVec4(1.0f, 1.0f, 1.0f, 0.14f)), ++nc;
+        }
+        ~CardStyle() { ImGui::PopStyleColor(nc), ImGui::PopStyleVar(nv); }
+    };
+    static float kbW = 0.0f;           // (the keybinds card's width last frame -- the block is centred on both)
+    static float kbH = 0.0f;           // (...and its height)
+    static int yPage = 0;              // (the page: 0 settings, 1 teleport, 2 keybinds -- the tabs over the card set it)
+    static int yShownPage = -1;        // (the page the card last showed, and the height it shows now -- its drop-down)
+    static float yShownH = 0.0f;
+    static float yCardMaxH = 0.0f;     // (the tallest the card has been -- the block is centred on it, so pages do not move it)
+    static int yDrop = 0, yDropPick = -1;   // (the dropdown open: 0 none, 1 dlss, 2 frame gen -- its own, see comboRow)
+    static float yDropOpen = 0.0f, yDropClose = -1.0f;
+    // IN AND OUT, BOTH SMOOTH (user 2026-11-19: "when pressing y the first time... the ui smoothly slides out nicely but then
+    // when pressed again. its instant... make it slide down and back up when pressing y"): it was drawn only while open, so
+    // the close was a cut. Now drawn every frame with an OPEN AMOUNT easing toward [Y]'s state (~0.07 s): opening, the block
+    // (tabs, card, Discord / Exit) slides DOWN into place and fades in; closing, it slides back UP and fades out, and only
+    // then stops drawing -- the card left folded, so the next open drops down again
+    static float yOpen = 0.0f;
+    // V2_YDROP_TEST=1: a TEST of the dropdown -- the mouse driven through ImGui's own input queue: to the DLSS box and a
+    // click, then to its third choice and a click (frames 200-330); the [Y] log lines tell what happened
+    static float yTestBox[2] = {0.0f, 0.0f}, yTestItem[2] = {0.0f, 0.0f};
+    if (const char *t = std::getenv("V2_YDROP_TEST"); t && *t == '1') {
+        ImGuiIO &io = ImGui::GetIO();
+        const int f = ImGui::GetFrameCount();
+        if (f >= 200 && f < 250) io.AddMousePosEvent(yTestBox[0], yTestBox[1]);
+        if (f == 205) io.AddMouseButtonEvent(0, true);
+        if (f == 208) io.AddMouseButtonEvent(0, false);
+        if (f >= 260 && f < 330) io.AddMousePosEvent(yTestItem[0], yTestItem[1]);
+        if (f == 265) io.AddMouseButtonEvent(0, true);
+        if (f == 268) io.AddMouseButtonEvent(0, false);
+    }
+    yOpen += ((gCapPanelOpen ? 1.0f : 0.0f) - yOpen) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.07f));
+    if (gCapPanelOpen && yOpen > 0.995f) yOpen = 1.0f;
+    if (!gCapPanelOpen && yOpen < 0.01f) {
+        yOpen = 0.0f;
+        if (yShownH > 40.0f) yShownH = 40.0f;   // (folded: the next open drops down)
+        yDrop = 0, yDropClose = -1.0f, yDropPick = -1;   // (and no list left open)
+        return;
+    }
+    const float yEase = yOpen * yOpen * (3.0f - 2.0f * yOpen);
+    // (the fade: every vertex a window drew since `v0`, its alpha scaled by the open amount -- text, pills, LEDs alike)
+    const auto fadeFrom = [yEase](ImDrawList *d, int v0) {
+        if (yEase >= 0.999f) return;
+        for (int i = v0; i < d->VtxBuffer.Size; ++i) {
+            ImU32 &c = d->VtxBuffer[i].col;
+            const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * yEase + 0.5f);
+            c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+        }
+    };
+    static int yPanelFrames = 0;
+    ImVec2 yAt(0.0f, 0.0f), ySz(0.0f, 0.0f);
+    // ---------------------------------------------------------------- THE SETTINGS CARD
+    {
         styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
-        Gui::Window cw(pGui, "frame cap##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
+        px3Font probe(yFont_ ? yFont_ : px3_);   // (the face's line height -- every size below is in it)
+        const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+        CardStyle look(u);
+        Gui::Window cw(pGui, "settings##y", {0, 0}, {0, 0}, kBare);
+        px3Font face(yFont_ ? yFont_ : px3_);   // (the Download button's face -- yFont_)
         ImGui::SetWindowFontScale(style.scale);
-        // ...CENTRED ONCE, THEN WHERE YOU PUT IT (user 2026-10-13: "let me move around the dlss bar in the y settings"):
-        // the middle for its first frames this session (an auto-sized window has no size on its very first), and from
-        // then on ImGui's own drag -- by the panel's edge round the row
-        static int yPanelFrames = 0;
-        if (yPanelFrames < 3) {
-            ++yPanelFrames;
+        // CENTRED ON THE SCREEN, ALWAYS (user 2026-11-19: "make sure the ui is centered in the screen" -- it was centred
+        // for its first frames and then stayed where it was, so the 50% larger text left it off-centre): the two cards
+        // as one block, by their widths and the taller one's height, every frame (it is no longer dragged)
+        {
+            (void)yPanelFrames;
             const ImVec2 sz = ImGui::GetWindowSize();
-            ImGui::SetWindowPos(ImVec2(floorf((fbW - sz.x) * 0.5f), floorf((fbH - sz.y) * 0.5f)));
+            // (the TABS stand over the card -- a row of pills tabH tall, tabGap above it: the block is both)
+            const float tabH = floorf(u * 1.9f), tabGap = floorf(u * 0.7f);
+            const float footH = floorf(u * 1.9f), footGap = floorf(u * 0.7f);   // (...and Discord / Exit under it)
+            // (BY THE TALLEST PAGE, NOT THIS ONE -- user 2026-11-19: "when going to the teleport section everything moves
+            //  downwards. prevent htis": a shorter page re-centred the block lower; now its top stays where the tallest
+            //  page put it, and only the card's bottom edge -- and Discord / Exit under it -- moves)
+            yCardMaxH = maxf(yCardMaxH, sz.y);
+            const float blockW = sz.x, blockH = yCardMaxH + tabH + tabGap + footGap + footH;
+            const float slide = -(1.0f - yEase) * u * 2.5f;   // (above its place when closed: it slides down to it)
+            ImGui::SetWindowPos(ImVec2(floorf((fbW - blockW) * 0.5f), floorf((fbH - blockH) * 0.5f + slide) + tabH + tabGap));
         }
-        // THE FRAME CAP ROW IS GONE (user 2026-10-13: "remove frame cap from y") -- off, unsaved; --fps-cap N at launch
-        // is the one way to set it now. The DLSS mode stays.
-        dlssModeRow(cw, opt_.dlssQuality, opt_.dlssQualityPicked, tracer_);   // ...and the DLSS mode -- see dlssModeRow
-        frameGenRow(cw, opt_.frameGen, opt_.frameGenPicked, opt_.frameGenGiven,   // ...and frame generation under it
-                    fsrfg::ready() ? 1 : sl_.hasFrameGeneration() ? sl_.maxGeneratedFrames() : 0);   // AMD's: 2x
-        // ...AND THE EXACT TIME OF DAY (user 2026-10-20: "let me see the exact time on the y settings"): the day clock,
-        // to the second, live -- X + scroll runs it fast or back, a pause holds it. A developer's (the players' [Y] is the
-        // DLSS rows only -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling")
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const int cardV0 = dl->VtxBuffer.Size;   // (the fade -- fadeFrom)
+        // A NEW PAGE DROPS DOWN (user 2026-11-19: "when clicking on a pill at the top... can you have the main panel have a
+        // smooth drop down instead of instant"): the card folds up to its top and eases down to the new page's height over
+        // ~0.1 s, the page revealed as it goes (its contents clipped to the glass shown); Discord and Exit ride its edge
+        const ImVec2 cardAt = ImGui::GetWindowPos(), cardSz = ImGui::GetWindowSize();
+        if (yShownPage != yPage) {
+            if (yShownPage >= 0) yShownH = minf(yShownH, u * 4.0f);
+            yShownPage = yPage;
+        }
+        if (yShownH <= 0.0f) yShownH = cardSz.y;
+        yShownH += (cardSz.y - yShownH) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.10f));
+        if (fabsf(cardSz.y - yShownH) < 0.5f) yShownH = cardSz.y;
+        glass(dl, cardAt, ImVec2(cardAt.x + cardSz.x, cardAt.y + yShownH), floorf(u * kCardRound), u,
+              ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.80f)));
+        // THE LED ROUND THE CARD (user 2026-11-19: "can you make a colorful led go around the main panel. try to get
+        // inspiration off of what gemini does for google"): Gemini's glow -- Google blue into violet, pink and a warm peach
+        // and back -- flowing round the card's rounded edge (once every ~4 s) and breathing a little, as a bright core line
+        // with two soft glows either side of it. The edge is walked by arc length (the four sides and the four corners'
+        // arcs), the colour by where along it a piece is plus the time. It follows the drop-down's edge
+        led(dl, cardAt, ImVec2(cardAt.x + cardSz.x, cardAt.y + yShownH), floorf(u * kCardRound), u, 1.0f, 0.0f);
+        dl->PushClipRect(cardAt, ImVec2(cardAt.x + cardSz.x, cardAt.y + yShownH), true);   // (popped as the card ends)
+        const float W = floorf(u * 24.0f), rh = floorf(u * 2.1f), labelW = floorf(W * 0.38f);
+        const auto textW = [](const char *t) { return ImGui::CalcTextSize(t).x; };
+        // (THE TABS ARE OVER THE CARD, NOT IN IT -- user 2026-11-19: "make the header section seperate from the rest of the
+        //  panel.. settings, teleport, and keybind text should be in their own pills above the card": see the tabs window
+        //  at the end of drawYPanel. The card starts at its first section)
+        int &page = yPage;
+        const auto section = [&](const char *t) {
+            ImGui::Dummy(ImVec2(W, u * 0.9f));
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            dl->AddText(p, cGoldDim, t);
+            const float x0 = p.x + textW(t) + u * 0.7f;
+            dl->AddLine(ImVec2(x0, p.y + u * 0.55f), ImVec2(p.x + W, p.y + u * 0.55f), cFaint, 1.0f);
+            ImGui::Dummy(ImVec2(W, u * 1.3f));
+        };
+        const auto label = [&](const ImVec2 &p, const char *t, bool hot) {
+            dl->AddText(ImVec2(p.x, p.y + 0.5f * (rh - u)), hot ? cText : cQuiet, t);
+        };
+        // A DROPDOWN ROW: its name, the box filling the right side
+        // A DROPDOWN ROW: its name, its box (a pill with the choice in it) filling the right side -- and, open, ITS LIST BESIDE
+        // THE CARD. (OUR OWN, NOT IMGUI'S COMBO -- user 2026-11-19, the third report: "your still not makeing the dlss panels
+        // slide back up smoothly... fix it". ImGui's combo popup is opened and shut by ImGui itself; now the box is a button
+        // of ours and the list a small window of ours, and its opening, its folding and its closing are all ours: it unrolls
+        // over ~0.16 s, and a pick -- or a click on the box or anywhere else -- folds it back up over the same, the pick taking
+        // when it has folded. The progress moves by capped frame steps, so a hitch only pauses it)
+        const auto comboRow = [&](const char *id, const char *name, const std::vector<std::pair<uint32_t, std::string>> &items,
+                                  uint32_t &cur) {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            const char *preview = "";
+            for (const auto &it : items)
+                if (it.first == cur) preview = it.second.c_str();
+            const float fh = ImGui::GetFrameHeight();
+            const int which = id[0] == 'd' ? 1 : 2;   // (1 dlss, 2 frame gen)
+            bool changed = false;
+            ImGui::PushID(id);
+            const ImVec2 fa(p.x + labelW, floorf(p.y + 0.5f * (rh - fh))), fb(p.x + W, fa.y + fh);
+            if (which == 1) yTestBox[0] = 0.5f * (fa.x + fb.x), yTestBox[1] = 0.5f * (fa.y + fb.y);   // (V2_YDROP_TEST)
+            ImGui::SetCursorScreenPos(fa);
+            const bool boxHit = ImGui::InvisibleButton("##box", ImVec2(fb.x - fa.x, fh));
+            const bool hot = ImGui::IsItemHovered();
+            dl->AddRectFilled(fa, fb, (hot || yDrop == which) ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * fh);
+            dl->AddText(ImVec2(fa.x + u * 0.6f, fa.y + 0.5f * (fh - u)), cText, preview);
+            const float step = minf(ImGui::GetIO().DeltaTime, 1.0f / 30.0f) / 0.16f;
+            if (boxHit) {
+                std::printf("v2: [Y] %s box clicked -- list %s\n", id, yDrop == which ? "folding" : "opening");
+                std::fflush(stdout);
+                if (yDrop == which) {
+                    if (yDropClose < 0.0f) yDropClose = 0.0f, yDropPick = -1;
+                } else {
+                    yDrop = which, yDropOpen = 0.0f, yDropClose = -1.0f, yDropPick = -1;
+                }
+            }
+            if (yDrop == which) {
+                yDropOpen = minf(1.0f, yDropOpen + step);
+                float rev = yDropOpen;
+                bool shut = false;
+                if (yDropClose >= 0.0f) {
+                    yDropClose = minf(1.0f, yDropClose + step);
+                    rev = minf(rev, 1.0f - yDropClose);
+                    shut = yDropClose >= 1.0f;
+                }
+                rev = rev * rev * (3.0f - 2.0f * rev);
+                const float pw = W - labelW, ih = floorf(rh * 0.82f), gap = floorf(u * 0.35f);
+                const float total = float(items.size()) * (ih + gap);
+                const ImVec2 la(floorf(cardAt.x + cardSz.x + u * 0.9f), fa.y);
+                // (its own window over the scene, so the clicks on it are its own)
+                ImGui::SetNextWindowPos(la);
+                ImGui::SetNextWindowSize(ImVec2(pw, total + u));
+                ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+                ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+                ImGui::Begin(which == 1 ? "##ydrop1" : "##ydrop2", nullptr,
+                             ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+                ImDrawList *pd = ImGui::GetWindowDrawList();
+                pd->PushClipRect(ImVec2(la.x - u, la.y - u), ImVec2(la.x + pw + u, la.y + total * rev + u * 0.5f), false);
+                for (size_t k = 0; k < items.size(); ++k) {
+                    const auto &it = items[k];
+                    const float y = la.y + float(k) * (ih + gap) - (1.0f - rev) * u * 0.6f;
+                    ImGui::SetCursorScreenPos(ImVec2(la.x, y));
+                    ImGui::PushID(int(k));
+                    const bool pick = ImGui::InvisibleButton("##it", ImVec2(pw, ih));
+                    const bool ih2 = ImGui::IsItemHovered() && yDropClose < 0.0f;
+                    ImGui::PopID();
+                    const bool sel = it.first == cur;
+                    if (pick) {   // (folds up, then takes -- a pick counts even if a fold had already begun)
+                        yDropPick = int(k);
+                        if (yDropClose < 0.0f) yDropClose = 0.0f;
+                        std::printf("v2: [Y] %s picked \"%s\"\n", id, it.second.c_str());
+                        std::fflush(stdout);
+                    }
+                    const ImVec2 ia(la.x, y), ib(la.x + pw, y + ih);
+                    if (which == 1 && k == 2) yTestItem[0] = 0.5f * (ia.x + ib.x), yTestItem[1] = 0.5f * (ia.y + ib.y);   // (V2_YDROP_TEST)
+                    const float fade = rev;
+                    pd->AddRectFilled(ia, ib, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, (ih2 ? 0.95f : 0.88f) * fade)), 0.5f * ih);
+                    if (sel || ih2) pd->AddRectFilled(ia, ib, IM_COL32(255, 255, 255, int((sel ? 34.0f : 22.0f) * fade)), 0.5f * ih);
+                    pd->AddRect(ia, ib, IM_COL32(255, 255, 255, int((sel ? 110.0f : 60.0f) * fade)), 0.5f * ih, 0, 1.25f);
+                    pd->AddText(ImVec2(ia.x + u * 0.9f, y + 0.5f * (ih - u)),
+                                sel ? ImGui::GetColorU32(ImVec4(ui::kGold().x, ui::kGold().y, ui::kGold().z, fade))
+                                    : IM_COL32(255, 255, 255, int((ih2 ? 245.0f : 200.0f) * fade)),
+                                it.second.c_str());
+                }
+                pd->PopClipRect();
+                // (WITH ITS OWN ITEM ACTIVE TOO -- user 2026-11-19: "when selecting a new settings under dlss and frame gen...
+                //  it doesnt let me select it": the option pressed becomes ImGui's active item, and a plain IsWindowHovered()
+                //  is false while an item is active -- the press read as a click elsewhere, folded the list with no pick,
+                //  and the release's pick was then refused)
+                const bool listHovered = ImGui::IsWindowHovered(ImGuiHoveredFlags_AllowWhenBlockedByActiveItem);
+                ImGui::End();
+                ImGui::PopStyleVar(2);
+                ImGui::PopStyleColor(2);
+                // (a click anywhere else folds it away too)
+                if (ImGui::IsMouseClicked(0) && !listHovered && !hot && yDropClose < 0.0f) {
+                    yDropClose = 0.0f, yDropPick = -1;
+                    std::printf("v2: [Y] %s list -- a click off it, folding\n", id);
+                    std::fflush(stdout);
+                }
+                if (shut) {   // (folded up: the pick takes, and it is shut)
+                    if (yDropPick >= 0 && yDropPick < int(items.size())) cur = items[size_t(yDropPick)].first, changed = true;
+                    std::printf("v2: [Y] %s list folded -- %s\n", id, changed ? items[size_t(yDropPick)].second.c_str() : "no pick");
+                    std::fflush(stdout);
+                    yDrop = 0, yDropClose = -1.0f, yDropPick = -1;
+                }
+            }
+            ImGui::PopID();
+            label(p, name, hot);
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+            ImGui::Dummy(ImVec2(W, 0.0f));
+            return changed;
+        };
+        // A SLIDER ROW: its name, the thin track with the gold up to the knob, the value at the right end
+        bool save = false;
+        // (`mid`: the value at the track's MIDDLE -- the left half runs lo..mid, the right half mid..hi; unset, the middle
+        //  of lo..hi. user 2026-11-19: "make 120 the max fov... and make 90 in the center of the slider" -- fov 10..90..120)
+        const auto sliderRow = [&](const char *id, const char *name, float &v, float lo, float hi, const char *vfmt,
+                                   float mid = -1.0e30f) {
+            if (mid < -1.0e29f) mid = 0.5f * (lo + hi);
+            const auto valueAt = [&](float t) { return t <= 0.5f ? lo + (mid - lo) * (t * 2.0f) : mid + (hi - mid) * ((t - 0.5f) * 2.0f); };
+            const auto tOf = [&](float x) {
+                return x <= mid ? 0.5f * clampf((x - lo) / maxf(1e-6f, mid - lo), 0.0f, 1.0f)
+                                : 0.5f + 0.5f * clampf((x - mid) / maxf(1e-6f, hi - mid), 0.0f, 1.0f);
+            };
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            // (the value's text first -- its column as wide as it needs; "@time12" is a time of day, 12-hour, no seconds --
+            //  user 2026-11-19: "remove military time... make it normal time" / "remove the clock section and put the tiem to
+            //  the right of the slider in time of day.. remove the seconds")
+            char vb[32];
+            if (vfmt[0] == '@') {
+                const int mins = int(v * 60.0f + 0.5f) % (24 * 60), hh = mins / 60, mm = mins % 60;
+                std::snprintf(vb, sizeof vb, "%d:%02d %s", hh % 12 == 0 ? 12 : hh % 12, mm, hh < 12 ? "am" : "pm");
+            } else {
+                std::snprintf(vb, sizeof vb, vfmt, double(v));
+            }
+            const float valW = maxf(floorf(u * 3.4f), floorf(textW(vb) + u * 0.4f));
+            const float tx0 = p.x + labelW, tx1 = p.x + W - valW - u * 0.4f;
+            ImGui::PushID(id);
+            ImGui::InvisibleButton("##s", ImVec2(W, rh));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            if (ImGui::IsItemDeactivated()) save = true;
+            // THE KNOB GROWS SMOOTHLY (user 2026-11-19: "make the knobs expand more smoothly when the cursor hovers..
+            // instead of instant"): eased toward hovered / not over ~0.08 s, kept in the window's own storage by this row's id
+            float &grow = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##grow"), 0.0f);
+            grow += (((hov || act) ? 1.0f : 0.0f) - grow) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+            ImGui::PopID();
+            bool changed = false;
+            if (act) {
+                float t = clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f);
+                // A SNAP TO THE MIDDLE (user 2026-11-19: "add a snap to the middle of the sliders"): dragged within 4% of
+                // the track's middle, the knob catches there -- the slider's middle value exactly
+                if (fabsf(t - 0.5f) < 0.04f) t = 0.5f;
+                const float nv = valueAt(t);
+                if (nv != v) v = nv, changed = true;
+            }
+            const float cy = floorf(p.y + rh * 0.5f), th = maxf(3.0f, floorf(u * 0.26f));   // (thicker -- was 0.16)
+            const float t = tOf(v), kx = tx0 + t * (tx1 - tx0);
+            label(p, name, hov || act);
+            dl->AddRectFilled(ImVec2(tx0, cy - th), ImVec2(tx1, cy + th), cTrack, th);
+            // (the middle's notch: a faint tick over and under the track, where the snap catches)
+            {
+                const float mx = floorf(0.5f * (tx0 + tx1)) + 0.5f;
+                dl->AddLine(ImVec2(mx, cy - th - u * 0.30f), ImVec2(mx, cy + th + u * 0.30f), IM_COL32(255, 255, 255, 60), 1.0f);
+            }
+            // THE GOLD AS A GRADIENT (user 2026-11-19: "make the gold sliders have a gradeint on them"): the website's golds,
+            // deep amber at the track's start to the light gold (#fbe3a1, the Download button's top) at its far end -- the
+            // fill shows as much of it as it covers. A gradient box cannot round its ends: the start is a cap of its own
+            {
+                // (THE LED'S COLOURS, NOT GOLD -- user 2026-11-19: "make the sliders match the theme of the leds instead of
+                //  gold": Google blue at the track's start through violet and pink to the warm peach at its end, in three
+                //  runs; the fill shows as much of it as it covers. Each run a box of TWO colours left to right -- no
+                //  diagonal crease, its corners agree top and bottom)
+                // (...AND CYCLING -- user 2026-11-19: "make the sliders cycle through the colors": the LED's loop of colours
+                //  -- blue, violet, pink, peach and round to blue -- flowing along the track at the LED's own pace, three
+                //  quarters of the loop across a full track; twelve short runs so the colours stay true as they shift)
+                static const int kRun[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
+                const float cyc = float(ImGui::GetTime()) * 0.25f;
+                const auto runCol = [&](float f) {
+                    f = clampf(f, 0.0f, 1.0f) * 0.75f - cyc;
+                    f = (f - floorf(f)) * 4.0f;
+                    const int k = std::min(3, int(f));
+                    const float m = f - float(k);
+                    const ImVec4 c0 = ui::rgb(kRun[k][0], kRun[k][1], kRun[k][2]), c1 = ui::rgb(kRun[k + 1][0], kRun[k + 1][1], kRun[k + 1][2]);
+                    return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                };
+                const float xs = tx0 + th, span = maxf(1.0f, tx1 - tx0);
+                dl->AddCircleFilled(ImVec2(xs, cy), th, runCol(0.0f), 16);
+                constexpr int kRuns = 12;
+                for (int k = 0; k < kRuns && kx > xs; ++k) {
+                    const float f0 = float(k) / float(kRuns), f1 = float(k + 1) / float(kRuns);
+                    const float xa = maxf(xs, tx0 + f0 * span), xb = minf(kx, tx0 + f1 * span);
+                    if (xb <= xa) continue;
+                    const ImU32 ca = runCol((xa - tx0) / span), cb = runCol((xb - tx0) / span);
+                    dl->AddRectFilledMultiColor(ImVec2(xa, cy - th), ImVec2(xb, cy + th), ca, cb, cb, ca);
+                }
+            }
+            const float ge = grow * grow * (3.0f - 2.0f * grow);
+            const float r = u * (0.58f + 0.10f * ge);   // (0.58 at rest, 0.68 hovered, eased -- no gold ring round it)
+            dl->AddCircleFilled(ImVec2(kx, cy), r, IM_COL32(255, 255, 255, 255), 32);
+            if (vfmt[0] == '@') {   // (re-read: it may have just moved)
+                const int mins = int(v * 60.0f + 0.5f) % (24 * 60), hh = mins / 60, mm = mins % 60;
+                std::snprintf(vb, sizeof vb, "%d:%02d %s", hh % 12 == 0 ? 12 : hh % 12, mm, hh < 12 ? "am" : "pm");
+            } else {
+                std::snprintf(vb, sizeof vb, vfmt, double(v));
+            }
+            dl->AddText(ImVec2(p.x + W - textW(vb), p.y + 0.5f * (rh - u)), act ? cGold : cText, vb);
+            return changed;
+        };
+        // A SWITCH: a pill, gold with the knob right when on
+        const auto switchAt = [&](const char *id, const ImVec2 &at, bool &v) {
+            const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(id);
+            const bool hit = ImGui::InvisibleButton("##t", ImVec2(pw, ph));
+            const bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            if (hit) v = !v;
+            // SMOOTH, NOT INSTANT (user 2026-11-19: "make the coordinates toggle smooth instead of instant"): the knob slides
+            // and the pill fades to gold over ~0.12 s, eased -- its state in the window's storage by this switch's id
+            float &k = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID(id), v ? 1.0f : 0.0f);
+            k += ((v ? 1.0f : 0.0f) - k) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.06f));
+            const float e = k * k * (3.0f - 2.0f * k);
+            // (LIME GREEN ON, RED OFF -- user 2026-11-19: "make the coordinates a lime green when on and a red when off": the
+            //  frame-rate readout's own two, #81e56b and #ff4040, eased between as the knob slides)
+            ImVec4 off = ui::rgb(255, 64, 64), on = ui::rgb(129, 229, 107);
+            if (hov) off.w = on.w = 1.0f; else off.w = on.w = 0.88f;
+            const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w + (on.w - off.w) * e);
+            dl->AddRectFilled(at, ImVec2(at.x + pw, at.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
+            const float r = ph * 0.5f - maxf(2.0f, u * 0.14f);
+            const float x0 = at.x + ph * 0.5f, x1 = at.x + pw - ph * 0.5f;
+            dl->AddCircleFilled(ImVec2(x0 + (x1 - x0) * e, at.y + ph * 0.5f), r, IM_COL32(255, 255, 255, 255), 20);
+            return hit;
+        };
+        // A CHIP BUTTON: a small rounded label
+        const auto chipAt = [&](const char *id, const ImVec2 &at, const char *t) {
+            const float cwid = textW(t) + u * 1.2f, ch = floorf(u * 1.25f);
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(id);
+            const bool hit = ImGui::InvisibleButton("##b", ImVec2(cwid, ch));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            ImGui::PopID();
+            dl->AddRectFilled(at, ImVec2(at.x + cwid, at.y + ch), act ? IM_COL32(255, 255, 255, 50) : hov ? IM_COL32(255, 255, 255, 34) : cCap, ch * 0.5f);
+            {   // (centred -- its tracking after the last letter not counted: see trailOf)
+                const ImFont *f = ImGui::GetFont();
+                const float trail = f && f->ConfigData ? f->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, f->FontSize)) : 0.0f;
+                dl->AddText(ImVec2(at.x + 0.5f * (cwid - (textW(t) - trail)), at.y + 0.5f * (ch - u)), hov ? cGold : cText, t);
+            }
+            return hit;
+        };
+
+        // -- DISPLAY: the DLSS mode and frame generation (as dlssModeRow / frameGenRow did it)
+        if (page == 0) {
+        section("display");
+        {
+            std::vector<std::pair<uint32_t, std::string>> q = {{uint32_t(DlssQuality::UltraPerformance), "Ultra Performance"},
+                                                               {uint32_t(DlssQuality::Performance), "Performance"},
+                                                               {uint32_t(DlssQuality::Balanced), "Balanced"},
+                                                               {uint32_t(DlssQuality::Quality), "Quality"},
+                                                               {uint32_t(DlssQuality::Dlaa), "DLAA"}};
+            uint32_t mode = uint32_t(opt_.dlssQuality);
+            if (comboRow("dlss", "dlss", q, mode)) {
+                opt_.dlssQuality = DlssQuality(mode);
+                std::printf("v2: [Y] dlss set -- mode %u\n", unsigned(mode));
+                std::fflush(stdout);
+                opt_.dlssQualityPicked = true;   // saved from now on -- see Options::dlssQualityPicked
+                tracer_.setQuality(opt_.dlssQuality);
+            }
+            // (EVERY MULTIPLIER LISTED -- user 2026-11-19: "on frame gen... list all the multiplyers... 2x, 3x, 4x, 5x, 6x".
+            //  The list had hidden the steps past what the card can do (user 2026-10-20); now all five show, and a pick past
+            //  the card's own most is still clamped to it by Streamline::setFrameGeneration)
+            std::vector<std::pair<uint32_t, std::string>> g = {{uint32_t(FrameGen::Off), "off"}};
+            for (FrameGen f : {FrameGen::On2x, FrameGen::On3x, FrameGen::On4x, FrameGen::On5x, FrameGen::On6x})
+                g.push_back({uint32_t(f), std::string(frameGenName(f))});
+            uint32_t fgm = uint32_t(opt_.frameGen);
+            if (comboRow("fg", "frame gen", g, fgm)) {
+                opt_.frameGen = FrameGen(fgm);
+                std::printf("v2: [Y] frame gen set -- %s\n", frameGenName(opt_.frameGen));
+                std::fflush(stdout);
+                opt_.frameGenPicked = opt_.frameGenGiven = true;   // saved, and the per-card raise at load leaves it alone
+            }
+        }
+        // THE FRAME RATE ON AND OFF (user 2026-11-19: "have a toggle for the fps in the settings... it should toggle the fps
+        // as well as the latency text"): opt_.showFps -- the corner's frame rate and the latency under it -- saved ("fps")
+        {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            label(p, "fps", false);
+            const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+            if (switchAt("fps", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), opt_.showFps)) saveSettings();
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+            ImGui::Dummy(ImVec2(W, 0.0f));
+        }
+        // -- CONTROLS (the old 3D Esc room's rows -- app_room.cpp -- on their ranges)
+        section("controls");
+        sliderRow("sens", "sensitivity", opt_.sensitivity, 0.02f, 0.154f, "%.3f");
+        if (sliderRow("fov", "field of view", fov_, 10.0f, 120.0f, "%.0f", 90.0f)) invalidate();   // (90 in the middle, 120 the most)
+        // -- AUDIO (each re-levelled as it moves)
+        section("audio");
+        if (sliderRow("master", "master", opt_.volume, 0.0f, 2.0f * defaults::kVolume, "%.2f")) applyVolumes();
+        if (sliderRow("amb", "ambient", opt_.ambience, 0.0f, maxf(0.05f, defaults::kAmbience * 2.0f), "%.2f")) applyVolumes();
+        if (sliderRow("sfx", "effects", opt_.sfx, 0.0f, 2.0f * defaults::kSfx, "%.2f")) applyVolumes();
+        if (sliderRow("feet", "footsteps", opt_.footsteps, 0.0f, maxf(0.05f, defaults::kFootsteps * 2.0f), "%.2f")) applyVolumes();
+        // -- WORLD: a developer's (the players' [Y] has no developer tooling -- user 2026-10-21): the day's clock to the
+        //    second and its slider; the coordinates on and off, with a copy of "x y z" for /tp (user 2026-11-18)
         if (!opt_.playerBuild) {
-            const int s = int(clock_.tday * 86400.0f) % 86400;
-            char tb[48];
-            std::snprintf(tb, sizeof tb, "time %02d:%02d:%02d%s", s / 3600, s / 60 % 60, s % 60, clock_.paused ? " (paused)" : "");
-            cw.separator();
-            cw.text(tb);
+            section("world");
+            float hours = clock_.tday * 24.0f;
+            // (NO CLOCK ROW -- user 2026-11-19: "remove the clock section and put the tiem to the right of the slider in time of
+            //  day.. remove the seconds": the slider's own value is the time, 12-hour -- "@time12")
+            if (sliderRow("time", "time of day", hours, 0.0f, 24.0f, "@time12")) {
+                clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f);
+                invalidate();
+            }
+            // THE MINIMAP ON AND OFF (user 2026-11-19: "I also want you to add a minimap toggle to the settings"): minimapOn_,
+            // as M toggles it -- a developer's (the minimap is not in the players' build)
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "minimap", false);
+                const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+                switchAt("minimap", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), minimapOn_);
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::Dummy(ImVec2(W, 0.0f));
+            }
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "coordinates", false);
+                const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+                switchAt("coords", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), showCoords_);
+                const float chW = textW("copy") + u * 1.2f;
+                if (chipAt("copy", ImVec2(p.x + W - pw - u * 0.6f - chW, p.y + 0.5f * (rh - ph)), "copy")) {
+                    const std::string where = fmt("%.0f %.0f %.0f", pos_.x, pos_.y, pos_.z);
+                    ImGui::SetClipboardText(where.c_str());
+                    std::printf("v2: coordinates copied -- %s\n", where.c_str());
+                    std::fflush(stdout);
+                }
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::Dummy(ImVec2(W, 0.0f));
+            }
         }
+        } else if (page == 1) {
+            // THE TELEPORT PAGE: the places the old teleport menu went to (biomeMenuItems -- the map's own spots, and on a
+            // map with --places the other maps), one a row; where you are marked; a click goes there (respawnToBiome, the
+            // menu's own way) and the panel shuts
+            section("teleport");
+            const std::vector<BiomeItem> items = biomeMenuItems();
+            if (items.empty()) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "no places on this map", false);
+                ImGui::Dummy(ImVec2(W, rh));
+            }
+            for (size_t i = 0; i < items.size(); ++i) {
+                const BiomeItem &it = items[i];
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::PushID(int(i) + 1000);
+                const bool hit = ImGui::InvisibleButton("##tp", ImVec2(W, rh));
+                const bool hov = ImGui::IsItemHovered();
+                ImGui::PopID();
+                if (hov)
+                    dl->AddRectFilled(ImVec2(p.x - u * 0.5f, p.y + u * 0.1f), ImVec2(p.x + W + u * 0.5f, p.y + rh - u * 0.1f),
+                                      IM_COL32(255, 255, 255, 16), 0.5f * rh);
+                label(p, it.name.c_str(), hov);
+                const char *tag = it.here ? "here" : hov ? "go" : "";
+                if (tag[0]) dl->AddText(ImVec2(p.x + W - textW(tag), p.y + 0.5f * (rh - u)), it.here ? cGoldDim : cGold, tag);
+                if (hit) {
+                    std::printf("v2: [Y] teleport -- %s\n", it.name.c_str());
+                    std::fflush(stdout);
+                    respawnToBiome(it.key);
+                    setCapPanelOpen(false);
+                }
+            }
+        } else {
+            // THE KEYBINDS PAGE (its own card until the same day): the game's key table (kKeyList), a developer's keys only
+            // in a developer's build; CLICK A KEY TO CHANGE IT (user 2026-11-19: "let me click the keybinds to change it")
+            // -- its cap gold and "press a key" pulsing until the next key (onKeyEvent -> rebind: a key another action had
+            // swaps over, a reserved one is refused, Esc gives up), the binds saved when the wait ends; a fixed line says
+            // it cannot be changed, a second click lets a waiting line go
+            section("keybinds");
+            struct Bind { std::string key, act; int a; };
+            std::vector<Bind> binds;
+            for (const KeyLine &l : kKeyList) {
+                if (opt_.playerBuild && (l.dev || l.devBuild)) continue;
+                if (l.act == kBindArcade) continue;   // ("remove the arcade from the keybinds list", 2026-11-19 -- the key still works)
+                const std::string key = l.fixedKey ? std::string(l.fixedKey)
+                                        : rebindAct_ == l.act ? std::string("press a key") : keyName(bindKey(l.act));
+                binds.push_back({key, std::string(l.action), l.fixedKey ? -1 : l.act});
+            }
+            float keyW = textW("press a key");
+            for (const Bind &b : binds) keyW = maxf(keyW, textW(b.key.c_str()));
+            const float capPad = u * 0.5f, rowH = floorf(u * 1.75f), capW = keyW + 2.0f * capPad;
+            for (size_t i = 0; i < binds.size(); ++i) {
+                const Bind &b = binds[i];
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::PushID(int(i) + 2000);
+                const bool hit = ImGui::InvisibleButton("##k", ImVec2(W, rowH));
+                const bool hov = ImGui::IsItemHovered();
+                ImGui::PopID();
+                if (hit) {
+                    if (b.a >= 0) rebindAct_ = rebindAct_ == b.a ? -1 : b.a;
+                    else {
+                        rebindAct_ = -1;
+                        parrotNote_ = "that key can't be changed";
+                        parrotNoteAtMs_ = simMs_;
+                    }
+                }
+                const bool waiting = b.a >= 0 && rebindAct_ == b.a;
+                const float ch = floorf(u * 1.3f), y0 = p.y + 0.5f * (rowH - ch);
+                if (hov && !waiting)
+                    dl->AddRectFilled(ImVec2(p.x - u * 0.5f, p.y + u * 0.08f), ImVec2(p.x + W + u * 0.5f, p.y + rowH - u * 0.08f),
+                                      IM_COL32(255, 255, 255, 14), 0.5f * rowH);
+                // (THE ACTION ON THE LEFT, ITS KEY ON THE RIGHT -- user 2026-11-19: "can you swap the keybinds layout... the
+                //  keybinds should be on the right... and the action on the left": the cap stands at the row's right end)
+                const float kx0 = p.x + W - capW;
+                if (waiting) {
+                    const float pulse = 0.75f + 0.25f * sinf(float(ImGui::GetTime()) * 5.0f);
+                    const ImVec4 g = ui::kGold();
+                    dl->AddRectFilled(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), ImGui::GetColorU32(ImVec4(g.x, g.y, g.z, pulse)), 0.5f * ch);
+                } else {
+                    dl->AddRectFilled(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), hov && b.a >= 0 ? IM_COL32(255, 255, 255, 34) : cCap, 0.5f * ch);
+                    dl->AddRect(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), cFaint, 0.5f * ch, 0, 1.0f);
+                }
+                dl->AddText(ImVec2(kx0 + 0.5f * (capW - textW(b.key.c_str())), y0 + 0.5f * (ch - u)), waiting ? IM_COL32(20, 16, 6, 255) : cGold,
+                            b.key.c_str());
+                dl->AddText(ImVec2(p.x, p.y + 0.5f * (rowH - u)), hov || waiting ? cText : cQuiet, b.act.c_str());
+            }
+        }
+        // (the wait for a key ended -- a key taken or Esc -- since last frame: the binds kept)
+        {
+            int &waitWas = *ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##rebindWas"), -1);
+            if (waitWas >= 0 && rebindAct_ < 0) saveSettings();
+            waitWas = rebindAct_;
+        }
+        if (save) saveSettings();   // (a slider let go: kept)
+        dl->PopClipRect();   // (the drop-down's -- pushed with the glass)
+        fadeFrom(dl, cardV0);
+        yAt = ImGui::GetWindowPos();
+        ySz = ImVec2(ImGui::GetWindowSize().x, yShownH);   // (the footer rides the shown edge)
+    }
+    // (THE KEYBINDS CARD is gone -- a page of the one card since 2026-11-19, "make keybinds a page with settings and teleport": nothing beside it, so the block is the card alone)
+    kbW = 0.0f, kbH = 0.0f;
+    if (gCapPanelOpen && yDrop == 0 && ImGui::IsMouseClicked(0) &&
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && !ImGui::IsAnyItemHovered())
+        setCapPanelOpen(false);   // (clicked off it: back into the game -- see above)
+    // ---------------------------------------------------------------- THE TABS: SETTINGS, TELEPORT, KEYBINDS
+    // Their own pills in a row over the card, centred on it (user 2026-11-19: "settings, teleport, and keybind text should
+    // be in their own pills above the card"): each a pill of the card's dark glass, the page shown filled gold with dark
+    // text, the others lighter on hover. A window of its own with no fill, so only the pills show
+    {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        px3Font probe(yFont_ ? yFont_ : px3_);
+        const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+        const float tabH = floorf(u * 1.9f), tabGap = floorf(u * 0.7f), gap = floorf(u * 0.6f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        {
+            Gui::Window tw(pGui, "tabs##y", {0, 0}, {0, 0}, kBare);
+            px3Font face(yFont_ ? yFont_ : px3_);
+            ImGui::SetWindowFontScale(style.scale);
+            const char *tabs[3] = {"settings", "teleport", "keybinds"};
+            float tws[3], all = 0.0f;
+            for (int t = 0; t < 3; ++t) tws[t] = ImGui::CalcTextSize(tabs[t]).x + u * 2.0f, all += tws[t];
+            all += 2.0f * gap;
+            ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y - tabGap - tabH)));
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const int tabV0 = dl->VtxBuffer.Size;
+            const ImVec2 o = ImGui::GetCursorScreenPos();
+            float x = o.x;
+            for (int t = 0; t < 3; ++t) {
+                ImGui::SetCursorScreenPos(ImVec2(x, o.y));
+                ImGui::PushID(t);
+                if (ImGui::InvisibleButton("##tab", ImVec2(tws[t], tabH))) yPage = t;
+                const bool hov = ImGui::IsItemHovered();
+                // THE PILL LIFTS UNDER THE CURSOR (user 2026-11-19: "make hte pills hover when the cursor hovers"): up a
+                // few pixels toward you, eased in and out over ~0.08 s -- its state in the window's storage by its id
+                float &lift = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##lift"), 0.0f);
+                lift += ((hov ? 1.0f : 0.0f) - lift) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+                ImGui::PopID();
+                const float dy = -u * 0.24f * lift * lift * (3.0f - 2.0f * lift);
+                const bool on = yPage == t;
+                const ImVec2 a(x, o.y + dy), b(x + tws[t], o.y + tabH + dy);
+                // THE PAGE SHOWN IS FILLED WITH THE LED'S COLOURS, NOT GOLD (user 2026-11-19: "instead of the gold overlay when
+                // on settgings for example. make it the led theme but fill in the pill"): blue, violet, pink, peach across
+                // the pill, cycling at the LED's pace -- a mesh of 48 columns cut to the pill's own shape (each column as tall
+                // as the stadium is there), drawn under the glass's rims so its round ends get their soft edge from them
+                if (on) {
+                    static const int kTab[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
+                    const float cyc = float(ImGui::GetTime()) * 0.25f;
+                    const auto tabCol = [&](float f) {
+                        f = f * 0.6f - cyc + 0.33f * float(t);
+                        f = (f - floorf(f)) * 4.0f;
+                        const int k = std::min(3, int(f));
+                        const float m = f - float(k);
+                        const ImVec4 c0 = ui::rgb(kTab[k][0], kTab[k][1], kTab[k][2]), c1 = ui::rgb(kTab[k + 1][0], kTab[k + 1][1], kTab[k + 1][2]);
+                        return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                    };
+                    constexpr int kCols = 48;
+                    const float rr = 0.5f * (b.y - a.y), cyy = 0.5f * (a.y + b.y);
+                    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+                    dl->PushClipRectFullScreen();
+                    dl->PrimReserve(kCols * 6, (kCols + 1) * 2);
+                    const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+                    for (int i = 0; i <= kCols; ++i) {
+                        const float fx = float(i) / float(kCols), xx = a.x + (b.x - a.x) * fx;
+                        const float dxe = xx < a.x + rr ? (a.x + rr - xx) : xx > b.x - rr ? (xx - (b.x - rr)) : 0.0f;
+                        const float half = sqrtf(maxf(0.0f, rr * rr - dxe * dxe));
+                        const ImU32 c = tabCol(fx);
+                        dl->PrimWriteVtx(ImVec2(xx, cyy - half), white, c);
+                        dl->PrimWriteVtx(ImVec2(xx, cyy + half), white, c);
+                    }
+                    for (int i = 0; i < kCols; ++i) {
+                        const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+                        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+                        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+                    }
+                    dl->PopClipRect();
+                }
+                pillGlass(dl, a, b, u, on ? IM_COL32(0, 0, 0, 0)
+                                          : ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)));   // (glass)
+                // (THE SAME LED ROUND EACH TAB -- user 2026-11-19: "put the same leds around the top pills": thinner, each
+                //  pill's colours a third of the way on from the last, so the light reads as one flow across the row)
+                // (NOT ROUND THE PAGE SHOWN -- user 2026-11-19: "take the led off around the edges of the pill thats
+                //  selected": its LED fill is enough; the others keep theirs)
+                if (!on) led(dl, a, b, 0.5f * (b.y - a.y), u, 1.0f, 0.33f * float(t));   // (the card's thickness -- "make the pills have the same led thickness as the main panel")
+                const float txw = ImGui::CalcTextSize(tabs[t]).x;
+                const ImFont *tf = ImGui::GetFont();
+                const float trail = tf && tf->ConfigData ? tf->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, tf->FontSize)) : 0.0f;
+                dl->AddText(ImVec2(x + 0.5f * (tws[t] - (txw - trail)), o.y + dy + 0.5f * (tabH - ImGui::GetTextLineHeight())),
+                            on ? IM_COL32(255, 255, 255, 255) : hov ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), tabs[t]);   // (white on the LED fill)
+                x += tws[t] + gap;
+            }
+            ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + tabH));
+            ImGui::Dummy(ImVec2(all, 0.0f));
+            fadeFrom(dl, tabV0);
+        }
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+    }
+    // ---------------------------------------------------------------- DISCORD AND EXIT, UNDER THE CARD
+    // (user 2026-11-19: "have the discord button and exit button seperate from the card at the bottom"): their own pills,
+    // centred under it -- DISCORD (the website's invite, Discord's purple), EXIT (beginQuit, the third Esc's way out)
+    {
+        styleV2 style(pGui, px3_, 1.0f, fbH);
+        px3Font probe(yFont_ ? yFont_ : px3_);
+        const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+        const float footH = floorf(u * 1.9f), footGap = floorf(u * 0.7f), gap = floorf(u * 0.6f);
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(0.0f, 0.0f));
+        {
+            Gui::Window fw(pGui, "foot##y", {0, 0}, {0, 0}, kBare);
+            px3Font face(yFont_ ? yFont_ : px3_);
+            ImGui::SetWindowFontScale(style.scale);
+            // (SHORTER AT THE ENDS, BOTH ONE WIDTH -- user 2026-11-19: "make the discord and exit buttons shorter at the
+            //  ends... but make them both match": the longer word and 2.2 lines of pill round it, was 4)
+            // (EXIT ALONE, CENTRED -- user 2026-11-19: "remove the discord from the ui.. make the exit centered at the bottom")
+            const float bw = floorf(maxf(ImGui::CalcTextSize("discord").x, ImGui::CalcTextSize("exit").x) + u * 2.2f);
+            const float all = bw;
+            (void)gap;
+            ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y + ySz.y + footGap)));
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            const int footV0 = dl->VtxBuffer.Size;
+            const ImVec2 o = ImGui::GetCursorScreenPos();
+            const auto pill = [&](const char *id, const char *t, float x, const ImVec4 &col) {
+                ImGui::SetCursorScreenPos(ImVec2(x, o.y));
+                ImGui::PushID(id);
+                const bool hit = ImGui::InvisibleButton("##pb", ImVec2(bw, footH));
+                const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+                float &lift = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##lift"), 0.0f);   // (lifts on hover, eased)
+                lift += ((hov && !act ? 1.0f : 0.0f) - lift) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+                ImGui::PopID();
+                const float dy = -u * 0.24f * lift * lift * (3.0f - 2.0f * lift);
+                const float a = act ? 1.0f : hov ? 0.92f : 0.75f;
+                pillGlass(dl, ImVec2(x, o.y + dy), ImVec2(x + bw, o.y + footH + dy), u, ImGui::GetColorU32(ImVec4(col.x, col.y, col.z, a)));   // (glass)
+                const float txw = ImGui::CalcTextSize(t).x;
+                const ImFont *ff = ImGui::GetFont();
+                const float trail = ff && ff->ConfigData ? ff->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, ff->FontSize)) : 0.0f;
+                dl->AddText(ImVec2(x + 0.5f * (bw - (txw - trail)), o.y + dy + 0.5f * (footH - ImGui::GetTextLineHeight())), IM_COL32(255, 255, 255, 255), t);
+                return hit;
+            };
+            if (pill("exit", "exit", o.x, ui::rgb(214, 64, 64))) beginQuit();
+            ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + footH));
+            ImGui::Dummy(ImVec2(all, 0.0f));
+            fadeFrom(dl, footV0);
+        }
+        ImGui::PopStyleVar(3);
+        ImGui::PopStyleColor(2);
+    }
 }
 
 // [L]: THE VR SHOWCASE'S SETTINGS (user 2026-11-06: "let me press l for these settings. one option to stop and start the

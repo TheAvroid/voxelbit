@@ -41,6 +41,7 @@
     static float px3Px(float fbH);
 
     ImFont *px3_ = nullptr;    // the face at px3Size_, or null for Consolas
+    ImFont *yFont_ = nullptr;  // [Y]'s face: the website's Download button's -- Jost Medium, capitals, tracked (bakePx3)
     float px3Size_ = 0.0f;
     bool px3Failed_ = false;
 

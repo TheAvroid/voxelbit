@@ -5788,6 +5788,9 @@ class Bunnies {
     std::function<bool(float, float)> pasture;
     // ON A ROAD at a point (the app's: ClipGround::onRoad) -- see blocked(): shut but at its crossings
     std::function<bool(float, float)> road;
+    // IN A HOUSE at a point (the app's: ForestApp::houseBlocksAt) -- see blocked(): a wall, always (user 2026-11-18: "I saw
+    // a deer go right through a house.. prevent that from happening")
+    std::function<bool(float, float)> building;
     static bool grazer(int k) { return k == kMarchCow || k == kMarchChicken || k == kMarchRooster || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey; }
   private:
     const std::vector<Solid> &solidList() const {

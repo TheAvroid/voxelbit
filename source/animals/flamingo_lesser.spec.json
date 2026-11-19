@@ -1,0 +1,16 @@
+{
+ "exclude": [],
+ "surface": true,
+ "dropSpecks": 6,
+ "clips": {
+  "idle": {
+   "action": "-",
+   "frames": 32
+  },
+  "alert": {
+   "action": "-",
+   "frames": 16,
+   "loop": false
+  }
+ }
+}

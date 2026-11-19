@@ -48,15 +48,17 @@ void ForestApp::tickTunnels() {
     // INSIDE: under the dug bore's roof, in its footprint -- the walk stands on its floor (the cave's flag: no cave is live
     // while a tunnel is dug, see below)
     if (tunnel_.idx >= 0) {
-        const int64_t ci = int64_t(std::floor(wx / ClipGround::kCell0)), cj = int64_t(std::floor(wz / ClipGround::kCell0));
-        bool in = false;
-        if (ci >= tunnel_.i0 && cj >= tunnel_.j0 && ci < tunnel_.i0 + tunnel_.w && cj < tunnel_.j0 + tunnel_.d) {
-            const size_t i = size_t(ci - tunnel_.i0) + size_t(cj - tunnel_.j0) * size_t(tunnel_.w);
-            if (tunnel_.kind[i] == 1) {
-                const float roofY = clip_.datumY + float(tunnel_.roofV[i]) * ClipGround::kCell0;
-                in = player_.pos.y < roofY - 0.2f;
-            }
-        }
+        // ...AND AT ITS MOUTHS (user 2026-11-19: "I still cant enter the tunnels on north cascades"): the walk took the bore's
+        // floor only once you were ALREADY in a bore column -- standing at a portal you were not, so the bore's first column
+        // read as the hillside over it, a wall, and you could never step in. Now it is on anywhere along the tunnel's line
+        // and a few metres past either mouth, at road level -- under its crown, not more than 2 m under its floor -- so the
+        // walk steps from the road onto the floor. (Up on the hill over it you are above the crown: off)
+        double d, s, len;
+        tunnelNearest(clip_.tunnels[size_t(tunnel_.idx)].xz, wx, wz, &d, &s, &len);
+        const double u = len > 1e-6 ? std::clamp(s / len, 0.0, 1.0) : 0.0;
+        const float floorY = clip_.datumY + float((tunnel_.floor0V + (tunnel_.floor1V - tunnel_.floor0V) * u) * ClipGround::kCell0);
+        const bool alongIt = d <= tunnel_.halfM + 1.0;
+        const bool in = alongIt && player_.pos.y < floorY + float(tunnel_.crownM) - 0.2f && player_.pos.y > floorY - 2.0f;
         if (in != tunnel_.inside) {
             tunnel_.inside = in;
             clip_.walkCutOn = in;
@@ -198,6 +200,7 @@ bool ForestApp::tunnelLoad(int idx) {
     build(8, &clip_.hollowAir8, &clip_.hollowAir8W, &clip_.hollowAir8D);
     build(64, &clip_.hollowAir64, &clip_.hollowAir64W, &clip_.hollowAir64D);
     clip_.setHollow(L.i0, L.j0, L.w, L.d, std::move(runs), K);
+    L.floor0V = v0, L.floor1V = v1, L.crownM = crown, L.halfM = half;
     tunnel_ = std::move(L);
     // ITS ROAD, PAINTED (TraceGround tunnelPaint): the centreline (up to 8 points -- longer lines keep their first 8) and
     // the floor's top at either end, as the columns above took it (floorV: DEM + a voxel, the top of that voxel)

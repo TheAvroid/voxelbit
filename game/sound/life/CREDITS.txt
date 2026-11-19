@@ -238,3 +238,18 @@ cub_1..4.mp3
   turkey_2                -- "Turkey - Gobble 5 - 96kHz.wav" by JarredGibb, https://freesound.org/s/233120/
   turkey_3                -- "Fowl - Turkey Gobble, Close Perspective, Take 2" by TheKingOfGeeks360, https://freesound.org/s/874270/
   turkey_4                -- "Turkey - Gobble" (233126) by JarredGibb, https://freesound.org/s/233126/
+
+-- 2026-11-18: the bear's new calls (user: "the bear sounds sound terrible.... find a better bear sound") -- cut, high-passed
+   at 70 Hz, lightly de-noised (afftdn 8 dB), faded, levelled to -18 LUFS --
+bear_call_1.mp3, bear_call_2.mp3, bear_call_3.mp3
+  "Karhut murisevat / A couple of bears growling, brown bear" by YleArkisto (Yle Archives)
+  https://freesound.org/s/249441/  CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+bear_call_4.mp3
+  "Bear Angry Growl" by celldroid (a wild black bear, Whistler B.C.)  https://freesound.org/s/763026/  CC0
+(bear_growl_1/2 and bear_huff_1/2 are kept on disk; the bear's voice no longer plays them)
+
+-- 2026-11-18: the bear's ATTACK (user: "the bear sound is terrible.... when it attacks.. get a new one") --
+nature/bear_attack_1..3.mp3 (game/sound/nature -- Sonniss GDC Game Audio Bundle, royalty-free, no credit required, not
+  redistributed on their own): RDGSFX002 Creatures "Creature Roar 13", "Roar Dry 5", "Growl Dry 14"; SmartSoundFX Monsters
+  "BEAST 01 Attack 08" -- pitched down two semitones, +4 dB under 150 Hz, levelled -16 LUFS. bear_roar_1..3 kept as the
+  fallback.

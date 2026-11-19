@@ -681,6 +681,7 @@ bool ForestApp::processInput(float dt) {
     rideShift_ = rideViewShift(dt);
     pos_ = pos_ + rideShift_;
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCar(dt); slowCall("tickCar", tq0_); }   // the car: driven, drawn, and its chase camera (player/app_car.cpp)
+    { const auto tq0_ = std::chrono::steady_clock::now(); tickAiVehicles(dt); slowCall("tickAiVehicles", tq0_); }   // the AI's sailboat, car and plane (North Cascades -- app_car.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickEditor(dt); slowCall("tickEditor", tq0_); }   // the map editor and its objects (player/app_mapedit.cpp)
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)

@@ -52,12 +52,20 @@ constexpr float kBloom = 0.0f;
 // 1.00 is the bed at the level it was baked; a quarter of that is a
 // background rather than a foreground, and it is where the Volume slider
 // sits at its MIDPOINT. Menu row "Volume", or --ambience.
-constexpr float kAmbience = 0.25f;
+constexpr float kAmbience = 0.278f;   // (0.25 until 2026-11-19 -- see kVolume below)
+// THE AUDIO SLIDERS EACH IN THEIR MIDDLE AT TODAY'S LEVELS (user 2026-11-19: "make all of the audio sliders in the middle but
+// keep the current values"): the user's saved levels -- master 0.556, ambient 0.278, effects 1.111 (footsteps 0.500, see
+// kFootsteps) -- are the defaults, and each [Y] slider runs 0 to twice its default, so that level sits in the middle
+constexpr float kVolume = 0.556f;
+constexpr float kSfx = 1.111f;
 // THE FOOTSTEPS' LEVEL (user 2026-09-30: "make the default footstep sound set to
 // 0.25. then make it half way on the slider") -- a gain over the footfalls on
 // top of the SFX bus; the Footsteps slider runs 0 to twice this, so the default
 // sits in the middle of the track, as the Ambient one does. --footsteps.
-constexpr float kFootsteps = 0.25f;
+// ...0.50 SINCE 2026-11-19 (user: "make the footsteps in the middle of the bar.... but keep the current sound... the defaults
+// should be set to the middle of the slider. but whatever the current footsteps sound is.. keep it that way"): the user's
+// saved level was 0.500 -- the slider's END on the 0..0.5 track -- so the default is that level and the track 0..1.0
+constexpr float kFootsteps = 0.50f;
 
 // HOW MUCH THE THING IN YOUR HAND MOVES as you walk -- a gain over the
 // stride and the breath in render/helditem.h, not a speed and not a shape.

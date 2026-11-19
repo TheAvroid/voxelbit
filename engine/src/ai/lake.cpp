@@ -1314,6 +1314,13 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
         f->y = bedM + fishBedClearM(f->species);
     }
     f->vy = (dt > 1e-5f) ? (f->y - prevY) / dt : 0.0f;
+    // ...AND A SNAP IS NOT A SWIM (user 2026-11-18, Diablo Lake: "the fish are flying in the sky"): the clamp above moves
+    // a fish into its band in ONE frame -- since the open-water band (kOpenFishBandM, 11-17) a school's follower spawned
+    // at its leader's depth, or any fish from before, went up tens of metres at once, a "climb" of ~2,000 m/s. A leap
+    // launches at the fish's own vy (stepFish's jump below), so that fish left the water at that speed and flew for
+    // ever: measured 644 m, then 842 m, over a lake whose top is 298. A fish swims up or down a few metres a second
+    constexpr float kFishVyMax = 2.5f;
+    f->vy = clampf(f->vy, -kFishVyMax, kFishVyMax);
 
     // -- THE NOSE TIPS WITH THE CLIMB, AND ONLY A LITTLE ----------------
     const float pT = clampf(f->vy * kFishPitchGain, -kFishPitchMax, kFishPitchMax);
@@ -1369,7 +1376,8 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
             // eases onto it -- nothing is assigned to y, which is the whole
             // of the smooth transition.
             f->jumpTop = v0;
-            f->jumpV = f->vy;
+            // (never faster than the leap itself -- see kFishVyMax: a vy off a snap launched a fish into the sky)
+            f->jumpV = clampf(f->vy, -v0, v0);
         }
         // The cooldown is reset whether or not the attempt fired, or a fish
         // in the shallows would launch on the first frame it reached depth.
@@ -2279,7 +2287,10 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
                 f.lead = li;
                 f.x = x;
                 f.z = z;
-                f.y = clampf(L.y, bedM + fishBedClearM(species), topM - 0.14f);
+                // (in the open-water band too -- stepFish's kOpenFishBandM -- not a frame's snap away from it)
+                f.y = clampf(L.y, openWater ? std::max(bedM + fishBedClearM(species), topM - 0.14f - 6.0f)
+                                            : bedM + fishBedClearM(species),
+                             topM - 0.14f);
                 f.th = L.smTh;
                 f.navTh = L.smTh;
                 f.smTh = L.smTh;
@@ -2331,6 +2342,23 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
         int loons = 0, under = 0;
         for (const Loon &l : loons_) loons += l.live, under += l.live && l.under;
         std::printf("  pads %d  loons %d (%d under)\n", pads, loons, under);
+        // (V2_LAKE_CENSUS=2: a few living fish, each beside the water the field says it is in -- "the fish are flying
+        //  in the sky" over Diablo Lake, 2026-11-18)
+        if (std::atoi(std::getenv("V2_LAKE_CENSUS")) == 2) {
+            int shown = 0;
+            for (const Fish &f : fish_) {
+                if (!f.live || shown >= 8) continue;
+                float topM = -1.0f, bedM = -1.0f;
+                const bool w = field_.at(f.x, f.z, &topM, &bedM);
+                float ex = -1.0f;
+                const bool e = WaterField::exactTop(terrain, farMemo_, f.x, f.z, &ex);
+                std::printf("[lake]   fish sp %d at (%.1f, %.2f, %.1f)  field %s top %.2f bed %.2f  exactTop %s %.2f\n",
+                            int(f.species), double(f.x), double(f.y), double(f.z), w ? "wet" : "dry", double(topM),
+                            double(bedM), e ? "yes" : "no", double(ex));
+                ++shown;
+            }
+            std::printf("[lake]   player y %.2f\n", double(player.y));
+        }
         std::fflush(stdout);
     }
     // THE STILL PADS FIRST, and whatever the field holds: they are for
@@ -2649,6 +2677,9 @@ void LakeLife::bornFish(Fish *f, const Site &st, int species, uint32_t h) {
     f->x = st.x;
     f->z = st.z;
     f->y = (st.top + st.bed) * 0.5f;
+    // (open water: born in the top band it keeps -- stepFish's kOpenFishBandM -- not halfway down Diablo Lake's 58 m, a
+    //  30 m snap on its first step; see kFishVyMax)
+    if (openWater) f->y = std::max(f->y, st.top - 0.14f - 3.0f);
     f->th = hashUnit(0x11u, h) * 6.2831853f;
     f->navTh = f->th;
     f->smTh = f->th;

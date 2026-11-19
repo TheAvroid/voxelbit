@@ -2264,6 +2264,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // ...AND ANY FISH THAT BROKE THE SURFACE, its ring of spray -- if you are near enough to see it
     for (const Vec3 &sp : lake_.splashesThisTick())
         if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_);
+    tickChunkSplashes();   // ...and any chunk falling into the water (see tickChunkSplashes)
     // ...AND THE SHARK'S BITE, as a cat's is taken (user 2026-10-11: "have the shark attack the person")
     if (lakeLive && lake_.biteThisTick() > 0) {
         static const bool kNoBite = std::getenv("V2_NO_BITE") != nullptr;   // (the cats' TEST knob too)
@@ -2482,6 +2483,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 if (!world_.terrain.hasTropicsMap()) return bool(world_.terrain.groundTopVox) && !lifeSand(x, z);
                 return world_.terrain.tropicsAt(x, z) && world_.terrain.tropicsPasture(x, z);
             };
+        if (!bunnies_.building)   // (user 2026-11-18: "I saw a deer go right through a house" -- Bunnies::blocked)
+            bunnies_.building = [this](float x, float z) { return houseBlocksAt(x, z, 1.2f); };
         if (!bunnies_.road)   // (user 2026-11-12: "make the life on the roads more rare" -- Bunnies::blocked)
             bunnies_.road = [this](float x, float z) {
                 return clip_.ok && clip_.onRoad(double(x) + clip_.originX, double(z) + clip_.originZ, 1.5);
@@ -3005,6 +3008,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             birds_.livePoints(&lifeHeard_);
             lake_.livePoints(&lifeHeard_);
             caveLifePoints(&lifeHeard_);   // ...and the cave's frogs, deep in (world/app_cave.cpp)
+            // (THE ASSET EDITOR SPEAKS FOR ITS ANIMAL ALONE -- user 2026-11-19, the turkey still gobbling on the next one's
+            //  slot: the shown animal's call is publishDeckCow's; the census heard none of the deck's rows)
+            if (deckCow()) lifeHeard_.clear();
         }
         const VoxelTerrain &tt = world_.terrain;
         // (the streamed ground has no stand field: the probe's woods, crowns faded by water)
@@ -4796,6 +4802,18 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
         tracer_.shiftOrigin(float(dx), float(dz));
         arrows_.shiftOrigin(float(dx), float(dz));   // (the shafts too: they stood 4 km off after one)
         if (car_.world) car_.pos.x -= float(dx), car_.pos.z -= float(dz);   // (/car's and /plane's: a plane covers km)
+        // ...ITS RIGID BODY WITH IT, HERE (2026-11-19, the sky teleport): moved by the same metres now, not left to
+        // carRbSync's "moved from outside" -- and its window (the trunks and barriers it meets) rebuilt where it now is
+        if (carRb_ >= 0) {
+            Vec3 bp;
+            float bq[4];
+            if (physics_.poseOf(carRb_, &bp, bq)) physics_.placeAt(carRb_, Vec3(bp.x - float(dx), bp.y, bp.z - float(dz)), bq);
+            carRbPos_ = car_.pos;
+            carRbWinMs_ = -1.0e9;
+            carRbWinLo_ = carRbWinHi_ = Vec3(0.0f, 0.0f, 0.0f);
+        }
+        for (auto &av : aiVeh_)   // (the AI's vehicles -- tickAiVehicles)
+            if (av.on) av.car.pos.x -= float(dx), av.car.pos.z -= float(dz);
         ++clipRebases_;
         rebaseSaid_ = true;   // (this frame's segments are printed at its end -- what a re-base costs, by its parts)
         std::printf("clip: re-based by (%.0f, %.0f) m -- the local origin is now world (%.0f, %.0f)\n", dx, dz,
@@ -4989,4 +5007,46 @@ bool ForestApp::setWaterMode(int mode) {
     smoothWater_ = mode != 0;
     return true;
 }
+
+// A CHUNK INTO THE WATER SPLASHES (user 2026-11-18: "when chunks fell into the water.. have them create a splash effect"):
+// every live piece within 80 m that came down through a lake's or a river's surface since the last frame -- its last height
+// over the water, its height now at it or under -- throws the fish's ring of spray (Particles::splash) where it went in,
+// once a piece, six a frame at most
+void ForestApp::tickChunkSplashes() {
+    if (!clip_.ok || world_.levelOn()) return;
+    if (splashPrevY_.size() != size_t(kDebrisInstances)) {
+        splashPrevY_.assign(size_t(kDebrisInstances), 0.0f);
+        splashBorn_.assign(size_t(kDebrisInstances), -1.0);
+        splashDone_.assign(size_t(kDebrisInstances), 0);
+    }
+    const auto surf = [&](float x, float z) {
+        const int64_t ix = int64_t(std::floor(double(x) + clip_.originX)), iz = int64_t(std::floor(double(z) + clip_.originZ));
+        const int64_t key = (ix << 32) ^ (iz & 0xFFFFFFFFll);
+        if (auto it = splashSurfMemo_.find(key); it != splashSurfMemo_.end()) return it->second;
+        if (splashSurfMemo_.size() > 200000) splashSurfMemo_.clear();
+        bool wet = false;
+        const float sy = surfaceAt(x, z, &wet);
+        const float v = wet && sy - clip_.topAt(x, z) > 0.15f ? sy : std::numeric_limits<float>::quiet_NaN();
+        splashSurfMemo_.emplace(key, v);
+        return v;
+    };
+    int made = 0;
+    world_.forEachLiveDebris([&](int i, const Vec3 &p, double born) {
+        const size_t k = size_t(i);
+        if (splashBorn_[k] != born) {   // (a new piece in this slot)
+            splashBorn_[k] = born, splashPrevY_[k] = p.y, splashDone_[k] = 0;
+            return;
+        }
+        const float prev = splashPrevY_[k];
+        splashPrevY_[k] = p.y;
+        if (splashDone_[k] || p.y >= prev - 0.02f || made >= 6) return;   // (only coming down)
+        if (lengthSq(p - player_.pos) > 80.0f * 80.0f) return;
+        const float s = surf(p.x, p.z);
+        if (!std::isfinite(s) || !(prev > s && p.y <= s + 0.1f)) return;
+        particles_.splash(Vec3(p.x, s, p.z), simMs_);
+        splashDone_[k] = 1;
+        ++made;
+    });
+}
+
 }  // namespace v2

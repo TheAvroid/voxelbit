@@ -1,0 +1,39 @@
+{
+ "exclude": [],
+ "clips": {
+  "walk": {
+   "action": "Armature|Armature|Strafe",
+   "frames": 16
+  },
+  "run": {
+   "action": "Armature|Armature|Walk",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Armature|Armature|Idle",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Armature|Armature|Idle",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "drink": {
+   "action": "Armature|Armature|Idle",
+   "frames": 32,
+   "range": [
+    120,
+    240
+   ]
+  },
+  "alert": {
+   "action": "Armature|Armature|Attack1",
+   "frames": 24,
+   "loop": false
+  }
+ },
+ "surface": true
+}

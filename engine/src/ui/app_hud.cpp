@@ -30,7 +30,8 @@ bool ForestApp::bakePx3(Gui *gui, float fbH) {
         return false;
     }
     const float want = px3Px(fbH);
-    if (px3_ && want == px3Size_) return false;
+    // (...and [Y]'s face at its own size: a change to that size re-bakes too, live -- yFont_->FontSize is what it was baked at)
+    if (px3_ && want == px3Size_ && (!yFont_ || yFont_->FontSize == clampf(roundf(0.93f * want), 18.0f, 33.0f))) return false;
 
     // Asked before the atlas is touched rather than after: addFont throws
     // on a file it cannot read, and a throw halfway through would leave
@@ -108,6 +109,45 @@ bool ForestApp::bakePx3(Gui *gui, float fbH) {
         }
     }
 
+    // [Y]'S TEXT IS THE WEBSITE'S DOWNLOAD BUTTON'S (user 2026-11-19: "for the text in the y settings... I want you to use
+    // the download text on the website. the text on the download button.. make everything uppercase"): voxelbit.net's .btn
+    // -- Jost 500, uppercase, letter-spacing 0.26em -- as a face of its own: game/assets/fonts/Jost-Medium.ttf (Google
+    // Fonts, SIL OFL 1.1 -- OFL-Jost.txt beside it), the tracking baked into every advance (GlyphExtraSpacing), and a to z
+    // pointed at A to Z's glyphs (the px3 face's trick, the other way round) so every label is capitals without one string
+    // changing. An outline face: ImGui's own oversampling kept. Missing file: [Y] keeps px3
+    {
+        const std::string jp = asset("game/assets/fonts/Jost-Medium.ttf");
+        yFont_ = nullptr;
+        if (FILE *fj = std::fopen(jp.c_str(), "rb")) {
+            std::fclose(fj);
+            const float jpx = clampf(roundf(0.93f * want), 18.0f, 33.0f);   // (x1.5 -- user 2026-11-19: "can you make the ui 50% larger"; was 0.62, 12..22)
+            ImFontConfig jc;
+            jc.GlyphExtraSpacing.x = roundf(0.26f * jpx * 10.0f) / 10.0f;
+            const bool lk = io.Fonts->Locked;
+            io.Fonts->Locked = false;
+            ImFont *jf = io.Fonts->AddFontFromFileTTF(jp.c_str(), jpx, &jc);
+            bool jok = jf != nullptr;
+            if (jok) {
+                try {
+                    gui->addFont("jost", jp);   // (the atlas rebuilt and uploaded with it -- as px3's above)
+                } catch (const std::exception &e) {
+                    std::fprintf(stderr, "v2: [Y] font upload failed (%s)\n", e.what());
+                    jok = false;
+                }
+            }
+            io.Fonts->Locked = lk;
+            if (jok) {
+                if (jf->IndexLookup.Size > 'z' && jf->IndexAdvanceX.Size > 'z')
+                    for (int lo = 'a'; lo <= 'z'; ++lo) {
+                        const int up = lo - 'a' + 'A';
+                        jf->IndexLookup[lo] = jf->IndexLookup[up];
+                        jf->IndexAdvanceX[lo] = jf->IndexAdvanceX[up];
+                    }
+                yFont_ = jf;
+                std::printf("v2: [Y] text in Jost Medium at %.0f px, capitals, tracked %.1f px\n", jpx, jc.GlyphExtraSpacing.x);
+            }
+        }
+    }
     px3_ = face;
     px3Size_ = want;
     const bool lower = face->FindGlyph('A') == face->FindGlyph('a');
@@ -1392,7 +1432,6 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f            = fly\n"
         "shift+wheel  = fly speed\n"
         "x + wheel    = day speed\n"
-        "y            = dlss mode\n"
         "k            = stack count\n"
         "t            = console\n"
         "i            = asset editor\n"
@@ -1401,7 +1440,7 @@ auto ForestApp::keyBriefAll() -> const char * {
         "f1           = help\n"
         "f3           = coordinates\n"
         "o            = arcade\n"
-        "esc          = menu (again to close)\n";
+        "esc          = settings\n";   // ("remove the again to close text"; the settings panel on Esc, off Y -- user 2026-11-19)
 }
 
 auto ForestApp::keyHelpText() -> const char * {
@@ -1777,8 +1816,31 @@ void ForestApp::drawMinimap() {
             std::fflush(stdout);
         }
     }
-    if (!minimapOn_ || opt_.playerBuild || !clip_.ok || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0)
+    if (!minimapOn_ || opt_.playerBuild || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0)
         return;
+    // NO MAP LOADED, THE MINIMAP'S FRAME ALL THE SAME (user 2026-11-19, in ui.bat's empty world: "the minimap isnt showing
+    // when its on"): the map is baked from the loaded ground, and the empty world has none -- so the square shows, where
+    // and as large as the real one, as dark glass with a faint grid, your arrow at its middle and "no map" under it
+    if (!clip_.ok) {
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        const float W = ImGui::GetIO().DisplaySize.x, H = ImGui::GetIO().DisplaySize.y;
+        const float u = std::max(1.0f, H / 1080.0f);
+        const float R = std::round(H * 0.13f), m = std::round(H * 0.025f), rr = std::round(0.2f * R);
+        const ImVec2 c(W - m - R, m + R), a(c.x - R, c.y - R), b(c.x + R, c.y + R);
+        dl->AddRectFilled(ImVec2(a.x + 2 * u, a.y + 3 * u), ImVec2(b.x + 2 * u, b.y + 3 * u), IM_COL32(0, 0, 0, 90), rr);
+        dl->AddRectFilled(a, b, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.80f)), rr);
+        for (int k = 1; k < 4; ++k) {
+            const float t = float(k) / 4.0f;
+            dl->AddLine(ImVec2(a.x + 2.0f * R * t, a.y + rr * 0.5f), ImVec2(a.x + 2.0f * R * t, b.y - rr * 0.5f), IM_COL32(255, 255, 255, 16), 1.0f);
+            dl->AddLine(ImVec2(a.x + rr * 0.5f, a.y + 2.0f * R * t), ImVec2(b.x - rr * 0.5f, a.y + 2.0f * R * t), IM_COL32(255, 255, 255, 16), 1.0f);
+        }
+        const float s = 7.0f * u;
+        dl->AddTriangleFilled(ImVec2(c.x, c.y - s * 1.3f), ImVec2(c.x - s, c.y + s), ImVec2(c.x + s, c.y + s), IM_COL32(255, 255, 255, 235));
+        const char *t = "no map";
+        const ImVec2 ts = ImGui::CalcTextSize(t);
+        dl->AddText(ImVec2(c.x - 0.5f * ts.x, b.y - ts.y - R * 0.15f), IM_COL32(255, 255, 255, 120), t);
+        return;
+    }
     // THE BAKE, once, off the main thread; the texture the frame it is done
     if (!mapAsked_) {
         // (ASKED ONLY ONCE THE GROUND'S TILES ARE UP -- 2026-11-01, user: "I dont see it": on tahoe80OA the first frame
@@ -1816,9 +1878,13 @@ void ForestApp::drawMinimap() {
     const float R = std::round(H * 0.13f), m = std::round(H * 0.025f);
     const ImVec2 c(W - m - R, m + R);
     // the square: a shadow, the map (no disc round it any more)
+    // (THE [Y] PANEL'S CURVED CORNERS -- user 2026-11-19: "make the minimap have the same curved edges": the card's corner is
+    //  ~a tenth of its width, so the map's is a tenth of its own, its shadow the same)
+    const float mapRound = std::round(0.2f * R);
     dl->AddRectFilled(ImVec2(c.x - R + 2 * u, c.y - R + 3 * u), ImVec2(c.x + R + 2 * u, c.y + R + 3 * u), IM_COL32(0, 0, 0, 90),
-                      3 * u);
-    dl->AddImage(reinterpret_cast<ImTextureID>(mapTex_.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R));
+                      mapRound);
+    dl->AddImageRounded(reinterpret_cast<ImTextureID>(mapTex_.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R),
+                        ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, 255), mapRound);
     auto toMap = [&](double wx, double wz) {
         return ImVec2(c.x + float(wx / mapHalfM_) * R, c.y + float(wz / mapHalfM_) * R);
     };

@@ -1,0 +1,32 @@
+{
+ "exclude": [],
+ "surface": true,
+ "clips": {
+  "idle": {
+   "action": "-",
+   "frames": 16
+  },
+  "swim": {
+   "action": "-",
+   "frames": 16
+  }
+ },
+ "dropSpecks": 6,
+ "eyesAt": [
+  0.1,
+  0.62
+ ],
+ "markColour": {
+  "eyeL": [
+   12,
+   12,
+   12
+  ],
+  "eyeR": [
+   12,
+   12,
+   12
+  ]
+ },
+ "_note_eyes": "2026-11-18 \"make the basses eye black\": eyesAt + markColour (bake_animals.py)"
+}

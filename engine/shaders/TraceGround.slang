@@ -269,6 +269,7 @@ static bool gGroundLite = false;
 // THE LAST HIT WAS ON A FAR-FOREST BLOCK (a mip block flagged by ClipGround::mipOfTexel, taken
 // whole at a distance) -- groundHit shades it as the wood
 static bool gWalkCanopy = false;
+static int gWalkHitMip = 0;   // (V2_GROUND_DEBUG=5: the mip of the block the hit was taken on)
 
 // -- THE SMOOTH WATER (2026-10-11, user: "find us a really good water library ... we don't have
 //    to voxelize it" -> "start") ------------------------------------------------------------
@@ -492,21 +493,34 @@ bool surfSwash(float2 pl, float ytop, out float wet, out float edge)
     if (gClip37.x < 0.5f) return false;
     const float4 L = gClipLevel[kSurfLevel];
     if (L.w < 0.5f) return false;
-    float line = -1.0e9f;
+    // ...ORGANIC, NOT IN SQUARES (user 2026-11-18, the white run-up on the sand in 0.8 m blocks: "the foam in the water
+    // touching the sand are square shaped instead of more organic"): the water was found by five lookups of level 3's
+    // 0.8 m columns, so the swash came on and off along that grid's lines. Now each lookup is pushed about by a noise field
+    // (the grid's edges no longer line up), nine of them (the middle and a ring at 1.2 and 2.4 m), and the swash fades
+    // with how near the nearest wet one is -- frayed by noise -- instead of stopping at a cell's edge
+    const float2 pw = pl + gClip10.xy;
+    const float2 warp = 1.3f * (float2(wNoise2(pw * 0.85f), wNoise2(pw * 0.85f + float2(17.3f, 4.1f))) - 0.5f);
+    float line = -1.0e9f, nearW = 0.0f;
     [unroll]
-    for (int s = 0; s < 5; ++s)
+    for (int s = 0; s < 9; ++s)
     {
-        const float2 q = pl + (s == 0 ? float2(0.0f) : s == 1 ? float2(2.4f, 0.0f) : s == 2 ? float2(-2.4f, 0.0f) :
-                               s == 3 ? float2(0.0f, 2.4f) : float2(0.0f, -2.4f));
+        const float ang = 0.7853982f * float(s - 1);
+        const float rad = s == 0 ? 0.0f : (s & 1) ? 2.4f : 1.2f;
+        const float2 off = s == 0 ? float2(0.0f) : rad * float2(cos(ang), sin(ang));
+        const float2 q = pl + off + warp;
         const int2 col = (int2(floor((q - L.xz) / L.y)) + int2(gClipOff[kSurfLevel].xy)) & (kClipN - 1);
         const uint hv = gClipH.Load(int4(col, kSurfLevel, 0));
         const float wm = surfWaterM(hv);
-        if (wm > 0.0f) line = max(line, gClip0.x + float(hv & 0xFFFFu) * gClipLevel[0].y + wm);
+        if (wm > 0.0f)
+        {
+            line = max(line, gClip0.x + float(hv & 0xFFFFu) * gClipLevel[0].y + wm);
+            nearW = max(nearW, 1.0f - rad / 3.2f);
+        }
     }
     const float h = ytop - line;   // how far over the still line
     const float R = gClip37.w;
     if (line < -1.0e8f || h < -0.05f || h > R) return false;
-    const float2 pw = pl + gClip10.xy;
+    const float fade = smoothstep(0.08f, 0.5f, nearW + 0.3f * (wNoise2(pw * 1.7f + float2(2.3f, 9.1f)) - 0.5f));
     const float jit = 2.4f * wNoise2(pw * 0.021f) + 1.1f * wNoise2(pw * 0.063f + float2(3.1f, 7.7f));
     const float t = gParams.waterTime;
     const float set = 0.55f + 0.45f * sin(surfOmega() * t / 7.3f + 1.7f * wNoise2(pw * 0.011f + 5.0f));
@@ -516,6 +530,8 @@ bool surfSwash(float2 pl, float ytop, out float wet, out float edge)
     const float front = R * set * saturate(up);
     wet = h < front ? 1.0f : saturate(1.0f - (h - front) / max(0.6f * R, 0.05f)) * 0.6f;   // the film, the darkened sand
     edge = ph < 0.4f ? saturate(1.0f - abs(h - front) / 0.06f) * saturate(up * 1.5f) : 0.0f;
+    wet *= fade;
+    edge *= fade;
     return true;
 }
 
@@ -613,12 +629,22 @@ float wakeEta(float2 pl, out float foam)
     const float armF = exp(-pow((yA - arm) / wF, 2.0f));
     const float crest = smoothstep(0.15f, 0.85f, 0.5f + 0.5f * cos(kd * (0.816f * sb + 0.577f * y)));
     const float tuft = smoothstep(0.32f, 0.75f, wNoise2(pw * 2.4f + float2(tW * 0.25f, tW * 0.1f)));
-    const float bowLen = 6.0f + 6.0f * wNoise2(pw * 0.3f + float2(11.0f, 5.0f));
+    // (MORE OF IT -- user 2026-11-18: "can you add more foam to the front of the boat and to the sides": the bow's white
+    //  water runs ~10-18 m down each arm (was 6-12), fuller between the crests, and see THE HULL'S SIDES below)
+    const float bowLen = 10.0f + 8.0f * wNoise2(pw * 0.3f + float2(11.0f, 5.0f));
     const float beam0 = max(gClip39.w * 0.2f, 0.8f) * (1.0f + sb / 25.0f);
     // (only out on the arm, never the middle of the trail: near the bow the arm is so close to the line that its band
     //  covered the trail too, and the first 10 m of the strip were white from side to side)
     const float bow = armF * smoothstep(0.4f * beam0, 1.2f * beam0, y) * smoothstep(bowLen, 0.0f, sb) *
-                      (0.3f + 0.7f * max(crest * (0.5f + 0.5f * tuft), tuft)) * smoothstep(1.5f, 4.0f, U);
+                      (0.5f + 0.5f * max(crest * (0.5f + 0.5f * tuft), tuft)) * smoothstep(1.5f, 4.0f, U);
+    // THE HULL'S SIDES (same ask): the water the hull shoulders aside, white along both flanks from just behind the stem to
+    // past the transom -- a band hugging the hull (0.35..1.5 of its half beam out), in tufts that drift with the water,
+    // more the faster it goes; its ends ragged so it never starts or stops on a line
+    const float sideBand = smoothstep(0.3f * beam0, 0.55f * beam0, y) * smoothstep(1.6f * beam0, 0.95f * beam0, y);
+    const float sideJag = 0.1f * hullL * (2.0f * wNoise2(pw * 1.6f + float2(tW * 0.3f, 1.7f)) - 1.0f);
+    const float alongHull = smoothstep(0.0f, 0.1f * hullL, sb + sideJag) * smoothstep(1.35f * hullL, 0.85f * hullL, sb + sideJag);
+    const float sideTuft = smoothstep(0.25f, 0.65f, wNoise2(pw * 3.1f + float2(-tW * 0.4f, tW * 0.15f)));
+    const float side = sideBand * alongHull * (0.4f + 0.6f * sideTuft) * smoothstep(1.0f, 3.5f, U);
     // THE CHURNED STRIP BEHIND THE HULL, the same way (the straight line was this too: a band of one width centred on the
     // trail, solid white across -- seen from the helm, a ruled stripe down the middle of the lake). Its middle wanders a
     // third of its width either side, its edges fray, and inside it the white comes and goes in boils that drift with the
@@ -642,7 +668,8 @@ float wakeEta(float2 pl, out float foam)
     // (the lace along the arms faded in from the stem too, raggedly -- at sb = 0 the arm lies on the trail's own line and its
     //  lace stopped square across the bow like the rest did)
     const float stemIn = smoothstep(0.0f, 0.15f * hullL + 1.5f * wNoise2(pw * 1.4f + float2(5.0f, tW * 0.3f)), sb);
-    foam = saturate(churn * (0.5f + 0.5f * lace) + 0.9f * bow + armF * 0.25f * lace * fall * smoothstep(3.0f, 6.0f, U) * stemIn);
+    foam = saturate(churn * (0.5f + 0.5f * lace) + 1.25f * bow + 0.85f * side +
+                    armF * 0.35f * lace * fall * smoothstep(3.0f, 6.0f, U) * stemIn);
     return A * (eta1 + eta2) - 0.08f * churnMask * min(U, 6.0f) / 6.0f;
 }
 
@@ -994,7 +1021,14 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
             }
             extraM = 0.5f * surfExtraReach(depthM);
         }
-        if (crossS && gClip9.x > 0.5f && gWalkCamRay && t * L.y * cone < max(gClip9.y * shoalM, extraM))
+        // ...ONLY ON A BLOCK THE WALK WILL NOT SPLIT (user 2026-11-18, Diablo Dam: "theres also still the flat png bug at the
+        // dam. fix it"): a coarse block's S is the TALLEST water in it, so one holding the reservoir's edge and the gorge
+        // below the dam is "wet" at the lake's height all across -- and this took the waves there before the walk went
+        // down to the columns: the lake's surface a hundred metres over the gorge, shaded as the dry columns under it (a
+        // flat picture of the river in the air, its edges the block's). A block the ray will go down through is asked
+        // again at its columns, where only the lake's own are wet.
+        const int lodW = clamp(int(floor(log2(max(t * coneCells, 1.0f)))), 0, 6);
+        if (crossS && gClip9.x > 0.5f && gWalkCamRay && level <= lodW && t * L.y * cone < max(gClip9.y * shoalM, extraM))
         {
             float tw;
             if (smoothWaterHit(o, d, gClip0.x + S * L.y, shoalM, depthM, tA, cone, tw))
@@ -1129,6 +1163,7 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         tHit *= L.y;
         cHit = (c * (1 << level) + ((1 << level) >> 1)) & (kClipN - 1);   // the block's middle column, as a texel
         gWalkCanopy = canopyBlk;
+        gWalkHitMip = level;
         return true;
     }
     return false;
@@ -1373,6 +1408,7 @@ bool traceGroundWalk(float3 o, float3 d, float tMin, float tMax, float cone, boo
     nHit = float3(0.0f, 1.0f, 0.0f);
     cHit = int2(0, 0);
     lvl = 0;
+    gWalkHitMip = 0;
     gWalkCanopy = false;
     const int levels = int(gClip0.w);
     const float top = gClip0.x + gClip0.y * gClipLevel[0].y;   // the tallest column's top, metres
@@ -1611,7 +1647,16 @@ uint screeStone(int2 col, out bool crack, int cell = 4, float crackW = 0.9f)
 // ...IN THREE DIMENSIONS, FOR THE TALUS (user 2026-11-18: "you seem to stretch the rock texture on the cliffs: dont do
 // that. fix it") -- clipground.cpp screeStone3, number for number: the jittered points in a 3D grid, the same spacing up
 // as across, so a cliff's stones break with height instead of running its whole face
-uint screeStone3(int3 col, out bool crack, int cell, float crackW)
+// ...STONES OF MANY SIZES (user 2026-11-18: "anyway you could improve the talus texture?"): each point carries a weight
+// (bits 27-31 of its hash) taken off its distance, up to 0.3 of a cell -- a heavy point's stone grows into its
+// neighbours', a light one's shrinks to a chip -- so the field is blocks and gravel together, not one size; `edge` the
+// distance to the nearest other stone (0 on a crack's middle), for the crown's raise and the rim's shade
+// ONE ROCK FOR ALL THE GROUND (user 2026-11-19: "make a universal pattern of rock texture ... less dark grey in between the
+// rocks ... variation in rock sizes and make the rocks round") -- clipground.cpp's kRock*, the same numbers: the talus and
+// the soil's scree alike
+static const int kRockCell = 7;
+static const float kRockCrackW = 0.8f, kRockWeight = 0.5f;
+uint screeStone3(int3 col, out bool crack, int cell, float crackW, out float edge)
 {
     const int3 g = int3(floorDivI(col.x, cell), floorDivI(col.y, cell), floorDivI(col.z, cell));
     float best = 1e9f, second = 1e9f;
@@ -1626,11 +1671,12 @@ uint screeStone3(int3 col, out bool crack, int cell, float crackW)
                 const float ox = float(col.x - cc.x * cell) + 0.5f - fc * (0.15f + 0.7f * float(hh & 1023u) / 1023.0f);
                 const float oz = float(col.z - cc.z * cell) + 0.5f - fc * (0.15f + 0.7f * float((hh >> 10) & 1023u) / 1023.0f);
                 const float oy = float(col.y - cc.y * cell) + 0.5f - fc * (0.15f + 0.7f * float((hh >> 20) & 1023u) / 1023.0f);
-                const float d = sqrt(ox * ox + oy * oy + oz * oz);
+                const float d = sqrt(ox * ox + oy * oy + oz * oz) - fc * kRockWeight * float((hh >> 27) & 31u) / 31.0f;
                 if (d < best) { second = best; best = d; id = hh; }
                 else if (d < second) second = d;
             }
     crack = second - best < crackW;
+    edge = second - best;
     return id;
 }
 
@@ -1688,7 +1734,9 @@ float3 grassTreeHue(float3 a)
     // (the needles' greens with their blue taken down -- the first render, the same evening, under a blue sky's light the
     //  blades read cyan and mint beside the trees; and lifted less in the sun: a pale mint sheet from the air)
     const float3 bg0 = float3(0.0212f, 0.0648f, 0.0262f), bg1 = float3(0.0450f, 0.1100f, 0.0350f);
-    return lerp(bg0, bg1, t) * (1.1f + 0.5f * t);
+    // ...DARKER, AS THE TREES ARE (user 2026-11-18: "make the grass a darker green to match the trees"): lifted 0.75-1.05x
+    // the needles' greens, not 1.1-1.6x -- about a third darker, the sunlit blade no brighter than the needle it matches
+    return lerp(bg0, bg1, t) * (0.75f + 0.3f * t);
 }
 // A STONE'S OWN COLOUR BY THE PLACE'S ROCK (user 2026-11-17, Yellowstone: "will there be orange colors in the terrain?"
 // -> "implement 1 and 2"): the talus, the cliffs' stone blocks, the scree and the stones at a face's foot were the Sierra's
@@ -1736,6 +1784,30 @@ bool groundNoSnowAt(float3 p)
     return gTexNoSnow(gClipH.Load(int4(col, 0, 0)));
 }
 
+// THE SLOPE'S OWN SHADE AT A DISTANCE (user 2026-11-18, the far cliffs in wavy white and grey bands: "at a distance the
+// cliffs look bad ... looks like maybe LODs... investigate this and make it look better at distance"): a slope is a stair
+// of columns, each a lit top and a shaded side; once a voxel is under a pixel the stair's stripes alias into waves -- the
+// moire. Past that the SHADING normal (h.ns; the geometry and its ng are untouched) leans over to the slope's own, from the
+// columns two either side at the hit's level, by how far under a pixel a voxel has gone: the tops and sides lit alike.
+// 0 near (the voxels as they are), 1 by a footprint of ~2.5 voxels
+float groundFarBlend(float t) { return saturate((t * groundConeCamera() / gClipLevel[0].y - 0.6f) / 1.9f); }
+float3 groundSlopeNormal(int2 c, int lvl)
+{
+    const float cell = gClipLevel[lvl].y, vs = gClipLevel[0].y;
+    const int K = 2;
+    // KEPT INSIDE THE LEVEL'S SQUARE (user 2026-11-19, a dark line drawn across the far stone, a ring round you): c is a
+    // texel of the toroidal slice, so c +- K at the square's edge wrapped to its FAR side -- heights from 200 m+ away, a
+    // wild normal along every level's edge. The neighbours are now clamped to the square (one-sided there)
+    const int2 off = int2(gClipOff[lvl].xy);
+    const int2 lc = (c - off) & (kClipN - 1);   // (the column in the level's own square, 0..kClipN-1)
+    const int x0 = max(lc.x - K, 0), x1 = min(lc.x + K, kClipN - 1), z0 = max(lc.y - K, 0), z1 = min(lc.y + K, kClipN - 1);
+    const float hx0 = float(gClipH.Load(int4((int2(x0, lc.y) + off) & (kClipN - 1), lvl, 0)) & 0xFFFFu) * vs;
+    const float hx1 = float(gClipH.Load(int4((int2(x1, lc.y) + off) & (kClipN - 1), lvl, 0)) & 0xFFFFu) * vs;
+    const float hz0 = float(gClipH.Load(int4((int2(lc.x, z0) + off) & (kClipN - 1), lvl, 0)) & 0xFFFFu) * vs;
+    const float hz1 = float(gClipH.Load(int4((int2(lc.x, z1) + off) & (kClipN - 1), lvl, 0)) & 0xFFFFu) * vs;
+    return normalize(float3(-(hx1 - hx0) / (float(max(x1 - x0, 1)) * cell), 1.0f, -(hz1 - hz0) / (float(max(z1 - z0, 1)) * cell)));
+}
+
 Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 {
     const int2 c0 = c;   // (the column -- the rock's block below names a colour c)
@@ -1744,6 +1816,8 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     h.p = o + d * t;
     h.ng = n;
     h.ns = n;
+    const float farW = groundFarBlend(t);   // (see groundSlopeNormal)
+    if (farW > 0.0f) h.ns = normalize(lerp(n, groundSlopeNormal(c, lvl), farW));
     h.held = false;
     // THE VOXEL THE HIT IS ON, not the point (2026-10-10, user: "theres a bug in the terrain,
     // its flickering"): a hit lies ON a face, exactly between two voxels, so floor(h.p / cell)
@@ -1880,8 +1954,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // dark, warm or cool, one in eight rust-stained; dark lichen crusts and the odd pale green-grey rosette on its top, its
     // sides in their own shade, near-black cracks between. Far off (level 2 out, a column wider than a stone) their average,
     // by the stone under the hit so it still breaks up. A ~23 / 41 m drift over it all, as the living floor's
-    const bool talusK = fam == kGroundRock && ((hv0 >> 22) & 3u) == 1u && !gTexSnow(hv0) && !gTexNoSnow(hv0) && !gTexWet(hv0) &&
-                        !canopyCol && !flowerHead;
+    const bool screeK = fam == kGroundSoil && ((hv0 >> 22) & 3u) == 3u && gTexStrand(hv0) == 0u && !h.blade;   // (one rock, 2026-11-19)
+    const bool talusK = ((fam == kGroundRock && ((hv0 >> 22) & 3u) == 1u) || screeK) && !gTexSnow(hv0) && !gTexNoSnow(hv0) &&
+                        !gTexWet(hv0) && !canopyCol && !flowerHead;
     if (lite && talusK) L.albedo = rockStoneMean();   // (a bounce: the stones' average -- the place's rock)
     else if (lite && fam == kGroundRock && !gTexNoSnow(hv0) && !gTexSnow(hv0))   // (the rock's own average under its detail --
         L.albedo = lerp(L.albedo * 0.8f, rockStoneMean(), 0.85f);              //  the stone blocks' since 2026-11-17)
@@ -1893,7 +1968,24 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         const uint vh = cliffHash(wc.x, vy, wc.y ^ 0x7A1D);
         const float r0 = float(vh & 1023u) / 1023.0f, r1 = float((vh >> 10) & 1023u) / 1023.0f;
         bool crack;
-        const uint st = screeStone3(int3(wc.x, vy, wc.y), crack, 7, 1.2f);   // (3D: a cliff's stones not streaked)
+        // THE COLUMN'S OWN STONE, AS ITS RELIEF HAS IT (user 2026-11-18, a talus field with its dark cracks lying flat among
+        // the stones: "carve out the rocks one voxel deep. where the dark grey voxels are that are dividing the rocks"):
+        // texelAt raises each stone 1-3 voxels over the cracks -- screeStone3 asked at the column's BASE (its top less that
+        // raise) -- but the colour was asked at the HIT's own height, a voxel or three up: often another stone or a crack, so
+        // dark cracks lay on raised tops and the carved columns between came out stone-coloured. Here the base is found back
+        // from the column's top (level 0, where the raise is; a talus column has no rib): the raise b, 0 to 3, that the stone
+        // at top - b itself gives. A crack is then exactly a carved column, a stone exactly a raised one, sides and all
+        // (...SINCE THE SAME EVENING, TOLD BY THE TOP ITSELF -- "now theres too much dark grey on the talus texture": guessing
+        //  the raise back took many raised stones for cracks. texelAt now picks each raise so that the stone at the column's
+        //  TOP gives it, so the top's stone is the column's, exactly)
+        // ...BUT ONLY THE COLUMN'S TOP STONE (user 2026-11-18, a cliff of talus in vertical streaks: "the pattern on steep cliffs
+        // are not correct.... make them like the talus on regular ground"): a cliff column's side runs many voxels down, and
+        // the top's one stone coloured all of it -- a streak per column. The top's stone is the column's within its raise (the
+        // top 3 voxels); under that, the 3D stones by the voxel's own height, which break up with height as they do across
+        const int topV = int(hv0 & 0xFFFFu);
+        const int baseY = (lvl == 0 && !gTexDug(hv0) && vy >= topV - 3) ? topV : vy;
+        float sEdge;
+        const uint st = screeStone3(int3(wc.x, baseY, wc.y), crack, kRockCell, kRockCrackW, sEdge);   // (3D: a cliff's stones not streaked)
         const float s0 = float(st >> 22) / 1023.0f, s1 = float((st >> 12) & 1023u) / 1023.0f, s2 = float((st >> 2) & 1023u) / 1023.0f;
         const float2 wxz = (float2(wc) + 0.5f) * vs;
         float3 tc = rockStone(s0, s1, s2);   // (the place's rock -- rockStone)
@@ -1904,9 +1996,14 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             else if (li < 0.1f) tc = lerp(tc, float3(0.20f, 0.23f, 0.17f), 0.7f);        // a pale rosette
         }
         else
-            tc *= 0.72f;   // a stone's side
+            tc *= lerp(0.72f, 1.0f, farW);   // a stone's side (...its own shade gone at a distance -- groundFarBlend)
         tc *= 0.9f + 0.2f * r0;
-        if (crack) tc = float3(0.022f, 0.02f, 0.018f) * (0.8f + 0.4f * r1);
+        // ...ROUNDED, NOT CUT (user 2026-11-18, "improve the talus texture"): a stone darker toward its rim and lightest on its
+        // crown -- the light falling off a rounded top -- by how far in from its edge the voxel is; and a fine grain across it
+        tc *= lerp(0.8f, 1.08f, saturate((sEdge - kRockCrackW) / 2.8f));
+        tc *= 0.95f + 0.1f * frac(sin(dot(float3(wc.x, vy, wc.y), float3(12.9898f, 78.233f, 37.719f))) * 43758.5453f);
+        // (the seam a DARK STONE GREY, not near-black -- user 2026-11-19: "less dark grey in between the rocks")
+        if (crack) tc = rockStoneMean() * (0.42f + 0.16f * r1);
         if (lvl >= 2) tc = lerp(tc, rockStoneMean() * (0.8f + 0.4f * s0), 0.65f);
         tc *= (0.88f + 0.24f * wNoise2(wxz / 23.0f)) * lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 41.0f + 5.3f));
         L.albedo = tc;
@@ -2255,7 +2352,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.albedo = lerp(L.albedo, float3(0.14f, 0.13f, 0.112f) * (0.85f + 0.3f * r0), 0.6f);
             if (r1 < 0.22f) L.albedo = lerp(float3(0.07f, 0.068f, 0.064f), float3(0.24f, 0.225f, 0.20f), r0);   // gravel
         }
-        else if (fam == kGroundSoil && kind == 3u)
+        else if (fam == kGroundSoil && kind == 3u && false)   // (the scree: the talus's stones above since 2026-11-19 -- screeK)
         {
             bool crack;
             const uint st = screeStone(wc, crack);
@@ -2266,8 +2363,9 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.albedo = c;
             L.roughness = 0.88f;
         }
-        L.albedo *= (0.9f + 0.2f * wNoise2(wxz / 27.0f)) *
-                    lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 47.0f + 3.1f));
+        if (!(fam == kGroundSoil && kind == 3u))   // (the scree has the talus's own drift)
+            L.albedo *= (0.9f + 0.2f * wNoise2(wxz / 27.0f)) *
+                        lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 47.0f + 3.1f));
     }
     // THE ROADS (user 2026-11-12: "make the roads look better. use actual roads.... darker grey concrete, with yellow doted
     // street lines. like a road should look like"): OpenStreetMap's roads (tools/osm_roads.py -> <map>.vbroads,
@@ -2808,6 +2906,19 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         const bool wetTex = gTexWater(hv0) != 0u;
         h.mat.type = MAT_OPAQUE;
         h.mat.albedo = h.waterTop != 0.0f ? float3(0.05f, 0.1f, 0.9f) : wetTex ? float3(0.9f, 0.05f, 0.05f) : float3(0.1f, 0.8f, 0.1f);
+        h.mat.roughness = 1.0f;
+        h.mat.translucency = 0.0f;
+        h.mat.alpha = 1.0f;
+        h.waterTop = 0.0f;
+        return h;
+    }
+    if (gClip1.w > 4.5f && gClip1.w < 5.5f)
+    {   // V2_GROUND_DEBUG=5 (MEASURING): the MIP of the block the hit was taken on -- red 0 (a column), orange 1, yellow 2,
+        // green 3, cyan 4, blue 5, magenta 6
+        static const float3 kMp[7] = { float3(1, 0, 0), float3(1, 0.5, 0), float3(1, 1, 0), float3(0, 1, 0), float3(0, 1, 1),
+                                       float3(0, 0, 1), float3(1, 0, 1) };
+        h.mat.type = MAT_OPAQUE;
+        h.mat.albedo = kMp[clamp(gWalkHitMip, 0, 6)];
         h.mat.roughness = 1.0f;
         h.mat.translucency = 0.0f;
         h.mat.alpha = 1.0f;

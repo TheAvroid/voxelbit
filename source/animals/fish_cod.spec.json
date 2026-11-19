@@ -1,0 +1,14 @@
+{
+ "exclude": [],
+ "surface": true,
+ "clips": {
+  "idle": {
+   "action": "-",
+   "frames": 16
+  },
+  "swim": {
+   "action": "-",
+   "frames": 16
+  }
+ }
+}

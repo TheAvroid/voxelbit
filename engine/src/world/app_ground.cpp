@@ -256,6 +256,8 @@ auto ForestApp::walkWorld() -> WalkWorld {
     if (!editOn_) editSolids(&solids_, 6.0f, player_.pos, !car_.on);
     // ...AND THE MAP'S BRIDGES, stood on as a building's floor (world/app_bridge.cpp)
     bridgeSolids(&solids_, 6.0f, player_.pos);
+    // ...AND THE BOATS ON THE WATER, their decks stood on, their hulls walls (player/app_car.cpp)
+    if (!world_.levelOn()) vehicleDeckSolids(&solids_, 6.0f);
     // ...AND THE CAVES, the same (ForestApp::caveSolids)
     caveSolids(&solids_, 6.0f);
     WalkWorld w;

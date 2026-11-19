@@ -1,0 +1,3 @@
+{"exclude": ["Icosphere"],
+ "marks": {"head": "Bip01 Head_00", "tail": "Bip01 Tail_045", "pelvis": "Bip01 Pelvis_023"},
+ "clips": {"all": {"action": "motion4", "frames": 208, "range": [0, 208]}}}

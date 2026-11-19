@@ -847,7 +847,7 @@ struct Options {
     // NOT BAKED AND NOT A FLAG. The two bus levels are tuning and live in
     // defaults.h; a master is what somebody drags because the room is quiet,
     // and it starts at unity every run on purpose.
-    float volume = 1.0f;
+    float volume = defaults::kVolume;   // (1.0 until 2026-11-19 -- the user's level, the slider's middle)
     // ---- what the tools sound like (render/toolsound.h) ------------------
     //
     // The DIRECTORY, not a file: it holds a dozen cues in three subfolders and
@@ -861,7 +861,7 @@ struct Options {
     // --snow: winter, in every wood but the desert. See VoxelTerrain::snowOn,
     // and the toggle in the settings that turns it on without a relaunch.
     bool snow = false;
-    float sfx = 1.0f;
+    float sfx = defaults::kSfx;   // (1.0 until 2026-11-19 -- the user's level, the slider's middle)
     // THE FOOTSTEPS' OWN LEVEL (user 2026-09-30: "put a slider in settings
     // under sound for the footstep sounds") -- a gain over the footfalls (and
     // the landing thuds, and v1's grass loop where that is what plays), ON TOP

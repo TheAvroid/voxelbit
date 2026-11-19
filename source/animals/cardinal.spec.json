@@ -1,0 +1,18 @@
+{
+ "exclude": ["Cube"],
+ "texture": "cardinal_red.png",
+ "marks": {
+  "claws": ["Bip01 L Toe0", "Bip01 L Toe01", "Bip01 L Toe1", "Bip01 L Toe11", "Bip01 L Toe2", "Bip01 L Toe21", "Bip01 L Toe3", "Bip01 L Toe31",
+            "Bip01 R Toe0", "Bip01 R Toe01", "Bip01 R Toe1", "Bip01 R Toe11", "Bip01 R Toe2", "Bip01 R Toe21", "Bip01 R Toe3", "Bip01 R Toe31"],
+  "feet": ["Bip01 L Foot", "Bip01 R Foot"],
+  "head": ["Bip01 Head", "Bip01 Ponytail1", "Bip01 beakBottom"],
+  "beak": ["Bip01 beakBottom"],
+  "tips": ["Bip01 L Finger0", "Bip01 R Finger0"],
+  "body": ["Bip01 Spine", "Bip01 Neck", "Bip01 L Clavicle", "Bip01 R Clavicle"]
+ },
+ "clips": {
+  "idle": {"action": "Armature.002|Armature.002|Loica", "frames": 11, "range": [80, 330]},
+  "fly": {"action": "Armature.002|Armature.002|Cardenal", "frames": 14, "range": [316, 375]},
+  "land": {"action": "Armature.002|Armature.002|Loica", "frames": 14, "range": [20, 66], "loop": false}
+ }
+}

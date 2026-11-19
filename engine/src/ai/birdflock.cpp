@@ -56,7 +56,10 @@ bool BirdFlock::load(World &world, const std::string &lifeDir) {
     // in the old ones"): the blue bird, robin and cardinal the perched birds wear -- the grown hummingbird's body in
     // their colours (Birds::init's humPaint, songgen::airFrameAs) -- not v1.6's hand-made flight strips.
     // V2_SONGBIRD_HAND=1 flies the old ones again.
-    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HAND") != nullptr;
+    // (THE USER'S OWN BY DEFAULT, as Birds -- user 2026-11-18: "you didnt take out the old song birds. you were supposed to
+    //  replace the current song birds with the new vox models that are in the asset editor" + "keep the old song birds in
+    //  code though": the flying flock had kept the repainted hummingbirds; V2_SONGBIRD_HUM=1 brings them back, both places)
+    static const bool kHandBirds = std::getenv("V2_SONGBIRD_HUM") == nullptr;
     for (int s = 0; s < kBirdWoodSpecies + 1; ++s) {
         const bool humPaint = s <= 2 && !kHandBirds && !grown;
         std::vector<VoxModel> mo;

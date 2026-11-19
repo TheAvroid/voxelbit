@@ -1,0 +1,68 @@
+{
+ "exclude": [],
+ "marks": {
+  "eyeL": "RigLEyelid",
+  "eyeR": "RigREyelid"
+ },
+ "clips": {
+  "walk": {
+   "action": "SK-Bear|SK-Bear|Walk",
+   "frames": 24
+  },
+  "run": {
+   "action": "SK-Bear|SK-Bear|Run",
+   "frames": 12
+  },
+  "idle": {
+   "action": "SK-Bear|SK-Bear|Idle_Breathing_01",
+   "frames": 32
+  },
+  "graze": {
+   "action": "SK-Bear|SK-Bear|Idle_Eating_01",
+   "frames": 32,
+   "range": [
+    1,
+    120
+   ]
+  },
+  "drink": {
+   "action": "SK-Bear|SK-Bear|Idle_Eating_01",
+   "frames": 32,
+   "range": [
+    100,
+    221
+   ]
+  },
+  "alert": {
+   "loop": false,
+   "parts": [
+    {
+     "action": "SK-Bear|SK-Bear|Trans_Stand_to_StandHind",
+     "frames": 10,
+     "loop": false
+    },
+    {
+     "action": "SK-Bear|SK-Bear|StandHind_Idle_01",
+     "frames": 1,
+     "range": [
+      1,
+      1
+     ],
+     "loop": false
+    },
+    {
+     "action": "SK-Bear|SK-Bear|Trans_StandHind_to_Stand",
+     "frames": 10,
+     "loop": false
+    }
+   ]
+  }
+ },
+ "noRecentre": [
+  "alert"
+ ],
+ "texture": "Textures/T_Bear_Body.png",
+ "surface_materials": [
+  "MI_MAT-Bear_Fur_01"
+ ]
+}

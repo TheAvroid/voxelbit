@@ -71,7 +71,17 @@
         float trailAcc = 0.0f;        // smoke voxels owed (a fraction carried frame to frame)
         Vec3 tipAt[2];                // the wing tips last frame (left, right) -- their one-voxel smoke (tickPlane)
         bool tipHave = false;
+        // AN AI AT THE CONTROLS (tickAiVehicles): its hands instead of the keys -- the wheel / rudder -1..1 (+ to the left),
+        // the throttle 0..1 (a plane's; a car's and a boat's pedals are still w and s, pressed by the AI), and where a
+        // plane's pilot looks (as your mouse aims yours)
+        bool ai = false;
+        float aiSteer = 0.0f, aiGas = 0.0f;
+        Vec3 aiLook{0.0f, 0.0f, 1.0f};
     } car_;
+    // WHERE THE VEHICLE IN car_ IS DRAWN: kCarSlot0 for yours; an AI's own five while its tick runs (swapAiVeh)
+    int carSlot0_ = kCarSlot0;
+    void tickCarDrive(float dt);    // a car's pedals, wheel, move and draw -- yours from tickCar, an AI's from tickAiVehicles
+    void vehKnock() { if (!car_.ai) toolSfx_.knock(); }   // (a knock in YOUR ears: never an AI's, far off)
     // WHAT IS DRIVEN -- the lambo's numbers by default; a level's .car naming a vehicle ("map x z dirx dirz bus") reads
     // game/assets/vehicles/<name>.vehicle over them (tools/voxelize_bus.py writes bus.vehicle). Lengths as the file has
     // them: voxels for the model offsets, metres for the rest.
@@ -141,6 +151,31 @@
     // drawn each frame -- the meat (and any chunk, a log, a chip) it meets bounces off it, and it shoves what it drives
     // into. Cars only: a plane's one box would be mostly air between its wings. carPhysSync(false, ...) takes it out
     int carPhys_ = -1;
+    // THE CAR IS A RIGID BODY (user 2026-11-19: "improve the physics of the car.... it moves in the air terribly and
+    // interacts with other objects like trees poor. can you make it a rigid body like the meat chunks for example...
+    // subject to the same gravity"): yours, in the open world, is a DYNAMIC box in the same PhysX scene as the meat, the
+    // logs and the chips -- one gravity (core/physrules.h kGravity), the same solver, its own weight low in it. What
+    // holds it up and drives it are its four wheels, each a spring and a damper down to the ground under it and a tyre
+    // that grips along and across up to its share of the weight (carRbStep, every solver step). In the air nothing but
+    // gravity and what it was turning with; into a tree, a boulder, a house or the hill, the solver's own contact --
+    // around it the world it can meet, its own window (World::buildSolidWindow: the trunks, the stones, the ground),
+    // rebuilt as it goes. An AI's car keeps the old drive (it is far off, on roads). V2_CAR_RIGID=0: the old car
+    int carRb_ = -1, carRbWin_ = -1;
+    int carRbBridgeWin_ = -1;   // (the bridges' barriers in the car's window -- carRbWindow; user 2026-11-19)
+    Vec3 carRbWinLo_{0.0f, 0.0f, 0.0f}, carRbWinHi_{0.0f, 0.0f, 0.0f};
+    double carRbWinMs_ = -1.0e9;
+    Vec3 carRbPos_{0.0f, 0.0f, 0.0f}, carRbVWas_{0.0f, 0.0f, 0.0f};
+    bool carRbHave_ = false, carRbGround_ = false;
+    float carRbKickTo_ = 0.0f;    // (a boost's kick: the speed it is thrown to, m/s -- the next step)
+    float carRbComp_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    struct CarRbIn { int drive = 0; bool boost = false, drv = false; float spin = 0.0f, accel = 0.0f, top = 1.0f;
+                     float flipRoll = 0.0f, flipPitch = 0.0f; } carRbIn_;   // (A / D, W / S: the flip -- carRbStep)
+    bool carRbWanted() const;
+    void carRbStart();
+    void carRbRelease();
+    void carRbStep(float h);      // (Physics::preStep: the wheels' springs and tyres, once a solver step)
+    void carRbSync(float dt);     // (the frame: the body's pose to car_, the impacts, the window)
+    void carRbWindow(bool force);
     // THE JET'S TRACERS (user 2026-11-14: "I cant see the bullet and the bullet severely lag the game"): a gun's round is a
     // HIT-SCAN -- the ground along its line found once, the life on it killed once (arrowKill) -- and what you see is a
     // tracer, a 0.3 x 4 m yellow streak (a prop in kCarSlot0 + 5 + i) flying down that line at its speed to where it
@@ -244,3 +279,100 @@
     // when they die"): every animal the moving vehicle's box meets, shattered as a kill -- how many
     int vehicleRunsOverLife(float dt);
     Vec3 carForward() const { return Vec3(std::sin(car_.yaw), 0.0f, std::cos(car_.yaw)); }
+
+    // -----------------------------------------------------------------------------
+    // THE AI'S VEHICLES (user 2026-11-18: "I want you to add a sailboat to north cascades... without the player having to
+    // be in it... let a npc drive it.... same thing for the car.... same thing for the plane... let ai control these
+    // vehicles accurately and smoothly and smartely. when I type /boat for example... spawn me in the boat... it will
+    // despawn the current boat and spawn my boat... let the jet be the only vehcile thats not automatically in the sky
+    // until I press /jet"). Each a whole vehicle of its own, swapped into car_ for its tick -- see app_car.cpp
+    // -----------------------------------------------------------------------------
+    static constexpr int kAiBoat = 0, kAiCar = 1, kAiPlane = 2;
+    // WHICH KIND EACH SLOT HOLDS: 0, 3 and 4 the sailboats (user 2026-11-18: "add 2 more sailboats to the north cascades
+    // lake"), 1 the car, 2 the plane
+    static int aiSlotKind(int k) { return k == 1 ? kAiCar : k == 2 ? kAiPlane : kAiBoat; }
+    struct AiVeh {
+        bool on = false;
+        double backMs = 0.0;          // (simMs_) not back before this
+        Car car;
+        CarSpec spec;
+        int body = -1, bsx = 0, bsy = 0, bsz = 0, wheel = -1, wsx = 0, wsy = 0, wsz = 0, rear = -1, rsx = 0, rsy = 0, rsz = 0;
+        int prop = -1, psx = 0, psy = 0, psz = 0;
+        int sail[2] = {-1, -1}, sd[2][3] = {};
+        float sailA[2] = {0.0f, 0.0f}, sailV[2] = {0.0f, 0.0f}, bob = 0.0f;
+        std::vector<WakePt> trail;
+        int phys = -1;
+        int rb = -1, rbWin = -1;      // (yours alone has a rigid body -- swapped so an AI's tick never sees yours)
+        float stuckS = 0.0f, slipS = 0.0f, smashT = 0.0f, hitTop = 0.0f;
+        Vec3 hitAt{0.0f, 0.0f, 0.0f};
+        bool hitHave = false;
+        int slot0 = 0;
+        // ITS MIND: the boat's aim (re-rolled now and then) and the way it picked; the car's road (a segment of clip_.roads,
+        // which way along it, and the one it takes after); the plane's way round; and for all, the wheel eased, a look
+        // every so often, stuck for how long and backing out for how long
+        float goalYaw = 0.0f, pickYaw = 0.0f, ahead = 0.0f, thinkT = 0.0f, steerF = 0.0f, tgtAlt = 0.0f;
+        double goalMs = 0.0;
+        float stuckT = 0.0f, backT = 0.0f;
+        int stucks = 0;
+        int edge = -1, nextEdge = -1;
+        bool fwd = true, nextFwd = true;
+        float orbitDir = 1.0f;
+        bool waits = false;           // (a sailboat you took: it waits while yours is out -- the other two sail on)
+    };
+    AiVeh aiVeh_[kAiVehMax];
+    vb::Ambience aiSnd_[kAiVehMax];   // each one's engine, heard by how far it is (none for the sailboat)
+    bool aiSndOpen_[kAiVehMax] = {};
+    void swapAiVeh(AiVeh &v);
+    void tickAiVehicles(float dt);
+    bool aiVehiclesHere() const;
+    static int aiKindOf(const CarSpec &sp);
+    bool aiVehSpawn(int k);
+    void aiVehGone(int k, double backS);
+    bool aiTakeOver(const CarSpec &sp, Vec3 *at, float *yaw, float *speed, bool *air);   // spawnVehicle: yours in its place
+    void aiAdopt();
+    // (spawnVehicle takes the AI's one over only for a right click on it -- carClick sets this for its one call; /car /boat
+    //  /plane put a new one where you stand -- user 2026-11-18: "when I type /(vehicle) let me spawn the vehicle where Im
+    //  standing instead of putting me in one that already exists")
+    bool spawnTakesAi_ = false;
+    std::vector<Vec3> aiLakeSpots_;   // (the sailboats' lake, WORLD metres -- aiVehSpawn; found once a map)
+    bool aiLakeTried_ = false;   // carExit: the vehicle you got out of, the AI's from here (user 2026-11-18: "when I get out of the car....
+                      // let the ai take over... let this apply to all vehicles")
+    void aiBoatBrain(AiVeh &v, float dt);
+    void aiCarBrain(AiVeh &v, float dt);
+    void aiPlaneBrain(AiVeh &v, float dt);
+    float aiDepth(float x, float z) const;
+    // (WHAT THE AI HAS ASKED OF THE GROUND, kept: surfaceAt is ~0.1 ms a call, and the boat's look ahead asked it hundreds
+    //  of times a think -- a 2.5 s hitch the moment they came out, 60 ms ones after. The water's depth by its 2 m cell and
+    //  the ground's top by its 40 m cell, WORLD-keyed (a re-base leaves them right))
+    mutable std::map<int64_t, float> aiDepthMemo_, aiGroundMemo_;
+    float aiGroundAt(float x, float z) const;
+    float aiBoatFree(const Vec3 &p, float h, float maxD, float step, float need) const;
+    float aiGroundAhead(const Vec3 &p, float h, float maxD, float step) const;
+    void aiVehSound(int k, float dt);
+    // THE ROADS AS A GRAPH (clip_.roads' segments meeting end to end): its nodes (WORLD metres) and each segment's two
+    struct AiRoadNode { float x = 0.0f, z = 0.0f; std::vector<int> segs; };
+    std::vector<AiRoadNode> aiRoadNode_;
+    std::vector<std::array<int, 2>> aiRoadEnds_;
+    bool aiRoadsBuilt_ = false;
+    int aiMainRoad_ = -1;
+    void buildAiRoads();
+    void aiRoadNext(int e, bool fwd, int *e2, bool *fwd2) const;
+    // -----------------------------------------------------------------------------
+    // A CHUNK INTO THE WATER SPLASHES (user 2026-11-18: "when chunks fell into the water.. have them create a splash effect"):
+    // each live piece's last height, the slot's piece (by its birth), whether it has splashed; the water's surface by its
+    // 1 m cell (NaN dry), kept -- see tickChunkSplashes (app_frame.cpp)
+    // -----------------------------------------------------------------------------
+    std::vector<float> splashPrevY_;
+    std::vector<double> splashBorn_;
+    std::vector<uint8_t> splashDone_;
+    std::map<int64_t, float> splashSurfMemo_;
+    void tickChunkSplashes();
+    // -----------------------------------------------------------------------------
+    // A BOAT IS STOOD ON (user 2026-11-18: "the player is still clipping through the boat.. the player should be able to stand
+    // on the boat"): every boat on the water -- the AI's three, and yours when you are out of it -- as a chain of discs along
+    // its hull at its deck (standable) over walls just under it (the hull's sides: not walked through from the water); a
+    // boat that moves carries you if you stand on its deck (tickAiVehicles). The walk's (walkWorld)
+    // -----------------------------------------------------------------------------
+    void vehicleDeckSolids(std::vector<Solid> *out, float reachM) const;
+    static float boatDeckM(const CarSpec &sp) { return std::clamp(0.75f * sp.draft, 0.5f, 1.2f); }
+    bool onBoatDeck(const Car &c, const CarSpec &sp) const;

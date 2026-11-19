@@ -1,0 +1,32 @@
+{
+ "idle": {
+  "frames": 32,
+  "fps": 8.0,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "alert": {
+  "frames": 16,
+  "fps": 11.429,
+  "loopFrom": 8,
+  "speed": 0.0
+ },
+ "walk": {
+  "frames": 16,
+  "fps": 13.333,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "run": {
+  "frames": 12,
+  "fps": 16.0,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "body": {
+  "hx": 0.997,
+  "hz": 1.5,
+  "withers": 3.0,
+  "scale": 0.7318
+ }
+}

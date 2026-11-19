@@ -732,7 +732,12 @@ class Critters {
     const auto &frogHopFrames() const { return frogHop_; }   // auto: Frame is declared below
     // (the asset editor's frog -- user 2026-11-18, "add the frog to the asset editor": the woods frog's own three cycles,
     //  life/frog.vox's shapes as the game wears them: 0 hop, 1 ribbet, 2 tongue)
-    const auto &deckFrogStrip(int c) const { return c == 0 ? frogHop_ : c == 1 ? frogRib_ : frogTon_; }
+    // (...THE ONE THE WOODS WEAR -- user 2026-11-18: "you have the wrong frog in the asset editor. you have the vox file...
+    //  replace it with the frog in game": the grown red-eyed tree frog (froggen.h, fillFrogs) when it loaded, frog.vox's else)
+    const auto &deckFrogStrip(int c) const {
+        const bool gen = !genHop_.empty();
+        return c == 0 ? (gen ? genHop_ : frogHop_) : c == 1 ? (gen ? genRib_ : frogRib_) : (gen ? genTon_ : frogTon_);
+    }
     // ...the grown red-eyed tree frog's (froggen.h) -- every frog in the woods wears it (fillFrogs); the cave frogs too
     const auto &frogHopStrip() const { return genHop_.empty() ? frogHop_ : genHop_; }
     void frogCycleShare(long *out4) const {
