@@ -609,8 +609,7 @@ bool ForestApp::processInput(float dt) {
             const float g = player_.groundHeight(lifeW, feet.x, feet.z, feet.y + 2.0f);
             if (std::isfinite(g) && g > feet.y - 3.0f) player_.pos.y = g + 0.02f;   // (onto it, not falling to it)
             pos_ = player_.eyePosition();
-            std::printf("v2: teleport -- the place is in after %.2f s (%s)
-", age, tpHoldRun_ >= 8 ? "settled" : "the cap");
+            std::printf("v2: teleport -- the place is in after %.2f s (%s)%c", age, tpHoldRun_ >= 8 ? "settled" : "the cap", 10);
             std::fflush(stdout);
             tpHoldS_ = -1.0;
         }
