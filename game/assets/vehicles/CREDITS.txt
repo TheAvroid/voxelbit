@@ -38,3 +38,13 @@ THE BUS (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
     "BOEING-STEARMAN MODEL 75" by Stephane Agullo (sa3d)
     https://sketchfab.com/3d-models/boeing-stearman-model-75-57035fcd89e7496aa712ca1b522700fd
   Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, one plane of its formation, repainted red with a cream trim, its markings painted over, the glass left out.
+
+[ec135] (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)
+    "EC 135" by GRIP420
+    https://sketchfab.com/3d-models/ec-135-ec30f802c6ac43a8843948fbadb674d2
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, its rescue livery repainted red (its lettering and badges painted over), its main rotor cut out to spin, the glass left out.
+
+[bell206] (Sketchfab Free Standard licence -- https://sketchfab.com/licenses ; use in a project, not resold as a model)
+    "Bell 206 Jet Ranger" by helijah
+    https://sketchfab.com/3d-models/bell-206-jet-ranger-76b3a340e3d34517a26c2e8142b2867e
+  Changed: voxelised at 10 cm by tools/voxelize_vehicle.py, its blue repainted red-orange, its main rotor cut out to spin, the glass left out.

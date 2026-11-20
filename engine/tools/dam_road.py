@@ -46,7 +46,18 @@ def log(s):
 
 
 def game_running():
-    return 'v1.exe' in subprocess.run(['tasklist', '/FI', 'IMAGENAME eq v1.exe'], capture_output=True, text=True).stdout.lower()
+    """The map's .vbtile in use -- a game streaming THIS map (another map's game, a shader warm-up, a test: not). Windows
+    will not rename a file another process has open, so a rename there and back is the test (user 2026-11-20: "so I cant
+    open ui.bat while you keep working?" -- any v1.exe used to stop every pass)"""
+    t = BAKE + '.vbtile'
+    if not os.path.exists(t):
+        return False
+    try:
+        os.rename(t, t + '.chk')
+        os.rename(t + '.chk', t)
+        return False
+    except PermissionError:
+        return True
 
 
 def load_pts(path, stride):

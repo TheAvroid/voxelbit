@@ -74,6 +74,41 @@ VEHICLES = {
     # code)"): Sketchfab's best-liked downloadable F-16 (CC-BY), a Block 60 two-seater in its own grey, its stores on.
     # An F-16: 15.06 m long; arcade numbers -- rotate ~150 kn (75 m/s), a fast cruise ~650 km/h (180 m/s), top ~900
     # km/h (250 m/s), stall ~120 kn (60 m/s), an afterburner's thrust, a fighter's turn and climb
+    # THE HELICOPTER (user 2026-11-20, in ui.bat: "find me a high quality helicopter and voxelize it... put it in ui.bat...
+    # let me summon it in with /helicopter" + "let me type /helicopter again to remove it"): Sketchfab's "EC 135" (CC-BY) --
+    # the Airbus / Eurocopter H135 twin-engine light helicopter, 12.16 m rotors turning (10.2 m fuselage + tail). Its glass
+    # and its two seated rescue pilots left out (the engine has no see-through voxel; you are the pilot)
+    # THE TRAINER (user 2026-11-20, with a photo of the Navy's TH-57 Sea Ranger: "can you find me a new helicopter... find me
+    # a training helicopter"): Sketchfab's "Bell 206 Jet Ranger" (helijah, Sketchfab Free Standard licence -- use in a
+    # project, not resold as a model) -- the JetRanger the TH-57 is, 11.91 m rotors turning, 10.16 m rotor. Its blue
+    # repainted the trainers' red-orange (livery blue_to_orange), the white kept; glass and the panel's lamp left out
+    'bell206': dict(
+        src='source/vehicles/bell206/bell206.glb', kind='heli', length_m=11.91, nose='-x',
+        livery={'DefaultWhite_texture.png': 'blue_to_orange'},
+        outer={'DefaultWhite_texture.png', 'DefaultWhite_mainrotor.png', 'DefaultWhite'},
+        # (the hub ON THE MAST -- user 2026-11-20: "the propellor is not centered on the hellicopter": this model's two blades
+        #  are parked one along the boom, so the head's vertices lean back -- rotor_hub 'mast': the rotor's lowest 0.3 m,
+        #  the mast, is the axis; and the tail rotor its own spinning piece -- "make the propellor in the back spin")
+        rotor_mat='DefaultWhite_mainrotor.png', rotor_top_m=1.0, rotor_hub='mast', tail_mat='DefaultWhite',
+        # (THE HORIZONTAL STABILISER CUT OFF -- user 2026-11-20: "remove these rectangles on the hellicopter": the small
+        #  wing across the tail boom, 2.1 m tip to tip and a slab at 10 cm -- everything of the body's out past the boom's
+        #  side there, both sides; file axes: x along (the tail +), y up, z across)
+        cut=[dict(mats={'DefaultWhite_texture.png'}, lo=(2.55, -0.8, 0.2), hi=(3.65, 0.6, 1.3)),
+             dict(mats={'DefaultWhite_texture.png'}, lo=(2.55, -0.8, -1.3), hi=(3.65, 0.6, -0.2))],
+        licence='Sketchfab Free Standard licence -- https://sketchfab.com/licenses ; use in a project, not resold as a model',
+        credit='"Bell 206 Jet Ranger" by helijah\n'
+               '    https://sketchfab.com/3d-models/bell-206-jet-ranger-76b3a340e3d34517a26c2e8142b2867e',
+        drop={'transparent', 'transparent_NONE', 'transparent_interior.png', 'GreenLight'},
+        fly=dict(vr=20.0, cruise=60.0, top=67.0, stall=0.0, thrust=6.0, turn=1.6, climb=0.9), cam=(16.0, 4.0), reach=8.0),
+    'ec135': dict(
+        src='source/vehicles/ec135/ec135.glb', kind='heli', length_m=12.16, nose='-z',
+        credit='"EC 135" by GRIP420\n'
+               '    https://sketchfab.com/3d-models/ec-135-ec30f802c6ac43a8843948fbadb674d2',
+        outer={'EC135_Body_Outer_Mat', 'EC135_Body_Back_Mat', 'EC135_Rotor_Mat'},
+        livery_uv={'EC135_Body_Outer_Mat': 'ec135', 'EC135_Body_Back_Mat': 'ec135'},   # (red -- livery_ec135)
+        rotor_mat='EC135_Rotor_Mat', rotor_top_m=0.9,   # (the main rotor spins: its own piece)
+        drop={'EC135_Glass_Mat', 'Body6', 'Shoes6', 'ResucePilot_Top_Mat', 'ResucePilot_Bottoms_Mat', 'ResucePilot_Helmet_Mat'},
+        fly=dict(vr=20.0, cruise=63.0, top=79.0, stall=0.0, thrust=6.0, turn=1.6, climb=0.9), cam=(16.0, 4.0), reach=8.0),
     'f16': dict(
         src='source/vehicles/f16/f16.glb', kind='plane', length_m=15.06, nose='-z',
         credit='"General Dynamics F-16D Block 60" by Muhamad Mirza Arrafi (MirzaArrafiERV_45)\n'
@@ -264,6 +299,14 @@ def livery(rule, col):
         out = np.tile(np.array(RED, np.float64), (len(col), 1))
         out[keep] = col[keep]
         return out
+    if rule == 'blue_to_orange':
+        # (the trainer: user 2026-11-20, the Navy's TH-57s in their red-orange and white -- every blue texel the trainers'
+        #  red-orange at its own shade; the white, the greys and the black stay)
+        blue = (col[:, 2] > col[:, 0] + 40) & (col[:, 2] > col[:, 1] + 20)
+        out = col.copy()
+        lum = np.clip(col[blue].max(1) / 200.0, 0.6, 1.1)
+        out[blue] = np.array([214.0, 62.0, 32.0])[None, :] * lum[:, None]
+        return out
     if rule == 'red_keep_dark':
         # (user 11-12: "color the plane red") the light paint goes red, shaded by the texture's own light; the windows,
         # seams, tyres and every dark grey detail stay
@@ -331,7 +374,7 @@ STEARMAN_MARKS = [((44, 403, 190, 438), 'red'), ((340, 410, 360, 425), 'red'),
 TRIM = (232, 226, 206)   # a cream
 
 
-def livery_stearman(col, px, py, size):
+def livery_stearman(col, px, py, size, tex=None):
     """THE RED BIPLANE (user 2026-11-16: "voxelize a high quality bi plane. make it red"): the Stearman's yellow goes red,
     shaded by the texture's own light; its blue (the band, the fin, the wing panels) a cream trim; the tyres, wires,
     cockpit and every dark grey detail stay; the markings painted over in the paint around them"""
@@ -351,7 +394,45 @@ def livery_stearman(col, px, py, size):
     return out
 
 
-LIVERY_UV = {'stearman': livery_stearman}
+_EC135_MASKS = {}
+
+
+def livery_ec135(col, px, py, size, tex=None):
+    """THE HELICOPTER IN RED (user 2026-11-20: "can you repaint the helicopter"): its rescue livery -- yellow, with a club's
+    huge black letters, a registration, badges and an EU flag on the fin -- made the vehicles' red: every yellow texel red
+    at its own shade, and every dark mark ENCLOSED by yellow (the letters, the badges -- found on the texture itself: the
+    yellow's holes filled, and its gaps under ~5% of the texture closed) a flat red; the orange stripes and the blue flag
+    (stars and all) white trim. What is dark and NOT inside the yellow -- the window frames, the metal -- stays"""
+    from scipy import ndimage
+    key = id(tex)
+    if key not in _EC135_MASKS:
+        h, w = tex.shape[:2]
+        k = max(1, h // 1024)
+        t = tex[::k, ::k, :3].astype(np.int32)
+        r, g, b = t[..., 0], t[..., 1], t[..., 2]
+        yellow = (r > 120) & (g > 100) & (b < 110) & (r - b > 70) & (g - b > 60) & (np.abs(r - g) < 70)
+        orange = (r > 170) & (g > 30) & (g < 150) & (b < 80) & (r - g > 70)
+        blue = (b > 90) & (b - r > 40)
+        disk = lambda R: (np.add.outer(np.arange(-R, R + 1) ** 2, np.arange(-R, R + 1) ** 2) <= R * R)
+        trim = ndimage.binary_closing(blue | orange, structure=disk(6))
+        trim = ndimage.binary_fill_holes(trim)
+        red = ndimage.binary_fill_holes(yellow) | ndimage.binary_closing(yellow, structure=disk(max(4, 24 // k)))
+        red &= ~trim
+        _EC135_MASKS[key] = (k, red, trim, yellow)
+    k, red, trim, yellow = _EC135_MASKS[key]
+    yy, xx = np.clip(py // k, 0, red.shape[0] - 1), np.clip(px // k, 0, red.shape[1] - 1)
+    out = col.copy()
+    isy = yellow[yy, xx]
+    lum = np.clip((col[:, 0] + col[:, 1]) / 2.0 / 215.0, 0.55, 1.08)
+    shade = np.where(isy, lum, 1.0)
+    rm = red[yy, xx]
+    out[rm] = np.array(RED, np.float64)[None, :] * shade[rm, None]
+    tm = trim[yy, xx]
+    out[tm] = np.array([236.0, 236.0, 232.0])[None, :] * np.clip(col[tm].max(1) / 230.0, 0.75, 1.0)[:, None]
+    return out
+
+
+LIVERY_UV = {'stearman': livery_stearman, 'ec135': livery_ec135}
 
 
 # ------------------------------------------------------------------------------------------------------------ voxels
@@ -390,7 +471,7 @@ def samples(glb, tris, cfg, origin):
                 col = srgb_mul(texel[:, :3], factor)
                 alpha = texel[:, 3] / 255.0 * factor[3]
                 if mname in cfg.get('livery_uv', {}):   # (a livery that needs WHERE on the texture: markings)
-                    col = LIVERY_UV[cfg['livery_uv'][mname]](col, px, py, (h, w))
+                    col = LIVERY_UV[cfg['livery_uv'][mname]](col, px, py, (h, w), tex=tex)
             else:
                 col = np.tile(srgb_mul(np.array([[255.0, 255.0, 255.0]]), factor)[0], (len(pts), 1))
                 alpha = np.full(len(pts), factor[3])
@@ -636,6 +717,66 @@ def build(name, info=False):
             vi, col = samples(glb, g, cfg, o)
             vi[:, 1:] = np.clip(vi[:, 1:], 0, 2 * n - 1)
             pieces[k] = (vi, col, c, n)
+    elif cfg.get('rotor_mat'):
+        # A HELICOPTER'S MAIN ROTOR (user 2026-11-20: "make sure the propeller works"): the rotor material's triangles in the
+        # top rotor_top_m of it (the blades and hub -- the tail fan below stays in the body), as their own piece: a square
+        # 2n x 2n round the hub, thin in UP, spun about the vertical by the engine (kind heli)
+        rm = glb.mats.index(cfg['rotor_mat'])
+        pts = np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris2 if mi == rm])
+        ycut = pts[:, 1].max() - cfg['rotor_top_m']
+        g, body_tris = [], []
+        for t, mi, uv in tris2:
+            sel = (t[:, :, 1].mean(1) > ycut) if mi == rm else np.zeros(len(t), bool)
+            if sel.any():
+                g.append((t[sel], mi, uv[sel] if uv is not None else None))
+            if (~sel).any():
+                body_tris.append((t[~sel], mi, uv[~sel] if uv is not None else None))
+        allw = np.concatenate([t.reshape(-1, 3) for t, _, _ in g])
+        # (THE HUB IS THE ROTOR HEAD, not the blades' box -- user 2026-11-20: "the properller is not spinner centered on the
+        #  top" + a piece "hanging off" it: this model's blades are parked unevenly, so their box's middle was 0.6 m off the
+        #  mast and the head swung round it. The head is where most of the rotor's vertices are: from their median, the mean
+        #  of those within 1 m, eight times over)
+        hub = np.median(allw[:, [0, 2]], axis=0)
+        for _ in range(8):
+            near = np.hypot(allw[:, 0] - hub[0], allw[:, 2] - hub[1]) < 1.0
+            hub = allw[near][:, [0, 2]].mean(axis=0)
+        if cfg.get('rotor_hub') == 'mast':   # (the mast's middle: the rotor's lowest 0.3 m -- see the JetRanger's entry)
+            low = allw[allw[:, 1] < allw[:, 1].min() + 0.3]
+            hub = np.array([(low[:, 0].min() + low[:, 0].max()) / 2, (low[:, 2].min() + low[:, 2].max()) / 2])
+        r = np.hypot(allw[:, 0] - hub[0], allw[:, 2] - hub[1]).max()
+        n = int(np.ceil(r / VOX))
+        o = np.array([hub[0] - n * VOX, allw[:, 1].min(), hub[1] - n * VOX])
+        vi, col = samples(glb, g, cfg, o)
+        vi[:, 0] = np.clip(vi[:, 0], 0, 2 * n - 1)
+        vi[:, 2] = np.clip(vi[:, 2], 0, 2 * n - 1)
+        vi = vi + np.floor((o - origin) / VOX + 0.5).astype(np.int64) * 0   # (its own frame: the square's corner at 0)
+        c = np.array([hub[0], (allw[:, 1].min() + allw[:, 1].max()) / 2, hub[1]])
+        pieces['rotor'] = (vi, col, c, n)
+        print('  main rotor: %d triangles, radius %.2f m, hub %.2f m up' % (sum(len(t) for t, _, _ in g), r, c[1] - ground))
+        # ...AND THE TAIL ROTOR (cfg tail_mat -- user 2026-11-20: "make the propellor in the back spin as well"): that
+        # material's triangles whole, their own piece -- a square 2n x 2n in up and along round its hub, thin across, spun
+        # about the across axis by the engine (written as the vehicle's first "sail" line: a helicopter has no sails)
+        if cfg.get('tail_mat'):
+            tm = glb.mats.index(cfg['tail_mat'])
+            gt, rest = [], []
+            for t, mi, uv in body_tris:
+                (gt if mi == tm else rest).append((t, mi, uv))
+            body_tris = rest
+            tp = np.concatenate([t.reshape(-1, 3) for t, _, _ in gt])
+            th = np.median(tp[:, [1, 2]], axis=0)
+            for _ in range(8):
+                near = np.hypot(tp[:, 1] - th[0], tp[:, 2] - th[1]) < 0.25
+                if near.any():
+                    th = tp[near][:, [1, 2]].mean(axis=0)
+            rt = np.hypot(tp[:, 1] - th[0], tp[:, 2] - th[1]).max()
+            nt = int(np.ceil(rt / VOX))
+            ot = np.array([tp[:, 0].min(), th[0] - nt * VOX, th[1] - nt * VOX])
+            vt, ct = samples(glb, gt, cfg, ot)
+            vt[:, 1] = np.clip(vt[:, 1], 0, 2 * nt - 1)
+            vt[:, 2] = np.clip(vt[:, 2], 0, 2 * nt - 1)
+            cc = np.array([(tp[:, 0].min() + tp[:, 0].max()) / 2, th[0], th[1]])
+            pieces['tail'] = (vt, ct, cc, nt)
+            print('  tail rotor: %d triangles, radius %.2f m, hub %.2f m up' % (sum(len(t) for t, _, _ in gt), rt, th[0] - ground))
     elif cfg.get('prop_mat'):
         pm = glb.mats.index(cfg['prop_mat'])
         pts = np.concatenate([t.reshape(-1, 3) for t, mi, _ in tris2 if mi == pm])
@@ -662,8 +803,24 @@ def build(name, info=False):
         pieces['prop'] = (vi, col, c, n)
         print('  propeller: %d triangles, radius %.2f m, hub %.2f m up' % (sum(len(t) for t, _, _ in g), r, tip[1] - ground))
 
-    vi, col = samples(glb, body_tris, cfg, origin)
-    bvox, brgb = resolve(vi, col)
+    # THE SKIN WINS (cfg outer -- the helicopter, 2026-11-20): a voxel the outer skin's materials reach takes ITS colour,
+    # never a cabin's (seats, buttons, inner walls 10 cm under it -- they had won the vote and speckled the paint black);
+    # the inside keeps only the voxels the skin does not reach
+    outer = cfg.get('outer')
+    if outer:
+        skin = [tr for tr in body_tris if (glb.mats[tr[1]] if tr[1] >= 0 else '') in outer]
+        rest = [tr for tr in body_tris if (glb.mats[tr[1]] if tr[1] >= 0 else '') not in outer]
+        vs, cs = samples(glb, skin, cfg, origin)
+        sv, sc = resolve(vs, cs)
+        vr, cr = samples(glb, rest, cfg, origin)
+        rv, rc = resolve(vr, cr)
+        taken = {tuple(p) for p in sv.tolist()}
+        k = np.array([tuple(p) not in taken for p in rv.tolist()], bool)
+        bvox, brgb = np.concatenate([sv, rv[k]]), np.concatenate([sc, rc[k]])
+        print('  outer skin: %d voxels, %d inside it' % (len(sv), int(k.sum())))
+    else:
+        vi, col = samples(glb, body_tris, cfg, origin)
+        bvox, brgb = resolve(vi, col)
     brgb = despeckle(bvox, brgb)
     # BLUE TO RED (cfg blue_to_red): every voxel whose blue stands clear of its red and green -- a hull's navy, its stripe --
     # takes the vehicles' red at its own brightness (a navy's 90 the full red; the shade kept)
@@ -783,6 +940,29 @@ def build(name, info=False):
         lines += ['prop game/assets/vehicles/%s_prop.vox' % name,
                   'proppos %.2f %.2f %.2f' % ((c[0] - origin[0]) / VOX - bmid[0], bmid[2] - (c[2] - origin[2]) / VOX,
                                              (c[1] - ground) / VOX)]
+    if 'rotor' in pieces:
+        v = res['rotor'][0]
+        n = pieces['rotor'][3]
+        y0, y1 = v[:, 1].min(), v[:, 1].max()
+        pext = (np.array([0, y0, 0]), np.array([2 * n - 1, y1, 2 * n - 1]))
+        # (its .vox: x across, y along, z up -- the 2n square round the hub, as thin as the blades and hub are tall)
+        write_vox(os.path.join(OUT, name + '_rotor.vox'), to_mv(v, pext), pci['rotor'], pal,
+                  size=np.array([2 * n, 2 * n, int(y1 - y0) + 1]))
+        c = pieces['rotor'][2]
+        lines += ['prop game/assets/vehicles/%s_rotor.vox' % name,
+                  'proppos %.2f %.2f %.2f' % ((c[0] - origin[0]) / VOX - bmid[0], bmid[2] - (c[2] - origin[2]) / VOX,
+                                             (c[1] - ground) / VOX)]
+    if 'tail' in pieces:
+        v = res['tail'][0]
+        n = pieces['tail'][3]
+        x0, x1 = v[:, 0].min(), v[:, 0].max()
+        pext = (np.array([x0, 0, 0]), np.array([x1, 2 * n - 1, 2 * n - 1]))
+        write_vox(os.path.join(OUT, name + '_tail.vox'), to_mv(v, pext), pci['tail'], pal,
+                  size=np.array([int(x1 - x0) + 1, 2 * n, 2 * n]))
+        c = pieces['tail'][2]
+        # (voxels from the body's middle: across + right, along + aft, up -- as a sail's; it turns about across)
+        ax, al, upm = (c[0] - origin[0]) / VOX - bmid[0], bmid[2] - (c[2] - origin[2]) / VOX, (c[1] - ground) / VOX - bmid[1]
+        lines.append('sail game/assets/vehicles/%s_tail.vox %.2f %.2f %.2f %.2f %.2f %.2f 1 0 0' % (name, ax, al, upm, ax, al, upm))
     if cfg['kind'] == 'boat':
         # (it floats at its waterline, not its keel: the body's middle that far over the water; the sails' pieces with
         #  their middles, pivots and swing axes -- all from the body's middle, voxels: across + right, along + aft, up)
@@ -797,7 +977,7 @@ def build(name, info=False):
                 name, k, pm[0] - bmid[0], bmid[2] - pm[2], pm[1] - bmid[1], piv[0] - bmid[0], bmid[2] - piv[2],
                 piv[1] - bmid[1], axis[0], -axis[2], axis[1]))
             print('  sail %s: %d voxels' % (k, len(rv)))
-    if cfg['kind'] == 'plane':
+    if cfg['kind'] in ('plane', 'heli'):
         f = cfg['fly']
         lines.append('fly_m %.1f %.1f %.1f %.1f %.2f %.2f %.2f' % (f['vr'], f['cruise'], f['top'], f['stall'], f['thrust'],
                                                                 f['turn'], f['climb']))
@@ -845,9 +1025,13 @@ def credits(name, cfg):
     tag = '[%s]' % name
     if tag in txt:
         return
-    txt += ('\n%s (CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/)\n    %s\n  Changed: voxelised at 10 cm by '
+    # (cfg licence: a model that is not CC-BY names its own -- the JetRanger's Sketchfab Free Standard, 2026-11-20)
+    txt += ('\n%s (%s)\n    %s\n  Changed: voxelised at 10 cm by '
             'tools/voxelize_vehicle.py%s, the glass left out.\n') % (
-        tag, cfg['credit'], {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)', 'sailboat': ', its navy hull painted red, its sails cut out as their own pieces', 'stearman': ', one plane of its formation, repainted red with a cream trim, its markings painted over'}.get(name, ''))
+        tag, cfg.get('licence', 'CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/'), cfg['credit'],
+        {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)', 'sailboat': ', its navy hull painted red, its sails cut out as their own pieces', 'stearman': ', one plane of its formation, repainted red with a cream trim, its markings painted over',
+         'ec135': ', its rescue livery repainted red (its lettering and badges painted over), its main rotor cut out to spin',
+         'bell206': ', its blue repainted red-orange, its main rotor cut out to spin'}.get(name, ''))
     open(p, 'w', newline='\n').write(txt)
 
 

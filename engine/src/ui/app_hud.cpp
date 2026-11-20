@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "platform/args.h"   // (settingsFile -- the minimap switch read)
 #include <map>
 
 namespace v2 {
@@ -917,6 +918,7 @@ void ForestApp::tickConsole3d() {
 
 static float gHelpTestAt[2] = {0.0f, 0.0f};   // (V2_HELP_TEST: the third pill showing's middle)
 int v2ChatRows(const std::string **s, const float **a, const uint32_t **c);   // player/app_net.cpp: the chat log's rows
+extern char gRingName[48];   // (ui/app_room.cpp: the inventory ring's chosen name -- drawConsoleBox draws it)
 void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
     // THE CHAT LOG, bottom left, in the panel's look (player/app_net.cpp tickChat3d makes the rows): the face, the glass,
     // each row its own colour and fade -- see v2ChatRows
@@ -977,6 +979,24 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
         if (f == 260) std::printf("v2: help test -- box %s, list %s\n", consoleOpen_ ? "open" : "shut", gHelpList ? "up" : "gone");
         std::fflush(stdout);
     }
+    // THE INVENTORY RING'S NAME (ui/app_room.cpp gRingName -- user 2026-11-20: "replace the text in the middle with our new
+    // modern text"): the panel's face (yFont_, Jost, its letters spaced and in capitals), in the middle of the view -- the
+    // ring's middle
+    {
+        if (gRingName[0]) {
+            styleV2 rs(pGui, px3_, 1.0f, fbH);
+            px3Font rf(yFont_ ? yFont_ : px3_);
+            ImFont *f = ImGui::GetFont();
+            // (THE Esc PANEL'S LETTERING, EXACTLY -- user 2026-11-20: "remove the outline on the text in the inventory in the
+            //  middle.. the lettering should match the esc ui": its size (the panel's line, 1x), its white, no halo)
+            const float size = ImGui::GetFontSize() * rs.scale * 1.5f;   // (50% larger -- user 2026-11-20, right after)
+            const float trail = f->ConfigData ? f->ConfigData->GlyphExtraSpacing.x * (size / maxf(1.0f, f->FontSize)) : 0.0f;
+            const ImVec2 ts = f->CalcTextSizeA(size, 1e9f, 0.0f, gRingName);
+            const ImVec2 mid(0.5f * ImGui::GetIO().DisplaySize.x, 0.5f * ImGui::GetIO().DisplaySize.y);
+            const ImVec2 at(floorf(mid.x - 0.5f * (ts.x - trail)), floorf(mid.y - 0.5f * ts.y));
+            ImGui::GetBackgroundDrawList()->AddText(f, size, at, IM_COL32(255, 255, 255, 255), gRingName);
+        }
+    }
     if (!kConBoxUi || !gConBox.on || gConBox.rowText.empty()) return;
     styleV2 style(pGui, px3_, 1.0f, fbH);
     px3Font face(yFont_ ? yFont_ : px3_);   // (the panel's own face and size)
@@ -1034,7 +1054,8 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
                 {"/zombie", "rounds on or off", false},   {"/zombie (round)", "start at a round", false},
                 {"/car", "drive a car", true},            {"/plane", "fly a plane", true},
                 {"/jet", "fly the f-16", true},           {"/boat", "sail a boat", true},
-                         
+                {"/reset", "a stuck vehicle upright", true},
+                {"/helicopter", "summon one / send it away", false},
                        
                  
                 {"/bot", "a helper bot", false},          
@@ -1044,16 +1065,21 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
             };
             // EACH ITS OWN PILL, AS THE DROPDOWN'S CHOICES (user 2026-11-19: "have all the different commands displayed like
             // this" -- the dlss list): dark pills a row each, a gap between, the command left, what it does right and quieter
-            const float ih = floorf(u * 2.1f * 0.82f), gap = floorf(u * 0.35f), padX = floorf(u * 0.9f);
-            float cw = 0.0f, dw = 0.0f;
+            // (THE SETTINGS TAB'S PILL, EXACTLY -- user 2026-11-20: "make all the commands when typing /help match the pill
+            //  box of these" + the SETTINGS tab: its height (1.9 u), its gap (0.6 u), its text size (the panel's scale) and
+            //  its words centred, all one width -- the longest command and 2 u, as the tab column)
+            const float hfs = fs * style.scale;
+            const auto hWidth = [&](const char *t) { return font->CalcTextSizeA(hfs, 1e9f, 0.0f, t).x; };
+            const float hTrail = font->ConfigData ? font->ConfigData->GlyphExtraSpacing.x * (hfs / maxf(1.0f, font->FontSize)) : 0.0f;
+            const float ih = floorf(u * 1.9f), gap = floorf(u * 0.6f), padX = u;
+            float cw = 0.0f;
             for (const Cmd &cmd : kCmds) {
                 if (opt_.playerBuild && !cmd.player) continue;
-                cw = maxf(cw, widthOf(cmd.c)), dw = maxf(dw, widthOf(cmd.d));
+                cw = maxf(cw, hWidth(cmd.c));
             }
-            (void)dw;
             // (SHORTER -- user 2026-11-19: "can you make the pills shorter on the help commands": as wide as the longest
             //  command and its padding, centred under the box -- not the box's whole width)
-            const float pw = cw + 2.0f * padX + u;
+            const float pw = floorf(cw + 2.0f * padX);
             // (ON THE LEFT -- user 2026-11-19: "keep the commands on the left side, not in the center": under the box's own
             //  left edge)
             const float listX = floorf(a.x);
@@ -1110,8 +1136,9 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
                 yGlassBody(dl, la2, lb2, 0.5f * ih, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, over ? 0.90f : 0.80f)), ih * 0.6f);
                 yLed(dl, la2, lb2, 0.5f * ih, u, 1.0f, 0.0f);
                 if (over && clicked) picked = cmd.c;
-                const float ty = floorf(y + dy + 0.5f * (ih - fs));
-                dl->AddText(font, fs, ImVec2(ia.x + padX, ty), over ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), cmd.c);
+                const float ty = floorf(y + dy + 0.5f * (ih - hfs));
+                dl->AddText(font, hfs, ImVec2(floorf(ia.x + 0.5f * (pw - (hWidth(cmd.c) - hTrail))), ty),
+                            over ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), cmd.c);
                 // (no description at the right since 2026-11-19 -- user: "remove the explanation on the right side")
                 y += ih + gap;
             }
@@ -2255,6 +2282,20 @@ void ForestApp::drawMinimap() {
                         int(minimapOn_), int(opt_.playerBuild), int(clip_.ok), int(cinema_), int(bootLoading_),
                         int(world_.levelOn()), int(deathAtMs_ >= 0.0), int(mapAsked_), int(bool(mapTex_)), dt ? dt->w0 : -1);
             std::fflush(stdout);
+        }
+    }
+    // (THE SAVED SWITCH, read once -- "minimap" in the settings file, saveSettings; a run that skips the file keeps its own)
+    {
+        static bool minimapRead = false;
+        if (!minimapRead && !opt_.settingsSkipped) {
+            minimapRead = true;
+            const std::string sf = settingsFile();
+            if (FILE *mf = sf.empty() ? nullptr : std::fopen(sf.c_str(), "rb")) {
+                char k[64], v[64];
+                while (std::fscanf(mf, " %63s %63s", k, v) == 2)
+                    if (std::string(k) == "minimap") minimapOn_ = std::atoi(v) != 0;
+                std::fclose(mf);
+            }
         }
     }
     if (!minimapOn_ || opt_.playerBuild || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0 || quitting_)   // (quitting: the interface goes first -- beginQuit)

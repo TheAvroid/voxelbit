@@ -190,7 +190,9 @@ class LifeVoices {
         roarNext_ = (roarNext_ + 1) % count;   // each provocation the next take
         const float p[3] = {at.x, at.y, at.z};
         // from the animal, and WITH it as it comes at you -- see follow_
-        const int id = sfx_.playAt(set[roarNext_ % count], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
+        // (A BEAR AT HALF -- user 2026-11-20: "turn the bears volume down by 50% when its attacking.. its too loud"; the
+        //  silverback's as it was)
+        const int id = sfx_.playAt(set[roarNext_ % count], ape ? 1.0f : 0.5f, p, kRoarRangeM, /*floor=*/0.25f);
         if (id) follow_.push_back({id, ape ? &kApeVoice : &kRoarVoice, at});
     }
     // A TREE STARTS TO FALL, from where it was cut -- the next take each time, heard to kCrackRangeM (a felled tree's

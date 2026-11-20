@@ -31,9 +31,13 @@ struct Packer {
 };
 }  // namespace
 
+// (no thread_local with a constructor in this file -- blink cannot patch the compiler's per-thread dynamic
+//  initialisation into a running game, and a live reload that recompiled this file was UNDONE whole, 2026-11-20:
+//  each thread's buffer is a plain zero-initialised pointer, made on its first use, kept for the thread's life)
 bool tpUnpack(const uint8_t *src, size_t n, uint8_t *dst, size_t dstN, int codec) {
-    thread_local Unpacker ux(kTpXpress), ul(kTpLzms);
-    const Unpacker &u = codec == kTpLzms ? ul : ux;
+    thread_local Unpacker *ux = nullptr, *ul = nullptr;
+    if (!ux) ux = new Unpacker(kTpXpress), ul = new Unpacker(kTpLzms);
+    const Unpacker &u = codec == kTpLzms ? *ul : *ux;
     if (!u.h || !src || !dst) return false;
     SIZE_T got = 0;
     if (!::Decompress(u.h, src, n, dst, dstN, &got)) return false;
@@ -41,8 +45,9 @@ bool tpUnpack(const uint8_t *src, size_t n, uint8_t *dst, size_t dstN, int codec
 }
 
 bool tpPack(const uint8_t *src, size_t n, std::vector<uint8_t> *out, int codec) {
-    thread_local Packer px(kTpXpress), pl(kTpLzms);
-    const Packer &p = codec == kTpLzms ? pl : px;
+    thread_local Packer *px = nullptr, *pl = nullptr;
+    if (!px) px = new Packer(kTpXpress), pl = new Packer(kTpLzms);
+    const Packer &p = codec == kTpLzms ? *pl : *px;
     if (!p.h || !out) return false;
     SIZE_T need = 0;
     // ask the size first (fails with ERROR_INSUFFICIENT_BUFFER and the worst case), then pack into it

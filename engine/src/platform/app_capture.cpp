@@ -541,6 +541,7 @@ bool ForestApp::processInput(float dt) {
         car_.a = keys && in.isKeyDown(Input::Key::A), car_.d = keys && in.isKeyDown(Input::Key::D);
         // (Q / E turn it on the spot -- the bus, user 2026-11-12; Q's throw is off while you drive, app_input)
         car_.q = keys && in.isKeyDown(Input::Key::Q), car_.e = keys && in.isKeyDown(Input::Key::E);
+        car_.e = car_.e || (keys && carSpec_.heli() && in.isKeyDown(Input::Key::Space));   // (a helicopter climbs on SPACE too -- tickHeli)
         car_.boostKey = keys && (in.isKeyDown(Input::Key::LeftShift) || in.isKeyDown(Input::Key::RightShift));   // (the boost)
         car_.fire = keys && deathAtMs_ < 0.0 && !craftOpen_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left);   // (a jet's guns)
         car_.missileKey = keys && deathAtMs_ < 0.0 && in.isKeyDown(Input::Key::CapsLock);   // (...and its missiles)

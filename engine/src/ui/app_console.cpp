@@ -160,6 +160,80 @@ std::string ForestApp::streamCommand(const std::string &arg, const std::string &
     return "stream off -- " + (streamWhy_.empty() ? std::string("/stream on") : streamWhy_);
 }
 
+// /helicopter -- DEFINED HERE, not in app_car.cpp, so a live reload of this file resolves it on its own (blink, 11-20).
+// (user 2026-11-20, in ui.bat: "find me a high quality helicopter and voxelize it... let me summon it in with
+// /helicopter" + "let me type /helicopter again to remove it"): the EC135 (tools/voxelize_vehicle.py ec135 ->
+// game/assets/vehicles/ec135.*) PARKED 14 m in front of you, facing the way you face -- on the ground where there is ground,
+// at your feet in ui.bat's empty world (no ground there to stand it on). A second /helicopter takes it away. A prop, not
+// yet a vehicle: no flying, no collision. Drawn in the LAST AI vehicle's body slot (AI vehicles are off unless
+// V2_AI_VEHICLES=1, and never run without ground). Shown or not is a file static (a reload of this file forgets it; the
+// next /helicopter then re-places it)
+// (which one -- runCommand's word after /helicopter, set just before heliToggle runs: "" the trainer, "ec135" the red
+//  EC135; a file static so the class needs no new member)
+static std::string gHeliPick;
+std::string ForestApp::heliToggle() {
+    // (A REAL VEHICLE since 2026-11-20 -- "let me right click it to use it": parked as yours, car_, the kind `heli`;
+    //  a right click on it gets in (carClick), the next gets out. It was a prop in an AI vehicle's slot until then)
+    if (car_.placed && carSpec_.heli()) {   // (the second /helicopter: away, you out of it first)
+        if (car_.on) carExit();
+        carHide();
+        car_ = Car{};
+        // (ITS MODELS FORGOTTEN TOO -- the next /helicopter reads the files again, so a re-voxelized one shows without a
+        //  restart, 2026-11-20; the old models stay loaded, unused -- a few hundred KB a swap)
+        vehicleModels_.erase(carSpec_.name);
+        std::printf("v2: helicopter -- gone\n"), std::fflush(stdout);
+        return "helicopter: gone";
+    }
+    if (world_.levelOn()) return "helicopter: not in a level";
+    if (!world_.flyersLoaded()) return "helicopter: models are not loaded yet";
+    CarSpec hs;
+    // THE TRAINER BY DEFAULT (user 2026-11-20, a photo of the Navy's TH-57s: "find me a training helicopter"): the Bell 206
+    // JetRanger in red-orange and white (tools/voxelize_vehicle.py bell206); "/helicopter ec135" the red EC135 as before
+    const std::string pick = gHeliPick == "ec135" || gHeliPick == "eurocopter" || gHeliPick == "rescue" ? "ec135" : "bell206";
+    const std::string vp = asset("game/assets/vehicles/" + pick + ".vehicle");
+    if (!readVehicle(vp, &hs)) return "helicopter: no " + vp + " (tools/voxelize_vehicle.py " + pick + " makes it)";
+    hs.name = pick;
+    // (FROM A VEHICLE, STRAIGHT INTO IT -- user 2026-11-20 on earth.bat: "when typing /helicopter on earth.bat it doesnt
+    //  spawn in": earth.bat starts you in the jet; /helicopter put you out of it and parked the helicopter on the ground
+    //  hundreds of metres under you, out of sight. In a vehicle, you are put in the helicopter where you were, flying)
+    const bool wasIn = car_.on;
+    const Vec3 wasAt = car_.pos;
+    if (car_.on) carExit();
+    carHide();
+    carSpec_ = hs;
+    if (!loadVehicleModels()) {
+        car_ = Car{};
+        return "helicopter: its models did not load -- see the log";
+    }
+    const float hd = (180.0f - yaw_) * 0.0174532925f;   // (spawnVehicle's heading: it faces the way you face)
+    const Vec3 fwd(std::sin(hd), 0.0f, std::cos(hd));
+    Vec3 at = wasIn ? wasAt : player_.pos + fwd * 14.0f;
+    bool air = true;
+    // (ALOFT -- flying, falling, or just out of a vehicle -- it comes at YOUR height, hovering, and settles slowly if
+    //  nobody gets in; on the ground it parks on the ground as before)
+    if (clip_.ok) {
+        const float gy = carGroundY(at.x, at.z, at.y + 3.0f, true);
+        const float gyMe = carGroundY(player_.pos.x, player_.pos.z, player_.pos.y + 3.0f, true);
+        const bool aloft = wasIn || player_.fly || !std::isfinite(gyMe) || player_.pos.y - gyMe > 3.0f;
+        if (std::isfinite(gy) && (!aloft || at.y <= gy + 0.5f)) at.y = gy, air = false;
+    }
+    Car c;
+    c.world = c.placed = c.tried = true;
+    c.pos = at;
+    c.yaw = c.velYaw = hd;
+    c.velYawOk = true;
+    c.air = air;
+    if (wasIn) c.throttle = 1.0f;   // (its rotor already up to speed: it holds you where you were)
+    car_ = c;
+    if (wasIn) carEnter();
+    std::printf("v2: helicopter -- %s at (%.1f, %.1f, %.1f)%s\n", wasIn ? "you in it" : "parked", double(at.x), double(at.y),
+                double(at.z), air ? ", hovering" : "");
+    std::fflush(stdout);
+    if (wasIn) return "helicopter: you're in it -- space up, shift down, wasd, the mouse turns; right click to get out";
+    return air ? "helicopter: here, hovering in front of you -- right click it to get in; /helicopter again to send it away"
+               : "helicopter: here -- right click it to get in; /helicopter again to send it away";
+}
+
 std::string ForestApp::runCommand(std::string line) {
     while (!line.empty() && (line.front() == ' ' || line.front() == '/')) line.erase(line.begin());
     while (!line.empty() && line.back() == ' ') line.pop_back();
@@ -927,6 +1001,8 @@ std::string ForestApp::runCommand(std::string line) {
         if (arg.empty() || arg == "f16" || arg == "f-16") return runCommand("plane f16");
         return runCommand("plane " + arg);
     }
+    // /reset (user 2026-11-20: "let me type /reset to reset the vehicle properly if its stuck") -- carReset, app_car.cpp
+    if (verb == "reset" && !world_.levelOn()) return carReset();
     if ((verb == "car" || verb == "plane") && !world_.levelOn()) {
         const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqebfm-") == std::string::npos);
         if (arg == "out") {
@@ -3534,6 +3610,10 @@ std::string ForestApp::runCommand(std::string line) {
                "\n/tp <fruit> takes you to the nearest one hanging:\n" +
                lifeList("  ", 7, true);
     }
+    // /helicopter (user 2026-11-20: "let me summon it in with /helicopter" + "let me type /helicopter again to remove it"):
+    // ForestApp::heliToggle, app_car.cpp. LAST, after every local static: any `if` above runCommand's `chips` (even one
+    // with no braces) renumbers its scope and blink refuses the reload ("chips changed type")
+    if (verb == "helicopter" || verb == "heli") return gHeliPick = arg, heliToggle();
     return std::string("unknown command '" + verb + "' -- try /help");
 }
 

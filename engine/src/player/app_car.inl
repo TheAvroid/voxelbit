@@ -107,7 +107,10 @@
         // (voxels from the body's middle across / along, up from the ground, as a wheel's); empty = none
         std::string prop;
         float propAcross = 0.0f, propAlong = 0.0f, propUp = 0.0f;
-        bool plane() const { return kind == "plane"; }
+        // (A HELICOPTER is a plane to everything but its flight -- no wheels, no ground box, a propeller: tickHeli,
+        //  user 2026-11-20 "let me right click it to use it... make sure the properller works")
+        bool plane() const { return kind == "plane" || kind == "heli"; }
+        bool heli() const { return kind == "heli"; }
         bool boat() const { return kind == "boat"; }   // (user 2026-11-15: "/boat ... similar to how /car and /plane works")
         // A BOAT'S KEEL (draft_m: how deep it floats -- it runs aground in water shallower than most of it) and ITS SAILS
         // (user 2026-11-15: "have the sail sway in the wind like the trees"): each its own model, its middle, the point it
@@ -206,7 +209,8 @@
     void carRbStart();
     void carRbRelease();
     void carRbStep(float h);      // (Physics::preStep: the wheels' springs and tyres, once a solver step)
-    void carRbSync(float dt);     // (the frame: the body's pose to car_, the impacts, the window)
+    void carRbSync(float dt);
+    std::string carReset();       // (/reset: the vehicle upright on the ground where it is, still -- app_car.cpp)     // (the frame: the body's pose to car_, the impacts, the window)
     void carRbWindow(bool force);
     // THE JET'S TRACERS (user 2026-11-14: "I cant see the bullet and the bullet severely lag the game"): a gun's round is a
     // HIT-SCAN -- the ground along its line found once, the life on it killed once (arrowKill) -- and what you see is a
@@ -272,6 +276,8 @@
     int carPropModel_ = -1, carPropSx_ = 0, carPropSy_ = 0, carPropSz_ = 0;
     std::map<std::string, VehicleModels> vehicleModels_;
     std::string spawnVehicle(const std::string &name);   // /car /plane: in front of you, and you in it
+    std::string heliToggle();   // /helicopter: the EC135 parked in front of you, or (shown) taken away -- app_console.cpp
+    void tickHeli(float dt);    // a helicopter's flight, rotor, camera and draw -- app_car.cpp
     float carGroundY(float x, float z, float nearY, bool water) const;   // the level's floor or the clip ground's top
     void tickPlane(float dt);       // a plane's flight, its camera and its body (from tickCar)
     void carHide();                 // its slots off

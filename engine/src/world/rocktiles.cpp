@@ -75,7 +75,9 @@ std::shared_ptr<const RockTiles::Tile> RockTiles::tile(int a, int b) {
             std::lock_guard<std::mutex> fl(fileMu_);
             if (_fseeki64(f_, o, SEEK_SET) != 0 || std::fread(blob.data(), 1, blob.size(), f_) != blob.size()) blob.clear();
         }
-        thread_local std::vector<uint8_t> raw;
+        thread_local std::vector<uint8_t> *rawP = nullptr;   // (no per-thread constructor: blink -- see tilepack.cpp)
+        if (!rawP) rawP = new std::vector<uint8_t>();
+        std::vector<uint8_t> &raw = *rawP;
         raw.resize(n * 3);
         if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size(), codec_)) {
             std::memcpy(t->cm.data(), raw.data(), n * 2);

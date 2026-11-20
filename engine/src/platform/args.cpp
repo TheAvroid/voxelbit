@@ -1280,7 +1280,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         }
         // THE FRAME GENERATION picked on [Y] (2026-10-20) -- written only once picked, as "dlss_mode" is
         else if (k == "frame_gen") {
-            o->frameGen = FrameGen(std::clamp(int(v), int(FrameGen::Off), int(FrameGen::On5x)));
+            o->frameGen = FrameGen(std::clamp(int(v), int(FrameGen::Off), int(FrameGen::On6x)));   // (6x listed since 11-19 -- was clamped to 5x)
             o->frameGenGiven = o->frameGenPicked = true;
         }
         // THE LATE WARP IS GONE (user 2026-10-31: "just remove frame warp from the game. maybe this is something that

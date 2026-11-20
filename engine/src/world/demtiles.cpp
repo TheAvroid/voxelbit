@@ -473,7 +473,9 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
             blob.resize(size_t(packOff_[size_t(r) + 1] - packOff_[size_t(r)]));
             if (!readAt(packOff_[size_t(r)], blob.data(), blob.size())) blob.clear();
         }
-        thread_local std::vector<uint8_t> raw;
+        thread_local std::vector<uint8_t> *rawP = nullptr;   // (see tpBuf -- blink and per-thread constructors)
+        if (!rawP) rawP = new std::vector<uint8_t>();
+        std::vector<uint8_t> &raw = *rawP;
         raw.resize(kRecord);
         if (!blob.empty() && tpUnpack(blob.data(), blob.size(), raw.data(), raw.size(), codec_)) {
             std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);
@@ -482,7 +484,9 @@ std::shared_ptr<const DemTiles::Tile> DemTiles::tile(int d, int tx, int ty) {
     } else if (remote_) {   // (a raw record streamed -- the live converter's, tools/livemap.py: ONE range, the
                             //  prefetch's own, so what it put in the disk cache is what is read)
         const uint64_t off = levelBase_[d] + (uint64_t(ty) * uint64_t(tilesX(d)) + uint64_t(tx)) * kRecord;
-        thread_local std::vector<uint8_t> raw;
+        thread_local std::vector<uint8_t> *rawP = nullptr;   // (see tpBuf -- blink and per-thread constructors)
+        if (!rawP) rawP = new std::vector<uint8_t>();
+        std::vector<uint8_t> &raw = *rawP;
         raw.resize(kRecord);
         if (readAt(off, raw.data(), kRecord)) {
             std::memcpy(t->h.data(), raw.data(), t->h.size() * 2);

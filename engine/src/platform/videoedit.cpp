@@ -1041,8 +1041,9 @@ bool VideoEditor::anySound() const {
 }
 
 void VideoEditor::mixRange(int64_t s0, int n, int16_t *out) const {
-    thread_local std::vector<int32_t> acc;
-    acc.assign(size_t(n) * 2, 0);
+    // (a plain local -- a thread_local vector needs per-thread dynamic initialisation, which blink cannot patch into a
+    //  running game: see mfvideo.h's perThread, 2026-11-20)
+    std::vector<int32_t> acc(size_t(n) * 2, 0);
     for (const TClip &c : clips_) {
         if (!c.audio || aMuted_[size_t(c.track)] || c.volume <= 0.0f) continue;
         const Media &m = *media_[size_t(c.media)];

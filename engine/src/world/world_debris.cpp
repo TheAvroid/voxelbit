@@ -2128,7 +2128,30 @@ bool World::fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, d
     int hr = -1, hc = 0, ho = 0;
     long habove = 0;
     hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six, /*bole=*/!so.standable);   // (a tree: its trunk's rows)
-    const bool hinged = hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kHingeFrac));
+    bool hinged = hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kHingeFrac));
+    // -- A SPRAY OF BITS IS NOT A FELL (user 2026-11-20: "sometimes when a tree falls.. instead of the entire tree
+    //    falling... dozens of independent voxels fall" -> "bits fall, tree stands"): a blow that cut a few loose cells
+    //    free without taking the trunk down to its quarter -- the car's three bites into a big fir, earth.log: "537 voxels
+    //    fall, 12279 stay (cut through)", 51 pieces of 2..3 voxels -- rained slivers while the tree stood. Now a SMALL
+    //    loose set (under kSliverFrac of the tree) either takes the tree with it, when the trunk's narrowest row is down to
+    //    kSliverHingeFrac of itself (it goes over from there, as a hinge that gave), or, the trunk barely touched, it stays
+    //    on the tree (the sever is read on coarse cells: these are bark beside the bite, not wood in the air). A real limb
+    //    cut off (kSliverFrac and over) still falls on its own
+    {
+        constexpr float kSliverFrac = 0.05f, kSliverHingeFrac = 0.6f;
+        const bool looseFalls = cut >= minLoose || fell_.sevLooseFrac_ >= kFellFraction;
+        if (!hinged && looseFalls && fell_.sevLooseFrac_ < kSliverFrac) {
+            if (hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kSliverHingeFrac))) {
+                hinged = true;
+                std::printf("  fell     streamed tree %d: bits cut free with %d of %d of its trunk left -- it goes over%c", handle, hc, ho, 10);
+            } else {
+                std::printf("  fell     streamed tree %d: bits cut free (%.1f%%) but its trunk holds (%d of %d) -- they stay on it%c", handle,
+                            double(fell_.sevLooseFrac_ * 100.0f), hc, ho, 10);
+                std::fflush(stdout);
+                return false;
+            }
+        }
+    }
     if (fellWhy())
         std::printf("  fellwhy  streamed tree %d: loose cells %d (born %d, cut %d), frac %.3f, hinge row %d count %d above %ld of %d -> %s%c",
                     handle, fell_.sevLooseCells_, t.bornLoose, cut, double(fell_.sevLooseFrac_), hr, hc, habove, ho,

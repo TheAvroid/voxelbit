@@ -871,7 +871,7 @@ void ForestApp::tickCar(float dt) {
         }
         for (int q = 0; q < 2; ++q)   // (a sailboat's sails, slots 1 and 2)
             if (carSailModel_[q] >= 0)
-                world_.publishProp(carSlot0_ + 1 + q, false, carSailModel_[q], carSailDims_[q][0], carSailDims_[q][1],
+                world_.publishProp(carSlot0_ + (carSpec_.heli() ? 2 : 1) + q, false, carSailModel_[q], carSailDims_[q][0], carSailDims_[q][1],   // (a helicopter's tail rotor: slot 2)
                                    carSailDims_[q][2], pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
         if (carSpec_.plane() && carPropModel_ >= 0)
             world_.publishProp(carSlot0_ + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, pos_, Vec3(1, 0, 0),
@@ -901,7 +901,8 @@ void ForestApp::tickCar(float dt) {
     dt = std::clamp(dt, 0.0f, 0.05f);
     if (c.on && (player_.dead || deathAtMs_ >= 0.0)) carExit();   // (shot dead at the wheel: out, as meat)
     if (carSpec_.plane()) {
-        tickPlane(dt);
+        if (carSpec_.heli()) tickHeli(dt);   // (a helicopter: its own flight -- below)
+        else tickPlane(dt);
         if (!c.placed) {   // (it crashed this frame: the wreck is all there is -- planeCrash)
             tickVehicleSound(dt);
             return;
@@ -1416,7 +1417,7 @@ void ForestApp::carHide() {
     }
     for (int q = 0; q < 2; ++q)   // (a sailboat's sails, slots 1 and 2)
         if (carSailModel_[q] >= 0)
-            world_.publishProp(carSlot0_ + 1 + q, false, carSailModel_[q], carSailDims_[q][0], carSailDims_[q][1],
+            world_.publishProp(carSlot0_ + (carSpec_.heli() ? 2 : 1) + q, false, carSailModel_[q], carSailDims_[q][0], carSailDims_[q][1],   // (a helicopter's tail rotor: slot 2)
                                carSailDims_[q][2], pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
     if (carSpec_.plane() && carPropModel_ >= 0)   // (a plane's slot 1 is its propeller)
         world_.publishProp(carSlot0_ + 1, false, carPropModel_, carPropSx_, carPropSy_, carPropSz_, pos_, Vec3(1, 0, 0),
@@ -1730,6 +1731,118 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
 // banks into the turn; A / D are the rudder. Under its rotate speed the wheels keep it on the ground; under its stall
 // speed in the air the wings give up and it sinks, nose down. It sets down on whatever is under it (water too): gently is
 // a landing, hard (over 7 m/s down, or nose first) stops it dead.
+// THE HELICOPTER (user 2026-11-20: "can you repaint the helicopter and let me right click it to use it... make sure the
+// properller works"): /helicopter parks the EC135 (heliToggle), a right click gets in or out (carClick, as any vehicle).
+// ARCADE HOVER: the rotor spools up once you are in (~2.5 s; it flies past ~55%) and winds down when you leave. It turns
+// to where you LOOK; W / S fly forward and back (to its cruise, ~230 km/h, with momentum), A / D slide sideways, SPACE (or
+// E) climbs, SHIFT (or Q) comes down. It tips its nose into the way it goes and banks into turns and slides. On the
+// ground it sits on its skids (a lake's surface counts); with no ground at all (ui.bat's empty world) it hovers where it
+// is left. The main rotor -- its own piece (tools/voxelize_vehicle.py rotor_mat) -- turns about the mast, off the grid.
+// Its sound is the propeller's loop, following the spool (c.throttle). Its velocity is c.speed along c.velYaw
+void ForestApp::tickHeli(float dt) {
+    Car &c = car_;
+    const CarSpec &sp = carSpec_;
+    if (!bootShown_) dt = 0.0f;
+    constexpr float kG = 9.81f;
+    const bool drv = c.on;
+    // THE SPOOL (the sound's throttle too)
+    c.throttle += ((drv ? 1.0f : 0.0f) - c.throttle) * std::min(1.0f, dt / (drv ? 2.5f : 4.0f));
+    const float lift = std::clamp((c.throttle - 0.55f) / 0.35f, 0.0f, 1.0f);
+    // THE HEADING: toward where you look
+    float yawRate = 0.0f;
+    if (drv) {
+        const Vec3 look = forward();
+        float dyaw = std::atan2(look.x, look.z) - c.yaw;
+        while (dyaw > 3.14159265f) dyaw -= 6.2831853f;
+        while (dyaw < -3.14159265f) dyaw += 6.2831853f;
+        yawRate = std::clamp(dyaw * 2.2f, -1.6f, 1.6f) * (c.air ? 1.0f : 0.6f) * std::max(lift, 0.3f);
+        c.yaw += yawRate * dt;
+    }
+    Vec3 right, up, into;
+    vehicleBasis(c.yaw, 0.0f, 0.0f, &right, &up, &into);
+    const Vec3 fh = into * -1.0f;   // (level: forward, and right, flat)
+    float vx = c.speed * std::sin(c.velYaw), vz = c.speed * std::cos(c.velYaw);
+    const float fwdIn = drv ? float(c.w) - float(c.s) : 0.0f, sideIn = drv ? float(c.d) - float(c.a) : 0.0f;
+    const float upIn = drv ? float(c.e) - float(c.q || c.boostKey) : 0.0f;
+    // HORIZONTAL: to the keys' velocity, with momentum -- none to steer with on the ground or with the rotor slow
+    {
+        const float tf = fwdIn > 0.0f ? sp.cruise * fwdIn : 12.0f * fwdIn, ts = 14.0f * sideIn;
+        const float tvx = c.air ? fh.x * tf + right.x * ts : 0.0f, tvz = c.air ? fh.z * tf + right.z * ts : 0.0f;
+        const float tau = !c.air ? 0.25f : (fwdIn != 0.0f || sideIn != 0.0f) ? 1.6f : 2.2f;
+        const float k = (1.0f - std::exp(-dt / tau)) * (c.air ? std::max(lift, 0.05f) : 1.0f);
+        vx += (tvx - vx) * k, vz += (tvz - vz) * k;
+    }
+    // VERTICAL: the rotor holds it and the keys climb or sink it; slow, it falls (one gravity); nobody in it, it settles
+    // gently -- or, with no ground anywhere, hangs where it is
+    const float gyHere = carGroundY(c.pos.x, c.pos.z, c.pos.y + 5.0f, true);
+    const bool ground = std::isfinite(gyHere);
+    {
+        const float tvy = drv ? (upIn > 0.0f ? 9.0f : 7.0f) * upIn : ground ? -3.0f : 0.0f;
+        const float hold = drv ? lift : 1.0f;
+        c.vy += (tvy - c.vy) * (1.0f - std::exp(-dt / 0.6f)) * hold;
+        c.vy -= kG * (1.0f - hold) * dt;
+    }
+    Vec3 next = c.pos + Vec3(vx * dt, c.vy * dt, vz * dt);
+    const float gy = carGroundY(next.x, next.z, next.y + 5.0f, true);
+    if (std::isfinite(gy) && next.y <= gy) {
+        if (c.air) {
+            std::printf("v2: helicopter -- down at %.1f m/s\n", double(-c.vy));
+            std::fflush(stdout);
+        }
+        next.y = gy;
+        c.vy = std::max(c.vy, 0.0f);
+        c.air = false;
+    } else if (!std::isfinite(gy) || next.y > gy + 0.05f) {
+        if (!c.air && drv) std::printf("v2: helicopter -- lifted off\n"), std::fflush(stdout);
+        c.air = true;
+    }
+    c.pos = next;
+    c.speed = std::sqrt(vx * vx + vz * vz);
+    c.velYaw = c.speed > 1e-3f ? std::atan2(vx, vz) : c.yaw;
+    // THE TILT: nose down into the way it goes, banked into turns and slides; level on its skids
+    {
+        const float vf = vx * fh.x + vz * fh.z, vs = vx * right.x + vz * right.z;
+        const float wantPitch = c.air ? -0.32f * std::clamp(vf / std::max(1.0f, sp.cruise), -0.5f, 1.0f) - 0.07f * fwdIn : 0.0f;
+        const float wantRoll = c.air ? -0.30f * std::clamp(vs / 14.0f, -1.0f, 1.0f) + 0.35f * std::clamp(yawRate / 1.6f, -1.0f, 1.0f) : 0.0f;
+        const float e = std::min(1.0f, 3.0f * dt);
+        c.pitch += (wantPitch - c.pitch) * e, c.roll += (wantRoll - c.roll) * e;
+    }
+    vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
+    const Vec3 mid = c.pos + up * (sp.bodyUpVox * VOXEL_M);
+    if (drv) {   // (you in it: the chase camera behind and over where you look, never under the ground)
+        player_.pos = c.pos + Vec3(0.0f, 0.05f, 0.0f);
+        player_.vy = 0.0f;
+        Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);
+        const float cg = carGroundY(cam.x, cam.z, cam.y + 5.0f, true);
+        if (std::isfinite(cg)) cam.y = std::max(cam.y, cg + 1.0f);
+        pos_ = cam;
+    }
+    world_.publishProp(carSlot0_, true, carBodyDrawModel(), carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
+    // THE MAIN ROTOR: about the mast (the body's up), ~6 turns a second spooled (a real one's ~6.5)
+    if (carPropModel_ >= 0) {
+        c.propRps = 6.0f * c.throttle;
+        c.propAngle = std::fmod(c.propAngle + c.propRps * 6.2831853f * dt, 6.2831853f);
+        const float ca = std::cos(c.propAngle), sa = std::sin(c.propAngle);
+        const Vec3 pr = right * ca + into * sa, pin = into * ca - right * sa;
+        const Vec3 hub = c.pos + right * (sp.propAcross * VOXEL_M) + into * (sp.propAlong * VOXEL_M) + up * (sp.propUp * VOXEL_M);
+        world_.publishProp(carSlot0_ + 1, true, carPropModel_, carPropSx_, carPropSy_, carPropSz_, hub, pr, up, pin, false);
+    }
+    // THE TAIL ROTOR (user 2026-11-20: "make the propellor in the back spin as well"): the vehicle's first "sail" piece --
+    // a helicopter has no sails -- turned about the body's across axis through its hub, TWICE the main rotor's turns
+    // (a JetRanger's is ~6.5x, but a two-bladed disc near 180 degrees a frame looks stopped at 60 fps; a whole multiple,
+    // so it does not jump when the main rotor's angle wraps), with the same spool; drawn in slot 2
+    if (carSailModel_[0] >= 0 && sp.nSails > 0) {
+        const CarSpec::Sail &tl = sp.sails[0];
+        const float ta = std::fmod(c.propAngle * 2.0f, 6.2831853f), ca = std::cos(ta), sa = std::sin(ta);
+        const Vec3 tu = up * ca + into * sa, ti = into * ca - up * sa;
+        const Vec3 hub = mid + right * (tl.mid[0] * VOXEL_M) + into * (tl.mid[1] * VOXEL_M) + up * (tl.mid[2] * VOXEL_M);
+        world_.publishProp(carSlot0_ + 2, true, carSailModel_[0], carSailDims_[0][0], carSailDims_[0][1], carSailDims_[0][2],
+                           hub, right, tu, ti, false);
+    }
+    world_.flushFlyerInstances();
+    c.shown = true;
+}
+
 void ForestApp::tickPlane(float dt) {
     Car &c = car_;
     // (HELD under the loading screen -- --spawn-plane puts you in it before the screen goes: no time passes for it till
@@ -2387,7 +2500,7 @@ void ForestApp::tickVehicleSound(float dt) {
     }
     const bool here = c.placed && c.on;
     // (a sailboat under sail makes no engine's note: "sail" opens no loop)
-    const std::string kind = !here ? vehSndKind_ : sp.name == "sailboat" ? "sail" : !sp.plane() ? "car" : sp.name == "f16" ? "fighter" : sp.name == "a320" ? "jet" : "prop";
+    const std::string kind = !here ? vehSndKind_ : sp.name == "sailboat" ? "sail" : sp.heli() ? "heli" : !sp.plane() ? "car" : sp.name == "f16" ? "fighter" : sp.name == "a320" ? "jet" : "prop";
     if (here && kind != vehSndKind_) {
         vehSndKind_ = kind;
         const std::string d = opt_.soundDir + "/vehicles/";
@@ -2397,6 +2510,12 @@ void ForestApp::tickVehicleSound(float dt) {
         if (kind == "car") {
             vehLow_.open(audio_, d + "car_low.wav", g);
             vehHigh_.open(audio_, d + "car_high.wav", g);
+        } else if (kind == "heli") {
+            // THE HELICOPTER (user 2026-11-20: "it seems like your just reusing the plane sounds... find a high quality
+            // helicopter sound"): Pole Position's Black Hawk UH-60M, recorded outside (Sonniss GDC 2019, t3) -- the low
+            // take its ground idle (66-86 s), the high its full power lifting off (42-56 s), both the blades' ~8.8 Hz beat
+            vehLow_.open(audio_, d + "heli_low.wav", g);
+            vehHigh_.open(audio_, d + "heli_high.wav", g);
         } else if (kind == "prop") {
             vehLow_.open(audio_, d + "prop_low.wav", g);
             vehHigh_.open(audio_, d + "prop_high.wav", g);
@@ -2436,6 +2555,16 @@ void ForestApp::tickVehicleSound(float dt) {
         rLow = hz / 82.0f, rHigh = hz / 126.0f;
         const float level = v < 0.3f && !gas ? 0.55f : gas ? 1.0f : 0.8f;
         low = level * std::sqrt(1.0f - h), high = level * std::sqrt(h);
+    } else if (here && kind == "heli") {
+        // THE ROTOR: the idle take rises in pitch as it spools up; the power take comes in with the work -- flying fast,
+        // climbing, or just off the ground (a hover is work too), a little higher with speed
+        const float spool = std::clamp(c.throttle, 0.0f, 1.0f);
+        const float work = c.air ? std::clamp(0.45f + 0.4f * std::fabs(c.speed) / std::max(10.0f, sp.cruise) + 0.08f * std::max(0.0f, c.vy), 0.0f, 1.0f) : 0.0f;
+        if (c.rpmHz < 0.0f || c.rpmHz > 1.0f) c.rpmHz = 0.0f;
+        c.rpmHz += (work * spool - c.rpmHz) * std::min(1.0f, 1.2f * dt);
+        const float h = c.rpmHz;
+        rLow = 0.72f + 0.28f * spool, rHigh = 0.96f + 0.08f * std::clamp(std::fabs(c.speed) / std::max(10.0f, sp.cruise), 0.0f, 1.0f);
+        low = (0.25f + 0.75f * spool) * std::sqrt(1.0f - h), high = std::sqrt(h);
     } else if (here && kind == "prop") {
         // THE PROPELLER: the governor holds the rpm, the throttle sets it -- idle on the low take, cruise on the high
         const float want = 58.0f + 56.0f * c.throttle;
@@ -3768,6 +3897,39 @@ void ForestApp::carRbStep(float h) {
 // THE FRAME: where the solver has it, to car_ (its pose as yaw / pitch / roll, exactly vehicleBasis's inverse; its
 // speed along its nose; on its wheels or in the air) -- and moved under it from outside (a re-base, a spawn), it is put
 // there. A hard knock knocks; one at speed into the wild bites it (carSmash, as before)
+// /reset (user 2026-11-20: "let me type /reset to reset the vehicle properly if its stuck"): the vehicle you are in (or the
+// one parked) stood upright where it is -- its heading kept, level, still -- with its wheels just over the ground there (a
+// bridge's deck, a tunnel's floor, the road), its rigid body put there with it and its window rebuilt; a boat on the
+// water's surface, a plane on the ground, stopped
+std::string ForestApp::carReset() {
+    Car &c = car_;
+    if (!c.placed) return "reset: no vehicle out -- /car, /boat or /plane first";
+    const CarSpec &sp = carSpec_;
+    const float nearY = std::max(c.pos.y, clip_.ok ? clip_.topAt(c.pos.x, c.pos.z) : c.pos.y) + 3.0f;
+    const float g = carGroundY(c.pos.x, c.pos.z, nearY, sp.boat());
+    if (!std::isfinite(g)) return "reset: no ground under it";
+    c.pitch = 0.0f, c.roll = 0.0f, c.speed = 0.0f, c.vy = 0.0f, c.gvy = 0.0f, c.air = false;
+    c.pitchRate = c.rollRate = 0.0f, c.hitSpin = 0.0f, c.throttle = 0.0f;
+    c.pos.y = g + (sp.boat() ? 0.0f : 0.25f);
+    if (carRb_ >= 0) {
+        Vec3 r, u, in;
+        vehicleBasis(c.yaw, 0.0f, 0.0f, &r, &u, &in);
+        const float top = sp.bodyUpVox * VOXEL_M + sp.halfTall;
+        const float mid = 0.5f * (kRbClearM + top);
+        float q[4];
+        rbQuat(r, u, in, q);
+        physics_.placeAt(carRb_, c.pos + u * mid, q);
+        physics_.setVelocity(carRb_, Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.0f));
+        carRbPos_ = c.pos;
+        carRbVWas_ = Vec3(0.0f, 0.0f, 0.0f);
+        carRbWinMs_ = -1.0e9;
+        carRbWinLo_ = carRbWinHi_ = Vec3(0.0f, 0.0f, 0.0f);
+    }
+    std::printf("v2: car -- reset upright at %.1f %.1f %.1f%c", double(c.pos.x), double(c.pos.y), double(c.pos.z), 10);
+    std::fflush(stdout);
+    return "reset: upright and still";
+}
+
 void ForestApp::carRbSync(float dt) {
     Car &c = car_;
     const CarSpec &sp = carSpec_;
@@ -3846,9 +4008,26 @@ void ForestApp::carRbSync(float dt) {
             carRbWinMs_ = -1.0e9;
     }
     // NEVER UNDER THE GROUND (a backstop, as the loose bodies have: past what its window and the patch hold)
+    // ...BY ANY CORNER, NOT ITS MIDDLE (user 2026-11-20: "the car clipps through the ground when it wrecks.. prevent the car
+    // from clipping through the terrain"): this asked only whether the box's CENTRE was within 15 cm of the ground, so a
+    // car rolled onto its side or its roof, or nose-first into a bank, could have half its body in the hill before it
+    // fired -- and the solver's patch (a 0.4 m height field, its samples under the drawn steps between them) let it. Now the
+    // eight corners of the whole drawn car (its wheels' bottoms to its roof, nose to tail) are asked of the drawn ground,
+    // and the body is raised by the deepest of them, its turn kept, its fall stopped. The wheels' corners sit 12 cm up so
+    // the springs' own travel on the road never trips it
     {
-        const float g = carGroundY(p.x, p.z, p.y + 2.0f, false);
-        if (std::isfinite(g) && p.y < g + 0.15f) physics_.clampAbove(carRb_, g + 0.5f);
+        const float hw = sp.halfWide, hl = sp.halfLong;
+        float deepest = 0.0f;
+        for (int k = 0; k < 8; ++k) {
+            const float ry = (k & 4) ? top : 0.12f;
+            const Vec3 corner = c.pos + R * ((k & 1) ? hw : -hw) + U * ry + I * ((k & 2) ? hl : -hl);
+            const float g = carGroundY(corner.x, corner.z, corner.y + 1.5f, false);
+            if (std::isfinite(g)) deepest = std::max(deepest, g - corner.y);
+        }
+        if (deepest > 0.06f) {
+            physics_.clampAbove(carRb_, p.y + deepest + 0.02f);
+            c.pos.y += deepest + 0.02f;
+        }
     }
     carRbPos_ = c.pos;
     carRbWindow(carRbWinMs_ < -1.0e8);
@@ -3950,13 +4129,21 @@ void ForestApp::carDent(const Vec3 &dirWorld, float hard) {
                                 into * (float(hz) + 0.5f - 0.5f * float(sz))) * VOXEL_M;
         Vec3 vel(0.0f, 0.0f, 0.0f), spin(0.0f, 0.0f, 0.0f);
         if (carRb_ >= 0) physics_.velocityOf(carRb_, &vel, &spin);
-        const Vec3 kick = dirWorld * 3.0f + Vec3(0.0f, 2.5f, 0.0f);
-        world_.spawnDebris(physics_, chunk, n, hit + dirWorld * (0.15f * float(r) * VOXEL_M), vel + kick,
+        // ...CLEAR OF THE CAR AND THROWN (user 2026-11-20: "chunks dont break off the car when it wrecks... fix this"): it
+        // was born 5-9 cm out from the dented face -- most of it still inside the car's own collision box, squeezed out
+        // of sight or held against it -- and thrown at 3 m/s, ahead of a car the chase camera looks at from behind. Now
+        // its middle stands its own half-size + 25 cm out from the face, thrown outward and up harder the harder the
+        // blow (4..13 m/s out, 3..7 up), tumbling
+        const float out = (float(n) * 0.5f + 0.5f) * VOXEL_M + 0.25f;
+        const float hk = std::clamp(hard, 5.0f, 30.0f);
+        const Vec3 kick = dirWorld * (2.5f + 0.35f * hk) + Vec3(0.0f, 2.0f + 0.17f * hk, 0.0f);
+        const int chunkSlot = world_.spawnDebris(physics_, chunk, n, hit + dirWorld * out, vel + kick,
                            // (NEVER COLLECTED -- user 2026-11-19: "when the car wrecks... chunks dont break off?": they did, as a
                            //  tool's chip -- "from anywhere" -- and curved straight into your hands the moment they left the
                            //  car; wreckage lies where it fell)
-                           Vec3(2.0f, 1.0f, -1.5f), simMs_, cc.yaw, nullptr, kDebrisStone, kAbsorbNever,
-                           world_.flyerMatBase(carBodyModel_), /*severed=*/false);
+                           Vec3(2.0f + 0.2f * hk, 1.0f + 0.15f * hk, -1.5f - 0.2f * hk), simMs_, cc.yaw, nullptr, kDebrisStone,
+                           kAbsorbNever, world_.flyerMatBase(carBodyModel_), /*severed=*/false);
+        std::printf("v2: car -- a chunk of %d voxels off it (debris slot %d)%c", taken, chunkSlot, 10);
     }
     std::printf("v2: car -- dented: %d voxels out (r %d, a %.1f m/s knock), back in %.0f..%.0f s\n", taken, r, double(hard),
                 kHealDelayMs * 0.001, (kHealDelayMs + kHealSpreadMs) * 0.001);

@@ -48,6 +48,7 @@ FILES = [
     ('usd-stack-boost-openexr-tbb.txt', os.path.join(USD, 'nv-usd-LICENSES.txt')),
     ('freeglut.txt', r'C:/packman-repo/chk/freeglut-windows/3.4_1.1/COPYING'),
     ('glfw.md', os.path.join(EXT, 'falcor', 'external', 'glfw', 'LICENSE.md')),
+    ('lucide-icons.txt', os.path.join(ROOT, 'engine', 'src', 'ui', 'lucide-LICENSE.txt')),   # (the [Y] panel's tab icons, 2026-11-20)
     ('imgui.txt', os.path.join(EXT, 'falcor', 'external', 'imgui', 'LICENSE.txt')),
     ('fmt.rst', os.path.join(EXT, 'falcor', 'external', 'fmt', 'LICENSE.rst')),
     ('pybind11.txt', os.path.join(EXT, 'falcor', 'external', 'pybind11', 'LICENSE')),

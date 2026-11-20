@@ -96,11 +96,14 @@ inline bool mfInit() {
     }();
     // Every thread that touches COM needs its own initialisation, and the
     // once-block above only ran on one of them.
-    static thread_local bool perThread = [] {
+    // (A PLAIN bool, SET HERE -- not a thread_local with an initialiser: that needs the compiler's per-thread dynamic
+    //  initialisation, which blink cannot patch into a running game -- every header edit that recompiled a file including
+    //  this one had its whole live reload UNDONE, "2 new thread_local variables need a restart", 2026-11-20)
+    static thread_local bool perThread = false;
+    if (!perThread) {
         ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
-        return true;
-    }();
-    (void)perThread;
+        perThread = true;
+    }
     return ok;
 }
 

@@ -144,6 +144,9 @@ REM block, streamed -- and its data lives in the main tree's engine\assets\dem
 set "VOXELBIT_DATA=C:\voxelbit"
 REM ...and its takes and screenshots go to C:\voxelbit\recordings
 set "VOXELBIT_HOME=C:\voxelbit"
+REM NO AMBIENCE (user 2026-11-20: "remove all the sounds from the ui.bat. not the ui sounds.. but the ambience sounds"):
+REM the beds and the soundscape's calls silent -- ForestApp::applyVolumes, engine/src/platform/app_window.cpp
+set "V2_NO_AMBIENCE=1"
 set "WORLD=--no-clip --no-dome --fly"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new

@@ -2137,13 +2137,29 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // ...AND STONE THROUGH THE OPEN SLOPES' GRASS (the same ask, the other way round): a bare meadow on a mountainside was
     // one green sheet beside the grey -- now talus breaks through it in patches, more the steeper it gets (none on the
     // level, about a third by 45 degrees), fewest in the wet. Not under the crowns' cover, not a road or the desert
+    // (the rock or bare ground near: 8 cover reads 15 m out and 4 at 30 m -- the flat floor's stone below asks it too)
+    const auto rockyNear = [&]() {
+        constexpr double kD1 = 15.0, kD2 = 30.0, kDiag = 0.7071;
+        const double off[12][2] = {{kD1, 0}, {-kD1, 0}, {0, kD1}, {0, -kD1}, {kD1 * kDiag, kD1 * kDiag}, {-kD1 * kDiag, kD1 * kDiag},
+                                   {kD1 * kDiag, -kD1 * kDiag}, {-kD1 * kDiag, -kD1 * kDiag}, {kD2, 0}, {-kD2, 0}, {0, kD2}, {0, -kD2}};
+        for (const auto &o : off) {
+            const uint32_t c = uint32_t(v.cover(wx + o[0], wz + o[1])) >> 4;
+            if (c == 3u || c == 6u) return true;
+        }
+        return false;
+    };
+    // ...NEVER ON STONE ALREADY THERE (user 2026-11-20, a sparse-treed slope above Diablo Lake: "you added stone everywhere?
+    // even where there was already stone?" -- yes: this rule's grass was the rocky ground's (class 3 rock, 6 bare, whose
+    // grass and heather are part of their stone mix) as well as the open slopes', so it laid stone on stone; the 11-19
+    // fix had limited only the flat floor's rule below): now only the meadows (2, 7) and the thin-crowned forest (1),
+    // and none within ~30 m of rock or bare ground (rockyNear) -- as the flat floor's
     if (!kNoEco && fam == Grass && !thatch && rock <= 0 && water == 0 && dryBed == 0 && !puddle && snowVox == 0 &&
-        (cls == 2 || cls == 3 || cls == 6 || cls == 7 || (cls == 1 && crownCoverAt(wx, wz) < 0.2f && !crownCover_.empty()))) {
+        (cls == 2 || cls == 7 || (cls == 1 && crownCoverAt(wx, wz) < 0.2f && !crownCover_.empty()))) {
         const float sl = std::sqrt(sx * sx + sz * sz);
         if (sl > 0.45f) {
             const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1971) & 1023u) / 1023.0f - 0.5f) : 0.0f;
             const float st = patchNoise(fx, fz, 5.0, 1973u) + 0.5f * patchNoise(fx, fz, 1.6, 1979u) + fray - 0.15f * float(grassWet);
-            if (st > 0.42f - 0.35f * std::min(1.0f, (sl - 0.45f) / 0.55f)) fam = Rock, talus = true;
+            if (st > 0.42f - 0.35f * std::min(1.0f, (sl - 0.45f) / 0.55f) && !rockyNear()) fam = Rock, talus = true;
         }
     }
     // ...AND STONE THROUGH THE FLAT FLOOR TOO (user 2026-11-19, a North Cascades wood from the air -- brown duff and green
@@ -2159,16 +2175,6 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // their stones -- so it turned that grass to stone too. Now only the forest, the meadows and the aspens' floor (class
     // 1, 2, 7, 8 -- never 3 rock or 6 bare), under kStoneSlope (the steeper open slopes have their own stones), and with
     // no rock or bare ground within ~30 m round (the cover read at 8 points 15 m out and 4 at 30 m)
-    const auto rockyNear = [&]() {
-        constexpr double kD1 = 15.0, kD2 = 30.0, kDiag = 0.7071;
-        const double off[12][2] = {{kD1, 0}, {-kD1, 0}, {0, kD1}, {0, -kD1}, {kD1 * kDiag, kD1 * kDiag}, {-kD1 * kDiag, kD1 * kDiag},
-                                   {kD1 * kDiag, -kD1 * kDiag}, {-kD1 * kDiag, -kD1 * kDiag}, {kD2, 0}, {-kD2, 0}, {0, kD2}, {0, -kD2}};
-        for (const auto &o : off) {
-            const uint32_t c = uint32_t(v.cover(wx + o[0], wz + o[1])) >> 4;
-            if (c == 3u || c == 6u) return true;
-        }
-        return false;
-    };
     constexpr float kStoneSlope = 0.45f;   // (rise over run: ~24 degrees)
     static const bool kNoFloorStone = std::getenv("V2_NO_FLOOR_STONE") != nullptr;   // (this rule alone off: the A/B)
     if (!kNoEco && !kNoFloorStone && (fam == Litter || fam == Soil || fam == Grass) && (cls == 1 || cls == 2 || cls == 7 || cls == 8) && rock <= 0 &&

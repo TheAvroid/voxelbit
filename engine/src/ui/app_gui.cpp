@@ -1511,9 +1511,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                       v == "youtube" || v == "home" ||
                                       // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
                                       // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
-                                      v == "car" || v == "plane" || v == "jet" || v == "boat"
+                                      v == "car" || v == "plane" || v == "jet" || v == "boat" || v == "reset"   // (/reset: 11-20)
                                   ? runCommand(typed)
-                                  : "/car, /plane, /jet, /boat, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
+                                  : "/car, /plane, /jet, /boat, /reset, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
                 if (!reply.empty()) consoleMsg_ = reply;
             } else {
                 consoleMsg_.clear();   // (as above: a command's notice survives its empty answer)
@@ -3197,8 +3197,108 @@ void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, flo
     band(cw * 0.45f, cw * 0.45f, 0.95f, false, 0.65f);  // (the hot middle)
 }
 
+// THE TAB ICONS (user 2026-11-20: "at the top of the ui... instead of words... we put symbols... for example the settings
+// would be a gear icon. make the pill a circle shape with the icon in it" -> "find me better icons... I dont like these" ->
+// "for the credits icon use a person icon"): LUCIDE's (lucide.dev, ISC -- settings, map-pin, keyboard, user), its SVG
+// paths flattened to point runs by tools/lucide_icons.py into ui/lucide_icons.inc; drawn here as Lucide draws them -- a
+// 24-unit box, a 2-unit stroke, round dots. `c` the middle, `s` HALF the box, `th` the stroke in pixels
+#include "ui/lucide_icons.inc"
+
+static void yTabIcon(ImDrawList *d, int kind, ImVec2 c, float s, ImU32 col, float th) {
+    const float k = s / 12.0f;
+    for (const LucideRun &r : kLucideRuns) {
+        if (r.icon != kind) continue;
+        const float *p = kLucidePts + 2 * r.at;
+        if (r.kind == 2) {
+            d->AddCircleFilled(ImVec2(c.x + (p[0] - 12.0f) * k, c.y + (p[1] - 12.0f) * k), 0.5f * th * 1.15f, col, 12);
+            continue;
+        }
+        for (int i = 0; i < r.n; ++i) d->PathLineTo(ImVec2(c.x + (p[2 * i] - 12.0f) * k, c.y + (p[2 * i + 1] - 12.0f) * k));
+        d->PathStroke(col, r.kind == 1 ? ImDrawFlags_Closed : ImDrawFlags_None, th);
+    }
+}
+
+// THE DROP SHADOW, DOWN AND TO THE RIGHT (user 2026-11-20: "can you add a subtle drop shadow to the ui" + "position the
+// shadow on the bottom right like you would"): a soft band laid ONLY OUTSIDE the rounded outline [a, b] (radius r) -- never
+// under the translucent glass, whose own corners a filled shadow showed through -- each point's darkness the distance to
+// the same shape shifted by `off`: darkest along the bottom and right edges, next to nothing up and to the left. A mesh
+// of rings out along the outline's normals, alpha per vertex (no stacked layers: those band on dark glass)
+static void yDropShadow(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImVec2 off, float blur, float alpha) {
+    const float hx = 0.5f * (b.x - a.x), hy = 0.5f * (b.y - a.y);
+    r = minf(r, minf(hx, hy));
+    const ImVec2 c(0.5f * (a.x + b.x), 0.5f * (a.y + b.y));
+    // (the outline by pieces of ~4 px: the four arcs and the straight runs between, each point with its outward normal)
+    struct P { float x, y, nx, ny; };
+    std::vector<P> pts;
+    const float step = 4.0f;
+    const float cxs[4] = {c.x + hx - r, c.x + hx - r, c.x - hx + r, c.x - hx + r};
+    const float cys[4] = {c.y - hy + r, c.y + hy - r, c.y + hy - r, c.y - hy + r};
+    const float a0s[4] = {-1.5707963f, 0.0f, 1.5707963f, 3.14159265f};   // (top-right, bottom-right, bottom-left, top-left)
+    for (int k = 0; k < 4; ++k) {
+        const int arcN = std::max(4, int(r * 1.5707963f / step));
+        for (int i = 0; i < arcN; ++i) {
+            const float t = a0s[k] + 1.5707963f * float(i) / float(arcN), nx = cosf(t), ny = sinf(t);
+            pts.push_back({cxs[k] + nx * r, cys[k] + ny * r, nx, ny});
+        }
+        // (then the straight run to the next corner's arc)
+        const int k2 = (k + 1) & 3;
+        const float t1 = a0s[k] + 1.5707963f, nx = cosf(t1), ny = sinf(t1);
+        const float x0 = cxs[k] + nx * r, y0 = cys[k] + ny * r, x1 = cxs[k2] + nx * r, y1 = cys[k2] + ny * r;
+        const int lineN = std::max(1, int(sqrtf((x1 - x0) * (x1 - x0) + (y1 - y0) * (y1 - y0)) / step));
+        for (int i = 0; i < lineN; ++i) {
+            const float f = float(i) / float(lineN);
+            pts.push_back({x0 + (x1 - x0) * f, y0 + (y1 - y0) * f, nx, ny});
+        }
+    }
+    // (the shifted shape's signed distance -- under 0 inside it; the shadow whole to a third of `blur` inside its edge,
+    //  gone `blur` outside it, smoothstepped)
+    const ImVec2 sc(c.x + off.x, c.y + off.y);
+    const auto shade = [&](float x, float y) {
+        const float qx = fabsf(x - sc.x) - (hx - r), qy = fabsf(y - sc.y) - (hy - r);
+        const float ox = maxf(qx, 0.0f), oy = maxf(qy, 0.0f);
+        const float sd = sqrtf(ox * ox + oy * oy) + minf(maxf(qx, qy), 0.0f) - r;
+        float t = (sd + 0.35f * blur) / (1.35f * blur);
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        t = t * t * (3.0f - 2.0f * t);
+        return alpha * (1.0f - t);
+    };
+    const float reach = sqrtf(off.x * off.x + off.y * off.y) + blur;
+    constexpr int kRings = 9;
+    const int n = int(pts.size());
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    d->PushClipRectFullScreen();
+    d->PrimReserve(n * kRings * 6, n * (kRings + 1));
+    const ImDrawIdx base = ImDrawIdx(d->_VtxCurrentIdx);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j <= kRings; ++j) {
+            const float f = float(j) / float(kRings), dd = reach * f * f;   // (rings closer near the edge, where it changes most)
+            const float x = pts[size_t(i)].x + pts[size_t(i)].nx * dd, y = pts[size_t(i)].y + pts[size_t(i)].ny * dd;
+            const int al = int(255.0f * shade(x, y) + 0.5f);
+            d->PrimWriteVtx(ImVec2(x, y), white, IM_COL32(0, 0, 0, al < 0 ? 0 : al > 255 ? 255 : al));
+        }
+    for (int i = 0; i < n; ++i) {
+        const int i2 = (i + 1) % n;
+        for (int j = 0; j < kRings; ++j) {
+            const ImDrawIdx v00 = ImDrawIdx(base + i * (kRings + 1) + j), v01 = ImDrawIdx(v00 + 1);
+            const ImDrawIdx v10 = ImDrawIdx(base + i2 * (kRings + 1) + j), v11 = ImDrawIdx(v10 + 1);
+            d->PrimWriteIdx(v00), d->PrimWriteIdx(v10), d->PrimWriteIdx(v11);
+            d->PrimWriteIdx(v00), d->PrimWriteIdx(v11), d->PrimWriteIdx(v01);
+        }
+    }
+    d->PopClipRect();
+}
+
+// (the volumes set again once, ~2 s in -- so a rule applyVolumes gained since the start (ui.bat's no ambience, 2026-11-20)
+//  takes hold in a game already running, and after any reload of this file)
+static int gVolumesAgainAt = 0;
+static void volumesAgainTick(ForestApp *app, void (ForestApp::*apply)()) {
+    if (gVolumesAgainAt < 0) return;
+    if (++gVolumesAgainAt >= 120) gVolumesAgainAt = -1, (app->*apply)();
+}
+
 void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
     yHoverTick(toolSfx_, opt_.soundDir);   // (last frame's hover marks: a new one plays the hover sound)
+    volumesAgainTick(this, &ForestApp::applyVolumes);
     // =================================================================================================================
     // [Y], REDESIGNED (user 2026-11-19: "can you redesign the 2d ui layout... make it more modern and clean"): two cards
     // of one style -- SETTINGS and KEYBINDS -- side by side, centred as a block the first time and dragged as you like
@@ -3290,6 +3390,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         //  inside it: "the corners are wrong on the main panel". The shadow was filled shapes UNDER the card, shifted down,
         //  and the translucent glass showed them -- their own corners inside its corner. Now nothing lies under the glass:
         //  ten thin rings round its outline, darkest against it, fading outward)
+        // (a bottom-right drop shadow, yDropShadow, was tried 2026-11-20 and taken off the same day: "remove the drop shadow")
         for (int i = 0; i < 10; ++i) {
             const float st = u * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
             d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), r + g, 0, st + 0.5f);
@@ -3327,7 +3428,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         for (int i = 0; i < 6; ++i) {   // (rings outside the edge only -- nothing under the glass; see `glass`)
             const float st = u * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
             d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
-        }
+        }   // (the card's, smaller -- outside the edge only)
         // (CLEARER TOWARD THE TOP, NOT A SHEEN -- user 2026-11-19: "make the pills at the top and bottom also transparent
         //  instead of the painted on white brush": the card's glass, yGlassBody, whole by 60% down; the soft sheen is off)
         yGlassBody(d, a, b, r, fill, h * 0.6f);
@@ -3445,7 +3546,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             (void)yPanelFrames;
             const ImVec2 sz = ImGui::GetWindowSize();
             // (the TABS stand over the card -- a row of pills tabH tall, tabGap above it: the block is both)
-            const float tabH = floorf(u * 1.9f), tabGap = floorf(u * 0.7f);
+            const float tabH = floorf(u * 3.0f), tabGap = floorf(u * 0.7f);   // (round icon pills since 2026-11-20 -- the tabs window's; 2.4 -> 3.0, "the entire button needs to be 25 larger")
             const float footH = floorf(u * 1.9f), footGap = floorf(u * 0.7f);   // (...and Discord / Exit under it)
             // (BY THE TALLEST PAGE, NOT THIS ONE -- user 2026-11-19: "when going to the teleport section everything moves
             //  downwards. prevent htis": a shorter page re-centred the block lower; now its top stays where the tallest
@@ -3789,6 +3890,10 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 std::fflush(stdout);
                 opt_.dlssQualityPicked = true;   // saved from now on -- see Options::dlssQualityPicked
                 tracer_.setQuality(opt_.dlssQuality);
+                // (SAVED NOW -- user 2026-11-20: "make sure that when a player edits anything in the settings... that the
+                //  game remembers the settings when they come back": the pick was marked but never written, and nothing
+                //  saves on the way out, so it was gone the next launch)
+                saveSettings();
             }
             // (EVERY MULTIPLIER LISTED -- user 2026-11-19: "on frame gen... list all the multiplyers... 2x, 3x, 4x, 5x, 6x".
             //  The list had hidden the steps past what the card can do (user 2026-10-20); now all five show, and a pick past
@@ -3802,6 +3907,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 std::printf("v2: [Y] frame gen set -- %s\n", frameGenName(opt_.frameGen));
                 std::fflush(stdout);
                 opt_.frameGenPicked = opt_.frameGenGiven = true;   // saved, and the per-card raise at load leaves it alone
+                saveSettings();   // (written now -- as the DLSS pick above)
             }
         }
         // THE FRAME RATE ON AND OFF (user 2026-11-19: "have a toggle for the fps in the settings... it should toggle the fps
@@ -3841,7 +3947,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 label(p, "minimap", false);
                 const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
-                switchAt("minimap", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), minimapOn_);
+                if (switchAt("minimap", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), minimapOn_)) saveSettings();   // (kept -- "minimap", 2026-11-20)
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
                 ImGui::Dummy(ImVec2(W, 0.0f));
             }
@@ -3849,7 +3955,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 label(p, "coordinates", false);
                 const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
-                switchAt("coords", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), showCoords_);
+                if (switchAt("coords", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), showCoords_)) saveSettings();   // (kept at once, 2026-11-20)
                 const float chW = textW("copy") + u * 1.2f;
                 if (chipAt("copy", ImVec2(p.x + W - pw - u * 0.6f - chW, p.y + 0.5f * (rh - ph)), "copy")) {
                     yPanelSound(toolSfx_, opt_.soundDir, 3);
@@ -3862,6 +3968,53 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 ImGui::Dummy(ImVec2(W, 0.0f));
             }
         }
+        } else if (page == 1) {
+            // THE TELEPORT PAGE (user 2026-11-20, in ui.bat: "add the teleport pill at the top... list all the teleports, like
+            // north cascades... rockies, and smokies"): the --places maps (biomeMenuItems), one row each like the keybinds' --
+            // the name on the left, "here" in gold on the right of the one you are on; a click on another goes there
+            // (respawnToBiome -> switchPlace: saved and relaunched on that map) and the panel shuts
+            section("teleport");
+            const std::vector<BiomeItem> items = biomeMenuItems();
+            const float rowH = floorf(u * 1.75f);
+            int pick = -1;
+            for (size_t i = 0; i < items.size(); ++i) {
+                const BiomeItem &it = items[i];
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::PushID(int(i) + 3000);
+                const bool hit = ImGui::InvisibleButton("##tp", ImVec2(W, rowH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##tp"));   // (the hover sound)
+                const bool hov = ImGui::IsItemHovered();
+                ImGui::PopID();
+                if (hit && !it.here) pick = int(i);
+                if (hov && !it.here)
+                    dl->AddRectFilled(ImVec2(p.x - u * 0.5f, p.y + u * 0.08f), ImVec2(p.x + W + u * 0.5f, p.y + rowH - u * 0.08f),
+                                      IM_COL32(255, 255, 255, 14), 0.5f * rowH);
+                dl->AddText(ImVec2(p.x, p.y + 0.5f * (rowH - u)), hov || it.here ? cText : cQuiet, it.name.c_str());
+                if (it.here) dl->AddText(ImVec2(p.x + W - textW("here"), p.y + 0.5f * (rowH - u)), cGold, "here");
+            }
+            if (items.empty()) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(W, rowH));
+                dl->AddText(ImVec2(p.x, p.y + 0.5f * (rowH - u)), cQuiet, "no places");
+            }
+            if (pick >= 0) {
+                yPanelSound(toolSfx_, opt_.soundDir, 2);
+                setCapPanelOpen(false);
+                respawnToBiome(items[size_t(pick)].key);
+            }
+        } else if (page == 3) {
+            // THE CREDITS PAGE (user 2026-11-20: "can you add a credits section in the UI. add me as blake - creator,
+            // neutron - developer, mizohi - artist"): one row each, the name on the left, the role in gold on the right --
+            // the keybinds' rows. (No tab reaches it since the same day: "remove the credits sections for now")
+            section("credits");
+            const char *const kCredits[][2] = {{"blake", "creator"}, {"neutron", "developer"}, {"mizohi", "artist"}};
+            const float rowH = floorf(u * 1.75f);
+            for (const auto &c : kCredits) {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                ImGui::Dummy(ImVec2(W, rowH));
+                dl->AddText(ImVec2(p.x, p.y + 0.5f * (rowH - u)), cText, c[0]);
+                dl->AddText(ImVec2(p.x + W - textW(c[1]), p.y + 0.5f * (rowH - u)), cGold, c[1]);
+            }
         } else {
             // THE KEYBINDS PAGE (its own card until the same day): the game's key table (kKeyList), a developer's keys only
             // in a developer's build; CLICK A KEY TO CHANGE IT (user 2026-11-19: "let me click the keybinds to change it")
@@ -3939,7 +4092,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         px3Font probe(yFont_ ? yFont_ : px3_);
         const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
-        const float tabH = floorf(u * 1.9f), tabGap = floorf(u * 0.7f), gap = floorf(u * 0.6f);
+        const float tabH = floorf(u * 3.0f), tabGap = floorf(u * 0.7f), gap = floorf(u * 0.7f);   // (ROUND: tabH across too -- 2026-11-20; 25% larger the same day: 2.4 -> 3.0)
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -3953,12 +4106,15 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // console bar.. only when the player types /help" -- the T box's list, ui/app_hud.cpp drawConsoleBox): settings
             // (page 0) and keybinds (page 2); page 1 -- teleport, then commands -- is gone
             // (the list itself: drawConsoleBox, under the T box while "/help" is typed)
-            constexpr int kTabs = 2;
-            const char *tabs[kTabs] = {"settings", "keybinds"};
-            const int tabPage[kTabs] = {0, 2};
-            if (yPage == 1) yPage = 0;
+            // (TELEPORT back 2026-11-20, page 1 -- "add the teleport pill at the top"; a credits tab (page 3) came and went
+            //  the same day -- "remove the credits sections for now": its page is kept, no tab reaches it)
+            constexpr int kTabs = 3;
+            const char *tabs[kTabs] = {"settings", "teleport", "keybinds"};
+            const int tabPage[kTabs] = {0, 1, 2};
+            yPage = yPage > 2 ? 0 : yPage;
             float tws[kTabs], all = 0.0f;
-            for (int t = 0; t < kTabs; ++t) tws[t] = ImGui::CalcTextSize(tabs[t]).x + u * 2.0f, all += tws[t];
+            for (int t = 0; t < kTabs; ++t) tws[t] = tabH, all += tws[t];   // (circles: as wide as tall)
+            (void)tabs;
             all += float(kTabs - 1) * gap;
             ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y - tabGap - tabH)));
             ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -3979,6 +4135,8 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 // few pixels toward you, eased in and out over ~0.08 s -- its state in the window's storage by its id
                 float &lift = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##lift"), 0.0f);
                 lift += ((hov ? 1.0f : 0.0f) - lift) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+                // (the selected one stays in the row -- user 2026-11-20, after trying it joined to the card: "just restore the
+                //  icons at the top without connected to the main ui panel")
                 ImGui::PopID();
                 const float dy = -u * 0.24f * lift * lift * (3.0f - 2.0f * lift);
                 const bool on = yPage == tabPage[t];
@@ -4027,11 +4185,14 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 // (NOT ROUND THE PAGE SHOWN -- user 2026-11-19: "take the led off around the edges of the pill thats
                 //  selected": its LED fill is enough; the others keep theirs)
                 if (!on) led(dl, a, b, 0.5f * (b.y - a.y), u, 1.0f, 0.33f * float(t));   // (the card's thickness -- "make the pills have the same led thickness as the main panel")
-                const float txw = ImGui::CalcTextSize(tabs[t]).x;
-                const ImFont *tf = ImGui::GetFont();
-                const float trail = tf && tf->ConfigData ? tf->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, tf->FontSize)) : 0.0f;
-                dl->AddText(ImVec2(x + 0.5f * (tws[t] - (txw - trail)), o.y + dy + 0.5f * (tabH - ImGui::GetTextLineHeight())),
-                            on ? IM_COL32(255, 255, 255, 255) : hov ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), tabs[t]);   // (white on the LED fill)
+                // (THE ICON, NOT THE WORD -- user 2026-11-20: "instead of words... we put symbols": yTabIcon (Lucide), white --
+                //  dim, brighter on hover, full on the LED fill of the page shown)
+                {
+                    const float half = floorf(tabH * 0.24f);   // (the icon's 24-unit box, half of it -- 48% of the circle: it grows with the button)
+                    yTabIcon(dl, t, ImVec2(x + 0.5f * tws[t], o.y + dy + 0.5f * tabH), half,
+                             on ? IM_COL32(255, 255, 255, 255) : hov ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 170),
+                             maxf(1.5f, half / 6.0f));   // (Lucide's 2-unit stroke)
+                }
                 x += tws[t] + gap;
             }
             ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + tabH));

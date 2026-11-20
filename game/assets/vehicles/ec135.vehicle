@@ -1,0 +1,12 @@
+# written by tools/voxelize_vehicle.py -- read by ForestApp::readVehicle (player/app_car.cpp)
+# lengths in VOXELS (10 cm) unless the key says _m; across + = the right, along + = toward the back
+kind heli
+body game/assets/vehicles/ec135_body.vox
+bodyup 19.50
+prop game/assets/vehicles/ec135_rotor.vox
+proppos -0.13 -19.23 27.51
+fly_m 20.0 63.0 79.0 0.0 6.00 1.60 0.90
+box_m 5.20 1.45 1.95
+cam_m 16.00 4.00
+reach_m 8.0
+spin_dps 45

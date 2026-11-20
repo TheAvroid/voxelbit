@@ -1177,6 +1177,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             setRoomOpen(false);
             setCapture(true);
         }
+        // (ITS SLOTS IN A RING since 2026-11-20 -- "set it up like the original inventory... just in a circular pattern
+        //  instead of a grid": tickCraft lays the inventory's row round a circle)
         openShowcase(true);
     }
     if (bindHit(e.key, kBindHelp) && !opt_.playerBuild) printHelp();

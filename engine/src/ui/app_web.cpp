@@ -646,8 +646,12 @@ void ForestApp::drawWebPanel() {
     ImGui::PopStyleVar(3);
     // (A CLICK OFF THE WINDOW CLOSES IT -- user 2026-11-19: "let me click outside the internet window to close it": it let
     //  the page go and left it standing in the world; Esc still only lets it go)
-    if (f6 || done || letGo) closeWeb();
-    else if (esc) focusWeb(false);
+    // (...NO MORE -- user 2026-11-20: "remove the feature where when clicking off the internet/youtube the window dissapears...
+    //  if the player is on the web, they can press esc to remove the web window... the user should be able to click off the
+    //  window": a click off it LETS IT GO -- back to the walk, the page left standing -- and ESC puts it away. The [Y]
+    //  panel keeps its click-off close)
+    if (f6 || done || esc) closeWeb();
+    else if (letGo) focusWeb(false);
 }
 
 bool ForestApp::webKey(const KeyboardEvent &e) {
@@ -656,11 +660,12 @@ bool ForestApp::webKey(const KeyboardEvent &e) {
         closeWeb();
         return true;
     }
-    if (!webFocus_) return false;   // (let go: the keys are the walk's)
-    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::Escape) {
-        focusWeb(false);
+    // (ESC PUTS IT AWAY, held or let go -- user 2026-11-20: "they can press esc to remove the web window")
+    if (e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::Escape && !webAddrEditing_) {
+        closeWeb();
         return true;
     }
+    if (!webFocus_) return false;   // (let go: the keys are the walk's)
     return true;   // (the page's keys come from ImGui's -- drawWebPanel; none of them is the game's while it has them)
 }
 
@@ -672,10 +677,9 @@ bool ForestApp::webMouse(const MouseEvent &e) {
     float pu = 0.0f, pv = 0.0f, pd = 0.0f;
     if (!webHit(Vec3(webCam_.pos.x, webCam_.pos.y, webCam_.pos.z), Vec3(webCam_.w.x, webCam_.w.y, webCam_.w.z), &pu, &pv, &pd) ||
         pd > 8.0f) {
-        // (let go and standing in the world, a click that is not on it closes it too -- "click outside the internet
-        //  window to close it", 2026-11-19)
-        closeWeb();
-        return true;
+        // (let go and standing in the world, a click that is not on it is the game's -- it closed the page until
+        //  2026-11-20: "remove the feature where when clicking off the internet/youtube the window dissapears")
+        return false;
     }
     focusWeb(true);
     const int mx = int(pu * float(std::max(1, webTexW_))), my = int(pv * float(std::max(1, webTexH_)));

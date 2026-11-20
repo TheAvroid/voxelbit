@@ -272,6 +272,9 @@ void ForestApp::saveSettings() {
         // only a mode the player chose -- otherwise the per-card default stays the default
         if (opt_.dlssQualityPicked) std::fprintf(f, "dlss_mode %d\n", int(opt_.dlssQuality));
         if (opt_.frameGenPicked) std::fprintf(f, "frame_gen %d\n", int(opt_.frameGen));   // (likewise -- see Options)
+        // THE MINIMAP SWITCH (2026-11-20: "make sure ... the game remembers the settings"): read back by drawMinimap
+        // (ui/app_hud.cpp gMinimapRead) -- a member of the game's, not an Option
+        std::fprintf(f, "minimap %d\n", minimapOn_ ? 1 : 0);
         // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));
@@ -442,18 +445,32 @@ void ForestApp::onShutdown() {
     }
 }
 
+// NO AMBIENCE IN ui.bat (user 2026-11-20: "can you remove all the sounds from the ui.bat. not the ui sounds.. but the
+// ambience sounds"): the beds and the soundscape's calls silent -- V2_NO_AMBIENCE=1 (ui.bat sets it), or ui.bat's own start
+// (its "--cmd-at 60 ypanel", for the session that was already running when this went in). The UI's sounds, tools and
+// steps are untouched
+static bool noAmbience() {
+    if (const char *e = std::getenv("V2_NO_AMBIENCE"); e && *e == '1') return true;
+    const wchar_t *cl = ::GetCommandLineW();   // (W: the import the exe already has -- a live reload cannot add one)
+    return cl && std::wcsstr(cl, L"--cmd-at 60 ypanel") != nullptr;
+}
+
 void ForestApp::applyVolumes() {
     const float m = clampf(opt_.volume, 0.0f, 1.0f);
-    ambience_.setMasterGain(opt_.ambience * m);
-    desertBed_.setMasterGain(kDesertBedGain * opt_.ambience * m);
-    scape_.setMasterGain(opt_.ambience * m);
-    scape_.setSfxGain(opt_.sfx * m);
+    const float amb = noAmbience() ? 0.0f : opt_.ambience;
+    ambience_.setMasterGain(amb * m);
+    desertBed_.setMasterGain(kDesertBedGain * amb * m);
+    scape_.setMasterGain(amb * m);
+    scape_.setSfxGain(noAmbience() ? 0.0f : opt_.sfx * m);
     steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
     reelIn_.setMasterGain(kReelGain * opt_.sfx * m);
     reelOut_.setMasterGain(kReelGain * opt_.sfx * m);
     feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
     toolSfx_.setGain(opt_.sfx * m);
-    lifeVoices_.setGain(opt_.sfx * m);
+    // (...AND THE CALLS FROM NOWHERE -- user 2026-11-20, in ui.bat: "I still here a cacaw sound... remove that sound": the
+    //  raven, goshawk, owl and the rest of LifeVoices' ambient calls run on the effects volume, not the ambience -- in
+    //  ui.bat the whole channel is silent; it has no life or trees to hear)
+    lifeVoices_.setGain(noAmbience() ? 0.0f : opt_.sfx * m);
 }
 
 void ForestApp::pinSpawnPieces() {
