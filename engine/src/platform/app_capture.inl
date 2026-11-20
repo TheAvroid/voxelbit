@@ -68,17 +68,18 @@
     // the arrow; answered the same way, with no cursor
     static inline std::atomic<bool> gHideCursor{false};
     static inline WNDPROC gGlfwProc = nullptr;
-    static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
-        if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gHideCursor.load()) {
-            ::SetCursor(nullptr);
-            return TRUE;
-        }
-        if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gMenuCross.load()) {
-            ::SetCursor(::LoadCursor(nullptr, IDC_CROSS));
-            return TRUE;
-        }
-        return ::CallWindowProcW(gGlfwProc, h, msg, wp, lp);
-    }
+    // ...A RING, AND A FILLED DISC OVER A THING YOU CAN CLICK (user 2026-11-19: "when hovering over something... change the
+    // cross cursor to the square", then: "redo the cursor to be a circle instead of a cross. when its hovering over
+    // something. fill the circle in. make the cursor have the same color/transparency as the cursor in earth.bat"): the
+    // game's crosshair is no colour -- it INVERTS what is under it (Crosshair.ps.slang, 1 - backdrop) -- and a Windows
+    // cursor can do just that: AND 1 / XOR 1 is the screen inverted (AND 1 / XOR 0 the screen as it is). So the pointer
+    // over a menu is a ring of the crosshair's own 4 px line, 24 px across, and over the settings panel's buttons,
+    // sliders, switches and rows (gMenuSquare, from ui/app_gui.cpp's gPanelHover) the same disc filled. Each made once
+    static inline std::atomic<bool> gMenuSquare{false};   // (the name kept: "the pointer is on a clickable thing")
+    // (both in app_capture.cpp -- out of this header, so a change to the pointer reloads under blink: a header change
+    //  recompiles videoedit.cpp, whose thread_locals blink cannot add to a running game)
+    static HCURSOR menuRingCursor(bool filled);
+    static LRESULT CALLBACK crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp);
     // Once a frame: is a menu up with the mouse free? The first call hooks the
     // window; a change is applied at once, not on the next mouse move.
     void updateMenuCursor();

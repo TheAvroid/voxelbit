@@ -231,6 +231,8 @@ static struct {
     float oy = 0.0f, op = 0.0f;       // the orbit, added to it for the camera
 } gFreeLook;
 bool bareArmVox(const std::string &dir, VoxModel *out);   // app_load.cpp: the body's right arm as the empty hand
+bool v2SoftPointerOn();   // app_capture.cpp: the game draws the menu pointer itself (Falcor patch 18)
+bool v2HelpIsOpen();      // ui/app_hud.cpp: the /help list is up under the T box
 static int gGuardR = 0;   // the full-detail disc it has pulled in to; 0 the whole ring
 static double gGuardAt = -1e9, gGuardRoomSince = -1e9;
 // ...and how fast the room is going (GB/s, smoothed), from the last reading -- the
@@ -1908,7 +1910,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                     const float za = length(Vec3(zp.x - player_.pos.x, 0.0f, zp.z - player_.pos.z));
                                     const bool zh = zombieHead(zi, p);
                                     if (zh) std::printf("v2: zombie HEADSHOT\n");
-                                    zombieTakeHit(zi, p, fightDamage(za) * (zh ? 2.0f : 1.0f));
+                                    // THE HUNTING RIFLE: TWO TO THE BODY, ONE TO THE HEAD (user 2026-11-19) -- 60 a round at any
+                                    // range against his 100, twice that to the head; its round is known by its doubled crater
+                                    const bool huntRound = std::abs(bullets_.resolvingMuzzle - kMuzzleHunt) < 1.0f;   // (its gun, by muzzle speed)
+                                    const float zd = huntRound ? 60.0f : fightDamage(za);
+                                    // (a hunting round in his head kills, whatever the round's hp -- "one shot to the head")
+                                    zombieTakeHit(zi, p, huntRound && zh ? 1e6f : zd * (zh ? 2.0f : 1.0f));
                                     return true;
                                 }
                                 if (!botBodyAt(p)) return false;
@@ -2409,6 +2416,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // (...BUT asseteditor.bat's animal room HAS HIM -- user 2026-11-18: "the asset editor doesnt have a player in 3rd
         //  person. port in the jack player": F5 shows the body there, as on earth.bat -- vrOrbit is vr.bat and the trees only)
         if (vrOrbit()) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
+        // ...NOR AT THE WHEEL (user 2026-11-19, a recording -- a long thin stepped shadow across the road moving with the
+        // car: "the shadows seem to be moving with the car??? it looks wrong"): the first person's shadow-only body was
+        // posed where you sat, its hand's item (the rod, the spear) with it, and cast that line from inside the car. In a
+        // vehicle your shadow is the vehicle's
+        if (car_.on) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
@@ -2859,6 +2871,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishSparkLights();
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
+        publishCarLights();           // ...and your car's headlights (player/app_car.cpp)
+        tickSkidMarks();              // ...and the drift marks it leaves (player/app_car.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
         tickCliffVines();          // the cliffs' swaying vines (world/app_cave.cpp) -- their berries' lights next
         tickBridges();             // the map's bridges (world/app_bridge.cpp): their tiles, every frame
@@ -3697,7 +3711,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // Frozen, every pass of the world returns at once and the last frame stays behind the editor's dimmed backdrop.
     // V2_EDIT_LIVE=1: traced as before
     static const bool kEditLive = std::getenv("V2_EDIT_LIVE") != nullptr;
-    tracer_.frozen = (webOpen_ && webFocus_) || (videoEdit_.isOpen() && !kEditLive);   // (Tracer::frozen)
+    // (NOT FOR THE WEB PAGE ANY MORE -- user 2026-11-19: "I still cant move my player while in the internet": the world was
+    //  held still while a page had the pointer, a picture walked past unseen; the window is drawn in the live frame now)
+    tracer_.frozen = videoEdit_.isOpen() && !kEditLive;   // (Tracer::frozen)
     tickFireLive();   // V2_FIRE_LIVE only; app_tests_interaction.inl
     if (opt_.r.giMode == 1 && ddgi_.available()) {
         FALCOR_PROFILE(ctx, "probes");
@@ -4055,7 +4071,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //  frame back one to interpolate: lag a page cannot use)
         // (off under the editor too: with the world frozen its motion vectors are a stale frame's, and frame generation
         //  would smear the take being played by them -- and the editor alone runs far past the display's rate)
-        FrameGen fgWant = (webOpen_ || (videoEdit_.isOpen() && !std::getenv("V2_EDIT_LIVE"))) ? FrameGen::Off : opt_.frameGen;
+        // (...and OFF WHILE THE GAME DRAWS THE MENU POINTER, user 2026-11-19: "the game seems to lag harder when Im in the ui
+        //  screen" -- the ring at the mouse is drawn into the frame since Falcor patch 18 (onAfterGuiRender), so generation
+        //  held it back a frame and interpolated it: a pointer that trailed the hand. Off there, as under the web panel; back
+        //  to the setting the moment the pointer goes)
+        // (...and OFF WHILE THE /help LIST IS UP, user 2026-11-19: "when scrolling down the list of /help the text glitches
+        //  out" -- generation guesses the frames between from the whole picture, the UI in it, and text scrolling by was
+        //  guessed into smears; back on the moment the list shuts -- ui/app_hud.cpp)
+        const bool menuPointer = (gMenuCross.load() && v2SoftPointerOn()) || (consoleOpen_ && v2HelpIsOpen());
+        FrameGen fgWant = (webOpen_ || menuPointer || (videoEdit_.isOpen() && !std::getenv("V2_EDIT_LIVE"))) ? FrameGen::Off
+                                                                                                             : opt_.frameGen;
         // ...AND AT MOST 2x IN A PLANE (user 2026-11-14: "theres still floating debree in the sky. it looks like foilage"):
         // the specks were smears of the trees below dragged into the sky -- at ~250 m/s the woods cross the screen in a
         // second, and 6x generation made five frames of guesses for each real one there (a headless frame, which has no
@@ -4130,6 +4155,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         // NOT IN CINEMA -- "all ui dissapears". The game-over curtain stays:
         // it is not interface, it is the game saying you died.
+        // THE WEB WINDOW IN THE FRAME, behind what stands nearer (drawWebRec onScreen -- the hand, a tree): ImGui drew it
+        // over everything before (user 2026-11-19: "the internet window covers the hand even when far away")
+        if (webOpen_ && webTex_ && webCamOk_) drawWebRec(ctx, target, true);
         if (!cinema_) {
             drawCrosshair(ctx, target);
             // AFTER the crosshair, because a dying player should not be

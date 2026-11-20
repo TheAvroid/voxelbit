@@ -844,7 +844,7 @@ std::string ForestApp::runCommand(std::string line) {
     // ...NOT THE PLAYERS' (user 2026-10-31: "dont include the bot in the player.bat"): /bot is no verb there
     // THE ZOMBIES (user 2026-11-13: "let me spawn in a zombie with /zombie"): /zombie one more in front of you, /zombie
     // clear every one gone -- player/app_zombie.cpp. Not the players' build (as /bot).
-    if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);
+    if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);   // (/zombie again, 2026-11-19 -- "change the command to /zombie instead of /zombies")
     if (verb == "tdm" && !opt_.playerBuild) return teamCommand(arg);
     // /boom (a developer's, 2026-11-14): a missile's blast on the ground 40 m ahead -- NVIDIA Flow's fireball, seen from here
     if (verb == "boom" && !opt_.playerBuild) {
@@ -1017,7 +1017,7 @@ std::string ForestApp::runCommand(std::string line) {
     // and what arrowChip made of it are printed
     if (verb == "shoot") {
         const bool hunt = arg == "hunt";
-        const int r = bullets_.launch(pos_ + forward() * 0.3f, forward(), hunt ? 2 * kBulletChipVox : kBulletChipVox,
+        const int r = bullets_.launch(pos_ + forward() * 0.3f, forward(), kBulletChipVox,   /* (the hunting round the hand's size too, 2026-11-19) */
                                       hunt ? kMuzzleHunt : kMuzzleRifle);
         return r >= 0 ? std::string("shoot: a round away") : std::string("shoot: no round free");
     }

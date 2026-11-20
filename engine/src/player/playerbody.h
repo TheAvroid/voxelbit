@@ -1558,6 +1558,14 @@ class PlayerBody {
             if (parts_[i].name == nm) return int(i);
         return -1;
     }
+  public:
+    // ...and the flyer slot it is drawn in (-1: no such part) -- where the world says it stands (World::flyerAt)
+    int partSlot(const char *nm) const {
+        const int p = partIndex(nm);
+        return p < 0 ? -1 : slot0_ + p;
+    }
+
+  private:
     // a limb's own end, in its box (real metres, before `off`): the inner end (the joint it hangs from) or the outer;
     // an _l limb reaches along +x, an _r one along -x
     Vec3 limbEnd(int p, bool inner) const {

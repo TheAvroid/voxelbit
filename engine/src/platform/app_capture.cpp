@@ -41,9 +41,23 @@ void ForestApp::setWaterPanelOpen(bool on) {
 bool gCapPanelOpen = false;
 static bool gCaptureBeforeCap = false;
 
+bool gCapPanelQuiet = false;
+extern bool gPanelHover;   // (ui/app_gui.cpp: the mouse on one of the panel's buttons -- the square cursor)   // (the next close is silent -- a teleport plays its own; see yPanelSound)
+void yPanelSound(ToolSounds &t, const std::string &dir, int k);   // (ui/app_gui.cpp)
+
+// (the panel put away without its close sound -- the exit's own is playing: beginQuit)
+void ForestApp::closeCapPanelQuiet() {
+    gCapPanelQuiet = true;
+    setCapPanelOpen(false);
+    gCapPanelQuiet = false;
+}
+
 void ForestApp::setCapPanelOpen(bool on) {
     if (on == gCapPanelOpen) return;
     gCapPanelOpen = on;
+    // ITS 8-BIT CUES (user 2026-11-19: "add ui sounds from the 8 bit sound folder"): up, and down unless quieted
+    if (on || !gCapPanelQuiet) yPanelSound(toolSfx_, opt_.soundDir, on ? 0 : 5);   // (5: Lose Item -- the panel going)
+    gCapPanelQuiet = false;
     if (on) {
         gCaptureBeforeCap = looking_;
         if (looking_) setCapture(false);
@@ -122,6 +136,94 @@ void ForestApp::setMenuOpen(bool on) {
     menuOpen_ = on;
 }
 
+// THE MENU POINTER (see app_capture.inl): the ring, the filled disc, and the window procedure that answers with them
+// (made on first use, held in FILE statics -- constant-initialised, so blink takes them, and a reload resets them: a tweak
+//  to the shape below is drawn again at once)
+static HCURSOR gRingCursor = nullptr, gDiscCursor = nullptr;   // (the disc unused since the fill was taken off)
+// ...AND NO WINDOWS CURSOR AT ALL once the game draws the ring itself (user 2026-11-19: "the ui circle seems different then
+// the ingame circle"): ForestApp::onAfterGuiRender (ui/app_hud.cpp) draws the HUD ring's own inverting pass at the mouse,
+// over the GUI, and says so here on its first frame. An old Falcor.dll (no patch 18) never calls it, so the ring below stays
+// ...OFF AGAIN (user 2026-11-19, earth.bat: "why does the game lag when i open the ui?" -> "do the fix"): a pointer drawn in
+// the frame moves at the frame's real rate -- ~23-40 a second behind the panel on earth.bat -- and frame generation either
+// trails it or has to go off; Windows' own ring moves at once and leaves frame generation on. kSoftPointer true: the drawn one
+bool v2HelpIsOpen();   // ui/app_hud.cpp: the /help list is up under the T box
+static constexpr bool kSoftPointer = false;
+static std::atomic<bool> gSoftPointer{false};
+bool v2SoftPointerOn() { return kSoftPointer && gSoftPointer.load(std::memory_order_relaxed); }   // (app_frame.cpp: frame generation)
+bool v2SoftPointerSeen() {   // (true the first time)
+    if (gSoftPointer.load(std::memory_order_relaxed)) return false;
+    gSoftPointer = true;
+    return true;
+}
+HCURSOR ForestApp::menuRingCursor(bool filled) {
+    if (kSoftPointer && gSoftPointer.load(std::memory_order_relaxed)) return nullptr;
+    // SMOOTH, AND NEVER FILLED (user 2026-11-19: "the circle looks like it has rough edges? smooth out the edges. also remove
+    // the circle that fills in"): an inverting cursor is a 1-bit mask -- every pixel on or off, so its edge was a stair. A
+    // 32-bit cursor has its own alpha: the ring is drawn here 4x4 supersampled, WHITE (it no longer inverts -- Windows
+    // cannot do both) with a soft dark rim either side so it reads on the sky and on the dark wood alike. `filled` is
+    // kept and ignored: hovering no longer changes it
+    (void)filled;
+    // ...THE CROSS AGAIN (user 2026-11-19, after the ring: "bring back the cross cursor"): Windows' own cross, as it was
+    // before the ring; the ring is kept below (kRing true brings it back)
+    // (...THE RING AFTER ALL -- the same day: "the cursor thats a circle in earth.bat... it looks smooth around the edges...
+    //  but when I open the ui... its a cross cursor... make the circle cursor even when in the ui": the in-game crosshair's
+    //  ring, here white with its soft dark rim -- a Windows cursor cannot be smooth AND invert, as the crosshair does)
+    constexpr bool kRing = true;
+    if (!kRing) return ::LoadCursor(nullptr, IDC_CROSS);
+    const auto make = [] {
+        constexpr int kW = 32, kSS = 4;
+        // (NO DARK RIM -- user 2026-11-19: "can you remove the dark outline you have on the cursor when in the ui?": kRimA 0.55
+        //  -> 0, the white ring alone)
+        constexpr float kR = 12.0f, kLine = 3.0f, kRim = 1.4f, kRimA = 0.0f;   // (outer radius, the white line, the dark rim)
+        BITMAPV5HEADER bh{};
+        bh.bV5Size = sizeof bh, bh.bV5Width = kW, bh.bV5Height = -kW, bh.bV5Planes = 1, bh.bV5BitCount = 32;
+        bh.bV5Compression = BI_BITFIELDS;
+        bh.bV5RedMask = 0x00FF0000, bh.bV5GreenMask = 0x0000FF00, bh.bV5BlueMask = 0x000000FF, bh.bV5AlphaMask = 0xFF000000;
+        void *bits = nullptr;
+        HDC dc = ::GetDC(nullptr);
+        HBITMAP color = ::CreateDIBSection(dc, reinterpret_cast<BITMAPINFO *>(&bh), DIB_RGB_COLORS, &bits, nullptr, 0);
+        ::ReleaseDC(nullptr, dc);
+        if (!color || !bits) return HCURSOR(nullptr);
+        uint32_t *px = static_cast<uint32_t *>(bits);
+        for (int y = 0; y < kW; ++y)
+            for (int x = 0; x < kW; ++x) {
+                float white = 0.0f, rim = 0.0f;
+                for (int sy = 0; sy < kSS; ++sy)
+                    for (int sx = 0; sx < kSS; ++sx) {
+                        const float dx = float(x) + (float(sx) + 0.5f) / kSS - 16.0f, dy = float(y) + (float(sy) + 0.5f) / kSS - 16.0f;
+                        const float d = std::sqrt(dx * dx + dy * dy);
+                        if (d <= kR && d >= kR - kLine) white += 1.0f;
+                        else if (d <= kR + kRim && d >= kR - kLine - kRim) rim += 1.0f;
+                    }
+                white /= float(kSS * kSS), rim /= float(kSS * kSS);
+                const float a = white + rim * kRimA;   // (white over the dark rim -- they never share a sample)
+                const float v = a > 1e-4f ? white / a : 0.0f;   // (its colour: white where the line is, black in the rim)
+                const uint32_t A = uint32_t(std::lround(std::min(1.0f, a) * 255.0f));
+                const uint32_t C = uint32_t(std::lround(v * float(A)));   // (premultiplied)
+                px[y * kW + x] = (A << 24) | (C << 16) | (C << 8) | C;
+            }
+        HBITMAP mask = ::CreateBitmap(kW, kW, 1, 1, nullptr);
+        ICONINFO ii{};
+        ii.fIcon = FALSE, ii.xHotspot = 16, ii.yHotspot = 16, ii.hbmMask = mask, ii.hbmColor = color;
+        HCURSOR c = ::CreateIconIndirect(&ii);
+        ::DeleteObject(color), ::DeleteObject(mask);
+        return c;
+    };
+    if (!gRingCursor) gRingCursor = make();
+    return gRingCursor;
+}
+LRESULT CALLBACK ForestApp::crossProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gHideCursor.load()) {
+        ::SetCursor(nullptr);
+        return TRUE;
+    }
+    if (msg == WM_SETCURSOR && LOWORD(lp) == HTCLIENT && gMenuCross.load()) {
+        ::SetCursor(menuRingCursor(gMenuSquare.load()));
+        return TRUE;
+    }
+    return ::CallWindowProcW(gGlfwProc, h, msg, wp, lp);
+}
+
 void ForestApp::updateMenuCursor() {
     if (!getWindow() || opt_.background) return;
     HWND hwnd = (HWND)getWindow()->getApiHandle();
@@ -129,10 +231,22 @@ void ForestApp::updateMenuCursor() {
     if (!gGlfwProc)
         gGlfwProc = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(hwnd, GWLP_WNDPROC,
                                                                  reinterpret_cast<LONG_PTR>(&crossProc)));
-    const bool hide = !looking_ && consoleOpen_;   // the T box: no pointer (gHideCursor)
+    // the T box: no pointer (gHideCursor) -- ...BUT ITS /help LIST WANTS ONE (user 2026-11-19: "enable the cursor when typing
+    // /help"): a pill is clicked to run it (ui/app_hud.cpp drawConsoleBox)
+    const bool helpUp = consoleOpen_ && v2HelpIsOpen();
+    const bool hide = !looking_ && consoleOpen_ && !helpUp;
     // (and over [M]'s map: its freed pointer is the cross -- user 2026-10-25, "let the current cursor in map mode become the
     //  cross crosshair")
-    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_ || mapView_);
+    // (...AND OVER THE SETTINGS PANEL -- user 2026-11-19: "when using the ui... it keeps the regular cursor... I want the
+    //  cross cursor": gCapPanelOpen, Esc's panel)
+    // (...AND ON A WEB PAGE -- user 2026-11-19: "when navigating the internet... give me the circle cursor")
+    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || helpUp || (webOpen_ && webFocus_));
+    // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
+    const bool square = want && gCapPanelOpen && gPanelHover;
+    if (square != gMenuSquare.load()) {
+        gMenuSquare = square;
+        if (want && want == gMenuCross.load()) ::SetCursor(menuRingCursor(square));
+    }
     if (want == gMenuCross.load() && hide == gHideCursor.load()) return;
     gMenuCross = want;
     gHideCursor = hide;
@@ -151,7 +265,7 @@ void ForestApp::updateMenuCursor() {
             // WM_SETCURSOR at once (crossProc answers it).
             if (want)
                 while (::ShowCursor(TRUE) < 0) {}
-            ::SetCursor(hide ? nullptr : ::LoadCursor(nullptr, want ? IDC_CROSS : IDC_ARROW));
+            ::SetCursor(hide ? nullptr : want ? menuRingCursor(gMenuSquare.load()) : ::LoadCursor(nullptr, IDC_ARROW));
             ::SetCursorPos(p.x, p.y);
         }
     }
@@ -195,6 +309,10 @@ void ForestApp::setCapture(bool on) {
         centreCursor();
     } else {
         ::ReleaseCapture();
+        // (THE MENU'S POINTER BEFORE IT IS SHOWN -- user 2026-11-19: "when pressing esc... the regular mouse cursor appears
+        //  very briefly": shown here, the pointer was Windows' arrow until the next frame's updateMenuCursor set the
+        //  menu's; that is asked now, with looking_ already off, so the first pointer seen is the menu's)
+        updateMenuCursor();
         while (::ShowCursor(TRUE) < 0) {}
     }
 }
@@ -371,7 +489,10 @@ bool ForestApp::processInput(float dt) {
     // MOVING WITH THE SETTINGS UP (user 2026-10-07: "when Im in the settings, let me
     // run around still just like the home screen ui") -- the keys walk you unless a
     // settings field is taking typed text
-    const bool typing = (menuOpen_ && ImGui::GetIO().WantTextInput) || (webOpen_ && webFocus_);   // (the web page focused: the keys are the page's)
+    // (the web page focused: its keys only while one of its text fields -- or the address -- is typed in; otherwise
+    //  W A S D walk, user 2026-11-19: "let me move with the wasds when the internet is open")
+    const bool typing = (menuOpen_ && ImGui::GetIO().WantTextInput) ||
+                        (webOpen_ && webFocus_ && (webAddrEditing_ || (web_ && web_->typingField())));
     const bool crouch = bindDown(in, kBindCrouch) && !typing && !mapHolds && !craftOpen_;   // (caps moves things in the menus)
     // Q HAS MOVED TO DROP (user 2026-09-07), which is where the JS engine
     // has always had it -- its DEFBINDS name KeyQ as `drop`. Control alone
@@ -470,6 +591,30 @@ bool ForestApp::processInput(float dt) {
     // during the load, and the house's solids come with its voxels -- the first frames had no floor under the platform and
     // the body fell its 20.7 m. Stood on the spot, no fall, until the walk finds the floor there ten frames running (or
     // 20 s, whatever happens)
+    // ...AND AFTER A TELEPORT, UNTIL THE PLACE IS IN (teleportTo's wait): the feet held where it put them; the place
+    // settled (the loading screen's own test) eight frames running and a second gone, or kTpHoldMaxS, lets go -- onto the
+    // ground the walk has there now (a /tp's height and the cabin's floor kept when they stand within reach of it)
+    if (tpHoldS_ >= 0.0 && clip_.ok) {
+        constexpr double kTpHoldMinS = 1.0, kTpHoldMaxS = 8.0;
+        // (a later /tp y or /home's floor moves the body after teleportTo returns -- the held height follows it)
+        if (std::fabs(float(double(player_.pos.x) + clip_.originX - tpHoldWX_)) < 0.01f &&
+            std::fabs(float(double(player_.pos.z) + clip_.originZ - tpHoldWZ_)) < 0.01f)
+            tpHoldY_ = player_.pos.y;
+        const Vec3 feet(float(tpHoldWX_ - clip_.originX), tpHoldY_, float(tpHoldWZ_ - clip_.originZ));
+        const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();
+        tpHoldRun_ = settled ? tpHoldRun_ + 1 : 0;
+        const double age = nowSeconds() - tpHoldS_;
+        player_.pos = feet, player_.vy = 0.0f, player_.onGround = true;
+        if ((tpHoldRun_ >= 8 && age >= kTpHoldMinS) || age >= kTpHoldMaxS) {
+            const float g = player_.groundHeight(lifeW, feet.x, feet.z, feet.y + 2.0f);
+            if (std::isfinite(g) && g > feet.y - 3.0f) player_.pos.y = g + 0.02f;   // (onto it, not falling to it)
+            pos_ = player_.eyePosition();
+            std::printf("v2: teleport -- the place is in after %.2f s (%s)
+", age, tpHoldRun_ >= 8 ? "settled" : "the cap");
+            std::fflush(stdout);
+            tpHoldS_ = -1.0;
+        }
+    }
     if (houseHoldMs_ >= 0.0 && clip_.ok) {
         const Vec3 feet(float(houseHoldWX_ - clip_.originX), houseHoldY_, float(houseHoldWZ_ - clip_.originZ));
         const float g = player_.groundHeight(lifeW, feet.x, feet.z, feet.y + 0.3f);
@@ -944,6 +1089,12 @@ bool ForestApp::processInput(float dt) {
         // read below carries deathAtMs_ < 0.0
         const bool lmb = opt_.swingHold ||
                          (!cinema_ && !editOn_ && !videoEdit_.isOpen() && deathAtMs_ < 0.0 && !biomeMenu_ && !creditsOpen_ && !craftOpen_ &&   // (the grid: no tool to swing)
+                          // (...NOR ON A WEB PAGE, nor the T box's /help list -- user 2026-11-19: "when left clicking on the
+                          //  internet... the hand auto hits repeatedly": the click is the page's, but the held button was read
+                          //  here every frame all the same; the settings panel's clicks are its own too)
+                          // (...and none while a page is up at all -- "the hand keeps hitting repeatedly when opening up the
+                          //  internet": the click that took the page was read as a held swing here)
+                          !webOpen_ && !(consoleOpen_ && v2HelpIsOpen()) && !gCapPanelOpen &&
                           in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------

@@ -1808,6 +1808,25 @@ float3 groundSlopeNormal(int2 c, int lvl)
     return normalize(float3(-(hx1 - hx0) / (float(max(x1 - x0, 1)) * cell), 1.0f, -(hz1 - hz0) / (float(max(z1 - z0, 1)) * cell)));
 }
 
+// ...BLENDED ACROSS THE CELLS (user 2026-11-19, a far mountainside of grey squares: "in the distance the rock in the
+// mountains looks terrible ... looks like maybe LODs? clean this up"): groundSlopeNormal gives ONE normal a cell, and a far
+// level's cell is 6-25 m -- each shaded flat, a square of its own shade beside its neighbours'. Now the four cells round
+// the hit point's spot in its level, their normals mixed by where in between it lies (bilinear): the light runs on across
+// a cell's edge as the slope does
+float3 groundSlopeNormalSmooth(float3 p, int lvl)
+{
+    const float4 L = gClipLevel[lvl];
+    const float2 g = (p.xz - L.xz) / L.y - 0.5f;
+    const int2 b = int2(floor(g));
+    const float2 f = g - float2(b);
+    const int2 off = int2(gClipOff[lvl].xy);
+    const float3 n00 = groundSlopeNormal((b + off) & (kClipN - 1), lvl);
+    const float3 n10 = groundSlopeNormal((b + int2(1, 0) + off) & (kClipN - 1), lvl);
+    const float3 n01 = groundSlopeNormal((b + int2(0, 1) + off) & (kClipN - 1), lvl);
+    const float3 n11 = groundSlopeNormal((b + int2(1, 1) + off) & (kClipN - 1), lvl);
+    return normalize(lerp(lerp(n00, n10, f.x), lerp(n01, n11, f.x), f.y));
+}
+
 Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 {
     const int2 c0 = c;   // (the column -- the rock's block below names a colour c)
@@ -1817,7 +1836,19 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     h.ng = n;
     h.ns = n;
     const float farW = groundFarBlend(t);   // (see groundSlopeNormal)
-    if (farW > 0.0f) h.ns = normalize(lerp(n, groundSlopeNormal(c, lvl), farW));
+    if (farW > 0.0f) h.ns = normalize(lerp(n, groundSlopeNormalSmooth(o + d * t, lvl), farW));   // (smooth across cells, 2026-11-19)
+    // THE STAIR'S STEPS DO NOT SHADE EACH OTHER (user 2026-11-19, recordings/v2_edit_002, the talus above the road: "see
+    // how the shadows are moving.. this looks wrong"): a slope is a stair of 10 cm columns, and every step's riser cast
+    // its shadow on the next tread -- a zebra of dark lines over the whole face, finer than the eye can hold, sliding in
+    // bands as the camera went by. Past a few metres, on a slope, a sun / sky ray starts lifted 0.2 m out along the
+    // slope's own normal (clear of the stair's teeth): a tree, a boulder, a ridge still shades it; its own steps do not.
+    // Flat ground is left alone (the grass blades' contact shadows); near you the voxels keep theirs
+    h.stepLift = float3(0.0f);
+    {
+        const float3 sn = groundSlopeNormal(c, lvl);
+        const float steep = saturate((0.985f - sn.y) / 0.06f) * saturate((t - 3.0f) / 5.0f);
+        if (steep > 0.0f) h.stepLift = sn * (0.2f * steep);
+    }
     h.held = false;
     // THE VOXEL THE HIT IS ON, not the point (2026-10-10, user: "theres a bug in the terrain,
     // its flickering"): a hit lies ON a face, exactly between two voxels, so floor(h.p / cell)
@@ -1996,7 +2027,40 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             else if (li < 0.1f) tc = lerp(tc, float3(0.20f, 0.23f, 0.17f), 0.7f);        // a pale rosette
         }
         else
+        {
             tc *= lerp(0.72f, 1.0f, farW);   // a stone's side (...its own shade gone at a distance -- groundFarBlend)
+            // A CLIFF'S STONES BULGE OUT OF IT (user 2026-11-19: "the texture should show the rocks coming out of the cliff
+            // side... just like the rocks behave when its on flat terrain"): a column only rises, so a face's stones cannot
+            // stand out of it as the flat's stand up -- they are SHAPED BY THEIR LIGHT here: the shading normal leans
+            // outward toward each stone's rim (away from its middle -- the way its edge distance falls, sampled a voxel
+            // either way along the face), none on its crown, so each catches the sun as a rounded lump. Near only (farW)
+            if (farW < 1.0f && abs(n.y) < 0.5f && !crack)
+            {
+                const int3 tg = int3(int(round(n.z)), 0, -int(round(n.x)));   // (along the face, level)
+                bool cq;
+                float e0, e1, e2, e3;
+                const uint u0 = screeStone3(int3(wc.x, baseY, wc.y) + int3(tg.x, 0, tg.z), cq, kRockCell, kRockCrackW, e0);
+                const uint u1 = screeStone3(int3(wc.x, baseY, wc.y) - int3(tg.x, 0, tg.z), cq, kRockCell, kRockCrackW, e1);
+                const uint u2 = screeStone3(int3(wc.x, baseY + 1, wc.y), cq, kRockCell, kRockCrackW, e2);
+                const uint u3 = screeStone3(int3(wc.x, baseY - 1, wc.y), cq, kRockCell, kRockCrackW, e3);
+                float2 g = float2(e0 - e1, e2 - e3);   // (toward the stone's middle, in the face: along, up)
+                const float gl = length(g);
+                if (gl > 1e-3f)
+                {
+                    g /= gl;
+                    const float rim = 1.0f - saturate((sEdge - kRockCrackW) / 2.8f);   // (1 at its edge, 0 on its crown)
+                    const float3 T = float3(tg);
+                    // (GENTLER, AND NEVER TURNED FROM THE EYE -- user 2026-11-19, black slivers down the cliffs: "theres black
+                    //  artifacts in the stone cliffs": at 1.1 a rim's normal leant ~48 degrees, and where it leant away from
+                    //  the camera the surface shaded black. Now 0.55 (~29 degrees), and a lean that would face less than
+                    //  ~20 degrees toward the eye is taken back to the face's own normal)
+                    const float3 lean = -(T * g.x + float3(0.0f, 1.0f, 0.0f) * g.y) * (0.55f * rim);
+                    float3 nb = normalize(n + lean);
+                    if (dot(nb, -d) < 0.35f) nb = n;
+                    h.ns = normalize(lerp(nb, h.ns, farW));
+                }
+            }
+        }
         tc *= 0.9f + 0.2f * r0;
         // ...ROUNDED, NOT CUT (user 2026-11-18, "improve the talus texture"): a stone darker toward its rim and lightest on its
         // crown -- the light falling off a rounded top -- by how far in from its edge the voxel is; and a fine grain across it

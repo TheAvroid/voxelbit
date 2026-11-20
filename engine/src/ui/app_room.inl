@@ -640,9 +640,13 @@
     // whole fix; the caller does the rest.
     bool tickQuit(float wallDt) {
         if (!quitting_) return false;
-        const bool wasDone = quitT_ >= 1.0f;
-        quitT_ = minf(1.0f, quitT_ + wallDt / kQuitFadeSec);
-        tracer_.crt = quitT_;
+        // (quitT_ is SECONDS since the press now: the interface slides away first (kQuitHideS), then the collapse runs its
+        //  kQuitFadeSec, then the black holds until the exit's tune has played to its end -- user 2026-11-19: "the closing
+        //  tune didnt get to play all the way.. let it play the full tune" -- death.wav is 2.48 s)
+        constexpr float kQuitHideS = 0.4f, kQuitEndS = 1.9f;   // (1.9, was 2.65 -- user 2026-11-19: "it stays open slightly too long.. it should close right when the tune ends": death.wav is 2.48 s but silent from 1.86 s)
+        const bool wasDone = quitT_ >= kQuitEndS;
+        quitT_ = minf(kQuitEndS, quitT_ + wallDt);
+        tracer_.crt = clampf((quitT_ - kQuitHideS) / kQuitFadeSec, 0.0f, 1.0f);
         if (!wasDone) return false;
         askShutdown(0);
         return true;
@@ -1160,7 +1164,14 @@
         if (quitting_) return;
         quitT_ = 0.0f;
         quitting_ = true;
+        // THE WAY OUT HAS ITS SOUND (user 2026-11-19: "on exit play this sound: UI Retro 8 Bit Reverb Game Try Again"):
+        // death.wav is that very file, at its level -- tickQuit holds the black until it has rung out
+        toolSfx_.died();
+        // ...AND THE PANEL GOES FIRST (the same day: "have the ui dissapear first, and the the closing animation plays"):
+        // it slides away (no close sound -- the exit's is playing), and tickQuit starts the collapse after it
+        closeCapPanelQuiet();
     }
+    void closeCapPanelQuiet();   // (app_capture.cpp: setCapPanelOpen(false) without its sound)
 
     void pressButton(int b);
 

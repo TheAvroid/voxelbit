@@ -2548,6 +2548,7 @@ class Bunnies {
         float tiltP = 0.0f, tiltR = 0.0f;   // a big body laid along the slope -- see the floor
         float angryUntil = 0.0f;     // provoked: it hunts you until then -- see provoke()
         float woundedUntil = 0.0f;   // hit: a deer runs until then -- see provoke()
+        float shotScareUntil = 0.0f; // a gunshot heard: it SPRINTS AWAY from you until then, whatever it is -- see hearShot
         float howlCool = 0.0f;       // a hunting wolf howls on closing only past this -- see kWolfHowlSec
         bool wasSpooked = false;     // the neutral bear's "noticed you" edge
         bool sawPlayer = false;      // ...and the bear's "it can see you" edge -- see kBearSeeM
@@ -3959,7 +3960,7 @@ class Bunnies {
         // up with where it was heading. Now it is the JAWS -- the front of the
         // body, where it is facing -- or you pressed against its flank.
         const bool huntsYou = sp.hunts || packHunts(s->kind, s->cx, s->cz);   // (a wolf pack's coin -- packHunts)
-        const bool hunting = (huntsYou || angry) && sp.bite > 0 && !gLifeIgnoresPlayer;
+        const bool hunting = (huntsYou || angry) && sp.bite > 0 && !gLifeIgnoresPlayer && clock_ >= s->shotScareUntil;
         const float mouthX = s->x + sinf(s->th) * hz * 0.9f, mouthZ = s->z + cosf(s->th) * hz * 0.9f;
         const float mdx = mouthX - player.x, mdz = mouthZ - player.z;
         const float mouthD2 = mdx * mdx + mdz * mdz;
@@ -4015,7 +4016,7 @@ class Bunnies {
         // it stands facing you and howls (the alert -- behave counts it down and turns it to you; walk into it and
         // it comes at once), then charges. Each wolf in it at once -- the app's howl keeps it to one call.
         if (s->kind == kMarchWolf && s->flee && !angry && packHunts(s->kind, s->cx, s->cz) && !gLifeIgnoresPlayer &&
-            s->dying < 0.0f) {
+            s->dying < 0.0f && clock_ >= s->shotScareUntil) {
             if (clock_ >= s->howlCool) {
                 s->alertT = kWolfHowlSec, s->restT = 0.0f;
                 displayEv_.push_back({Vec3(s->x, s->y + 0.8f, s->z), s->kind});   // (LifeVoices::howl)
@@ -4213,7 +4214,8 @@ class Bunnies {
                 // so away is atan2(px, pz) and toward is its opposite. The
                 // scatter stays -- two cobras converging along one exact
                 // bearing look like one animal drawn twice.
-                want = ((sp.hunts || packHunts(s->kind, s->cx, s->cz) || angry) ? atan2f(-px, -pz) : atan2f(px, pz)) +
+                want = ((sp.hunts || packHunts(s->kind, s->cx, s->cz) || angry) && clock_ >= s->shotScareUntil ? atan2f(-px, -pz)
+                                                                                                                 : atan2f(px, pz)) +
                        (rnd(i, 0x5A4u) - 0.5f) * 0.8f;
             } else if (lx * lx + lz * lz > marchLeash(sp) * marchLeash(sp)) {
                 // HOME BEATS THE WANDER. The slot is recycled on the SITE, and
@@ -4795,20 +4797,37 @@ class Bunnies {
         return true;
     }
 
+    // EVERY ANIMAL IN EARSHOT RUNS (user 2026-11-19: "when shooting the rifle... some life runs away but not all... when
+    // shotting a rifle... all life should sprint away from the player"): it was the herds, the foxes and a far moose only.
+    // Now every kind -- the bear, the wolf pack, the moose close by, the horse (not the one you ride), and the rabbits -- has
+    // a SHOT SCARE for kShotScareSec: spooked, at its flight's speed, straight away from you, any anger or hunt dropped (a
+    // round that then HITS one provokes it as before -- provoke). Returns how many
+    static constexpr float kShotScareSec = 8.0f;
     int hearShot(const Vec3 &at, float radiusM) {
         int n = 0;
-        for (March &d : marchers_) {
-            if (!d.live || d.dying >= 0.0f) continue;
-            if (!herdOf(d.kind) && d.kind != kMarchFox && d.kind != kMarchRedFox && d.kind != kMarchMoose) continue;
+        for (size_t mi = 0; mi < marchers_.size(); ++mi) {
+            March &d = marchers_[mi];
+            if (!d.live || d.dying >= 0.0f || int(mi) == ridden_) continue;
+            // ...BUT NOT THE BEARS (user 2026-11-19: "the bear seems to run away when the player shoots... make the bear
+            // neutral. it shouldnt run away"): a shot heard leaves a bear as it was -- watching you, or coming for you if
+            // a round has already struck it (provoke)
+            if (d.kind == kMarchBear || d.kind == kMarchBearCub || d.kind == kMarchPolarBear) continue;
             const float dx = d.x - at.x, dz = d.z - at.z;
             if (dx * dx + dz * dz > radiusM * radiusM) continue;
-            // (the moose too, if you are far enough off -- close, it is coming for you anyway: see kMooseHuntM)
-            if (d.kind == kMarchMoose && dx * dx + dz * dz <= kMooseHuntM * kMooseHuntM) continue;
-            d.woundedUntil = clock_ + kDeerWoundSec;
+            d.shotScareUntil = clock_ + kShotScareSec;
+            d.angryUntil = 0.0f;   // (a charge broken off: it runs too)
+            d.woundedUntil = std::max(d.woundedUntil, clock_ + kShotScareSec);
             d.alertT = 0.0f;
             d.alertCool = clock_ + 15.0f;
             d.restT = 0.0f;
             d.seek = false;
+            ++n;
+        }
+        for (Bunny &b : buns_) {   // ...and the rabbits bolt (step runs them from you while fleeUntil holds)
+            if (!b.live || b.dying >= 0.0f) continue;
+            const float dx = b.x - at.x, dz = b.z - at.z;
+            if (dx * dx + dz * dz > radiusM * radiusM) continue;
+            b.fleeUntil = std::max(b.fleeUntil, clock_ + kShotScareSec);
             ++n;
         }
         return n;

@@ -464,6 +464,9 @@ struct Hit
     // that are emmisive"). Sparks, embers and fireflies are flyers; scenery --
     // terrain, trees, flowers, rocks, structures, water -- never is.
     bool noEmit;
+    // ...A SLOPE'S STAIR LIFT (groundHit): where a light ray from this ground hit starts, off the point -- zero but on a
+    // slope's 10 cm stair, where the steps would shade each other (offsetRayHit)
+    float3 stepLift;
     // -----------------------------------------------------------------------
     // THE STILL SURFACE THIS WATER HIT BELONGS TO, in world y. Only meaningful
     // when the hit IS water.
@@ -511,6 +514,23 @@ struct Hit
     float shelter;
     Surface mat;
 };
+
+// A RAY'S START OFF A HIT -- offsetRay, but for FAR GROUND lifted off its stair (user 2026-11-19, a far mountainside of
+// squares: "in the distance the rock in the mountains looks terrible ... clean this up"): far off the ground is a stair of
+// 6-25 m columns, a lit top and a riser each; a riser's sky and bounce rays ran into the step above it and came back dark,
+// the sun's shadow of one step fell on the next -- squares. A far ground hit (the only kind whose shading normal is not its
+// face's: groundHit leans it to the slope's) starts its next ray lifted along that slope normal by 1% of its distance --
+// the steps clear each other, a ridge (hundreds of metres) still shades its valley
+float3 offsetRayHit(Hit h, float3 dir)
+{
+    // (OFF -- tried 2026-11-19 and measured: the far squares are the stair's own GEOMETRY seen from the camera, not its
+    //  light; this changed nothing visible. kFarLift true brings it back)
+    const bool kFarLift = false;
+    if (kFarLift && h.t > 150.0f && dot(h.ns, h.ng) < 0.9995f && all(abs(h.ng) > 0.999f || abs(h.ng) < 0.001f))
+        return h.p + h.ns * (h.t * 0.01f) + h.ng * 0.05f;
+    if (any(h.stepLift != 0.0f)) return offsetRay(h.p + h.stepLift, h.ng, dir);   // (a slope's stair -- groundHit)
+    return offsetRay(h.p, h.ng, dir);
+}
 
 #ifdef V2_NRCSDK
 // ---------------------------------------------------------------------------

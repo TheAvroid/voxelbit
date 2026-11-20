@@ -145,7 +145,10 @@
     // A RADIUS, SO THE SPHERE LOSES A VOXEL IN EVERY DIRECTION. carveLevel
     // keeps `dx*dx + dy*dy + dz*dz <= r*r`, so 2 -> 1 takes the hole from 33
     // voxels to 7 and its width from five voxels across to three.
-    static constexpr int kBulletChipVox = kArrowChipVox - 1;
+    // ...THE ARROW'S OWN SIZE AGAIN (user 2026-11-19: "the rifle bullets dont seem to be taking chunks out of the
+    // environment.. fix this"): 7 voxels -- three across -- was a scrape on the streamed ground, not a chunk; 2 is the
+    // arrow's 33 (five across), and the hunting rifle's twice that
+    static constexpr int kBulletChipVox = kArrowChipVox;
 
     // -----------------------------------------------------------------------
     // ONE ROUND, FROM THE MUZZLE, STRAIGHT DOWN THE AIM.

@@ -31,6 +31,7 @@
     struct Zombie {
         bool on = false;
         bool resident = false;            // --zombie's: back at the far end after he dies (a /zombie one is gone)
+        bool round = false;               // one of /zombie's rounds (counted when he dies; never back)
         Player walker;                    // his feet
         Vec3 facing{0.0f, 0.0f, 1.0f};
         std::vector<Solid> solids;        // his walk's walls, refilled every step (zombieWalkWorld)
@@ -83,6 +84,17 @@
     uint32_t zombieRng_ = 0x2E0B1Eu;
     double zombieWaveAtMs_ = -1.0;        // --zombie's next one more (kZombieWaveMs apart)...
     int zombieWave_ = 0;                  // ...how many of the map's own there are now
+    // /zombie's ROUNDS (user 2026-11-19): the round (0: off), its zombies still to come, the next one's time, the break
+    // before the next round, and when its banner went up
+    int zombieRound_ = 0;
+    int zombieRoundLeft_ = 0;
+    int zombieRoundKills_ = 0;
+    double zombieRoundNextMs_ = 0.0;
+    double zombieRoundBreakUntilMs_ = -1.0;
+    double zombieRoundBannerMs_ = -1e9;
+    void zombieRoundsStart(int round);
+    void tickZombieRounds(bool youUp);
+    void drawZombieRoundHud();   // (ui/app_gui.cpp's guiBody -- the round in the corner, its banner as it starts)
 
     std::string zombieCommand(const std::string &arg);   // /zombie ... (ui/app_console.cpp)
     int zombieSpawn(bool resident);                       // one more: in front of you, or (resident) at the map's far end
@@ -91,6 +103,7 @@
     void tickZombies(float dt);                           // once a frame, after tickBot (app_frame) -- before the band's flush
     WalkWorld zombieWalkWorld(Zombie &z);
     int zombieAt(const Vec3 &p) const;                    // the zombie whose body p is inside (-1: none)
+    bool zombieTowerDir(const Vec3 &feet, Vec3 *dir);     // up a [B] building's steps to you (app_zombie.cpp) -- false: straight at you
     bool zombieHead(int i, const Vec3 &p) const;          // ...is p in his head
     void zombieTakeHit(int i, const Vec3 &at, float dmg);
     float zombieRand();                                   // 0..1

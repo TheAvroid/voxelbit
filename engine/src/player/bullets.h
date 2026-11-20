@@ -144,6 +144,7 @@ class Bullets {
         float age = 0.0f;
         bool live = false;
         int chip = 1;   // the crater's radius, voxels -- the gun's; see launch
+        float muzzle = 0.0f;   // its muzzle speed at launch -- which gun fired it (kMuzzleHunt: the hunting rifle)
         float dist = 0.0f;   // metres flown -- the arming distance and the range
         // -- HAS IT BEEN DRAWN WHERE IT WAS BORN ---------------------------
         //
@@ -173,6 +174,10 @@ class Bullets {
     // chip needs -- App::arrowChip backs off along it and re-probes, so that a
     // bullet and an arrow classify what they hit through the one function that
     // decides rock-or-trunk-or-ground for every blow in the game.
+    // THE ROUND THE ACTOR TEST IS ASKING ABOUT -- its crater, which says the gun (the hunting rifle's is twice the others':
+    // user 2026-11-19, "have the zombies take 2 shots to kill with the hunting rifle. one shot to the head")
+    int resolvingChip = 1;
+    float resolvingMuzzle = 0.0f;   // (since 2026-11-19 the hunting rifle's crater is the others' size -- this tells the gun)
     struct Impact {
         Vec3 at{0, 0, 0};
         Vec3 dir{0, 0, 1};
@@ -212,6 +217,7 @@ class Bullets {
         b.vel = dir * (speed / l);
         b.live = true;
         b.chip = chip;
+        b.muzzle = speed;
         b.from = shooter;
         b.born = true;   // drawn at the barrel before it is allowed to travel
         return slot;
@@ -317,6 +323,8 @@ class Bullets {
             if (b.dist > kBulletArmM) {
                 if (n == 0) path[0] = b.pos;
                 path[++n] = next;
+                resolvingChip = b.chip;   // (the round being asked about -- its crater...)
+                resolvingMuzzle = b.muzzle;   // (...and the gun it came from, by its muzzle speed)
                 if (hitActor && hitActor(b.from, b.pos, next)) stop = 1;
                 else if (insideWorld(w, next)) stop = 2;
             }

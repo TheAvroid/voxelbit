@@ -353,8 +353,14 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         if (pdf <= 0.0f || (isBlack(fD) && isBlack(fS)))
             continue;
 
+        // (FAR GROUND'S STEPS DO NOT SHADE EACH OTHER -- user 2026-11-19, a far mountainside of dark squares: "in the
+        //  distance the rock in the mountains looks terrible ... clean this up": far off the ground is a stair of 6-25 m
+        //  columns, and each step's shadow fell on the next as a dark square. A far GROUND hit -- the only kind whose
+        //  shading normal is not its face's (groundHit leans it to the slope's) -- starts its sun ray lifted along that
+        //  slope normal by 1% of its distance: the steps clear, a ridge (hundreds of metres) still shades the valley)
+        const float3 sunO = offsetRayHit(h, wWorld);   // (far ground lifted -- TraceSurface.slang)
         if (caveSealedFromSky(h, wWorld) ||
-            traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, INF, inWater, -1.0f, heldSkip(h)))
+            traceOccluded(sunO, wWorld, INF, inWater, -1.0f, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
@@ -592,7 +598,7 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // (from a cave's air, 150 m: what can stop a ray out of the mouth towards the sky is the hill and the trees
         //  over the way in -- not the whole forest's structure out to the horizon)
         if (caveSealedFromSky(h, wWorld) ||
-            traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, portal > 0.0f ? 150.0f : INF, inWater, gClip5.w, heldSkip(h)))
+            traceOccluded(offsetRayHit(h, wWorld), wWorld, portal > 0.0f ? 150.0f : INF, inWater, gClip5.w, heldSkip(h)))
             continue;
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);

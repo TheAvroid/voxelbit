@@ -18,6 +18,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
+#include <unordered_set>
 #include <utility>
 
 namespace v2 {
@@ -183,7 +184,10 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
         if (!lit) {
             lit = true;
             const uint8_t frontL = world_.behaviourMtl(7), tailL = world_.behaviourMtl(8);
-            const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(2.4f, 1.3f, 0.35f));
+            // (BRIGHT -- user 2026-11-19, the headlights pale blocks at night: "the lights on the car are not emmisve: fix it":
+            //  a warm white six times the old amber 2.4 / 1.3 / 0.35, as bright as a braking tail light; and the road ahead
+            //  lit by them -- publishCarLights)
+            const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(15.0f, 11.5f, 6.0f));
             const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(2.2f, 0.18f, 0.12f));
             std::printf("v2: car -- its lights: front %u %s, tail %u %s\n", unsigned(frontL), okF ? "glowing" : "NOT glowing",
                         unsigned(tailL), okT ? "glowing" : "NOT glowing");
@@ -342,7 +346,10 @@ void ForestApp::tickFlowFire() {
         fireStep_ = fc->step;
         std::vector<uint8_t> ids(256, mat::AIR);
         ids[1] = particles_.sparkMtl();
-        ids[2] = world_.behaviourMtl(1) ? world_.behaviourMtl(1) : particles_.sparkMtl();
+        // (ORANGE, NOT RED -- user 2026-11-19: "CAN YOU MAKE THE JETS missile explosion more orange then red?": the flame's
+        //  outer cells wore the red ember -- blood's deep red, 4.6 / 0.10 / 0.06 -- now the hot ember's orange as its core does)
+        ids[2] = particles_.sparkMtl();
+        ids[5] = world_.behaviourMtl(1) ? world_.behaviourMtl(1) : particles_.sparkMtl();   // (the red ember -- the cooling edge's red, world_wind.cpp)
         {   // (the smoke a dark grey of the world's own -- the poof's material drew it white)
             static uint8_t grey = 0;
             if (!grey) grey = world_.palette.nearestModelColor(std::array<uint8_t, 4>{78, 76, 74, 255}, 450, true, true);
@@ -932,7 +939,9 @@ void ForestApp::tickCarDrive(float dt) {
     // eases it back; kCarBoostGapS before the next. Forward only (not in reverse, not on the brake)
     constexpr float kCarBoostS = 0.9f, kCarBoostGapS = 1.2f;
     c.boostGap = std::max(0.0f, c.boostGap - dt);
-    const bool boostPress = drv && c.boostKey && !c.boostWas;
+    // ...HELD, IT GOES AGAIN BY ITSELF (user 2026-11-19: "let me hold down shift while boosting the car to continuously
+    // boost.. keep the cooldown though"): Shift down is a press each time the gap allows -- the same boost, the same gap
+    const bool boostPress = drv && c.boostKey;
     c.boostWas = drv && c.boostKey;
     if (boostPress && c.boostT <= 0.0f && c.boostGap <= 0.0f && c.speed > -0.5f && !s) {
         c.boostT = kCarBoostS;
@@ -1214,7 +1223,11 @@ void ForestApp::tickCarDrive(float dt) {
     if (c.on) {
         player_.pos = c.pos + Vec3(0.0f, 0.05f, 0.0f);
         player_.vy = 0.0f;
-        yaw_ -= (c.yaw - yawWas) * kRadToDeg;
+        // (NOT IN THE AIR -- user 2026-11-19: "when flying in the air in the car... the camera keeps changing angles": a
+        //  car off the ground tumbles, and its heading read off the tumbling body swung the view with every spin and
+        //  flipped it half round as the nose passed straight up; aloft the view stays where you put it, and turns with
+        //  the car again once the wheels are down)
+        if (!c.air) yaw_ -= (c.yaw - yawWas) * kRadToDeg;
         const Vec3 mid = c.pos + Vec3(0.0f, sp.bodyUpVox * VOXEL_M, 0.0f);
         Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);   // (carZoom_: the wheel)
         cam.y = std::max(cam.y, c.pos.y + 0.5f);
@@ -1285,7 +1298,7 @@ void ForestApp::tickCarDrive(float dt) {
     // THE FIVE PIECES -- the body, then the wheels: each rolled by `spin` about its axle, the front two turned by `steer`
     Vec3 right, up, into;
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
-    world_.publishProp(carSlot0_, true, carBodyModel_, carBodySx_, carBodySy_, carBodySz_,
+    world_.publishProp(carSlot0_, true, carBodyDrawModel(), carBodySx_, carBodySy_, carBodySz_,
                        c.pos + up * (sp.bodyUpVox * VOXEL_M), right, up, into, false);
     if (!rigid) carPhysSync(true, c.pos + up * (sp.bodyUpVox * VOXEL_M), right, up, into);   // (the solid the chunks bounce off)
     const float cs = std::cos(c.spin), sn = std::sin(c.spin);
@@ -1496,7 +1509,8 @@ void ForestApp::tickBoat(float dt) {
     }
     Vec3 right, up, into;
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
-    world_.publishProp(carSlot0_, true, carBodyModel_, carBodySx_, carBodySy_, carBodySz_, c.pos + up * (sp.bodyUpVox * VOXEL_M),
+    if (!c.ai) tickCarHurt();   // (the dents' heal and their meshes -- carDent)
+    world_.publishProp(carSlot0_, true, carBodyDrawModel(), carBodySx_, carBodySy_, carBodySz_, c.pos + up * (sp.bodyUpVox * VOXEL_M),
                        right, up, into, false);
     carPhysSync(true, c.pos + up * (sp.bodyUpVox * VOXEL_M), right, up, into);
     // THE SAILS IN THE WIND (user 2026-11-15: "have the sail sway in the wind like the trees and other foilage"): the wind
@@ -1898,7 +1912,7 @@ void ForestApp::tickPlane(float dt) {
         if (std::isfinite(cg)) cam.y = std::max(cam.y, cg + 1.0f);
         pos_ = cam;
     }
-    world_.publishProp(carSlot0_, true, carBodyModel_, carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
+    world_.publishProp(carSlot0_, true, carBodyDrawModel(), carBodySx_, carBodySy_, carBodySz_, mid, right, up, into, false);
     // THE JET'S GUNS (user 2026-11-14: "when pressing left click on the jet. have it shoot bullet. two at a time. like a real
     // jet"): the left button held, a PAIR of rounds kJetGunHz times a second -- one each side of the nose, a little under
     // it, straight along where the jet points, at the rifle's muzzle speed on top of the jet's own; your rounds (shooter 0:
@@ -2520,7 +2534,8 @@ void ForestApp::swapAiVeh(AiVeh &v) {
 bool ForestApp::aiVehiclesHere() const {
     static const int kMode = [] { const char *e = std::getenv("V2_AI_VEHICLES"); return e ? std::atoi(e) : -1; }();
     if (kMode == 0 || world_.levelOn() || !clip_.ok) return false;
-    return kMode == 1 || place().name == "diablo";
+    // (OFF -- user 2026-11-19: "remove the ai planes, cars. and boats": none on any map now; V2_AI_VEHICLES=1 brings them back)
+    return kMode == 1;
 }
 
 int ForestApp::aiKindOf(const CarSpec &sp) {
@@ -3633,6 +3648,10 @@ void ForestApp::carRbStep(float h) {
     // THE BOOST'S KICK: thrown along its nose to the boost's speed
     if (carRbKickTo_ > 0.0f) {
         physics_.setVelocity(carRb_, v + F * (carRbKickTo_ - vf), w);
+        // (NOT A KNOCK -- user 2026-11-19: "your playing 2 sounds when boosting the car... remove the sound that sounds like
+        //  damage": carRbSync read the kick's own jump in speed as a hit and played vehKnock over the boost's sound. The
+        //  kick is counted into the speed it had, so only what the solver takes off it is a knock)
+        carRbVWas_ = carRbVWas_ + F * (carRbKickTo_ - vf);
         carRbKickTo_ = 0.0f;
     }
     const float Lmax = kRbSusTop + sp.wheelR + kRbDroop;
@@ -3796,6 +3815,9 @@ void ForestApp::carRbSync(float dt) {
     const float wasH = std::sqrt(dot(vWasH, vWasH));
     if (hard > 3.5f) {
         vehKnock();
+        // ...AND IT DENTS (carDent): on the side the blow came from -- the solver pushed the car AWAY from what it met, so
+        // that is opposite to the change in its speed; the harder, the deeper
+        if (!c.ai && hard > 5.0f) carDent(dv * (-1.0f / hard), hard);
         // ...AND AT SPEED INTO THE WILD IT BITES (carSmash: a trunk's bark, a boulder -- the chunks a round takes)
         const Vec3 dvH(dv.x, 0.0f, dv.z);
         if (wasH > kCarSmashMs && std::sqrt(dot(dvH, dvH)) > 3.0f) {
@@ -3830,5 +3852,359 @@ void ForestApp::carRbSync(float dt) {
     }
     carRbPos_ = c.pos;
     carRbWindow(carRbWinMs_ < -1.0e8);
+}
+
+// -- THE DENTS (user 2026-11-19: "when the car crashes... have it have chunks taken out of it... have the chunks heal over
+// time") ---------------------------------------------------------------------------------------------------------------
+// carDent: where the blow landed -- from the body's middle out toward the side it came from, the last solid voxel on the way
+// (the body's own shape: a bumper, a door, a wing) -- and a ball of the body round it taken out, 2 voxels across for a knock
+// up to 6 for a hard crash. The voxels go flying as one chunk of the car's own colours (World::spawnDebris), and each comes
+// back on its own time: kHealDelayMs after the blow, then spread over kHealSpreadMs -- the dent fills in from its edge
+// voxel by voxel. A dent while one is healing adds to it.
+namespace {
+constexpr double kHealDelayMs = 4000.0, kHealSpreadMs = 12000.0;
+uint32_t dentHash(int x, int y, int z) {
+    uint32_t h = uint32_t(x) * 374761393u + uint32_t(y) * 1103515245u + uint32_t(z) * 668265263u;
+    h = (h ^ (h >> 13)) * 1274126177u;
+    return h ^ (h >> 16);
+}
+VoxMesh meshCarBody(const VoxAsset &a) {
+    std::vector<uint8_t> identity(256);
+    for (int i = 0; i < 256; ++i) identity[size_t(i)] = uint8_t(i);
+    identity[0] = mat::AIR;
+    return meshAsset(a, identity, VOXEL_M);
+}
+}   // namespace
+
+void ForestApp::carDent(const Vec3 &dirWorld, float hard) {
+    if (carBodyModel_ < 0) return;
+    const int sx = carBodySx_, sy = carBodySy_, sz = carBodySz_;
+    const std::vector<uint8_t> &base = world_.flyerVoxels(carBodyModel_);
+    if (sx <= 0 || sy <= 0 || sz <= 0 || base.size() != size_t(sx) * size_t(sy) * size_t(sz)) return;
+    CarHurt &H = carHurt_;
+    if (H.base != carBodyModel_) {   // (another car: its own dents)
+        if (H.model >= 0) world_.releaseFlyerModel(H.model);
+        H = CarHurt{};
+        H.base = carBodyModel_;
+    }
+    if (H.vol.size() != base.size()) H.vol = base;
+    const Car &c = car_;
+    Vec3 right, up, into;
+    vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
+    // (the blow's way in the body's own axes: x right, y up, z into -- publishProp's)
+    Vec3 d(dot(dirWorld, right), dot(dirWorld, up) * 0.35f, dot(dirWorld, into));   // (mostly level: a car is hit from the side)
+    const float dl = std::sqrt(dot(d, d));
+    if (dl < 1e-4f) return;
+    d = d * (1.0f / dl);
+    const auto at = [&](int x, int y, int z) -> size_t { return size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz); };
+    // the last solid voxel from the middle out that way
+    float px = 0.5f * float(sx), py = 0.5f * float(sy), pz = 0.5f * float(sz);
+    int hx = -1, hy = -1, hz = -1;
+    for (int step = 0; step < 4 * (sx + sy + sz); ++step) {
+        const int ix = int(std::floor(px)), iy = int(std::floor(py)), iz = int(std::floor(pz));
+        if (ix < 0 || iy < 0 || iz < 0 || ix >= sx || iy >= sy || iz >= sz) break;
+        if (H.vol[at(ix, iy, iz)] != 0) hx = ix, hy = iy, hz = iz;
+        px += d.x * 0.5f, py += d.y * 0.5f, pz += d.z * 0.5f;
+    }
+    if (hx < 0) return;
+    const int r = std::clamp(int(std::lround(1.0f + hard * 0.25f)), 2, 6);
+    // the chunk that flies: the voxels taken, in a cube round the hit (spawnDebris' n x n x n)
+    const int n = std::min(2 * r + 1, 12);
+    std::vector<uint8_t> chunk(size_t(n) * size_t(n) * size_t(n), 0);
+    int taken = 0;
+    const double now = simMs_;
+    for (int y = hy - r; y <= hy + r; ++y)
+        for (int z = hz - r; z <= hz + r; ++z)
+            for (int x = hx - r; x <= hx + r; ++x) {
+                if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                const int ex = x - hx, ey = y - hy, ez = z - hz;
+                const float rr = float(r) + 0.35f * float(dentHash(x, y * 131 + z, 4051) & 3u) - 0.5f;   // (a ragged edge)
+                if (float(ex * ex + ey * ey + ez * ez) > rr * rr) continue;
+                const size_t i = at(x, y, z);
+                const uint8_t id = H.vol[i];
+                if (id == 0) continue;
+                H.vol[i] = 0;
+                // (back from the dent's edge in: the farther from its middle, the sooner)
+                const float edge = std::sqrt(float(ex * ex + ey * ey + ez * ez)) / float(r);
+                H.gone.push_back({uint32_t(i), id, now + kHealDelayMs + kHealSpreadMs * double(1.0f - edge) * 0.85 +
+                                                           double(dentHash(x, y, z) & 1023u) * (kHealSpreadMs * 0.15 / 1023.0)});
+                const int cx = ex + n / 2, cy = ey + n / 2, cz = ez + n / 2;
+                if (cx >= 0 && cy >= 0 && cz >= 0 && cx < n && cy < n && cz < n)
+                    chunk[size_t(cx) + size_t(cz) * size_t(n) + size_t(cy) * size_t(n) * size_t(n)] = id, ++taken;
+            }
+    if (taken == 0) return;
+    // the dented mesh, made off the main thread (another asked while one is made: again after it)
+    if (H.meshF.valid()) H.again = true;
+    else {
+        VoxAsset a;
+        a.sx = sx, a.sy = sy, a.sz = sz, a.a = H.vol;
+        H.meshF = std::async(std::launch::async, [a = std::move(a)]() { return meshCarBody(a); });
+    }
+    // ...and the chunk flies off the way the blow pushed it in, with the car's own speed
+    if (physics_.available() && taken >= 3) {
+        const Car &cc = car_;
+        const CarSpec &sp = carSpec_;
+        const Vec3 mid = cc.pos + up * (sp.bodyUpVox * VOXEL_M);
+        const Vec3 hit = mid + (right * (float(hx) + 0.5f - 0.5f * float(sx)) + up * (float(hy) + 0.5f - 0.5f * float(sy)) +   // (publishProp places a model by its MIDDLE)
+                               
+                                into * (float(hz) + 0.5f - 0.5f * float(sz))) * VOXEL_M;
+        Vec3 vel(0.0f, 0.0f, 0.0f), spin(0.0f, 0.0f, 0.0f);
+        if (carRb_ >= 0) physics_.velocityOf(carRb_, &vel, &spin);
+        const Vec3 kick = dirWorld * 3.0f + Vec3(0.0f, 2.5f, 0.0f);
+        world_.spawnDebris(physics_, chunk, n, hit + dirWorld * (0.15f * float(r) * VOXEL_M), vel + kick,
+                           // (NEVER COLLECTED -- user 2026-11-19: "when the car wrecks... chunks dont break off?": they did, as a
+                           //  tool's chip -- "from anywhere" -- and curved straight into your hands the moment they left the
+                           //  car; wreckage lies where it fell)
+                           Vec3(2.0f, 1.0f, -1.5f), simMs_, cc.yaw, nullptr, kDebrisStone, kAbsorbNever,
+                           world_.flyerMatBase(carBodyModel_), /*severed=*/false);
+    }
+    std::printf("v2: car -- dented: %d voxels out (r %d, a %.1f m/s knock), back in %.0f..%.0f s\n", taken, r, double(hard),
+                kHealDelayMs * 0.001, (kHealDelayMs + kHealSpreadMs) * 0.001);
+    std::fflush(stdout);
+}
+
+void ForestApp::tickCarHurt() {
+    CarHurt &H = carHurt_;
+    if (H.base < 0) return;
+    if (H.base != carBodyModel_) {   // (the car changed: its dents are gone with it)
+        if (H.meshF.valid()) return;   // (let the mesh in flight finish first)
+        if (H.model >= 0) world_.releaseFlyerModel(H.model);
+        H = CarHurt{};
+        return;
+    }
+    // THE HEAL: each voxel whose time has come put back
+    bool healed = false;
+    const double now = simMs_;
+    for (size_t k = 0; k < H.gone.size();) {
+        if (H.gone[k].backMs <= now) {
+            if (H.gone[k].idx < H.vol.size()) H.vol[H.gone[k].idx] = H.gone[k].id;
+            H.gone[k] = H.gone.back();
+            H.gone.pop_back();
+            healed = true;
+        } else {
+            ++k;
+        }
+    }
+    // a finished mesh onto the clone (made the first time)
+    if (H.meshF.valid() && H.meshF.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const VoxMesh mesh = H.meshF.get();
+        if (mesh.triCount() > 0) {
+            if (H.model < 0) H.model = world_.cloneFlyerMesh(carBodyModel_, mesh, carBodySx_, carBodySy_, carBodySz_);
+            else world_.replaceFlyerMesh(H.model, mesh);
+            world_.requestTlasRebuild();
+            H.drawn = H.model >= 0;
+        }
+        if (H.again) healed = true, H.again = false;
+    }
+    // a new mesh when it changed -- at most one in flight (a change while one is made: again after it); whole again, the
+    // body's own model is drawn once more
+    if (healed && H.meshF.valid()) H.again = true;
+    else if (healed) {
+        if (H.gone.empty()) {
+            H.drawn = false;   // (healed: the body model itself; the clone kept for the next dent)
+        } else {
+            VoxAsset a;
+            a.sx = carBodySx_, a.sy = carBodySy_, a.sz = carBodySz_, a.a = H.vol;
+            H.meshF = std::async(std::launch::async, [a = std::move(a)]() { return meshCarBody(a); });
+        }
+    }
+}
+
+// THE HEADLIGHTS LIGHT THE ROAD (user 2026-11-19, the car at night with its lamps pale blocks: "the lights on the car are not
+// emmisve: fix it"): a lit voxel glows but lights almost nothing round it in this tracer -- a lamp is a POINT LIGHT
+// (tracer_.bulbs, as a placed torch's and a campfire's): two, a metre and a half ahead of the car's nose at its lamps'
+// height, either side of its middle, so the road ahead and what stands on it are lit. Your car only, while you drive it
+// (the headlamps' middles in the body model, voxels: each side's lamp voxels averaged across and up, at the front-most one --
+//  found once per body model; ok false when it has no lamp colour)
+static int gLampModel = -2;
+static float gLamp[2][3];
+static bool gLampOk = false;
+void ForestApp::publishCarLights() {
+    // (OFF for a moment, then BACK IN THE LAMPS -- user 2026-11-19, two bright specks over the road ahead: "theres floating
+    //  lights in front of the car: remove them" -> "maybe adjust their positioning?": the tracer DRAWS a point light as a
+    //  small glowing ball, and these hung 1.5 m ahead of the nose. Now each sits half a voxel in front of its own headlamp's
+    //  face, where the lamp itself glows -- the ball is the lamp, and its light still falls on the road ahead)
+    const Car &c = car_;
+    if (!c.on || c.ai || !c.world || !c.placed || carSpec_.plane() || carSpec_.boat() || carBodyModel_ < 0) return;
+    const uint8_t lampId = world_.behaviourMtl(7);
+    if (gLampModel != carBodyModel_) {
+        gLampModel = carBodyModel_;
+        gLampOk = false;
+        const std::vector<uint8_t> &vol = world_.flyerVoxels(carBodyModel_);
+        const int sx = carBodySx_, sy = carBodySy_, sz = carBodySz_;
+        if (lampId && vol.size() == size_t(sx) * size_t(sy) * size_t(sz)) {
+            double acc[2][3] = {};
+            int n[2] = {0, 0}, zMin = sz;
+            for (int y = 0; y < sy; ++y)
+                for (int z = 0; z < sz; ++z)
+                    for (int x = 0; x < sx; ++x)
+                        if (vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] == lampId && z < sz / 2) {
+                            const int side = x < sx / 2 ? 0 : 1;
+                            acc[side][0] += x + 0.5, acc[side][1] += y + 0.5, acc[side][2] += z;
+                            ++n[side];
+                            zMin = std::min(zMin, z);
+                        }
+            if (n[0] > 0 && n[1] > 0) {
+                for (int k = 0; k < 2; ++k) {
+                    gLamp[k][0] = float(acc[k][0] / n[k]);
+                    gLamp[k][1] = float(acc[k][1] / n[k]);
+                    gLamp[k][2] = float(zMin) - 0.5f;   // (half a voxel in front of the lamp's face -- the nose is z 0)
+                }
+                gLampOk = true;
+            }
+        }
+    }
+    if (!gLampOk) return;
+    constexpr float kCarLightGain = 1.6f;   // (a torch is 0.5)
+    const CarSpec &sp = carSpec_;
+    Vec3 right, up, into;
+    vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
+    const Vec3 mid = c.pos + up * (sp.bodyUpVox * VOXEL_M);   // (the body model's middle -- publishProp's centre)
+    const size_t want = 2;
+    const bool alone = tracer_.bulbs.empty();   // (no fire, no lamp: the list's colour may be the headlights')
+    if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    for (int k = 0; k < 2; ++k) {
+        const Vec3 p = mid + (right * (gLamp[k][0] - 0.5f * float(carBodySx_)) + up * (gLamp[k][1] - 0.5f * float(carBodySy_)) +
+                              into * (gLamp[k][2] - 0.5f * float(carBodySz_))) * VOXEL_M;
+        tracer_.bulbs.push_back(p);
+        tracer_.bulbGain.push_back(kCarLightGain);
+    }
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // (the list has ONE colour: a warm white alone, the fires' ember beside them)
+        tracer_.bulbRadiance = alone ? Vec3(5.0f, 4.3f, 3.2f) : Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+}
+
+
+// THE DRIFT MARKS (see SkidMarks): while your car slides on the asphalt -- across its own nose faster than kSkidSlip, on its
+// wheels -- each tyre's cell of the world's 10 cm grid goes dark (the rear pair always, the front too in a hard slide), a
+// voxel square just over the road. All of them are ONE mesh round an anchor that moves with the car (a new anchor, and the
+// marks past kSkidReach dropped, once the car is kSkidMove from it), rebuilt off the main thread a few times a second while
+// they change, in the darkest colour of the car body's own table, its model the body's clone (cloneFlyerMesh)
+void ForestApp::tickSkidMarks() {
+    SkidMarks &K = skid_;
+    constexpr float kSkidSlip = 3.5f;      // m/s across the nose
+    constexpr size_t kSkidMax = 9000;
+    constexpr double kSkidReach = 60.0, kSkidMove = 40.0;
+    constexpr int kSlot = kCarSlot0 + kCarSlots - 1;
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const Car &c = car_;
+    // 1. new marks
+    if (c.on && !c.ai && c.world && carRb_ >= 0 && carRbGround_ && clip_.ok && carBodyModel_ >= 0 && !carSpec_.plane() &&
+        !carSpec_.boat()) {
+        Vec3 v, w;
+        if (physics_.velocityOf(carRb_, &v, &w)) {
+            Vec3 right, up, into;
+            vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
+            const Vec3 F = into * -1.0f;
+            const Vec3 vh(v.x, 0.0f, v.z);
+            const float along = dot(vh, Vec3(F.x, 0.0f, F.z));
+            const Vec3 side = vh - Vec3(F.x, 0.0f, F.z) * along;
+            const float slip = std::sqrt(dot(side, side));
+            if (slip > kSkidSlip) {
+                if (K.mtl == 0) {   // (the body's darkest colour -- its tyres' rubber)
+                    const std::vector<uint8_t> &vol = world_.flyerVoxels(carBodyModel_);
+                    bool seen[256] = {};
+                    float best = 1e9f;
+                    for (uint8_t id : vol)
+                        if (id && !seen[id]) {
+                            seen[id] = true;
+                            const Vec3 a = world_.palette[id].albedo;
+                            const float l = 0.2126f * a.x + 0.7152f * a.y + 0.0722f * a.z;
+                            if (l < best) best = l, K.mtl = id;
+                        }
+                }
+                const CarSpec &sp = carSpec_;
+                const Vec3 mid = c.pos + up * (sp.bodyUpVox * VOXEL_M);
+                DemTiles *dt = clip_.demTilesForMesh();
+                for (int i = 0; i < 4 && K.mtl; ++i) {
+                    if (sp.hub[i].front && slip < kSkidSlip * 2.0f) continue;   // (the front tyres only in a hard slide)
+                    const Vec3 hp = mid + right * (sp.hub[i].across * VOXEL_M) + into * (sp.hub[i].along * VOXEL_M);
+                    const double wx = double(hp.x) + ox, wz = double(hp.z) + oz;
+                    if (dt && (dt->coverAt(wx, wz) >> 4) != 12) continue;   // (the road's asphalt only)
+                    const float g = carGroundY(hp.x, hp.z, hp.y + 1.0f, false);
+                    if (!std::isfinite(g) || hp.y - g > 1.2f) continue;     // (a tyre in the air leaves nothing)
+                    const int64_t gx = int64_t(std::floor(wx / VOXEL_M)), gz = int64_t(std::floor(wz / VOXEL_M));
+                    for (int dx = -1; dx <= 0; ++dx) {   // (a tyre is two cells wide)
+                        const int64_t cx = gx + dx;
+                        const int64_t key = (cx << 32) ^ (gz & 0xFFFFFFFFll);
+                        if (!K.have.insert(key).second) continue;
+                        K.cx.push_back(cx), K.cz.push_back(gz), K.y.push_back(g);
+                        K.dirty = true;
+                    }
+                }
+            }
+        }
+    }
+    if (K.cx.size() > kSkidMax) {   // (the oldest go)
+        const size_t drop = K.cx.size() - kSkidMax;
+        for (size_t i = 0; i < drop; ++i) K.have.erase((K.cx[i] << 32) ^ (K.cz[i] & 0xFFFFFFFFll));
+        K.cx.erase(K.cx.begin(), K.cx.begin() + ptrdiff_t(drop));
+        K.cz.erase(K.cz.begin(), K.cz.begin() + ptrdiff_t(drop));
+        K.y.erase(K.y.begin(), K.y.begin() + ptrdiff_t(drop));
+        K.dirty = true;
+    }
+    if (K.cx.empty()) {
+        if (K.drawn) world_.publishProp(kSlot, false, K.model, 2, 2, 2, Vec3(0, 0, 0), Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+        K.drawn = false;
+        return;
+    }
+    // 2. the anchor follows the car (the marks too far from it dropped)
+    const double carWx = double(c.pos.x) + ox, carWz = double(c.pos.z) + oz;
+    if (!K.anchored || (c.on && std::hypot(carWx - K.ax, carWz - K.az) > kSkidMove)) {
+        if (c.on || !K.anchored) K.ax = c.on ? carWx : double(K.cx.back()) * VOXEL_M, K.az = c.on ? carWz : double(K.cz.back()) * VOXEL_M;
+        K.ay = K.y.back();
+        K.anchored = true;
+        size_t keep = 0;
+        K.have.clear();
+        for (size_t i = 0; i < K.cx.size(); ++i) {
+            const double mx = double(K.cx[i]) * VOXEL_M, mz = double(K.cz[i]) * VOXEL_M;
+            if (std::fabs(mx - K.ax) > kSkidReach || std::fabs(mz - K.az) > kSkidReach || std::fabs(K.y[i] - K.ay) > 30.0f) continue;
+            K.cx[keep] = K.cx[i], K.cz[keep] = K.cz[i], K.y[keep] = K.y[i];
+            K.have.insert((K.cx[i] << 32) ^ (K.cz[i] & 0xFFFFFFFFll));
+            ++keep;
+        }
+        K.cx.resize(keep), K.cz.resize(keep), K.y.resize(keep);
+        K.dirty = true;
+    }
+    // 3. the mesh: the box kSkidReach either side of the anchor and 32 m up and down, its corner the mesh's origin
+    constexpr float kHalfXZ = float(kSkidReach) + 2.0f, kHalfY = 32.0f;
+    const int bx = int(2.0f * kHalfXZ / VOXEL_M), by = int(2.0f * kHalfY / VOXEL_M);
+    if (K.meshF.valid() && K.meshF.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        const VoxMesh mesh = K.meshF.get();
+        if (mesh.triCount() > 0) {
+            if (K.model < 0) K.model = world_.cloneFlyerMesh(carBodyModel_, mesh, bx, by, bx);
+            else world_.replaceFlyerMesh(K.model, mesh);
+            world_.requestTlasRebuild();
+        }
+    }
+    if (K.dirty && !K.meshF.valid() && simMs_ - K.meshAtMs > 150.0) {
+        K.dirty = false;
+        K.meshAtMs = simMs_;
+        std::vector<float> qx(K.cx.size()), qz(K.cx.size()), qy(K.cx.size());
+        for (size_t i = 0; i < K.cx.size(); ++i) {
+            qx[i] = float(double(K.cx[i]) * VOXEL_M - (K.ax - kHalfXZ));
+            qz[i] = float(double(K.cz[i]) * VOXEL_M - (K.az - kHalfXZ));
+            qy[i] = K.y[i] - (K.ay - kHalfY) + 0.012f;   // (just over the asphalt's top)
+        }
+        const uint8_t m = K.mtl;
+        K.meshF = std::async(std::launch::async, [qx = std::move(qx), qy = std::move(qy), qz = std::move(qz), m]() {
+            VoxMesh mm;
+            const float s = VOXEL_M;
+            for (size_t i = 0; i < qx.size(); ++i) {
+                const float x0 = qx[i], z0 = qz[i], x1 = x0 + s, z1 = z0 + s, y = qy[i];
+                mm.addQuad({x0, y, z0}, {x0, y, z1}, {x1, y, z1}, {x1, y, z0}, m, face::POS_Y);
+            }
+            return mm;
+        });
+    }
+    // 4. drawn every frame at the anchor (local: the re-base moves it with the world)
+    if (K.model >= 0) {
+        const Vec3 centre(float(K.ax - ox), K.ay, float(K.az - oz));
+        world_.publishProp(kSlot, true, K.model, bx, by, bx, centre, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+        K.drawn = true;
+    }
 }
 }   // namespace v2

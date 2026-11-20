@@ -52,6 +52,7 @@
 #include <cmath>
 #include <map>
 #include <set>
+#include <unordered_set>   // (the car's drift marks -- SkidMarks, app_car.inl)
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>

@@ -161,6 +161,38 @@
     // around it the world it can meet, its own window (World::buildSolidWindow: the trunks, the stones, the ground),
     // rebuilt as it goes. An AI's car keeps the old drive (it is far off, on roads). V2_CAR_RIGID=0: the old car
     int carRb_ = -1, carRbWin_ = -1;
+    // THE BODY TAKES DENTS AND THEY HEAL (user 2026-11-19: "when the car crashes... have it have chunks taken out of it...
+    // have the chunks heal over time"): a copy of the body's kept voxels with the dent cut out (carDent), meshed off the main
+    // thread onto a clone of its model (drawn in its place -- carBodyDrawModel), and each voxel taken put back on its own
+    // time (tickCarHurt). Yours only: an AI's vehicle never dents (car_.ai)
+    struct CarHurt {
+        int base = -1, model = -1;            // (the body model it was cut from; the clone drawn while dented)
+        std::vector<uint8_t> vol;             // (the body's voxels as they are now -- flyerVoxels' layout)
+        struct Gone { uint32_t idx; uint8_t id; double backMs; };
+        std::vector<Gone> gone;               // (what a dent took, and when each comes back)
+        std::future<VoxMesh> meshF;
+        bool again = false, drawn = false;    // (another mesh asked while one is made; the clone has a mesh to draw)
+    } carHurt_;
+    void carDent(const Vec3 &dirWorld, float hard);
+    void publishCarLights();
+    // THE DRIFT MARKS (user 2026-11-19: "add pixelated drift marks when the car skids on the road"): each 10 cm cell of the
+    // world grid a sliding tyre crossed on the asphalt, kept (world cells, oldest first, at most kSkidMax) and drawn as ONE
+    // mesh of dark squares round an anchor that follows the car -- made off the main thread when they change
+    struct SkidMarks {
+        std::vector<int64_t> cx, cz;          // (world 10 cm cells, oldest first)
+        std::vector<float> y;                 // (each one's ground top, world m above the datum -- local y)
+        std::unordered_set<int64_t> have;
+        double ax = 0.0, az = 0.0;            // (the anchor, world m: the mesh's middle)
+        float ay = 0.0f;
+        bool anchored = false, dirty = false, drawn = false;
+        int model = -1;
+        uint8_t mtl = 0;
+        double meshAtMs = 0.0;
+        std::future<VoxMesh> meshF;
+    } skid_;
+    void tickSkidMarks();   // (the headlights' two lights on the road ahead -- tracer_.bulbs, as a torch's)
+    void tickCarHurt();
+    int carBodyDrawModel() const { return (!car_.ai && carHurt_.drawn && carHurt_.model >= 0 && carHurt_.base == carBodyModel_) ? carHurt_.model : carBodyModel_; }
     int carRbBridgeWin_ = -1;   // (the bridges' barriers in the car's window -- carRbWindow; user 2026-11-19)
     Vec3 carRbWinLo_{0.0f, 0.0f, 0.0f}, carRbWinHi_{0.0f, 0.0f, 0.0f};
     double carRbWinMs_ = -1.0e9;

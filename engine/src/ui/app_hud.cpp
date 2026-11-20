@@ -145,6 +145,52 @@ bool ForestApp::bakePx3(Gui *gui, float fbH) {
                     }
                 yFont_ = jf;
                 std::printf("v2: [Y] text in Jost Medium at %.0f px, capitals, tracked %.1f px\n", jpx, jc.GlyphExtraSpacing.x);
+                // ...AND MADE BIG (user 2026-11-19, the zombie round's banner: "this text looks blurry.. fix it"): the
+                // banner drew the 28 px face at ~180 px, a bitmap stretched six times. The same face at the banner's own
+                // size (96 px at 1080p, as the screen grows), drawn at that size or under -- never stretched
+                const float bpx = clampf(roundf(jpx * 6.3f), 96.0f, 220.0f);
+                ImFontConfig bc;
+                bc.GlyphExtraSpacing.x = roundf(0.26f * bpx * 10.0f) / 10.0f;
+                bc.OversampleH = 1;   // (big already: no need to oversample -- keeps the atlas small)
+                const bool lk2 = io.Fonts->Locked;
+                io.Fonts->Locked = false;
+                ImFont *bf = io.Fonts->AddFontFromFileTTF(jp.c_str(), bpx, &bc);
+                bool bok = bf != nullptr;
+                if (bok) {
+                    try {
+                        gui->addFont("jostbig", jp);   // (the atlas rebuilt and uploaded with it)
+                    } catch (const std::exception &e) {
+                        std::fprintf(stderr, "v2: big font upload failed (%s)\n", e.what());
+                        bok = false;
+                    }
+                }
+                io.Fonts->Locked = lk2;
+                if (bok) {
+                    if (bf->IndexLookup.Size > 'z' && bf->IndexAdvanceX.Size > 'z')
+                        for (int lo = 'a'; lo <= 'z'; ++lo) {
+                            const int up = lo - 'a' + 'A';
+                            bf->IndexLookup[lo] = bf->IndexLookup[up];
+                            bf->IndexAdvanceX[lo] = bf->IndexAdvanceX[up];
+                        }
+                    yBigFont_ = bf;
+                    std::printf("v2: big words in Jost Medium at %.0f px\n", bpx);
+                }
+                // ...AND THE CAPITALS PUT BACK (user 2026-11-19: "you made all the text lowercase? make it back to
+                // uppercase"): the big face's upload rebuilt the atlas, and a rebuild makes every face's lookup tables
+                // afresh -- the panel's a..z -> A..Z (above) and px3's A..Z -> a..z were both undone. Both again, after
+                // the last upload
+                if (jf->IndexLookup.Size > 'z' && jf->IndexAdvanceX.Size > 'z')
+                    for (int lo = 'a'; lo <= 'z'; ++lo) {
+                        const int up = lo - 'a' + 'A';
+                        jf->IndexLookup[lo] = jf->IndexLookup[up];
+                        jf->IndexAdvanceX[lo] = jf->IndexAdvanceX[up];
+                    }
+                if (face->IndexLookup.Size > 'z' && face->IndexAdvanceX.Size > 'z')
+                    for (int up = 'A'; up <= 'Z'; ++up) {
+                        const int lo = up - 'A' + 'a';
+                        face->IndexLookup[up] = face->IndexLookup[lo];
+                        face->IndexAdvanceX[up] = face->IndexAdvanceX[lo];
+                    }
             }
         }
     }
@@ -286,7 +332,23 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
             // THE SAME SCALE PAIR THE DISCOVERY BANNER USES, so the two
             // pieces of screen type in this engine are set the same way --
             // a small tracked-out label over a larger line.
-            noticeText(pGui, "game over", dw * 0.5f, dh * 0.42f, 2.6f * kBannerScale,
+            // IN THE PANEL'S FACE NOW (user 2026-11-19: "make the game over screen have the modern text"): both lines in
+            // yFont_ (Jost, as the settings panel and the T box) -- noticeText letters in px3_, so it is lent for these two
+            ImFont *const pixelFace = px3_;
+            // (the BIG face when there is one -- the words are big; noticeText sizes by the face's own size, so the
+            //  scales are brought down by the ratio: the same size on screen, drawn from glyphs made at about it)
+            ImFont *const lent = yBigFont_ ? yBigFont_ : yFont_;
+            const float faceK = (yBigFont_ && yFont_) ? yFont_->FontSize / yBigFont_->FontSize : 1.0f;
+            if (lent) px3_ = lent;
+            // THE TWO LINES CENTRED AS ONE BLOCK on the screen's middle (user 2026-11-19: "center these words better"):
+            // "game over" stood at 42% down and its line hung under it -- the pair sat low. Its height: the second line's
+            // own offset (as before) and the second line's size
+            const float faceFs = px3_ ? px3_->FontSize : ImGui::GetFontSize();
+            const float off2 = (56.0f * kBannerScale + 20.0f) * noticeUi_;
+            const float h2 = why.empty() ? 0.0f : faceFs * 1.3f * kBannerScale * faceK * noticeUi_;
+            const float h1 = faceFs * 2.6f * kBannerScale * faceK * noticeUi_;
+            const float top1 = why.empty() ? dh * 0.5f - 0.5f * h1 : dh * 0.5f - 0.5f * (off2 + h2);
+            noticeText(pGui, "game over", dw * 0.5f, top1, 2.6f * kBannerScale * faceK,
                        dfade, ImVec4(0.94f, 0.30f, 0.28f, 1.0f),
                        /*tracking=*/8.0f * kBannerScale);
             if (!why.empty())
@@ -295,10 +357,11 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
                 // the rest of the block, so the gap holds at every
                 // framebuffer size rather than closing up on a small one.
                 noticeText(pGui, why.c_str(), dw * 0.5f,
-                           dh * 0.42f + (56.0f * kBannerScale + 20.0f) * noticeUi_,
-                           1.3f * kBannerScale, dfade,
+                           top1 + off2,
+                           1.3f * kBannerScale * faceK, dfade,
                            ImVec4(0.92f, 0.92f, 0.90f, 1.0f),
                            /*tracking=*/4.0f * kBannerScale);
+            px3_ = pixelFace;   // (the pixel face back for everything else)
         }
     }
 
@@ -348,11 +411,25 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
         }
     }
 #endif
+    // A TELEPORT'S WAIT (teleportTo): the screen faded out while the place loads -- in quickly, out softly once it is in
+    {
+        const float want = tpHoldS_ >= 0.0 ? 1.0f : 0.0f;
+        const float rate = want > tpCoverA_ ? 9.0f : 3.0f;
+        const float dtc = std::min(0.1f, ImGui::GetIO().DeltaTime);
+        tpCoverA_ = want > tpCoverA_ ? std::min(want, tpCoverA_ + rate * dtc) : std::max(want, tpCoverA_ - rate * dtc);
+        if (tpCoverA_ > 0.0f) {
+            ImGui::GetForegroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(cw, ch),
+                                                          IM_COL32(0, 0, 0, int(255.0f * tpCoverA_)));
+            noticeText(pGui, "loading", cw * 0.5f, ch * 0.5f, 1.0f, tpCoverA_, ImVec4(0.92f, 0.92f, 0.90f, 1.0f),
+                       /*tracking=*/4.0f);
+        }
+    }
     // [B] BUILD MODE: the three keys, for as long as the hologram is up.
     if (buildMode_) {
         char line[128];
         // (the barrels' since 2026-11-02 -- see [B] in app_input.cpp)
-        std::snprintf(line, sizeof(line), "barrel %d    scroll to change    enter to place    b to cancel", buildBarrel_ + 1);
+        // (the lookout's since 2026-11-19)
+        std::snprintf(line, sizeof(line), "fire lookout    scroll to raise    enter to place    b to cancel");
         noticeText(pGui, line, cw * 0.5f, ch * 0.80f, 1.0f, 0.9f, ImVec4(0.92f, 0.92f, 0.90f, 1.0f),
                    /*tracking=*/4.0f);
     }
@@ -495,35 +572,38 @@ void ForestApp::noticeText(Gui *pGui, const char *text, float cx, float topY, fl
                     const ImVec4 &col, float tracking) {
     (void)pGui;
     if (!text || !*text) return;
-    if (px3_) ImGui::PushFont(px3_);
-    const float s = scale * noticeUi_;
+    // IN THE NEW UI'S FACE (user 2026-11-19: "all text that appears after hitting enter on a command should be in the new
+    // ui"): sized as ever -- the pixel face's size times the scale, so every notice keeps its place -- but lettered in the
+    // panel's Jost (yFont_), the big one (yBigFont_) for big words so nothing is a stretched bitmap. px3 when Jost is not
+    // there
+    const float baseFs = px3_ ? px3_->FontSize : ImGui::GetFontSize();
+    const float px = baseFs * scale * noticeUi_;
+    ImFont *face = yFont_ ? ((yBigFont_ && px > 1.4f * yFont_->FontSize) ? yBigFont_ : yFont_) : (px3_ ? px3_ : ImGui::GetFont());
     // Tracked out by drawing a glyph at a time: v1 sets letter-spacing on
     // this banner and that spacing is most of why it reads as a label
     // rather than as a word. ImGui has no such style, so the advance is
     // stepped by hand.
     const float sp = tracking * noticeUi_;
+    const auto adv = [&](char ch) {
+        const char one[2] = {ch, 0};
+        return face->CalcTextSizeA(px, 1e9f, 0.0f, one).x;
+    };
     float wide = 0.0f;
-    for (const char *p = text; *p; ++p) {
-        char one[2] = {*p, 0};
-        wide += ImGui::CalcTextSize(one).x * s + sp;
-    }
+    for (const char *p = text; *p; ++p) wide += adv(*p) + sp;
     wide -= sp;
+    // ...AND THE FACE'S OWN TRACKING OFF THE LAST LETTER (user 2026-11-19, the game over words: "center these words
+    // better"): a tracked face (Jost, GlyphExtraSpacing) carries its spacing in every advance, the last letter's too
+    if (face->ConfigData) wide -= face->ConfigData->GlyphExtraSpacing.x * (px / maxf(1.0f, face->FontSize));
     ImDrawList *dl = ImGui::GetForegroundDrawList();
-    ImFont *face = px3_ ? px3_ : ImGui::GetFont();
-    const float px = ImGui::GetFontSize() * s;
     const float shadow = maxf(1.0f, 2.0f * noticeUi_);
-    float x = cx - wide * 0.5f;
+    float x = floorf(cx - wide * 0.5f);
     for (const char *p = text; *p; ++p) {
-        char one[2] = {*p, 0};
-        dl->AddText(face, px, ImVec2(x + shadow, topY + shadow),
-                    IM_COL32(0, 0, 0, int(alpha * 184.0f)), one);
-        dl->AddText(face, px, ImVec2(x, topY),
-                    IM_COL32(int(col.x * 255.0f), int(col.y * 255.0f), int(col.z * 255.0f),
-                             int(alpha * 255.0f)),
-                    one);
-        x += ImGui::CalcTextSize(one).x * s + sp;
+        const char one[2] = {*p, 0};
+        dl->AddText(face, px, ImVec2(floorf(x + shadow), floorf(topY + shadow)), IM_COL32(0, 0, 0, int(alpha * 184.0f)), one);
+        dl->AddText(face, px, ImVec2(floorf(x), floorf(topY)),
+                    IM_COL32(int(col.x * 255.0f), int(col.y * 255.0f), int(col.z * 255.0f), int(alpha * 255.0f)), one);
+        x += adv(*p) + sp;
     }
-    if (px3_) ImGui::PopFont();
 }
 
 void ForestApp::noticeKeyLine(Gui *pGui, float cx, float topY, float alpha, const char *kText,
@@ -631,7 +711,42 @@ void ForestApp::tickDiscovery(float dt) {
 // never slides; the reply is word-wrapped, left-aligned too. kHoloCons slots, all a menu's (in front of the world).
 extern Vec3 gViewPos, gViewDir;   // the camera as last drawn (platform/app_frame.cpp)
 int gConsoleCaret = 0;   // the caret's byte in consoleBuf_, kept by the box's CallbackAlways
+// THE T BOX IN THE PANEL'S LOOK (user 2026-11-19: "also make an led go around the box after you type something in" +
+// "change the pixel text to the more modern text that the rest of the ui is using"): tickConsole3d still lays the box out
+// -- the rows, the caret, the ghost, the reply's wrap and fade -- but writes it here instead of as words in the world, and
+// drawConsoleBox draws it in the UI pass: the panel's dark glass pill, the panel's face (yFont_), its LED round the edge,
+// typing or answering. kConBoxUi false: the pixel words and the in-world pill as before
+static constexpr bool kConBoxUi = true;
+struct ConBoxItem {
+    int row = 0, col = 0;
+    std::string s;
+    float bright = 1.0f;   // (the menus' white times this -- the ghost 0.3, the matches 0.22)
+    bool gold = false;     // (the caret)
+};
+static struct {
+    bool on = false;
+    float alpha = 1.0f;
+    std::vector<std::string> rowText;   // (each row's own text: where a column falls is measured along it)
+    std::vector<ConBoxItem> items;
+    int minCols = 0;                    // (typing: the box is this many columns of the row's text wide at least)
+} gConBox;
+void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase);   // ui/app_gui.cpp
+void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float clearH);         // ui/app_gui.cpp (the tabs' glass)
+// THE /help LIST (user 2026-11-19: "only show all the commands when the players types /help and presses enter.. then the
+// player can scroll down the list"): opened by Enter on "/help" (ui/app_gui.cpp, which then keeps the box open), shut with
+// the box; gHelpScroll in rows (eased toward gHelpScrollTo, the wheel's)
+static bool gHelpList = false;
+static float gHelpScroll = 0.0f, gHelpScrollTo = 0.0f;
+void v2HelpOpen(bool on) {
+    gHelpList = on;
+    gHelpScroll = gHelpScrollTo = 0.0f;
+}
+bool v2HelpIsOpen() { return gHelpList; }
+
 void ForestApp::tickConsole3d() {
+    gConBox.on = false;
+    gConBox.items.clear();
+    gConBox.rowText.clear();
     V2Holo *slot = &tracer_.holo[kHoloCon0];
     for (int i = 0; i < kHoloCons; ++i) slot[i] = V2Holo{};
     const double now = nowSeconds();
@@ -665,7 +780,11 @@ void ForestApp::tickConsole3d() {
     const auto anchor = [&](float wide, int rows) {
         const float inkH = float(rows - 1) * lineH + float(kHoloRows) * kCell;
         const float r = 0.5f * inkH + kPillPad * kCell;
-        top = corner + R * (0.5f * wide + r) + U * (inkH + kPillPad * kCell);
+        // (IN THE MIDDLE OF THE SCREEN -- user 2026-11-19: "when pressing t.. have the command box appear in the middle of
+        //  the screen to type": centred on the view both ways, its lines' middle on the view's middle -- the bottom-left
+        //  corner's place kept as `corner`, unused here)
+        (void)r;
+        top = viewEye + F * kReach + U * (0.5f * inkH);
     };
     const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
     const float k = 0.8f * 4.0f;   // the menus' ink (goldInk / the labels' white)
@@ -674,6 +793,14 @@ void ForestApp::tickConsole3d() {
     // `s` on line `row` from column `col` of a line starting at `left`, cut into slot-sized words (blank ones skipped;
     // the last slot is the pill's)
     const auto run = [&](const Vec3 &left, int row, int col, const std::string &s, const float3 &tint) {
+        if (kConBoxUi) {   // (recorded for drawConsoleBox -- the tint read back as a brightness, and the gold caret)
+            ConBoxItem it;
+            it.row = row, it.col = col, it.s = s;
+            it.bright = maxf(0.0f, tint.x / k);
+            it.gold = tint.z < 0.5f * tint.x;
+            gConBox.items.push_back(it);
+            return;
+        }
         for (size_t at = 0; at < s.size() && used < kHoloCons - 1; at += size_t(kHoloMaxGlyphs)) {
             const std::string part = s.substr(at, size_t(kHoloMaxGlyphs));
             if (part.find_first_not_of(' ') == std::string::npos) continue;
@@ -687,6 +814,12 @@ void ForestApp::tickConsole3d() {
     // grey, round-ended, around `rows` lines `wide` metres across centred on the view, kPillPad cells clear of the ink
     // above and below and a radius clear at each end. Its own slot, the last, drawn under the words (Tonemap pillCover)
     const auto pill = [&](float wide, int rows, float alpha) {
+        if (kConBoxUi) {
+            (void)wide, (void)rows;
+            gConBox.on = true;
+            gConBox.alpha = clampf(alpha * 2.0f, 0.0f, 1.0f);   // (the pill's 0.5 is the box whole)
+            return;
+        }
         const float inkH = float(rows - 1) * lineH + float(kHoloRows) * kCell;
         const float r = 0.5f * inkH + kPillPad * kCell;
         const Vec3 c = top - U * (0.5f * inkH);
@@ -732,6 +865,7 @@ void ForestApp::tickConsole3d() {
         for (const std::string &l : lines) widest = std::max(widest, int(l.size()));
         const float wide = float(widest * kHoloAdvance - (kHoloAdvance - kHoloCols)) * kCell;
         anchor(wide, int(lines.size()));
+        gConBox.rowText = lines, gConBox.minCols = 0;
         const Vec3 ll = top - R * (0.5f * wide);
         for (size_t i = 0; i < lines.size(); ++i) run(ll, int(i), 0, lines[i], white * a);
         pill(wide, int(lines.size()), 0.5f * a);
@@ -748,6 +882,9 @@ void ForestApp::tickConsole3d() {
     // the box is the full kConLine wide whatever is typed, as tall as the rows showing
     const float lineW = float(kConLine * kHoloAdvance - (kHoloAdvance - kHoloCols)) * kCell;
     anchor(lineW, std::min(kConLines, rows - first));
+    for (int r = first; r < first + kConLines && r < rows; ++r)
+        gConBox.rowText.push_back(r * kConLine < int(text.size()) ? text.substr(size_t(r * kConLine), size_t(kConLine)) : std::string());
+    gConBox.minCols = kConLine;
     const Vec3 left = top - R * (0.5f * lineW);
     for (int r = first; r < first + kConLines && r * kConLine < int(text.size()); ++r)
         run(left, r - first, 0, text.substr(size_t(r * kConLine), size_t(kConLine)), white);
@@ -776,6 +913,246 @@ void ForestApp::tickConsole3d() {
             }
         }
     }
+}
+
+static float gHelpTestAt[2] = {0.0f, 0.0f};   // (V2_HELP_TEST: the third pill showing's middle)
+int v2ChatRows(const std::string **s, const float **a, const uint32_t **c);   // player/app_net.cpp: the chat log's rows
+void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
+    // THE CHAT LOG, bottom left, in the panel's look (player/app_net.cpp tickChat3d makes the rows): the face, the glass,
+    // each row its own colour and fade -- see v2ChatRows
+    {
+        const std::string *cs = nullptr;
+        const float *ca = nullptr;
+        const uint32_t *cc = nullptr;
+        const int nRows = v2ChatRows(&cs, &ca, &cc);
+        if (nRows > 0 && !cinema_) {
+            styleV2 style(pGui, px3_, 1.0f, fbH);
+            px3Font face(yFont_ ? yFont_ : px3_);
+            const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+            ImFont *font = ImGui::GetFont();
+            const float fs = ImGui::GetFontSize(), lineH = floorf(fs * 1.35f);
+            float wide = 0.0f, alpha = 0.0f;
+            for (int i = 0; i < nRows; ++i)
+                wide = maxf(wide, font->CalcTextSizeA(fs, 1e9f, 0.0f, cs[i].c_str()).x), alpha = maxf(alpha, ca[i]);
+            const float padX = floorf(u * 1.0f), padY = floorf(u * 0.55f);
+            const float bw = wide + 2.0f * padX, bh = float(nRows) * lineH + 2.0f * padY;
+            const ImVec2 ds = ImGui::GetIO().DisplaySize;
+            // (IN THE MIDDLE, over where the T box opens -- user 2026-11-19: "after typing /join you are still displaying the
+            //  box in the bottom left of the screen... display it in the middle like everything else")
+            const ImVec2 a(floorf(0.5f * (ds.x - bw)), floorf(0.5f * ds.y - u * 2.2f - bh)), b(a.x + bw, a.y + bh);
+            ImDrawList *dl = ImGui::GetBackgroundDrawList();
+            const float r = minf(0.5f * bh, u * 1.4f);
+            for (int k = 0; k < 6; ++k) {
+                const float st = u * 0.07f, g = st * (float(k) + 0.5f), fk = 1.0f - float(k) / 6.0f;
+                dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * fk * fk * alpha)), r + g, 0, st + 0.5f);
+            }
+            yGlassBody(dl, a, b, r, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.80f * alpha)), bh * 0.6f);
+            for (int i = 0; i < nRows; ++i) {
+                const uint32_t col = (cc[i] & ~IM_COL32_A_MASK) | (uint32_t(clampf(ca[i], 0.0f, 1.0f) * 235.0f) << IM_COL32_A_SHIFT);
+                dl->AddText(font, fs, ImVec2(a.x + padX, floorf(a.y + padY + float(i) * lineH + 0.5f * (lineH - fs))), col, cs[i].c_str());
+            }
+        }
+    }
+    // V2_HELP_TEST=1 (a TEST, the dropdown's way -- ImGui's own mouse queue): the box opens at frame 150, the /help list at
+    // 170, the pointer onto the third pill at 200 and a click at 205; "v2: /help -- ran ..." says it took
+    if (const char *t = std::getenv("V2_HELP_TEST"); t && *t == '1') {
+        ImGuiIO &io = ImGui::GetIO();
+        const int f = ImGui::GetFrameCount();
+        if (f == 150) setConsoleOpen(true);
+        if (*t == '1' && t[1] == 't') {   // (V2_HELP_TEST=1t: TYPED -- "/help", Enter, then "abc": does the line still take keys?)
+            if (f == 160) io.AddInputCharactersUTF8("/help");
+            if (f == 165) io.AddKeyEvent(ImGuiKey_Enter, true);
+            if (f == 167) io.AddKeyEvent(ImGuiKey_Enter, false);
+            if (f == 175) std::printf("v2: help test -- after Enter: box %s, list %s, line \"%s\"\n", consoleOpen_ ? "open" : "shut",
+                                      gHelpList ? "up" : "gone", consoleBuf_);
+            if (f == 177) io.AddMousePosEvent(20.0f, 20.0f);   // (a click on nothing first -- the field must take the keys back)
+            if (f == 178) io.AddMouseButtonEvent(0, true);
+            if (f == 180) io.AddMouseButtonEvent(0, false);
+            if (f == 185) io.AddInputCharactersUTF8("abc");
+            if (f == 200) std::printf("v2: help test -- typed abc: line \"%s\"\n", consoleBuf_);
+        } else if (f == 170) v2HelpOpen(true), std::printf("v2: help test -- list open\n");
+        if (f >= 200 && f < 240) io.AddMousePosEvent(gHelpTestAt[0], gHelpTestAt[1]);
+        if (f == 205) io.AddMouseButtonEvent(0, true), std::printf("v2: help test -- click at %.0f %.0f\n", gHelpTestAt[0], gHelpTestAt[1]);
+        if (f == 208) io.AddMouseButtonEvent(0, false);
+        if (f == 260) std::printf("v2: help test -- box %s, list %s\n", consoleOpen_ ? "open" : "shut", gHelpList ? "up" : "gone");
+        std::fflush(stdout);
+    }
+    if (!kConBoxUi || !gConBox.on || gConBox.rowText.empty()) return;
+    styleV2 style(pGui, px3_, 1.0f, fbH);
+    px3Font face(yFont_ ? yFont_ : px3_);   // (the panel's own face and size)
+    const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize();
+    const float lineH = floorf(fs * 1.35f);
+    const auto widthOf = [&](const std::string &s) { return s.empty() ? 0.0f : font->CalcTextSizeA(fs, 1e9f, 0.0f, s.c_str()).x; };
+    // (a column's x along its row: the row's own text up to it, and past its end a space's width a column)
+    const float spaceW = maxf(1.0f, widthOf("n"));
+    const auto colX = [&](int row, int col) {
+        const std::string &t = gConBox.rowText[size_t(std::clamp(row, 0, int(gConBox.rowText.size()) - 1))];
+        if (col <= int(t.size())) return widthOf(t.substr(0, size_t(col)));
+        return widthOf(t) + spaceW * float(col - int(t.size()));
+    };
+    float wide = gConBox.minCols > 0 ? spaceW * float(gConBox.minCols) * 0.9f : 0.0f;
+    for (size_t r = 0; r < gConBox.rowText.size(); ++r) wide = maxf(wide, widthOf(gConBox.rowText[r]));
+    for (const ConBoxItem &it : gConBox.items) wide = maxf(wide, colX(it.row, it.col) + widthOf(it.s));
+    const int rows = int(gConBox.rowText.size());
+    const float inkH = float(rows) * lineH;
+    const float padY = floorf(u * 0.55f), h = inkH + 2.0f * padY, r = 0.5f * h;
+    const float w = wide + 2.0f * r;
+    const ImVec2 c(0.5f * ImGui::GetIO().DisplaySize.x, 0.5f * ImGui::GetIO().DisplaySize.y);
+    const ImVec2 a(floorf(c.x - 0.5f * w), floorf(c.y - 0.5f * h)), b(a.x + w, a.y + h);
+    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+    const int v0 = dl->VtxBuffer.Size;
+    // the panel's glass: rings of shadow outside, the dark body, the LED on the edge
+    for (int i = 0; i < 6; ++i) {
+        const float st = u * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+        dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
+    }
+    // (THE TABS' GLASS -- user 2026-11-19: "give the prompt pill transparency like the other pills": clearer toward its top)
+    yGlassBody(dl, a, b, r, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.80f)), h * 0.6f);
+    yLed(dl, a, b, r, u, 1.0f, 0.0f);
+    const float x0 = a.x + r, y0 = a.y + padY + 0.5f * (lineH - fs);
+    for (const ConBoxItem &it : gConBox.items) {
+        const ImVec2 at(floorf(x0 + colX(it.row, it.col)), floorf(y0 + float(it.row) * lineH));
+        ImU32 col = IM_COL32(255, 255, 255, int(235.0f * clampf(it.bright, 0.0f, 1.0f)));
+        if (it.gold) col = ImGui::GetColorU32(ui::kGold());
+        dl->AddText(font, fs, at, col, it.s.c_str());
+    }
+    // THE COMMANDS, UNDER THE BOX, WHILE "/help" IS TYPED (user 2026-11-19: "remove the command tab and put all of the
+    // commands underneath the console bar.. only when the player types /help"): one a row on the box's dark glass -- the
+    // command left, what it does right; the players' build lists only what its T box runs
+    if (!consoleOpen_) gHelpList = false;   // (shut with the box)
+    if (gConBox.minCols > 0 && consoleOpen_) {
+        if (gHelpList) {
+            struct Cmd { const char *c, *d; bool player; };
+            // (NOT static -- a static table that changes size refuses every live reload after it: "restart pending ...
+            //  kCmds changed size", 2026-11-19)
+            const Cmd kCmds[] = {
+                {"/tp x z", "go to a spot", false},       {"/tp animal", "the nearest one", false},
+                {"/home", "your tower", true},            {"/sethome", "home is here", false},
+                       {"/respawn", "a new spot", false},
+                {"/zombie", "rounds on or off", false},   {"/zombie (round)", "start at a round", false},
+                {"/car", "drive a car", true},            {"/plane", "fly a plane", true},
+                {"/jet", "fly the f-16", true},           {"/boat", "sail a boat", true},
+                         
+                       
+                 
+                {"/bot", "a helper bot", false},          
+                {"/name (name)", "your name", true},        {"/join", "go online", true},
+                {"/leave", "go offline", true},           {"/players", "who is online", true},
+                {"/web", "a web page", true},             {"/youtube", "youtube", true},
+            };
+            // EACH ITS OWN PILL, AS THE DROPDOWN'S CHOICES (user 2026-11-19: "have all the different commands displayed like
+            // this" -- the dlss list): dark pills a row each, a gap between, the command left, what it does right and quieter
+            const float ih = floorf(u * 2.1f * 0.82f), gap = floorf(u * 0.35f), padX = floorf(u * 0.9f);
+            float cw = 0.0f, dw = 0.0f;
+            for (const Cmd &cmd : kCmds) {
+                if (opt_.playerBuild && !cmd.player) continue;
+                cw = maxf(cw, widthOf(cmd.c)), dw = maxf(dw, widthOf(cmd.d));
+            }
+            (void)dw;
+            // (SHORTER -- user 2026-11-19: "can you make the pills shorter on the help commands": as wide as the longest
+            //  command and its padding, centred under the box -- not the box's whole width)
+            const float pw = cw + 2.0f * padX + u;
+            // (ON THE LEFT -- user 2026-11-19: "keep the commands on the left side, not in the center": under the box's own
+            //  left edge)
+            const float listX = floorf(a.x);
+            // (kHelpRows show; the wheel scrolls a row a notch, eased; clipped to the rows showing)
+            constexpr int kHelpRows = 10;
+            int nRows = 0;
+            for (const Cmd &cmd : kCmds) nRows += (opt_.playerBuild && !cmd.player) ? 0 : 1;
+            const float maxScroll = float(std::max(0, nRows - kHelpRows));
+            // (A WHOLE ROW A NOTCH, no easing -- user 2026-11-19, a row sliced at the top: "the pills under the prompt box
+            //  seemed to be getting clipped when scrolling": between rows the edge cut through a pill; now a row is always
+            //  wholly shown or not at all. A touchpad's fractions add up to whole rows)
+            gHelpScrollTo = clampf(gHelpScrollTo - ImGui::GetIO().MouseWheel, 0.0f, maxScroll);
+            gHelpScroll = clampf(roundf(gHelpScrollTo), 0.0f, maxScroll);
+            const float top = floorf(b.y + u * 0.6f), step = ih + gap;
+            const float shown = float(std::min(nRows, kHelpRows)) * step - gap;
+            dl->PushClipRect(ImVec2(listX - u, top - u * 0.45f), ImVec2(listX + pw + u, top + shown + u * 0.45f), true);   // (room for the shadows)
+            float y = floorf(top - gHelpScroll * step);   // (whole pixels: the pills and their words move together, no shimmer)
+            // (ONLY THE ROWS SHOWING ARE DRAWN -- user 2026-11-19, a sliver of the row above under the box: "still an issue";
+            //  the clip's room for the shadows let the hidden row's foot through)
+            const int firstRow = int(gHelpScroll + 0.5f);
+            int row = -1;
+            // (CLICK ONE TO RUN IT -- user 2026-11-19: "enable the cursor when typing /help... then let me select one of
+            //  the commands and let it get sent through to the console.. it should execute... then all of the commands
+            //  should go away": the pointer is up while the list is (updateMenuCursor), a pill lights under it, a click
+            //  runs that command as Enter would and shuts the box and the list; one that needs words after it -- /tp x z,
+            //  /tp animal, /name name -- is put in the box instead, its verb and a space, to finish)
+            const ImVec2 mp = ImGui::GetIO().MousePos;
+            const bool clicked = ImGui::IsMouseClicked(0);
+            const char *picked = nullptr;
+            for (const Cmd &cmd : kCmds) {
+                if (opt_.playerBuild && !cmd.player) continue;
+                ++row;
+                if (row < firstRow || row >= firstRow + kHelpRows) {
+                    y += ih + gap;
+                    continue;
+                }
+                const ImVec2 ia(listX, y), ib(listX + pw, y + ih);
+                if (row == firstRow + 2) gHelpTestAt[0] = 0.5f * (ia.x + ib.x), gHelpTestAt[1] = 0.5f * (ia.y + ib.y);
+                bool over = mp.x >= ia.x && mp.x < ib.x && mp.y >= ia.y && mp.y < ib.y && mp.y >= top && mp.y < top + shown;
+                // EXACTLY THE TAB PILLS OVER THE CARD (user 2026-11-19: "the hover effect on the commands is not the same as
+                // the ui pills at the top" + "have all the leds going around the commands go around at the same time"): the
+                // shadow rings, the glass and the LED all lift together (0.24 u, eased over ~0.08 s); the glass 0.80 -> 0.90
+                // under the pointer, the words dim white (160) -> bright (235); no light laid over it; every pill's LED on
+                // the same beat (phase 0)
+                static float lifts[64] = {};
+                float &lf = lifts[row & 63];
+                lf += ((over ? 1.0f : 0.0f) - lf) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+                const float dy = -u * 0.24f * lf * lf * (3.0f - 2.0f * lf);
+                const ImVec2 la2(ia.x, ia.y + dy), lb2(ib.x, ib.y + dy);
+                for (int k = 0; k < 6; ++k) {
+                    const float st = u * 0.07f, g = st * (float(k) + 0.5f), fk = 1.0f - float(k) / 6.0f;
+                    dl->AddRect(ImVec2(la2.x - g, la2.y - g), ImVec2(lb2.x + g, lb2.y + g), IM_COL32(0, 0, 0, int(34.0f * fk * fk)), 0.5f * ih + g, 0, st + 0.5f);
+                }
+                yGlassBody(dl, la2, lb2, 0.5f * ih, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, over ? 0.90f : 0.80f)), ih * 0.6f);
+                yLed(dl, la2, lb2, 0.5f * ih, u, 1.0f, 0.0f);
+                if (over && clicked) picked = cmd.c;
+                const float ty = floorf(y + dy + 0.5f * (ih - fs));
+                dl->AddText(font, fs, ImVec2(ia.x + padX, ty), over ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), cmd.c);
+                // (no description at the right since 2026-11-19 -- user: "remove the explanation on the right side")
+                y += ih + gap;
+            }
+            dl->PopClipRect();
+            if (picked) {
+                std::string line(picked);
+                const size_t sp = line.find(' ');
+                const std::string tail = sp == std::string::npos ? std::string() : line.substr(sp + 1);
+                if (tail == "x z" || tail == "animal" || tail == "name" || tail == "(name)" || tail == "(round)") {   // (words to come: into the box)
+                    line = line.substr(0, sp + 1);
+                    std::snprintf(consoleBuf_, sizeof consoleBuf_, "%s", line.c_str());
+                    gHelpList = false;
+                    consoleFocus_ = true;
+                } else {                                                      // (the whole command: run, and away)
+                    std::printf("v2: /help -- ran %s\n", picked), std::fflush(stdout);
+                    consoleMsg_ = runCommand(line);
+                    consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+                    consoleBuf_[0] = 0;
+                    setConsoleOpen(false);   // (shuts the list too)
+                }
+            }
+        }
+    }
+
+    // (A FADE IN -- user 2026-11-19: "have the prompt pill come in via a fade, not instant": over kConFadeInS from the frame
+    //  it first shows -- a frame without it starts the next showing from nothing)
+    constexpr float kConFadeInS = 0.15f;
+    static int conLastFrame = -10;
+    static float conIn = 0.0f;
+    const int frameNow = ImGui::GetFrameCount();
+    if (frameNow - conLastFrame > 1) conIn = 0.0f;
+    conLastFrame = frameNow;
+    conIn = minf(1.0f, conIn + ImGui::GetIO().DeltaTime / kConFadeInS);
+    const float fadeAll = gConBox.alpha * conIn * conIn * (3.0f - 2.0f * conIn);
+    // (a reply fades out over its last moments: every vertex the box drew, its alpha scaled)
+    if (fadeAll < 0.999f)
+        for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+            ImU32 &cv = dl->VtxBuffer[i].col;
+            const uint32_t al = uint32_t(float((cv >> IM_COL32_A_SHIFT) & 0xFFu) * fadeAll + 0.5f);
+            cv = (cv & ~IM_COL32_A_MASK) | (al << IM_COL32_A_SHIFT);
+        }
 }
 
 void ForestApp::replayDiscovery() {
@@ -831,7 +1208,9 @@ void ForestApp::makeCrosshair() {
     bd.setRtBlend(0, true).setRtParams(0, Falcor::BlendState::BlendOp::Add,
                                        Falcor::BlendState::BlendOp::Add,
                                        Falcor::BlendState::BlendFunc::OneMinusDstColor,
-                                       Falcor::BlendState::BlendFunc::Zero,
+                                       // (OneMinusSrcColor, was Zero -- 2026-11-19, the ring's smooth edge: with the
+                                       //  source white it is the same inversion; a partly covered pixel inverts part way)
+                                       Falcor::BlendState::BlendFunc::OneMinusSrcColor,
                                        // Alpha is left exactly as it was: the
                                        // swapchain's is not ours to invert.
                                        Falcor::BlendState::BlendFunc::Zero,
@@ -865,9 +1244,13 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // become the cross crosshair") -- the freed pointer is the cross there (updateMenuCursor), from the moment it rises
     // ...AND NONE AT THE WHEEL OR THE HELM (user 2026-11-16: "remove the cross cursor when in the boat or car") -- nothing
     // to aim there. The plane keeps it: its guns and missiles fire where it points
+    // ...AND NONE WHILE THE SETTINGS PANEL IS UP (user 2026-11-19: "when I open the ui... remove the cross cursor"): the
+    // freed mouse is the pointer there (gCapPanelOpen, Esc)
     const bool driving = car_.on && !carSpec_.plane();
+    // ...AND NONE WHILE A WEB PAGE HAS THE POINTER (user 2026-11-19: "theres a cross hair stuck on the internet... as Im moving
+    // my own cursor")
     if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_ || mapView_ ||
-        driving)
+        driving || gCapPanelOpen || (webOpen_ && webFocus_))
         return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());
@@ -879,8 +1262,8 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
 
     auto var = crosshair_->getRootVar();
     var["gCrossCB"]["gSize"] = float2(w, h);
-    var["gCrossCB"]["gArm"] = 16.0f * scale;
-    var["gCrossCB"]["gHalf"] = 2.0f * scale;
+    var["gCrossCB"]["gArm"] = 12.0f * scale;    // (the ring's outer radius -- 2026-11-19, the cross's 16 px arm before)
+    var["gCrossCB"]["gHalf"] = 1.5f * scale;    // (half its line: 3 px through)
     // -- ONLY THE CROSS'S OWN BOX IS SHADED (2026-09-23) -----------------
     //
     // A full-screen pass shaded all 7.6 million pixels of a 3820x1990 frame
@@ -906,8 +1289,8 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hv["gHitCB"]["gSize"] = float2(w, h);
         hv["gHitCB"]["gAlpha"] = float(1.0 - hitAge / kHitMarkMs);
         hv["gHitCB"]["gRed"] = hitMarkKill_ ? 1.0f : 0.0f;
-        hv["gHitCB"]["gIn"] = 9.0f * scale;
-        hv["gHitCB"]["gOut"] = 20.0f * scale;
+        hv["gHitCB"]["gIn"] = 15.0f * scale;    // (the red ring: 15..18 px -- 3 px out from the crosshair's 12 px ring, 2026-11-19)
+        hv["gHitCB"]["gOut"] = 18.0f * scale;
         hv["gHitCB"]["gHalf"] = 1.5f * scale;
         const float reach = 20.0f * scale + 3.0f;   // (the box the ticks can reach -- as the cross's own)
         auto hs = hitMarker_->getState();
@@ -916,6 +1299,44 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                                            2.0f * reach, 2.0f * reach, 0.0f, 1.0f), true);
         hitMarker_->execute(ctx, target, /*autoSetVpSc=*/false);
     }
+}
+
+// THE MENU POINTER (see app_hud.inl): the crosshair's ring at the mouse, over the GUI. Drawn only while a menu wants the
+// pointer (gMenuCross -- updateMenuCursor) and the mouse is over the window's client area; anywhere else Windows' own
+// cursor shows as before. The shader centres its ring on gSize / 2, so gSize = twice the mouse puts it there -- no new
+// binding, no shader change
+bool v2SoftPointerSeen();
+bool v2SoftPointerOn();
+static constexpr bool kDrawMenuPointer = false;   // (true with app_capture.cpp's kSoftPointer: the drawn ring)   // (app_capture.cpp: from now on menuRingCursor hides the Windows cursor; true the first time)
+void ForestApp::onAfterGuiRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) {
+    // (OFF since 2026-11-19 evening -- see kSoftPointer, platform/app_capture.cpp: Windows' ring is the menu pointer again)
+    if (!v2SoftPointerOn() && !kDrawMenuPointer) return;
+    if (!crosshair_ || opt_.background || !getWindow()) return;
+    if (v2SoftPointerSeen() && gMenuCross.load() && !gHideCursor.load())
+        ::SetCursor(nullptr);   // (a menu already up: the Windows ring off now, not on the next mouse move)
+    if (!gMenuCross.load() || gHideCursor.load() || !target) return;
+    HWND hwnd = (HWND)getWindow()->getApiHandle();
+    POINT p{};
+    RECT rc{};
+    if (!hwnd || !::GetCursorPos(&p) || !::ScreenToClient(hwnd, &p) || !::GetClientRect(hwnd, &rc) || !::PtInRect(&rc, p))
+        return;
+    const float w = float(target->getWidth()), h = float(target->getHeight());
+    // (the client area in the target's pixels -- they match unless the swapchain lags a resize)
+    const float mx = (float(p.x) + 0.5f) * w / maxf(1.0f, float(rc.right - rc.left));
+    const float my = (float(p.y) + 0.5f) * h / maxf(1.0f, float(rc.bottom - rc.top));
+    const float scale = maxf(1.0f, floorf(h / 1080.0f));   // (drawCrosshair's rule: the HUD ring's own size)
+    auto var = crosshair_->getRootVar();
+    var["gCrossCB"]["gSize"] = float2(2.0f * mx, 2.0f * my);
+    var["gCrossCB"]["gArm"] = 12.0f * scale;
+    var["gCrossCB"]["gHalf"] = 1.5f * scale;
+    const float arm = 16.0f * scale + 2.0f;
+    const float x0 = maxf(0.0f, floorf(mx - arm)), y0 = maxf(0.0f, floorf(my - arm));
+    const float x1 = minf(w, ceilf(mx + arm)), y1 = minf(h, ceilf(my + arm));
+    if (x1 <= x0 || y1 <= y0) return;
+    auto st = crosshair_->getState();
+    st->setFbo(target, false);
+    st->setViewport(0, Falcor::GraphicsState::Viewport(x0, y0, x1 - x0, y1 - y0, 0.0f, 1.0f), true);
+    crosshair_->execute(ctx, target, /*autoSetVpSc=*/false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1632,18 +2053,29 @@ std::string ForestApp::bakeDefaults() {
 // the DEM at 32 m (DemTiles level 5) sampled at each pixel's middle; land tinted by height across the block's own
 // range (the low sage flats tan, the forest green, the high ground grey, the tops snow) and shaded from the north-west
 // (the slope exaggerated x3, a pixel being ~170 m); lakes blue; past the data's edge (the circle's corners) dark.
+// (THE SHARP NEAR MAP -- user 2026-11-19: "the quality of the map is very poor when zoomed in.. keep the quality high even
+//  when zooming in on the mini map": the whole map is one 512 px bake, ~100 m a pixel. The bake now takes a CENTRE, a DEM
+//  level and the whole map's height range (gMapLo/Hi, so its colours are the whole map's): drawMinimap bakes a finer
+//  square round what the zoomed map shows, and draws it over the coarse one)
+static float gMapLo = 0.0f, gMapHi = 0.0f;   // (the whole map's ground range, from its bake)
+static std::vector<uint8_t> bakeMapPixelsAt(DemTiles *dt, double cx, double cz, double half, int N, int lvl, bool whole);
 static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
+    return bakeMapPixelsAt(dt, 0.0, 0.0, half, N, 5, true);
+}
+static std::vector<uint8_t> bakeMapPixelsAt(DemTiles *dt, double cx, double cz, double half, int N, int lvl, bool whole) {
     std::vector<uint8_t> px(size_t(N) * size_t(N) * 4, 0);
     if (!dt || dt->w0 <= 0 || dt->h0 <= 0) return px;
     const double hx = 0.5 * double(dt->w0), hz = 0.5 * double(dt->h0);
-    DemTiles::View v = dt->view(5, -hx, -hz, hx, hz);
+    DemTiles::View v = whole ? dt->view(lvl, -hx, -hz, hx, hz)
+                             : dt->view(lvl, std::max(-hx, cx - half - 64.0), std::max(-hz, cz - half - 64.0),
+                                        std::min(hx, cx + half + 64.0), std::min(hz, cz + half + 64.0));
     const double step = 2.0 * half / double(N);
     std::vector<float> h(size_t(N) * size_t(N), 0.0f);
     std::vector<uint8_t> wet(size_t(N) * size_t(N), 0), in(size_t(N) * size_t(N), 0);
     float lo = 1e30f, hi = -1e30f;
     for (int j = 0; j < N; ++j)
         for (int i = 0; i < N; ++i) {
-            const double wx = -half + (double(i) + 0.5) * step, wz = -half + (double(j) + 0.5) * step;
+            const double wx = cx - half + (double(i) + 0.5) * step, wz = cz - half + (double(j) + 0.5) * step;
             const size_t k = size_t(j) * size_t(N) + size_t(i);
             h[k] = v.heightM(wx, wz);
             in[k] = std::abs(wx) <= hx && std::abs(wz) <= hz;
@@ -1651,6 +2083,8 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
             if (in[k] && !wet[k]) lo = std::min(lo, h[k]), hi = std::max(hi, h[k]);
         }
     if (hi <= lo) hi = lo + 1.0f;
+    if (whole) gMapLo = lo, gMapHi = hi;                    // (the whole map's range...)
+    else if (gMapHi > gMapLo) lo = gMapLo, hi = gMapHi;     // (...a near bake's colours by it)
     struct Stop { float t, r, g, b; };
     static const Stop kRamp[] = {{0.00f, 150, 142, 96},  {0.18f, 128, 132, 84}, {0.30f, 62, 98, 56},
                                  {0.55f, 48, 84, 50},    {0.72f, 104, 108, 88}, {0.86f, 150, 146, 138},
@@ -1675,7 +2109,7 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
             const float lit = std::max(0.0f, (-dx * L[0] + L[1] - dz * L[2]) * nl);
             const float shade = 0.45f + 0.75f * lit;
             float c[3];
-            const double wx = -half + (double(i) + 0.5) * step, wz = -half + (double(j) + 0.5) * step;
+            const double wx = cx - half + (double(i) + 0.5) * step, wz = cz - half + (double(j) + 0.5) * step;
             if (wet[k]) {
                 c[0] = 34, c[1] = 82, c[2] = 136;   // a lake, flat
             } else {
@@ -1736,6 +2170,7 @@ static std::vector<uint8_t> bakeMapPixels(DemTiles *dt, double half, int N) {
     //  ~17 km south -- so its wet rows should span about z -15 .. +17 km)
     // (the one stretch of water through the map's middle, walked out both ways from it)
     double wz0 = 0.0, wz1 = 0.0;
+    if (!whole) return px;   // (a near bake says nothing)
     {
         const int mj = N / 2, mi = N / 2;
         auto wetAt = [&](int j) { return j >= 0 && j < N && wet[size_t(j) * size_t(N) + size_t(mi)]; };
@@ -1802,6 +2237,12 @@ void ForestApp::drawMapDot() {
     dot_(player_.pos, IM_COL32(225, 30, 30, al));
 }
 
+static float gMiniZoom = 1.5f;   // (the minimap's zoom: 1 the whole map -- see drawMinimap; the wheel over it moves it)
+// (the sharp near map -- drawMinimap: its bake in flight, its texture, the square it holds and the one asked for)
+static std::future<std::vector<uint8_t>> gNearJob;
+static Falcor::ref<Falcor::Texture> gNearTex;
+static double gNearX = 0.0, gNearZ = 0.0, gNearHalf = 0.0, gNearAskX = 0.0, gNearAskZ = 0.0, gNearAskHalf = 0.0;
+
 void ForestApp::drawMinimap() {
     // V2_MAP_WHY: a TEST knob -- why the map is not up, once a second (2026-11-01: "I still didnt see it")
     static const bool kWhy = std::getenv("V2_MAP_WHY") != nullptr;
@@ -1816,7 +2257,7 @@ void ForestApp::drawMinimap() {
             std::fflush(stdout);
         }
     }
-    if (!minimapOn_ || opt_.playerBuild || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0)
+    if (!minimapOn_ || opt_.playerBuild || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0 || quitting_)   // (quitting: the interface goes first -- beginQuit)
         return;
     // NO MAP LOADED, THE MINIMAP'S FRAME ALL THE SAME (user 2026-11-19, in ui.bat's empty world: "the minimap isnt showing
     // when its on"): the map is baked from the loaded ground, and the empty world has none -- so the square shows, where
@@ -1883,10 +2324,63 @@ void ForestApp::drawMinimap() {
     const float mapRound = std::round(0.2f * R);
     dl->AddRectFilled(ImVec2(c.x - R + 2 * u, c.y - R + 3 * u), ImVec2(c.x + R + 2 * u, c.y + R + 3 * u), IM_COL32(0, 0, 0, 90),
                       mapRound);
-    dl->AddImageRounded(reinterpret_cast<ImTextureID>(mapTex_.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R),
-                        ImVec2(0.0f, 0.0f), ImVec2(1.0f, 1.0f), IM_COL32(255, 255, 255, 255), mapRound);
+    // ZOOMED IN ON YOU (user 2026-11-19: "on the minimap... can you zoom in more by default... zoom in 50%"): a window of
+    // the whole map's texture, 1/zoom of it across, centred on where you stand -- held inside the map at its edges (the
+    // arrow then moves off the middle). gMiniZoom 1.5 at the start; 1 is the whole map, as it was
+    // ...AND THE WHEEL ZOOMS IT (the same ask: "when the cursor is hovering over the minimap ... the player can zoom in and
+    // out of the minimap with the scroll wheel ... from the settings menu"): with the settings panel up (the mouse free)
+    // and the pointer over the map, each notch x1.15 in or out, 1 to 8
+    {
+        const ImGuiIO &io = ImGui::GetIO();
+        const bool over = io.MousePos.x >= c.x - R && io.MousePos.x <= c.x + R && io.MousePos.y >= c.y - R && io.MousePos.y <= c.y + R;
+        if (gCapPanelOpen && over && io.MouseWheel != 0.0f)
+            gMiniZoom = std::clamp(gMiniZoom * std::pow(1.15f, io.MouseWheel), 1.0f, 8.0f);
+    }
+    const double viewHalf = mapHalfM_ / double(gMiniZoom);
+    double vcx = clip_.originX + double(pos_.x), vcz = clip_.originZ + double(pos_.z);
+    vcx = std::clamp(vcx, -mapHalfM_ + viewHalf, mapHalfM_ - viewHalf);
+    vcz = std::clamp(vcz, -mapHalfM_ + viewHalf, mapHalfM_ - viewHalf);
+    {
+        const float u0 = float((vcx - viewHalf + mapHalfM_) / (2.0 * mapHalfM_)), u1 = float((vcx + viewHalf + mapHalfM_) / (2.0 * mapHalfM_));
+        const float v0 = float((vcz - viewHalf + mapHalfM_) / (2.0 * mapHalfM_)), v1 = float((vcz + viewHalf + mapHalfM_) / (2.0 * mapHalfM_));
+        dl->AddImageRounded(reinterpret_cast<ImTextureID>(mapTex_.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R),
+                            ImVec2(u0, v0), ImVec2(u1, v1), IM_COL32(255, 255, 255, 255), mapRound);
+    }
+    // THE SHARP NEAR MAP (see bakeMapPixelsAt): zoomed in past 1.15, a 1024 px bake of a square kNearPad x the shown one
+    // round its middle, at the DEM level matching its metres a pixel -- baked off the main thread, again when the shown
+    // square leaves it or the zoom takes it out of 1.15..2 x the shown size; drawn over the coarse map whenever it holds
+    // all of the shown square (until then, and while one bakes, the coarse map shows)
+    if (gMiniZoom > 1.15f) {
+        constexpr int kNearPx = 1024;
+        constexpr double kNearPad = 1.4;
+        if (gNearJob.valid() && gNearJob.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            const std::vector<uint8_t> px = gNearJob.get();
+            gNearTex = getDevice()->createTexture2D(uint32_t(kNearPx), uint32_t(kNearPx), Falcor::ResourceFormat::RGBA8UnormSrgb, 1, 1,
+                                                    px.data(), Falcor::ResourceBindFlags::ShaderResource);
+            gNearX = gNearAskX, gNearZ = gNearAskZ, gNearHalf = gNearAskHalf;
+        }
+        const bool holds = gNearTex && vcx - viewHalf >= gNearX - gNearHalf && vcx + viewHalf <= gNearX + gNearHalf &&
+                           vcz - viewHalf >= gNearZ - gNearHalf && vcz + viewHalf <= gNearZ + gNearHalf;
+        const bool sized = gNearHalf >= viewHalf * 1.15 && gNearHalf <= viewHalf * 2.0;
+        if ((!holds || !sized) && !gNearJob.valid()) {
+            if (DemTiles *dt = clip_.demTilesForMesh()) {
+                gNearAskX = vcx, gNearAskZ = vcz, gNearAskHalf = viewHalf * kNearPad;
+                const double step = 2.0 * gNearAskHalf / double(kNearPx);
+                const int lvl = std::clamp(int(std::floor(std::log2(std::max(1.0, step)))), 0, 5);
+                const double ax = gNearAskX, az = gNearAskZ, ah = gNearAskHalf;
+                gNearJob = std::async(std::launch::async, [dt, ax, az, ah, lvl] { return bakeMapPixelsAt(dt, ax, az, ah, 1024, lvl, false); });   // (1024: kNearPx)
+            }
+        }
+        if (holds && sized) {
+            const double s2 = 2.0 * gNearHalf;
+            const float n0 = float((vcx - viewHalf - (gNearX - gNearHalf)) / s2), n1 = float((vcx + viewHalf - (gNearX - gNearHalf)) / s2);
+            const float m0 = float((vcz - viewHalf - (gNearZ - gNearHalf)) / s2), m1 = float((vcz + viewHalf - (gNearZ - gNearHalf)) / s2);
+            dl->AddImageRounded(reinterpret_cast<ImTextureID>(gNearTex.get()), ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R),
+                                ImVec2(n0, m0), ImVec2(n1, m1), IM_COL32(255, 255, 255, 255), mapRound);
+        }
+    }
     auto toMap = [&](double wx, double wz) {
-        return ImVec2(c.x + float(wx / mapHalfM_) * R, c.y + float(wz / mapHalfM_) * R);
+        return ImVec2(c.x + float((wx - vcx) / viewHalf) * R, c.y + float((wz - vcz) / viewHalf) * R);
     };
 
     // -- THE OLD 40 km MAP, A HOLOGRAM: faint blue scan lines drifting down inside it, a bright band sweeping through,
@@ -1956,7 +2450,8 @@ void ForestApp::drawMinimap() {
         dl->AddTriangle(tip, l, rr, IM_COL32(10, 14, 22, 255), 1.5f * u);
     }
     // its edge, and north
-    dl->AddRect(ImVec2(c.x - R, c.y - R), ImVec2(c.x + R, c.y + R), IM_COL32(12, 18, 28, 255), 0.0f, 0, 2.0f * u);
+    // (rounded as the map -- user 2026-11-19: "the minimap has sharp corners still": this edge was a square over it)
+    // (...AND NOW NONE -- user 2026-11-19: "can you remove the outline on the minimap": the dark edge line is gone)
     {
         const float fs = std::max(10.0f, 12.0f * u);
         ImFont *f = ImGui::GetFont();

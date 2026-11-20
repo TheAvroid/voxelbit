@@ -455,7 +455,10 @@ void stepFire(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
                         const uint32_t r8 = mh & 255u;
                         if (T > 0.9f) v = r8 < 110u ? 1 : 2;
                         else if (T > 0.35f) v = r8 < 20u ? 1 : 2;
-                        else if (T > 0.12f) v = r8 < 120u ? 2 : (r8 < 200u ? 3 : 0);
+                        // (...THE COOLING EDGE PART RED -- user 2026-11-19: first "more orange then red", then "NOW THERES NO red in
+                        //  the explosions... add red in there": class 5, the red ember, on ~40% of the cooling edge's flame --
+                        //  an orange body with red where it cools)
+                        else if (T > 0.12f) v = r8 < 50u ? 5 : r8 < 120u ? 2 : (r8 < 200u ? 3 : 0);
                         else if (bs.ok) {
                             const float S = bs.at(wx, wy, wz);
                             maxS = std::max(maxS, S);

@@ -149,8 +149,8 @@ echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new
 REM cabin in the developer.bat with lake tahoe as well"); player.bat never
 REM (THE MAPS, as earth.bat lists them -- the [Y] teleport page shows them; a pick relaunches on that map)
-set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia50.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem;rocky mountains=%ROOT%\source\places\rmnp\bake\rmn50.vbdem;yosemite=%ROOT%\source\places\yosemite\bake\yos50.vbdem;yellowstone=%ROOT%\source\places\yellowstone\bake\yel50.vbdem"
-set GAMEARGS=--loading-window %WORLD% --cmd-at 60 ypanel --places "%PLACES%" %ARGS%
+set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia50.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem;rocky mountains=%ROOT%\source\places\rmnp\bake\rmn50.vbdem"
+set GAMEARGS=--loading-window %WORLD% --no-wind --cmd-at 60 ypanel --places "%PLACES%" %ARGS%
 REM (no pines or decor: no terrain to stand them on)
 
 REM What blink runs when a file under engine\src changes: the compile of the

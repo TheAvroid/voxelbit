@@ -822,6 +822,17 @@ bool ForestApp::fireGun() {
             if (world_.flyerLocalVox(s, hit, aimLocal, nullptr)) aimSlot = s;
         }
     }
+    // -- ...OR A ZOMBIE ON IT (user 2026-11-19: "double check the hitmarkers when shooting a zombie.. I feel like im
+    //    shooting the zombie but its not registering"): a zombie is no flyer the life test sees, so the round crossed the
+    //    view axis kBulletConvergeM out -- at 10 m still ~58 cm left of the crosshair, past a body 45 cm round. The view
+    //    ray walked against them (zombieAt, the head too) and the round converges on the first one it meets
+    if (aimSlot < 0) {
+        for (float d = 0.5f; d < convergeM; d += 0.1f)
+            if (zombieAt(pos_ + aim * d) >= 0) {
+                convergeM = maxf(1.0f, d + 0.15f);   // (a hand into him: the line crosses inside his body)
+                break;
+            }
+    }
     // -- ...OR THE GROUND UNDER IT, AND ZEROED FOR THE DROP (user
     //    2026-09-30: every object under one gravity -- core/physrules.h) --
     // A round falls now, so the gun is sighted in on what the crosshair is
@@ -849,7 +860,10 @@ bool ForestApp::fireGun() {
     // THE HUNTING RIFLE'S CRATER IS TWICE THE ASSAULT RIFLE'S (user
     // 2026-09-29: "double the size of the sphere of the chunk the hunting
     // rifle bullet takes out of the terrain").
-    const int round = bullets_.launch(from, dir, hunt ? 2 * kBulletChipVox : kBulletChipVox, muzzle);
+    // ...THE HAND'S CHUNK NOW (user 2026-11-19: "MAKE the hunting rifle bullet chuck smaller. make it the same size as a
+    // hand taking out a chunk"): kBulletChipVox, 2 -- the bare hand's kHandRadiusVox (app_capture.cpp)
+    (void)hunt;
+    const int round = bullets_.launch(from, dir, kBulletChipVox, muzzle);
     // ...AND IT FOLLOWS THAT ANIMAL -- see Bullets::steer and steerRounds
     if (round >= 0 && round < kBulletRounds) {
         RoundAim &ra = roundAim_[size_t(round)];
@@ -871,7 +885,7 @@ bool ForestApp::fireGun() {
     // (see Bunnies::hearShot). Not in the arcade, which has no life.
     if (!world_.levelOn()) {
         const int heard = bunnies_.hearShot(pos_, kShotHeardM);
-        birds_.startle(pos_, 45.0f);   // ...and the perched birds flush (user 2026-09-30, point 4)
+        birds_.startle(pos_, kShotHeardM);   // ...and the perched birds flush (user 2026-09-30, point 4; 45 m until 11-19)
         static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;
         if (heard > 0 && (opt_.swingLog || kSay)) {
             std::printf("v2: the shot sent %d animal(s) running\n", heard);
@@ -1493,6 +1507,40 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
                 return;
             }
         }
+    }
+    // ...AND A [B] HOUSE (user 2026-11-19: "bullet from the rifle dont seem to take chunks out of the cabin"): the probe
+    // above is the map's buildings only -- a placed cabin or tower is its own voxels (houseSwing), bitten as the hand's
+    // bite is (houseCarve), the chip on the model's table
+    {
+        Swing hs;
+        houseSwingFrom(&hs, from, dir, 1.2f);
+        if (hs.hit && houseHit_.on) {
+            const uint32_t base = world_.flyerMatBase(houseKinds_[size_t(houses_[size_t(houseHit_.house)].kind)].model);
+            std::vector<uint8_t> hvol;
+            int hn = 0;
+            Vec3 hat{0.0f, 0.0f, 0.0f};
+            float hyaw = 0.0f;
+            const bool hdug = houseCarve(chipVox, &hvol, &hn, &hat, &hyaw);
+            if (hdug && hn > 0) {
+                const Vec3 kNoVelH{0.0f, 0.0f, 0.0f};
+                lastChipSlot_ = world_.spawnDebris(physics_, hvol, hn, hat, kNoVelH, kNoVelH, simMs_, hyaw, nullptr,
+                                                   uint8_t(kDebrisWood), kArrowAbsorbM, base);
+                lastChipAt_ = hat;
+                lastChipN_ = hn;
+                // (what the bite cut loose falls as a body, the swing's way)
+                const std::vector<uint8_t> *gv = nullptr;
+                int gn = 0;
+                Vec3 gat{0.0f, 0.0f, 0.0f};
+                float gyaw = 0.0f;
+                if (world_.takeHangers(&gv, &gn, &gat, &gyaw))
+                    world_.spawnHangerBody(physics_, *gv, gn, gat, gyaw, uint8_t(kDebrisWood), false, simMs_, base);
+            }
+            if (opt_.swingLog) std::printf("v2: chip  [B] house %d voxel (%d %d %d) dug %d%c", houseHit_.house, houseHit_.x, houseHit_.y,
+                                           houseHit_.z, int(hdug), 10);
+            houseHit_ = HouseHit{};
+            return;
+        }
+        houseHit_ = HouseHit{};
     }
     Swing sw = swingRay(wideWalkWorld(kArrowSolidsM), from, dir);
     // -- ...OR A LOOSE BODY, which swingRay cannot see (user 2026-09-29:
@@ -2507,6 +2555,69 @@ Vec3 ForestApp::houseCornerAt(float x, float z) {
     return Vec3(x0, low - float(bk.footVox) * VOXEL_M + float(buildLiftVox_) * VOXEL_M, z0);
 }
 
+// RUN.BAT'S BARREL IN THE LOOKOUT (user 2026-11-19: "on run.bat you can find the tower with the barrel and axe on the table.
+// can you port in that version into my earth.bat"): Tahoe's tower (voxelbit-houses-dev.txt: corner -7309.20, 10154.70, base
+// 1039.85) has barrel 1 standing on its floor at -7305.55, 10157.45, 1061.00 (voxelbit-barrels-dev.txt, the same datum,
+// turn 0) -- 3.65 m in, 2.75 m across, 21.15 m up from the corner. Every lookout put down gets that barrel there
+static constexpr double kTowerBarrelDx = 3.65, kTowerBarrelDz = 2.75;
+static constexpr float kTowerBarrelDy = 21.15f;
+static bool nearTowerSpot(double bx, double bz, float by, int kind, double hx, double hz, float hy) {
+    return kind == 0 && std::abs(bx - (hx + kTowerBarrelDx)) < 0.3 && std::abs(bz - (hz + kTowerBarrelDz)) < 0.3 &&
+           std::abs(by - (hy + kTowerBarrelDy)) < 0.6f;
+}
+void ForestApp::addTowerBarrel(const House &h) {
+    if (h.kind != 0 || barrelModel_[0] < 0) return;
+    const auto isTowerBarrel = [](const PlacedBarrel &b, const House &hh) {
+        return nearTowerSpot(b.wx, b.wz, b.y, b.kind, hh.wx, hh.wz, hh.baseY);
+    };
+    const auto towerBarrel = [](const House &hh) {
+        PlacedBarrel b;
+        b.wx = hh.wx + kTowerBarrelDx, b.wz = hh.wz + kTowerBarrelDz;
+        b.y = hh.baseY + kTowerBarrelDy;
+        b.yaw = 0.0f, b.kind = 0;
+        b.onGround = false;   // (on the cabin's floor: it stays where it was put)
+        return b;
+    };
+    for (const PlacedBarrel &b : barrels_)
+        if (isTowerBarrel(b, h)) return;
+    if (int(barrels_.size()) >= kBarrelSlots - 1) closeBarrel(), barrels_.erase(barrels_.begin());   // (the oldest goes)
+    barrels_.push_back(towerBarrel(h));
+    barrelDirty_ = true;
+    saveBarrels();
+}
+void ForestApp::dropTowerBarrel(const House &h) {
+    if (h.kind != 0) return;
+    const auto isTowerBarrel = [](const PlacedBarrel &b, const House &hh) {
+        return nearTowerSpot(b.wx, b.wz, b.y, b.kind, hh.wx, hh.wz, hh.baseY);
+    };
+    for (size_t i = 0; i < barrels_.size(); ++i)
+        if (isTowerBarrel(barrels_[i], h) && barrels_[i].items.empty()) {   // (one with things stored in it stays)
+            closeBarrel();
+            barrels_.erase(barrels_.begin() + ptrdiff_t(i));
+            barrelDirty_ = true;
+            saveBarrels();
+            return;
+        }
+}
+
+// NO TREE THROUGH A [B] BUILDING (user 2026-11-19: "theres a tree in the towers steps... remove that tree"): its footprint,
+// grown kHouseTreeClearM every way so a crown beside it cannot reach into its stairs, is a no-place mask for the streamed
+// trees and plants -- the bridges' own (TreeStream::addNoPlace; the regions already filled are filled again without them).
+// Put on as it is put down or loaded, taken off when it is undone
+void ForestApp::houseClearTrees(const House &h, bool on) {
+    constexpr float kHouseTreeClearM = 3.0f;
+    const HouseKind &k = houseKind(h);
+    const int g = int(std::lround(kHouseTreeClearM / VOXEL_M));
+    const int64_t i0 = int64_t(std::floor(h.wx / VOXEL_M)) - g, j0 = int64_t(std::floor(h.wz / VOXEL_M)) - g;
+    if (!on) {
+        trees_.removeNoPlace(i0, j0);
+        return;
+    }
+    const int w = k.sx + 2 * g, d = k.sz + 2 * g;
+    trees_.removeNoPlace(i0, j0);   // (never twice over one spot)
+    trees_.addNoPlace(i0, j0, w, d, std::vector<uint8_t>(size_t(w) * size_t(d), 1));
+}
+
 void ForestApp::placeHouse() {
     if (houseModel_ < 0) return;
     if (int(houses_.size()) >= kHouseSlots) {   // (the oldest goes)
@@ -2522,12 +2633,16 @@ void ForestApp::placeHouse() {
     housesRedo_.clear();   // (a new placement: nothing left to redo)
     housesDirty_ = true;
     saveHouses();
+    addTowerBarrel(h);   // (run.bat's barrel on its floor -- towerBarrel)
+    houseClearTrees(h, true);   // (and no tree through it)
 }
 
 bool ForestApp::undoHouse() {
     if (houses_.empty()) return false;
     if (houses_.back().hurt) housesGone_.push_back(houses_.back().hurt);   // (a chip may stand on its voxels)
     housesRedo_.push_back(houses_.back());   // (kept for Ctrl+Shift+Z: where it stood, its bites, its door)
+    dropTowerBarrel(houses_.back());   // (its barrel with it -- unless something is stored in it)
+    houseClearTrees(houses_.back(), false);   // (the trees may stand there again)
     houses_.pop_back();
     housesDirty_ = true;
     saveHouses();
@@ -2544,6 +2659,8 @@ bool ForestApp::redoHouse() {
     }
     houses_.push_back(housesRedo_.back());
     housesRedo_.pop_back();
+    addTowerBarrel(houses_.back());
+    houseClearTrees(houses_.back(), true);
     housesDirty_ = true;
     saveHouses();
     return true;
@@ -2705,7 +2822,10 @@ void ForestApp::loadHouses() {
         if (std::sscanf(line, "%127s %lf %lf %f %lf %d", name, &h.wx, &h.wz, &h.baseY, &datum, &h.kind) < 4) continue;
         if (h.kind < 0 || h.kind >= int(houseKinds_.size())) h.kind = 0;
         if (clip_.ok) h.baseY += float(datum - double(clip_.demTiles().datum));
-        if (place().name == name && int(houses_.size()) < kHouseSlots) houses_.push_back(h);
+        if (place().name == name && int(houses_.size()) < kHouseSlots) {
+            houses_.push_back(h);
+            houseClearTrees(h, true);
+        }
     }
     std::fclose(f);
     if (!houses_.empty()) {
@@ -2804,8 +2924,15 @@ void ForestApp::tickHouses() {
         if (i < n) {
             const House &h = houses_[size_t(i)];
             const HouseKind &k = houseKind(h);   // (each its own building)
-            const int model = k.snowModel >= 0 && !kBare ? k.snowModel : k.model;
-            const int sy = k.snowModel >= 0 && !kBare ? k.snowSy : k.sy;
+            // ...ONLY OVER THE SNOW LINE (user 2026-11-19, the lookout's roof on Diablo at ~720 m, a white speckle down one
+            // slope: "on the roof of the cabin... there seems to be some artifacting... this has been a long standing issue"):
+            // the snow-dressed copy was worn everywhere, snow or none; now only where its roof stands over the place's
+            // snow line (ASL = the datum + its local height + its own height), else the bare model
+            const double datumAsl = clip_.ok ? double(clip_.demTiles().datum) : kLegacyTahoeDatumAsl;
+            const bool snowy = k.snowModel >= 0 && !kBare &&
+                               datumAsl + double(h.baseY) + double(k.sy) * double(VOXEL_M) >= double(place().snowLineAsl);
+            const int model = snowy ? k.snowModel : k.model;
+            const int sy = snowy ? k.snowSy : k.sy;
             // (a struck one: its own carved copy, bare -- the snow-dressed copy is the untouched model's)
             const bool own = h.hurt && h.hurt->model >= 0;
             const int hm = own ? h.hurt->model : model, hsy = own ? k.sy : sy;
@@ -3187,12 +3314,13 @@ bool ForestApp::houseUnderfoot(const Vec3 &at) const {
 // THE SWING'S RAY THROUGH ITS VOXELS, after the swing's own (as caveSwing's through a cave's): nearer than what that
 // found -- or the house itself, which the walk's solid made a "rock" of -- it is the house, a Swing::Trunk (wood: the
 // axe takes it, the hand too, its chips wood), and houseHit_ says which voxel of which
-void ForestApp::houseSwing(Swing *s) {
+void ForestApp::houseSwing(Swing *s) { houseSwingFrom(s, pos_, forward(), swingReachM(forward())); }
+
+// (the swing's and a round's: the first [B] house voxel on the ray within reach -- houseHit_ set, *s a Trunk hit on it)
+void ForestApp::houseSwingFrom(Swing *s, const Vec3 &eye, const Vec3 &dir, float reach) {
     houseHit_ = HouseHit{};
     if (houseModel_ < 0 || houses_.empty()) return;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
-    const Vec3 eye = pos_, dir = forward();
-    const float reach = swingReachM(dir);
     for (size_t hi = 0; hi < houses_.size(); ++hi) {
         const House &h = houses_[hi];
         const uint8_t *v = houseVol(h);
@@ -3662,10 +3790,7 @@ void ForestApp::updateBuildHolo() {
     }
     // [B] IS THE BARRELS' since 2026-11-02 (user: "remove the tall cabin from the keybind. only have the barrel on it") --
     // ui/app_room.cpp updateBarrelHolo; the houses' hologram below stays for the V2_BUILD_TEST runs only
-    if (buildMode_ && !buildTest) {
-        updateBarrelHolo();
-        return;
-    }
+    // (...THE LOOKOUT'S AGAIN since 2026-11-19 -- see [B]: the houses' hologram below for every run)
     if (!buildMode_ || houseModel_ < 0) {
         tracer_.setBuildHolo(false, nullptr);
         return;

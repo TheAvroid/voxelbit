@@ -570,8 +570,12 @@ bool ForestApp::nearestHive(Vec3 *at) const {
     return best < 1e29f;
 }
 
+void v2HelpOpen(bool on);   // ui/app_hud.cpp: the /help list under the T box
 void ForestApp::setConsoleOpen(bool on) {
+    // THE /help LIST GOES WITH THE BOX, opening or shutting (user 2026-11-19: "when I exit out of the prompt box and come
+    // back the list is still there") -- drawConsoleBox's own check sat past its early return and never ran once it shut
     if (on == consoleOpen_) return;
+    v2HelpOpen(false);
     if (on) {
         consoleCapture_ = looking_;
         if (looking_) setCapture(false);
@@ -1199,8 +1203,22 @@ void ForestApp::teleportTo(float x, float z, bool dryLand) {
     w.edits = &world_.editStore();
     w.solids = solids_.data();
     w.solidCount = int(solids_.size());
+    const Vec3 tpFrom = player_.pos;
     player_.placeOnGround(w, x, z);
     pos_ = player_.eyePosition();
+    // ...AND IT WAITS FOR THE PLACE (user 2026-11-19: "when typing /home or any command where you teleport to a new
+    // location... have it wait a second until the location loads in properly"): a jump of more than a short walk holds
+    // you on the spot, the screen faded out, until the ground there is built, its trees and grass in -- a second at the
+    // least, kTpHoldMaxS at the most (the walk in app_capture.cpp; the cover, ui/app_hud.cpp)
+    if (clip_.ok && bootShown_ && opt_.loadingWindow && !opt_.background) {   // (a played launch -- never a test's jump)
+        const float jx = x - tpFrom.x, jz = z - tpFrom.z;
+        if (jx * jx + jz * jz > 60.0f * 60.0f) {
+            tpHoldS_ = nowSeconds();
+            tpHoldWX_ = double(x) + clip_.originX, tpHoldWZ_ = double(z) + clip_.originZ;
+            tpHoldY_ = player_.pos.y;
+            tpHoldRun_ = 0;
+        }
+    }
     // EVERYTHING TEMPORAL HAS TO BE TOLD. The film, the fog's history and
     // the reconstruction all carry state about somewhere else entirely, and
     // blending out of it drags the old wood across the new one for a

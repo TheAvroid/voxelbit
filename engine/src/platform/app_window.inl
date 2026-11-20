@@ -1030,6 +1030,11 @@
     bool arcticHere_ = false;         // ...in the island's Antarctica (app_frame, place.h arctic)
     // a cabin spawn held on its floor until the walk has it (app_capture -- houseResume, the death respawn)
     double houseHoldMs_ = -1.0, houseHoldWX_ = 0.0, houseHoldWZ_ = 0.0;
+    // A TELEPORT'S WAIT (teleportTo -> the walk in app_capture.cpp, the cover in app_hud.cpp): when it began (seconds; -1
+    // none), where the feet are held (WORLD x/z), the settled frames running, the cover's fade
+    double tpHoldS_ = -1.0, tpHoldWX_ = 0.0, tpHoldWZ_ = 0.0;
+    float tpHoldY_ = 0.0f, tpCoverA_ = 0.0f;
+    int tpHoldRun_ = 0;
     float houseHoldY_ = 0.0f;
     int houseHoldOk_ = 0;
     bool streamLifeSet_ = false;      // the streamed world's species set was given -- see streamLife
@@ -1132,6 +1137,9 @@
         return nullptr;
     }
     bool addHouseKind(const VoxModel &mo, const std::string &name, int footVox, HouseKind *k);
+    void addTowerBarrel(const House &h);    // run.bat's barrel on a lookout's floor (placeHouse, redo -- app_actions.cpp)
+    void dropTowerBarrel(const House &h);   // ...and away with it (undo), unless something is stored in it
+    void houseClearTrees(const House &h, bool on);   // no streamed tree through it (TreeStream::addNoPlace) -- app_actions.cpp
     std::vector<House> houses_;
     std::vector<House> housesRedo_;   // what Ctrl+Z took, newest last -- Ctrl+Shift+Z puts it back (a new placement clears it)
     std::vector<std::shared_ptr<HouseHurt>> housesGone_;   // a removed house's voxels, kept: a chip may still stand on them
@@ -1143,6 +1151,7 @@
     };
     HouseHit houseHit_;
     void houseSwing(Swing *s);
+    void houseSwingFrom(Swing *s, const Vec3 &eye, const Vec3 &dir, float reach);
     bool houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, Vec3 *at, float *yaw);
     int houseSaw(int y0, int y1);   // /housesaw: a test cut through every voxel of a run of rows
     int houseMend(int *lacking);    // LMB with the hammer: the cabin's lost wood put back from the voxel memory
@@ -1321,7 +1330,7 @@
         const float l = length(v), r = opt_.domeRadius - kDomeSkinM;
         if (l > r) player_.pos = c + v * (r / l);
     }
-    static constexpr float kShotHeardM = 60.0f;
+    static constexpr float kShotHeardM = 150.0f;   // (60 until 2026-11-19 -- "all life should sprint away": a rifle carries)
     int huntAmmo_ = kHuntMag;
     // -- THE LAST RELOAD FRAME --swing-log REPORTED ------------------------
     //

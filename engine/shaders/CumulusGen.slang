@@ -216,9 +216,16 @@ CuSeed cuSeed(int2 cellRaw, int k, float cover)
     // ONE CONDENSATION LEVEL (user 2026-11-17, a shot: "the clouds are artifacting really bad" -- each seed had its own
     // base 30..200 m up, so clouds at different heights stacked into flat-bottomed slabs). Cumulus share their base: a
     // level that wanders slowly region to region, each cloud within +-12 m of it
-    const float level = 70.0f + 60.0f * cgVal(float3(float(cellRaw.x), 0.0f, float(cellRaw.y)) / float(CU_CELLS) * 2.0f +
-                                              float3(17.1f, 0.0f, 3.7f), 2);
-    s.c = float3((float(cellRaw.x) + 0.18f + 0.64f * h.x) * cellM, level + (h2.x - 0.5f) * 24.0f,
+    // ...AND LAYERS OVER IT (user 2026-11-19: "can you add more height variation to the clouds? they all seem to be in the
+    // same level"): the region's level wanders over 70..230 m (was 70..130), and each cloud stands on one of three tiers --
+    // about half on the level, ~30% 220..420 m over it, ~20% 480..760 m over it -- capped so its tallest tower (~3.8 x its
+    // scale) still clears the deck's lid. The bases stay rounded (cuCloudSdf), so a lifted cloud is a whole cloud, not a slab
+    const float level = 70.0f + 160.0f * cgVal(float3(float(cellRaw.x), 0.0f, float(cellRaw.y)) / float(CU_CELLS) * 2.0f +
+                                               float3(17.1f, 0.0f, 3.7f), 2);
+    const float3 h3 = cgHash3(int3(cell.x, 97 + k * 7, cell.y));
+    const float lift = h3.x < 0.5f ? 0.0f : h3.x < 0.8f ? lerp(220.0f, 420.0f, h3.y) : lerp(480.0f, 760.0f, h3.y);
+    const float baseY = min(level + lift + (h2.x - 0.5f) * 24.0f, cuDeckH() - 60.0f - 3.8f * s.s);
+    s.c = float3((float(cellRaw.x) + 0.18f + 0.64f * h.x) * cellM, max(level - 12.0f, baseY),
                  (float(cellRaw.y) + 0.18f + 0.64f * h.y) * cellM);
     s.sd = h2.z;
     s.on = h2.y < (big ? cover : cover * 0.75f);

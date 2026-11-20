@@ -25,7 +25,7 @@
     // recorder reads the frame before the interface, so the window is drawn again onto its copy (WebRec.ps.slang)
     Falcor::ref<Falcor::FullScreenPass> webRecPass_;
     Falcor::ref<Falcor::Sampler> webSampler_;
-    void drawWebRec(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target);
+    void drawWebRec(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target, bool onScreen = false);   // (onScreen: the window in the frame, behind the hand)
     V6Camera webCam_{};   // this frame's camera (app_frame), to put the page on the screen
     bool webCamOk_ = false;
     void placeWeb();

@@ -114,6 +114,19 @@ struct DemTiles {
     // nearest first, before anything asks for it (a read then is the disk's, never the wire's)
     void prefetch(double wx, double wz);
     size_t prefetched() const { return pfDone_.load(); }
+    // THE WARMING SERVES THE EYE FIRST (user 2026-11-19, dia50 from the air: "theres patches in the terrain that are not
+    // loading the trees properly" / "but they do eventually load in properly"): the workers took the NEWEST tile asked
+    // for, and a wood region's fill asks nearest first, up to 48 regions a frame -- so the nearest asks sank under each
+    // frame's new ones and their regions stood bare until the asking stopped. Now each worker takes the tile whose middle
+    // is nearest this point (world metres, the eye's -- ClipGround::update, every frame)
+    void setEye(double wx, double wz) {
+        std::lock_guard<std::mutex> l(warmMu_);
+        warmEyeX_ = wx, warmEyeZ_ = wz;
+    }
+    size_t warmQueued() {
+        std::lock_guard<std::mutex> l(warmMu_);
+        return warmQ_.size();
+    }
     // ...AND AT THE START (the first build reads hundreds of tiles one after another -- at 80 ms a request that was 20 s):
     // every tile round the spawn fetched at once, waited for (timeoutS at most); false: the map is not streamed
     bool prefetchWait(double wx, double wz, double timeoutS);
@@ -151,6 +164,7 @@ struct DemTiles {
     std::condition_variable warmCv_;
     std::vector<std::array<int, 3>> warmQ_;   // (d, tx, ty), the newest wanted last (taken first)
     std::unordered_set<uint64_t> warmKnown_;
+    double warmEyeX_ = 0.0, warmEyeZ_ = 0.0;   // (setEye)
     bool warmQuit_ = false;
     void warmWork();
     std::mutex mu_;       // the cache -- never held across a read

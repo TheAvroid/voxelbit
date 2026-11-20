@@ -250,6 +250,7 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     h.mtl = 0u;
     h.privateColour = false;
     h.noEmit = true;
+    h.stepLift = float3(0.0f);
     h.foam = 0.0f;
     h.waterTop = 0.0f;
     h.mat.type = MAT_OPAQUE;

@@ -792,7 +792,7 @@ constexpr int kBarrelSlots = 32;
 constexpr int kHouseDoorSlots = kHouseSlots;
 // THE DRIVABLE CAR (user 2026-11-10: "let the player right click on the car to enter it" + "make the wheels turn off
 // grid"): its body and its four wheels, each its own turn. After the doors', last of all. See ForestApp::tickCar.
-constexpr int kCarSlots = 5 + 48 + 4 + 4 + 1 + 4;   // the body, four wheels -- 48 jet TRACERS, 4 flying MISSILES, the 4 on its RAILS, its AFTERBURNER and 4 NVIDIA FLOW fires after them (player/app_car.cpp, 2026-11-14)
+constexpr int kCarSlots = 5 + 48 + 4 + 4 + 1 + 4 + 1;   // (+1 since 2026-11-19: the DRIFT MARKS' one mesh, the last -- ForestApp::tickSkidMarks)   // the body, four wheels -- 48 jet TRACERS, 4 flying MISSILES, the 4 on its RAILS, its AFTERBURNER and 4 NVIDIA FLOW fires after them (player/app_car.cpp, 2026-11-14)
 // THE MAP EDITOR'S OBJECTS (fps.bat, user 2026-11-12: "select objects, and move them around the map and rotate them"):
 // one a placed object, in play as in the editor. After the car's, last of all. See ForestApp::tickEditor.
 constexpr int kEditSlots = 96;
@@ -810,7 +810,9 @@ constexpr int kBridgeSlots = 512;
 // THE ZOMBIES (user 2026-11-13: "create another npc that uses the same build as the character but ... texture it too look
 // like a zombie ... let me spawn in a zombie with /zombie"): kZombieMax of them at once, each a PlayerBody (kPlayerBodySlots).
 // After the bridges', last of all. See ForestApp::tickZombies (player/app_zombie.cpp).
-constexpr int kZombieMax = 8;
+// (24 since 2026-11-19 -- user: "the amount of zombies doesnt seem to reflect the round... on round 20 doesnt seem like
+//  theres alot of zombies": /zombie's rounds put min(kZombieMax, 2 + round) up at once, and 8 held round 20 to 8)
+constexpr int kZombieMax = 24;
 constexpr int kZombieSlots = kZombieMax * kPlayerBodySlots;
 // THE AI'S VEHICLES (user 2026-11-18: "add a sailboat to north cascades... without the player having to be in it... let a npc
 // drive it.... same thing for the car.... same thing for the plane"): kAiVehMax of them, each its body and four more pieces

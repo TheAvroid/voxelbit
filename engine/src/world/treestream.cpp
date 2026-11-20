@@ -6961,6 +6961,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 if (!ground.viewReadyAt(vd, rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad)) {
                     // (...and not the whole list asked, every frame: a load's thousands of regions not in yet were each
                     //  asked of the cache a frame -- ~2 ms; 48 waiting is enough to keep the warming workers busy)
+                    if (isTree) ++waitGround_;   // (said every 10 s -- see the end of update)
                     if (++notReady >= 48) break;
                     continue;
                 }
@@ -6990,7 +6991,10 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 }
             }
             a.start = allocBlock(L, a.n);
-            if (a.start < 0) continue;   // the band is full: this region waits
+            if (a.start < 0) {   // the band is full: this region waits
+                if (isTree) ++waitBand_;
+                continue;
+            }
             if (!pool) fill(ground, li, q.second, a);
             gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
             if (static const bool kSlowFill = std::getenv("V2_SLOW_FILL") != nullptr; kSlowFill) {
@@ -7105,6 +7109,12 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         }
         if (wide) wideIx_.activeN = L.active.size();   // (this pass's own outs and ins are in the index already)
         pendingNow += int(in.size()) - fills;
+        if (isTree) {   // (the bare ones: wanted, no trees drawn yet -- said every 10 s, below)
+            int bare = 0;
+            for (const auto &q : in) bare += L.active.find(q.second) == L.active.end() ? 1 : 0;
+            bareRegions_ = bare;
+            if (bare > 0 && fills >= regionCap) ++waitCap_;
+        }
         {   // (what this layer's fills took, booked -- and per region, for the next frame's guess)
             const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tSlice0).count();
             gFrameBudget.charge(li == kTreeL || li == kShrubL ? kJobTreeFill : kJobPlantFill, ms, /*counts=*/!bootRush);
@@ -7112,6 +7122,18 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         }
     }
     activeRegions = int(lay_[kTreeL].active.size());
+    // WHY THE BARE ONES WAIT (user 2026-11-19: bare squares in dia50's forest that "do eventually load"), every 10 s while
+    // there are any: its ground's tiles not in memory yet (and the warming's line), no block in the band, the update's
+    // region cap reached -- the far room's guard says its own line below
+    if (bareRegions_ > 0 && std::chrono::steady_clock::now() - waitTold_ > std::chrono::seconds(10)) {
+        waitTold_ = std::chrono::steady_clock::now();
+        std::printf("trees: %d region(s) still bare -- waited on: ground tiles %llu, no block in the band %llu, region cap "
+                    "%llu updates | tiles %zu MB cached, %zu read, %zu queued to warm\n",
+                    bareRegions_, (unsigned long long)waitGround_, (unsigned long long)waitBand_, (unsigned long long)waitCap_,
+                    ground.demTiles().cachedBytes >> 20, ground.demTiles().loads, ground.tilesWarmQueued());
+        std::fflush(stdout);
+        waitGround_ = waitBand_ = waitCap_ = 0;
+    }
     if (heldFar_ > 0 && regionTick_ - heldFarTold_ > 600u) {   // (the far room's guard, said every ~10 s it is holding)
         heldFarTold_ = regionTick_;
         std::printf("trees: %llu region fill(s) held for the far structure's room -- %d trees, reserve %u\n",

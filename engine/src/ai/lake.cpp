@@ -2246,7 +2246,9 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
     // ...AND NOT IN A PUDDLE (user 2026-10-12: "DONT SPAWN FISH in puddles of water"): on the real-world map a
     // pond is dug deeper the further from its shore (ClipGround's shore rule), so 3 m of water is ~13 m from any
     // bank -- a lake's open water, never a creek's pool or a pond in the woods
-    constexpr float kOpenFishMinDepthM = 3.0f;
+    // ...AND INTO THE SHALLOWS (user 2026-11-19: "can you spawn fish in shallow water... they dont seem to spawn at all"):
+    // 1.2 m, not 3 -- the shelf is that deep ~4 m out from its bank, so the shallows hold fish and a puddle still does not
+    constexpr float kOpenFishMinDepthM = 1.2f;
     const float minD = openWater ? maxf(fishMinDepthM(species), kOpenFishMinDepthM) : fishMinDepthM(species);
     // A BAND THIS WORLD DOES NOT HAVE IS NOT AN EMPTY POPULATION, it is a
     // sweep of the site lattice every frame for nothing. Asked once here

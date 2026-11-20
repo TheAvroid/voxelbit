@@ -16,6 +16,18 @@ cbuffer gHitCB
 
 float4 main(float2 texC: TEXCOORD, float4 posH: SV_POSITION) : SV_TARGET
 {
+    // A RED RING ROUND THE CROSSHAIR'S (user 2026-11-19: "on the red hitmarker when the player hits something.... have the
+    // hitmarker be a red circle around the regular cursor circle indicating a hit"): from gIn to gOut px out, its edges
+    // smooth (the pixel's share of the line), red for every hit -- a kill's a little thicker (gRed). The four diagonal ticks
+    // it was are below, unused
+    {
+        const float d = length(posH.xy - gSize * 0.5f);
+        const float out = gOut + (gRed > 0.5f ? 1.5f : 0.0f);
+        const float cov = saturate(min(d - gIn, out - d) + 0.5f);
+        if (gAlpha <= 0.0f || cov <= 0.0f)
+            discard;
+        return float4(0.95f, 0.12f, 0.08f, gAlpha * cov);
+    }
     const float2 p = abs(posH.xy - gSize * 0.5f);
     const float u = (p.x + p.y) * 0.70710678f;        // along the diagonal
     const float v = abs(p.x - p.y) * 0.70710678f;     // across it

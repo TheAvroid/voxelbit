@@ -6456,7 +6456,7 @@ static const Craftable kCraftables[] = {
     // the fishing rod at the bow's price (user 2026-10-24: "make the fishing rod cost as much as the bow")
     {"fishing rod", "fishing rod", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}, -1},
     {"bow", "bow", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}, -1},   // 25 kb of wood (user 2026-10-21: every 50 kb of wood -> 25 kb; was 50 kb, user 2026-10-18); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
-    {"steak", "steak", {kVkMeat, -1, -1}, {500u, 0u, 0u}, 1},   // 500 bits of meat (user 2026-10-18: "make steak cost 500 bits not 1000")
+    {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}, 1},   // 1 kb of meat (user 2026-11-19: "have raw steak cost 1 kb not 500 mb"; was 500 bits, 2026-10-18)
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
     // 2026-10-17: "make the bread cost 500 bits"; was 200): a plant crumbles into ~80-90, so about two beds of three a loaf
     {"bread", "bread", {kVkWheat, -1, -1}, {500u, 0u, 0u}, 1},

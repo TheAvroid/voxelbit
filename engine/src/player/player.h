@@ -1191,9 +1191,15 @@ class Player {
                 if (!overModel(s, x, z, VOXEL_M, hw)) continue;
                 float hit = -1e9f;
                 bool any = false;
-                for (int c = 0; c < 5; ++c) {
-                    const float sx = x + ((c == 4) ? 0.0f : ((c & 1) ? hw : -hw));
-                    const float sz = z + ((c == 4) ? 0.0f : ((c & 2) ? hw : -hw));
+                // ...A GRID A VOXEL APART, NOT FIVE POINTS (user 2026-11-19, on the lookout's rail: "I cant stand on the
+                // railing that well. fix it"): the rail's cap is ONE voxel wide, and the four corners (hw out) and the
+                // middle left it between them whenever the body was off its line by more than 5 cm -- he fell off a rail
+                // still under his feet. Every voxel's worth of the body's square is asked now: anything of the building
+                // under him holds him
+                const int gn = std::max(2, int(std::ceil(2.0f * hw / (0.9f * VOXEL_M)))) + 1;
+                for (int c = 0; c < gn * gn; ++c) {
+                    const float sx = x - hw + 2.0f * hw * float(c % gn) / float(gn - 1);
+                    const float sz = z - hw + 2.0f * hw * float(c / gn) / float(gn - 1);
                     float y = 0.0f;
                     // ...A FLOOR HAS ROOM OVER IT (user 2026-10-28: "Im still getting stuck on the terrain within the
                     // caves" -- a walk in one rose 125 m up through the rock): a corner of the body over a WALL found the

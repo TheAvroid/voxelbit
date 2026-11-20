@@ -139,7 +139,19 @@ void DemTiles::warmWork() {
             std::unique_lock<std::mutex> l(warmMu_);
             warmCv_.wait(l, [&] { return warmQuit_ || !warmQ_.empty(); });
             if (warmQuit_) return;
-            t = warmQ_.back();
+            // (the one nearest the eye -- setEye; the queue is a few hundred at most, a scan is nothing next to a read)
+            size_t best = warmQ_.size() - 1;
+            double bestD = 1e300;
+            for (size_t i = 0; i < warmQ_.size(); ++i) {
+                const auto &q = warmQ_[i];
+                const double s = double(1 << q[0]);
+                const double cx = (double(q[1]) * kTile + 0.5 * kTile) * s - 0.5 * w0 - warmEyeX_;
+                const double cz = (double(q[2]) * kTile + 0.5 * kTile) * s - 0.5 * h0 - warmEyeZ_;
+                const double d2 = cx * cx + cz * cz;
+                if (d2 < bestD) bestD = d2, best = i;
+            }
+            t = warmQ_[best];
+            warmQ_[best] = warmQ_.back();
             warmQ_.pop_back();
         }
         tile(t[0], t[1], t[2]);   // (read and cached -- tile() takes the cache's lock only round the map)

@@ -165,14 +165,48 @@ void ForestApp::toggleRecording() {
         recorder_.screenHwnd =
             ((!opt_.background || force) && !lockstep && getWindow()) ? (void *)getWindow()->getApiHandle() : nullptr;
     }
+    // A SCREEN TAKE AT THE SCREEN'S OWN RATE (user 2026-11-19: "when recording footage the playback is still lagging... its
+    // not keeping up with the fps in game.... double check that frame generation is playing on playback as well"): the
+    // takes DID hold frame generation's frames (earth.log: 1845 of 1886 from the screen) -- but at 60 a second, against a
+    // 120 Hz monitor the game fills with ~150. The window's monitor's refresh now (59 -> 60, 119 -> 120 ...), 60..120;
+    // an asked --rec-fps (anything but the default 60) and every engine-frame take keep theirs
+    int takeFps = opt_.recFps;
+    if (recorder_.screenHwnd && opt_.recFps == 60) {
+        HMONITOR mon = ::MonitorFromWindow((HWND)recorder_.screenHwnd, MONITOR_DEFAULTTONEAREST);
+        MONITORINFOEXW mi{};
+        mi.cbSize = sizeof mi;
+        DEVMODEW dm{};
+        dm.dmSize = sizeof dm;
+        if (mon && ::GetMonitorInfoW(mon, &mi) && ::EnumDisplaySettingsW(mi.szDevice, ENUM_CURRENT_SETTINGS, &dm) &&
+            dm.dmDisplayFrequency > 1) {
+            const int hz = int(dm.dmDisplayFrequency) + (int(dm.dmDisplayFrequency) % 10 == 9 ? 1 : 0);
+            takeFps = std::clamp(hz, 60, 120);
+        }
+        // ...NEVER PAST WHAT H.264 TAKES (user 2026-11-19, the same evening: "when pressing enter it doesnt record anymore"
+        // -- every 3820x1990 take at 120 came out 0 frames, "did not produce a usable file"): the encoder's highest level
+        // carries ~4K at 60 (3840 x 2160 x 60 pixels a second), so a take's rate is held under that for its size -- 4K
+        // stays 60, a 1440p window may go to 120
+        const double px = double(tracer_.displayWidth()) * double(std::max(1, tracer_.displayHeight()));
+        const int maxFps = int(std::floor(3840.0 * 2160.0 * 60.0 / std::max(1.0, px)));
+        // ...AND A WHOLE SHARE OF THE SCREEN'S RATE (user 2026-11-19: "the playback is STILL not performing well" -- the cap
+        // above made a 3820x1990 take 65 fps, and 65 frames on a 120 Hz screen are shown one and two refreshes by turns: a
+        // judder however fast it decodes). The screen's rate, or a half, a third, a quarter of it -- the highest that fits
+        const int hz = takeFps;
+        takeFps = 30;
+        for (int div = 1; div <= 4; ++div)
+            if (hz % div == 0 && hz / div <= maxFps && hz / div >= 30) {
+                takeFps = hz / div;
+                break;
+            }
+    }
     if (!recorder_.start(name, tracer_.displayWidth(), tracer_.displayHeight(),
-                         opt_.recMaxWidth, opt_.recFps, 1, nowSec)) {
+                         opt_.recMaxWidth, takeFps, 1, nowSec)) {
         std::fprintf(stderr, "v2: could not start recording\n");
         return;
     }
     vrLoopRecT0_ = nowSec, vrLoopRecN_ = 0;   // (the loop take's clock -- vrLoopSec, app_frame)
     std::printf("v2: recording to %s -- %dx%d @ %d fps (F9 again to stop)\n", name,
-                recorder_.captureWidth(), recorder_.captureHeight(), opt_.recFps);
+                recorder_.captureWidth(), recorder_.captureHeight(), takeFps);
     std::fflush(stdout);
 }
 

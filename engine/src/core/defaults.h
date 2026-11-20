@@ -29,7 +29,7 @@ constexpr float kSunEl = 24.0f;
 constexpr int kWidth = 3820;
 constexpr int kHeight = 1990;
 constexpr int kTrees = 900;
-constexpr float kTimeOfDay = 0.270833f;  // 06:30 (user 2026-10-31: "make the start time of the game at 6:30 am" -- was 08:30, 06:20, 09:00, 08:00)
+constexpr float kTimeOfDay = 0.333333f;  // 08:00 (user 2026-11-19: "can you make the start time 8am" -- was 06:30, 08:30, 06:20, 09:00, 08:00)
 constexpr float kCycleSpeed = 1.00f;
 constexpr bool kAtmosphere = true;
 

@@ -163,7 +163,7 @@ PLACES = [   # (the name the compass lists, the files' stem, the bake folder und
     ('north cascades', 'dia50', 'source/places/diablo/bake'),
     ('smokies', 'smk50', 'source/places/smokies/bake'),
     ('rocky mountains', 'rmn50', 'source/places/rmnp/bake'),
-    ('yosemite', 'yos50', 'source/places/yosemite/bake'),
+    # (yosemite yos50 REMOVED 2026-11-19 -- user: "delete yellowstone and yosemite"; its bake is gone)
 ]
 MAP = 'dia50'   # the place the game boots on (publish_update.py's run line; earth.bat's WORLD)
 PLACE_EXT = [

@@ -10,6 +10,8 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+bool v2HelpIsOpen();   // ui/app_hud.cpp: the /help list is up
+
 
 extern int gButtonOnly;   // (world/world_arcade.cpp: the Esc panel shows only this button -- the compass, see the Esc ladder)
 
@@ -375,10 +377,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // only when onKeyEvent returns false.
     // ...NOW THE MINIMAP'S TOGGLE (user 2026-11-01: "let me toggle the minimap with p") -- still consumed, so still never
     // the profiler. Deliberately NOT on the keybind list (see kKeyList). The players' build has no minimap: nothing to toggle
-    if (e.key == Input::Key::P) {
-        if (e.type == KeyboardEvent::Type::KeyPressed && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) minimapOn_ = !minimapOn_;
-        return true;
-    }
+    // ...AND OFF IT AGAIN (user 2026-11-19: "remove the minimap from the p key"): the settings panel's minimap switch is the
+    // toggle now. P does nothing -- still consumed, so still never the profiler
+    if (e.key == Input::Key::P) return true;
     // -- [L] -- THE WATER PANEL, BACK (user 2026-09-28: "bring me back the
     //    water settings on the l toggle") -------------------------------
     // A toggle, as it was; ESC still closes it too.
@@ -492,6 +493,14 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // THE SETTINGS ARE ON ESC (user 2026-11-19: "move the y settings menu to the esc button and take it off of y"): Esc
         // opens the panel and Esc shuts it again (back into the game, the mouse given back to the look) -- the ladder
         // below (free the cursor, quit) is no longer reached; quitting is the panel's EXIT
+        // ...BUT THE INVENTORY OR THE CRAFTING MENU FIRST (user 2026-11-19: "if on the inventory or crafting menu's let esc
+        // take the person out of it... then esc again should bring up the ui"): one up, Esc closes it and stops there
+        if (craftOpen_ && !gCapPanelOpen) {
+            setCraftOpen(false);
+            escRung_ = 0;
+            escQuitArmed_ = false;
+            return true;
+        }
         setCapPanelOpen(!gCapPanelOpen);
         escRung_ = 0;
         escQuitArmed_ = false;
@@ -1017,18 +1026,35 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // pressing b, there should be a hologram for the barrel, before placing it"): the wheel steps barrel 1 / 2, Enter sets
     // it down where the hologram stands (updateBarrelHolo / placeBarrel); the cabins already standing stay
     // (the players' build too since 2026-11-02 -- loadBarrels)
-    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ &&
-        (barrelModel_[0] >= 0 || barrelModel_[1] >= 0)) {
+    // ...THE FIRE LOOKOUT AGAIN since 2026-11-19 (user: "can you find that firewatch like tower and put it on the b key...
+    // remove the barrels from the b key.. on run.bat you can find the tower with the barrel and axe on the table. can you
+    // port in that version into my earth.bat"): [B] holds up the lookout's hologram (houseKinds_[0], cabin.vox -- its axe on
+    // its table comes with it, houseAxeModel_), Shift+wheel raises it, Enter puts it down WITH run.bat's barrel standing on
+    // its floor (towerBarrel); the barrels keep [1] / [2]
+    // ...AND [B] TAKES THE STANDING LOOKOUT DOWN FIRST (user 2026-11-19: "let me press b to remove the current tower and
+    // select a new one to place"): the hologram going up, the newest lookout standing is taken away -- the undo's way, its
+    // barrel and its trees with it, Ctrl+Shift+Z puts it back -- so the one Enter puts down is the new one
+    if (e.key == Input::Key::B && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_ && !menuOpen_ && houseModel_ >= 0) {
+        if (!buildMode_) {
+            for (size_t q = houses_.size(); q-- > 0;)
+                if (houses_[q].kind == 0) {
+                    std::rotate(houses_.begin() + std::ptrdiff_t(q), houses_.begin() + std::ptrdiff_t(q) + 1, houses_.end());
+                    const bool down = undoHouse();
+                    std::printf("build: %s\n", down ? "the standing lookout taken down -- place the new one" : "nothing to take down");
+                    break;
+                }
+        }
         buildMode_ = !buildMode_;
-        if (barrelModel_[buildBarrel_] < 0) buildBarrel_ = 1 - buildBarrel_;
-        std::printf("build: %s%s\n", buildMode_ ? "hologram up -- enter to place, b to cancel: barrel " : "cancelled",
-                    buildMode_ ? std::to_string(buildBarrel_ + 1).c_str() : "");
+        buildKind_ = 0;
+        buildModelSent_ = false;   // (the barrel's hologram may have been the last one sent)
+        buildBarrelSent_ = -1;
+        std::printf("build: %s\n", buildMode_ ? "hologram up -- enter to place, b to cancel: the fire lookout" : "cancelled");
         std::fflush(stdout);
         return true;
     }
     if (buildMode_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter) && !consoleOpen_ &&
         !menuOpen_ && std::chrono::steady_clock::now() - consoleClosedAt_ > std::chrono::milliseconds(250)) {
-        placeBarrel(buildBarrel_);   // (a barrel, not a house, since 2026-11-02 -- see [B] above)
+        placeHouse();   // (the lookout and its barrel -- see [B] above; a barrel 2026-11-02 to 11-19)
         buildMode_ = false;
         std::fflush(stdout);
         return true;
@@ -1234,6 +1260,14 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // because `if (a) if (b) {...}` is perfectly good C++.
     //
     // Reported as "I cant scroll to any other tool".
+    // THE WHEEL IS THE PANEL'S WHILE IT IS UP (user 2026-11-19: "when zooming in and out on the minimap... it also zooms
+    // out on the jet. fix this"): the minimap reads the wheel through ImGui (drawMinimap), which has it first -- so the
+    // game takes none of it then: no vehicle camera zoom, no hand's item step, no day speed
+    if (e.type == MouseEvent::Type::Wheel && gCapPanelOpen) return true;
+    // (...and the /help list owns it while it is up under the T box -- ui/app_hud.cpp: not the tools in the hand)
+    if ((e.type == MouseEvent::Type::Wheel || e.type == MouseEvent::Type::ButtonDown || e.type == MouseEvent::Type::ButtonUp) &&
+        consoleOpen_ && v2HelpIsOpen())
+        return true;   // (...its clicks too: a pill runs its command -- no swing, no grab of the mouse)
     if (e.type == MouseEvent::Type::Wheel) {
         // X IS A HELD MODIFIER, and it is POLLED rather than tracked from
         // key events: a stuck flag after an alt-tab that swallowed the key
@@ -1264,14 +1298,13 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             const float d = e.wheelDelta.y != 0.0f ? e.wheelDelta.y : shiftBuild ? e.wheelDelta.x : 0.0f;
             const int notch = d > 0.0f ? 1 : d < 0.0f ? -1 : 0;
             if (notch == 0) return true;
-            if (shiftBuild) {
+            // (THE BARE WHEEL RAISES IT AGAIN, user 2026-11-19: "bring back the mechanic where I can scroll wheel the tower
+            //  up or down" -- shift + the wheel still does too)
+            {
                 const bool ctrlBuild = getInputState().isKeyDown(Input::Key::LeftControl) ||
                                        getInputState().isKeyDown(Input::Key::RightControl);
                 buildLiftVox_ += notch * (ctrlBuild ? 10 : 1);
                 std::printf("build: height %+d voxels (%+.1f m)\n", buildLiftVox_, double(buildLiftVox_) * VOXEL_M);
-            } else if (barrelModel_[1 - buildBarrel_] >= 0) {   // (the barrels since 2026-11-02: 1 <-> 2)
-                buildBarrel_ = 1 - buildBarrel_;
-                std::printf("build: barrel %d\n", buildBarrel_ + 1);
             }
             std::fflush(stdout);
             return true;

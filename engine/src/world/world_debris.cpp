@@ -2418,7 +2418,12 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
         }
     }
     fwMark(2);   // the physics window
-    if (!p.stump && fellSounds_.size() < 32) {   // (the crack -- see FellSound)
+    // (...ONLY WHEN THE TREE GOES -- user 2026-11-19: "sometimes when hitting a tree with the car... the tree will play the
+    //  felling sound,,, but it wont fall": the car's bites cut a bark slab or a low bough loose -- 403 voxels fall, 44,070
+    //  stay -- and any piece that fell cracked and thudded as a whole tree. A real share now: a quarter of what stays, or
+    //  3,000 voxels -- the test the stump's follow uses; a chip comes away silent, as a chip does)
+    const bool treeGoes = j.fallN * 3 >= j.stayN || j.fallN >= 3000;
+    if (!p.stump && treeGoes && fellSounds_.size() < 32) {   // (the crack -- see FellSound)
         FellSound fs;
         fs.at = Vec3{so.cx, so.baseY + 1.5f, so.cz};
         fs.heightM = float(so.vsy) * VOXEL_M, fs.born = d.bornMs, fs.slot = slot, fs.kind = so.modelIndex;

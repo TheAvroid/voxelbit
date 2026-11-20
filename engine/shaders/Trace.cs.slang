@@ -2678,7 +2678,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         gViewWaterRay = false;
 
         const float3 wi = fr.toWorld(bs.wi);
-        o = offsetRay(h.p, h.ng, wi);
+        o = offsetRayHit(h, wi);   // (far ground lifted off its stair -- TraceSurface.slang)
         d = wi;
 
         // What the dome sampler would have thought of this direction, recorded
@@ -3135,7 +3135,7 @@ void sharcUpdateMain(uint3 tid: SV_DispatchThreadID)
             if (ws.pdf <= 0.0f)
                 break;
             const float3 wwi = wfr.toWorld(ws.wi);
-            o = offsetRay(h.p, h.ng, wwi);
+            o = offsetRayHit(h, wwi);   // (far ground lifted -- TraceSurface.slang)
             d = wwi;
             continue;
         }
@@ -3177,7 +3177,7 @@ void sharcUpdateMain(uint3 tid: SV_DispatchThreadID)
         throughput = contrib;
 
         const float3 wi = fr.toWorld(bs.wi);
-        o = offsetRay(h.p, h.ng, wi);
+        o = offsetRayHit(h, wi);   // (far ground lifted off its stair -- TraceSurface.slang)
         d = wi;
 
         // Hand the segment's throughput to the cache, then start the next one

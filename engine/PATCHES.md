@@ -203,3 +203,13 @@ Why (2026-11-08, the RX 7600 tester's `v2-crash.log`): `PipelineCreationAPIDispa
 "Failed to initialize NVAPI." on every start of an AMD card -- NVAPI is NVIDIA's driver library and is not there --
 so the AMD route (FSR, AMD frame gen) never got past device creation. No shader in the game uses the NVAPI shader
 extension, and the other NVAPI calls (SER check, cluster caps) already treat a failure as "unsupported".
+
+## 18. A call after the GUI — `Core/SampleApp.h` / `SampleApp.cpp` (`onAfterGuiRender`)
+
+A new virtual `SampleApp::onAfterGuiRender(RenderContext*, const ref<Fbo>&)` (empty by default), called in
+`renderFrame` right after `renderUI()`, before the pixel zoom and the copy to the swapchain.
+
+Why (2026-11-19, user: "the ui circle seems different then the ingame circle in ui.bat"): the menu pointer was a
+Windows cursor, which cannot invert what is under it smoothly, so it never matched the HUD ring
+(Crosshair.ps.slang, `1 - backdrop`). The game now draws the menu pointer with the crosshair's own pass at the mouse,
+and it has to go OVER the GUI -- `onFrameRender` runs before it (ForestApp::onAfterGuiRender, ui/app_hud.cpp).

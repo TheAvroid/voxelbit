@@ -40,6 +40,7 @@ class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHand
     std::atomic<float> scale{1.0f};
     std::string url, title;
     std::atomic<bool> loading{false}, closed{false};
+    std::atomic<bool> textField{false};   // (a text field of the page has the keys -- OnVirtualKeyboardRequested)
     CefRefPtr<CefBrowser> browser;
 
     CefRefPtr<CefRenderHandler> GetRenderHandler() override { return this; }
@@ -55,6 +56,11 @@ class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHand
     bool GetScreenInfo(CefRefPtr<CefBrowser>, CefScreenInfo &info) override {
         info.device_scale_factor = std::max(0.5f, scale.load());
         return true;
+    }
+    // (WHERE THE KEYS GO -- user 2026-11-19: "let me move with the wasds when the internet is open": CEF asks for a
+    //  keyboard when an editable thing takes the focus and puts it away when none has; while none has, W A S D walk)
+    void OnVirtualKeyboardRequested(CefRefPtr<CefBrowser>, TextInputMode input_mode) override {
+        textField = input_mode != CEF_TEXT_INPUT_MODE_NONE;
     }
     void OnPaint(CefRefPtr<CefBrowser>, PaintElementType type, const RectList &dirty, const void *buffer, int width, int height) override {
         if (type != PET_VIEW || !buffer || width <= 0 || height <= 0) return;
@@ -118,6 +124,7 @@ class App : public CefApp {
         // (ITS GPU ON, user 2026-10-31: "the latency is also really bad" -- painted on the CPU a 5.6 MP page and a playing
         //  video crawled; Chromium's raster and video decode on the 4070, its frames read back to us)
         cl->AppendSwitch("enable-gpu-rasterization");
+        cl->AppendSwitch("hide-scrollbars");   // (user 2026-11-19: "remove the scroll slider in the internet")
         cl->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
     }
     IMPLEMENT_REFCOUNTING(App);
@@ -227,6 +234,17 @@ void WebPanel::forward() {
 void WebPanel::reload() {
     if (CefRefPtr<CefBrowser> b = p_->client ? p_->client->get() : nullptr) b->Reload();
 }
+// PUT AWAY / BACK (user 2026-11-19: "when I click off the internet to close it,,, the sound still plays"): away, every video
+// and sound on the page paused, the browser muted and told it is hidden; back, unmuted and shown -- the page kept as it was
+void WebPanel::setAway(bool away) {
+    CefRefPtr<CefBrowser> b = p_->client ? p_->client->get() : nullptr;
+    if (!b) return;
+    if (away && b->GetMainFrame())
+        b->GetMainFrame()->ExecuteJavaScript("document.querySelectorAll('video,audio').forEach(function(m){try{m.pause();}catch(e){}});",
+                                             b->GetMainFrame()->GetURL(), 0);
+    b->GetHost()->SetAudioMuted(away);
+    b->GetHost()->WasHidden(away);
+}
 std::string WebPanel::url() const {
     if (!p_->client) return std::string();
     std::lock_guard<std::mutex> g(p_->client->m);
@@ -238,6 +256,7 @@ std::string WebPanel::title() const {
     return p_->client->title;
 }
 bool WebPanel::loading() const { return p_->client && p_->client->loading; }
+bool WebPanel::typingField() const { return p_->client && p_->client->textField; }
 
 #define css(v) p_->cssOf(v)
 void WebPanel::mouseMove(int x, int y, uint32_t mods) {
@@ -345,6 +364,8 @@ void WebPanel::reload() {}
 std::string WebPanel::url() const { return std::string(); }
 std::string WebPanel::title() const { return std::string(); }
 bool WebPanel::loading() const { return false; }
+bool WebPanel::typingField() const { return false; }
+void WebPanel::setAway(bool) {}
 void WebPanel::mouseMove(int, int, uint32_t) {}
 void WebPanel::mouseButton(int, int, int, bool, uint32_t) {}
 void WebPanel::mouseWheel(int, int, int, int, uint32_t) {}

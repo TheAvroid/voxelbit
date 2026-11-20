@@ -37,9 +37,11 @@ class WebPanel {
     void back();
     void forward();
     void reload();
+    void setAway(bool away);   // closed: the page's media paused, muted, hidden -- false: back (ForestApp::closeWeb / openWeb)
     std::string url() const;
     std::string title() const;
     bool loading() const;
+    bool typingField() const;   // a text field of the page has the keys (else W A S D are the walk's -- ui/app_web.cpp)
 
     // input, in the page's own pixels; mods = WebPanel::kShift | kCtrl | kAlt
     static constexpr uint32_t kShift = 1, kCtrl = 2, kAlt = 4;

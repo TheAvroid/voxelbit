@@ -1847,7 +1847,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     if (k == 0 && edits && buildEdits_ && water == 0) {
         const auto it = buildEdits_->find(editKey(ci, cj));
         if (it != buildEdits_->end()) {
-            dug = long(editTop(it->second)) < top && !(it->second & kEditTilled);
+            // (...MORE THAN TWO VOXELS DOWN -- user 2026-11-19: "when the bullet hits the dirt, the dirt changes colors": a
+            //  round's crater is a scrape of a voxel or two, and every column it touched turned the subsoil's dark brown;
+            //  the top 20 cm keep the surface's own colour, a shovel's hole shows the subsoil below that)
+            constexpr long kTopsoilVox = 2;
+            dug = long(editTop(it->second)) < top - kTopsoilVox && !(it->second & kEditTilled);
             top = std::min(top, long(editTop(it->second)));
             editMark = it->second & ~kEditTop;
         }
@@ -2142,6 +2146,42 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             if (st > 0.42f - 0.35f * std::min(1.0f, (sl - 0.45f) / 0.55f)) fam = Rock, talus = true;
         }
     }
+    // ...AND STONE THROUGH THE FLAT FLOOR TOO (user 2026-11-19, a North Cascades wood from the air -- brown duff and green
+    // grass between the trunks, nothing else: "can you increase the amount of stone in the terrain ... dont worry about the
+    // mountains and cliffs ... places where its just dirt and grass... mix in some more stone"): the woods' litter, bare
+    // earth and grass, on ANY slope, wear the same round talus stones in ragged ~7 m patches with ~2 m edges -- about a
+    // fifth of the floor (kFloorStone: the patch noise's cut), fewer where the water gathers (wet: a hollow keeps its
+    // soil). Not a road, the built land, a beach, the desert, water or snow. Every map one rule; V2_NO_ECO_FLOOR=1 as was
+    // ...ONLY WHERE THERE WAS NO STONE (user, the same day: "now it seems that where there were areas that already had
+    // stone... you added more stone to those areas... which is wrong... I only wanted stone added to areas that had no
+    // stone,,, areas where there were just grass and dirt"): the rule took every grass and dirt column, and the rocky
+    // ground is a MIXTURE -- the rock class's grass and heather, the bare ground's grass, the open slopes' grass between
+    // their stones -- so it turned that grass to stone too. Now only the forest, the meadows and the aspens' floor (class
+    // 1, 2, 7, 8 -- never 3 rock or 6 bare), under kStoneSlope (the steeper open slopes have their own stones), and with
+    // no rock or bare ground within ~30 m round (the cover read at 8 points 15 m out and 4 at 30 m)
+    const auto rockyNear = [&]() {
+        constexpr double kD1 = 15.0, kD2 = 30.0, kDiag = 0.7071;
+        const double off[12][2] = {{kD1, 0}, {-kD1, 0}, {0, kD1}, {0, -kD1}, {kD1 * kDiag, kD1 * kDiag}, {-kD1 * kDiag, kD1 * kDiag},
+                                   {kD1 * kDiag, -kD1 * kDiag}, {-kD1 * kDiag, -kD1 * kDiag}, {kD2, 0}, {-kD2, 0}, {0, kD2}, {0, -kD2}};
+        for (const auto &o : off) {
+            const uint32_t c = uint32_t(v.cover(wx + o[0], wz + o[1])) >> 4;
+            if (c == 3u || c == 6u) return true;
+        }
+        return false;
+    };
+    constexpr float kStoneSlope = 0.45f;   // (rise over run: ~24 degrees)
+    static const bool kNoFloorStone = std::getenv("V2_NO_FLOOR_STONE") != nullptr;   // (this rule alone off: the A/B)
+    if (!kNoEco && !kNoFloorStone && (fam == Litter || fam == Soil || fam == Grass) && (cls == 1 || cls == 2 || cls == 7 || cls == 8) && rock <= 0 &&
+        water == 0 && dryBed == 0 && !puddle && snowVox == 0 && !onBuilt && !dug &&
+        std::sqrt(sx * sx + sz * sz) < kStoneSlope) {
+        constexpr float kFloorStone = 0.24f;   // (~19% of the floor where it is neither wet nor dry)
+        const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 2003) & 1023u) / 1023.0f - 0.5f) : 0.0f;
+        const float st = patchNoise(fx, fz, 7.0, 1997u) + 0.5f * patchNoise(fx, fz, 2.2, 1999u) + fray;
+        if (st > kFloorStone - 0.2f && !rockyNear()) {   // (only a column near the cut asks its wetness and its neighbours)
+            const float wet = floorWetAt(v, wx, wz);
+            if (st > kFloorStone + 0.12f * std::clamp(wet, -1.0f, 1.5f)) fam = Rock, talus = true, floorVar = 0u, thatch = false;
+        }
+    }
 
     uint32_t strand = 0;
     static const bool kNoStrands = std::getenv("V2_NO_STRANDS") != nullptr;   // a MEASURING switch (2026-10-10)
@@ -2261,12 +2301,24 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
             //  by the stone's hash, one more where it is over 2.6 voxels in from its edge -- a big stone domes, a chip lies flat)
             // (ONE OR TWO -- user 2026-11-19, "less dark grey in between the rocks": a stone 1, its crown 2 where it is over
             //  kRockCrownE in from its edge; was 1-3 by the hash as well, the cracks deep and dark)
+            // (...AND AS DEEP ON A CLIFF AS ON THE LEVEL -- user 2026-11-19, a cliff's talus beside the flat's: "on cliffs the
+            //  rocky texture appears flat with no rocks popping out ... the rocks should have more depth": a stone is a
+            //  column RAISED, and on a face of slope s (rise over run) a raise of b stands it only b / s out of the face -- 2
+            //  voxels up a 1:5 cliff is 4 cm. So the raise is the stone's 1 or 2 TIMES the slope (kRockDepthMax at most): it
+            //  stands a voxel or two out of a cliff as it stands a voxel or two over the flat. Still asked at its own top)
+            // (...UNDONE the same day -- the user, the cliff in thin vertical ribs: "the texture is wrong ... should show the rocks
+            //  coming out of the cliff side": a column only rises, so each one raised by a different b x s stood as its own
+            //  tall strip down the face. 1 = the flat's raise everywhere; the cliff's stones are shaped by their light instead
+            //  -- TraceGround.slang's talus block)
+            constexpr float kRockDepthMax = 1.0f;
+            const float slopeRun = std::clamp(std::sqrt(sx * sx + sz * sz), 1.0f, kRockDepthMax);
             for (uint32_t t = 0; t <= 2u; ++t) {
+                const uint32_t b = uint32_t(std::lround(float(t) * slopeRun));
                 bool cr = false;
                 float e = 0.0f;
-                (void)screeStone3(ci, int64_t(H) + int64_t(t), cj, cr, kRockCell, kRockCrackW, &e);   // (3D: not streaked up a cliff)
+                (void)screeStone3(ci, int64_t(H) + int64_t(b), cj, cr, kRockCell, kRockCrackW, &e);   // (3D: not streaked up a cliff)
                 if ((cr ? 0u : (e > kRockCrownE ? 2u : 1u)) == t) {
-                    bump = t;
+                    bump = b;
                     break;
                 }
             }
@@ -3109,6 +3161,7 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
     {   // THE PLAYER'S WINDOW, re-pinned as the eye nears its edge -- on a worker
         const double ex = originX + eye.x, ez = originZ + eye.z;
         tiles_.prefetch(ex, ez);   // (a streamed map's tiles round the eye and ahead of it, fetched in the background)
+        tiles_.setEye(ex, ez);     // (...and a map on disk's warming, nearest the eye first -- DemTiles::setEye)
         if (nearPending_.valid() && nearPending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready)
             installNear(nearPending_.get());
         const NearWin *w = nearRaw_.load(std::memory_order_acquire);

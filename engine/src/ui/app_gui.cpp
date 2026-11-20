@@ -12,6 +12,9 @@
 namespace v2 {
 
 extern int gConsoleCaret;   // the T box's caret, for the line in the world (ui/app_hud.cpp)
+void v2HelpOpen(bool on);   // ui/app_hud.cpp: the /help list under the T box (Enter on "/help")
+bool v2HelpIsOpen();
+void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase);   // (below drawYPanel's helpers; the T box too)
 
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
 // onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
@@ -188,7 +191,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
         if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
             // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
-            const float recY = recClean ? 12.0f : drawFpsReadout(12.0f, fbH, opt_.showFps, false);
+            const float recY = (recClean || quitting_) ? 12.0f : drawFpsReadout(12.0f, fbH, opt_.showFps, false);
             // (the "bitlense" / "concept" title OFF again -- user 2026-11-06: "remove the text"; drawVrTitle kept, uncalled)
             // REC, as the game's badge says it (user 2026-11-06: "let me record the screen with enter"): a pulsing red
             // REC and the take's length under the frame rate, then "saving" while it is written -- on the foreground
@@ -315,6 +318,14 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // Frames SHOWN a second through Reflex's limiter -- see Options::fpsCap; it
     // applies on the next frame and is saved as the panel closes. Centred, set every
     // frame for the reason the water panel's corner is.
+    // THE T BOX'S LED (user 2026-11-19: "when pressing t... have the led go around the pill"): the panel's LED round the
+    // console's grey pill while you type -- the pill is drawn in the frame (Tonemap pillCover, tickConsole3d), centred on
+    // the screen, and its size in pixels comes from there (v2ConsolePill); the light goes on the background list, over
+    // the frame and under every window. The panel's own unit, so its line is the card's thickness
+    // ...THE WHOLE BOX IN THE PANEL'S LOOK NOW (user 2026-11-19: "also make an led go around the box after you type
+    // something in" + "change the pixel text to the more modern text that the rest of the ui is using"): drawConsoleBox
+    if (!cinema_) drawConsoleBox(pGui, fbH);
+    drawZombieRoundHud();   // (/zombie's round -- player/app_zombie.cpp)
     drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel; every frame: it slides out as it closes)
     if (waterPanelOpen_) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
@@ -806,7 +817,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // ON THE FOREGROUND LIST, like the compass, so a line can grow without a
     // window clipping it; sizes are whole pixels.
     // "FPS" and "Extra info" are separate rows under visuals.
-    if ((opt_.showFps || opt_.extraInfo) && !recClean) below = drawFpsReadout(inset, fbH, opt_.showFps, opt_.extraInfo);   // (see there)
+    // (NONE OVER THE EXIT'S BLACK -- user 2026-11-19: "turn off the fps and latency when the game closes to the black
+    //  screen": quitting_, from the press on, as the panel and the minimap go)
+    if ((opt_.showFps || opt_.extraInfo) && !recClean && !quitting_) below = drawFpsReadout(inset, fbH, opt_.showFps, opt_.extraInfo);   // (see there)
 
     // ---- the compass -------------------------------------------------
     //
@@ -1468,6 +1481,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
             if (hits.size() == 1) d->InsertChars(d->CursorPos, " ");
             return 0;
         };
+        bool helpAsked = false;   // (Enter on "/help": the list -- v2HelpOpen -- and the box stays)
         if (ImGui::InputText("##cmd", consoleBuf_, sizeof(consoleBuf_),
                              ImGuiInputTextFlags_EnterReturnsTrue |
                                  ImGuiInputTextFlags_CallbackCompletion |
@@ -1476,6 +1490,14 @@ void ForestApp::onGuiRender(Gui *pGui) {
             // CHAT (networking stage 1, 2026-11-01): joined, a line that is not a /command is said to everyone; the
             // players' build has the box for that alone, and the joining verbs
             const std::string typed(consoleBuf_);
+            {
+                std::string t = typed;
+                while (!t.empty() && t.back() == ' ') t.pop_back();
+                const size_t f0 = t.find_first_not_of(' ');
+                t = f0 == std::string::npos ? std::string() : t.substr(f0);
+                for (char &ch : t) ch = char(std::tolower((unsigned char)ch));
+                helpAsked = t == "/help";
+            }
             const size_t first = typed.find_first_not_of(' ');
             const bool slashed = first != std::string::npos && typed[first] == '/';
             if (first == std::string::npos) consoleMsg_.clear();
@@ -1484,15 +1506,20 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 const size_t vAt = first + (slashed ? 1 : 0), vEnd = typed.find(' ', first);
                 std::string v = typed.substr(vAt, vEnd == std::string::npos ? std::string::npos : vEnd - vAt);
                 for (char &c : v) c = char(tolower((unsigned char)c));
-                consoleMsg_ = v == "join" || v == "leave" || v == "name" || v == "login" || v == "logout" || v == "players" || v == "say" || v == "web" ||
+                consoleMsg_.clear();   // (an empty answer keeps a notice the command made -- chatAdd's, /join's "joining ...")
+                std::string reply = v == "join" || v == "leave" || v == "name" || v == "login" || v == "logout" || v == "players" || v == "say" || v == "web" ||
                                       v == "youtube" || v == "home" ||
                                       // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
                                       // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
                                       v == "car" || v == "plane" || v == "jet" || v == "boat"
                                   ? runCommand(typed)
                                   : "/car, /plane, /jet, /boat, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
-            } else
-                consoleMsg_ = runCommand(typed);
+                if (!reply.empty()) consoleMsg_ = reply;
+            } else {
+                consoleMsg_.clear();   // (as above: a command's notice survives its empty answer)
+                const std::string reply = runCommand(typed);
+                if (!reply.empty()) consoleMsg_ = reply;
+            }
             std::memset(consoleBuf_, 0, sizeof consoleBuf_);   // (all of it: a /login's password is not left lying in it)
             // CLOSES ON ENTER. A command is meant to be one keystroke to
             // open, the line, and done -- back in the wood looking at what
@@ -1502,6 +1529,10 @@ void ForestApp::onGuiRender(Gui *pGui) {
             consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
             submitted = true;
         }
+        // (THE LINE TAKES THE KEYS BACK -- user 2026-11-19: "after I type /help and enter.... I cant type anymore": with
+        //  the /help list's pointer up, a click -- on the drawn box, a pill, anywhere -- fell outside this hidden field and
+        //  left it; while the box is up and nothing else holds the keys, it is focused again next frame)
+        if (!ImGui::IsItemActive() && !submitted && consoleOpen_ && !ImGui::IsAnyItemActive()) consoleFocus_ = true;
         // (THE GHOST -- the rest of the best match, dimmed after the caret --
         //  is drawn in the world with the line now: tickConsole3d.)
 
@@ -1539,8 +1570,18 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // already run the line and wants the reply left up.
         if (escaped) {
             consoleMsgUntil_ = 0.0;
+            v2HelpOpen(false);
             setConsoleOpen(false);
+        } else if (submitted && helpAsked) {
+            // ("/help" + Enter: the list under the box, the box kept open for the wheel and the next line -- no reply)
+            consoleMsg_.clear();
+            consoleMsgUntil_ = 0.0;
+            v2HelpOpen(true);
+            // (THE LINE KEEPS THE KEYS -- user 2026-11-19: "after I type /help I cant type any other commands": a focus asked
+            //  here, after the box's window had ended, went nowhere; the box's own refocus on its next frame, as on opening)
+            consoleFocus_ = true;
         } else if (submitted) {
+            v2HelpOpen(false);
             setConsoleOpen(false);
         }
     }
@@ -2821,103 +2862,63 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     return true;
 }
 
+// THE SETTINGS PANEL'S 8-BIT CUES (user 2026-11-19: "add ui sounds from the 8 bit sound folder"): out of
+// source/audio/8bit/, made 16-bit 48 kHz in game/sound/ (ui_*.wav), each at about -34 LUFS -- 10^((-34 - LUFS)/20) --
+// the ones heard on every click (select, accept) a quarter under that. Loaded the first time each is played.
+//   0 open    -- the panel coming up        (Open Dialogue Box 12, -25.7 LUFS)
+//   1 close   -- a switch off               (Close Back Quit 14, -25.1)
+//   2 select  -- a tab, a list opened, a key to rebind (Reverb Game Select, -24.1)
+//   3 accept  -- a pick, a switch on, a key bound, COPY (Accept Select 06, -20.6)
+//   4 teleport                                (Reverb Game Power Up 02, -22.4)
+//   5 hide    -- the panel going (user 2026-11-19: "when the ui closes. play this sound UI Retro 8 Bit Reverb Game Lose
+//                Item")                      (Reverb Game Lose Item, -23.8)
+void yPanelSound(ToolSounds &t, const std::string &dir, int k) {
+    static int cue[5] = {-2, -2, -2, -2, -2};
+    static int hideCue = -2;   // (5, its own -- the tables above keep their size, so blink can reload this)
+    static const char *const kFile[5] = {"ui_open", "ui_close", "ui_select", "ui_accept", "ui_teleport"};
+    static const float kBase[5] = {0.385f, 0.359f, 0.24f, 0.16f, 0.263f};
+    if (k == 5) {
+        if (hideCue == -2) hideCue = t.loadCue(dir + "/ui_hide.wav", 0.309f, 2);
+        t.playCue(hideCue);
+        return;
+    }
+    if (k < 0 || k >= 5) return;
+    if (cue[k] == -2) cue[k] = t.loadCue(dir + "/" + kFile[k] + ".wav", kBase[k], 2);
+    // (a switch going OFF -- the minimap's, the FPS's, the coordinates' -- 25% quieter: user 2026-11-19, "make toggling off
+    //  the minimap sound 25% quieter across the ui when using that sound effect". A gain at the play, not a new level in
+    //  kBase: the cue is loaded once, so this reaches a running game too)
+    if (k == 1) t.playCueAt(cue[k], 0.75f);
+    else t.playCue(cue[k]);
+}
+// ...AND A HOVER'S (user 2026-11-19: "when hovering over something play this sound: UI Retro 8 Bit Reverb Game Coin 01"):
+// game/sound/ui_hover.wav, -22.3 LUFS -> 0.26, and half that (a hover comes often -- as the old menu's tick, 09-30). Each
+// of the panel's buttons marks itself while the mouse is on it (yHoverMark, its ImGui id); once a frame (yHoverTick, at
+// the panel's top) a mark that was not last frame's plays it -- on coming onto a thing, never while resting on it
+static ImGuiID gYHovNow = 0, gYHovWas = 0;
+bool gPanelHover = false;   // (last frame: the mouse on one of the panel's buttons -- the square cursor, updateMenuCursor)
+static int gYHoverCue = -2;
+static void yHoverMark(bool hov, ImGuiID id) {
+    if (hov) gYHovNow = id;
+}
+static void yHoverTick(ToolSounds &t, const std::string &dir) {
+    gPanelHover = gYHovNow != 0;
+    // ...OFF (user 2026-11-19, a few minutes on: "actually remove the sound from hovering over things"): the marks stay,
+    // the sound does not play -- kHoverSound true brings it back
+    constexpr bool kHoverSound = false;
+    if (kHoverSound && gYHovNow != 0 && gYHovNow != gYHovWas) {
+        if (gYHoverCue == -2) gYHoverCue = t.loadCue(dir + "/ui_hover.wav", 0.13f, 3);
+        t.playCue(gYHoverCue);
+    }
+    gYHovWas = gYHovNow;
+    gYHovNow = 0;
+}
+extern bool gCapPanelQuiet;   // (app_capture.cpp: the next close makes no sound -- a teleport has its own)
 
 // [Y]: THE DLSS PANEL (the frame cap's old window -- see gCapPanelOpen), drawn by guiBody and, in the vr showcase,
 // by its cinema branch too (user 2026-11-06: "let me bring up the y menu to adjust the dlss settings")
-void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
-    // =================================================================================================================
-    // [Y], REDESIGNED (user 2026-11-19: "can you redesign the 2d ui layout... make it more modern and clean"): two cards
-    // of one style -- SETTINGS and KEYBINDS -- side by side, centred as a block the first time and dragged as you like
-    // after (the keybinds follow the settings). Each card a dark translucent panel with rounded corners and a hairline
-    // edge; inside it sections under small gold headings with a rule (DISPLAY, CONTROLS, AUDIO, WORLD), and every row
-    // the same: its name on the left, its control on the right --
-    //   * a dropdown for the DLSS mode and frame generation;
-    //   * a SLIDER as a thin track with the gold fill up to a round knob (bigger when held or hovered), its value read
-    //     out to the right of the track (it used to sit inside the gold, white on gold: unreadable);
-    //   * a pill SWITCH (gold when on) for the coordinates, with a COPY chip beside it.
-    // The keybinds as KEYCAPS: each key on a small rounded cap in gold, what it does beside it.
-    // The text is the website's Download button's (yFont_ -- Jost, capitals, tracked). Drawn by hand on ImGui's draw list
-    // over invisible buttons (ImGui's own sliders put the value inside the bar and the name after it).
-    // =================================================================================================================
-    const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
-    // THICK GLASS (user 2026-11-19: "can you make the ui panel a 3dish? can you make it look like thick glass"): drawn by
-    // hand under the card's contents (its ImGui fill and border cleared) -- a soft shadow under it lifting it off the
-    // screen, a dark tinted body deepening toward the bottom, a sheen over the top half, and the EDGE'S THICKNESS: a bright
-    // outer rim, a faint band and a fainter inner rim a few pixels in, the top edge catching the light and the bottom one
-    // in shade. (No blur of what is behind -- the frame is not ours to sample here.) The pills the same, smaller.
-    // ...WITH AN iPHONE'S CORNERS (user 2026-11-19: "make the corners of the ui the same roundess as an iphone corners"): an
-    // iPhone's screen corner is ~14% of its width -- the card's radius kCardRound x the text's line, ~10% of its ~26-line
-    // width, as round as ImGui's circular corners can carry it without the sides going flat-ended
-    // (SECOND TRY, the same day -- user: "the pills looks fine but the main panel looks bad. try again": the first card had
-    //  hard-edged overlays -- a darker lower half and two sheens ending in lines across it, a thick grey band round the
-    //  edge, a heavy shadow. Now the card is made the way the pills are, which the user liked: one fill, ONE soft rounded
-    //  sheen inside the top, a thin bright rim and a faint inner one, a fine light along the top edge, a soft low shadow)
-    // A SOFT SHEEN (user 2026-11-19, a pill's lighter band with a crisp edge: "can you make the lighter color in the pill
-    // blend in better with the rest of the pill ... remove the hard edges and make them softer"): `n` faint layers, each
-    // smaller than the last -- they add up to `alpha` in the middle and thin to nothing at the edge, so no line shows
-    const auto softSheen = [](ImDrawList *d, ImVec2 a, ImVec2 b, float rr, int alpha, int n) {
-        const float w = b.x - a.x, h = b.y - a.y;
-        const int each = std::max(1, alpha / n);
-        for (int k = 0; k < n; ++k) {
-            const float t = float(k) / float(n);
-            const float ix = 0.5f * w * 0.70f * t, iy = 0.5f * h * 0.80f * t;
-            if (b.x - ix <= a.x + ix || b.y - iy <= a.y + iy) break;
-            d->AddRectFilled(ImVec2(a.x + ix, a.y + iy), ImVec2(b.x - ix, b.y - iy), IM_COL32(255, 255, 255, each), maxf(0.0f, rr - iy));
-        }
-    };
-    const auto glass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float r, float u, ImU32 body) {
-        const float h = b.y - a.y;
-        d->PushClipRectFullScreen();
-        // (THE SHADOW AS RINGS OUTSIDE THE EDGE ONLY -- user 2026-11-19, the card's corner with a second, squarer dark shape
-        //  inside it: "the corners are wrong on the main panel". The shadow was filled shapes UNDER the card, shifted down,
-        //  and the translucent glass showed them -- their own corners inside its corner. Now nothing lies under the glass:
-        //  ten thin rings round its outline, darkest against it, fading outward)
-        for (int i = 0; i < 10; ++i) {
-            const float st = u * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
-            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), r + g, 0, st + 0.5f);
-        }
-        // (THE WHOLE GLASS UNCLIPPED -- user 2026-11-19, the grey stopping short of the card's sides: "your not coloring in
-        //  the sides with grey". A window's draw list clips to its inner rect, which ImGui sets HALF THE PADDING in from the
-        //  left and right edges: the body was cut off down both sides, the rim with it, while the shadow -- drawn here
-        //  unclipped -- traced the true outline outside them)
-        d->AddRectFilled(a, b, body, r);
-        // (NO SHEEN ON THE DARK GLASS -- user 2026-11-19, a third report of steps across the card's top: "the top part of the
-        //  panel is still not blended well...". It was not the shape (stacked layers, then gradient boxes, then a fine mesh
-        //  -- all showed the same steps): the UI is blended in LINEAR light on an sRGB screen, and near black one step of
-        //  8-bit white is a big jump in brightness, so ANY faint light over the dark glass bands. The card is plain dark
-        //  glass; its life is the LED round its edge)
-        // (THE BUBBLE ON THE CARD TOO -- user 2026-11-19: "can you add bubble effects to the main panel": the pills' soft
-        //  sheen, a gentler one, across the card's top -- on the darkest glass it may show a faint step, as told)
-        // (...BLENDED FINER -- user 2026-11-19: "the bubble effect on the main panel needs to be blended better": 18 layers
-        //  of ONE level each, not 6 of three -- the finest step the screen has -- over a little more of the card, so each
-        //  edge is a hair's change)
-        softSheen(d, ImVec2(a.x + r * 0.35f, a.y + u * 0.15f), ImVec2(b.x - r * 0.35f, a.y + minf(h * 0.36f, u * 9.5f)), r * 0.85f, 18, 18);
-        // (NO OUTLINES -- user 2026-11-19: "remove the outlines from the ui panel": the rim, the inner rim and the lit top
-        //  line are gone; the LED round the edge is the card's edge now -- see the card)
-        d->PopClipRect();
-    };
-    const auto pillGlass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float u, ImU32 fill) {
-        const float h = b.y - a.y, r = 0.5f * h;
-        d->PushClipRectFullScreen();
-        for (int i = 0; i < 6; ++i) {   // (rings outside the edge only -- nothing under the glass; see `glass`)
-            const float st = u * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
-            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
-        }
-        d->AddRectFilled(a, b, fill, r);
-        // (THE BUBBLE BACK -- user 2026-11-19: "can you re add the bubble effect you had on the pills": the soft sheen in the
-        //  top half, as before it was taken off with the card's)
-        softSheen(d, ImVec2(a.x + r * 0.35f, a.y + h * 0.04f), ImVec2(b.x - r * 0.35f, a.y + h * 0.56f), h * 0.26f, 30, 8);
-        d->AddRect(a, b, IM_COL32(255, 255, 255, 72), r, 0, 1.25f);
-        d->AddRect(ImVec2(a.x + 2.0f, a.y + 2.0f), ImVec2(b.x - 2.0f, b.y - 2.0f), IM_COL32(255, 255, 255, 18), r - 2.0f, 0, 1.0f);
-        d->PopClipRect();   // (the whole pill unclipped: lifted on hover it stands over its own window's edge)
-    };
-    constexpr float kCardRound = 2.6f;
-    // THE LED (Gemini's glow -- see the card): a rounded outline [a, b] of radius r, walked by arc length, as a ribbon mesh
-    // (three vertices a point: in, on, out along the normal -- nothing overlaps, soft by construction), a glow fading to
-    // nothing either way and a thin bright core; Google blue, violet, pink, warm peach flowing round once every ~4 s,
-    // breathing a little. `size` scales its widths (1 the card's, less a pill's), `phase` shifts its colours along
-    // ...THE GLOW HALVED (user 2026-11-19: "reduce the glow in half"): 0.42 -> 0.21 at the edge
-    const auto led = [](ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase) {
+// THE LED (see drawYPanel, where it was a lambda): moved out to a function of its own so the T box's pill can wear the same
+// light (user 2026-11-19: "when pressing t... have the led go around the pill") -- unchanged
+void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase) {
         // SEEN BY DAY (user 2026-11-19: "the led looks good at night but in the day time I cant see it well" / "how can we make
         // the leds more noticable during the day time?"): (1) it runs just INSIDE the edge, on the dark glass, never over
         // the bright sky behind it; (2) a soft dark line under it -- an outline, as text has -- that travels with the comet
@@ -2953,8 +2954,10 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             s -= sh;
             return corner(la.x + r, la.y + r, 3.14159265f + s / rr);
         };
-        static const int kStops[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
-        const auto colourAt = [&](float t, float alpha) {
+        // (VIVID -- user 2026-11-19: "can you make the led brighter? it looks dull": the same four hues at full strength, was
+        //  Google's muted 66,133,244 / 155,114,203 / 217,101,112 / 246,168,120)
+        static const int kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        const auto colourAt = [&](float t, float alpha, float lift = 0.12f) {
             t = t - floorf(t);
             const float f = t * 4.0f;
             const int k = std::min(3, int(f));
@@ -2963,7 +2966,6 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const ImVec4 c1 = ui::rgb(kStops[k + 1][0], kStops[k + 1][1], kStops[k + 1][2]);
             // (BRIGHTER -- user 2026-11-19: "can you make the leds brighter": the colour lifted a quarter toward white, so it
             //  reads as light, not as a mid-tone)
-            const float lift = 0.25f;
             const float rr2 = c0.x + (c1.x - c0.x) * m, gg2 = c0.y + (c1.y - c0.y) * m, bb2 = c0.z + (c1.z - c0.z) * m;
             return ImGui::GetColorU32(ImVec4(rr2 + (1.0f - rr2) * lift, gg2 + (1.0f - gg2) * lift, bb2 + (1.0f - bb2) * lift, alpha));
         };
@@ -2993,13 +2995,13 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const float front = ahead < kFront ? 1.0f - ahead / kFront : 0.0f;
             return maxf(tail, front);
         };
-        const auto band = [&](float wIn, float wOut, float aMid, bool dark) {
+        const auto band = [&](float wIn, float wOut, float aMid, bool dark, float lift = 0.12f) {
             dl->PrimReserve(kN * 12, kN * 3);
             const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
             for (int i = 0; i < kN; ++i) {
                 const float c = float(i) / float(kN) + flow;
-                const ImU32 mid = dark ? IM_COL32(0, 0, 0, int(255.0f * clampf(aMid * comet(i), 0.0f, 1.0f))) : colourAt(c, aMid * comet(i));
-                const ImU32 off = dark ? IM_COL32(0, 0, 0, 0) : colourAt(c, 0.0f);
+                const ImU32 mid = dark ? IM_COL32(0, 0, 0, int(255.0f * clampf(aMid * comet(i), 0.0f, 1.0f))) : colourAt(c, aMid * comet(i), lift);
+                const ImU32 off = dark ? IM_COL32(0, 0, 0, 0) : colourAt(c, 0.0f, lift);
                 dl->PrimWriteVtx(ImVec2(P[i].x - Nm[i].x * wIn, P[i].y - Nm[i].y * wIn), white, off);
                 dl->PrimWriteVtx(P[i], white, mid);
                 dl->PrimWriteVtx(ImVec2(P[i].x + Nm[i].x * wOut, P[i].y + Nm[i].y * wOut), white, off);
@@ -3018,9 +3020,329 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         const float cw = maxf(1.5f, u * 0.105f * size);
         band(cw * 2.4f, cw * 2.4f, 0.60f, true);           // (the dark line under it -- read by day)
         (void)breathe;
-        band(cw, cw, 1.0f, false);                        // (the core, at full -- brighter: no breathing dim)
+        // (BRIGHTER, NOT DULL -- user 2026-11-19: "can you make the led brighter? it looks dull": the colour laid twice, so
+        //  it stays solid out to most of its width instead of fading from the middle, and a thin HOT line down its middle
+        //  -- the colour two-thirds to white, as a lit LED strip's -- still no glow)
+        band(cw * 1.15f, cw * 1.15f, 1.0f, false);
+        band(cw * 1.15f, cw * 1.15f, 1.0f, false);
+        band(cw * 0.45f, cw * 0.45f, 0.95f, false, 0.65f);   // (the hot middle)
         dl->PopClipRect();
+}
+
+// THE KNOBS' GRADIENT (user 2026-11-19: "can you put a white/light grey gradient on the knobs. from top to bottom top is
+// white"): the disc drawn as ever, then each of its vertices (the anti-aliased fringe's too, its alpha kept) coloured by
+// its height in it -- white at the top to a light grey at the bottom
+static void yKnob(ImDrawList *dl, ImVec2 c, float r, int segments) {
+    const int v0 = dl->VtxBuffer.Size;
+    dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 255), segments);
+    constexpr float kTop[3] = {255.0f, 255.0f, 255.0f}, kBottom[3] = {196.0f, 198.0f, 204.0f};
+    for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert &v = dl->VtxBuffer[i];
+        const float t = clampf((v.pos.y - (c.y - r)) / maxf(1.0f, 2.0f * r), 0.0f, 1.0f);
+        const uint32_t a = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+        const auto ch = [&](int k) { return uint32_t(kTop[k] + (kBottom[k] - kTop[k]) * t + 0.5f); };
+        v.col = IM_COL32(ch(0), ch(1), ch(2), a);
+    }
+}
+
+// THE GLASS CLEARER TOWARD ITS TOP (user 2026-11-19: "make it transparency" -- the card, then "make the pills at the top
+// and bottom also transparent instead of the painted on white brush"): a rounded box's body as thin rows cut to its outline,
+// each row's alpha its own -- 45% of the body's alpha at the very top, easing (smoothstep) to all of it `clearH` down
+void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float clearH) {
+    const float h = b.y - a.y;
+    r = minf(r, 0.5f * minf(b.x - a.x, h));
+    const float bodyA = float((body >> IM_COL32_A_SHIFT) & 0xFFu) / 255.0f;
+    if (bodyA <= 0.0f || h <= 0.0f) return;
+    const ImU32 rgb = body & ~IM_COL32_A_MASK;
+    const auto alphaAt = [&](float y) {
+        const float t = clampf((y - a.y) / maxf(1.0f, clearH), 0.0f, 1.0f);
+        return bodyA * (0.45f + 0.55f * t * t * (3.0f - 2.0f * t));
     };
+    const auto insetAt = [&](float y) {   // (the outline's x inset at height y: the corners' arcs)
+        float dy = 0.0f;
+        if (y < a.y + r) dy = a.y + r - y;
+        else if (y > b.y - r) dy = y - (b.y - r);
+        else return 0.0f;
+        dy = minf(dy, r);
+        return r - sqrtf(maxf(0.0f, r * r - dy * dy));
+    };
+    // A ROW A PIXEL, AND A SOFT EDGE ALL ROUND (user 2026-11-19, a pill's round end: "the edges of the pill look rough"):
+    // rows two pixels apart stepped down the curve, and the mesh had no fringe -- every edge pixel was in or out. Now one
+    // row a pixel, each row's ends pushed out kFringe along the outline's own normal at alpha 0 (the caps' radius, the sides
+    // straight out), and a fringe over the flat top and under the flat bottom -- ImGui's own anti-aliasing, by hand
+    constexpr float kFringe = 1.0f;
+    const int rows = std::clamp(int(ceilf(h)), 16, 800);
+    const ImVec2 wuv = ImGui::GetFontTexUvWhitePixel();
+    const auto normalAt = [&](float x, float y, bool left) {   // (the outline's outward normal at its point (x, y))
+        float cy = y;
+        if (y < a.y + r) cy = a.y + r;
+        else if (y > b.y - r) cy = b.y - r;
+        const float cx = left ? a.x + r : b.x - r;
+        float nx = x - cx, ny = y - cy;
+        const float l = sqrtf(nx * nx + ny * ny);
+        if (l < 1e-3f) return ImVec2(left ? -1.0f : 1.0f, 0.0f);
+        return ImVec2(nx / l, ny / l);
+    };
+    d->PrimReserve(rows * 18 + 12, (rows + 1) * 4);
+    const ImDrawIdx base = ImDrawIdx(d->_VtxCurrentIdx);
+    for (int i = 0; i <= rows; ++i) {
+        const float y = a.y + h * float(i) / float(rows);
+        const float in = insetAt(y);
+        const ImU32 c = rgb | (ImU32(clampf(alphaAt(y), 0.0f, 1.0f) * 255.0f + 0.5f) << IM_COL32_A_SHIFT);
+        const ImU32 c0 = rgb;   // (alpha 0)
+        const float xl = a.x + in, xr = b.x - in;
+        const ImVec2 nl = normalAt(xl, y, true), nr = normalAt(xr, y, false);
+        d->PrimWriteVtx(ImVec2(xl + nl.x * kFringe, y + nl.y * kFringe), wuv, c0);   // 0: outer left
+        d->PrimWriteVtx(ImVec2(xl, y), wuv, c);                                      // 1: left
+        d->PrimWriteVtx(ImVec2(xr, y), wuv, c);                                      // 2: right
+        d->PrimWriteVtx(ImVec2(xr + nr.x * kFringe, y + nr.y * kFringe), wuv, c0);   // 3: outer right
+    }
+    const auto quad = [&](int p0, int p1, int p2, int p3) {
+        d->PrimWriteIdx(ImDrawIdx(base + p0)), d->PrimWriteIdx(ImDrawIdx(base + p1)), d->PrimWriteIdx(ImDrawIdx(base + p2));
+        d->PrimWriteIdx(ImDrawIdx(base + p0)), d->PrimWriteIdx(ImDrawIdx(base + p2)), d->PrimWriteIdx(ImDrawIdx(base + p3));
+    };
+    for (int i = 0; i < rows; ++i) {
+        const int v = 4 * i, w = 4 * (i + 1);
+        quad(v + 0, v + 1, w + 1, w + 0);   // the left fringe
+        quad(v + 1, v + 2, w + 2, w + 1);   // the body
+        quad(v + 2, v + 3, w + 3, w + 2);   // the right fringe
+    }
+    {   // the flat top's fringe (over row 0) and the flat bottom's (under the last)
+        const int t = 0, bt = 4 * rows;
+        quad(t + 1, t + 2, t + 3, t + 0);
+        quad(bt + 0, bt + 3, bt + 2, bt + 1);
+    }
+}
+
+// THE LED ALONG ANY CLOSED OUTLINE (user 2026-11-19, the web panel: "on the internet panels like youtube and google..
+// around the edges play the same leds" / "where the gold outlines are"): yLed's light -- its four hues flowing round, the
+// comet, the dark line under it, the hot middle -- walked along `pts` (screen points, closed) by arc length instead of
+// round a rounded box. The outline's turn picks the outward side
+void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, float phase) {
+    if (n < 3) return;
+    std::vector<float> cum(size_t(n) + 1, 0.0f);
+    for (int i = 0; i < n; ++i) {
+        const ImVec2 p = pts[i], q = pts[(i + 1) % n];
+        cum[size_t(i) + 1] = cum[size_t(i)] + sqrtf((q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y));
+    }
+    const float L = cum[size_t(n)];
+    if (L <= 1.0f) return;
+    float area = 0.0f;   // (its winding: the outward normal's side)
+    for (int i = 0; i < n; ++i) area += pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y;
+    const float side = area > 0.0f ? -1.0f : 1.0f;
+    constexpr int kN = 320;
+    ImVec2 P[kN], Nm[kN];
+    int seg = 0;
+    for (int k = 0; k < kN; ++k) {
+        const float sAt = L * float(k) / float(kN);
+        while (seg < n - 1 && cum[size_t(seg) + 1] < sAt) ++seg;
+        const ImVec2 p = pts[seg], q = pts[(seg + 1) % n];
+        const float sl = maxf(1e-4f, cum[size_t(seg) + 1] - cum[size_t(seg)]), t = (sAt - cum[size_t(seg)]) / sl;
+        P[k] = ImVec2(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+    }
+    for (int k = 0; k < kN; ++k) {
+        const ImVec2 t(P[(k + 1) % kN].x - P[(k + kN - 1) % kN].x, P[(k + 1) % kN].y - P[(k + kN - 1) % kN].y);
+        const float tl = maxf(1e-4f, sqrtf(t.x * t.x + t.y * t.y));
+        Nm[k] = ImVec2(side * t.y / tl, -side * t.x / tl);
+    }
+    static const int kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+    const auto colourAt = [&](float t, float alpha, float lift) {
+        t = t - floorf(t);
+        const float f = t * 4.0f;
+        const int k = std::min(3, int(f));
+        const float m = f - float(k);
+        const ImVec4 c0 = ui::rgb(kStops[k][0], kStops[k][1], kStops[k][2]);
+        const ImVec4 c1 = ui::rgb(kStops[k + 1][0], kStops[k + 1][1], kStops[k + 1][2]);
+        const float rr = c0.x + (c1.x - c0.x) * m, gg = c0.y + (c1.y - c0.y) * m, bb = c0.z + (c1.z - c0.z) * m;
+        return ImGui::GetColorU32(ImVec4(rr + (1.0f - rr) * lift, gg + (1.0f - gg) * lift, bb + (1.0f - bb) * lift, alpha));
+    };
+    const float now = float(ImGui::GetTime());
+    const float flow = now * 0.25f + phase;
+    const float head = (now / 3.0f + phase) - floorf(now / 3.0f + phase);
+    const auto comet = [&](int k) {
+        const float f = float(k) / float(kN);
+        float behind = head - f;
+        behind -= floorf(behind);
+        float ahead = f - head;
+        ahead -= floorf(ahead);
+        constexpr float kTail = 0.40f, kFront = 0.02f;
+        const float tail = behind < kTail ? powf(1.0f - behind / kTail, 1.6f) : 0.0f;
+        const float front = ahead < kFront ? 1.0f - ahead / kFront : 0.0f;
+        return maxf(tail, front);
+    };
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    const auto band = [&](float wIn, float wOut, float aMid, bool dark, float lift) {
+        dl->PrimReserve(kN * 12, kN * 3);
+        const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+        for (int k = 0; k < kN; ++k) {
+            const float c = float(k) / float(kN) + flow;
+            const ImU32 mid = dark ? IM_COL32(0, 0, 0, int(255.0f * clampf(aMid * comet(k), 0.0f, 1.0f))) : colourAt(c, aMid * comet(k), lift);
+            const ImU32 off = dark ? IM_COL32(0, 0, 0, 0) : colourAt(c, 0.0f, lift);
+            dl->PrimWriteVtx(ImVec2(P[k].x - Nm[k].x * wIn, P[k].y - Nm[k].y * wIn), white, off);
+            dl->PrimWriteVtx(P[k], white, mid);
+            dl->PrimWriteVtx(ImVec2(P[k].x + Nm[k].x * wOut, P[k].y + Nm[k].y * wOut), white, off);
+        }
+        for (int k = 0; k < kN; ++k) {
+            const ImDrawIdx v = ImDrawIdx(base + 3 * k), w = ImDrawIdx(base + 3 * ((k + 1) % kN));
+            dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 1));
+            dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(w + 1)), dl->PrimWriteIdx(w);
+            dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 2));
+            dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 1));
+        }
+    };
+    const float cw = maxf(1.5f, u * 0.105f * size);
+    band(cw * 2.4f, cw * 2.4f, 0.60f, true, 0.0f);       // (the dark line under it -- read by day)
+    band(cw * 1.15f, cw * 1.15f, 1.0f, false, 0.12f);
+    band(cw * 1.15f, cw * 1.15f, 1.0f, false, 0.12f);
+    band(cw * 0.45f, cw * 0.45f, 0.95f, false, 0.65f);  // (the hot middle)
+}
+
+void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
+    yHoverTick(toolSfx_, opt_.soundDir);   // (last frame's hover marks: a new one plays the hover sound)
+    // =================================================================================================================
+    // [Y], REDESIGNED (user 2026-11-19: "can you redesign the 2d ui layout... make it more modern and clean"): two cards
+    // of one style -- SETTINGS and KEYBINDS -- side by side, centred as a block the first time and dragged as you like
+    // after (the keybinds follow the settings). Each card a dark translucent panel with rounded corners and a hairline
+    // edge; inside it sections under small gold headings with a rule (DISPLAY, CONTROLS, AUDIO, WORLD), and every row
+    // the same: its name on the left, its control on the right --
+    //   * a dropdown for the DLSS mode and frame generation;
+    //   * a SLIDER as a thin track with the gold fill up to a round knob (bigger when held or hovered), its value read
+    //     out to the right of the track (it used to sit inside the gold, white on gold: unreadable);
+    //   * a pill SWITCH (gold when on) for the coordinates, with a COPY chip beside it.
+    // The keybinds as KEYCAPS: each key on a small rounded cap in gold, what it does beside it.
+    // The text is the website's Download button's (yFont_ -- Jost, capitals, tracked). Drawn by hand on ImGui's draw list
+    // over invisible buttons (ImGui's own sliders put the value inside the bar and the name after it).
+    // =================================================================================================================
+    const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
+    // THICK GLASS (user 2026-11-19: "can you make the ui panel a 3dish? can you make it look like thick glass"): drawn by
+    // hand under the card's contents (its ImGui fill and border cleared) -- a soft shadow under it lifting it off the
+    // screen, a dark tinted body deepening toward the bottom, a sheen over the top half, and the EDGE'S THICKNESS: a bright
+    // outer rim, a faint band and a fainter inner rim a few pixels in, the top edge catching the light and the bottom one
+    // in shade. (No blur of what is behind -- the frame is not ours to sample here.) The pills the same, smaller.
+    // ...WITH AN iPHONE'S CORNERS (user 2026-11-19: "make the corners of the ui the same roundess as an iphone corners"): an
+    // iPhone's screen corner is ~14% of its width -- the card's radius kCardRound x the text's line, ~10% of its ~26-line
+    // width, as round as ImGui's circular corners can carry it without the sides going flat-ended
+    // (SECOND TRY, the same day -- user: "the pills looks fine but the main panel looks bad. try again": the first card had
+    //  hard-edged overlays -- a darker lower half and two sheens ending in lines across it, a thick grey band round the
+    //  edge, a heavy shadow. Now the card is made the way the pills are, which the user liked: one fill, ONE soft rounded
+    //  sheen inside the top, a thin bright rim and a faint inner one, a fine light along the top edge, a soft low shadow)
+    // A SOFT SHEEN (user 2026-11-19, a pill's lighter band with a crisp edge: "can you make the lighter color in the pill
+    // blend in better with the rest of the pill ... remove the hard edges and make them softer"): `n` faint layers, each
+    // smaller than the last -- they add up to `alpha` in the middle and thin to nothing at the edge, so no line shows
+    // ...ONE SMOOTH GRADIENT, NOT LAYERS (user 2026-11-19, the card's sheen: "blend this in even more: I can still see the
+    // hard lines"): the layers each added the screen's smallest step, and over dark glass each of those edges is a line.
+    // Now a MESH of kRings concentric rounded outlines, the same points on each (kArc a corner), the outermost at nothing
+    // and the light easing in by a smoothstep toward the middle -- the GPU blends between rings, so there is no edge to
+    // see, only the slope, which is flat at both ends. `n` is unused now (kept: the callers pass it)
+    // ...AND IN GREY, NOT WHITE, OVER THE DARK GLASS (the same day, "still not great towards the outer edges"): the UI blends
+    // in linear light on an sRGB screen, so near black one step of a WHITE overlay's alpha is a visible jump -- `grey` (0..255)
+    // is the overlay's own colour, and the card's sheen is a mid grey at a higher alpha: the same light, each step ~8x finer.
+    // More rings, and a smootherstep (flat in its first two slopes at both ends) so the edge has nothing to catch the eye
+    const auto softSheen = [](ImDrawList *d, ImVec2 a, ImVec2 b, float rr, int alpha, int n, int grey = 255) {
+        (void)n;
+        constexpr int kRings = 40, kArc = 12, kPts = 4 * (kArc + 1);
+        const float w = b.x - a.x, h = b.y - a.y;
+        if (w <= 2.0f || h <= 2.0f) return;
+        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+        const auto ringPt = [&](int k, int i) {
+            const float t = float(k) / float(kRings);
+            const float ix = 0.5f * w * 0.70f * t, iy = 0.5f * h * 0.80f * t;
+            const ImVec2 p0(a.x + ix, a.y + iy), p1(b.x - ix, b.y - iy);
+            const float r = clampf(rr - iy, 0.0f, 0.5f * minf(p1.x - p0.x, p1.y - p0.y));
+            const int c = i / (kArc + 1), j = i % (kArc + 1);
+            const float ang = (-0.5f + 0.5f * float(c)) * 3.14159265f + 0.5f * 3.14159265f * float(j) / float(kArc);
+            const ImVec2 cc = c == 0 ? ImVec2(p1.x - r, p0.y + r) : c == 1 ? ImVec2(p1.x - r, p1.y - r)
+                            : c == 2 ? ImVec2(p0.x + r, p1.y - r) : ImVec2(p0.x + r, p0.y + r);
+            return ImVec2(cc.x + r * cosf(ang), cc.y + r * sinf(ang));
+        };
+        const auto level = [&](int k) {
+            const float t = float(k) / float(kRings);
+            const float e = t * t * t * (t * (t * 6.0f - 15.0f) + 10.0f);
+            return IM_COL32(grey, grey, grey, int(std::lround(float(alpha) * e)));
+        };
+        d->PrimReserve(kRings * kPts * 6 + kPts * 3, (kRings + 1) * kPts + 1);
+        const ImDrawIdx base = ImDrawIdx(d->_VtxCurrentIdx);
+        for (int k = 0; k <= kRings; ++k)
+            for (int i = 0; i < kPts; ++i) d->PrimWriteVtx(ringPt(k, i), white, level(k));
+        for (int k = 0; k < kRings; ++k)
+            for (int i = 0; i < kPts; ++i) {
+                const int i2 = (i + 1) % kPts;
+                const ImDrawIdx o0 = ImDrawIdx(base + k * kPts + i), o1 = ImDrawIdx(base + k * kPts + i2);
+                const ImDrawIdx n0 = ImDrawIdx(base + (k + 1) * kPts + i), n1 = ImDrawIdx(base + (k + 1) * kPts + i2);
+                d->PrimWriteIdx(o0), d->PrimWriteIdx(o1), d->PrimWriteIdx(n1);
+                d->PrimWriteIdx(o0), d->PrimWriteIdx(n1), d->PrimWriteIdx(n0);
+            }
+        // (the middle: the innermost outline filled from its centre at the full level)
+        ImVec2 mid(0.0f, 0.0f);
+        for (int i = 0; i < kPts; ++i) mid.x += ringPt(kRings, i).x, mid.y += ringPt(kRings, i).y;
+        mid.x /= float(kPts), mid.y /= float(kPts);
+        d->PrimWriteVtx(mid, white, level(kRings));
+        const ImDrawIdx cIdx = ImDrawIdx(base + (kRings + 1) * kPts);
+        for (int i = 0; i < kPts; ++i) {
+            d->PrimWriteIdx(ImDrawIdx(base + kRings * kPts + i)), d->PrimWriteIdx(ImDrawIdx(base + kRings * kPts + (i + 1) % kPts));
+            d->PrimWriteIdx(cIdx);
+        }
+    };
+    const auto glass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float r, float u, ImU32 body) {
+        const float h = b.y - a.y;
+        d->PushClipRectFullScreen();
+        // (THE SHADOW AS RINGS OUTSIDE THE EDGE ONLY -- user 2026-11-19, the card's corner with a second, squarer dark shape
+        //  inside it: "the corners are wrong on the main panel". The shadow was filled shapes UNDER the card, shifted down,
+        //  and the translucent glass showed them -- their own corners inside its corner. Now nothing lies under the glass:
+        //  ten thin rings round its outline, darkest against it, fading outward)
+        for (int i = 0; i < 10; ++i) {
+            const float st = u * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), r + g, 0, st + 0.5f);
+        }
+        // (THE WHOLE GLASS UNCLIPPED -- user 2026-11-19, the grey stopping short of the card's sides: "your not coloring in
+        //  the sides with grey". A window's draw list clips to its inner rect, which ImGui sets HALF THE PADDING in from the
+        //  left and right edges: the body was cut off down both sides, the rim with it, while the shadow -- drawn here
+        //  unclipped -- traced the true outline outside them)
+        // ...CLEARER TOWARD THE TOP, NOT WHITENED (user 2026-11-19: "instead of adding what seems to be white brush to the
+        //  top of the ui.. can you make it transparency?"): yGlassBody -- 45% of the glass's alpha at the top, whole by
+        //  min(0.55 h, 15 u); nothing light laid on it
+        yGlassBody(d, a, b, r, body, minf(h * 0.55f, u * 15.0f));
+        // (NO SHEEN ON THE DARK GLASS -- user 2026-11-19, a third report of steps across the card's top: "the top part of the
+        //  panel is still not blended well...". It was not the shape (stacked layers, then gradient boxes, then a fine mesh
+        //  -- all showed the same steps): the UI is blended in LINEAR light on an sRGB screen, and near black one step of
+        //  8-bit white is a big jump in brightness, so ANY faint light over the dark glass bands. The card is plain dark
+        //  glass; its life is the LED round its edge)
+        // (THE BUBBLE ON THE CARD TOO -- user 2026-11-19: "can you add bubble effects to the main panel": the pills' soft
+        //  sheen, a gentler one, across the card's top -- on the darkest glass it may show a faint step, as told)
+        // (...BLENDED FINER -- user 2026-11-19: "the bubble effect on the main panel needs to be blended better": 18 layers
+        //  of ONE level each, not 6 of three -- the finest step the screen has -- over a little more of the card, so each
+        //  edge is a hair's change)
+        // (A LARGER PILL -- user 2026-11-19: "make the main sheen in the shape of a larger pill": a stadium, its ends round
+        //  as its half height, taller and wider than the old rounded box; mid grey at 100 is the old white at 18's light)
+        // (...THE SHEEN TAKEN OFF AGAIN, 2026-11-19 -- "instead of adding what seems to be white brush... make it
+        //  transparency": the clearer top above is the card's light now)
+        (void)softSheen;
+        // (NO OUTLINES -- user 2026-11-19: "remove the outlines from the ui panel": the rim, the inner rim and the lit top
+        //  line are gone; the LED round the edge is the card's edge now -- see the card)
+        d->PopClipRect();
+    };
+    const auto pillGlass = [softSheen](ImDrawList *d, ImVec2 a, ImVec2 b, float u, ImU32 fill) {
+        const float h = b.y - a.y, r = 0.5f * h;
+        d->PushClipRectFullScreen();
+        for (int i = 0; i < 6; ++i) {   // (rings outside the edge only -- nothing under the glass; see `glass`)
+            const float st = u * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+            d->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
+        }
+        // (CLEARER TOWARD THE TOP, NOT A SHEEN -- user 2026-11-19: "make the pills at the top and bottom also transparent
+        //  instead of the painted on white brush": the card's glass, yGlassBody, whole by 60% down; the soft sheen is off)
+        yGlassBody(d, a, b, r, fill, h * 0.6f);
+        (void)softSheen;
+        // (NO THIN WHITE OUTLINES -- user 2026-11-19: "remove the thin white outlines on the pills": the bright rim and the
+        //  faint inner one are gone, as the card's went; the LED is a pill's edge)
+        d->PopClipRect();   // (the whole pill unclipped: lifted on hover it stands over its own window's edge)
+    };
+    constexpr float kCardRound = 2.6f;
+    // THE LED (Gemini's glow -- see the card): a rounded outline [a, b] of radius r, walked by arc length, as a ribbon mesh
+    // (three vertices a point: in, on, out along the normal -- nothing overlaps, soft by construction), a glow fading to
+    // nothing either way and a thin bright core; Google blue, violet, pink, warm peach flowing round once every ~4 s,
+    // breathing a little. `size` scales its widths (1 the card's, less a pill's), `phase` shifts its colours along
+    // ...THE GLOW HALVED (user 2026-11-19: "reduce the glow in half"): 0.42 -> 0.21 at the edge
+    const auto led = yLed;   // (THE LED, a file function now -- the T box wears it too: ForestApp::guiBody, yLed)
     // (colours: the swapchain is sRGB and ImGui's are written as they are, so a mid grey reads light -- the quiet tones
     //  are WHITE AT AN ALPHA, the dark fill is near black, and the gold is ui::kGold(), the panels' own)
     const ImU32 cGold = ImGui::GetColorU32(ui::kGold());
@@ -3061,7 +3383,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
     static int yPage = 0;              // (the page: 0 settings, 1 teleport, 2 keybinds -- the tabs over the card set it)
     static int yShownPage = -1;        // (the page the card last showed, and the height it shows now -- its drop-down)
     static float yShownH = 0.0f;
-    static float yCardMaxH = 0.0f;     // (the tallest the card has been -- the block is centred on it, so pages do not move it)
+    static float yCardMaxH2 = 0.0f;    // (the tallest the card has been -- the block is centred on it, so pages do not move it; "2": a fresh one, 2026-11-19 -- the old held the unscrolled commands list height and kept the panel high)
     static int yDrop = 0, yDropPick = -1;   // (the dropdown open: 0 none, 1 dlss, 2 frame gen -- its own, see comboRow)
     static float yDropOpen = 0.0f, yDropClose = -1.0f;
     // IN AND OUT, BOTH SMOOTH (user 2026-11-19: "when pressing y the first time... the ui smoothly slides out nicely but then
@@ -3083,7 +3405,10 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         if (f == 265) io.AddMouseButtonEvent(0, true);
         if (f == 268) io.AddMouseButtonEvent(0, false);
     }
-    yOpen += ((gCapPanelOpen ? 1.0f : 0.0f) - yOpen) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.07f));
+    // (CLOSING, A SLIDE UP YOU SEE -- user 2026-11-19: "when the ui closes have it do the sliding up animation": it eased out
+    //  in ~0.1 s, fading as fast as it moved, so it read as a cut. Closing now runs slower (0.11 s, was 0.07), travels twice
+    //  as far up, and holds its colour while it rises -- it fades only over the last half of the way)
+    yOpen += ((gCapPanelOpen ? 1.0f : 0.0f) - yOpen) * (1.0f - expf(-ImGui::GetIO().DeltaTime / (gCapPanelOpen ? 0.07f : 0.11f)));
     if (gCapPanelOpen && yOpen > 0.995f) yOpen = 1.0f;
     if (!gCapPanelOpen && yOpen < 0.01f) {
         yOpen = 0.0f;
@@ -3093,11 +3418,12 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
     }
     const float yEase = yOpen * yOpen * (3.0f - 2.0f * yOpen);
     // (the fade: every vertex a window drew since `v0`, its alpha scaled by the open amount -- text, pills, LEDs alike)
-    const auto fadeFrom = [yEase](ImDrawList *d, int v0) {
-        if (yEase >= 0.999f) return;
+    const float yFade = gCapPanelOpen ? yEase : minf(1.0f, yEase * 2.0f);
+    const auto fadeFrom = [yFade](ImDrawList *d, int v0) {
+        if (yFade >= 0.999f) return;
         for (int i = v0; i < d->VtxBuffer.Size; ++i) {
             ImU32 &c = d->VtxBuffer[i].col;
-            const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * yEase + 0.5f);
+            const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * yFade + 0.5f);
             c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
         }
     };
@@ -3124,9 +3450,9 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // (BY THE TALLEST PAGE, NOT THIS ONE -- user 2026-11-19: "when going to the teleport section everything moves
             //  downwards. prevent htis": a shorter page re-centred the block lower; now its top stays where the tallest
             //  page put it, and only the card's bottom edge -- and Discord / Exit under it -- moves)
-            yCardMaxH = maxf(yCardMaxH, sz.y);
-            const float blockW = sz.x, blockH = yCardMaxH + tabH + tabGap + footGap + footH;
-            const float slide = -(1.0f - yEase) * u * 2.5f;   // (above its place when closed: it slides down to it)
+            yCardMaxH2 = maxf(yCardMaxH2, sz.y);
+            const float blockW = sz.x, blockH = yCardMaxH2 + tabH + tabGap + footGap + footH;
+            const float slide = -(1.0f - yEase) * u * (gCapPanelOpen ? 2.5f : 5.0f);   // (above its place when closed: it slides down to it, and up from it further)
             ImGui::SetWindowPos(ImVec2(floorf((fbW - blockW) * 0.5f), floorf((fbH - blockH) * 0.5f + slide) + tabH + tabGap));
         }
         ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -3189,6 +3515,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             if (which == 1) yTestBox[0] = 0.5f * (fa.x + fb.x), yTestBox[1] = 0.5f * (fa.y + fb.y);   // (V2_YDROP_TEST)
             ImGui::SetCursorScreenPos(fa);
             const bool boxHit = ImGui::InvisibleButton("##box", ImVec2(fb.x - fa.x, fh));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##box"));   // (the hover sound)
             const bool hot = ImGui::IsItemHovered();
             dl->AddRectFilled(fa, fb, (hot || yDrop == which) ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * fh);
             dl->AddText(ImVec2(fa.x + u * 0.6f, fa.y + 0.5f * (fh - u)), cText, preview);
@@ -3200,6 +3527,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                     if (yDropClose < 0.0f) yDropClose = 0.0f, yDropPick = -1;
                 } else {
                     yDrop = which, yDropOpen = 0.0f, yDropClose = -1.0f, yDropPick = -1;
+                    yPanelSound(toolSfx_, opt_.soundDir, 2);
                 }
             }
             if (yDrop == which) {
@@ -3233,24 +3561,46 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                     ImGui::SetCursorScreenPos(ImVec2(la.x, y));
                     ImGui::PushID(int(k));
                     const bool pick = ImGui::InvisibleButton("##it", ImVec2(pw, ih));
+                    yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##it"));   // (the hover sound)
                     const bool ih2 = ImGui::IsItemHovered() && yDropClose < 0.0f;
                     ImGui::PopID();
                     const bool sel = it.first == cur;
                     if (pick) {   // (folds up, then takes -- a pick counts even if a fold had already begun)
                         yDropPick = int(k);
                         if (yDropClose < 0.0f) yDropClose = 0.0f;
+                        yPanelSound(toolSfx_, opt_.soundDir, 3);
                         std::printf("v2: [Y] %s picked \"%s\"\n", id, it.second.c_str());
                         std::fflush(stdout);
                     }
                     const ImVec2 ia(la.x, y), ib(la.x + pw, y + ih);
                     if (which == 1 && k == 2) yTestItem[0] = 0.5f * (ia.x + ib.x), yTestItem[1] = 0.5f * (ia.y + ib.y);   // (V2_YDROP_TEST)
                     const float fade = rev;
-                    pd->AddRectFilled(ia, ib, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, (ih2 ? 0.95f : 0.88f) * fade)), 0.5f * ih);
-                    if (sel || ih2) pd->AddRectFilled(ia, ib, IM_COL32(255, 255, 255, int((sel ? 34.0f : 22.0f) * fade)), 0.5f * ih);
-                    pd->AddRect(ia, ib, IM_COL32(255, 255, 255, int((sel ? 110.0f : 60.0f) * fade)), 0.5f * ih, 0, 1.25f);
+                    // (THE TABS' GLASS -- user 2026-11-19: "apply this design to the dlss drop down pills and the frame gen drop
+                    //  down pills": a soft shadow outside, the body clearer toward its top -- yGlassBody, as the tab pills)
+                    for (int ring = 0; ring < 6; ++ring) {
+                        const float st = u * 0.07f, g = st * (float(ring) + 0.5f), fk = 1.0f - float(ring) / 6.0f;
+                        pd->AddRect(ImVec2(ia.x - g, ia.y - g), ImVec2(ib.x + g, ib.y + g), IM_COL32(0, 0, 0, int(34.0f * fk * fk * fade)), 0.5f * ih + g, 0, st + 0.5f);
+                    }
+                    yGlassBody(pd, ia, ib, 0.5f * ih, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, (ih2 ? 0.90f : 0.80f) * fade)), ih * 0.6f);
+                    // (THE ONE IN USE: ONLY ITS LED -- user 2026-11-19: "remove the gold color on the text and remove the lighter
+                    //  grey on the pill... just have the led go around it": no lighter fill for it, its text white as the rest's;
+                    //  the hover's own light stays)
+                    if (ih2) pd->AddRectFilled(ia, ib, IM_COL32(255, 255, 255, int(22.0f * fade)), 0.5f * ih);
+                    // (NO OUTLINES -- user 2026-11-19: "remove the outline one the dlss and frame gen pill boxes... and have the led
+                    //  go around which ever one is selected": the thin white rim is gone from every option; the one in use wears
+                    //  the card's LED, faded with the list and only once its pill has slid into view)
+                    if (sel && ib.y <= la.y + total * rev + 1.0f) {
+                        const int v0 = pd->VtxBuffer.Size;
+                        led(pd, ia, ib, 0.5f * ih, u, 1.0f, 0.0f);
+                        if (fade < 0.999f)
+                            for (int vi = v0; vi < pd->VtxBuffer.Size; ++vi) {
+                                ImU32 &c = pd->VtxBuffer[vi].col;
+                                const uint32_t al = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * fade + 0.5f);
+                                c = (c & ~IM_COL32_A_MASK) | (al << IM_COL32_A_SHIFT);
+                            }
+                    }
                     pd->AddText(ImVec2(ia.x + u * 0.9f, y + 0.5f * (ih - u)),
-                                sel ? ImGui::GetColorU32(ImVec4(ui::kGold().x, ui::kGold().y, ui::kGold().z, fade))
-                                    : IM_COL32(255, 255, 255, int((ih2 ? 245.0f : 200.0f) * fade)),
+                                IM_COL32(255, 255, 255, int((ih2 || sel ? 245.0f : 200.0f) * fade)),
                                 it.second.c_str());
                 }
                 pd->PopClipRect();
@@ -3308,6 +3658,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const float tx0 = p.x + labelW, tx1 = p.x + W - valW - u * 0.4f;
             ImGui::PushID(id);
             ImGui::InvisibleButton("##s", ImVec2(W, rh));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##s"));   // (the hover sound)
             const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
             if (ImGui::IsItemDeactivated()) save = true;
             // THE KNOB GROWS SMOOTHLY (user 2026-11-19: "make the knobs expand more smoothly when the cursor hovers..
@@ -3344,7 +3695,8 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 // (...AND CYCLING -- user 2026-11-19: "make the sliders cycle through the colors": the LED's loop of colours
                 //  -- blue, violet, pink, peach and round to blue -- flowing along the track at the LED's own pace, three
                 //  quarters of the loop across a full track; twelve short runs so the colours stay true as they shift)
-                static const int kRun[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
+                // (...THE LED'S VIVID HUES -- user 2026-11-19: "did you make the leds on the sliders brighter as well? if not make it so")
+                static const int kRun[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
                 const float cyc = float(ImGui::GetTime()) * 0.25f;
                 const auto runCol = [&](float f) {
                     f = clampf(f, 0.0f, 1.0f) * 0.75f - cyc;
@@ -3367,7 +3719,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             }
             const float ge = grow * grow * (3.0f - 2.0f * grow);
             const float r = u * (0.58f + 0.10f * ge);   // (0.58 at rest, 0.68 hovered, eased -- no gold ring round it)
-            dl->AddCircleFilled(ImVec2(kx, cy), r, IM_COL32(255, 255, 255, 255), 32);
+            yKnob(dl, ImVec2(kx, cy), r, 32);   // (white to light grey, top to bottom)
             if (vfmt[0] == '@') {   // (re-read: it may have just moved)
                 const int mins = int(v * 60.0f + 0.5f) % (24 * 60), hh = mins / 60, mm = mins % 60;
                 std::snprintf(vb, sizeof vb, "%d:%02d %s", hh % 12 == 0 ? 12 : hh % 12, mm, hh < 12 ? "am" : "pm");
@@ -3383,9 +3735,10 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImGui::SetCursorScreenPos(at);
             ImGui::PushID(id);
             const bool hit = ImGui::InvisibleButton("##t", ImVec2(pw, ph));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##t"));   // (the hover sound)
             const bool hov = ImGui::IsItemHovered();
             ImGui::PopID();
-            if (hit) v = !v;
+            if (hit) v = !v, yPanelSound(toolSfx_, opt_.soundDir, v ? 3 : 1);
             // SMOOTH, NOT INSTANT (user 2026-11-19: "make the coordinates toggle smooth instead of instant"): the knob slides
             // and the pill fades to gold over ~0.12 s, eased -- its state in the window's storage by this switch's id
             float &k = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID(id), v ? 1.0f : 0.0f);
@@ -3399,7 +3752,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             dl->AddRectFilled(at, ImVec2(at.x + pw, at.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
             const float r = ph * 0.5f - maxf(2.0f, u * 0.14f);
             const float x0 = at.x + ph * 0.5f, x1 = at.x + pw - ph * 0.5f;
-            dl->AddCircleFilled(ImVec2(x0 + (x1 - x0) * e, at.y + ph * 0.5f), r, IM_COL32(255, 255, 255, 255), 20);
+            yKnob(dl, ImVec2(x0 + (x1 - x0) * e, at.y + ph * 0.5f), r, 20);   // (the sliders' gradient)
             return hit;
         };
         // A CHIP BUTTON: a small rounded label
@@ -3408,6 +3761,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImGui::SetCursorScreenPos(at);
             ImGui::PushID(id);
             const bool hit = ImGui::InvisibleButton("##b", ImVec2(cwid, ch));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##b"));   // (the hover sound)
             const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
             ImGui::PopID();
             dl->AddRectFilled(at, ImVec2(at.x + cwid, at.y + ch), act ? IM_COL32(255, 255, 255, 50) : hov ? IM_COL32(255, 255, 255, 34) : cCap, ch * 0.5f);
@@ -3498,6 +3852,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 switchAt("coords", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), showCoords_);
                 const float chW = textW("copy") + u * 1.2f;
                 if (chipAt("copy", ImVec2(p.x + W - pw - u * 0.6f - chW, p.y + 0.5f * (rh - ph)), "copy")) {
+                    yPanelSound(toolSfx_, opt_.soundDir, 3);
                     const std::string where = fmt("%.0f %.0f %.0f", pos_.x, pos_.y, pos_.z);
                     ImGui::SetClipboardText(where.c_str());
                     std::printf("v2: coordinates copied -- %s\n", where.c_str());
@@ -3507,37 +3862,6 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 ImGui::Dummy(ImVec2(W, 0.0f));
             }
         }
-        } else if (page == 1) {
-            // THE TELEPORT PAGE: the places the old teleport menu went to (biomeMenuItems -- the map's own spots, and on a
-            // map with --places the other maps), one a row; where you are marked; a click goes there (respawnToBiome, the
-            // menu's own way) and the panel shuts
-            section("teleport");
-            const std::vector<BiomeItem> items = biomeMenuItems();
-            if (items.empty()) {
-                const ImVec2 p = ImGui::GetCursorScreenPos();
-                label(p, "no places on this map", false);
-                ImGui::Dummy(ImVec2(W, rh));
-            }
-            for (size_t i = 0; i < items.size(); ++i) {
-                const BiomeItem &it = items[i];
-                const ImVec2 p = ImGui::GetCursorScreenPos();
-                ImGui::PushID(int(i) + 1000);
-                const bool hit = ImGui::InvisibleButton("##tp", ImVec2(W, rh));
-                const bool hov = ImGui::IsItemHovered();
-                ImGui::PopID();
-                if (hov)
-                    dl->AddRectFilled(ImVec2(p.x - u * 0.5f, p.y + u * 0.1f), ImVec2(p.x + W + u * 0.5f, p.y + rh - u * 0.1f),
-                                      IM_COL32(255, 255, 255, 16), 0.5f * rh);
-                label(p, it.name.c_str(), hov);
-                const char *tag = it.here ? "here" : hov ? "go" : "";
-                if (tag[0]) dl->AddText(ImVec2(p.x + W - textW(tag), p.y + 0.5f * (rh - u)), it.here ? cGoldDim : cGold, tag);
-                if (hit) {
-                    std::printf("v2: [Y] teleport -- %s\n", it.name.c_str());
-                    std::fflush(stdout);
-                    respawnToBiome(it.key);
-                    setCapPanelOpen(false);
-                }
-            }
         } else {
             // THE KEYBINDS PAGE (its own card until the same day): the game's key table (kKeyList), a developer's keys only
             // in a developer's build; CLICK A KEY TO CHANGE IT (user 2026-11-19: "let me click the keybinds to change it")
@@ -3562,10 +3886,11 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
                 ImGui::PushID(int(i) + 2000);
                 const bool hit = ImGui::InvisibleButton("##k", ImVec2(W, rowH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##k"));   // (the hover sound)
                 const bool hov = ImGui::IsItemHovered();
                 ImGui::PopID();
                 if (hit) {
-                    if (b.a >= 0) rebindAct_ = rebindAct_ == b.a ? -1 : b.a;
+                    if (b.a >= 0) rebindAct_ = rebindAct_ == b.a ? -1 : b.a, yPanelSound(toolSfx_, opt_.soundDir, 2);
                     else {
                         rebindAct_ = -1;
                         parrotNote_ = "that key can't be changed";
@@ -3580,23 +3905,19 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 // (THE ACTION ON THE LEFT, ITS KEY ON THE RIGHT -- user 2026-11-19: "can you swap the keybinds layout... the
                 //  keybinds should be on the right... and the action on the left": the cap stands at the row's right end)
                 const float kx0 = p.x + W - capW;
-                if (waiting) {
-                    const float pulse = 0.75f + 0.25f * sinf(float(ImGui::GetTime()) * 5.0f);
-                    const ImVec4 g = ui::kGold();
-                    dl->AddRectFilled(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), ImGui::GetColorU32(ImVec4(g.x, g.y, g.z, pulse)), 0.5f * ch);
-                } else {
-                    dl->AddRectFilled(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), hov && b.a >= 0 ? IM_COL32(255, 255, 255, 34) : cCap, 0.5f * ch);
-                    dl->AddRect(ImVec2(kx0, y0), ImVec2(kx0 + capW, y0 + ch), cFaint, 0.5f * ch, 0, 1.0f);
-                }
-                dl->AddText(ImVec2(kx0 + 0.5f * (capW - textW(b.key.c_str())), y0 + 0.5f * (ch - u)), waiting ? IM_COL32(20, 16, 6, 255) : cGold,
-                            b.key.c_str());
+                // (NO PILL ROUND THE KEY -- user 2026-11-19: "remove the pill around the keybinds": the gold word alone;
+                //  waiting for a key it pulses instead of filling a gold pill)
+                const ImVec4 gk = ui::kGold();
+                const float pulse = waiting ? 0.55f + 0.45f * sinf(float(ImGui::GetTime()) * 5.0f) : 1.0f;
+                dl->AddText(ImVec2(kx0 + 0.5f * (capW - textW(b.key.c_str())), y0 + 0.5f * (ch - u)),
+                            waiting ? ImGui::GetColorU32(ImVec4(gk.x, gk.y, gk.z, pulse)) : cGold, b.key.c_str());
                 dl->AddText(ImVec2(p.x, p.y + 0.5f * (rowH - u)), hov || waiting ? cText : cQuiet, b.act.c_str());
             }
         }
         // (the wait for a key ended -- a key taken or Esc -- since last frame: the binds kept)
         {
             int &waitWas = *ImGui::GetStateStorage()->GetIntRef(ImGui::GetID("##rebindWas"), -1);
-            if (waitWas >= 0 && rebindAct_ < 0) saveSettings();
+            if (waitWas >= 0 && rebindAct_ < 0) saveSettings(), yPanelSound(toolSfx_, opt_.soundDir, 3);
             waitWas = rebindAct_;
         }
         if (save) saveSettings();   // (a slider let go: kept)
@@ -3628,19 +3949,31 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             Gui::Window tw(pGui, "tabs##y", {0, 0}, {0, 0}, kBare);
             px3Font face(yFont_ ? yFont_ : px3_);
             ImGui::SetWindowFontScale(style.scale);
-            const char *tabs[3] = {"settings", "teleport", "keybinds"};
-            float tws[3], all = 0.0f;
-            for (int t = 0; t < 3; ++t) tws[t] = ImGui::CalcTextSize(tabs[t]).x + u * 2.0f, all += tws[t];
-            all += 2.0f * gap;
+            // TWO TABS (user 2026-11-19: "actually just remove the command tab and put all of the commands underneath the
+            // console bar.. only when the player types /help" -- the T box's list, ui/app_hud.cpp drawConsoleBox): settings
+            // (page 0) and keybinds (page 2); page 1 -- teleport, then commands -- is gone
+            // (the list itself: drawConsoleBox, under the T box while "/help" is typed)
+            constexpr int kTabs = 2;
+            const char *tabs[kTabs] = {"settings", "keybinds"};
+            const int tabPage[kTabs] = {0, 2};
+            if (yPage == 1) yPage = 0;
+            float tws[kTabs], all = 0.0f;
+            for (int t = 0; t < kTabs; ++t) tws[t] = ImGui::CalcTextSize(tabs[t]).x + u * 2.0f, all += tws[t];
+            all += float(kTabs - 1) * gap;
             ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y - tabGap - tabH)));
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const int tabV0 = dl->VtxBuffer.Size;
             const ImVec2 o = ImGui::GetCursorScreenPos();
             float x = o.x;
-            for (int t = 0; t < 3; ++t) {
+            for (int t = 0; t < kTabs; ++t) {
                 ImGui::SetCursorScreenPos(ImVec2(x, o.y));
                 ImGui::PushID(t);
-                if (ImGui::InvisibleButton("##tab", ImVec2(tws[t], tabH))) yPage = t;
+                const bool tabHit = ImGui::InvisibleButton("##tab", ImVec2(tws[t], tabH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##tab"));   // (the hover sound)
+                if (tabHit) {
+                    if (yPage != tabPage[t]) yPanelSound(toolSfx_, opt_.soundDir, 2);
+                    yPage = tabPage[t];
+                }
                 const bool hov = ImGui::IsItemHovered();
                 // THE PILL LIFTS UNDER THE CURSOR (user 2026-11-19: "make hte pills hover when the cursor hovers"): up a
                 // few pixels toward you, eased in and out over ~0.08 s -- its state in the window's storage by its id
@@ -3648,14 +3981,15 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 lift += ((hov ? 1.0f : 0.0f) - lift) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
                 ImGui::PopID();
                 const float dy = -u * 0.24f * lift * lift * (3.0f - 2.0f * lift);
-                const bool on = yPage == t;
+                const bool on = yPage == tabPage[t];
                 const ImVec2 a(x, o.y + dy), b(x + tws[t], o.y + tabH + dy);
                 // THE PAGE SHOWN IS FILLED WITH THE LED'S COLOURS, NOT GOLD (user 2026-11-19: "instead of the gold overlay when
                 // on settgings for example. make it the led theme but fill in the pill"): blue, violet, pink, peach across
                 // the pill, cycling at the LED's pace -- a mesh of 48 columns cut to the pill's own shape (each column as tall
                 // as the stadium is there), drawn under the glass's rims so its round ends get their soft edge from them
                 if (on) {
-                    static const int kTab[5][3] = {{66, 133, 244}, {155, 114, 203}, {217, 101, 112}, {246, 168, 120}, {66, 133, 244}};
+                    // (the LED's vivid hues too, 2026-11-19 -- as the sliders')
+                    static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
                     const float cyc = float(ImGui::GetTime()) * 0.25f;
                     const auto tabCol = [&](float f) {
                         f = f * 0.6f - cyc + 0.33f * float(t);
@@ -3738,6 +4072,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 ImGui::SetCursorScreenPos(ImVec2(x, o.y));
                 ImGui::PushID(id);
                 const bool hit = ImGui::InvisibleButton("##pb", ImVec2(bw, footH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##pb"));   // (the hover sound)
                 const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
                 float &lift = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##lift"), 0.0f);   // (lifts on hover, eased)
                 lift += ((hov && !act ? 1.0f : 0.0f) - lift) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));

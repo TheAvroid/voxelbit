@@ -1246,6 +1246,12 @@ private:
     // the eye's speed over the ground, and whether it is a jet's (update: no flowers or mushrooms grown past 90 m/s)
     uint64_t heldFar_ = 0;        // region fills held back for the far structure's room (update), since the last line said
     uint32_t heldFarTold_ = 0;
+    // WHY A REGION WAITS (user 2026-11-19, bare 256 m squares on dia50 that "do eventually load"): counted by update, said
+    // every 10 s while any tree region has no trees yet -- its ground's tiles not read in, no block free in the band, the
+    // far structure's room (heldFar_), or the frame's share spent
+    uint64_t waitGround_ = 0, waitBand_ = 0, waitCap_ = 0;
+    int bareRegions_ = 0;   // (tree regions wanted with no trees drawn yet, this update)
+    std::chrono::steady_clock::time_point waitTold_{};
     bool fastEye_ = false, eyeSeen_ = false;
 public:
     bool swayPaused() const;   // the eye is too fast for the wind's motion to be seen (sway, the grass, the seaweed)

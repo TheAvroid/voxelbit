@@ -27,9 +27,17 @@ cbuffer gWebCB
     float gRimM;       // the gold rim's width, metres
     float4 gGold;      // linear
     float4 gFrameCol;  // linear
+    // THE SCENE IN FRONT (user 2026-11-19: "the internet window covers the hand even when far away"): the trace's own
+    // depth guide (NDC, render size) -- where the scene is nearer than the window, the window is not drawn
+    float gUseDepth;
+    float gDepthNear;
+    float gDepthFar;
+    float gDepthPad;
+    float2 gDepthSize;
 };
 
 Texture2D gPage;
+Texture2D<float> gDepth;
 SamplerState gSampler;
 
 float roundBox(float2 p, float2 b, float r)
@@ -47,6 +55,17 @@ float4 main(float2 texC: TEXCOORD, float4 posH: SV_POSITION) : SV_TARGET
     if (abs(dn) < 1e-6f) discard;
     const float t = dot(gAt - gCamPos, n) / dn;
     if (t <= 0.0f) discard;
+    if (gUseDepth > 0.5f)
+    {
+        const int2 dp = int2(posH.xy * gDepthSize / gSize);
+        const float d = gDepth.Load(int3(dp, 0));
+        if (d < 0.99999f)
+        {
+            const float sceneZ = gDepthNear / max(1e-6f, 1.0f - d * (gDepthFar - gDepthNear) / gDepthFar);
+            const float panelZ = t * dot(dir, normalize(gCamW));
+            if (sceneZ < panelZ - 0.03f) discard;
+        }
+    }
     const float3 q = gCamPos + dir * t - gAt;
     const float2 p = float2(dot(q, gRight), dot(q, gUp));
     // a pixel's footprint on the plane, metres -- the edges' softening

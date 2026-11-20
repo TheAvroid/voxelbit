@@ -72,6 +72,17 @@ std::string ForestApp::netMapName() const {
 }
 
 void ForestApp::chatAdd(const std::string &who, const std::string &text, bool mine, bool system) {
+    // A NOTICE IS A REPLY, NOT CHAT (user 2026-11-19, "joining ... / joined ..." in a box of their own over the T box: "you
+    // still have the text when someone types /join a seperate design from the rest... keep it in the center like everything
+    // else"): the relay's notes go to the T box's reply -- the pill in the middle every command answers in; only what
+    // people say is the chat log's
+    if (system) {
+        consoleMsg_ = text;
+        consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+        std::printf("chat: %s\n", text.c_str());
+        std::fflush(stdout);
+        return;
+    }
     chat_.push_back(ChatLine{who, text, nowSeconds(), mine, system});
     while (chat_.size() > kChatKeep) chat_.pop_front();
     std::printf("chat: %s%s%s\n", who.c_str(), who.empty() ? "" : ": ", text.c_str());
@@ -462,9 +473,22 @@ void ForestApp::netLabels(const Vec3 &camPos, const Vec3 &camDir) {
 // where the box stands at its tallest, newest at the bottom, in a grey pill. The box open: the last rows whatever their
 // age; shut: only rows younger than kChatShowS, fading out.
 extern Vec3 gViewPos, gViewDir;   // the camera as last drawn (platform/app_frame.cpp)
+// THE CHAT LOG IN THE NEW UI (user 2026-11-19, the "joined ... as blake" lines in the old pixel words: "when typing /join
+// text appeared in the bottom left from the old ui. fix this" + "all text that appears after hitting enter on a command
+// should be in the new ui"): the rows are made here as before and drawn in the UI pass (ui/app_hud.cpp drawConsoleBox's
+// head, v2ChatRows) -- the panel's face on its glass, bottom left -- no words in the world. kChatUi false: as before
+static constexpr bool kChatUi = true;
+static std::vector<std::string> gChatS;
+static std::vector<float> gChatA;
+static std::vector<uint32_t> gChatC;   // (0xAABBGGRR, its alpha full -- multiplied by gChatA)
+int v2ChatRows(const std::string **s, const float **a, const uint32_t **c) {
+    *s = gChatS.data(), *a = gChatA.data(), *c = gChatC.data();
+    return int(gChatS.size());
+}
 void ForestApp::tickChat3d() {
     V2Holo *slot = &tracer_.holo[kHoloChat0];
     for (int i = 0; i < kHoloChats; ++i) slot[i] = V2Holo{};
+    gChatS.clear(), gChatA.clear(), gChatC.clear();
     if (chat_.empty() || pauseOpen_ || menuOpen_ || mapView_) return;
     const double now = nowSeconds();
     // the rows: each line "name: text" (a notice as it is), word-wrapped, newest last
@@ -477,8 +501,10 @@ void ForestApp::tickChat3d() {
     const float k = 0.8f * 4.0f;   // the menus' ink
     for (const ChatLine &c : chat_) {
         const double age = now - c.at;
-        if (!consoleOpen_ && age > kChatShowS) continue;
-        const float a = consoleOpen_ ? 1.0f : float(std::min(1.0, (kChatShowS - age) / kChatFadeS));
+        // (ONLY THE NEW ONES, BOX OPEN OR NOT -- user 2026-11-19, the old "joined ..." lines standing over the T box each time it
+        //  opened: "now this shows default. the top part shouldnt be there": a line shows kChatShowS and fades, whatever the box)
+        if (age > kChatShowS) continue;
+        const float a = float(std::min(1.0, (kChatShowS - age) / kChatFadeS));
         const float3 tint = c.system ? float3(k, k * 0.72f, k * 0.25f) : c.mine ? float3(k * 0.75f, k * 0.9f, k) : float3(k, k, k);
         std::string para = c.who.empty() ? c.text : c.who + ": " + c.text;
         while (!para.empty()) {
@@ -494,6 +520,17 @@ void ForestApp::tickChat3d() {
     }
     if (rows.empty()) return;
     if (int(rows.size()) > kChatRows) rows.erase(rows.begin(), rows.end() - kChatRows);
+    if (kChatUi) {
+        for (const Row &r : rows) {
+            gChatS.push_back(r.s);
+            gChatA.push_back(r.a);
+            // (the tints as colours: a notice gold, your own pale blue, the rest white)
+            const float m = maxf(1e-3f, maxf(r.tint.x, maxf(r.tint.y, r.tint.z)));
+            const auto ch = [&](float v) { return uint32_t(std::lround(clampf(v / m, 0.0f, 1.0f) * 255.0f)); };
+            gChatC.push_back(IM_COL32(ch(r.tint.x), ch(r.tint.y), ch(r.tint.z), 255));
+        }
+        return;
+    }
     // -- the corner, as tickConsole3d finds it --
     constexpr float kReach = 3.0f, kCell = 0.012f, kPillPad = 2.5f, kConMarginPx = 24.0f;
     const float pitch = float(kHoloAdvance) * kCell, lineH = float(kHoloRows + 3) * kCell;

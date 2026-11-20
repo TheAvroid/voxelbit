@@ -527,6 +527,7 @@ struct ClipGround {
     std::function<float(double, double)> drainedDepthOver(const DemTiles::View &v, double x0, double z0, double x1,
                                                           double z1);
     const DemTiles &demTiles() const { return tiles_; }
+    size_t tilesWarmQueued() { return tiles_.warmQueued(); }   // (the trees' waiting line -- TreeStream::update)
     DemTiles *demTilesForMesh() { return &tiles_; }   // world/groundmesh.h reads the same tiles
     const RockTiles &rockTiles() const { return rocks_; }
     // the 1 m samples under a WORLD rectangle, pinned (the trees' heights)

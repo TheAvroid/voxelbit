@@ -37,12 +37,25 @@ cbuffer gCrossCB
     // texture coordinate, because the centre has to land ON a pixel and a
     // divide would put it half a pixel off at odd resolutions.
     float2 gSize;
-    float gArm;   // half the length of a bar: 16 px at 1080p, so 32 across
-    float gHalf;  // half its thickness: 2 px at 1080p, so 4 through
+    float gArm;   // the RING's outer radius: 12 px at 1080p (a bar's half length while it was a cross)
+    float gHalf;  // half the ring's line: 1.5 px at 1080p, so 3 through
 };
 
 float4 main(float2 texC: TEXCOORD, float4 posH: SV_POSITION) : SV_TARGET
 {
+    // A RING NOW, NOT A CROSS (user 2026-11-19: "also make the cursor in game the circle as well" -- the menu pointer's
+    // ring, ForestApp::menuRingCursor): still inverting what is under it, and with a SMOOTH edge -- the line's coverage
+    // of the pixel (`cov`, 0..1) is what the blend inverts by, so an edge pixel goes part way: the blend is
+    // src x (1 - dst) + dst x (1 - src), which with src = cov is dst + cov x (1 - 2 dst) -- the backdrop at 0, its inverse
+    // at 1 (makeCrosshair). The cross's test is kept below, unused
+    {
+        const float d = length(posH.xy - gSize * 0.5f);
+        const float cov = saturate(gHalf + 0.5f - abs(d - (gArm - gHalf)));
+        if (cov <= 0.0f)
+            discard;
+        return float4(cov, cov, cov, 1.0f);
+    }
+
     // Distance from the centre, folded into one quadrant: the plus is
     // symmetric, so one comparison per axis does all four arms.
     const float2 p = abs(posH.xy - gSize * 0.5f);

@@ -41,8 +41,9 @@ REM YOSEMITE 50 km (user 2026-11-17, source\places\yosemite\chain50.sh + chain50
 REM spawn, 20.3 M trees (lidar in 39 windows, Meta canopy in 61), 18 new foothill tree models, 54 fps / 9.4 GB headless
 set "YOSDEM=%VBROOT%\source\places\yosemite\bake\yos50.vbdem"
 REM YELLOWSTONE 50 km (user 2026-11-19: "the teleport tab is missing the other locations.. add the other locations including
-REM yellowstone"): source\places\yellowstone\chain50.sh -- its ground and trees baked; the finish (rocks, moss, caves,
-REM roads) still running on 11-19, those layers arrive when it ends
+REM yellowstone"): source\places\yellowstone\chain50.sh .. chain50f.sh + after50.sh -- FULLY BAKED 11-19 15:15 (100 of 100
+REM lidar windows, rocks, moss, caves, roads, layers without soil colours, tint, water_fix, shore sand, 68 thermal areas
+REM painted; OSM houses + town water skipped -- Overpass was down, user "skip the houses")
 set "YELDEM=%VBROOT%\source\places\yellowstone\bake\yel50.vbdem"
 REM run.bat's: every tree on the asset editor's deck, the trees' reach (5.5 Mi slots: the models to ~4.7 km, no far-forest
 REM columns) and their LOD, counted online on the website
@@ -66,7 +67,7 @@ if exist "%LOGS%\earth-2.log" move /y "%LOGS%\earth-2.log" "%LOGS%\earth-3.log" 
 if exist "%LOGS%\earth-1.log" move /y "%LOGS%\earth-1.log" "%LOGS%\earth-2.log" >nul
 if exist "%LOG%" copy /y "%LOG%" "%LOGS%\earth-1.log" >nul
 echo earth: %date% %time% -- North Cascades, %MAPDEM% > "%LOG%"
-REM (THE MAP NOT BAKED YET: source\places\diablo\chain10.log says how far its bake is -- no empty world is started)
+REM (THE MAP NOT BAKED YET: the place's chain log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (
   echo earth: Diablo Lake is still baking -- see source\places\diablo\chain50.log >> "%LOG%"
   exit /b 1
@@ -84,14 +85,14 @@ if not exist "%EXE%" (
   taskkill /f /im voxelbit-splash-run.exe >nul 2>&1
   exit /b 1
 )
-REM WASHINGTON ON BOOT (user 2026-11-16: "open up in washington on boot"): North Cascades, Diablo Lake (dia50) -- the
-REM Rockies (%RMNDEM%) and the Smokies stay in PLACES
+REM NORTH CASCADES ON BOOT (user 2026-11-19: "have earth.bat load in north cascades auto" -- after a few minutes on
+REM Yellowstone; Washington since 11-16 before that): Diablo Lake (dia50); every other place stays in PLACES
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite --forest-spawn"
 echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
 REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
-set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%;yosemite=%YOSDEM%;yellowstone=%YELDEM%"
+set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat
 REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what /plane does"): /plane on

@@ -42,6 +42,7 @@
 
     ImFont *px3_ = nullptr;    // the face at px3Size_, or null for Consolas
     ImFont *yFont_ = nullptr;  // [Y]'s face: the website's Download button's -- Jost Medium, capitals, tracked (bakePx3)
+    ImFont *yBigFont_ = nullptr;   // ...the same face made BIG, for words drawn large (the zombie rounds' banner, game over)
     float px3Size_ = 0.0f;
     bool px3Failed_ = false;
 
@@ -487,11 +488,17 @@
     void loadTrophy();
     void tickDiscovery(float dt);   // the words and the trophy, before the frame is traced (app_capture)
     void tickConsole3d();           // the T console's line (or its reply) as words at the bottom left of the view
+    void drawConsoleBox(Gui *pGui, float fbH);   // ...drawn in the panel's look since 2026-11-19 (ui/app_hud.cpp)
     void replayDiscovery();         // the last one again (or "stone age"), jingle and all -- Tab on its own
 
     void makeCrosshair();
 
     void drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target);
+    // THE MENU POINTER, DRAWN BY THE CROSSHAIR'S OWN PASS (user 2026-11-19: "the ui circle seems different then the
+    // ingame circle"): a Windows cursor cannot invert smoothly, so over a menu the ring is drawn here instead -- the same
+    // shader, size and inversion as the HUD ring, at the mouse, AFTER the GUI (Falcor patch 18), and the Windows cursor is
+    // hidden (menuRingCursor answers nullptr once this has run -- an old Falcor.dll never calls it, the OS ring stays)
+    void onAfterGuiRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> &target) override;
 
     // -----------------------------------------------------------------------
     // The profile report.
