@@ -192,7 +192,18 @@ PLACES = {
     # 1 m DEM: WA Western North 2016. city=True TOOLS-side (no naturalize: the dams, Highway 20, Diablo town kept), place
     # `town 1`. Home: the Overlook's pull-off, facing west down the lake to Diablo Dam.
     'diablo': dict(zone=10, ce=639400, cn=5397200, dir='C:/voxelbit/source/places/diablo', prefix='dia', km=10,
-                   main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16', tnm_fillers=[], fill_tag='_none_',
+                   main=(), tnm_main='WA_Western_WA_QL1_LiDAR_2016_B16',
+                   # EVERY USEFUL SURVEY FILLS WHAT B16 DID NOT FLY (user 2026-11-20, for the 100 km: "impelement all useful
+                   # and valid surveys you can" -- B16 is the valleys only, ~19% of the new ring): one filler a km, the
+                   # first of these that flew it (source/places/diablo/lidar_inv100.py has where each comes from);
+                   # tnm_ept: the ones whose points come from Amazon's EPT (by name prefix), clipped to their km and
+                   # turned into UTM 10 LAS named FILL_* (fill_tag) so lpc2trees fills only B16's empty 1 m cells
+                   tnm_fillers=['WA_CentralWildfire_D22', 'WA_NorthCentral_2021_B21', 'WA_EasternCascades_2019_B19',
+                                'Glacier_Peak_WA_QL1_LiDAR', 'WA_MtBaker_2015'],
+                   tnm_ept={'WA_CentralWildfire_D22': 'WA_CentralWildfire_', 'WA_NorthCentral_2021_B21': 'WA_NorthCentral_',
+                            'WA_EasternCascades_2019_B19': 'WA_EasternCascades_',
+                            'WA_MtBaker_2015': 'USGS_LPC_WA_MtBaker_2015'},   # (rockyweb gave ~17 KB/s a connection: days)
+                   fill_tag='FILL_',
                    spawn=(609.0, 289.0), rock_cell=0.25, grown_stones=True, city=True, shrub_min_multi=0.0, rock_max_slope=3.0, max_tree_slope=1.43,
                    # (snowline 1600 since 2026-11-17 (1850 tried first: still bare tips in the renders) -- user: "make the tips of the mountains snowy. they dont seem so on washington": 2150 left 1.1% of the ground round the lake white; 1850 is the Cascades' real summer snow, ~8% there. Was 2150, user 2026-11-13 "can you snow on the peaks of the mountains" + "just like in run.bat":
                    #  the same ~3% of the map above it as Tahoe's 2,706 m line -- 2,300 m left 1.3%)
@@ -281,6 +292,20 @@ PLACES = {
                    rock_cell=0.25, river_only=765.0,   # (river_only: water only where it joins the Colorado -- canyon_water.py)
                    place=dict(name='canyon', snowline=3740, desert=1, lake=0, home=(-2540, 4020, 28),
                               rock='strata', life='songbirds')),   # (life: the songbirds, the chipmunk, the cobra and the green gecko alone -- and the canyon's own sound, 10-30)   # (rock: the canyon's beds by height -- TraceGround.slang canyonStrata, 10-30) (home: YAKI POINT's rim top, E 402460 N 3990980, 2214 m, level ground 25 m back from the edge, facing NNE with Zoroaster (7.4 km) and Brahma Temple lined up in clear sight over the canyon -- fitted from gca10's 1 m DEM 10-30)
+    # BRYCE CANYON (user 2026-11-20: "can you start a 10kmx10km of canyon lands utah" -> "actually do bryce canyon utah"):
+    # UTM 12, the middle on the BRYCE AMPHITHEATER (37.622 N 112.160 W) -- the box -112.216..-112.104, 37.576..37.668:
+    # Sunrise Point (x -224 z -678), Sunset Point (-505, -93), Inspiration Point (-856, 479), Bryce Point (122, 2034), the
+    # Navajo Loop / Queen's Garden down among the hoodoos, the visitor centre (-648, -2015) to the north; the rim ~2,400-
+    # 2,500 m, the Paunsaugunt Plateau's ponderosa forest behind it, the Claron Formation's pink and orange hoodoos below.
+    # Amazon EPT (resources.geojson, 11-20): USGS_LPC_UT_Southern_QL1_2018 over the amphitheater (QL1, ~8+ pts/m2),
+    # UT_KaneCo_2019 over the whole square (the filler; the B2_2018 piece at the north edge is under it too). Home SUNSET
+    # POINT, facing east into the amphitheater. No snow (the rim is far under 2706 + 110*(39.1-37.6) + 700 ~ 3570).
+    'bryce': dict(zone=12, ce=397600, cn=4164500, dir='C:/voxelbit/source/places/bryce', prefix='bry', km=10,
+                  main=('USGS_LPC_UT_Southern_QL1_2018_LAS_2019',), fillers=('UT_KaneCo_2019',), fill_tag='KaneCo',
+                  spawn=(-505.0, -93.0), rock_cell=0.25, max_tall=1.6, grown_stones=True, city=True, max_tree_slope=1.43,
+                  flat_water=True,   # (no rivers in the square: water_fix's level rule for every body -- 11-20)
+                  place=dict(name='bryce', snowline=3600, desert=0, lake=0, home=(-505, -93, 90), town=1,
+                             rock='hoodoos')),   # (the Claron's orange limestone -- TraceGround hoodooRock, 11-20)
     'sonoran': dict(zone=12, ce=320000, cn=3555000, dir='C:/voxelbit/source/places/sonoran', prefix='son', km=30,
                     main=('AZ_OrganPipeCactusNM_',), fillers=('AZ_PimaCo_',), fill_tag='PimaCo', spawn=(0.0, 0.0),
                     min_ndvi=0.05),

@@ -2269,7 +2269,13 @@ void main(uint3 tid: SV_DispatchThreadID)
                 }
                 const float wSunR = saturate(0.25f + gParams.sky.sunDir.y * 2.0f);
                 const float3 selfR = float3(0.018f, 0.070f, 0.092f) * wSunR;
-                float3 reflR = lerp(selfR, skyR, saturate(rdir.y * 4.0f));
+                // FROM BELOW, ONLY EVER THE WATER (user 2026-11-20, under the lake again: "underwater theres a glitch in the
+                // display" -- a white band of sky, the shore in black spikes across it, between the surface's underside and
+                // the depths): a ray leaving the lake past the critical angle is turned back by total internal reflection,
+                // so its mirror is the water's own colour. But a wave's facet tilts the mirror direction, and at a graze it
+                // tipped UP -- rdir.y > 0 picked the sky (the white), and the path followed it up through the surface into
+                // the shore (the spikes). From below the mirror is the water, always, and it goes down (see the TIR below)
+                float3 reflR = entering ? lerp(selfR, skyR, saturate(rdir.y * 4.0f)) : selfR;
 
                 // -------------------------------------------------------------
                 // THE REFLECTION IS THE WORLD NOW, NOT JUST THE SKY -- AND THIS
@@ -2338,7 +2344,10 @@ void main(uint3 tid: SV_DispatchThreadID)
                 // the ray inside, which is the one case that must still bend.
                 const float eta = entering ? (1.0f / h.mat.ior) : h.mat.ior;
                 float3 wi = refract(d, nF, eta);
-                if (dot(wi, wi) < 1e-6f) wi = rdir;      // TIR: follow the mirror
+                if (dot(wi, wi) < 1e-6f) {   // TIR: follow the mirror -- DOWN, from below (a wave's tilt tipped it up and out)
+                    wi = rdir;
+                    if (!entering && wi.y > -0.02f) wi = normalize(float3(wi.x, -max(abs(wi.y), 0.02f), wi.z));
+                }
                 else inWater = entering;
 
                 // ---------------------------------------------------------

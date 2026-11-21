@@ -7,6 +7,9 @@
 // ---------------------------------------------------------------------------
 #include "player/physics.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace v2 {
 
 bool Physics::init() {
@@ -153,6 +156,83 @@ bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, fl
     groundJ0_ = j0;
     groundN_ = n;
     return true;
+#endif
+}
+
+bool Physics::setCarGround(const float *heightY, int n, float x0, float z0, float spacing) {
+#if !V2_HAS_PHYSX
+    (void)heightY; (void)n; (void)x0; (void)z0; (void)spacing;
+    return false;
+#else
+    if (!ready_ || !heightY || n <= 1) return false;
+    float base = 1e30f;
+    for (int k = 0; k < n * n; ++k)
+        if (std::isfinite(heightY[k])) base = std::min(base, heightY[k]);
+    if (!(base < 1e29f)) return false;
+    constexpr float kScale = 0.01f;   // (1 cm steps, +-327 m of relief)
+    std::vector<physx::PxHeightFieldSample> samples(size_t(n) * size_t(n));
+    for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+            const float y = heightY[size_t(i) + size_t(j) * size_t(n)];
+            physx::PxHeightFieldSample &sm = samples[size_t(i) * size_t(n) + size_t(j)];   // (rows along x, columns along z)
+            sm.height = physx::PxI16(std::clamp(std::isfinite(y) ? std::lround((y - base) / kScale) : 0L, 0L, 32767L));
+            sm.materialIndex0 = 0;
+            sm.materialIndex1 = 0;
+        }
+    physx::PxHeightFieldDesc hd;
+    hd.format = physx::PxHeightFieldFormat::eS16_TM;
+    hd.nbColumns = physx::PxU32(n);
+    hd.nbRows = physx::PxU32(n);
+    hd.samples.data = samples.data();
+    hd.samples.stride = sizeof(physx::PxHeightFieldSample);
+    physx::PxHeightField *hf = PxCreateHeightField(hd, physics_->getPhysicsInsertionCallback());
+    if (!hf) return false;
+    clearCarGround();
+    const physx::PxHeightFieldGeometry geo(hf, physx::PxMeshGeometryFlags(), kScale, spacing, spacing);
+    carGround_ = physics_->createRigidStatic(physx::PxTransform(physx::PxVec3(x0, base, z0)));
+    if (physx::PxShape *gs = physx::PxRigidActorExt::createExclusiveShape(*carGround_, geo, *material_)) {
+        physx::PxFilterData f = gs->getSimulationFilterData();
+        f.word2 = 6u;
+        gs->setSimulationFilterData(f);
+    }
+    scene_->addActor(*carGround_);
+    hf->release();
+    return true;
+#endif
+}
+
+void Physics::clearCarGround() {
+#if V2_HAS_PHYSX
+    if (carGround_) {
+        if (scene_) scene_->removeActor(*carGround_);
+        carGround_->release();
+        carGround_ = nullptr;
+    }
+#endif
+}
+
+void Physics::setMass(int h, float kg) {
+#if V2_HAS_PHYSX
+    if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)] || kg <= 0.0f) return;
+    physx::PxRigidBodyExt::setMassAndUpdateInertia(*bodies_[size_t(h)], kg);
+#else
+    (void)h; (void)kg;
+#endif
+}
+
+void Physics::setBodyWord2(int h, uint32_t w) {
+#if V2_HAS_PHYSX
+    if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+    physx::PxRigidDynamic *a = bodies_[size_t(h)];
+    physx::PxShape *sh[8];
+    const physx::PxU32 n = a->getShapes(sh, 8);
+    for (physx::PxU32 k = 0; k < n; ++k) {
+        physx::PxFilterData f = sh[k]->getSimulationFilterData();
+        f.word2 = w;
+        sh[k]->setSimulationFilterData(f);
+    }
+#else
+    (void)h; (void)w;
 #endif
 }
 
@@ -895,6 +975,7 @@ void Physics::shutdown() {
     }
     statics_.clear();
     if (groundActor_) { groundActor_->release(); groundActor_ = nullptr; }
+    if (carGround_) { carGround_->release(); carGround_ = nullptr; }
     if (controller_) { controller_->release(); controller_ = nullptr; }
     if (controllers_) { controllers_->release(); controllers_ = nullptr; }
     if (scene_) { scene_->release(); scene_ = nullptr; }

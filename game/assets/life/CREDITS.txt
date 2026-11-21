@@ -21,6 +21,7 @@ ANIMALS (Sketchfab, Creative Commons Attribution 4.0 -- CC BY 4.0)
   Red fox
     "Animated Red Fox - 3D Animal Model" by AnimalMesh 3D
     https://sketchfab.com/3d-models/eab32d36b86e4ee78633fd69d2bec6a5
+    (and the arctic fox, life/arcticfox -- the same model recoloured white, 2026-11-20)
   Parrots (the scarlet, blue-and-yellow and great green macaws, the
   sulphur-crested cockatoo -- one model, recoloured)
     "Scarlet Macaw" by Mateus Schwaab
@@ -58,6 +59,8 @@ PURCHASED (WildMesh 3D, "100 MODELS" pack)
   Wild boar -- "Wild Boar" by WildMesh 3D
   Toucan (model 1 on the backslash) -- "Tukan" by WildMesh 3D, its colours
   brightened
+  Mountain goat (life/mountaingoat, 2026-11-20) -- "MountainGoat" by WildMesh 3D, its coat
+  brightened to a mountain goat's white
 
   Changes: posed from their animations, rescaled, re-oriented and voxelised
   at 10 cm; the colours were sampled from the textures and reduced to a

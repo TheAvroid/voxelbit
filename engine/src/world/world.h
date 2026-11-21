@@ -505,7 +505,9 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 468;   // + 8 turkeys (2026-11-18)
+constexpr int kMarchSlots = 482;   // + 6 mountain goats (2026-11-20)
+// was: constexpr int kMarchSlots = 476;   // + 8 snow bunnies (2026-11-20)
+// was: constexpr int kMarchSlots = 468;   // + 8 turkeys (2026-11-18)
 // was: constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)
 // was: constexpr int kMarchSlots = 454;   // + 12 hens grown from chicks, + 16 chicks out of eggs -- the farm; + 1, the deer
                                    //   as couples (8 + 8 pine, 6 + 6 birch) -- 2026-10-17
@@ -8392,6 +8394,11 @@ class World {
     // private entries of its own -- the base lays them); a replaced mesh's triangles and structure
     // are handed back kFlyerReleaseFrames later, as releaseFlyerModel's are
     int cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz);
+    // ...AND ONE THAT IS COMPACTED (2026-11-20, "my game says 20 fps": the bridges' and houses' tiles as clones kept their
+    // UNCOMPACTED structures -- ~2.5 GB more on North Cascades, over budget, frame generation off). A mesh made elsewhere
+    // (on a worker, with `base`'s colour table) put in as a model of its own whose structure is built the way
+    // addFlyerModel's is: recorded in a flyer batch and compacted by its drain (or built and compacted now, outside one)
+    int addFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz);
     // -- THE VR HEADSET'S SURFACES (vr.bat, ui/vrheadset.h; user 2026-11-05) -----------------------------------------
     // What one authored palette entry of a flyer model became (addFlyerModel's idOfEntry, kept in HeldModel::ids) --
     // the material byte a mesh cloned off that model writes -- and a gloss for it: the model's OWN private entry when
@@ -8423,6 +8430,9 @@ class World {
     // removed ("INVALID CALL", 2026-10-28: the caves' tiles and plants cloned a few hundred a frame). Callers keep to
     // kLooseBuildsPerFrame a frame; at LOAD time only, loadSyncPoint lets them go on (everything recorded run, waited for)
     static constexpr int kLooseBuildsPerFrame = 24;
+    // ...COUNTED HERE, FOR EVERY CALLER TOGETHER (2026-11-20: the snow's clones and the bridges' tiles each kept to 24 on
+    // their own -- 48 in one device frame would lap the 64-slot ring): what is left of this device frame's share
+    int looseBuildsLeft() const { return looseEpoch_ == epoch_ ? std::max(0, kLooseBuildsPerFrame - looseUsed_) : kLooseBuildsPerFrame; }
     void loadSyncPoint() { syncPoint(); }
     void replaceFlyerMesh(int model, const VoxMesh &mesh);
     struct RetiredMesh {
@@ -11746,6 +11756,8 @@ class World {
     // round again. The device runs about a frame behind, the drain builds a
     // handful of pieces a frame, and this is several frames of them.
     static constexpr size_t kLooseRing = 64;
+    uint64_t looseEpoch_ = ~0ull;   // (the device frame looseUsed_ counts -- looseBuildsLeft)
+    int looseUsed_ = 0;
     LooseRing looseRing_;
 
     // A copy into the upload ring, split over a few threads once it is big

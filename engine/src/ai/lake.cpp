@@ -2240,6 +2240,10 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
                   const std::vector<FishFrame> &strip, float cellM, uint32_t salt, bool schools,
                   uint8_t woods, uint8_t notIn) {
     if (strip.empty()) return;
+    // ...BUT ONLY THREE OF THEM (user 2026-11-20: "remove all of the tropical fish from the water.... I just want to see
+    // salmon, cod, and bass"): on the real-world maps' lakes the salmon (0), the bass (1) and the cod (7) and no other
+    // ...AND THE CATFISH (4) -- "also add the catfish to the waters... he travels alone" (its row: no school, alone)
+    if (openWater && species != 0 && species != 1 && species != 4 && species != 7) return;
     // OPEN WATER (the real-world map): no band, no salt -- every fish in any lake (see openWater)
     if (openWater) woods = 0, notIn = 0;
     const bool sea = seaSpecies(species) && !openWater;

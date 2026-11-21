@@ -567,11 +567,89 @@ float4 riverFlow(float2 w)
 }
 
 // THE WAKE's height at local pl (and its slope, its foam); 0 away from the boat
-float wakeEta(float2 pl, out float foam)
+// A PLANE'S WASH (user 2026-11-20: "when a plane flys right above water.... it creates foam and ripples in the water"):
+// gClip38.y 1 -- the trail is a jet's (or a helicopter's) ground track, gWake[i].w the wash's strength there (0..1, faded by
+// the host with height, speed and age), gClip39.w the wingspan. Under it: a white band of spray that widens and frays
+// behind, the water pressed down beneath the plane, and ripples running out sideways from the track
+float washEta(float2 pl, out float foam)
 {
     foam = 0.0f;
     const int n = int(gClip38.x);
     if (n < 2) return 0.0f;
+    float best = 1e9f, sb = 0.0f, I = 0.0f;
+    for (int i = 0; i < n - 1; ++i)
+    {
+        const float4 a = gWake[i], b = gWake[i + 1];
+        const float2 dd = b.xy - a.xy;
+        const float l2 = dot(dd, dd);
+        if (l2 < 1e-6f) continue;
+        const float tt = saturate(dot(pl - a.xy, dd) / l2);
+        const float dist = length(pl - (a.xy + dd * tt));
+        if (dist < best)
+        {
+            best = dist;
+            sb = lerp(a.z, b.z, tt);
+            I = lerp(a.w, b.w, tt);
+        }
+    }
+    if (I < 0.01f) return 0.0f;
+    const float2 pw = pl + gClip10.xy;
+    const float tW = gParams.waterTime;
+    const float halfW = 0.5f * gClip39.w * (1.0f + sb / 70.0f);   // (the blast spreading as it falls behind)
+    const float jag = halfW * 0.35f * (2.0f * wNoise2(pw * 0.25f + float2(tW * 0.2f, 1.3f)) - 1.0f);
+    const float band = smoothstep(halfW + jag, 0.35f * (halfW + jag), best);
+    const float spray = smoothstep(0.30f, 0.70f, wNoise2(pw * 1.1f + float2(tW * 0.6f, -tW * 0.4f)));
+    const float lace = smoothstep(0.35f, 0.80f, wNoise2(pw * 0.6f + float2(-tW * 0.3f, tW * 0.5f)));
+    foam = saturate(1.3f * I * band * exp(-sb / 120.0f) * (0.35f + 0.65f * max(spray, lace)));
+    // the ripples: rings running out from the track, fading with distance off it and behind the plane
+    const float rip = cos(1.4f * best - 5.0f * tW) * exp(-best / (3.0f * halfW + 4.0f)) * exp(-sb / 90.0f);
+    const float dip = -0.25f * band * exp(-sb / 10.0f);   // (pressed down right under it)
+    return I * (0.10f * rip + dip);
+}
+
+float wakeEta(float2 pl, out float foam)
+{
+    foam = 0.0f;
+    if (gClip38.y > 0.5f) return washEta(pl, foam);   // (a plane's wash, not a boat's wake -- washEta)
+    const int n = int(gClip38.x);
+    if (n < 2) return 0.0f;
+    // THE BOW WAVE (user 2026-11-20: "theres no foam in front of the boat... I want you to improve the foam look in front
+    // and sides of the boat"): everything below is measured BEHIND the bow (sb), so ahead of the stem nothing was ever white,
+    // and the bow's white water rode the wake's arms -- which start inside the hull, so it showed only metres back. Here, in
+    // the bow's own frame (gClip39: the stem, the heading, the hull's length; the speed the trail's first point's): a
+    // crescent of white water heaped just ahead of the stem, wider and further out the faster it goes, and running back
+    // from it along both shoulders, hugging the hull as it widens to its beam over the first third -- ragged and tufted
+    // with the water's own noise, so no edge of it is a line
+    float bowFoam = 0.0f, bowEta = 0.0f;
+    {
+        const float U0 = gWake[0].w;
+        const float hullL0 = max(gClip39.w, 2.0f);
+        const float2 fw = float2(sin(gClip39.z), cos(gClip39.z));
+        const float2 dv = pl - gClip39.xy;
+        const float along = dot(dv, fw), across = abs(dv.x * fw.y - dv.y * fw.x);
+        if (U0 > 0.6f && along > -0.55f * hullL0 && along < 4.0f && across < 0.6f * hullL0)
+        {
+            const float2 pwB = pl + gClip10.xy;
+            const float tB = gParams.waterTime;
+            const float rag = 2.0f * wNoise2(pwB * 1.9f + float2(tB * 0.45f, -tB * 0.2f)) - 1.0f;
+            const float tuftB = smoothstep(0.28f, 0.7f, wNoise2(pwB * 3.3f + float2(-tB * 0.5f, tB * 0.3f)));
+            const float sp = smoothstep(0.6f, 3.0f, U0);
+            const float halfB = max(hullL0 * 0.2f, 0.8f);                  // (the hull's half beam, as below)
+            // the hull's half width at `along` behind the stem: nothing at the stem, its beam a third of the way back
+            const float hw = halfB * sqrt(saturate(-along / (0.33f * hullL0)));
+            // 1. ahead of the stem: a heap of white a little in front, as wide as the bow is blunt, further out with speed
+            const float reach = 0.45f + 0.09f * min(U0, 10.0f);
+            const float aheadBand = smoothstep(-0.1f, 0.15f, along) * smoothstep(reach * (1.0f + 0.35f * rag), 0.1f, along);
+            const float aheadW = smoothstep(0.55f * halfB + 0.25f * reach, 0.05f, across);
+            // 2. the shoulders: a band just off the hull's side, from the stem back over the first half, thinning as it goes
+            const float band = 0.35f + 0.06f * min(U0, 10.0f);
+            const float off = across - hw;
+            const float shoulder = smoothstep(-0.12f, 0.08f, off) * smoothstep(band * (1.0f + 0.4f * rag), 0.05f, off) *
+                                   smoothstep(-0.55f * hullL0, -0.2f * hullL0, along) * step(along, 0.05f);
+            bowFoam = saturate(1.4f * aheadBand * aheadW + 1.1f * shoulder) * (0.45f + 0.55f * tuftB) * sp;
+            bowEta = 0.05f * min(U0, 6.0f) / 6.0f * aheadBand * aheadW;   // (the water heaped at the stem)
+        }
+    }
     // the nearest stretch of the trail
     float best = 1e9f, sb = 0.0f, y = 0.0f, U = 0.0f;
     for (int i = 0; i < n - 1; ++i)
@@ -591,7 +669,7 @@ float wakeEta(float2 pl, out float foam)
             y = dist;
         }
     }
-    if (sb <= 0.0f || U < 0.5f) return 0.0f;
+    if (sb <= 0.0f || U < 0.5f) { foam = bowFoam; return bowEta; }   // (ahead of the stem: the bow wave alone)
     const float g = 9.81f;
     const float arm = 0.354f * sb;   // tan(19.47 degrees)
     // (the waves' length off a speed of at most 6 m/s: a planing runabout's wake is the short, steep waves its hull
@@ -669,8 +747,8 @@ float wakeEta(float2 pl, out float foam)
     //  lace stopped square across the bow like the rest did)
     const float stemIn = smoothstep(0.0f, 0.15f * hullL + 1.5f * wNoise2(pw * 1.4f + float2(5.0f, tW * 0.3f)), sb);
     foam = saturate(churn * (0.5f + 0.5f * lace) + 1.25f * bow + 0.85f * side +
-                    armF * 0.35f * lace * fall * smoothstep(3.0f, 6.0f, U) * stemIn);
-    return A * (eta1 + eta2) - 0.08f * churnMask * min(U, 6.0f) / 6.0f;
+                    armF * 0.35f * lace * fall * smoothstep(3.0f, 6.0f, U) * stemIn + bowFoam);
+    return A * (eta1 + eta2) - 0.08f * churnMask * min(U, 6.0f) / 6.0f + bowEta;
 }
 
 // A WATER COLUMN'S EXTRA HEIGHT (surf + wake) at local pl, for the camera's march -- the surf off the entry's depth and
@@ -1738,6 +1816,45 @@ float3 grassTreeHue(float3 a)
     // the needles' greens, not 1.1-1.6x -- about a third darker, the sunlit blade no brighter than the needle it matches
     return lerp(bg0, bg1, t) * (0.75f + 0.3f * t);
 }
+
+// THE MEADOW'S OWN COLOURS OVER THE TREES' GREEN (user 2026-11-20, an open meadow one flat green from the air: "blend in the
+// satellite photo's own colour more strongly, plus large soft patches of yellow-green and brown, so it's not one flat
+// tint"): `tree` is grassTreeHue's green, `pre` the colour before it (the photograph's and the satellite tint's hue, which
+// grassTreeHue drops), p the LOCAL point. Two things on top, at the voxel's own brightness:
+//   - the PHOTOGRAPH'S HUE back at 35% -- a swale greener, a dry bench tan, where the satellite saw it;
+//   - soft PATCHES ~24 m across (7 m inside them) of yellow-green (sun-cured sedge) and of brown (dried grass and earth),
+//     world-fixed value noise (gClip10 re-bases the frame) -- big and gentle, never a single yellow blade.
+// One noise pair per shaded grass hit (not per step); the swaying blades (TraceRadiance) take the same.
+float3 meadowHue(float3 tree, float3 pre, float3 p)
+{
+    const float lt = max(1e-4f, dot(tree, float3(0.2126f, 0.7152f, 0.0722f)));
+    const float lp = max(1e-4f, dot(pre, float3(0.2126f, 0.7152f, 0.0722f)));
+    float3 a = lerp(tree, pre * (lt / lp), 0.35f);
+    const float2 w = p.xz + gClip10.xy;
+    const float n1 = snowPileNoise(w / 24.0f + float2(311.0f, 97.0f)), n2 = snowPileNoise(w / 7.0f + float2(53.0f, 801.0f));
+    const float n3 = snowPileNoise(w / 31.0f + float2(907.0f, 433.0f));
+    const float yel = smoothstep(0.56f, 0.78f, 0.75f * n1 + 0.25f * n2);
+    const float brn = smoothstep(0.60f, 0.80f, 0.7f * n3 + 0.3f * n2) * (1.0f - yel);
+    const float la = max(1e-4f, dot(a, float3(0.2126f, 0.7152f, 0.0722f)));
+    const float3 yg = float3(0.080f, 0.095f, 0.022f) * (la / 0.090f), br = float3(0.070f, 0.050f, 0.024f) * (la / 0.053f) * 0.95f;
+    a = lerp(a, yg, 0.55f * yel);
+    return lerp(a, br, 0.5f * brn);
+}
+// BRYCE'S HOODOOS (the .vbplace's rock 'hoodoos', gClip6.z 4 -- user 2026-11-20 with a photograph of the amphitheater from
+// its rim: "this is what bryce canyon should look like"): the Claron Formation's limestone -- a saturated orange-red, beds a
+// metre or two thick a shade apart wavering along the face, thinner pink beds and the odd cream-white limestone bed, and
+// near the rim (~2,400 m and up) the paler white member taking over. Linear albedo
+float3 hoodooRock(float3 p, float along, float vj)
+{
+    const float asl = canyonAsl(p);
+    float3 c = lerp(float3(0.50f, 0.15f, 0.048f), float3(0.66f, 0.26f, 0.095f), wNoise2(float2(along / 35.0f, asl / 2.6f)));
+    const float pink = wNoise2(float2(along / 90.0f, asl / 1.6f) + 2.3f);
+    c = lerp(c, float3(0.70f, 0.38f, 0.23f), 0.7f * saturate((pink - 0.62f) * 5.0f));
+    const float pale = wNoise2(float2(along / 70.0f, asl / 2.4f) + 6.1f);
+    c = lerp(c, float3(0.74f, 0.62f, 0.46f), 0.8f * saturate((pale - 0.80f) * 6.0f));
+    c = lerp(c, float3(0.68f, 0.54f, 0.39f), 0.5f * saturate((asl - 2420.0f) / 60.0f));   // (the rim's white member: a warm cream, half way -- full strength washed the rim out, 11-20)
+    return c * (0.92f + 0.16f * vj);
+}
 // A STONE'S OWN COLOUR BY THE PLACE'S ROCK (user 2026-11-17, Yellowstone: "will there be orange colors in the terrain?"
 // -> "implement 1 and 2"): the talus, the cliffs' stone blocks, the scree and the stones at a face's foot were the Sierra's
 // grey granite on every map, so the Grand Canyon of the Yellowstone's yellow and orange walls would have baked grey -- the
@@ -1752,6 +1869,12 @@ float3 rockStone(float s0, float s1, float s2)
 {
     const int kind = int(gClip6.z + 0.5f);
     float3 c;
+    if (kind == 4)   // (Bryce's Claron: orange to deep orange, one in five a cream limestone stone)
+    {
+        c = lerp(float3(0.60f, 0.22f, 0.075f), float3(0.42f, 0.13f, 0.045f), s0);
+        if (s2 < 0.2f) c = float3(0.72f, 0.60f, 0.45f) * (0.9f + 0.2f * s1);
+        return c * (0.92f + 0.16f * s1);
+    }
     if (kind == 2)
     {
         c = lerp(float3(0.55f, 0.48f, 0.31f), float3(0.44f, 0.30f, 0.11f), s0);   // cream .. ochre
@@ -1773,7 +1896,7 @@ float3 rockStone(float s0, float s1, float s2)
 float3 rockStoneMean()
 {
     const int kind = int(gClip6.z + 0.5f);
-    return kind == 2 ? float3(0.47f, 0.36f, 0.19f) : kind == 1 ? float3(0.17f, 0.10f, 0.085f) : float3(0.13f, 0.125f, 0.118f);
+    return kind == 4 ? float3(0.55f, 0.20f, 0.075f) : kind == 2 ? float3(0.47f, 0.36f, 0.19f) : kind == 1 ? float3(0.17f, 0.10f, 0.085f) : float3(0.13f, 0.125f, 0.118f);
 }
 
 // the desert's shrub land at a LOCAL point, by level 0's column (a swaying blade stands only there)
@@ -1953,7 +2076,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     if (tintable && !tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);
     const bool treeHued = (fam == kGroundGrass || h.blade) && !flowerHead && !pileSnow && !gTexWet(hv0) && !gTexNoSnow(hv0) &&
                           !gTexSnow(hv0) && !gTexDug(hv0) && !canopyCol && ((hv0 >> 25) & 1u) == 0u;   // (grassTreeHue)
-    if (lite && treeHued) L.albedo = grassTreeHue(L.albedo);   // (a bounce: the same green)
+    if (lite && treeHued) L.albedo = meadowHue(grassTreeHue(L.albedo), L.albedo, pv);   // (a bounce: the same green)
     if ((fam == kGroundSand || fam == kGroundSoil) && gTexNoSnow(hv0) && !flowerHead && !h.blade)
     {
         const float3 dc = kDesertPhoto[(hv0 >> 29) & 7u];
@@ -2253,7 +2376,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo *= lerp(float3(1.0f, 1.0f, 1.0f), gm, gk);
     }
     if (tintable && tintGrassLate) L.albedo = floorTinted(L.albedo, pv, n, fam, h.blade);   // (the grass's -- see above)
-    if (treeHued) L.albedo = grassTreeHue(L.albedo);   // (the trees' green -- see grassTreeHue)
+    if (treeHued) L.albedo = meadowHue(grassTreeHue(L.albedo), L.albedo, pv);   // (the trees' green -- see grassTreeHue; the meadow's patches -- meadowHue)
     // BARE EARTH IS EARTH (2026-10-10): the photograph took a dry slope near white and
     // the dirt came out cream, a beach. The Elk Mountains' soils are grey-brown off
     // the shale and red-brown off the volcanics: the dirt leans to one of the two by a
@@ -2646,9 +2769,11 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             const int3 vc = int3(floor(pv / gClipLevel[0].y));
             const float vj = frac(sin(dot(float3(vc), float3(29.71f, 83.17f, 11.93f))) * 43758.5453f);
             const int rockKind = int(gClip6.z + 0.5f);
-            const bool redBeds = rockKind == 1, rhyolite = rockKind == 2;
+            const bool redBeds = rockKind == 1 || rockKind == 4, rhyolite = rockKind == 2;
             float3 rock;
-            if (rhyolite)
+            if (rockKind == 4)
+                rock = hoodooRock(pv, along, vj);   // (Bryce's: its beds by height -- hoodooRock; the red beds' joints)
+            else if (rhyolite)
             {   // YELLOWSTONE'S CANYON RHYOLITE (user 2026-10-29, the Grand Canyon of the Yellowstone): the hot springs
                 // rotted the lava to soft clay in blotches, not beds -- pale cream and yellow ochre by ~15 m patches,
                 // orange and salmon-pink washes where the iron came through, a whiter streak of the unaltered rock
@@ -2711,6 +2836,21 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         L.albedo = lerp(L.albedo, canyonStrata(pv, along, vj), canyonW);
         L.roughness = lerp(L.roughness, 0.85f, canyonW);
         L.translucency = lerp(L.translucency, 0.0f, canyonW);
+    }
+    // BRYCE'S ORANGE OVER ITS BARE GROUND (rock 'hoodoos', 11-20): every rock and bare-soil column -- the amphitheater's
+    // slopes, fins and spires, the scree at their feet -- the Claron's colours (hoodooRock), not the photograph's shaded
+    // tan; the forest's litter, grass, moss, sand, water, snow and dug ground keep theirs
+    if (int(gClip6.z + 0.5f) == 4 && (fam == kGroundRock || fam == kGroundSoil) && !canopyCol && !gTexWet(hv0) && !gTexSnow(hv0) &&
+        !gTexDug(hv0) && !flowerHead && !h.blade && ((hv0 >> 25) & 1u) == 0u)
+    {
+        const bool face = abs(n.y) < 0.5f;
+        const float along = face ? (abs(n.x) > 0.5f ? pv.z : pv.x) : pv.x + 0.6f * pv.z;
+        const int3 vc = int3(floor(pv / gClipLevel[0].y));
+        const float vj = frac(sin(dot(float3(vc), float3(29.71f, 83.17f, 11.93f))) * 43758.5453f);
+        const float k = fam == kGroundRock ? 1.0f : 0.8f;
+        L.albedo = lerp(L.albedo, hoodooRock(pv, along, vj), k);
+        L.roughness = lerp(L.roughness, 0.85f, k);
+        L.translucency = lerp(L.translucency, 0.0f, k);
     }
     // TURNED EARTH (ClipGround::till, user 2026-10-15: the hoe "should be tilling dirt like it was in the past"): bit 25
     // of a dry column -- v1's tilled brown (mat::TILLED, linear 0.30 0.17 0.07), a shade a voxel and darker in every

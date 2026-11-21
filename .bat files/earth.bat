@@ -29,7 +29,16 @@ set "VOXELBIT_DATA=%VBROOT%\."
 set "VOXELBIT_HOME=%VBROOT%\."
 REM (50 x 50 km since 2026-11-13 -- source\places\diablo\chain50.sh + chain50b.sh, the same centre; dia20 and dia10 are
 REM  still on disk: put dia20 or dia10 back here to play the smaller maps; the 20 km earth.bat is source\places\diablo\earth.bat.dia20)
-set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia50.vbdem"
+REM THE 80 KM NORTH CASCADES since 2026-11-20 (user: "build out the 80kmx80km north cascades map ... keep all the rules the
+REM same"): dia80, the same middle, ~8 km into Canada (tools/ca_sources.py). dia50 kept beside it -- the old line:
+REM BACK ON dia50 (user 2026-11-20, dia80 showing lines and dock outlines in its lakes, the speckled Ross Lake flats, walls
+REM  and trenches at its height sources' seams, late loading: "back to dia50 while I fix") -- dia80 is cleaned offline,
+REM  checked headless, then swapped back here.
+REM BACK ON dia80 (2026-11-20 13:25, cleaned and checked headless: Ross Lake at full pool 488.4 m (reservoir_pool), the
+REM  docks/booms/pens gone and every lake levelled (water_clean A-F), sand to the tree line, the border's gap strip refilled
+REM  from GLO-30 (border_seam)). The dia50 line, to go back:
+REM set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia50.vbdem"
+set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia80.vbdem"
 REM THE SMOKIES BY DEFAULT (user 2026-11-14: "open earth.bat on the smokies on default"): the game starts there; Diablo is
 REM the other place (--places). The 50 km Smokies (5 fps at first -- its 1359 bridge tiles all built at load and a peak-snow
 REM copy of every tree; both fixed 11-14: 38 fps, 9 GB). smk10 is still on disk
@@ -92,6 +101,10 @@ echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
 REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
+REM (bryce canyon REMOVED from the places 2026-11-20 -- user: "remove bryce canyon"; brycecanyon.bat still starts it.
+REM  It was in since 2026-11-20 -- user: "actually do bryce canyon utah": source\places\bryce\chain10.sh, the 10 km round
+REM  the Bryce Amphitheater, home Sunset Point)
+set "BRYDEM=%VBROOT%\source\places\bryce\bake\bry10.vbdem"
 set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat

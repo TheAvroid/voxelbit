@@ -215,6 +215,7 @@
 
 #include "voxel/vox.h"
 #include "core/gensplit.h"   // V2_GEN_DECL_ONLY / V2_GEN_INLINE -- the generators' own translation unit
+#include "world/uservox.h"   // (the user's pinecone.vox, hung in the pines -- pgHangCones, 2026-11-20)
 
 #include <algorithm>
 #include <array>
@@ -4887,10 +4888,154 @@ std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool seq
 //  forest or the coast's mixed evergreen woodland (7015 / 7014) grows them)
 // (city false: New York's twelve EMPTY -- only a city place (place.h city) grows them)
 // (east false: the Great Smoky Mountains' forty-two EMPTY -- only the Smokies grow them (TreeStream east_))
+
+// PINECONES IN THE TREES (user 2026-11-20: "are pinecones on the forest floor and in the trees? if not make it so" -- the
+// floor's were there (understorygen kCones, under every crown); the trees' (10-26's hangCones) never reached this engine).
+// Stamped into each grown model once, so every tree on every map carries them for nothing. A cone hangs DOWN from a
+// needle cell whose cells below are air (never on top of the foliage), in the OUTER part of a whorl (the shoots' tips,
+// where they grow) and the upper crown; a true fir's stand UPRIGHT on its top boughs. Lengths in 10 cm voxels from the
+// species' real cones: sugar pine 4 (25-50 cm), Jeffrey / ponderosa / gray pine 2, the firs 2 (upright 8-15 cm), the small
+// ones 1 (lodgepole, white, whitebark, limber, pinyon, Douglas-fir, spruce, hemlock, sequoia). Cedars, junipers, redwood
+// (cones under 3 cm) and the broadleaves: none. Colours: two browns already in the table (kPgW2, kPgRedBrown -- nothing
+// minted) and never past the 12-colour budget (pineGenSelfCheck) -- with no room the tree's own darkest bark.
+// V2_NO_CONES=1: none (the A/B).
+// ...THE USER'S OWN CONE SINCE 2026-11-20 ("use my pinecone.vox and put them in the pine trees"): every cone hung is
+// game/assets/decoration/pinecone.vox (uservox.h, 3 x 3 x 5) -- hanging, its stalk (z 4) just under the needle cell and its
+// tip down; a true fir's standing on its bough, the stalk on it and the tip up. Its seven browns go into the tree's own
+// palette as two (light and dark by the file's own shading -- the 12-colour budget), and the whole 3 x 3 x 5 must be air.
+// Fewer than the old stubs, it being bigger: one a ~2500 needle cells, 3 to 24 a tree
+inline void pgHangCones(VoxModel &m, int kind, uint32_t seed) {
+    using namespace pinegen;
+    int len = 0;
+    bool upright = false, upper = true;
+    switch (kind) {
+    case kPgSugarPine: len = 4; break;
+    case kPgJeffrey: case kPgPonderosa: case kPgGrayPine: len = 2; break;
+    case kPgRedFir: case kPgSubFir: case kPgWhiteFir: len = 2, upright = true; break;
+    case kPgLodgepole: case kPgWhitePine: case kPgWhitebark: case kPgLimber: case kPgPinyon: case kPgSequoia: len = 1; break;
+    case kPgDougFir: case kPgDouglasFirW: case kPgEngSpruce: case kPgBlueSpruce: case kPgHemlock: case kPgEHemlock:
+        len = 1, upper = false; break;   // (all through the crown)
+    default: return;
+    }
+    if (m.sx <= 0 || m.sz < 40) return;   // (a sapling under 4 m bears none)
+    const size_t sxy = size_t(m.sx) * size_t(m.sy);
+    auto idx = [&](int x, int y, int z) { return size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * sxy; };
+    bool inUse[256] = {}, leaf[256] = {};
+    for (uint8_t c : m.m) inUse[c] = true;
+    int used = 0, darkBark = 0, darkSum = 1 << 30;
+    for (int c = 1; c < 256; ++c) {
+        if (!inUse[c]) continue;
+        ++used;
+        const auto &p = m.pal[size_t(c - 1)];
+        leaf[c] = p[1] >= std::max(p[0], p[2]) + 8;
+        if (!leaf[c] && p[0] + p[1] + p[2] < darkSum) darkSum = p[0] + p[1] + p[2], darkBark = c;
+    }
+    auto colour = [&](PgCol k) -> int {
+        for (int c = 1; c < 256; ++c)
+            if (inUse[c] && m.pal[size_t(c - 1)][0] == k.r && m.pal[size_t(c - 1)][1] == k.g && m.pal[size_t(c - 1)][2] == k.b) return c;
+        if (used >= 12) return darkBark;
+        for (int c = 1; c < 256; ++c)
+            if (!inUse[c] && m.pal[size_t(c - 1)][3] == 0) {
+                m.pal[size_t(c - 1)] = {k.r, k.g, k.b, 255};
+                inUse[c] = true, ++used;
+                return c;
+            }
+        return darkBark;
+    };
+    // the crown: its height range and each row's widest reach from the trunk's axis
+    const float cx = 0.5f * float(m.sx - 1), cy = 0.5f * float(m.sy - 1);
+    std::vector<float> reach2(size_t(m.sz), 0.0f);
+    int zLo = m.sz, zHi = -1;
+    size_t nLeaf = 0;
+    for (int z = 0; z < m.sz; ++z)
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x)
+                if (leaf[m.m[idx(x, y, z)]]) {
+                    const float d2 = (float(x) - cx) * (float(x) - cx) + (float(y) - cy) * (float(y) - cy);
+                    reach2[size_t(z)] = std::max(reach2[size_t(z)], d2);
+                    zLo = std::min(zLo, z), zHi = std::max(zHi, z), ++nLeaf;
+                }
+    if (zHi < 0 || !darkBark) return;
+    const int zFrom = zLo + int((zHi - zLo) * (upright ? 0.8f : upper ? 0.35f : 0.15f));
+    (void)len;
+    const VoxModel &cone = uservox::get(uservox::kPinecone);
+    const int cw = cone.sx, cd = cone.sy, ch = cone.sz;
+    // where the cone's (cx, cy, cz) lands under (over, upright) the needle cell at (x, y, z)
+    auto spot = [&](int x, int y, int z, int kx, int ky, int kz, int *tx, int *ty, int *tz) {
+        *tx = x + kx - cw / 2, *ty = y + ky - cd / 2;
+        *tz = upright ? z + (ch - kz) : z - (ch - kz);
+    };
+    auto clear = [&](int x, int y, int z) {   // every cell the cone takes is inside the model and air
+        for (int kz = 0; kz < ch; ++kz)
+            for (int ky = 0; ky < cd; ++ky)
+                for (int kx = 0; kx < cw; ++kx) {
+                    if (!cone.at(kx, ky, kz)) continue;
+                    int tx, ty, tz;
+                    spot(x, y, z, kx, ky, kz, &tx, &ty, &tz);
+                    if (tx < 0 || ty < 0 || tz < 1 || tx >= m.sx || ty >= m.sy || tz >= m.sz || m.m[idx(tx, ty, tz)]) return false;
+                }
+        return true;
+    };
+    std::vector<uint32_t> cand;
+    for (int z = std::max(zFrom, 1); z <= zHi; ++z)
+        for (int y = 0; y < m.sy; ++y)
+            for (int x = 0; x < m.sx; ++x) {
+                if (!leaf[m.m[idx(x, y, z)]]) continue;
+                const float d2 = (float(x) - cx) * (float(x) - cx) + (float(y) - cy) * (float(y) - cy);
+                if (d2 < 0.3f * reach2[size_t(z)]) continue;   // (the outer ~45% of the whorl)
+                if (clear(x, y, z)) cand.push_back(uint32_t(idx(x, y, z)));
+            }
+    if (cand.empty()) return;
+    const int want = std::clamp(int(nLeaf / size_t(2500)), 3, 24);
+    // the file's browns as two of the tree's: its lighter half and its darker
+    int lum[256] = {};
+    int lumLo = 1 << 30, lumHi = -1;
+    for (uint8_t c : cone.m)
+        if (c) {
+            const auto &q = cone.pal[size_t(c - 1)];
+            lum[c] = q[0] + q[1] + q[2];
+            lumLo = std::min(lumLo, lum[c]), lumHi = std::max(lumHi, lum[c]);
+        }
+    const int lumMid = (lumLo + lumHi) / 2;
+    int light = darkBark, dark = darkBark;
+    {
+        int nL = 0, nD = 0, sL[3] = {}, sD[3] = {};
+        for (uint8_t c : cone.m)
+            if (c) {
+                const auto &q = cone.pal[size_t(c - 1)];
+                int *acc = lum[c] >= lumMid ? sL : sD;
+                (lum[c] >= lumMid ? nL : nD) += 1;
+                for (int k = 0; k < 3; ++k) acc[k] += q[size_t(k)];
+            }
+        if (nL) light = colour(PgCol{uint8_t(sL[0] / nL), uint8_t(sL[1] / nL), uint8_t(sL[2] / nL)});
+        dark = nD ? colour(PgCol{uint8_t(sD[0] / nD), uint8_t(sD[1] / nD), uint8_t(sD[2] / nD)}) : light;
+    }
+    PgRng r(seed);
+    int placed = 0;
+    for (size_t i = 0; i < cand.size() && placed < want; ++i) {
+        const size_t j = i + size_t(r.next() % uint32_t(cand.size() - i));
+        std::swap(cand[i], cand[j]);
+        const size_t at = cand[i];
+        const int z = int(at / sxy), y = int((at % sxy) / size_t(m.sx)), x = int(at % size_t(m.sx));
+        if (!clear(x, y, z)) continue;   // (a cone stamped since took its air)
+        for (int kz = 0; kz < ch; ++kz)
+            for (int ky = 0; ky < cd; ++ky)
+                for (int kx = 0; kx < cw; ++kx) {
+                    const uint8_t c = cone.at(kx, ky, kz);
+                    if (!c) continue;
+                    int tx, ty, tz;
+                    spot(x, y, z, kx, ky, kz, &tx, &ty, &tz);
+                    m.m[idx(tx, ty, tz)] = uint8_t(lum[c] >= lumMid ? light : dark);
+                }
+        ++placed;
+    }
+}
+
 V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city, bool east) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
+    const bool noCones = std::getenv("V2_NO_CONES") != nullptr;   // (pgHangCones)
     auto work = [&] {
         for (size_t i = next++; i < kPgSlots.size(); i = next++) {
             if (!all && !rockies && pgIsRockies(kPgSlots[i].kind)) continue;
@@ -4905,6 +5050,7 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, b
             if (!all && !east && pgIsSmokies(kPgSlots[i].kind)) continue;   // (the Smokies' 42: only their map, and the deck)
             if (!all && !yosemite && pgIsYosemiteSlot(int(i))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
+            if (i < size_t(kPgLiveCount) && !noCones) pgHangCones(out[i], kPgSlots[i].kind, pgHash(seed * 31u + 0xC0E5u + uint32_t(i)));
         }
     };
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));

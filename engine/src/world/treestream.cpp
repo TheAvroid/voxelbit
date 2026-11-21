@@ -203,6 +203,12 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
         float &pF = pr[understorygen::kFern], &pH = pr[understorygen::kHuckle], &pB = pr[understorygen::kBeargrass];
         float &pK = pr[understorygen::kKinnik], &pS = pr[understorygen::kSedge], &pC = pr[understorygen::kCones];
         if (underCrown(x, z)) pC = 0.06f;   // (a tree's own crown over it, whatever the cover round it)
+        // STICKS (user 2026-11-20: "add sticks under the trees"): under a tree's own crown, as the cones, a little more often
+        if (underCrown(x, z)) pr[understorygen::kSticks] = 0.08f;
+        // APPLES (user 2026-11-20: "scatter the apple.vox around the pine forest... make it somewhat rare though" + "put
+        // them on the ground... not in trees"): on the forest floor -- under a crown or in the woods, open ones too -- ~3 in
+        // 1000 square metres, scattered evenly (no colonies), never hung in a tree
+        if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.003f;
         if (c > 0.4f) {   // under the crowns
             if (wet > 0.3f) pF = 0.12f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
             else if (wet > -0.3f) pH = 0.05f, pF = 0.03f, pB = 0.006f;
@@ -214,11 +220,21 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
             pS = wet > 0.5f ? 0.06f : 0.0f, pH = 0.003f;
             if (cls != 2 && cls != 8) pB = wet < -0.2f ? 0.006f : 0.0f;
             if (cls == 6) pK = wet < 0.0f ? 0.01f : 0.0f;
+            // THE MEADOWS' OWN (user 2026-11-20, an open subalpine meadow one flat green -- "heather, huckleberry and
+            // wildflower patches (lupine, paintbrush) in clumps"): the heather's mats on the drier ground, the lupine through
+            // the middle, the paintbrush scattered in both, the huckleberry's thickets -- each in its own ~8 m colonies (the
+            // loop below), so a slope is a lupine field here and a heather bench there, never an even sprinkle
+            if (cls == 2 || cls == 7 || cls == 8) {
+                pr[understorygen::kHeather] = wet < 0.3f ? 0.08f : 0.0f;
+                pr[understorygen::kLupine] = wet > -0.4f && wet < 0.6f ? 0.06f : 0.0f;
+                pr[understorygen::kPaintbrush] = wet < 0.5f ? 0.025f : 0.0f;
+                pH = wet < 0.4f ? 0.03f : 0.003f;
+            }
         }
         float acc = 0.0f;
         for (int p = 0; p < understorygen::kPlants; ++p) {
             if (pr[p] <= 0.0f) continue;
-            const float col = p == understorygen::kCones
+            const float col = (p == understorygen::kCones || p == understorygen::kSticks || p == understorygen::kApples)
                                   ? 1.0f
                                   : std::clamp((flNoise(x, z, 8.0, 0xC0100u + uint32_t(p) * 977u) - 0.35f) * 4.0f, 0.0f, 2.0f);
             acc += pr[p] * col;
@@ -2165,6 +2181,15 @@ TreeStream::ModelGen TreeStream::generateModels() const {
             // RED-BED STONES ON A RED-BED MAP (user 2026-10-29, the Maroon Bells: "what about the rocks" -- grey granite
             // boulders under the Maroon Formation's cliffs): the granite's stone entries take the cliffs' mauve-maroon
             // (TraceGround's red beds, a shade lighter), light to dark as they were; lichen, moss and soil keep theirs
+            // (...AND BRYCE'S, user 2026-11-20 with a photograph of the amphitheater: the Claron's orange, a cream stone now
+            //  and then -- TraceGround's hoodoos)
+            if (place().rock == 4) {
+                static const uint8_t kOrange[][4] = {{1, 214, 120, 72}, {2, 192, 100, 58}, {3, 168, 84, 48}, {4, 222, 140, 92},
+                                                     {5, 198, 112, 66}, {6, 160, 80, 46}, {12, 226, 196, 160}, {19, 230, 170, 120},
+                                                     {20, 216, 150, 104}};
+                for (const auto &c : kOrange)
+                    if (size_t(c[0] - 1) < gb.model.pal.size()) gb.model.pal[size_t(c[0] - 1)] = {c[1], c[2], c[3], 255};
+            }
             if (place().rock == 1) {
                 static const uint8_t kRed[][4] = {{1, 150, 112, 104}, {2, 128, 92, 86},  {3, 104, 72, 68},  {4, 158, 124, 116},
                                                   {5, 126, 96, 90},   {6, 94, 70, 66},   {12, 150, 90, 72}, {19, 164, 130, 120},
@@ -2668,7 +2693,13 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                                                  : i == size_t(kCarrotFlower + kVegOnion) ? std::string("onion")
                                                                             : std::string("flower ") + plantgen::plFlowerName(int(i)),
                                           &k.sx, &k.sy, &k.sz,
-                                          /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+                                          /*keepVoxels=*/false, World::kLifeMatch,
+                                          // (THE CARROT AND THE ONION KEEP OFF THE LEAVES' ENTRIES -- user 2026-11-20: "it
+                                          //  looks like the carrots and apples are glowing?": shared at kLifeMatch, the
+                                          //  orange root and the tops landed on foliage ids -- the autumn crowns' oranges,
+                                          //  the leaves' greens -- whose see-through, lit-from-behind shading made them
+                                          //  glow. The flowers' petals keep sharing as before)
+                                          /*avoidFoliage=*/i >= size_t(kCarrotFlower));
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
@@ -2684,8 +2715,13 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             Kind k;
             k.group = kUnderGroup;
             k.species = int(i);
-            k.model = world.addFlyerModel(gen.under[i], std::string(understorygen::name(understorygen::plantOf(int(i)))), &k.sx,
-                                          &k.sy, &k.sz, /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false);
+            // (THE APPLES, THE CONES AND THE STICKS KEEP OFF THE LEAVES' ENTRIES -- user 2026-11-20: "it looks like the carrots
+            //  and apples are glowing?": the apple's reds shared an autumn crown's foliage id and wore its see-through,
+            //  lit-from-behind shading. The ferns, berries and flowers are leaves and keep sharing them)
+            const int plant = understorygen::plantOf(int(i));
+            const bool solid = plant == understorygen::kApples || plant == understorygen::kCones || plant == understorygen::kSticks;
+            k.model = world.addFlyerModel(gen.under[i], std::string(understorygen::name(plant)), &k.sx,
+                                          &k.sy, &k.sz, /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/solid);
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
@@ -2883,7 +2919,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
     {
         int nUnder = 0;
         for (const Kind &kk : kinds_) nUnder += kk.group == kUnderGroup;
-        if (nUnder) std::printf("  under    %d understory models (ferns, huckleberry, beargrass, kinnikinnick, sedge, pinecones)\n", nUnder);
+        if (nUnder) std::printf("  under    %d understory models (ferns, huckleberry, beargrass, kinnikinnick, sedge, pinecones, meadow flowers, sticks, apples)\n", nUnder);
     }
     if (nMush) setMushBuiltRev(kMushGenRev);   // grown by this revision (see kMushGenRev)
     if (nMush) std::printf("  mushrooms %d models (fly agaric %d, spring king %d, slippery jack %d, honey tuft %d), under the lidar conifers to %.0f m\n",
@@ -3713,7 +3749,7 @@ void TreeStream::addSnowStages(World &world, const VoxModel &bare, const Kind &k
 }
 
 // ONE KIND'S SNOWY COPIES MADE (see addSnowStages: what it remembered) -- false: none could be
-bool TreeStream::makeSnowKind(World &world, int kindIx) {
+bool TreeStream::makeSnowKind(World &world, int kindIx, const VoxModel *dressed) {
     const auto it = snowRecipe_.find(kindIx);
     if (it == snowRecipe_.end() || kindIx < 0 || size_t(kindIx) >= kinds_.size()) return false;
     const SnowRecipe &r = it->second;
@@ -3727,8 +3763,8 @@ bool TreeStream::makeSnowKind(World &world, int kindIx) {
     got.fill(-1);
     for (int st = 0; st < kSnowStages; ++st) {
         VoxModel own;
-        if (r.pre.empty()) own = snowDressKind(k, kindIx, r.bare, st);
-        const VoxModel &sm = r.pre.empty() ? own : r.pre[size_t(st)];
+        if (r.pre.empty() && !dressed) own = snowDressKind(k, kindIx, r.bare, st);
+        const VoxModel &sm = !r.pre.empty() ? r.pre[size_t(st)] : dressed ? *dressed : own;
         int sx = 0, sy = 0, sz = 0;
         const int m = sm.sx > 0 ? world.addFlyerModel(sm, r.name + " snow " + std::to_string(st + 1), &sx, &sy, &sz,
                                                       /*keepVoxels=*/false, World::kLifeMatch, /*avoidFoliage=*/false)
@@ -3747,30 +3783,114 @@ bool TreeStream::makeSnowKind(World &world, int kindIx) {
     return true;
 }
 
-// AS THE SNOW COMES: the kinds' snowy copies made, a few a frame -- what fits in budgetMs (one at least). Returns how
-// many were made this call (the app asks setWorldSnow again then: plants of a new copy's kind turn at the next pass)
+// THE SNOWY COPY OF EVERY KIND STILL WITHOUT ONE, MADE ON WORKER THREADS (snowDressJob_): its voxels (snowDressKind -- or
+// the pines' own, made with them) and its MESH, with the bare model's colour table and the snow's three rows pointed at
+// mat::SNOW_0..2 (kTreeSnowRgb). Both read only what does not change while it snows; each lands in snowMesh_[kind]
+void TreeStream::startSnowDress() {
+    snowDressStarted_ = true;
+    snowDressN_ = snowable_.size();
+    snowMesh_.assign(snowDressN_, VoxMesh{});
+    snowDims_.assign(snowDressN_, {0, 0, 0});
+    snowDressReady_.reset(new std::atomic<bool>[snowDressN_]);
+    struct Todo { int q; std::vector<uint8_t> ids; };
+    auto todo = std::make_shared<std::vector<Todo>>();
+    for (size_t q = 0; q < snowDressN_; ++q) {
+        snowDressReady_[q].store(false, std::memory_order_relaxed);
+        if (!snowable_[q] || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
+        if (snowRecipe_.find(int(q)) == snowRecipe_.end() || q >= kinds_.size()) continue;
+        const std::vector<uint8_t> *ids = (*worldForSnow_).flyerEntryIds(kinds_[q].model);
+        if (!ids) continue;
+        todo->push_back({int(q), *ids});   // (COPIED: flyers_ grows as the clones go in)
+    }
+    snowDressJob_ = std::async(std::launch::async, [this, todo]() {
+        std::atomic<size_t> next{0};
+        // (THREE, not every core but two -- measured 2026-11-20: twelve at full tilt starved the game's own threads)
+        const unsigned nt = std::max(1u, std::min(3u, std::thread::hardware_concurrency() / 4u));
+        std::vector<std::thread> ts;
+        for (unsigned t = 0; t < nt; ++t)
+            ts.emplace_back([&]() {
+                for (size_t i; (i = next.fetch_add(1)) < todo->size();) {
+                    Todo &td = (*todo)[i];
+                    const int q = td.q;
+                    const SnowRecipe &r = snowRecipe_.at(q);
+                    VoxModel own;
+                    if (r.pre.empty()) own = snowDressKind(kinds_[size_t(q)], q, r.bare, kSnowStages - 1);
+                    const VoxModel &sm = r.pre.empty() ? own : r.pre[0];
+                    if (sm.sx > 0) {
+                        // the snow's rows: whichever entries hold its colours, to its materials
+                        for (int e = 1; e <= 255; ++e)
+                            for (int c = 0; c < 3; ++c)
+                                if (sm.pal[size_t(e - 1)][3] && sm.pal[size_t(e - 1)][0] == kTreeSnowRgb[c][0] &&
+                                    sm.pal[size_t(e - 1)][1] == kTreeSnowRgb[c][1] && sm.pal[size_t(e - 1)][2] == kTreeSnowRgb[c][2] &&
+                                    size_t(e) < td.ids.size())
+                                    td.ids[size_t(e)] = uint8_t(mat::SNOW_0 + c);
+                        const VoxAsset a = toWorldWhole(sm);
+                        snowDims_[size_t(q)] = {a.sx, a.sy, a.sz};
+                        if (a.sx > 0) snowMesh_[size_t(q)] = meshAsset(a, td.ids, VOXEL_M);
+                    }
+                    snowDressReady_[size_t(q)].store(true, std::memory_order_release);
+                }
+            });
+        for (auto &t : ts) t.join();
+    });
+}
+
 int TreeStream::buildSnow(World &world, double budgetMs) {
     if (!ok) return 0;
-    const auto t0 = std::chrono::steady_clock::now();
+    (void)budgetMs;
+    worldForSnow_ = &world;
+    if (!snowDressStarted_) startSnowDress();
+    // THE READY ONES AS CLONES OF THEIR BARE MODELS -- at most World::kLooseBuildsPerFrame a frame (the loose ring's)
     int made = 0;
-    for (; snowNext_ < snowable_.size(); ++snowNext_) {
-        const int q = int(snowNext_);
-        if (!snowable_[size_t(q)] || (size_t(q) < snowModel_.size() && snowModel_[size_t(q)] >= 0)) continue;
-        if (makeSnowKind(world, q)) ++made;
-        if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() >= budgetMs) {
-            ++snowNext_;
-            break;
+    double cloneMs = 0.0;
+    const auto c0 = std::chrono::steady_clock::now();
+    for (size_t q = 0; q < snowable_.size() && q < snowDressN_ && world.looseBuildsLeft() > 0; ++q) {
+        // (AND ~5 ms A FRAME: a big tree's clone -- its triangles up, its structure recorded -- is up to ~16 ms; 24 of
+        //  them were a 170-380 ms frame)
+        if (made > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() > 5.0) break;
+        if (!snowable_[q] || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
+        if (!snowDressReady_[q].load(std::memory_order_acquire)) continue;
+        const Kind &k = kinds_[q];
+        const std::array<int, 3> d = snowDims_[q];
+        int m = -1;
+        if (snowMesh_[q].triCount() > 0 && d[0] == k.sx && d[2] == k.sz)   // (a footprint that moved would shift it: none)
+            m = world.cloneFlyerMesh(k.model, snowMesh_[q], d[0], d[1], d[2]);
+        snowMesh_[q] = VoxMesh{};
+        if (m < 0) {
+            snowable_[q] = 0;   // (never again)
+            continue;
         }
+        std::array<int, kSnowStages> got;
+        got.fill(m);
+        snowStage_[q] = got;
+        snowModel_[q] = m;
+        kindOfSnow_[m] = int(q), stageOfSnow_[m] = kSnowStages - 1;
+        ++made;
     }
-    if (made && std::getenv("V2_SNOW_LOG"))
-        std::printf("  snow     %d kind(s) dressed this frame (%zu of %zu looked at)%c", made, snowNext_, snowable_.size(), 10);
+    cloneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
+    if (made) {
+        world.requestTlasRebuild();
+        snowNext_ = std::max<size_t>(snowNext_, 1);
+        if (std::getenv("V2_SNOW_LOG"))
+            std::printf("  snow     %d snowy cop%s put in as clones, %.1f ms%c", made, made == 1 ? "y" : "ies", cloneMs, 10);
+    }
     return made;
 }
 
 // WHEN THE LAST OF IT HAS MELTED: every snowy copy given back (World::releaseFlyerModel -- frames later, nothing draws it
 // by then). Not while any slot still wears one (a pass still to come, a worked plant left as it was): false, ask again
 bool TreeStream::releaseSnow(World &world) {
-    if (!ok || snowNext_ == 0) return false;
+    if (!ok) return false;
+    if (snowDressJob_.valid()) {   // (the workers finish first -- they write into snowDressed_)
+        if (snowDressJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+        snowDressJob_.get();
+    }
+    if (snowDressStarted_) {
+        snowDressStarted_ = false;
+        snowMesh_.clear(), snowMesh_.shrink_to_fit(), snowDims_.clear();
+        snowDressReady_.reset(), snowDressN_ = 0;
+    }
+    if (snowNext_ == 0) return false;
     for (const World::TreeSlot &sl : slots_)
         if (sl.model >= 0) {
             const auto ss = stageOfSnow_.find(sl.model);
@@ -3788,6 +3908,8 @@ bool TreeStream::releaseSnow(World &world) {
         }
     for (int &m : snowModel_) m = -1;
     snowNext_ = 0;
+    snowSharePrev_ = -1.0f;   // (the next snowfall walks every slot once)
+    snowWalkOn_ = false, snowWalk_.clear(), snowWalkDirty_.clear();
     std::printf("  snow     melted: %d snowy cop%s given back%c", freed, freed == 1 ? "y" : "ies", 10);
     std::fflush(stdout);
     return true;
@@ -3807,11 +3929,13 @@ int TreeStream::snowModelAt(int kind, int stage) const {
 // with it). Now a plant's turn is a hash of its id between kSnowTurnLo and kSnowTurnHi of the lain share -- the wood
 // dresses as the snow comes and undresses as it goes, a few percent of it each step (setWorldSnow, also capped a call)
 static constexpr float kSnowTurnLo = 0.02f, kSnowTurnHi = 0.30f;
-int TreeStream::snowStageFor(float share, int64_t idK, int32_t idI) const {
+static float snowTurnOf(int64_t idK, int32_t idI) {
     uint64_t h = uint64_t(idK) * 0x9E3779B97F4A7C15ull ^ uint64_t(uint32_t(idI)) * 0xC2B2AE3D27D4EB4Full;
     h ^= h >> 31, h *= 0xBF58476D1CE4E5B9ull, h ^= h >> 29;
-    const float turn = kSnowTurnLo + (kSnowTurnHi - kSnowTurnLo) * float(h >> 40) / float(1ull << 24);
-    return share > turn ? 0 : -1;
+    return kSnowTurnLo + (kSnowTurnHi - kSnowTurnLo) * float(h >> 40) / float(1ull << 24);
+}
+int TreeStream::snowStageFor(float share, int64_t idK, int32_t idI) const {
+    return share > snowTurnOf(idK, idI) ? 0 : -1;
 }
 
 int TreeStream::kindOfDrawn(int model, bool *snowy, int *stage) const {
@@ -3882,55 +4006,96 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
         }
 }
 
-void TreeStream::setWorldSnow(World &world, float share) {
+void TreeStream::setWorldSnow(World &world, float share, bool full) {
     worldSnow_ = share;
     if (!ok) return;
-    std::vector<std::pair<int, int>> dirty;
+    // A NEW WALK (or a full one asked): the active ranges now, and -- not `full` -- only the slots whose turn lies between
+    // the share last applied and this one (a slot's stage is share > its turn: every other is skipped on its hash alone).
+    // A walk under way keeps ITS share until it ends (the lay creeps on every frame -- restarted each time it never would)
+    if (!snowWalkOn_ || full) {
+        snowWalkInc_ = !full && snowSharePrev_ >= 0.0f;
+        snowWalkLo_ = std::min(snowSharePrev_, share), snowWalkHi_ = std::max(snowSharePrev_, share);
+        snowWalkShare_ = share;
+        snowWalk_.clear();
+        for (const int li : {kTreeL, kShrubL, kMushL, kRockL})
+            for (const auto &kv : lay_[li].active) snowWalk_.push_back({kv.second.start, kv.second.start + kv.second.n});
+        snowWalkAt_ = 0;
+        snowWalkS_ = snowWalk_.empty() ? 0 : snowWalk_[0].first;
+        snowWalkOn_ = true;
+    }
+    const float walkShare = snowWalkShare_;
+    std::vector<std::pair<int, int>> &dirty = snowWalkDirty_;
     int turned = 0, seen = 0, worked = 0;
-    // NO MORE THAN kSnowTurnsPerCall a call (see snowStageFor): a fast day (X + the wheel) can move the share past many
-    // plants' turns in one frame -- the rest are left for the next calls (snowPending_: the app asks again each frame)
-    constexpr int kSnowTurnsPerCall = 100000;
-    snowPending_ = false;
-    for (const int li : {kTreeL, kShrubL, kMushL, kRockL})
-        for (const auto &kv : lay_[li].active)
-            for (int s = kv.second.start; s < kv.second.start + kv.second.n && !snowPending_; ++s) {
-                if (s < 0 || size_t(s) >= slots_.size() || size_t(s) >= slotTree_.size() || slotTree_[size_t(s)].i < 0) continue;
-                if (size_t(s) < slotPeakSnow_.size() && slotPeakSnow_[size_t(s)]) continue;   // (the peaks' own: always)
-                if (findHandle(s) >= 0) { ++worked; continue; }                              // (worked: as it was left)
-                World::TreeSlot &sl = slots_[size_t(s)];
-                // its plant: drawn whole, drawn snowy, or open as a kit (the kit's base in its slot -- open_, shrubOpen_)
-                const auto op = open_.find(s);
-                const auto so = shrubOpen_.find(s);
-                const int drawn = op != open_.end() ? op->second.full : so != shrubOpen_.end() ? so->second.full : sl.model;
-                if (drawn < 0) continue;
-                int stage = -1;
-                const int kind = kindOfDrawn(drawn, nullptr, &stage);
-                if (kind < 0 || snowModelAt(kind, kSnowStages - 1) < 0) continue;
-                ++seen;
-                // (the desert's shrub land stays bare -- slotDesert_, fill)
-                const bool bare = size_t(s) < slotDesert_.size() && slotDesert_[size_t(s)];
-                const int want = bare ? -1 : snowStageFor(share, slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
-                if (want == stage) continue;
-                // the kit closes: a snowy plant stands still (flutterOpenClose / shrubOpenClose never open one)
-                if (op != open_.end()) {
-                    freePieces(op->second.start, op->second.n);
-                    dirty.push_back({op->second.start, op->second.start + op->second.n});
-                    open_.erase(op);
-                }
-                if (so != shrubOpen_.end()) {
-                    freePieces(so->second.start, so->second.n);
-                    dirty.push_back({so->second.start, so->second.start + so->second.n});
-                    shrubOpen_.erase(so);
-                }
-                sl.model = want >= 0 ? snowModelAt(kind, want) : kinds_[size_t(kind)].model;
-                dirty.push_back({s, s + 1});
-                if (++turned >= kSnowTurnsPerCall) snowPending_ = true;
+    const auto body = [&](int s) {
+        if (s < 0 || size_t(s) >= slots_.size() || size_t(s) >= slotTree_.size() || slotTree_[size_t(s)].i < 0) return;
+        if (snowWalkInc_) {
+            const float turn = snowTurnOf(slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
+            if (turn < snowWalkLo_ || turn >= snowWalkHi_) return;
+        }
+        if (size_t(s) < slotPeakSnow_.size() && slotPeakSnow_[size_t(s)]) return;   // (the peaks' own: always)
+        if (findHandle(s) >= 0) { ++worked; return; }                              // (worked: as it was left)
+        World::TreeSlot &sl = slots_[size_t(s)];
+        // its plant: drawn whole, drawn snowy, or open as a kit (the kit's base in its slot -- open_, shrubOpen_)
+        const auto op = open_.find(s);
+        const auto so = shrubOpen_.find(s);
+        const int drawn = op != open_.end() ? op->second.full : so != shrubOpen_.end() ? so->second.full : sl.model;
+        if (drawn < 0) return;
+        int stage = -1;
+        const int kind = kindOfDrawn(drawn, nullptr, &stage);
+        if (kind < 0 || snowModelAt(kind, kSnowStages - 1) < 0) return;
+        ++seen;
+        // (the desert's shrub land stays bare -- slotDesert_, fill)
+        const bool bare = size_t(s) < slotDesert_.size() && slotDesert_[size_t(s)];
+        const int want = bare ? -1 : snowStageFor(walkShare, slotTree_[size_t(s)].k, slotTree_[size_t(s)].i);
+        if (want == stage) return;
+        // the kit closes: a snowy plant stands still (flutterOpenClose / shrubOpenClose never open one)
+        if (op != open_.end()) {
+            freePieces(op->second.start, op->second.n);
+            dirty.push_back({op->second.start, op->second.start + op->second.n});
+            open_.erase(op);
+        }
+        if (so != shrubOpen_.end()) {
+            freePieces(so->second.start, so->second.n);
+            dirty.push_back({so->second.start, so->second.start + so->second.n});
+            shrubOpen_.erase(so);
+        }
+        sl.model = want >= 0 ? snowModelAt(kind, want) : kinds_[size_t(kind)].model;
+        dirty.push_back({s, s + 1});
+        ++turned;
+    };
+    // ~kWalkMs A FRAME, then where it stopped is kept (snowPending_: the app calls again next frame)
+    constexpr double kWalkMs = 4.0;
+    const auto t0 = std::chrono::steady_clock::now();
+    bool out = false;
+    int k = 0;
+    while (snowWalkAt_ < snowWalk_.size() && !out) {
+        const std::pair<int, int> r = snowWalk_[snowWalkAt_];
+        if (snowWalkS_ < r.first) snowWalkS_ = r.first;
+        for (; snowWalkS_ < r.second; ++snowWalkS_) {
+            body(snowWalkS_);
+            if ((++k & 1023) == 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > kWalkMs) {
+                ++snowWalkS_;
+                out = true;
+                break;
             }
-    if (!dirty.empty()) world.setTreeBand(slots_, dirty, false, /*soft=*/true);
+        }
+        if (!out) {
+            ++snowWalkAt_;
+            if (snowWalkAt_ < snowWalk_.size()) snowWalkS_ = snowWalk_[snowWalkAt_].first;
+        }
+    }
+    snowPending_ = out || snowWalkAt_ < snowWalk_.size();
+    if (!snowPending_) {
+        if (!dirty.empty()) world.setTreeBand(slots_, dirty, false, /*soft=*/true);
+        dirty.clear();
+        snowWalkOn_ = false;
+        snowSharePrev_ = walkShare;
+        snowWalk_.clear();
+    }
     static const bool kLog = std::getenv("V2_SNOW_LOG") != nullptr;
     if (kLog && turned)
         std::printf("  snow     %d plant(s)/stone(s) changed stage of %d dressable (lain %.2f; %d worked, left as they were)%s%c",
-                    turned, seen, double(share), worked, snowPending_ ? " -- more next frame" : "", 10);
+                    turned, seen, double(walkShare), worked, snowPending_ ? " -- more next frame" : "", 10);
 }
 
 bool TreeStream::findSlot(double wx, double wz, float radiusM, int slot, float *tx, float *tz, float *ty, float *hM) const {
@@ -7214,6 +7379,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
 TreeStream::~TreeStream() {
     secQuit_ = true;
     if (secWorker_.valid()) secWorker_.wait();
+    if (snowDressJob_.valid()) snowDressJob_.wait();   // (the snow's workers write into snowDressed_ -- wait them out first)
 }
 
 // a block's records -> Recs, as load()/loadShrubs() make them (salt: the square's, so each crown's species draw is its own)

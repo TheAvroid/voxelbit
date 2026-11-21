@@ -111,6 +111,11 @@ inline bool v2FelledVsTrees(const physx::PxFilterData &f, const physx::PxFilterD
 inline bool v2PatchVsGroundChip(const physx::PxFilterData &a, const physx::PxFilterData &b) {
     return a.word2 == 4u && b.word2 == 3u;
 }
+// THE CAR (word2 5) NEVER MEETS THE PLAYER'S COARSE PATCH (word2 3, a 0.4 m field 10-20 cm under the true ground): it has
+// its own fine ground (word2 6, setCarGround -- user 2026-11-20, "do A": the car on the real ground)
+inline bool v2CarVsPatch(const physx::PxFilterData &a, const physx::PxFilterData &b) {
+    return a.word2 == 5u && b.word2 == 3u;
+}
 
 inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, physx::PxFilterData f0,
                                           physx::PxFilterObjectAttributes a1, physx::PxFilterData f1,
@@ -118,6 +123,7 @@ inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, ph
     pairFlags = physx::PxPairFlag::eCONTACT_DEFAULT;
     if (v2FelledVsTrees(f0, f1) || v2FelledVsTrees(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
     if (v2PatchVsGroundChip(f0, f1) || v2PatchVsGroundChip(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
+    if (v2CarVsPatch(f0, f1) || v2CarVsPatch(f1, f0)) return physx::PxFilterFlag::eSUPPRESS;
     if (physx::PxFilterObjectIsKinematic(a0) && physx::PxFilterObjectIsKinematic(a1))
         return physx::PxFilterFlag::eSUPPRESS;
     pairFlags |= physx::PxPairFlag::eDETECT_CCD_CONTACT;
@@ -949,6 +955,22 @@ class Physics {
         (void)h; (void)J; (void)at;
 #endif
     }
+    // THE CAR'S OWN GROUND (user 2026-11-20, "do A"): a height field of n x n samples `spacing` m apart from local (x0, z0),
+    // heights in local metres -- the TRUE surface under the car, fine enough for its body to land, roll and rest on (the
+    // player's patch is 0.4 m and sits under the voxel tops). One at a time; set again to move it. word2 6
+    bool setCarGround(const float *heightY, int n, float x0, float z0, float spacing);
+    void clearCarGround();
+    // A BODY'S MASS (its inertia re-derived from its shapes -- the centre of mass is set after, tuneVehicle) and the word2
+    // of its shapes' filter (5: the car -- v2CarVsPatch)
+    void setMass(int h, float kg);
+    void setBodyWord2(int h, uint32_t w);
+#if V2_HAS_PHYSX
+    // THE SDK AND A BODY ITSELF, for the car's Vehicle SDK (player/pxcar.cpp -- it drives the body in place, 2026-11-20)
+    physx::PxPhysics *sdk() const { return physics_; }
+    physx::PxRigidDynamic *rawBody(int h) const {
+        return (h < 0 || size_t(h) >= bodies_.size()) ? nullptr : bodies_[size_t(h)];
+    }
+#endif
     float massOf(int h) const {
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return 0.0f;
@@ -1071,6 +1093,7 @@ class Physics {
     physx::PxControllerManager *controllers_ = nullptr;
     physx::PxController *controller_ = nullptr;
     physx::PxRigidStatic *groundActor_ = nullptr;
+    physx::PxRigidStatic *carGround_ = nullptr;   // (setCarGround)
     std::vector<physx::PxRigidStatic *> statics_;
     std::vector<physx::PxRigidDynamic *> bodies_;
 #endif

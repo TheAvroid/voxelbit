@@ -203,12 +203,19 @@
     bool carRbHave_ = false, carRbGround_ = false;
     float carRbKickTo_ = 0.0f;    // (a boost's kick: the speed it is thrown to, m/s -- the next step)
     float carRbComp_[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // ...DRIVEN BY NVIDIA'S VEHICLE SDK (user 2026-11-20: "switch the car to physX vehcile SDK"): PhysX Vehicle2 on the same
+    // body -- an engine, a clutch, a five-speed automatic, four-wheel drive, Ackermann steering, springs with anti-roll
+    // bars, tyres that let go as they slide (player/pxcar.h). The ground under its wheels is still ours (carGroundY).
+    // V2_CAR_PX=0: the hand-made wheels above (carRbStep's own springs and tyres)
+    PxCar carPx_;
+    PxCarOut carPxOut_;
     struct CarRbIn { int drive = 0; bool boost = false, drv = false; float spin = 0.0f, accel = 0.0f, top = 1.0f;
                      float flipRoll = 0.0f, flipPitch = 0.0f; } carRbIn_;   // (A / D, W / S: the flip -- carRbStep)
     bool carRbWanted() const;
     void carRbStart();
     void carRbRelease();
     void carRbStep(float h);      // (Physics::preStep: the wheels' springs and tyres, once a solver step)
+    void carRbStepPx(float h);    // (...on NVIDIA's Vehicle SDK -- carPx_)
     void carRbSync(float dt);
     std::string carReset();       // (/reset: the vehicle upright on the ground where it is, still -- app_car.cpp)     // (the frame: the body's pose to car_, the impacts, the window)
     void carRbWindow(bool force);
@@ -259,6 +266,7 @@
     float fireCorner_[kFireSlots][3] = {};
     uint64_t fireStep_ = 0;
     void tickFlowFire();
+    void publishFireLights();   // ...and the explosions' light on what is round them (2026-11-20)
     void makeFireModels();
     int fireSlot(int k) const { return kCarSlot0 + 5 + kJetTracers + kJetMissiles + kJetRacks + 1 + k; }
     void publishJetRacks(bool show, const Vec3 &mid, const Vec3 &right, const Vec3 &up, const Vec3 &into);
@@ -414,3 +422,4 @@
     void vehicleDeckSolids(std::vector<Solid> *out, float reachM) const;
     static float boatDeckM(const CarSpec &sp) { return std::clamp(0.75f * sp.draft, 0.5f, 1.2f); }
     bool onBoatDeck(const Car &c, const CarSpec &sp) const;
+    bool onAiBoatDeck() const;   // ...on any of the AI's boats' (the footfalls' wood -- 2026-11-20)

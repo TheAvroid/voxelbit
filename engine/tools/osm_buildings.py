@@ -103,6 +103,9 @@ def game_running():
 def main():
     from pyproj import Transformer
     osm = fetch()
+    if '--fetch-only' in sys.argv:   # (chain100, 2026-11-20: the cache fetched while the lidar runs -- the bake is not touched)
+        log('fetch only: %s cached' % CACHE)
+        return
     t = Transformer.from_crs('EPSG:4326', 'EPSG:%d' % (26900 + P['zone']), always_xy=True)
     dem = np.memmap(BAKE + '.vbdem', np.float32, 'r', 104, (W, W))
     out, kinds = [], {}

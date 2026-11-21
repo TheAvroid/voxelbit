@@ -20,6 +20,16 @@ struct Bridge {
         int w = 0, h = 0, d = 0;                  // its box, voxels (x, UP, z) -- known before it is built
         int slot = -1;                            // the flyer slot it is drawn in while it is wanted (-1 none) -- ITS OWN
         bool want = false;                        // in the near list now (tickBridges)
+        // ITS MODEL MADE ON A WORKER (2026-11-20, "the game is hitching in general": a tile's model was 100-470 ms of the
+        // main thread -- "bridges: a tile 385 x 385 x 187 ... model 284.5 ms"): its voxels cut and meshed there (job), then
+        // put in as a clone of the bridges' template (World::cloneFlyerMesh) -- the caves' way
+        struct Job {
+            std::atomic<bool> done{false};
+            VoxMesh mesh;
+            int sx = 0, sy = 0, sz = 0;
+            size_t got = 0;
+        };
+        std::shared_ptr<Job> job;
     };
     std::vector<Tile> tiles;
     // A HOUSE (tools/osm_buildings.py's .vbhouses -- app_bridge.cpp buildHouse): its footprint and look, kept so its voxels
@@ -47,7 +57,9 @@ std::vector<uint8_t> bridgeSlotUsed_;
 std::vector<std::pair<int, int>> bridgeSlotOwner_;   // each slot's (bridge, tile), (-1, -1) free
 int bridgeHoldModel_ = -1;
 long bridgeTickN_ = 0;
-bool buildBridgeTile(Bridge &br, Bridge::Tile &t);
+bool buildBridgeTile(Bridge &br, Bridge::Tile &t);      // (started on a worker -- tickBridges takes it when done)
+bool buildBridgeTileNow(Bridge &br, Bridge::Tile &t);   // (...made on this thread: a bite into a house)
+static size_t cutBridgeTile(const Bridge &br, const Bridge::Tile &t, VoxModel *out);   // (its voxels -- read only, a worker's)
 void loadBridges();                                                              // the map's, at load
 // A HOUSE STRUCK (user 2026-11-17: "make the buildings able to be hit with tools, just like the environment"): houseRay --
 // the first house voxel a ray meets within reachM (its point and distance); houseChip -- a round bite out of the house's

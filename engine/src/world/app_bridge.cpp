@@ -18,6 +18,7 @@
 #include "platform/app_unit.h"
 #include <algorithm>
 #include <filesystem>
+#include <thread>
 #include <tuple>
 
 namespace v2 {
@@ -652,20 +653,9 @@ void ForestApp::loadBridges() {
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
 }
 
-// ONE TILE'S MODEL, cut from its bridge's voxels (the load used to make every one of them -- see bridgeWant_)
-bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
-    const auto tBuild0 = std::chrono::steady_clock::now();
-    if (br.hKind >= 0 && br.col.empty()) {   // (a house's voxels, the first time it is wanted -- see loadBridges)
-        HouseRec hr;
-        hr.xz = br.hxz;
-        hr.kind = br.hKind, hr.roof = br.hRoof, hr.levels = br.hLevels;
-        hr.height = br.hH, hr.footLo = br.hLo, hr.footHi = br.hHi, hr.seed = br.hSeed;
-        if (!buildHouse(br, hr, br.hDatum) || br.col.empty()) {
-            t.model = -2;
-            return false;
-        }
-    }
-    VoxModel m;
+// ONE TILE'S VOXELS, cut from its bridge's (read only -- a worker's)
+size_t ForestApp::cutBridgeTile(const Bridge &br, const Bridge::Tile &t, VoxModel *out) {
+    VoxModel &m = *out;
     for (int e = 1; e < kBridgePalN; ++e)
         m.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
     m.sx = t.w, m.sy = t.d, m.sz = t.h;   // (model y is world z; model z the height)
@@ -681,26 +671,81 @@ bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
                     ++got;
                 }
         }
-    // (NOTHING IN IT, or meshed to nothing: -2, never asked again -- at -1 it was cut again every frame it stayed near, and
-    //  since the frame's tiles go in one batch -- tickBridges -- each try would be a wait on the device)
-    if (!got) {
+    return got;
+}
+
+// THE BRIDGES' TEMPLATE (2026-11-20): one model holding every entry of their palette under their forced colours (the
+// houses' glass too) -- each tile is put in as a clone of it with its own mesh (cloneFlyerMesh), and meshed with its
+// table (bridgeTplIds_). -1 until the first tile is wanted
+static int gBridgeTpl = -1;
+static std::vector<uint8_t> gBridgeTplIds;
+static int gBridgeJobs = 0;   // (tiles on the workers now -- at most kBridgeJobs at once)
+
+// ...AND ONE MADE NOW, ON THIS THREAD (a bite into a house: houseChip re-meshes the tiles it reached at once)
+bool ForestApp::buildBridgeTileNow(Bridge &br, Bridge::Tile &t) {
+    VoxModel m;
+    if (!cutBridgeTile(br, t, &m)) {
         t.model = -2;
         return false;
     }
-    const auto tCut = std::chrono::steady_clock::now();
-    // (a house's windows: the clear glass -- the car's own reserved dielectric, kCarGlassRgb / behaviourMtl(6))
     const size_t forcedWas = world_.forcedColour_.size();
     if (const uint8_t glass = world_.behaviourMtl(6)) world_.forceModelColour(kCarGlassRgb[0], kCarGlassRgb[1], kCarGlassRgb[2], glass);
     t.model = world_.addFlyerModel(m, "bridge", &t.sx, &t.sy, &t.sz, /*keepVoxels=*/false, /*matchTol=*/0);
     world_.forcedColour_.resize(forcedWas);
     if (t.model < 0) t.model = -2;
-    {   // (what it cost this thread, when it is a hitch: the cut, then the model -- mesh and structure)
-        const double cutMs = std::chrono::duration<double, std::milli>(tCut - tBuild0).count();
-        const double modelMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tCut).count();
-        if (cutMs + modelMs > 5.0)
-            std::printf("bridges: a tile %d x %d x %d, %zu voxels -- cut %.1f ms, model %.1f ms%c", t.w, t.d, t.h, got, cutMs, modelMs, 10);
-    }
     return t.model >= 0;
+}
+
+// ONE TILE STARTED: a house's voxels made here the first time (they are the bridge's own, so on this thread), then the
+// cut and the mesh on a worker. false: nothing to build (t.model -2)
+bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
+    if (br.hKind >= 0 && br.col.empty()) {   // (a house's voxels, the first time it is wanted -- see loadBridges)
+        HouseRec hr;
+        hr.xz = br.hxz;
+        hr.kind = br.hKind, hr.roof = br.hRoof, hr.levels = br.hLevels;
+        hr.height = br.hH, hr.footLo = br.hLo, hr.footHi = br.hHi, hr.seed = br.hSeed;
+        if (!buildHouse(br, hr, br.hDatum) || br.col.empty()) {
+            t.model = -2;
+            return false;
+        }
+    }
+    if (gBridgeTpl < 0 || !world_.flyerEntryIds(gBridgeTpl)) {
+        VoxModel m;
+        for (int e = 1; e < kBridgePalN; ++e)
+            m.pal[size_t(e - 1)] = {kBridgePal[e - 1][0], kBridgePal[e - 1][1], kBridgePal[e - 1][2], 255};
+        m.sx = kBridgePalN - 1, m.sy = 1, m.sz = 1;
+        m.m.resize(size_t(m.sx));
+        for (int e = 0; e < m.sx; ++e) m.m[size_t(e)] = uint8_t(e + 1);
+        const size_t forcedWas = world_.forcedColour_.size();
+        if (const uint8_t glass = world_.behaviourMtl(6)) world_.forceModelColour(kCarGlassRgb[0], kCarGlassRgb[1], kCarGlassRgb[2], glass);
+        int sx = 0, sy = 0, sz = 0;
+        gBridgeTpl = world_.addFlyerModel(m, "bridge template", &sx, &sy, &sz, /*keepVoxels=*/false, /*matchTol=*/0);
+        world_.forcedColour_.resize(forcedWas);
+        if (gBridgeTpl < 0) {
+            t.model = -2;
+            return false;
+        }
+        world_.assignModelTables();
+        gBridgeTplIds = *world_.flyerEntryIds(gBridgeTpl);   // (COPIED: flyers_ grows under it)
+    }
+    auto job = std::make_shared<Bridge::Tile::Job>();
+    t.job = job;
+    ++gBridgeJobs;
+    const Bridge *bp = &br;
+    Bridge::Tile geo = t;
+    geo.job.reset();
+    const std::vector<uint8_t> ids = gBridgeTplIds;
+    std::thread([bp, geo, ids, job]() {
+        VoxModel m;
+        job->got = cutBridgeTile(*bp, geo, &m);
+        if (job->got) {
+            const VoxAsset a = toWorldWhole(m);
+            job->sx = a.sx, job->sy = a.sy, job->sz = a.sz;
+            if (a.sx > 0) job->mesh = meshAsset(a, ids, VOXEL_M);
+        }
+        job->done.store(true, std::memory_order_release);
+    }).detach();
+    return true;
 }
 
 void ForestApp::tickBridges() {
@@ -753,36 +798,41 @@ void ForestApp::tickBridges() {
                                    Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
         }
     }
-    // BUILT: nearest first -- all of them under the loading screen; else ~3 ms of them a frame
-    // IN ONE FLYER BATCH A FRAME (the streaming core, 2026-11-15: "bridges: a tile 179 x 28 x 12, 1060 voxels -- cut 0.0 ms,
-    // model 45.6 ms"): out of a batch addFlyerModel builds each structure with TWO waits on the device and sends the whole
-    // material table -- 45-54 ms a tile whatever its size, so flying past a bridge was five frames of 80-100 ms in a row.
-    // World::beginFlyerBatch records the structures and holds the materials to one drain and one upload when the frame's
-    // tiles are in -- the caves' way (app_cave.cpp, caveLoadStep). Opened only when there is a tile to build.
+    // BUILT ON WORKERS, NEAREST FIRST (2026-11-20, "the game is hitching in general" -- a tile's model was 100-470 ms of the
+    // main thread): each wanted tile's voxels are cut and meshed on a worker (buildBridgeTile -- at most kBridgeJobs at
+    // once), and the finished ones go in as models of their own with the bridges' template's colour table, their
+    // structures recorded in ONE flyer batch a frame and COMPACTED by its drain (World::addFlyerMesh -- as clones they kept
+    // the uncompacted structures, ~2.5 GB over budget: "my game says 20 fps"), the batch ended without a wait on the device
+    // (endFlyerBatchLazy -- these are flyer-band slots only), ~4 ms of them a frame
     {
+        constexpr int kBridgeJobs = 4;
         const auto t0 = std::chrono::steady_clock::now();
         bool batch = false;
         for (const auto &w : bridgeWant_) {
             Bridge &br = bridges_[size_t(w.first)];
             Bridge::Tile &t = br.tiles[size_t(w.second)];
-            if (t.model != -1) continue;   // (built, or nothing to build -- see buildBridgeTile)
-            static const bool kBatch = std::getenv("V2_CORE_OLD") == nullptr;   // (V2_CORE_OLD=1: a wait a tile, as before)
-            if (!batch && kBatch) world_.beginFlyerBatch(), world_.setLazyMaterials(true), batch = true;
-            buildBridgeTile(br, t);
-            // (in a batch the frame's cost is its END -- one wait on the device and the material table sent once, whatever the
-            //  count -- so the tiles that are due go in together, ~5 ms each, up to 20 ms: one long frame, not one a tile)
-            // (...AND UNDER THE LOADING SCREEN TOO, 60 ms of them a frame: with no cap there a town's 512 tiles went to the
-            //  GPU as ONE frame's structures -- seconds of builds, the driver's timeout, the device removed)
-            if (std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > (!bootShown_ ? 60.0 : batch ? 20.0 : 3.0)) break;
+            if (t.model != -1) continue;   // (built, or nothing to build)
+            if (!t.job) {
+                if (gBridgeJobs < kBridgeJobs) buildBridgeTile(br, t);
+                continue;
+            }
+            if (!t.job->done.load(std::memory_order_acquire)) continue;
+            if (batch && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() > (!bootShown_ ? 30.0 : 4.0)) break;
+            const std::shared_ptr<Bridge::Tile::Job> job = std::move(t.job);
+            --gBridgeJobs;
+            if (!job->got || job->mesh.triCount() == 0) {
+                t.model = -2;   // (nothing in it: never asked again)
+                continue;
+            }
+            if (!batch) world_.beginFlyerBatch(), world_.setLazyMaterials(true), batch = true;
+            t.model = world_.addFlyerMesh(gBridgeTpl, job->mesh, job->sx, job->sy, job->sz);
+            if (t.model < 0) {
+                t.model = -2;
+                continue;
+            }
+            t.sx = job->sx, t.sy = job->sy, t.sz = job->sz;
         }
-        // (...and ENDED WITHOUT THE WAIT: World::endFlyerBatchLazy -- the tiles are drawn uncompacted until their
-        //  compactions land in the world's own drain)
         if (batch) world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);
-        // ...AND THEIR OWN COLOUR TABLES (user 2026-11-16: "the bridges are pink"): the palette is full, so a tile's
-        // colours the wood refused are its own -- and a model made in play has no table to hold them (matBase 0), so they
-        // were read out of the wood's table at those ids: whatever lives there, pink. The load built every tile before
-        // assignModelTables ran; since the tiles stream (11-14) none of them got one. Idempotent; only the new tables go up
-        if (batch) world_.assignModelTables();
     }
     // DRAWN: each built tile of the near list in ITS OWN slot (see the near list above) -- a free one taken the first
     // frame it is built, nearest first
@@ -846,6 +896,10 @@ int ForestApp::houseChip(const Vec3 &at, const Vec3 &dir, int radiusVox) {
         const int cx = int(std::floor(wx / VOXEL_M)) - int(br.i0), cz = int(std::floor(wz / VOXEL_M)) - int(br.j0);
         const int cy = int(std::floor((p.y - clip_.datumY) / VOXEL_M)) - br.y0;
         if (cx < -r || cz < -r || cy < -r || cx >= br.nx + r || cz >= br.nz + r || cy >= br.ny + r) continue;
+        // (NO WORKER STILL CUTTING ONE OF ITS TILES -- they read br.vox, which the bite is about to change)
+        for (Bridge::Tile &wt : br.tiles)
+            if (wt.job)
+                while (!wt.job->done.load(std::memory_order_acquire)) std::this_thread::sleep_for(std::chrono::microseconds(200));
         // THE BITE: a ball of r voxels, what it held kept as the body's own cube (x, z, then up -- World::carveLevel's)
         const int sn = 2 * r + 1;
         std::vector<uint8_t> spoil(size_t(sn) * size_t(sn) * size_t(sn), mat::AIR);
@@ -885,7 +939,7 @@ int ForestApp::houseChip(const Vec3 &at, const Vec3 &dir, int radiusVox) {
             const int old = t.model;
             t.model = -1;
             world_.beginFlyerBatch(), world_.setLazyMaterials(true);
-            buildBridgeTile(br, t);
+            buildBridgeTileNow(br, t);
             world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);
             world_.assignModelTables();
             if (t.slot >= 0) {

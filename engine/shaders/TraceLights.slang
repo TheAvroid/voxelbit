@@ -358,10 +358,37 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         //  columns, and each step's shadow fell on the next as a dark square. A far GROUND hit -- the only kind whose
         //  shading normal is not its face's (groundHit leans it to the slope's) -- starts its sun ray lifted along that
         //  slope normal by 1% of its distance: the steps clear, a ridge (hundreds of metres) still shades the valley)
+        // SHADOWS TWICE AS LONG (user 2026-11-20: "can you double the shadows caused from the grass and other objects....
+        // its really short"): the shadow ray -- only it; the light still comes from the true sun -- leaves at a lower sun,
+        // its rise halved against its run, so whatever stands throws a shadow twice its true length. Eased in over 5-10
+        // degrees of elevation: a setting sun's shadows are already long and stay as they are
+        // ...OF THINGS, NOT OF THE GROUND'S STEPS (the same day, seen headless: with the GROUND in the longer test every
+        // 10 cm step of a slope shaded the next -- long dark stripes down every hillside -- and a far ridge's shadow
+        // swallowed whole sunny clearings). So the true sun's ray asks everything, as before, and the lowered one only the
+        // things standing on the ground (the ground's mesh skipped -- MASK_GROUND -- and its columns not walked: softM 0)
+        float3 wShadow = wWorld;
+        {
+            const float k = lerp(1.0f, 0.5f, saturate((wWorld.y - 0.087f) / 0.087f));
+            if (wWorld.y > 0.0f && k < 1.0f && groundMeshOn()) wShadow = normalize(float3(wWorld.x, wWorld.y * k, wWorld.z));
+        }
         const float3 sunO = offsetRayHit(h, wWorld);   // (far ground lifted -- TraceSurface.slang)
         if (caveSealedFromSky(h, wWorld) ||
             traceOccluded(sunO, wWorld, INF, inWater, -1.0f, heldSkip(h)))
             continue;
+        // (CHEAP, 2026-11-20 -- "the game is hitching in general": the full test here was ~8 ms a frame. Now what the eye sees
+        //  only, within 150 m of it; the near structure only (gScene -- the far trees' shadows stay true), out 60 m; not
+        //  under water)
+        if (depth == 0 && !inWater && h.t < 150.0f && any(wShadow != wWorld))
+        {
+            RayDesc lr;
+            lr.Origin = offsetRayHit(h, wShadow);
+            lr.Direction = wShadow;
+            lr.TMin = 1e-5f;
+            lr.TMax = 60.0f;
+            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
+            if (occludedIn(gScene, lr, lm))
+                continue;
+        }
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
         const float3 common = Lsun * (abs(wi.z) * w / lightPdf);

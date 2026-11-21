@@ -39,6 +39,9 @@ PLACE = P['dir']
 OLD = 'C:/voxelbit/source/places/tahoe40'
 BAKE = PLACE + '/bake/%s%d' % (P['prefix'], KM)
 WORK = PLACE + '/trees'
+SECTIONS = WORK   # (the windows' ground sections -- tahoe_sections.py's; read from here even when WORK is moved)
+# V2_LIDAR_WORK: the windows' bake folder somewhere else (fill-one's test, 2026-11-20 -- the place's own trees/ untouched)
+WORK = os.environ.get('V2_LIDAR_WORK', WORK)
 LAZ = PLACE + '/lpc/laz'
 ASSETS = 'C:/voxelbit/engine/assets/dem'
 TOOLS = os.path.dirname(os.path.abspath(__file__))
@@ -63,6 +66,13 @@ BAKE_PRIORITY = 0x00000020 if os.environ.get('V2_BAKE_PRIORITY', '').lower() == 
 RUN_BAKERS = int(sys.argv[sys.argv.index('--bake-jobs') + 1]) if '--bake-jobs' in sys.argv else 1
 FILLERS = list(P.get('tnm_fillers', ['NV_USFSR4_D23', 'NV_WestCentral_EarthMRI_2020_D20', 'NV_Reno_Carson_Urban_Lidar_2017_B17']))
 FILL_TAG = P['fill_tag']   # every filler's file name has it, the main survey's never does (lpc2trees --fill-tag is a substring)
+# FILLERS FROM AMAZON, CLIPPED (Diablo 100 km, 2026-11-20, user: "impelement all useful and valid surveys you can"): a
+# place's tnm_ept names the TNM fillers whose points come from Amazon's EPT (by EPT name prefix) -- their TNM tiles are
+# only footprints for the km pick, never fetched. A place with tnm_ept has EVERY filler made into its own UTM LAS per
+# window (prepare_fill): only the points in the km that filler was picked for, named FILL_<survey>.las (fill_tag 'FILL_'),
+# so one km is never filled by two surveys and lpc2trees fills only the 1 m cells the main survey left empty.
+TNM_EPT = dict(P.get('tnm_ept', {}))
+CLIP_FILL = bool(TNM_EPT)
 
 A, F = 6378137.0, 1 / 298.257222101
 E2 = F * (2 - F)
@@ -180,8 +190,12 @@ def tile_index():
         if MAIN in ss:
             continue
         pick[c] = next((s for s in FILLERS if s in ss), None)
+    FILL_PICK.clear()
+    FILL_PICK.update({c: s for c, s in pick.items() if s})
     idx = {}
     for t, url, s, x0, x1, y0, y1, n in boxes:
+        if s in TNM_EPT:   # (Amazon's points, by the window -- prepare_fill; the tile was its footprint)
+            continue
         if s != MAIN:
             # a filler's tile only where it is that km's chosen filler
             km = [(i, j) for i in range(max(0, int((x0 - E0) // 1000)), min(KM, int((x1 - E0) // 1000) + 1))
@@ -190,7 +204,25 @@ def tile_index():
                 continue
         if t not in idx:
             idx[t] = (url, s, x0, x1, y0, y1, n)
+            TILE_SURVEY[t] = s
     return idx
+
+
+FILL_PICK = {}   # (i, j) block km -> the filler picked there (a km the main survey did not fly); set by tile_index
+
+
+def fill_plan(ce, cn):
+    """{filler: set of block km} the window (with its pad) meets -- CLIP_FILL places only; tile_index first."""
+    if not CLIP_FILL:
+        return {}
+    e0, e1, n0, n1 = ce - PAD - 50, ce + CORE + PAD + 50, cn - CORE - PAD - 50, cn + PAD + 50
+    out = collections.defaultdict(set)
+    for i in range(max(0, int((e0 - E0) // 1000)), min(KM, int((e1 - E0) // 1000) + 1)):
+        for j in range(max(0, int((N1 - n1) // 1000)), min(KM, int((N1 - n0) // 1000) + 1)):
+            s = FILL_PICK.get((i, j))
+            if s:
+                out[s].add((i, j))
+    return dict(out)
 
 
 def need(idx, ce, cn):
@@ -265,7 +297,33 @@ def fetch(url, dst, want):
 
 
 def laz_bytes():
-    return sum(os.path.getsize(os.path.join(LAZ, f)) for f in os.listdir(LAZ)) if os.path.isdir(LAZ) else 0
+    # (a .part renamed between the listing and its size: 2026-11-20 chain100, 9 of 24 fetch threads died of it)
+    if not os.path.isdir(LAZ):
+        return 0
+    n = 0
+    for f in os.listdir(LAZ):
+        try:
+            n += os.path.getsize(os.path.join(LAZ, f))
+        except OSError:
+            pass
+    return n
+
+
+def avail_gb():
+    """The memory a new job can still take, GB: the smaller of free RAM and free commit (Windows' GlobalMemoryStatusEx).
+    (2026-11-20 chain100: three bakes + two fill preps of 8 processes ran a 32 GB PC out -- rocks exit 3, MemoryError)"""
+    import ctypes
+
+    class MS(ctypes.Structure):
+        _fields_ = [('dwLength', ctypes.c_ulong), ('dwMemoryLoad', ctypes.c_ulong), ('ullTotalPhys', ctypes.c_ulonglong),
+                    ('ullAvailPhys', ctypes.c_ulonglong), ('ullTotalPageFile', ctypes.c_ulonglong),
+                    ('ullAvailPageFile', ctypes.c_ulonglong), ('ullTotalVirtual', ctypes.c_ulonglong),
+                    ('ullAvailVirtual', ctypes.c_ulonglong), ('ullAvailExtendedVirtual', ctypes.c_ulonglong)]
+    m = MS()
+    m.dwLength = ctypes.sizeof(MS)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)):
+        return 64.0
+    return min(m.ullAvailPhys, m.ullAvailPageFile) / 1e9
 
 
 def cut(wd, e0w, n1w, size):
@@ -277,7 +335,7 @@ def cut(wd, e0w, n1w, size):
 
 def cut_sections(wd, e0w, n1w, size):
     def sec(e, n):
-        d = os.path.join(WORK, 'win_%d_%d' % (e // 1000, n // 1000))
+        d = os.path.join(SECTIONS, 'win_%d_%d' % (e // 1000, n // 1000))
         return d if os.path.exists(os.path.join(d, 'ground.vbdem')) else None
     ce, cn = int(e0w + PAD), int(n1w - PAD)
     outs = []
@@ -355,14 +413,183 @@ def cut_block(wd, e0w, n1w, size):
     open(os.path.join(wd, 'blk.vbndvi'), 'wb').write(b'VBNDVI1\0' + struct.pack('<ii', size, size) + bytes(nd))
 
 
+TILE_SURVEY = {}   # tile name -> its survey (tile_index's), for bake_window's main / filler split
+FILL_FREE_GB = float(sys.argv[sys.argv.index('--fill-free-gb') + 1]) if '--fill-free-gb' in sys.argv else 90.0
+FILL_PREPS = int(sys.argv[sys.argv.index('--fill-preps') + 1]) if '--fill-preps' in sys.argv else 2
+FILL_AHEAD = int(sys.argv[sys.argv.index('--fill-ahead') + 1]) if '--fill-ahead' in sys.argv else 4
+# (the free memory, GB, a new fill make / a second or third bake waits for -- avail_gb)
+PREP_MEM_GB = float(sys.argv[sys.argv.index('--prep-mem-gb') + 1]) if '--prep-mem-gb' in sys.argv else 14.0
+BAKE_MEM_GB = float(sys.argv[sys.argv.index('--bake-mem-gb') + 1]) if '--bake-mem-gb' in sys.argv else 10.0
+# (--fill-procs: the worker processes that make a window's FILL parts -- below normal, like the bakes)
+FILL_PROCS = int(sys.argv[sys.argv.index('--fill-procs') + 1]) if '--fill-procs' in sys.argv else 8
+
+
+def _fill_init():
+    """A fill worker process: below normal, as lpc2trees runs (unless V2_BAKE_PRIORITY=normal)."""
+    if os.environ.get('V2_BAKE_PRIORITY', '').lower() != 'normal':
+        import ctypes
+        k = ctypes.windll.kernel32
+        k.SetPriorityClass(k.GetCurrentProcess(), 0x00004000)
+
+
+def _fill_job(job):
+    """ONE FILL WORKER'S SHARE (a process: lazrs holds Python's lock, so threads gave ~3 M points/s at any count,
+    2026-11-20): read its files, keep the points in its filler's km (and the window's box), write them as one UTM LAS
+    1.2 / format 1 with the 'UTM zone NN' WKT. Returns (points kept, bytes read)."""
+    files, out, cells, box, utm, epsg, wkt, e0, n1, w_, km, delete = job
+    import numpy as np
+    import laspy
+    from pyproj import Transformer
+    tr = None if utm else Transformer.from_crs(3857, epsg, always_xy=True)
+    mask = np.zeros((km, km), bool)
+    for a, b in cells:
+        mask[a, b] = True
+    ux0, ux1, uy0, uy1 = box
+    hdr = laspy.LasHeader(point_format=1, version='1.2')
+    hdr.scales = np.array([0.01, 0.01, 0.01])
+    hdr.offsets = np.array([e0, n1 - w_, 0.0])
+    hdr.vlrs.append(laspy.vlrs.known.WktCoordinateSystemVlr(wkt))
+    n = src = 0
+    wr = None
+    try:
+        for f in files:
+            src += os.path.getsize(f)
+            with laspy.open(f, laz_backend=laspy.LazBackend.Lazrs) as r:
+                for pts in r.chunk_iterator(2_000_000):
+                    x, y = np.asarray(pts.x), np.asarray(pts.y)
+                    if tr is not None:
+                        x, y = tr.transform(x, y)
+                        x, y = np.asarray(x), np.asarray(y)
+                    ia = np.floor((x - e0) / 1000).astype(np.int64)
+                    jb = np.floor((n1 - y) / 1000).astype(np.int64)
+                    keep = (x >= ux0) & (x < ux1) & (y >= uy0) & (y < uy1) & (ia >= 0) & (ia < km) & (jb >= 0) & (jb < km)
+                    keep &= ~np.asarray(pts.withheld, bool)
+                    sel = np.flatnonzero(keep)
+                    if len(sel):
+                        sel = sel[mask[ia[sel], jb[sel]]]
+                    if not len(sel):
+                        continue
+                    rec = laspy.ScaleAwarePointRecord.zeros(len(sel), header=hdr)
+                    rec.x, rec.y, rec.z = x[sel], y[sel], np.asarray(pts.z)[sel]
+                    rec.intensity = np.asarray(pts.intensity)[sel]
+                    rec.classification = np.minimum(np.asarray(pts.classification)[sel], 31)
+                    rec.return_number = np.clip(np.asarray(pts.return_number)[sel], 0, 7)
+                    rec.number_of_returns = np.clip(np.asarray(pts.number_of_returns)[sel], 0, 7)
+                    rec.user_data = np.asarray(pts.user_data)[sel]
+                    rec.point_source_id = np.asarray(pts.point_source_id)[sel]
+                    rec.gps_time = np.asarray(pts.gps_time)[sel]
+                    if wr is None:
+                        wr = laspy.open(out + '.part', mode='w', header=hdr)
+                    wr.write_points(rec)
+                    n += len(sel)
+            if delete:
+                os.remove(f)
+    finally:
+        if wr is not None:
+            wr.close()
+    if wr is not None:
+        os.replace(out + '.part', out)
+    return n, src
+
+
+def prepare_fill(i, j, ce, cn, wd, fill):
+    """THE WINDOW'S FILLERS, CLIPPED (CLIP_FILL places): each filler's points in the km it was picked for (and inside the
+    window's pad), as UTM LAS 1.2 / format 1 parts with a 'UTM zone NN' WKT (lpc2trees takes the zone from it),
+    laz/FILL_<survey>.<g>.<k>.las -- from Amazon's EPT nodes (EPSG:3857, turned into UTM here) for a tnm_ept survey, else
+    from its TNM / NOAA tiles linked into fillsrc/ (UTM already). Withheld points are dropped (lpc2trees drops them too).
+    --fill-procs worker processes (8) make the parts; lpc2trees reads every FILL_* file into its fill grid.
+    Returns False if a download failed (the window waits for the next run)."""
+    import glob
+    from pyproj import CRS
+    lz = os.path.join(wd, 'laz')
+    os.makedirs(lz, exist_ok=True)
+    ready = os.path.join(wd, 'fill.ready')   # (not in laz/: keep_buildings and lpc2trees read every file there)
+    if os.path.exists(ready):
+        return True
+    for f in glob.glob(os.path.join(lz, 'FILL_*')):   # (parts made before a stop: made again whole)
+        os.remove(f)
+    e0w, n1w, size = ce - PAD, cn + PAD, CORE + 2 * PAD
+    bx0, bx1, by0, by1 = e0w - 50, e0w + size + 50, n1w - size - 50, n1w + 50
+    epsg = 32600 + ZONE
+    wkt = CRS.from_epsg(epsg).to_wkt('WKT1_GDAL')   # ('PROJCS["WGS 84 / UTM zone 10N",...')
+    res = ept_resources() if TNM_EPT else {}
+    lines = []
+    t0 = time.time()
+    procs = max(2, min(FILL_PROCS, int((avail_gb() - 6) // 1.5)))
+    with concurrent.futures.ProcessPoolExecutor(procs, initializer=_fill_init) as pool:
+        for s, kms in sorted(fill.items()):
+            # the picked km's box, inside the window's (what is fetched from Amazon)
+            ka0, ka1 = min(a for a, _ in kms), max(a for a, _ in kms)
+            kb0, kb1 = min(b for _, b in kms), max(b for _, b in kms)
+            ux0, ux1 = max(bx0, E0 + ka0 * 1000), min(bx1, E0 + (ka1 + 1) * 1000)
+            uy0, uy1 = max(by0, N1 - (kb1 + 1) * 1000), min(by1, N1 - kb0 * 1000)
+            ubox = (ux0, ux1, uy0, uy1)
+            cells = sorted(kms)
+            groups = []   # (files, utm, delete after, label)
+            if s in TNM_EPT:
+                ll = [utm2ll(e, nn) for e in (ux0, ux1) for nn in (uy0, uy1)]
+                mm = [merc(la, lo) for la, lo in ll]
+                box = (min(m[0] for m in mm) - 20, max(m[0] for m in mm) + 20, min(m[1] for m in mm) - 20, max(m[1] for m in mm) + 20)
+                lo0, lo1 = min(l[1] for l in ll), max(l[1] for l in ll)
+                la0, la1 = min(l[0] for l in ll), max(l[0] for l in ll)
+                for name, (url, x0, x1, y0, y1) in sorted(res.items()):
+                    if not (name.startswith(TNM_EPT[s]) and x1 > lo0 and x0 < lo1 and y1 > la0 and y0 < la1):
+                        continue
+                    nodes = ept_nodes(name, url, box)
+                    if not nodes:
+                        continue
+                    nd = os.path.join(wd, 'ept', name)
+                    os.makedirs(nd, exist_ok=True)
+                    # (NOT ON A FULL DISK: a dense window's filler is ~20-28 GB of LAS -- Eastern Cascades 11-20 -- and
+                    #  several windows are made at once; it waits for --fill-free-gb (90) free)
+                    while shutil.disk_usage(PLACE).free < FILL_FREE_GB * 1e9:
+                        time.sleep(30)
+                    with concurrent.futures.ThreadPoolExecutor(CONN) as ex:
+                        got = list(ex.map(lambda kc: ept_fetch_node(url, kc[0], os.path.join(nd, kc[0] + '.laz')), nodes))
+                    if any(g < 0 for g in got):
+                        print('win_%d_%d: %d nodes of %s did not come -- tried again next run' % (i, j, sum(g < 0 for g in got), name), flush=True)
+                        return False
+                    groups.append(([os.path.join(nd, kc[0] + '.laz') for kc in nodes], False, True, 'EPT %s: %d nodes' % (name, len(nodes))))
+            else:
+                fs_ = os.path.join(wd, 'fillsrc')
+                tl = [os.path.join(fs_, f) for f in sorted(os.listdir(fs_)) if TILE_SURVEY.get(f) == s] if os.path.isdir(fs_) else []
+                groups.append((tl, True, False, 'tiles: %d' % len(tl)))
+            n = src = 0
+            for files, utm, delete, label in groups:
+                # the files dealt out by size (largest first, round robin) to ~3 jobs a process
+                files = sorted(files, key=os.path.getsize, reverse=True)
+                nj = max(1, min(len(files), FILL_PROCS * 3))
+                jobs = [(files[k::nj], os.path.join(lz, 'FILL_%s.%d.%d.las' % (s, len(lines), k)), cells, ubox, utm, epsg, wkt,
+                         E0, N1, W, KM, delete) for k in range(nj)]
+                for a_, b_ in pool.map(_fill_job, jobs):
+                    n += a_
+                    src += b_
+                lines.append('%s <- %s' % (s, label))
+            shutil.rmtree(os.path.join(wd, 'ept'), ignore_errors=True)
+            lines.append('  %s: %d km, %d points kept (%.1f GB read)' % (s, len(kms), n, src / 1e9))
+            print('  win_%d_%d FILL %s: %d km, %.1f M points' % (i, j, s, len(kms), n / 1e6), flush=True)
+    lines.append('made in %.0f s' % (time.time() - t0))
+    open(ready, 'w').write('\n'.join(lines) + '\n')
+    return True
+
+
 def bake_window(i, j, ce, cn, tiles):
     name = 'win_%d_%d' % (i, j)
     wd = os.path.join(WORK, name)
     os.makedirs(os.path.join(wd, 'laz'), exist_ok=True)
+    fill = fill_plan(ce, cn)
     for t in tiles:
-        dst = os.path.join(wd, 'laz', t)
+        # (CLIP_FILL: a filler's tiles go to fillsrc/, read by prepare_fill -- only the main survey's are read whole)
+        sub = 'fillsrc' if CLIP_FILL and TILE_SURVEY.get(t, MAIN) != MAIN else 'laz'
+        os.makedirs(os.path.join(wd, sub), exist_ok=True)
+        dst = os.path.join(wd, sub, t)
         if not os.path.exists(dst):
-            os.link(path(t), dst)
+            try:
+                os.link(path(t), dst)
+            except FileExistsError:   # (a preparer linked it a moment ago)
+                pass
+    if fill and not prepare_fill(i, j, ce, cn, wd, fill):
+        return False
     e0w, n1w, size = ce - PAD, cn + PAD, CORE + 2 * PAD
     cut(wd, e0w, n1w, size)
     lat, lon = utm2ll(e0w + size / 2, n1w - size / 2)
@@ -405,6 +632,12 @@ def bake_window(i, j, ce, cn, tiles):
     # ...ITS BUILDINGS KEPT FIRST (keep_buildings): the cities are made from them later
     # ...UNLESS --keep-lidar (2026-11-12: Diablo's bushes needed a second look after the bake had thrown its points away --
     #  another 18 GB): the window's laz links and its cache stay, so a layer can be made again without a download
+    if ok and fill:   # (the fillers it was baked with -- refill() leaves such a window alone)
+        open(os.path.join(wd, 'fill.baked'), 'w').write(''.join('%s %d\n' % (s, len(k)) for s, k in sorted(fill.items())))
+        try:
+            os.remove(os.path.join(wd, 'nofill', 'rocks.vbrock'))   # (refill's old rocks: ~0.9 GB, the new ones are in)
+        except OSError:
+            pass
     if ok and KEEP_LIDAR:
         lz = os.path.join(wd, 'laz')
         if not os.path.exists(os.path.join(wd, 'buildings.npy')):
@@ -416,12 +649,38 @@ def bake_window(i, j, ce, cn, tiles):
         nb = keep_buildings([os.path.join(lz, f) for f in sorted(os.listdir(lz))], os.path.join(wd, 'buildings.npy'), wd, e0w, n1w, size)
         print('%s buildings: %d returns kept' % (name, nb), flush=True)
         shutil.rmtree(os.path.join(wd, 'laz'), ignore_errors=True)
-        for f in ('lpc2trees.cache', 'blk.vbdem', 'blk.vbcov', 'blk.vbndvi'):
+        shutil.rmtree(os.path.join(wd, 'fillsrc'), ignore_errors=True)
+        for f in ('lpc2trees.cache', 'blk.vbdem', 'blk.vbcov', 'blk.vbndvi', 'fill.ready'):
             try:
                 os.remove(os.path.join(wd, f))
             except OSError:
                 pass
     return ok
+
+
+REFILL_FILES = ('trees.vbtrees', 'shrubs.vbtrees', 'rocks.vbrock', 'buildings.npy', 'moss.npz', 'surface.npz',
+                'lpc2trees.log', 'lpc2shrubs.log', 'lpc2rocks.log')
+
+
+def refill(order, plans, apply):
+    """A window baked BEFORE its fillers were (Diablo's 80 km: B16 alone) is baked again with them: --refill moves its
+    layers to nofill/ (bake_window deletes the old rocks there once the new are in -- ~0.9 GB a window), so `run` bakes
+    it like a new one (its main tiles come again). Without --refill it only says how many."""
+    todo = [(i, j) for i, j, ce, cn in order if plans[(i, j)] and baked(i, j)
+            and not os.path.exists(os.path.join(WORK, 'win_%d_%d' % (i, j), 'fill.baked'))]
+    if not todo:
+        return 0
+    if not apply:
+        print('%d baked windows have fillers they were not baked with -- run with --refill to bake them again' % len(todo), flush=True)
+        return len(todo)
+    for i, j in todo:
+        wd = os.path.join(WORK, 'win_%d_%d' % (i, j))
+        os.makedirs(os.path.join(wd, 'nofill'), exist_ok=True)
+        for f in REFILL_FILES:
+            if os.path.exists(os.path.join(wd, f)):
+                os.replace(os.path.join(wd, f), os.path.join(wd, 'nofill', f))
+    print('refill: %d windows moved to nofill/ and baked again with their fillers' % len(todo), flush=True)
+    return len(todo)
 
 
 def empty_window(i, j):
@@ -465,6 +724,8 @@ def run(jobs, budget_gb):
     print('linked from tahoe40: %d tiles' % link_old(), flush=True)
     idx = tile_index()
     order = windows()
+    plans = {(i, j): fill_plan(ce, cn) for i, j, ce, cn in order}
+    refill(order, plans, '--refill' in sys.argv)
     needs = {(i, j): need(idx, ce, cn) for i, j, ce, cn in order}
     users = collections.Counter()
     for (i, j), ts in needs.items():
@@ -510,6 +771,59 @@ def run(jobs, budget_gb):
     left = [(i, j, ce, cn) for i, j, ce, cn in order if not baked(i, j)]
     blk = threading.Lock()
     busy = set()
+    prepping, prepFailed = set(), set()
+
+    def fillReady(w_):
+        return not plans[(w_[0], w_[1])] or os.path.exists(os.path.join(WORK, 'win_%d_%d' % (w_[0], w_[1]), 'fill.ready'))
+
+    def preparable(w_):   # (a preparer can make its fillers now: its tiled fillers' tiles are in)
+        return (plans[(w_[0], w_[1])] and w_ not in prepFailed and w_ not in prepping and w_ not in busy and not fillReady(w_)
+                and all(have(idx, t) for t in needs[(w_[0], w_[1])] if TILE_SURVEY.get(t, MAIN) != MAIN))
+
+    # THE FILLERS MADE AHEAD (user 2026-11-20: "anyway to speed this up?" -> "do 1, 4, 5"): a baker made its window's
+    # FILL parts itself -- ~12 min of Amazon download + conversion -- and only then baked (~4 min), so the bakers' cores
+    # sat idle most of the time. --fill-preps threads (2) make them ahead, in window order, up to --fill-ahead (4) made
+    # and not yet taken -- and they start AT ONCE, while the bakers still wait for the ground sections. A window whose
+    # make failed goes to a baker as before (bake_window makes it again itself).
+    def preparer():
+        while True:
+            take = None
+            with blk:
+                if not left:
+                    return
+                made = sum(1 for w_ in left if plans[(w_[0], w_[1])] and w_ not in busy and fillReady(w_))
+                if made < FILL_AHEAD and avail_gb() >= PREP_MEM_GB:
+                    take = next((w_ for w_ in left if preparable(w_)), None)
+                    if take is not None:
+                        prepping.add(take)
+                if take is None and not any(plans[(w_[0], w_[1])] and not fillReady(w_) and w_ not in prepFailed for w_ in left):
+                    return   # (every window's fillers made, or failed)
+            if take is None:
+                time.sleep(15)
+                continue
+            i, j, ce, cn = take
+            wd = os.path.join(WORK, 'win_%d_%d' % (i, j))
+            ok = False
+            try:
+                for t in needs[(i, j)]:
+                    if TILE_SURVEY.get(t, MAIN) != MAIN:
+                        os.makedirs(os.path.join(wd, 'fillsrc'), exist_ok=True)
+                        dst = os.path.join(wd, 'fillsrc', t)
+                        if not os.path.exists(dst):
+                            os.link(path(t), dst)
+                t0 = time.time()
+                ok = prepare_fill(i, j, ce, cn, wd, plans[(i, j)])
+                print('[%s] win_%d_%d fillers made in %.0f s' % (time.strftime('%H:%M'), i, j, time.time() - t0), flush=True)
+            except Exception as e:
+                print('win_%d_%d fillers died: %r -- its baker makes them' % (i, j, e), flush=True)
+            with blk:
+                prepping.discard(take)
+                if not ok:
+                    prepFailed.add(take)
+
+    preps = [threading.Thread(target=preparer, daemon=True) for _ in range(FILL_PREPS if CLIP_FILL else 0)]
+    for th in preps:
+        th.start()
 
     def baker():
         while True:
@@ -517,18 +831,24 @@ def run(jobs, budget_gb):
                 time.sleep(60)
                 continue
             take = None
+            if busy and avail_gb() < BAKE_MEM_GB:   # (a rocks pass at 0.25 m wants ~8 GB: wait for one to end)
+                time.sleep(15)
+                continue
             with blk:
                 if not left:
                     return
                 for w_ in left:
-                    if w_ in busy:
+                    if w_ in busy or w_ in prepping:
                         continue
+                    if not (fillReady(w_) or w_ in prepFailed or not preps):
+                        continue   # (its fillers are still to be made: a preparer has it, or will)
                     ts = needs[(w_[0], w_[1])]
                     if not ts or all(have(idx, t) for t in ts):
                         take = w_
                         busy.add(w_)
                         break
-                if take is None and not busy and not any(th.is_alive() for th in pool) and not pending:
+                if take is None and not busy and not prepping and not any(th.is_alive() for th in pool) and not pending \
+                        and not any(preparable(w_) for w_ in left):
                     print('nothing more can be fetched: %d windows wait on tiles that failed' % len(left), flush=True)
                     left.clear()
                     return
@@ -538,7 +858,7 @@ def run(jobs, budget_gb):
             i, j, ce, cn = take
             ts = needs[(i, j)]
             ok = True
-            if not ts:
+            if not ts and not plans[(i, j)]:   # (CLIP_FILL: a window with only Amazon fillers has no tiles, but lidar)
                 empty_window(i, j)
             else:
                 ok = bake_window(i, j, ce, cn, ts)
@@ -1112,7 +1432,9 @@ def run_ept(ahead, fetchers=3, bakers=2):
             # fetchers filled the C: drive and every window after died "No space left on device"): a new window's
             # fetch waits while the disk has under --min-free-gb (60) free; the bakes in flight free it as they finish
             # (2026-11-18, 8 fetchers: the other fetches IN FLIGHT still grow -- each holds back --fetch-reserve-gb more)
-            while shutil.disk_usage(WORK).free < (MIN_FREE_GB + FETCH_RESERVE_GB * inflight[0]) * 1e9:
+            # (the place's own disk -- a new place has no trees/ folder yet when the fetchers start: Bryce 2026-11-20,
+            #  every fetcher died "path not found" and the run hung waiting on them)
+            while shutil.disk_usage(PLACE).free < (MIN_FREE_GB + FETCH_RESERVE_GB * inflight[0]) * 1e9:
                 time.sleep(30)
             with cv:
                 inflight[0] += 1
@@ -1241,5 +1563,41 @@ if __name__ == '__main__':
         i_, j_ = int(sys.argv[2]), int(sys.argv[3])
         ce_, cn_ = i_ * 1000.0, j_ * 1000.0   # (the window's UTM km, as named)
         print(ept_prepare(i_, j_, ce_, cn_, ept_resources(), gap_pick() if TAHOE else {}))
+    elif cmd == 'fill-plan':   # CLIP_FILL: which filler each km took, the windows they reach, what refill would bake
+        idx_ = tile_index()
+        kmc = collections.Counter(FILL_PICK.values())
+        main_km = sum(1 for i_ in range(KM) for j_ in range(KM)) - len(FILL_PICK)
+        wins = collections.Counter()
+        order_ = windows()
+        plans_ = {(w_[0], w_[1]): fill_plan(w_[2], w_[3]) for w_ in order_}
+        for p_ in plans_.values():
+            for s_ in p_:
+                wins[s_] += 1
+        for s_ in FILLERS:
+            print('  %-34s %5d km, %4d windows (%s)' % (s_, kmc[s_], wins[s_], 'Amazon EPT' if s_ in TNM_EPT else 'tiles'))
+        print('main or no lidar: %d km; windows with a filler %d of %d; tiles to fetch (main + tiled fillers) %d, %.0f GB'
+              % (main_km, sum(1 for p_ in plans_.values() if p_), len(order_), len(idx_), sum(v[6] for v in idx_.values()) / 1e9))
+        refill(order_, plans_, False)
+    elif cmd == 'fill-one':   # a test, I J (the window's UTM km): its tiles fetched, its fillers made; --bake bakes it too
+        i_, j_ = int(sys.argv[2]), int(sys.argv[3])
+        # (the window's real corner: a block's windows need not sit on whole km -- Diablo's are E ...400, N ...200)
+        ce_, cn_ = next((w_[2], w_[3]) for w_ in windows() if (w_[0], w_[1]) == (i_, j_))
+        idx_ = tile_index()
+        ts_ = need(idx_, ce_, cn_)
+        print('win_%d_%d: %d tiles (%s), fillers %s' % (i_, j_, len(ts_), dict(collections.Counter(TILE_SURVEY[t] for t in ts_)),
+                                                       {s: len(k) for s, k in fill_plan(ce_, cn_).items()}), flush=True)
+        os.makedirs(LAZ, exist_ok=True)
+        with concurrent.futures.ThreadPoolExecutor(8) as ex_:
+            print('fetched', list(ex_.map(lambda t: fetch(idx_[t][0], path(t), idx_[t][6]), [t for t in ts_ if not have(idx_, t)])), flush=True)
+        if '--bake' in sys.argv:
+            print('baked' if bake_window(i_, j_, ce_, cn_, ts_) else 'FAILED', flush=True)
+        else:
+            wd_ = os.path.join(WORK, 'win_%d_%d' % (i_, j_))
+            for t in ts_:
+                sub = 'fillsrc' if TILE_SURVEY.get(t, MAIN) != MAIN else 'laz'
+                os.makedirs(os.path.join(wd_, sub), exist_ok=True)
+                if not os.path.exists(os.path.join(wd_, sub, t)):
+                    os.link(path(t), os.path.join(wd_, sub, t))
+            print(prepare_fill(i_, j_, ce_, cn_, wd_, fill_plan(ce_, cn_)))
     elif cmd == 'merge':
         merge()

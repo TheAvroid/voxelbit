@@ -90,6 +90,7 @@
 #include "render/cuda.h"
 #include "render/clusters.h"
 #include "player/physics.h"
+#include "player/pxcar.h"   // (the car on PhysX's Vehicle SDK -- carPx_, app_car.inl)
 #include "render/tracer.h"
 #include "render/waveworks.h"
 #include "world/world.h"

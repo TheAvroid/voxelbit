@@ -332,6 +332,7 @@ class LicenseUnlock {
         });
     }
     void holdForTest() { s_->state = State::Locked; }   // (V2_LICENSE_FORCE=panel -- see main.cpp)
+    void releaseForTest() { s_->state = State::Unlocked; }   // (ui.bat's [B] -- V2_BUY_KEY, app_input.cpp)
     State state() const { return s_->state; }
     bool blocking() const { return s_->state != State::Unlocked && s_->state != State::Trial; }
     bool inTrial() const { return s_->state == State::Trial; }
@@ -385,6 +386,11 @@ class LicenseUnlock {
     }
     // EACH FRAME, ON THE GAME'S THREAD: the next payment check when one is due
     void tick() {
+        // (NOT IN ui.bat's PREVIEW -- user 2026-11-20: "once its on the open checkout again screen.... it keeps dissapearing":
+        //  the developer's PC already owns a key, so the first poll found it -- "paid -- license found for this pc" -- and
+        //  let the game go. With V2_BUY_KEY (ui.bat's [B]) the panel is a look, never asked; [B] puts it away)
+        static const bool kPreview = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        if (kPreview) return;
         if (!s_->waiting || s_->state != State::Locked || s_->busy || GetTickCount64() < nextPoll_) return;
         nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);
         run([](Shared &s) {

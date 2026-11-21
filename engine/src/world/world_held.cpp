@@ -957,6 +957,24 @@ int World::cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz)
     return int(flyers_.size()) - 1;
 }
 
+int World::addFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz) {
+    if (base < 0 || base >= int(flyers_.size()) || mesh.triCount() == 0) return -1;
+    HeldModel fm;
+    fm.matBase = flyers_[size_t(base)].matBase;   // the base's table -- it lays the private entries
+    fm.tableBorrowed = true;
+    fm.ids = flyers_[size_t(base)].ids;
+    fm.tri = pool_.upload(ctx_, mesh.tri);
+    fm.triCount = mesh.tri.size();
+    fm.blas = flyerBatch_ ? recordFlyerBuild(mesh, int(flyers_.size())) : buildBlas(mesh);   // (addFlyerModel's: compacted)
+    if (!fm.blas.valid()) {
+        if (fm.tri != TriPool::kInvalid) pool_.release(fm.tri, fm.triCount);
+        return -1;
+    }
+    fm.sx = sx, fm.sy = sy, fm.sz = sz;
+    flyers_.push_back(std::move(fm));
+    return int(flyers_.size()) - 1;
+}
+
 void World::replaceFlyerMesh(int model, const VoxMesh &mesh) {
     if (model < 0 || model >= int(flyers_.size()) || mesh.triCount() == 0) return;
     HeldModel &fm = flyers_[size_t(model)];

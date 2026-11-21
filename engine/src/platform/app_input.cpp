@@ -71,6 +71,27 @@ bool ForestApp::keyBody(const KeyboardEvent &e) {
 #else
 bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
 #endif
+    // THE BUY SCREEN ON [B], IN ui.bat ONLY (user 2026-11-20: "can you give me a buy.bat which gives me the ui for the buy
+    // screen... make sure it compiles with blink" -> "actually put this in ui.bat" -> "let me pull it up with the b key" ->
+    // "only in ui.bat"): V2_BUY_KEY=1 (ui.bat sets it, nothing else does) -- [B] holds the game on the buy panel
+    // (drawBuyPanel, as the trial's end does) and [B] again lets it go. Ahead of the hold below, which takes every key
+    // while the panel is up. An env, not a flag: no new member, so a running ui.bat's blink reloads it
+    {
+        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        if (kBuyKey && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::B &&
+            !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_) {
+            v2::LicenseUnlock &lu = v2::licenseUnlock();
+            if (lu.blocking()) {
+                lu.releaseForTest();
+                setCapture(true);   // (back into the game -- the panel let the pointer go)
+            } else {
+                lu.holdForTest();
+            }
+            std::printf("v2: [B] buy screen %s (ui.bat)%c", lu.blocking() ? "up" : "down", 10);
+            std::fflush(stdout);
+            return true;
+        }
+    }
     // THE BUY PANEL HOLDS THE WORLD (drawBuyPanel): no key is the game's while it is up. Its key box is ImGui's, and
     // ImGui has the keys before this does while a text field is active.
     if (v2::licenseUnlock().blocking()) return true;
@@ -228,6 +249,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     }
     if (bindHit(e.key, kBindFly) && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
+        // (NOT AT THE WHEEL -- user 2026-11-20: "now the car is floating ... like it doesnt have gravity": F mid-drive put
+        //  you in flight and the car rode along with no gravity; carEnter already leaves flight, F no longer re-enters it)
+        if (car_.on) return true;
         // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
         if (player_.fly) player_.leaveFlight();
         else player_.enterFlight();
@@ -1352,7 +1376,9 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (craftOpen_ && shiftHeld && !consoleOpen_ && !menuOpen_ && !cinema_) {
             // ...ROUND AND ROUND (user 2026-10-25: "let the player endlessly scroll up/down and recycle the rows in the e
             // menu"): past the top row the bottom one, as the 3 x 3 grid draws them (it stopped at the ends)
-            if (menuNotch != 0.0f) cycleCraftRow(menuNotch > 0.0f ? 1 : -1, true);
+            // (NOT IN THE INVENTORY -- user 2026-11-20: "remove the shift + scroll wheel mechanic from the inventory ui": its
+            //  ring turns on the bare wheel only; the crafting menu keeps Shift + the wheel between its rows)
+            if (menuNotch != 0.0f && !invMode_) cycleCraftRow(menuNotch > 0.0f ? 1 : -1, true);
             return true;
         }
         if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {

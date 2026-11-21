@@ -287,6 +287,15 @@ enum MarchKind {
     // ...AND THE WILD TURKEY (user 2026-11-18: "update earth.bat ... add in the turkey") -- the asset editor's bake
     // (Dreaming In Alternation's rigged turkey, tools/bake_animals.py turkey: its tail always fanned, a pink head)
     kMarchTurkey,
+    // ...AND THE SNOW BUNNY (user 2026-11-20: "make a white version of the bunny ... put the white fox and white bunny where
+    // theres snow on the top of mountains"): mammalgen's kSnowRabbit -- the grown cottontail in a white winter coat, the
+    // hare's rules -- on the peaks' snow only (kWoodArctic: ForestApp::lifeWood hands it out on the peak snow). Its fox is
+    // the arctic fox row (kMarchFox), which wears life/arcticfox -- the red fox's bake whitened.
+    kMarchSnowBunny,
+    // ...AND THE MOUNTAIN GOAT (user 2026-11-20: "go ahead and put the mountain goat in earth.bat"): the asset editor's
+    // bake (life/mountaingoat -- WildMesh's MountainGoat, its coat lifted to white), the North Cascades' own, on the peaks'
+    // snow with the arctic fox and the snow bunny
+    kMarchMountainGoat,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -299,7 +308,8 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchMonkey || k == kMarchGorilla || k == kMarchSilverback || k == kMarchOrangutan || k == kMarchJaguar ||
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
            k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon || k == kMarchWolfPup ||
-           k == kMarchCow || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey;
+           k == kMarchCow || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey || k == kMarchSnowBunny ||
+           k == kMarchMountainGoat;
 }
 
 struct MarchSpec {
@@ -1121,6 +1131,14 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // Rockies' Merriam's; by day; pecks the ground (graze) a good half of it; runs off at 4 m/s inside 9 m
     {"turkey/walk",     "turkey",    16, 8, 70.0f, 0x7C4Eu, 0.29f, 4.0f, 6.5f, 8.8f, 9.0f, 14.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.55f},
+    // THE SNOW BUNNY (2026-11-20): the hare's row -- its hop of 11, its speeds and its flight -- eight on a 30 m lattice,
+    // on the peaks' snow only (gen_snowrabbit: no bake, grown)
+    {"snowbunny_gen/walk", "snow bunny", 11, 8, 30.0f, 0x5B07u, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodArctic, 1,
+     false, 0, 0.45f},
+    // THE MOUNTAIN GOAT (2026-11-20): six in bands of one to four (groupKind) on a 60 m lattice, the peaks' snow only, by day;
+    // the bake's own walk and run (clips.json), bolts at 15 m, struck it runs -- the elk's rules
+    {"mountaingoat/walk", "mountain goat", 16, 6, 60.0f, 0x60A7u, 1.0f, 8.0f, 7.8f, 14.5f, 15.0f, 22.0f, kWoodArctic, 1,
+     false, 0, 0.45f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1167,7 +1185,9 @@ inline float marchActivity(int k, float h) {
     switch (k) {
     case kMarchDeer: case kMarchBuck: case kMarchMoose: case kMarchCaribou: case kMarchElk:
     case kMarchWhitetail: case kMarchWhitetailBuck: return lifeclock::crepuscular(h);
-    case kMarchRedFox: case kMarchFox: case kMarchWolf: case kMarchWolfPup: case kMarchBeaver: case kMarchHare:
+    case kMarchSnowBunny: case kMarchFox: return 1.0f;
+    case kMarchMountainGoat: return lifeclock::diurnal(h);   // (by day, 2026-11-20)   // (the peaks' pair, the arctic fox and the snow bunny, about at any hour -- 2026-11-20)
+    case kMarchRedFox: case kMarchWolf: case kMarchWolfPup: case kMarchBeaver: case kMarchHare:
         return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
     case kMarchChipmunk: case kMarchGrouse: case kMarchMonkey: return lifeclock::diurnal(h);
     case kMarchGorilla: case kMarchSilverback: case kMarchOrangutan: case kMarchGorillaBaby: return lifeclock::diurnal(h);
@@ -1959,9 +1979,16 @@ class Bunnies {
             if (!wet_ || !waterTop || !wet_(x, z)) return g;
             return maxf(g, waterTop(x, z) - kSwimSinkM);
         };
+        const auto floatGround = [&](float x, float z) {   // (the turtle's: kTurtleSinkM)
+            const float g = ground(x, z);
+            if (!wet_ || !waterTop || !wet_(x, z)) return g;
+            return maxf(g, waterTop(x, z) - kTurtleSinkM);
+        };
         for (size_t i = 0; i < marchers_.size(); ++i)
             if (marchers_[i].live && int(i) != ridden_) {   // (the ridden horse goes where its rider does -- rideTo)
-                if (swims(marchers_[i].kind))
+                if (marchers_[i].kind == kMarchTurtle)
+                    stepSkunk(&marchers_[i], uint32_t(i), dt, player, floatGround);
+                else if (swims(marchers_[i].kind))
                     stepSkunk(&marchers_[i], uint32_t(i), dt, player, swimGround);
                 else
                     stepSkunk(&marchers_[i], uint32_t(i), dt, player, ground);
@@ -2822,7 +2849,11 @@ class Bunnies {
     //    water is the surface less kSwimSinkM (the step loop's swimGround), the
     //    bank is a step it takes (kSwimBankM), it is born within kSwimHomeM of
     //    water, and ashore it makes for water within kSwimSeekM.
-    static bool swims(int kind) { return kind == kMarchAlligator; }
+    static bool swims(int kind) { return kind == kMarchAlligator || kind == kMarchTurtle; }   // (+ the turtle, 2026-11-20)
+    // (a turtle's shell rides AT the surface -- it floats; a gator lies in it)
+    // ...LOW IN IT (0.06 until 2026-11-20 -- user: "the turtle seems to just be walking on water"): the plastron 22 cm under,
+    // so the water is up the shell's sides and only the dome and the head are out, as a slider swims
+    static constexpr float kTurtleSinkM = 0.22f;
     static constexpr float kSwimSinkM = 0.45f;   // of a 0.6 m-deep body: the back and eyes out
     static constexpr float kSwimBankM = 1.4f;
     static constexpr float kSwimHomeM = 8.0f;
@@ -2853,6 +2884,8 @@ class Bunnies {
                kind == kMarchCow ||         // (a herd of two to four, 2026-10-04)
                kind == kMarchHorse ||       // (a band of one to four, 2026-10-19)
                kind == kMarchTurkey ||      // (a flock of one to four, 2026-11-18)
+               kind == kMarchMountainGoat ||   // (a band of one to four, 2026-11-20)
+               kind == kMarchGrouse ||         // (a covey of two to four, 2026-11-20 -- groupSize)
                kind == kMarchCamel;         // (one to three, likewise)
     }
     static int groupSize(int kind, int cx, int cz) {
@@ -2867,6 +2900,7 @@ class Bunnies {
         if (kind == kMarchAlligator || kind == kMarchCamel || kind == kMarchMonkey) return u < 0.35f ? 1 : u < 0.75f ? 2 : 3;
         if (kind == kMarchWildBoar) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // a sow and her young
         if (kind == kMarchCow) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user: "groups of 2-4")
+        if (kind == kMarchGrouse) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user 2026-11-20: "in packs of 2-4")
         if (kind == kMarchHorse) return 3;   // ONE OF EACH COAT (user 2026-10-20: "spawn in 3 horses") -- see coatOf
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
@@ -3352,7 +3386,7 @@ class Bunnies {
                     if (s.kind == kMarchWalrus && !nearWater(sx, sz, 30.0f)) continue;
                     // ...AND THE SWAMP'S TURTLE BASKS AT IT, the cottonmouth
                     // hunts along it (2026-09-30)
-                    if (s.kind == kMarchTurtle && !nearWater(sx, sz, 6.0f)) continue;
+                    if (s.kind == kMarchTurtle && !nearWater(sx, sz, 15.0f)) continue;   // (6 m until 2026-11-20: it walks the banks now)
                     if (s.kind == kMarchCottonmouth && !nearWater(sx, sz, 12.0f)) continue;
                     if (s.kind == kMarchAlligator && !nearWater(sx, sz, kSwimHomeM)) continue;   // see swims
                     // ...AND A BEAVER NEVER LEAVES IT: within 15 m of a lake or a stream.
@@ -4664,7 +4698,7 @@ class Bunnies {
         // would see appear.
         if (kind == kMarchSkunk || kind == kMarchSquirrel || kind == kMarchPorcupine || kind == kMarchArmadillo ||
             kind == kMarchMouse || kind == kMarchBeaver || kind == kMarchHare || kind == kMarchChipmunk ||
-            kind == kMarchGrouse || kind == kMarchCrab || kind == kMarchIguana)
+            kind == kMarchGrouse || kind == kMarchCrab || kind == kMarchIguana || kind == kMarchSnowBunny)
             return false;
         return (kind >= 0 && kind < kMarchKinds && marchHZ_[kind] > kMarchBigHZ) || mammalMarcher(kind) ||
                kind == kMarchCamel || kind == kMarchAlligator;   // (the turtle is small: born near, like the rest)
@@ -4679,7 +4713,7 @@ class Bunnies {
         return (kind == kMarchDeer || kind == kMarchBuck || kind == kMarchWhitetail || kind == kMarchWhitetailBuck) ? 1
                : kind == kMarchCaribou ? 2 : kind == kMarchFox ? 3 : kind == kMarchWalrus ? 4 : kind == kMarchWolf ? 5
                : kind == kMarchWolfPup ? 5 : kind == kMarchElk ? 6 : (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) ? 7
-               : kind == kMarchCow ? 8 : kind == kMarchHorse ? 9 : kind == kMarchTurkey ? 10 : 0;
+               : kind == kMarchCow ? 8 : kind == kMarchHorse ? 9 : kind == kMarchTurkey ? 10 : kind == kMarchMountainGoat ? 11 : 0;
     }
     // A DOE'S BUCK, and a buck's doe (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"):
     // the buck is born at her side with her (fillSkunks -> bornLitter), never on his own lattice, and keeps to her
@@ -5358,7 +5392,7 @@ class Bunnies {
                              : s->kind == kMarchArmadillo ? 0.70f : s->kind == kMarchMouse ? 0.50f
                              : s->kind == kMarchSkunk ? 0.70f : s->kind == kMarchSquirrel ? 0.45f
                              : s->kind == kMarchMuskOx ? 0.75f : s->kind == kMarchWolf ? 0.25f   // nose down, not grazing
-                             : s->kind == kMarchBeaver ? 0.60f : s->kind == kMarchHare ? 0.55f
+                             : s->kind == kMarchBeaver ? 0.60f : (s->kind == kMarchHare || s->kind == kMarchSnowBunny) ? 0.55f
                              : s->kind == kMarchChipmunk ? 0.50f : s->kind == kMarchGrouse ? 0.60f : 0.65f;
         if (rnd(i, 0x5B1u) < grazeP) {
             s->act = kClipGraze;
@@ -5963,7 +5997,26 @@ class Bunnies {
                       kMarchCrab,
                       // (+ user 2026-11-18: "update earth.bat ... raccoons ... add in the turkey ... import the armadillo" --
                       //  the asset editor's: the WildMesh raccoon, the turkey's bake, the grown armadillo)
-                      kMarchRaccoon, kMarchTurkey, kMarchArmadillo});
+                      kMarchRaccoon, kMarchTurkey, kMarchArmadillo,
+                      // (+ user 2026-11-20: "put the white fox and white bunny where theres snow on the top of mountains" --
+                      //  the arctic fox (life/arcticfox, the red fox whitened) and the snow bunny, on the peak snow only:
+                      //  ForestApp::lifeWood hands out kWoodArctic there, and siteWoods keeps an arctic kind to it)
+                      kMarchFox, kMarchSnowBunny,
+                      // (+ user, the same day: "go ahead and put the mountain goat in earth.bat" -- on the snow too)
+                      kMarchMountainGoat,
+                      // (+ the same afternoon: "import grouse into north cascades... in packs of 2-4", "is the green lizard
+                      //  in north cascades? if not make it so", "add the porcupine to north cascades" -- the ruffed grouse
+                      //  in coveys (groupKind / groupSize), the woods' green gecko, the porcupine; their rows' own woods
+                      //  and the pine, as every streamed kind)
+                      kMarchGrouse, kMarchGreenGecko, kMarchPorcupine,
+                      // (+ "put the cottonmouth into waters, the lakes or ponds.. make it attack the player": its row already
+                      //  comes at you (strikes inside 2.5 m) and is born only within 12 m of water -- nearWater, which on
+                      //  NC reads ClipGround's lakes now: ForestApp::lifeWet)
+                      kMarchCottonmouth,
+                      // (+ user 2026-11-20: "add turtles to the water... let them float on the water but also walk on land
+                      //  around water" -- the yellow-bellied slider: a swimmer now (swims), its shell at the surface
+                      //  (kTurtleSinkM), born within 15 m of water and going between the bank and the lake)
+                      kMarchTurtle});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;
@@ -6004,7 +6057,7 @@ class Bunnies {
     uint8_t siteWoods(int k) const {
         if (anyWood) return kWoodAll;   // (see anyWood)
         // (a desert-only kind stays in the desert: the pine is every OTHER kind's wood in the streamed world)
-        if (onlyKinds_.empty() || marchSiteWoods(k) == kWoodDesert) return marchSiteWoods(k);
+        if (onlyKinds_.empty() || marchSiteWoods(k) == kWoodDesert || marchSiteWoods(k) == kWoodArctic) return marchSiteWoods(k);   // (...and an arctic one on the snow -- 2026-11-20)
         if (k == kMarchCrab) return kWoodAll;   // (the beach keeps it -- the east's sea beaches lie in the desert's wood)
         return uint8_t(marchSiteWoods(k) | kWoodPine);
     }

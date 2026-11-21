@@ -380,6 +380,19 @@ bool ClipGround::beachAt(double wx, double wz) const {
     return (const_cast<DemTiles &>(tiles_).coverAt(wx, wz) >> 4) == 9;
 }
 
+// THE LIFE'S SNOW (user 2026-11-20: "put the white fox and white bunny where theres snow on the top of mountains"): the
+// peaks' own rule, peakSnowM, off the DEM's level-0 heights -- the snow the ground draws, 20 cm or more of it. Far under
+// the line it answers at once (one height), so the forest's spawns pay nothing for it.
+bool ClipGround::snowAt(double wx, double wz) const {
+    if (!ok || desertAt(wx, wz)) return false;
+    DemTiles &t = const_cast<DemTiles &>(tiles_);
+    const float h0 = t.heightM(wx, wz);
+    static const char *kLineEnv = std::getenv("V2_SNOWLINE");
+    const float line = kLineEnv ? float(std::atof(kLineEnv)) : place().snowLineAsl;
+    if (h0 + tiles_.datum < line - 400.0f && arcticWeight(wx, wz) <= 0.0f) return false;
+    return peakSnowM([&t](double x, double z) { return t.heightM(x, z); }, wx, wz, h0, tiles_.datum) >= 0.2f;
+}
+
 int ClipGround::nearRockVox(double wx, double wz) const {
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (!w || std::abs(wx - w->x) >= kNearHalfM - 2.0 || std::abs(wz - w->z) >= kNearHalfM - 2.0) return 0;
@@ -942,6 +955,24 @@ float ClipGround::roadRockKeep(double wx, double wz) const {
     if (onRoad(wx, wz, kRoadRockClearM + kRoadRockFadeM * 2.0f / 3.0f)) return 0.66f;
     if (onRoad(wx, wz, kRoadRockClearM + kRoadRockFadeM)) return 0.85f;
     return 1.0f;
+}
+
+bool ClipGround::nearestRoad(double wx, double wz, double maxM, double *px, double *pz, float *dirX, float *dirZ,
+                             float *half) const {
+    double best = maxM * maxM;
+    bool found = false;
+    for (const RoadSeg &s : roads) {   // (every segment: once a /car, a few hundred thousand at most)
+        const double dx = s.x1 - s.x0, dz = s.z1 - s.z0, l2 = dx * dx + dz * dz;
+        if (l2 < 1e-4) continue;
+        const double t = std::clamp(((wx - s.x0) * dx + (wz - s.z0) * dz) / l2, 0.0, 1.0);
+        const double qx = s.x0 + dx * t, qz = s.z0 + dz * t;
+        const double d2 = (wx - qx) * (wx - qx) + (wz - qz) * (wz - qz);
+        if (d2 >= best) continue;
+        best = d2, found = true;
+        const double l = std::sqrt(l2);
+        *px = qx, *pz = qz, *dirX = float(dx / l), *dirZ = float(dz / l), *half = s.half;
+    }
+    return found;
 }
 
 bool ClipGround::onRoad(double wx, double wz, double pad) const {
@@ -2142,9 +2173,13 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         constexpr double kD1 = 15.0, kD2 = 30.0, kDiag = 0.7071;
         const double off[12][2] = {{kD1, 0}, {-kD1, 0}, {0, kD1}, {0, -kD1}, {kD1 * kDiag, kD1 * kDiag}, {-kD1 * kDiag, kD1 * kDiag},
                                    {kD1 * kDiag, -kD1 * kDiag}, {-kD1 * kDiag, -kD1 * kDiag}, {kD2, 0}, {-kD2, 0}, {0, kD2}, {0, -kD2}};
+        // (ROCKY GROUND, NOT A SPECK OF IT -- user 2026-11-20, a speckled wood by the Skagit: "im not seeing stone scattered
+        //  at all here": the photo's single bare cells dot every wood, and ONE of them among the twelve reads switched the
+        //  stone off for 30 m round it -- so nearly everywhere. Now three of the twelve: a real rocky patch near, as meant)
+        int rocky = 0;
         for (const auto &o : off) {
             const uint32_t c = uint32_t(v.cover(wx + o[0], wz + o[1])) >> 4;
-            if (c == 3u || c == 6u) return true;
+            if ((c == 3u || c == 6u) && ++rocky >= 3) return true;
         }
         return false;
     };
@@ -2158,7 +2193,11 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         const float sl = std::sqrt(sx * sx + sz * sz);
         if (sl > 0.45f) {
             const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 1971) & 1023u) / 1023.0f - 0.5f) : 0.0f;
-            const float st = patchNoise(fx, fz, 5.0, 1973u) + 0.5f * patchNoise(fx, fz, 1.6, 1979u) + fray - 0.15f * float(grassWet);
+            // (IN A MEADOW, SCREE IN CLUMPS -- user 2026-11-20, an open meadow freckled with pale flecks: "gather the
+            //  scattered flecks into a few scree patches": the 18 m noise and a higher cut -- fewer, bigger patches)
+            const bool clump = cls == 2 || cls == 7;
+            const float st = clump ? patchNoise(fx, fz, 18.0, 2011u) + 0.3f * patchNoise(fx, fz, 5.0, 2017u) + 0.4f * fray - 0.15f * float(grassWet) + 0.08f
+                                   : patchNoise(fx, fz, 5.0, 1973u) + 0.5f * patchNoise(fx, fz, 1.6, 1979u) + fray - 0.15f * float(grassWet);
             if (st > 0.42f - 0.35f * std::min(1.0f, (sl - 0.45f) / 0.55f) && !rockyNear()) fam = Rock, talus = true;
         }
     }
@@ -2182,7 +2221,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         std::sqrt(sx * sx + sz * sz) < kStoneSlope) {
         constexpr float kFloorStone = 0.24f;   // (~19% of the floor where it is neither wet nor dry)
         const float fray = k == 0 ? 0.3f * (float(hashVoxel(int(ci), int(cj), 2003) & 1023u) / 1023.0f - 0.5f) : 0.0f;
-        const float st = patchNoise(fx, fz, 7.0, 1997u) + 0.5f * patchNoise(fx, fz, 2.2, 1999u) + fray;
+        // (a meadow's: in clumps, as the slopes' above -- the 18 m noise, a higher cut: a few scree patches, not flecks)
+        const bool clump = cls == 2 || cls == 7;
+        const float st = clump ? patchNoise(fx, fz, 18.0, 2021u) + 0.3f * patchNoise(fx, fz, 5.0, 2027u) + 0.4f * fray - 0.14f
+                               : patchNoise(fx, fz, 7.0, 1997u) + 0.5f * patchNoise(fx, fz, 2.2, 1999u) + fray;
         if (st > kFloorStone - 0.2f && !rockyNear()) {   // (only a column near the cut asks its wetness and its neighbours)
             const float wet = floorWetAt(v, wx, wz);
             if (st > kFloorStone + 0.12f * std::clamp(wet, -1.0f, 1.5f)) fam = Rock, talus = true, floorVar = 0u, thatch = false;

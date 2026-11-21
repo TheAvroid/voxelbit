@@ -221,6 +221,36 @@ inline void liveLifeWatchStart(const std::string &lifeDir) {
     }).detach();
 }
 
+// -- THE SOUNDS, WATCHED (user 2026-11-20: "if I want to add or edit a sound make sure it compiles under blink") ----
+// game\sound, the same way: one thread on its change notifications; the frame loop asks liveSoundTake once it has been
+// quiet a moment (an editor writes a file in pieces) and reloads what changed -- LifeSound::reloadChanged, the steps
+inline std::atomic<unsigned long long> gLiveSoundAt{0};
+inline std::atomic<bool> gLiveSoundWatching{false};
+inline void liveSoundWatchStart(const std::string &soundDir) {
+    if (gLiveSoundWatching.exchange(true)) return;
+    std::thread([soundDir] {
+        HANDLE h = CreateFileA(soundDir.c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        if (h == INVALID_HANDLE_VALUE) return;
+        std::vector<DWORD> buf(4096);
+        for (;;) {
+            DWORD got = 0;
+            if (!ReadDirectoryChangesW(h, buf.data(), DWORD(buf.size() * sizeof(DWORD)), TRUE,
+                                       FILE_NOTIFY_CHANGE_LAST_WRITE | FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_SIZE,
+                                       &got, nullptr, nullptr))
+                break;
+            gLiveSoundAt.store(GetTickCount64(), std::memory_order_release);   // (an overflow, got 0, is a change too)
+        }
+        CloseHandle(h);
+    }).detach();
+}
+inline bool liveSoundTake(unsigned long long quietMs) {
+    const unsigned long long at = gLiveSoundAt.load(std::memory_order_acquire);
+    if (!at || GetTickCount64() - at < quietMs) return false;
+    gLiveSoundAt.store(0, std::memory_order_relaxed);
+    return true;
+}
+
 // The folders changed, once nothing has changed for `quietMs`; empty otherwise.
 inline std::vector<std::string> liveLifeTake(unsigned long long quietMs) {
     std::vector<std::string> out;

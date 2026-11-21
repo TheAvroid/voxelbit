@@ -206,8 +206,10 @@ std::string ForestApp::heliToggle() {
         return "helicopter: its models did not load -- see the log";
     }
     const float hd = (180.0f - yaw_) * 0.0174532925f;   // (spawnVehicle's heading: it faces the way you face)
-    const Vec3 fwd(std::sin(hd), 0.0f, std::cos(hd));
-    Vec3 at = wasIn ? wasAt : player_.pos + fwd * 14.0f;
+    // ...AND ON FOOT, STRAIGHT INTO IT TOO (user 2026-11-20: "when I type /helicopter make me spawn in it already instead
+    // of spawning it outside of the player... it should work like the other vehicles work"): it was parked 14 m in front of
+    // you to be clicked into; now it comes where you stand, you in it -- as /car and /plane put you in theirs
+    Vec3 at = wasIn ? wasAt : player_.pos;
     bool air = true;
     // (ALOFT -- flying, falling, or just out of a vehicle -- it comes at YOUR height, hovering, and settles slowly if
     //  nobody gets in; on the ground it parks on the ground as before)
@@ -223,15 +225,14 @@ std::string ForestApp::heliToggle() {
     c.yaw = c.velYaw = hd;
     c.velYawOk = true;
     c.air = air;
-    if (wasIn) c.throttle = 1.0f;   // (its rotor already up to speed: it holds you where you were)
+    // (aloft, its rotor already up to speed: it holds you where you were; on the ground it spools up under you, ~2.5 s)
+    if (air) c.throttle = 1.0f;
     car_ = c;
-    if (wasIn) carEnter();
-    std::printf("v2: helicopter -- %s at (%.1f, %.1f, %.1f)%s\n", wasIn ? "you in it" : "parked", double(at.x), double(at.y),
-                double(at.z), air ? ", hovering" : "");
+    carEnter();
+    std::printf("v2: helicopter -- you in it at (%.1f, %.1f, %.1f)%s\n", double(at.x), double(at.y), double(at.z),
+                air ? ", hovering" : ", on the ground");
     std::fflush(stdout);
-    if (wasIn) return "helicopter: you're in it -- space up, shift down, wasd, the mouse turns; right click to get out";
-    return air ? "helicopter: here, hovering in front of you -- right click it to get in; /helicopter again to send it away"
-               : "helicopter: here -- right click it to get in; /helicopter again to send it away";
+    return "helicopter: you're in it -- space up, shift down, wasd, the mouse turns; right click to get out; /helicopter again to send it away";
 }
 
 std::string ForestApp::runCommand(std::string line) {
@@ -273,6 +274,13 @@ std::string ForestApp::runCommand(std::string line) {
     // /world <layer> [layer ...] -- [L]'s WORLD box switches flipped, typed (trees, shrubs, boulders,
     // flowers, grass, water, and the LIFE box's life): a headless run drives it with --cmd-at, which
     // keeps one command -- hence several layers to a line. Not saved.
+    // /snow (2026-11-20, the snow's cost measured: "can you optimize the snow... it runs terrible"): the falling snow on or
+    // off, as the settings' switch -- a test's hands
+    if (verb == "snow") {
+        snowOn_ = arg.empty() ? !snowOn_ : (arg == "on" || arg == "1");
+        if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;
+        return std::string("snow: ") + (snowOn_ ? "falling" : "off");
+    }
     if (verb == "world") {
         std::string said, name;
         std::istringstream in(arg);
@@ -330,6 +338,44 @@ std::string ForestApp::runCommand(std::string line) {
     // /sethome (user 2026-10-30: "let me type /sethome in the game on run.bat. dont let the player do this on
     // player.bat. then remember that for the spawn point"): here and the way you face -- saveSetHome, app_spawn.cpp
     if (verb == "sethome" && !opt_.playerBuild) return saveSetHome();
+    // /fishing (user 2026-11-20: "save these coords: 121 718 -135 / let me type /fishing to go there"): a spot on North
+    // Cascades -- the coordinates were read with the local origin re-based to world (4096, -4096), so it is kept as the
+    // WORLD point (4217, -4231) and the eye 718 m over the datum, and holds wherever the origin has moved since
+    if (verb == "fishing") {
+        if (!clip_.ok || place().name != "diablo") return "fishing: that spot is on the North Cascades map (earth.bat)";
+        constexpr double kFishWorldX = 4217.0, kFishWorldZ = -4231.0;
+        constexpr float kFishEyeY = 718.0f;
+        const float px = float(kFishWorldX - clip_.originX), pz = float(kFishWorldZ - clip_.originZ);
+        char tp[96];
+        std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", double(px), double(kFishEyeY), double(pz));
+        const std::string at = runCommand(tp);
+        // ...FACING THE WATER (user 2026-11-20: "when I type /fishing let me face towards the water on spawn"): rings out
+        // from the spot (2 m apart, to 400 m) until one has water in it; then every wet column from there to 40 m further
+        // out, their directions averaged -- you look at the middle of the nearest water, not its first corner -- and the
+        // eye tipped down to it (no more than 35 degrees). No water found (the tiles not in yet): the way you faced
+        float sx = 0.0f, sz = 0.0f, wy = 0.0f;
+        int wetN = 0;
+        float firstR = -1.0f;
+        for (float rr = 2.0f; rr <= 400.0f; rr += 2.0f) {
+            if (firstR > 0.0f && rr > firstR + 40.0f) break;
+            const int n = std::clamp(int(rr * 0.8f), 24, 360);
+            for (int k = 0; k < n; ++k) {
+                const float a = 6.2831853f * float(k) / float(n), cx = std::cos(a), cz = std::sin(a);
+                bool wet = false;
+                const float y = surfaceAt(px + rr * cx, pz + rr * cz, &wet);
+                if (!wet) continue;
+                if (firstR < 0.0f) firstR = rr;
+                sx += cx, sz += cz, wy += y, ++wetN;
+            }
+        }
+        if (wetN > 0 && sx * sx + sz * sz > 1e-6f) {
+            yaw_ = std::atan2(sx, -sz) * 57.29578f;
+            const float drop = kFishEyeY - wy / float(wetN), dist = std::max(1.0f, firstR + 10.0f);
+            pitch_ = -std::clamp(std::atan2(drop, dist) * 57.29578f, 0.0f, 35.0f);
+            return at + " -- the fishing spot, facing the water";
+        }
+        return at + " -- the fishing spot";
+    }
     // (THE PLAYERS' BUILD TOO since 2026-11-01, user: "let the player type /home" -- the shipped cabin, see homeSpot)
     if (verb == "home") {
         if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";

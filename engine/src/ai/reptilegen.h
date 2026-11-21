@@ -170,7 +170,10 @@ inline VoxModel alligatorFrame(int f) {
 
 // ===================== THE POND TURTLE ======================================
 inline constexpr int kTurtleFrames = 6;
-inline VoxModel turtleFrame(int f) {
+// afloat (user 2026-11-20: "the turtle seems to just be walking on water... remove the legs when the turtle is on water...
+// it should float on water... bob up and down"): the same turtle with its legs drawn in under the shell -- what
+// Bunnies::putSkunk draws while it swims (gen_turtle_float, one frame, the head out)
+inline VoxModel turtleFrame(int f, bool afloat = false) {
     // THE RED-EARED SLIDER (user 2026-09-30: "improve the model of the turtle.
     // I want the shell to be a light brownish color. I want it to be the turtle
     // with the red color near its eye") -- Trachemys scripta elegans, the
@@ -237,10 +240,12 @@ inline VoxModel turtleFrame(int f) {
         g.put(xo, y, 0, skin(xo, y, 0));
         g.put(xo, y + (y0 < 6 ? -1 : 1), 0, sv > 0.3f ? claw : skin(xo, y, 0));
     };
-    leg(4, -1, 0.0f);
-    leg(4, 1, 3.14159f);
-    leg(9, -1, 3.14159f);
-    leg(9, 1, 0.0f);
+    if (!afloat) {
+        leg(4, -1, 0.0f);
+        leg(4, 1, 3.14159f);
+        leg(9, -1, 3.14159f);
+        leg(9, 1, 0.0f);
+    }
     // -- THE TAIL, a short point out from under the back of the shell
     g.put(4, 11, 1, skin(4, 11, 1));
     g.put(5, 11, 1, skin(5, 11, 1));
@@ -578,6 +583,7 @@ inline bool reptileFrame(const std::string &dir, int f, VoxModel *out) {
     const std::string leaf = cut == std::string::npos ? dir : dir.substr(cut + 1);
     if (leaf == "gen_alligator") { *out = alligatorFrame(f); return true; }
     if (leaf == "gen_turtle") { *out = turtleFrame(f); return true; }
+    if (leaf == "gen_turtle_float") { *out = turtleFrame(1, /*afloat=*/true); return true; }   // (frame 1: the head out)
     if (leaf == "gen_grasssnake") { *out = grassSnakeFrame(f); return true; }
     if (leaf == "gen_cobra") { *out = cobraFrame(f); return true; }
     if (leaf == "gen_cottonmouth") { *out = cottonmouthFrame(f); return true; }

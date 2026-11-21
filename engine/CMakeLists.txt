@@ -122,6 +122,7 @@ target_sources(v1 PRIVATE
     src/player/helditem.cpp
     src/render/tracer.cpp
     src/player/physics.cpp
+    src/player/pxcar.cpp      # (the car on PhysX's Vehicle SDK -- 2026-11-20)
     src/ai/butterflies.cpp
     src/ui/assetedit.cpp
     src/render/clusters.cpp
@@ -387,7 +388,7 @@ if(EXISTS ${V2_PHYSX_DIR}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
     # named here anyway, because link order on Windows is not transitive.
     foreach(pxlib PhysX_64 PhysXCommon_64 PhysXFoundation_64 PhysXCooking_64
                   PhysXExtensions_static_64 PhysXCharacterKinematic_static_64
-                  PhysXPvdSDK_static_64)
+                  PhysXPvdSDK_static_64 PhysXVehicle_static_64)   # (Vehicle2 -- the car, src/player/pxcar.cpp)
         if(EXISTS ${V2_PHYSX_LIB}/${pxlib}.lib)
             target_link_libraries(v1 PRIVATE ${V2_PHYSX_LIB}/${pxlib}.lib)
         endif()

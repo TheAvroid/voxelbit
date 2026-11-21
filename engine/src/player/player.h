@@ -277,6 +277,12 @@ class Player {
     int fallCount() const { return falls_; }
     float slideSpeed() const { return slideV_; }   // sliding down terrain too steep to stand on, m/s (0: not)
     float lastFallM() const { return lastFallM_; }
+    // SEATED IN A VEHICLE, NO FALL (user 2026-11-20: "when I slowly dropped the helicopter on the terrain... it still
+    // crashed" -- the log: "helicopter -- down at 3.8 m/s", then "you died -- you hit the ground too hard"): carried
+    // with the helicopter, the body counted the whole flight as one arc from its highest point, and the touchdown as the
+    // landing at its foot. Called every frame you are in one, the fall starts where you are -- so a landing costs
+    // nothing, and a jump out high up is a fall from there
+    void seated() { fallTopY_ = fallLastY_ = pos.y; }
     static constexpr float kFallSafeM = 3.75f;       // a drop up to this is free (== kVitFallSafeM; Minecraft's 3, +25% -- user 2026-10-30)
     static constexpr float kFallTeleportM = 2.0f;    // a jump between two updates bigger than this is a teleport
 

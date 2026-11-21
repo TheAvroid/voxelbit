@@ -198,6 +198,10 @@ ANIMALS = {
     # ...THE PACK'S OWN CALF (2026-11-18, same day): WildMesh Realistic/Calf (24 actions, the cow's clip names), a calf's
     # proportions rather than the cow's shrunk; same clean-up as the cow (calf_wm: solidify + the open throat's winding cut)
     'calf':      ('wildmesh100/WildMesh3D/Realistic Animals/Calf/SK_Calf.fbx', 'calf_wm.spec.json', 1.40, [], 2.0),
+    # THE MOUNTAIN GOAT (user 2026-11-20: "add the mountain goat to the assets.bat... not earth.bat yet"): WildMesh
+    # Realistic/MountainGoat (Oreamnos americanus, the North Cascades' own -- white, black horns and hooves; 119 bones),
+    # 1 m at the shoulder drawn twice life as the woods' big game. To life/mountaingoat: asset.bat lists it, no row yet
+    'mountaingoat': ('wildmesh100/WildMesh3D/Realistic Animals/MountainGoat/SK_MountainGoat.fbx', 'mountaingoat_wm.spec.json', 2.00, [], 2.0),
     # THE CUBS AND THE BABY CAMEL (user 2026-11-18: "create jaguar cubs and black panther cubs" / "create a baby camel"): the
     # parents' own models, specs and coats at a cub's / a calf's size -- asseteditor.bat's families
     'jaguar_cub':  ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 0.70, [], 2.0),
@@ -1503,6 +1507,13 @@ def bake(name, only_clip=None, meta_only=False):
             # 1 cm barbel is far under a voxel, so they are drawn as voxels -- each frame, from the mouth's two corners (the
             # outer voxels of the lowest row of the front two slices -- the nose is the grid's y = 0 end) n voxels out to
             # the side and back along the head, the last one dropping a row; and one under the chin each side
+            # ...REDONE (user 2026-11-20: "redo the whiskers on the catfish... they look they are added ontop of the fish... make
+            # them dynamic instead of stiff"): they were three voxels set diagonally from the mouth, the same in every frame --
+            # touching the head at an edge only, so they read as stuck on, and never moving. Now each is a CURVE from the
+            # mouth's corner -- out to the side and sweeping back -- walked into a FACE-CONNECTED chain of voxels (a step
+            # that changes two axes is split into two), so it grows out of the head's side as one piece; and through the
+            # clip it carries a WAVE travelling from the root to the tip (the swim's drag): the tips swing side to side,
+            # both together, the way a barbel trails a turning head, and lift a row now and then. `len` sets the reach
             wk = specj.get('whiskers')
             if wk and vox:
                 ks = np.array(list(vox.keys()))
@@ -1512,12 +1523,30 @@ def bake(name, only_clip=None, meta_only=False):
                 row = fr2[fr2[:, 2] <= zlo + 1]
                 wcol = tuple(int(x) for x in wk['rgb'])
                 n = int(wk.get('len', 3))
+                nf = max(1, int(specj['clips'][c].get('frames', 16)))
+                ph = 2.0 * np.pi * f / nf
+                out_v, back_v = 0.75 * n + 0.2, 1.2 * n   # (voxels: how far out to the side, how far back, at the tip)
                 for side, xe in ((-1, row[:, 0].min()), (1, row[:, 0].max())):
                     yc = int(row[row[:, 0] == xe][:, 1].min())
                     zc = int(row[row[:, 0] == xe][:, 2].min())
-                    pts = [(int(xe) + side * (i + 1), yc + i, zc) for i in range(n)]   # (level, sweeping back: the fish's lowest row is the grid's floor)
-                    for kk in pts:
-                        if all(0 <= kk[i] < dims[i] for i in range(3)) and kk not in vox:
+                    chain, prev = [], (int(xe), yc, zc)
+                    for u in np.linspace(0.0, 1.0, 41):
+                        sway = 0.9 * u * u * np.sin(ph - 2.4 * u)                     # the wave, root to tip
+                        lift = 0.5 + 0.5 * np.sin(ph + 1.1 - 2.2 * u)
+                        x = xe + 0.5 + side * (0.5 + out_v * u) + sway
+                        y = yc + 0.5 + back_v * u * u + 0.4 * u
+                        z = zc + 0.5 + (1.0 if 0.9 * u * lift > 0.55 else 0.0)
+                        cell = (int(np.floor(x)), int(np.floor(y)), int(np.floor(z)))
+                        while prev != cell:   # one axis at a time: face to face, never edge to edge
+                            ax = next(i for i in range(3) if prev[i] != cell[i])
+                            step = list(prev)
+                            step[ax] += 1 if cell[ax] > prev[ax] else -1
+                            prev = tuple(step)
+                            chain.append(prev)
+                    for kk in chain:
+                        if not all(0 <= kk[i] < dims[i] for i in range(3)):
+                            break
+                        if kk not in vox:
                             marks.setdefault(c, {}).setdefault(f, {})[kk] = wcol
             # "tailFin": {"rgb": [r, g, b], "len": n} -- A FISH'S TAIL FIN AS VOXELS (user 2026-11-18: "add a tail to the
             # catfish" -- the scan's caudal fin is a sheet far thinner than a voxel and came out a stub): each frame, behind

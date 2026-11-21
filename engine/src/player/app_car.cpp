@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <limits>
 #include <unordered_set>
+#include <future>
 #include <utility>
 
 namespace v2 {
@@ -44,7 +45,12 @@ void vehicleBasis(float yaw, float pitch, float roll, Vec3 *right, Vec3 *up, Vec
 // ~3.5 s, ~150 at the top), a <name>.vehicle's over them (the bus -- tools/voxelize_bus.py). These stay the same for all:
 constexpr float kCarCoast = 1.1f;               // m/s^2 with neither key (2.5 until 2026-11-17, "add momentum": it rolls on)
 constexpr float kCarAirMs = 7.0f;               // faster than this a crest can throw it (tickCar: gvy, air)
-constexpr float kCarGripLo = 9.0f, kCarGripHi = 2.4f, kCarGripFadeMs = 26.0f;   // how fast its course follows its nose, 1/s:
+// a rotor's / propeller's drawn turn a rendered frame, at most (rad -- see tickHeli). 0.25 (~14 deg) at first, against the
+// ghosting -- "the propellers on the helicopter are ... spinning way too slow" (user, same evening): ~1.2 turns a second at
+// frame generation's ~30 rendered frames. 0.8 (~46 deg): ~3.8 turns a second there, the full 6 from ~45 frames up, still
+// well short of the half turn where a two-bladed disc reads as standing still or turning back
+constexpr float kPropStepMax = 0.8f;
+constexpr float kCarGripLo = 9.0f, kCarGripHi = 3.6f, kCarGripFadeMs = 26.0f;   // (Hi 2.4 until 2026-11-20, the arcade car: it held its line like a boat at speed)   // how fast its course follows its nose, 1/s:
                                                 // standing ... flat out (the slide in a fast turn)
 constexpr float kCarDrag = 0.0025f;             // x v^2
 // (2026-11-16, "the car gets stuck very easily": the step, a boulder's face or a rise, the car's wheels go over -- was 0.45)
@@ -60,6 +66,23 @@ constexpr float kCarStuckS = 0.8f, kCarSlipS = 1.2f, kCarHopM = 1.4f;   // (see 
 constexpr float kCarSteerRate = 2.6f, kCarSteerBack = 4.0f;   // rad/s turning in, and straightening
 constexpr float kRadToDeg = 57.2957795f;
 
+// HUNG UP (user 2026-11-20, a screenshot: the car propped nose-up against a dead tree's branch stubs, its wheels in the air,
+// "the car is still getting stuck in the air"): no wheel on anything and barely moving for kHungS -- caught on a branch, a
+// stump, a ledge, or lying on its roof -- carRbStepPx raises this and tickCarDrive puts it upright where it is (carReset,
+// as /reset does)
+constexpr float kHungS = 2.0f;
+bool gCarHung = false;
+// ...PUT BACK WHERE IT LAST DROVE WELL (2026-11-20: reset where it hung, it hung again -- on the stump, the boulder): every
+// 0.5 s on all four wheels, upright, its ground point and heading kept in a ring; hung, it goes back to the one ~2 s old
+struct CarGood { Vec3 pos; float yaw; double ms; };
+CarGood gCarGood[8];
+int gCarGoodN = 0, gCarGoodAt = 0;
+// THE CAR'S OWN GROUND (carRbWindow -- user 2026-11-20 "do A"): kCarGndN x kCarGndN samples kCarGndStepM apart (28 m),
+// its middle (local m) and whether one is set
+constexpr int kCarGndN = 113;
+constexpr float kCarGndStepM = 0.25f;
+float gCarGndX = 0.0f, gCarGndZ = 0.0f;
+bool gCarGndHave = false;
 }   // namespace
 
 // <name>.vehicle: "key values..." lines (# comments) over the defaults -- see tools/voxelize_bus.py, which writes them
@@ -188,7 +211,9 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
             //  a warm white six times the old amber 2.4 / 1.3 / 0.35, as bright as a braking tail light; and the road ahead
             //  lit by them -- publishCarLights)
             const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(15.0f, 11.5f, 6.0f));
-            const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(2.2f, 0.18f, 0.12f));
+            // (...THE TAIL FOUR TIMES THAT -- user 2026-11-20, the car at night: "same thing for the car" -- measured at midnight
+            //  from the chase camera the tail lamps were two faint red specks: 2.2 / 0.18 / 0.12 -> 9 / 0.75 / 0.5)
+            const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(9.0f, 0.75f, 0.5f));
             std::printf("v2: car -- its lights: front %u %s, tail %u %s\n", unsigned(frontL), okF ? "glowing" : "NOT glowing",
                         unsigned(tailL), okT ? "glowing" : "NOT glowing");
             std::fflush(stdout);
@@ -339,6 +364,46 @@ void ForestApp::makeFireModels() {
     world_.forcedColour_.resize(forcedWas);
 }
 
+// THE EXPLOSIONS LIGHT WHAT IS ROUND THEM (user 2026-11-20: "the missile explosion doesnt have emmisiive voxels? it should
+// be glowing in the night"): measured at midnight, /boom -- the fireball's own cells glow (the sparks' emitting materials)
+// but a glowing voxel lights almost nothing round it in this tracer (see publishCarLights): the pines in front of it and
+// the ground stood black. So each burning burst is also POINT LIGHTS (tracer_.bulbs, as a campfire): four inside it --
+// the burning cells' middle, and a quarter of their spread out either way -- the whole a gain grown with how much of it
+// burns (a campfire is 1.0; a missile's fireball up to 80), only the fire's cells counted, never the smoke. Each burst's
+// middle, spread and burning count are measured where it is meshed (tickFlowFire)
+static float gFireLight[8][5];   // per burst slot: middle x y z, spread m, burning cells (0: none)
+
+void ForestApp::publishFireLights() {
+    if (fireModel_[0] < 0 || world_.levelOn()) return;
+    int nb = 0;
+    float lit[8][5];
+    for (int k = 0; k < std::min(kFireSlots - 1, 8); ++k) {
+        if (!fireHas_[k] || gFireLight[k][4] < 4.0f) continue;
+        const float dx = gFireLight[k][0] - pos_.x, dy = gFireLight[k][1] - pos_.y, dz = gFireLight[k][2] - pos_.z;
+        if (dx * dx + dy * dy + dz * dz > 600.0f * 600.0f) continue;
+        for (int q = 0; q < 5; ++q) lit[nb][q] = gFireLight[k][q];
+        ++nb;
+    }
+    if (nb == 0) return;
+    const size_t want = size_t(nb) * 4;
+    if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
+    tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+    for (int i = 0; i < nb; ++i) {
+        const Vec3 m(lit[i][0], lit[i][1], lit[i][2]);
+        const float s = 0.25f * lit[i][3];
+        const float g = std::clamp(lit[i][4] * 0.012f, 2.0f, 80.0f) * 0.25f;
+        for (const Vec3 &o : {Vec3(0.0f, 0.0f, 0.0f), Vec3(s, 0.3f * s, 0.0f), Vec3(-s, 0.3f * s, 0.0f), Vec3(0.0f, -0.3f * s, s)}) {
+            tracer_.bulbs.push_back(m + o);
+            tracer_.bulbGain.push_back(g);
+        }
+    }
+    if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // the wood: the list is fire, so the ember's colour (as publishCampfireLights)
+        tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+        tracer_.bulbRadius = 0.05f;
+        tracer_.bulbPos = tracer_.bulbs.front();
+    }
+}
+
 void ForestApp::tickFlowFire() {
     const std::shared_ptr<const WindField::FireCells> fc = windField().fireCells();
     if (fireModel_[0] < 0 && world_.flyersLoaded() && fc && fc->step != fireStep_) makeFireModels();   // (/boom with no jet)
@@ -358,7 +423,27 @@ void ForestApp::tickFlowFire() {
         ids[4] = world_.behaviourMtl(5) ? world_.behaviourMtl(5) : particles_.sparkMtl();
         auto meshBox = [&](int k, const WindField::FireBox &b) {
             fireHas_[k] = false;
+            if (k < 8) gFireLight[k][4] = 0.0f;
             if (fireModel_[k] < 0 || b.count <= 0 || b.v.empty()) return;
+            if (k < 8 && k < kFireSlots - 1) {   // (its burning cells' middle and spread, for publishFireLights)
+                double sx = 0.0, sy = 0.0, sz = 0.0, sxx = 0.0, szz = 0.0;
+                int nf = 0;
+                for (int y = 0; y < b.ny; ++y)
+                    for (int z = 0; z < b.nz; ++z)
+                        for (int x = 0; x < b.nx; ++x) {
+                            const uint8_t cv = b.v[size_t(x) + size_t(z) * size_t(b.nx) + size_t(y) * size_t(b.nx) * size_t(b.nz)];
+                            if (cv != 1 && cv != 2 && cv != 5) continue;
+                            sx += x, sy += y, sz += z, sxx += double(x) * x, szz += double(z) * z;
+                            ++nf;
+                        }
+                if (nf > 0) {
+                    const double mx = sx / nf, my = sy / nf, mz = sz / nf;
+                    const double spread = std::sqrt(std::max(0.0, sxx / nf - mx * mx) + std::max(0.0, szz / nf - mz * mz));
+                    gFireLight[k][0] = b.ox + float(mx + 0.5) * b.cell, gFireLight[k][1] = b.oy + float(my + 0.5) * b.cell;
+                    gFireLight[k][2] = b.oz + float(mz + 0.5) * b.cell, gFireLight[k][3] = float(spread) * b.cell * 2.0f;
+                    gFireLight[k][4] = float(nf);
+                }
+            }
             VoxAsset a;
             a.sx = b.nx, a.sy = b.ny, a.sz = b.nz;
             a.a = b.v;
@@ -708,6 +793,13 @@ bool ForestApp::carClick() {
 void ForestApp::carEnter() {
     Car &c = car_;
     c.on = true;
+    // (NO HOLD LEFT WAITING FOR YOU -- user 2026-11-20: "when I exit the jet, it teleports me to the cabin... just have it
+    //  exit me the vehicle whereever I am": earth.bat's --spawn-plane puts you in the jet while the launch's hold on the
+    //  cabin's floor (houseHoldMs_, app_capture.cpp) still waits for that floor to load -- and it only runs on foot, so it
+    //  pinned you back onto the cabin's floor the moment you got out. In a vehicle you have left that spot: both holds
+    //  -- the cabin's and a teleport's -- let go)
+    houseHoldMs_ = -1.0;
+    tpHoldS_ = -1.0;
     c.w = c.s = c.a = c.d = false;
     // looking the way it faces, a little down onto it
     yaw_ = 180.0f - c.yaw * kRadToDeg;
@@ -739,7 +831,13 @@ void ForestApp::carExit() {
             break;
         }
     }
-    if (c.world) {   // (the open world: onto the ground there -- or, out of a flying plane, where it is: you fall)
+    // OUT OF A BOAT, ONTO ITS DECK (user 2026-11-20: "when I right click to get off the boat.... have the player stand on
+    // the boat instead of teleporting to the water"): a third of the way back from its middle, on the deck's top -- the
+    // deck carries you from there (see tickCar's boat)
+    if (c.world && carSpec_.boat()) {
+        at = c.pos - f * (carSpec_.halfLong * 0.35f);
+        at.y = c.pos.y + boatDeckM(carSpec_);
+    } else if (c.world) {   // (the open world: onto the ground there -- or, out of a flying plane, where it is: you fall)
         if (c.air) at = c.pos + Vec3(0.0f, -1.0f, 0.0f);
         else {
             const float gy = carGroundY(at.x, at.z, at.y + 2.0f, true);
@@ -842,9 +940,11 @@ void ForestApp::tickCar(float dt) {
     // --spawn-plane: YOU SPAWN IN THE PLANE (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what
     // /plane does") -- 1.5 s after the world is up (the boot's loading screen gone, or a respawn's curtain), the console's
     // own /plane; a death arms the next one
+    // ...NOT ANY MORE: THE START ONLY (user 2026-11-20: "when I die spawn me in the cabin" -- the respawn put you on the
+    // cabin's floor, and this put you straight back in the jet): a death disarms it, and you get up in the cabin
     if (opt_.spawnPlane && !opt_.playerBuild) {
         const bool down = player_.dead || deathAtMs_ >= 0.0;
-        if (down) planeSpawnArmed_ = true, planeSpawnAtMs_ = -1.0;
+        if (down) planeSpawnArmed_ = false, planeSpawnAtMs_ = -1.0;
         else if (planeSpawnArmed_ && (bootShown_ || bootReadyT_ >= 0.0) && !world_.levelOn()) {
             // (UNDER THE LOADING SCREEN -- user 2026-11-14: "when you load me in for the first time, you load me in as a
             //  regular player instead of the plane briefly": it waited 1.5 s after the screen went; now the moment the
@@ -900,6 +1000,7 @@ void ForestApp::tickCar(float dt) {
     }
     dt = std::clamp(dt, 0.0f, 0.05f);
     if (c.on && (player_.dead || deathAtMs_ >= 0.0)) carExit();   // (shot dead at the wheel: out, as meat)
+    if (c.on) player_.seated();   // (no fall while it carries you -- see Player::seated)
     if (carSpec_.plane()) {
         if (carSpec_.heli()) tickHeli(dt);   // (a helicopter: its own flight -- below)
         else tickPlane(dt);
@@ -912,7 +1013,26 @@ void ForestApp::tickCar(float dt) {
         return;
     }
     if (carSpec_.boat()) {
+        // YOU ON ITS DECK, CARRIED (user 2026-11-20: "improve the players contact with the boat so he can stand on top of it
+        // without glitching or sliding off of it"): only the AI's boats carried you (tickAiVehicles) -- your own, put by,
+        // still bobbed, drifted on the current and swung on the wind under your feet, and the deck's boxes went out from
+        // under you a little every frame: a jitter, then a slide off the side. Now it carries you as theirs do -- its move,
+        // its rise and fall, and its turn about its middle
+        const bool riding = !c.on && onBoatDeck(c, carSpec_);
+        const Vec3 rideFrom = c.pos;
+        const float rideYaw = c.yaw;
         tickBoat(dt);
+        if (riding && c.placed) {
+            const float dy = c.yaw - rideYaw;
+            const Vec3 rel = player_.pos - rideFrom;
+            const float cs = std::cos(dy), sn = std::sin(dy);
+            const Vec3 relT(rel.x * cs + rel.z * sn, rel.y, -rel.x * sn + rel.z * cs);
+            const Vec3 shift = (c.pos + relT) - player_.pos;
+            const Vec3 move(shift.x, c.pos.y - rideFrom.y, shift.z);
+            player_.pos = player_.pos + move;
+            pos_ = pos_ + move;
+            yaw_ -= dy * kRadToDeg;
+        }
         tickVehicleSound(dt);
         return;
     }
@@ -989,6 +1109,21 @@ void ForestApp::tickCarDrive(float dt) {
         carRbIn_.flipRoll = drv && c.on ? float(c.d) - float(c.a) : 0.0f;    // (D rolls it right, A left -- the flip)
         carRbIn_.flipPitch = drv && c.on ? float(c.w) - float(c.s) : 0.0f;   // (W the nose down, S up)
         carRbSync(dt);
+        if (gCarHung) {   // (hung up on something -- see kHungS: upright where it last drove well, or where it is)
+            gCarHung = false;
+            const CarGood *back = nullptr;
+            for (int k = 0; k < gCarGoodN; ++k) {   // (the newest at least 1.5 s before now, within 40 m)
+                const CarGood &g = gCarGood[(gCarGoodAt - 1 - k + 16) % 8];
+                const Vec3 d = g.pos - c.pos;
+                if (simMs_ - g.ms >= 1500.0 && d.x * d.x + d.z * d.z < 1600.0f) { back = &g; break; }
+            }
+            if (back) {
+                c.pos = back->pos, c.yaw = back->yaw;
+                gCarGoodN = 0;   // (a fresh trail from here)
+            }
+            std::printf("v2: car -- hung up %.0f s with no wheel down: %s\n", double(kHungS), carReset().c_str());
+            std::fflush(stdout);
+        }
     } else {
     // (...held to the tyres' grip: the turn is never more than kCarGrip of sideways pull -- a 90 km/h flick of the
     //  wheel was a 5 g spin; a crawl still turns as tight as the lock allows)
@@ -1045,13 +1180,31 @@ void ForestApp::tickCarDrive(float dt) {
         const bool pushingNow = drv && (c.w || c.s);
         if (!pushingNow || std::fabs(c.speed) > 2.0f) carStuckS_ = 0.0f;
         carSlipS_ = std::max(0.0f, carSlipS_ - dt);
-        const bool slipping = carSlipS_ > 0.0f;
+        bool slipping = carSlipS_ > 0.0f;
         // ...AND NOT THROUGH A TREE (user 2026-11-17: "the car is clipping straight through trees. fix this" + "have the car
         // take out chunks of the tree"): the slip above let it through any trunk it had pushed at for kCarStuckS, and once
         // inside one it drove on through the rest. Now a car stuck against the wild takes a BIG bite (kCarStuckBiteVox --
         // a trunk cut through falls, as a shot's carve does) and slips only when even that took nothing (a bridge's
         // barrier); and a car already inside wood chews its way out, chunks flying, instead of passing through it
-        const bool wildNext = !carHits(next, newYaw) && carHitsWild(next, newYaw);
+        bool wildNext = !carHits(next, newYaw) && carHitsWild(next, newYaw);
+        // THROUGH IT, SLOWER (user 2026-11-20: "when crashing into a tree for example... the car instantly stops... have it
+        // just slow the car down, but not completely stop"): at speed a trunk or a boulder ahead is hit, not a wall -- a
+        // bite out of it (carSmash, the chunks flying), a knock, a dent, kCarPlowLoss of the speed gone, and the car carries
+        // on through it for kCarPlowS. Slower than kCarPlowMs it is stopped as before (a crawl does not drive through a wood)
+        {
+            constexpr float kCarPlowMs = 4.0f, kCarPlowLoss = 0.35f, kCarPlowS = 0.5f;
+            if (!slipping && wildNext && std::fabs(c.speed) > kCarPlowMs) {
+                const float was = c.speed;
+                carSmash(newYaw, dt, /*grind=*/false, kCarSmashVox, /*now=*/true);
+                c.speed = was * (1.0f - kCarPlowLoss);
+                carSlipS_ = kCarPlowS, slipping = true, wildNext = false;
+                vehKnock();
+                if (!c.ai && std::fabs(was) > 8.0f) carDent(carForward() * (was >= 0.0f ? -1.0f : 1.0f), std::fabs(was) * 0.4f);
+                next = c.pos + Vec3(std::sin(c.velYaw), 0.0f, std::cos(c.velYaw)) * (c.speed * dt);
+                static const bool trace = [] { const char *e = std::getenv("V2_CAR_TRACE"); return e && *e == '1'; }();
+                if (trace) std::printf("v2: car  PLOW through a trunk or a boulder: %.0f -> %.0f km/h\n", double(was * 3.6f), double(c.speed * 3.6f));
+            }
+        }
         // A KNOCK, NOT A WALL OF GLUE (user 2026-11-18: "add realisitc physics to the car when it bumps into something. the
         // car needs to behave better in regards to the world"): what a blocked step did was reverse the car at a quarter of
         // its speed, straight back the way it came, whatever the angle. Now the obstacle is felt round the course: the
@@ -1280,13 +1433,16 @@ void ForestApp::tickCarDrive(float dt) {
                     pAcc = kSpringK * (tp + kSquat * acc - c.pitch) - kSpringD * c.pitchRate;
                     rAcc = kSpringK * (tr - kLean * side - c.roll) - kSpringD * c.rollRate;
                 } else {
-                    pAcc = kAirTip * (flight - c.pitch) - 0.3f * c.pitchRate;
-                    rAcc = -0.3f * c.rollRate;
+                    // IN THE AIR, ARCADE (user 2026-11-20: "can you do the arcade version"): the nose follows its flight path
+                    // and the roll comes back level -- it lands on its wheels, never tumbles
+                    pAcc = 2.0f * kAirTip * (flight - c.pitch) - 2.0f * c.pitchRate;
+                    rAcc = 8.0f * (0.0f - c.roll) - 3.0f * c.rollRate;
                 }
                 c.pitchRate += pAcc * h, c.rollRate += rAcc * h;
                 c.pitch += c.pitchRate * h, c.roll += c.rollRate * h;
-                if (std::fabs(c.pitch) > kMaxTilt) c.pitch = std::copysign(kMaxTilt, c.pitch), c.pitchRate = 0.0f;
-                if (std::fabs(c.roll) > kMaxTilt) c.roll = std::copysign(kMaxTilt, c.roll), c.rollRate = 0.0f;
+                const float tiltMax = onWheels ? kMaxTilt : 0.55f;   // (aloft never past ~30 degrees)
+                if (std::fabs(c.pitch) > tiltMax) c.pitch = std::copysign(tiltMax, c.pitch), c.pitchRate = 0.0f;
+                if (std::fabs(c.roll) > tiltMax) c.roll = std::copysign(tiltMax, c.roll), c.rollRate = 0.0f;
             }
         }
         c.spdWas = c.speed;
@@ -1591,7 +1747,56 @@ void ForestApp::tickBoat(float dt) {
 void ForestApp::publishWake() {
     tracer_.wakeN = 0;
     tracer_.wakeBoat = Falcor::float4(0.0f);
+    tracer_.wakeMode = 0.0f;
     const Car &c = car_;
+    // A PLANE'S WASH ON THE WATER (user 2026-11-20: "when a plane flys right above water.... it creates foam and ripples in
+    // the water"): under kWashM over a lake the jet's blast (or the helicopter's downwash) lays a trail -- the boat's own
+    // slots, a point every few metres along its ground track, each holding how hard the water was hit there (lower and
+    // faster: harder; a helicopter at a hover too), fading over ~10 s. TraceGround's washEta draws it: a fraying white band
+    // the wingspan wide, a dip under the plane and ripples running out from the track
+    if (c.placed && c.world && carSpec_.plane() && clip_.ok) {
+        constexpr float kWashM = 40.0f;
+        const bool heli = carSpec_.heli();
+        float inten = 0.0f;
+        const int top = clip_.lakeTopVox(int(std::floor(c.pos.x / VOXEL_M)), int(std::floor(c.pos.z / VOXEL_M)));
+        if (top != ClipGround::kNoLake) {
+            const float over = c.pos.y - (clip_.datumY + float(top + 1) * VOXEL_M);
+            if (over < kWashM) {
+                const float k = std::clamp(1.0f - std::max(over, 0.0f) / kWashM, 0.0f, 1.0f);
+                inten = k * k * (heli ? 1.0f : std::clamp(std::fabs(c.speed) / 40.0f, 0.0f, 1.0f));
+            }
+        }
+        const double wx = double(c.pos.x) + clip_.originX, wz = double(c.pos.z) + clip_.originZ;
+        const double step = std::max(3.0, double(std::fabs(c.speed)) * 0.12);   // (a fast jet's points farther apart)
+        if (inten > 0.02f && (boatTrail_.empty() || std::hypot(wx - boatTrail_.back().x, wz - boatTrail_.back().z) > step)) {
+            boatTrail_.push_back({wx, wz, inten, simMs_});
+            if (boatTrail_.size() > size_t(Tracer::kWakeN - 2)) boatTrail_.erase(boatTrail_.begin());
+        }
+        while (!boatTrail_.empty() && simMs_ - boatTrail_.front().ms > 20000.0) boatTrail_.erase(boatTrail_.begin());
+        const auto fadeOf = [&](const WakePt &w) { return w.speed * std::exp(-float(simMs_ - w.ms) * 0.0001f); };   // (~10 s)
+        bool any = inten > 0.02f;
+        for (const WakePt &w : boatTrail_) any = any || fadeOf(w) > 0.02f;
+        if (!any) {
+            boatTrail_.clear();
+            return;
+        }
+        float px = c.pos.x, pz = c.pos.z;
+        tracer_.wakeMode = 1.0f;
+        tracer_.wakeBoat = Falcor::float4(px, pz, c.yaw, std::max(2.0f * carSpec_.halfWide, 6.0f));
+        int n = 0;
+        float dist = 0.0f;
+        tracer_.wake[n++] = Falcor::float4(px, pz, 0.0f, inten);
+        for (auto it = boatTrail_.rbegin(); it != boatTrail_.rend() && n < Tracer::kWakeN; ++it) {
+            const float lx = float(it->x - clip_.originX), lz = float(it->z - clip_.originZ);
+            dist += std::hypot(lx - px, lz - pz);
+            px = lx, pz = lz;
+            tracer_.wake[n++] = Falcor::float4(lx, lz, dist, fadeOf(*it));
+        }
+        if (n == 1)   // (a helicopter hovering: one point is no segment -- a second half a metre off)
+            tracer_.wake[n++] = Falcor::float4(c.pos.x + 0.5f, c.pos.z, 0.5f, inten);
+        tracer_.wakeN = n;
+        return;
+    }
     if (!c.placed || !c.world || !carSpec_.boat() || !clip_.ok) {
         boatTrail_.clear();
         return;
@@ -1656,6 +1861,7 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
     }
     const float heading = (180.0f - yaw_) / kRadToDeg;   // (carEnter's own turn, backwards: it faces the way you face)
     const Vec3 f(std::sin(heading), 0.0f, std::cos(heading));
+    float spawnHeading = heading;   // (a car put on a road: along it)
     // WHERE YOU STAND (user 2026-11-18: "let me spawn the vehicle where Im standing"): a car under you, you in it at once; a
     // plane over the spot (it starts flying -- see below); a boat on the nearest water deep enough from where you are
     const float d = 0.0f;
@@ -1688,7 +1894,26 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
         bool wet = false;
         at.y = surfaceAt(at.x, at.z, &wet);
     } else {
-        const float gy = carGroundY(at.x, at.z, at.y + 3.0f, sp.plane());
+        // A CAR GOES ON THE ROAD (user 2026-11-20: "when I type /car. make sure to auto put me on a road"): the nearest road
+        // within kCarRoadM, in its right-hand lane (half the way from the centreline to its edge), pointing along it the way
+        // nearer to where you face. None that near (or a map with no roads): where you stand, as before
+        static constexpr double kCarRoadM = 1500.0;
+        double rx = 0.0, rz = 0.0;
+        float dx = 0.0f, dz = 0.0f, half = 0.0f;
+        if (!sp.plane() &&
+            clip_.nearestRoad(double(at.x) + clip_.originX, double(at.z) + clip_.originZ, kCarRoadM, &rx, &rz, &dx, &dz, &half)) {
+            if (dx * f.x + dz * f.z < 0.0f) dx = -dx, dz = -dz;   // (the way you face)
+            const float lane = 0.5f * std::max(half, 1.5f);
+            const Vec3 onRoad(float(rx - clip_.originX) - dz * lane, at.y, float(rz - clip_.originZ) + dx * lane);   // (right of the way it points)
+            const float ry = carGroundY(onRoad.x, onRoad.z, std::max(at.y, clip_.topAt(onRoad.x, onRoad.z)) + 3.0f, false);
+            if (std::isfinite(ry)) {
+                std::printf("v2: car -- on the nearest road, %.0f m from you\n",
+                            double(std::hypot(onRoad.x - at.x, onRoad.z - at.z)));
+                at = onRoad;
+                spawnHeading = std::atan2(dx, dz);
+            }
+        }
+        const float gy = carGroundY(at.x, at.z, std::max(at.y, clip_.topAt(at.x, at.z)) + 3.0f, sp.plane());
         if (!std::isfinite(gy)) return "no ground there";
         at.y = gy;
     }
@@ -1711,7 +1936,7 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
         c.pitch = 0.0f, c.vy = 0.0f;
     }
     c.pos = at;
-    c.yaw = heading;
+    c.yaw = spawnHeading;
     car_ = c;
     boatTrail_.clear();
     carEnter();
@@ -1821,7 +2046,14 @@ void ForestApp::tickHeli(float dt) {
     // THE MAIN ROTOR: about the mast (the body's up), ~6 turns a second spooled (a real one's ~6.5)
     if (carPropModel_ >= 0) {
         c.propRps = 6.0f * c.throttle;
-        c.propAngle = std::fmod(c.propAngle + c.propRps * 6.2831853f * dt, 6.2831853f);
+        // DRAWN AT MOST ~14 DEGREES A FRAME (user 2026-11-20, v2_edit_005: "theres a ghosting of the helicopter when its
+        // moving... this has been stubborn... same issue on the jet"): six turns a second is ~70 degrees a RENDERED frame
+        // (frame generation multiplies the frames after), the tail's twice that, ~140 -- near the half turn where a
+        // two-bladed disc looks the same either way round. The blades' turn reached the denoiser, but each frame swept
+        // them across sky and water it had no history for, and Ray Reconstruction blended the old blades over the new:
+        // translucent rotor copies and a dark smear round the mast. Capped per frame, the denoiser follows the blades.
+        // The spool still shows: the cap only bites near full power
+        c.propAngle = std::fmod(c.propAngle + std::min(c.propRps * 6.2831853f * dt, kPropStepMax), 6.2831853f);
         const float ca = std::cos(c.propAngle), sa = std::sin(c.propAngle);
         const Vec3 pr = right * ca + into * sa, pin = into * ca - right * sa;
         const Vec3 hub = c.pos + right * (sp.propAcross * VOXEL_M) + into * (sp.propAlong * VOXEL_M) + up * (sp.propUp * VOXEL_M);
@@ -1833,7 +2065,10 @@ void ForestApp::tickHeli(float dt) {
     // so it does not jump when the main rotor's angle wraps), with the same spool; drawn in slot 2
     if (carSailModel_[0] >= 0 && sp.nSails > 0) {
         const CarSpec::Sail &tl = sp.sails[0];
-        const float ta = std::fmod(c.propAngle * 2.0f, 6.2831853f), ca = std::cos(ta), sa = std::sin(ta);
+        // (1.5x the main rotor since 2026-11-20 evening, was 2x: with the main's step up to 0.8 rad a frame (kPropStepMax), 2x
+        //  is ~92 degrees -- past the quarter turn where a two-bladed disc seems to turn back. 1.5x tops out at ~69; and as
+        //  the main angle wraps, 1.5 x 2 pi jumps the tail exactly a half turn, which a two-bladed (or fenestron) tail hides)
+        const float ta = std::fmod(c.propAngle * 1.5f, 6.2831853f), ca = std::cos(ta), sa = std::sin(ta);
         const Vec3 tu = up * ca + into * sa, ti = into * ca - up * sa;
         const Vec3 hub = mid + right * (tl.mid[0] * VOXEL_M) + into * (tl.mid[1] * VOXEL_M) + up * (tl.mid[2] * VOXEL_M);
         world_.publishProp(carSlot0_ + 2, true, carSailModel_[0], carSailDims_[0][0], carSailDims_[0][1], carSailDims_[0][2],
@@ -2086,7 +2321,7 @@ void ForestApp::tickPlane(float dt) {
     if (carPropModel_ >= 0) {
         const float rps = drv ? 4.0f + 7.0f * c.throttle : 0.0f;
         c.propRps += (rps - c.propRps) * std::min(1.0f, 1.5f * dt);
-        c.propAngle = std::fmod(c.propAngle + c.propRps * 6.2831853f * dt, 6.2831853f);
+        c.propAngle = std::fmod(c.propAngle + std::min(c.propRps * 6.2831853f * dt, kPropStepMax), 6.2831853f);   // (see the rotor's)
         const float ca = std::cos(c.propAngle), sa = std::sin(c.propAngle);
         const Vec3 pr = right * ca + up * sa, pu = up * ca - right * sa;
         const Vec3 hub = c.pos + right * (sp.propAcross * VOXEL_M) + into * (sp.propAlong * VOXEL_M) + up * (sp.propUp * VOXEL_M);
@@ -3571,6 +3806,12 @@ void ForestApp::vehicleDeckSolids(std::vector<Solid> *out, float reachM) const {
         if (aiVeh_[k].on) addBoat(aiVeh_[k].car, aiVeh_[k].spec);
 }
 
+bool ForestApp::onAiBoatDeck() const {
+    for (int k = 0; k < kAiVehMax; ++k)
+        if (aiVeh_[k].on && onBoatDeck(aiVeh_[k].car, aiVeh_[k].spec)) return true;
+    return false;
+}
+
 bool ForestApp::onBoatDeck(const Car &c, const CarSpec &sp) const {
     if (!c.placed || !sp.boat() || player_.fly || player_.dead) return false;
     const float deck = c.pos.y + boatDeckM(sp);
@@ -3588,8 +3829,8 @@ bool ForestApp::onBoatDeck(const Car &c, const CarSpec &sp) const {
 // same gravity") -- see carRb_ in app_car.inl
 // =====================================================================================================================
 namespace {
-constexpr float kRbClearM = 0.30f;     // the body's box from this over the ground point up (the wheels hold it there)
-constexpr float kRbComM = 0.36f;   // (0.45 until 2026-11-19 -- "not sticking to the pavement": lower, it tips less)       // its weight this far over the ground point (a car's is low: it corners, it rolls only when thrown)
+constexpr float kRbClearM = 0.42f;     // the body's box from this over the ground point up (the wheels hold it there) -- 0.30 until 2026-11-20 ("it hits walls when it shouldnt": its corners met the slopes)
+constexpr float kRbComM = 0.28f;   // (0.36 until 2026-11-20 "do A")   // (0.45 until 2026-11-19 -- "not sticking to the pavement": lower, it tips less)       // its weight this far over the ground point (a car's is low: it corners, it rolls only when thrown)
 constexpr float kRbDensity = 1100.0f;  // kg/m^3 of its box -- a car sinks, slowly, in a lake (Physics::airAndWater)
 constexpr float kRbSusTop = 0.12f;     // a wheel's spring, from this over the hub down...
 constexpr float kRbDroop = 0.10f;      // ...hanging this far under its rest when nothing is under it
@@ -3626,7 +3867,10 @@ void rbQuat(const Vec3 &right, const Vec3 &up, const Vec3 &into, float *q) {
 }   // namespace
 
 bool ForestApp::carRbWanted() const {
-    static const bool kOff = [] { const char *e = std::getenv("V2_CAR_RIGID"); return e && *e == '0'; }();
+    // THE ARCADE CAR IS THE CAR (user 2026-11-20: "the car phyics still stuck... can you do the arcade version"): the
+    // rigid body -- and NVIDIA's Vehicle SDK on it -- only with V2_CAR_RIGID=1; otherwise the drive below (tickCarDrive's
+    // own: the ground under its four wheels, its course after its nose, a glance off a trunk, air off a crest)
+    static const bool kOff = [] { const char *e = std::getenv("V2_CAR_RIGID"); return !(e && *e == '1'); }();
     const Car &c = car_;
     return !kOff && c.placed && c.world && !c.ai && !world_.levelOn() && physics_.available() && physics_.active() &&
            !carSpec_.plane() && !carSpec_.boat();
@@ -3640,7 +3884,7 @@ void ForestApp::carRbStart() {
     vehicleBasis(c.yaw, c.pitch, c.roll, &r, &u, &in);
     const float top = sp.bodyUpVox * VOXEL_M + sp.halfTall;
     const float mid = 0.5f * (kRbClearM + top);
-    const Vec3 half(sp.halfWide * 0.95f, std::max(0.2f, 0.5f * (top - kRbClearM)), sp.halfLong * 0.95f);
+    const Vec3 half(sp.halfWide * 0.82f, std::max(0.2f, 0.5f * (top - kRbClearM)), sp.halfLong * 0.88f);   // (0.95 wide until 2026-11-20 "do A": leaning into a turn its edge dug in and tripped it over)   // (0.95 long until 2026-11-20: its nose and tail dug into every rise)
     const Vec3 centre = c.pos + u * mid;
     const Vec3 fwd = in * -1.0f;
     carRb_ = physics_.addBox(centre, half, fwd * c.speed, Vec3(0.0f, 0.0f, 0.0f), kRbDensity, /*kinematic=*/false);
@@ -3649,7 +3893,45 @@ void ForestApp::carRbStart() {
     rbQuat(r, u, in, q);
     physics_.placeAt(carRb_, centre, q);
     physics_.setVelocity(carRb_, fwd * c.speed + Vec3(0.0f, c.air ? c.vy : 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.0f));
+    // A CAR'S WEIGHT, NOT A SOLID BLOCK'S (user 2026-11-20, "do A"): the box at kRbDensity was ~10 t -- seven sports cars --
+    // so it shoved trees like a truck and landed like a brick. ~180 kg a cubic metre of its box (the lambo ~1.5 t, a bus
+    // more), and its shapes marked the car's (word2 5) so the player's coarse patch never holds it -- its own fine ground
+    // does (carGroundField, below). The density tag stays: in a lake it still sinks
+    {
+        const float vol = 8.0f * half.x * half.y * half.z;
+        physics_.setMass(carRb_, std::clamp(vol * 180.0f, 900.0f, 12000.0f));
+        physics_.setBodyWord2(carRb_, 5u);
+    }
     physics_.tuneVehicle(carRb_, Vec3(0.0f, kRbComM - mid, 0.0f), 4.0f);
+    // NVIDIA'S VEHICLE SDK ON IT (carPx_, app_car.inl): the wheels where the hubs are, from its centre of mass; the engine,
+    // the box and the brakes from the car's own numbers. Refused (or V2_CAR_PX=0): the hand-made wheels, as before
+    {
+        static const bool kPxOff = [] { const char *e = std::getenv("V2_CAR_PX"); return e && *e == '0'; }();
+#if V2_HAS_PHYSX
+        physx::PxRigidDynamic *body = physics_.rawBody(carRb_);
+        if (!kPxOff && body && physics_.sdk()) {
+            PxCarSpec ps;
+            for (int i = 0; i < 4; ++i) {
+                ps.hub[i][0] = sp.hub[i].across * VOXEL_M;
+                ps.hub[i][1] = sp.hub[i].up * VOXEL_M - kRbComM;
+                ps.hub[i][2] = sp.hub[i].along * VOXEL_M;
+                ps.front[i] = sp.hub[i].front;
+            }
+            ps.wheelR = sp.wheelR;
+            ps.accel = sp.accel, ps.top = sp.top, ps.reverseTop = sp.reverseTop, ps.reverseAccel = sp.reverseAccel;
+            ps.brake = sp.brake;
+            ps.mu = std::clamp(sp.grip / kGravity, 0.8f, 1.15f);   // (a sports tyre's; 1.5 tripped it over its own wheels -- 2026-11-20)
+            ps.steerMax = sp.steerMax;
+            ps.gravity = kGravity;
+            const bool ok = carPx_.start(*physics_.sdk(), *body, ps);
+            carPx_.wheelsTo(c.speed);
+            std::printf("v2: car -- %s\n", ok ? "NVIDIA PhysX Vehicle SDK: engine, 5-speed automatic, 4WD, Ackermann, tyre model"
+                                              : "the Vehicle SDK REFUSED its numbers -- the hand-made wheels instead");
+        }
+#else
+        (void)kPxOff;
+#endif
+    }
     physics_.preStep = [this](float h) { carRbStep(h); };
     carRbHave_ = true;
     carRbPos_ = c.pos;
@@ -3668,6 +3950,9 @@ void ForestApp::carRbRelease() {
     // carRbHave_ off, carRbSync never moved your body back by a re-base: the car snapped 4 km out again, the re-base
     // fired again, every frame -- the origin ran off 600 km and the ground with it
     if (carRb_ < 0 && carRbWin_ < 0) return;
+    carPx_.stop();   // (its constraints off the body first -- the Vehicle SDK's)
+    physics_.clearCarGround();   // (and its own ground)
+    gCarGndHave = false;
     if (carRb_ >= 0) physics_.releaseBody(carRb_), carRb_ = -1;
     if (carRbWin_ >= 0) physics_.removeStatic(carRbWin_, true), carRbWin_ = -1;
     if (carRbBridgeWin_ >= 0) physics_.removeStatic(carRbBridgeWin_, true), carRbBridgeWin_ = -1;
@@ -3684,6 +3969,53 @@ void ForestApp::carRbWindow(bool force) {
     const CarSpec &sp = carSpec_;
     Vec3 com, v;
     if (!physics_.centreOfMass(carRb_, &com) || !physics_.velocityOf(carRb_, &v, nullptr)) return;
+    // THE CAR'S OWN GROUND (user 2026-11-20, "do A" -- the car on the real ground): the TRUE surface (carGroundY: the voxels'
+    // tops, the road, a bridge's deck) every kCarGndStepM over kCarGndN x kCarGndN round it -- set a little ahead of where it
+    // is going -- as a height field its body lands, rolls and rests on (Physics::setCarGround). Before this it met only the
+    // player's coarse patch, 10-20 cm under the voxels, and the "never under the ground" backstop: wrecks floated, hung and
+    // spun. Rebuilt when it nears the field's edge, on a teleport or a bite (force), and every few seconds
+    {
+        static double lastMs = -1.0e9;
+        const float half = 0.5f * float(kCarGndN - 1) * kCarGndStepM;
+        const bool nearEdge = !gCarGndHave || std::fabs(com.x - gCarGndX) > half - 7.0f || std::fabs(com.z - gCarGndZ) > half - 7.0f;
+        if (force || nearEdge || simMs_ - lastMs > 5000.0) {
+            const auto t0 = std::chrono::steady_clock::now();
+            const float lead = std::min(6.0f, 0.25f * std::sqrt(v.x * v.x + v.z * v.z));
+            const float vh = std::sqrt(v.x * v.x + v.z * v.z);
+            const float cx = com.x + (vh > 0.5f ? v.x / vh * lead : 0.0f), cz = com.z + (vh > 0.5f ? v.z / vh * lead : 0.0f);
+            const float x0 = std::floor((cx - half) / kCarGndStepM) * kCarGndStepM, z0 = std::floor((cz - half) / kCarGndStepM) * kCarGndStepM;
+            static std::vector<float> hy;
+            hy.assign(size_t(kCarGndN) * size_t(kCarGndN), NAN);
+            const float from = com.y + 25.0f;
+            // (ROWS ON EVERY CORE, as World::groundPatch's: each sample its own column's answer, read-only -- 35 ms alone)
+            auto rows = [&](int ja, int jb) {
+                for (int j = ja; j < jb; ++j)
+                    for (int i = 0; i < kCarGndN; ++i)
+                        hy[size_t(i) + size_t(j) * size_t(kCarGndN)] =
+                            carGroundY(x0 + float(i) * kCarGndStepM, z0 + float(j) * kCarGndStepM, from, false);
+            };
+            {
+                constexpr int kTasks = 8;
+                const int per = (kCarGndN + kTasks - 1) / kTasks;
+                std::vector<std::future<void>> fs;
+                for (int t = 1; t < kTasks; ++t)
+                    fs.push_back(std::async(std::launch::async, rows, t * per, std::min(kCarGndN, (t + 1) * per)));
+                rows(0, std::min(kCarGndN, per));
+                for (auto &f : fs) f.get();
+            }
+            // (a hole in the answer -- off the map, a tunnel's mouth -- takes its neighbour's, or far below)
+            for (float &y : hy)
+                if (!std::isfinite(y)) y = com.y - 60.0f;
+            gCarGndHave = physics_.setCarGround(hy.data(), kCarGndN, x0, z0, kCarGndStepM);
+            gCarGndX = x0 + half, gCarGndZ = z0 + half;
+            lastMs = simMs_;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            static const bool trace = [] { const char *e = std::getenv("V2_CAR_TRACE"); return e && *e == '1'; }();
+            if (trace || ms > 8.0)
+                std::printf("v2: car  ground %d x %d at %.1f m round it: %s, %.1f ms\n", kCarGndN, kCarGndN, double(kCarGndStepM),
+                            gCarGndHave ? "set" : "FAILED", ms), std::fflush(stdout);
+        }
+    }
     const float reach = sp.halfLong + 1.5f;
     const bool inside = com.x - reach > carRbWinLo_.x && com.x + reach < carRbWinHi_.x && com.z - reach > carRbWinLo_.z &&
                         com.z + reach < carRbWinHi_.z && com.y - 4.0f > carRbWinLo_.y && com.y + 4.0f < carRbWinHi_.y;
@@ -3752,12 +4084,136 @@ void ForestApp::carRbWindow(bool force) {
                     patch ? " (the patch its ground)" : " (its own ground)", id >= 0 ? "built" : "NONE", ms), std::fflush(stdout);
 }
 
+// THE WHEELS ON NVIDIA'S VEHICLE SDK, ONCE A SOLVER STEP (carPx_ -- user 2026-11-20 "switch the car to physX vehcile SDK"):
+// the pedals as the old wheels read them -- W drives (and brakes while it rolls back), S brakes then reverses, nothing in
+// it the hand brake holds it -- the boost as x3 the engine's pull and x1.6 its redline; then the SDK's whole step (engine,
+// box, differential, springs, tyres) on the body. The flip, the downforce and the air as before
+void ForestApp::carRbStepPx(float h) {
+    const Car &c = car_;
+    Vec3 p, v, w, com;
+    float q[4];
+    if (!physics_.poseOf(carRb_, &p, q) || !physics_.velocityOf(carRb_, &v, &w)) return;
+    if (!physics_.centreOfMass(carRb_, &com)) com = p;
+    const float m = physics_.massOf(carRb_);
+    const Vec3 R = rbRot(q, Vec3(1.0f, 0.0f, 0.0f)), U = rbRot(q, Vec3(0.0f, 1.0f, 0.0f)), F = rbRot(q, Vec3(0.0f, 0.0f, -1.0f));
+    const float vf = dot(v, F);
+    PxCarIn in;
+    in.steer = c.steer;
+    in.torqueMul = carRbIn_.boost ? 3.0f : 1.0f;
+    in.topMul = carRbIn_.boost ? 1.6f : 1.0f;
+    in.dir = carPxOut_.gear == 0 ? -1 : 1;   // (let go, it stays in the gear it was in)
+    const int dr = carRbIn_.drive;
+    if (!carRbIn_.drv) {
+        in.brake = 1.0f, in.handbrake = 1.0f;   // (parked: every brake on -- 0.3 let it creep down a 7% road for ever)
+    } else if (dr > 0) {
+        if (vf < -0.6f) in.brake = 1.0f;
+        else in.throttle = 1.0f, in.dir = 1;
+    } else if (dr < 0) {
+        if (vf > 0.6f) in.brake = 1.0f;
+        else in.throttle = -vf < carSpec_.reverseTop ? 1.0f : 0.0f, in.dir = -1;   // (reverse held to its top)
+    }
+    carPx_.step(h, in, [this](float x, float z, float y) { return carGroundY(x, z, y, false); }, &carPxOut_);
+    carRbGround_ = carPxOut_.nOn > 0;
+    for (int i = 0; i < 4; ++i) carRbComp_[i] = carPxOut_.jounce[i];
+    // A DRIVER'S AID: ON ITS WHEELS IT DOES NOT ROCK OR ROLL (user 2026-11-20, "do A"): with two wheels or more down, its
+    // spin about its long and cross axes is eased out (a quarter-second time constant) -- the turn, its yaw, untouched
+    if (carPxOut_.nOn >= 1) {   // (one wheel will do: a car starting to roll is down to one)
+        Vec3 av, aw;
+        if (physics_.velocityOf(carRb_, &av, &aw)) {
+            const float k = std::min(1.0f, 4.0f * h);
+            aw = aw - F * (dot(aw, F) * k) - R * (dot(aw, R) * k);
+            // ...AND IT DOES NOT LEAN PAST ~15 DEGREES: on its wheels and moving, a lean past kRollLim is turned back (about
+            // its long axis, toward level) -- a hard turn slides it, it does not roll it
+            constexpr float kRollLim = 0.26f;   // (sin 15 deg, of its right side's rise)
+            if (std::fabs(R.y) > kRollLim && dot(av, av) > 4.0f) {
+                const float want = 6.0f * (R.y - (R.y > 0.0f ? kRollLim : -kRollLim));   // (+: lowers its right side)
+                aw = aw + F * ((want - dot(aw, F)) * std::min(1.0f, 8.0f * h));
+            }
+            physics_.setVelocity(carRb_, av, aw);
+        }
+    }
+    // DOWNFORCE (as the old wheels': held harder the faster, on its wheels only)
+    if (carRbGround_ && m > 0.0f) physics_.impulseAt(carRb_, U * (-kRbDownforce * dot(v, v) * m * h), com);
+    // THE LAST GOOD PLACES (gCarGood): every 0.5 s on all four wheels, upright
+    {
+        static double lastMs = -1.0e9;
+        if (carPxOut_.nOn == 4 && U.y > 0.9f && simMs_ - lastMs > 500.0) {
+            gCarGood[gCarGoodAt] = {car_.pos, car_.yaw, simMs_};
+            gCarGoodAt = (gCarGoodAt + 1) % 8, gCarGoodN = std::min(8, gCarGoodN + 1);
+            lastMs = simMs_;
+        }
+    }
+    // HUNG UP? (kHungS, above): no wheel on the ground, under 0.8 m/s, not in the water -- the clock runs; anything else
+    // resets it
+    {
+        static float hungS = 0.0f;
+        bool wet = false;
+        const float sy = surfaceAt(p.x, p.z, &wet);
+        const bool afloat = wet && sy > p.y - 1.0f;   // (a car in a lake sinks and lies there: not this)
+        hungS = (!carRbGround_ && dot(v, v) < 4.0f && !afloat) ? hungS + h : 0.0f;   // (under 2 m/s: a wreck rocks)
+        if (hungS > kHungS) gCarHung = true, hungS = 0.0f;
+    }
+    // ON ITS SIDE OR ROOF, IT RIGHTS ITSELF (user 2026-11-20, v2_edit_004.mp4: the car upside down on a rock, hovering a
+    // metre up and cartwheeling for as long as W was held -- "fix it"): the old flip set its rise to 2.2 m/s EVERY STEP
+    // while it lay within 1.6 m of the ground, so it floated there, and pushed its spin up to 4 rad/s about its own axes,
+    // so it turned for ever. Now any of W / A / S / D turns it toward upright -- about the one axis that takes its roof to
+    // the sky, at a steady kRightRate -- with ONE small hop off the ground (only while it is not already rising), and the
+    // moment it is upright (up > 0.5) this lets go and it drops on its wheels
+    static float airS = 0.0f;
+    airS = carRbGround_ ? 0.0f : airS + h;
+    const bool keys = carRbIn_.flipRoll != 0.0f || carRbIn_.flipPitch != 0.0f;
+    if (U.y < 0.5f && keys) {
+        constexpr float kRightRate = 2.2f;   // rad/s
+        Vec3 nv, nw;
+        if (!physics_.velocityOf(carRb_, &nv, &nw)) nv = v, nw = w;
+        Vec3 axis = cross(U, Vec3(0.0f, 1.0f, 0.0f));
+        float al = std::sqrt(dot(axis, axis));
+        if (al < 1e-3f) axis = F, al = 1.0f;   // (exactly on its roof: over its long axis)
+        nw = axis * (kRightRate / al);
+        const float g = carGroundY(p.x, p.z, p.y + 1.0f, false);
+        if (std::isfinite(g) && p.y - g < 1.0f && nv.y < 0.5f) nv.y = 1.6f;   // (one hop: not again while it rises)
+        physics_.setVelocity(carRb_, nv, nw);
+    } else if (airS > 0.6f && keys) {
+        // IN THE AIR A WHILE (a jump): A / D roll it and W / S pitch it, gently, nothing lifting it
+        constexpr float kFlipAccel = 5.0f, kFlipMax = 2.5f;
+        Vec3 nv, nw;
+        if (!physics_.velocityOf(carRb_, &nv, &nw)) nv = v, nw = w;
+        const float rollNow = dot(nw, F), pitchNow = dot(nw, R);
+        if (carRbIn_.flipRoll != 0.0f && rollNow * carRbIn_.flipRoll < kFlipMax) nw = nw + F * (carRbIn_.flipRoll * kFlipAccel * h);
+        if (carRbIn_.flipPitch != 0.0f && pitchNow * carRbIn_.flipPitch < kFlipMax) nw = nw + R * (carRbIn_.flipPitch * kFlipAccel * h);
+        physics_.setVelocity(carRb_, nv, nw);
+    }
+    // ...AND NEVER A SPIN PAST kMaxSpin (any cause: a knock, the solver): a car does not cartwheel at 2 turns a second
+    {
+        constexpr float kMaxSpin = 8.0f;   // rad/s
+        Vec3 nv, nw;
+        if (physics_.velocityOf(carRb_, &nv, &nw)) {
+            const float sw = std::sqrt(dot(nw, nw));
+            if (sw > kMaxSpin) physics_.setVelocity(carRb_, nv, nw * (kMaxSpin / sw));
+        }
+    }
+    // THE AIR AGAINST IT
+    const float sv = std::sqrt(dot(v, v));
+    if (sv > 0.5f && m > 0.0f) physics_.impulseAt(carRb_, v * (-kCarDrag * sv * m * h), com);
+    static const bool trace = [] { const char *e = std::getenv("V2_CAR_TRACE"); return e && *e == '1'; }();
+    static int n = 0;
+    if (trace && (++n % 60) == 0)
+        std::printf("v2: car  px  %.1f km/h  spin %.2f %.2f %.2f rad/s  up %.2f  drv %d  gear %d  engine %.0f rpm  wheels on %d  jounce %.2f %.2f %.2f %.2f  slip %.2f %.2f\n",
+                    double(vf * 3.6f), double(w.x), double(w.y), double(w.z), double(U.y), int(carRbIn_.drv), carPxOut_.gear - 1,
+                    double(carPxOut_.engineOmega * 9.549f), carPxOut_.nOn,
+                    double(carPxOut_.jounce[0]), double(carPxOut_.jounce[1]), double(carPxOut_.jounce[2]), double(carPxOut_.jounce[3]),
+                    double(carPxOut_.slipLat[2]), double(carPxOut_.slipLong[2])), std::fflush(stdout);
+}
+
 // THE WHEELS, ONCE A SOLVER STEP (Physics::preStep): each a spring and a damper along the body's up, down from over its
 // hub to the ground under it (carGroundY: the road's own surface, the voxels, a bridge's deck), pushing at its foot; and
 // its tyre -- the front ones turned by the wheel -- driving or braking along it and gripping across it, both together
 // never more than its friction (sp.grip, as a share of g) times the weight on it. Nothing at all in the air
 void ForestApp::carRbStep(float h) {
-    if (carRb_ < 0 || car_.ai || !car_.world || world_.levelOn()) return;
+    if (carRb_ < 0 || car_.ai || !car_.world || world_.levelOn()) {
+        carPx_.idle();   // (not driven this step: its body's own gravity back)
+        return;
+    }
     Car &c = car_;
     const CarSpec &sp = carSpec_;
     Vec3 p, v, w, com;
@@ -3781,7 +4237,12 @@ void ForestApp::carRbStep(float h) {
         //  damage": carRbSync read the kick's own jump in speed as a hit and played vehKnock over the boost's sound. The
         //  kick is counted into the speed it had, so only what the solver takes off it is a knock)
         carRbVWas_ = carRbVWas_ + F * (carRbKickTo_ - vf);
+        carPx_.wheelsTo(carRbKickTo_);   // (the tyres turning at the new speed -- or they brake it straight back)
         carRbKickTo_ = 0.0f;
+    }
+    if (carPx_.on()) {
+        carRbStepPx(h);
+        return;
     }
     const float Lmax = kRbSusTop + sp.wheelR + kRbDroop;
     const float kSpring = 0.25f * m * kGravity / kRbRestComp;
@@ -3920,6 +4381,7 @@ std::string ForestApp::carReset() {
         rbQuat(r, u, in, q);
         physics_.placeAt(carRb_, c.pos + u * mid, q);
         physics_.setVelocity(carRb_, Vec3(0.0f, 0.0f, 0.0f), Vec3(0.0f, 0.0f, 0.0f));
+        carPx_.wheelsTo(0.0f);   // (its wheels and engine still with it -- the Vehicle SDK's)
         carRbPos_ = c.pos;
         carRbVWas_ = Vec3(0.0f, 0.0f, 0.0f);
         carRbWinMs_ = -1.0e9;
@@ -3992,6 +4454,20 @@ void ForestApp::carRbSync(float dt) {
             c.speed = keep;
         }
         static const bool trace = [] { const char *e = std::getenv("V2_CAR_TRACE"); return e && *e == '1'; }();
+        if (trace && groundHave_ && !groundPatch_.empty()) {   // (what the solver's ground patch says round it, against the true ground)
+            const int n = kGroundPatchCols, st = kGroundPatchStep;
+            for (int dz = -2; dz <= 2; ++dz) {
+                std::printf("v2: car  patch-ground dz %+d:", dz);
+                for (int dx = -2; dx <= 2; ++dx) {
+                    const float x = c.pos.x + float(dx), z = c.pos.z + float(dz);
+                    const int ci = int(std::floor((x / VOXEL_M - float(groundI0_)) / float(st))), cj = int(std::floor((z / VOXEL_M - float(groundJ0_)) / float(st)));
+                    const float pg = (ci >= 0 && cj >= 0 && ci < n && cj < n) ? (float(groundPatch_[size_t(ci) + size_t(cj) * size_t(n)]) + 1.0f) * VOXEL_M : NAN;
+                    const float tg = carGroundY(x, z, c.pos.y + 2.0f, false);
+                    std::printf(" %+.2f", double(pg - tg));
+                }
+                std::printf("\n");
+            }
+        }
         if (trace)
             std::printf("v2: car  KNOCK %.1f m/s off its course at %.0f km/h (%s)\n", double(hard), double(wasH * 3.6f),
                         carRbGround_ ? "on its wheels" : "in the air"), std::fflush(stdout);
@@ -4027,6 +4503,18 @@ void ForestApp::carRbSync(float dt) {
         if (deepest > 0.06f) {
             physics_.clampAbove(carRb_, p.y + deepest + 0.02f);
             c.pos.y += deepest + 0.02f;
+            // ...AND IT RUBS, AS GROUND DOES (user 2026-11-20, v2_edit_004.mp4: a wreck on a rock knob cartwheeling for ever
+            // at one 4 rad/s): the ground is not in the solver's scene, so this lift was the only thing it met -- and it kept
+            // the turn and the slide, so a tumble never ended. Each time it digs in: 45% of its spin off, nothing on into the
+            // ground, 15% of its slide -- a few bounces and it lies still
+            Vec3 bv, bw;
+            if (physics_.velocityOf(carRb_, &bv, &bw)) {
+                bw = bw * 0.55f;
+                bv.x *= 0.85f, bv.z *= 0.85f;
+                bv.y = std::max(bv.y, 0.0f);
+                physics_.setVelocity(carRb_, bv, bw);
+                carRbVWas_ = bv;   // (not a knock: the ground's own rub)
+            }
         }
     }
     carRbPos_ = c.pos;
@@ -4240,9 +4728,15 @@ void ForestApp::publishCarLights() {
                 gLampOk = true;
             }
         }
+        // (said once a body: whether the headlamps were found -- no lamps, no light on the road)
+        std::printf("v2: car -- headlamps %s (lamp id %u, %zu voxels in the body's grid of %d)%c", gLampOk ? "found: they light the road" : "NOT found",
+                    unsigned(lampId), vol.size(), sx * sy * sz, 10);
+        std::fflush(stdout);
     }
     if (!gLampOk) return;
-    constexpr float kCarLightGain = 1.6f;   // (a torch is 0.5)
+    // (a torch is 0.5) ...8 since 2026-11-20 (the car at night, "same thing for the car": at 1.6 the road ahead stood dark a
+    // couple of metres past the bumper -- a headlamp's pool reaches tens of metres)
+    constexpr float kCarLightGain = 8.0f;
     const CarSpec &sp = carSpec_;
     Vec3 right, up, into;
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);

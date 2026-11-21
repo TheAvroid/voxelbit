@@ -49,6 +49,8 @@ kStandM2 = 400         # a stand smaller than this (a lone tree, a pair) stands 
 # below left them. On a lake under kLowLakeM (the valley's reservoirs -- Diablo 367 m, Gorge, Ross 490 m -- not the alpine
 # lakes that rule was kept off) a bank kOpenBandM deep, at most kOpenRiseM over the water and gently sloped is sand too
 kLowLakeM = 900.0
+# THE TREE-LINE RULE (user 2026-11-20 -- standing): on by default; --bank60 gives the old 60 m bank + flats rule
+TO_TREES = '--bank60' not in sys.argv
 kOpenBandM, kOpenRiseM, kOpenSlope = 45.0, 8.0, 0.6
 
 
@@ -138,14 +140,21 @@ def sand_mask(cov, dem, trees, a0, a1, b0, b1, stats):
     # ...PAST THE BANK, ONLY THE FLATS AT THE WATER'S LEVEL (the 250 m reach on its own spread round blobs of sand up open
     # alpine slopes): beyond kBankM a cell is sand only kFlatRiseM or less over the water and nearly level -- a delta's or
     # a shore meadow's flat, as the user's photo (11-17: a wide meadow left grass between the lake and the trees)
-    cand &= (dist <= kBankM) | ((rise <= kFlatRiseM) & (slope <= kFlatSlope))
+    # ...ALL THE WAY TO THE TREE LINE (user 2026-11-20, a grass band left between Ross Lake's sand and its forest: "make it a
+    # rule to have sandy beaches up to the tree shore line"): the kBankM limit and the flats-only rule past it are gone --
+    # any open ground within kReachM, kRiseM and kMaxSlope whose way on to the forest's edge ends within reach (below) is sand
+    if not TO_TREES:
+        cand &= (dist <= kBankM) | ((rise <= kFlatRiseM) & (slope <= kFlatSlope))
     # ...AND ONLY WHERE THERE IS A TREE LINE TO RUN UP TO (the first full run: 11 km2, a third of it ringing the alpine
     # lakes over 1000 m, where no tree stopped it and every talus shore went sand out to kReachM): a cell's way on to the
     # forest's edge must end within reach of the water
     # (the bank's own sand needs trees within kBankM + slack of the water -- an open alpine lake keeps its shore; only a
     #  flat at the water's level may run the whole kReachM to a tree line)
     flat = (rise <= kFlatRiseM) & (slope <= kFlatSlope)
-    cand &= (dist + fdist <= kBankM + kOpenSlackM) | (flat & (dist + fdist <= kReachM + kOpenSlackM))
+    if TO_TREES:
+        cand &= dist + fdist <= kReachM + kOpenSlackM
+    else:
+        cand &= (dist + fdist <= kBankM + kOpenSlackM) | (flat & (dist + fdist <= kReachM + kOpenSlackM))
     cand |= openShore
     # ...only what touches the water through other sand
     lab, n = ndimage.label(cand | water)

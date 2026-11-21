@@ -123,7 +123,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
             const std::string base = life + "/" + baseOf(kMarchSpec[k].dir);
             if (march_[k].empty()) {
                 std::printf("  %-8s no baked strip -- the generated one\n", kMarchSpec[k].name);
-                loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : k == kMarchHare ? 11 : 16,   // the generators' walks are 16 (the hare hops 11)
+                loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : (k == kMarchHare || k == kMarchSnowBunny) ? 11 : 16,   // the generators' walks are 16 (the hare hops 11)
                           &march_[k], kMarchSpec[k].name,
                           &marchHX_[k], &marchHZ_[k], kMarchSpec[k].matchTol);
                 baked_[k] = false;
@@ -153,6 +153,12 @@ bool Bunnies::load(World &world, const std::string &dir) {
                             loadBakedDir(world, base, sub, &trans_[k][a][b], kMarchSpec[k].name);
                     }
         }
+        // THE TURTLE AFLOAT (user 2026-11-20: "remove the legs when the turtle is on water... it should float on water... bob
+        // up and down"): its legless frame (reptilegen's gen_turtle_float), kept in the turtle's spider-monkey swing slot --
+        // a clip it never plays (only the arboreal monkey's step asks for kClipSwing) -- for putSkunk to draw over water
+        if (!skipKind(kMarchTurtle) && !march_[kMarchTurtle].empty() && clips_[kMarchTurtle][kClipSwing].empty())
+            loadStrip(world, life + "/gen_turtle_float", 1, &clips_[kMarchTurtle][kClipSwing], kMarchSpec[kMarchTurtle].name,
+                      nullptr, nullptr, kMarchSpec[kMarchTurtle].matchTol);
         // -- THE BODY, NOT ITS GRID (user 2026-09-28: "the camel is getting
         //    stuck on foilage") -------------------------------------------
         // loadStrip measures the half-size off the model's box, and a
@@ -191,6 +197,8 @@ bool Bunnies::load(World &world, const std::string &dir) {
         if (!baked_[kMarchWolfPup]) body(kMarchWolfPup, 0.18f, 0.62f);
         if (!baked_[kMarchBeaver]) body(kMarchBeaver, 0.26f, 0.60f);
         if (!baked_[kMarchHare]) body(kMarchHare, 0.17f, 0.45f);
+        if (!baked_[kMarchSnowBunny]) body(kMarchSnowBunny, 0.17f, 0.45f);
+        if (!baked_[kMarchMountainGoat]) body(kMarchMountainGoat, 0.40f, 1.40f);
         if (!baked_[kMarchChipmunk]) body(kMarchChipmunk, 0.10f, 0.38f);
         if (!baked_[kMarchGrouse]) body(kMarchGrouse, 0.21f, 0.38f);
         if (!baked_[kMarchMonkey]) body(kMarchMonkey, 0.30f, 0.80f);
@@ -818,6 +826,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchWolfPup ? mammalgen::kWolfPup
            : kind == kMarchBeaver ? mammalgen::kBeaver
            : kind == kMarchHare ? mammalgen::kHare
+           : kind == kMarchSnowBunny ? mammalgen::kSnowRabbit
            : kind == kMarchChipmunk ? mammalgen::kChipmunk
            : kind == kMarchGrouse ? mammalgen::kGrouse
            : kind == kMarchMonkey ? mammalgen::kSpiderMonkey
@@ -832,6 +841,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchIguana ? mammalgen::kIguana
            : kind == kMarchWildBoar ? mammalgen::kWildBoar
            : kind == kMarchElk ? mammalgen::kCaribou   // (no grown elk: the caribou, if the bake is missing)
+           : kind == kMarchMountainGoat ? mammalgen::kCaribou   // (no grown goat: the caribou, if the bake is missing)
            : kind == kMarchChicken ? mammalgen::kGrouse   // (no grown chicken: the grouse, likewise)
            : kind == kMarchRooster ? mammalgen::kGrouse
            : kind == kMarchRaccoon ? mammalgen::kSkunk   // (no grown raccoon: the skunk, if the bake is missing)
@@ -1120,6 +1130,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchWolfPup: return "gen_wolfpup";
         case kMarchBeaver: return "gen_beaver";
         case kMarchHare: return "gen_hare";
+        case kMarchSnowBunny: return "gen_snowrabbit";
         case kMarchChipmunk: return "gen_chipmunk";
         case kMarchGrouse: return "gen_grouse";
         case kMarchMonkey: return "gen_monkey";
@@ -1134,6 +1145,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchIguana: return "gen_iguana";
         case kMarchWildBoar: return "gen_wildboar";
         case kMarchElk: return "gen_caribou";   // (the fallback only -- the elk is baked)
+        case kMarchMountainGoat: return "gen_caribou";   // (the fallback only -- the goat is baked)
         case kMarchChicken: return "gen_grouse";   // (the fallback only -- the chicken is baked)
         case kMarchCow: return "gen_caribou";      // (the fallback only -- the cow is baked)
         case kMarchHorse: return "gen_caribou";    // (the fallback only -- the horse is baked)
@@ -1693,8 +1705,15 @@ void Bunnies::putSkunk(World &world, int slot, const March &s) const {
     // of sight instead (see fillSkunks); scaled from nothing, a six-metre
     // camel was a thing swelling out of the ground.
     const bool big = farRing(s.kind);
-    const BunnyPose p = poseOf(strip[size_t(src)], bk, s.th,
-                               big ? 1.0f : fadeOf(s.age, s.dying), Vec3(s.x, s.y, s.z), s.tiltP, s.tiltR);
+    // THE TURTLE AFLOAT: on water its legless frame, bobbing -- 2.5 cm up and down every ~2.6 s and rocking a little
+    // nose-to-tail and side to side, each turtle on its own beat (see the load)
+    const bool afloat = s.kind == kMarchTurtle && !clips_[kMarchTurtle][kClipSwing].empty() && wet_ && wet_(s.x, s.z);
+    const float bobPh = clock_ * 2.4f + 6.2831853f * hashUnit(0xB0B7u, uint32_t(slot));
+    const float bobY = afloat ? 0.025f * std::sin(bobPh) : 0.0f;
+    const float bobP = afloat ? 0.05f * std::sin(bobPh * 0.7f + 1.3f) : 0.0f, bobR = afloat ? 0.04f * std::sin(bobPh * 0.55f + 0.4f) : 0.0f;
+    const std::vector<Frame> &shown = afloat ? clips_[kMarchTurtle][kClipSwing] : strip;
+    const BunnyPose p = poseOf(shown[afloat ? 0 : size_t(src)], afloat ? BunnyBake{0, 0, 0, 0, 0, 0} : bk, s.th,
+                               big ? 1.0f : fadeOf(s.age, s.dying), Vec3(s.x, s.y + bobY, s.z), s.tiltP + bobP, s.tiltR + bobR);
     if (p.model < 0) {
         world.setFlyerInstance(slot, 0, nullptr, 0, 0, 0, nullptr, false);
         return;

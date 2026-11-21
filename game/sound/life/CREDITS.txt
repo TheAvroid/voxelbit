@@ -253,3 +253,59 @@ nature/bear_attack_1..3.mp3 (game/sound/nature -- Sonniss GDC Game Audio Bundle,
   redistributed on their own): RDGSFX002 Creatures "Creature Roar 13", "Roar Dry 5", "Growl Dry 14"; SmartSoundFX Monsters
   "BEAST 01 Attack 08" -- pitched down two semitones, +4 dB under 150 Hz, levelled -16 LUFS. bear_roar_1..3 kept as the
   fallback.
+
+-- The ridden horse's hooves (2026-11-20): Freesound, CC0 (public domain dedication) --
+nature/steps/hoof_1..16.mp3  <-  "R26-18-Foley Horse Hooves Walking.wav" by craigsmith,
+  https://freesound.org/people/craigsmith/sounds/481917/ -- sixteen single strikes cut and levelled
+
+-- The mountain goat (2026-11-20): Freesound, CC BY 4.0 (attribution) --
+goat_1..4.mp3  <-  "Bleating goats" by seenms, https://freesound.org/people/seenms/sounds/427814/
+  (licence: https://creativecommons.org/licenses/by/4.0/) -- four bleats cut, high-passed and levelled to -18 LUFS
+
+-- The beaver (2026-11-20): Freesound, CC0 (public domain dedication) --
+beaver_1..4.mp3  <-  "water splashes big hand slaps spray and wave.flac" by kyles,
+  https://freesound.org/people/kyles/sounds/637974/ -- four slaps as the beaver's tail slap: pitched down three
+  semitones, the low end lifted, a faint echo, levelled to -16 LUFS
+
+-- 2026-11-20: the Sonniss GDC Game Audio Bundles' animals (royalty-free for games, no credit required, not redistributed
+on their own -- game/sound/nature, git-ignored; cut by engine/tools/cut_calls.py from source/audio/sonniss/<animal>) --
+nature/deer_bark_1..4      Ivo Vicic - Red Deer and Roe Deer (GDC 2018): "08 Roe deer_barking_parabolic 1"
+nature/horse_call_1..4     G4F SFX - Horses: "Whinny distant 01", "Snort 03"
+nature/steps/hoof_1..16    G4F SFX - Horses (GDC 2017): "Walking on stone 03" -- a real horse's clops, 16 isolated strikes
+                           cut, faded and peak-matched to the old takes (-4.8 dBFS); the ridden horse's hooves from 2026-11-20
+                           evening ("find a better horse sound for when the player is riding"). The CC0 craigsmith foley
+                           takes they replace are kept in nature/steps/_old_hoof_craigsmith
+nature/cow_moo_1..4        Sound Ex Machina - Animal Farm: "Cow moo, variety of versions, barn ambience 01"
+nature/eagle_call_1..4     Soundmind - Predatory Birds: "PRB524 Duet Bald Eagle & Tawny Eagle"
+nature/boar_grunt_1..4     Coll Anderson - Pig ("EFX SD Pig 01/02 Snort"), SoundBits - Collected Animals ("Pig_Grunt_09")
+nature/camel_call_1..2     Articulated Sounds - Camel Growl Vocalizations
+nature/snake_hiss_1        Gamemaster Audio - Animal Sounds: "snake_hiss_03"
+nature/walrus_call_1       SoundBits - Collected Animals: "Seals_08"
+nature/flamingo_call_1..2  SoundBits - Collected Animals: "Bird_Flamingos_05"
+(also cut, not yet used: nature/robin_song_1..3 -- Discover Oregon "Robins 2015 Medlock Dawn Robins";
+ nature/fox_scream_1..2 -- Ivo Vicic "119 Red fox_winter_scream")
+
+-- The alligator (2026-11-20): U.S. National Park Service, public domain --
+alligator_growl_1..4.mp3  <-  NPS Sound Gallery, "Alligator" -- an American alligator, Everglades National Park
+  (Credit: NPS), https://www.nps.gov/subjects/sound/sounds-alligator.htm -- four growls cut and levelled to -18 LUFS
+
+-- The dolphin (2026-11-20): Freesound, CC0 (public domain dedication) --
+dolphin_call_1..4.mp3  <-  "dolphin screaming underwater in caribbean sea mexico" by felix.blume,
+  https://freesound.org/people/felix.blume/sounds/161691/ -- four calls cut, high-passed and levelled to -18 LUFS
+
+-- The songbirds, each its own song (2026-11-20) --
+cardinal_song_1..4.mp3  <-  the user's own cardinal.mp3 (2026-11-20: "find cardinal.mp3 and use that for the cardinal sounds") --
+                            four song phrases cut (each one whole -- only the silence before and after it trimmed), -20.3 LUFS (as the robin and bluebird). SOURCE/LICENCE TO BE CONFIRMED
+                            before it ships. (Until 2026-11-20: xeno-canto XC75501 "Northern Cardinal" by Jonathon Jongsma,
+                            CC BY-SA, https://xeno-canto.org/75501 -- those takes kept in _old_cardinal_xc75501/)
+robin_song_1..4.mp3  <-  the user's own robin.mp3 (2026-11-20: "find robin.mp3 and implement the sounds for the robin") --
+                         four song phrases cut whole (only the silence before and after trimmed), -20.3 LUFS. SOURCE/LICENCE
+                         TO BE CONFIRMED before it ships. (Until 2026-11-20: xeno-canto XC128490 "American Robin" by Jonathon
+                         Jongsma, CC BY-SA 3.0, https://xeno-canto.org/128490 -- those takes kept in _old_robin_xc128490/)
+bluebird_song_1..4.mp3  <-  the user's own "blue bird.mp3" (2026-11-20: "grab blue bird from desktop and put it on blue bird.
+                            try to isolate the sound from the background sound") -- the background's profile learned from
+                            the quiet between phrases and gated out (engine/tools/denoise_call.py: 2x over-subtraction, -26 dB floor,
+                            1.3-10 kHz kept), four phrases cut whole, -20.6 LUFS. SOURCE/LICENCE TO BE CONFIRMED before it
+                            ships. (Until 2026-11-20: xeno-canto XC179669 / XC79976 by Jonathon Jongsma, CC BY-SA -- those
+                            takes kept in _old_bluebird_xc179669/)
+(the xeno-canto takes kept in the _old_* folders are adaptations shared under the same CC BY-SA licences)

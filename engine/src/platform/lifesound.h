@@ -50,6 +50,11 @@
 
 namespace v2 {
 
+// NO CALLS OFF IN THE TREES (user 2026-11-20, asset.bat: "Im hearing a cacaw sound on the cardinal slot... not coming from
+// the cardinal" -- the ambient raven, which is everywhere by day, and the goshawk, owls and geese with it): the asset editor
+// sets this, and only the shown animal is heard. A global, not a member, so blink patches it in without a layout change
+inline bool gLifeAmbientOff = false;
+
 class LifeVoices {
   public:
     enum When : uint8_t { kAny, kDay, kNight, kDawnDusk, kDawn, kDark };   // (kDark: strictly after dark -- the owls')
@@ -79,6 +84,22 @@ class LifeVoices {
     // "nature/x" is a Sonniss call under sound/nature; anything else is sound/life.
     static std::string path(const std::string &dir, const char *file) {
         return std::strncmp(file, "nature/", 7) == 0 ? dir + "/" + file + ".mp3" : dir + "/life/" + file + ".mp3";
+    }
+
+    // EDITED OR ADDED SOUNDS, LIVE (user 2026-11-20: "if I want to add or edit a sound make sure it compiles under blink"):
+    // the takes whose files were saved over are decoded again (Sfx::reloadChanged), and a voice's take that was missing at
+    // load and is there now is loaded into its next free slot -- a new goat_4.mp3 is heard without a restart. A take not
+    // named in the table still needs its line here (a code edit: blink reloads that). Returns the takes touched.
+    int reloadChanged(const std::string &dir) {
+        int n = sfx_.reloadChanged();
+        for (Voice &v : voices_)
+            for (int k = 0; k < 4 && v.file[k]; ++k) {
+                const std::string p = path(dir, v.file[k]);
+                if (v.takes >= 4 || sfx_.hasPath(p)) continue;
+                const int c = sfx_.load(p, v.gain, 3, /*optional=*/true);
+                if (c >= 0) v.cue[v.takes++] = c, ++n;
+            }
+        return n;
     }
 
     bool open(vb::AudioDevice &dev, const std::string &dir) {
@@ -248,10 +269,17 @@ class LifeVoices {
     // THE ASSET EDITOR'S CALL (user 2026-11-18: "can you also add all the life sounds to the asset editor"): the shown
     // animal's own voice, at any hour and anywhere -- the voice whose census names hold `what`, its next take, from where it
     // stands. False: no voice of that name (the cats are silent, the fish too)
-    bool deckCall(const char *what, const Vec3 &at) {
+    // (`said`: the take played, "call 2 / 4: jay" -- asset.bat shows it on screen, user 2026-11-20: "label out each sound
+    //  snippet in order on screen so I can see which sound is which")
+    bool deckCall(const char *what, const Vec3 &at, char *said = nullptr, size_t saidN = 0) {
         for (Voice &v : voices_) {
             if (v.takes == 0 || !named(v, what)) continue;
             deckNext_ = (deckNext_ + 1) % v.takes;
+            if (said && saidN) {
+                const char *f = deckNext_ < 4 && v.file[deckNext_] ? v.file[deckNext_] : "?";
+                const char *leaf = std::strrchr(f, '/');
+                std::snprintf(said, saidN, "call %d / %d:  %s", deckNext_ + 1, v.takes, leaf ? leaf + 1 : f);
+            }
             const float p[3] = {at.x, at.y, at.z};
             const int id = sfx_.playAt(v.cue[deckNext_], v.gain, p, std::max(v.rangeM, 40.0f), /*floor=*/0.3f);
             if (id) deckIds_.push_back(id);
@@ -365,6 +393,7 @@ class LifeVoices {
             v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
         }
         for (Ambient &a : ambient_) {
+            if (gLifeAmbientOff) break;   // (the asset editor: its animal speaks alone -- see gLifeAmbientOff)
             if (a.takes == 0 || t_ < a.quietUntil) continue;
             const float place = a.where == 0 ? woods * (1.0f - desert) : a.where == 1 ? swamp
                               : a.where == 2 ? desert : a.where == 4 ? (1.0f - woods) * (1.0f - swamp)
@@ -440,19 +469,31 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[28] = {
+    Voice voices_[42] = {
         {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        // ...EACH PERCHED SONGBIRD ITS OWN SPECIES' SONG (user 2026-11-20: "match each bird with their correct calls.... the red
+        // bird is the cardinal... the black bird is the robin... and the blue bird is... a blue bird"): xeno-canto field
+        // recordings (CC BY-SA, CREDITS.txt; the robin and bluebird re-picked for clarity, "sound terrible"), whole song phrases
+        // cut and levelled -20 LUFS; heard from the bird singing (birdCensusName names species 0-2)
+        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal_song_1", "cardinal_song_2", "cardinal_song_3", "cardinal_song_4"}, {}, 0, 0.5f, 70.0f, kDay, 0.55f, 1.2f, 0},
+        {{"robin", "american robin", nullptr, nullptr}, {"robin_song_1", "robin_song_2", "robin_song_3", "robin_song_4"}, {}, 0, 0.5f, 70.0f, kDay, 0.55f, 1.2f, 0},
+        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird_song_1", "bluebird_song_2", "bluebird_song_3", "bluebird_song_4"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
         // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
         {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
         {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_2", "frog_ribbit_3", "frog_ribbit_1", nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
-        {{"alligator", nullptr, nullptr, nullptr}, {"alligator", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
+        // (THE EVERGLADES' OWN, user 2026-11-20: "can you find an alligator sound" -- none in the Sonniss bundles; the NPS Sound
+        //  Gallery's American alligator, Everglades NP -- its low growls, public domain, four takes; alligator.mp3 was the one)
+        {{"alligator", nullptr, nullptr, nullptr}, {"alligator_growl_1", "alligator_growl_2", "alligator_growl_3", "alligator_growl_4"}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
         // THE DEER'S OWN (user 2026-09-30: "find a high quality deer sound ... isolate
         // the deer sound from the background"): a white-tailed buck's alarm SNORT,
         // the whitetail's best-known call (kvgarlic, Freesound, CC0 -- see
         // CREDITS.txt). The elk's bugle stays for the moose only.
-        {{"deer", "buck", nullptr, nullptr}, {"deer_1", "deer_2", nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        // ...THE SONNISS ALARM BARK (user 2026-11-20: "download all the sounds from sonnis for the animals and apply it"): Ivo
+        // Vicic's roe deer barking (GDC 2018 bundle, parabolic), four barks -- the buck's and the doe's alarm, in place of kvgarlic's snort (deer_1/2, kept on disk;
+        // a clone without sound/nature hears no deer)
+        {{"deer", "buck", "doe", nullptr}, {"nature/deer_bark_1", "nature/deer_bark_2", "nature/deer_bark_3", "nature/deer_bark_4"}, {}, 0, 0.3f, 110.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // (and the ELK itself, 2026-10-02 -- the bugle is its own call)
         {{"moose", "elk", nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds"; again 2026-11-17: "find me a better high quality
@@ -482,6 +523,34 @@ class LifeVoices {
         // THE WILD TURKEY (same day: "add in the turkey. find high quality noises for the turkey"): a tom's gobble, four
         // takes (JarredGibb's 96 kHz gobbles, TheKingOfGeeks360's close one -- Freesound CC0), carrying through the wood by day
         {{"turkey", nullptr, nullptr, nullptr}, {"turkey_1", "turkey_2", "turkey_3", "turkey_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 10.0f, 0},
+        // THE MOUNTAIN GOAT (user 2026-11-20: "add the mountain goat to the assets.bat ... also add a high quality goat
+        // sound"): seenms's bleating goats (96 kHz, Freesound CC BY 4.0 -- CREDITS.txt), four bleats cut and levelled to
+        // -18 LUFS; by day (asset.bat's deck calls it -- deckVoiceFor "goat")
+        {{"goat", "mountain goat", nullptr, nullptr}, {"goat_1", "goat_2", "goat_3", "goat_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.6f, 8.0f, 0},
+        // THE BEAVER (user 2026-11-20: "add a high quality beaver sound", then of the gnawing: "sound terrible try again"):
+        // its TAIL SLAP on the water, the warning every beaver pond knows -- kyles's big hand slaps on water (Freesound CC0,
+        // CREDITS.txt), four slaps pitched down three semitones for the broad tail, the low end lifted, a faint echo off the
+        // far shore, -16 LUFS; carries across a pond, at dusk and through the night
+        {{"beaver", nullptr, nullptr, nullptr}, {"beaver_1", "beaver_2", "beaver_3", "beaver_4"}, {}, 0, 0.5f, 150.0f, kNight, 0.7f, 12.0f, 0},
+        // THE SONNISS GDC BUNDLES' ANIMALS (user 2026-11-20: "download all the sounds from sonnis for the animals and apply it
+        // to animals in the game. apply it to the asset editor as well"): each cut by tools/cut_calls.py from the bundles'
+        // own recordings (source/audio/sonniss/<animal>), levelled -18 LUFS, under sound/nature (Sonniss: royalty-free for
+        // games, no credit asked, not redistributed on their own -- git-ignored). Animals that had no voice before:
+        //   horse -- G4F SFX "Horses" (whinnies, a snort)        cow -- Sound Ex Machina "Animal Farm" (moos)
+        //   eagle -- Soundmind "Predatory Birds" (bald eagle)    wild boar -- Coll Anderson "Pig" + SoundBits (grunts, snorts)
+        //   camel -- Articulated Sounds "Camel Growl"            snakes -- Gamemaster Audio "Animal Sounds" (a hiss)
+        //   walrus -- SoundBits "Collected Animals" (seals)      flamingo -- SoundBits "Collected Animals" (flamingos)
+        {{"horse", "horses", nullptr, nullptr}, {"nature/horse_call_1", "nature/horse_call_2", "nature/horse_call_3", "nature/horse_call_4"}, {}, 0, 0.4f, 120.0f, kDay, 0.65f, 10.0f, 0},
+        {{"cow", "calf", nullptr, nullptr}, {"nature/cow_moo_1", "nature/cow_moo_2", "nature/cow_moo_3", "nature/cow_moo_4"}, {}, 0, 0.4f, 140.0f, kDay, 0.65f, 10.0f, 0},
+        {{"eagle", "bald eagle", nullptr, nullptr}, {"nature/eagle_call_1", "nature/eagle_call_2", "nature/eagle_call_3", "nature/eagle_call_4"}, {}, 0, 0.3f, 220.0f, kDay, 0.6f, 15.0f, 0},
+        {{"wild boar", "boar", nullptr, nullptr}, {"nature/boar_grunt_1", "nature/boar_grunt_2", "nature/boar_grunt_3", "nature/boar_grunt_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.6f, 6.0f, 0},
+        {{"camel", nullptr, nullptr, nullptr}, {"nature/camel_call_1", "nature/camel_call_2", nullptr, nullptr}, {}, 0, 0.4f, 80.0f, kDay, 0.65f, 10.0f, 0},
+        {{"cobra", "cottonmouth", "snake", nullptr}, {"nature/snake_hiss_1", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 14.0f, kAny, 0.5f, 3.0f, 0},
+        {{"walrus", nullptr, nullptr, nullptr}, {"nature/walrus_call_1", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 90.0f, kAny, 0.65f, 10.0f, 0},
+        {{"flamingo", nullptr, nullptr, nullptr}, {"nature/flamingo_call_1", "nature/flamingo_call_2", nullptr, nullptr}, {}, 0, 0.6f, 70.0f, kDay, 0.55f, 6.0f, 0},
+        // THE DOLPHIN (user 2026-11-20: "does sonnis have a dolphin?" -- it does not): Felix Blume's dolphins calling
+        // underwater in the Caribbean off Mexico (Freesound CC0, CREDITS.txt), four whistles and screams
+        {{"dolphin", nullptr, nullptr, nullptr}, {"dolphin_call_1", "dolphin_call_2", "dolphin_call_3", "dolphin_call_4"}, {}, 0, 0.6f, 70.0f, kAny, 0.6f, 6.0f, 0},
         {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
         // THE BOUNDARY WATERS' TWO (2026-09-30): the loon's wail and tremolo
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's

@@ -74,7 +74,7 @@ struct Place {
     double arcticX0 = 0.0, arcticZ0 = 0.0, arcticX1 = 0.0, arcticZ1 = 0.0;
     float arcticFeather = 1500.0f;
     int arcticSeams = 1 | 2 | 4 | 8;
-    int rock = 0;         // the cliff faces' rock: 0 granite, 1 red beds, 2 rhyolite, 3 the Grand Canyon's strata
+    int rock = 0;         // the cliff faces' rock: 0 granite, 1 red beds, 2 rhyolite, 3 the Grand Canyon's strata, 4 Bryce's hoodoos
     bool songbirdsOnly = false;   // 'life songbirds': the songbirds and the chipmunk, nothing else (app_frame, app_load)
     bool city = false;    // 'city 1': a CITY (New York, 2026-11-04) -- its built ground stays the photograph's, not the woods'
                           // floor (ClipGround::devAt 0), its trees the city's own kinds (TreeStream::city_)
@@ -133,7 +133,7 @@ inline bool loadPlace(const std::string &dem) {
                 p.arctic = true, p.arcticX0 = c[0], p.arcticZ0 = c[1], p.arcticX1 = c[2], p.arcticZ1 = c[3],
                 p.arcticFeather = float(c[4]), p.arcticSeams = int(c[5]);
         }
-        else if (!std::strcmp(key, "rock") && std::sscanf(line, "%*s %95s", a) == 1) p.rock = !std::strcmp(a, "redbeds") ? 1 : !std::strcmp(a, "rhyolite") ? 2 : !std::strcmp(a, "strata") ? 3 : 0;
+        else if (!std::strcmp(key, "rock") && std::sscanf(line, "%*s %95s", a) == 1) p.rock = !std::strcmp(a, "redbeds") ? 1 : !std::strcmp(a, "rhyolite") ? 2 : !std::strcmp(a, "strata") ? 3 : !std::strcmp(a, "hoodoos") ? 4 : 0;
         else if (!std::strcmp(key, "life") && std::sscanf(line, "%*s %95s", a) == 1) p.songbirdsOnly = !std::strcmp(a, "songbirds");
         else if (!std::strcmp(key, "city") && std::sscanf(line, "%*s %lf", &x) == 1) p.city = x != 0.0;
         else if (!std::strcmp(key, "town") && std::sscanf(line, "%*s %lf", &x) == 1) p.town = x != 0.0;
@@ -183,7 +183,7 @@ inline bool loadPlace(const std::string &dem) {
     placeMut() = p;
     std::printf("  place    %s (%s): snow line %.0f m, %s, %s%s, %s cliffs\n", p.name.c_str(), path.c_str(),
                 double(p.snowLineAsl), p.desert ? "desert" : "no desert", p.lake ? "a lake in the middle" : "no middle lake",
-                p.home ? ", its own home" : "", p.rock == 1 ? "red-bed" : p.rock == 2 ? "rhyolite" : p.rock == 3 ? "the canyon's strata" : "granite");
+                p.home ? ", its own home" : "", p.rock == 1 ? "red-bed" : p.rock == 2 ? "rhyolite" : p.rock == 3 ? "the canyon's strata" : p.rock == 4 ? "Bryce's hoodoos" : "granite");
     if (p.songbirdsOnly) std::printf("  place    life: the songbirds and the chipmunk only\n");
     if (p.canyon)
         std::printf("  place    the Grand Canyon inside: world x %.0f .. %.0f, z %.0f .. %.0f, moved %+.0f m, seam %.0f m\n", p.canyonX0,

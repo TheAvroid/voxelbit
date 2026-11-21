@@ -166,6 +166,10 @@ enum Species : int {
     // ...AND THE WOLF'S PUP (user 2026-10-12: "import the wolf from v1.6? spawn cubs with the wolf"):
     // the gray wolf's body at a pup's proportions -- see bodyOf(kWolfPup) -- drawn at half the adult
     kWolfPup,
+    // ...AND THE SNOW BUNNY (user 2026-11-20: "make a white version of the bunny ... put the white fox and white bunny
+    // where theres snow on the top of mountains"): kRabbit in every way -- body, hop, sitting clips -- in a WHITE winter
+    // coat (the snowshoe hare's: white all over, the black eye, black ear tips). See isRabbit.
+    kSnowRabbit,
     kSpeciesCount
 };
 // THE WOOD'S TWO SMALL ONES (user 2026-09-29: "procedurally generate the
@@ -200,7 +204,7 @@ inline float sizeOf(Species sp) {
     if (sp == kSquirrel) return 0.80f;
     if (sp == kPorcupine) return 0.75f;
     if (sp == kArmadillo) return 0.85f;
-    if (sp == kRabbit) return 0.90f;
+    if (sp == kRabbit || sp == kSnowRabbit) return 0.90f;
     if (sp == kMouse) return 1.0f;
     // THE BOUNDARY WATERS' SMALL ONES, on the same deer-scale convention: the
     // beaver 1.7 m with its paddle (twice life, as the others), the hare a
@@ -331,7 +335,7 @@ inline ClipSpec clipSpecAtSize1(Species sp, int clip) {
     }
     // THE RABBIT'S HOP (11, the population times it) and the three things it
     // does SITTING: looks about, nibbles, grooms -- see rabbitPose, Bunnies::put
-    if (sp == kRabbit) {
+    if (sp == kRabbit || sp == kSnowRabbit) {
         switch (clip) {
             case kClipIdle:  return ClipSpec{12, 6.0f, 0};
             case kClipGraze: return ClipSpec{12, 8.0f, 0};
@@ -763,7 +767,7 @@ inline Body bodyOf(Species sp) {
         b.tailBase = {0.0f, 0.90f, 0.26f}, b.tailLen = 0.60f;
         return b;
     }
-    if (sp == kRabbit) {
+    if (sp == kRabbit || sp == kSnowRabbit) {
         // MOUNTAIN COTTONTAIL (Sylvilagus nuttallii, the Sierra's): big
         // haunches over long hind feet, a round head, LONG ears, a white cotton
         // tail, agouti grey-brown with a pale belly. Deer-scale metres, drawn
@@ -3809,7 +3813,7 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
     const bool deer = sp == kDoe || sp == kBuck;   // the mule deer's own markings
     const bool heavy = bear || ox;                  // the heavy neck, the round ears
     const bool rfox = sp == kRedFox, moose = sp == kMoose;
-    const bool porc = sp == kPorcupine, arma = sp == kArmadillo, rab = sp == kRabbit || hare, mouse = sp == kMouse;
+    const bool porc = sp == kPorcupine, arma = sp == kArmadillo, rab = sp == kRabbit || sp == kSnowRabbit || hare, mouse = sp == kMouse;
     const bool skunk = sp == kSkunk, squir = sp == kSquirrel || chip;
     const bool little = skunk || squir || porc || arma || rab || mouse || beav;   // (not `small`: a Windows macro)
     const bool plume = skunk || squir;                            // the polyline tails
@@ -4251,6 +4255,16 @@ inline VoxModel render(Species sp, const Pose &ps, float vox = 0.1f, float yawRa
         earC = add(206, 170, 122), earRim = add(140, 104, 70);
         hoof = dark, legC = coat[1];
         antler = antlerTip = coat[0];
+        if (sp == kSnowRabbit) {   // (the snow bunny's winter white -- kSnowRabbit; the ear tips black)
+            coat[0] = add(244, 243, 238), coat[1] = add(232, 231, 228), coat[2] = add(250, 249, 246);
+            back[0] = add(226, 225, 222), back[1] = add(220, 219, 216);
+            pale[0] = pale[1] = white = add(250, 249, 246);
+            dark = add(214, 212, 208);
+            muzzle = coat[0], nose = add(150, 120, 118);
+            earC = coat[1], earRim = add(30, 28, 28);
+            hoof = dark, legC = coat[1];
+            antler = antlerTip = coat[0];
+        }
     } else if (skunk) {
         // BLACK, with the white: a blaze up the face, a cap on the head that
         // splits at the shoulders into two stripes down the back, and white
@@ -5261,7 +5275,7 @@ V2_GEN_INLINE VoxModel frame(Species sp, int clip, int f, float vox = 0.1f, floa
                    : sp == kMoose ? moosePose(b, clip, f)
                    : sp == kPorcupine ? porcPose(b, clip, f)
                    : sp == kArmadillo ? armaPose(b, clip, f)
-                   : sp == kRabbit ? rabbitPose(b, clip, f)
+                   : (sp == kRabbit || sp == kSnowRabbit) ? rabbitPose(b, clip, f)
                    : sp == kMouse ? mousePose(b, clip, f)
                    : sp == kSquirrel ? squirrelPose(b, clip, f)
                    : sp == kWalrus ? walrusPose(b, clip, f)
@@ -5298,6 +5312,7 @@ inline int speciesOfDir(const std::string &dir) {
     if (leaf == "gen_porcupine") return kPorcupine;
     if (leaf == "gen_armadillo") return kArmadillo;
     if (leaf == "gen_rabbit") return kRabbit;
+    if (leaf == "gen_snowrabbit") return kSnowRabbit;
     if (leaf == "gen_mouse") return kMouse;
     if (leaf == "gen_whitetail") return kWhitetail;
     if (leaf == "gen_whitetailbuck") return kWhitetailBuck;

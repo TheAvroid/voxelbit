@@ -579,6 +579,8 @@ auto World::recordLooseBuild(const VoxMesh &m) -> Blas {
     // put it here. Filled lazily so a session that never fells anything
     // never pays for it.
     if (looseRing_.slots.empty()) looseRing_.slots.resize(kLooseRing);
+    if (looseEpoch_ != epoch_) looseEpoch_ = epoch_, looseUsed_ = 0;   // (this device frame's count -- looseBuildsLeft)
+    ++looseUsed_;
     LooseRing::Slot &rs = looseRing_.slots[looseRing_.cursor];
     looseRing_.cursor = (looseRing_.cursor + 1) % looseRing_.slots.size();
     Staged g = recordBuild(m, nullptr, /*ownResult=*/true, &rs);

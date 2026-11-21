@@ -506,7 +506,9 @@ struct TreeStream {
     // every surface open to the sky, nothing recoloured), one tree after another as it lies, back as it melts; a
     // swaying kit closes first (a snowy pine stands still, as the peaks' always have); a worked tree and a pine in
     // the peaks' own snow are left as they are. fill() takes the same rule for what streams in.
-    void setWorldSnow(World &world, float share);
+    // `full`: every slot looked at (new snowy copies have landed); otherwise only the slots whose turn the share has just
+    // crossed since the last call (snowSharePrev_) -- a hash each, no lookups (2026-11-20: 40-50 ms a call, every 2 s)
+    void setWorldSnow(World &world, float share, bool full = true);
     bool snowPending() const { return snowPending_; }   // its cap left plants to turn -- call again next frame
     // THE HIVES THAT CAME DOWN WITH THEIR TREES since the last ask (toppleHive), LOCAL metres, their middles -- the app
     // sends the bees at you from each (Bees::anger + Bees::swarm)
@@ -721,7 +723,32 @@ struct TreeStream {
     std::unordered_map<int, SnowRecipe> snowRecipe_;
     std::vector<uint8_t> snowable_;   // per kind: it has a recipe (the peaks' pines go by this, not by a made copy)
     size_t snowNext_ = 0;             // buildSnow's place among the kinds (0: none made since the last release)
-    bool makeSnowKind(World &world, int kindIx);
+    bool makeSnowKind(World &world, int kindIx, const VoxModel *dressed = nullptr);
+    // THE DRESSING ON EVERY CORE (2026-11-20, "can you optimize the snow... it runs terrible": buildSnow dressed one kind a
+    // frame on the main thread, 60-200 ms each -- 316 kinds, ~21 s at 6-9 fps): when the snow comes, every kind's snowy
+    // voxels are made on worker threads (snowDressJob_ -- snowDressKind, pure); each frame buildSnow adds the ready ones as
+    // ONE batch, their meshes on every core (World::beginFlyerDefer)
+    std::future<void> snowDressJob_;
+    std::vector<VoxModel> snowDressed_;                    // (unused since the meshes are made there too -- kept empty)
+    // ...AND MESHED THERE TOO (the same day: a batch's voxels and meshes on the main thread were still 55-230 ms a frame, a
+    // 3 s dip): each kind's snowy MESH made on the worker -- with its bare model's colour table, the snow's rows pointed at
+    // mat::SNOW_0..2 -- and put in as a CLONE of the bare model (World::cloneFlyerMesh: ~0.25 ms, its structure recorded)
+    std::vector<VoxMesh> snowMesh_;
+    std::vector<std::array<int, 3>> snowDims_;
+    std::unique_ptr<std::atomic<bool>[]> snowDressReady_;  // ...and whether it is made
+    size_t snowDressN_ = 0;
+    bool snowDressStarted_ = false;
+    float snowSharePrev_ = -1.0f;   // (setWorldSnow: the share it last applied; -1 none)
+    // ...A WALK OVER SEVERAL FRAMES (2026-11-20: one walk was 30-40 ms -- a dip every 3% of the lay): the active slots'
+    // ranges taken when it starts, ~4 ms of them a frame, resumed where it stopped (snowPending_ meanwhile)
+    std::vector<std::pair<int, int>> snowWalk_;
+    size_t snowWalkAt_ = 0;
+    int snowWalkS_ = 0;
+    float snowWalkShare_ = -1.0f, snowWalkLo_ = 0.0f, snowWalkHi_ = 0.0f;
+    bool snowWalkInc_ = false, snowWalkOn_ = false;
+    std::vector<std::pair<int, int>> snowWalkDirty_;   // (its changes, sent to the band ONCE when it ends -- a band update a frame was a dip)
+    void startSnowDress();
+    World *worldForSnow_ = nullptr;   // (buildSnow's -- startSnowDress copies the bare models' colour tables from it)
   public:
     int buildSnow(World &world, double budgetMs);   // kinds' snowy copies made, up to budgetMs this call; how many
     bool releaseSnow(World &world);                  // all given back if no plant wears one -- false: not yet

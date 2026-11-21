@@ -254,6 +254,10 @@ struct ClipGround {
     std::vector<TunnelLine> tunnels;
     bool loadTunnels(const std::string &path);
     bool onRoad(double wx, double wz, double pad = 0.0) const;   // within a road's half width (+ pad, at most kRoadNearM), WORLD m
+    // THE NEAREST ROAD to (wx, wz) within maxM, WORLD m (/car puts you on it -- user 2026-11-20: "when I type /car. make sure
+    // to auto put me on a road"): the closest point on its centreline, the segment's direction (unit, as drawn) and its half
+    // width. false: none that near
+    bool nearestRoad(double wx, double wz, double maxM, double *px, double *pz, float *dirX, float *dirZ, float *half) const;
     static constexpr float kRoadNearM = 14.0f;   // (the road grid lists a segment this far past its edge -- onRoad's pad; 6 m until roadRockKeep's wider fade, 2026-11-18)
     // HOW MUCH OF THE LIDAR'S ROCK AND THE CLIFFS' RELIEF STANDS HERE, 0..1 (user 2026-11-17, a row of stone pillars along
     // a highway's edge: "theres spikes off the cliff edges STILL ... it should blend it much better with the terrain. this
@@ -439,6 +443,7 @@ struct ClipGround {
     static constexpr int kOasisEvt = 9901;
     bool desertAt(double x, double z) const;   // ...at world x, z (its 30 m square)
     bool beachAt(double wx, double wz) const;  // cover class 9 there (world m) -- the life's sand
+    bool snowAt(double wx, double wz) const;   // the peaks' snow lies there (world m, >= 20 cm) -- the life's snow (2026-11-20)
    private:
     bool builtWaterGone(double x, double z, float hM) const {
         return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);

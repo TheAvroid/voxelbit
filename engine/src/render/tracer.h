@@ -249,6 +249,9 @@ class Tracer {
     Falcor::float4 wake[kWakeN] = {};
     int wakeN = 0;
     Falcor::float4 wakeBoat{0.0f, 0.0f, 0.0f, 0.0f};
+    // ...0 a boat's Kelvin wake; 1 A PLANE'S WASH (user 2026-11-20: "when a plane flys right above water.... it creates foam and
+    // ripples"): wake[i].w is then the wash's strength there (0..1), wakeBoat.w the wingspan -- TraceGround washEta
+    float wakeMode = 0.0f;
     // THE DUG ROAD TUNNEL'S ROAD (TraceGround tunnelPaint, user 2026-11-17: "make sure the road goes all the way through"):
     // gClip41 = (points, floor top at its start, at its end (m over the datum), road half width); its centreline WORLD x z,
     // two points a float4. Set by ForestApp::tunnelLoad / tunnelUnload

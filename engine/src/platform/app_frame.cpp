@@ -12,6 +12,14 @@
 #include "world/world_wind.h"
 
 namespace v2 {
+// WHAT THE SNOW COSTS A FRAME (2026-11-20: "can you optimize the snow... it runs terrible"): any of its jobs past 2 ms says so
+static void snowCostNote(const char *what, std::chrono::steady_clock::time_point t0) {
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (ms > 2.0) std::printf("v2: snow cost -- %s %.1f ms%c", what, ms, 10);
+}
+}  // namespace v2
+
+namespace v2 {
 
 // THE BARE ARM IS A SLOT IN THE WHEEL (user 2026-10-12: "have the arm represent a spot in the inventory when
 // switching"): in the wood its slot is always carried -- put back if anything stowed it. Not in a level (nuketown's
@@ -808,6 +816,77 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             v2::liveNotice(line, true);
             std::fflush(stdout);
         }
+        // ...AND THE ASSET EDITOR'S ANIMAL, SHOWN AGAIN (user 2026-11-20: "if I want to make changes to the asset itself
+        // that it compiles under blink"): asset.bat's cove loads its animal's strips itself (publishDeckCow) -- a changed
+        // folder has it load them again, whichever animal is up (its clips, a family's members, a folder's own strips)
+        if (deckCow()) deckAnimalShown_ = -1;
+    }
+    // -- A LAYOUT CHANGE, RESTARTED FOR YOU (user 2026-11-20: "can you make it compile with a layout change?"): blink
+    // cannot patch code over objects built with the old layout (a member added, an array grown) and refuses the reload,
+    // writing why to build-livelink-status.json ("restart_needed"). Read here once a second: a refusal for THIS game
+    // (its game_pid), newer than the last one seen, says so in the corner and 1.5 s later does what Ctrl+F8 does --
+    // liveRestart: the launcher rebuilds the whole exe and brings you back where you stood, facing the same way
+    {
+        static double nextLook = 0.0, restartAt = -1.0;
+        static std::string seen;
+        const double tNow = nowSeconds();
+        if (restartAt > 0.0 && tNow >= restartAt) {
+            restartAt = -1.0;
+            liveRestart();
+        } else if (restartAt < 0.0 && tNow >= nextLook) {
+            nextLook = tNow + 1.0;
+            static std::string path;
+            if (path.empty()) {
+                char exe[MAX_PATH] = {};
+                GetModuleFileNameA(nullptr, exe, MAX_PATH);
+                path = std::filesystem::path(exe).parent_path().parent_path().parent_path().string() + "\blink-status.json";
+            }
+            if (FILE *f = std::fopen(path.c_str(), "rb")) {
+                char buf[4096] = {};
+                const size_t n = std::fread(buf, 1, sizeof(buf) - 1, f);
+                std::fclose(f);
+                const std::string js(buf, n);
+                const auto field = [&](const char *k) {
+                    const std::string key = std::string("\"") + k + "\":";
+                    size_t i = js.find(key);
+                    if (i == std::string::npos) return std::string();
+                    i += key.size();
+                    if (i < js.size() && js[i] == '"') {
+                        const size_t e = js.find('"', i + 1);
+                        return e == std::string::npos ? std::string() : js.substr(i + 1, e - i - 1);
+                    }
+                    size_t e = i;
+                    while (e < js.size() && js[e] != ',' && js[e] != '}') ++e;
+                    return js.substr(i, e - i);
+                };
+                const std::string when = field("time"), why = field("restart_needed");
+                if (field("result") == "refused" && !why.empty() && field("game_pid") == std::to_string(GetCurrentProcessId()) &&
+                    when != seen) {   // (game_pid: a new one every launch, so an old refusal is never this game's)
+                    seen = when;
+                    restartAt = tNow + 1.5;
+                    std::printf("live: blink refused a layout change (%s) -- restarting where you are%c", why.c_str(), 10);
+                    std::fflush(stdout);
+                    v2::liveNotice("layout change - restarting where you are", true);
+                }
+            }
+        }
+    }
+    // -- A SOUND SAVED OR ADDED, HEARD (user 2026-11-20: "if I want to add or edit a sound make sure it compiles under
+    // blink"): game\sound watched (liveSoundWatchStart); once quiet for 0.8 s the life's calls reload what changed and
+    // what was missing (LifeSound::reloadChanged), the footfalls and the hooves load their banks again (Footsteps::open
+    // closes and opens), and the corner says so
+    v2::liveSoundWatchStart(opt_.soundDir);
+    if (v2::liveSoundTake(800)) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const int calls = lifeVoices_.reloadChanged(opt_.soundDir);
+        const bool steps = feet_.open(audio_, opt_.soundDir);
+        if (steps) applyVolumes();   // (its gain: the sfx and footsteps sliders -- applyVolumes)
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        char line[160];
+        std::snprintf(line, sizeof line, "sounds reloaded: %d call take(s)%s", calls, steps ? " + the footsteps" : "");
+        std::printf("live: %s in %.0f ms%c", line, ms, 10);
+        v2::liveNotice(line, true);
+        std::fflush(stdout);
     }
 #endif
     // [B] BUILD MODE -- the hologram follows the crosshair (or is put away)
@@ -1538,12 +1617,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 const float cutWant = snowSkyBaseCut_ + (kSnowSkyCut - snowSkyBaseCut_) * e;
                 if (clouds_.available() && clouds_.filled() && std::fabs(clouds_.cut - cutWant) > 0.02f) {
                     clouds_.cut = cutWant;
+                    const auto tc = std::chrono::steady_clock::now();
                     clouds_.rebuild();
+                    snowCostNote("clouds rebuild", tc);
                 }
                 const float sunWant = snowSkyBaseSun_ + (kSnowSkySun - snowSkyBaseSun_) * e;
                 if (std::fabs(world_.sky.sunScale - sunWant) > 0.005f || (snowSky_ == 0.0f && world_.sky.sunScale != snowSkyBaseSun_)) {
                     world_.sky.sunScale = snowSky_ == 0.0f ? snowSkyBaseSun_ : sunWant;
+                    const auto ts = std::chrono::steady_clock::now();
                     applySun(true);
+                    snowCostNote("applySun", ts);
                 }
                 if (snowSky_ == 0.0f && clouds_.available() && clouds_.filled() && clouds_.cut != snowSkyBaseCut_) {
                     clouds_.cut = snowSkyBaseCut_;   // (exactly back)
@@ -1559,16 +1642,35 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // releaseSnow -- 1.7 GB of the card's memory the 25 minutes in 30 it does not snow): 3 ms of making a
                 // frame while it falls or lies; a kind newly dressed asks for another pass (its plants turn then)
                 static int meltTick = 0;
+                static bool fullOwed = false;
+                static double fullAtMs = -1.0e9;
+                bool fullNow = false;
                 if (clip_.ok && trees_.ok) {
                     if (snowOn_ || snowLain_ > 0.0f) {
-                        if (trees_.buildSnow(world_, 3.0) > 0) pinesAt = -1.0f;
+                        const auto tb = std::chrono::steady_clock::now();
+                        // (NEW COPIES ASK FOR ONE FULL WALK -- not a walk a batch: ~27 batches came, each a 40-50 ms walk.
+                        //  Owed while they arrive, done in a frame none came, at most every 2 s)
+                        if (trees_.buildSnow(world_, 3.0) > 0) fullOwed = true;
+                        else if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
+                        snowCostNote("buildSnow", tb);
                     } else if (!trees_.snowPending() && ++meltTick % 120 == 0) {
                         trees_.releaseSnow(world_);
                     }
                 }
-                if (clip_.ok && trees_.ok && (std::fabs(snowLain_ - pinesAt) >= 0.01f || trees_.snowPending())) {
+                // (ONLY WHERE ANY PLANT TURNS, IN STEPS OF 3% -- 2026-11-20, "can you optimize the snow... it runs terrible":
+                //  each call walks every tree, shrub, mushroom and stone slot in the world -- 1.8 M on North Cascades -- and
+                //  it was asked every 1% of lain snow all the way to 100% and back down as it melted, ~200 walks a snowfall,
+                //  while the plants only turn between 2% and 30% (treestream.cpp kSnowTurnLo / kSnowTurnHi). Now: a step of
+                //  3%, and none while both the last call and now are past 30% or both under 2% -- ~10 walks)
+                constexpr float kTurnLo = 0.02f, kTurnHi = 0.30f, kStep = 0.03f;
+                const bool sameSide = (snowLain_ > kTurnHi && pinesAt > kTurnHi) || (snowLain_ < kTurnLo && pinesAt < kTurnLo && pinesAt >= 0.0f);
+                const bool moved = std::fabs(snowLain_ - pinesAt) >= kStep || (snowLain_ == 0.0f && pinesAt > 0.0f) ||
+                                   (snowLain_ >= kTurnHi && pinesAt < kTurnHi);
+                if (clip_.ok && trees_.ok && ((moved && !sameSide) || trees_.snowPending())) {
                     pinesAt = snowLain_;
-                    trees_.setWorldSnow(world_, snowLain_);
+                    const auto tw = std::chrono::steady_clock::now();
+                    trees_.setWorldSnow(world_, snowLain_, /*full=*/fullNow);
+                    snowCostNote("setWorldSnow", tw);
                 }
             }
             tracer_.snowVel[0] = snowWind_.x, tracer_.snowVel[1] = snowWind_.y - kSnowFallMs, tracer_.snowVel[2] = snowWind_.z;
@@ -2544,8 +2646,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // ...AND WHATEVER GAS THE SKUNKS LET GO -- see render/gas.h
         // ...AND A SILVERBACK'S CHEST BEAT, from him -- see LifeVoices::display
         // ...AND A HUNTING PACK'S HOWL before it comes (user 2026-10-28) -- see kWolfHowlSec
+        // (NONE IN THE ASSET EDITOR -- user 2026-11-20: "I heard a wolf sound when on snakes": the census was already quiet
+        //  there, but a pack's howl and a silverback's beat came this way; the shown animal speaks alone)
         for (const Bunnies::DisplayEvent &dv : bunnies_.displayEvents())
-            if (dv.kind == kMarchWolf) lifeVoices_.howl(dv.at, length(dv.at - player_.pos));
+            if (deckCow()) continue;
+            else if (dv.kind == kMarchWolf) lifeVoices_.howl(dv.at, length(dv.at - player_.pos));
             else lifeVoices_.display(dv.at, length(dv.at - player_.pos));
         for (const Bunnies::GasEvent &g : bunnies_.gasEvents()) {
             gas_.emit(g.at, g.bx, g.bz, g.n, g.power, simMs_);
@@ -2872,6 +2977,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishCampfireLights();   // ...and the placed campfires (ui/app_room.cpp)
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCarLights();           // ...and your car's headlights (player/app_car.cpp)
+        publishFireLights();          // ...and the explosions' fire (player/app_car.cpp, 2026-11-20)
         tickSkidMarks();              // ...and the drift marks it leaves (player/app_car.cpp)
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
         tickCliffVines();          // the cliffs' swaying vines (world/app_cave.cpp) -- their berries' lights next
@@ -3036,6 +3142,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //  read nothing there; an animal in the cave with you is still heard)
         const float out = 1.0f - scape_.cave();
         const float place = levelWood ? 0.0f : 1.0f;   // (the level's wood: no swamp, desert or tropics under it)
+        gLifeAmbientOff = deckCow();   // (asset.bat: the shown animal alone -- the raven cawed over the cardinal)
         lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * place,
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);

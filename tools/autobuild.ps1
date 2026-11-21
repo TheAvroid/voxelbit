@@ -77,6 +77,31 @@ function WarmTicks($tr) {
     return 0L
 }
 function ColdTrees { return @($trees | Where-Object { (BuiltTicks $_) -gt 0 -and (WarmTicks $_) -lt (BuiltTicks $_) }) }
+# A GAME LAUNCHED MID WARM-UP STOPS IT (user 2026-11-20, a DXGI_ERROR_DEVICE_REMOVED crash: earth.bat launched while the
+# warm-ups ran -- the --player one on Tahoe, then build-live's -- and their ~6 GB of video memory took the game's budget
+# from 11 GB to 5; the GPU fell over). Waits like WaitForExit, but every 2 s looks for a v1.exe WITHOUT --warm-shaders
+# (the player's game): if one is there, every v1.exe WITH --warm-shaders is stopped, each by its exact PID. $true: it
+# finished on its own; $false: stopped for the game (or timed out)
+function WaitWarm($p, $ms, $what) {
+    $t0 = Get-Date
+    while (-not $p.WaitForExit(2000)) {
+        $vs = @(Get-CimInstance Win32_Process -Filter "Name='v1.exe'" -ErrorAction SilentlyContinue)
+        $game = @($vs | Where-Object { $_.CommandLine -notmatch '--warm-shaders' })
+        if ($game.Count -gt 0) {
+            foreach ($w in @($vs | Where-Object { $_.CommandLine -match '--warm-shaders' })) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Log "$what -- STOPPED: the game was launched (PID $($game[0].ProcessId)); it warms its own shaders"
+            return $false
+        }
+        if (((Get-Date) - $t0).TotalMilliseconds -gt $ms) {
+            foreach ($w in @($vs | Where-Object { $_.CommandLine -match '--warm-shaders' })) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Log "$what TIMED OUT"
+            return $false
+        }
+    }
+    return $true
+}
 function WarmTree($tr) {
     foreach ($extra in $tr.Warm) {
         if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- shaders not warmed (next batch)"; return }
@@ -84,7 +109,7 @@ function WarmTree($tr) {
         $wo = "$eng\build\autobuild.warm.txt"
         $p = Start-Process -FilePath $tr.Exe -ArgumentList "--warm-shaders $world $extra" -WorkingDirectory (Split-Path $tr.Exe) -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
         $null = $p.Handle
-        if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue; Log "$($tr.Name): warm-up $extra TIMED OUT"; return }
+        if (-not (WaitWarm $p 300000 "$($tr.Name): warm-up $extra")) { return }
         $okw = Select-String -Path $wo -Pattern 'shaders warm' -Quiet
         $label = if ($extra) { " ($extra)" } else { '' }
         if (-not $okw) { Log "$($tr.Name): warm-up$label did NOT reach frame 3 (exit $($p.ExitCode))"; return }
@@ -100,7 +125,7 @@ function WarmTree($tr) {
         $wo = "$eng\build\autobuild.warm-earth.txt"
         $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$we`"" -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
         $null = $p.Handle
-        if (-not $p.WaitForExit(600000)) { Log "$($tr.Name): earth.bat warm-up TIMED OUT"; return }
+        if (-not (WaitWarm $p 600000 "$($tr.Name): earth.bat warm-up")) { return }
         if (-not (Select-String -Path $wo -Pattern 'shaders warm' -Quiet)) { Log "$($tr.Name): earth.bat warm-up did NOT reach frame 3"; return }
         Log "$($tr.Name): shaders warmed (earth.bat) in $([int]((Get-Date) - $w0).TotalSeconds) s"
     }

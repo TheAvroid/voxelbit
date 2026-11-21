@@ -919,6 +919,10 @@ void ForestApp::tickConsole3d() {
 static float gHelpTestAt[2] = {0.0f, 0.0f};   // (V2_HELP_TEST: the third pill showing's middle)
 int v2ChatRows(const std::string **s, const float **a, const uint32_t **c);   // player/app_net.cpp: the chat log's rows
 extern char gRingName[48];   // (ui/app_room.cpp: the inventory ring's chosen name -- drawConsoleBox draws it)
+extern char gAmmoText[16];
+extern bool gAmmoLeft;    // (ui/app_room.cpp: the gun's count, where it stands on screen -- drawn below in Jost)
+extern float gAmmoX, gAmmoY, gAmmoPx;
+extern double gAmmoAtMs;
 void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
     // THE CHAT LOG, bottom left, in the panel's look (player/app_net.cpp tickChat3d makes the rows): the face, the glass,
     // each row its own colour and fade -- see v2ChatRows
@@ -996,6 +1000,19 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
             const ImVec2 at(floorf(mid.x - 0.5f * (ts.x - trail)), floorf(mid.y - 0.5f * ts.y));
             ImGui::GetBackgroundDrawList()->AddText(f, size, at, IM_COL32(255, 255, 255, 255), gRingName);
         }
+    }
+    // THE AMMO COUNT, IN THE PANEL'S FACE (user 2026-11-20: "the ammo counter ... is still using the old pixel text... use
+    // the new modern text"): where setStackBadge put it (gAmmoX/Y, beside the gun as the [K] card places it), Jost, white,
+    // a soft shadow under it so it reads over the bright sky -- while it is fresh (set this frame or the last few)
+    if (gAmmoText[0] && gAmmoAtMs >= 0.0 && simMs_ - gAmmoAtMs < 120.0 && !menuOpen_) {
+        styleV2 as(pGui, px3_, 1.0f, fbH);
+        px3Font af(yFont_ ? yFont_ : px3_);
+        ImFont *f = ImGui::GetFont();
+        const ImVec2 ts = f->CalcTextSizeA(gAmmoPx, 1e9f, 0.0f, gAmmoText);
+        const ImVec2 at(floorf(gAmmoLeft ? gAmmoX : gAmmoX - 0.5f * ts.x), floorf(gAmmoY - 0.5f * ts.y));   // (the mph's left end at the point)
+        ImDrawList *dl = ImGui::GetBackgroundDrawList();
+        dl->AddText(f, gAmmoPx, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 110), gAmmoText);
+        dl->AddText(f, gAmmoPx, at, gAmmoText[0] == '0' && gAmmoText[1] == 0 ? IM_COL32(255, 96, 80, 255) : IM_COL32(255, 255, 255, 255), gAmmoText);
     }
     if (!kConBoxUi || !gConBox.on || gConBox.rowText.empty()) return;
     styleV2 style(pGui, px3_, 1.0f, fbH);
@@ -2317,7 +2334,7 @@ void ForestApp::drawMinimap() {
             dl->AddLine(ImVec2(a.x + rr * 0.5f, a.y + 2.0f * R * t), ImVec2(b.x - rr * 0.5f, a.y + 2.0f * R * t), IM_COL32(255, 255, 255, 16), 1.0f);
         }
         const float s = 7.0f * u;
-        dl->AddTriangleFilled(ImVec2(c.x, c.y - s * 1.3f), ImVec2(c.x - s, c.y + s), ImVec2(c.x + s, c.y + s), IM_COL32(255, 255, 255, 235));
+        dl->AddCircleFilled(c, s * 0.75f, IM_COL32(230, 40, 40, 255), 24);   // (the player: a red dot -- 2026-11-20, was a white arrow)
         const char *t = "no map";
         const ImVec2 ts = ImGui::CalcTextSize(t);
         dl->AddText(ImVec2(c.x - 0.5f * ts.x, b.y - ts.y - R * 0.15f), IM_COL32(255, 255, 255, 120), t);
@@ -2486,9 +2503,11 @@ void ForestApp::drawMinimap() {
             const float ca = std::cos(ang), sa = std::sin(ang);
             return ImVec2(p.x + (fx * ca - fz * sa) * len, p.y + (fx * sa + fz * ca) * len);
         };
-        const ImVec2 tip = rot(0.0f, s), l = rot(2.5f, s * 0.8f), rr = rot(-2.5f, s * 0.8f);
-        dl->AddTriangleFilled(tip, l, rr, IM_COL32(255, 255, 255, 255));
-        dl->AddTriangle(tip, l, rr, IM_COL32(10, 14, 22, 255), 1.5f * u);
+        // (A RED DOT, NOT AN ARROW -- user 2026-11-20: "on the minimap... make the player a red dot, not a white arrow": a dot
+        //  with a thin dark ring so it reads on the snow and the sand too)
+        (void)rot;
+        dl->AddCircleFilled(p, s * 0.55f, IM_COL32(230, 40, 40, 255), 24);
+        dl->AddCircle(p, s * 0.55f, IM_COL32(10, 14, 22, 220), 24, 1.2f * u);
     }
     // its edge, and north
     // (rounded as the map -- user 2026-11-19: "the minimap has sharp corners still": this edge was a square over it)

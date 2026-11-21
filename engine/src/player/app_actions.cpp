@@ -633,6 +633,11 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
     const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain,
                                               certain ? 0 : shots);
     if (!b.landed) return -1;
+    if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.ridden() == slot - kMarchSlot0) {   // (an arrow
+        dismountHorse();                                                                                  //  or a round in
+        player_.vy = 5.5f;                                                                                //  your own horse:
+        std::printf("v2: the horse threw you%c", 10);                                                    //  it throws you too)
+    }
     if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.provoke(slot - kMarchSlot0)) {
         // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar
         Vec3 at{0, 0, 0};
@@ -1772,6 +1777,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchMoose:      return {"moose", true, false, 10, 3, 3, 2};
         // THE ELK (2026-10-02): the big game's rules, as the moose
         case kMarchElk:        return {"elk", true, false, 10, 3, 3, 2};
+        case kMarchMountainGoat: return {"mountain goat", true, false, 8, 2, 2, 2};   // (the deer's rules, a smaller animal -- 2026-11-20)
         case kMarchHorse:      return {"horse", true, false, 10, 3, 3, 2};   // (the big game's rules, as the elk -- 2026-10-19)
         case kMarchChicken:    return {"chicken", true, true};   // one blow, one steak (2026-10-04)
         case kMarchRooster:    return {"rooster", true, true};
@@ -1788,6 +1794,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchWolfPup:       return {"wolf pup", true, false};
         case kMarchBeaver:        return {"beaver", true, true};   // one shot (user 2026-10-14: "make the beaver one shot")
         case kMarchHare:          return {"hare", true, false};
+        case kMarchSnowBunny:     return {"snow bunny", true, false};
         case kMarchGrouse:        return {"grouse", true, false};
         case kMarchChipmunk:      return {"chipmunk", false, false};
         case kMarchMonkey:        return {"monkey", false, false};   // (the tropics', 2026-10-01: no meat)
@@ -1871,6 +1878,13 @@ bool ForestApp::strikeLife() {
                                    : lifeHits_.strike(world_, slot, kind, axe, simMs_);
     lastKilled_ = b.killed;
     if (!b.landed) return false;
+    // HIT THE HORSE YOU RIDE AND IT THROWS YOU (user 2026-11-20: "if you hit the horse it should knock you off"): down
+    // beside it with a toss up, and it bolts (the struck horse runs -- herdOf / provoke, as any horse struck)
+    if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.ridden() == slot - kMarchSlot0) {
+        dismountHorse();
+        player_.vy = 5.5f;
+        std::printf("v2: the horse threw you%c", 10);
+    }
     // ...AND A BEAR ANSWERS IT -- see Bunnies::provoke.
     if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.provoke(slot - kMarchSlot0)) {
         // ...AND IT ROARS AT YOU as it rears -- see LifeVoices::roar

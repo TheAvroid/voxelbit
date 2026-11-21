@@ -11,7 +11,13 @@
 //   KINNIKINNICK a low glossy mat with red berries -- the dry rises and the sunny edges
 //   SEDGE        a tuft of thin arching blue-green blades -- the wet hollows, in the woods and the meadows
 //   PINECONES    fallen cones lying on their sides, two to five strewn together (user, the same day: "add pinecones to
-//                the forest floor") -- under the crowns, in pinegen's generatePinecone browns
+//                the forest floor") -- under the crowns; since 2026-11-20 the user's own pinecone.vox ("use my pinecone.vox")
+//   STICKS       the user's stick_1.vox / stick_2.vox, alone or crossed (2026-11-20: "add sticks under the trees")
+// ...AND THE MEADOWS' (user 2026-11-20, an open subalpine meadow drawn one flat green: "heather, huckleberry and
+// wildflower patches (lupine, paintbrush) in clumps"):
+//   HEATHER      pink mountain heather (Phyllodoce empetriformis): a dense low mound of needle leaves, magenta bells
+//   LUPINE       subalpine lupine (Lupinus arcticus): a clump of palmate leaves, three to six blue-violet spikes
+//   PAINTBRUSH   scarlet / magenta paintbrush (Castilleja miniata / parviflora): a few stems, their tops bright bracts
 // Header-only, deterministic: model i of kCount is always the same.
 // ---------------------------------------------------------------------------
 #pragma once
@@ -22,21 +28,24 @@
 #include <vector>
 
 #include "voxel/vox.h"
+#include "world/uservox.h"   // (the user's pinecone.vox and sticks -- 2026-11-20)
 
 namespace v2 {
 namespace understorygen {
 
-enum Plant : int { kFern = 0, kHuckle = 1, kBeargrass = 2, kKinnik = 3, kSedge = 4, kCones = 5, kPlants = 6 };
+enum Plant : int { kFern = 0, kHuckle = 1, kBeargrass = 2, kKinnik = 3, kSedge = 4, kCones = 5, kHeather = 6, kLupine = 7,
+                   kPaintbrush = 8, kSticks = 9, kApples = 10, kPlants = 11 };
 // the models, in order: a plant's variants together (species index = the model's index)
-inline constexpr int kVariants[kPlants] = {3, 3, 3, 2, 2, 3};
-inline constexpr int kCount = 3 + 3 + 3 + 2 + 2 + 3;
+inline constexpr int kVariants[kPlants] = {3, 3, 3, 2, 2, 3, 3, 3, 3, 4, 3};   // (the meadows' three after the cones: every older model keeps its index)
+inline constexpr int kCount = 3 + 3 + 3 + 2 + 2 + 3 + 3 + 3 + 3 + 4 + 3;   // (the sticks, then the apples, last: every older model keeps its index)
 inline int firstOf(int plant) {
     int f = 0;
     for (int p = 0; p < plant; ++p) f += kVariants[p];
     return f;
 }
 inline const char *name(int plant) {
-    static const char *kN[kPlants] = {"sword fern", "huckleberry", "beargrass", "kinnikinnick", "sedge", "pinecones"};
+    static const char *kN[kPlants] = {"sword fern", "huckleberry", "beargrass", "kinnikinnick", "sedge", "pinecones",
+                                      "heather", "lupine", "paintbrush", "sticks", "apples"};
     return plant >= 0 && plant < kPlants ? kN[plant] : "?";
 }
 
@@ -229,27 +238,160 @@ inline VoxModel sedge(int v) {
     }
     return g.m;
 }
-// PINECONES: 2, 3 or 5 cones strewn within ~0.4 m, each lying on its side along one of eight headings -- the tip a
-// voxel, the body two or three long and the scales standing a voxel up off its middle, a dark underside -- in the browns
-// of pinegen's hanging cone (generatePinecone)
+// THE USER'S MODELS ON THE FLOOR (uservox.h): `src` stamped into the grid at (ox, oy) metres from its middle, turned
+// `rot` quarter turns about the vertical; `lie`: laid on its side first (its z becomes the grid's x -- a cone's tip to
+// its stalk along the ground, its y up). Colours by value: each distinct one of the model's gets a slot of the grid's
+// own palette (shared with what is already stamped), so two models with clashing indices keep their own browns
+inline void stampUser(Grid &g, const VoxModel &src, int rot, bool lie, float ox, float oy, int *nPal) {
+    const int lx = lie ? src.sz : src.sx, ly = src.sy, lz = lie ? src.sx : src.sz;
+    for (int z = 0; z < lz; ++z)
+        for (int y = 0; y < ly; ++y)
+            for (int x = 0; x < lx; ++x) {
+                const uint8_t c = lie ? src.at(z, y, x) : src.at(x, y, z);
+                if (!c) continue;
+                const auto &rgb = src.pal[size_t(c - 1)];
+                int slot = 0;
+                for (int k = 1; k <= *nPal; ++k) {
+                    const auto &q = g.m.pal[size_t(k - 1)];
+                    if (q[0] == rgb[0] && q[1] == rgb[1] && q[2] == rgb[2]) { slot = k; break; }
+                }
+                if (!slot) {
+                    if (*nPal >= 254) continue;
+                    slot = ++*nPal;
+                    pal(g.m, slot, rgb[0], rgb[1], rgb[2]);
+                }
+                // (centred on its own middle, then turned)
+                float px = (float(x) - 0.5f * float(lx - 1)) * 0.1f, py = (float(y) - 0.5f * float(ly - 1)) * 0.1f;
+                for (int t = 0; t < (rot & 3); ++t) { const float q = px; px = -py, py = q; }
+                g.put(ox + px, oy + py, float(z) * 0.1f + 0.001f, uint8_t(slot), true);
+            }
+}
+// PINECONES (user 2026-11-20: "use my pinecone.vox ... the forest floor under trees"): 2, 3 or 5 of the user's own cone
+// (game/assets/decoration/pinecone.vox, 3 x 3 x 5) strewn within ~0.6 m, each lying on its side along one of four
+// headings -- its seven browns as drawn
 inline VoxModel cones(int v) {
-    Grid g(0.5f, 0.3f);
-    static const uint8_t kB[7][3] = {{96, 68, 43}, {102, 73, 47}, {109, 78, 50}, {121, 89, 57}, {127, 94, 61}, {134, 99, 64}, {140, 104, 68}};
-    for (int i = 0; i < 7; ++i) pal(g.m, i + 1, kB[i][0], kB[i][1], kB[i][2]);
-    pal(g.m, 8, 70, 50, 34);   // the shadowed underside
+    Grid g(0.9f, 0.4f);
+    int nPal = 0;
+    const VoxModel &cone = uservox::get(uservox::kPinecone);
     Rng r{hash(0xC0E5u, uint32_t(v))};
     const int n = v == 0 ? 2 : v == 1 ? 3 : 5;
-    static const int kDir[8][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}};
     for (int c = 0; c < n; ++c) {
-        const float a = 6.2831853f * r.next(), d = c == 0 ? 0.0f : 0.15f + 0.25f * r.next();
-        const float bx = d * std::cos(a), by = d * std::sin(a);
-        const int *dir = kDir[int(r.next() * 7.99f)];
-        const int len = 2 + int(r.next() * 1.99f);   // the body, 2..3 voxels, then the tip
-        for (int s = 0; s <= len; ++s) {
-            const float x = bx + 0.1f * float(dir[0] * s), y = by + 0.1f * float(dir[1] * s);
-            const bool tip = s == len;
-            g.put(x, y, 0.0f, tip ? 3 : (r.next() < 0.4f ? 8 : uint8_t(1 + int(r.next() * 3.99f))));
-            if (!tip && s > 0 && r.next() < 0.8f) g.put(x, y, 0.1f, uint8_t(4 + int(r.next() * 2.99f)));   // the scales up off it
+        const float a = 6.2831853f * r.next(), d = c == 0 ? 0.0f : 0.25f + 0.35f * r.next();
+        stampUser(g, cone, int(r.next() * 3.99f), /*lie=*/true, d * std::cos(a), d * std::sin(a), &nPal);
+    }
+    return g.m;
+}
+// STICKS (user 2026-11-20: "add sticks under the trees"): the user's two twigs (stick_1.vox, stick_2.vox) as they lie --
+// one alone, the other alone, one turned, and the two crossed
+// APPLES (user 2026-11-20: "scatter the apple.vox around the pine forest... make it somewhat rare though" + "put them on
+// the ground... not in trees"): the user's apple (apple.vox's frame 0 -- the whole apple, its stalk and leaf) sitting on
+// the floor -- ALWAYS UPRIGHT (user, same evening: "have the apples sit upright, never on their side") and ALWAYS ONE
+// ("dont group apples together" -- the pair overlapped into a lump): a lone apple, its leaf turned three ways
+inline VoxModel apples(int v) {
+    Grid g(0.3f, 0.6f);
+    int nPal = 0;
+    stampUser(g, uservox::get(uservox::kApple), v % 4, false, 0.0f, 0.0f, &nPal);
+    return g.m;
+}
+inline VoxModel sticks(int v) {
+    Grid g(0.8f, 0.4f);
+    int nPal = 0;
+    const VoxModel &s1 = uservox::get(uservox::kStick1), &s2 = uservox::get(uservox::kStick2);
+    switch (v) {
+    case 0: stampUser(g, s1, 0, false, 0.0f, 0.0f, &nPal); break;
+    case 1: stampUser(g, s2, 0, false, 0.0f, 0.0f, &nPal); break;
+    case 2: stampUser(g, s1, 1, false, 0.0f, 0.0f, &nPal); break;
+    default:
+        stampUser(g, s2, 0, false, 0.0f, 0.0f, &nPal);
+        stampUser(g, s1, 1, false, 0.15f, 0.1f, &nPal);
+        break;
+    }
+    return g.m;
+}
+// HEATHER: a dense mound 0.2-0.3 m, 0.6-1.0 m across, its outline lobed; dark needle-leaved green, the bells -- magenta
+// pink, a few paler -- dotted over its top
+inline VoxModel heather(int v) {
+    const float R = 0.3f + 0.12f * float(v), T = 0.2f + 0.05f * float(v);
+    Grid g(R + 0.1f, T + 0.2f);
+    pal(g.m, 1, 38, 74, 40);     // leaf, dark
+    pal(g.m, 2, 54, 96, 48);     // leaf
+    pal(g.m, 3, 196, 64, 138);   // bell
+    pal(g.m, 4, 228, 118, 176);  // bell, pale
+    Rng r{hash(0x4EA7u, uint32_t(v))};
+    const float ph = 6.28f * r.next();
+    for (float x = -R; x <= R; x += 0.1f)
+        for (float y = -R; y <= R; y += 0.1f) {
+            const float a = std::atan2(y, x), d = std::sqrt(x * x + y * y);
+            const float edge = R * (0.8f + 0.2f * std::sin(3.0f * a + ph));
+            if (d > edge) continue;
+            const float top = T * std::sqrt(std::max(0.0f, 1.0f - (d * d) / (edge * edge)));
+            for (float z = 0.0f; z <= top; z += 0.1f) g.put(x, y, z, r.next() < 0.45f ? 1 : 2);
+            if (r.next() < 0.22f) g.put(x, y, top + 0.1f, r.next() < 0.3f ? 4 : 3);
+        }
+    return g.m;
+}
+
+// LUPINE: a clump of palmate leaves (a low dome, 0.25 m) and 3..6 spikes up out of it to 0.5-0.8 m, their upper 45%
+// the flowers -- blue-violet, whorled (a voxel either side every other step), paler at the tip
+inline VoxModel lupine(int v) {
+    const float H = 0.5f + 0.15f * float(v);
+    Grid g(0.4f, H + 0.15f);
+    pal(g.m, 1, 64, 112, 56);    // leaf
+    pal(g.m, 2, 88, 136, 66);    // leaf, light
+    pal(g.m, 3, 82, 86, 196);    // flower
+    pal(g.m, 4, 112, 104, 220);  // flower, violet
+    pal(g.m, 5, 182, 186, 236);  // the tip, pale
+    pal(g.m, 6, 70, 104, 52);    // stem
+    Rng r{hash(0x1A9Eu, uint32_t(v))};
+    for (float x = -0.3f; x <= 0.3f; x += 0.1f)
+        for (float y = -0.3f; y <= 0.3f; y += 0.1f) {
+            const float d = std::sqrt(x * x + y * y);
+            if (d > 0.3f || r.next() < 0.2f) continue;
+            g.put(x, y, 0.0f, 1);
+            if (d < 0.2f) g.put(x, y, 0.1f, r.next() < 0.5f ? 1 : 2);
+            if (d < 0.1f) g.put(x, y, 0.2f, 2);
+        }
+    const int n = 3 + int(r.next() * 3.99f);
+    for (int s = 0; s < n; ++s) {
+        const float a = 6.2831853f * r.next(), off = 0.05f + 0.15f * r.next();
+        const float bx = std::cos(a) * off, by = std::sin(a) * off, h = H * (0.75f + 0.25f * r.next());
+        for (float z = 0.2f; z <= h; z += 0.1f) {
+            const float t = (z - 0.2f) / std::max(0.1f, h - 0.2f);
+            const bool fl = t > 0.55f;
+            g.put(bx, by, z, z >= h - 0.05f ? 5 : fl ? (r.next() < 0.5f ? 3 : 4) : 6);
+            if (fl && int(std::lround(z / 0.1f)) % 2 == 0 && z < h - 0.1f) {
+                const float q = 6.2831853f * r.next();
+                g.put(bx + 0.1f * std::cos(q), by + 0.1f * std::sin(q), z, r.next() < 0.5f ? 3 : 4, true);
+            }
+        }
+    }
+    return g.m;
+}
+
+// PAINTBRUSH: 3..7 stems 0.3-0.5 m, leaning a little, grey-green leaves along them, the top two or three voxels the
+// bracts -- scarlet (variants 0, 1) or the subalpine's magenta (variant 2)
+inline VoxModel paintbrush(int v) {
+    const float H = 0.3f + 0.08f * float(v);
+    Grid g(0.3f, H + 0.25f);
+    pal(g.m, 1, 92, 118, 70);    // leaf
+    pal(g.m, 2, 70, 98, 54);     // stem
+    if (v == 2) pal(g.m, 3, 196, 54, 118), pal(g.m, 4, 224, 96, 152);   // magenta
+    else pal(g.m, 3, 206, 46, 38), pal(g.m, 4, 236, 96, 52);            // scarlet, orange-red
+    Rng r{hash(0xB205u, uint32_t(v))};
+    const int n = 3 + int(r.next() * 4.99f);
+    for (int s = 0; s < n; ++s) {
+        const float a = 6.2831853f * r.next(), lean = 0.05f + 0.25f * r.next(), h = H * (0.8f + 0.4f * r.next());
+        const float dx = std::cos(a) * lean, dy = std::sin(a) * lean;
+        const int top = 2 + int(r.next() * 1.99f);
+        const int steps = int(h / 0.1f);
+        for (int k = 0; k <= steps; ++k) {
+            const float t = float(k) / float(std::max(1, steps));
+            const float x = dx * h * t, y = dy * h * t, z = h * t;
+            g.put(x, y, z, k > steps - top ? (r.next() < 0.6f ? 3 : 4) : 2);
+            if (k > 0 && k <= steps - top && r.next() < 0.5f) {
+                const float q = 6.2831853f * r.next();
+                g.put(x + 0.1f * std::cos(q), y + 0.1f * std::sin(q), z, 1, true);
+            }
         }
     }
     return g.m;
@@ -266,6 +408,11 @@ inline VoxModel model(int i) {
     case kBeargrass: return detail::beargrass(v);
     case kKinnik: return detail::kinnik(v);
     case kSedge: return detail::sedge(v);
+    case kHeather: return detail::heather(v);
+    case kLupine: return detail::lupine(v);
+    case kPaintbrush: return detail::paintbrush(v);
+    case kSticks: return detail::sticks(v);
+    case kApples: return detail::apples(v);
     default: return detail::cones(v);
     }
 }

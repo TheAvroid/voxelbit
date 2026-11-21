@@ -102,7 +102,11 @@ inline constexpr bool tropicalBird(int s) { return s >= kBirdToucan && s <= kBir
 inline const char *birdCensusName(int s) {
     return s == kBirdToucan ? "toucan" : s == kBirdCockatoo ? "cockatoo" : s == kBirdHummingbird ? "hummingbird"
          : s == kBirdOwl ? "owl"
-         : tropicalBird(s) ? "macaw" : "songbird";
+         : tropicalBird(s) ? "macaw"
+         // (EACH SONGBIRD ITS OWN SONG -- user 2026-11-20: "the red bird is the cardinal... the black bird is the robin... and
+         //  the blue bird is... a blue bird": species 0-2 answer to their own names -- LifeSound's blue bird, robin and
+         //  cardinal voices; the pink bird keeps the shared songbird calls)
+         : s == 0 ? "blue bird" : s == 1 ? "robin" : s == 2 ? "cardinal" : "songbird";
 }
 // ...AND HOW MANY OF THEM THE ORDINARY WOODS DEAL. The pink bird is the last
 // entry, so a roll over [0, kBirdWoodSpecies) is every bird EXCEPT it, and the

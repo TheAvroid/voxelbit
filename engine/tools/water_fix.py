@@ -30,6 +30,11 @@ TILE, PAD = 2000, 200
 kSteep = 0.25          # rise over run: ~14 degrees
 kLakeM2 = 4000
 kPondRangeM = 0.8
+# A PLACE WITH NO RIVERS (places.py flat_water -- Bryce, 2026-11-20): every body, big or small, must lie level -- the lidar's
+# DEM is hydro-flattened, so a real pond's ground is flat; Bryce's 21 ha "lakes" tilting 10 m were shaded meadow and sage
+# in the photograph (and the shore sand ringed them). Off where a river runs: a long river falls along its length
+kFlatStdM = 0.15   # (a real pond's 1 m DEM is flat to a few cm; Bryce's fakes ran 0.3-4 m)
+FLAT_WATER = bool(P.get('flat_water'))
 kSpeckM2 = 60
 
 
@@ -84,7 +89,7 @@ def main():
     cov = np.memmap(BAKE + '.vbcov', np.uint8, 'r' if dry else 'r+', 210, (2, W, W))
     dem = np.memmap(BAKE + '.vbdem', np.float32, 'r', 104, (W, W))
     cells, olds = [], []
-    n1 = n2 = n3 = n4 = 0
+    n1 = n2 = n3 = n4 = n5 = 0
     for j0 in range(0, W, TILE):
         for i0 in range(0, W, TILE):
             a0, b0 = max(0, j0 - PAD), max(0, i0 - PAD)
@@ -121,6 +126,23 @@ def main():
                 n2 += int((np.isin(lab, idx[bad2]) & water)[j0 - a0:j0 - a0 + TILE, i0 - b0:i0 - b0 + TILE].sum()) if bad2.any() else 0
                 n3 += int((np.isin(lab, idx[bad3]) & water)[j0 - a0:j0 - a0 + TILE, i0 - b0:i0 - b0 + TILE].sum()) if bad3.any() else 0
                 kill |= k23
+            # rule 4 (flat_water places): a body of any size whose ground is not level -- judged where it fits whole (a pad side
+            # that is the MAP's edge does not cut it)
+            if FLAT_WATER:
+                cut = np.zeros(nl + 1, bool)
+                for s_, inner in ((lab[0], a0 > 0), (lab[-1], a1 < W), (lab[:, 0], b0 > 0), (lab[:, -1], b1 < W)):
+                    if inner:
+                        cut[np.unique(s_)] = True
+                big = ~cut[1:]   # (every size: the small ones' 0.8 m range let 0.5 m-deviation fakes through)
+                if big.any():
+                    sd = np.asarray(ndimage.standard_deviation(h, lab, idx))
+                    bad4 = big & (sd > kFlatStdM)
+                    if bad4.any():
+                        lut4 = np.zeros(nl + 1, bool)
+                        lut4[1:] = bad4
+                        k4 = lut4[lab] & water & ~kill
+                        n5 += int(k4[j0 - a0:j0 - a0 + TILE, i0 - b0:i0 - b0 + TILE].sum())
+                        kill |= k4
             # what is left in specks -- of a body after rule 1, or a speck all along (the engine draws a puddle under its
             # kPuddleM2 as a DRY PIT: the holes in the roads)
             if True:
@@ -158,7 +180,7 @@ def main():
         log('  row %d/%d: %d cells so far' % (j0 // TILE + 1, (W + TILE - 1) // TILE, sum(len(x) for x in cells)))
     tot = sum(len(x) for x in cells)
     log('water_fix %s %d km: %d cells (%.2f km2) no longer water -- on a slope %d, uneven small bodies %d, on roads %d, leftover '
-        'specks %d' % (NAME, KM, tot, tot / 1e6, n1, n2, n3, n4))
+        'specks %d, not level (flat_water) %d' % (NAME, KM, tot, tot / 1e6, n1, n2, n3, n4, n5))
     if dry or not cells:
         return
     np.savez(UNDO, cells=np.concatenate(cells), old=np.concatenate(olds))

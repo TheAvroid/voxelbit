@@ -1624,7 +1624,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip34"] = smoothTiles;   // ...whose waves (WaveWorks' tiles) -- see smoothTiles
     var["gClipCB"]["gClip37"] = surf;          // ...the shore's surf -- see surf
     for (int i = 0; i < kWakeN; ++i) var["gClipCB"]["gWake"][i] = i < wakeN ? wake[i] : Falcor::float4(0.0f);
-    var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), 0.0f, 0.0f, 0.0f);
+    var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), wakeMode, 0.0f, 0.0f);   // (y: 1 a plane's wash -- washEta)
     var["gClipCB"]["gClip39"] = wakeBoat;      // ...and the boat's wake -- see wake
     var["gClipCB"]["gClip41"] = tunnelRoad;    // the dug road tunnel's road -- see tunnelRoad
     for (int i = 0; i < 4; ++i) var["gClipCB"]["gTunnelPts"][i] = tunnelPts[i];

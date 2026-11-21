@@ -977,6 +977,9 @@ bool ForestApp::processInput(float dt) {
         // THE GROUND UNDERFOOT, asked only when a foot is about to land
         auto underfoot = [&]() -> Footsteps::Ground {
             VoxelTerrain &t = world_.terrain;
+            // ON A BOAT'S DECK, ITS WOOD (user 2026-11-20: "when walking on the boat your showing water footstep sounds when
+            // you should play the wood sounds like when walking on the cabin"): the lake is under the hull, not your feet
+            if ((!car_.on && onBoatDeck(car_, carSpec_)) || onAiBoatDeck()) return Footsteps::kWood;
             const float wt = waterTopAt(at.x, at.z);
             if (wt > -1.0e29f && wt > at.y + 0.03f) return Footsteps::kWater;   // wading
             if (world_.levelOn()) return Footsteps::kStone;
@@ -1052,7 +1055,21 @@ bool ForestApp::processInput(float dt) {
             feetBounces_ = player_.bounceCount();
             feet_.bounce(player_.bounceChain());
         }
-        if (grounded && !feetWasGround_ && feetAirVy_ < -4.0f) {
+        // ON A HORSE, ITS HOOVES, NOT YOUR FEET (user 2026-11-20: "can you add horse footsteps to the horse instead of my
+        // own"): four strikes a stride -- a strike every 0.11 v + 0.23 m: ~4 a second at the walk's 1.7 m/s, ~8 at a 10 m/s
+        // gallop -- off the same ground underfoot; no landing thud of yours
+        const bool riding = bunnies_.ridden() >= 0;
+        if (riding) {
+            if (afoot) {
+                stepPhase_ += moved / (0.11f * speed + 0.23f);
+                if (stepPhase_ >= 1.0f) {
+                    stepPhase_ -= std::floor(stepPhase_);
+                    feet_.hoof(underfoot(), speed > 6.0f);
+                }
+            } else if (grounded) {
+                stepPhase_ = 0.6f;
+            }
+        } else if (grounded && !feetWasGround_ && feetAirVy_ < -4.0f) {
             feet_.land(underfoot(), (-feetAirVy_ - 4.0f) / 10.0f);
             stepPhase_ = 0.3f;   // the landing WAS a footfall
         } else if (afoot) {

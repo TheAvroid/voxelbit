@@ -856,11 +856,21 @@
     // The swimmers' water surface, per metre cell -- see bunnies_.waterTop.
     std::unordered_map<long long, float> waterTopCache_;
     double waterTopAtMs_ = 0.0;
-    bool lifeWet(float x, float z) { return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z); }
+    // (THE STREAMED MAP'S LAKES -- user 2026-11-20, "put the cottonmouth into waters, the lakes or ponds": the old terrain
+    //  has no water on a streamed map, so every animal's "is it wet here" said no on NC -- the cottonmouth's near-water rule
+    //  could never pass; now ClipGround's lakes, as lifeLakeAt)
+    bool lifeWet(float x, float z) {
+        if (clip_.ok) return clip_.lakeTopVox(int(std::floor(x / VOXEL_M)), int(std::floor(z / VOXEL_M))) != ClipGround::kNoLake;
+        return colCacheOn() ? colCache_.wet(world_.terrain, x, z) : wetColumnAt(x, z);
+    }
     // The wood an animal may stand in (LOCAL x, z): the DESERT in the sagebrush (TreeStream::desertAt) -- the forest's
     // kinds leave it, v1.5's desert kinds (camel, cobra, scorpion, gecko) live only there
     uint8_t lifeWood(float x, float z) {
         if (clip_.ok && trees_.desertLifeAt(float(double(x) + clip_.originX), float(double(z) + clip_.originZ))) return kWoodDesert;
+        // ...AND THE PEAKS' SNOW, ARCTIC (user 2026-11-20: "put the white fox and white bunny where theres snow on the top
+        // of mountains"): the arctic fox and the snow bunny live there and nowhere else; the forest's kinds keep off it. Never
+        // on a lake (an alpine tarn under the line keeps its fish)
+        if (clip_.ok && clip_.snowAt(double(x) + clip_.originX, double(z) + clip_.originZ) && !lifeLakeAt(x, z)) return kWoodArctic;
         return world_.terrain.woodBit(x, z);
     }
     bool lifeSand(float x, float z) {

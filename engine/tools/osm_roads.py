@@ -358,6 +358,9 @@ def plants(seg):
 
 def main():
     osm = fetch()
+    if '--fetch-only' in sys.argv:   # (chain100, 2026-11-20: the cache fetched while the lidar runs -- the bake is not touched)
+        log('fetch only: %s cached' % CACHE)
+        return
     seg = segments(osm)
     log('%s: %d road segments' % (NAME, len(seg)))
     with open(BAKE + '.vbroads.part', 'wb') as f:

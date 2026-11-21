@@ -118,6 +118,15 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
     return t;
 }
 
+// THE AMMO COUNT IN THE MODERN TEXT (user 2026-11-20: "the ammo counter for example is still using the old pixel text... use
+// the new modern text"): setStackBadge works out where the gun's number stands -- the [K] card's place beside the hand, its
+// pop -- and, instead of the pixel hologram, leaves it here, projected to the screen; drawConsoleBox (app_hud.cpp) draws it
+// in the panel's face (Jost), the same size on screen the hologram number was
+char gAmmoText[16] = {};
+bool gAmmoLeft = false;   // (its left end at the point -- the mph; else centred -- the gun's count)
+float gAmmoX = 0.0f, gAmmoY = 0.0f, gAmmoPx = 0.0f;   // (the screen point, its height in pixels -- of the frame's display)
+double gAmmoAtMs = -1.0;                             // (the sim time it was last set: drawn while fresh)
+
 void ForestApp::setStackBadge() {
     V2Holo &h = tracer_.holo[kHoloHand];
     h = V2Holo{};
@@ -147,47 +156,26 @@ void ForestApp::setStackBadge() {
         char word[16];
         const int mph = int(std::lround(std::fabs(car_.speed) * 2.23694f));
         std::snprintf(word, sizeof(word), "%d mph", mph);
-        const Vec3 rt = camRight(), up = camUp();
-        // (holoSetWord centres the word on `at`: moved right by half its width, so the number starts beside the car)
-        const Vec3 atL = at + rt * (0.5f * float(std::strlen(word)) * 5.0f * cellM);
-        holoSetWord(h, word, float3(atL.x, atL.y, atL.z), float3(rt.x, rt.y, rt.z), float3(up.x, up.y, up.z), cellM,
-                    float3(kLabelNits, kLabelNits, kLabelNits));
-        // THE DIGITS ROLL (see MphRoll): a place whose digit changed rolls from the old to the new over kRollS, a pixel row
-        // a step -- the two glyphs one above the other with a blank row between, slid through the glyph's own six rows. A
-        // change mid-roll starts the next roll from the digit it was rolling to
-        constexpr float kRollS = 0.13f;
-        const float dts = std::clamp(float((simMs_ - mphRollMs_) * 0.001), 0.0f, 0.1f);
-        mphRollMs_ = simMs_;
-        const int nd = std::max(0, int(std::strlen(word)) - 4);   // (the digits: all before " mph")
-        const int dir = mph > mphRollLast_ ? 1 : mph < mphRollLast_ ? -1 : 0;
-        mphRollLast_ = mph;
-        for (int p = 0; p < 4; ++p) {   // (p 0: the ones)
-            MphRoll &r = mphRoll_[p];
-            const char want = p < nd ? word[nd - 1 - p] : ' ';
-            r.t = std::min(1.0f, r.t + dts / kRollS);
-            if (want != r.to) {
-                r.from = r.to;
-                r.to = want;
-                r.t = 0.0f;
-                r.dir = dir != 0 ? dir : 1;
+        // (THE MPH IN THE MODERN TEXT TOO -- user 2026-11-20, after the ammo count: "same goes for the mph next to a
+        //  vehcicle": `at` projected to the screen as the gun's number is, its left end there (it starts beside the car),
+        //  drawn in Jost by drawConsoleBox; the pixel hologram and its rolling digits are gone -- in git before 11-20)
+        {
+            const Vec3 fw = forward(), rt = camRight(), up = camUp();
+            const Vec3 v = at - pos_;
+            const float z = dot(v, fw);
+            const ImVec2 ds = ImGui::GetIO().DisplaySize;
+            if (z > 0.05f && ds.y > 0.0f) {
+                const float halfH = tanf(viewFov() * PI / 360.0f), halfWs = halfH * ds.x / ds.y;
+                gAmmoX = 0.5f * ds.x * (1.0f + dot(v, rt) / (z * halfWs));
+                gAmmoY = 0.5f * ds.y * (1.0f - dot(v, up) / (z * halfH));
+                // (25% larger -- user 2026-11-20: "make the text next to the vehcles 25% larger")
+                gAmmoPx = std::clamp(1.25f * 7.0f * cellM / (z * halfH) * 0.5f * ds.y, 14.0f, 150.0f);
+                std::snprintf(gAmmoText, sizeof gAmmoText, "%s", word);
+                gAmmoLeft = true;
+                gAmmoAtMs = simMs_;
             }
         }
-        constexpr int kTravel = kHoloRows + 1;   // (the old glyph's rows, a blank row, the new one's)
-        const uint32_t rowMask = (1u << uint32_t(kHoloRows * kHoloCols)) - 1u;
-        auto shiftRows = [&](uint32_t b, int rows) -> uint32_t {   // + toward row 0 (up), - down; off the glyph is gone
-            if (rows >= kHoloRows || rows <= -kHoloRows) return 0u;
-            return rows >= 0 ? (b >> uint32_t(rows * kHoloCols)) : ((b << uint32_t(-rows * kHoloCols)) & rowMask);
-        };
-        for (int i = 0; i < nd && i < kHoloMaxGlyphs; ++i) {
-            const MphRoll &r = mphRoll_[nd - 1 - i];
-            if (r.t >= 1.0f) continue;
-            const int s = std::clamp(int(r.t * float(kTravel) + 0.5f), 0, kTravel);
-            const uint32_t from = holoPackGlyph(r.from), to = holoPackGlyph(r.to);
-            // up: the old one rises s rows, the new one comes up from (kTravel - s) rows below; down: the mirror of it
-            const uint32_t bits = r.dir > 0 ? (shiftRows(from, s) | shiftRows(to, -(kTravel - s)))
-                                            : (shiftRows(from, -s) | shiftRows(to, kTravel - s));
-            h.bits[i >> 2][i & 3] = bits;
-        }
+        (void)mphRollMs_, (void)mphRollLast_, (void)mphRoll_;
         return;
     }
     if (pauseOpen_ || menuOpen_ || cinema_ || !held_.ready() || !held_.shown) return;
@@ -327,6 +315,24 @@ void ForestApp::setStackBadge() {
     }
     const float halfW = 0.5f * float(t.sx) * VOXEL_M + cfg.across;
     const Vec3 at = hand + rt * halfW + up * cfg.up + fw * cfg.along;
+    // (A GUN'S NUMBER IN THE MODERN TEXT, not the hologram -- see gAmmoText: the point projected as the tracer's camera
+    //  does (render/camera.h: halfH = tan(fov/2)), its size the hologram's 7-cell glyph height at that distance)
+    if (gun) {
+        const Vec3 v = at - pos_;
+        const float z = dot(v, fw);
+        const ImVec2 ds = ImGui::GetIO().DisplaySize;
+        if (z > 0.05f && ds.y > 0.0f) {
+            const float halfH = tanf(viewFov() * PI / 360.0f), halfWs = halfH * ds.x / ds.y;
+            gAmmoX = 0.5f * ds.x * (1.0f + dot(v, rt) / (z * halfWs));
+            gAmmoY = 0.5f * ds.y * (1.0f - dot(v, up) / (z * halfH));
+            // (25% larger -- user 2026-11-20: "make the ammo number size 25% larger")
+            gAmmoPx = std::clamp(1.25f * 7.0f * cellM / (z * halfH) * 0.5f * ds.y, 14.0f, 150.0f);
+            std::snprintf(gAmmoText, sizeof gAmmoText, "%s", word);
+            gAmmoLeft = false;
+            gAmmoAtMs = simMs_;
+        }
+        return;
+    }
     // THE TILT IS A ROLL OF THE PAGE, not of the glyphs: holoSetWord takes
     // the two axes the word is laid out on, so turning both of them in
     // their own plane turns the whole number. v1's `tilt` is the same
@@ -8249,8 +8255,13 @@ static const DeckFamily kDeckFamilies[] = {
     // (user 2026-11-18: "put all the song birds in one slot" / "pull my .vox song birds. the pink one is good"): the user's
     //  own hand-made blue bird, robin, cardinal and pink bird (life/<name>: rotate + flight) -- the field's pink bird (bird:3)
     //  stood still: its perched cycle is ONE model turned at draw time ("the pink bird isnt moving like the other song birds")
-    {"songbirds", {{"file:blue_bird", 0.0f, 0.0f}, {"file:robin", 0.9f, 0.6f}, {"file:cardinal", -0.9f, 0.6f}, {"file:pink_bird", 0.0f, 1.2f},
-                   {nullptr, 0, 0}}},
+    // ...EACH ON ITS OWN TAB AGAIN, FIRST IN THE LINE-UP (user 2026-11-20: "put each song bird on its own tab.." / "make song
+    //  birds the first life in the line up... 1... 2....3"): one-member families, so each is still the user's own .vox
+    //  strips (file:<name>), and `rank` below puts them 1-4
+    {"blue bird", {{"file:blue_bird", 0.0f, 0.0f}, {nullptr, 0, 0}}},
+    {"robin", {{"file:robin", 0.0f, 0.0f}, {nullptr, 0, 0}}},
+    {"cardinal", {{"file:cardinal", 0.0f, 0.0f}, {nullptr, 0, 0}}},
+    {"pink bird", {{"file:pink_bird", 0.0f, 0.0f}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the wolf and wolf pup on one")
     {"wolves", {{"wolf", 0.0f, 0.0f}, {"wolf pup", -1.3f, 1.8f}, {"wolf pup", 1.2f, 2.1f}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "generate a calf next to the cow. high quality based off the mother") -- life/cow (the WildMesh cow,
@@ -8333,6 +8344,10 @@ static constexpr int kDeckFrogKind = -900000;   // (the woods frog's entry -- pu
 // PLACE -- idle, walk, run, graze, drink, alert, swim, then any others -- each for at least kDeckClipSec in whole loops,
 // at its clips.json rate (10 a second without one). A swimmer (a swim clip, a fish's folder, the reef, the tropical fish)
 // floats kDeckFloatM over the floor. Loaded as it comes up, the one before let go.
+// THE TAKE THE DECK'S ANIMAL JUST CALLED WITH, ON SCREEN (user 2026-11-20: "label out each sound snippet in order on screen
+// so I can see which sound is which"): "call 2 / 4:  jay" -- drawn by app_gui.cpp under the animal's name for kDeckCallShowS
+char gDeckCallSaid[96] = {};
+double gDeckCallAt = -1.0;
 // THE VOICE AN ENTRY OF THE DECK SPEAKS WITH (user 2026-11-18: "can you also add all the life sounds to the asset editor"):
 // its label (a row's name, a family's, a life folder's) to the census name its calls are filed under in LifeSound --
 // nullptr for the silent (the cats, the fish, most of the rest)
@@ -8344,9 +8359,21 @@ static const char *deckVoiceFor(std::string l) {
     if (has("chick") && !has("chicken")) return "baby chick";
     if (has("chicken") || has("hen")) return "chicken";
     if (has("turkey")) return "turkey";
+    if (has("goat")) return "goat";   // (the mountain goat, 2026-11-20)
+    if (has("beaver")) return "beaver";   // (its tail slap, 2026-11-20)
+    // (the Sonniss bundles' voices, 2026-11-20 -- LifeSound's table)
+    if (has("horse")) return "horse";
+    if (has("cow") || has("calf")) return "cow";
+    if (has("eagle")) return "eagle";
+    if (has("boar") || has("pig")) return "wild boar";
+    if (has("camel")) return "camel";
+    if (has("cobra") || has("cottonmouth") || has("snake")) return "cobra";
+    if (has("walrus") || has("seal")) return "walrus";
+    if (has("flamingo")) return "flamingo";
+    if (has("dolphin")) return "dolphin";
     if (has("raccoon")) return "raccoon";
     if (has("fox")) return "red fox";
-    if (has("wolf")) return "wolf";
+    if (has("wolf") || has("wolves")) return "wolf";   // ("wolves" -- the family's label -- holds no "wolf": it was silent, 2026-11-20)
     if (has("gorilla") || has("silverback")) return "silverback";
     if (has("orangutan")) return "orangutan";
     if (has("monkey")) return "monkey";
@@ -8363,7 +8390,11 @@ static const char *deckVoiceFor(std::string l) {
     if (has("frog")) return "frog";
     if (has("alligator") || has("gator")) return "alligator";
     if (has("raven")) return "raven";
-    if (has("robin") || has("cardinal") || has("blue bird") || has("bluebird") || has("songbird") || has("pink bird")) return "songbird";
+    // (each songbird its own song -- user 2026-11-20; the pink bird and the flocks the shared songbird calls)
+    if (has("cardinal")) return "cardinal";
+    if (has("robin")) return "robin";
+    if (has("blue bird") || has("bluebird")) return "blue bird";
+    if (has("songbird") || has("pink bird")) return "songbird";
     if (l == "bee" || l == "file:bee" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/bee") == 0)) return "bee";
     if (l == "fly" || l == "file:fly" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/fly") == 0)) return "fly";
     return nullptr;
@@ -8536,7 +8567,11 @@ void ForestApp::publishDeckCow() {
             if (any) all.push_back({kDeckFamilies[g].label, -2 - g});
         }
         // (the polar bears right after the bear -- user 2026-11-18)
-        const auto rank = [](const std::string &s) { return s == "cow and calf" ? 0 : s == "bear family" ? 1 : s == "polar bears" ? 2 : 3; };
+        // (the songbirds first, 1-4 -- user 2026-11-20 -- then the cow, the bears, the rest by name)
+        const auto rank = [](const std::string &s) {
+            return s == "blue bird" ? 0 : s == "robin" ? 1 : s == "cardinal" ? 2 : s == "pink bird" ? 3 : s == "cow and calf" ? 4
+                 : s == "bear family" ? 5 : s == "polar bears" ? 6 : 7;
+        };
         std::stable_sort(all.begin(), all.end(), [&](const auto &a, const auto &b) {
             return rank(a.first) != rank(b.first) ? rank(a.first) < rank(b.first) : a.first < b.first;
         });
@@ -8948,7 +8983,8 @@ void ForestApp::publishDeckCow() {
             callAt = now + 6.0 + 4.0 * std::fmod(now * 7.31, 1.0);
             if (const char *voice = deckVoiceFor(deckAnimals_[size_t(deckAnimal_)])) {
                 lifeVoices_.setListener(pos_, forward());
-                const bool said = lifeVoices_.deckCall(voice, c + Vec3(0.0f, 1.0f, 0.0f));
+                const bool said = lifeVoices_.deckCall(voice, c + Vec3(0.0f, 1.0f, 0.0f), gDeckCallSaid, sizeof gDeckCallSaid);
+                gDeckCallAt = said ? now : -1.0;   // (the caption -- app_gui.cpp, under the animal's name)
                 std::printf("v2: asset editor -- %s calls (%s)%s\n", deckAnimals_[size_t(deckAnimal_)].c_str(), voice,
                             said ? "" : " -- no take loaded");
                 std::fflush(stdout);

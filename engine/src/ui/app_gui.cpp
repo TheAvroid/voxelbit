@@ -10,6 +10,10 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+extern char gDeckCallSaid[96];   // (asset.bat's caption of the call just played -- ui/app_room.cpp)
+extern double gDeckCallAt;
+static constexpr double kDeckCallShowS = 6.0;
+
 
 extern int gConsoleCaret;   // the T box's caret, for the line in the world (ui/app_hud.cpp)
 void v2HelpOpen(bool on);   // ui/app_hud.cpp: the /help list under the T box (Enter on "/help")
@@ -237,8 +241,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
                     std::snprintf(l2, sizeof l2, "%s   %.1f m", t.name, double(t.hM));
                 }
                 const float lh = ImGui::GetFontSize() * 1.35f;
-                for (int k = 0; k < 2; ++k) {
-                    const char *s = k == 0 ? l1 : l2;
+                const bool callShown = deckCow() && gDeckCallAt >= 0.0 && simMs_ * 0.001 - gDeckCallAt < kDeckCallShowS;   // (the take just played)
+                for (int k = 0; k < (callShown ? 3 : 2); ++k) {
+                    const char *s = k == 0 ? l1 : k == 1 ? l2 : gDeckCallSaid;
                     const ImVec2 sz = ImGui::CalcTextSize(s);
                     const ImVec2 at(fbW - sz.x - 16.0f, 14.0f + lh * float(k));
                     dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 150), s);
@@ -265,8 +270,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
                       deckClips_.empty() ? "" : deckClips_[size_t(std::clamp(deckClip_, 0, int(deckClips_.size()) - 1))].name.c_str(),
                       double(deckCowH_));
         const float lh = ImGui::GetFontSize() * 1.35f;
-        for (int k = 0; k < 2; ++k) {
-            const char *s = k == 0 ? l1 : l2;
+        // (THE CALL JUST PLAYED, under the name -- user 2026-11-20: "label out each sound snippet in order on screen so I can
+        //  see which sound is which": "call 2 / 4:  jay", for kDeckCallShowS after it -- ui/app_room.cpp, LifeSound::deckCall)
+        const bool callShown = gDeckCallAt >= 0.0 && simMs_ * 0.001 - gDeckCallAt < kDeckCallShowS;
+        for (int k = 0; k < (callShown ? 3 : 2); ++k) {
+            const char *s = k == 0 ? l1 : k == 1 ? l2 : gDeckCallSaid;
             const ImVec2 sz = ImGui::CalcTextSize(s);
             const ImVec2 at(fbW - sz.x - 16.0f, 14.0f + lh * float(k));
             dl->AddText(ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 150), s);
@@ -2690,6 +2698,73 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // did not know to look; neither is true now. Both keys still work.
 }
 
+void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float clearH);   // (below -- the settings panel's)
+static float yHoverLift(ImGuiID key, bool hov, float u);                                   // (below -- the top pills' hover)
+static void yHoverMark(bool hov, ImGuiID id);                                              // (below -- the hover's mark)
+void yPanelSound(ToolSounds &t, const std::string &dir, int k);                            // (below -- the panel's cues)
+// A PILL FILLED WITH THE LED'S COLOURS (the settings panel's top row fills the page shown so): blue, violet, pink, peach
+// across it, cycling at the LED's pace, a mesh of 48 columns cut to the stadium's own shape. `phase` shifts the colours
+// along, `alpha` fades it
+static void yLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float phase, float alpha) {
+    static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+    const float cyc = float(ImGui::GetTime()) * 0.25f;
+    const auto col = [&](float f, float al) {
+        f = f * 0.6f - cyc + phase;
+        f = (f - floorf(f)) * 4.0f;
+        const int k = std::min(3, int(f));
+        const float m = f - float(k);
+        return IM_COL32(int(kTab[k][0] + (kTab[k + 1][0] - kTab[k][0]) * m), int(kTab[k][1] + (kTab[k + 1][1] - kTab[k][1]) * m),
+                        int(kTab[k][2] + (kTab[k + 1][2] - kTab[k][2]) * m), int(255.0f * al));
+    };
+    // ROUND ENDS, SOFT EDGE (user 2026-11-20, the buy button: "fix the edges of the buy button" -- its ends were faceted:
+    // 48 EVEN columns across a wide pill left each round end a handful, and the mesh had no anti-aliasing). Now each end is
+    // walked by ANGLE (kCap steps round its quarter circles), the straight run between in kMid, and a 1 px feather -- the
+    // same colour fading to nothing -- laid outside the whole outline along its normal, so the edge is smooth at any size
+    constexpr int kCap = 24, kMid = 24;
+    const float rr = 0.5f * (b.y - a.y), cyy = 0.5f * (a.y + b.y), wTot = maxf(1.0f, b.x - a.x);
+    const float fe = 1.0f;   // the feather, px
+    struct Col { float x, half, nx, ny; };
+    Col cols[kCap + 1 + kMid + kCap + 1];
+    int n = 0;
+    constexpr float kPi = 3.14159265f;
+    for (int i = 0; i <= kCap; ++i) {   // the left end: from its tip round to its top
+        const float ph = kPi - 0.5f * kPi * float(i) / float(kCap);
+        cols[n++] = {a.x + rr + rr * cosf(ph), rr * sinf(ph), cosf(ph), -sinf(ph)};
+    }
+    for (int i = 1; i < kMid; ++i) {   // the straight run
+        const float x = a.x + rr + (b.x - a.x - 2.0f * rr) * float(i) / float(kMid);
+        cols[n++] = {x, rr, 0.0f, -1.0f};
+    }
+    for (int i = 0; i <= kCap; ++i) {   // the right end: from its top round to its tip
+        const float ph = 0.5f * kPi - 0.5f * kPi * float(i) / float(kCap);
+        cols[n++] = {b.x - rr + rr * cosf(ph), rr * sinf(ph), cosf(ph), -sinf(ph)};
+    }
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve((n - 1) * 18, n * 4);
+    const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+    for (int i = 0; i < n; ++i) {
+        const Col &c = cols[i];
+        const float fx = (c.x - a.x) / wTot;
+        const ImU32 in = col(fx, alpha), out = col(fx, 0.0f);
+        dl->PrimWriteVtx(ImVec2(c.x + c.nx * fe, cyy - c.half + c.ny * fe), white, out);   // 0: the top's feather
+        dl->PrimWriteVtx(ImVec2(c.x, cyy - c.half), white, in);                            // 1: the top
+        dl->PrimWriteVtx(ImVec2(c.x, cyy + c.half), white, in);                            // 2: the bottom
+        dl->PrimWriteVtx(ImVec2(c.x + c.nx * fe, cyy + c.half - c.ny * fe), white, out);   // 3: the bottom's feather
+    }
+    for (int i = 0; i + 1 < n; ++i) {
+        const ImDrawIdx v = ImDrawIdx(base + 4 * i), w = ImDrawIdx(v + 4);
+        // the fill
+        dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 2));
+        dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(w + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 2));
+        // the top feather
+        dl->PrimWriteIdx(ImDrawIdx(v + 0)), dl->PrimWriteIdx(ImDrawIdx(w + 0)), dl->PrimWriteIdx(ImDrawIdx(w + 1));
+        dl->PrimWriteIdx(ImDrawIdx(v + 0)), dl->PrimWriteIdx(ImDrawIdx(w + 1)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+        // the bottom feather
+        dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 3));
+        dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(w + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+    }
+}
+
 // ---- THE BUY PANEL ------------------------------------------------------------------------------------------------
 // (user 2026-10-24: "they can download the game, the game make sure it works on the players machine. then it has a
 // stripe prompt within the game") -- see LicenseUnlock in platform/license.h for the asking. Drawn over the RUNNING
@@ -2698,7 +2773,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
 
 // THE WEBSITE'S GOLD BUTTON (.dl), as the teleport pills drew it: a vertical gradient #ffe9a6 -> #ffd76a (46%) ->
 // #e0a72e pill, dark #241a05 text, a soft drop shadow, a white line under its top edge and a 3 px lift on hover.
-static bool goldPill(const char *text, float bw, float bh, float &ease) {
+[[maybe_unused]] static bool goldPill(const char *text, float bw, float bh, float &ease) {   // (the buy panel wore it until 2026-11-20)
     const ImVec2 c0 = ImGui::GetCursorScreenPos();
     const bool hit = ImGui::InvisibleButton(text, ImVec2(bw, bh));
     ease += ((ImGui::IsItemHovered() ? 1.0f : 0.0f) - ease) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.05f));
@@ -2766,6 +2841,9 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
             dl->AddText(at, IM_COL32(255, 255, 255, 255), t);   // (white, user 11-05)
         }
         // PAID, WHILE IT WAS UP: the pointer goes back into the game and a thank-you fades over ~3 s
+        // (not when ui.bat's [B] put it away -- V2_BUY_KEY, app_input.cpp: nothing was paid, and it may come up again)
+        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        if (kBuyKey) shownAt = -1.0;
         if (shownAt >= 0.0 && unlockedAt < 0.0) {
             unlockedAt = now;
             setCapture(true);
@@ -2786,79 +2864,162 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     if (looking_) setCapture(false);
     holdLook_ = false;
 
-    // THE WORLD BEHIND, DIMMED A LITTLE -- still plainly the game, running
-    ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0.0f, 0.0f), ImVec2(fbW, fbH), IM_COL32(5, 7, 10, 110));
+    // (THE WORLD BEHIND IS NOT DIMMED -- user 2026-11-20: "there also seems to be a dark overlay over the whole screen when
+    //  the buy panel is up. remove that... the regular ui doesnt have that": the ESC panel's way, the card alone over the
+    //  running game. Was a 110-alpha near-black over the whole screen)
 
+    // ...IN THE SETTINGS PANEL'S CLOTHES (user 2026-11-20: "can you redesign the buy panel to match the ui on ui.bat"): the
+    // ESC panel's dark glass card (shadow rings outside the edge, yGlassBody, the LED flowing round it -- as the T box wears
+    // them), its own face, white words; the buy button a pill filled with the LED's colours (as the page shown on the top
+    // row is), the other buttons the panel's chips, the key box its dropdown's -- every one lifting on hover as the top
+    // pills do (yHoverLift). What it says and does is as it was: the card and the frame rate behind it, Stripe, a key, quit
     styleV2 style(pGui, px3_, 1.0f, fbH);
-    cardSkin skin;
-    ImGui::SetNextWindowPos(ImVec2(fbW * 0.5f, fbH * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-    px3Font face(px3_);
-    ImGui::Begin("##v2buy", nullptr, cardWinFlags() | ImGuiWindowFlags_NoMove);
-    ImGui::SetWindowFontScale(style.scale);
-    const float w = maxf(420.0f, fbH * 0.34f);
-    ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + w);
-
-    if (u.state() == v2::LicenseUnlock::State::Checking) {
-        cardHead("voxelbit");
-        ImGui::Dummy(ImVec2(w, 0.0f));
-        ImGui::TextUnformatted("checking your key...");
+    px3Font face(yFont_ ? yFont_ : px3_);
+    const float uu = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize() * style.scale;
+    const ImU32 cText = IM_COL32(255, 255, 255, 215), cDim = IM_COL32(255, 255, 255, 150);
+    const auto textW = [&](const char *t, float size) { return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x; };
+    // the words first, so the card is sized to them
+    const bool checking = u.state() == v2::LicenseUnlock::State::Checking;
+    // (FEWER WORDS -- user 2026-11-20: "remove the voxelbit runs on your pc text... remove the nvidia geforce with the fps
+    //  text... remove the it runs well here text.. keep the buy it once and its yours text... at the top say free trial
+    //  expired": the title is the one fact, the line under it the one offer; the card's name and frame rate are gone)
+    const char *title = checking ? "voxelbit" : "free trial expired";
+    const char *verdict = "buy it once and it's yours.";
+    const std::string msg = u.message();
+    const float titleS = fs * 1.6f, pad = floorf(uu * 1.4f), gap = floorf(uu * 0.55f);
+    const float buyH = floorf(uu * 2.3f), chipH = floorf(uu * 1.6f);
+    float w = maxf(maxf(textW(title, titleS), textW(verdict, fs)), textW(msg.c_str(), fs));
+    w = maxf(w, floorf(uu * 22.0f));
+    float h = pad + titleS + gap * 1.5f;
+    if (!checking) h += fs + gap * 2.0f + buyH + gap * 1.6f + (msg.empty() ? 0.0f : fs + gap) + chipH;
+    else h += fs;
+    h += pad;
+    const float cw = w + 2.0f * pad;
+    const ImVec2 ca(floorf(0.5f * (fbW - cw)), floorf(0.5f * (fbH - h))), cb(ca.x + cw, ca.y + h);
+    const float cr = minf(uu * 2.6f, 0.5f * h);
+    // the card: its window takes the clicks, the glass under it (the background list, as the T box draws)
+    // (THE EXIT UNDER THE CARD, as the ESC panel's -- see below: the window reaches down over it)
+    const float footH = floorf(uu * 1.9f), footGap = floorf(uu * 0.7f);
+    ImGui::SetNextWindowPos(ca, ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(cw, h + footGap + footH + uu), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##v2buy", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    dl->PushClipRectFullScreen();   // (a lifted pill stands over the card's edge)
+    {
+        ImDrawList *bg = ImGui::GetBackgroundDrawList();
+        for (int i = 0; i < 10; ++i) {
+            const float st = uu * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+            bg->AddRect(ImVec2(ca.x - g, ca.y - g), ImVec2(cb.x + g, cb.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), cr + g, 0, st + 0.5f);
+        }
+        yGlassBody(bg, ca, cb, cr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.86f)), minf(h * 0.55f, uu * 15.0f));
+        yLed(bg, ca, cb, cr, uu, 1.0f, 0.0f);
+    }
+    float y = ca.y + pad;
+    const float x = ca.x + pad;
+    dl->AddText(font, titleS, ImVec2(floorf(ca.x + 0.5f * (cw - textW(title, titleS))), y), IM_COL32(255, 255, 255, 255), title);
+    y += titleS + gap * 1.5f;
+    if (checking) {
+        dl->AddText(font, fs, ImVec2(floorf(ca.x + 0.5f * (cw - textW("checking your key...", fs))), y), cText, "checking your key...");
     } else {
-        // -- DOES IT RUN HERE: the card and the frame rate on the screen now (rendered + generated, as the readout
-        //    counts them), after a couple of seconds for the number to settle
-        const float shown = fps_ + genFps_;
-        const bool measured = now - shownAt > 2.0 && shown > 0.0f;
-        std::string gpu = getDevice()->getInfo().adapterName;
-        for (char &c : gpu) c = char(std::tolower(static_cast<unsigned char>(c)));
-        cardHead(u.trialOver()                  ? "your free trial is over"
-                 : measured && shown < 25.0f ? "voxelbit on your pc"
-                                             : "voxelbit runs on your pc");
-        ImGui::Dummy(ImVec2(w, 0.0f));
-        char line[192];
-        if (measured) std::snprintf(line, sizeof line, "%s  --  %d fps", gpu.c_str(), int(shown + 0.5f));
-        else std::snprintf(line, sizeof line, "%s  --  measuring...", gpu.c_str());
-        const ImVec4 col = !measured        ? ImVec4(0.75f, 0.78f, 0.82f, 1.0f)
-                           : shown >= 45.0f ? ImVec4(0.498f, 0.878f, 0.561f, 1.0f)   // the site's "rtx 4070 found" green
-                           : shown >= 25.0f ? ImVec4(1.0f, 0.78f, 0.35f, 1.0f)
-                                            : ImVec4(1.0f, 0.45f, 0.40f, 1.0f);
-        ImGui::PushStyleColor(ImGuiCol_Text, col);
-        ImGui::TextUnformatted(line);
-        ImGui::PopStyleColor();
-        if (measured)
-            ImGui::TextUnformatted(shown >= 45.0f   ? "it runs well here. buy it once and it's yours."
-                                   : shown >= 25.0f ? "it runs here, a little slowly. buy it once and it's yours."
-                                                    : "it struggles on this pc -- it is made for an rtx 4070 or better.");
-        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() * 0.6f));
-
-        // -- BUY: Stripe in the browser, and the game unlocks itself when the payment lands
-        static float buyEase = 0.0f;
-        const float bh = ImGui::GetFrameHeight() * 1.5f;
-        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (w - w * 0.6f) * 0.5f);
-        if (goldPill(u.waiting() ? "open checkout again##buy" : "buy  $25##buy", w * 0.6f, bh, buyEase)) u.buy();
-        ImGui::Dummy(ImVec2(w, ImGui::GetFrameHeight() * 0.3f));
-
-        const std::string msg = u.message();
-        if (!msg.empty()) ImGui::TextUnformatted(msg.c_str());
-
-        // -- A KEY FROM THE WEBSITE
+        dl->AddText(font, fs, ImVec2(floorf(ca.x + 0.5f * (cw - textW(verdict, fs))), y), cText, verdict);
+        y += fs + gap * 2.0f;
+        // -- BUY: Stripe in the browser, and the game unlocks itself when the payment lands -- the LED pill
+        {
+            const char *bt = u.waiting() ? "open checkout again" : "buy  $10";
+            // (SHORTER ON THE SIDES -- user 2026-11-20: "make the buy button shorter on the sides": 2.6 u round its words, was 4)
+            const float bw = minf(w, maxf(uu * 8.0f, textW(bt, fs * 1.2f) + uu * 2.6f));
+            const ImVec2 pa(floorf(ca.x + 0.5f * (cw - bw)), y);
+            ImGui::SetCursorScreenPos(pa);
+            const bool hit = ImGui::InvisibleButton("##buy", ImVec2(bw, buyH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##buy"));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            const float dy = yHoverLift(ImGui::GetID("##buylift"), hov && !act, uu);
+            const ImVec2 a(pa.x, pa.y + dy), b(pa.x + bw, pa.y + buyH + dy);
+            yLedFill(dl, a, b, 0.0f, hov ? 1.0f : 0.88f);
+            dl->AddText(font, fs * 1.2f, ImVec2(floorf(a.x + 0.5f * (bw - textW(bt, fs * 1.2f))), floorf(a.y + 0.5f * (buyH - fs * 1.2f))),
+                        IM_COL32(255, 255, 255, 255), bt);
+            if (hit) u.buy(), yPanelSound(toolSfx_, opt_.soundDir, 3);
+            y += buyH + gap * 1.6f;
+        }
+        if (!msg.empty()) {
+            dl->AddText(font, fs, ImVec2(floorf(ca.x + 0.5f * (cw - textW(msg.c_str(), fs))), y), cDim, msg.c_str());
+            y += fs + gap;
+        }
+        // -- THE BOTTOM ROW: a key from the website (the chip, then its box and ok), and quit
+        const auto chip = [&](const char *id, const char *t, ImVec2 at) {
+            // (THE DLSS BOX'S LOOK -- user 2026-11-20, a shot of the ULTRA PERFORMANCE box: "make the have a key pill look the
+            //  same": its faint white glass, 16 at rest and 30 hovered, and room round its words)
+            const float cwid = textW(t, fs) + uu * 2.4f;
+            ImGui::SetCursorScreenPos(at);
+            ImGui::PushID(id);
+            const bool hit = ImGui::InvisibleButton("##c", ImVec2(cwid, chipH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##c"));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            const float dy = yHoverLift(ImGui::GetID("##lift"), hov && !act, uu);
+            ImGui::PopID();
+            const ImVec2 a(at.x, at.y + dy);
+            dl->AddRectFilled(a, ImVec2(a.x + cwid, a.y + chipH),
+                              act ? IM_COL32(255, 255, 255, 40) : hov ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * chipH);
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (cwid - textW(t, fs))), floorf(a.y + 0.5f * (chipH - fs))),
+                        hov ? IM_COL32(255, 255, 255, 255) : cText, t);
+            return hit;
+        };
         static bool keyOpen = false, keyFocus = false;
         static char keyBuf[48] = {};
         if (!keyOpen) {
-            if (ImGui::SmallButton("i have a key")) keyOpen = keyFocus = true;
-            ImGui::SameLine();
+            // (CENTRED, AND ASKED -- user 2026-11-20: "then center the I have a key button.... instead make it HAVE A KEY?")
+            const char *kt = "have a key?";
+            const float ktW = textW(kt, fs) + uu * 2.4f;
+            if (chip("key", kt, ImVec2(floorf(ca.x + 0.5f * (cw - ktW)), y))) keyOpen = keyFocus = true, yPanelSound(toolSfx_, opt_.soundDir, 2);
         } else {
-            ImGui::SetNextItemWidth(w * 0.62f);
+            const float okW = textW("ok", fs) + uu * 2.4f;
+            const float boxW = maxf(uu * 8.0f, w - okW - uu * 0.6f);
+            // the key box: the dropdown's rounded field, ImGui's own text in it
+            const ImVec2 ka(x, y), kb(x + boxW, y + chipH);
+            dl->AddRectFilled(ka, kb, IM_COL32(255, 255, 255, 22), 0.5f * chipH);
+            ImGui::SetCursorScreenPos(ImVec2(ka.x + uu * 0.6f, ka.y + 0.5f * (chipH - ImGui::GetFrameHeight())));
+            ImGui::SetNextItemWidth(boxW - uu * 1.2f);
+            ImGui::PushStyleColor(ImGuiCol_FrameBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgHovered, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
+            ImGui::PushStyleColor(ImGuiCol_FrameBgActive, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
             if (keyFocus) ImGui::SetKeyboardFocusHere(), keyFocus = false;   // (the caret, on the frame it appears)
             const bool enter = ImGui::InputTextWithHint("##key", "VXB-XXXX-XXXX-XXXX-XXXX", keyBuf, sizeof keyBuf,
                                                         ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_CharsUppercase);
-            ImGui::SameLine();
-            if ((ImGui::SmallButton("ok") || enter) && !u.busy()) u.submit(keyBuf);
-            ImGui::SameLine();
+            ImGui::PopStyleColor(3);
+            if ((chip("ok", "ok", ImVec2(kb.x + uu * 0.6f, y)) || enter) && !u.busy()) u.submit(keyBuf), yPanelSound(toolSfx_, opt_.soundDir, 3);
         }
-        if (ImGui::SmallButton("quit")) beginQuit();
     }
-    ImGui::PopTextWrapPos();
-    cardEdge();
+    // THE EXIT, AT THE BOTTOM CENTRE UNDER THE CARD (user 2026-11-20: "instead of the quit button have the exit button at the
+    // bottom center of the buy panel just like on the ui screen"): the ESC panel's own -- a red glass pill as wide as
+    // "discord" and 2.2 lines more, 0.7 lines under the card, lifting on hover (see DISCORD AND EXIT, UNDER THE CARD)
+    {
+        const float bw = floorf(maxf(textW("discord", fs), textW("exit", fs)) + uu * 2.2f);
+        const ImVec2 pa(floorf(ca.x + 0.5f * (cw - bw)), cb.y + footGap);
+        ImGui::SetCursorScreenPos(pa);
+        const bool hit = ImGui::InvisibleButton("##exit", ImVec2(bw, footH));
+        yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##exit"));
+        const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+        const float dy = yHoverLift(ImGui::GetID("##exitlift"), hov && !act, uu);
+        const ImVec2 a(pa.x, pa.y + dy), b(pa.x + bw, pa.y + footH + dy);
+        const float r = 0.5f * footH;
+        for (int i = 0; i < 6; ++i) {   // (the pills' shadow rings, outside the edge only)
+            const float st = uu * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+            dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), r + g, 0, st + 0.5f);
+        }
+        const ImVec4 red = ui::rgb(214, 64, 64);
+        yGlassBody(dl, a, b, r, ImGui::GetColorU32(ImVec4(red.x, red.y, red.z, act ? 1.0f : hov ? 0.92f : 0.75f)), footH * 0.6f);
+        dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (bw - textW("exit", fs))), floorf(a.y + 0.5f * (footH - fs))), IM_COL32(255, 255, 255, 255), "exit");
+        if (hit) beginQuit();
+    }
+    dl->PopClipRect();
     ImGui::End();
+    ImGui::PopStyleVar(2);
     return true;
 }
 
@@ -3032,6 +3193,16 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
 // THE KNOBS' GRADIENT (user 2026-11-19: "can you put a white/light grey gradient on the knobs. from top to bottom top is
 // white"): the disc drawn as ever, then each of its vertices (the anti-aliased fringe's too, its alpha kept) coloured by
 // its height in it -- white at the top to a light grey at the bottom
+// THE TOP PILLS' HOVER, FOR EVERY CONTROL (user 2026-11-20: "when hovering over the dlss and frame gen pills and hovering
+// over the on and off switches, and also when hovering over the copy button... make everything hover just like the pills
+// at the top of the ui"): the tabs' lift -- up 0.24 u toward you, eased in and out over ~0.08 s, smoothstepped -- for the
+// control whose id `key` is (its state in the window's storage). Returns the draw offset in y (negative: up)
+static float yHoverLift(ImGuiID key, bool hov, float u) {
+    float &lf = *ImGui::GetStateStorage()->GetFloatRef(key, 0.0f);
+    lf += ((hov ? 1.0f : 0.0f) - lf) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
+    return -u * 0.24f * lf * lf * (3.0f - 2.0f * lf);
+}
+
 static void yKnob(ImDrawList *dl, ImVec2 c, float r, int segments) {
     const int v0 = dl->VtxBuffer.Size;
     dl->AddCircleFilled(c, r, IM_COL32(255, 255, 255, 255), segments);
@@ -3618,8 +3789,12 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const bool boxHit = ImGui::InvisibleButton("##box", ImVec2(fb.x - fa.x, fh));
             yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##box"));   // (the hover sound)
             const bool hot = ImGui::IsItemHovered();
-            dl->AddRectFilled(fa, fb, (hot || yDrop == which) ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * fh);
-            dl->AddText(ImVec2(fa.x + u * 0.6f, fa.y + 0.5f * (fh - u)), cText, preview);
+            {   // (lifted on hover as the top pills are -- yHoverLift; drawn there, clicked where it rests)
+                const float dy = yHoverLift(ImGui::GetID("##lift"), hot, u);
+                const ImVec2 da(fa.x, fa.y + dy), db(fb.x, fb.y + dy);
+                dl->AddRectFilled(da, db, (hot || yDrop == which) ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * fh);
+                dl->AddText(ImVec2(da.x + u * 0.6f, da.y + 0.5f * (fh - u)), hot ? IM_COL32(255, 255, 255, 255) : cText, preview);
+            }
             const float step = minf(ImGui::GetIO().DeltaTime, 1.0f / 30.0f) / 0.16f;
             if (boxHit) {
                 std::printf("v2: [Y] %s box clicked -- list %s\n", id, yDrop == which ? "folding" : "opening");
@@ -3838,6 +4013,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const bool hit = ImGui::InvisibleButton("##t", ImVec2(pw, ph));
             yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##t"));   // (the hover sound)
             const bool hov = ImGui::IsItemHovered();
+            const float liftY = yHoverLift(ImGui::GetID("##lift"), hov, u);   // (the top pills' hover -- yHoverLift)
             ImGui::PopID();
             if (hit) v = !v, yPanelSound(toolSfx_, opt_.soundDir, v ? 3 : 1);
             // SMOOTH, NOT INSTANT (user 2026-11-19: "make the coordinates toggle smooth instead of instant"): the knob slides
@@ -3850,10 +4026,11 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImVec4 off = ui::rgb(255, 64, 64), on = ui::rgb(129, 229, 107);
             if (hov) off.w = on.w = 1.0f; else off.w = on.w = 0.88f;
             const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w + (on.w - off.w) * e);
-            dl->AddRectFilled(at, ImVec2(at.x + pw, at.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
+            const ImVec2 sa(at.x, at.y + liftY);   // (drawn lifted; clicked where it rests)
+            dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
             const float r = ph * 0.5f - maxf(2.0f, u * 0.14f);
-            const float x0 = at.x + ph * 0.5f, x1 = at.x + pw - ph * 0.5f;
-            yKnob(dl, ImVec2(x0 + (x1 - x0) * e, at.y + ph * 0.5f), r, 20);   // (the sliders' gradient)
+            const float x0 = sa.x + ph * 0.5f, x1 = sa.x + pw - ph * 0.5f;
+            yKnob(dl, ImVec2(x0 + (x1 - x0) * e, sa.y + ph * 0.5f), r, 20);   // (the sliders' gradient)
             return hit;
         };
         // A CHIP BUTTON: a small rounded label
@@ -3864,12 +4041,14 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             const bool hit = ImGui::InvisibleButton("##b", ImVec2(cwid, ch));
             yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##b"));   // (the hover sound)
             const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            const float liftY = yHoverLift(ImGui::GetID("##lift"), hov && !act, u);   // (the top pills' hover -- yHoverLift)
             ImGui::PopID();
-            dl->AddRectFilled(at, ImVec2(at.x + cwid, at.y + ch), act ? IM_COL32(255, 255, 255, 50) : hov ? IM_COL32(255, 255, 255, 34) : cCap, ch * 0.5f);
+            const ImVec2 ca(at.x, at.y + liftY);   // (drawn lifted; clicked where it rests)
+            dl->AddRectFilled(ca, ImVec2(ca.x + cwid, ca.y + ch), act ? IM_COL32(255, 255, 255, 50) : hov ? IM_COL32(255, 255, 255, 34) : cCap, ch * 0.5f);
             {   // (centred -- its tracking after the last letter not counted: see trailOf)
                 const ImFont *f = ImGui::GetFont();
                 const float trail = f && f->ConfigData ? f->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, f->FontSize)) : 0.0f;
-                dl->AddText(ImVec2(at.x + 0.5f * (cwid - (textW(t) - trail)), at.y + 0.5f * (ch - u)), hov ? cGold : cText, t);
+                dl->AddText(ImVec2(ca.x + 0.5f * (cwid - (textW(t) - trail)), ca.y + 0.5f * (ch - u)), hov ? cGold : cText, t);
             }
             return hit;
         };
@@ -3948,6 +4127,21 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 label(p, "minimap", false);
                 const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
                 if (switchAt("minimap", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), minimapOn_)) saveSettings();   // (kept -- "minimap", 2026-11-20)
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::Dummy(ImVec2(W, 0.0f));
+            }
+            // THE SNOW ON AND OFF (user 2026-11-20: "can you add a snow toggle in the settings" -> "wheres the snow button?" --
+            // the first went into the old ImGui settings window, not shown any more): snowOn_, [\]'s falling snow that lies;
+            // turned on, its fall and its lay start over as the key's do
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "snow", false);
+                const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+                if (switchAt("snow", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), snowOn_)) {
+                    if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;
+                    std::printf("v2: snow %s (settings)\n", snowOn_ ? "falling" : "off");
+                    std::fflush(stdout);
+                }
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
                 ImGui::Dummy(ImVec2(W, 0.0f));
             }
@@ -4092,7 +4286,10 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         px3Font probe(yFont_ ? yFont_ : px3_);
         const float u = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
-        const float tabH = floorf(u * 3.0f), tabGap = floorf(u * 0.7f), gap = floorf(u * 0.7f);   // (ROUND: tabH across too -- 2026-11-20; 25% larger the same day: 2.4 -> 3.0)
+        // THE WORDS AGAIN, NOT THE ICONS (user 2026-11-20: "remove the teleport tab from the ui... and bring back the text...
+        // but keep the current symbols in code for later possibly"): kIconTabs true brings the round Lucide pills back
+        constexpr bool kIconTabs = false;
+        const float tabH = floorf(u * (kIconTabs ? 3.0f : 1.9f)), tabGap = floorf(u * 0.7f), gap = floorf(u * (kIconTabs ? 0.7f : 0.6f));   // (ROUND: tabH across too -- 2026-11-20; 25% larger the same day: 2.4 -> 3.0)
         ImGui::PushStyleColor(ImGuiCol_WindowBg, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.0f, 0.0f, 0.0f, 0.0f));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
@@ -4108,13 +4305,15 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // (the list itself: drawConsoleBox, under the T box while "/help" is typed)
             // (TELEPORT back 2026-11-20, page 1 -- "add the teleport pill at the top"; a credits tab (page 3) came and went
             //  the same day -- "remove the credits sections for now": its page is kept, no tab reaches it)
-            constexpr int kTabs = 3;
-            const char *tabs[kTabs] = {"settings", "teleport", "keybinds"};
-            const int tabPage[kTabs] = {0, 1, 2};
-            yPage = yPage > 2 ? 0 : yPage;
+            // (TELEPORT OUT AGAIN 2026-11-20 -- "remove the teleport tab": page 1 kept, no tab reaches it; the icons' order
+            //  was settings, teleport, keybinds -- yTabIcon's kinds 0, 1, 2 -- so a tab's icon is its page)
+            constexpr int kTabs = 2;
+            const char *tabs[kTabs] = {"settings", "keybinds"};
+            const int tabPage[kTabs] = {0, 2};
+            yPage = yPage != 2 ? 0 : yPage;
             float tws[kTabs], all = 0.0f;
-            for (int t = 0; t < kTabs; ++t) tws[t] = tabH, all += tws[t];   // (circles: as wide as tall)
-            (void)tabs;
+            for (int t = 0; t < kTabs; ++t)
+                tws[t] = kIconTabs ? tabH : ImGui::CalcTextSize(tabs[t]).x + u * 2.0f, all += tws[t];   // (circles: as wide as tall)
             all += float(kTabs - 1) * gap;
             ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y - tabGap - tabH)));
             ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -4187,11 +4386,17 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 if (!on) led(dl, a, b, 0.5f * (b.y - a.y), u, 1.0f, 0.33f * float(t));   // (the card's thickness -- "make the pills have the same led thickness as the main panel")
                 // (THE ICON, NOT THE WORD -- user 2026-11-20: "instead of words... we put symbols": yTabIcon (Lucide), white --
                 //  dim, brighter on hover, full on the LED fill of the page shown)
-                {
+                if (kIconTabs) {
                     const float half = floorf(tabH * 0.24f);   // (the icon's 24-unit box, half of it -- 48% of the circle: it grows with the button)
-                    yTabIcon(dl, t, ImVec2(x + 0.5f * tws[t], o.y + dy + 0.5f * tabH), half,
+                    yTabIcon(dl, tabPage[t], ImVec2(x + 0.5f * tws[t], o.y + dy + 0.5f * tabH), half,
                              on ? IM_COL32(255, 255, 255, 255) : hov ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 170),
                              maxf(1.5f, half / 6.0f));   // (Lucide's 2-unit stroke)
+                } else {   // (the word, centred -- its trailing glyph spacing taken off, as before the icons)
+                    const float txw = ImGui::CalcTextSize(tabs[t]).x;
+                    const ImFont *tf = ImGui::GetFont();
+                    const float trail = tf && tf->ConfigData ? tf->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / maxf(1.0f, tf->FontSize)) : 0.0f;
+                    dl->AddText(ImVec2(x + 0.5f * (tws[t] - (txw - trail)), o.y + dy + 0.5f * (tabH - ImGui::GetTextLineHeight())),
+                                on ? IM_COL32(255, 255, 255, 255) : hov ? IM_COL32(255, 255, 255, 235) : IM_COL32(255, 255, 255, 160), tabs[t]);
                 }
                 x += tws[t] + gap;
             }

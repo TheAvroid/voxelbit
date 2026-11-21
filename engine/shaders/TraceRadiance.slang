@@ -894,7 +894,7 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
         {
             h.mat.albedo = floorTinted(h.mat.albedo, h.p - ng * (0.5f * kVoxelM), ng, kGroundGrass, true);
             // ...AND THE TREES' GREEN, as the turf under it (TraceGround's grassTreeHue -- user 2026-11-17)
-            if (!groundNoSnowAt(h.p)) h.mat.albedo = grassTreeHue(h.mat.albedo);
+            if (!groundNoSnowAt(h.p)) h.mat.albedo = meadowHue(grassTreeHue(h.mat.albedo), h.mat.albedo, h.p);   // (+ the meadow's patches -- meadowHue)
         }
 
         // -- ...AND EVERY LEAF IS ITS OWN LEAF ---------------------------

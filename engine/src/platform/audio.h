@@ -70,6 +70,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <filesystem>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -576,6 +577,11 @@ class Sfx {
         Cue &c = cues_.back();
         c.pcm = std::move(pcm);
         c.base = base;
+        c.path = path;   // (for reloadChanged)
+        {
+            std::error_code ec;
+            c.mtime = std::filesystem::last_write_time(path, ec);
+        }
 
         WAVEFORMATEX wfx{};
         wfx.wFormatTag = WAVE_FORMAT_PCM;
@@ -657,7 +663,40 @@ class Sfx {
         std::vector<IXAudio2SourceVoice *> voices;
         size_t next = 0;
         float base = 1.0f;
+        std::string path;                        // the file it came from -- reloadChanged
+        std::filesystem::file_time_type mtime{};  // ...and when that was written
     };
+    // A SOUND FILE SAVED OVER, PLAYED AS SAVED (user 2026-11-20: "if I want to add or edit a sound make sure it compiles
+    // under blink"): every cue whose file is newer than its load is decoded again -- its voices stopped first (a voice
+    // still playing the old take holds a pointer into it). The cue keeps its id, so whoever plays it plays the new one.
+    // Returns how many were reloaded.
+  public:
+    int reloadChanged() {
+        int n = 0;
+        for (Cue &c : cues_) {
+            if (c.path.empty()) continue;
+            std::error_code ec;
+            const auto t = std::filesystem::last_write_time(c.path, ec);
+            if (ec || t <= c.mtime) continue;
+            std::vector<int16_t> pcm;
+            if (!decodeToPcm48Stereo(c.path, &pcm, /*optional=*/true) || pcm.empty()) continue;   // (mid-write: next time)
+            for (IXAudio2SourceVoice *v : c.voices) {
+                v->Stop(0);
+                v->FlushSourceBuffers();
+            }
+            c.pcm = std::move(pcm);
+            c.mtime = t;
+            ++n;
+        }
+        return n;
+    }
+    bool hasPath(const std::string &p) const {
+        for (const Cue &c : cues_)
+            if (c.path == p) return true;
+        return false;
+    }
+
+  private:
     // The next voice of a cue, its take queued and its level set -- not
     // started, so the caller can set the mix first.
     IXAudio2SourceVoice *start(int cue, float g) {

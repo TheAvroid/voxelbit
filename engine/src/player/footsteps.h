@@ -85,8 +85,9 @@ class Footsteps {
         xa_ = dev.engine();
         const std::string dir = soundDir + "/nature/steps/";
         int n = 0;
-        for (int g = 0; g <= kBounceBank; ++g) {   // then the landing bank, then the mushroom
-            const std::string bank = g == kBounceBank    ? soundDir + "/nature/mushroom_bounce"
+        for (int g = 0; g <= kHoofBank; ++g) {   // then the landing bank, then the mushroom, then the horse's hooves
+            const std::string bank = g == kHoofBank      ? dir + "hoof"
+                                     : g == kBounceBank  ? soundDir + "/nature/mushroom_bounce"
                                      : g == kGroundCount ? dir + "land"
                                                          : dir + name(Ground(g));
             for (int k = 1; k <= 24; ++k) {
@@ -154,6 +155,21 @@ class Footsteps {
     }
     bool hasBounce() const { return !takes_[kBounceBank].empty(); }
 
+    // A HORSE'S HOOF (user 2026-11-20: "can you add horse footsteps to the horse instead of my own"): one strike of the
+    // ridden horse's (hoof_<n>.mp3 -- a real horse on stone, G4F SFX "Horses", Sonniss GDC 2017; the CC0 foley it replaced in _old_hoof_craigsmith). On snow, sand and water the ground's
+    // own step, heavier and a fifth lower -- a hoof in snow is a crunch, not a clop; on grass, needles and leaves the
+    // clop is dulled (the turf takes its click), on stone, rock and wood left bright
+    void hoof(Ground g, bool run) {
+        const float lv = run ? 1.2f : 1.0f;
+        if (takes_[kHoofBank].empty() || g == kSnow || g == kSand || g == kWater || g == kIce) {
+            fire(g, lv * 1.25f, 0.74f);
+            return;
+        }
+        const float hz = (g == kGrass || g == kNeedles || g == kLeaves) ? 2400.0f : g == kDirt ? 4200.0f : 0.0f;
+        fireFrom(kHoofBank, lv, run ? 1.04f : 1.0f, hz);
+    }
+    bool hasHoof() const { return !takes_[kHoofBank].empty(); }
+
     // The second foot of a landing.
     void tick(float dt) {
         if (secondIn_ <= 0.0f) return;
@@ -220,8 +236,9 @@ class Footsteps {
     IXAudio2 *xa_ = nullptr;
     IXAudio2SourceVoice *voices_[kVoices] = {};
     static constexpr int kBounceBank = kGroundCount + 1;              // after the landing bank
-    std::vector<std::vector<int16_t>> takes_[kBounceBank + 1];      // + landing + mushroom
-    vb::SfxBag bags_[kBounceBank + 1];
+    static constexpr int kHoofBank = kBounceBank + 1;                 // ...and the horse's hooves (2026-11-20)
+    std::vector<std::vector<int16_t>> takes_[kHoofBank + 1];        // + landing + mushroom + hooves
+    vb::SfxBag bags_[kHoofBank + 1];
     size_t next_ = 0;
     float gain_ = 1.0f, muffleHz_ = 0.0f;
     float secondIn_ = 0.0f, secondLv_ = 0.0f;
