@@ -9,6 +9,92 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 
+// JOST'S OWN OUTLINES, for apple.bat's ".net" (user 2026-11-22: "make the .net have the same styling as the download
+// button... a dark grey with transparency at the top and have the leds go around each letter of .net"): the LED has to
+// run round each letter's real edge, and ImGui keeps only the bitmaps -- so the face's file is read once more here with
+// the stb_truetype ImGui ships (static: its own copy, apart from imgui_draw.cpp's)
+#pragma warning(push, 0)
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include <imstb_truetype.h>
+#pragma warning(pop)
+#include <vector>
+
+namespace {
+struct NetGlyphLines {
+    std::vector<std::vector<ImVec2>> runs;   // (closed contours, font units, y up)
+    int bx0 = 0, by0 = 0, bx1 = 0, by1 = 0;   // (stbtt's box, font units)
+};
+std::vector<unsigned char> gNetTtf;   // (at file scope: blink can add these to a running game)
+stbtt_fontinfo gNetFont;
+int gNetFontState = 0;   // 0 untried, 1 read, -1 missing
+NetGlyphLines gNetLines[128];
+bool gNetLinesDone[128] = {};
+// THE CARD'S SMOOTH SHADOW, cached: the words' coverage blurred, one sample a `gNetShadowStep` px, laid from the card's
+// pos.x / baseline by (gNetShadowX0, gNetShadowY0); rebuilt when the layout's size changes
+std::vector<float> gNetShadow;
+int gNetShadowW = 0, gNetShadowH = 0;
+float gNetShadowX0 = 0.0f, gNetShadowY0 = 0.0f, gNetShadowStep = 1.0f, gNetShadowKey[3] = {-1.0f, -1.0f, -1.0f};
+
+const NetGlyphLines *netGlyphLines(const std::string &ttfPath, int cp) {
+    if (cp < 0 || cp >= 128) return nullptr;
+    if (gNetFontState == 0) {
+        gNetFontState = -1;
+        if (FILE *f = std::fopen(ttfPath.c_str(), "rb")) {
+            std::fseek(f, 0, SEEK_END);
+            const long n = std::ftell(f);
+            std::fseek(f, 0, SEEK_SET);
+            if (n > 0) {
+                gNetTtf.resize(size_t(n));
+                if (std::fread(gNetTtf.data(), 1, size_t(n), f) == size_t(n) &&
+                    stbtt_InitFont(&gNetFont, gNetTtf.data(), stbtt_GetFontOffsetForIndex(gNetTtf.data(), 0)))
+                    gNetFontState = 1;
+            }
+            std::fclose(f);
+        }
+    }
+    if (gNetFontState != 1) return nullptr;
+    NetGlyphLines &g = gNetLines[cp];
+    if (!gNetLinesDone[cp]) {
+        gNetLinesDone[cp] = true;
+        stbtt_GetCodepointBox(&gNetFont, cp, &g.bx0, &g.by0, &g.bx1, &g.by1);
+        stbtt_vertex *v = nullptr;
+        const int nv = stbtt_GetCodepointShape(&gNetFont, cp, &v);
+        ImVec2 at(0.0f, 0.0f);
+        for (int i = 0; i < nv; ++i) {
+            const ImVec2 p(float(v[i].x), float(v[i].y));
+            if (v[i].type == STBTT_vmove) {
+                g.runs.emplace_back();
+                g.runs.back().push_back(p);
+            } else if (!g.runs.empty()) {
+                std::vector<ImVec2> &run = g.runs.back();
+                if (v[i].type == STBTT_vline) {
+                    run.push_back(p);
+                } else if (v[i].type == STBTT_vcurve) {   // (quadratic: flattened, 10 steps)
+                    const ImVec2 c(float(v[i].cx), float(v[i].cy));
+                    for (int k = 1; k <= 10; ++k) {
+                        const float t = float(k) / 10.0f, s = 1.0f - t;
+                        run.push_back(ImVec2(s * s * at.x + 2.0f * s * t * c.x + t * t * p.x, s * s * at.y + 2.0f * s * t * c.y + t * t * p.y));
+                    }
+                } else if (v[i].type == STBTT_vcubic) {
+                    const ImVec2 c0(float(v[i].cx), float(v[i].cy)), c1(float(v[i].cx1), float(v[i].cy1));
+                    for (int k = 1; k <= 14; ++k) {
+                        const float t = float(k) / 14.0f, s = 1.0f - t;
+                        const float a = s * s * s, b = 3.0f * s * s * t, c = 3.0f * s * t * t, d = t * t * t;
+                        run.push_back(ImVec2(a * at.x + b * c0.x + c * c1.x + d * p.x, a * at.y + b * c0.y + c * c1.y + d * p.y));
+                    }
+                }
+            }
+            at = p;
+        }
+        for (std::vector<ImVec2> &run : g.runs)   // (a closed run's last point is its first again: once is enough)
+            if (run.size() > 1 && run.back().x == run.front().x && run.back().y == run.front().y) run.pop_back();
+        if (v) stbtt_FreeShape(&gNetFont, v);
+    }
+    return &g;
+}
+}   // namespace
+
 namespace v2 {
 extern char gDeckCallSaid[96];   // (asset.bat's caption of the call just played -- ui/app_room.cpp)
 extern double gDeckCallAt;
@@ -19,6 +105,7 @@ extern int gConsoleCaret;   // the T box's caret, for the line in the world (ui/
 void v2HelpOpen(bool on);   // ui/app_hud.cpp: the /help list under the T box (Enter on "/help")
 bool v2HelpIsOpen();
 void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase);   // (below drawYPanel's helpers; the T box too)
+void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, float phase);   // (below: the LED along any closed outline)
 
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
 // onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
@@ -193,6 +280,299 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // pause menu and the console still draw when opened: you cannot use a
     // thing you cannot see.
     if (cinema_ && !menuOpen_ && !consoleOpen_ && !pauseOpen_) {
+        // APPLE.BAT'S END CARD: a clean frame -- nothing over it but VOXELBIT.NET UNDER THE APPLE (user 2026-11-21:
+        // "underneath the apple display the word voxelbit.net in the modern text"): the website's own type -- Jost Medium,
+        // capitals, tracked (yBigFont_, the zombie banner's) -- in a soft charcoal, centred under the apple's foot as the
+        // camera sees it, coming up once it has landed and going with the take's white at the end
+        if (deckApple()) {
+            ImFont *face = yBigFont_ ? yBigFont_ : yFont_;
+            if (face && appleCamOn_ && appleT0Ms_ >= 0.0 && fbW > 0 && fbH > 0) {
+                static const float loopS = [] {
+                    const char *e = std::getenv("V2_APPLE_LOOP");
+                    return e ? std::max(5.0f, float(std::atof(e))) : 12.0f;   // (publishDeckApple's kAppleLoopS)
+                }();
+                const float tAll = float((simMs_ - appleT0Ms_) * 0.001);
+                const float t = tAll < 0.0f ? -1.0f : std::fmod(tAll, loopS);
+                const float in = clampf((t - 2.9f) / 0.9f, 0.0f, 1.0f), out = clampf((t - (loopS - 0.9f)) / 0.6f, 0.0f, 1.0f);
+                const float alpha = in * in * (3.0f - 2.0f * in) * (1.0f - out);
+                if (alpha > 0.002f) {
+                    // where the apple's foot is on the screen (the camera's own basis, apple.bat's vertical fov)
+                    const Vec3 at = World::stageCentre();
+                    const Vec3 f = normalize(appleCamDir_), r = normalize(cross(f, Vec3(0.0f, 1.0f, 0.0f))), u = cross(r, f);
+                    const Vec3 v = at - appleCamPos_;
+                    const float depth = std::max(0.1f, dot(v, f)), halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f);
+                    const float sy = 0.5f * float(fbH) * (1.0f - dot(v, u) / (depth * halfH));
+                    // "voxelbit" AS THE WEBSITE'S PIXEL WORDMARK (user 2026-11-21: "replace the voxelbit word with the same pixel
+                    // word on the website when it says voxelbit presents"): #vb-logo's own 62 cells (index.html -- 32 x 5, red
+                    // "voxel", lime "bit", each cell its shade), sized as the site sizes it in that line: a cell 0.1765 em, so the
+                    // small letters (4 cells) stand as tall as the capitals and l, b, t rise one over, feet on the baseline; a
+                    // little air between letters as the tracked caps have. Then ".NET" in the LED Jost after it
+                    struct VbCell { int c, r; unsigned rgb; };
+                    static const VbCell kVb[] = {
+                        {0, 1, 0xf6787e}, {0, 2, 0xec6a70}, {0, 3, 0xe25c62}, {0, 4, 0xd94e54}, {1, 4, 0xd04047}, {2, 3, 0xd04047},
+                        {3, 1, 0xd94e54}, {3, 2, 0xd04047}, {5, 2, 0xec6a70}, {5, 3, 0xe25c62}, {6, 1, 0xec6a70}, {6, 4, 0xd04047},
+                        {7, 1, 0xe25c62}, {7, 4, 0xc63239}, {8, 2, 0xd04047}, {8, 3, 0xc63239}, {10, 1, 0xf6787e}, {10, 4, 0xd94e54},
+                        {11, 2, 0xe25c62}, {11, 3, 0xd94e54}, {12, 2, 0xd94e54}, {12, 3, 0xd04047}, {13, 1, 0xd94e54}, {13, 4, 0xbc242b},
+                        {15, 2, 0xec6a70}, {15, 3, 0xe25c62}, {16, 1, 0xec6a70}, {16, 2, 0xe25c62}, {16, 4, 0xd04047}, {17, 1, 0xe25c62},
+                        {17, 2, 0xd94e54}, {17, 4, 0xc63239}, {18, 1, 0xd94e54}, {18, 2, 0xd04047}, {18, 4, 0xbc242b}, {20, 0, 0xff868c},
+                        {20, 1, 0xf6787e}, {20, 2, 0xec6a70}, {20, 3, 0xe25c62}, {20, 4, 0xd94e54}, {22, 0, 0xe0ffa8}, {22, 1, 0xcbf295},
+                        {22, 2, 0xb7e682}, {22, 3, 0xa2d96e}, {22, 4, 0x8ecc5b}, {23, 1, 0xb7e682}, {23, 4, 0x7abf48}, {24, 1, 0xa2d96e},
+                        {24, 4, 0x65b335}, {25, 2, 0x7abf48}, {25, 3, 0x65b335}, {27, 0, 0xe0ffa8}, {27, 2, 0xb7e682}, {27, 3, 0xa2d96e},
+                        {27, 4, 0x8ecc5b}, {29, 1, 0xcbf295}, {30, 0, 0xcbf295}, {30, 1, 0xb7e682}, {30, 2, 0xa2d96e}, {30, 3, 0x8ecc5b},
+                        {31, 1, 0xa2d96e}, {31, 4, 0x65b335}};
+                    static const int kLetter0[8] = {0, 5, 10, 15, 20, 22, 27, 29};   // (where each letter starts, cells)
+                    auto letterOf = [](int col) { int k = 0; while (k < 7 && col >= kLetter0[k + 1]) ++k; return k; };
+                    const float px = std::max(20.0f, 0.04725f * float(fbH));   // (4.7% of the frame's height -- user 2026-11-21: 4.2% -> 50% bigger -> 25% smaller)
+                    // (THE SAME SIZE AS ".NET" -- user 2026-11-21: "shrink the voxelbit text to be the same size as the .net
+                    //  text": the cell was 0.1765 of the face's size, but ImGui sizes a face by its whole line, not its em, so
+                    //  Jost's capitals stand ~0.48 of it and the wordmark came out half again too big. Now measured off the
+                    //  face's own N: the small letters' 4 cells are its capital height exactly, the feet on its baseline)
+                    const float fs = px / std::max(1.0f, face->FontSize);
+                    // ".net" IN THE MODERN TYPE, LOWER CASE, GREY (user 2026-11-21: "have .net be the modern text" -- it was the
+                    // wordmark's pixels; before that "make the net lowercase" and "keep it grey.. make sure it also has a
+                    // gradient"): Jost Medium (this face) with n, e, t pointed back at their own lower-case glyphs for this line
+                    // (the face maps a..z to its capitals -- app_hud's yFont_), put back after; sized so its n stands as tall as
+                    // the mark's small letters (4 cells) -- the mark's l, b, t rise one cell over, as a t's ascender does; feet
+                    // on one baseline; a grey from a mid grey at its top to the dark grey the .net was, down each letter; the dot
+                    // evenly between the mark's t and the n (the same ink gap either side of it, measured off the glyphs)
+                    const char *word = ".net";
+                    auto lowerGlyph = [&](ImWchar c) -> int {
+                        for (int gi = 0; gi < face->Glyphs.Size; ++gi)
+                            if (face->Glyphs[gi].Codepoint == unsigned(c)) return gi;
+                        return -1;
+                    };
+                    static const ImWchar kLow[3] = {'n', 'e', 't'};
+                    ImWchar savedIdx[3] = {};
+                    float savedAdv[3] = {};
+                    bool swapped[3] = {};
+                    for (int k = 0; k < 3; ++k) {
+                        const ImWchar c = kLow[k];
+                        const int gi = lowerGlyph(c);
+                        if (gi < 0 || face->IndexLookup.Size <= int(c) || face->IndexAdvanceX.Size <= int(c)) continue;
+                        savedIdx[k] = face->IndexLookup[c], savedAdv[k] = face->IndexAdvanceX[c];
+                        face->IndexLookup[c] = ImWchar(gi), face->IndexAdvanceX[c] = face->Glyphs[gi].AdvanceX;
+                        swapped[k] = true;
+                    }
+                    // THE MARK'S SIZE KEPT (as tall as the capitals were -- "...the same hiehgt as net")
+                    const ImFontGlyph *gN = face->FindGlyph('N');   // (still the capital: N is not swapped)
+                    const float capH = gN ? (gN->Y1 - gN->Y0) * fs : 0.48f * px;
+                    const float cell = 0.2f * capH, air = 0.7f * cell;
+                    // ...AND .net's SIZE OFF IT: its n's height (x-height) = the mark's 4 small cells
+                    const ImFontGlyph *gn = face->FindGlyph('n');
+                    const float xHatPx = gn ? (gn->Y1 - gn->Y0) * fs : 0.34f * px;
+                    const float pxNet = px * (4.0f * cell) / std::max(1.0f, xHatPx), fsNet = pxNet / std::max(1.0f, face->FontSize);
+                    // .net SPACED AS THE MARK IS (user 2026-11-22: "move the .net letters closer together to match the voxelbit
+                    // lettering spacing"): the mark's letters stand one empty cell plus the air apart, ink to ink -- so do
+                    // .net's, and the dot after the mark's t; the face's own tracked advances no longer set it
+                    const float gap = cell + air;
+                    const ImFontGlyph *ng[8] = {};
+                    int nNet = 0;
+                    float netInkW = 0.0f;
+                    for (int k = 0; word[k] && k < 8; ++k) {
+                        ng[k] = face->FindGlyph(ImWchar(word[k]));
+                        if (ng[k]) netInkW += (ng[k]->X1 - ng[k]->X0) * fsNet, ++nNet;
+                    }
+                    netInkW += gap * float(std::max(0, nNet - 1));
+                    auto colX = [&](int col) { return float(col) * cell + float(letterOf(std::min(col, 31))) * air; };
+                    const float markW = colX(31) + cell;
+                    const float allW = markW + gap + netInkW;
+                    // (A LITTLE LOWER -- user 2026-11-21: "move it slightly lower on the screen"; was 4.5% under the foot)
+                    const ImVec2 pos(0.5f * (float(fbW) - allW), sy + 0.075f * float(fbH));
+                    const float base = pos.y + (gN ? gN->Y1 * fs : face->Ascent * fs);   // (the baseline)
+                    // .net's line top, so its baseline is the mark's (its n's foot on the baseline); each letter's pen
+                    const float netY = base - (gn ? gn->Y1 * fsNet : face->Ascent * fsNet);
+                    float penAt[8] = {};
+                    {
+                        float inkL = pos.x + markW + gap;
+                        for (int k = 0; word[k] && k < 8; ++k) {
+                            if (!ng[k]) continue;
+                            penAt[k] = inkL - ng[k]->X0 * fsNet;
+                            inkL = penAt[k] + ng[k]->X1 * fsNet + gap;
+                        }
+                    }
+                    ImDrawList *dl = ImGui::GetBackgroundDrawList();
+                    auto cellAt = [&](int c, int r, ImU32 col, float ox, float oy) {
+                        const float x = pos.x + colX(c), y = base - float(5 - r) * cell;
+                        dl->AddRectFilled(ImVec2(x + ox, y + oy), ImVec2(x + ox + cell + 0.5f, y + oy + cell + 0.5f), col);
+                    };
+                    const std::string ttf = asset("game/assets/fonts/Jost-Medium.ttf");
+                    netGlyphLines(ttf, '.');   // (the face's file read, once)
+                    const float sTT = gNetFontState == 1 ? stbtt_ScaleForPixelHeight(&gNetFont, face->FontSize) : 0.0f;
+                    // THE SHADOW, SMOOTH (user 2026-11-22: "the drop shadow is still using pixels... remove the pixels as the
+                    // drop shadow and make it a smooth drop shadow" -- it was each cell's square, blurred a little, and .net's
+                    // letters laid round): the words' own coverage -- the mark's cells and .net's glyphs, rasterised off the
+                    // face's outlines -- in a mask a sample every ~1.25 px, Gaussian-blurred (sigma half a cell), drawn as one
+                    // mesh whose vertex alphas carry it, so the edge has no steps; close, down and right as before. Built
+                    // once and kept (it only changes when the card's size does)
+                    {
+                        const float sx = 0.025f * px, sdy = 0.035f * px, sigma = 0.5f * cell;
+                        const float pad = 3.0f * sigma + 1.0f;
+                        const float bx0 = -pad, bx1 = allW + pad, by0 = -6.5f * cell - pad, by1 = 1.5f * cell + pad;   // (from pos.x / base)
+                        if (gNetShadow.empty() || fabsf(gNetShadowKey[0] - cell) > 1e-3f || fabsf(gNetShadowKey[1] - pxNet) > 1e-3f ||
+                            fabsf(gNetShadowKey[2] - allW) > 1e-3f) {
+                            float step = 1.25f;
+                            while (((bx1 - bx0) / step + 1.0f) * ((by1 - by0) / step + 1.0f) > 16000.0f) step *= 1.15f;
+                            const int W = int(ceilf((bx1 - bx0) / step)) + 1, H = int(ceilf((by1 - by0) / step)) + 1;
+                            std::vector<float> m(size_t(W) * size_t(H), 0.0f);
+                            const auto boxIn = [&](float rx0, float ry0, float rx1, float ry1) {   // (a box's area share per sample)
+                                const int i0 = std::max(0, int(floorf((rx0 - bx0) / step - 0.5f))), i1 = std::min(W - 1, int(ceilf((rx1 - bx0) / step + 0.5f)));
+                                const int j0 = std::max(0, int(floorf((ry0 - by0) / step - 0.5f))), j1 = std::min(H - 1, int(ceilf((ry1 - by0) / step + 0.5f)));
+                                for (int j = j0; j <= j1; ++j) {
+                                    const float cy = by0 + float(j) * step;
+                                    const float oy = std::max(0.0f, std::min(ry1, cy + 0.5f * step) - std::max(ry0, cy - 0.5f * step)) / step;
+                                    if (oy <= 0.0f) continue;
+                                    for (int i = i0; i <= i1; ++i) {
+                                        const float cx = bx0 + float(i) * step;
+                                        const float ox = std::max(0.0f, std::min(rx1, cx + 0.5f * step) - std::max(rx0, cx - 0.5f * step)) / step;
+                                        float &cv = m[size_t(j) * size_t(W) + size_t(i)];
+                                        cv = std::min(1.0f, cv + ox * oy);
+                                    }
+                                }
+                            };
+                            for (const VbCell &q : kVb) {
+                                const float rx = colX(q.c), ry = -float(5 - q.r) * cell;
+                                boxIn(rx, ry, rx + cell, ry + cell);
+                            }
+                            if (sTT > 0.0f) {
+                                const float sm = sTT * fsNet / step;
+                                for (int k = 0; word[k] && k < 8; ++k) {
+                                    const NetGlyphLines *lines = ng[k] ? netGlyphLines(ttf, word[k]) : nullptr;
+                                    if (!lines) continue;
+                                    const float offX = ng[k]->X0 - floorf(float(lines->bx0) * sTT), offY = ng[k]->Y0 - floorf(-float(lines->by1) * sTT);
+                                    const float ox = penAt[k] - pos.x + offX * fsNet, oy = (netY - base) + offY * fsNet;   // (its origin)
+                                    int w = 0, h = 0, xo = 0, yo = 0;
+                                    unsigned char *bm = stbtt_GetCodepointBitmap(&gNetFont, sm, sm, word[k], &w, &h, &xo, &yo);
+                                    if (!bm) continue;
+                                    const int i0 = int(lroundf((ox + (float(xo) + 0.5f) * step - bx0) / step));
+                                    const int j0 = int(lroundf((oy + (float(yo) + 0.5f) * step - by0) / step));
+                                    for (int j = 0; j < h; ++j)
+                                        for (int i = 0; i < w; ++i) {
+                                            const int mi = i0 + i, mj = j0 + j;
+                                            if (mi < 0 || mj < 0 || mi >= W || mj >= H) continue;
+                                            float &gv = m[size_t(mj) * size_t(W) + size_t(mi)];
+                                            gv = std::max(gv, float(bm[j * w + i]) / 255.0f);
+                                        }
+                                    stbtt_FreeBitmap(bm, nullptr);
+                                }
+                            }
+                            // the blur: a Gaussian, one way then the other
+                            const float sg = std::max(0.5f, sigma / step);
+                            const int R = std::max(1, int(ceilf(3.0f * sg)));
+                            std::vector<float> ker(size_t(2 * R + 1));
+                            float ks = 0.0f;
+                            for (int d = -R; d <= R; ++d) ks += ker[size_t(d + R)] = expf(-0.5f * float(d * d) / (sg * sg));
+                            for (float &kv : ker) kv /= ks;
+                            std::vector<float> tmp(m.size(), 0.0f);
+                            for (int j = 0; j < H; ++j)
+                                for (int i = 0; i < W; ++i) {
+                                    float acc = 0.0f;
+                                    for (int d = -R; d <= R; ++d) {
+                                        const int ii = i + d;
+                                        if (ii >= 0 && ii < W) acc += ker[size_t(d + R)] * m[size_t(j) * size_t(W) + size_t(ii)];
+                                    }
+                                    tmp[size_t(j) * size_t(W) + size_t(i)] = acc;
+                                }
+                            for (int j = 0; j < H; ++j)
+                                for (int i = 0; i < W; ++i) {
+                                    float acc = 0.0f;
+                                    for (int d = -R; d <= R; ++d) {
+                                        const int jj = j + d;
+                                        if (jj >= 0 && jj < H) acc += ker[size_t(d + R)] * tmp[size_t(jj) * size_t(W) + size_t(i)];
+                                    }
+                                    m[size_t(j) * size_t(W) + size_t(i)] = acc;
+                                }
+                            gNetShadow.swap(m);
+                            gNetShadowW = W, gNetShadowH = H, gNetShadowX0 = bx0, gNetShadowY0 = by0, gNetShadowStep = step;
+                            gNetShadowKey[0] = cell, gNetShadowKey[1] = pxNet, gNetShadowKey[2] = allW;
+                        }
+                        const int W = gNetShadowW, H = gNetShadowH;
+                        if (W > 1 && H > 1 && size_t(W) * size_t(H) == gNetShadow.size()) {
+                            constexpr float kShadowA = 0.40f;   // (its darkest, where the words are solid)
+                            const ImVec2 wuv = ImGui::GetFontTexUvWhitePixel();
+                            dl->PrimReserve((W - 1) * (H - 1) * 6, W * H);
+                            const ImDrawIdx b0 = ImDrawIdx(dl->_VtxCurrentIdx);
+                            for (int j = 0; j < H; ++j)
+                                for (int i = 0; i < W; ++i) {
+                                    const float sv = gNetShadow[size_t(j) * size_t(W) + size_t(i)];
+                                    const int a8 = int(clampf(sv * kShadowA * alpha, 0.0f, 1.0f) * 255.0f + 0.5f);
+                                    dl->PrimWriteVtx(ImVec2(pos.x + gNetShadowX0 + float(i) * gNetShadowStep + sx,
+                                                            base + gNetShadowY0 + float(j) * gNetShadowStep + sdy),
+                                                     wuv, IM_COL32(30, 32, 40, a8));
+                                }
+                            for (int j = 0; j < H - 1; ++j)
+                                for (int i = 0; i < W - 1; ++i) {
+                                    const ImDrawIdx q = ImDrawIdx(b0 + j * W + i);
+                                    dl->PrimWriteIdx(q), dl->PrimWriteIdx(ImDrawIdx(q + 1)), dl->PrimWriteIdx(ImDrawIdx(q + W + 1));
+                                    dl->PrimWriteIdx(q), dl->PrimWriteIdx(ImDrawIdx(q + W + 1)), dl->PrimWriteIdx(ImDrawIdx(q + W));
+                                }
+                        }
+                    }
+                    for (const VbCell &q : kVb)
+                        cellAt(q.c, q.r, IM_COL32(int(q.rgb >> 16), int((q.rgb >> 8) & 255), int(q.rgb & 255), int(alpha * 255.0f)), 0.0f, 0.0f);
+                    // .net AS THE DOWNLOAD PILL'S GLASS (user 2026-11-22: "make the .net have the same styling as the download
+                    // button... a dark grey with transparency at the top", then the buy button's rainbow, then "actually make
+                    // the .net a dark grey like the download button with transparency at the top"): each letter the pill's
+                    // dark glass (yGlassBody's: rgb 1,1,2 at 0.80, 45% of that at the letter's own top easing to all of it
+                    // 60% down -- the site's .btn.led) cut by the glyph, in thin rows of the atlas so the clearing is smooth
+                    {
+                        const ImU32 glassRgb = ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 1.0f)) & ~IM_COL32_A_MASK;
+                        dl->PushTextureID(face->ContainerAtlas->TexID);
+                        for (int k = 0; word[k] && k < 8; ++k) {
+                            const ImFontGlyph *g = ng[k];
+                            if (!g || !g->Visible) continue;
+                            const float x0 = penAt[k] + g->X0 * fsNet, x1 = penAt[k] + g->X1 * fsNet;
+                            const float y0 = netY + g->Y0 * fsNet, y1 = netY + g->Y1 * fsNet;
+                            const float clearH = std::max(1.0f, 0.6f * (y1 - y0));
+                            constexpr int kRows = 24;
+                            dl->PrimReserve(kRows * 6, (kRows + 1) * 2);
+                            const ImDrawIdx b0 = ImDrawIdx(dl->_VtxCurrentIdx);
+                            for (int i = 0; i <= kRows; ++i) {
+                                const float tRow = float(i) / float(kRows), y = y0 + (y1 - y0) * tRow, vRow = g->V0 + (g->V1 - g->V0) * tRow;
+                                const float cRow = clampf((y - y0) / clearH, 0.0f, 1.0f);
+                                const float aRow = 0.80f * (0.45f + 0.55f * cRow * cRow * (3.0f - 2.0f * cRow)) * alpha;
+                                const ImU32 col = glassRgb | (ImU32(clampf(aRow, 0.0f, 1.0f) * 255.0f + 0.5f) << IM_COL32_A_SHIFT);
+                                dl->PrimWriteVtx(ImVec2(x0, y), ImVec2(g->U0, vRow), col);
+                                dl->PrimWriteVtx(ImVec2(x1, y), ImVec2(g->U1, vRow), col);
+                            }
+                            for (int i = 0; i < kRows; ++i) {
+                                const ImDrawIdx q = ImDrawIdx(b0 + 2 * i);
+                                dl->PrimWriteIdx(q), dl->PrimWriteIdx(ImDrawIdx(q + 1)), dl->PrimWriteIdx(ImDrawIdx(q + 3));
+                                dl->PrimWriteIdx(q), dl->PrimWriteIdx(ImDrawIdx(q + 3)), dl->PrimWriteIdx(ImDrawIdx(q + 2));
+                            }
+                        }
+                        dl->PopTextureID();
+                        // THE LED ROUND EACH LETTER -- OFF (user 2026-11-22: "remove the leds that go around"; true brings it
+                        // back): yLedPoly round every contour of the face's outline, placed as ImGui placed the bitmap
+                        constexpr bool kNetLedRing = false;
+                        if (kNetLedRing && sTT > 0.0f) {
+                            const float ledU = 0.21f * pxNet;
+                            std::vector<ImVec2> pts;
+                            for (int k = 0; word[k] && k < 8; ++k) {
+                                const NetGlyphLines *lines = ng[k] && ng[k]->Visible ? netGlyphLines(ttf, word[k]) : nullptr;
+                                if (!lines) continue;
+                                const float offX = ng[k]->X0 - floorf(float(lines->bx0) * sTT), offY = ng[k]->Y0 - floorf(-float(lines->by1) * sTT);
+                                for (const std::vector<ImVec2> &run : lines->runs) {
+                                    if (run.size() < 3) continue;
+                                    pts.resize(run.size());
+                                    for (size_t i = 0; i < run.size(); ++i)
+                                        pts[i] = ImVec2(penAt[k] + (run[i].x * sTT + offX) * fsNet, netY + (-run[i].y * sTT + offY) * fsNet);
+                                    const int v0 = dl->VtxBuffer.Size;
+                                    yLedPoly(dl, pts.data(), int(pts.size()), ledU, 1.0f, -0.18f * float(k));
+                                    for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+                                        ImDrawVert &vt = dl->VtxBuffer[i];
+                                        const ImU32 a8 = ImU32(float((vt.col >> IM_COL32_A_SHIFT) & 0xFFu) * alpha + 0.5f);
+                                        vt.col = (vt.col & ~IM_COL32_A_MASK) | (a8 << IM_COL32_A_SHIFT);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (int k = 0; k < 3; ++k)   // (the capitals back, for every other line drawn in this face)
+                        if (swapped[k]) face->IndexLookup[kLow[k]] = savedIdx[k], face->IndexAdvanceX[kLow[k]] = savedAdv[k];
+                }
+            }
+            return;
+        }
         if (deckVr()) {   // (vr.bat's showcase: its title -- "halo" and its line -- the frame rate, and [Y]'s DLSS panel)
             // (NO TITLE since 2026-11-06 -- user: "remove the text from the screen"; drawVrTitle kept, uncalled)
             const float recY = (recClean || quitting_) ? 12.0f : drawFpsReadout(12.0f, fbH, opt_.showFps, false);
@@ -955,9 +1335,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // the frame rate until now.)
         if (showCoords_) {
             const std::string where = fmt("%.0f  %.0f  %.0f", pos_.x, pos_.y, pos_.z);
-            noticeText(pGui, where.c_str(), fbW * 0.5f, y, 0.5f, 0.95f, ImVec4(0.77f, 0.80f, 0.84f, 1.0f),
+            // (25% bigger since 2026-11-21 -- user: "make the coords at the top of the screen 25% bigger": 0.5 -> 0.625,
+            //  the line under it moved down with it)
+            noticeText(pGui, where.c_str(), fbW * 0.5f, y, 0.625f, 0.95f, ImVec4(0.77f, 0.80f, 0.84f, 1.0f),
                        /*tracking=*/1.5f);
-            y += cpx * 0.5f * noticeUi_ * 1.6f;
+            y += cpx * 0.625f * noticeUi_ * 1.6f;
         }
         // half size (user 2026-09-27), with "loading..." -- see app_hud.inl
         noticeText(pGui, label, fbW * 0.5f, y, 0.5f, 0.95f, ImVec4(0.93f, 0.93f, 0.9f, 1.0f), /*tracking=*/1.5f);
@@ -1519,9 +1901,10 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                       v == "youtube" || v == "home" ||
                                       // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
                                       // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
-                                      v == "car" || v == "plane" || v == "jet" || v == "boat" || v == "reset"   // (/reset: 11-20)
+                                      v == "car" || v == "plane" || v == "jet" || v == "boat" || v == "reset" ||   // (/reset: 11-20)
+                                      v == "cascades" || v == "rockies" || v == "smokies"   // (the places by name: 11-21)
                                   ? runCommand(typed)
-                                  : "/car, /plane, /jet, /boat, /reset, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
+                                  : "/car, /plane, /jet, /boat, /reset, /cascades, /rockies, /smokies, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
                 if (!reply.empty()) consoleMsg_ = reply;
             } else {
                 consoleMsg_.clear();   // (as above: a command's notice survives its empty answer)

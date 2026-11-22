@@ -427,37 +427,65 @@ def rocks_place(naturalize, out):
     if not os.path.exists(out):
         ws = [os.path.join(L.WORK, 'win_%d_%d' % (i, j), 'rocks.vbrock') for i, j, ce, cn in L.windows()]
         ws = [p for p in ws if os.path.exists(p) and os.path.getsize(p) > 28]
-        log('rocks: %d windows -> one raster at %.0f, %d m wide' % (len(ws), -W / 2, W))
-        run([os.path.join(TOOLS, 'rock2tiles.exe'), out + '.raw', '0', '0', str(-W / 2), str(-W / 2), str(W), '5000'] + ws,
-            'finish_rock2tiles%d.log' % KM)
+        if os.path.exists(out + '.prog') and os.path.exists(out + '.raw'):
+            log('rocks: the raw and its town pass picked up where they stopped (%s.prog)' % out)
+        else:
+            log('rocks: %d windows -> one raster at %.0f, %d m wide' % (len(ws), -W / 2, W))
+            run([os.path.join(TOOLS, 'rock2tiles.exe'), out + '.raw', '0', '0', str(-W / 2), str(-W / 2), str(W), '5000'] + ws,
+                'finish_rock2tiles%d.log' % KM)
         naturalize.set_dem(BAKE + '.vbdem')
         fr, rx0, rz0, rcell, rtc, rtx, rty, roff = read_head(out + '.raw')
         assert rtc == TC and rcell == CELL
-        offs = np.zeros(rtx * rty, np.int64)
-        kept = dropped = 0
+        # a disk that filled under rock2tiles leaves a short raw (its writes fail silently): stop, never ship holes
+        need = int(roff.max()) + TC * TC * 3 if roff.any() else 0
+        have = os.path.getsize(out + '.raw')
+        if have < need:
+            fr.close()
+            os.remove(out + '.raw')
+            raise SystemExit('rocks: raw is short (%d of %d bytes -- disk full?), removed' % (have, need))
+        log('rocks: raw %.1f GB, %d tiles' % (have / 1e9, int(np.count_nonzero(roff))))
+        fr.close()
+        # town cells dropped IN PLACE (user 2026-11-22, the 100 km raw filled the disk: a second copy beside it
+        # doubled the peak) -- a tile left empty just loses its offset, the raw then becomes the .vbrocks
+        # (user 2026-11-22: the pass ran out of memory at ~87% with the game open -- it saves where it is every 20000
+        #  tiles, a rerun goes on from there; the town drop is idempotent, so a tile done twice is the same tile)
+        offs = roff.copy()
+        kept = dropped = start = 0
+        if os.path.exists(out + '.prog'):
+            with np.load(out + '.prog', allow_pickle=False) as pr:   # (closed: Windows won't replace an open file)
+                offs, kept, dropped, start = pr['offs'].copy(), int(pr['kept']), int(pr['dropped']), int(pr['start'])
+            log('rocks: town pass resumed at tile %d' % start)
         ii = (np.arange(TC) + 0.5) * CELL
-        with open(out + '.part', 'wb') as fo:
-            fo.write(b'VBROCKS1' + struct.pack('<3f3i', rx0, rz0, CELL, TC, rtx, rty))
-            fo.write(b'\0' * (8 * rtx * rty))
-            for k in np.nonzero(roff)[0]:
-                h, e = read_tile(fr, roff[k])
+        ks = np.nonzero(roff)[0]
+        with open(out + '.raw', 'r+b') as fo:
+            for q in range(start, len(ks)):
+                if q > start and q % 20000 == 0:
+                    fo.flush()
+                    with open(out + '.prog.part', 'wb') as fp:
+                        np.savez(fp, offs=offs, kept=kept, dropped=dropped, start=q)
+                    os.replace(out + '.prog.part', out + '.prog')
+                    log('rocks: town pass %d / %d tiles' % (q, len(ks)))
+                k = ks[q]
+                h, e = read_tile(fo, roff[k])
                 wx0, wz0 = rx0 + (k % rtx) * TILE_M, rz0 + (k // rtx) * TILE_M
                 E = np.broadcast_to(CE + wx0 + ii[None, :], (TC, TC))
                 N = np.broadcast_to(CN - (wz0 + ii[:, None]), (TC, TC))
                 dev = naturalize.dev_at(E, N) & (h > 0)
-                dropped += int(dev.sum())
-                h[dev], e[dev] = 0, 0
-                if not h.any():
-                    continue
-                offs[k] = fo.tell()
-                fo.write(h.tobytes())
-                fo.write(e.tobytes())
+                if dev.any():
+                    dropped += int(dev.sum())
+                    h[dev], e[dev] = 0, 0
+                    if not h.any():
+                        offs[k] = 0
+                        continue
+                    fo.seek(int(roff[k]))
+                    fo.write(h.tobytes())
+                    fo.write(e.tobytes())
                 kept += 1
             fo.seek(32)
             fo.write(offs.tobytes())
-        fr.close()
-        os.replace(out + '.part', out)
-        os.remove(out + '.raw')
+        os.replace(out + '.raw', out)
+        if os.path.exists(out + '.prog'):
+            os.remove(out + '.prog')
         log('rocks: %d tiles, %d town rock cells dropped -> %s' % (kept, dropped, out))
     if not os.path.exists(BAKE + '.vboutcrops') or not os.path.exists(BAKE + '.vbboulders'):
         # (a rock_cell place -- Sequoia, user 2026-10-29: "implement all 3 bullet points for the rocks": the boulders' own

@@ -24,6 +24,21 @@ bool Particles::load(World &world, Tracer *tracer) {
         int bx = 0, by = 0, bz = 0;
         blue_ = world.addFlyerModel(mo, "boost smoke", &bx, &by, &bz, /*keepVoxels=*/false);
     }
+    {   // THE BLOOD'S DARK RED (see bleed): one voxel, a colour -- NOT the ember's red, which glows; a drop lying on the
+        // ground 30 s must be lit as the ground is
+        VoxModel mo;
+        mo.sx = mo.sy = mo.sz = 1;
+        mo.m.assign(1, 1);
+        mo.pal[0] = {kBloodRgb[0], kBloodRgb[1], kBloodRgb[2], 255};
+        // ...ON ITS RESERVED SHARED ID (behaviourMtl(9) -- see kBloodRgb): in the model's own table it lit up as the
+        // emitter that shares its raw id (user 2026-11-21: "the blood voxels seem to be emitted light")
+        const size_t forcedWas = world.forcedColour_.size();
+        if (const uint8_t bl = world.behaviourMtl(9)) world.forceModelColour(kBloodRgb[0], kBloodRgb[1], kBloodRgb[2], bl);
+        int bx = 0, by = 0, bz = 0;
+        blood_ = world.addFlyerModel(mo, "blood drop", &bx, &by, &bz, /*keepVoxels=*/false);
+        world.forcedColour_.resize(forcedWas);
+        std::printf("  blood    material %u (shared, lit)%c", unsigned(world.behaviourMtl(9)), 10);
+    }
     // -- ...AND THE TEAR IS THE SMOKE'S OWN VOXEL ----------------------
     //
     // (user 2026-09-15: "the wheat is missing all of its voxel besides the
@@ -285,7 +300,7 @@ void Particles::publish(World &world, double nowMs) {
     const float turnDt = dt > 0.25f ? 0.0f : dt;
     for (int i = 0; i < kParticleSlots; ++i) {
         const P &q = p_[size_t(i)];
-        const int model = q.blue && blue_ >= 0 ? blue_ : q.smoke ? smoke_ : (q.tear ? tear_ : (q.red ? red_ : spark_));
+        const int model = q.blood && blood_ >= 0 ? blood_ : q.blue && blue_ >= 0 ? blue_ : q.smoke ? smoke_ : (q.tear ? tear_ : (q.red ? red_ : spark_));
         if (!q.live || model < 0) {
             world.setFlyerInstance(kParticleSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr,
                                    false);

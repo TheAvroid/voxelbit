@@ -18,6 +18,17 @@ NOT a dam model (11-18 the user had the built dams reverted): the ground only, a
 Every change is kept to undo: <bake>.damroad-undo.npz (cells, old height, old cover byte) and the plant files'
 .before-damroad copies; --undo puts them back and rebuilds the .vbtile.
 Refuses to run while v1.exe runs (the game streams its ground from the .vbtile this rewrites).
+
+2026-11-21 (user, earth.bat dia80: "the road at the damn is ill formed: dented in" + "the texture of the damn is wack"):
+  4. THE APPROACHES: past each end the deck only eased over kEndTaper into the abutments' own road -- whose lidar is
+     dented at its SIDES there (cells 2-4.5 m off the line at 361 m, the centreline level at ~373): the painted asphalt
+     sank into a trench along one edge. Road cells kHalf either side of the way (taken on kApproachM past each end)
+     lower than the centreline beside them are raised to it -- never lowered.
+  5. THE FACE IS ONE MATERIAL: its cells carried whatever cover the photo gave them -- forest, rock, snow, road, meadow
+     -- so the face drew column by column in different families (litter, talus, grass): stripes. Every face cell is
+     rock (class 3, its own colour nibble kept).
+  --touchup: steps 4 and 5 ALONE on a bake dam_road already did (dia80), with their own undo (<bake>.damroad2-undo.npz;
+  --touchup --undo puts them back).
 """
 import json, os, shutil, struct, subprocess, sys
 import numpy as np
@@ -39,6 +50,9 @@ kLakeReach = 10.0    # lake-side lumps out to this from the centreline become la
 kFaceM = 40.0        # the downstream face smoothed this far out from the deck's edge
 kSigmaS = 3.0        # ...along the arch, metres
 kEndTaper = 6.0      # the deck eases into the abutments' own road over this past each end
+kApproachM = 40.0    # 4: the road graded from the deck to its own height this far past each end
+TOUCH = '--touchup' in sys.argv
+UNDO2 = BAKE + '.damroad2-undo.npz'
 
 
 def log(s):
@@ -66,7 +80,9 @@ def load_pts(path, stride):
     return b, np.frombuffer(b[12:12 + 4 * stride * n], np.float32).reshape(n, stride)
 
 
-def crest_line():
+def crest_line(extend=0.0):
+    """the way's centreline over the dam, 1 m apart -- with extend > 0 taken on that far past each end along the way
+    (the approaches, step 4), and the span's two ends' distances along it"""
     from pyproj import Transformer
     T = Transformer.from_crs('EPSG:4326', 'EPSG:32610', always_xy=True)
     d = json.load(open(P['dir'] + '/osm_roads.json', encoding='utf-8'))
@@ -75,7 +91,18 @@ def crest_line():
     a = int(np.argmin(np.hypot(pts[:, 0] - kSpan[0][0], pts[:, 1] - kSpan[0][1])))
     b = int(np.argmin(np.hypot(pts[:, 0] - kSpan[1][0], pts[:, 1] - kSpan[1][1])))
     lo, hi = min(a, b), max(a, b)
-    pts = pts[lo:hi + 1]
+    if extend > 0.0:   # (whole points of the way past each end, enough to reach `extend`)
+        seg = np.hypot(*np.diff(pts, axis=0).T)
+        lo2, acc = lo, 0.0
+        while lo2 > 0 and acc < extend + 5.0:
+            acc += seg[lo2 - 1]; lo2 -= 1
+        hi2, acc = hi, 0.0
+        while hi2 < len(pts) - 1 and acc < extend + 5.0:
+            acc += seg[hi2]; hi2 += 1
+        span = pts[lo:hi + 1]
+        pts = pts[lo2:hi2 + 1]
+    else:
+        pts = pts[lo:hi + 1]
     # SMOOTHED AND 1 m APART (the way's corners made wedges of the face where the measure along it jumped -- radial
     # streaks in the first preview): Chaikin's corner cutting, ends kept, then resampled every metre
     for _ in range(4):
@@ -86,7 +113,13 @@ def crest_line():
         pts = np.array(q)
     d = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(pts, axis=0).T))])
     t = np.linspace(0.0, d[-1], int(np.ceil(d[-1])) + 1)
-    return np.stack([np.interp(t, d, pts[:, 0]), np.interp(t, d, pts[:, 1])], 1)
+    line = np.stack([np.interp(t, d, pts[:, 0]), np.interp(t, d, pts[:, 1])], 1)
+    if extend <= 0.0:
+        return line
+    # the span's ends on the long line: its points nearest the span's first and last way points
+    ka = int(np.argmin(np.hypot(line[:, 0] - span[0][0], line[:, 1] - span[0][1])))
+    kb = int(np.argmin(np.hypot(line[:, 0] - span[-1][0], line[:, 1] - span[-1][1])))
+    return line, float(min(ka, kb)), float(max(ka, kb))
 
 
 def project(line, X, Z):
@@ -141,9 +174,11 @@ def plan():
     # 1. THE DECK: level, paved, eased into the ends (past an end the deck's weight falls to 0 over kEndTaper)
     endW = np.clip(1.0 - np.maximum(-S, S - Ltot) / kEndTaper, 0.0, 1.0)
     deck = (np.abs(Ul) <= kHalf) & onSpan & ~water
-    h1[deck] = h0[deck] + (H - h0[deck]) * endW[deck]
+    if not TOUCH:
+        h1[deck] = h0[deck] + (H - h0[deck]) * endW[deck]
     full = deck & (endW >= 1.0)
-    c1[full] = np.uint8(12 << 4) | (c0[full] & 15)
+    if not TOUCH:
+        c1[full] = np.uint8(12 << 4) | (c0[full] & 15)
     # 2. THE LAKE SIDE straight down: dry cells between the deck's edge and the water (only where water lies out there)
     lake = (Ul > kHalf) & (Ul <= kLakeReach) & (S > 0) & (S < Ltot) & ~water & (h0 > lakeLvl - 0.5)
     from scipy import ndimage
@@ -154,12 +189,16 @@ def plan():
         wb = c0
     # (only lumps that are part of the dam's lake-side strip, not the abutments' banks: under 6 m over the water)
     lake &= h0 < lakeLvl + 6.0
+    if TOUCH:
+        lake[:] = False
     h1[lake] = lakeLvl
     c1[lake] = wb[lake]
     # 3. THE DOWNSTREAM FACE smoothed along the arch: face cells (under the deck) within kFaceM of the deck's edge
     face = (Ul < -kHalf) & (Ul >= -kHalf - kFaceM) & (S > 0) & (S < Ltot) & (h0 < H - 0.5) & ~water
     fj, fi = np.nonzero(face)
-    fs, fu, fh = S[face], Ul[face], h0[face]
+    if TOUCH:   # (already smoothed: steps 4 and 5 only)
+        fj = fi = np.zeros(0, np.int64)
+    fs, fu, fh = S[face][:len(fj)] if TOUCH else S[face], Ul[face][:len(fj)] if TOUCH else Ul[face], h0[face][:len(fj)] if TOUCH else h0[face]
     sm = np.empty_like(fh)
     order = np.argsort(fs)
     fs_o = fs[order]
@@ -172,6 +211,30 @@ def plan():
         w = np.exp(-0.5 * ((fs[idx] - fs[k]) / kSigmaS) ** 2)
         sm[k] = float((fh[idx] * w).sum() / w.sum())
     h1[fj, fi] = np.minimum(sm, H - 0.3)
+    # 4. THE APPROACHES' DENTS FILLED (see the top): the way's centreline taken on kApproachM past each end (only as far
+    #    as the way itself goes -- past its last point the measure runs on into the hillside); every road cell in the deck's
+    #    width LOWER than the centreline there (its median over 3 m along) is raised to it. Never lowered: a cut bank
+    #    above the road stays
+    lineX, sa, sb = crest_line(kApproachM)
+    S2, U2, L2 = project(lineX, X, Z)
+    centre2 = (np.abs(U2) < 0.75) & ~water
+    band = (np.abs(U2) <= kHalf) & ((S2 < sa) | (S2 > sb)) & (S2 >= 0.0) & (S2 <= L2) & ~water
+    prof = np.full(int(np.ceil(L2)) + 2, np.nan)
+    for k in range(len(prof)):
+        m = centre2 & (np.abs(S2 - k) <= 1.5)
+        if m.sum() >= 3:
+            prof[k] = float(np.median(h1[m]))
+    tgt = np.interp(S2, np.arange(len(prof))[~np.isnan(prof)], prof[~np.isnan(prof)]) if (~np.isnan(prof)).any() else h1
+    fix = band & (h1 < tgt - 0.3)
+    h1[fix] = tgt[fix]
+    c1[fix] = np.uint8(12 << 4) | (c1[fix] & 15)
+    log('dam_road: approaches -- %d dented road cells raised to the centreline (by up to %.1f m), the way %.0f m past the start '
+        'and %.0f m past the end' % (int(fix.sum()), float((h1 - h0)[fix].max()) if fix.any() else 0.0, sa, L2 - sb))
+    # 5. THE FACE ONE MATERIAL: rock, each cell's colour nibble kept
+    rockF = face & ((c1 >> 4) != 3)
+    c1[rockF] = np.uint8(3 << 4) | (c1[rockF] & 15)
+    log('dam_road: face -- %d of %d cells made rock (were %s)' % (int(rockF.sum()), int(face.sum()),
+        dict(zip(*np.unique(c0[rockF] >> 4, return_counts=True))) if rockF.any() else {}))
     ch = np.abs(h1 - h0) > 1e-4
     cc = c1 != c0
     log('dam_road: deck %d cells (%d paved), lake side %d cells to the lake, face %d cells smoothed (moved median %.2f m, max %.1f m)' % (
@@ -217,11 +280,14 @@ def retile():
 def apply(p):
     if game_running():
         sys.exit('dam_road: the game is running -- it streams this map from the .vbtile this rewrites. Close it first.')
-    if os.path.exists(UNDO):
-        sys.exit('dam_road: already applied (%s) -- --undo first to run it again' % UNDO)
+    u = UNDO2 if TOUCH else UNDO
+    if os.path.exists(u):
+        sys.exit('dam_road: already applied (%s) -- --undo first to run it again' % u)
+    if TOUCH and not os.path.exists(UNDO):
+        sys.exit('dam_road: --touchup is for a bake dam_road already did -- run it without --touchup')
     jj, ii = np.nonzero(p['mask'])
     gj, gi = jj + p['z0'], ii + p['x0']
-    np.savez(UNDO, j=gj, i=gi, h=p['h0'][jj, ii].astype(np.float32), c=p['c0'][jj, ii])
+    np.savez(u, j=gj, i=gi, h=p['h0'][jj, ii].astype(np.float32), c=p['c0'][jj, ii])
     dem = np.memmap(BAKE + '.vbdem', np.float32, 'r+', 104, (W, W))
     cov = np.memmap(BAKE + '.vbcov', np.uint8, 'r+', 210, (2, W, W))
     dem[gj, gi] = p['h1'][jj, ii].astype(np.float32)
@@ -229,6 +295,9 @@ def apply(p):
     dem.flush(); cov.flush()
     del dem, cov
     log('dam_road: %d cells written' % len(gj))
+    if TOUCH:   # (the deck's plants went with the first run)
+        retile()
+        return
     # plants on the deck: out (trees/shrubs in the map's frame, boulders in WORLD m)
     deckF = set((p['z0'] + np.nonzero(p['deck'])[0]).astype(np.int64) * W + (p['x0'] + np.nonzero(p['deck'])[1]))
     for ext, stride, offset in (('.vbtrees', 4, 0.0), ('.vbshrubs', 4, 0.0), ('.vbboulders', 8, W / 2)):
@@ -252,7 +321,7 @@ def apply(p):
 def undo():
     if game_running():
         sys.exit('dam_road: the game is running -- close it first.')
-    with np.load(UNDO) as u:
+    with np.load(UNDO2 if TOUCH else UNDO) as u:
         j, i, h, c = u['j'], u['i'], u['h'], u['c']
     dem = np.memmap(BAKE + '.vbdem', np.float32, 'r+', 104, (W, W))
     cov = np.memmap(BAKE + '.vbcov', np.uint8, 'r+', 210, (2, W, W))
@@ -260,10 +329,10 @@ def undo():
     cov[0, j, i] = c
     dem.flush(); cov.flush()
     del dem, cov
-    for ext in ('.vbtrees', '.vbshrubs', '.vbboulders'):
+    for ext in ('.vbtrees', '.vbshrubs', '.vbboulders') if not TOUCH else ():
         if os.path.exists(BAKE + ext + '.before-damroad'):
             os.replace(BAKE + ext + '.before-damroad', BAKE + ext)
-    os.remove(UNDO)
+    os.remove(UNDO2 if TOUCH else UNDO)
     log('dam_road: undone (%d cells back)' % len(j))
     retile()
 

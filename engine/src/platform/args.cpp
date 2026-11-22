@@ -728,6 +728,14 @@ const Flag kFlags[] = {
         o->stageAtStart = true;
         return Took;
     }},
+    // --deck-apple: that room with THE APPLE'S END CARD in it (apple.bat) -- see Options::deckApple
+    {{"--deck-apple"}, V2_FLAG {
+        o->deckVr = true;
+        o->deckVrTrees = true;
+        o->deckApple = true;
+        o->stageAtStart = true;
+        return Took;
+    }},
     // --level: arrive in the building rather than the wood. See --stage, and
     // Options::levelAtStart for why a key alone is not enough.
     {{"--level"}, V2_FLAG { o->levelAtStart = true; return Took; }},
@@ -1223,7 +1231,9 @@ void loadSettings(int argc, char **argv, Options *o) {
         if (a == "--warm-shaders") warm = true;
         if (a == "--background" || a == "--out" || a == "--render") automated = true;
         // (THE VR SHOWCASE neither: its --fov 30 was saved over the player's own on the way out -- 2026-11-06)
-        if (a == "--deck-vr" || a == "--deck-vr-trees") automated = true;
+        // (...NOR APPLE.BAT'S END CARD -- 2026-11-21, the user: "why was my fov at 30?": --deck-apple was missing here, so
+        //  apple.bat's --fov 30 went into the player's own settings on its way out and earth.bat came up at 30)
+        if (a == "--deck-vr" || a == "--deck-vr-trees" || a == "--deck-apple") automated = true;
     }
     // (V2_LOAD_SETTINGS=1: a headless BENCH run takes the player's own settings -- world layers, wind, life, DLSS mode --
     //  so it measures the game as it is played; 2026-10-14 optimisation pass)

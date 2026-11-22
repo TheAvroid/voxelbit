@@ -61,7 +61,29 @@ struct TreeStream {
     //  2026-11-13: "why is the game running so poorly now")
     static constexpr float kThinP = 2.0f;
     static constexpr int kThinMaxB = 8;
+    // THE THINNING IN QUARTER STEPS, ON STABLE SLOTS (user 2026-11-21, a video flying over the forest: "look at the tree
+    // shadows... how the dissapear and reappaer" -> "would this be lod shadows?"): a far region drew every 2^b-th record,
+    // its slot j holding record j * 2^b -- so a change of b moved EVERY slot to another tree (a region thinned 4 -> 2 kept
+    // records 0..n/2 at once, the rest of its trees and their shadows gone until the far structure's next build took the
+    // added slots, up to 6 s later), and half the region's trees came or went in one frame, each left one ~1.4x wider.
+    // Now a region draws the first K of its records in a fixed shuffled order (thinRecord) -- a change only adds or drops
+    // slots at the END -- and K moves in quarter steps of the same curve (kThinLevels a halving: ~16% of them at a time,
+    // the kept ones widened by a quarter step). A step is coded 1 (whole) or kThinCode0 + L, L quarter steps in
     int treeStepAt(double d, int cur) const;   // the step for a region d m off that has cur now (0: not drawn)
+    static constexpr int kThinLevels = 4, kThinCode0 = 1000;
+    static int thinLevel(int step) { return step <= 1 ? 0 : step - kThinCode0; }
+    static double thinFactor(int step) { return step <= 1 ? 1.0 : std::exp2(double(thinLevel(step)) / double(kThinLevels)); }
+    static int thinKeep(int n, int step) { return step <= 1 ? n : std::max(1, int(std::ceil(double(n) / thinFactor(step)))); }
+    // ...the shuffled order: a golden-ratio stride through the region's n records (coprime with n), the same for every K
+    static uint64_t thinStride(int n) {
+        if (n <= 1) return 1;
+        uint64_t s = uint64_t(std::llround(double(n) * 0.6180339887)) % uint64_t(n);
+        if (s == 0) s = 1;
+        const auto gcd = [](uint64_t a, uint64_t b) { while (b) { const uint64_t t = a % b; a = b, b = t; } return a; };
+        while (gcd(s, uint64_t(n)) != 1) s = s + 1 < uint64_t(n) ? s + 1 : 1;
+        return s;
+    }
+    static int thinRecord(int j, int n, uint64_t stride) { return n <= 1 ? j : int((uint64_t(j) * stride) % uint64_t(n)); }
     float thinFrom() const { return thinR_; }
     // THE FOREST'S COVER for the far ground (load): 0..255 a kCoverCellM square, row z, from (coverX0_, coverZ0_) WORLD m
     static constexpr double kCoverCellM = 32.0;
@@ -177,6 +199,9 @@ struct TreeStream {
     // the mechanics to the onion as you did the carrot") -- the eighth kind, kCarrotFlower + kVegOnion. A VEGETABLE is
     // one of these (kVegCarrot, kVegOnion): the same patches, sway, grass-green stalk and pulling up.
     static constexpr int kVegCarrot = 0, kVegOnion = 1, kVegKinds = 2;
+    // ...AND THE APPLE ON THE FOREST FLOOR (user 2026-11-21: "let the player pick up the apple by right clicking"):
+    // takeVeg answers kVegApple for one (an understory record, plantOf == kApples) -- not a vegetable kind, no patch
+    static constexpr int kVegApple = 2;
     void enableVeg(int veg, const std::string &voxPath);
     void enableCarrots(const std::string &voxPath) { enableVeg(kVegCarrot, voxPath); }
     static constexpr int kCarrotFlower = 6;   // the first vegetable's flower slot; the onion's is 7

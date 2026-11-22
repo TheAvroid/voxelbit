@@ -53,6 +53,7 @@ kSurfSlopeMissed = 0.10   # ...up to this on a lake the photo mostly missed (kMi
 kMissedFrac = 0.3         # ...the at-level ground joined to it at least this much of its water
 kSurfReachM = 600     # ...within this of it
 kThinM = 20          # D: land thinner than 2 x this reaching into big water (piers, booms, pens)
+kSinkM = 3.0         # A/B/D: land at most this far UNDER the water's level (a dam's air side is not a pier)
 
 
 def log(s):
@@ -161,7 +162,11 @@ def tile_fix(c8, h):
     # the nearest big water cell (its height = the water's level there; its byte = the water's look)
     dist, (wi, wj) = ndimage.distance_transform_edt(~big, return_indices=True)
     lvl = hl[wi, wj]
-    low = h <= lvl + kRiseM
+    # ...AND NO MORE THAN kSinkM UNDER IT (user 2026-11-21, Diablo Dam: "theres this weird peicces of water" -- D took the
+    #  dam's downstream top, 50-100 m UNDER the lake, as a pier and raised 205 m2 of it to the lake's level: a pillar of
+    #  'lake' in front of the dam face. A dock, a boom, a mud fleck is AT the water's level; land far below it is a dam's
+    #  air side or a cliff under a reservoir)
+    low = (h <= lvl + kRiseM) & (h >= lvl - kSinkM)
     # A: gaps
     closed = ndimage.binary_closing(big, structure=disk(kGapM), border_value=1)
     a = closed & ~big & ~water

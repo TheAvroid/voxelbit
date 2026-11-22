@@ -1,6 +1,6 @@
 <!doctype html>
 <!-- voxelbit.net = the Desktop 2.html draft (user 2026-11-17: "take 2.html and its contents and put it on voxelbit.net").
-     Its voxelbit.net/ asset URLs made relative, the download -> the launcher voxelbit.exe?v=17, timeline2.webm added for the
+     Its voxelbit.net/ asset URLs made relative, the download -> the launcher voxelbit.exe?v=18, timeline2.webm added for the
      game's Chromium (no H.264). The page this replaced: C:/voxelbit/source/website-backup/index-2026-11-17-before-2html.html -->
 <html lang="en">
 <head>
@@ -76,6 +76,53 @@ body::after {
 .btn:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 4px; }
 .btn.gold { background: linear-gradient(180deg, var(--gold-hi), var(--gold)); color: #1b1305; box-shadow: 0 0 0 rgba(233,196,106,0); }
 .btn.gold:hover { box-shadow: 0 0 36px rgba(233,196,106,0.45); }
+/* THE GAME'S OWN PILL, EXACTLY (user 2026-11-21: "make the download button have the same styling as in game... style like
+   the pills at the top of the ui" -> "a dark grey pill with the led going around it" -> "double check that the button
+   styling is exactly the same... the settings pill for example.... the led is off"). The settings panel's tab pill
+   (drawYPanel's pillGlass + yLed), in the game's own units -- u = the pill's height / 2.3, as the buy pill is 2.3 u tall:
+   - THE GLASS: near black (1, 1, 2) at 0.80 (0.90 hovered), CLEARER TOWARD THE TOP -- 45% of that at the top, all of it
+     60% down, smoothstepped (yGlassBody); a soft dark shadow ring outside the edge (6 rings of 0.07 u, 34 * f^2)
+   - THE LED: drawn by the script below the page (ledPills) -- the game's yLed, point for point
+   - the words white at 160 of 255 (235 hovered), Jost caps tracked; lifted 0.24 u on hover over ~0.08 s (yHoverLift)
+   (:where keeps the position weakest -- .cards-dl is absolutely placed; the lift is `translate`, .cards-dl centres by
+   transform) */
+:where(.btn.led) { position: relative; }
+.btn.led {
+  --u: 21.7px;
+  color: rgba(255,255,255,0.63); border: 0;
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%,
+                                      rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  transition: translate 0.15s ease, color 0.15s ease;
+}
+.btn.led:hover {
+  color: rgba(255,255,255,0.92); translate: 0 calc(var(--u) * -0.24);
+  background: linear-gradient(180deg, rgba(1,1,2,0.405) 0%, rgba(1,1,2,0.47) 12%, rgba(1,1,2,0.62) 24%, rgba(1,1,2,0.77) 36%,
+                                      rgba(1,1,2,0.87) 48%, rgba(1,1,2,0.90) 60%, rgba(1,1,2,0.90) 100%);
+}
+.btn.led:active { translate: 0 0; }
+.btn.led:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+.btn.led > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
+/* ...AND THE DISCORD CIRCLE IN THE SAME CLOTHES (user 2026-11-21: "style the discord button the same way" -- it was the
+   blurple gradient): the pill's dark glass and its LED round it (ledPills walks a circle as a stadium with no straight
+   run), the mark white at 160 (235 hovered), lifted on hover as the pill is */
+:where(.top-discord.led) { position: relative; }
+.top-discord.led {
+  --u: 21.7px;
+  color: rgba(255,255,255,0.63);
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%,
+                                      rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  transition: translate 0.15s ease, color 0.15s ease;
+}
+.top-discord.led:hover {
+  color: rgba(255,255,255,0.92); translate: 0 calc(var(--u) * -0.24);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  background: linear-gradient(180deg, rgba(1,1,2,0.405) 0%, rgba(1,1,2,0.47) 12%, rgba(1,1,2,0.62) 24%, rgba(1,1,2,0.77) 36%,
+                                      rgba(1,1,2,0.87) 48%, rgba(1,1,2,0.90) 60%, rgba(1,1,2,0.90) 100%);
+}
+.top-discord.led:active { translate: 0 0; }
+.top-discord.led > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
 .top-dl { justify-self: end; }
 /* the top right: the Discord circle, then the Download button. The circle is the button's height (50 px) and made the way
    the button is -- NO pixel texture (user 2026-11-17: "no pixel texture. same button gradeint as the download. but discord
@@ -160,6 +207,31 @@ a.hero-foot:hover .arrow { transform: translateX(6px); }
 .hero-foot .rule::after { content: ""; position: absolute; left: 0; top: -1px; width: 5px; height: 3px; border-radius: 1px; background: #fff;
   box-shadow: 0 0 5px 1px rgba(255,255,255,0.95), 0 0 12px 3px rgba(255,255,255,0.5); animation: led 2.6s linear infinite; }
 @keyframes led { 0% { transform: translateX(0); opacity: 0; } 10% { opacity: 1; } 88% { opacity: 1; } 100% { transform: translateX(79px); opacity: 0; } }
+/* (THE LINE'S OWN WHITE LIGHT OFF where the game's LED runs it instead -- .led-line, set by ledPills; the line itself stays) */
+.hero-foot .rule.led-line::after { display: none; }
+.hero-foot .rule > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
+/* THE CURSOR IS THE GAME'S CROSSHAIR (user 2026-11-21: "can you also make the cursor the same circle thats in the game as the
+   cross hair"): Crosshair.ps.slang's ring -- 12 px out, its line 3 px through -- drawn the game's way, INVERTING what is
+   under it (its blend: 1 - dst; here mix-blend-mode: difference on white), so it reads on sky and on forest alike. The ring
+   follows the pointer (the script below the page, vbCursor); the arrow is hidden only with a real mouse -- touch and pen
+   keep their own, and nothing changes until the mouse first moves */
+@media (hover: hover) and (pointer: fine) { html.vb-cursor, html.vb-cursor * { cursor: none !important; } }
+.vb-ring { position: fixed; left: 0; top: 0; width: 24px; height: 24px; margin: -12px 0 0 -12px; box-sizing: border-box;
+  border: 3px solid #fff; border-radius: 50%; pointer-events: none; z-index: 2147483647; mix-blend-mode: difference;
+  opacity: 0; will-change: transform; }
+html.vb-cursor .vb-ring { opacity: 1; }
+/* ...AND A CLICK SHOWS THE GAME'S HIT RING (user 2026-11-21: "when I click have it show the green circle around it"): the
+   hitmarker's ring -- 15 to 18 px out, 3 px out from the crosshair's -- in the fishing ring's lime (Hitmarker.ps.slang
+   gGreen: 0.55, 1.0, 0.12), fading out over the game's kHitMarkMs, 250 ms, evenly as its gAlpha does */
+.vb-hit { position: fixed; left: 0; top: 0; width: 36px; height: 36px; margin: -18px 0 0 -18px; box-sizing: border-box;
+  border: 3px solid rgb(196,255,97); border-radius: 50%; pointer-events: none; z-index: 2147483647; opacity: 0; will-change: transform, opacity; }
+/* (THE GAME'S GREEN AS IT IS SEEN -- user 2026-11-21: "have the green ring match the same color as the ingame green ring": the
+   shader's 0.55, 1.0, 0.12 lands on an sRGB screen, so it shows as 196, 255, 97 -- it was 140, 255, 31. HELD WHILE THE
+   BUTTON IS DOWN -- "have it be showing so long as the mouse click is down" -- as the fishing ring is held while a fish is
+   on, then the hit ring's 250 ms fade once it is let go) */
+.vb-hit.held { opacity: 1; animation: none; }
+.vb-hit.on { animation: vbhit 0.25s linear forwards; }
+@keyframes vbhit { from { opacity: 1; } to { opacity: 0; } }
 /* THE WAY DOWN (user 2026-11-17: "an animated v symbol that points downwards at the bottom center of the page indicating there
    another page beneath. have it animated up and down. make it pixelated like an arrow" + "but no tail on the arrow"): a pixel
    chevron, 9 x 5 cells, ONE cell thick ("make the arrow thinner" / "one voxel thick"; it was two), no shaft -- drawn 4 px a cell (3 px on phones) so every cell is a whole square.
@@ -387,9 +459,10 @@ html:not(.js) .rv { opacity: 1; transform: none; }
 
 <!-- 1. THE OPENING -->
 <section class="open" id="open">
-  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline2.jpg?v=3" aria-hidden="true">
-    <source src="timeline2.mp4?v=3" type="video/mp4">
-    <source src="timeline2.webm?v=1" type="video/webm">
+  <!-- THE v1.8 FOOTAGE (user 2026-11-21: "take the v1.8 on the desktop and put it on 2.html... edit out the last part with the apple at the end. then it should keep cycling the footage"): v1.8.mp4 cut at 52.85 s, before its apple end card; was timeline2 -->
+  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline3.jpg?v=1" aria-hidden="true">
+    <source src="timeline3.mp4?v=1" type="video/mp4">
+    <source src="timeline3.webm?v=1" type="video/webm">
   </video>
   <div class="hero-shade" aria-hidden="true"></div>
   <div class="seq" aria-hidden="true">
@@ -407,7 +480,7 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     <!-- THE DISCORD CIRCLE, left of the Download button (user 2026-11-17: "put the discord logo with a purple circle around it
          like before and put it to the left of the download button at the top right"): voxelbit.net's own -- Discord's mark
          in white on its blurple circle (the live page's pixel texture, discpix.png), the button's height, the same invite -->
-    <div class="top-right"><a class="top-discord" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg></a><a class="btn gold top-dl" href="voxelbit.exe?v=17" download="voxelbit.exe">Download</a></div>
+    <div class="top-right"><a class="top-discord led" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="Discord" title="Discord"><svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg></a><a class="btn led top-dl" href="voxelbit.exe?v=18" download="voxelbit.exe">Download</a></div>
   </header>
 
   <div class="hero">
@@ -429,7 +502,7 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     <div class="card"><span class="kick n">02 / 04</span><h2>Every update.<br><em>Free.</em></h2><p>New places and features arrive through the launcher, already paid for.</p></div>
     <div class="card"><span class="kick n">03 / 04</span><h2>RTX 5000 series.<br><em>Minimum.</em></h2><p>voxelbit strives to constantly push the limits of graphical technology without being constrained by older hardware.</p></div>
     <div class="card"><span class="kick n">04 / 04</span><h2>30 minutes<br><em>On us.</em></h2><p>Play the full game free for 30 minutes before you buy.</p></div>
-    <a class="btn gold cards-dl" href="voxelbit.exe?v=17" download="voxelbit.exe">Download</a>
+    <a class="btn led cards-dl" href="voxelbit.exe?v=18" download="voxelbit.exe">Download</a>
     <div class="reel-dots" aria-hidden="true"><i class="on"></i><i></i><i></i><i></i></div>
   </div>
 </section>
@@ -492,6 +565,153 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     }, { threshold: 0.12 });
     items.forEach(function (el) { io.observe(el); });
   }
+})();
+</script>
+<script>
+/* THE GAME'S LED ROUND THE DOWNLOAD PILLS -- engine/src/ui/app_gui.cpp yLed, ported point for point (user 2026-11-21: "double
+   check that the button styling is exactly the same... the led is off"). 320 points round the pill's outline, clockwise from
+   the top's left end; a COMET -- its head round the edge once every 3 s, a tail fading behind it over 40% of the way
+   ((1 - behind / 0.4)^1.6), a 2% run easing in ahead of it, the rest dark; its colour by place along the edge, the four hues
+   (70,150,255 / 170,110,255 / 255,80,150 / 255,170,70) flowing round once every 4 s, lifted 12% toward white. The line sits
+   on the edge's middle; under it a soft dark line (2.4 cw either side, 0.6) so it reads by day; the colour (1.15 cw either
+   side) laid twice; a hot middle (0.45 cw, lifted 65% to white, 0.95). No glow. cw = max(1.5, 0.105 u), u = height / 2.3.
+   Each band fades from its middle to nothing at its edges, as the game's ribbon mesh does -- drawn here as thin strokes.
+   The Discord circle wears it too (a stadium with no straight run). AND THE LINE BETWEEN 2024 AND 2026 (user 2026-11-21:
+   "make the led in the bottom right also the same led on the download button. not white" -- it was a white light with a
+   glow): the same comet, colours and bands along that open line, left to right, its head across in 2.6 s and on past the
+   end until the tail is gone; cw the game's least, 1.5 px. */
+(function () {
+  var STOPS = [[70,150,255],[170,110,255],[255,80,150],[255,170,70],[70,150,255]], PAD = 10;
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var items = [];
+  document.querySelectorAll('.btn.led, .top-discord.led').forEach(function (el, k) {
+    items.push({ el: el, kind: 'pill', phase: 0.33 * k });
+  });
+  document.querySelectorAll('.hero-foot .rule').forEach(function (el) {
+    el.classList.add('led-line');
+    items.push({ el: el, kind: 'line', phase: 0 });
+  });
+  if (!items.length) return;
+  items.forEach(function (it) {
+    var c = document.createElement('canvas'); c.className = 'led'; c.setAttribute('aria-hidden', 'true');
+    it.el.appendChild(c); it.c = c; it.g = c.getContext('2d'); it.w = 0; it.h = 0;
+  });
+  function colour(t, lift, a) {
+    t -= Math.floor(t); var f = t * 4, k = Math.min(3, f | 0), m = f - k, s0 = STOPS[k], s1 = STOPS[k + 1], o = [];
+    for (var i = 0; i < 3; i++) { var v = (s0[i] + (s1[i] - s0[i]) * m) / 255; o.push(Math.round(255 * (v + (1 - v) * lift))); }
+    return 'rgba(' + o[0] + ',' + o[1] + ',' + o[2] + ',' + a.toFixed(3) + ')';
+  }
+  function size(it) {
+    var r = it.el.getBoundingClientRect(), d = window.devicePixelRatio || 1, w = Math.round(r.width), h = Math.max(1, Math.round(r.height));
+    if (w === it.w && h === it.h && d === it.d) return;
+    it.w = w; it.h = h; it.d = d;
+    it.c.width = (w + 2 * PAD) * d; it.c.height = (h + 2 * PAD) * d;
+    it.c.style.width = (w + 2 * PAD) + 'px'; it.c.style.height = (h + 2 * PAD) + 'px';
+    var P = [], i;
+    if (it.kind === 'line') {   // (the open line, left to right along its middle)
+      it.n = Math.max(24, w);
+      for (i = 0; i <= it.n; i++) P.push([PAD + w * i / it.n, PAD + h / 2]);
+      // (AS THICK AS THE DOWNLOAD PILL'S -- user 2026-11-21: "make the line in the bottom right thicker, like the leds on
+      //  the download button": the pill's own cw, max(1.5, 0.105 u) with u its height / 2.3; was the least, 1.5)
+      var pill = document.querySelector('.btn.led'), ph = pill ? pill.getBoundingClientRect().height : 50;
+      it.closed = false; it.cw = Math.max(1.5, 0.105 * ((ph || 50) / 2.3));
+    } else {   // the outline: a stadium, its round ends the half height -- walked by arc length as the game's `at`
+      var x0 = PAD, y0 = PAD, x1 = PAD + w, y1 = PAD + h, R = Math.min(h, w) / 2, sw = Math.max(0, w - 2 * R), sh = Math.max(0, h - 2 * R);
+      var arc = Math.PI / 2 * R, L = 2 * sw + 2 * sh + 4 * arc;
+      var at = function (s) {
+        s = ((s % L) + L) % L;
+        function cor(cx, cy, ang) { return [cx + R * Math.cos(ang), cy + R * Math.sin(ang)]; }
+        if (s < sw) return [x0 + R + s, y0]; s -= sw;
+        if (s < arc) return cor(x1 - R, y0 + R, -Math.PI / 2 + s / R); s -= arc;
+        if (s < sh) return [x1, y0 + R + s]; s -= sh;
+        if (s < arc) return cor(x1 - R, y1 - R, s / R); s -= arc;
+        if (s < sw) return [x1 - R - s, y1]; s -= sw;
+        if (s < arc) return cor(x0 + R, y1 - R, Math.PI / 2 + s / R); s -= arc;
+        if (s < sh) return [x0, y1 - R - s]; s -= sh;
+        return cor(x0 + R, y0 + R, Math.PI + s / R);
+      };
+      it.n = 320;
+      for (i = 0; i < it.n; i++) P.push(at(L * i / it.n));
+      it.closed = true; it.cw = Math.max(1.5, 0.105 * (h / 2.3));
+    }
+    it.P = P;
+  }
+  // a band [-wd, +wd] across the edge, alpha `a` at its middle fading to 0 at its rims: as nested strokes, each a slice
+  function band(it, wd, a, col, comet, flow) {
+    var g = it.g, P = it.P, n = it.n, SL = 4, segs = it.closed ? n : n;
+    for (var s = 1; s <= SL; s++) {
+      g.lineWidth = 2 * wd * s / SL;
+      for (var i = 0; i < segs; i++) {
+        var cm = comet[i]; if (cm <= 0.003) continue;
+        var j = it.closed ? (i + 1) % n : i + 1, aa = a * cm / SL;
+        g.strokeStyle = col ? colour(i / n + flow, col, aa) : 'rgba(0,0,0,' + aa.toFixed(3) + ')';
+        g.beginPath(); g.moveTo(P[i][0], P[i][1]); g.lineTo(P[j][0], P[j][1]); g.stroke();
+      }
+    }
+  }
+  var t0 = performance.now();
+  function frame(now) {
+    var tt = still ? 1.2 : (now - t0) / 1000;
+    for (var q = 0; q < items.length; q++) {
+      var it = items[q], rb = it.el.getBoundingClientRect();
+      if (rb.bottom < -PAD || rb.top > window.innerHeight + PAD || rb.width === 0) continue;   // (off the screen: not drawn)
+      size(it); if (!it.P) continue;
+      var g = it.g, d = it.d || 1, n = it.n, comet = new Array(n + 1), head, i, f;
+      g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, it.w + 2 * PAD, it.h + 2 * PAD); g.lineCap = 'butt';
+      if (it.closed) {
+        head = tt / 3 + it.phase; head -= Math.floor(head);
+        for (i = 0; i < n; i++) {
+          f = i / n; var behind = head - f; behind -= Math.floor(behind); var ahead = f - head; ahead -= Math.floor(ahead);
+          comet[i] = Math.max(behind < 0.4 ? Math.pow(1 - behind / 0.4, 1.6) : 0, ahead < 0.02 ? 1 - ahead / 0.02 : 0);
+        }
+      } else {   // (the line: the head 0 -> 1.4 of it every 2.6 s, so the tail runs off the end before it starts again)
+        head = (tt / 2.6) % 1 * 1.4;
+        for (i = 0; i < n; i++) {
+          f = i / n; var b2 = head - f, a2 = f - head;
+          comet[i] = Math.max(b2 >= 0 && b2 < 0.4 ? Math.pow(1 - b2 / 0.4, 1.6) : 0, a2 >= 0 && a2 < 0.02 ? 1 - a2 / 0.02 : 0);
+        }
+      }
+      var flow = tt * 0.25 + it.phase, cw = it.cw;
+      band(it, cw * 2.4, 0.60, 0, comet, flow);          // (the dark line under it -- read by day)
+      band(it, cw * 1.15, 1.0, 0.12, comet, flow);       // (the colour, laid twice)
+      band(it, cw * 1.15, 1.0, 0.12, comet, flow);
+      band(it, cw * 0.45, 0.95, 0.65, comet, flow);      // (the hot middle)
+    }
+    if (!still) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+<script>
+/* vbCursor -- the game's crosshair ring as the pointer (see .vb-ring): shown on the first real mouse move, hidden when the
+   pointer leaves the window; a touch or a pen puts the system's back */
+(function () {
+  if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  var ring = document.createElement('div'), root = document.documentElement;
+  ring.className = 'vb-ring'; ring.setAttribute('aria-hidden', 'true'); document.body.appendChild(ring);
+  document.addEventListener('pointermove', function (e) {
+    if (e.pointerType !== 'mouse') { root.classList.remove('vb-cursor'); return; }
+    ring.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+    root.classList.add('vb-cursor');
+  }, { passive: true });
+  document.addEventListener('mouseout', function (e) { if (!e.relatedTarget) root.classList.remove('vb-cursor'); });
+  // the hit ring, on a click: where the pointer is, played from the start each time
+  var hit = document.createElement('div'); hit.className = 'vb-hit'; hit.setAttribute('aria-hidden', 'true'); document.body.appendChild(hit);
+  document.addEventListener('pointerdown', function (e) {
+    if (e.pointerType !== 'mouse') return;
+    hit.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+    hit.classList.remove('on'); hit.classList.add('held');
+  }, { passive: true });
+  function release() {   // (let go: the fade from full)
+    if (!hit.classList.contains('held')) return;
+    hit.classList.remove('held'); void hit.offsetWidth; hit.classList.add('on');
+  }
+  document.addEventListener('pointerup', release, { passive: true });
+  document.addEventListener('pointercancel', release, { passive: true });
+  window.addEventListener('blur', release);
+  document.addEventListener('pointermove', function (e) {
+    if (e.pointerType === 'mouse') hit.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+  }, { passive: true });
 })();
 </script>
 </body>

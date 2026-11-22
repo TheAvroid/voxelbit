@@ -10,7 +10,7 @@
 //   BEARGRASS    a tussock of wiry grey-green leaves, some with a tall stalk and its cream club of flowers -- dry, open woods
 //   KINNIKINNICK a low glossy mat with red berries -- the dry rises and the sunny edges
 //   SEDGE        a tuft of thin arching blue-green blades -- the wet hollows, in the woods and the meadows
-//   PINECONES    fallen cones lying on their sides, two to five strewn together (user, the same day: "add pinecones to
+//   PINECONES    fallen cones lying on their sides, one at a time since 2026-11-21 (was two to five strewn together) (user, the same day: "add pinecones to
 //                the forest floor") -- under the crowns; since 2026-11-20 the user's own pinecone.vox ("use my pinecone.vox")
 //   STICKS       the user's stick_1.vox / stick_2.vox, alone or crossed (2026-11-20: "add sticks under the trees")
 // ...AND THE MEADOWS' (user 2026-11-20, an open subalpine meadow drawn one flat green: "heather, huckleberry and
@@ -260,25 +260,22 @@ inline void stampUser(Grid &g, const VoxModel &src, int rot, bool lie, float ox,
                     slot = ++*nPal;
                     pal(g.m, slot, rgb[0], rgb[1], rgb[2]);
                 }
-                // (centred on its own middle, then turned)
-                float px = (float(x) - 0.5f * float(lx - 1)) * 0.1f, py = (float(y) - 0.5f * float(ly - 1)) * 0.1f;
+                // (centred on its own middle -- a WHOLE voxel's offset, then turned: an even-sized model's half-voxel
+                //  offsets, +-0.5, both rounded AWAY from the middle in Grid::put, so its middle column stayed empty and
+                //  the apple came out split in two -- user 2026-11-21: "the apples are being split apart")
+                float px = (float(x) - float(lx / 2)) * 0.1f, py = (float(y) - float(ly / 2)) * 0.1f;
                 for (int t = 0; t < (rot & 3); ++t) { const float q = px; px = -py, py = q; }
                 g.put(ox + px, oy + py, float(z) * 0.1f + 0.001f, uint8_t(slot), true);
             }
 }
-// PINECONES (user 2026-11-20: "use my pinecone.vox ... the forest floor under trees"): 2, 3 or 5 of the user's own cone
-// (game/assets/decoration/pinecone.vox, 3 x 3 x 5) strewn within ~0.6 m, each lying on its side along one of four
-// headings -- its seven browns as drawn
+// PINECONES (user 2026-11-20: "use my pinecone.vox ... the forest floor under trees"): the user's own cone
+// (game/assets/decoration/pinecone.vox, 3 x 3 x 5) lying on its side -- its seven browns as drawn. ALWAYS ONE
+// (user 2026-11-21: "it looks like your grouping pine cones together... prevent that from happening. just one
+// pinecone"): was 2, 3 or 5 strewn within ~0.6 m; now a lone cone, the three variants only its heading
 inline VoxModel cones(int v) {
     Grid g(0.9f, 0.4f);
     int nPal = 0;
-    const VoxModel &cone = uservox::get(uservox::kPinecone);
-    Rng r{hash(0xC0E5u, uint32_t(v))};
-    const int n = v == 0 ? 2 : v == 1 ? 3 : 5;
-    for (int c = 0; c < n; ++c) {
-        const float a = 6.2831853f * r.next(), d = c == 0 ? 0.0f : 0.25f + 0.35f * r.next();
-        stampUser(g, cone, int(r.next() * 3.99f), /*lie=*/true, d * std::cos(a), d * std::sin(a), &nPal);
-    }
+    stampUser(g, uservox::get(uservox::kPinecone), v % 3, /*lie=*/true, 0.0f, 0.0f, &nPal);
     return g.m;
 }
 // STICKS (user 2026-11-20: "add sticks under the trees"): the user's two twigs (stick_1.vox, stick_2.vox) as they lie --

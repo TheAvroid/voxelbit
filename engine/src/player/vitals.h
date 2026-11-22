@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdio>
 #include <cstdlib>
 // ---------------------------------------------------------------------------
 // vitals.h -- v1's two bars: health and hunger.
@@ -16,10 +17,13 @@
 // five states because the bar has five points, so a fractional heal would leave
 // the screen between two of them. Hunger is the same subtraction in gold.
 //
-// HEALTH NEVER REGENERATES. Nothing moves it up but eating and nothing moves it
-// down but a hazard -- "the red on the screen is a standing bill, and food is
-// the only way to pay it". Hunger is what paces the healing, because hunger is
-// what empties on its own.
+// HEALTH HEALS ITSELF, IN STEPS (user 2026-11-21: "can you have the player
+// automatically heal just like in call of duty? the healing occurs in steps").
+// Was v1's "health never regenerates -- food is the only way to pay it". Now:
+// no wound for kRegenDelaySecs, then one whole point back every kRegenStepSecs
+// until the bar is full -- each step clears one shade of the red pixelation.
+// Any blow starts the wait over. Eating still heals on top of it. The fps maps
+// keep their own 100-point shooter heal (fightHealYou); `regen` is off there.
 //
 // ---- WHAT A HAZARD'S `amount` MEANS ---------------------------------------
 //
@@ -94,6 +98,12 @@ inline constexpr float kExhSprintMs = 0.62f;
 // goes through hurt() with `bypass`, so it charges no exhaustion of its own:
 // that is what stops the original feeding itself into a spiral.
 inline constexpr float kStarveSecs = 4.0f;
+
+// THE SELF-HEAL (see the note at the top): Call of Duty's ~4 s hold after the last
+// wound (the fps maps' kFightHealDelayMs), then a point a second -- from one point
+// left, full again 8 s after the last hit. V2_NO_REGEN=1 turns it off.
+inline constexpr float kRegenDelaySecs = 4.0f;
+inline constexpr float kRegenStepSecs = 1.0f;
 // -- HOW LONG A BREATH LASTS, AND WHAT IT COSTS AFTER THAT ------------------
 //
 // (user 2026-09-21: "allow the player to drown and die underwater".)
@@ -157,6 +167,8 @@ struct Vitals {
     float exh = 0.0f;
     float starveT = 0.0f;
     float hurtT = 0.0f;   // 1 on the blow, down to 0 over kVitHurtFall
+    float regenT = 0.0f;  // seconds since the last blow -- the self-heal's clock
+    bool regen = true;    // the self-heal on (the app turns it off in the fps maps -- they heal their own way)
     // HUNGER POINTS THAT LAST TWICE AS LONG (user 2026-10-15: "if the player eats cooked steak, it doubles the amount
     // of time until the player recieves hunger damage ... vs the regular raw steak"): the points a cooked steak filled
     // -- while any are left, the drain runs at half speed, and each point spent uses one up (wellFed, exhaust)
@@ -187,6 +199,7 @@ struct Vitals {
         exh = 0.0f;
         starveT = 0.0f;
         hurtT = 0.0f;
+        regenT = 0.0f;
         slowFood = 0;
         lx_ = p.x;
         lz_ = p.z;
@@ -248,6 +261,7 @@ struct Vitals {
         hp = maxi(0, hp - points);
         if (!bypass) exhaust(kExhHurt);
         hurtT = 1.0f;
+        regenT = 0.0f;   // every blow starts the self-heal's wait over
         ++redBursts;
         // ONE DEATH, ONE THRESHOLD. v1 had three paths here (hp at zero, a
         // five-hit run, and starvation) and collapsed them to this one: a
@@ -453,6 +467,24 @@ struct Vitals {
             }
         } else {
             starveT = 0.0f;
+        }
+
+        // -- THE SELF-HEAL, A WHOLE POINT AT A TIME (see the note at the top) --
+        // Not on an empty stomach while hunger is on: starvation's 4 s tick and
+        // this 4 s wait would otherwise cancel out and starving could never kill.
+        // A full bar holds the clock at the wait, so a point lost some way other
+        // than hurt() (a console set) comes back one step later, never all at once.
+        static const bool kNoRegen = std::getenv("V2_NO_REGEN") != nullptr;
+        if (regen && !kNoRegen && !fly && !(hunger && food <= 0)) {
+            regenT += dt;
+            if (hp >= kVitHpMax) regenT = minf(regenT, kRegenDelaySecs);
+            for (int guard = 0; hp < kVitHpMax && regenT >= kRegenDelaySecs && guard < kVitHpMax; ++guard) {
+                ++hp;
+                regenT -= kRegenStepSecs;
+                std::printf("v2: healed a point -- hp %d/%d\n", hp, kVitHpMax);
+            }
+        } else {
+            regenT = 0.0f;
         }
     }
 

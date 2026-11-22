@@ -553,6 +553,10 @@ class Splash {
         Layer poster;
         Layer title;
         int tX = 0, tY = 0, tW = 0, tH = 0;
+        // THE PANEL'S FACE for the share under the LED pill: Jost Medium (game/assets/fonts -- three folders up from
+        // engine/assets/loading, in the repo and in the installed data/ alike); Segoe UI when it is not there
+        std::unique_ptr<Gdiplus::PrivateFontCollection> fonts;
+        std::unique_ptr<Gdiplus::FontFamily> face;
     };
 
     static bool buildScene(const std::string &dir, int W, int H, Scene *sc) {
@@ -604,7 +608,12 @@ class Splash {
         if (overVideo) {
             // the apple's lowest voxel is kAppleFootPx under the middle of its 2048 x 1152 picture (the website's note), and
             // the picture COVERS the screen -- so its foot is at the middle plus that many pixels at the cover's scale
-            constexpr float kAppleW = 2048.0f, kAppleH = 1152.0f, kAppleFootPx = 36.0f, kUnderFoot = 0.035f;
+            // (THE ENGINE'S APPLE NOW -- user 2026-11-21: "can you import the apple ending into the loading screen. incorporate it into
+            //  it" + "make sure not to display the voxelbit.net though": bg_video.mp4 is apple.bat's take recorded from the engine
+            //  (--deck-apple --rec, 2048 x 1152, one 12 s loop white to white: the drop, the spin, the bites, the leaf -- no
+            //  text, the recorder never takes the GUI), its apple's foot 89 px under the middle; the website's apple was 36.
+            //  The old video + poster: source/loading-backup/)
+            constexpr float kAppleW = 2048.0f, kAppleH = 1152.0f, kAppleFootPx = 89.0f, kUnderFoot = 0.035f;
             const float s = std::max(float(W) / kAppleW, float(H) / kAppleH);
             sc->by = 0.5f * float(H) + kAppleFootPx * s + kUnderFoot * float(H);
         }
@@ -707,6 +716,21 @@ class Splash {
         }
         sc->frame = makeLayer(screen, W, H);
         ReleaseDC(nullptr, screen);
+        {   // the share's face (see Scene::face)
+            const std::filesystem::path fp = std::filesystem::path(dir) / ".." / ".." / ".." / "game" / "assets" / "fonts" / "Jost-Medium.ttf";
+            std::error_code fec;
+            if (std::filesystem::exists(fp, fec)) {
+                auto pfc = std::make_unique<PrivateFontCollection>();
+                if (pfc->AddFontFile(fp.wstring().c_str()) == Ok && pfc->GetFamilyCount() > 0) {
+                    FontFamily fam;
+                    INT found = 0;
+                    if (pfc->GetFamilies(1, &fam, &found) == Ok && found == 1) {
+                        sc->face.reset(fam.Clone());
+                        sc->fonts = std::move(pfc);
+                    }
+                }
+            }
+        }
         return (!sc->layers.empty() || sc->video) && sc->frame.dc;
     }
 
@@ -716,6 +740,8 @@ class Splash {
         freeLayer(sc->frame);
         freeLayer(sc->title);
         freeLayer(sc->poster);
+        sc->face.reset();   // (before GDI+ shuts down -- every caller frees the scene first)
+        sc->fonts.reset();
         sc->pool.reset();
         sc->feed.reset();
         sc->video.reset();
@@ -846,17 +872,209 @@ class Splash {
         (void)textY;
         // THE SHARE, "62%", CENTRED UNDER THE ROW (user 2026-10-14: "put a % sign next to the loading bar number. then put
         // the number underneath the bar in the center")
-        const std::string pct = std::to_string(int(std::clamp(shown, 0.0f, 1.0f) * 100.0f + 0.5f)) + "%";
-        // ...A QUARTER SMALLER than the face's size elsewhere (user 2026-10-14: "decrease the size of the percent number by 25%")
+        // ...NOT DRAWN since 2026-11-21 (user: "can you remove the percentage on the loading screen") -- the row alone
         const float pc = gc * 0.75f;
-        const float pw = float(int(pct.size()) * kHoloFontAdvance - 1) * pc;
         const float rowMid = x0 + 0.5f * (float(kN - 1) * cell + f + d);
-        pixelWord(g, pct, rowMid - 0.5f * pw, y0 + f + gc * 3.0f, pc, ink);
-        // THE WORD, GREEN, centred under the share (setWord: the launcher's "updating...")
+        (void)ink, (void)shown;
+        // THE WORD, GREEN, centred under the row where the share was (setWord: the launcher's "updating...")
         if (!word.empty()) {
             const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
-            pixelWord(g, word, rowMid - 0.5f * ww, y0 + f + gc * 3.0f + pc * float(kHoloFontRows + 3), pc, Color(255, 96, 224, 96));
+            pixelWord(g, word, rowMid - 0.5f * ww, y0 + f + gc * 3.0f, pc, Color(255, 96, 224, 96));
         }
+    }
+
+    // THE LED PILL (user 2026-11-21, in ui.bat: "instead of the voxels under the apple... can you have a pill shaped bar...
+    // 2d... with the led design"): flat, where the voxel row was -- a dark glass stadium, filled from the left with the
+    // settings panel's LED colours (blue, violet, pink, peach, cycling along it at the LED's pace, as the sliders' fill), a
+    // lit middle down the fill like an LED strip's, and the panel's LED comet running round its rim (yLed, app_gui.cpp:
+    // the same four vivid hues, a head every 3 s, a 40% tail, the dark line under it to read over bright sky). Drawn per
+    // pixel from the stadium's own distance field straight into the frame's DIB -- no seams, smooth at any size. False if
+    // the frame has no pixels to write (the voxel bar is drawn instead).
+    static bool drawLedPill(Gdiplus::Graphics &g, Scene &sc, double t, float shown, const std::string &word = {}) {
+        using namespace Gdiplus;
+        if (!sc.frame.bits) return false;
+        const float cell = sc.bw / float(kBarVox), gc = cell * 0.17f;
+        // (50% THICKER -- user 2026-11-21: "increase the thickness of the loading bar by 50%": 0.62 -> 0.93 of a cell; the
+        //  LED round it keeps its own thickness)
+        const float h = std::max(12.0f, cell * 0.93f), r = 0.5f * h;
+        const float x0 = sc.bx, x1 = sc.bx + sc.bw;
+        const float cy = sc.by + 0.32f * 0.9f * cell + 0.45f * cell;   // (the voxel row's middle)
+        const float pad = std::max(2.0f, h * 0.18f), r2 = r - pad;
+        const float sh01 = std::clamp(shown, 0.0f, 1.0f);
+        const float fx0 = x0 + pad, fx1 = fx0 + std::max(2.0f * r2, (sc.bw - 2.0f * pad) * sh01);
+        const float cw = std::max(2.0f, cell * 0.087f);   // (the LED's core -- yLed's 0.105 u, a touch more to read at 1080p)
+        const float shadowW = h * 0.55f;
+        const float sw = std::max(0.0f, sc.bw - h), L = 2.0f * sw + 2.0f * 3.14159265f * r;
+        const float now = float(t), flow = now * 0.25f, cyc = now * 0.25f;
+        const float head = now / 3.0f - std::floor(now / 3.0f);
+        static const float kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        struct C3 { float r, g, b; };
+        const auto loopCol = [&](float f, float lift) {
+            f = (f - std::floor(f)) * 4.0f;
+            const int k = std::min(3, int(f));
+            const float m = f - float(k);
+            C3 c{(kStops[k][0] + (kStops[k + 1][0] - kStops[k][0]) * m) / 255.0f,
+                 (kStops[k][1] + (kStops[k + 1][1] - kStops[k][1]) * m) / 255.0f,
+                 (kStops[k][2] + (kStops[k + 1][2] - kStops[k][2]) * m) / 255.0f};
+            c.r += (1.0f - c.r) * lift, c.g += (1.0f - c.g) * lift, c.b += (1.0f - c.b) * lift;
+            return c;
+        };
+        const auto comet = [&](float f) {   // (yLed's: the tail behind the head, a short ease in ahead of it)
+            float behind = head - f;
+            behind -= std::floor(behind);
+            float ahead = f - head;
+            ahead -= std::floor(ahead);
+            constexpr float kTail = 0.40f, kFront = 0.02f;
+            const float tail = behind < kTail ? std::pow(1.0f - behind / kTail, 1.6f) : 0.0f;
+            const float front = ahead < kFront ? 1.0f - ahead / kFront : 0.0f;
+            return std::max(tail, front);
+        };
+        const auto smooth = [](float e0, float e1, float x) {
+            const float u = std::clamp((x - e0) / (e1 - e0), 0.0f, 1.0f);
+            return u * u * (3.0f - 2.0f * u);
+        };
+        g.Flush(FlushIntentionSync);
+        GdiFlush();   // (GDI's queue is done with the DIB before it is written by hand)
+        const float m = shadowW + 3.0f * cw + 2.0f;
+        const int X0 = std::max(0, int(std::floor(x0 - m))), X1 = std::min(sc.W, int(std::ceil(x1 + m)));
+        const int Y0 = std::max(0, int(std::floor(cy - r - m))), Y1 = std::min(sc.H, int(std::ceil(cy + r + m)));
+        uint32_t *px = static_cast<uint32_t *>(sc.frame.bits);
+        for (int Y = Y0; Y < Y1; ++Y) {
+            uint32_t *row = px + size_t(Y) * size_t(sc.W);
+            const float py = float(Y) + 0.5f;
+            for (int X = X0; X < X1; ++X) {
+                const float pxf = float(X) + 0.5f;
+                const uint32_t o = row[X];
+                float R = float((o >> 16) & 0xFF) / 255.0f, G = float((o >> 8) & 0xFF) / 255.0f, B = float(o & 0xFF) / 255.0f;
+                const auto over = [&](const C3 &c, float a) {
+                    a = std::clamp(a, 0.0f, 1.0f);
+                    R += (c.r - R) * a, G += (c.g - G) * a, B += (c.b - B) * a;
+                };
+                // the track's distance: to its centre segment, less the radius
+                const float qx = std::clamp(pxf, x0 + r, x1 - r);
+                const float d = std::hypot(pxf - qx, py - cy) - r;
+                const float cov = std::clamp(0.5f - d, 0.0f, 1.0f);
+                // (1) a soft shadow round it, outside only -- the panel's pills' rings
+                if (d > -1.0f) over(C3{0, 0, 0}, 0.42f * std::pow(std::clamp(1.0f - d / shadowW, 0.0f, 1.0f), 2.0f) * (1.0f - cov));
+                // (2) the dark glass (the panel's 0.004 / 0.005 / 0.008)
+                over(C3{0.016f, 0.02f, 0.03f}, 0.86f * cov);
+                // (3) THE FILL: the LED's colours by place along the track, cycling; its middle lit toward white
+                if (sh01 > 0.001f) {
+                    const float qf = std::clamp(pxf, fx0 + r2, fx1 - r2);
+                    const float d2 = std::hypot(pxf - qf, py - cy) - r2;
+                    const float c2 = std::clamp(0.5f - d2, 0.0f, 1.0f);
+                    if (c2 > 0.0f) {
+                        const float dy = std::fabs(py - cy) / std::max(1.0f, r2);
+                        const float hot = 1.0f - smooth(0.0f, 0.75f, dy);
+                        over(loopCol((pxf - x0) / sc.bw * 0.75f - cyc, 0.10f + 0.50f * hot), c2);
+                    }
+                }
+                // (4) THE LED round the rim: where on the outline this pixel is (clockwise from the top's left end)
+                const float ad = std::fabs(d);
+                if (ad < 2.4f * cw + 1.0f) {
+                    float s;
+                    if (pxf >= x0 + r && pxf <= x1 - r) {
+                        s = py < cy ? pxf - (x0 + r) : sw + 3.14159265f * r + (x1 - r - pxf);
+                    } else if (pxf > x1 - r) {
+                        s = sw + (std::atan2(py - cy, pxf - (x1 - r)) + 1.5707963f) * r;
+                    } else {
+                        float a = std::atan2(py - cy, pxf - (x0 + r));
+                        if (a < 0.0f) a += 6.2831853f;
+                        s = 2.0f * sw + 3.14159265f * r + (a - 1.5707963f) * r;
+                    }
+                    const float f = s / L, cm = comet(f);
+                    if (cm > 0.0f) {
+                        over(C3{0, 0, 0}, 0.60f * cm * std::max(0.0f, 1.0f - ad / (2.4f * cw)));   // (the dark line under it)
+                        const C3 col = loopCol(f + flow, 0.12f);
+                        const float a1 = cm * std::max(0.0f, 1.0f - ad / (1.15f * cw));
+                        over(col, a1);
+                        over(col, a1);   // (laid twice, as yLed: solid out to most of its width)
+                        over(loopCol(f + flow, 0.65f), 0.95f * cm * std::max(0.0f, 1.0f - ad / std::max(0.75f, 0.45f * cw)));
+                    }
+                }
+                row[X] = 0xFF000000u | (uint32_t(std::lround(std::clamp(R, 0.0f, 1.0f) * 255.0f)) << 16) |
+                         (uint32_t(std::lround(std::clamp(G, 0.0f, 1.0f) * 255.0f)) << 8) |
+                         uint32_t(std::lround(std::clamp(B, 0.0f, 1.0f) * 255.0f));
+            }
+        }
+        // THE SHARE, "62%", centred under the pill (user 2026-11-21: "change the percentage text to match our modern text
+        // and make the text match the same colors as the buy button with the led gradient going over it"): the panel's
+        // face (Jost Medium, tracked 0.26 em as yFont_ is), filled with the buy button's LED run (yLedFill: the four hues,
+        // 0.6 of the loop across it, flowing at 0.25 rev/s), a soft dark edge under it to read over the bright apple
+        // ...NOT DRAWN since 2026-11-21 (user: "can you remove the percentage on the loading screen") -- the pill alone; the
+        //  word, when there is one, takes the share's place
+        const float mid = 0.5f * (x0 + x1), ty = cy + r + gc * 2.2f;
+        const float textH = 0.0f;
+        (void)now, (void)sh01, (void)sc;
+        // THE WORD, GREEN, centred under the share (setWord: the launcher's "updating...")
+        if (!word.empty()) {
+            const float pc = gc * 0.75f;
+            const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
+            pixelWord(g, word, mid - 0.5f * ww, ty + textH + pc * 2.0f, pc, Color(255, 96, 224, 96));
+        }
+        return true;
+    }
+    // A LINE IN THE PANEL'S FACE, CENTRED ON midX, ITS TOP AT top, FILLED WITH THE BUY BUTTON'S LED RUN -- the drawn height
+    static float drawLedWord(Gdiplus::Graphics &g, const Scene &sc, const std::wstring &text, float midX, float top, float em,
+                             float now) {
+        using namespace Gdiplus;
+        FontFamily segoe(L"Segoe UI");
+        const FontFamily *fam = sc.face ? sc.face.get() : &segoe;
+        Font font(fam, em, FontStyleRegular, UnitPixel);
+        StringFormat fmt(StringFormat::GenericTypographic());
+        g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+        const float track = sc.face ? em * 0.26f * 0.5f : 0.0f;   // (yFont_'s tracking, halved: digits sit wider than capitals)
+        std::vector<float> adv(text.size());
+        float tw = 0.0f;
+        for (size_t i = 0; i < text.size(); ++i) {
+            RectF bb;
+            g.MeasureString(&text[i], 1, &font, PointF(0.0f, 0.0f), &fmt, &bb);
+            adv[i] = bb.Width;
+            tw += bb.Width + (i + 1 < text.size() ? track : 0.0f);
+        }
+        GraphicsPath path;
+        float x = midX - 0.5f * tw;
+        for (size_t i = 0; i < text.size(); ++i) {
+            path.AddString(&text[i], 1, fam, FontStyleRegular, em, PointF(x, top), &fmt);
+            x += adv[i] + track;
+        }
+        RectF b;
+        path.GetBounds(&b);
+        if (b.Width <= 0.0f) return 0.0f;
+        // (snap the ink's top to the line asked for -- the face's ascent leaves air above the digits)
+        Matrix up;
+        up.Translate(0.0f, std::floor(top - b.Y + 0.5f));
+        path.Transform(&up);
+        path.GetBounds(&b);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        {   // the dark edge, soft: three widening strokes, faint
+            for (int k = 3; k >= 1; --k) {
+                Pen pen(Color(BYTE(26), 0, 0, 0), std::max(1.0f, em * 0.04f * float(k)));
+                pen.SetLineJoin(LineJoinRound);
+                g.DrawPath(&pen, &path);
+            }
+        }
+        // the LED run left to right over the ink (yLedFill's colour of a place: f * 0.6 - cyc, the four stops, no lift)
+        static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        const float cyc = now * 0.25f;
+        constexpr int kN = 9;
+        Color cols[kN];
+        REAL pos[kN];
+        for (int i = 0; i < kN; ++i) {
+            const float f0 = float(i) / float(kN - 1);
+            float f = f0 * 0.6f - cyc;
+            f = (f - std::floor(f)) * 4.0f;
+            const int k = std::min(3, int(f));
+            const float m = f - float(k);
+            cols[i] = Color(255, BYTE(kTab[k][0] + (kTab[k + 1][0] - kTab[k][0]) * m), BYTE(kTab[k][1] + (kTab[k + 1][1] - kTab[k][1]) * m),
+                            BYTE(kTab[k][2] + (kTab[k + 1][2] - kTab[k][2]) * m));
+            pos[i] = f0;
+        }
+        LinearGradientBrush led(PointF(b.X - 1.0f, 0.0f), PointF(b.X + b.Width + 1.0f, 0.0f), cols[0], cols[kN - 1]);
+        led.SetInterpolationColors(cols, pos, kN);
+        g.FillPath(&led, &path);
+        return b.Height;
     }
 
     // THE CREDITS LINE (2026-11-18, user: "fix all the notice items now"): what the licences ask to be SHOWN, not only
@@ -946,12 +1164,14 @@ class Splash {
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, BYTE(std::clamp(a, 0.0, 1.0) * 255.0), 0};
             AlphaBlend(sc.frame.dc, 0, 0, W, H, sc.layers[(cur + 1) % nl].dc, 0, 0, W, H, bf);
         }
-        // THE BAR: the game's voxel bar (drawVoxelBar) -- the gold pill below is kept for V2_SPLASH_PILL=1
+        // THE BAR: the LED pill (drawLedPill, 2026-11-21) -- the voxel row (drawVoxelBar) kept for V2_SPLASH_VOXELS=1, the
+        // old gold pill below for V2_SPLASH_PILL=1
         Graphics g(sc.frame.dc);
         drawCredits(g, sc);
         static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
+        static const bool kVoxels = std::getenv("V2_SPLASH_VOXELS") != nullptr;
         if (!kPill) {
-            drawVoxelBar(g, sc, t, shown, word);
+            if (kVoxels || !drawLedPill(g, sc, t, shown, word)) drawVoxelBar(g, sc, t, shown, word);
             return;
         }
         g.SetSmoothingMode(SmoothingModeAntiAlias);

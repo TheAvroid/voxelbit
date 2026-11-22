@@ -1023,6 +1023,23 @@ std::string ForestApp::runCommand(std::string line) {
     // (or /plane a320 / airliner / jet). "/car out" gets out; while you are in one, "/car w" etc. hold its keys (a test's)
     // /boat (user 2026-11-15: "let me type /boat to spawn the player in a boat... similar to how /car and /plane works"):
     // the runabout on the water in front of you (tools/boat_vox.py -> game/assets/vehicles/boat.vehicle), you at the helm
+    // /cascades, /rockies, /smokies -- THE PLACES BY NAME (user 2026-11-21: "do you have commands like /smokies and /rockies
+    // that teleports to those maps?" -> "I want you to add those commands" ... "no yellowstone"): the teleport page's own
+    // click (switchPlace: saved and relaunched on that map), the --places entry found by a word of its name
+    if (verb == "cascades" || verb == "rockies" || verb == "smokies") {
+        const char *word = verb == "cascades" ? "cascade" : verb == "rockies" ? "rock" : "smok";
+        const std::vector<PlaceItem> ps = placeList();
+        for (size_t i = 0; i < ps.size(); ++i) {
+            std::string n = ps[i].name;
+            for (char &c : n) c = char(tolower((unsigned char)c));
+            if (n.find(word) == std::string::npos) continue;
+            if (switchPlace(int(i))) return "to " + ps[i].name + " -- saving and relaunching";
+            std::error_code ec;   // (switchPlace refused: this map already, or one not baked yet)
+            const bool here = ps[i].dem == opt_.clipDem || std::filesystem::equivalent(ps[i].dem, opt_.clipDem, ec);
+            return here ? "you are in " + ps[i].name : ps[i].name + " is not baked yet";
+        }
+        return "/" + verb + ": not one of this launch's places";
+    }
     if (verb == "boat" && !world_.levelOn()) {
         const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
         if (arg == "out") {

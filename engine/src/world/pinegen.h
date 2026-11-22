@@ -5012,12 +5012,22 @@ inline void pgHangCones(VoxModel &m, int kind, uint32_t seed) {
     }
     PgRng r(seed);
     int placed = 0;
+    // ONE CONE, NEVER A BUNCH (user 2026-11-21: "it looks like your grouping pine cones together... prevent that from
+    // happening. just one pinecone"): air alone let two hang side by side as one clump -- each now keeps 0.6 m (6 voxels,
+    // centre to centre) from every cone already hung
+    constexpr int kConeGap2 = 6 * 6;
+    std::vector<std::array<int, 3>> hung;
     for (size_t i = 0; i < cand.size() && placed < want; ++i) {
         const size_t j = i + size_t(r.next() % uint32_t(cand.size() - i));
         std::swap(cand[i], cand[j]);
         const size_t at = cand[i];
         const int z = int(at / sxy), y = int((at % sxy) / size_t(m.sx)), x = int(at % size_t(m.sx));
+        bool crowded = false;   // (not `near` -- a Windows macro)
+        for (const auto &q : hung)
+            if ((q[0] - x) * (q[0] - x) + (q[1] - y) * (q[1] - y) + (q[2] - z) * (q[2] - z) < kConeGap2) { crowded = true; break; }
+        if (crowded) continue;
         if (!clear(x, y, z)) continue;   // (a cone stamped since took its air)
+        hung.push_back({x, y, z});
         for (int kz = 0; kz < ch; ++kz)
             for (int ky = 0; ky < cd; ++ky)
                 for (int kx = 0; kx < cw; ++kx) {

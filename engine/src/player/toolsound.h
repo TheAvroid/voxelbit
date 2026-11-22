@@ -285,9 +285,10 @@ class ToolSounds {
         death_ = sfx_.load(dir + "/death.wav", kSfxDeathBase, 1);
         // TWO VOICES EACH: a held swing lands every 570 ms and arrows land in
         // twos and threes, so one voice would cut its own tail off.
-        lifeHit_ = sfx_.load(dir + "/life/hit.wav", kSfxLifeHitBase, 2);
-        lifeKill_ = sfx_.load(dir + "/life/kill.wav", kSfxLifeKillBase, 2);
-        playerHurt_ = sfx_.load(dir + "/life/kill.wav", kSfxPlayerHurtBase, 2);   // (its own voices: a kill and a bite at once)
+        // (sound/life is a folder per animal since 2026-11-21: these two are in life/hits)
+        lifeHit_ = sfx_.load(dir + "/life/hits/hit.wav", kSfxLifeHitBase, 2);
+        lifeKill_ = sfx_.load(dir + "/life/hits/kill.wav", kSfxLifeKillBase, 2);
+        playerHurt_ = sfx_.load(dir + "/life/hits/kill.wav", kSfxPlayerHurtBase, 2);   // (its own voices: a kill and a bite at once)
         // THE ZOMBIES' VOICES (user 2026-11-13: "also give the zombie zombie sounds") -- sound/zombie/, CC0 off
         // OpenGameArt (its CREDITS.txt), every take levelled to -20 LUFS, so kSfxZombieBase puts them at the bank's -34.
         // Optional: a build without the folder has silent zombies, nothing else changes.

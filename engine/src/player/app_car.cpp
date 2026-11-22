@@ -25,6 +25,8 @@
 namespace v2 {
 // (player/app_actions.cpp's: the streamed ground's voxels in a ball, read before a dig takes them)
 uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at, uint32_t *matBase);
+static bool carLightsOnAt(float sunElevDeg);   // (the car's lights by day and night -- see publishCarLights)
+template <class CarT> static bool carBrakeLampOf(const CarT &c);
 
 namespace {
 // A VEHICLE'S FRAME (the model's x right, y up, z = into, the nose at -z): heading `yaw` (forward = (sin, 0, cos)),
@@ -135,6 +137,15 @@ bool ForestApp::readVehicle(const std::string &path, CarSpec *sp) {
     return true;
 }
 
+// THE RED CAR'S LAMPS, FOUND IN ITS FILE (user 2026-11-22: "the cars tail lights and front lights are not emmitting light...
+// double check this and fix it"): publishCarLights read the lamps out of the body model's kept voxels, but those do not
+// hold the light's material id -- the log said "headlamps NOT found" and no light was ever published; and it counted the
+// 85 dark-orange voxels of trim under the nose (143,42,26, rows 6-12) as headlamp too. Now the loader, which still has the
+// file's own colours, finds each side's FRONTMOST headlamp voxels (the lamps on the nose) and REARMOST tail-lamp voxels,
+// in the body's flyer grid (x across, y up, z along -- the nose z 0), half a voxel off the lamp's face
+static float gCarLampF[2][3], gCarLampT[2][3];
+static bool gCarLampFOk = false, gCarLampTOk = false;
+
 // ONE MODEL OF A VEHICLE: each colour FORCED onto the nearest the world already holds, as the barrels' are (loadBarrels
 // -- the world's table is full, and a colour minted into a private table was drawn as a stranger)
 int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *sx, int *sy, int *sz, bool keep) {
@@ -198,6 +209,44 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
     }
     // (the F-16's four missiles off it, onto their own rails -- in the body's forced colours, still in force here)
     if (file.find("f16_body") != std::string::npos && jetRackCount_ == 0) splitJetRacks(mo);
+    if (file.find("car_body.vox") != std::string::npos && file.find("sports") == std::string::npos) {
+        const auto isF = [](const std::array<uint8_t, 4> &c) {
+            return (c[0] == 143 && c[1] == 42 && c[2] == 26) || (c[0] == 121 && c[1] == 35 && c[2] == 22) || (c[0] == 131 && c[1] == 73 && c[2] == 38);
+        };
+        const auto isT = [](const std::array<uint8_t, 4> &c) { return (c[0] == 92 && c[1] == 24 && c[2] == 24) || (c[0] == 109 && c[1] == 19 && c[2] == 19); };
+        for (int pass = 0; pass < 2; ++pass) {   // (0 the headlamps -- the least y, the nose; 1 the tail lamps -- the most)
+            float (*out)[3] = pass == 0 ? gCarLampF : gCarLampT;
+            bool ok = true;
+            for (int side = 0; side < 2 && ok; ++side) {
+                int edge = pass == 0 ? (1 << 30) : -1;
+                for (int z = 0; z < mo.sz; ++z)
+                    for (int y = 0; y < mo.sy; ++y)
+                        for (int x = 0; x < mo.sx; ++x) {
+                            const uint8_t v = mo.m[size_t(x) + size_t(y) * mo.sx + size_t(z) * mo.sx * mo.sy];
+                            if (!v || (x < mo.sx / 2) != (side == 0)) continue;
+                            const auto &c = mo.pal[size_t(v) - 1];
+                            if (pass == 0 ? isF(c) : isT(c)) edge = pass == 0 ? std::min(edge, y) : std::max(edge, y);
+                        }
+                double ax = 0, az = 0;
+                int n = 0;
+                for (int z = 0; z < mo.sz; ++z)
+                    for (int y = 0; y < mo.sy; ++y)
+                        for (int x = 0; x < mo.sx; ++x) {
+                            const uint8_t v = mo.m[size_t(x) + size_t(y) * mo.sx + size_t(z) * mo.sx * mo.sy];
+                            if (!v || (x < mo.sx / 2) != (side == 0) || std::abs(y - edge) > 1) continue;
+                            const auto &c = mo.pal[size_t(v) - 1];
+                            if (pass == 0 ? isF(c) : isT(c)) ax += x + 0.5, az += z + 0.5, ++n;
+                        }
+                if (n == 0) { ok = false; break; }
+                out[side][0] = float(ax / n), out[side][1] = float(az / n);   // (across; up = the file's z)
+                out[side][2] = pass == 0 ? float(edge) - 0.5f : float(edge) + 1.5f;   // (along = the file's y, off the face)
+            }
+            (pass == 0 ? gCarLampFOk : gCarLampTOk) = ok;
+        }
+        std::printf("v2: car -- lamps in %s: head %s (%.1f %.1f %.1f / %.1f %.1f %.1f), tail %s%c", file.c_str(),
+                    gCarLampFOk ? "found" : "NOT found", double(gCarLampF[0][0]), double(gCarLampF[0][1]), double(gCarLampF[0][2]),
+                    double(gCarLampF[1][0]), double(gCarLampF[1][1]), double(gCarLampF[1][2]), gCarLampTOk ? "found" : "NOT found", 10);
+    }
     const int model = world_.addFlyerModel(mo, what, sx, sy, sz, keep, 0);
     world_.forcedColour_.resize(forcedWas);
     // ...AND THE CAR'S LIGHTS ARE EMITTERS (see THE RED CAR'S LIGHTS above): once, the first time the red car loads -- an
@@ -210,10 +259,10 @@ int ForestApp::loadVehicleModel(const std::string &file, const char *what, int *
             // (BRIGHT -- user 2026-11-19, the headlights pale blocks at night: "the lights on the car are not emmisve: fix it":
             //  a warm white six times the old amber 2.4 / 1.3 / 0.35, as bright as a braking tail light; and the road ahead
             //  lit by them -- publishCarLights)
-            const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(15.0f, 11.5f, 6.0f));
+            const bool okF = frontL && tracer_.addEmitter(frontL, Vec3(6.0f, 4.6f, 2.4f));   // (15/11.5/6 -> 40%: "waaay too bright", 2026-11-22)
             // (...THE TAIL FOUR TIMES THAT -- user 2026-11-20, the car at night: "same thing for the car" -- measured at midnight
             //  from the chase camera the tail lamps were two faint red specks: 2.2 / 0.18 / 0.12 -> 9 / 0.75 / 0.5)
-            const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(9.0f, 0.75f, 0.5f));
+            const bool okT = tailL && tracer_.addEmitter(tailL, Vec3(4.0f, 0.33f, 0.22f));   // (9/0.75/0.5 -> 45%, red not white-hot, 2026-11-22)
             std::printf("v2: car -- its lights: front %u %s, tail %u %s\n", unsigned(frontL), okF ? "glowing" : "NOT glowing",
                         unsigned(tailL), okT ? "glowing" : "NOT glowing");
             std::fflush(stdout);
@@ -1352,7 +1401,8 @@ void ForestApp::tickCarDrive(float dt) {
         if (trace && simMs_ >= atMs) {
             atMs = simMs_ + 1000.0;
             // (...and each wheel's foot against the ground under it, m: + over it, - into it)
-            float gap[4] = {0, 0, 0, 0};
+            // (drawn: the DRAWN wheel -- with its suspension travel -- against the DRAWN top, clip_.topAt: what the eye sees)
+            float gap[4] = {0, 0, 0, 0}, drawn[4] = {0, 0, 0, 0};
             if (c.world) {
                 Vec3 rr, uu, ii;
                 vehicleBasis(c.yaw, c.pitch, c.roll, &rr, &uu, &ii);
@@ -1360,13 +1410,17 @@ void ForestApp::tickCarDrive(float dt) {
                     const CarSpec::Hub &wh = sp.hub[k];
                     const Vec3 foot = c.pos + rr * (wh.across * VOXEL_M) + ii * (wh.along * VOXEL_M) + uu * (wh.up * VOXEL_M - sp.wheelR);
                     gap[k] = foot.y - carGroundY(foot.x, foot.z, foot.y + 1.0f, false);
+                    const Vec3 shown = foot + uu * c.susp[k];
+                    drawn[k] = world_.levelOn() ? gap[k] : shown.y - clip_.topAt(shown.x, shown.z);
                 }
             }
+            const bool road = clip_.ok && clip_.onRoad(double(c.pos.x) + clip_.originX, double(c.pos.z) + clip_.originZ, 0.5);
             std::printf("v2: car  trace t=%.0f s %s at (%.1f, %.1f) heading %.0f deg, %.0f km/h, steer %.2f, keys %d%d%d%d, wheels "
-                        "%+.2f %+.2f %+.2f %+.2f m%s\n",
+                        "%+.2f %+.2f %+.2f %+.2f m (drawn %+.2f %+.2f %+.2f %+.2f)%s%s\n",
                         simMs_ * 0.001, c.on ? "DRIVEN" : "parked", double(c.pos.x), double(c.pos.z), double(c.yaw * kRadToDeg),
                         double(c.speed * 3.6f), double(c.steer), int(c.w), int(c.a), int(c.s), int(c.d), double(gap[0]), double(gap[1]),
-                        double(gap[2]), double(gap[3]), c.vy != 0.0f ? " (airborne)" : ""), std::fflush(stdout);
+                        double(gap[2]), double(gap[3]), double(drawn[0]), double(drawn[1]), double(drawn[2]), double(drawn[3]),
+                        c.vy != 0.0f ? " (airborne)" : "", road ? " ROAD" : ""), std::fflush(stdout);
         }
     }
     c.spin += c.speed / sp.wheelR * dt;
@@ -1505,14 +1559,19 @@ void ForestApp::tickCarDrive(float dt) {
     // emmissive." + "when backing up as well"): they were lit (2026-11-18) at a dim fixed red that daylight swallowed. Now
     // the red car's tail-light material shines a steady running glow (~3x the old), and a bright one (~7x) while you brake
     // -- S going forward, W rolling back -- or back up. Yours only (an AI's car does not change it)
-    if (!c.ai && c.world) {
-        const uint8_t tailL = world_.behaviourMtl(8);
+    // ...OFF BY DAY (user 2026-11-22: "during the day turn it off... except when the player breaks or backs up... then make it
+    // emmisve during the day" -- and the night's "waaay too bright... dim it alot"): with the sun up (carLightsOn) the
+    // headlamps are dark and the tail lamps too, but on the brake or in reverse the tail lamps glow, day or night; at night
+    // the headlamps glow and the tail lamps run dim, brighter braking. All of it far under the 11-19 levels
+    if (!c.ai && c.world && !carSpec_.plane() && !carSpec_.boat()) {
+        const uint8_t tailL = world_.behaviourMtl(8), frontL = world_.behaviourMtl(7);
+        const bool night = carLightsOnAt(world_.sky.elevationDeg());
+        const bool stopLamp = carBrakeLampOf(car_);
         if (tailL) {
-            const bool braking = c.on && ((c.s && c.speed > 0.5f) || (c.w && c.speed < -0.5f));
-            const bool backing = c.on && (c.speed < -0.3f || (c.s && c.speed <= 0.5f));
-            const float k = (braking || backing) ? 1.0f : 0.42f;
+            const float k = stopLamp ? 0.6f : night ? 0.22f : 0.0f;
             tracer_.addEmitter(tailL, Vec3(15.0f, 1.3f, 0.85f) * k);   // (updates its slot in place)
         }
+        if (frontL) tracer_.addEmitter(frontL, night ? Vec3(6.0f, 4.6f, 2.4f) : Vec3(0.0f, 0.0f, 0.0f));
     }
     world_.flushFlyerInstances();
     c.shown = true;
@@ -1542,14 +1601,17 @@ float ForestApp::carGroundY(float x, float z, float nearY, bool water) const {
     // under the wheels. There the car rides the DEM itself (bilinear, the steps' own middle line: within 5 cm of the
     // drawn top); off the road the columns as before
     const double wx = double(x) + clip_.originX, wz = double(z) + clip_.originZ;
-    // (+ one voxel: topAt's top is the column's top voxel's TOP -- (lround(h / 10 cm) + 1) x 10 cm)
-    const float dem = clip_.datumY + clip_.demHeightM(wx, wz) + ClipGround::kCell0;
+    // (NO EXTRA VOXEL -- user 2026-11-22: "the cars wheels are still not touching the ground": this added kCell0 for
+    //  topAt's "+1 voxel", but measured on Highway 20 (V2_CAR_TRACE's drawn gaps) the car's ground came out 9-12 cm OVER
+    //  the drawn top on the road and ~10 cm over it off it -- every wheel a hand above the asphalt. The DEM alone is the
+    //  drawn top's own line)
+    const float dem = clip_.datumY + clip_.demHeightM(wx, wz);
     // ...AND ON IT, IRONED (user 2026-11-14: "the car is still not driving smooth on the roads. it keeps bobbling"): the
     // DEM is 1 m cells read bilinearly -- its slope jumps at every cell line, and at speed the nose ticked up and down
     // each metre. On a road the height is the mean of four reads a metre apart round the point: the kinks smoothed out
     if (clip_.onRoad(wx, wz, 0.5)) {
         const double h = 0.5;
-        return clip_.datumY + ClipGround::kCell0 +
+        return clip_.datumY +
                0.25f * (clip_.demHeightM(wx - h, wz - h) + clip_.demHeightM(wx + h, wz - h) + clip_.demHeightM(wx - h, wz + h) +
                         clip_.demHeightM(wx + h, wz + h));
     }
@@ -4691,6 +4753,16 @@ void ForestApp::tickCarHurt() {
 // height, either side of its middle, so the road ahead and what stands on it are lit. Your car only, while you drive it
 // (the headlamps' middles in the body model, voxels: each side's lamp voxels averaged across and up, at the front-most one --
 //  found once per body model; ok false when it has no lamp colour)
+// THE CAR'S LIGHTS ARE ON once the sun is under the horizon (the sky's own elevation; the world's isNight is -3.4 deg --
+// these come on a little sooner, at dusk)
+static bool carLightsOnAt(float sunElevDeg) { return sunElevDeg < 0.0f; }
+// ...AND THE STOP LAMPS: on the brake (S going forward, W rolling back) or backing up -- you at the wheel only
+template <class CarT> static bool carBrakeLampOf(const CarT &c) {
+    if (!c.on || c.ai) return false;
+    const bool braking = (c.s && c.speed > 0.5f) || (c.w && c.speed < -0.5f);
+    const bool backing = c.speed < -0.3f || (c.s && c.speed <= 0.5f);
+    return braking || backing;
+}
 static int gLampModel = -2;
 static float gLamp[2][3];
 static bool gLampOk = false;
@@ -4701,56 +4773,41 @@ void ForestApp::publishCarLights() {
     //  face, where the lamp itself glows -- the ball is the lamp, and its light still falls on the road ahead)
     const Car &c = car_;
     if (!c.on || c.ai || !c.world || !c.placed || carSpec_.plane() || carSpec_.boat() || carBodyModel_ < 0) return;
-    const uint8_t lampId = world_.behaviourMtl(7);
-    if (gLampModel != carBodyModel_) {
-        gLampModel = carBodyModel_;
-        gLampOk = false;
-        const std::vector<uint8_t> &vol = world_.flyerVoxels(carBodyModel_);
-        const int sx = carBodySx_, sy = carBodySy_, sz = carBodySz_;
-        if (lampId && vol.size() == size_t(sx) * size_t(sy) * size_t(sz)) {
-            double acc[2][3] = {};
-            int n[2] = {0, 0}, zMin = sz;
-            for (int y = 0; y < sy; ++y)
-                for (int z = 0; z < sz; ++z)
-                    for (int x = 0; x < sx; ++x)
-                        if (vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] == lampId && z < sz / 2) {
-                            const int side = x < sx / 2 ? 0 : 1;
-                            acc[side][0] += x + 0.5, acc[side][1] += y + 0.5, acc[side][2] += z;
-                            ++n[side];
-                            zMin = std::min(zMin, z);
-                        }
-            if (n[0] > 0 && n[1] > 0) {
-                for (int k = 0; k < 2; ++k) {
-                    gLamp[k][0] = float(acc[k][0] / n[k]);
-                    gLamp[k][1] = float(acc[k][1] / n[k]);
-                    gLamp[k][2] = float(zMin) - 0.5f;   // (half a voxel in front of the lamp's face -- the nose is z 0)
-                }
-                gLampOk = true;
-            }
-        }
-        // (said once a body: whether the headlamps were found -- no lamps, no light on the road)
-        std::printf("v2: car -- headlamps %s (lamp id %u, %zu voxels in the body's grid of %d)%c", gLampOk ? "found: they light the road" : "NOT found",
-                    unsigned(lampId), vol.size(), sx * sy * sz, 10);
-        std::fflush(stdout);
-    }
-    if (!gLampOk) return;
+    // (the lamps the loader found in the file -- gCarLampF/T, see loadVehicleModel; the kept-voxel search that never found
+    //  them is gone, and gLamp* with it)
+    (void)gLampModel, (void)gLamp, (void)gLampOk;
+    if (!gCarLampFOk && !gCarLampTOk) return;
     // (a torch is 0.5) ...8 since 2026-11-20 (the car at night, "same thing for the car": at 1.6 the road ahead stood dark a
     // couple of metres past the bumper -- a headlamp's pool reaches tens of metres)
-    constexpr float kCarLightGain = 8.0f;
+    constexpr float kCarLightGain = 2.5f;   // (8 -> 2.5, user 2026-11-22: "the cars lights are waaay too bright... dim it alot" -- once
+                                            //  the bulbs stood OUT of the body, off the lamps' faces, 8 flooded the road white)
     const CarSpec &sp = carSpec_;
     Vec3 right, up, into;
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
     const Vec3 mid = c.pos + up * (sp.bodyUpVox * VOXEL_M);   // (the body model's middle -- publishProp's centre)
-    const size_t want = 2;
+    // ...AND THE TAIL LIGHTS LIGHT TOO (user 2026-11-22: "the cars tail lights and front lights are not emmitting light"): a
+    // RED bulb behind each tail lamp -- the slot's w 400 + its gain is the shader's own red light at its own brightness
+    // (TraceLights bulbTintOf, the vr showcase's ear ring), so the list's one warm colour stays the headlights'
+    constexpr float kCarTailGain = 0.8f;   // (6 washed the road behind solid red; 3 still did -- user 2026-11-22: "dim it alot")
+    const bool night = carLightsOnAt(world_.sky.elevationDeg()), stopLamp = carBrakeLampOf(car_);   // (by day: none -- the tail's only on the brake or backing)
+    if (!night && !stopLamp) return;
+    const size_t want = (gCarLampFOk && night ? 2 : 0) + (gCarLampTOk ? 2 : 0);
     const bool alone = tracer_.bulbs.empty();   // (no fire, no lamp: the list's colour may be the headlights')
     if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
     tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
-    for (int k = 0; k < 2; ++k) {
-        const Vec3 p = mid + (right * (gLamp[k][0] - 0.5f * float(carBodySx_)) + up * (gLamp[k][1] - 0.5f * float(carBodySy_)) +
-                              into * (gLamp[k][2] - 0.5f * float(carBodySz_))) * VOXEL_M;
-        tracer_.bulbs.push_back(p);
+    const auto lampAt = [&](const float *g) {
+        return mid + (right * (g[0] - 0.5f * float(carBodySx_)) + up * (g[1] - 0.5f * float(carBodySy_)) +
+                      into * (g[2] - 0.5f * float(carBodySz_))) * VOXEL_M;
+    };
+    for (int k = 0; k < 2 && gCarLampFOk && night; ++k) {
+        tracer_.bulbs.push_back(lampAt(gCarLampF[k]));
         tracer_.bulbGain.push_back(kCarLightGain);
     }
+    for (int k = 0; k < 2 && gCarLampTOk && (night || stopLamp); ++k) {
+        tracer_.bulbs.push_back(lampAt(gCarLampT[k]));
+        tracer_.bulbGain.push_back(400.0f + kCarTailGain);
+    }
+    if (tracer_.bulbs.empty()) return;
     if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // (the list has ONE colour: a warm white alone, the fires' ember beside them)
         tracer_.bulbRadiance = alone ? Vec3(5.0f, 4.3f, 3.2f) : Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
         tracer_.bulbRadius = 0.05f;

@@ -185,6 +185,18 @@
     bool deckVr() const { return opt_.deckVr; }
     bool vrTrees() const { return opt_.deckVrTrees; }
     bool deckCow() const { return opt_.deckCow; }   // (asseteditor.bat: the cow alone -- publishDeckCow)
+    // APPLE.BAT'S END CARD (--deck-apple): the logo's letters and the apple, built once after the load (buildDeckApple),
+    // animated on their own clock from the moment the camera is set (publishDeckApple)
+    bool deckApple() const { return opt_.deckApple; }
+    struct AppleLetter { int model = -1, sx = 0, sy = 0, sz = 0, col0 = 0; };
+    std::vector<AppleLetter> appleLetters_;
+    int appleModel_ = -1, appleSx_ = 0, appleSy_ = 0, appleSz_ = 0, appleDotCol2_ = 0, appleStemRow_ = -1, appleRows_ = 0, appleCols_ = 0;
+    bool appleTried_ = false;
+    bool appleCamOn_ = false;           // (its camera: straight on to the word -- app_frame takes it after tickCinema)
+    Vec3 appleCamPos_{0, 0, 0}, appleCamDir_{0, 0, -1};
+    double appleT0Ms_ = -1.0, appleLastT_ = -1.0;
+    void buildDeckApple();
+    void publishDeckApple();
     // THE SHOWCASE'S ORBIT CAMERA AND ITS TAKEN KEYS: vr.bat and the trees' asseteditor -- NOT the cow's room, where you
     // walk in first person as in the game (user 2026-11-18: "on the asset editor let me walk around in first person like
     // on the earth.bat"): every key, the mouse look, Esc's ladder and the cursor are the game's own there
@@ -228,7 +240,7 @@
     unsigned vrLiveSeen_ = 0;                // vr.bat under blink: the showcase reloads seen (gLiveVrReloads)
     Vec3 vrRingC_[2], vrRingEx_[2], vrRingEy_[2];   // the ear rings, in the headset's authored frame (the chase)
     uint8_t vrRingMtl_[2] = {0, 0};
-    struct VrDeerFrame { int model = -1, sx = 0, sy = 0, sz = 0; };
+    struct VrDeerFrame { int model = -1, sx = 0, sy = 0, sz = 0; float up = 0.0f; };   // (up: the frame's own rise, m -- a hop's)
     VrDeerFrame vrDeer_[16];                 // the buck's walk (buildDeckVr / publishDeckVr)
     VrDeerFrame vrBear_[24], vrCub_[24];
     // ...EVERY CLIP IT HAS, ONE AFTER ANOTHER, IN PLACE (user 2026-11-18: "let the life go through all of their animations
@@ -1092,7 +1104,7 @@
     static constexpr float kHeartRiseMps = 0.55f;
     std::vector<Heart> hearts_;
     int heartModel_ = -1, heartSx_ = 0, heartSy_ = 0, heartSz_ = 0, heartShown_ = 0;
-    // THE CARROTS (user 2026-10-20) -- TreeStream's patches (enableCarrots); a left click pulls one up -- pickCarrot
+    // THE CARROTS (user 2026-10-20) -- TreeStream's patches (enableCarrots); a RIGHT click pulls one up (and picks up a forest-floor apple, 2026-11-21) -- pickCarrot
     bool pickCarrot();
     void loadHearts();
     void addHeart(const Vec3 &at);   // LOCAL, from Bunnies::coupleHearts after its update

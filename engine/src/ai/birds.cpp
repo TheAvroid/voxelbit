@@ -39,7 +39,13 @@ bool Birds::init(World &world, const std::string &dir) {
     // THE HAND-MADE BIRDS TURN AS THE HUMMINGBIRD DOES (user 2026-10-11: "take the base song bird
     // frame (frame 0) and rotate it like you rotate the perched hummingbird"): rotate/00 alone,
     // turned by songgen::turnFrame; V2_BIRD_HAND_TURN=1 plays the hand-made 01..10 again
-    static const bool kHandTurn = std::getenv("V2_BIRD_HAND_TURN") != nullptr;
+    // ...AND NOW THE USER'S OWN FRAMES AGAIN (user 2026-11-22: "when the bird is rotating on the tree perched... its not
+    // playing through the correct animations.... double check this"): the hand-made rotate/00..10 is a HOP-TURN -- a crouch
+    // (02-03), a spring up and the quarter turn (05), a crouch and settle -- and the stiff turn of frame 0 above played none of
+    // it. The files play again by default, each frame held twice so the turn keeps the 10-11 half speed; V2_BIRD_SYNTH_TURN=1
+    // brings back the turned frame 0
+    static const bool kHandTurn = std::getenv("V2_BIRD_SYNTH_TURN") == nullptr;
+    static const bool kHandSlow = kHandTurn && std::getenv("V2_BIRD_HAND_TURN") == nullptr;   // (that old switch: full speed)
     // THE SONGBIRDS ARE THE HUMMINGBIRD, REPAINTED (user 2026-10-11: "remove the song birds on the
     // field, use the hummingbird as the base, and recolor the humming bird to resemeble a cardinal, a
     // blue bird, and a robin"): the blue bird, robin and cardinal slots wear the grown hummingbird's
@@ -56,7 +62,8 @@ bool Birds::init(World &world, const std::string &dir) {
         // turned birds' cycle is twice the frames at the same 24 fps -- the quarter turn over 0..10,
         // held 11..21 -- so the turn is half as fast and as smooth as before
         const bool turned = (!gen && !kHandTurn) || humPaint;
-        const int nf = turned ? kBirdSlowFrames : kBirdFrames;
+        const bool handSlow = !gen && kHandSlow;   // (the user's frames, each twice)
+        const int nf = turned || handSlow ? kBirdSlowFrames : kBirdFrames;
         std::vector<VoxModel> frames;
         bool okFiles = true;
         for (int f = 0; f < nf && okFiles; ++f) {
@@ -67,7 +74,8 @@ bool Birds::init(World &world, const std::string &dir) {
             if (gen) { frames.push_back(songgen::perchFrame(songgen::Kind(s), f)); continue; }
             if (f > 0 && turned) { frames.push_back(songgen::turnFrame(frames[0], f, kBirdSlowFrames / 2 - 1)); continue; }
             char path[64];
-            std::snprintf(path, sizeof(path), "/%s/rotate/%02d.vox", kNames[s], f);
+            if (handSlow && (f & 1)) { frames.push_back(frames.back()); continue; }   // (held a second frame)
+            std::snprintf(path, sizeof(path), "/%s/rotate/%02d.vox", kNames[s], handSlow ? f / 2 : f);
             VoxModel mo;
             std::string err;
             if (!voxLoad(dir + path, &mo, &err)) {

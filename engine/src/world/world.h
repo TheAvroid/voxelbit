@@ -617,8 +617,13 @@ constexpr int kParticleEmbers = 12;
 // more voxels") -- the death poof's own white smoke voxel, laid along the plane's path from its tail while the engine runs.
 // The oldest is taken when they are all up. See Particles::trail.
 constexpr int kParticleTrail = 1280;   // (512 read as a dotted line from the chase camera)
+// -- ...AND THE BLOOD (user 2026-11-21: "WHEN SHOOTING a life that takes multiple shots to kill... have the life bleed red
+// voxels... have the red voxels drop on the floor where they will stay there for 30 seconds before dissapearing"): dark red
+// drops off a struck, living animal, lying where they fall kBloodRestS. After the trail, the last band -- the oldest landed
+// one is taken when they are all down. See Particles::bleed.
+constexpr int kParticleBlood = 96;
 constexpr int kParticleSlots = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers +
-                               kParticleTrail;
+                               kParticleTrail + kParticleBlood;
 // (the trail's first slot within the particles' band -- Particles::trail's `base`; its voxels cast no shadow, World's
 //  slot masks)
 constexpr int kParticleTrailFirst = kParticleSparks + kParticleSmoke + kParticleTears + kParticleFlash + kParticleSplash + kParticleEmbers;
@@ -731,6 +736,10 @@ inline constexpr uint8_t kCarGlassRgb[3] = {200, 214, 216};   // THE CAR'S WINDO
 // sends the car's authored front oranges and rear reds to them
 inline constexpr uint8_t kCarFrontLightRgb[3] = {255, 150, 48};
 inline constexpr uint8_t kCarTailLightRgb[3] = {230, 24, 20};
+// THE BLOOD'S DARK RED (Particles::bleed; user 2026-11-21: "the blood voxels seem to be emitted light... this is wrong"):
+// reserved as a SHARED id, lit as any surface -- loaded after the wood had filled the palette, the drop's colour went to its
+// model's own table, and the tracer's emitter test reads the raw id, so the drop wore whatever light that id was
+inline constexpr uint8_t kBloodRgb[3] = {128, 14, 16};
 inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};   // its reserved colour (behaviourMtl(4) -- an emitter)
 // THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
 // around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
@@ -10052,8 +10061,9 @@ class World {
         // WIDE as the crowns it stands for cover together (2^(wide/2), at most 8x) and a little taller: the canopy's
         // cover is kept, in trees. 0: as it is. x and z are the corner of the model so scaled (TreeStream::fill)
         uint8_t wide = 0;
-        static float wideXZ(int b) { return b <= 0 ? 1.0f : std::min(8.0f, std::pow(2.0f, 0.5f * float(b))); }
-        static float wideY(int b) { return b <= 0 ? 1.0f : std::min(1.6f, 1.0f + 0.12f * float(b)); }
+        // (`wide` in QUARTER halvings since 2026-11-21 -- TreeStream::kThinLevels: the kept trees widen as smoothly as they thin)
+        static float wideXZ(int b) { return b <= 0 ? 1.0f : std::min(8.0f, std::pow(2.0f, 0.5f * float(b) / 4.0f)); }
+        static float wideY(int b) { return b <= 0 ? 1.0f : std::min(1.6f, 1.0f + 0.12f * float(b) / 4.0f); }
     };
     // THE SLOTS CHANGED: [first, end) ranges of them (all of them when `all`).
     // Each slot is its own instance at a fixed place in the band, kept between
@@ -11529,9 +11539,9 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 9;   // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass,
-                                              // the car's front and tail lights (2026-11-18)
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+    static constexpr int kBehaviourMax = 10;  // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass,
+                                              // the car's front and tail lights (2026-11-18), the blood (2026-11-21, not a light)
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

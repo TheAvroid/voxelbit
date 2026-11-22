@@ -653,6 +653,23 @@ class Player {
                 if (slideRunT_ <= 0.0f) slideRunT_ = 0.0f, slideGapT_ = kSlideGapS;
             }
         }
+        // -- OUT OF A ROCK THAT CAME IN ON TOP OF YOU (user 2026-11-21, a screenshot from inside a boulder: "I clipped
+        //    through a rock") -- a rock region filled late (streamed in, ~100 ms) can put a boulder where you already stand.
+        //    The walls are a DESTINATION rule (blockedAt): from inside, every step out overlaps the same stone, so you were
+        //    held in it. A body whose box (the step-up to the head, the walls' own box) is in a boulder's voxels NOW is set
+        //    on that boulder's top -- a boulder, not a cliff: at most kRockOutM up
+        if (!fly && !dead) {
+            constexpr float kRockOutM = 8.0f;
+            for (int i = 0; i < w.solidCount; ++i) {
+                const Solid &s = w.solids[i];
+                if (!s.standable || s.interior || s.toolOnly || !hasVol(s)) continue;
+                if (s.top <= pos.y + stepUp || s.top - pos.y > kRockOutM) continue;
+                if (!solidBoxOverlap(s, pos.x, pos.y + stepUp, pos.z, pos.y + kBodyHeightM, halfWidth, VOXEL_M)) continue;
+                pos.y = s.top + 0.02f;
+                vy = maxf(vy, 0.0f);
+                break;
+            }
+        }
         // NOT WHILE FLYING, exactly as tick-body.js has it: in the air the same
         // key is a descent and there is no gait for it to shorten. The eye
         // therefore rises back to full the moment F is pressed, which is what

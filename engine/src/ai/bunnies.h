@@ -591,7 +591,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // off. Its gait is short-legged: 0.55 m/s at 23 fps is what the grown
     // stride slides the feet by, 2.7 at 35 running. It stops now and then to
     // dig (rest 0.2), which the hand-made strip could not show.
-    {"skunk_gen/walk", "skunk",     16, 5, 11.0f, 0x5C0Fu, 0.55f, 2.7f, 23.1f, 34.6f, 5.0f, 7.0f, kWoodGreen,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  5 -> 2 at once near you)
+    {"skunk_gen/walk", "skunk",     16, 2, 11.0f, 0x5C0Fu, 0.55f, 2.7f, 23.1f, 34.6f, 5.0f, 7.0f, kWoodGreen,
      1, false, 0, 0.20f},
     // -- ...AND THESE TWO ARE IN THE BIRCH NOW --------------------------
     //
@@ -639,9 +641,13 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // ...AND OUT OF THE BIRCH (user 2026-09-30, the birch overhaul): a
     // nine-banded armadillo is a southern animal -- there is none within a
     // thousand kilometres of the Boundary Waters.
-    {"armadillo_gen/walk","armadillo", 16, 5, 11.0f, 0xA2DAu, 0.53f, 2.75f, 19.5f, 30.4f, 3.0f, 4.6f,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  5 -> 2 at once near you)
+    {"armadillo_gen/walk","armadillo", 16, 2, 11.0f, 0xA2DAu, 0.53f, 2.75f, 19.5f, 30.4f, 3.0f, 4.6f,
      uint8_t(kWoodGreen & ~kWoodBirch), 1, false, 0, 0.30f},
-    {"porcupine_gen/walk","porcupine", 16, 5, 11.0f, 0x90C0u, 0.44f, 2.2f, 18.5f, 27.7f, 3.0f, 4.6f,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  5 -> 2 at once near you)
+    {"porcupine_gen/walk","porcupine", 16, 2, 11.0f, 0x90C0u, 0.44f, 2.2f, 18.5f, 27.7f, 3.0f, 4.6f,
      kWoodGreen, 1, false, 0, 0.30f},
     // ...AND THE MOUSE IS IN THE SAND TOO, WHICH IS WHERE ITS NAME CAME FROM.
     // v1 runs desert_mouse in both -- its desert slots first and its DES_OAK
@@ -664,7 +670,11 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // wash its face or nibble a seed, and freezes up on its hind legs when
     // startled. The hand-made strip loads with V2_MOUSE_VOX=1; its row was
     //   {"desert_mouse", "mouse", 9, 8, 11.0f, 0x3005u, 3.2f, 6.4f, 24.0f, 48.0f, 7.0f, 8.6f, uint8_t(kWoodGreen | kWoodDesert)}
-    {"mouse_gen/walk", "mouse",     16, 5, 11.0f, 0x3005u, 1.9f, 6.4f, 40.0f, 32.0f, 7.0f, 8.6f,
+    // (count 5 -> 10 2026-11-21, the third round after the head count -- user: "do another round": raised -- real forests hold hundreds a km2)
+    // ...NOW THE WILDMESH RAT (user 2026-11-22: "replace the current mouse with the wildmesh rat"): life/rat_wm
+    // (tools/bake_animals.py rat_wm, withers 0.30 m) -- its walk's stride (0.43 m/s at 16 fps) at 0.8 m/s, its run's
+    // (2.52 at 26.7) fled at 4.0; the grown mouse (gen_mouse) only if the folder is missing
+    {"rat_wm/walk", "mouse",        16, 10, 11.0f, 0x3005u, 0.8f, 4.0f, 30.0f, 42.0f, 7.0f, 8.6f,
      uint8_t(kWoodGreen | kWoodDesert), 1, false, 0, 0.35f},
     // THE WORM KEEPS kWoodForest, AND THAT IS THE ONE ROW THAT DID NOT MOVE.
     // "only the worm, pink bird, flamingos and pink butterflies should be in
@@ -844,9 +854,13 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // A DOE AND HER BUCK, ALWAYS (user 2026-10-17: "can you always spawn a buck and a doe together as a couple"): one doe
     // a cell (marchPerCell), her buck born at her side (bornLitter, mateOf) and kept to her (parentOf) -- eight
     // couples (were ten does in pairs and five lone bucks)
-    {"deer_doe/walk", "deer",       16,  8, 45.0f, 0xDEE7u, 1.30f, 8.2f, 11.3f, 17.0f, 14.0f, 20.0f, kWoodPine, 1,
+    // (THE BIG ANIMALS CUT HARD 2026-11-21 -- user, after a head count of ~120 animals within 216 m against a few large
+    //  mammals a km2 in the real North Cascades: "you can cut the big animals hard ... keep the small ones": bear 4 -> 1
+    //  and cubs 12 -> 3, wolves 6 -> 3 and pups 8 -> 2, deer and bucks 8 -> 3, elk 8 -> 3, moose 5 -> 1, red fox 6 -> 2,
+    //  mountain goat 6 -> 3; every kind kept. V2_LIFE_CENSUS=1 prints the head count)
+    {"deer_doe/walk", "deer",       16,  3, 45.0f, 0xDEE7u, 1.30f, 8.2f, 11.3f, 17.0f, 14.0f, 20.0f, kWoodPine, 1,
      false, 0, 0.40f},
-    {"deer_buck/walk", "buck",      16,  8, 55.0f, 0xB0C4u, 1.45f, 9.1f, 11.3f, 17.0f, 16.0f, 22.0f, kWoodPine, 1,
+    {"deer_buck/walk", "buck",      16,  3, 55.0f, 0xB0C4u, 1.45f, 9.1f, 11.3f, 17.0f, 16.0f, 22.0f, kWoodPine, 1,
      false, 0, 0.40f},
     // THE BLACK BEAR: amble 0.9 m/s at 14 fps, gallop 6.5 m/s. It lets you
     // closer than a deer does, and it rears up to look before it goes.
@@ -855,12 +869,12 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // back"). The sphere is where it NOTICES you -- it rears up to look -- not
     // where it runs; `bite` is what it does once provoked. See Bunnies::provoke.
     // ...AND THE BIRCH (2026-09-30): black bears are the Boundary Waters' own.
-    {"bear/walk",     "bear",       24,  4, 60.0f, 0xBEA2u, 1.26f, 9.0f, 9.9f, 21.2f, 8.0f, 12.0f,
+    {"bear/walk",     "bear",       24,  1, 60.0f, 0xBEA2u, 1.26f, 9.0f, 9.9f, 21.2f, 8.0f, 12.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 6, 0.45f},
     // ...AND HER CUB, the old bear: same lattice and salt as its mother, so it
     // is born in her cell.
     // TWELVE: a litter of one to three per mother (see litterSize) at four mothers.
-    {"bear_cub/walk", "cub",        24, 12, 60.0f, 0xBEA2u, 0.90f, 6.5f, 14.0f, 30.0f, 8.0f, 12.0f,
+    {"bear_cub/walk", "cub",        24,  3, 60.0f, 0xBEA2u, 0.90f, 6.5f, 14.0f, 30.0f, 8.0f, 12.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
     // THE ARCTIC'S -- generated only (no baked strip under these dirs). Speeds
     // from the gaits as the deer rows: the caribou is the buck at 1.1, the
@@ -870,7 +884,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
      false, 0, 0.45f},
     {"muskox/walk",   "muskox",     16,  0, 55.0f, 0x305Cu, 1.26f, 9.0f, 9.9f, 21.2f, 10.0f, 14.0f, kWoodArctic, 1,
      false, 6, 0.55f},
-    {"arcticfox/walk", "arctic fox", 16, 5, 40.0f, 0xF0C5u, 0.57f, 3.5f, 16.0f, 30.0f, 9.0f, 13.0f, kWoodArctic, 1,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  5 -> 2 at once near you)
+    {"arcticfox/walk", "arctic fox", 16, 2, 40.0f, 0xF0C5u, 0.57f, 3.5f, 16.0f, 30.0f, 9.0f, 13.0f, kWoodArctic, 1,
      false, 0, 0.35f},
     // THE MUSKOX IS OUT (count 0 above): Svalbard's were introduced in 1929
     // and gone by the 1970s. The polar bear walks the bear's stride at 1.12;
@@ -902,7 +918,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // measures the walk (0.75 m/s) and its sprint is quickened to this row's
     // 9.9. THE GROWN FOX IS KEPT: gen_redfox when these files are missing, and
     // V2_REDFOX_GEN=1 wears it anyway (see grownRedFox).
-    {"redfox/walk",     "red fox",  16, 6, 45.0f, 0xF0C7u, 0.57f, 9.9f, 16.0f, 48.0f, 12.0f, 16.0f,
+    {"redfox/walk",     "red fox",  16, 2, 45.0f, 0xF0C7u, 0.57f, 9.9f, 16.0f, 48.0f, 12.0f, 16.0f,
      uint8_t(kWoodPine | kWoodBirch), 1, false, 0, 0.35f},
     // THE MOOSE: three bulls in the pines on a 80 m lattice. 1.85 m/s at 9.8
     // fps walking, 8.7 trotting at 16.3 (the grown strides at size 1.5). It
@@ -915,7 +931,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // tools/bake_animals.py moose -- walk 24 frames, its own run, idle, eating
     // (graze), ground-feeding (drink) and head-up (alert). The grown moose is
     // gone from the game; gen_moose loads only if these files are missing.
-    {"moose_wm/walk",   "moose",     24, 5, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f,
+    {"moose_wm/walk",   "moose",     24, 1, 80.0f, 0x3A05u, 1.85f, 8.7f, 9.8f, 16.3f, 10.0f, 14.0f,
      uint8_t(kWoodPine | kWoodBirch), 1, false, 7, 0.50f},
     // ...AND THE WOODS' GECKO, the desert row's numbers on its own lattice
     // (not the birch, 2026-09-30: Minnesota has no geckos)
@@ -955,13 +971,14 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // quickened to keep this row's 9.8. The only wolf (no model 2 on the backslash).
     // ...ITS BITE (user 2026-10-12: "have the pack have a 50% chance to decide to attack the player"): the
     // jaguar's, one heart -- bitten only by a pack that hunts (packHunts) or a wolf provoked.
-    {"wolf/walk",          "wolf",     24, 6, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
+    {"wolf/walk",          "wolf",     24, 3, 90.0f, 0x3017u, 1.10f, 9.8f, 11.3f, 30.6f, 25.0f, 32.0f, kWoodBirch, 1,
      false, 2, 0.35f},
     {"beaver_wm/walk",     "beaver",   16, 4, 40.0f, 0xBEA7u, 0.50f, 2.5f, 16.0f, 24.0f, 7.0f, 10.0f, kWoodBirch, 1,
      false, 0, 0.45f},
     {"hare_gen/walk",      "hare",     11, 6, 18.0f, 0x4A2Eu, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodBirch, 1,
      false, 0, 0.45f},
-    {"chipmunk_gen/walk",  "chipmunk", 16, 8, 12.0f, 0xC41Du, 0.63f, 5.0f, 19.1f, 35.9f, 7.0f, 10.0f, kWoodBirch, 1,
+    // (count 8 -> 15 2026-11-21, the third round after the head count -- user: "do another round": raised -- real forests hold hundreds a km2)
+    {"chipmunk_gen/walk",  "chipmunk", 16, 15, 12.0f, 0xC41Du, 0.63f, 5.0f, 19.1f, 35.9f, 7.0f, 10.0f, kWoodBirch, 1,
      false, 0, 0.40f},
     {"grouse_gen/walk",    "grouse",   16, 5, 25.0f, 0x6A05u, 0.31f, 2.5f, 14.0f, 35.0f, 6.0f, 9.0f, kWoodBirch, 1,
      false, 0, 0.45f},
@@ -1051,7 +1068,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // a 70 m lattice in all three woods; a deer's wariness, breaking at 18 m and
     // galloping off -- the clip's measured pace stands over these numbers. Dawn
     // and dusk. Its bugle is the moose's elk call.
-    {"elk/walk",        "elk",       16, 8, 70.0f, 0xE1C7u, 1.6f, 9.5f, 11.3f, 21.2f, 18.0f, 26.0f,
+    {"elk/walk",        "elk",       16, 3, 70.0f, 0xE1C7u, 1.6f, 9.5f, 11.3f, 21.2f, 18.0f, 26.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
     // THE CHICKENS (user 2026-10-04: "add the chicken to the tropics. using the
     // wildmesh chicken. spawn 1-4 chickens together. they should move together
@@ -1063,7 +1080,10 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // good half of it; scurries off at 2.2 m/s when you come within 6 m.
     // ...AND 12 MORE, NEVER THE FILL'S (user 2026-10-17: "after 5 minutes then the chick turns into a chicken"): the
     // tail of the run is the hens grown from chicks -- see Bunnies::wildCount and layAndGrow
-    {"chicken/walk",    "chicken",   16, 24, 40.0f, 0xC41Cu, 0.26f, 2.2f, 9.1f, 42.4f, 6.0f, 9.0f, kWoodTropics, 1,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  24 -> 20 at once near you -- the farm's tail kept, so the WILD ones are 8 hens / 12 chicks)
+    // (count 20 -> 16 2026-11-21, the third round after the head count -- user: "do another round": the farm's 12 kept: the WILD hens 8 -> 4)
+    {"chicken/walk",    "chicken",   16, 16, 40.0f, 0xC41Cu, 0.26f, 2.2f, 9.1f, 42.4f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.55f},
     // THE ROOSTER (user 2026-10-04: "add the rooster from wildmesh as well. always
     // put one rooster with the chickens. not more then 1"): WildMesh's realistic
@@ -1085,7 +1105,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // small animals). SOLITARY, six at once on a 60 m lattice in all three green
     // woods; by night (lifeclock::nocturnal). Its trot, halved, is the amble
     // (0.87 m/s); it breaks at 8 m and sprints off at 4.2.
-    {"raccoon/walk",    "raccoon",   16, 6, 60.0f, 0x2ACCu, 0.87f, 4.24f, 7.1f, 17.7f, 8.0f, 12.0f,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  6 -> 3 at once near you)
+    {"raccoon/walk",    "raccoon",   16, 3, 60.0f, 0x2ACCu, 0.87f, 4.24f, 7.1f, 17.7f, 8.0f, 12.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
     // THE COWS (user 2026-10-04: "use wildmesh's cow model and put it in the
     // tropics. put them in groups of 2-4") -- Kualoa is a working cattle ranch.
@@ -1109,13 +1131,16 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // a walk and at a run, so it keeps up; pecks as much as she does.
     // ...AND 16 MORE, NEVER THE FILL'S (user 2026-10-17: "program the chickens to lay eggs, then after 60 seconds the
     // eggs hatch into chicks"): the tail of the run is the chicks out of eggs -- see Bunnies::hatchChick
-    {"chick_gen/walk",  "baby chick", 16, 40, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  40 -> 28 at once near you -- the farm's tail kept, so the WILD ones are 8 hens / 12 chicks)
+    // (count 28 -> 22 2026-11-21, the third round after the head count -- user: "do another round": the farm's 16 kept: the WILD chicks 12 -> 6)
+    {"chick_gen/walk",  "baby chick", 16, 22, 40.0f, 0xC41Cu, 0.30f, 2.4f, 20.0f, 30.0f, 6.0f, 9.0f, kWoodTropics, 1,
      false, 0, 0.55f},
     // THE WOLF'S PUPS (user 2026-10-12): ON THE WOLVES' LATTICE AND SALT, as the chick is on the hens', so a
     // pup's cell is a pack's -- one to three to a pack (pupCount), born beside an adult, never without one,
     // kept at its side (parentOf, the follow in stepSkunk). Half the adult's size: 0.85 m/s at a walk, a 6 m/s
     // scramble, its frames twice the adult's rate for half the stride. Shyer than its parents (12 m).
-    {"wolfpup_gen/walk", "wolf pup", 16, 8, 90.0f, 0x3017u, 0.85f, 6.0f, 17.5f, 37.5f, 12.0f, 18.0f, kWoodBirch, 1,
+    {"wolfpup_gen/walk", "wolf pup", 16, 2, 90.0f, 0x3017u, 0.85f, 6.0f, 17.5f, 37.5f, 12.0f, 18.0f, kWoodBirch, 1,
      false, 0, 0.45f},
     // THE HORSE (user 2026-10-19): WildMesh's realistic "Horse", baked by tools/bake_animals.py horse (2.8 m at the
     // withers, its saddles left out) -- the Virginia Range's wild horses, over the hill from Tahoe. Six at once in BANDS
@@ -1123,13 +1148,18 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // galloping off -- the clip's measured pace stands over these numbers. Grazes (its head-down fidget) a good while.
     // (2026-10-20: it was the CARIBOU -- the bake had written clips.json and no frames, so baked_ fell back to the
     //  grown one. Re-baked, and back in.)
-    {"horse/walk",      "horse",     16, 6, 80.0f, 0x4025u, 1.6f, 10.5f, 11.3f, 21.2f, 16.0f, 24.0f,
+    // (3 at once since 2026-11-21, was 6 -- user: "I saw 2 groups of horses right next to each other... prevent that from
+    //  happening or just reduce the frequency of the horses": a band is always 3 (groupSize), so 6 was two bands, and on an
+    //  80 m lattice they often stood on neighbouring cells. One band at a time now -- never two side by side, half as many)
+    {"horse/walk",      "horse",     16, 3, 80.0f, 0x4025u, 1.6f, 10.5f, 11.3f, 21.2f, 16.0f, 24.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.45f},
     // THE WILD TURKEY (user 2026-11-18: "update earth.bat ... add in the turkey. find high quality noises for the turkey"):
     // the asset editor's bake (life/turkey, 1.6 m -- the woods' birds are drawn large, as the chicken). Eight at once in
     // FLOCKS of one to four (groupKind) on a 70 m lattice in the pine, birch and oak -- the eastern woods' and the
     // Rockies' Merriam's; by day; pecks the ground (graze) a good half of it; runs off at 4 m/s inside 9 m
-    {"turkey/walk",     "turkey",    16, 8, 70.0f, 0x7C4Eu, 0.29f, 4.0f, 6.5f, 8.8f, 9.0f, 14.0f,
+    // (count cut 2026-11-21, second round after the head count -- user: "go ahead and implement all 5 bullet points":
+    //  8 -> 4 at once near you)
+    {"turkey/walk",     "turkey",    16, 6, 70.0f, 0x7C4Eu, 0.29f, 4.0f, 6.5f, 8.8f, 9.0f, 14.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.55f},
     // THE SNOW BUNNY (2026-11-20): the hare's row -- its hop of 11, its speeds and its flight -- eight on a 30 m lattice,
     // on the peaks' snow only (gen_snowrabbit: no bake, grown)
@@ -1137,7 +1167,7 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
      false, 0, 0.45f},
     // THE MOUNTAIN GOAT (2026-11-20): six in bands of one to four (groupKind) on a 60 m lattice, the peaks' snow only, by day;
     // the bake's own walk and run (clips.json), bolts at 15 m, struck it runs -- the elk's rules
-    {"mountaingoat/walk", "mountain goat", 16, 6, 60.0f, 0x60A7u, 1.0f, 8.0f, 7.8f, 14.5f, 15.0f, 22.0f, kWoodArctic, 1,
+    {"mountaingoat/walk", "mountain goat", 16, 3, 60.0f, 0x60A7u, 1.0f, 8.0f, 7.8f, 14.5f, 15.0f, 22.0f, kWoodArctic, 1,
      false, 0, 0.45f},
 };
 
@@ -2171,6 +2201,19 @@ class Bunnies {
                                 kMarchSpec[m.kind < kMarchKinds ? m.kind : 0].name,
                                 marchHX_[m.kind < kMarchKinds ? m.kind : 0], false});
     }
+    // THE SNAKES WHOSE TONGUE STARTS OUT THIS FRAME (user 2026-11-21: "the snake should play the hissing sound as the
+    // tongue comes out"): reptilegen's flick starts on step 1 of every six walk frames (snTongueOut; the cottonmouth's two
+    // later -- it flicks between its gapes). LifeVoices::hissAt starts the hiss there.
+    void tongueOuts(std::vector<LifeAt> *out) const {
+        for (const March &m : marchers_) {
+            if (!m.live || m.kind < 0 || m.kind >= kMarchKinds || m.dying >= 0.0f) continue;
+            const char *nm = kMarchSpec[m.kind].name;
+            const bool cm = std::strcmp(nm, "cottonmouth") == 0;
+            if (!cm && std::strcmp(nm, "snake") != 0 && std::strcmp(nm, "cobra") != 0) continue;
+            if (m.trFrom >= 0 && m.trTo >= 0) continue;   // (an in-between playing: not the walk strip's frames)
+            if ((int(m.frame) + (cm ? 2 : 0)) % 6 == 1) out->push_back({Vec3(m.x, m.y + 0.2f, m.z), nm, 0.0f, false});
+        }
+    }
 
     void publishSkunks(World &world, int slot0) {
         if (!ready_) return;
@@ -2882,7 +2925,8 @@ class Bunnies {
                kind == kMarchElk ||         // (a herd of one to four, 2026-10-02)
                kind == kMarchChicken ||     // (a flock of one to four, 2026-10-04)
                kind == kMarchCow ||         // (a herd of two to four, 2026-10-04)
-               kind == kMarchHorse ||       // (a band of one to four, 2026-10-19)
+               // (NOT THE HORSE since 2026-11-21 -- user: "instead of spawning 3 horses together... spawn them
+               //  independtally": each its own site on its own cell; its coat off the cell -- coatOf)
                kind == kMarchTurkey ||      // (a flock of one to four, 2026-11-18)
                kind == kMarchMountainGoat ||   // (a band of one to four, 2026-11-20)
                kind == kMarchGrouse ||         // (a covey of two to four, 2026-11-20 -- groupSize)
@@ -2901,7 +2945,9 @@ class Bunnies {
         if (kind == kMarchWildBoar) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // a sow and her young
         if (kind == kMarchCow) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user: "groups of 2-4")
         if (kind == kMarchGrouse) return u < 0.35f ? 2 : u < 0.75f ? 3 : 4;   // (user 2026-11-20: "in packs of 2-4")
-        if (kind == kMarchHorse) return 3;   // ONE OF EACH COAT (user 2026-10-20: "spawn in 3 horses") -- see coatOf
+        // (A FLOCK OF THREE TO FIVE -- user 2026-11-21: "when I saw a turkey... I only saw one turkey... I want to see turkeys
+        //  in groups like before": one to four, on 4 slots, was often one bird)
+        if (kind == kMarchTurkey) return u < 0.35f ? 3 : u < 0.75f ? 4 : 5;
         return u < 0.15f ? 1 : u < 0.45f ? 2 : u < 0.75f ? 3 : 4;
     }
     // -- ...AND THE FOX AND THE SQUIRREL, ALONE, OR ONE TIME IN TWENTY A PAIR
@@ -2916,7 +2962,9 @@ class Bunnies {
     static int chaseSize(int kind, int cx, int cz) {
         static const bool all = std::getenv("V2_CHASE_ALL") != nullptr;
         const float u = hashUnit(0x7C4Au + uint32_t(kind) * 131u, hashU32(uint32_t(cx) * 757u + 3u, uint32_t(cz) * 761u + 5u));
-        return (all || u < 0.05f) ? 2 : 1;
+        // (a QUARTER of the squirrels since 2026-11-21 -- user: "I still want some of the squirrels to chase each other like
+        //  before": 5% of 10 was a pair you seldom met; the fox keeps its 5%)
+        return (all || u < (kind == kMarchSquirrel ? 0.25f : 0.05f)) ? 2 : 1;
     }
     // -- A BEAR HAS ONE TO THREE CUBS (user 2026-09-30: "let the bear have
     //    anywhere between 1-3 cubs") -- hashed on the cell like a group, so a
@@ -3373,6 +3421,7 @@ class Bunnies {
                     //    looking, and a long way off.
                     if (farRing(s.kind) && !bigUnseen(s.kind, sx, sz, player, ground)) continue;
                     if (marchHold_.within(sx, sz, kKillQuietM, hlo, hhi)) continue;
+                    if (crowdedBy(s.kind, sx, sz)) { ++nWhy[3]; continue; }   // (another kind there already -- kLifeSpreadM)
                     // -- AND IN THE RIGHT WOOD --------------------------------
                     //
                     // The armadillo and the porcupine are the pine's, the mouse
@@ -3396,7 +3445,12 @@ class Bunnies {
                                                fabsf(ground(sx - 1.0f, sz) - g0)),
                                           maxf(fabsf(ground(sx, sz + 1.0f) - g0),
                                                fabsf(ground(sx, sz - 1.0f) - g0)));
-                    if (sl > kBunnyStepM) { ++nWhy[1]; continue; }
+                    // (THE SMALL CLIMBERS ON THE STEEP GROUND since 2026-11-21 -- user: "implement all 5 bullet points", the
+                    //  fifth "find out why only 1 squirrel of 10 spawns": V2_FILL_WHY=squirrel by Diablo Lake refused every site
+                    //  on slope -- the North Cascades' forest floor is mostly over kBunnyStepM's 29 degrees. A squirrel, a mouse,
+                    //  a chipmunk lives on a 50-degree slope; everything else keeps the old limit)
+                    const bool climber = s.kind == kMarchSquirrel || s.kind == kMarchMouse || s.kind == kMarchChipmunk;
+                    if (sl > (climber ? 1.2f : kBunnyStepM)) { ++nWhy[1]; continue; }
                     if (blocked(sx, sz, g0, marchHX_[s.kind], marchHZ_[s.kind])) { ++nWhy[2]; continue; }   // water included
                     // ...AND NOT ON A SPECK OF LAND IN THE LAKE (user 2026-10-29, a deer grazing a few square metres of
                     // islet in Trinity Lake's shallows: "dont spawn life on these little patches of land in the water"):
@@ -4724,6 +4778,35 @@ class Bunnies {
         return kind == kMarchBuck ? int(kMarchDeer) : kind == kMarchWhitetailBuck ? int(kMarchWhitetail) : -1;
     }
     // A kind born beside another and kept to it: the chick, and the cub.
+    // -- KINDS KEEP THEIR DISTANCE (user 2026-11-21: "Im seeing alot of life grouping up together... can you spread them
+    //    out a bit more" -> "I dont mean the life of the same type... Im seeing random life grouping together with other
+    //    life... theres too much life in one space"): every kind finds its sites on its OWN lattice, blind to the others,
+    //    so a bear, a herd of elk, a flock of turkeys and a fox could all be born in one clearing. A site is refused while
+    //    a live animal of ANOTHER kind is within kLifeSpreadM -- a family is one kind here (a cub and her bear, a pack and
+    //    its pups, the hens and their rooster and chicks, a troop, a buck and his doe: parentOf, either way, up the line)
+    static constexpr float kLifeSpreadM = 35.0f;
+    static bool sameFamily(int a, int b) {
+        if (a == b) return true;
+        for (int x = a, n = 0; x >= 0 && n < 4; x = parentOf(x), ++n)
+            for (int y = b, m = 0; y >= 0 && m < 4; y = parentOf(y), ++m)
+                if (x == y) return true;
+        return false;
+    }
+    // ...NOT THE SMALL ONES (2026-11-21, the third round: "do another round" -- with ten mice about, the squirrels and
+    //  the chipmunks found no site 35 m from another kind and stayed at 3 of 10 and 3 of 15): a kind on a lattice of
+    //  kSmallCellM or under -- the skunk, squirrel, mouse, chipmunk, armadillo, porcupine -- neither keeps the distance
+    //  nor is kept from; it was the herds and the big ones crowding a clearing)
+    static constexpr float kSmallCellM = 15.0f;
+    static bool smallKind(int k) { return k >= 0 && k < kMarchKinds && kMarchSpec[k].cellM <= kSmallCellM; }
+    bool crowdedBy(int kind, float x, float z) const {
+        if (smallKind(kind)) return false;
+        for (const March &m : marchers_) {
+            if (!m.live || sameFamily(kind, m.kind) || smallKind(m.kind)) continue;
+            const float dx = m.x - x, dz = m.z - z;
+            if (dx * dx + dz * dz < kLifeSpreadM * kLifeSpreadM) return true;
+        }
+        return false;
+    }
     static int parentOf(int kind) {
         return kind == kMarchPenguinChick ? int(kMarchPenguin) : kind == kMarchBearCub ? int(kMarchBear)
                : kind == kMarchRooster ? int(kMarchChicken)   // (his flock's, 2026-10-04)
@@ -4870,6 +4953,54 @@ class Bunnies {
     // True if it ROUSED something -- a calm bear (or moose, musk ox) turned on
     // you by this blow: the app's cue for the roar (LifeVoices::roar).
     bool provoke(int i);
+    // AN ARMADILLO SHUT IN ITS SHELL (curled -- the alert held near you, or still opening; see "THE ARMADILLO SHUTS UP
+    // SHOP"): the shell takes 2 shots (user 2026-11-21: "make the armadillo take 2 shots when its hiding in its shell")
+    bool armadilloShut(int i) const {
+        if (i < 0 || i >= int(marchers_.size())) return false;
+        const March &m = marchers_[size_t(i)];
+        return m.live && m.kind == kMarchArmadillo && m.dying < 0.0f && (m.spooked || m.alertT > 0.0f);
+    }
+    // A GROWN WOLF HUNTING YOU (provoked -- its pup killed, or itself struck): its eyes burn red, day or night
+    bool wolfAngry(int i) const {
+        return i >= 0 && i < int(marchers_.size()) && marchers_[size_t(i)].live && marchers_[size_t(i)].kind == kMarchWolf &&
+               marchers_[size_t(i)].angryUntil > clock_;
+    }
+    bool anyWolfAngry() const {
+        for (int i = 0; i < int(marchers_.size()); ++i)
+            if (wolfAngry(i)) return true;
+        return false;
+    }
+    // V2_LIFE_CENSUS=1 (user 2026-11-21: "CAN YOU MEASURE the life count in the game and tell me how it measures based
+    // on real life? ... do a head count and measure"): every live walker by kind -- all of them, and those within 96 m
+    // and 216 m of (px, pz) (the small kinds' and the big kinds' birth discs) -- and the rabbits, printed as one block
+    void printCensus(float px, float pz, float clockS) const {
+        int all[kMarchKinds] = {}, in96[kMarchKinds] = {}, in216[kMarchKinds] = {};
+        for (const March &m : marchers_) {
+            if (!m.live || m.kind < 0 || m.kind >= kMarchKinds) continue;
+            const float dx = m.x - px, dz = m.z - pz, d2 = dx * dx + dz * dz;
+            ++all[m.kind];
+            if (d2 < 96.0f * 96.0f) ++in96[m.kind];
+            if (d2 < 216.0f * 216.0f) ++in216[m.kind];
+        }
+        int buns = 0, buns96 = 0;
+        for (const Bunny &b : buns_) {
+            if (!b.live) continue;
+            ++buns;
+            const float dx = b.x - px, dz = b.z - pz;
+            if (dx * dx + dz * dz < 96.0f * 96.0f) ++buns96;
+        }
+        int tot = 0, tot96 = 0, tot216 = 0;
+        std::printf("[census] t %.0f s at (%.0f, %.0f) -- kind: live / within 96 m / within 216 m (slots)\n", double(clockS),
+                    double(px), double(pz));
+        for (int k = 0; k < kMarchKinds; ++k) {
+            if (!all[k]) continue;
+            tot += all[k], tot96 += in96[k], tot216 += in216[k];
+            std::printf("[census]   %-18s %3d / %3d / %3d  (%d)\n", kMarchSpec[k].name, all[k], in96[k], in216[k], kMarchSpec[k].count);
+        }
+        std::printf("[census]   %-18s %3d / %3d\n", "rabbit", buns, buns96);
+        std::printf("[census]   TOTAL walkers %d live, %d within 96 m, %d within 216 m; rabbits %d\n", tot, tot96, tot216, buns);
+        std::fflush(stdout);
+    }
     // THE PLAYER DIED: every provoked animal stands down -- see provoke
     void calmAll() {
         for (March &m : marchers_) m.angryUntil = 0.0f;

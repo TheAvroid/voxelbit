@@ -14,6 +14,7 @@
 #include "core/physrules.h"   // kGravity -- a placed torch dug out from under falls (settlePlacedTorches)
 #include "ui/vrheadset.h"     // vr.bat's headset -- buildDeckVr
 #include "ai/songgen.h"       // vr.bat's songbirds: the game's own, grown as Birds grows them
+#include "world/uservox.h"    // apple.bat's apple: the game's own apple.vox (publishDeckApple)
 #include <filesystem>         // reloadStoneTools: the .vox files' times
 #include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
 #include <sstream>
@@ -1245,7 +1246,7 @@ void ForestApp::stageSubject() {
     // stay down (AssetEdit::on false); its publish with nothing on clears its slots, then the tree takes the first
     // (a deck-grown tree let go first: the list is made again -- see publishDeckTree)
     // THE COW AND NOTHING ELSE (--deck-cow, asseteditor.bat): no tree list -- publishDeckTree hands over to publishDeckCow
-    if (deckCow()) {
+    if (deckCow() || deckApple()) {   // (apple.bat's end card too -- publishDeckApple)
         releaseDeckGrown();
         deckTrees_.clear();
         edit_.publish(world_, kBunnySlot0);
@@ -1307,6 +1308,10 @@ void ForestApp::publishDeckTree() {
         if (!vrTrees()) return;   // (asseteditor.bat: the room drawn, then the tree in it, below)
         if (deckCow()) {          // (--deck-cow: the cow in it instead -- see publishDeckCow)
             publishDeckCow();
+            return;
+        }
+        if (deckApple()) {        // (--deck-apple: apple.bat's end card -- see publishDeckApple)
+            publishDeckApple();
             return;
         }
     }
@@ -2538,7 +2543,9 @@ void ForestApp::publishDeckVr() {
     vrCamAnchor_ = Vec3(c.x, c.y + kVrHeadUp, c.z);                    // (the camera's: the headset at rest -- app_cinema)
     // ASSETEDITOR.BAT'S CAMERA ON THE TREE: aimed at 45% of its height, stood off by it (0.65 h + 2 m, the zoom on that),
     // so a 7 m pine and a 58 m fir both fill the frame
-    if (deckCow() && deckCowH_ > 0.0f) {   // (--deck-cow: framed on the cow -- its length counts, it stands side-on)
+    if (deckApple()) {   // (apple.bat: the logo's middle, the apple over its i -- publishDeckApple)
+        vrCamAnchor_ = Vec3(c.x, c.y + 2.05f, c.z);
+    } else if (deckCow() && deckCowH_ > 0.0f) {   // (--deck-cow: framed on the cow -- its length counts, it stands side-on)
         const float h = std::max(2.0f, std::max(deckCowH_, 0.75f * deckCowL_));
         vrCamAnchor_ = Vec3(c.x, c.y + 0.45f * deckCowH_, c.z);
         if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;
@@ -2710,6 +2717,11 @@ void ForestApp::publishDeckVr() {
                 }
             }
             cineSteered_ = true;   // (held: no slow orbit -- the page's camera holds still; the mouse turns it, mouseBody)
+            if (deckApple()) {     // (apple.bat: straight on to the logo, a little above, the whole word and the apple in the frame)
+                cineBaseDist_ = 27.0f, cineLookUp_ = 0.0f;
+                cineElevGoal_ = cineElev_ = 0.07f;
+                cineZoom_ = cineZoomSm_ = 1.0f;
+            }
         }
     }
     // ...AND IT CIRCLES (kVrOrbitW), but not under a drag
@@ -4695,7 +4707,10 @@ void ForestApp::loadNightEyes() {
 
 void ForestApp::tickNightEyes() {
     if (nightEyeModel_[0] < 0) return;
-    const bool on = isNight() && !world_.levelOn();
+    // ...AND BY DAY A HUNTING PACK'S (user 2026-11-21: "have the wolf pack attack the player.. make sure they have red
+    // eyes"): the wolves coming for you show their red eyes in the sun too -- theirs alone
+    const bool night = isNight();
+    const bool on = (night || bunnies_.anyWolfAngry()) && !world_.levelOn();
     if (!on) {
         if (!nightEyesShown_) return;
         for (int s = 0; s < kNightEyeSlots; ++s)
@@ -4707,8 +4722,17 @@ void ForestApp::tickNightEyes() {
     // the land's life: every walker, and the rabbits (the owl, a bird, keeps its own orange -- its eyes are sparks)
     static std::vector<World::NightEye> eyes;
     eyes.clear();
-    world_.nightEyes(kMarchSlot0, kMarchSlots, pos_, kNightEyeAnimals, &eyes);
-    world_.nightEyes(kBunnySlot0, kBunnySlots, pos_, kNightEyeAnimals, &eyes);
+    // (by day every walker is asked -- the nearest few would leave out a hunting wolf further off -- and the wolves
+    //  hunting you alone kept, below; the rabbits are no wolves)
+    world_.nightEyes(kMarchSlot0, kMarchSlots, pos_, night ? kNightEyeAnimals : kMarchSlots, &eyes);
+    if (night) world_.nightEyes(kBunnySlot0, kBunnySlots, pos_, kNightEyeAnimals, &eyes);
+    if (!night)
+        eyes.erase(std::remove_if(eyes.begin(), eyes.end(),
+                                  [&](const World::NightEye &e) {
+                                      return !(e.slot >= kMarchSlot0 && e.slot < kMarchSlot0 + kMarchSlots &&
+                                               bunnies_.wolfAngry(e.slot - kMarchSlot0));
+                                  }),
+                   eyes.end());
     std::sort(eyes.begin(), eyes.end(), [](const World::NightEye &a, const World::NightEye &b) { return a.d2 < b.d2; });
     if (int(eyes.size()) > kNightEyeAnimals) eyes.resize(size_t(kNightEyeAnimals));
     for (int i = 0; i < kNightEyeAnimals; ++i)
@@ -6155,7 +6179,9 @@ bool ForestApp::pickCarrot() {
     Vec3 at;
     const int veg = trees_.takeVeg(world_, pos_, forward(), kLifeReachM, &at);
     if (veg < 0) return false;
-    const int tool = veg == TreeStream::kVegOnion ? onionTool_ : carrotTool_;
+    // (a forest-floor APPLE is the tree apple's food -- user 2026-11-21: "let the player pick up the apple by right clicking")
+    const int tool = veg == TreeStream::kVegOnion ? onionTool_ : veg == TreeStream::kVegApple ? appleTool_ : carrotTool_;
+    rmbUsed_ = true;   // (the right button's press is the pickup's -- no bite of what is in the hand, no bow drawn)
     // ...AND IT COMES TO YOUR HAND SMOOTHLY (user 2026-10-20: "have the pop out transition be smooth instead of jerky
     // like it currently is"): it was tossed up 1.6 m/s from 40 cm over where it stood, fell back under gravity and was
     // then snatched to you. Now it is taken as a picked fruit is (Drops::grabFrom): from where it stood, its own middle,
@@ -6170,8 +6196,8 @@ bool ForestApp::pickCarrot() {
             drops_.liftOut(tool, t.models[0], t.sx, t.sy, t.sz, at + Vec3(0.0f, 0.5f * float(t.sy) * VOXEL_M, 0.0f), at.y);
     }
     toolSfx_.uiHover();
-    std::printf("v2: pulled up %s at (%.1f, %.1f, %.1f)%c", veg == TreeStream::kVegOnion ? "an onion" : "a carrot", at.x, at.y,
-                at.z, 10);
+    std::printf("v2: picked up %s at (%.1f, %.1f, %.1f)%c",
+                veg == TreeStream::kVegOnion ? "an onion" : veg == TreeStream::kVegApple ? "an apple" : "a carrot", at.x, at.y, at.z, 10);
     std::fflush(stdout);
     return true;
 }
@@ -6989,6 +7015,18 @@ void ForestApp::cycleCraftRow(int dir, bool wrap) {
     if (to < lo || to > rowHi()) {
         if (!wrap) return;   // (the top or the bottom: nothing past it)
         to = ((to - lo) % span + span) % span + lo;
+    }
+    // ...BUT THE INVENTORY'S RIGHT CLICK ONLY TO A ROW WITH SOMETHING IN IT (user 2026-11-21: "right clicking inside of
+    // the inventory wheel... shows a new wheel with nothing in it.. prevent that from happening"): round the rows to the
+    // next that holds an item; none but this one -- nothing happens
+    if (invMode_ && wrap) {
+        int k = 0;
+        while (k < span - 1 && craftRowItems(craftShow_, to).empty()) {
+            to += dir;
+            if (to < lo || to > rowHi()) to = ((to - lo) % span + span) % span + lo;
+            ++k;
+        }
+        if (to == gSelRow || craftRowItems(craftShow_, to).empty()) return;
     }
     gSelRow = to;
     craftItem_ = slotItem(craftShow_, gSelRow, rowCol(gSelRow));   // (that row as it was left -- rowCol)
@@ -8360,13 +8398,14 @@ static const char *deckVoiceFor(std::string l) {
     if (has("chicken") || has("hen")) return "chicken";
     if (has("turkey")) return "turkey";
     if (has("goat")) return "goat";   // (the mountain goat, 2026-11-20)
+    if (has("mouse") || has("rat_wm") || l == "rat") return "mouse";   // (the user's own mouse.mp3, cut in four -- 2026-11-22)
     if (has("beaver")) return "beaver";   // (its tail slap, 2026-11-20)
     // (the Sonniss bundles' voices, 2026-11-20 -- LifeSound's table)
     if (has("horse")) return "horse";
     if (has("cow") || has("calf")) return "cow";
     if (has("eagle")) return "eagle";
     if (has("boar") || has("pig")) return "wild boar";
-    if (has("camel")) return "camel";
+    if (has("camel")) return nullptr;   // (silent -- user 2026-11-22: "remove the camel sounds")
     if (has("cobra") || has("cottonmouth") || has("snake")) return "cobra";
     if (has("walrus") || has("seal")) return "walrus";
     if (has("flamingo")) return "flamingo";
@@ -8380,7 +8419,8 @@ static const char *deckVoiceFor(std::string l) {
     if (has("cub")) return "cub";
     if (has("bear")) return "bear";
     if (has("moose") || has("elk")) return "moose";
-    if (has("deer") || has("buck") || has("doe") || has("whitetail")) return "deer";
+    if (has("buck")) return "buck";   // (the buck and the doe each their own call, 2026-11-21 -- "dir:deer_buck" first)
+    if (has("deer") || has("doe") || has("whitetail")) return "deer";
     if (has("squirrel")) return "squirrel";
     if (has("loon")) return "loon";
     if (has("owl")) return "owl";
@@ -8516,6 +8556,9 @@ void ForestApp::publishDeckCow() {
         static const char *kDeckHidden[] = {"penguin_baby", "grass_snake", "gecko", "tropical_life/coconut", "cod", "salmon",
                                             "crab_wm", "bass", "cod_hq", "salmon_hq", "trout_wm", "desert_mouse", "betta", "flamingo", "tropical_life/flamingo", "tropical_life/seagull", "owl_hq", "catfish", "flamingo_greater", "flamingo_lesser", "tropical_life/pelican", "pelican_hq"};   // (+ pelican_hq: "just remove the pelican from the asset editor", 2026-11-19 -- files kept)   // (flamingo_hq is the one kept -- its neck grown, 2026-11-18)   // (+ owl_hq: the original owl back; catfish: catfish_hq stands for it)   // (+ the old seagull: seagull_hq stands for it, 2026-11-18)   // (+ the old flamingos: flamingo_hq stands for them)   // (+ "remove 22": desert_mouse; "remove 7": betta)
         for (const char *h : kDeckHidden) taken.push_back(h);
+        taken.push_back("tropical_life/crab");   // (user 2026-11-22: "remove 69 the crab from the asset list" -- the 4-frame
+                                                 //  tropics crab; the game's own crab, 27, stays. A line, not the array:
+                                                 //  blink can't grow a static in a running game)
         for (const std::string &f : deckAnimals_) {
             const std::string top = f.substr(0, f.find('/'));
             // (and the tropics' small fish one by one -- user 2026-11-18: "remove the independent small tropical fish.... leave
@@ -8526,7 +8569,9 @@ void ForestApp::publishDeckCow() {
         }
         // (the wood's rows taken off by name: the game's moose -- user 2026-11-18, "take the mooses color on 51 and apply those
         //  colors to the new moose on 52. then remove the 51 moose": moose_wm wears its coat now)
-        static const char *kDeckHiddenRows[] = {"caribou", "mouse", "horse", "red fox", "arctic fox", "walrus"};   // (walrus: walrus_hq, 2026-11-18)   // (horse: the "horses" family)   // (beaver: beaver_wm stands for it)   // (+ "remove 21 mouse", 2026-11-18)
+        static const char *kDeckHiddenRows[] = {"caribou", "-mouse", "horse", "red fox", "arctic fox", "walrus"};   // (walrus: walrus_hq, 2026-11-18)   // (horse: the "horses" family)   // (beaver: beaver_wm stands for it)   // (+ "remove 21 mouse", 2026-11-18)
+        // (THE MOUSE BACK ON THE LIST -- user 2026-11-22: "replace the current mouse with the wildmesh rat ... update assets.bat
+        //  as well": its row is the rat now, life/rat_wm; "-mouse" matches no row, the array kept its size for blink)
         for (const char *h : kDeckHiddenRows)
             for (size_t i = 0; i < all.size(); ++i)
                 if (all[i].second >= 0 && all[i].first == h) {
@@ -8568,9 +8613,26 @@ void ForestApp::publishDeckCow() {
         }
         // (the polar bears right after the bear -- user 2026-11-18)
         // (the songbirds first, 1-4 -- user 2026-11-20 -- then the cow, the bears, the rest by name)
+        // (...THEN THE SMALL MAMMALS AND THE FISH, EACH TOGETHER -- user 2026-11-22: "put the rodents next to each other... next to
+        //  each other in the line up like the song birds are.... the armadillo... skunk... squirrel... mouse... porcupine, racoon,
+        //  fox, bunny, beaver... do the same thing for the fish": in that order, the chipmunk by the squirrel and the hare and
+        //  snow bunny by the bunny; the fish after them -- each still its own entry)
+        static const char *kGrouped[] = {"armadillo", "skunk", "squirrel", "chipmunk", "mouse", "porcupine", "raccoon", "red fox", "bunny",
+                                         "hare", "snow bunny", "beaver",
+                                         "cod and salmon", "bass_hq", "blue_gill", "catfish_hq", "koi_hq", "minnow", "reef/blue_tang",
+                                         "reef/butterflyfish", "reef/clownfish", "reef/moorish_idol", "reef/red_snapper", "reef/royal_gramma",
+                                         "shark"};
         const auto rank = [](const std::string &s) {
-            return s == "blue bird" ? 0 : s == "robin" ? 1 : s == "cardinal" ? 2 : s == "pink bird" ? 3 : s == "cow and calf" ? 4
-                 : s == "bear family" ? 5 : s == "polar bears" ? 6 : 7;
+            if (s == "blue bird") return 0;
+            if (s == "robin") return 1;
+            if (s == "cardinal") return 2;
+            if (s == "pink bird") return 3;
+            if (s == "cow and calf") return 4;
+            if (s == "bear family") return 5;
+            if (s == "polar bears") return 6;
+            for (int g = 0; g < int(sizeof(kGrouped) / sizeof(kGrouped[0])); ++g)
+                if (s == kGrouped[g]) return 7 + g;
+            return 1000;
         };
         std::stable_sort(all.begin(), all.end(), [&](const auto &a, const auto &b) {
             return rank(a.first) != rank(b.first) ? rank(a.first) < rank(b.first) : a.first < b.first;
@@ -8582,6 +8644,11 @@ void ForestApp::publishDeckCow() {
             for (size_t i = 0; i < deckAnimals_.size(); ++i)
                 if (deckAnimals_[i] == e) deckAnimal_ = int(i);
         std::printf("v2: asset editor -- %zu animals on the deck (, and . to step)\n", deckAnimals_.size());
+        {   // (the whole lineup, in order, on one line -- "1 blue bird | 2 robin | ...")
+            std::string line;
+            for (size_t i = 0; i < deckAnimals_.size(); ++i) line += (i ? " | " : "") + std::to_string(i + 1) + " " + deckAnimals_[i];
+            std::printf("v2: asset editor lineup: %s\n", line.c_str());
+        }
         std::fflush(stdout);
     }
     if (!deckAnimals_.empty()) deckAnimal_ = ((deckAnimal_ % int(deckAnimals_.size())) + int(deckAnimals_.size())) % int(deckAnimals_.size());
@@ -8764,10 +8831,17 @@ void ForestApp::publishDeckCow() {
                 cl.name = kFrogClip[c];
                 cl.fps = kFrogFps;
                 cl.owned = false;
+                int fi = -1;
                 for (const auto &f : critters_.deckFrogStrip(c)) {
+                    ++fi;
                     if (f.model < 0) continue;
                     VrDeerFrame fr;
                     fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                    // ITS HOP GOES UP (user 2026-11-22: "in asset.bat the life doesnt seem to be able to move up the y axis at
+                    // all.. the frog should be able to jump in the air,,, not jump while staying still"): the wild frog's own
+                    // rise, kFrogHopBake's oy, frame by frame -- as Critters::stepFrogs lifts it on a bank (the leap forward
+                    // stays out: the deck keeps life in place but for the y axis)
+                    if (c == 0) fr.up = float(kFrogHopBake[std::min(fi, kFrogHopFrames - 1)].oy) * VOXEL_M;
                     deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
                     deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
                     cl.fr.push_back(fr);
@@ -8963,7 +9037,7 @@ void ForestApp::publishDeckCow() {
         for (float &q : m) q *= k.scale;   // (the field's birds: their own voxel -- Birds::deckScale)
         const Vec3 at(c.x + a.x, c.y, c.z + a.z);
         const Vec3 ef = vrMul(m, Vec3(0.5f * float(e.sx) * VOXEL_M, 0.0f, 0.5f * float(e.sz) * VOXEL_M));
-        const float up = (deckFloat_ ? kDeckFloatM : 0.012f) + (i > 0 ? deckExtra_[i - 1].up : 0.0f) + a.lift;
+        const float up = (deckFloat_ ? kDeckFloatM : 0.012f) + (i > 0 ? deckExtra_[i - 1].up : 0.0f) + a.lift + e.up;   // (+ the frame's own rise)
         const float ea[3] = {at.x, at.y + up, at.z};
         world_.setFlyerInstance(i == 0 ? kBunnySlot0 : kDeckKitSlot0 + int(i) - 1, e.model, m, at.x - ef.x, at.y + up - ef.y,
                                 at.z - ef.z, nullptr, true, nullptr, ea);
@@ -8981,7 +9055,35 @@ void ForestApp::publishDeckCow() {
         }
         if (now >= callAt && !deckAnimals_.empty()) {
             callAt = now + 6.0 + 4.0 * std::fmod(now * 7.31, 1.0);
-            if (const char *voice = deckVoiceFor(deckAnimals_[size_t(deckAnimal_)])) {
+            // A FAMILY CALLS WITH EVERY VOICE IN IT, IN TURN (user 2026-11-21: "in asset.bat... also include the cub sounds"):
+            // the label alone ("bear family") gave only the bear's -- its members' distinct voices now take turns (bear,
+            // cub, bear, cub...; the chicken, the rooster and the chicks)
+            const std::string &lbl = deckAnimals_[size_t(deckAnimal_)];
+            const char *voice = deckVoiceFor(lbl);
+            {
+                static int turn = 0;
+                std::vector<const char *> voices;
+                for (const DeckFamily &fam : kDeckFamilies) {
+                    if (lbl != fam.label) continue;
+                    for (const DeckFamilyMember &mem : fam.members) {
+                        if (!mem.name) break;
+                        const char *v = deckVoiceFor(mem.name);
+                        if (v && std::find_if(voices.begin(), voices.end(), [&](const char *q) { return std::strcmp(q, v) == 0; }) ==
+                                     voices.end())
+                            voices.push_back(v);
+                    }
+                }
+                if (voices.size() > 1) voice = voices[size_t(turn++) % voices.size()];
+            }
+            // (A SNAKE'S HISS WAITS FOR ITS TONGUE -- user 2026-11-21: "the snake should play the hissing sound as the tongue
+            //  comes out": the call is held until the shown frame is the flick's first, reptilegen snTongueOut step 1 -- the
+            //  cottonmouth's two later)
+            if (voice && std::strcmp(voice, "cobra") == 0 && !deckActors_.empty() &&
+                (int(int64_t(std::max(0.0, now - deckActors_[0].clipT0) * double(clipsOf(0)[size_t(deckActors_[0].clip)].fps)) %
+                     int64_t(std::max<size_t>(1, clipsOf(0)[size_t(deckActors_[0].clip)].fr.size()))) +
+                 (lbl.find("cottonmouth") != std::string::npos ? 2 : 0)) % 6 != 1)
+                callAt = now, voice = nullptr;
+            if (voice) {
                 lifeVoices_.setListener(pos_, forward());
                 const bool said = lifeVoices_.deckCall(voice, c + Vec3(0.0f, 1.0f, 0.0f), gDeckCallSaid, sizeof gDeckCallSaid);
                 gDeckCallAt = said ? now : -1.0;   // (the caption -- app_gui.cpp, under the animal's name)
@@ -8994,6 +9096,30 @@ void ForestApp::publishDeckCow() {
     // THE CINEMA ON THE MAIN ANIMAL (user 2026-11-18: "have the cinema camera following the main adult life form"): the
     // shown animal -- a family's first member, the adult -- whatever was clicked, and again after every switch
     if (cinema_ && cineSlot_ != kBunnySlot0 && cinemaFollow(kBunnySlot0)) cineSteered_ = true;
+    // THE SKUNK'S SPRAY, HERE TOO (user 2026-11-21: "play the skunks spray animation in asset.bat"): the wood's spray
+    // (Bunnies::stepSkunk -> gasEvents -> gas_) never ran here -- the deck is no sim, and the staged frame skips the gas.
+    // Now while the shown skunk plays its alert (the warning), each loop's last third lets the spray go from its rump at
+    // you, as the wood's does at the end of its warning (28 puffs, full power); the gas is moved and drawn here.
+    if (!deckAnimals_.empty() && !deckActors_.empty() && deckAnimals_[size_t(deckAnimal_)].find("skunk") != std::string::npos) {
+        static double sprayedLoop = -1.0;   // (the alert loop it sprayed in: once a loop)
+        const DeckActor &a = deckActors_[0];
+        const DeckClip &k = clipsOf(0)[size_t(std::clamp(a.clip, 0, int(clipsOf(0).size()) - 1))];
+        const int64_t nfr = int64_t(std::max<size_t>(1, k.fr.size()));
+        const int64_t step = int64_t(std::max(0.0, now - a.clipT0) * double(k.fps));
+        const double loop = a.clipT0 + double(step / nfr);
+        if (k.name == "alert" && (step % nfr) * 3 >= nfr * 2 && loop != sprayedLoop) {
+            sprayedLoop = loop;
+            const VrDeerFrame &e = k.fr[size_t(step % nfr)];
+            const Vec3 h(std::sin(a.th), 0.0f, std::cos(a.th));   // (the way it faces: the rump is behind)
+            const float len = float(std::max(e.sx, e.sz)) * VOXEL_M * k.scale;
+            const Vec3 rump = c + Vec3(a.x, 0.0f, a.z) - h * (0.45f * len) + Vec3(0.0f, 0.3f * float(e.sy) * VOXEL_M * k.scale, 0.0f);
+            gas_.emit(rump, pos_.x - rump.x, pos_.z - rump.z, 28, 1.0f, simMs_);
+            std::printf("v2: asset editor -- the skunk sprays\n");
+            std::fflush(stdout);
+        }
+    }
+    gas_.update(simMs_);
+    gas_.publish(world_, simMs_);
     world_.flushFlyerInstances();
     return;
 #if 0   // (THE OLD STATIONARY SHOW -- every clip in place, side-on: kept for reference, not compiled)
@@ -9043,6 +9169,545 @@ void ForestApp::publishDeckCow() {
     }
     world_.flushFlyerInstances();
 #endif
+}
+
+// ===========================================================================================================================
+// APPLE.BAT'S END CARD (--deck-apple; user 2026-11-21: "create me a apple.bat that showcases the apple spinning in a white
+// room... make it look similar to the loading screen... I just want it to use our engine... make a cool animation for it for
+// the ending of our trailer"). In the asset editor's white cove: the loading screen's "voxelbit" (engine/assets/loading/
+// title.png, read cell by cell into game/assets/decoration/voxelbit_logo.txt) stood up in 3D voxels, two voxels a cell and
+// three cells thick. The take, from white: the letters drop in one by one, left to right, squash on landing and puff white
+// dust; then the game's own apple (apple.vox) falls in as THE DOT OF THE i, bounces on the stem, the word hops in a ripple
+// out from it, and the apple spins up and slows to the loading screen's turn, hovering. It holds, goes to white, and runs
+// again (kAppleLoopS, V2_APPLE_LOOP=s) -- so any take of it can be recorded.
+// ===========================================================================================================================
+namespace {
+constexpr float kAppleCellM = 0.2f;        // one cell of the logo (a 20 px square of title.png): two voxels
+constexpr float kAppleCamDistM = 26.0f, kAppleCamRise = 0.06f;   // the camera: this far off the word's middle, this much above (m a m)
+// JUST THE APPLE (user 2026-11-21: "remove the voxelbit wording... just have the apple spinning"): the word off; the apple
+// alone on the floor in the middle of the room, as on the loading screen -- kAppleSoloWideM across, turning kAppleSoloTurn
+// a second (the loading screen's: once in 4 s), the camera kAppleSoloDistM off, a little above
+constexpr bool kAppleWord = false;
+constexpr float kAppleSoloWideM = 0.6f, kAppleSoloTurn = 0.25f, kAppleSoloDistM = 9.5f, kAppleSoloRise = 0.28f;
+// ...ITS CINEMATIC TAKE (user 2026-11-21: "can you add some kind of cinematic animation to it?"): the apple lands at
+// kAppleSoloLand from kAppleSoloDropM up (bounce kAppleSoloE), whips round at kAppleSoloWhip turns a second, hovers
+// kAppleSoloLiftM up; the camera starts kAppleSoloCam0Dist off, kAppleSoloCam0Rise up and kAppleSoloCam0Az round, and
+// eases out to the framing above over kAppleSoloCamS
+constexpr float kAppleSoloLand = 2.2f, kAppleSoloDropM = 7.0f, kAppleSoloE = 0.36f, kAppleSoloWhip = 2.2f, kAppleSoloLiftM = 0.14f;
+constexpr float kAppleSoloCam0Dist = 3.4f, kAppleSoloCam0Rise = 0.04f, kAppleSoloCam0Az = -0.95f, kAppleSoloCamS = 0.0f;   // (0: held at the framing)
+constexpr float kAppleSoloBite1 = 4.2f, kAppleSoloBite2 = 5.4f;   // apple.vox's two bitten frames, s into the take
+constexpr float kAppleSoloLeafS = 1.2f;    // ...and its leaf's fall off it, the whole glide (from the second bite)
+// THE FLOAT AWAY (user 2026-11-22, the loading screen: "when the apple is done with its animations.... instead of resetting
+// and teleporting back to the top... make the apple and the leaf float up to the top"): from kAppleSoloRiseAt both rise
+// out of the top of the frame -- gently at first, ever faster (kAppleSoloRiseA m/s^2), the apple stretching a little up
+// its path, the leaf kAppleSoloLeafLag behind it, fluttering; the take's next loop then drops a whole apple in again
+// (7.9, a second later -- user 2026-11-22: "let the apple spin for another second before getting beamed up"; was 6.9)
+constexpr float kAppleSoloRiseAt = 7.9f, kAppleSoloRiseA = 4.0f, kAppleSoloLeafLag = 0.12f;
+constexpr int kAppleDepth = 3;             // the letters' thickness, cells
+constexpr float kAppleLoopS = 12.0f;       // the whole take, then again
+constexpr float kAppleG = 30.0f;           // the drop's gravity, m/s^2 (snappier than the world's: a title, not a rock)
+constexpr float kAppleFirstLand = 0.75f;   // the v lands...
+constexpr float kAppleLetterGap = 0.16f;   // ...and each letter after it this much later
+constexpr float kAppleLetterDropM = 9.0f, kAppleAppleDropM = 13.0f;
+constexpr float kAppleLetterE = 0.28f, kAppleAppleE = 0.40f;   // their bounce (restitution)
+constexpr float kAppleAfterWord = 0.55f;   // the apple lands this long after the t
+constexpr float kAppleFlashS = 0.7f;       // from white at the start, to white at the end
+constexpr float kAppleFlashGain = 40.0f;   // (the exposure times this at full white)
+constexpr float kAppleDotGapM = 0.12f;     // the apple's foot over the i's stem
+constexpr float kAppleSpin0 = 2.6f, kAppleSpinEnd = 0.28f, kAppleSpinK = 1.5f;   // turns a second: the whip, the loading screen's, the decay
+
+// HOW HIGH OVER ITS REST a thing dropped from `h` to land at `tLand` is at `t`, bouncing at `e` until it is still; far above
+// (hidden in the sky) before it starts. *since: since its first touch (< 0 before); *touch: since its last one
+float appleDropY(float t, float tLand, float h, float e, float *since, float *touch) {
+    const float tf = std::sqrt(2.0f * h / kAppleG);
+    *since = *touch = -1.0f;
+    if (t < tLand - tf) return h + 20.0f;   // (over the frame)
+    if (t < tLand) {
+        const float u = t - (tLand - tf);
+        return h - 0.5f * kAppleG * u * u;
+    }
+    *since = t - tLand;
+    float v = kAppleG * tf * e, at = tLand;
+    while (v > 0.3f) {
+        const float T = 2.0f * v / kAppleG;
+        if (t < at + T) {
+            const float u = t - at;
+            *touch = u;
+            return v * u - 0.5f * kAppleG * u * u;
+        }
+        at += T, v *= e;
+    }
+    *touch = t - at;
+    return 0.0f;
+}
+// THE SQUASH of a landing (a cartoon's squash and stretch): *sy the height's scale, *sxz the width's; stretched falling
+void appleSquash(float since, float touch, float *sy, float *sxz) {
+    float a = 0.0f;
+    if (since < 0.0f) a = -0.07f;   // (falling: stretched)
+    else if (touch >= 0.0f) a = 0.24f * std::exp(-2.2f * since) * std::exp(-9.0f * touch) * std::cos(20.0f * touch);
+    *sy = 1.0f - a, *sxz = 1.0f + 0.5f * a;
+}
+}   // namespace
+
+void ForestApp::buildDeckApple() {
+    appleTried_ = true;
+    appleLetters_.clear();
+    if (!kAppleWord) {   // (just the apple -- no letters)
+        world_.beginFlyerBatch();
+        appleModel_ = world_.addFlyerModel(uservox::get(uservox::kApple), "end card apple", &appleSx_, &appleSy_, &appleSz_,
+                                           /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+        world_.endFlyerBatch();
+        world_.assignModelTables();
+        world_.uploadMaterials();
+        std::printf("v2: apple -- the apple alone (%d x %d x %d voxels) %s%c", appleSx_, appleSy_, appleSz_,
+                    appleModel_ >= 0 ? "in" : "MISSING", 10);
+        std::fflush(stdout);
+        return;
+    }
+    // THE LOGO'S CELLS: "W H", then H rows of W tokens, "." or rrggbb
+    std::ifstream f(asset("game/assets/decoration/voxelbit_logo.txt"));
+    std::string line;
+    int W = 0, H = 0;
+    std::vector<std::vector<uint32_t>> cell;   // (0 empty, else 0x1000000 | rgb)
+    while (std::getline(f, line)) {
+        if (line.empty() || line[0] == '#') continue;
+        std::istringstream ss(line);
+        if (W == 0) {
+            ss >> W >> H;
+            continue;
+        }
+        std::vector<uint32_t> row;
+        std::string tok;
+        while (ss >> tok) row.push_back(tok == "." ? 0u : 0x1000000u | uint32_t(std::strtoul(tok.c_str(), nullptr, 16)));
+        if (int(row.size()) == W) cell.push_back(row);
+    }
+    if (W <= 0 || int(cell.size()) != H) {
+        std::printf("v2: apple -- the logo (game/assets/decoration/voxelbit_logo.txt) did not read: %d x %d, %zu rows\n", W, H, cell.size());
+        std::fflush(stdout);
+        return;
+    }
+    appleRows_ = H, appleCols_ = W;
+    auto filled = [&](int q) {
+        for (int r = 0; r < H; ++r)
+            if (cell[size_t(r)][size_t(q)]) return true;
+        return false;
+    };
+    auto rowAny = [&](int r, int s, int e) {
+        for (int q = s; q < e; ++q)
+            if (cell[size_t(r)][size_t(q)]) return true;
+        return false;
+    };
+    // THE LETTERS: runs of columns with anything in them. The i's DOT (its cells over its first empty row) is left out --
+    // the apple is the dot
+    world_.beginFlyerBatch();
+    for (int x = 0; x < W;) {
+        if (!filled(x)) {
+            ++x;
+            continue;
+        }
+        const int s = x;
+        while (x < W && filled(x)) ++x;
+        const int e = x;
+        int top = 0;
+        {
+            bool seen = false;
+            for (int r = 0; r < H; ++r) {
+                if (rowAny(r, s, e)) {
+                    seen = true;
+                } else if (seen) {   // (a gap under something: a dot over its stem)
+                    top = r + 1;
+                    while (top < H && !rowAny(top, s, e)) ++top;
+                    appleDotCol2_ = s + e - 1, appleStemRow_ = top;
+                    break;
+                }
+            }
+        }
+        VoxModel mo;
+        mo.sx = e - s, mo.sy = kAppleDepth, mo.sz = H;
+        mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+        std::vector<uint32_t> pal;
+        for (int r = top; r < H; ++r)
+            for (int q = s; q < e; ++q) {
+                const uint32_t v = cell[size_t(r)][size_t(q)];
+                if (!v) continue;
+                size_t pi = size_t(std::find(pal.begin(), pal.end(), v) - pal.begin());
+                if (pi == pal.size()) {
+                    if (pal.size() >= 255) pi = pal.size() - 1;
+                    else pal.push_back(v);
+                }
+                mo.pal[pi] = {uint8_t(v >> 16), uint8_t(v >> 8), uint8_t(v), 255};
+                for (int d = 0; d < kAppleDepth; ++d)
+                    mo.m[size_t(q - s) + size_t(d) * size_t(mo.sx) + size_t(H - 1 - r) * size_t(mo.sx) * size_t(mo.sy)] = uint8_t(pi + 1);
+            }
+        AppleLetter L;
+        L.col0 = s;
+        L.model = world_.addFlyerModel(mo, "logo letter " + std::to_string(appleLetters_.size()), &L.sx, &L.sy, &L.sz,
+                                       /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+        if (L.model >= 0) appleLetters_.push_back(L);
+    }
+    // ...AND THE GAME'S OWN APPLE (the one on the forest floor -- uservox kApple)
+    appleModel_ = world_.addFlyerModel(uservox::get(uservox::kApple), "end card apple", &appleSx_, &appleSy_, &appleSz_,
+                                       /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+    world_.endFlyerBatch();
+    world_.assignModelTables();
+    world_.uploadMaterials();
+    std::printf("v2: apple -- the end card: %zu letters (%d x %d cells, the i's dot at column %.1f, its stem from row %d), the apple %s\n",
+                appleLetters_.size(), W, H, double(appleDotCol2_) * 0.5, appleStemRow_, appleModel_ >= 0 ? "in" : "MISSING");
+    std::fflush(stdout);
+}
+
+void ForestApp::publishDeckApple() {
+    if (!deck1cmBooted_) return;   // (after onLoad, as the showcase's own models)
+    if (!appleTried_) buildDeckApple();
+    if (appleModel_ < 0) return;
+    const Vec3 c = World::stageCentre();
+    const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw));
+    static const float loopS = [] {
+        const char *e = std::getenv("V2_APPLE_LOOP");
+        return e ? std::max(5.0f, float(std::atof(e))) : kAppleLoopS;
+    }();
+    // THE TAKE'S CLOCK: from a moment after the camera is set (the denoiser settled on the empty room), round every loopS
+    // (V2_APPLE_AT=s: a still of the take at s -- a test's)
+    static const float stillAt = std::getenv("V2_APPLE_AT") ? float(std::atof(std::getenv("V2_APPLE_AT"))) : -1.0f;
+    if (appleT0Ms_ < 0.0 && vrCineDone_) appleT0Ms_ = simMs_ + 800.0;
+    const float tAll = appleT0Ms_ < 0.0 ? -1.0f : float((simMs_ - appleT0Ms_) * 0.001);
+    const float t = stillAt >= 0.0f && tAll >= 0.0f ? stillAt : tAll < 0.0f ? -1.0f : std::fmod(tAll, loopS);
+    const float tWas = (appleLastT_ >= 0.0 && t >= float(appleLastT_)) ? float(appleLastT_) : -1.0f;
+    appleLastT_ = t;
+    // JUST THE APPLE, AS A CINEMATIC TAKE (kAppleWord off; user 2026-11-21: "can you add some kind of cinematic animation to
+    // it?"), round every loopS:
+    //   from white on a low, close camera and the empty floor -> the apple drops in, squashes, bounces, puffs a ring of white
+    //   dust -> a whip of a spin easing to the loading screen's turn, then it lifts into a slow hover -> all the while the
+    //   camera arcs round and pulls back and up to the loading screen's framing (kAppleSolo*) -> holds -> to white, again
+    if (!kAppleWord) {
+        constexpr float kTau = 6.2831853f;
+        auto ease = [](float u) { u = std::clamp(u, 0.0f, 1.0f); return u * u * u * (u * (6.0f * u - 15.0f) + 10.0f); };   // (smootherstep)
+        // FROM WHITE, TO WHITE (white before the take starts)
+        // (V2_APPLE_NOFLASH=1: NONE -- the loading screen's recording, user 2026-11-21: "at the end dont show the flash but keep
+        //  the apple falling over and over again": the room as it is throughout, the apple simply falling in again each loop)
+        static const bool kNoFlash = std::getenv("V2_APPLE_NOFLASH") != nullptr;
+        if (!kNoFlash) {
+            float w = 1.0f;
+            if (t >= 0.0f) {
+                const float a = std::max(0.0f, 1.0f - t / 1.1f), b = std::max(0.0f, (t - (loopS - 0.9f)) / 0.9f);
+                w = std::max(a * a, b * b);
+            }
+            opt_.r.exposure *= 1.0f + (kAppleFlashGain - 1.0f) * w;
+        }
+        const float sA = kAppleSoloWideM / std::max(0.05f, float(std::max(appleSx_, appleSz_)) * VOXEL_M);
+        const float hM = float(appleSy_) * VOXEL_M * sA;
+        const Vec3 foot(c.x, c.y + 0.012f, c.z);
+        // THE APPLE: dropped from kAppleSoloDropM to land at kAppleSoloLand -- before the take, at its rest under the white
+        // (the cinema takes it to follow at frame 30 -- see publishDeckApple's note on the word's take)
+        float since = -1.0f, touch = -1.0f;
+        float y = t < 0.0f ? 0.0f : appleDropY(t, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &since, &touch);
+        float sy = 1.0f, sxz = 1.0f;
+        // SQUASH AND STRETCH, PLAIN TO SEE (user 2026-11-21: "give the apple a squash and stretch animation when it drops from
+        // the sky and bounces"): in the air it STRETCHES along its fall by how fast it goes (to a fifth longer); each time it
+        // hits the floor it SQUASHES flat and wide by how hard it hit -- a sprung wobble that settles -- then stretches again
+        // up off the bounce. Its volume kept (the width 1 / sqrt of the height), its foot always on the floor
+        if (t >= 0.0f) {
+            float s2 = 0.0f, t2 = 0.0f;
+            const float yAhead = appleDropY(t + 0.01f, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &s2, &t2);
+            const bool airborne = t >= kAppleSoloLand - std::sqrt(2.0f * kAppleSoloDropM / kAppleG) && y > 0.002f && y < kAppleSoloDropM + 1.0f;
+            const float vy = (yAhead - y) / 0.01f;   // (m/s, + up)
+            float k = airborne ? std::min(0.22f, 0.018f * std::fabs(vy)) : 0.0f;   // (stretch: + longer)
+            if (since >= 0.0f && touch >= 0.0f) {
+                // the speed it came down at, for this bounce: the first from the full drop, each after a kAppleSoloE of it
+                const float vIn = std::sqrt(2.0f * kAppleG * kAppleSoloDropM);
+                int bounce = 0;
+                for (float v = vIn * kAppleSoloE, at = 0.0f; v > 0.3f && at + 2.0f * v / kAppleG <= since - touch + 1e-4f; v *= kAppleSoloE)
+                    at += 2.0f * v / kAppleG, ++bounce;
+                const float hit = std::min(1.0f, vIn * std::pow(kAppleSoloE, float(bounce)) / vIn);
+                k -= 0.34f * hit * std::exp(-10.0f * touch) * std::cos(24.0f * touch);   // (squash: - shorter)
+            }
+            sy = std::clamp(1.0f + k, 0.55f, 1.3f);
+            sxz = 1.0f / std::sqrt(sy);
+            // ...AND FLOATS AWAY at the end (kAppleSoloRiseAt), stretched a little up as it speeds
+            // (THE LOADING SCREEN'S ONLY -- user 2026-11-22: "on apple.bat dont let the apple float up... keep it on the
+            //  ground": it rises only in the loading screen's recording, V2_APPLE_NOFLASH)
+            const float tauRise = t - kAppleSoloRiseAt;
+            if (kNoFlash && tauRise > 0.0f) {
+                y += 0.5f * kAppleSoloRiseA * tauRise * tauRise;
+                sy = 1.0f + std::min(0.12f, 0.025f * kAppleSoloRiseA * tauRise);
+                sxz = 1.0f / std::sqrt(sy);
+            }
+        }
+        // ...ITS SPIN: still falling; at the touch a whip easing to the loading screen's turn
+        float spin = 0.0f;
+        if (since >= 0.0f)
+            spin = kTau * (kAppleSoloTurn * since + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * since)));
+        // (NO HOVER -- user 2026-11-21: "keep the apple on the ground. dont let it levitate off the ground": it stays where it
+        //  lands)
+        // ...ITS DUST: a ring of white puffs round its foot the frame it lands
+        if (tWas >= 0.0f && tWas < kAppleSoloLand && t >= kAppleSoloLand) particles_.groundDust(foot, simMs_, 10, 0.55f * kAppleSoloWideM);
+        // THE EATING (user 2026-11-21: "can you play through the apples eating frames" -> "play the leaf falling frames
+        // faster... the first frame where the leaf breaks away... it stops for a minute.. make the leaf animation smoother" ->
+        // "can you make the leaf animation off grid?"): apple.vox's scene is the body (frame 0 whole, 1 a bite, 2.. a second
+        // bite) and its LEAF, keyed to drift down off it over frames 2..12. Here they are two bodies: the apple's three
+        // shapes with the leaf taken out (its three greens), and the leaf alone -- on the apple, turning with it, until the
+        // second bite; then off it at once, gliding OFF THE GRID through the scene's own keyed places (kLeafKey, voxels from
+        // where it grew) on a smooth curve, rocking as a falling leaf does, over kAppleSoloLeafS, and down onto the floor.
+        // Each bite: a chomp (a quick squash) and a puff of crumbs where it went in. Read here the first time (file statics,
+        // not members: blink reloads them in place); every apple frame turned about its body's own middle (the body stands
+        // at each frame's low corner, whatever the leaf does)
+        static int sEatBody[3] = {-2, -2, -2}, sEatLeaf = -2;
+        static float sLeafMin[3] = {}, sLeafSize[3] = {};   // (the leaf's low corner on the body, and its size -- local voxels: x, up, z)
+        if (sEatBody[0] == -2) {
+            world_.beginFlyerBatch();
+            auto isLeaf = [](const std::array<uint8_t, 4> &c) {   // (apple.vox's three greens -- the leaf's alone)
+                return (c[0] == 168 && c[1] == 198 && c[2] == 108) || (c[0] == 188 && c[1] == 199 && c[2] == 106) ||
+                       (c[0] == 178 && c[1] == 199 && c[2] == 107);
+            };
+            for (int f = 0; f < 3; ++f) {
+                VoxModel fm;
+                std::string err;
+                const bool byFrameWas = voxShapeByFrame();
+                const int wantWas = voxWantFrame();
+                voxShapeByFrame() = true, voxWantFrame() = f;
+                const bool ok = voxLoad(asset("game/assets/decoration/apple.vox"), &fm, &err);
+                voxShapeByFrame() = byFrameWas, voxWantFrame() = wantWas;
+                sEatBody[f] = -1;
+                if (!ok) continue;
+                VoxModel body = fm, leaf;
+                int lx0 = 1 << 20, ly0 = 1 << 20, lz0 = 1 << 20, lx1 = -1, ly1 = -1, lz1 = -1;
+                for (int z = 0; z < fm.sz; ++z)
+                    for (int yy = 0; yy < fm.sy; ++yy)
+                        for (int x = 0; x < fm.sx; ++x) {
+                            const uint8_t v = fm.at(x, yy, z);
+                            if (!v || !isLeaf(fm.pal[size_t(v) - 1])) continue;
+                            body.m[size_t(x) + size_t(yy) * size_t(fm.sx) + size_t(z) * size_t(fm.sx) * size_t(fm.sy)] = 0;
+                            lx0 = std::min(lx0, x), ly0 = std::min(ly0, yy), lz0 = std::min(lz0, z);
+                            lx1 = std::max(lx1, x), ly1 = std::max(ly1, yy), lz1 = std::max(lz1, z);
+                        }
+                int bx = 0, by = 0, bz = 0;
+                sEatBody[f] = world_.addFlyerModel(body, "end card apple " + std::to_string(f), &bx, &by, &bz, false, 0, false);
+                if (f == 0 && lx1 >= 0) {   // (the leaf, as it grew on the whole apple)
+                    leaf.sx = lx1 - lx0 + 1, leaf.sy = ly1 - ly0 + 1, leaf.sz = lz1 - lz0 + 1;
+                    leaf.pal = fm.pal;
+                    leaf.m.assign(size_t(leaf.sx) * size_t(leaf.sy) * size_t(leaf.sz), 0);
+                    for (int z = lz0; z <= lz1; ++z)
+                        for (int yy = ly0; yy <= ly1; ++yy)
+                            for (int x = lx0; x <= lx1; ++x) {
+                                const uint8_t v = fm.at(x, yy, z);
+                                if (v && isLeaf(fm.pal[size_t(v) - 1]))
+                                    leaf.m[size_t(x - lx0) + size_t(yy - ly0) * size_t(leaf.sx) + size_t(z - lz0) * size_t(leaf.sx) * size_t(leaf.sy)] = v;
+                            }
+                    // (.vox x, y, z -> the flyer's x, z, up: toWorldWhole)
+                    sLeafMin[0] = float(lx0), sLeafMin[1] = float(lz0), sLeafMin[2] = float(ly0);
+                    sLeafSize[0] = float(leaf.sx), sLeafSize[1] = float(leaf.sz), sLeafSize[2] = float(leaf.sy);
+                    int qx = 0, qy = 0, qz = 0;
+                    sEatLeaf = world_.addFlyerModel(leaf, "end card apple leaf", &qx, &qy, &qz, false, 0, false);
+                }
+            }
+            if (sEatLeaf == -2) sEatLeaf = -1;
+            world_.endFlyerBatch();
+            world_.assignModelTables();
+            world_.uploadMaterials();
+            std::printf("v2: apple -- the eating: bodies %d %d %d, the leaf %d (%.0f x %.0f x %.0f at %.0f %.0f %.0f)%c", sEatBody[0],
+                        sEatBody[1], sEatBody[2], sEatLeaf, double(sLeafSize[0]), double(sLeafSize[1]), double(sLeafSize[2]),
+                        double(sLeafMin[0]), double(sLeafMin[1]), double(sLeafMin[2]), 10);
+            std::fflush(stdout);
+        }
+        // WHICH BITE, AND ITS CHOMP
+        int stage = 0;
+        float chomp = 0.0f;
+        for (int f = 1; f < 3; ++f) {
+            const float at = f == 1 ? kAppleSoloBite1 : kAppleSoloBite2;
+            if (t >= at && sEatBody[f] >= 0) {
+                stage = f;
+                const float tau = t - at;
+                chomp = 0.13f * std::exp(-11.0f * tau) * std::cos(28.0f * tau);
+            }
+            // ...ITS CRUMBS: a few white puffs off the side toward the camera, the frame it bites
+            if (tWas >= 0.0f && tWas < at && t >= at)
+                particles_.groundDust(foot + Vec3(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw)) * (0.35f * kAppleSoloWideM) +
+                                          Vec3(0.0f, y + 0.55f * hM, 0.0f),
+                                      simMs_, 5, 0.12f);
+        }
+        const Vec3 pivot(1.5f * VOXEL_M, 0.0f, 1.5f * VOXEL_M);   // (the body's middle, at its foot -- see above)
+        float m[9];
+        {
+            float r[9];
+            vrYaw(kVrCamYaw + spin, r);
+            const float k[3] = {sA * sxz * (1.0f + 0.5f * chomp), sA * sy * (1.0f - chomp), sA * sxz * (1.0f + 0.5f * chomp)};
+            for (int i = 0; i < 9; ++i) m[i] = r[i] * k[i % 3];
+            const int model = sEatBody[stage] >= 0 ? sEatBody[stage] : appleModel_;
+            const Vec3 o = vrMul(m, pivot);
+            world_.setFlyerInstance(kBunnySlot0, model, m, foot.x - o.x, foot.y + y - o.y, foot.z - o.z, nullptr, true);
+        }
+        // THE LEAF: on the apple until the second bite, then falling
+        if (sEatLeaf >= 0) {
+            const Vec3 lmin(sLeafMin[0] * VOXEL_M, sLeafMin[1] * VOXEL_M, sLeafMin[2] * VOXEL_M);
+            const Vec3 lmid(0.5f * sLeafSize[0] * VOXEL_M, 0.5f * sLeafSize[1] * VOXEL_M, 0.5f * sLeafSize[2] * VOXEL_M);
+            const float fallT = t - kAppleSoloBite2;
+            if (t < 0.0f || fallT < 0.0f) {   // (on it: the apple's own turn and squash)
+                const Vec3 o = vrMul(m, pivot - lmin);
+                world_.setFlyerInstance(kDeckKitSlot0, sEatLeaf, m, foot.x - o.x, foot.y + y - o.y, foot.z - o.z, nullptr, true);
+            } else {
+                // THE SCENE'S KEYED PLACES, frames 1..12 (voxels from where it grew: across, up) -- a lift as it lets go,
+                // then a swing side to side down past the apple
+                static const float kLeafKey[12][2] = {{0, 0}, {1, 1}, {2, 1}, {3, 0}, {2, -1}, {1, -1},
+                                                      {2, -2}, {3, -2}, {3, -1}, {3, -2}, {2, -3}, {1, -3}};
+                constexpr int kKeys = 12;
+                const float u = std::clamp(fallT / kAppleSoloLeafS, 0.0f, 1.0f);
+                // (a Catmull-Rom curve through them -- smooth, between the voxels; and its slope, for the rock)
+                auto curve = [&](float uu, float *ox, float *oy) {
+                    const float s = uu * float(kKeys - 1);
+                    const int i = std::min(kKeys - 2, int(s));
+                    const float f = s - float(i);
+                    for (int c = 0; c < 2; ++c) {
+                        const float p0 = kLeafKey[std::max(0, i - 1)][c], p1 = kLeafKey[i][c], p2 = kLeafKey[i + 1][c],
+                                    p3 = kLeafKey[std::min(kKeys - 1, i + 2)][c];
+                        const float v = 0.5f * ((2.0f * p1) + (-p0 + p2) * f + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * f * f +
+                                                (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * f * f * f);
+                        (c == 0 ? *ox : *oy) = v;
+                    }
+                };
+                float ox = 0.0f, oy = 0.0f, ox2 = 0.0f, oy2 = 0.0f;
+                curve(u, &ox, &oy);
+                // (its sideways speed taken over a wide window, so the tip eases across the curve's joins -- user 2026-11-21:
+                //  "can you make the leaf tilt smoother")
+                float oxa = 0.0f, oya = 0.0f;
+                curve(std::max(0.0f, u - 0.07f), &oxa, &oya);
+                curve(std::min(1.0f, u + 0.07f), &ox2, &oy2);
+                // ITS TURN IS THE APPLE'S AS IT LET GO (no longer spinning with it), drifting a little on its own
+                const float letGo = kTau * (kAppleSoloTurn * (kAppleSoloBite2 - kAppleSoloLand) +
+                                            (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK *
+                                                (1.0f - std::exp(-kAppleSpinK * (kAppleSoloBite2 - kAppleSoloLand))));
+                // (ITS FLOAT AWAY after the apple's, kAppleSoloLeafLag behind: a slow turn and a flutter coming in)
+                const float tauLeaf = kNoFlash ? t - kAppleSoloRiseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
+                const float upLeaf = tauLeaf > 0.0f ? 0.5f * kAppleSoloRiseA * tauLeaf * tauLeaf : 0.0f;
+                const float flutter = tauLeaf > 0.0f ? 0.28f * std::sin(6.0f * tauLeaf) * std::min(1.0f, tauLeaf / 0.5f) : 0.0f;
+                const float yaw = kVrCamYaw + letGo + 0.6f * u + (tauLeaf > 0.0f ? 0.9f * tauLeaf * tauLeaf : 0.0f);
+                // ...AND IT ROCKS: tipped against the way it swings (its slope across), settling flat as it lands
+                const float roll = 0.55f * std::tanh(-(ox2 - oxa) * 0.9f) * (1.0f - u * u) * (1.0f - u * u) + flutter;
+                float ry[9], rr[9], mm[9];
+                vrYaw(yaw, ry);
+                const float cr = std::cos(roll), sr = std::sin(roll);
+                const float rz[9] = {cr, -sr, 0.0f, sr, cr, 0.0f, 0.0f, 0.0f, 1.0f};   // (about its depth: a tip side to side)
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) rr[a * 3 + b] = ry[a * 3] * rz[b] + ry[a * 3 + 1] * rz[3 + b] + ry[a * 3 + 2] * rz[6 + b];
+                for (int i = 0; i < 9; ++i) mm[i] = rr[i] * sA;
+                // where its middle is: where it grew on the apple (the apple at the moment it let go, unsquashed), the curve's
+                // offset from there -- and the rest of the way down to the floor, eased in, so it lands ON the floor
+                float r0[9], m0[9];
+                vrYaw(kVrCamYaw + letGo, r0);
+                for (int i = 0; i < 9; ++i) m0[i] = r0[i] * sA;
+                const float yLet = 0.0f;   // (on the ground -- no hover)
+                const Vec3 grew = Vec3(foot.x, foot.y + yLet, foot.z) + vrMul(m0, lmin + lmid - pivot);
+                const Vec3 along = vrMul(m0, Vec3(ox * VOXEL_M, oy * VOXEL_M, 0.0f));
+                Vec3 mid = grew + along;
+                const float endY = grew.y + vrMul(m0, Vec3(0.0f, kLeafKey[kKeys - 1][1] * VOXEL_M, 0.0f)).y;
+                // ...NEVER THROUGH IT (user 2026-11-21: "the leaf clips through the ground fix"): its lowest corner, as it is
+                // turned and tipped this frame, held on the floor -- and it ends standing on it, not half sunk
+                float low = 0.0f;
+                for (int cI = 0; cI < 8; ++cI) {
+                    const Vec3 corner((cI & 1) ? 2.0f * lmid.x : 0.0f, (cI & 2) ? 2.0f * lmid.y : 0.0f, (cI & 4) ? 2.0f * lmid.z : 0.0f);
+                    low = std::min(low, vrMul(mm, corner - lmid).y);
+                }
+                const float floorMid = foot.y - low;   // (its middle with its lowest corner on the floor)
+                mid.y += (floorMid - endY) * ease(u);
+                mid.y = std::max(mid.y, floorMid);
+                mid.y += upLeaf;
+                const Vec3 o = vrMul(mm, lmid);
+                world_.setFlyerInstance(kDeckKitSlot0, sEatLeaf, mm, mid.x - o.x, mid.y - o.y, mid.z - o.z, nullptr, true);
+            }
+        }
+        // THE CAMERA: from low, close and round to the side (kAppleSoloCam0*) to the loading screen's framing, eased over
+        // kAppleSoloCamS -- an arc, a pull back and a rise at once; the eye on the apple's middle, a little lower at first
+        {
+            // (HELD ZOOMED OUT from the first frame -- user 2026-11-21: "keep the apple zoomed out even at the beggining...
+            //  dont zoom out, keep it zoomed out... let the apple fall from the top of the screen"; kAppleSoloCamS > 0 brings
+            //  the arc and pull back again)
+            const float u = kAppleSoloCamS <= 0.0f || t < 0.0f ? 1.0f : ease(t / kAppleSoloCamS);
+            const float az = kVrCamYaw + kAppleSoloCam0Az * (1.0f - u);
+            const float dist = kAppleSoloCam0Dist + (kAppleSoloDistM - kAppleSoloCam0Dist) * u;
+            const float rise = kAppleSoloCam0Rise + (kAppleSoloRise - kAppleSoloCam0Rise) * u;
+            const Vec3 look = foot + Vec3(0.0f, (0.32f + 0.18f * u) * hM, 0.0f);
+            appleCamPos_ = look + Vec3(std::sin(az), 0.0f, std::cos(az)) * dist + Vec3(0.0f, dist * rise, 0.0f);
+            appleCamDir_ = normalize(look - appleCamPos_);
+            appleCamOn_ = vrCineDone_;
+        }
+        world_.flushFlyerInstances();
+        (void)camRight;
+        return;
+    }
+    // FROM WHITE AND TO WHITE: the exposure, from kAppleFlashGain times down to 1 and back up at the end (white before it starts)
+    {
+        float w = 1.0f;
+        if (t >= 0.0f) {
+            const float a = std::max(0.0f, 1.0f - t / kAppleFlashS), b = std::max(0.0f, (t - (loopS - kAppleFlashS)) / kAppleFlashS);
+            w = std::max(a * a, b * b);
+        }
+        opt_.r.exposure *= 1.0f + (kAppleFlashGain - 1.0f) * w;
+    }
+    // THE CAMERA: straight on to the word from the side it reads from (its letters' +z), a little above, the whole word
+    // and the apple in the frame at apple.bat's 30 degrees -- held still (the cinema's rig drifts round to its own angle)
+    {
+        const Vec3 toward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
+        const Vec3 look = vrCamAnchor_;
+        appleCamPos_ = look + toward * kAppleCamDistM + Vec3(0.0f, kAppleCamDistM * kAppleCamRise, 0.0f);
+        appleCamDir_ = normalize(look - appleCamPos_);
+        appleCamOn_ = vrCineDone_;
+    }
+    const float floorY = c.y + 0.012f;
+    const float S = kAppleCellM / VOXEL_M;
+    const float wordW = float(appleCols_) * kAppleCellM;
+    const float dotX = (0.5f * float(appleDotCol2_) + 0.5f) * kAppleCellM - 0.5f * wordW;   // (the dot's middle, from the word's)
+    const int n = int(appleLetters_.size());
+    const float tApple = kAppleFirstLand + float(std::max(0, n - 1)) * kAppleLetterGap + kAppleAfterWord;
+    // ONE BODY: its model, scaled by (sxz, sy, sxz) times `scale` about its foot's middle, turned `yaw`, that foot at `foot`
+    auto put = [&](int slot, int model, int sx, int sz, float scale, float yaw, float sy, float sxz, const Vec3 &foot) {
+        float r[9], m[9];
+        vrYaw(yaw, r);
+        const float k[3] = {scale * sxz, scale * sy, scale * sxz};
+        for (int i = 0; i < 9; ++i) m[i] = r[i] * k[i % 3];
+        const Vec3 o = vrMul(m, Vec3(0.5f * float(sx) * VOXEL_M, 0.0f, 0.5f * float(sz) * VOXEL_M));
+        world_.setFlyerInstance(slot, model, m, foot.x - o.x, foot.y - o.y, foot.z - o.z, nullptr, true);
+    };
+    for (int i = 0; i < n; ++i) {
+        const AppleLetter &L = appleLetters_[size_t(i)];
+        const float land = kAppleFirstLand + float(i) * kAppleLetterGap;
+        float since = -1.0f, touch = -1.0f;
+        float y = t < 0.0f ? kAppleLetterDropM + 20.0f : appleDropY(t, land, kAppleLetterDropM, kAppleLetterE, &since, &touch);
+        float sy = 1.0f, sxz = 1.0f;
+        if (t >= 0.0f) appleSquash(since, touch, &sy, &sxz);
+        const float midX = (float(L.col0) + 0.5f * float(L.sx) / S) * kAppleCellM - 0.5f * wordW;
+        // THE RIPPLE when the apple lands: a hop out from the i, later and lower the further a letter stands from it
+        if (t >= tApple) {
+            const float dist = std::fabs(midX - dotX), u = (t - tApple - 0.03f * dist) / 0.34f;
+            if (u > 0.0f && u < 1.0f) y += 0.42f * std::exp(-dist / 9.0f) * std::sin(3.14159265f * u);
+        }
+        put(kDeckKitSlot0 + i, L.model, L.sx, L.sz, S, kVrCamYaw, sy, sxz, c + camRight * midX + Vec3(0.0f, floorY - c.y + y, 0.0f));
+        // ...ITS DUST: white puffs round its foot the frame it first lands
+        if (tWas >= 0.0f && tWas < land && t >= land)
+            particles_.groundDust(c + camRight * midX + Vec3(0.0f, floorY - c.y, 0.0f), simMs_, 6, 0.4f * float(L.sx) * VOXEL_M * S);
+    }
+    // THE APPLE, the i's dot: as wide as the dot was (five cells), its foot just over the stem
+    {
+        const float wide = float(std::max(appleSx_, appleSz_)) * VOXEL_M;
+        const float sA = 5.0f * kAppleCellM / std::max(0.05f, wide);
+        const float restY = floorY + float(appleRows_ - appleStemRow_) * kAppleCellM + kAppleDotGapM;
+        float since = -1.0f, touch = -1.0f;
+        // (before the take, AT ITS REST under the white: the cinema takes it to follow then -- parked high, it is let go)
+        float y = t < 0.0f ? 0.0f : appleDropY(t, tApple, kAppleAppleDropM, kAppleAppleE, &since, &touch);
+        float sy = 1.0f, sxz = 1.0f;
+        if (t >= 0.0f) appleSquash(since, touch, &sy, &sxz);
+        // THE SPIN: none falling; at the touch a whip (kAppleSpin0 turns a second) easing down to the loading screen's turn
+        constexpr float kTau = 6.2831853f;
+        float spin = 0.0f;
+        if (since >= 0.0f)
+            spin = kTau * (kAppleSpinEnd * since + (kAppleSpin0 - kAppleSpinEnd) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * since)));
+        // ...AND IT HOVERS once it has settled: a slow rise and fall, eased in
+        if (since > 1.0f) {
+            const float in = std::min(1.0f, (since - 1.0f) / 1.2f);
+            y += in * in * (0.10f + 0.07f * std::sin(kTau * 0.32f * (since - 1.0f) - 1.5707963f));
+        }
+        put(kBunnySlot0, appleModel_, appleSx_, appleSz_, sA, kVrCamYaw + spin, sy, sxz,
+            c + camRight * dotX + Vec3(0.0f, restY - c.y + y, 0.0f));
+    }
+    world_.flushFlyerInstances();
 }
 
 }  // namespace v2

@@ -837,8 +837,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
                     {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
                     {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
+                {v2::kBloodRgb[0], v2::kBloodRgb[1], v2::kBloodRgb[2], 255},                           // the blood (no light)
                 };
-                world_.reserveBehaviourMaterials(behEarly, 9);
+                world_.reserveBehaviourMaterials(behEarly, 10);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -1465,8 +1466,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kCarGlassRgb[0], v2::kCarGlassRgb[1], v2::kCarGlassRgb[2], 255},   // the car's windows
                 {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
                 {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
+                {v2::kBloodRgb[0], v2::kBloodRgb[1], v2::kBloodRgb[2], 255},                           // the blood (no light)
             };
-            world_.reserveBehaviourMaterials(beh, 9);
+            world_.reserveBehaviourMaterials(beh, 10);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),

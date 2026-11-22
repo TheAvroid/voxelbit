@@ -366,8 +366,20 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // 10 cm step of a slope shaded the next -- long dark stripes down every hillside -- and a far ridge's shadow
         // swallowed whole sunny clearings). So the true sun's ray asks everything, as before, and the lowered one only the
         // things standing on the ground (the ground's mesh skipped -- MASK_GROUND -- and its columns not walked: softM 0)
+        // ...OF LOW THINGS, AND EASED OUT WITH DISTANCE (user 2026-11-21, two videos from the air: "look at the tree
+        // shadows... how the dissapear and reappaer" -> "the shadows are still doing it"): the longer test ran only within
+        // 150 m of the eye (its cost), so the TREES round you threw shadows twice as long as every tree past that -- a dark
+        // disc of forest floor under a flyer that came and went as it climbed through 150 m, and a ring of long shadows
+        // sliding with you over the forest. Now (a) the lowered ray rises at most kLowShadowRiseM: grass, flowers, bushes,
+        // stones, animals, a player -- what was asked for -- still throw the long shadow, and a tree's or a house's is its
+        // true one at EVERY distance (the lowered ray meets only its bottom 3 m, whose long shadow lies inside the true
+        // one); (b) the lowering eases back to the true sun from 90 to 150 m, so nothing changes length at a line
         float3 wShadow = wWorld;
         {
+            // (...AND THE SAME AT EVERY DISTANCE since 2026-11-21 -- user: "the grass seems to have 2 different types of
+            //  shadows... there seems to be a shadow at a distance but another shadow that grows as a move": the long
+            //  shadow eased in from 150 to 90 m, so a patch's shadow stretched as you walked up to it. Now no distance
+            //  limit and no fade -- the short rise (kLowShadowRiseM) keeps it cheap)
             const float k = lerp(1.0f, 0.5f, saturate((wWorld.y - 0.087f) / 0.087f));
             if (wWorld.y > 0.0f && k < 1.0f && groundMeshOn()) wShadow = normalize(float3(wWorld.x, wWorld.y * k, wWorld.z));
         }
@@ -378,13 +390,13 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // (CHEAP, 2026-11-20 -- "the game is hitching in general": the full test here was ~8 ms a frame. Now what the eye sees
         //  only, within 150 m of it; the near structure only (gScene -- the far trees' shadows stay true), out 60 m; not
         //  under water)
-        if (depth == 0 && !inWater && h.t < 150.0f && any(wShadow != wWorld))
+        if (depth == 0 && !inWater && any(wShadow != wWorld))
         {
             RayDesc lr;
             lr.Origin = offsetRayHit(h, wShadow);
             lr.Direction = wShadow;
             lr.TMin = 1e-5f;
-            lr.TMax = 60.0f;
+            lr.TMax = min(60.0f, 3.0f / max(wShadow.y, 1e-3f));   // (kLowShadowRiseM 3: low things only -- see above)
             const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
             if (occludedIn(gScene, lr, lm))
                 continue;

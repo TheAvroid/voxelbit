@@ -390,7 +390,11 @@ bool ClipGround::snowAt(double wx, double wz) const {
     static const char *kLineEnv = std::getenv("V2_SNOWLINE");
     const float line = kLineEnv ? float(std::atof(kLineEnv)) : place().snowLineAsl;
     if (h0 + tiles_.datum < line - 400.0f && arcticWeight(wx, wz) <= 0.0f) return false;
-    return peakSnowM([&t](double x, double z) { return t.heightM(x, z); }, wx, wz, h0, tiles_.datum) >= 0.2f;
+    // (>= 5 cm since 2026-11-21 -- user, a bear, deer and turkeys on a white ridge: "remove most of the life on the mountain
+    //  peaks... there should only be the goat... white version of the current fox... and a white bunny": the ground draws
+    //  snow from one voxel -- 5 cm, snowVox -- and the 20 cm the life asked left the thin white of every ridge to the
+    //  forest's kinds)
+    return peakSnowM([&t](double x, double z) { return t.heightM(x, z); }, wx, wz, h0, tiles_.datum) >= 0.05f;
 }
 
 int ClipGround::nearRockVox(double wx, double wz) const {

@@ -1072,6 +1072,8 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
                 {"/car", "drive a car", true},            {"/plane", "fly a plane", true},
                 {"/jet", "fly the f-16", true},           {"/boat", "sail a boat", true},
                 {"/reset", "a stuck vehicle upright", true},
+                {"/cascades", "go to north cascades", true}, {"/rockies", "go to the rockies", true},
+                {"/smokies", "go to the smokies", true},
                 {"/helicopter", "summon one / send it away", false},
                        
                  
@@ -1333,10 +1335,32 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hv["gHitCB"]["gSize"] = float2(w, h);
         hv["gHitCB"]["gAlpha"] = float(1.0 - hitAge / kHitMarkMs);
         hv["gHitCB"]["gRed"] = hitMarkKill_ ? 1.0f : 0.0f;
+        hv["gHitCB"]["gGreen"] = 0.0f;
         hv["gHitCB"]["gIn"] = 15.0f * scale;    // (the red ring: 15..18 px -- 3 px out from the crosshair's 12 px ring, 2026-11-19)
         hv["gHitCB"]["gOut"] = 18.0f * scale;
         hv["gHitCB"]["gHalf"] = 1.5f * scale;
         const float reach = 20.0f * scale + 3.0f;   // (the box the ticks can reach -- as the cross's own)
+        auto hs = hitMarker_->getState();
+        hs->setFbo(target, false);
+        hs->setViewport(0, Falcor::GraphicsState::Viewport(maxf(0.0f, floorf(cx - reach)), maxf(0.0f, floorf(cy - reach)),
+                                                           2.0f * reach, 2.0f * reach, 0.0f, 1.0f), true);
+        hitMarker_->execute(ctx, target, /*autoSetVpSc=*/false);
+    }
+    // ...AND LIME GREEN WHILE A FISH IS ON THE LINE (user 2026-11-21: "when catching a fish.... add a green circle around the
+    // cross hair much in the same way as when the player shoots life ... when the fish is reeled in all the way... the lime
+    // green circle dissapears"): the same ring, held whole from the BITE (rodFish_ 3) through the hook set (4) until it is
+    // landed (5) or lost -- (user 2026-11-21: "the green circle ... only appears when the fish is being reeled in... it
+    // needs to display at the moment the fish bites"; was from 4 only)
+    if (hitMarker_ && rodCast_ == 2 && (rodFish_ == 3 || rodFish_ == 4)) {
+        auto hv = hitMarker_->getRootVar();
+        hv["gHitCB"]["gSize"] = float2(w, h);
+        hv["gHitCB"]["gAlpha"] = 1.0f;
+        hv["gHitCB"]["gRed"] = 0.0f;
+        hv["gHitCB"]["gGreen"] = 1.0f;
+        hv["gHitCB"]["gIn"] = 15.0f * scale;
+        hv["gHitCB"]["gOut"] = 18.0f * scale;
+        hv["gHitCB"]["gHalf"] = 1.5f * scale;
+        const float reach = 20.0f * scale + 3.0f;
         auto hs = hitMarker_->getState();
         hs->setFbo(target, false);
         hs->setViewport(0, Falcor::GraphicsState::Viewport(maxf(0.0f, floorf(cx - reach)), maxf(0.0f, floorf(cy - reach)),

@@ -81,7 +81,8 @@
 
 // THIS LAUNCHER'S OWN NUMBER: one more than the last published, on every launcher change. A launcher only ever moves
 // UP to a newer number (never back to an older one a stale manifest names). tools/publish_update.py reads it.
-#define VB_LAUNCHER_VERSION 4
+// (v5, 2026-11-21: the loading screen is the engine's apple take -- splash.h kAppleFootPx 89, the bar under its foot)
+#define VB_LAUNCHER_VERSION 5
 
 namespace fs = std::filesystem;
 

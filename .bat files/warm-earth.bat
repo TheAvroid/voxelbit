@@ -22,6 +22,6 @@ set "V2_ONLINE_FORCE=1"
 set "V2_NO_REEDS=1"
 set "V2_DRED=1"
 set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
-"%EXE%" --warm-shaders --windowed --loading-window --load-trace --build-mode --spawn-plane --start-kit --water waveworks ^
+"%EXE%" --warm-shaders --windowed --loading-window --load-trace --build-mode --start-kit --water waveworks ^
   --places "%PLACES%" --clip-dem "%MAPDEM%" --no-dome --granite --forest-spawn %*
 endlocal

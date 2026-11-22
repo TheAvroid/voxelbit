@@ -253,6 +253,8 @@ nature/bear_attack_1..3.mp3 (game/sound/nature -- Sonniss GDC Game Audio Bundle,
   redistributed on their own): RDGSFX002 Creatures "Creature Roar 13", "Roar Dry 5", "Growl Dry 14"; SmartSoundFX Monsters
   "BEAST 01 Attack 08" -- pitched down two semitones, +4 dB under 150 Hz, levelled -16 LUFS. bear_roar_1..3 kept as the
   fallback.
+  (2026-11-21: bear_attack_3 -- the Monsters "BEAST 01 Attack 08", a human voice's monster scream -- is no longer played;
+   user: "when shooting a bear it has a call that sounds like a human... remove that call". The file stays on disk.)
 
 -- The ridden horse's hooves (2026-11-20): Freesound, CC0 (public domain dedication) --
 nature/steps/hoof_1..16.mp3  <-  "R26-18-Foley Horse Hooves Walking.wav" by craigsmith,
@@ -309,3 +311,15 @@ bluebird_song_1..4.mp3  <-  the user's own "blue bird.mp3" (2026-11-20: "grab bl
                             ships. (Until 2026-11-20: xeno-canto XC179669 / XC79976 by Jonathon Jongsma, CC BY-SA -- those
                             takes kept in _old_bluebird_xc179669/)
 (the xeno-canto takes kept in the _old_* folders are adaptations shared under the same CC BY-SA licences)
+
+Buck and doe calls -- buck_call_1..3, doe_call_1..3 (2026-11-21): the user's own recordings buck.mp3 / doe.mp3 (originals kept
+                            in source/audio/deer_user), three calls each cut whole, -18 LUFS. SOURCE/LICENCE TO BE CONFIRMED before it ships.
+
+-- Freesound, CC0 (public domain dedication) -- added 2026-11-22 --
+squirrel/squirrel_chatter_1..3.mp3 (cut, high-passed, levelled to -18 LUFS):
+  "Rodents - Eastern Gray Squirrel; Chatter, Close Perspective" by TheKingOfGeeks360, https://freesound.org/s/852386/
+  "Squirrel, Grey alarm calls" by genghisattenborough, https://freesound.org/s/744596/
+rat/rat_squeak_1..4.mp3 (the mouse -- the WildMesh rat; cut, high-passed, levelled to -18 LUFS):
+  "Creature - Rat - Vocalizations" by LandeAudio, https://freesound.org/s/574107/
+(also downloaded, not used in the cuts: Freesound 111393, 820322, 841571, 143125, 463789 -- all CC0; source/audio/squirrel, source/audio/rat)
+mouse/mouse_1..4.mp3 (2026-11-22): the user's own mouse.mp3 (source/audio/mouse/mouse_user_2026-11-22.mp3), four squeak runs cut whole.

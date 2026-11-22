@@ -630,8 +630,11 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
     const LifeKind kind = lifeKindAt(slot);
     if (!kind.alive()) return -1;
     // ONE SHOT, WHATEVER IT IS, was v1's arrow; now the draw's worth -- see bowShots (a round: roundsToKill)
+    // (an armadillo curled in its shell takes two -- Bunnies::armadilloShut)
+    const bool shell = slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.armadilloShut(slot - kMarchSlot0);
     const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain,
-                                              certain ? 0 : shots);
+                                              certain ? 0 : shots, shell ? 2 : 0);
+    if (shell) std::printf("v2: shot an armadillo in its shell -- hit %d of %d%s\n", b.hits, b.needed, b.killed ? " (killed)" : "");
     if (!b.landed) return -1;
     if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.ridden() == slot - kMarchSlot0) {   // (an arrow
         dismountHorse();                                                                                  //  or a round in
@@ -668,6 +671,10 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
     if (!b.killed) {
         toolSfx_.lifeHit();
         hitMark(false);   // (the hitmarker -- an animal struck too)
+        // ...AND IT BLEEDS (user 2026-11-21: "WHEN SHOOTING a life that takes multiple shots to kill... have the life bleed
+        // red voxels... drop on the floor where they will stay there for 30 seconds"): from where the shot went in, onto
+        // the ground the animals walk -- Particles::bleed. (A round or an arrow; the hand's blow does not)
+        particles_.bleed(b.at, [this](float x, float z) { return lifeGroundM(x, z); }, simMs_, 6);
         static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // the hunt test counts wounds too
         if (kSay) {
             std::printf("v2: %s hit the %s -- %d of %d\n", certain ? "a round" : "an arrow", kind.name, b.hits, b.needed);
@@ -845,12 +852,36 @@ bool ForestApp::fireGun() {
     // out to where it would already have met the animal or the fixed
     // point), and the launch is tipped up by the drop over that flight,
     // 1/2 g t^2, so the arc lands where you point.
-    if (!world_.levelOn()) {   // (the arcade is a level, not the terrain)
-        for (float d = 1.0f; d < convergeM; d += 0.5f) {
-            const Vec3 p = pos_ + aim * d;
-            const float gy = float(world_.terrain.heightVox(int(std::floor(p.x / VOXEL_M)),
-                                                            int(std::floor(p.z / VOXEL_M))) + 1) * VOXEL_M;
-            if (p.y <= gy) { convergeM = d; break; }
+    // -- ...OR WHATEVER ELSE THE CROSSHAIR IS ON (user 2026-11-21: "the bullet doesnt seem to break off the chunk the gun
+    //    is directly aiming at. fix this"): a boulder, a trunk or a loose piece under the crosshair was not asked, so the
+    //    round crossed the view axis at kBulletConvergeM (60 m) -- at 5 m still ~60 cm off the point aimed at, and the
+    //    chunk came out of the stone beside it. And the ground was marched on the OLD terrain's heights (heightVox) every
+    //    0.5 m: the streamed ground's own top (walkGroundM, as you walk it), 0.25 m steps, then halved down to ~1 cm.
+    //    The round now converges on the first of them the view ray meets
+    {
+        const WalkWorld aw = wideWalkWorld(kBulletSolidsM);
+        for (int i = 0; i < aw.solidCount; ++i) {   // the boulders and the trunks, by their own voxels
+            const Solid &so = aw.solids[i];
+            if (so.hx <= 0.0f || so.hz <= 0.0f || so.modelKind == kStructureKind || !hasVol(so)) continue;
+            float t = 0.0f;
+            if (rayModelVoxels(so, pos_, aim, convergeM, VOXEL_M, &t) && t > 0.3f && t < convergeM) convergeM = t;
+        }
+        DebrisHit dh;   // the loose bodies: a felled trunk, its pieces, a chip
+        if (world_.debrisRay(pos_, aim, convergeM, &dh) && dh.t > 0.3f && dh.t < convergeM) convergeM = dh.t;
+        if (!world_.levelOn() && aw.terrain) {   // (the arcade is a level, not the terrain)
+            float prev = 0.5f;
+            for (float d = 0.75f; d < convergeM; d += 0.25f) {
+                const Vec3 p = pos_ + aim * d;
+                if (p.y > walkGroundM(aw, p.x, p.z)) { prev = d; continue; }
+                float lo = prev, hi = d;   // (above at lo, in the ground at hi)
+                for (int k = 0; k < 5; ++k) {
+                    const float m = 0.5f * (lo + hi);
+                    const Vec3 q = pos_ + aim * m;
+                    (q.y > walkGroundM(aw, q.x, q.z) ? lo : hi) = m;
+                }
+                convergeM = hi;
+                break;
+            }
         }
     }
     Vec3 converge = pos_ + aim * convergeM;
@@ -1111,6 +1142,7 @@ struct EarthLook {
     bool havePhoto = false;
     Vec3 photo[8];              // gPhoto, linear
     Vec3 base[7];               // each family's ramp, averaged (the shader's groundShade deals within it)
+    int roadFirst = 1 << 30;    // the first of the ROAD's shades (asphalt, the lines) -- only earthRoadNearest reads them
 };
 EarthLook gEarth;
 constexpr int kEarthShades = 250;
@@ -1180,13 +1212,28 @@ uint8_t earthNearest(const Vec3 &c) {
     const Vec3 s(std::sqrt(std::max(c.x, 0.0f)), std::sqrt(std::max(c.y, 0.0f)), std::sqrt(std::max(c.z, 0.0f)));
     int best = 0;
     float bd = 1e30f;
-    for (size_t i = 0; i < gEarth.lin.size(); ++i) {
+    for (size_t i = 0; i < gEarth.lin.size() && int(i) < gEarth.roadFirst; ++i) {   // (never a road's shade: earthRoadNearest)
         const Vec3 &l = gEarth.lin[i];
         const float dx = std::sqrt(l.x) - s.x, dy = std::sqrt(l.y) - s.y, dz = std::sqrt(l.z) - s.z;
         const float d = dx * dx + dy * dy + dz * dz;
         if (d < bd) bd = d, best = int(i);
     }
     return gEarth.ids[size_t(best)];
+}
+// ...AND A ROAD'S (user 2026-11-22: "when shooting the terrain.... the chunk is changing color.... it should keep the color
+// of whatever its shooting" -- a round into the asphalt threw a pale chunk: the road is the shader's paint (TraceGround
+// roadPaint) over plain soil and rock, so the chip wore the soil): the nearest of the swatch's road shades only
+uint8_t earthRoadNearest(const Vec3 &c) {
+    const Vec3 s(std::sqrt(std::max(c.x, 0.0f)), std::sqrt(std::max(c.y, 0.0f)), std::sqrt(std::max(c.z, 0.0f)));
+    int best = -1;
+    float bd = 1e30f;
+    for (size_t i = size_t(std::max(0, gEarth.roadFirst)); i < gEarth.lin.size(); ++i) {
+        const Vec3 &l = gEarth.lin[i];
+        const float dx = std::sqrt(l.x) - s.x, dy = std::sqrt(l.y) - s.y, dz = std::sqrt(l.z) - s.z;
+        const float d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) bd = d, best = int(i);
+    }
+    return best < 0 ? earthNearest(c) : gEarth.ids[size_t(best)];
 }
 }  // namespace
 
@@ -1251,16 +1298,23 @@ void buildEarthSwatch(World &w, const ClipGround &clip, bool granite) {
         for (int c = 0; c < k; ++c)
             if (cnt[size_t(c)] > 0) cen[size_t(c)] = sum[size_t(c)] * (1.0f / float(cnt[size_t(c)]));
     }
+    // ...AND THE ROAD'S SHADES AFTER THEM (see earthRoadNearest): the shader's asphalt (0.060, 0.060, 0.064) at three of its
+    // worn levels, the yellow middle line, the white edge -- the swatch's last five entries (250 + 5 = 255, the table's room)
+    static const Vec3 kRoadShades[5] = {Vec3(0.050f, 0.050f, 0.053f), Vec3(0.060f, 0.060f, 0.064f), Vec3(0.071f, 0.071f, 0.076f),
+                                        Vec3(0.60f, 0.41f, 0.034f), Vec3(0.60f, 0.60f, 0.58f)};
+    const int kRoad = std::min(5, 255 - k);
+    for (int i = 0; i < kRoad; ++i) cen.push_back(Vec3(std::sqrt(kRoadShades[i].x), std::sqrt(kRoadShades[i].y), std::sqrt(kRoadShades[i].z)));
+    const int kAll = k + kRoad;
     // THE MODEL: a row of k voxels, one shade each (the palette is sRGB bytes)
     VoxModel sw;
-    sw.sx = k, sw.sy = 1, sw.sz = 1;
-    sw.m.resize(size_t(k));
+    sw.sx = kAll, sw.sy = 1, sw.sz = 1;
+    sw.m.resize(size_t(kAll));
     auto srgb = [](float l) {
         l = std::clamp(l, 0.0f, 1.0f);
         const float s = l <= 0.0031308f ? l * 12.92f : 1.055f * std::pow(l, 1.0f / 2.4f) - 0.055f;
         return uint8_t(std::lround(s * 255.0f));
     };
-    for (int i = 0; i < k; ++i) {
+    for (int i = 0; i < kAll; ++i) {
         const Vec3 l(cen[size_t(i)].x * cen[size_t(i)].x, cen[size_t(i)].y * cen[size_t(i)].y, cen[size_t(i)].z * cen[size_t(i)].z);
         sw.m[size_t(i)] = uint8_t(i + 1);
         sw.pal[size_t(i)] = {srgb(l.x), srgb(l.y), srgb(l.z), 255};
@@ -1269,8 +1323,9 @@ void buildEarthSwatch(World &w, const ClipGround &clip, bool granite) {
     gEarth.model = w.addFlyerModel(sw, "earth shades", &sx, &sy, &sz, /*keepVoxels=*/true, 0);
     if (gEarth.model < 0) return;
     // (the table is given by the load's top-up just after this; the ids are read then -- earthReady)
-    gEarth.lin.resize(size_t(k));
-    for (int i = 0; i < k; ++i) {   // what the palette byte will decode to, so the match is against what is drawn
+    gEarth.lin.resize(size_t(kAll));
+    gEarth.roadFirst = k;
+    for (int i = 0; i < kAll; ++i) {   // what the palette byte will decode to, so the match is against what is drawn
         const auto &p = sw.pal[size_t(i)];
         gEarth.lin[size_t(i)] = Vec3(lin(p[0]), lin(p[1]), lin(p[2]));
     }
@@ -1374,10 +1429,17 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
                 }
             }
             const bool dugCol = haveTv && ClipGround::texelDug(tv);
+            // ON A ROAD THE CHUNK IS ASPHALT (earthRoadNearest's note): the whole column -- the shader paints its sides too
+            const bool roadCol = matBase && r > 0 && gEarth.ok && gEarth.roadFirst < int(gEarth.lin.size()) &&
+                                 clip.onRoad(clip.originX + (double(ci + dx) + 0.5) * cell, clip.originZ + (double(cj + dz) + 0.5) * cell);
             for (int dy = -r; dy <= r; ++dy) {
                 if (dx * dx + dy * dy + dz * dz > r * r || cy + dy > top) continue;
                 uint8_t put = m;
-                if (fam >= 0) {
+                if (roadCol) {
+                    const float vj = earthHash(ci + dx, cy + dy, cj + dz, 17.31f, 61.97f, 29.53f);
+                    put = earthRoadNearest(Vec3(0.060f, 0.060f, 0.064f) * (0.97f * (0.92f + 0.16f * vj)));
+                    ++recoloured;
+                } else if (fam >= 0) {
                     // (rock stays rock all the way down; turned earth's top is its own, the rest subsoil)
                     const bool surface = cy + dy == top && !dugCol;
                     const int f = fam == kEfRock ? kEfRock : surface ? fam : kEfSubsoil;
@@ -1578,7 +1640,14 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     Vec3 spoilAt{0.0f, 0.0f, 0.0f};
     float yaw = 0.0f;
     bool dug = false;
+    // THE CHIP'S COLOUR TABLE, as the swing's (gSpoilBase, app_capture.cpp) -- user 2026-11-21: "when shooting the terrain
+    // with a bullet,, the terrain chantes colors... make sure the terrain stays the same texture when it breaks off": the
+    // shaft and the round asked clipSpoil for the palette's DIRT / STONE (no table) and spawned on it, so a chunk shot out
+    // of the ground came out a different brown from the ground it left -- the fist's has worn the ground's own colours
+    // (the earth swatch, groundAlbedo) since 10-18. A loose piece keeps its body's; a rock or a trunk the wood's, as there
+    uint32_t chipBase = 0u;
     if (sw.kind == Swing::Loose) {
+        chipBase = world_.debrisMatBase(lastDebris_.slot);
         dug = world_.carveDebris(physics_, lastDebris_, chipVox, simMs_, &vol, &n,
                                  &spoilAt, &yaw);
     } else if (sw.kind == Swing::Rock || sw.kind == Swing::Trunk) {
@@ -1589,7 +1658,7 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         // the streamed ground's spoil, read before the dig takes it (see clipSpoil) -- and its material, so the
         // chip is soil or stone as v1.6's was
         if (clip_.ok) {
-            const uint8_t m = clipSpoil(clip_, sw.point, chipVox, &vol, &n, &spoilAt);
+            const uint8_t m = clipSpoil(clip_, sw.point, chipVox, &vol, &n, &spoilAt, &chipBase);
             if (m) sw.material = m;
         }
         dug = world_.dig(sw.point, chipVox, &vol, &n, &spoilAt);
@@ -1647,7 +1716,10 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     // knocked off from across the clearing must be no easier to collect
     // than one you cut standing over it.
     lastChipSlot_ = world_.spawnDebris(physics_, vol, n, spoilAt, kNoVel, kNoVel, simMs_,
-                                       yaw, srcRock, takesAs, kArrowAbsorbM);
+                                       yaw, srcRock, takesAs, kArrowAbsorbM, chipBase);
+    // (A CHUNK OF THE STREAMED GROUND stands on its window's voxels, never on the coarse patch -- as the swing's, see
+    //  v2PatchVsGroundChip in physics.h)
+    if (lastChipSlot_ >= 0 && clip_.ok && sw.kind == Swing::Ground) physics_.markGroundChip(world_.debrisBody(lastChipSlot_));
     lastChipAt_ = spoilAt;
     lastChipN_ = n;   // --kill-test reads these two; nothing else does
     if (opt_.swingLog) {
@@ -2175,6 +2247,30 @@ void ForestApp::tickSpiders(float dt) {
                         double(sp->second.v), sp->second.fu, sp->second.fv,
                         sp->second.falling ? "FALLING" : sp->second.wait > 0.0f ? "resting" : "walking", sp->second.path.size(), 10),
                 std::fflush(stdout);
+    }
+}
+
+void ForestApp::breakWebsAlong(const Vec3 &a, const Vec3 &b) {
+    if (websNear_.empty()) return;
+    const Vec3 d = b - a;
+    const float len = length(d);
+    if (len < 1e-4f) return;
+    const Vec3 u = d * (1.0f / len);
+    // (each web near: its middle within the segment's reach first -- a web is a few metres across -- then the 10 cm
+    //  march strikeWeb uses, within 15 cm of its silk)
+    for (size_t q = 0; q < websNear_.size();) {
+        const TreeStream::Web &w = websNear_[q];
+        const Vec3 mid(w.x, a.y, w.z);
+        const float along = std::clamp(dot(Vec3(w.x - a.x, 0.0f, w.z - a.z), Vec3(u.x, 0.0f, u.z)), 0.0f, len);
+        const Vec3 closest = a + u * along;
+        if ((closest.x - mid.x) * (closest.x - mid.x) + (closest.z - mid.z) * (closest.z - mid.z) > 25.0f) { ++q; continue; }
+        bool hit = false;
+        for (float t = 0.0f; t <= len && !hit; t += 0.1f) hit = TreeStream::webHolds(w, a + u * t, 0.15f);
+        if (hit) {
+            breakWebAt(q);   // (erases it from websNear_ -- q now names the next one)
+            continue;
+        }
+        ++q;
     }
 }
 

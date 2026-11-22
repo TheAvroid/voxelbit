@@ -1260,6 +1260,11 @@ struct Options {
     // ...and THE COW ALONE in that room instead of the trees (--deck-cow, asseteditor.bat since 2026-11-18 -- user: "import
     // the cow into the asset editor. nothing else in the asset editor"): the game's own life/cow, its idle clip
     bool deckCow = false;
+    // ...and THE APPLE'S END CARD in that room instead (--deck-apple, apple.bat -- user 2026-11-21: "create me a apple.bat that
+    // showcases the apple spinning in a white room... make it look similar to the loading screen ... make a cool animation
+    // for it for the ending of our trailer"): the loading screen's "voxelbit" in 3D voxels, its letters dropping in one by
+    // one, then the game's apple falling in as the dot of the i and spinning -- ForestApp::publishDeckApple
+    bool deckApple = false;
     // ...and straight into the building level, which is what O does. Same
     // reason --stage exists: a shot of the level has to be a shot of the place
     // the key opens, not of a second arrangement that can drift from it -- and

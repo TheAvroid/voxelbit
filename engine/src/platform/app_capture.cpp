@@ -862,6 +862,7 @@ bool ForestApp::processInput(float dt) {
     // starving, none of its rims or flashes. Was !world_.levelOn() (on in the open world)
     vitals_.hunger = false;
     vitals_.frozen = cinema_;   // no damage, hunger or death in cinema -- see Vitals::frozen
+    vitals_.regen = !world_.levelOn();   // the wood's stepped self-heal; the fps maps heal their own way (fightHealYou)
     vitals_.tick(dt, player_.pos, player_.onGround, player_.fly, player_.swimming(),
                  sprint, player_.submerged());
     // -- ...AND THE SPINES, WHICH ARE v1's -----------------------------
@@ -1705,7 +1706,10 @@ bool ForestApp::processInput(float dt) {
             // ...OR ON A CARROT OR AN ONION (user 2026-10-21: "let the player hit the carrot first, and then the carrot
             // pops up. currently its instant and the player never swings its fist"): the blow lifts it out to hover
             // (pickCarrot), on the impact frame, and nothing behind it is dug
-            const bool spentOnLife = strikeLife() || strikeWeb() || caveStrikeWeb() || pickCarrot();
+            // (...THE CARROT, THE ONION AND THE FOREST'S APPLES ON THE RIGHT BUTTON since 2026-11-21 -- user: "let the player
+            //  pick up the apple by right clicking... make the carrot pickup also right click instead of left click":
+            //  pickCarrot is in the right button's chain, app_input.cpp, after the tree fruit)
+            const bool spentOnLife = strikeLife() || strikeWeb() || caveStrikeWeb();
             if (spentOnLife) lastSwing_ = Swing{};
             // -- AND A CHUNK COMES OUT OF IT ------------------------------
             //

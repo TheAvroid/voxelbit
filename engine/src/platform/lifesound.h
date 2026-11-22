@@ -38,8 +38,10 @@
 // ---------------------------------------------------------------------------
 #pragma once
 
+#include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -102,8 +104,60 @@ class LifeVoices {
         return n;
     }
 
+    // A CALL ADDED OR CHANGED IN THE CODE, HEARD WITHOUT A RESTART (user 2026-11-21: "the deer edit didnt compile?? can you
+    // set it up so it compiles next time"): it had compiled -- blink refused it, the table was a fixed array member
+    // (voices_[42] -> [43] = "LifeVoices changed size"). Now voiceTable() is code and voices_ a vector, so the class keeps
+    // its size whatever the table holds; this builds the table again from the code that is loaded (twice a second, from
+    // tick and deckCall) and adopts one that differs: takes already loaded kept, new ones decoded, the calls still sounding
+    // re-pointed at their voice by name. Returns the takes decoded.
+    int syncTable() {
+        if (dir_.empty()) return 0;
+        const double now = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        if (now < syncAt_) return 0;
+        syncAt_ = now + 0.5;
+        std::vector<Voice> nv;
+        voiceTable(nv);
+        const uint64_t h = tableHash(nv);
+        if (h == tableHash_) return 0;
+        tableHash_ = h;
+        int loaded = 0;
+        for (Voice &v : nv) {
+            const Voice *o = nullptr;
+            for (const Voice &q : voices_)
+                if (sameTakes(q, v)) { o = &q; break; }
+            if (o) {
+                for (int k = 0; k < 4; ++k) v.cue[k] = o->cue[k];
+                v.takes = o->takes, v.quietUntil = o->quietUntil;
+                continue;
+            }
+            for (int k = 0; k < 4 && v.file[k]; ++k) {
+                const int c = sfx_.load(path(dir_, v.file[k]), v.gain, 3, /*optional=*/true);
+                if (c >= 0) v.cue[v.takes++] = c, ++loaded;
+            }
+        }
+        std::vector<int> to(follow_.size(), -2);   // -2 not the table's (the roar's), -1 gone, else the new index
+        for (size_t i = 0; i < follow_.size(); ++i) {
+            const Voice *f = follow_[i].voice;
+            if (voices_.empty() || f < voices_.data() || f >= voices_.data() + voices_.size()) continue;
+            to[i] = -1;
+            for (size_t j = 0; j < nv.size(); ++j)
+                if (f->what[0] && nv[j].what[0] && std::strcmp(f->what[0], nv[j].what[0]) == 0) { to[i] = int(j); break; }
+        }
+        voices_ = std::move(nv);
+        for (size_t i = follow_.size(); i-- > 0;) {
+            if (to[i] >= 0) follow_[i].voice = &voices_[size_t(to[i])];
+            else if (to[i] == -1) follow_[i] = follow_.back(), follow_.pop_back();
+        }
+        std::printf("live: the life's calls reloaded from the code -- %d voices, %d take(s) decoded\n", int(voices_.size()), loaded);
+        std::fflush(stdout);
+        return loaded;
+    }
+
     bool open(vb::AudioDevice &dev, const std::string &dir) {
         if (!sfx_.open(dev)) return false;
+        dir_ = dir;
+        voiceTable(voices_);
+        tableHash_ = tableHash(voices_);
         int n = 0;
         for (Voice &v : voices_)
             for (int k = 0; k < 4 && v.file[k]; ++k) {
@@ -121,16 +175,14 @@ class LifeVoices {
         // roars were the Yellowstone carcass recording, its hiss 24 dB under the roar and the brightest thing in it. Now
         // studio-dry roars and a beast's attack from the Sonniss GDC bundles (RDGSFX002 Creatures, SmartSoundFX Monsters),
         // a bear's weight given them (down two semitones, +4 dB under 150 Hz), -16 LUFS -- under sound/nature (Sonniss: no
-        // redistribution, git-ignored). The old bear_roar_1..3 still play where these are missing
-        for (int k = 0; k < 3; ++k) {
+        // redistribution, git-ignored). (The old bear_roar_1..3 fallback is gone -- user 2026-11-21: "remove bear roar 1
+        // and 2 and 3"; the files are in source/audio/removed/life)
+        // (TWO TAKES since 2026-11-21 -- user: "when shooting a bear it has a call that sounds like a human... remove that
+        //  call": bear_attack_3 was SmartSoundFX Monsters' "BEAST 01 Attack 08", a voice actor's monster scream -- not
+        //  loaded; the file stays on disk. 1 and 2 are RDGSFX's creature roars)
+        for (int k = 0; k < 2; ++k) {
             char nm[40];
             std::snprintf(nm, sizeof(nm), "nature/bear_attack_%d", k + 1);
-            const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
-            if (c >= 0) roar_[roars_++] = c, ++n;
-        }
-        for (int k = 0; k < 3 && roars_ == 0; ++k) {
-            char nm[32];
-            std::snprintf(nm, sizeof(nm), "bear_roar_%d", k + 1);
             const int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) roar_[roars_++] = c, ++n;
         }
@@ -138,11 +190,11 @@ class LifeVoices {
         // jaguar's snarl (the panther's too), and the silverback's CHEST BEAT
         for (int k = 0; k < 2; ++k) {
             char nm[32];
-            std::snprintf(nm, sizeof(nm), "gorilla_roar_%d", k + 1);
+            std::snprintf(nm, sizeof(nm), "gorilla/gorilla_roar_%d", k + 1);
             int c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) apeRoar_[apeRoars_++] = c, ++n;
             // (the jaguar's snarl is no longer loaded -- the cats are silent, 2026-10-04)
-            std::snprintf(nm, sizeof(nm), "gorilla_beat_%d", k + 1);
+            std::snprintf(nm, sizeof(nm), "gorilla/gorilla_beat_%d", k + 1);
             c = sfx_.load(path(dir, nm), kRoarGain, 2, /*optional=*/true);
             if (c >= 0) beat_[beats_++] = c, ++n;
         }
@@ -177,7 +229,7 @@ class LifeVoices {
             c = sfx_.load(path(dir, nm), kThudGain, 2, /*optional=*/true);
             if (c >= 0) smallThud_[smallThuds_++] = c, ++n;
         }
-        crickets_.open(dev, dir + "/life/crickets.mp3", kCricketGain, /*palindrome=*/true);
+        crickets_.open(dev, dir + "/life/insects/crickets.mp3", kCricketGain, /*palindrome=*/true);
         std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
         return n > 0;
     }
@@ -205,6 +257,22 @@ class LifeVoices {
         if (w == "jaguar" || w == "panther") return;   // the cats are silent (2026-10-04)
         if (w == "wolf") { howl(at, distM); return; }   // a struck wolf howls, not a bear's roar (2026-10-28)
         const bool ape = w == "silverback" || w == "gorilla";
+        // A STRUCK BEAR CALLS WITH ITS OWN VOICE (user 2026-11-21: "theres a bear call that plays when attacking the bear
+        // thats not beeing played on asset.bat... investigate that sound and remove it... it sounds like a human"): the
+        // attack takes left after bear_attack_3 went (RDGSFX's creature roars, nature/bear_attack_1..2) are designed
+        // monster voices too. Now the provoked animal plays its OWN call -- the takes asset.bat plays (bear/bear_call_1..4
+        // for the bear and the polar bear) -- and nothing if it has none. The silverback keeps his roar
+        if (!ape) {
+            for (const Voice &v : voices_) {
+                if (v.takes == 0 || !named(v, w.c_str())) continue;
+                roarNext_ = (roarNext_ + 1) % v.takes;
+                const float p[3] = {at.x, at.y, at.z};
+                const int id = sfx_.playAt(v.cue[roarNext_ % v.takes], 1.0f, p, kRoarRangeM, /*floor=*/0.25f);
+                if (id) follow_.push_back({id, &v, at});
+                return;
+            }
+            return;
+        }
         const int *set = ape ? apeRoar_ : roar_;
         const int count = ape ? apeRoars_ : roars_;
         if (count == 0) return;
@@ -271,7 +339,33 @@ class LifeVoices {
     // stands. False: no voice of that name (the cats are silent, the fish too)
     // (`said`: the take played, "call 2 / 4: jay" -- asset.bat shows it on screen, user 2026-11-20: "label out each sound
     //  snippet in order on screen so I can see which sound is which")
+    // THE HISS AS THE TONGUE COMES OUT (user 2026-11-21: "the snake should play the hissing sound as the tongue comes
+    // out"): `tongues` = the snakes whose flick starts this frame (Bunnies::tongueOuts). One in range hisses from where it
+    // is -- a chance each frame of the flick's first step, then the voice's quiet (its gap). Their random calls are off.
+    void hissAt(const std::vector<LifeAt> &tongues, const Vec3 &eye) {
+        if (tongues.empty()) return;
+        uint32_t seed = (uint32_t(t_ * 1000.0f) + 0x5A55u) * 2654435761u;   // (as tick's)
+        auto u = [&]() {
+            seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+            return float(seed & 0xFFFFFFu) / 16777216.0f;
+        };
+        for (Voice &v : voices_) {
+            if (v.takes == 0 || !named(v, "snake")) continue;
+            for (const LifeAt &a : tongues) {
+                if (t_ < v.quietUntil) return;
+                const Vec3 d = a.p - eye;
+                if (d.x * d.x + d.y * d.y + d.z * d.z > v.rangeM * v.rangeM || u() > 0.15f) continue;
+                const float at[3] = {a.p.x, a.p.y, a.p.z};
+                const int id = sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], 1.0f, at, v.rangeM);
+                if (id) follow_.push_back({id, &v, a.p});
+                v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
+                return;
+            }
+            return;
+        }
+    }
     bool deckCall(const char *what, const Vec3 &at, char *said = nullptr, size_t saidN = 0) {
+        syncTable();
         for (Voice &v : voices_) {
             if (v.takes == 0 || !named(v, what)) continue;
             deckNext_ = (deckNext_ + 1) % v.takes;
@@ -312,6 +406,7 @@ class LifeVoices {
     void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
               float desert, float water = 0.0f, float tropics = 0.0f) {
         t_ += dt;
+        syncTable();   // (a call added in the code, live -- see syncTable)
         // -- EVERY CALL STILL SOUNDING, FROM WHERE ITS ANIMAL IS NOW -----------
         // (user 2026-10-01: "make the sound louder or quiter depending on the
         //  distance of the life from the player".) A call used to be levelled
@@ -367,6 +462,7 @@ class LifeVoices {
         };
         for (Voice &v : voices_) {
             if (v.takes == 0 || t_ < v.quietUntil) continue;
+            if (named(v, "snake")) continue;   // (the snakes hiss with their tongue -- hissAt)
             if (v.place == 1 && swamp > 0.5f) continue;
             if (v.place == 2 && swamp < 0.5f) continue;
             const float act = activity(v.when, hour);
@@ -383,7 +479,11 @@ class LifeVoices {
                 if (!pick || u() < 1.0f / float(inRange)) pick = &a, pickD = d;   // one of them, evenly
             }
             if (!pick) continue;
-            const float n = float(inRange < 10 ? inRange : 10);
+            // ...THE SONGBIRDS SING AS OFTEN AS REAL ONES (user 2026-11-21: "it seems like the sounds dont play enough compared
+            // to real life"): 5 songs a minute each (was 0.5 -- a robin or cardinal sings every 5-10 s at the chorus), and up
+            // to 20 of them counted in range (the rest of the life keeps 10): one bird ~every 15 s, a wood near-continuous
+            const int cap = named(v, "songbird") || named(v, "cardinal") || named(v, "robin") || named(v, "blue bird") ? 20 : 10;
+            const float n = float(inRange < cap ? inRange : cap);
             if (u() > n * v.perMin / 60.0f * step * act) continue;
             (void)pickD;   // the level is Sfx's now, from the distance every frame
             // FROM THE ANIMAL THAT MADE IT, and with it -- see Sfx::playAt, follow_
@@ -450,7 +550,9 @@ class LifeVoices {
         Vec3 at;
     };
     std::vector<Follow> follow_;
-    static inline const Voice kRoarVoice{{"bear", nullptr, nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
+    // (the polar bear the bear's in every sound -- user 2026-11-21: "make sure to set up the polar bear in the same way as
+    //  the bear sounds": its roar follows it as the bear's does, and the bear's calls and the cubs' are its own)
+    static inline const Voice kRoarVoice{{"bear", "polar bear", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int roar_[3] = {-1, -1, -1};
     int crack_[2] = {-1, -1};
     int cracks_ = 0, crackNext_ = 0;
@@ -469,23 +571,49 @@ class LifeVoices {
     vb::Sfx sfx_;
     vb::Ambience crickets_;
     float t_ = 0.0f, acc_ = 0.0f;
-    Voice voices_[42] = {
-        {{"songbird", "flock", nullptr, nullptr}, {"robin", "jay", "sparrow", "thrush"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
+    // THE CALLS -- built into voices_ by open() and again by syncTable() (see there): add a line and it is heard live
+    std::vector<Voice> voices_;
+    std::string dir_;
+    uint64_t tableHash_ = 0;
+    double syncAt_ = 0.0;
+    static bool sameStr(const char *a, const char *b) { return a == b || (a && b && std::strcmp(a, b) == 0); }
+    static bool sameTakes(const Voice &a, const Voice &b) {
+        for (int k = 0; k < 4; ++k)
+            if (!sameStr(a.file[k], b.file[k])) return false;
+        return a.gain == b.gain;
+    }
+    static uint64_t tableHash(const std::vector<Voice> &t) {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](const void *p, size_t n) {
+            for (size_t i = 0; i < n; ++i) h = (h ^ static_cast<const unsigned char *>(p)[i]) * 1099511628211ull;
+        };
+        auto str = [&](const char *s) { if (s) mix(s, std::strlen(s)); mix("|", 1); };
+        for (const Voice &v : t) {
+            for (int k = 0; k < 4; ++k) str(v.what[k]);
+            for (int k = 0; k < 4; ++k) str(v.file[k]);
+            const float f[5] = {v.perMin, v.rangeM, v.gain, v.gap, float(v.when) + 16.0f * float(v.place)};
+            mix(f, sizeof f);
+        }
+        return h;
+    }
+    static void voiceTable(std::vector<Voice> &out) {
+        out = {
+        {{"songbird", "flock", nullptr, nullptr}, {"robin/robin", "songbird/jay", "songbird/sparrow", "songbird/thrush"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // ...EACH PERCHED SONGBIRD ITS OWN SPECIES' SONG (user 2026-11-20: "match each bird with their correct calls.... the red
         // bird is the cardinal... the black bird is the robin... and the blue bird is... a blue bird"): xeno-canto field
         // recordings (CC BY-SA, CREDITS.txt; the robin and bluebird re-picked for clarity, "sound terrible"), whole song phrases
         // cut and levelled -20 LUFS; heard from the bird singing (birdCensusName names species 0-2)
-        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal_song_1", "cardinal_song_2", "cardinal_song_3", "cardinal_song_4"}, {}, 0, 0.5f, 70.0f, kDay, 0.55f, 1.2f, 0},
-        {{"robin", "american robin", nullptr, nullptr}, {"robin_song_1", "robin_song_2", "robin_song_3", "robin_song_4"}, {}, 0, 0.5f, 70.0f, kDay, 0.55f, 1.2f, 0},
-        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird_song_1", "bluebird_song_2", "bluebird_song_3", "bluebird_song_4"}, {}, 0, 0.5f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
+        {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
+        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
         // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
-        {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
-        {{"frog", nullptr, nullptr, nullptr}, {"frog_ribbit_2", "frog_ribbit_3", "frog_ribbit_1", nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
+        {{"frog", nullptr, nullptr, nullptr}, {"frog/frog_ribbit_1", "frog/frog_ribbit_2", "frog/frog_ribbit_3", nullptr}, {}, 0, 3.0f, 40.0f, kNight, 0.5f, 2.0f, 1},
+        {{"frog", nullptr, nullptr, nullptr}, {"frog/frog_ribbit_2", "frog/frog_ribbit_3", "frog/frog_ribbit_1", nullptr}, {}, 0, 3.0f, 45.0f, kAny, 0.55f, 1.5f, 2},
         // (THE EVERGLADES' OWN, user 2026-11-20: "can you find an alligator sound" -- none in the Sonniss bundles; the NPS Sound
         //  Gallery's American alligator, Everglades NP -- its low growls, public domain, four takes; alligator.mp3 was the one)
-        {{"alligator", nullptr, nullptr, nullptr}, {"alligator_growl_1", "alligator_growl_2", "alligator_growl_3", "alligator_growl_4"}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
+        {{"alligator", nullptr, nullptr, nullptr}, {"alligator/alligator_growl_1", "alligator/alligator_growl_2", "alligator/alligator_growl_3", "alligator/alligator_growl_4"}, {}, 0, 0.5f, 80.0f, kAny, 0.9f, 20.0f, 0},
         // THE DEER'S OWN (user 2026-09-30: "find a high quality deer sound ... isolate
         // the deer sound from the background"): a white-tailed buck's alarm SNORT,
         // the whitetail's best-known call (kvgarlic, Freesound, CC0 -- see
@@ -493,45 +621,62 @@ class LifeVoices {
         // ...THE SONNISS ALARM BARK (user 2026-11-20: "download all the sounds from sonnis for the animals and apply it"): Ivo
         // Vicic's roe deer barking (GDC 2018 bundle, parabolic), four barks -- the buck's and the doe's alarm, in place of kvgarlic's snort (deer_1/2, kept on disk;
         // a clone without sound/nature hears no deer)
-        {{"deer", "buck", "doe", nullptr}, {"nature/deer_bark_1", "nature/deer_bark_2", "nature/deer_bark_3", "nature/deer_bark_4"}, {}, 0, 0.3f, 110.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        // ...THE BUCK AND THE DOE EACH THEIR OWN (user 2026-11-21: "find the doe and buck sounds on the desktop and implement
+        // them into earth.bat and asset.bat"): the user's buck.mp3 / doe.mp3 (source/audio/deer_user), three calls each cut
+        // whole at the silences, -18 LUFS. The buck's census name is "buck", the doe's "deer". (The Sonniss roe deer barks,
+        // nature/deer_bark_1..4, stay on disk.)
+        {{"buck", nullptr, nullptr, nullptr}, {"deer/buck_call_1", "deer/buck_call_2", "deer/buck_call_3", nullptr}, {}, 0, 0.3f, 110.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        {{"deer", "doe", nullptr, nullptr}, {"deer/doe_call_1", "deer/doe_call_2", "deer/doe_call_3", nullptr}, {}, 0, 0.3f, 110.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // (and the ELK itself, 2026-10-02 -- the bugle is its own call)
-        {{"moose", "elk", nullptr, nullptr}, {"elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
+        {{"moose", "elk", nullptr, nullptr}, {"elk/elk", nullptr, nullptr, nullptr}, {}, 0, 0.3f, 90.0f, kDawnDusk, 0.7f, 25.0f, 0},
         // THE ADULT BEAR (user 2026-09-30: "higher quality bear sounds"; again 2026-11-17: "find me a better high quality
         // bear sound. along with cub sounds") -- a Yellowstone grizzly's grunts (NPS / MSU Acoustic Atlas, public domain)
         // and a grizzly's growl (Nivatius, CC0) for the two growls, the two NPS Yosemite huffing runs kept; see
         // CREDITS.txt. The roars (bear_roar_1..3, provoked) are new too.
         // (THE BEAR'S NEW CALLS -- user 2026-11-18: "the bear sounds sound terrible.... find a better bear sound": Yle's zoo brown
         //  bears growling (CC BY 4.0) and a wild black bear (CC0), lightly cleaned -- CREDITS.txt; the old growls and huffs kept)
-        {{"bear", nullptr, nullptr, nullptr}, {"bear_call_1", "bear_call_2", "bear_call_3", "bear_call_4"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
+        {{"bear", "polar bear", nullptr, nullptr}, {"bear/bear_call_1", "bear/bear_call_2", "bear/bear_call_3", "bear/bear_call_4"}, {}, 0, 0.6f, 60.0f, kAny, 0.85f, 12.0f, 0},
         // ...THE CUB'S OWN (2026-11-17): a real bear cub crying and bawling -- Yle Arkisto's recording (CC BY 4.0), four
         // takes; it used to borrow the adult's old "bear" take
-        {{"cub", "bear cub", nullptr, nullptr}, {"cub_1", "cub_2", "cub_3", "cub_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.7f, 8.0f, 0},
+        {{"cub", "bear cub", "polar bear cub", nullptr}, {"bear/cub_1", "bear/cub_2", "bear/cub_3", "bear/cub_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.7f, 8.0f, 0},
         // THE CHICKEN FAMILY (user 2026-11-17: "find high quality chicken sounds, chick sounds, and rooster sounds for our
         // very own chicken family"): the hens' clucks and murmurs, the chicks' peeping close by, the rooster's crow carrying
         // across the valley -- all Freesound CC0 (CREDITS.txt), cleaned and levelled
-        {{"chicken", nullptr, nullptr, nullptr}, {"hen_1", "hen_2", "hen_3", "hen_4"}, {}, 0, 1.2f, 35.0f, kDay, 0.55f, 3.0f, 0},
-        {{"baby chick", nullptr, nullptr, nullptr}, {"chick_1", "chick_2", "chick_3", "chick_4"}, {}, 0, 2.0f, 18.0f, kDay, 0.45f, 2.0f, 0},
-        {{"rooster", nullptr, nullptr, nullptr}, {"rooster_1", "rooster_2", "rooster_3", "rooster_4"}, {}, 0, 0.5f, 180.0f, kDay, 0.7f, 18.0f, 0},
-        {{"squirrel", nullptr, nullptr, nullptr}, {"squirrel", "nature/squirrel_douglas_1", nullptr, nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
+        {{"chicken", nullptr, nullptr, nullptr}, {"chicken/hen_1", "chicken/hen_2", "chicken/hen_3", "chicken/hen_4"}, {}, 0, 1.2f, 35.0f, kDay, 0.55f, 3.0f, 0},
+        {{"baby chick", nullptr, nullptr, nullptr}, {"chicken/chick_1", "chicken/chick_2", "chicken/chick_3", "chicken/chick_4"}, {}, 0, 2.0f, 18.0f, kDay, 0.45f, 2.0f, 0},
+        {{"rooster", nullptr, nullptr, nullptr}, {"chicken/rooster_1", "chicken/rooster_2", "chicken/rooster_3", "chicken/rooster_4"}, {}, 0, 0.5f, 180.0f, kDay, 0.7f, 18.0f, 0},
+        // (SOUND 1 OUT -- user 2026-11-22: "on the squirrel remove sound 1, keep sound 2": the British Library grey squirrel
+        //  (squirrel/squirrel) gone, the Sonniss Douglas squirrel kept; file kept on disk)
+        // (...AND THREE MORE -- same day, "find me more high quality squirrel sounds": Sonniss holds no other squirrel than
+        //  the Douglas one, so Freesound CC0 -- TheKingOfGeeks360's eastern grey squirrel chatter, close, and
+        //  genghisattenborough's grey squirrel alarm calls; cut by tools/cut_calls.py to 1.5 s, -18 LUFS, CREDITS.txt)
+        // (CALL 4 OUT -- user 2026-11-22: "the squrirel call 3 and 4 are the same... remove the 4th one": chatter_3, the same alarm
+        //  recording as chatter_2; file kept)
+        {{"squirrel", nullptr, nullptr, nullptr}, {"nature/squirrel_douglas_1", "squirrel/squirrel_chatter_1", "squirrel/squirrel_chatter_2", nullptr}, {}, 0, 1.2f, 35.0f, kDay, 0.5f, 6.0f, 0},
+        // (THE MOUSE'S SQUEAKS REMOVED -- user 2026-11-22: "remove all the mouse sounds"; the takes stay in sound/life/rat)
+        // THE MOUSE'S OWN (same day: "grab the mouse sound from the desktop... break it up into peices for the mouse"): the
+        // user's mouse.mp3 (source/audio/mouse), its four squeak runs cut whole -- 4.3, 6.1, 7.5 and 9.9 s, 0.8-1.4 s each,
+        // high-passed 200 Hz, -18 LUFS; heard close, by day and by night
+        {{"mouse", "rat", nullptr, nullptr}, {"mouse/mouse_1", "mouse/mouse_2", "mouse/mouse_3", "mouse/mouse_4"}, {}, 0, 1.0f, 15.0f, kAny, 0.45f, 5.0f, 0},
         // THE RED FOX'S NEW CALLS (user 2026-11-18: "update earth.bat ... use our redfox. find high quality fox sounds"): a
         // red fox's scream, twice (craigsays), an urban fox's bark at night (qubodup) and its call (timsc) -- Freesound CC0,
         // the loudest calls cut and levelled to -18 LUFS (CREDITS.txt). Was {"fox", "nature/fox_scream_1", "..._2"}
-        {{"red fox", nullptr, nullptr, nullptr}, {"fox_call_1", "fox_call_2", "fox_call_3", "fox_call_4"}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
+        {{"red fox", nullptr, nullptr, nullptr}, {"fox/fox_call_1", "fox/fox_call_2", "fox/fox_call_3", "fox/fox_call_4"}, {}, 0, 0.4f, 90.0f, kNight, 0.6f, 25.0f, 0},
         // THE RACCOON (same day: "raccoons. find high quality raccoon sounds"): TRP's Toronto backyard raccoons -- barks,
         // screeches and squeals at night (Freesound CC0, CREDITS.txt), heard across a clearing, after dark
-        {{"raccoon", nullptr, nullptr, nullptr}, {"raccoon_1", "raccoon_2", "raccoon_3", "raccoon_4"}, {}, 0, 0.6f, 60.0f, kNight, 0.6f, 8.0f, 0},
+        {{"raccoon", nullptr, nullptr, nullptr}, {"raccoon/raccoon_1", "raccoon/raccoon_2", "raccoon/raccoon_3", "raccoon/raccoon_4"}, {}, 0, 0.6f, 60.0f, kNight, 0.6f, 8.0f, 0},
         // THE WILD TURKEY (same day: "add in the turkey. find high quality noises for the turkey"): a tom's gobble, four
         // takes (JarredGibb's 96 kHz gobbles, TheKingOfGeeks360's close one -- Freesound CC0), carrying through the wood by day
-        {{"turkey", nullptr, nullptr, nullptr}, {"turkey_1", "turkey_2", "turkey_3", "turkey_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 10.0f, 0},
+        {{"turkey", nullptr, nullptr, nullptr}, {"turkey/turkey_1", "turkey/turkey_2", "turkey/turkey_3", "turkey/turkey_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 10.0f, 0},
         // THE MOUNTAIN GOAT (user 2026-11-20: "add the mountain goat to the assets.bat ... also add a high quality goat
         // sound"): seenms's bleating goats (96 kHz, Freesound CC BY 4.0 -- CREDITS.txt), four bleats cut and levelled to
         // -18 LUFS; by day (asset.bat's deck calls it -- deckVoiceFor "goat")
-        {{"goat", "mountain goat", nullptr, nullptr}, {"goat_1", "goat_2", "goat_3", "goat_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.6f, 8.0f, 0},
+        {{"goat", "mountain goat", nullptr, nullptr}, {"goat/goat_1", "goat/goat_2", "goat/goat_3", "goat/goat_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.6f, 8.0f, 0},
         // THE BEAVER (user 2026-11-20: "add a high quality beaver sound", then of the gnawing: "sound terrible try again"):
         // its TAIL SLAP on the water, the warning every beaver pond knows -- kyles's big hand slaps on water (Freesound CC0,
         // CREDITS.txt), four slaps pitched down three semitones for the broad tail, the low end lifted, a faint echo off the
         // far shore, -16 LUFS; carries across a pond, at dusk and through the night
-        {{"beaver", nullptr, nullptr, nullptr}, {"beaver_1", "beaver_2", "beaver_3", "beaver_4"}, {}, 0, 0.5f, 150.0f, kNight, 0.7f, 12.0f, 0},
+        {{"beaver", nullptr, nullptr, nullptr}, {"beaver/beaver_1", "beaver/beaver_2", "beaver/beaver_3", "beaver/beaver_4"}, {}, 0, 0.5f, 150.0f, kNight, 0.7f, 12.0f, 0},
         // THE SONNISS GDC BUNDLES' ANIMALS (user 2026-11-20: "download all the sounds from sonnis for the animals and apply it
         // to animals in the game. apply it to the asset editor as well"): each cut by tools/cut_calls.py from the bundles'
         // own recordings (source/audio/sonniss/<animal>), levelled -18 LUFS, under sound/nature (Sonniss: royalty-free for
@@ -544,18 +689,20 @@ class LifeVoices {
         {{"cow", "calf", nullptr, nullptr}, {"nature/cow_moo_1", "nature/cow_moo_2", "nature/cow_moo_3", "nature/cow_moo_4"}, {}, 0, 0.4f, 140.0f, kDay, 0.65f, 10.0f, 0},
         {{"eagle", "bald eagle", nullptr, nullptr}, {"nature/eagle_call_1", "nature/eagle_call_2", "nature/eagle_call_3", "nature/eagle_call_4"}, {}, 0, 0.3f, 220.0f, kDay, 0.6f, 15.0f, 0},
         {{"wild boar", "boar", nullptr, nullptr}, {"nature/boar_grunt_1", "nature/boar_grunt_2", "nature/boar_grunt_3", "nature/boar_grunt_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.6f, 6.0f, 0},
-        {{"camel", nullptr, nullptr, nullptr}, {"nature/camel_call_1", "nature/camel_call_2", nullptr, nullptr}, {}, 0, 0.4f, 80.0f, kDay, 0.65f, 10.0f, 0},
-        {{"cobra", "cottonmouth", "snake", nullptr}, {"nature/snake_hiss_1", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 14.0f, kAny, 0.5f, 3.0f, 0},
+        // (THE CAMEL SILENT -- user 2026-11-22: "remove the camel sounds"; nature/camel_call_1/2 stay on disk)
+        {{"cobra", "cottonmouth", "snake", nullptr}, {"nature/snake_hiss_1", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 14.0f, kAny, 0.5f, 6.0f, 0},
         {{"walrus", nullptr, nullptr, nullptr}, {"nature/walrus_call_1", nullptr, nullptr, nullptr}, {}, 0, 0.5f, 90.0f, kAny, 0.65f, 10.0f, 0},
         {{"flamingo", nullptr, nullptr, nullptr}, {"nature/flamingo_call_1", "nature/flamingo_call_2", nullptr, nullptr}, {}, 0, 0.6f, 70.0f, kDay, 0.55f, 6.0f, 0},
         // THE DOLPHIN (user 2026-11-20: "does sonnis have a dolphin?" -- it does not): Felix Blume's dolphins calling
         // underwater in the Caribbean off Mexico (Freesound CC0, CREDITS.txt), four whistles and screams
-        {{"dolphin", nullptr, nullptr, nullptr}, {"dolphin_call_1", "dolphin_call_2", "dolphin_call_3", "dolphin_call_4"}, {}, 0, 0.6f, 70.0f, kAny, 0.6f, 6.0f, 0},
-        {{"bee", nullptr, nullptr, nullptr}, {"bee", nullptr, nullptr, nullptr}, {}, 0, 8.0f, 8.0f, kDay, 0.35f, 2.5f, 0},
+        {{"dolphin", nullptr, nullptr, nullptr}, {"dolphin/dolphin_call_1", "dolphin/dolphin_call_2", "dolphin/dolphin_call_3", "dolphin/dolphin_call_4"}, {}, 0, 0.6f, 70.0f, kAny, 0.6f, 6.0f, 0},
+        // THE BEE = THE FLY'S BUZZ (user 2026-11-22: "have the fly sound be the sound for the bee as well"): the fly's four
+        // takes at the fly's level, the bee's own day-only timing kept (bee/bee is no longer played -- file kept)
+        {{"bee", nullptr, nullptr, nullptr}, {"nature/fly_buzz_1", "nature/fly_buzz_2", "nature/fly_buzz_3", "nature/fly_buzz_4"}, {}, 0, 8.0f, 8.0f, kDay, 0.5f, 1.5f, 0},
         // THE BOUNDARY WATERS' TWO (2026-09-30): the loon's wail and tremolo
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's
         // chorus carries further still, at night. US FWS / NPS, public domain.
-        {{"loon", nullptr, nullptr, nullptr}, {"loon_1", "loon_2", "loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
+        {{"loon", nullptr, nullptr, nullptr}, {"loon/loon_1", "loon/loon_2", "loon/loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
         // ...THE WOLVES' NOW SHORT, SINGLE HOWLS (user 2026-11-17: "find a new wolf sound. it goes on for way too long" --
         // the 10-31 takes ran 7.6-16.5 s): four of ~4.6 s, faded -- NaturesTemper's lone howl and three from Davyd
         // Betchkal's Cooper Creek wolf (Freesound, CC0), cleaned and levelled to -18 LUFS
@@ -564,13 +711,13 @@ class LifeVoices {
         // THE GREAT HORNED OWL (user 2026-10-12: "add high quality owl sounds at night"): the drawn owl's own
         // hoots, from where it sits -- the male's deep "hoo h'HOO hoo hoo", four takes off two xeno-canto
         // recordings (CREDITS.txt), carrying far through a still night wood
-        {{"owl", nullptr, nullptr, nullptr}, {"great_horned_owl_1", "great_horned_owl_2", "great_horned_owl_3", "great_horned_owl_4"},
+        {{"owl", nullptr, nullptr, nullptr}, {"owl/great_horned_owl_1", "owl/great_horned_owl_2", "owl/great_horned_owl_3", "owl/great_horned_owl_4"},
          {}, 0, 1.2f, 260.0f, kDark, 0.70f, 14.0f, 0},   // (kDark, user 2026-10-21: "only ... at night, not during day")
         // THE TROPICS' TWO (2026-10-01): the spider monkey's whinnies and squeaks
         // (a troop calling its members to fruit) and the keel-billed toucan's
         // croaking "rrrk" series, by day. Freesound CC0 -- see CREDITS.txt.
-        {{"monkey", nullptr, nullptr, nullptr}, {"monkey_1", "monkey_2", "monkey_3", "monkey_4"}, {}, 0, 0.9f, 110.0f, kDay, 0.75f, 7.0f, 0},
-        {{"toucan", nullptr, nullptr, nullptr}, {"toucan_1", "toucan_2", "toucan_3", "toucan_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 9.0f, 0},
+        {{"monkey", nullptr, nullptr, nullptr}, {"monkey/monkey_1", "monkey/monkey_2", "monkey/monkey_3", "monkey/monkey_4"}, {}, 0, 0.9f, 110.0f, kDay, 0.75f, 7.0f, 0},
+        {{"toucan", nullptr, nullptr, nullptr}, {"toucan/toucan_1", "toucan/toucan_2", "toucan/toucan_3", "toucan/toucan_4"}, {}, 0, 0.7f, 140.0f, kDay, 0.65f, 9.0f, 0},
         // ...AND ITS PARROTS, APES AND CATS (2026-10-02) -- CREDITS.txt: the macaws'
         // screams (wild ones at dawn in Goias, a pair over a Sao Paulo park), the
         // sulphur-crested cockatoo's screech (the Adelaide Hills, Brisbane), a zoo
@@ -579,32 +726,33 @@ class LifeVoices {
         // ...THE PANTHER'S ONLY NOW (user 2026-10-02: "remove the cheetah sound
         // effect" -- the spotted cat, the jaguar, which the user calls the
         // cheetah): the jaguar neither calls nor snarls. See roar().
-        {{"macaw", nullptr, nullptr, nullptr}, {"macaw_1", "macaw_2", "macaw_3", "macaw_4"}, {}, 0, 0.8f, 160.0f, kDay, 0.70f, 8.0f, 0},
-        {{"cockatoo", nullptr, nullptr, nullptr}, {"cockatoo_1", "cockatoo_2", "cockatoo_3", "cockatoo_4"}, {}, 0, 0.7f, 160.0f, kDay, 0.65f, 9.0f, 0},
-        {{"silverback", "gorilla", nullptr, nullptr}, {"gorilla_1", "gorilla_2", nullptr, nullptr}, {}, 0, 0.35f, 120.0f, kDay, 0.75f, 14.0f, 0},
-        {{"orangutan", nullptr, nullptr, nullptr}, {"orangutan_1", "orangutan_2", "orangutan_3", "orangutan_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.70f, 10.0f, 0},
+        {{"macaw", nullptr, nullptr, nullptr}, {"macaw/macaw_1", "macaw/macaw_2", "macaw/macaw_3", "macaw/macaw_4"}, {}, 0, 0.8f, 160.0f, kDay, 0.70f, 8.0f, 0},
+        {{"cockatoo", nullptr, nullptr, nullptr}, {"cockatoo/cockatoo_1", "cockatoo/cockatoo_2", "cockatoo/cockatoo_3", "cockatoo/cockatoo_4"}, {}, 0, 0.7f, 160.0f, kDay, 0.65f, 9.0f, 0},
+        {{"silverback", "gorilla", nullptr, nullptr}, {"gorilla/gorilla_1", "gorilla/gorilla_2", nullptr, nullptr}, {}, 0, 0.35f, 120.0f, kDay, 0.75f, 14.0f, 0},
+        {{"orangutan", nullptr, nullptr, nullptr}, {"orangutan/orangutan_1", "orangutan/orangutan_2", "orangutan/orangutan_3", "orangutan/orangutan_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.70f, 10.0f, 0},
         // ...AND THE PANTHER'S GONE TOO (user 2026-10-04: "remove the sound file
         // from the panther and jaguar"): both cats are silent -- no call, no snarl.
         // The row was
         //   {{"panther", ...}, {"jaguar_1", "jaguar_2", "jaguar_3", nullptr}, {}, 0, 0.3f, 220.0f, kAny, 0.80f, 20.0f, 0}
         // THE CAVE FROGS (user 2026-10-27: "put frogs deeper in the caves" -- "include their sound files"): the woods frog's
         // three ribbit takes, from the cave frogs (ForestApp::caveLifePoints) -- day or night, the cave is always dark
-        {{"cave frog", nullptr, nullptr, nullptr}, {"frog_ribbit_1", "frog_ribbit_2", "frog_ribbit_3", nullptr}, {}, 0, 3.0f, 35.0f, kAny, 0.55f, 2.0f, 0},
+        {{"cave frog", nullptr, nullptr, nullptr}, {"frog/frog_ribbit_1", "frog/frog_ribbit_2", "frog/frog_ribbit_3", nullptr}, {}, 0, 3.0f, 35.0f, kAny, 0.55f, 2.0f, 0},
         // THE CANYON'S RAVENS (user 2026-10-30: "crreate me raven in game in the canyons"): the soaring ravens' croaks
         // from where they fly (Eagles, ravens) -- Discover Oregon's wild high-desert ravens, tools/canyon_sound.py
         {{"raven", nullptr, nullptr, nullptr}, {"nature/raven_1", "nature/raven_2", nullptr, nullptr}, {}, 0, 0.8f, 300.0f, kDay, 0.75f, 12.0f, 0},
         // ...AND ITS FLIES (user 2026-10-30: "add a single fly ... that flies around"): a real house fly's buzz (Audionym
         // "The Fly", tools/canyon_sound.py), only close -- a fly is heard at a few metres, not across the canyon
         {{"fly", nullptr, nullptr, nullptr}, {"nature/fly_buzz_1", "nature/fly_buzz_2", "nature/fly_buzz_3", "nature/fly_buzz_4"}, {}, 0, 5.0f, 8.0f, kAny, 0.5f, 1.5f, 0},
-    };
+        };
+    }
     Ambient ambient_[12] = {
         // (the woods' owl off in the dark: the great horned owl since 2026-10-12, was the barred owl's "owl")
-        {{"great_horned_owl_1", "great_horned_owl_3", "great_horned_owl_4"}, {}, 0, 1.5f, kDark, 0.50f, 0},
-        {{"woodpecker"}, {}, 0, 1.0f, kDay, 0.5f, 0},
-        {{"raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
-        {{"anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},
-        {{"grasshopper"}, {}, 0, 1.5f, kDay, 0.35f, 2},
-        {{"dawn_chorus"}, {}, 0, 1.2f, kDawn, 0.5f, 0},
+        {{"owl/great_horned_owl_1", "owl/great_horned_owl_3", "owl/great_horned_owl_4"}, {}, 0, 1.5f, kDark, 0.50f, 0},
+        {{"woodpecker/woodpecker"}, {}, 0, 1.0f, kDay, 0.5f, 0},
+        {{"raven/raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
+        {{"anhinga/anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},
+        {{"insects/grasshopper"}, {}, 0, 1.5f, kDay, 0.35f, 2},
+        {{"songbird/dawn_chorus"}, {}, 0, 1.2f, kDawn, 0.5f, 0},
         // -- Sonniss (sound/nature) --
         {{"nature/coyote_1", "nature/coyote_2", "nature/coyote_3"}, {}, 0, 0.5f, kNight, 0.5f, 3},
         {{"nature/goshawk_1", "nature/goshawk_2"}, {}, 0, 0.25f, kDay, 0.4f, 0},

@@ -443,7 +443,7 @@ struct ClipGround {
     static constexpr int kOasisEvt = 9901;
     bool desertAt(double x, double z) const;   // ...at world x, z (its 30 m square)
     bool beachAt(double wx, double wz) const;  // cover class 9 there (world m) -- the life's sand
-    bool snowAt(double wx, double wz) const;   // the peaks' snow lies there (world m, >= 20 cm) -- the life's snow (2026-11-20)
+    bool snowAt(double wx, double wz) const;   // the peaks' snow lies there (world m, >= 5 cm: as drawn, 2026-11-21) -- the life's snow
    private:
     bool builtWaterGone(double x, double z, float hM) const {
         return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);

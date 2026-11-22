@@ -201,7 +201,7 @@ int LifeHits::along(const World &w, const Vec3 &from, const Vec3 &to) const {
 }
 
 auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBlow, double nowMs, bool arrow,
-                bool certain, int arrowShots) -> Blow {
+                bool certain, int arrowShots, int minShots) -> Blow {
     Blow b;
     b.slot = slot;
     b.kind = kind;
@@ -240,13 +240,17 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
     const bool little = kind.frail || r <= smallR;
     // ...AND THE SPEAR ONE FOR EVERYTHING (user 2026-10-28: "the spear should one shot everything" -- kBigArrowHits had
     // caught it too, stabbed and thrown, both struck as a one-shot arrow): kSpearShots
-    const int need = certain ? roundsToKill(kind.name)
+    const int need0 = certain ? roundsToKill(kind.name)
                      : (arrow && arrowShots == kSpearShots) ? 1
                      : (arrow && arrowShots > 0)    ? (little ? 1 : kBigArrowHits)
                      : (arrow && kind.arrows > 0)   ? kind.arrows
                      : (oneBlow && !arrow && kind.axe > 0) ? kind.axe
                      : kind.tough > 0 ? (oneBlow ? (kind.tough + 1) / 2 : kind.tough)
                      : (oneBlow || kind.frail || (!arrow && r <= smallR)) ? 1 : kHitsToKill;
+    // THE ARMADILLO'S SHELL (user 2026-11-21: "make the armadillo take 2 shots when its hiding in its shell"): a round or an
+    // arrow needs at least minShots -- the spear (kSpearShots) still one for everything
+    const bool shot = certain || (arrow && arrowShots != kSpearShots);
+    const int need = shot ? std::max(need0, minShots) : need0;
     // A WOUND IS PARTS OF A KILL, kWoundWhole of them, and a blow is its weapon's share (kWoundWhole / need) -- so
     // blows of different worths add up: a short draw and a middling one kill what three short ones would. (Every
     // need there is -- 1 to 8 -- divides it.)

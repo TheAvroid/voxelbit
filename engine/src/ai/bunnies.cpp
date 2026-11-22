@@ -592,7 +592,9 @@ bool Bunnies::blocked(float x, float z, float feetY, float hx, float hz) const {
     // already on a road has every heading off it open
     if (road && road(x, z)) {
         const uint32_t h = uint32_t(int(std::floor(x / 30.0f))) * 73856093u ^ uint32_t(int(std::floor(z / 30.0f))) * 19349663u;
-        if ((h % 16u) != 0u) return true;   // (1 in 16 since 2026-11-19 -- "reduce the life on the roads by 50%": was 1 in 8)
+        // (1 in 48 since 2026-11-21 -- "theres way to much life on roads... but dont remove them completely": was 1 in 16,
+        //  1 in 8 before 2026-11-19)
+        if ((h % 48u) != 0u) return true;
     }
     const float probeY = feetY + 0.2f;   // knee height: what a body would meet
     const float qr = maxf(hx, hz) + 0.5f;
@@ -863,7 +865,11 @@ static bool chargesAtOnce(int kind) {
 }
 
 bool Bunnies::provoke(int i) {
-    if (i < 0 || i >= int(marchers_.size()) || !marchers_[size_t(i)].live) return false;
+    if (i < 0 || i >= int(marchers_.size())) return false;
+    // (A DEAD PUP STILL ROUSES ITS PACK -- user 2026-11-21: "when I kill a wolf cub... have the wolf pack attack the
+    //  player": the killing blow is the one that counts, and by then the pup is no longer live)
+    const bool deadPup = !marchers_[size_t(i)].live && marchers_[size_t(i)].kind == kMarchWolfPup;
+    if (!marchers_[size_t(i)].live && !deadPup) return false;
     bool roused = false;
     // A HIT MOOSE HUNTS YOU, from however far it was hit (user 2026-10-13: "the moose is running away when hit with a
     // bullet. the moose should hunt the player") -- it ran from a hit past kMooseHuntM since 10-12, which a rifle round
@@ -896,7 +902,11 @@ bool Bunnies::provoke(int i) {
         // ...AND THE BOAR'S SOUNDER (2026-10-02)
         const bool herd = m.kind == hit.kind && (m.kind == kMarchMuskOx || m.kind == kMarchWildBoar) &&
                           hx * hx + hz * hz < kHerdAlarmM * kHerdAlarmM;
-        if (!self && !mother && !herd) continue;
+        // ...AND A PUP'S PACK (user 2026-11-21: "when I kill a wolf cub... have the wolf pack attack the player.. make
+        // sure they have red eyes"): every grown wolf of its cell -- a pack's pups share its cell -- comes for you, day
+        // or night, at once (chargesAtOnce), until you are away or dead; their eyes burn red the while (tickNightEyes)
+        const bool pack = m.kind == kMarchWolf && hit.kind == kMarchWolfPup && m.cx == hit.cx && m.cz == hit.cz;
+        if (!self && !mother && !herd && !pack) continue;
         if (m.angryUntil <= clock_) {
             // up on its hind legs first -- then it comes; the moose and the
             // bears come at once (see chargesAtOnce), and the flee-onset alert
@@ -1676,7 +1686,9 @@ int Bunnies::coatOf(const March &s) const {
         if (&o == &s) break;
         if (o.live && o.kind == kMarchHorse && o.cx == s.cx && o.cz == s.cz) ++rank;
     }
-    return rank % 3;
+    // (+ THE CELL'S OWN since 2026-11-21: a horse is born alone now, first in its cell -- rank 0 would make every one bay;
+    //  its cell's hash deals the three coats, the same one each time you come back)
+    return int((uint32_t(rank) + hashU32(uint32_t(s.cx) * 911u + 7u, uint32_t(s.cz) * 919u + 13u)) % 3u);
 }
 
 void Bunnies::putSkunk(World &world, int slot, const March &s) const {

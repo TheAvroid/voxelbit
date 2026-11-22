@@ -306,12 +306,44 @@ inline void snSweep(RgGrid &g, const std::vector<SnPt> &pts, Paint paint) {
             }
 }
 
+// THE FORKED TONGUE, OUT PAST THE SNOUT (user 2026-11-21: "the tongue still doesnt come out of the snakes... implement
+// this feature across all 3 snakes"): the grass snake's and the cobra's were painted ON the snout's own front cell (the
+// nose is at y = 0, the grid's first row -- there was no row ahead of it to flick into), and the cottonmouth had none.
+// Now every snake's frames carry kSnTongueRoom rows of room ahead of the nose, and the tongue flicks out into them --
+// a cell, then the whole forked length (the stem and the two tips either side), then a cell, three frames in six; empty
+// the rest. A bright red so it reads at a distance on sand, grass or mud.
+// ...FIVE VOXELS OUT (user 2026-11-21: "can you make the snakes tongue come out 5 voxels instead of 2"): four of stem and
+// the fork's two tips at the end; out 2, all 5, back to 3, three frames in six
+inline constexpr int kSnTongueRoom = 5;
+inline int snTongueOut(int k) {   // cells out on step k of the six
+    k = ((k % 6) + 6) % 6;
+    return k == 1 ? 2 : k == 2 ? kSnTongueRoom : k == 3 ? 3 : 0;
+}
+// `a` the snake as drawn (nose on y = 0), (hx, hz) the snout's column and height, `k` the flick's step
+inline VoxModel snWithTongue(const VoxModel &a, int k, int hx, int hz, uint8_t tongue) {
+    const int R = kSnTongueRoom;
+    VoxModel m;
+    m.sx = a.sx, m.sy = a.sy + R, m.sz = a.sz, m.pal = a.pal;
+    m.m.assign(size_t(m.sx) * size_t(m.sy) * size_t(m.sz), 0);
+    for (int z = 0; z < a.sz; ++z)
+        for (int y = 0; y < a.sy; ++y)
+            for (int x = 0; x < a.sx; ++x) m.m[size_t(x) + size_t(y + R) * m.sx + size_t(z) * m.sx * m.sy] = a.at(x, y, z);
+    auto put = [&](int x, int y, int z) {
+        if (x < 0 || y < 0 || z < 0 || x >= m.sx || y >= m.sy || z >= m.sz) return;
+        m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] = tongue;
+    };
+    const int out = snTongueOut(k);
+    for (int i = 1; i <= out && i < R; ++i) put(hx, R - i, hz);   // the stem, out of the mouth
+    if (out >= R) put(hx - 1, 0, hz), put(hx + 1, 0, hz);   // all the way out: the fork's two tips
+    return m;
+}
+
 inline VoxModel grassSnakeFrame(int f) {
     const int L = 17, W = 5, H = 3;
     RgGrid g(W, L, H);
     const uint8_t olive0 = g.add(108, 118, 70), olive1 = g.add(96, 106, 64), bar = g.add(52, 56, 36);
     const uint8_t belly0 = g.add(206, 206, 190), belly1 = g.add(70, 72, 64), collar = g.add(236, 206, 64);
-    const uint8_t crescent = g.add(26, 26, 22), eye = g.add(18, 16, 14), tongue = g.add(214, 70, 90);
+    const uint8_t crescent = g.add(26, 26, 22), eye = g.add(18, 16, 14), tongue = g.add(200, 36, 48);
     const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
     const float mid = float(W) * 0.5f;
     // the centreline: the S grows from nothing at the head to its full swing mid-body
@@ -331,11 +363,10 @@ inline VoxModel grassSnakeFrame(int f) {
         if (y == 3 && up >= -0.3f) c = crescent;                             // ...and the black behind it
         g.put(x, y, z, c);
     });
-    // the eyes, either side of the head, and the tongue on two frames
+    // the eyes, either side of the head, and the tongue flicking out ahead of the snout (snWithTongue)
     g.put(int(mid) - 1, 0, 1, eye);
     g.put(int(mid) + 1, 0, 1, eye);
-    if (f % 6 == 1) g.put(int(mid), 0, 0, tongue);
-    return g.m;
+    return snWithTongue(g.m, f, int(std::floor(pts[0].x)), 0, tongue);
 }
 
 inline VoxModel cobraFrame(int f) {
@@ -343,7 +374,7 @@ inline VoxModel cobraFrame(int f) {
     RgGrid g(W, L, H);
     const uint8_t tan0 = g.add(198, 162, 108), tan1 = g.add(182, 146, 94), mottle = g.add(128, 96, 62);
     const uint8_t belly = g.add(226, 206, 160), band = g.add(70, 50, 34), eye = g.add(16, 14, 12);
-    const uint8_t tongue = g.add(40, 30, 28);
+    const uint8_t tongue = g.add(200, 36, 48);   // (red, 2026-11-21 -- the dark one was lost against its face)
     const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
     const float mid = float(W) * 0.5f;
     const float sway = 0.45f * std::sin(ph);           // the reared part weaving
@@ -389,12 +420,11 @@ inline VoxModel cobraFrame(int f) {
             g.put(x, y + 1, z, rgHash(x, y, z, 0xC0Du) < 0.2f ? mottle : tan0);   // and tan behind
         }
     }
-    // the eyes and the flicking tongue
+    // the eyes and the flicking tongue, out ahead of the reared head (snWithTongue)
     const int hx = int(std::floor(head.x));
     g.put(hx - 1, 0, 7, eye);
     g.put(hx + 1, 0, 7, eye);
-    if (f % 4 == 1) g.put(hx, 0, 6, tongue);
-    return g.m;
+    return snWithTongue(g.m, f, hx, 7, tongue);
 }
 
 // ===================== THE COTTONMOUTH =========================================
@@ -413,6 +443,7 @@ inline VoxModel cottonmouthFrame(int f) {
     const uint8_t olive0 = g.add(72, 62, 44), olive1 = g.add(60, 52, 38), band = g.add(30, 27, 22);
     const uint8_t belly0 = g.add(52, 46, 36), belly1 = g.add(88, 80, 60), lip = g.add(206, 192, 156);
     const uint8_t mask = g.add(22, 20, 16), eye = g.add(14, 12, 10), cotton = g.add(244, 242, 234);
+    const uint8_t tongueC = g.add(200, 36, 48);
     const float ph = 6.2831853f * float(f) / float(kSnakeFrames);
     const float mid = float(W) * 0.5f;
     const bool gape = (f % 6) == 3 || (f % 6) == 4;   // the threat display, two frames in six
@@ -453,7 +484,8 @@ inline VoxModel cottonmouthFrame(int f) {
         g.put(hx, 0, std::max(0, hz - 1), cotton);
         g.put(hx, 1, std::max(0, hz - 1), cotton);
     }
-    return g.m;
+    // ...and its tongue, flicked between the gapes (steps 5, 0, 1 of six: the jaws are open on 3 and 4)
+    return snWithTongue(g.m, f + 2, hx, hz, tongueC);
 }
 
 // ===================== THE DESERT'S SMALL ONES ===============================

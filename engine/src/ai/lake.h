@@ -2002,6 +2002,7 @@ class LakeLife {
         float senseAt = 0, holdAt = 0, fleeAt = 0;
         bool hunting = false;    // the shark, after you -- see kSharkHuntM
         float biteAt = 0.0f;     // ...and when it may bite again
+        float boxedSec = 0.0f;   // ...how long every heading has been refused it (stepFish: past kFishBoxedSec it is let go)
         float circleUntil = -1.0f;   // ...circling you until then, then the charge (-1: not on its ring yet) -- kSharkCircleM
         float circleDir = 1.0f;      // ...which way round
         float smTh = 0.0f;        // the heading the SCHOOL sees -- see stepFish

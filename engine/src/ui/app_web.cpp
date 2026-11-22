@@ -564,12 +564,34 @@ void ForestApp::drawWebPanel() {
         // -- the page's mouse: ImGui's, through the camera onto the page --
         float pu = 0.0f, pv = 0.0f, pd = 0.0f;
         bool on = false;
+        Vec3 rayO(0.0f, 0.0f, 0.0f), rayD(0.0f, 0.0f, 1.0f);
         if (webCamOk_) {
             const float halfW = webCam_.halfH * fbW / std::max(1.0f, fbH);
             const float sx = io.MousePos.x / fbW * 2.0f - 1.0f, sy = 1.0f - io.MousePos.y / fbH * 2.0f;
-            const Vec3 d = normalize(Vec3(webCam_.w.x, webCam_.w.y, webCam_.w.z) + Vec3(webCam_.u.x, webCam_.u.y, webCam_.u.z) * (sx * halfW) +
-                                     Vec3(webCam_.v.x, webCam_.v.y, webCam_.v.z) * (sy * webCam_.halfH));
-            on = webHit(Vec3(webCam_.pos.x, webCam_.pos.y, webCam_.pos.z), d, &pu, &pv, &pd);
+            rayD = normalize(Vec3(webCam_.w.x, webCam_.w.y, webCam_.w.z) + Vec3(webCam_.u.x, webCam_.u.y, webCam_.u.z) * (sx * halfW) +
+                             Vec3(webCam_.v.x, webCam_.v.y, webCam_.v.z) * (sy * webCam_.halfH));
+            rayO = Vec3(webCam_.pos.x, webCam_.pos.y, webCam_.pos.z);
+            on = webHit(rayO, rayD, &pu, &pv, &pd);
+        }
+        // HOLDING THE RIGHT BUTTON DRAGS THE WINDOW (user 2026-11-21: "let me drag the window with right click... holding right
+        // click in the internet and youtube"): pressed on the window -- the page, its frame or the bar over it -- the spot
+        // under the pointer is taken hold of, and while the button stays down the window slides in its own plane so that spot
+        // stays under the pointer; let go, it stays there. The right button is the drag's now, never the page's
+        static bool sWebDrag = false;
+        static Vec3 sWebGrab(0.0f, 0.0f, 0.0f);   // (the grabbed spot, from the window's middle)
+        {
+            const Vec3 n = cross(webRight_, webUp_);
+            const float dn = dot(rayD, n);
+            const float t = std::fabs(dn) > 1e-6f ? dot(webAt_ - rayO, n) / dn : -1.0f;
+            const bool planeOk = webCamOk_ && t > 0.0f;
+            const Vec3 hitP = rayO + rayD * t;
+            const bool onWinNow = planeOk && pu >= -webFrameX_ / webW_ && pu <= 1.0f + webFrameX_ / webW_ &&
+                                  pv >= -webFrameY_ / webH_ - 0.25f && pv <= 1.0f + webFrameY_ / webH_;   // (the bar over it too)
+            if (!sWebDrag && io.MouseClicked[1] && onWinNow && !webAddrEditing_) sWebDrag = true, sWebGrab = hitP - webAt_;
+            if (sWebDrag) {
+                if (!io.MouseDown[1]) sWebDrag = false;
+                else if (planeOk) webAt_ = hitP - sWebGrab;
+            }
         }
         const bool free = ImGui::IsWindowHovered() && !ImGui::IsAnyItemHovered();
         const bool in = on && free;
@@ -578,7 +600,7 @@ void ForestApp::drawWebPanel() {
         static int lastX = -1, lastY = -1;
         if (in && (mx != lastX || my != lastY)) web_->mouseMove(mx, my, mods), lastX = mx, lastY = my;
         if (!in && wasIn) web_->mouseLeave(), lastX = lastY = -1;
-        for (int bt = 0; bt < 3; ++bt) {
+        for (int bt = 0; bt < 2; ++bt) {   // (left and middle -- the right button drags the window, above)
             const int ib = bt == 0 ? 0 : bt == 1 ? 2 : 1;   // (ImGui: 0 left, 1 right, 2 middle -> ours: 0 left, 1 middle, 2 right)
             if (in && io.MouseClicked[ib]) {
                 held[bt] = true;

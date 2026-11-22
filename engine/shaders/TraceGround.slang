@@ -2924,15 +2924,31 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
 #if V2_SMOOTH_WATER
     // THE SWASH (2026-11-15, the shore's surf -- surfSwash): a dry beach column the run-up reaches is wet -- a thin film
     // and the darkened sand it leaves -- with the white edge of the water running up and back over it
-    if (wv == 0u && n.y > 0.5f && gClip9.x > 0.5f && gClip37.x > 0.5f && h.t < 300.0f)
+    // ...OFF (user 2026-11-21, a second shot of the same bank after the voxel pass: "the foam is still gltiching out the
+    // terrain"): even per cell, the run-up's wet tint and white edge cells read as grey-blue blotches and stray pale blocks
+    // on a grassy bank -- the dry ground is left as it is; the water's own surf and foam are untouched. 1 brings it back
+#ifndef V2_SHORE_SWASH
+#define V2_SHORE_SWASH 0
+#endif
+    if (V2_SHORE_SWASH != 0 && wv == 0u && n.y > 0.5f && gClip9.x > 0.5f && gClip37.x > 0.5f && h.t < 300.0f)
     {
+        // ...IN VOXELS, AND NO MIRROR (user 2026-11-21, a shot of a lake bank: "the foam is causing the ground to artifact
+        // weirdly... clean this up"): read per hit point, the run-up's front was a smooth noise curve slicing across the
+        // blocks, and its wet film (specular 0.6, roughness 0.2) mirrored the sky -- a pale blue-white sheet painted over
+        // the bank with the taller blocks standing dark out of it. Now each 10 cm cell of the world's grid is read at its
+        // middle (wet or dry whole, as the water's own foam), the wet sand only darkens with a little sheen, and the white
+        // edge is a cell all foam or none, frayed by its own threshold
+        const float cellM = featureSizeM(h.t, kVoxelM);
+        const float2 cellS = floor((h.p.xz + gClip10.xy) / cellM);
+        const float2 pcS = (cellS + 0.5f) * cellM - gClip10.xy;
         float wet, edge;
-        if (surfSwash(h.p.xz, h.p.y, wet, edge))
+        if (surfSwash(pcS, h.p.y, wet, edge))
         {
-            h.mat.albedo *= lerp(1.0f, 0.5f, wet);
-            h.mat.roughness = lerp(h.mat.roughness, 0.2f, wet);
-            h.mat.specular = lerp(h.mat.specular, 0.6f, wet);
-            h.mat.albedo = lerp(h.mat.albedo, float3(0.82f, 0.84f, 0.84f), edge);
+            const float rS = frac(sin(dot(cellS, float2(41.37f, 19.71f))) * 43758.5453f);
+            h.mat.albedo *= lerp(1.0f, 0.62f, wet);
+            h.mat.roughness = lerp(h.mat.roughness, 0.5f, wet);
+            h.mat.specular = lerp(h.mat.specular, 0.25f, wet);
+            if (edge > 0.2f + 0.6f * rS) h.mat.albedo = float3(0.82f, 0.84f, 0.84f);
         }
     }
 #endif

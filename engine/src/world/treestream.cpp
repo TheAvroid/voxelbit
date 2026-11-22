@@ -208,7 +208,8 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
         // APPLES (user 2026-11-20: "scatter the apple.vox around the pine forest... make it somewhat rare though" + "put
         // them on the ground... not in trees"): on the forest floor -- under a crown or in the woods, open ones too -- ~3 in
         // 1000 square metres, scattered evenly (no colonies), never hung in a tree
-        if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.003f;
+        // ...TWICE AS RARE (user 2026-11-21: "make the apples twice as rare"): ~1.5 in 1000 square metres (was 0.003)
+        if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.0015f;
         if (c > 0.4f) {   // under the crowns
             if (wet > 0.3f) pF = 0.12f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
             else if (wet > -0.3f) pH = 0.05f, pF = 0.03f, pB = 0.006f;
@@ -240,6 +241,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
             acc += pr[p] * col;
             if (u >= acc) continue;
             if (ground.peakSnowAt(v, x, z) >= 0.05f || ground.onRoad(x, z, 0.8)) return;
+            if (p == understorygen::kApples && carrotPicked(float(x), float(z))) return;   // (picked up -- takeVeg)
             Rec r;
             r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
             r.group = kUnderGroup;
@@ -512,7 +514,8 @@ int TreeStream::takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float re
         const std::vector<Rec> &rs = rit->second;
         for (int i = 0; kv.second.step == 1 && i < kv.second.n && i < int(rs.size()); ++i) {
             const Rec &r = rs[size_t(i)];
-            if (r.group < kFlowerGroup + kCarrotFlower || r.group >= kFlowerGroup + kCarrotFlower + kVegKinds) continue;
+            const bool apple = r.group == kUnderGroup && understorygen::plantOf(int(r.sp)) == understorygen::kApples;
+            if (!apple && (r.group < kFlowerGroup + kCarrotFlower || r.group >= kFlowerGroup + kCarrotFlower + kVegKinds)) continue;
             const int s = kv.second.start + i;
             if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
             const World::TreeSlot &sl = slots_[size_t(s)];
@@ -521,7 +524,7 @@ int TreeStream::takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float re
             const Kind &k = kinds_[size_t(km->second)];
             const float hx = 0.5f * float(k.sx) * VOXEL_M, hz = 0.5f * float(k.sz) * VOXEL_M;
             const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
-            const float sunk = float(kVegBuryRows[int(r.group) - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;   // (see vegPlanted)
+            const float sunk = apple ? 0.0f : float(kVegBuryRows[int(r.group) - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;   // (see vegPlanted)
             const Vec3 mid(sl.x + (c * hx + sn * hz), sl.y + sunk + 0.5f * (k.hM - sunk), sl.z + (-sn * hx + c * hz));
             // THE RAY AGAINST THE WHOLE PLANT (user 2026-10-21: "when IM CLEARLY clicking the carrot with the left mouse
             // buttton, but its not registering ... the hit detection is inconsistent"): it was a 0.32 m ball round the
@@ -549,7 +552,7 @@ int TreeStream::takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float re
             const float t = t0;
             if (t < bestT)
                 bestT = t, best = s, bestAt = Vec3(mid.x, sl.y + sunk, mid.z), bestWx = r.x, bestWz = r.z,
-                bestVeg = int(r.group) - (kFlowerGroup + kCarrotFlower);
+                bestVeg = apple ? kVegApple : int(r.group) - (kFlowerGroup + kCarrotFlower);
         }
     }
     if (best < 0) return -1;
@@ -2942,14 +2945,11 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
 // region is within 0.75 of a band of the one it has (cur), so a region on a band's edge is not filled again and again
 int TreeStream::treeStepAt(double d, int cur) const {
     if (thinR_ <= 0.0f) return 1;
-    const double c = d <= double(thinR_) ? 0.0 : double(kThinP) * std::log2(d / double(thinR_));
-    if (cur > 0) {
-        int b0 = 0;
-        while ((1 << b0) < cur && b0 < 30) ++b0;
-        if (std::fabs(c - double(b0)) < 0.75) return cur;
-    }
-    const int b = std::clamp(int(std::floor(c + 0.5)), 0, kThinMaxB);
-    return 1 << b;
+    // (in quarter steps -- see kThinLevels; held within 0.75 of one, as the halvings were held within 0.75 of theirs)
+    const double c = d <= double(thinR_) ? 0.0 : double(kThinP) * std::log2(d / double(thinR_)) * double(kThinLevels);
+    if (cur > 0 && std::fabs(c - double(thinLevel(cur))) < 0.75) return cur;
+    const int L = std::clamp(int(std::floor(c + 0.5)), 0, kThinMaxB * kThinLevels);
+    return L == 0 ? 1 : kThinCode0 + L;
 }
 
 // A SLAB LAYER (L.slab > 0) hands every region a block of the same length, so a freed block fits whichever region
@@ -3130,7 +3130,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
     // (A FAR THINNED REGION -- a.step > 1, every step-th tree, 3.4 km and more off -- reads the DEM a level coarser a
     //  halving of its trees, to 8 m: its view was most of a far fill's time, ~9 ms an update for a few dozen trees)
     int viewD = 0;
-    while ((2 << viewD) <= a.step && viewD < 3) ++viewD;
+    while (double(2 << viewD) <= thinFactor(a.step) && viewD < 3) ++viewD;
     const DemTiles::View v = viewD > 0 ? ground.viewWorldAt(viewD, x0 - pad, z0 - pad, x1 + pad, z1 + pad)
                                        : ground.viewWorld(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
     {
@@ -3142,6 +3142,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
     if (layer == kRockL) rockNearDirty_ = true;
     int hivesOnBark = 0, hivesGuessed = 0;   // (V2_HIVE_PROBE=1 prints them)
     const int stepA = std::max(1, a.step);
+    const uint64_t thinS = thinStride(int(rs.size()));   // (a thinned region's records in their fixed shuffled order)
     // A FLOWER REGION'S RECORDS ON EVERY CORE (2026-11-15, the streaming core): a meadow's 256 m square is 3-4,000 flowers,
     // each asking the ground for nine columns' grass (strandAt -- the whole texel, ~10 us a flower): 13-42 ms a region on
     // update's thread, four of them in the first frame after the loading screen (95 ms) and a row of them every 256 m
@@ -3149,8 +3150,9 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
     // chunks on the pool (see the call after them). Every other layer, and V2_FILL_SERIAL=1: one after another, as before.
     auto rows = [&](int j0, int j1) {
     for (int j = j0; j < j1; ++j) {
-        // (a thinned region's slot j holds record j * step -- the record's own index stays its TreeId)
-        const int i = j * stepA;
+        // (a thinned region's slot j holds the j-th record of its shuffled order -- the same record for every K, so a
+        //  change of step only adds or drops slots at the end; the record's own index stays its TreeId)
+        const int i = stepA > 1 ? thinRecord(j, int(rs.size()), thinS) : j;
         if (size_t(i) >= rs.size()) {
             slots_[size_t(a.start + j)] = World::TreeSlot{};
             continue;
@@ -3351,6 +3353,14 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         if (layer == kFlowerL && r.group >= kFlowerGroup + kCarrotFlower && r.group < kFlowerGroup + kCarrotFlower + kVegKinds)
             y = std::round(v.heightM(r.x, r.z) / ClipGround::kCell0) * ClipGround::kCell0 -
                 float(kVegBuryRows[r.group - (kFlowerGroup + kCarrotFlower)]) * VOXEL_M;
+        // THE APPLES, CONES AND STICKS SIT ON THE GROUND AT THEIR MIDDLE (user 2026-11-21: "the apples ... are too far into
+        // the ground"): the lowest of eight samples 30 cm round -- right for a shrub's spread -- buried a 30 cm apple on
+        // any slope; these are small and solid, so the ground under their own middle
+        if (r.group == kUnderGroup) {
+            const int pl = understorygen::plantOf(int(r.sp));
+            if (pl == understorygen::kApples || pl == understorygen::kCones || pl == understorygen::kSticks)
+                y = std::round(v.heightM(r.x, r.z) / ClipGround::kCell0) * ClipGround::kCell0;
+        }
         // A BEEHIVE hangs on its tree's trunk (genMushrooms) -- and is not there while its tree is not:
         // the trees switched off, or that one felled (fellStreamed hides it as it falls)
         if (layer == kMushL && r.group == kHiveGroup) {
@@ -3557,9 +3567,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         //  in it, and a near region's trees stood 8x wide and 1.6x tall, squares of giant red-brown trunks from the air --
         //  user 2026-11-13: "theres patches of red here")
         t.wide = 0;
-        if (layer == kTreeL && stepA > 1)
-            for (int b = 1; b <= 8; ++b)
-                if ((1 << b) >= stepA) { t.wide = uint8_t(b); break; }
+        if (layer == kTreeL && stepA > 1) t.wide = uint8_t(std::min(255, thinLevel(stepA)));   // (in quarter steps)
         const float sw = World::TreeSlot::wideXZ(t.wide);
         const float hx = 0.5f * float(kd.sx) * VOXEL_M * sw, hz = 0.5f * float(kd.sz) * VOXEL_M * sw;
         const float c = kC[t.turn], s = kS[t.turn];
@@ -6230,6 +6238,14 @@ void TreeStream::sway(World &world, const Vec3 &eye, double originX, double orig
             for (int i = 0; kv.second.step == 1 && i < kv.second.n && i < int(rs.size()); ++i) {
                 const Rec &r = rs[size_t(i)];
                 if (r.group == kHiveGroup) continue;   // a beehive hangs still on its trunk
+                // ...AND WHAT LIES ON THE FLOOR LIES STILL (user 2026-11-21: "the pinecones seem to be swaying even when on
+                // the ground... prevent that from happening.. they can keep swaying in the trees tho"): a fallen cone, a stick,
+                // an apple are not plants -- they took the flowers' grass sway. (The cones hung in the pines are the tree's
+                // own voxels and sway with it.)
+                if (r.group == kUnderGroup) {
+                    const int pl = understorygen::plantOf(int(r.sp));
+                    if (pl == understorygen::kCones || pl == understorygen::kSticks || pl == understorygen::kApples) continue;
+                }
                 const double ex = double(r.x) - wx, ez = double(r.z) - wz;
                 if (ex * ex + ez * ez > double(reachM) * double(reachM)) continue;
                 const int s = kv.second.start + i;
@@ -7139,7 +7155,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             if (thin) {
                 const auto ac = L.active.find(q.second);
                 a.step = treeStepAt(std::sqrt(q.first), ac != L.active.end() ? ac->second.step : 0);
-                a.n = (a.n + a.step - 1) / a.step;
+                a.n = thinKeep(a.n, a.step);
                 // ...NEVER PAST WHAT THE FAR STRUCTURE HOLDS (user 2026-11-15: bare 256 m squares in the forest from a jet):
                 // a build past its buffers keeps the first that many trees and leaves the rest out -- whole regions, as each
                 // is one block. A region that would ADD trees over the room (new, or filled again finer) waits instead, the

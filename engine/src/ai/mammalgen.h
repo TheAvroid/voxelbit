@@ -3364,7 +3364,14 @@ inline int catMark(CV l, float cell, bool rosette, uint32_t salt) {
 // claws reaching forward to 9, short stalks with the eyes on top and no horns, the
 // grid 9 x 7 x 4 (front-back, across, tall -- turned a quarter, as before).
 inline constexpr float kCrabGX = 0.1286f, kCrabGY = 0.10f, kCrabGZ = 0.058f;   // own metres
-inline constexpr float kCrabCX = 0.040f;   // the carapace's centre, front-back: room for the claws ahead
+inline constexpr float kCrabCX = 0.042857f;   // the carapace's centre, front-back (cell 3.0): room for the claws ahead
+// ...CARVED (user 2026-11-21: "can you refine the crab a bit more... carve it out... its a bit blocky looking"): it was a
+// solid 83-cell slab -- a rounded BOX of a shell with the legs and claws filled in against its sides. Now as the user's
+// crab/base.vox is made (46 cells, mostly air): an ELLIPSOID shell (5 across at its widest, a 10-cell dome, the cream
+// belly under), each leg two cells standing off the shell with a cell of air to the next, the claws an arm and an OPEN
+// PINCER (the outer finger curving round to the tip, the inner one short), the eyes black on the dome's front.
+// The grid's sizes in cells (V = 1/70 m at sizeOf 7):
+inline constexpr float kCrabShellA = 2.1f, kCrabShellB = 2.6f, kCrabShellC = 1.55f;   // the ellipsoid's half-axes
 
 struct CrabPose {
     float bodyZ = 0.012f;      // the carapace's underside over the sand
@@ -3382,18 +3389,18 @@ inline CrabPose crabPose(int clip, int f, int frames) {
     const float t = float(f) / float(std::max(1, frames));
     const float ph = 2.0f * kPi * t;
     // where each leg's tip rests: out to the side, spread fore and aft
-    static const float kLegX[4] = {0.020f, 0.006f, -0.008f, -0.022f};
+    // (CARVED, 2026-11-21: TWO cells apart -- cells 5, 3, 1 out at the side, the last pair turned back at cell 0 a cell
+    //  in -- so there is air between every leg, as on the user's crab; at 1.5 cells they ran together into a wall)
+    static const float kLegXc[4] = {2.5f, 0.5f, -1.5f, -2.5f}, kLegYc[4] = {3.0f, 3.0f, 3.0f, 2.0f};
+    const float Vc = 0.1f / 7.0f;   // (a cell, at the crab's sizeOf)
     auto rest = [&](int k) {
         const int side = k < 4 ? -1 : 1, n = k & 3;
-        // (tucked in: 0.046 out, the user's crab is 7 cells across, legs and all;
-        // and FANNED fore and aft, 1.5 cells apart -- a cell apart, the four legs
-        // of a side drew one solid block with the shell)
-        return CV{cx + kLegX[n] * 1.6f, cy + float(side) * (0.044f + 0.003f * float(n == 1 || n == 2)), 0.0f};
+        return CV{cx + kLegXc[n] * Vc, cy + float(side) * kLegYc[n] * Vc, 0.4f * Vc};
     };
     for (int k = 0; k < 8; ++k) p.legTip[k] = rest(k);
-    // (the claws reach FORWARD, as the user's crab's do, out to its 9 cells)
-    p.clawTip[0] = CV{cx + 0.062f, cy - 0.028f, 0.010f};
-    p.clawTip[1] = CV{cx + 0.066f, cy + 0.030f, 0.011f};
+    // (the claws reach FORWARD, as the user's crab's do, out to its 9 cells: the hand at cell 6, the pincer beyond)
+    p.clawTip[0] = CV{cx + 2.5f * Vc, cy - 2.0f * Vc, 1.4f * Vc};
+    p.clawTip[1] = CV{cx + 2.5f * Vc, cy + 2.0f * Vc, 1.4f * Vc};
     switch (clip) {
         case kClipWalk:
         case kClipRun: {
@@ -3454,8 +3461,9 @@ inline CrabPose crabPose(int clip, int f, int frames) {
             p.bodyZ = 0.012f + 0.010f * rise;
             p.pitch = 0.18f * rise;
             const float shake = f >= 4 ? 0.003f * std::sin(float(f) * 2.4f) : 0.0f;
-            p.clawTip[0] = p.clawTip[0] + (CV{0.002f, -0.010f, 0.026f} + CV{0.0f, 0.0f, shake}) * rise;
-            p.clawTip[1] = p.clawTip[1] + (CV{0.002f, 0.010f, 0.030f} + CV{0.0f, 0.0f, -shake}) * rise;
+            // (carved 2026-11-21: raised a cell and a half, not two out and two up -- they left the grid)
+            p.clawTip[0] = p.clawTip[0] + (CV{0.003f, -0.003f, 0.018f} + CV{0.0f, 0.0f, shake}) * rise;
+            p.clawTip[1] = p.clawTip[1] + (CV{0.003f, 0.003f, 0.020f} + CV{0.0f, 0.0f, -shake}) * rise;
             p.clawOpen[0] = p.clawOpen[1] = 0.2f + 0.7f * rise;
             for (int k = 0; k < 8; ++k) p.legTip[k] = rest(k) + CV{0.0f, (k < 4 ? -0.003f : 0.003f) * rise, 0.0f};
             break;
@@ -3470,9 +3478,9 @@ inline VoxModel crabFrame(int clip, int f, int frames) {
     const float size = sizeOf(kCrab), V = 0.1f / size;
     const int SX = int(kCrabGX / V + 0.5f), SY = int(kCrabGY / V + 0.5f), SZ = int(kCrabGZ / V + 0.5f);
     const float cx = kCrabCX + ps.bodyX, cy = 0.5f * kCrabGY;
-    // the carapace: half-sizes front-back (x), across (y), deep (z)
-    const float hx = 0.028f, hy = 0.036f, hz = 0.013f;
-    const float cz = ps.bodyZ + hz;
+    // the carapace: the ellipsoid's half-axes front-back (x), across (y), deep (z); its middle 1.5 cells up at rest
+    const float hx = kCrabShellA * V, hy = kCrabShellB * V, hz = kCrabShellC * V;
+    const float cz = ps.bodyZ + 0.0094f;
     const float cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
     auto toBody = [&](CV q) {   // grid -> the carapace's own frame (pitched about its centre)
         const float x = q.x - cx, z = q.z - cz;
@@ -3504,65 +3512,60 @@ inline VoxModel crabFrame(int clip, int f, int frames) {
         const int n = std::max(2, int(clen(b - a) / (V * 0.4f)) + 1);
         for (int i = 0; i <= n; ++i) put(a + (b - a) * (float(i) / float(n)), c, over);
     };
-    // THE CARAPACE: a box with rounded edges, domed a little, sampled at the voxel centres
+    // THE CARAPACE: an ellipsoid sampled at the voxel centres (CARVED 2026-11-21 -- was a rounded box: a slab). Lit from
+    // above in its colours: the dome's cells the brightest, the rim darker, the belly cream; the rear of the dome the H's
+    // dark (at 10 cells of dome, the H is its back cells)
     for (int z = 0; z < SZ; ++z)
         for (int y = 0; y < SY; ++y)
             for (int x = 0; x < SX; ++x) {
                 const CV q{(float(x) + 0.5f) * V, (float(y) + 0.5f) * V, (float(z) + 0.5f) * V};
                 const CV b = toBody(q);
-                const float dome = 0.004f * (1.0f - (b.y * b.y) / (hy * hy));
-                const CV d{std::fabs(b.x) - hx, std::fabs(b.y) - hy, std::fabs(b.z - 0.5f * dome) - hz - 0.5f * dome};
-                const float rr = 0.006f;
-                const CV dd{std::max(d.x + rr, 0.0f), std::max(d.y + rr, 0.0f), std::max(d.z + rr, 0.0f)};
-                const float sd = clen(dd) + std::min(std::max(d.x + rr, std::max(d.y + rr, d.z + rr)), 0.0f) - rr;
-                if (sd > 0.0f) continue;
+                const float e = (b.x / hx) * (b.x / hx) + (b.y / hy) * (b.y / hy) + (b.z / hz) * (b.z / hz);
+                if (e > 1.0f) continue;
                 const float h = chash(x, y, z, 0xC4ABu);
-                uint8_t c = h < 0.4f ? shell0 : h < 0.8f ? shell1 : shell2;
-                if (b.z < -hz * 0.4f) c = under;
-                // THE H at the rear: two bars fore-aft and the cross between them
-                const bool rearHalf = b.x < -hx * 0.05f && b.z > 0.0f;
-                if (rearHalf && ((std::fabs(std::fabs(b.y) - hy * 0.45f) < 0.004f) || (std::fabs(b.x + hx * 0.55f) < 0.003f && std::fabs(b.y) < hy * 0.45f)))
-                    c = hMark;
+                uint8_t c;
+                if (b.z < -0.5f * V) c = under;
+                else if (b.z > 0.5f * V) c = b.x < -1.0f * V ? hMark : (h < 0.6f ? shell2 : shell0);
+                else c = std::fabs(b.y) > 1.5f * V || std::fabs(b.x) > 1.0f * V ? shell1 : (h < 0.5f ? shell0 : shell1);
                 m.m[size_t(x) + size_t(y) * SX + size_t(z) * SX * SY] = c;
             }
-    // THE LEGS: a coxa at the carapace's side, up and out to the knee, down to the tip
-    static const float kLegX[4] = {0.020f, 0.006f, -0.008f, -0.022f};
+    // THE LEGS: two cells each, standing off the shell -- the knee a cell in from the tip at the shell's widest, the tip
+    // on the sand (the last pair turned back). The tip is kept inside the grid: a stride past its edge drew no foot.
     for (int k = 0; k < 8; ++k) {
         const int side = k < 4 ? -1 : 1, n = k & 3;
-        const CV root = fromBody(CV{kLegX[n], float(side) * (hy - 0.003f), -0.004f});
-        const CV tip = ps.legTip[k];
-        const CV mid = (root + tip) * 0.5f;
-        const CV knee{mid.x, mid.y + float(side) * 0.004f, std::max(root.z, tip.z) + 0.010f};
-        line(root, knee, leg, false);
+        CV tip = ps.legTip[k];
+        tip.y = std::min(std::max(tip.y, 0.3f * V), (float(SY) - 0.3f) * V);
+        tip.x = std::min(std::max(tip.x, 0.3f * V), (float(SX) - 0.3f) * V);
+        // (the front pair's knee a cell back: the claw's arm has the cell in front of it; the last pair's a cell forward)
+        const float kx = n == 3 ? 0.8f : n == 0 ? -0.9f : 0.0f;
+        const CV knee{tip.x + kx * V, tip.y - float(side) * 0.9f * V, std::max(cz, tip.z + 0.9f * V)};
         line(knee, tip, leg, false);
-        put(knee, joint, true);
+        put(tip, joint, false);
     }
-    // THE CLAWS: an arm from the front corners to the hand, the hand a block, two fingers
+    // THE CLAWS: an arm from the shell's front corner to the hand, then the OPEN PINCER -- the outer finger out and round
+    // to the tip, the inner one short across from it, the gap between them air (opening wider with clawOpen)
     for (int k = 0; k < 2; ++k) {
-        const int side = k ? 1 : -1;
+        const float side = k ? 1.0f : -1.0f;
         const bool big = k == 1;
-        const CV root = fromBody(CV{hx - 0.004f, float(side) * (hy * 0.55f), -0.002f});
-        const CV hand = ps.clawTip[k];
-        const CV elbow{(root.x + hand.x) * 0.5f + 0.004f, (root.y + hand.y) * 0.5f + float(side) * 0.008f, std::max(root.z, hand.z) + 0.006f};
-        line(root, elbow, claw, false);
-        line(elbow, hand, claw, false);
-        const float hs = big ? 0.011f : 0.007f;   // the hand (propodus): the big one twice the small
-        for (float a = -hs; a <= hs; a += V * 0.5f)
-            for (float c = -hs * 0.6f; c <= hs * 0.6f; c += V * 0.5f) put(hand + CV{a * 0.6f, c, a * 0.5f}, claw, false);
+        const CV root = fromBody(CV{hx * 0.85f, side * 1.4f * V, 0.0f});
+        CV hand = ps.clawTip[k];   // (kept a finger's width inside the grid: past it the pincer's tip floated alone)
+        hand.y = std::min(std::max(hand.y, 1.3f * V), (float(SY) - 1.3f) * V);
+        hand.z = std::min(hand.z, (float(SZ) - 1.4f) * V);
+        line(root, hand, claw, false);
+        if (big) put(hand + CV{0.0f, 0.0f, 0.9f * V}, claw, false);   // (the big claw's hand a cell deeper)
+        // (cell by cell, corner to corner, as the user's crab's are -- a line between them filled the gap in)
         const float open = ps.clawOpen[k];
-        line(hand, hand + CV{0.016f + (big ? 0.006f : 0.0f), 0.0f, 0.004f + 0.008f * open}, clawTip, false);
-        line(hand, hand + CV{0.014f + (big ? 0.006f : 0.0f), 0.0f, -0.004f - 0.006f * open}, clawTip, false);
+        put(hand + CV{1.0f * V, side * 1.0f * V, 0.0f}, claw, true);   // the outer finger: out a cell,
+        put(hand + CV{2.0f * V, side * 1.0f * V, 0.2f * open * V}, claw, true);   // on a cell,
+        put(hand + CV{3.0f * V, -side * 0.15f * V, 0.6f * open * V}, clawTip, true);   // and round to the tip
+        put(hand + CV{1.0f * V, -side * (1.0f + 0.4f * open) * V, 0.3f * open * V}, clawTip, true);   // the inner finger
     }
-    // THE EYES on top at the front, on short stalks -- the user's crab's, a black
-    // cell each side of the middle (the horns that ran on past them are gone: they
-    // stood two cells over the 3-4 cell crab)
-    (void)horn;
+    // THE EYES on the dome's front -- the user's crab's, a black cell each side of the middle, a stalk's height over
+    // the shell (the horns that ran on past them are gone: they stood two cells over the 3-4 cell crab)
+    (void)horn, (void)stalkC;
     for (int k = 0; k < 2; ++k) {
-        const int side = k ? 1 : -1;
-        const CV base = fromBody(CV{hx - 0.004f, float(side) * 0.016f, hz * 0.6f});
-        const CV upd{0.002f, 0.0f, 0.006f * ps.stalk + 0.004f};
-        line(base, base + upd * 0.5f, stalkC, false);
-        put(base + upd, cornea, true);
+        const float side = k ? 1.0f : -1.0f;
+        put(fromBody(CV{1.5f * V, side * 1.0f * V, (0.85f + 0.45f * ps.stalk) * V}), cornea, true);
     }
     return m;
 }

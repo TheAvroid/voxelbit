@@ -429,6 +429,49 @@ class Particles {
     // free slot, else the one that landed longest ago; never one still falling.
     // -----------------------------------------------------------------------
     static constexpr float kEmberRestS = 1.4f;
+    // -----------------------------------------------------------------------
+    // BLOOD OFF A STRUCK ANIMAL (user 2026-11-21 -- see kParticleBlood): `n` dark red voxels from `at` (the wound), thrown
+    // out a little and down under the one gravity to the ground -- `groundY(x, z)`, metres -- where each lies still for
+    // kBloodRestS and then goes. Its own band: a free slot, else the one that landed longest ago, else the oldest.
+    // -----------------------------------------------------------------------
+    static constexpr float kBloodRestS = 30.0f;
+    template <class G>
+    void bleed(const Vec3 &at, const G &groundY, double nowMs, int n) {
+        if (blood_ < 0) return;
+        const int base = kParticleTrailFirst + kParticleTrail;
+        for (int k = 0; k < n; ++k) {
+            int slot = -1;
+            double oldest = 1e300;
+            for (int i = base; i < base + kParticleBlood; ++i) {
+                const P &q = p_[size_t(i)];
+                if (!q.live) { slot = i; break; }
+                if (q.born < oldest) oldest = q.born, slot = i;
+            }
+            if (slot < 0) return;
+            const float a = rnd() * 2.0f * PI, sp = 0.3f + rnd() * 0.9f;
+            const Vec3 v(cosf(a) * sp, 0.4f + rnd() * 1.2f, sinf(a) * sp);
+            P &q = p_[size_t(slot)];
+            q = P{};
+            q.live = true;
+            q.blood = true;
+            q.p0 = at + Vec3((rnd() - 0.5f) * 0.15f, (rnd() - 0.5f) * 0.15f, (rnd() - 0.5f) * 0.15f);
+            q.v = v;
+            q.born = nowMs;
+            q.ph = rnd() * 2.0f * PI;
+            q.spin = 0.0f;   // (lies still where it falls)
+            // WHEN IT REACHES THE GROUND -- fallingEmber's own: the ground asked where it comes down, twice
+            const float g2 = 0.5f * kSparkG;
+            float t = 0.0f, gx = q.p0.x, gz = q.p0.z;
+            for (int it = 0; it < 3; ++it) {
+                const float drop = q.p0.y - (groundY(gx, gz) + 0.5f * VOXEL_M);
+                if (drop <= 0.0f) { t = 0.0f; break; }
+                t = (v.y + std::sqrt(v.y * v.y + 4.0f * g2 * drop)) / (2.0f * g2);
+                gx = q.p0.x + v.x * t, gz = q.p0.z + v.z * t;
+            }
+            q.stopT = t;
+            q.life = t + kBloodRestS;
+        }
+    }
     template <class G>
     void fallingEmber(const Vec3 &at, const Vec3 &v, const G &groundY, double nowMs) {
         if (spark_ < 0) return;
@@ -556,6 +599,7 @@ class Particles {
         bool red = false;
         bool tear = false;
         bool blue = false;   // (smoke in the boost's light blue -- trail)
+        bool blood = false;  // (a drop of blood -- bleed: blood_'s dark red, lit as any surface)
         Vec3 p0{0.0f, 0.0f, 0.0f};
         Vec3 v{0.0f, 0.0f, 0.0f};
         double born = 0.0;
@@ -656,7 +700,7 @@ class Particles {
     static float rnd() { return float(std::rand()) / float(RAND_MAX); }
 
     std::vector<P> p_ = std::vector<P>(size_t(kParticleSlots));
-    int spark_ = -1, red_ = -1, smoke_ = -1, tear_ = -1;
+    int spark_ = -1, red_ = -1, smoke_ = -1, tear_ = -1, blood_ = -1;
     int blue_ = -1;   // the boost's light blue smoke voxel (load; a plain colour, no behaviour -- folded onto the nearest)
     int trailNext_ = 0;   // (where Particles::trail looks for a slot first: a ring)
     // When publish() last ran, so the spin channel can be a delta. See there.

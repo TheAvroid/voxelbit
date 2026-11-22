@@ -92,7 +92,9 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     if (!oldFish()) {
         if (!baked("salmon_wm", &salmon_, "salmon")) loadGen(world, fishgen::kSalmon, &salmon_, "salmon");
         if (!baked("bass_hq", &bass_, "bass")) loadGen(world, fishgen::kBass, &bass_, "bass");
-        loadGen(world, fishgen::kKoi, &koi_, "koi");
+        // THE NEW KOI (user 2026-11-22: "put this koi into earth.bat and replace the current koi"): the asset editor's
+        // kohaku, life/koi_hq (tools/life/koi_gen.py, the cod's size) -- in BOTH branches; the old koi when it is missing
+        if (!baked("koi_hq", &koi_, "koi")) loadGen(world, fishgen::kKoi, &koi_, "koi");
         loadGen(world, fishgen::kMinnow, &minnow_, "minnow");
         if (!baked("catfish_hq", &catfish_, "catfish")) loadGen(world, fishgen::kCatfish, &catfish_, "catfish");
         loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
@@ -124,7 +126,8 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     // authored one -- checked against koi.vox's own node, whose model list
     // is 0..11. Nothing here needs the graph: one shape means one
     // translation, and every frame is centred on it.
-    loadFrames(world, lifeDir + "/koi.vox", &koi_, "koi");
+    // (...BUT THE NEW KOI FIRST -- life/koi_hq, the asset editor's kohaku, 2026-11-22; koi.vox only when it is missing)
+    if (!baked("koi_hq", &koi_, "koi")) loadFrames(world, lifeDir + "/koi.vox", &koi_, "koi");
     loadStrip(world, lifeDir + "/minnow", kSalmonFrames, &minnow_, "minnow");
     if (!baked("catfish_hq", &catfish_, "catfish")) loadStrip(world, lifeDir + "/catfish", kSalmonFrames, &catfish_, "catfish");
     loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
@@ -1211,6 +1214,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
     if (stepOk) {
         f->x = nx;
         f->z = nz;
+        f->boxedSec = 0.0f;
     } else {
         // -- A BANK IN ITS FACE: SLIDE ALONG IT, DO NOT SPIN ON IT ------
         //
@@ -1238,6 +1242,7 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
                 f->z = szp;
                 f->th = a;
                 slid = true;
+                f->boxedSec = 0.0f;
             }
         }
         // -- ...AND BOXED IN, IT LEAVES FOR THE DEEPEST WATER NEAR, NOT SPINS --
@@ -1264,7 +1269,11 @@ void LakeLife::stepFish(Fish *f, const Fish *lead, float dt, const Vec3 &player)
                     if (tt - bb > bestD) { bestD = tt - bb; bestA = a; }
                 }
             }
-            if (bestD < 0.3f) {
+            // ...AND NOT FOR EVER ON A SHELF (user 2026-11-21: "I witnessed 2 catfish getting stuck in the water"): facing the
+            // deep water, its step is taken only if no shallower than where it is -- on a bank that slopes up toward it every
+            // step is, and it hung there facing the lake. kFishBoxedSec boxed: the slot goes back, the spawner puts one right
+            f->boxedSec += dt;
+            if (bestD < 0.3f || f->boxedSec > 4.0f) {
                 f->live = false;
                 return;
             }

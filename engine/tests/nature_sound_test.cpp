@@ -91,8 +91,8 @@ int main(int argc, char **argv) {
                           "barn_owl_2", "fox_scream_1", "fox_scream_2", "squirrel_douglas_1", "mushroom_bounce_1",
                           "mushroom_bounce_2", "mushroom_bounce_3"})
         call(dir, c);
-    for (const char *c : {"../life/loon_1", "../life/loon_2", "../life/loon_3", "../life/wolf_1", "../life/wolf_2",
-                          "../life/deer_1", "../life/deer_2"})
+    for (const char *c : {"../life/loon/loon_1", "../life/loon/loon_2", "../life/loon/loon_3", "../life/wolf/wolf_1",
+                          "../life/wolf/wolf_2", "../life/deer/deer_1", "../life/deer/deer_2"})
         call(dir, c);
     // THE FOOTFALLS (player/footsteps.h): each decodes, is 0.06..0.6 s, and is
     // loud within 30 ms -- a step that starts late is a foot that lands late.

@@ -101,7 +101,7 @@ echo(%VOXELBIT_RUNARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM THE PLACES (user 2026-11-13: "put the smokies in the same earth.bat as washington ... on a seperate level. when I press
 REM the navigation icon in the esc menu, bring up the locations. should just be north cascades and smokies"): the Esc menu's
 REM compass lists them; picking the other saves and relaunches the game on it (one not baked yet reads "(baking)")
-REM (bryce canyon REMOVED from the places 2026-11-20 -- user: "remove bryce canyon"; brycecanyon.bat still starts it.
+REM (bryce canyon REMOVED from the places 2026-11-20 -- user: "remove bryce canyon"; brycecanyon.bat deleted 2026-11-21, user: "can you delete brycecanyon.bat" -- the bake stays.
 REM  It was in since 2026-11-20 -- user: "actually do bryce canyon utah": source\places\bryce\chain10.sh, the 10 km round
 REM  the Bryce Amphitheater, home Sunset Point)
 set "BRYDEM=%VBROOT%\source\places\bryce\bake\bry10.vbdem"
@@ -112,7 +112,7 @@ REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane
 REM every spawn and respawn -- kept on a place relaunch too (outside WORLD). --water waveworks (user 2026-11-14: "implement nvidia
 REM wave works 2 and replace our current water. let me toggle the waters"): NVIDIA WaveWorks 2 makes the lake's waves; [\] steps
 REM WaveWorks -> our FFT lake -> the v1.6 sheet; /water names one
-"%EXE%" --loading-window --load-trace --build-mode --spawn-plane --start-kit --water waveworks --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
+"%EXE%" --loading-window --load-trace --build-mode               --start-kit --water waveworks --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0
 

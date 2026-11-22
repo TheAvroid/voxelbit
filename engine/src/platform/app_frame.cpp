@@ -50,6 +50,16 @@ struct LifeProf {
 };
 static LifeProf gLifeProf;
 
+// A SNAKE HISSES AS ITS TONGUE COMES OUT (user 2026-11-21) -- Bunnies::tongueOuts, LifeVoices::hissAt. Its own function,
+// called as one bare statement: a local vector -- or even an `if` -- in frameBody renumbers its later local types, and
+// blink refuses the reload ("frameBody::cracking changed type ... `715' -> `717'")
+static void hissWithTongues(LifeVoices &voices, const Bunnies &bunnies, const Vec3 &eye, bool deck) {
+    if (deck) return;   // (asset.bat: the deck's own call hisses with the shown snake's tongue -- publishDeckCow)
+    std::vector<LifeAt> tongues;
+    bunnies.tongueOuts(&tongues);
+    voices.hissAt(tongues, eye);
+}
+
 static void keepBareArmSlot(HeldItem &held, bool level) {
     if (level || !held.shown) return;
     for (int i = 0; i < held.count(); ++i)
@@ -1972,7 +1982,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         const WalkWorld bw = wideWalkWorld(kBulletSolidsM);
         steerRounds();   // a round follows the animal it was fired at -- see Bullets::steer
         bullets_.update(dt, bw,
-                        [this](const Vec3 &a, const Vec3 &b) { return arrowKill(a, b, /*certain=*/true) != -1; },
+                        [this](const Vec3 &a, const Vec3 &b) {
+                            breakWebsAlong(a, b);   // (a web in the round's way breaks; the round flies on)
+                            return arrowKill(a, b, /*certain=*/true) != -1;
+                        },
                         // ...AND THE LOOSE BODIES, which the walk world does not hold
                         [this](const Vec3 &a, const Vec3 &b) {
                             const Vec3 d = b - a;
@@ -2639,6 +2652,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         [this](float x, float z) { return lifeSand(x, z); });
         // ...AND AN ORPHANED CUB'S TEARS, the ducklings' droplet -- see Bunnies::cubCryTick
         for (const Vec3 &t : bunnies_.cubTearsThisTick()) particles_.tear(t, simMs_);
+        {   // V2_LIFE_CENSUS=1: the head count every 15 s -- Bunnies::printCensus
+            static const bool kCensus = std::getenv("V2_LIFE_CENSUS") != nullptr;
+            static double nextCensusMs = 15000.0;
+            if (kCensus && simMs_ >= nextCensusMs) {
+                nextCensusMs = simMs_ + 15000.0;
+                bunnies_.printCensus(player_.pos.x, player_.pos.z, float(simMs_ * 0.001));
+            }
+        }
         // ...AND A HEN'S EGG, set down where she laid it (user 2026-10-17) -- see tickEggs
         for (const Vec3 &e : bunnies_.laidEggs()) layEgg(e);
         // ...AND A COUPLE'S HEART over a buck and his doe (user 2026-10-17) -- see tickHearts
@@ -3146,6 +3167,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * place,
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);
+        hissWithTongues(lifeVoices_, bunnies_, pos_, deckCow());   // (a snake hisses as its tongue comes out)
     }
     desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()) * notCanyon *
                               (levelWood ? 0.0f : 1.0f));
@@ -3352,6 +3374,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // player's for everything else that reads them.
     Vec3 camPos = pos_, camDir = forward();
     tickCinema(dt, &camPos, &camDir);
+    if (deckApple() && appleCamOn_ && cinema_) camPos = appleCamPos_, camDir = appleCamDir_;   // (apple.bat: its own still camera -- publishDeckApple)
     // -- DEAD: THE CAMERA RISES OFF THE BODY, LOOKING AT IT (user 2026-10-18: "then when the player starts floating
     //    upwards, the camera is looking at the body") -- from the rising eye (first person, whatever F5 was), turned
     //    toward the ragdoll's chest: eased in from where you were looking over the first half second, then held on it

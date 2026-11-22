@@ -202,6 +202,10 @@ ANIMALS = {
     # Realistic/MountainGoat (Oreamnos americanus, the North Cascades' own -- white, black horns and hooves; 119 bones),
     # 1 m at the shoulder drawn twice life as the woods' big game. To life/mountaingoat: asset.bat lists it, no row yet
     'mountaingoat': ('wildmesh100/WildMesh3D/Realistic Animals/MountainGoat/SK_MountainGoat.fbx', 'mountaingoat_wm.spec.json', 2.00, [], 2.0),
+    # THE RAT FOR THE MOUSE (user 2026-11-22: "replace the current mouse with the wildmesh rat then take a png of it.... update
+    # assets.bat as well"): WildMesh Realistic/Rat, withers 0.30 m -- big enough to read at 10 cm (the grown mouse was a
+    # voxel-wide strip); the woods' mouse row (kMarchMouse) walks life/rat_wm
+    'rat_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Rat/SK_Rat.fbx', 'rat_wm.spec.json', 0.25, [], 1.0),   # (0.30 -> 0.42: "its very blocky", 2026-11-22)
     # THE CUBS AND THE BABY CAMEL (user 2026-11-18: "create jaguar cubs and black panther cubs" / "create a baby camel"): the
     # parents' own models, specs and coats at a cub's / a calf's size -- asseteditor.bat's families
     'jaguar_cub':  ('wildmesh100/WildMesh3D/Realistic Animals/Leopard/SK_Leopard.fbx', 'leopard_wm.spec.json', 0.70, [], 2.0),
@@ -1206,6 +1210,25 @@ def bake(name, only_clip=None, meta_only=False):
             eyeMarks[mk] = uv[np.argsort(dd)[:3]]
         print('           eyes on the body at %.0f%% back, %.0f%% up' % (back * 100, up * 100))
     markIdx = lambda mk: eyeMarks[mk] if mk in eyeMarks else d['mark_' + mk]
+    # spec "headFeatures": [{"name", "back", "up", "side": -1|0|1, "rgb", "size": [w, h]}] -- PARTS THAT RIDE THE HEAD
+    # (user 2026-11-22, the rat: "the nose and ears need to be more steady... when its standing up the front of the face is
+    # all pink and flat... make the ears large... like 2x2 squares"): each a point on the head (mark_head's rest-pose box:
+    # `back` of its length behind its front, `up` of its height, on its left / right side or its middle) found as the few
+    # head vertices nearest it, so it follows the head through every clip; each frame its voxel -- and a w x h square grown
+    # outward from it (side) and upward -- takes the colour, added where the grid is empty (an ear standing off the head)
+    featIdx = {}
+    if specj.get('headFeatures') and ('mark_head' in d) and len(d['mark_head']):
+        Pr = place(ref)
+        hv = d['mark_head']
+        H = Pr[hv]
+        for ft in specj['headFeatures']:
+            sd = ft.get('side', 0)
+            fx = H[:, 0].max() if sd > 0 else H[:, 0].min() if sd < 0 else H[:, 0].mean()
+            fy = H[:, 1].min() + ft['back'] * (H[:, 1].max() - H[:, 1].min())
+            fz = H[:, 2].min() + ft['up'] * (H[:, 2].max() - H[:, 2].min())
+            dd = ((H - np.array([fx, fy, fz])) ** 2).sum(1)
+            featIdx[ft['name']] = hv[np.argsort(dd)[:3]]
+        print('           head features: %s' % ', '.join(featIdx))
     hasMark = lambda mk: mk in eyeMarks or (('mark_' + mk) in d and len(d['mark_' + mk]) > 0)
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------
     keepc = set(specj.get('noRecentre', []))
@@ -1297,6 +1320,19 @@ def bake(name, only_clip=None, meta_only=False):
         if only_clip and c != only_clip:
             continue
         fr = d['clip_' + c]
+        # THE HEAD FEATURES' PATHS, SMOOTHED (user 2026-11-22: "try to keep the nose steady" -- the snout's point sat on voxel
+        # lines and the nose hopped a voxel frame to frame): each feature's point in every frame of the clip first, then a
+        # 5-frame running mean round the loop -- its voxel is taken from that
+        featPath = {}
+        if featIdx or specj.get('markColour'):
+            raw = {nm: np.array([(place(fr[ff], c in keepc) + off)[ix].mean(0) for ff in range(len(fr))]) for nm, ix in featIdx.items()}
+            nF = len(fr)
+            # (...and the EYES' marks the same way -- the nose held still while the eyes hopped a voxel round it)
+            for mk in specj.get('markColour', {}):
+                if hasMark(mk):
+                    raw['eye:' + mk] = np.array([(place(fr[ff], c in keepc) + off)[markIdx(mk)].mean(0) for ff in range(len(fr))])
+            for nm, arr in raw.items():
+                featPath[nm] = np.array([arr[[(ff + k) % nF for k in (-2, -1, 0, 1, 2)]].mean(0) for ff in range(nF)]) if nF >= 5 else arr
         out = []
         for f in range(len(fr)):
             if PREVIEW and (c != PREVIEW[0] or f != PREVIEW[1]):
@@ -1428,7 +1464,7 @@ def bake(name, only_clip=None, meta_only=False):
                 mcs = {'eyeL': (180, 176, 56), 'eyeR': (180, 176, 56)}
             if name in ('polarbear', 'polarbear_cub'):   # (black eyes on the cream -- the user's photo)
                 mcs = {'eyeL': (14, 13, 13), 'eyeR': (14, 13, 13)}
-            mpts = {mk: P[markIdx(mk)].mean(0) for mk in mcs if hasMark(mk)}
+            mpts = {mk: (featPath['eye:' + mk][f] if ('eye:' + mk) in featPath else P[markIdx(mk)].mean(0)) for mk in mcs if hasMark(mk)}
             midx = np.mean([p[0] for p in mpts.values()]) if mpts else 0.0
             # -- spec "eyesRow": THE TWO EYES ON ONE ROW OF THE HEAD (user
             #    2026-10-04: "keep the eyes stead on the chicken. the black voxel
@@ -1499,6 +1535,42 @@ def bake(name, only_clip=None, meta_only=False):
                     continue
                 taken.add(pick)
                 marks.setdefault(c, {}).setdefault(f, {})[pick] = tuple(mcs[mk])
+            # (the HEAD FEATURES -- see featIdx: each frame, the feature's voxel and its square, on the head)
+            fpos = {}
+            for ft in specj.get('headFeatures', []):
+                if ft['name'] in featIdx:
+                    mp = featPath[ft['name']][f] if ft['name'] in featPath else P[featIdx[ft['name']]].mean(0)
+                    fpos[ft['name']] = [int(mp[0] // V), int(mp[1] // V), int(mp[2] // V)]
+            # (A PAIR STAYS APART -- user 2026-11-22: "keep the ears seperated... in some frames they touch": a side +1 and a
+            #  side -1 feature on the same head -- the ears -- keep at least one empty column between their inner edges)
+            lefts = [ft['name'] for ft in specj.get('headFeatures', []) if ft.get('side', 0) > 0 and ft['name'] in fpos]
+            rights = [ft['name'] for ft in specj.get('headFeatures', []) if ft.get('side', 0) < 0 and ft['name'] in fpos]
+            for ln, rn in zip(lefts, rights):
+                gap = fpos[ln][0] - fpos[rn][0] - 1   # (empty columns between: left grows +x from its x, right -x from its)
+                if gap < 1:
+                    need = 1 - gap
+                    fpos[ln][0] += (need + 1) // 2
+                    fpos[rn][0] -= need // 2
+            for ft in specj.get('headFeatures', []):
+                if ft['name'] not in fpos:
+                    continue
+                kx, ky, kz = fpos[ft['name']]
+                # "onTop": ON THE HEAD'S CROWN (user 2026-11-22: "when the mouses is standing the ear comes below the head" --
+                # sitting up, the head tips back and the ear's point on it swung to the skull's back, under its top): raised to
+                # the highest solid voxel round its spot (3 x 3 columns), so the ear always stands up out of the head
+                if ft.get('onTop'):
+                    tops = [k[2] for k in vox if abs(k[0] - kx) <= 1 and abs(k[1] - ky) <= 1 and abs(k[2] - kz) <= 4]
+                    if tops:
+                        kz = max(kz, max(tops))
+                fw, fh = ft.get('size', [1, 1])
+                sd = ft.get('side', 0)
+                fcol = tuple(int(v) for v in ft['rgb'])
+                for i in range(fw):
+                    for j in range(fh):
+                        kk = (kx + (i * sd if sd else i - (fw - 1) // 2), ky, kz + j)
+                        if 0 <= kk[0] < dims[0] and 0 <= kk[1] < dims[1] and 0 <= kk[2] < dims[2] and kk not in taken:
+                            marks.setdefault(c, {}).setdefault(f, {})[kk] = fcol
+                            taken.add(kk)
             # "beakMark": {"mark": m, "rgb": [r, g, b]} -- A BEAK THAT STICKS OUT (user 2026-11-18: "can you add a beak to the
             # seagull" -- a 4 cm beak never wins a 10 cm voxel, and growing it shrank the bird, its length taken nose to
             # tail): each frame, the voxels at the beak's middle and at its tip (the beak vertex farthest from the body's
