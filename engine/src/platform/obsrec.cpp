@@ -36,6 +36,11 @@ namespace obsrec {
 namespace {
 
 std::atomic<bool> gActive{false}, gBusy{false};
+// THE OBS THIS GAME STARTED (launchObs), so the game can close it as it closes (shutdown) -- user 2026-11-22: "obs is
+// open? it doesnt say it is": started minimized to the tray for the first take, it was left running after the game,
+// out of sight and holding video memory. One the player opened themselves is never touched
+std::atomic<HANDLE> gLaunched{nullptr};
+std::atomic<DWORD> gLaunchedPid{0};
 std::mutex gMsgLock;
 std::string gMsg;
 std::string gSaved;   // a finished take, for the game's editor (takeSaved)
@@ -189,7 +194,9 @@ bool launchObs() {
     PROCESS_INFORMATION pi{};
     if (!CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi)) return false;
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    // (kept: the game closes this one as it closes -- see shutdown)
+    if (HANDLE old = gLaunched.exchange(pi.hProcess)) CloseHandle(old);
+    gLaunchedPid = pi.dwProcessId;
     return true;
 }
 
@@ -590,6 +597,43 @@ bool enabled() {
 }
 bool active() { return gActive.load(); }
 bool busy() { return gBusy.load(); }
+
+void shutdown() {
+    HANDLE h = gLaunched.exchange(nullptr);
+    const DWORD pid = gLaunchedPid.exchange(0);
+    if (!h) return;   // (OBS was the player's own, or never started by us)
+    if (WaitForSingleObject(h, 0) == WAIT_OBJECT_0) {   // (already gone)
+        CloseHandle(h);
+        return;
+    }
+    // a take still running is stopped first, so its file is finished (stopWork waits on OBS)
+    for (int i = 0; i < 100 && gBusy.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    if (gActive.load()) stopWork();
+    // ...then OBS asked to close: WM_CLOSE to ITS top-level windows (the exact process, never by name), a few seconds
+    // to save and go; past that, that one process ended
+    struct Find {
+        DWORD pid;
+        int sent = 0;
+    } f{pid};
+    EnumWindows(
+        [](HWND w, LPARAM lp) -> BOOL {
+            Find *f = reinterpret_cast<Find *>(lp);
+            DWORD p = 0;
+            GetWindowThreadProcessId(w, &p);
+            if (p == f->pid) PostMessageW(w, WM_CLOSE, 0, 0), ++f->sent;
+            return TRUE;
+        },
+        reinterpret_cast<LPARAM>(&f));
+    const DWORD waited = WaitForSingleObject(h, 4000);
+    if (waited != WAIT_OBJECT_0) {
+        TerminateProcess(h, 0);
+        WaitForSingleObject(h, 2000);
+        std::printf("v2: obs -- the OBS this game started (PID %lu) did not close in 4 s; ended\n", (unsigned long)pid);
+    } else
+        std::printf("v2: obs -- the OBS this game started (PID %lu) closed with the game\n", (unsigned long)pid);
+    std::fflush(stdout);
+    CloseHandle(h);
+}
 std::string takeSaved() {
     std::lock_guard<std::mutex> lk(gMsgLock);
     std::string p;

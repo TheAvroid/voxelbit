@@ -554,8 +554,11 @@ void World::rebuildTlasNow() {
         // +50%: this is re-created whenever the list outgrows it, and a
         // committed-resource create under ~7 GB of VRAM is the same 10-30 ms
         // spike the pooled chunk buffers were fixed for.
+        // (+1/32 since 2026-11-22, at least 64 K -- the VRAM ledger, making room for the 2x tree distance: the list is
+        //  mostly the tree band, a fixed 6.3 M slots made at load, so +50% was ~190 MB that nothing ever used; what
+        //  does grow in play -- the loose pieces, the flyers -- is thousands)
         instanceInfo_ = device_->createStructuredBuffer(
-            sizeof(V6Instance), std::max(ni + ni / 2, 1u), ResourceBindFlags::ShaderResource,
+            sizeof(V6Instance), std::max(ni + std::max(ni / 32, 65536u), 1u), ResourceBindFlags::ShaderResource,
             Falcor::MemoryType::DeviceLocal);
         instanceInfo_->setName("v2::instances");
         treeAll = true;
@@ -1460,6 +1463,8 @@ void World::buildFarTlas() {
     }
     RtAccelerationStructureBuildInputs inputs = {};
     inputs.kind = RtAccelerationStructureKind::TopLevel;
+    // (MinimizeMemory TRIED here 2026-11-22, twice the far trees on the jet path: the same 1116 MB result and the same
+    //  scratch on the 4070's driver -- no saving for a top level)
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
     inputs.descCount = std::max(cnt, 1u);
     // NEVER GROWN IN PLAY ONCE MADE FOR THE RESERVE (user 2026-11-14 "game crashed": DEVICE REMOVED, HUNG -- V2_DRED put it

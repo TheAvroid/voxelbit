@@ -1692,7 +1692,9 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
             static const int kThin = std::getenv("V2_TREE_THIN") ? std::atoi(std::getenv("V2_TREE_THIN")) : -1;
             const bool on = kThin == 1 || (kThin != 0 && !sec_[1].on);
             if (on && allCrowns_ == 0 && n > 0 && !std::getenv("V2_TREE_RADIUS")) {
-                constexpr double kThinShare = 0.30;   // (0.55 put dia50's VRAM at 9.75 of 10.1 GB -- 2026-11-13)
+                // (0.55 put dia50's VRAM at 9.75 of 10.1 GB -- 2026-11-13). V2_THIN_SHARE=<f>: a MEASURING switch
+                // (user 2026-11-22, "can you double the distance of the tree detail"): the share, so a run can draw farther
+                static const double kThinShare = std::getenv("V2_THIN_SHARE") ? std::atof(std::getenv("V2_THIN_SHARE")) : 0.30;
                 double cxs = 0.0, czs = 0.0, cn = 0.0;
                 for (const auto &kv : lay_[kTreeL].regions) {
                     const double w = double(kv.second.size());
@@ -1754,6 +1756,18 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                         else hi = mid;
                     }
                     thinR_ = lo;
+                    // ...TIMES THE DETAIL DISTANCE (Options::treeDist -> V2_TREE_DIST_X, user 2026-11-22: "can you double the
+                    // distance of the tree detail"): the whole-tree radius x it, while the densest view still fits 88% of
+                    // the band's slots
+                    {
+                        const char *dx = std::getenv("V2_TREE_DIST_X");
+                        const double x = dx ? std::clamp(std::atof(dx), 1.0, 3.0) : 1.0;
+                        if (x > 1.001) {
+                            float r = float(double(lo) * x);
+                            while (r > lo && total(r) > 0.88 * double(kSlots)) r = std::max(lo, r * 0.95f);
+                            thinR_ = r;
+                        }
+                    }
                     radius_ = 40000.0f;
                     // ...AND THE FAR STRUCTURE SIZED FOR IT ONCE (2026-11-13, the frame-budget pass: with no reserve its
                     // buffers grew 15 times in a flight -- result buffers of 149-351 MB made at 26-44 ms each, mid-flight):
@@ -1765,6 +1779,11 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
                                 "%.0f of %d crowns from the densest view (%.0f, %.0f; the middle %.0f)\n", double(thinR_), double(kThinP),
                                 double(thinR_), worst, int(n), eyes[size_t(worstEye)].first, eyes[size_t(worstEye)].second,
                                 totalAt(thinR_, mx, mz));
+                    // (what farther would cost: the densest view's trees with the whole-tree radius x1.5 and x2 --
+                    //  the far structure is ~300 B of VRAM a tree, its scratch counted)
+                    const double w15 = total(thinR_ * 1.5f), w2 = total(thinR_ * 2.0f);
+                    std::printf("  trees    farther: whole to %.0f m = %.0f trees (share %.2f), to %.0f m = %.0f trees (share %.2f)\n",
+                                double(thinR_) * 1.5, w15, w15 / double(kSlots), double(thinR_) * 2.0, w2, w2 / double(kSlots));
                 }
             }
         }

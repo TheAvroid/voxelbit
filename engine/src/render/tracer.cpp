@@ -71,6 +71,40 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // times (11.6 s here + 11.9 + 13.0 s on frame 1, only the last kept). renderSample makes
     // them once, after every define is set (syncTraceVars).
     trace_ = ComputePass::create(device_, dt, defs, false);
+    // SER (V2_SER=1): the same camera pass as ray generation, re-sorted after each hit -- see serProg_. Only where
+    // NVIDIA's reorder API is there (D3D12 + NVAPI; on a card without the hardware it runs, unsorted)
+    {
+        const char *e = std::getenv("V2_SER");
+        const bool want = e && std::atoi(e) != 0;
+        if (want && device_->getType() == Falcor::Device::Type::D3D12 &&
+            device_->isFeatureSupported(Falcor::Device::SupportedFeatures::ShaderExecutionReorderingAPI)) {
+            Falcor::ProgramDesc ds;
+            ds.addShaderLibrary("v1/shaders/Trace.cs.slang");
+            const auto rg = ds.addRayGen("serMain");
+            ds.addCompilerArguments({"-Xdxc", "-enable-lifetime-markers"});   // (as Falcor's PathTracer does with SER)
+            // (NVAPI's reorder, not DirectX's: this Slang writes dx::MaybeReorderThread for plain HLSL, which DXC 1.7 cannot
+            //  compile -- the hlsl_nvapi capability makes it NvReorderThread through Falcor's NVAPI slot)
+            ds.addCompilerArguments({"-capability", "hlsl_nvapi"});
+            ds.setMaxPayloadSize(4);
+            ds.setMaxAttributeSize(8);
+            ds.setMaxTraceRecursionDepth(1);
+            // (SHADER MODEL 6.7: at 6.9 -- what this driver reports -- Slang writes the reorder as DirectX's own
+            //  dx::MaybeReorderThread, which the bundled DXC 1.7 does not know; below 6.9 it writes NVAPI's NvReorderThread)
+            ds.setShaderModel(Falcor::ShaderModel::SM6_7);
+            Falcor::DefineList sd = defs;
+            sd.add("V2_SER", "1");
+            sd.add("NV_HITOBJECT_USE_MACRO_API", "1");   // (nvHLSLExtns.h's branch that declares NvReorderThread for Slang)
+            sd.add("V2_SER_DEPTH", std::getenv("V2_SER_DEPTH") ? std::getenv("V2_SER_DEPTH") : "1");   // (the first bounce re-sorted)
+            serProg_ = Falcor::Program::create(device_, ds, sd);
+            serTable_ = Falcor::RtBindingTable::create(0, 0, 0);
+            serTable_->setRayGen(rg);
+            std::printf("v2: SER on -- the camera pass as ray generation, re-sorted after each hit (%s)\n",
+                        device_->isFeatureSupported(Falcor::Device::SupportedFeatures::RaytracingReordering)
+                            ? "the card reorders" : "the API only: this card runs it unsorted");
+        } else if (want) {
+            std::printf("v2: SER asked for (V2_SER=1) but not available here -- the compute pass runs\n");
+        }
+    }
 
 #if V2_HAS_SHARC
     Falcor::DefineList updDefs;
@@ -1034,7 +1068,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
 
     {
         FALCOR_PROFILE(ctx, "camera");
-        trace_->execute(ctx, uint32_t(aw_), uint32_t(ah_));
+        if (serProg_ && serSync()) {   // (SER: the same pass as ray generation -- see serProg_)
+            auto sv = serVars_->getRootVar();
+            bindTrace(sv, uint2(uint32_t(aw_), uint32_t(ah_)));
+            ctx->raytrace(serProg_.get(), serVars_.get(), uint32_t(aw_), uint32_t(ah_), 1u);
+        } else
+            trace_->execute(ctx, uint32_t(aw_), uint32_t(ah_));
     }
     // THE CUMULUS CLOUDS, their own pass over what the trace made (CumulusComposite.cs.slang -- user 2026-11-17: "why does
     // it stall on 99 percent repeatedly": the march inlined in the trace made its first-frame compile take minutes)
@@ -1865,6 +1904,19 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip7"] = Falcor::float4(0.0f);   // no data: no rim
     for (int k = 0; k < ClipGround::kLevels; ++k) var["gClipCB"]["gClipLevel"][k] = Falcor::float4(0.0f);
     var["gClipCB"]["gClip0"] = Falcor::float4(0.0f);
+}
+
+// SER's program keeps the camera pass's defines (renderSample flips them on trace_ as settings change), and its vars are
+// made again whenever they changed -- making them is the compile, as with trace_ (see syncTraceVars' note)
+bool Tracer::serSync() {
+    if (!serProg_ || !serTable_ || !trace_) return false;
+    Falcor::DefineList dl = trace_->getProgram()->getDefineList();
+    dl.add("V2_SER", "1");
+    dl.add("NV_HITOBJECT_USE_MACRO_API", "1");
+    dl.add("V2_SER_DEPTH", std::getenv("V2_SER_DEPTH") ? std::getenv("V2_SER_DEPTH") : "1");
+    const bool changed = serProg_->addDefines(dl);
+    if (changed || !serVars_) serVars_ = Falcor::RtProgramVars::create(device_, serProg_, serTable_);
+    return serVars_ != nullptr;
 }
 
 }  // namespace v2

@@ -1282,6 +1282,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         else if (k == "long_shadow_x") o->longShadowX = std::clamp(v, 1.0f, 6.0f);
         else if (k == "grass_shadow_m") o->grassShadeM = std::clamp(v, 0.3f, 3.2f);
         else if (k == "grass_shadow_rings") o->grassShadeRings = std::clamp(int(v + 0.5f), 1, 3);
+        else if (k == "tree_distance") o->treeDist = std::clamp(int(v + 0.5f), 0, 3);   // [L] -> world (2026-11-22)
         else if (k == "sun_size") o->sunSizeDeg = std::clamp(v, 0.265f, 1.5f);
         else if (k == "lamp_shadows") o->lampShadows = v != 0.0f;
         else if (k == "far_tree_shadows") o->farTreeShadows = v != 0.0f;

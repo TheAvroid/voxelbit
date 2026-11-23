@@ -17,5 +17,6 @@ bool active();                 // OBS is recording (as last confirmed)
 bool busy();                   // a start or stop is still being sent
 std::string takeMessage();     // a new line for the screen ("OBS: recording", "OBS: saved ...") -- empty when none
 std::string takeSaved();       // a finished take's file, once (for the game's video editor) -- empty when none
+void shutdown();               // the game is closing: a take still running stopped, and the OBS THIS GAME started closed
 }   // namespace obsrec
 }   // namespace v2

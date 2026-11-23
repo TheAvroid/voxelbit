@@ -150,6 +150,7 @@ using Falcor::SampleAppConfig;
 // ---------------------------------------------------------------------------
 // Everything the command line can set. Parsed in main.cpp.
 // ---------------------------------------------------------------------------
+extern int gTreeDistAtLoad;   // Options::treeDist as the map was loaded (app_load.cpp; [L] -> world's note)
 struct Options {
     RenderSettings r;
 
@@ -364,6 +365,11 @@ struct Options {
     float longShadowX = 4.0f;
     float grassShadeM = 1.0f;
     int grassShadeRings = 3;
+    // THE TREES' DETAIL DISTANCE (user 2026-11-22, two shots from the jet: "can you double the distance of the tree
+    // detail"): how far every tree is drawn whole before the far ones thin -- 0 auto (2x -- "I want the 2x tree distance on
+    // by default" -- but 1x on a card under 7.5 GB of budget), 1 = 1x (2.7 km on dia80), 2 = 1.5x, 3 = 2x (5.4 km: 2.7x the far trees, ~1 GB more video memory,
+    // the frame time the same -- measured on the jet path). Taken when the map loads ([L] -> world)
+    int treeDist = 0;
     // ...and the rest (user 2026-11-22: "your not giving me all the shadow settings"): the sun's size for its shadows (their
     // edges' softness; 0.265 deg is the real sun, 0.318 the game's since 2026-10-13), the lamps', the far trees' and your own
     // shadows, and the slopes' smoothing (a slope's 10 cm steps do not shade each other). The sun's and the sky's samples

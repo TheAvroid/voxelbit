@@ -35,6 +35,9 @@
 #include "Core/API/RenderContext.h"
 #include "Core/API/Texture.h"
 #include "Core/Pass/ComputePass.h"
+#include "Core/Program/Program.h"         // (SER: the camera pass as a ray-generation program -- serProg_)
+#include "Core/Program/ProgramVars.h"
+#include "Core/Program/RtBindingTable.h"
 #include "Utils/Image/Bitmap.h"
 #include "Utils/Timing/Profiler.h"   // FALCOR_PROFILE -- see renderSample's scopes
 
@@ -981,6 +984,13 @@ class Tracer {
     Falcor::ref<Falcor::Device> device_;
     World *world_ = nullptr;
     Falcor::ref<ComputePass> trace_, tonemap_, demodulate_, remodulate_;
+    // SER (V2_SER=1, user 2026-11-22: "do both, start with ser"): the camera pass's same shader as a RAY-GENERATION
+    // program (Trace.cs.slang serMain), so its threads can be re-sorted after each hit. Its defines follow trace_'s
+    // every frame (serSync); dispatched in trace_'s place. Null when off or not supported (the compute pass runs)
+    Falcor::ref<Falcor::Program> serProg_;
+    Falcor::ref<Falcor::RtBindingTable> serTable_;
+    Falcor::ref<Falcor::RtProgramVars> serVars_;
+    bool serSync();
     // THE GRAIN TAKEN OUT BEFORE AMD FSR (shaders/FsrPrefilter.cs.slang) -- made the first time the FSR route runs,
     // with its two ping-pong surfaces at render size; never on the DLSS route
     Falcor::ref<ComputePass> fsrPrefilter_;

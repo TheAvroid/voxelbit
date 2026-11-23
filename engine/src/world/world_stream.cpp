@@ -75,6 +75,22 @@ bool World::update(Vec3 camPos, int buildBudget, bool rebuildTop, int farBudget)
     if (inFrameStream_) {
         FALCOR_PROFILE(ctx_, "defrag");
         defragAs(changed && rebuildTop);
+    } else if (asHeap_ && frameNo_ % 120 == 0) {
+        // THE EMPTY STRUCTURE SLABS GO BACK WHATEVER STREAMS (user 2026-11-22, making room for the 2x tree distance --
+        // the /vram ledger: 2880 MB of v2::blasSlab for 1613 MB live, 19 WHOLE transient slabs, 1216 MB, held all game).
+        // defragAs hands them back, but it only runs while the old terrain streams (inFrameStream_), and that terrain
+        // went -- so the load's and the snow's uncompacted builds left their emptied slabs behind for good. Every 120
+        // frames now, as defragAs did: whole slabs over 512 MB of free room go back (V2_SLAB_KEEP_MB). V2_SLAB_KEEP_MB=0:
+        // nothing handed back, as before
+        static const double kKeepMb = std::getenv("V2_SLAB_KEEP_MB") ? std::atof(std::getenv("V2_SLAB_KEEP_MB")) : 512.0;
+        if (kKeepMb > 0.0) {
+            const uint64_t back = asHeap_->releaseEmpty(uint64_t(kKeepMb * 1048576.0));
+            if (back) {
+                asHeap_->cost.handedBack += size_t(back / AsSlabHeap::kSlab);
+                asHeap_->cost.handedBackBytes += back;
+                std::printf("blas: %.0f MB of empty structure slabs handed back (%.0f MB kept free)\n", double(back) / 1048576.0, kKeepMb);
+            }
+        }
     }
     if (changed && rebuildTop) rebuildTlas();
 
@@ -192,8 +208,15 @@ void World::reloadWorld() {
 }
 
 size_t World::shedVram(bool hard) {
-    (void)hard;
-    return 0;   // the sway kits and the ring it shed went with the terrain
+    // (the sway kits and the ring it shed went with the terrain.) WHAT IT SHEDS NOW (user 2026-11-22, the 2x tree
+    // distance's room): the empty structure slabs, down to 256 MB of free room near the budget, 128 MB over it -- the
+    // vram guard's "near budget" line had handed back 0 MB since the terrain went
+    if (!asHeap_) return 0;
+    asHeap_->reclaim(deviceDone_);
+    const uint64_t back = asHeap_->releaseEmpty(hard ? (128ull << 20) : (256ull << 20));
+    asHeap_->cost.handedBack += size_t(back / AsSlabHeap::kSlab);
+    asHeap_->cost.handedBackBytes += back;
+    return size_t(back);
 }
 
 void World::finishPrime(Vec3 camPos) {

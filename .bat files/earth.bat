@@ -38,7 +38,11 @@ REM BACK ON dia80 (2026-11-20 13:25, cleaned and checked headless: Ross Lake at 
 REM  docks/booms/pens gone and every lake levelled (water_clean A-F), sand to the tree line, the border's gap strip refilled
 REM  from GLO-30 (border_seam)). The dia50 line, to go back:
 REM set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia50.vbdem"
-set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia80.vbdem"
+REM THE 100 KM NORTH CASCADES since 2026-11-23 (user: "yes" to putting it on the main map): dia100, the same middle, ~18 km
+REM  into Canada, lidar fillers where B16 did not fly; baked 11-23 03:31, cleaned (reservoir_pool, water_clean, shore_sand,
+REM  border_seam) and checked headless (8.4-8.5 GB with 2x trees). The dia80 line, to go back:
+REM set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia80.vbdem"
+set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia100.vbdem"
 REM THE SMOKIES BY DEFAULT (user 2026-11-14: "open earth.bat on the smokies on default"): the game starts there; Diablo is
 REM the other place (--places). The 50 km Smokies (5 fps at first -- its 1359 bridge tiles all built at load and a peak-snow
 REM copy of every tree; both fixed 11-14: 38 fps, 9 GB). smk10 is still on disk

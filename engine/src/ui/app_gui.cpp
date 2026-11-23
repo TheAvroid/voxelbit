@@ -3930,14 +3930,15 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
                                          "voxel swell", "ripple", "shore foam", "sun glare", "waves from wind"};
     static const char *kWorldRows[7] = {"trees", "shrubs", "boulders", "flowers", "mushrooms", "grass", "water"};
     static const char *kPages[3] = {"water", "world", "shadows"};
-    static int page = 0;
+    static int page = std::getenv("V2_L_PAGE") ? std::clamp(std::atoi(std::getenv("V2_L_PAGE")), 0, 2) : 0;   // (a shot's page: --water-ui)
     const float pad = floorf(uu * 1.4f);
     // ROOM FROM THE WORDS THEMSELVES (user 2026-11-22, a shot of GRASS HEIG / GRASS REAC run into their sliders: "give more
     // room on the water tab and the shadows tab"): Jost's tracked capitals are wide, so each column is as wide as the
     // widest name it holds -- a switch's name, its pill and air; a slider's name, its track (at least 9 lines), its value
     static const char *kSwitchNames[] = {"long shadows", "lamp shadows", "far trees", "your shadow", "smooth slopes", "sky shadows",
                                          "wind", "life"};
-    static const char *kSliderNames[] = {"wave height", "long length", "edge softness", "grass height", "grass reach", "sun samples"};
+    static const char *kSliderNames[] = {"wave height", "long length", "edge softness", "grass height", "grass reach", "sun samples",
+                                         "tree distance"};
     float nameW = 0.0f, sNameW = 0.0f;
     for (const char *t : kWaterRows) nameW = maxf(nameW, textW(t, fs));
     for (const char *t : kWorldRows) nameW = maxf(nameW, textW(t, fs));
@@ -4043,7 +4044,9 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     // AS TALL AS THIS PAGE'S OWN ROWS (user 2026-11-22: "have the box adjust to the length of the content... the main ui
     // does this"): water 13 (its 11, the wave height, all on), world 9 (its 7, wind, life), shadows 11 (6 switches, 5
     // sliders) -- the pills stay where the tallest put them, as [Y]'s do (yCardMaxH2), and the card eases to each
-    const float pageRows = page == 0 ? 13.0f : page == 1 ? 9.0f : 11.0f;
+    // (world 10 since 2026-11-22 -- the tree distance -- and 11 while a change to it waits for the next load: its note)
+    const bool treeDistWaits = gTreeDistAtLoad >= 0 && opt_.treeDist != gTreeDistAtLoad;
+    const float pageRows = page == 0 ? 13.0f : page == 1 ? (treeDistWaits ? 11.0f : 10.0f) : 11.0f;
     const float chPage = minf(ch, pageRows * rowH + 2.0f * pad);
     lShownH += (chPage - lShownH) * (1.0f - expf(-lDt / 0.10f));
     if (fabsf(chPage - lShownH) < 0.5f) lShownH = chPage;
@@ -4155,6 +4158,20 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         }
         chg |= switchRow("wind", "wind", cell(7), colW, opt_.swayOn);   // the trees, bushes, flowers and grass alike
         chg |= switchRow("life", "life", cell(8), colW, opt_.lifeOn);
+        // THE TREES' DETAIL DISTANCE (Options::treeDist -- user 2026-11-22, "can you double the distance of the tree
+        // detail"): auto / 1x / 1.5x / 2x, taken when the map loads -- the note under it says so while a change waits
+        y += 9.0f * rowH;
+        float td = float(std::clamp(opt_.treeDist, 0, 3));
+        static const char *kTdShown[4] = {"auto", "1x", "1.5x", "2x"};
+        const int tdWas = opt_.treeDist;
+        sliderRow("treed", "tree distance", ImVec2(x, y), W, td, 0.0f, 3.0f, 4, kTdShown[std::clamp(opt_.treeDist, 0, 3)]);
+        opt_.treeDist = std::clamp(int(td + 0.5f), 0, 3);
+        chg |= opt_.treeDist != tdWas;
+        if (treeDistWaits) {
+            y += rowH;
+            const char *note = "the new distance comes in when the map loads";
+            dl->AddText(font, fr * 0.8f, ImVec2(x, floorf(y + 0.5f * (rowH - fr * 0.8f))), IM_COL32(255, 255, 255, 120), note);
+        }
         if (chg) saveSettings();
     } else {
         // -- SHADOWS: every one there is

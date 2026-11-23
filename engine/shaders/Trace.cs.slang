@@ -42,6 +42,11 @@
 // voxels, not by an alpha test, so there is nothing an any-hit could do.
 // ---------------------------------------------------------------------------
 
+// SER (V2_SER=1 -- user 2026-11-22 "do both, start with ser"): the camera pass as a RAY-GENERATION shader (serMain below),
+// re-sorted after every hit by what it hit. NVIDIA's reorder needs NVAPI's extension slot visible, as Falcor's PathTracer
+#if V2_SER
+import Utils.NVAPI;
+#endif
 #include "Shared.slang"
 #include "Vecmath.slang"
 #include "BlueNoise.slang"
@@ -718,8 +723,28 @@ float3 panelGlow(float3 p, uint mtl)
     return gPanelTex.SampleLevel(gMoonSamp, at / float2(float(tw), float(th)), 0.0f).rgb * gClip21.w;
 }
 
+// THE CAMERA PASS'S BODY, shared by its two entries: the compute kernel (main, every card) and, with V2_SER=1, the
+// ray-generation shader (serMain) that re-sorts its threads after each hit (see the ReorderThread in the bounce loop)
+void traceMain(uint3 tid);
+
 [numthreads(8, 8, 1)]
 void main(uint3 tid: SV_DispatchThreadID)
+{
+    traceMain(tid);
+}
+
+#if V2_SER
+// THE SAME PASS AS RAY GENERATION (2026-11-22, the Nsight GPU Trace of a forest frame at 4K: the camera trace 25.1 of
+// 34.7 ms, ~13 of 32 threads busy per instruction, "no instruction" the top stall -- warps running different shading
+// paths). A ray-generation thread can be REORDERED (NVIDIA SER); a compute thread cannot. Same body, same bindings
+[shader("raygeneration")]
+void serMain()
+{
+    traceMain(uint3(DispatchRaysIndex().xy, 0u));
+}
+#endif
+
+void traceMain(uint3 tid)
 {
     if (tid.x >= gParams.dim.x || tid.y >= gParams.dim.y)
         return;
@@ -1068,6 +1093,26 @@ void main(uint3 tid: SV_DispatchThreadID)
             // arm. It still casts the sun's shadow (traceOccluded); the bounces leave it out.
             h = traceRadiance(o, d, 0xFFu & ~MASK_SHADOW, false);
         }
+
+#if V2_SER
+#ifndef V2_SER_DEPTH
+#define V2_SER_DEPTH 1
+#endif
+        // (FROM THE FIRST BOUNCE by default -- V2_SER_DEPTH: the camera's own rays are coherent already, neighbours
+        //  hitting neighbours, and re-sorting them every frame measured slower, 32 -> 36-39 ms; 99 = never, the
+        //  ray-generation pipeline alone)
+        if (depth >= V2_SER_DEPTH)
+        // -- RE-SORTED BY WHAT IT HIT (SER): the threads that hit the same kind of thing are regrouped into the same
+        //    warps before the shading, so a warp runs one shading path instead of several in turn. The hint, 4 bits:
+        //    the instance's kind (ground, water, tree, held, flyer, loose, ground LOD) + 1, 7 for the sky (a miss),
+        //    and 8 for a grass blade (its own shading)
+        {
+            const uint serHint = h.hit ? (min(h.kind, 5u) + 1u) | (h.blade ? 8u : 0u) : 7u;
+            // (NVAPI's own call, through import Utils.NVAPI: this Slang's ReorderThread names NvReorderThread in text,
+            //  so the HLSL it hands DXC never declared it -- "use of undeclared identifier")
+            NvReorderThread(serHint, 4u);
+        }
+#endif
 
         // THE BUILD HOLOGRAM, for the camera ray only: what the model would
         // look like standing there, lit by the sun but casting nothing. Its own

@@ -280,6 +280,7 @@ bool ForestApp::openAudio() {
     return true;
 }
 
+int gTreeDistAtLoad = -1;   // Options::treeDist as the map was loaded ([L] says when a change waits for the next load)
 void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
@@ -296,6 +297,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         }
         std::printf("  vram     budget %.1f GB%s\n", double(budget),
                     std::getenv("V2_LOW_VRAM") ? " -- LOW: the load hands its build buffers back as it goes" : "");
+        // THE TREES' DETAIL DISTANCE (Options::treeDist): set by hand (V2_TREE_DIST_X) it is left alone
+        gTreeDistAtLoad = opt_.treeDist;
+        if (!std::getenv("V2_TREE_DIST_X")) {
+            static const float kX[4] = {1.0f, 1.0f, 1.5f, 2.0f};
+            // (auto = 2x -- user 2026-11-22: "I want the 2x tree distance on by default" -- but 1x on a small card, the one
+            //  that loads lean above: under 7.5 GB of budget the far trees' extra ~1 GB is not there)
+            const bool lean = std::getenv("V2_LOW_VRAM") != nullptr;   // (set above under 7.5 GB, or by 4050.bat)
+            const float x = opt_.treeDist == 0 ? (lean ? 1.0f : 2.0f) : kX[std::clamp(opt_.treeDist, 0, 3)];
+            char b[16];
+            std::snprintf(b, sizeof b, "%.2f", double(x));
+            _putenv_s("V2_TREE_DIST_X", b);
+            std::printf("  trees    detail distance x%.1f (%s)\n", double(x), opt_.treeDist == 0 ? "auto, by the card's budget" : "[L] -> world");
+        }
     }
 
     // -- OUR ICON, NOT NVIDIA'S (user 2026-09-21: "change the falcor logo

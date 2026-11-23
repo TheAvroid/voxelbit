@@ -10,6 +10,7 @@
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 #include "platform/args.h"   // settingsFile
+#include "platform/obsrec.h"   // (shutdown: the OBS this game started, closed with it)
 
 namespace v2 {
 
@@ -272,6 +273,7 @@ void ForestApp::saveSettings() {
         // [L]'s SHADOWS box (2026-11-22)
         std::fprintf(f, "long_shadows %d\nlong_shadow_x %.2f\ngrass_shadow_m %.2f\ngrass_shadow_rings %d\n", opt_.longShadows ? 1 : 0,
                      opt_.longShadowX, opt_.grassShadeM, opt_.grassShadeRings);
+        std::fprintf(f, "tree_distance %d\n", opt_.treeDist);   // [L] -> world: the trees' detail distance (0 auto)
         std::fprintf(f, "sun_size %.3f\nlamp_shadows %d\nfar_tree_shadows %d\nbody_shadow %d\nslope_smooth %d\nshadow_rays %d\nsky_rays %d\n",
                      opt_.sunSizeDeg, opt_.lampShadows ? 1 : 0, opt_.farTreeShadows ? 1 : 0, opt_.bodyShadow ? 1 : 0,
                      opt_.slopeSmooth ? 1 : 0, opt_.r.shadowRays, opt_.r.skyRays);
@@ -291,6 +293,7 @@ void ForestApp::saveSettings() {
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
     v2::onlineBye();   // off the website's players online at once (license.h)
+    obsrec::shutdown();   // a take still running finished, and the OBS this game started closed (platform/obsrec.cpp)
     shutdownWeb();     // the web panel's browser closed and Chromium down (ui/app_web.cpp)
     saveLastPos();   // where you were, for the next launch -- see resumeLastPos
     saveVoxMem();    // ...and the voxel memory -- see ForestApp::saveVoxMem

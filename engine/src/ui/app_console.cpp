@@ -16,6 +16,10 @@
 #include <fstream>   // (/stream key writes stream.txt)
 #include <sstream>
 
+namespace Falcor {
+FALCOR_API std::string vramLedger(double minMB);   // (Core/API/Buffer.cpp: every live buffer and texture -- /vram)
+}
+
 namespace v2 {
 
 // the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
@@ -379,6 +383,33 @@ std::string ForestApp::runCommand(std::string line) {
             return at + " -- the fishing spot, facing the water";
         }
         return at + " -- the fishing spot";
+    }
+    // /vram [MB] -- every live buffer and texture by name, into the log (Falcor's vramLedger, user 2026-11-22: where the
+    // video memory goes, to make room for the 2x tree distance). Rows of MB or more (default 8)
+    if (verb == "vram") {
+        const double cut = arg.empty() ? 8.0 : std::max(0.1, std::atof(arg.c_str()));
+        const std::string led = Falcor::vramLedger(cut);
+        std::fputs(led.c_str(), stdout);
+        // ...and how full the models' structure slabs are (v2::blasSlab), by class
+        if (const AsSlabHeap *ah = world_.asHeap()) {
+            static const char *kCls[AsSlabHeap::kClasses] = {"lasting", "transient", "near", "far", "grass"};
+            int nCls[AsSlabHeap::kClasses] = {};
+            uint64_t frCls[AsSlabHeap::kClasses] = {}, all = 0, fr = 0, pend = 0;
+            for (const AsSlabHeap::Slab &sl : ah->slabs)
+                if (sl.buf && sl.cls < AsSlabHeap::kClasses) {
+                    ++nCls[sl.cls], frCls[sl.cls] += sl.freeBytes();
+                    all += sl.size, fr += sl.freeBytes();
+                }
+            for (const auto &pp : ah->pending) pend += pp.len;
+            std::printf("  slabs: %.0f MB in slabs, %.0f MB live, %.0f MB free (%.0f pending release), spares %zu --",
+                        double(all) / 1048576.0, double(ah->live) / 1048576.0, double(fr) / 1048576.0, double(pend) / 1048576.0,
+                        ah->spare.size());
+            for (int k = 0; k < AsSlabHeap::kClasses; ++k)
+                std::printf(" %s %d (%.0f MB free)", kCls[k], nCls[k], double(frCls[k]) / 1048576.0);
+            std::printf("\n");
+        }
+        std::fflush(stdout);
+        return led.substr(0, led.find('\n')) + " -- the rest in the log";
     }
     // (THE PLAYERS' BUILD TOO since 2026-11-01, user: "let the player type /home" -- the shipped cabin, see homeSpot)
     if (verb == "home") {
