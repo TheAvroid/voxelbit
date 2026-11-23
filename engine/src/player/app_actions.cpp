@@ -1464,11 +1464,34 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
     return centre;
 }
 
+// A ROUND'S IMPACT SOUND (user 2026-11-22: "when I shoot the hunting rifle into something play the correct sound effect"):
+// the gain the bullets' drain (app_frame.cpp) sets round each round's arrowChip -- 0 for an arrow's, which lands with its
+// own thud (arrowLanded). Whatever the round met sounds as the fist's blow on it: blowAt with the hand's own take
+float gBulletChipGain = 0.0f;
+// ...THE TAKE IT SOUNDS AS: the fist's own rule (app_capture.cpp's handAs) -- a trunk wood, a boulder stone (a soft one or a
+// bush wood), a loose body as what it is, the ground stone or soil by its material (bedrock and ore stone)
+static Takes roundTakes(const Swing &s) {
+    if (!s.hit) return Takes::Nothing;
+    switch (s.kind) {
+        case Swing::Trunk: return Takes::Wood;
+        case Swing::Rock: return (s.soft || s.anyTool) ? Takes::Wood : Takes::Stone;
+        case Swing::Loose: return s.takesAs != Takes::Nothing ? s.takesAs : Takes::Stone;
+        case Swing::Ground:
+            if (s.material == mat::BEDROCK || s.ore) return Takes::Stone;
+            return isStoneMat(s.material) ? Takes::Stone : Takes::Soil;
+        default: return Takes::Nothing;
+    }
+}
+
 void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
+    const float sg = gBulletChipGain;
     // THE FRUIT IN FRONT OF THE WOOD COMES FIRST. A round that knocked an
     // apple loose has spent itself on the apple; chipping the branch behind
     // it as well would pay out twice for one shot.
-    if (shootFruit(at, dir)) return;
+    if (shootFruit(at, dir)) {
+        if (sg > 0.0f) toolSfx_.leafAt(sg);
+        return;
+    }
     // -- ...AND SO DOES A LAMP ------------------------------------------
     //
     // (user 2026-09-17: "when the player shoots the lightbulb, it goes out.
@@ -1522,6 +1545,7 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
                                                 &nOut, &spoilAt);
         lastChipAt_ = spoilAt;
         lastChipN_ = nOut;
+        if (sg > 0.0f) toolSfx_.rockAt(sg);   // (a level is its walls' stone and concrete)
         return;
     }
     // -- WHAT IT WAS, ASKED THE WAY A SWING ASKS ------------------------
@@ -1567,6 +1591,7 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         float hd = 0.0f;
         if (houseRay(from, dir, 1.2f, &hp, &hd)) {
             const int n = houseChip(hp, dir, chipVox);
+            if (sg > 0.0f) toolSfx_.woodAt(sg);   // (the map's houses: their walls' wood)
             if (n > 0) {
                 lastChipSlot_ = -1;
                 lastChipAt_ = hp;
@@ -1582,6 +1607,10 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         Swing hs;
         houseSwingFrom(&hs, from, dir, 1.2f);
         if (hs.hit && houseHit_.on) {
+            if (sg > 0.0f) {   // (a [B] house: as the fist's blow on it)
+                const Takes ht = roundTakes(hs);
+                toolSfx_.blowAt(ht != Takes::Nothing ? ht : held_.takes(), hs, sg);
+            }
             const uint32_t base = world_.flyerMatBase(houseKinds_[size_t(houses_[size_t(houseHit_.house)].kind)].model);
             std::vector<uint8_t> hvol;
             int hn = 0;
@@ -1626,6 +1655,13 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     if (!sw.hit) {
         if (opt_.swingLog) std::printf("v2: chip  the re-probe found nothing at (%.2f %.2f %.2f)%c", at.x, at.y, at.z, 10);
         return;
+    }
+    // THE ROUND'S IMPACT, AS THE FIST'S BLOW ON THE SAME THING: a trunk or a log the wood, a boulder the rock, the ground
+    // its dirt, a plant its leaves (the hand's take for it -- handAs, as the fist's own blow asks)
+    if (sg > 0.0f) {
+        const Takes bt = roundTakes(sw);
+        const Blow b = toolSfx_.blowAt(bt != Takes::Nothing ? bt : held_.takes(), sw, sg);
+        if (opt_.swingLog) std::printf("v2: round's impact sound: %d (kind %d, material %u)%c", int(b), int(sw.kind), unsigned(sw.material), 10);
     }
     // A HIVE SHOT IS A HIVE STRUCK -- the axe's own rule
     if ((sw.kind == Swing::Rock || sw.kind == Swing::Trunk) && sw.solid.modelKind == 5)

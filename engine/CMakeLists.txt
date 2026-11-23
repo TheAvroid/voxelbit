@@ -63,6 +63,7 @@ target_sources(v1 PRIVATE
     src/player/app_mapedit.cpp
     src/player/app_net.cpp
     src/platform/netplay.cpp
+    src/platform/obsrec.cpp
     src/player/botbrain.cpp
     src/ui/app_cinema.cpp
     src/ui/app_console.cpp
@@ -162,6 +163,7 @@ target_sources(v1 PRIVATE
     src/ui/app_console.inl
     src/ui/app_gui.inl
     src/ui/app_hud.inl
+    src/ui/compass.h
     src/ui/app_locate.inl
     src/ui/app_room.inl
     src/world/app_ground.inl
@@ -262,6 +264,7 @@ target_sources(v1 PRIVATE
     shaders/Exposure.cs.slang
     shaders/Crosshair.ps.slang
     shaders/Hitmarker.ps.slang   # the hitmarker round the crosshair (ui/app_hud.cpp drawCrosshair)
+    shaders/Compass.ps.slang   # the compass above the coords, inverting what is under it (ui/app_hud.cpp drawCompassPass)
     shaders/Vitals.ps.slang
     shaders/GameOver.ps.slang
     shaders/WebRec.ps.slang   # the web window into a recording (ui/app_web.cpp drawWebRec)
@@ -293,6 +296,8 @@ target_link_libraries(v1 PRIVATE Cabinet.lib)
 # THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
 # precompiled header already holds
 set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# (the record key driving OBS -- platform/obsrec.cpp, 2026-11-22: winsock2.h first, as netplay.cpp)
+set_source_files_properties(src/platform/obsrec.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(v1 PRIVATE ws2_32.lib)
 
 # ---------------------------------------------------------------------------

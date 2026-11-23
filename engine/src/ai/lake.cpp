@@ -2182,7 +2182,11 @@ void LakeLife::gatherSites(const Vec3 &player, float cellM, uint32_t salt, float
             // there was not one.
             if (!columnOpen(st.x, st.z, woods)) continue;   // the cherry, arctic and swamp gates
             if (!field_.at(st.x, st.z, &st.top, &st.bed)) continue;
-            if (st.top - st.bed < minDepthM) continue;
+            {
+                const float sdx = st.x - stockX, sdz = st.z - stockZ;
+                const bool stocked = stockNow_ && stockR > 0.0f && sdx * sdx + sdz * sdz < stockR * stockR;
+                if (st.top - st.bed < (stocked ? std::min(minDepthM, kFishShallowM + 0.1f) : minDepthM)) continue;
+            }
             if (seaOnly_ && !seaColumn(st.top)) continue;   // the sea's own, its water only
             // LILY PADS ARE FRESH WATER (user 2026-10-07: "get lillypads out of the
             // tropical ocean. keep them in the water within the land though"):
@@ -2288,7 +2292,11 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
                 const float z = L.z - n.slotR * sn + n.slotF * c;
                 float topM = 0, bedM = 0;
                 if (!field_.at(x, z, &topM, &bedM)) continue;   // station on a bank
-                if (topM - bedM < minD) continue;
+                {
+                    const float sdx = x - stockX, sdz = z - stockZ;
+                    const bool stocked = stockR > 0.0f && sdx * sdx + sdz * sdz < stockR * stockR;
+                    if (topM - bedM < (stocked ? std::min(minD, kFishShallowM + 0.1f) : minD)) continue;
+                }
                 if (sea && !seaColumn(topM)) continue;
                 if (crowdedFish(x, z, kSchoolApartM)) continue;
                 // ...AND STILL IN ITS OWN WOOD. A school stations off its
@@ -2317,9 +2325,11 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
 
         if (!gathered) {
             seaOnly_ = sea;
+            stockNow_ = true;
             gatherSites(player, cellM, salt, minD, kFishBirthMinM,
                         kBirthFarM, kLakePlaceM, woods);
             seaOnly_ = false;
+            stockNow_ = false;
             gathered = true;
         }
         const Site *st = freeSite([&](int cx, int cz) {

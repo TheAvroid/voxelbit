@@ -2258,7 +2258,14 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     }
     // (NO BLADES ON A ROAD -- user 2026-11-12: "dont grow wheat on the roads": the drawn road (its segments' half width, the
     //  paint TraceGround lays) is wider than the paved cells under it, so the dry meadow's tall straw stood in its edges)
-    if (k == 0 && (fam == Grass || cls == 11) && !thatch && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
+    // ...AND ON THE NEXT TWO RINGS TOO (user 2026-11-22, recordings/v2_edit_008 from the air: "the shadow on the grass
+    // strands are not far at all. can you 3x the distance for shadow grass strands?"): only level 0's 10 cm columns had
+    // blades, so the grass's shadows -- the blades' own, nothing else casts them -- ended with that ring, ~100 m out.
+    // Levels 1 and 2 (20 and 40 cm, ~205 and ~410 m) stand theirs as well, a pixel or two across at that range: the
+    // shadowed sward reaches ~4x as far. V2_STRAND_RINGS=<n> sets how many rings carry them (1: level 0 alone, as before)
+    static const int kStrandRingsEnv = std::getenv("V2_STRAND_RINGS") ? std::clamp(std::atoi(std::getenv("V2_STRAND_RINGS")), 1, 4) : 0;
+    const int kStrandRings = kStrandRingsEnv > 0 ? kStrandRingsEnv : strandRings;   // ([L]'s SHADOWS box -- strandRings)
+    if (k < kStrandRings && (fam == Grass || cls == 11) && !thatch && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
         float p = 0.15f + 0.55f * (warpNoise(int(ci), int(cj), 307u) + 0.5f);
         if (cls == 7) p *= 0.6f;          // a dry meadow: thin
         else if (cls == 8) p *= 1.25f;    // under aspens: thick

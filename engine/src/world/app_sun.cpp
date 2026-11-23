@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "platform/obsrec.h"   // (the record key driving OBS)
 
 namespace v2 {
 
@@ -116,6 +117,22 @@ void ForestApp::tickScreenshot(Falcor::RenderContext *ctx) {
 
 void ForestApp::toggleRecording() {
     ++recAsks_;
+    // THE KEY DRIVES OBS (user 2026-11-22: "I want to import a new video recording... as ours doesnt work great" -> "Drive
+    // OBS from the game"; ours was choppy and slowed the game): Enter / F9 start and stop OBS recording a Game Capture of
+    // this window (platform/obsrec.h). A scripted take (--rec, the loading screen's), a hidden run, and V2_RECORDER=builtin
+    // keep the in-game recorder below
+    if (obsrec::enabled() && !opt_.background && opt_.recSeconds <= 0.0f && !opt_.recTest && !recorder_.recording() &&
+        !recorder_.busy() && getWindow()) {
+        if (obsrec::busy()) {
+            consoleMsg_ = "obs: still answering the last press";
+            consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+            return;
+        }
+        consoleMsg_ = obsrec::active() ? "obs: stopping..." : "obs: starting...";
+        consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+        obsrec::toggle((void *)getWindow()->getApiHandle());
+        return;
+    }
     if (recorder_.recording()) {
         recorder_.stop();
         std::printf("v2: recording stopped -- encoding\n");

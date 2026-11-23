@@ -495,8 +495,24 @@ def rocks_place(naturalize, out):
         #  all -- the Smokies, 2026-11-14: 82% of its 40.9 M, and 5 fps at 50 km)
         if P.get('max_tall'):
             extra += ['--max-tall', str(P['max_tall'])]
-        run([os.path.join(TOOLS, 'rock2boulders.exe'), out, BAKE + '_split'] + extra, 'finish_rock2boulders%d.log' % KM)
-        os.replace(BAKE + '_split.vbboulders', BAKE + '.vbboulders')
+        # (user 2026-11-22: the disk filled under vbpack after 79 min of rock2boulders -- its boulders were already in
+        #  place and its unpacked outcrops whole, so a rerun packs them instead of splitting every rock again)
+        def split_whole():
+            # (a disk that filled under rock2boulders leaves its outcrops short -- its writes fail silently, it exits 0:
+            #  dia100, 2026-11-22, vbpack "short read at record 1953412" 13 min in)
+            p = BAKE + '_split.vboutcrops'
+            if not os.path.exists(p):
+                return False
+            f, *_, o = read_head(p)
+            f.close()
+            return int(o.max()) < os.path.getsize(p)
+        if os.path.exists(BAKE + '.vbboulders') and split_whole() and os.environ.get('V2_FINISH_REBOULDER') != '1':
+            log('rocks: boulders kept, the split outcrops packed (rock2boulders not run again)')
+        else:
+            run([os.path.join(TOOLS, 'rock2boulders.exe'), out, BAKE + '_split'] + extra, 'finish_rock2boulders%d.log' % KM)
+            if not split_whole():
+                raise SystemExit('rocks: rock2boulders left its outcrops short -- disk full? (%s_split.vboutcrops)' % BAKE)
+            os.replace(BAKE + '_split.vbboulders', BAKE + '.vbboulders')
         if os.path.exists(BAKE + '_split.vbbshapes'):
             # (grown_stones: the place wears Tahoe's GROWN stone library, not its own lidar stones -- kept aside as
             #  .vbbshapes.lidar, which the engine does not read. Diablo, user 2026-11-14: "can you replace diablos rocks with

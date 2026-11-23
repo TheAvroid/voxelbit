@@ -410,7 +410,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // (A DEVELOPER'S PANEL -- the water, wind, life and world switches: nothing in a players'
     //  build, user 2026-10-11: "a player.bat that is the players version of the game with certain
     //  controls stripped")
+    // ...AND OVER THE [Y] PANEL (user 2026-11-22: "put the new l panel on ui.bat as well" -- ui.bat opens [Y] at its start,
+    //  and L was refused while a menu was up): [Y] shuts and [L] comes up in its place; the old ESC menu still refuses it
     if (e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        if (gCapPanelOpen && !waterPanelOpen_) setCapPanelOpen(false);
         setWaterPanelOpen(!waterPanelOpen_);
         return true;
     }

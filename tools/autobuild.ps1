@@ -44,7 +44,7 @@ if ($event -ne 'Stop' -and $tool -ne 'Bash') {
 # (a Bash call can edit files too -- python patches -- so it falls through to the staleness test)
 
 $trees = @(
-    @{ Name = 'build';      Exe = "$eng\build\bin\Release\v1.exe";      Arg = '';     Live = $false; Warm = @('--player') },       # player.bat (developer.bat runs build-live since 2026-10-11)
+    @{ Name = 'build';      Exe = "$eng\build\bin\Release\v1.exe";      Arg = '';     Live = $false; Warm = @() },                 # (no --player warm: player.bat + run.bat removed 2026-11-22 -- earth.bat ships; its warm-up is warm-earth.bat, below)
     @{ Name = 'build-live'; Exe = "$eng\build-live\bin\Release\v1.exe"; Arg = 'live'; Live = $true;  Warm = @('') }              # developer.bat (blink)
 )
 # (THE LIVE TREE RETIRED, user 2026-11-11: engine\build-live deleted -- developer.bat is gone from the launchers. A tree

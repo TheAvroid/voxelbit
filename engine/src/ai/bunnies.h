@@ -674,7 +674,13 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // ...NOW THE WILDMESH RAT (user 2026-11-22: "replace the current mouse with the wildmesh rat"): life/rat_wm
     // (tools/bake_animals.py rat_wm, withers 0.30 m) -- its walk's stride (0.43 m/s at 16 fps) at 0.8 m/s, its run's
     // (2.52 at 26.7) fled at 4.0; the grown mouse (gen_mouse) only if the folder is missing
-    {"rat_wm/walk", "mouse",        16, 10, 11.0f, 0x3005u, 0.8f, 4.0f, 30.0f, 42.0f, 7.0f, 8.6f,
+    // ...TWICE AS FAST WHEN IT RUNS (user 2026-11-22: "make the mouse twice as fast when running"): fled at 8.0 m/s, its
+    // run's frames at twice the rate with it (84 fps) so the feet still meet the ground they cover
+    // ...ITS WALK IS THE RUN'S FRAMES, SLOWED (user 2026-11-22: "the mouse doesnt really have any animation when its moving.
+    // its just moving still"): the baked walk moves 5-11 of its 68 voxels a frame -- feet too small to see at 10 cm, so
+    // it glided -- where the run's moves 8-53. Its 10 frames at the run's own stride (1.54 m/s at 26.7 fps) slowed to the
+    // walk's 0.8 m/s: 14 fps, the feet meeting the ground they cover
+    {"rat_wm/run", "mouse",         10, 10, 11.0f, 0x3005u, 0.8f, 8.0f, 14.0f, 84.0f, 7.0f, 8.6f,
      uint8_t(kWoodGreen | kWoodDesert), 1, false, 0, 0.35f},
     // THE WORM KEEPS kWoodForest, AND THAT IS THE ONE ROW THAT DID NOT MOVE.
     // "only the worm, pink bird, flamingos and pink butterflies should be in
@@ -5053,6 +5059,21 @@ class Bunnies {
     int deckCoat(int model, int which) const {
         const auto it = coatModel_.find(model);
         return (it == coatModel_.end() || which < 0 || which > 1) ? -1 : it->second[size_t(which)];
+    }
+    // THE MOUSE'S BOUND (user 2026-11-22: "make the mouse run off the ground.... its running at the same y level"): the
+    // WildMesh rat's run clip (life/rat_wm/run, 10 frames) is baked in place and every frame stands on z 0 -- at 9 voxels
+    // high the source's push-off never lifts a whole voxel, so it scuttled flat. So the body rises through a half-sine
+    // over the push-off/flight frames, -0.5..4.5 (00-04: the fewest paws down, 1 voxel in 02), peaking at kMouseBoundM, and
+    // stands on the ground through the gather (05-09, 10-11 paws down). `cf` = the clip's frame, fractional in the wood
+    // (smooth) and whole on the deck. Only the baked rat (gen_mouse / desert_mouse keep their own gait).
+    static constexpr float kMouseBoundM = 0.12f;
+    float runLiftM(int kind, int clip, float cf) const {
+        if (kind != kMarchMouse || clip != kClipRun || !baked_[kMarchMouse] || oldMouse()) return 0.0f;
+        const int n = int(clips_[kMarchMouse][kClipRun].size());
+        if (n < 2) return 0.0f;
+        const float f = std::fmod(std::fmod(cf, float(n)) + float(n), float(n));   // 0..n
+        const float u = (f + 0.5f) / (0.5f * float(n));                                 // 0..1 over the first half
+        return u < 1.0f ? kMouseBoundM * std::sin(3.14159265f * u) : 0.0f;
     }
     static constexpr float kTransFps = 12.0f;   // (the in-betweens' rate -- see trans_)
     float deckClipFps(int kind, int clip) const { return clipSpec_[kind][clip].fps; }

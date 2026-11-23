@@ -184,6 +184,18 @@ bool ScreenGrab::open(void *hwnd, int outW, int outH) {
 bool ScreenGrab::grab(void *hwnd, int outW, int outH, uint8_t *nv12, double now) {
     fresh_ = false;
     const HWND hw = static_cast<HWND>(hwnd);
+    // THIS THREAD SEES THE SCREEN IN REAL PIXELS (user 2026-11-22: "when in recording... the screen ratio or resolution
+    // isnt right... its zoomed in on the corner"): the window's client rect and its corner are answered in the CALLING
+    // thread's DPI mode, and this one -- the recorder's / streamer's picture thread -- was not aware: at the user's 175%
+    // scaling GetClientRect gave the window 1/1.75 of its size, so the cut was the top-left 57% of the duplicated desktop
+    // (which is always in real pixels), stretched to the take. Per-monitor aware here, once for the thread
+    {
+        static thread_local bool dpiSet = false;
+        if (!dpiSet) {
+            dpiSet = true;
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        }
+    }
     // moved to another monitor, or a new size: open again
     if (p_ && (MonitorFromWindow(hw, MONITOR_DEFAULTTONEAREST) != p_->mon || outW != p_->outW || outH != p_->outH)) close();
     if (!p_) {

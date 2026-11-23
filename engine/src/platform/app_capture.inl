@@ -8,6 +8,7 @@
 // Contents: mouse capture, look, and processInput
 // -----------------------------------------------------------------------------
     void setWaterPanelOpen(bool on);
+    void drawLPanel(Gui *pGui, float fbW, float fbH);   // [L]'s card (ui/app_gui.cpp)
 
     // -----------------------------------------------------------------------
     // THE VIDEO EDITOR. Opened by onTakeSaved (or --edit); modal while it is

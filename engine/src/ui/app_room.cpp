@@ -4733,6 +4733,14 @@ void ForestApp::tickNightEyes() {
                                                bunnies_.wolfAngry(e.slot - kMarchSlot0));
                                   }),
                    eyes.end());
+    // (NO EYES ON THE CRAB -- user 2026-11-22: "at night remove the glowing eyes from the crab": its glow sat on its shell,
+    //  and a crab's eyes are stalks too small to shine; off the list before the nearest are picked, so its slots go to others)
+    eyes.erase(std::remove_if(eyes.begin(), eyes.end(),
+                              [&](const World::NightEye &e) {
+                                  return e.slot >= kMarchSlot0 && e.slot < kMarchSlot0 + kMarchSlots &&
+                                         bunnies_.marchKindAt(e.slot - kMarchSlot0) == kMarchCrab;
+                              }),
+               eyes.end());
     std::sort(eyes.begin(), eyes.end(), [](const World::NightEye &a, const World::NightEye &b) { return a.d2 < b.d2; });
     if (int(eyes.size()) > kNightEyeAnimals) eyes.resize(size_t(kNightEyeAnimals));
     for (int i = 0; i < kNightEyeAnimals; ++i)
@@ -8218,6 +8226,7 @@ void ForestApp::tickBootLoad() {
     // ...AND THE FIRST REGIONS NOW, as the load did straight after the models: the band is made here, before the
     // grass's blades are put in it (grassUpdate runs later this frame -- without the band they went nowhere)
     trees_.update(clip_, pos_, world_);
+    trees_.reserveSnowRoom(world_);   // (the snow's copies' triangles, kept now -- no growth when it snows)
     bootLoading_ = false;
     travelWX_ = bootSpawnWX_, travelWZ_ = bootSpawnWZ_, travelYaw_ = bootSpawnYaw_, travelPitch_ = bootSpawnPitch_;
     travelWasFlying_ = bootWasFly_;
@@ -8765,10 +8774,12 @@ void ForestApp::publishDeckCow() {
                 cl.name = Bunnies::deckClipName(c);
                 cl.fps = std::clamp(walk ? bunnies_.deckWalkFps(k) : bunnies_.deckClipFps(k, c), 0.1f, 60.0f);
                 cl.owned = false;
-                for (const auto &f : src) {
+                for (size_t fi = 0; fi < src.size(); ++fi) {
+                    const auto &f = src[fi];
                     if (f.model < 0) continue;
                     VrDeerFrame fr;
                     fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                    fr.up += walk ? 0.0f : bunnies_.runLiftM(k, c, float(fi));   // (the mouse's bound, as the wood draws it)
                     deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
                     deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
                     cl.fr.push_back(fr);

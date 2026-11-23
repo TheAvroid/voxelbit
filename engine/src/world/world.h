@@ -3493,6 +3493,15 @@ class World {
     }
     // the tree layer's slots (TreeStream, every update) and the eye (LOCAL m) the near set is taken round
     void setFarTreeRange(int lo, int hi);
+    // THE SHORT-RANGE PLANT LAYERS' SLOTS (TreeStream's flowers, mushrooms, shrubs, boulders): each slot written in
+    // [lo, hi) wears `flags` in its V6Instance::treeFlags -- the layer's fade class (TraceRadiance treeFarSkipM: bits 6-7
+    // 1 the flowers', 2 the mushrooms', 3 the shrubs'; bit 2 the boulders'). i: 0..3
+    void setPlantFadeRange(int i, int lo, int hi, uint32_t flags) {
+        if (i < 0 || i >= 4) return;
+        plantFadeLo_[i] = lo, plantFadeHi_[i] = hi, plantFadeFlags_[i] = flags;
+    }
+    int plantFadeLo_[4] = {0, 0, 0, 0}, plantFadeHi_[4] = {0, 0, 0, 0};
+    uint32_t plantFadeFlags_[4] = {0u, 0u, 0u, 0u};
     void setTlasEye(float x, float z) { eyeX_ = x, eyeZ_ = z; }
     // the far structure's builds so far, and whether there is one (TreeStream's limbo_: a freed block waits for a build)
     uint32_t farBuilds() const { return farBuildCount_; } bool farGhostsWaiting() const { return !farGhosts_.empty(); }   // (a build forced late in a frame -- the near copies full -- passes WITHOUT writing the ghosts: the blocks wait on)
@@ -3854,6 +3863,14 @@ class World {
     const AsSlabHeap *asHeap() const { return asHeap_.get(); }
     void reserveAsHeadroom(uint64_t bytes);
    // see ChunkMesher
+
+    // ROOM IN THE TRIANGLE POOL FOR WHAT WILL COME LATER (user 2026-11-22, the snow's first-fall hitch: the snowy copies
+    // grew the pool 160 -> 200 MB mid-game -- a new buffer, a copy of everything and a WAITED submit, 168 ms in one
+    // frame). Grown here, at load, behind the loading screen, when the free room is under `extraUnits`
+    void reserveTriHeadroom(size_t extraUnits) {
+        const size_t cap = pool_.capacityUnits(), used = pool_.usedUnits();
+        if (ctx_ && cap - std::min(cap, used) < extraUnits) pool_.reserve(ctx_, used + extraUnits);
+    }
 
     void reservePoolForStreaming(RenderContext *ctx) {
         // THE RING ONCE, NOT x1.2 (2026-10-05, the VRAM pass). The 1.2 was for

@@ -256,6 +256,14 @@ class Tracer {
     // gClip41 = (points, floor top at its start, at its end (m over the datum), road half width); its centreline WORLD x z,
     // two points a float4. Set by ForestApp::tunnelLoad / tunnelUnload
     Falcor::float4 tunnelRoad{0.0f, 0.0f, 0.0f, 0.0f};
+    // [L]'s SHADOWS box (gShadowCfg): x the long shadows' length (1 none), y the grass's shadow height (m), z its most reach (m)
+    Falcor::float4 shadowCfg{4.0f, 1.0f, 12.0f, 1.0f};   // (w: the slopes' smoothing)
+    // ...gShadowCfg2: x the sun's half-angle cosine for its shadows (0: the engine's), y lamps', z far trees', w your own
+    Falcor::float4 shadowCfg2{0.0f, 1.0f, 1.0f, 1.0f};
+    // THE FADES (gStrandFade, gPlantFade0/1 -- TraceGround.slang): the grass's strands and the short-range plant layers
+    // thin out with distance instead of ending at a ring's edge or coming in a region at a time. 0: none
+    Falcor::float4 strandFade{0.0f, 0.0f, 0.0f, 0.0f};
+    Falcor::float4 plantFade0{0.0f, 0.0f, 0.0f, 0.0f}, plantFade1{0.0f, 0.0f, 0.0f, 0.0f};
     Falcor::float4 tunnelPts[4] = {};
     bool smoothCompiled_ = false;   // V2_SMOOTH_WATER as last compiled (renderSample)
     // V2_GROUND_STATS: the ground walk's rays / steps / levels by kind since last asked

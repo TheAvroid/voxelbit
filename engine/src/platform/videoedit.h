@@ -659,13 +659,20 @@ class VideoEditor {
     static float &pillLiftRef(ImGuiID id) {
         return *ImGui::GetStateStorage()->GetFloatRef(id, 0.0f);
     }
+    // THE MAIN UI'S LIFT (user 2026-11-22: "update and modernize the video editor with the main ui's styling"): up 0.24
+    // of a line, smoothstepped -- the ESC panel's yHoverLift
     static float pillLift(const char *id) {
-        const float u = ImGui::GetFontSize() / 12.0f;
-        return pillLiftRef(liftId(id)) * 3.0f * u;
+        const float t = pillLiftRef(liftId(id));
+        return t * t * (3.0f - 2.0f * t) * 0.24f * ImGui::GetFontSize();
     }
 
+    // THE MAIN UI'S PILLS (2026-11-22): shadow rings outside the edge, the ESC panel's dark glass (v2::yGlassBody) with
+    // its LED flowing round it (v2::yLed), Jost in white. `look`: kPillGlass that; kPillRed the EXIT pill's red glass;
+    // kPillLit filled with the LED's colours, as the page shown on the panel's tabs. `fill` >= 0: that much of the pill
+    // filled with the LED's colours (export's progress)
+    static constexpr int kPillGlass = 0, kPillRed = 1, kPillLit = 2;
     bool pill(const char *id, const char *label, ImVec2 pos, ImVec2 size, bool enabled,
-              float dt);
+              float dt, int look = kPillGlass, float fill = -1.0f);
     // A pill that is a number: drag it sideways, roll the wheel on it, or
     // double-click it back to `def`. The gold under its label is how far along
     // [lo, hi] it is. Returns its width.
@@ -679,7 +686,7 @@ class VideoEditor {
         const ImVec2 c(a.x + size.x * 0.5f, a.y + size.y * 0.5f);
         const float s = size.y * 0.22f;
         const bool hov = enabled && pillLiftRef(liftId("##play")) > 0.5f;
-        const ImU32 col = lin(hov ? 0xffd76a : 0xcfe0f4, enabled ? 1.0f : 0.4f);
+        const ImU32 col = IM_COL32(255, 255, 255, !enabled ? 90 : (hov || playing_) ? 255 : 235);   // (the main UI's white)
         if (playing_) {
             const float bw = s * 0.55f, gapw = s * 0.45f;
             dl->AddRectFilled(ImVec2(c.x - gapw * 0.5f - bw, c.y - s),

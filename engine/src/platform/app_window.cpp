@@ -269,6 +269,12 @@ void ForestApp::saveSettings() {
                      wf.trees ? 1 : 0, wf.shrubs ? 1 : 0, wf.boulders ? 1 : 0, wf.flowers ? 1 : 0,
                      wf.grass ? 1 : 0, wf.water ? 1 : 0);   // ...and the WORLD box
         std::fprintf(f, "world_fungi %d\n", wf.mushrooms ? 1 : 0);   // (see Options::showMushrooms)
+        // [L]'s SHADOWS box (2026-11-22)
+        std::fprintf(f, "long_shadows %d\nlong_shadow_x %.2f\ngrass_shadow_m %.2f\ngrass_shadow_rings %d\n", opt_.longShadows ? 1 : 0,
+                     opt_.longShadowX, opt_.grassShadeM, opt_.grassShadeRings);
+        std::fprintf(f, "sun_size %.3f\nlamp_shadows %d\nfar_tree_shadows %d\nbody_shadow %d\nslope_smooth %d\nshadow_rays %d\nsky_rays %d\n",
+                     opt_.sunSizeDeg, opt_.lampShadows ? 1 : 0, opt_.farTreeShadows ? 1 : 0, opt_.bodyShadow ? 1 : 0,
+                     opt_.slopeSmooth ? 1 : 0, opt_.r.shadowRays, opt_.r.skyRays);
         // only a mode the player chose -- otherwise the per-card default stays the default
         if (opt_.dlssQualityPicked) std::fprintf(f, "dlss_mode %d\n", int(opt_.dlssQuality));
         if (opt_.frameGenPicked) std::fprintf(f, "frame_gen %d\n", int(opt_.frameGen));   // (likewise -- see Options)

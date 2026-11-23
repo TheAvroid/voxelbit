@@ -10,6 +10,7 @@
 #include "platform/app_unit.h"
 #include "platform/args.h"   // (settingsFile -- the minimap switch read)
 #include <map>
+#include "ui/compass.h"   // (the compass above the coords)
 
 namespace v2 {
 
@@ -2545,6 +2546,146 @@ void ForestApp::drawMinimap() {
                           IM_COL32(10, 14, 22, 200), 3 * u);
         dl->AddText(f, fs, at, IM_COL32(235, 240, 248, 255), "N");
     }
+}
+
+// ---- THE COMPASS ABOVE THE COORDS (see ui/compass.h) ----------------------
+bool gCompassInverted = false;
+
+float compassLayout(float cx, float top, float U, float yaw, ImFont *face, std::vector<CompassQuad> *out) {
+    out->clear();
+    const float halfW = 210.0f * U, arc = 60.0f, tickB = top + 30.0f * U;
+    const float lw = maxf(1.0f, 1.0f * U);
+    auto wrap180c = [](float d) {
+        while (d > 180.0f) d -= 360.0f;
+        while (d < -180.0f) d += 360.0f;
+        return d;
+    };
+    auto fade = [&](float off) {   // 1 in the middle, 0 at the ends
+        const float e = clampf((std::fabs(off) / arc - 0.55f) / 0.45f, 0.0f, 1.0f);
+        return 1.0f - e * e * (3.0f - 2.0f * e);
+    };
+    auto tick = [&](float x, float h, float a) {
+        const float x0 = floorf(x - 0.5f * lw);
+        out->push_back({x0, tickB - h, x0 + lw, tickB, 0, 0, 0, 0, a, true, false});
+    };
+    // a word's letters, CENTRED ON ITS INK (user 2026-11-22: "center the compass letters better on the tick")
+    auto word = [&](const char *t, float x, float y, float size, float a, bool north) {
+        if (!face) return;
+        const float gk = size / maxf(1.0f, face->FontSize);
+        float pen = 0.0f, ink0 = 1e9f, ink1 = -1e9f;
+        for (const char *p = t; *p; ++p) {
+            const ImFontGlyph *g = face->FindGlyph(ImWchar(*p));
+            if (!g) continue;
+            ink0 = std::min(ink0, pen + g->X0 * gk), ink1 = std::max(ink1, pen + g->X1 * gk);
+            pen += g->AdvanceX * gk;
+        }
+        if (ink1 < ink0) return;
+        const float ox = floorf(x - 0.5f * (ink0 + ink1) + 0.5f), oy = floorf(y);
+        pen = 0.0f;
+        for (const char *p = t; *p; ++p) {
+            const ImFontGlyph *g = face->FindGlyph(ImWchar(*p));
+            if (!g) continue;
+            if (g->Visible)
+                out->push_back({ox + pen + g->X0 * gk, oy + g->Y0 * gk, ox + pen + g->X1 * gk, oy + g->Y1 * gk, g->U0, g->V0,
+                                g->U1, g->V1, a, false, north});
+            pen += g->AdvanceX * gk;
+        }
+    };
+    static const char *kPts[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+    for (int b = 0; b < 360; b += 5) {
+        const float off = wrap180c(float(b) - yaw);
+        if (std::fabs(off) > arc) continue;
+        const float x = cx + off / arc * halfW, a = fade(off);
+        if (b % 45 == 0) {
+            const int k = b / 45;
+            const bool card = k % 2 == 0;
+            word(kPts[k], x, card ? top : top + 5.0f * U, (card ? 22.0f : 15.0f) * U, (card ? 0.95f : 0.7f) * a, k == 0);
+            tick(x, 5.0f * U, 0.8f * a);
+        } else {
+            tick(x, (b % 15 == 0 ? 6.0f : 3.0f) * U, (b % 15 == 0 ? 0.6f : 0.3f) * a);
+        }
+    }
+    return tickB;
+}
+
+// THE INVERTING DRAW -- the crosshair's own blend (dst' = src * (1 - dst) + dst * (1 - src)), so every tick and letter is
+// the inverse of what is under it, part way at its soft edges. One pass, cut to the strip; the font's atlas copied once
+// from ImGui's own (Falcor's is private to its Gui), again whenever the atlas changes
+bool drawCompassPass(Falcor::Device *device, Falcor::RenderContext *ctx, Falcor::Fbo *target, float yaw, float U,
+                     ImFont *face, bool on) {
+    gCompassInverted = false;
+    if (!on || !device || !ctx || !target || !face) return false;
+    static Falcor::ref<Falcor::FullScreenPass> pass;
+    static Falcor::ref<Falcor::Texture> atlas;
+    static Falcor::ref<Falcor::Sampler> samp;
+    static const void *atlasPx = nullptr;
+    static int atlasW = 0, atlasH = 0;
+    static bool failed = false;
+    if (failed) return false;
+    ImFontAtlas *fa = ImGui::GetIO().Fonts;
+    if (!fa || !fa->TexPixelsAlpha8 || fa->TexWidth <= 0 || fa->TexHeight <= 0) return false;
+    if (!pass) {
+        try {
+            pass = Falcor::FullScreenPass::create(Falcor::ref<Falcor::Device>(device), "v1/shaders/Compass.ps.slang");
+        } catch (...) {
+            failed = true;
+            std::printf("  compass  its pass would not build -- the compass is drawn by ImGui instead%c", 10);
+            return false;
+        }
+        Falcor::BlendState::Desc bd;
+        bd.setRtBlend(0, true).setRtParams(0, Falcor::BlendState::BlendOp::Add, Falcor::BlendState::BlendOp::Add,
+                                           Falcor::BlendState::BlendFunc::OneMinusDstColor,
+                                           Falcor::BlendState::BlendFunc::OneMinusSrcColor,
+                                           Falcor::BlendState::BlendFunc::Zero, Falcor::BlendState::BlendFunc::One);
+        pass->getState()->setBlendState(Falcor::BlendState::create(bd));
+        Falcor::Sampler::Desc sd;
+        sd.setFilterMode(Falcor::TextureFilteringMode::Linear, Falcor::TextureFilteringMode::Linear,
+                         Falcor::TextureFilteringMode::Point);
+        sd.setAddressingMode(Falcor::TextureAddressingMode::Clamp, Falcor::TextureAddressingMode::Clamp,
+                             Falcor::TextureAddressingMode::Clamp);
+        samp = device->createSampler(sd);
+    }
+    if (!atlas || atlasPx != fa->TexPixelsAlpha8 || atlasW != fa->TexWidth || atlasH != fa->TexHeight) {
+        atlas = device->createTexture2D(uint32_t(fa->TexWidth), uint32_t(fa->TexHeight), Falcor::ResourceFormat::R8Unorm, 1, 1,
+                                        fa->TexPixelsAlpha8);
+        atlasPx = fa->TexPixelsAlpha8, atlasW = fa->TexWidth, atlasH = fa->TexHeight;
+    }
+    const float w = float(target->getWidth()), h = float(target->getHeight());
+    static std::vector<CompassQuad> qs;
+    compassLayout(w * 0.5f, 12.0f, U, yaw, face, &qs);
+    constexpr int kMax = 64;   // (Compass.ps.slang's gRect[]: 25 ticks and ~8 letters at most)
+    auto var = pass->getRootVar();
+    int n = 0;
+    float bx0 = w, by0 = h, bx1 = 0.0f, by1 = 0.0f;
+    for (const CompassQuad &q : qs) {
+        if (q.north || n >= kMax) continue;
+        var["gCompassCB"]["gRect"][n] = Falcor::float4(q.x0, q.y0, q.x1, q.y1);
+        var["gCompassCB"]["gUv"][n] = Falcor::float4(q.u0, q.v0, q.u1, q.v1);
+        var["gCompassCB"]["gInfo"][n] = Falcor::float4(q.a, q.solid ? 1.0f : 0.0f, 0.0f, 0.0f);
+        bx0 = minf(bx0, q.x0), by0 = minf(by0, q.y0), bx1 = maxf(bx1, q.x1), by1 = maxf(by1, q.y1);
+        ++n;
+    }
+    if (n == 0) {
+        gCompassInverted = true;   // (nothing but the N in view -- ImGui draws it)
+        return true;
+    }
+    var["gCompassCB"]["gCount"] = uint32_t(n);
+    var["gAtlas"] = atlas;
+    var["gSamp"] = samp;
+    bx0 = maxf(0.0f, floorf(bx0) - 1.0f), by0 = maxf(0.0f, floorf(by0) - 1.0f);
+    bx1 = minf(w, ceilf(bx1) + 1.0f), by1 = minf(h, ceilf(by1) + 1.0f);
+    if (bx1 <= bx0 || by1 <= by0) return false;
+    auto st = pass->getState();
+    st->setFbo(Falcor::ref<Falcor::Fbo>(target), false);
+    st->setViewport(0, Falcor::GraphicsState::Viewport(bx0, by0, bx1 - bx0, by1 - by0, 0.0f, 1.0f), true);
+    pass->execute(ctx, Falcor::ref<Falcor::Fbo>(target), /*autoSetVpSc=*/false);
+    gCompassInverted = true;
+    static bool said = false;
+    if (!said) {
+        said = true;
+        std::printf("  compass  inverting pass on: %d quads, atlas %dx%d%c", n, atlasW, atlasH, 10);
+    }
+    return true;
 }
 
 }  // namespace v2

@@ -122,6 +122,25 @@ cbuffer gClipCB
     float4 gClip41;         // THE DUG ROAD TUNNEL'S ROAD (tunnelPaint): x its points (0: none dug), y / z its floor's top at its two
                             // ends (m over the datum), w the road's half width (m)
     float4 gTunnelPts[4];   // ...its centreline, WORLD x z, two points a float4 (up to 8)
+    // THE SHADOWS' SETTINGS ([L]'s SHADOWS box -- user 2026-11-22: "can you put shadow settings on the world settings"):
+    // x the long shadows' length (1: off, the true sun; 4 the default), y how high over the ground the grass's shadow is
+    // looked for along the sun's ray (m, 1), z the most metres that look may run (12), w the slopes' smoothing (1 on: a
+    // slope's sun ray starts lifted clear of its own 10 cm stair -- groundHit's stepLift; 0: every step shades the next)
+    float4 gShadowCfg;
+    // ...AND THE REST OF THEM ([L]'s SHADOWS page, user 2026-11-22: "your not giving me all the shadow settings"): x the
+    // sun's size for its shadows (the cosine of its half-angle: their edges' softness; 0 the engine's own 0.318 deg),
+    // y the lamps' shadows (1 on), z the far trees' shadows (gSceneFar, 1 on), w your own shadow (the body, 1 on)
+    float4 gShadowCfg2;
+    // THINGS COME AND GO ONE AT A TIME, NOT IN SQUARES OR AT A LINE (user 2026-11-22: "theres still some bugginess
+    // happening at a distance where shadows will appear instantly or dissapear instantly"):
+    // the GRASS'S strands thin out with distance -- xy the eye (local m), z the distance they are all there to, w where
+    // the last is gone (0: no fade) -- strandGone
+    float4 gStrandFade;
+    // ...and the short-range PLANTS (treeFarSkipM): where each layer's are all there, and where the last is gone -- 0: no
+    // fade. 0.xy the flowers' layer (bushes, ferns, flowers, the floor's cones and sticks), 0.zw the mushrooms', 1.xy the
+    // shrubs', 1.zw the boulders'
+    float4 gPlantFade0;
+    float4 gPlantFade1;
 };
 
 static const int kClipN = 2048;
@@ -1023,6 +1042,16 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
                 S = H + float(gTexWater(hv));
             }
         }
+        // ...AND A STRAND PAST THE FADE (strandGone): its ground alone, as inside the disc
+        if (level == 0 && k < 3 && gStrandFade.w > 0.0f && gTexStrand(hv) != 0u)
+        {
+            const float2 plS = (float2(c) - off + 0.5f) * L.y + float2(L.x, L.z);
+            if (strandGone(int2(floor((plS + gClip10.xy) * inv)), L.y))
+            {
+                H = float((hv & 0xFFFFu) + pileRows) * vscale;
+                S = H + float(gTexWater(hv)) * vscale;
+            }
+        }
         // A BLOCK WHOLLY OUTSIDE THE LEVEL'S SQUARE IS EMPTY: its texels wrap to the
         // OPPOSITE edge, the ground a whole level away. A ray rounded one column
         // past the edge read that -- uphill ground, a fence of tall columns along
@@ -1290,6 +1319,32 @@ float hash01(int2 c, uint salt)
     h = (h ^ (h >> 13)) * 1274126177u;
     h ^= h >> 16;
     return float(h & 1023u) * (1.0f / 1023.0f);
+}
+// HOW MUCH THE FAR GROUND WEARS THE WOOD'S CANOPY at `dist` from the eye (groundHit's far tints). It came in only past
+// gClip4.x -- eight times the radius the trees are whole to, ~21 km on North Cascades -- so from where the trees start to
+// thin (~2.7 km) out to there every slope was every 4th, 16th, 64th tree standing on bare tan duff (user 2026-11-22, a shot
+// from a jet: "can you increase the detail of the outter tree ring? it reads as sparse"). The far structure's trees are
+// what the card's memory holds, so the gaps between them take the canopy's colour instead: from the whole-tree radius,
+// rising to 0.7 by three times it (every 10th tree there), and all of it past gClip4.x as before
+float farWoodK(float dist)
+{
+    const float full = saturate((dist - gClip4.x) / max(gClip4.w, 1.0f));
+    const float r0 = gClip4.x * 0.125f;
+    return max(full, 0.7f * smoothstep(r0, 3.0f * r0, dist));
+}
+// A GRASS STRAND PAST THE FADE (gStrandFade): the grass's blades stood on whole rings of the ground's levels and ended at
+// the last ring's edge -- a square line ~400 m out that jumped as the level re-centred, the sward's shadows (four times
+// their length since 2026-11-22) appearing and going with it. Each column's strand now stands only while a hash of its own
+// world column is under how far inside the fade it is: the grass thins to nothing well inside the last ring, a blade at a
+// time. cellW: the column's world index at its level's size cellM
+bool strandGone(int2 cellW, float cellM)
+{
+    if (gStrandFade.w <= 0.0f) return false;
+    const float2 pl = (float2(cellW) + 0.5f) * cellM - gClip10.xy;
+    const float d = length(pl - gStrandFade.xy);
+    if (d <= gStrandFade.z) return false;
+    const float f = saturate((gStrandFade.w - d) / max(1.0f, gStrandFade.w - gStrandFade.z));
+    return hash01(cellW, 0x6A55u) >= f;
 }
 uint gTexCanopyUp(uint v, float2 pl)
 {
@@ -1967,10 +2022,11 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // slope's own normal (clear of the stair's teeth): a tree, a boulder, a ridge still shades it; its own steps do not.
     // Flat ground is left alone (the grass blades' contact shadows); near you the voxels keep theirs
     h.stepLift = float3(0.0f);
+    h.grassShade = 0.0f;
     {
         const float3 sn = groundSlopeNormal(c, lvl);
         const float steep = saturate((0.985f - sn.y) / 0.06f) * saturate((t - 3.0f) / 5.0f);
-        if (steep > 0.0f) h.stepLift = sn * (0.2f * steep);
+        if (steep > 0.0f && gShadowCfg.w > 0.5f) h.stepLift = sn * (0.2f * steep);   // ([L]'s slope smoothing)
     }
     h.held = false;
     // THE VOXEL THE HIT IS ON, not the point (2026-10-10, user: "theres a bug in the terrain,
@@ -1991,8 +2047,13 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 : (fam == kGroundGrass || fam == kGroundMoss) ? kGrass0 : kLitter0;
     // A GRASS STRAND'S VOXEL (above its column's ground) reads the blade ramp
     bool flowerHead = false;
-    const uint strandLen = gTexStrand(hv0);
-    if (lvl == 0 && strandLen != 0u)
+    // (a strand past the fade is not there -- strandGone, as the walk's)
+    const float cellL = gClipLevel[clamp(lvl, 0, 8)].y;
+    const uint strandLen = (lvl < 3 && gTexStrand(hv0) != 0u && strandGone(int2(floor((pv.xz + gClip10.xy) / cellL)), cellL))
+                               ? 0u : gTexStrand(hv0);
+    // (levels 0..2 since 2026-11-22 -- ClipGround::texelAt's kStrandRings: the next two rings stand blades too, so the
+    //  grass's shadows reach ~4x as far; a row is the same 10 cm on every level)
+    if (lvl < 3 && strandLen != 0u)
     {
         const uint ground = hv0 & 0xFFFFu;
         const float row = floor((h.p.y - n.y * 0.5f * gClipLevel[0].y - gClip0.x) / gClipLevel[0].y);
@@ -2014,6 +2075,19 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     h.kind = KIND_TERRAIN;
     h.shelter = (fam == kGroundLitter || fam == kGroundMoss) ? 0.25f : fam == kGroundRock ? 0.7f : 1.0f;   // (as snowPileRows)
     h.blade = ((packed >> kTriStrandShift) & kTriStrandMask) != 0u;
+    // NO STAIR LIFT ON THE GRASS (user 2026-11-22: "theres still a grass blade shadow you are missing" / "you seem to have
+    // 2 different shadow types on the blades of grass"): the lift above starts a slope's sun ray 0.2 m off the ground
+    // past 3-8 m from the eye -- over a short blade's top, so on any hillside the sward's shadows were whole near you
+    // and thin or gone past that, a ring that walked with you. Where blades stand (the grass's family, a stranded
+    // column or a blade's own voxel, on the levels that carry them) the ray starts on the ground at every distance:
+    // one shadow for the grass. Rock, talus, soil and duff keep the lift -- the stair's zebra it was made for
+    if (lvl < 3 && (fam == kGroundGrass || strandLen != 0u || h.blade)) h.stepLift = float3(0.0f);
+    // THE SWARD'S SHADE WHERE ITS BLADES ARE NOT DRAWN (user 2026-11-22, recordings/v2_edit_009: the meadow speckled and
+    // darker by its blades' shadows near the camera, and smooth and BRIGHTER past ~160 m -- a line that walked with you,
+    // and from the air the whole meadow bright): a meadow hit on a coarse block (gWalkHitMip > 0: no blade there to
+    // shade the ground) is marked, and its sunlight cut by the share the blades shade (sampleSunSplit). Only where blades
+    // would stand -- the rings that carry them, the grass's family, not a strand faded out
+    if (gWalkHitMip > 0 && lvl < 3 && fam == kGroundGrass && !gTexWet(hv0) && !gTexSnow(hv0)) h.grassShade = 1.0f;
     h.voxP = pv;
     {   // (its top: the ground's rows stand on gClip0.x, a row a voxel)
         const float s = gClipLevel[0].y;
@@ -2691,7 +2765,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     if ((fam == kGroundLitter || fam == kGroundMoss) && gClip4.x > 0.0f)
     {
         const float dist = length(h.p.xz - gClip4.yz);
-        const float k = saturate((dist - gClip4.x) / max(gClip4.w, 1.0f));
+        const float k = farWoodK(dist);
         L.albedo = lerp(L.albedo, float3(0.030f, 0.052f, 0.026f), k);
         L.roughness = lerp(L.roughness, 0.9f, k);
     }
@@ -2703,7 +2777,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     if (gClip31.w > 0.5f && gClip4.x > 1.0f && !gTexWet(hv0) && !gTexSnow(hv0) && !flowerHead)
     {
         const float dist = length(h.p.xz - gClip4.yz);
-        const float k = saturate((dist - gClip4.x) / max(gClip4.w, 1.0f));
+        const float k = farWoodK(dist);
         if (k > 0.0f)
         {
             const float2 wp = h.p.xz + gClip10.xy;

@@ -356,6 +356,20 @@ struct Options {
     // it under the water settings" -> "remove the other wind bullet points that are not wind"): one
     // switch for the trees, bushes, flowers and grass alike, OFF by default. Saved.
     bool swayOn = false;
+    // [L]'s SHADOWS box (user 2026-11-22: "can you put shadow settings on the world settings"), saved with the settings:
+    // the long shadows (grass, flowers, stones, animals cast them longer than the sun does) and how long; how high and how
+    // far out the grass's own shadows are traced (the rings of 10 / 20 / 40 cm columns that carry blades: 1 ~100 m, 2 ~205,
+    // 3 ~410)
+    bool longShadows = true;
+    float longShadowX = 4.0f;
+    float grassShadeM = 1.0f;
+    int grassShadeRings = 3;
+    // ...and the rest (user 2026-11-22: "your not giving me all the shadow settings"): the sun's size for its shadows (their
+    // edges' softness; 0.265 deg is the real sun, 0.318 the game's since 2026-10-13), the lamps', the far trees' and your own
+    // shadows, and the slopes' smoothing (a slope's 10 cm steps do not shade each other). The sun's and the sky's samples
+    // are r.shadowRays and r.skyRays
+    float sunSizeDeg = 0.318f;
+    bool lampShadows = true, farTreeShadows = true, bodyShadow = true, slopeSmooth = true;
     // ...AND THE LIFE, its own box under it (user, same day: "let me toggle the life on and off under
     // the wind settings"): every animal and bird, asleep and out of sight while off. Saved.
     // -- THE WORLD WIPED, TO BE BUILT BACK ONE THING AT A TIME (user 2026-10-11: "wipe the world

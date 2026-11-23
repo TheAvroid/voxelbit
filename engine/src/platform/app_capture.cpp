@@ -54,6 +54,8 @@ void ForestApp::closeCapPanelQuiet() {
 
 void ForestApp::setCapPanelOpen(bool on) {
     if (on == gCapPanelOpen) return;
+    // (one card in the middle at a time: [Y] coming up shuts [L]'s -- drawLPanel, 2026-11-22)
+    if (on && waterPanelOpen_) setWaterPanelOpen(false);
     gCapPanelOpen = on;
     // ITS 8-BIT CUES (user 2026-11-19: "add ui sounds from the 8 bit sound folder"): up, and down unless quieted
     if (on || !gCapPanelQuiet) yPanelSound(toolSfx_, opt_.soundDir, on ? 0 : 5);   // (5: Lose Item -- the panel going)
@@ -240,9 +242,11 @@ void ForestApp::updateMenuCursor() {
     // (...AND OVER THE SETTINGS PANEL -- user 2026-11-19: "when using the ui... it keeps the regular cursor... I want the
     //  cross cursor": gCapPanelOpen, Esc's panel)
     // (...AND ON A WEB PAGE -- user 2026-11-19: "when navigating the internet... give me the circle cursor")
-    const bool want = !hide && !looking_ && (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || helpUp || (webOpen_ && webFocus_));
+    // (...AND OVER [L]'S PANEL -- user 2026-11-22: "give me the circle cursor" on the visual effects: waterPanelOpen_)
+    const bool want = !hide && !looking_ &&
+                      (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || helpUp || (webOpen_ && webFocus_));
     // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
-    const bool square = want && gCapPanelOpen && gPanelHover;
+    const bool square = want && (gCapPanelOpen || waterPanelOpen_) && gPanelHover;
     if (square != gMenuSquare.load()) {
         gMenuSquare = square;
         if (want && want == gMenuCross.load()) ::SetCursor(menuRingCursor(square));
@@ -2487,6 +2491,9 @@ void ForestApp::tickCamPath() {
     if (keys.empty()) return;
     const size_t n = keys.size();
     double t = recorder_.recording() ? recorder_.elapsed() : (recStarted_ ? keys.back().t : keys.front().t);
+    // (V2_CAMPATH_SIM=<s>, a TEST: the path flown on the game's own clock from <s> seconds in, with no take -- a jet's
+    //  speed over the wood for a headless still, 2026-11-22: the tree LODs' bare squares)
+    if (const char *e = std::getenv("V2_CAMPATH_SIM")) t = simMs_ * 0.001 - std::atof(e);
     t = std::clamp(t, keys.front().t, keys.back().t);
     size_t i = 0;
     while (i + 2 < n && t > keys[i + 1].t) ++i;

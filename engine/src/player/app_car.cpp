@@ -675,7 +675,16 @@ bool ForestApp::carHits(const Vec3 &at, float yaw) const {
 //   - THE BOULDERS: on the streamed map they are bodies in the clip ground, not solids (TreeStream::rocksNear says so),
 //     so a column whose top stands over its bare ground is a rock, and one taller than the car can climb is a wall.
 //     Measured from the BARE ground at that column, so a hill is never mistaken for a rock.
+// THE TRUNK THE CAR LAST MET (carHitsWild -> tickCar's plow): a streamed tree's own Solid, so a hit can FELL it whole --
+// it tips over the way the car was going, as the axe's last blow does (user 2026-11-22: "Im running into a tree with the
+// car but its not tilting over"). File-local, not a member: nothing else reads it
+namespace {
+Solid gCarTree;
+bool gCarTreeHave = false;
+}
+
 bool ForestApp::carHitsWild(const Vec3 &at, float yaw) {
+    gCarTreeHave = false;
     if (!car_.world || world_.levelOn()) return false;
     constexpr float kClimbM = kCarClimbM;   // (the step the middle may already climb -- tickCar's wall test; was 0.45)
     const CarSpec &sp = carSpec_;
@@ -703,13 +712,20 @@ bool ForestApp::carHitsWild(const Vec3 &at, float yaw) {
         const float feet = std::max(at.y, bare) + kClimbM;
         for (const Solid &so : sol) {
             if (so.toolOnly) continue;   // (a bush: driven through, as it is walked through)
+            const bool tree = so.ownerChunk == World::kStreamTreeOwner;
             if (hasVol(so)) {
-                if (solidBoxWood(so, p.x, feet, p.z, top, 0.15f, VOXEL_M, foliageIds_)) return true;
+                if (solidBoxWood(so, p.x, feet, p.z, top, 0.15f, VOXEL_M, foliageIds_)) {
+                    if (tree) gCarTree = so, gCarTreeHave = true;
+                    return true;
+                }
                 continue;
             }
             if (so.hx <= 0.0f || so.hz <= 0.0f || feet > so.top || top < so.baseY) continue;
             const float dx = (p.x - so.cx) / so.hx, dz = (p.z - so.cz) / so.hz;
-            if (dx * dx + dz * dz < 1.0f) return true;
+            if (dx * dx + dz * dz < 1.0f) {
+                if (tree) gCarTree = so, gCarTreeHave = true;
+                return true;
+            }
         }
         return false;
     };
@@ -1244,8 +1260,24 @@ void ForestApp::tickCarDrive(float dt) {
             constexpr float kCarPlowMs = 4.0f, kCarPlowLoss = 0.35f, kCarPlowS = 0.5f;
             if (!slipping && wildNext && std::fabs(c.speed) > kCarPlowMs) {
                 const float was = c.speed;
-                carSmash(newYaw, dt, /*grind=*/false, kCarSmashVox, /*now=*/true);
-                c.speed = was * (1.0f - kCarPlowLoss);
+                // ...AND A TREE IT CAN BRING DOWN, IT DOES (user 2026-11-22: "Im running into a tree with the car but its not
+                // tilting over"): a trunk no thicker than the hit can take (kCarFellR0 + kCarFellRPerMs of the speed: ~0.3 m
+                // across at 30 km/h, ~0.6 m at 100) is FELLED WHOLE -- World::fellTree, the axe's own fall -- tipping over the
+                // way the car was going, and the car loses less than biting into it; an old giant still only loses a chunk
+                constexpr float kCarFellMs = 5.0f, kCarFellR0 = 0.18f, kCarFellRPerMs = 0.016f, kCarFellLoss = 0.2f;
+                bool felled = false;
+                if (gCarTreeHave && std::fabs(was) > kCarFellMs &&
+                    std::max(gCarTree.hx, gCarTree.hz) <= kCarFellR0 + kCarFellRPerMs * std::fabs(was)) {
+                    const Vec3 course = Vec3(std::sin(c.velYaw), 0.0f, std::cos(c.velYaw)) * (was >= 0.0f ? 1.0f : -1.0f);
+                    felled = world_.fellTree(physics_, gCarTree, course, simMs_);
+                    if (felled) {
+                        gCarTreeHave = false;
+                        std::printf("v2: car -- knocked a tree over at %.0f km/h (trunk %.2f m across)%c", double(std::fabs(was) * 3.6f),
+                                    double(2.0f * std::max(gCarTree.hx, gCarTree.hz)), 10);
+                    }
+                }
+                if (!felled) carSmash(newYaw, dt, /*grind=*/false, kCarSmashVox, /*now=*/true);
+                c.speed = was * (1.0f - (felled ? kCarFellLoss : kCarPlowLoss));
                 carSlipS_ = kCarPlowS, slipping = true, wildNext = false;
                 vehKnock();
                 if (!c.ai && std::fabs(was) > 8.0f) carDent(carForward() * (was >= 0.0f ? -1.0f : 1.0f), std::fabs(was) * 0.4f);
@@ -4791,7 +4823,12 @@ void ForestApp::publishCarLights() {
     constexpr float kCarTailGain = 0.8f;   // (6 washed the road behind solid red; 3 still did -- user 2026-11-22: "dim it alot")
     const bool night = carLightsOnAt(world_.sky.elevationDeg()), stopLamp = carBrakeLampOf(car_);   // (by day: none -- the tail's only on the brake or backing)
     if (!night && !stopLamp) return;
-    const size_t want = (gCarLampFOk && night ? 2 : 0) + (gCarLampTOk ? 2 : 0);
+    // (LESS HAZE -- user 2026-11-22: "can you also make the headlights at night less hazy?": a headlamp's slot is w 700 + its
+    //  gain -- the list's own colour, lighting as before, but the air's glow (TraceFog pointLightGlow) skips every w >= 300,
+    //  so the beam no longer fogs the night; a faint plain twin at each lamp (kCarHazeGain, a seventh of the beam) keeps a
+    //  hint of halo round it)
+    constexpr float kCarHazeGain = 0.35f;
+    const size_t want = (gCarLampFOk && night ? 4 : 0) + (gCarLampTOk ? 2 : 0);
     const bool alone = tracer_.bulbs.empty();   // (no fire, no lamp: the list's colour may be the headlights')
     if (tracer_.bulbs.size() + want > size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - want);
     tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
@@ -4801,7 +4838,9 @@ void ForestApp::publishCarLights() {
     };
     for (int k = 0; k < 2 && gCarLampFOk && night; ++k) {
         tracer_.bulbs.push_back(lampAt(gCarLampF[k]));
-        tracer_.bulbGain.push_back(kCarLightGain);
+        tracer_.bulbGain.push_back(700.0f + kCarLightGain);   // (lights, no haze)
+        tracer_.bulbs.push_back(lampAt(gCarLampF[k]));
+        tracer_.bulbGain.push_back(kCarHazeGain);             // (the faint halo)
     }
     for (int k = 0; k < 2 && gCarLampTOk && (night || stopLamp); ++k) {
         tracer_.bulbs.push_back(lampAt(gCarLampT[k]));

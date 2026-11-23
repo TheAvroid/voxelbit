@@ -144,6 +144,7 @@ struct ClipGround {
     // a lake off is its BED, dry (the surveyed / shore-rule depth below the flat), walked on, no water.
     // Read by the worker as it builds; repaintAll() after a change rebuilds every level where it stands.
     bool showStrands = true, showWater = true;
+    int strandRings = 3;   // how many levels stand blades (texelAt; [L]'s SHADOWS box -- a change repaints every level)
     void repaintAll() { refreshMask_ = (1u << kLevels) - 1u; }
     uint32_t refreshMask_ = 0;
     // A CAVE'S DUG MOUTH, as WORLD columns [x0, x1) x [z0, z1) (carveColumns): read at the coarse levels too (texelAt)

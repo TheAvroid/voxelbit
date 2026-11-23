@@ -1721,7 +1721,8 @@ void Bunnies::putSkunk(World &world, int slot, const March &s) const {
     // nose-to-tail and side to side, each turtle on its own beat (see the load)
     const bool afloat = s.kind == kMarchTurtle && !clips_[kMarchTurtle][kClipSwing].empty() && wet_ && wet_(s.x, s.z);
     const float bobPh = clock_ * 2.4f + 6.2831853f * hashUnit(0xB0B7u, uint32_t(slot));
-    const float bobY = afloat ? 0.025f * std::sin(bobPh) : 0.0f;
+    const float bobY = afloat ? 0.025f * std::sin(bobPh)
+                              : (inClip && !inTrans ? runLiftM(s.kind, s.clip, s.cf) : 0.0f);   // (the mouse's bound -- runLiftM)
     const float bobP = afloat ? 0.05f * std::sin(bobPh * 0.7f + 1.3f) : 0.0f, bobR = afloat ? 0.04f * std::sin(bobPh * 0.55f + 0.4f) : 0.0f;
     const std::vector<Frame> &shown = afloat ? clips_[kMarchTurtle][kClipSwing] : strip;
     const BunnyPose p = poseOf(shown[afloat ? 0 : size_t(src)], afloat ? BunnyBake{0, 0, 0, 0, 0, 0} : bk, s.th,

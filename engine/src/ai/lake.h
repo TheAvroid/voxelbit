@@ -1561,6 +1561,10 @@ class LakeLife {
     // lillpads"; a pad only where the water is a pond-lily's depth); no loons (the world is built back
     // one thing at a time). Set per frame by the app.
     bool openWater = false;
+    // A STOCKED WATER (user 2026-11-22, /fishing 2: "at those coords there were no fish, maybe because it was too shallow,
+    // add some fish there"): within stockR m of (stockX, stockZ) -- local metres, the app keeps it on its world point --
+    // a fish needs only its own depth (fishMinDepthM, 0.45 m), not the open water's 1.2 m. stockR 0: none
+    float stockX = 0.0f, stockZ = 0.0f, stockR = 0.0f;
     // THE WATER WAS PAINTED AGAIN (the WORLD box's water on, its repaint finished): the field is cut
     // fresh next tick -- it only re-measures as the player moves, and was cut dry
     void remeasure() { field_.invalidate(); }
@@ -2471,6 +2475,7 @@ class LakeLife {
         return terrain_ && terrain_->hasTropicsMap() && std::fabs(top - terrain_->tropicsSeaM()) < 0.6f;
     }
     bool seaOnly_ = false;   // gatherSites asked for the sea's own (see fillFish)
+    bool stockNow_ = false;  // ...and for fish, so the stocked water's own depth applies (see stockR)
     bool columnOpen(float x, float z, uint8_t woods) const;
 
     void gatherSites(const Vec3 &player, float cellM, uint32_t salt, float minDepthM,

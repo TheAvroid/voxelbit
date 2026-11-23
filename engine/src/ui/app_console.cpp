@@ -342,9 +342,13 @@ std::string ForestApp::runCommand(std::string line) {
     // Cascades -- the coordinates were read with the local origin re-based to world (4096, -4096), so it is kept as the
     // WORLD point (4217, -4231) and the eye 718 m over the datum, and holds wherever the origin has moved since
     if (verb == "fishing") {
+        if (!arg.empty() && arg != "1" && arg != "2") return "fishing: /fishing or /fishing 2";
         if (!clip_.ok || place().name != "diablo") return "fishing: that spot is on the North Cascades map (earth.bat)";
-        constexpr double kFishWorldX = 4217.0, kFishWorldZ = -4231.0;
-        constexpr float kFishEyeY = 718.0f;
+        // ...AND /fishing 2 (user 2026-11-22: "put these coords as /fishing 2 -1334 1288 3128"): read with the origin
+        // where the session began (world (0, 0) -- no re-base in that earth.log), so the world point is the same numbers
+        const bool two = arg == "2";
+        const double kFishWorldX = two ? -1334.0 : 4217.0, kFishWorldZ = two ? 3128.0 : -4231.0;
+        const float kFishEyeY = two ? 1288.0f : 718.0f;
         const float px = float(kFishWorldX - clip_.originX), pz = float(kFishWorldZ - clip_.originZ);
         char tp[96];
         std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", double(px), double(kFishEyeY), double(pz));
@@ -3677,6 +3681,40 @@ std::string ForestApp::runCommand(std::string line) {
     // ForestApp::heliToggle, app_car.cpp. LAST, after every local static: any `if` above runCommand's `chips` (even one
     // with no braces) renumbers its scope and blink refuses the reload ("chips changed type")
     if (verb == "helicopter" || verb == "heli") return gHeliPick = arg, heliToggle();
+    // /editor [file] (user 2026-11-22, the editor's new look: "put it on ui.bat as well"): opens the video editor without
+    // recording first -- on that file, or else the newest video in recordings/ or the Videos folder (where OBS writes).
+    // Here, at the END (the blink rule above)
+    if (verb == "editor" || verb == "edit") {
+        if (videoEdit_.isOpen()) return std::string("the editor is already open");
+        std::string pick = arg;
+        if (pick.empty()) {
+            std::error_code ec;
+            std::filesystem::file_time_type best{};
+            std::vector<std::filesystem::path> dirs;
+            if (const std::string rd = recordingsDir(); !rd.empty()) dirs.emplace_back(rd);
+            if (const char *up = std::getenv("USERPROFILE")) dirs.emplace_back(std::filesystem::path(up) / "Videos");
+            for (const auto &d : dirs) {
+                for (auto it = std::filesystem::directory_iterator(d, ec); !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                    std::string ext = it->path().extension().string();
+                    for (char &ch : ext) ch = char(std::tolower((unsigned char)ch));
+                    if (ext != ".mp4" && ext != ".mkv" && ext != ".mov") continue;
+                    std::error_code tec;
+                    const auto wt = it->last_write_time(tec);
+                    if (tec || !it->is_regular_file(tec)) continue;
+                    if (pick.empty() || wt > best) {
+                        const auto u8 = it->path().u8string();
+                        best = wt, pick.assign(u8.begin(), u8.end());
+                    }
+                }
+                ec.clear();
+            }
+            if (pick.empty()) return std::string("editor: no video in recordings/ or Videos -- try /editor <file>");
+        }
+        vb::Take t;
+        t.path = pick;
+        openVideoEditor(t);
+        return videoEdit_.isOpen() ? "editor: " + pick : "editor: could not open " + pick;
+    }
     return std::string("unknown command '" + verb + "' -- try /help");
 }
 

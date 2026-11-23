@@ -1278,6 +1278,17 @@ void loadSettings(int argc, char **argv, Options *o) {
         else if (k == "world_grass") o->showGrass = v != 0.0f;
         else if (k == "world_water") o->showWater = v != 0.0f;
         else if (k == "world_fungi") o->showMushrooms = v != 0.0f;   // (not world_mushrooms -- see Options::showMushrooms)
+        else if (k == "long_shadows") o->longShadows = v != 0.0f;     // [L]'s SHADOWS box (2026-11-22)
+        else if (k == "long_shadow_x") o->longShadowX = std::clamp(v, 1.0f, 6.0f);
+        else if (k == "grass_shadow_m") o->grassShadeM = std::clamp(v, 0.3f, 3.2f);
+        else if (k == "grass_shadow_rings") o->grassShadeRings = std::clamp(int(v + 0.5f), 1, 3);
+        else if (k == "sun_size") o->sunSizeDeg = std::clamp(v, 0.265f, 1.5f);
+        else if (k == "lamp_shadows") o->lampShadows = v != 0.0f;
+        else if (k == "far_tree_shadows") o->farTreeShadows = v != 0.0f;
+        else if (k == "body_shadow") o->bodyShadow = v != 0.0f;
+        else if (k == "slope_smooth") o->slopeSmooth = v != 0.0f;
+        else if (k == "shadow_rays") o->r.shadowRays = std::clamp(int(v + 0.5f), 1, 4);
+        else if (k == "sky_rays") o->r.skyRays = std::clamp(int(v + 0.5f), 0, 2);
         // THE DLSS MODE, on [Y] beside the cap since 2026-10-08 -- a NEW key, so an old
         // saved "dlss" from before 10-07 still means nothing; --dlss at launch still wins.
         // "dlss_mode" since 2026-10-11, written ONLY once the player has picked one: the

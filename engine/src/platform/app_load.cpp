@@ -360,7 +360,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 
     // (NOT ON AT START any more -- user 2026-11-17: "can you remove the coords from my screen": F3 still shows them
     //  when asked, the saved setting no longer does)
-    showCoords_ = false;
+    // ...save on ui.bat (user 2026-11-22: "PUT THE COMPASS on ui.bat as well"): V2_SHOW_COORDS=1 starts with the coords on,
+    //  and with them the compass above them
+    showCoords_ = std::getenv("V2_SHOW_COORDS") && std::getenv("V2_SHOW_COORDS")[0] == '1';
     world_.terrain.grassDensity = clampf(opt_.grass, 0.0f, 1.0f);
     world_.flowerDensity = clampf(opt_.flowers, 0.0f, 1.0f);
     world_.rockDensity = clampf(opt_.rocks, 0.0f, 1.0f);
@@ -921,6 +923,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     bootLoading_ = true;
                 } else {
                     trees_.loadModels(world_, std::move(gen));
+                    trees_.reserveSnowRoom(world_);   // (the snow's copies' triangles, kept now -- no growth when it snows)
                     v2::loadMark("  tree models + kits");
                     trees_.update(clip_, eye, world_);
                 }

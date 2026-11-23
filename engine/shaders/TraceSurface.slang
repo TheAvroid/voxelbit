@@ -467,6 +467,9 @@ struct Hit
     // ...A SLOPE'S STAIR LIFT (groundHit): where a light ray from this ground hit starts, off the point -- zero but on a
     // slope's 10 cm stair, where the steps would shade each other (offsetRayHit)
     float3 stepLift;
+    // ...GRASS SEEN WITHOUT ITS BLADES (groundHit): 1 when the camera's walk took a meadow column on a COARSE block -- past
+    // ~160 m the walk reads the mips, which hold no blades -- so the sun is cut by what the blades would shade (sampleSunSplit)
+    float grassShade;
     // -----------------------------------------------------------------------
     // THE STILL SURFACE THIS WATER HIT BELONGS TO, in world y. Only meaningful
     // when the hit IS water.

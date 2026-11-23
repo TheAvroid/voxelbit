@@ -1138,9 +1138,124 @@ void VideoEditor::advancePlayback(double dt) {
 // the panel
 // ===========================================================================
 
+}  // namespace vb
+
+// THE MAIN UI'S CLOTHES (user 2026-11-22: "update and modernize the video editor with the main ui's styling"): the ESC
+// panel's own glass and LED, from ui/app_gui.cpp -- one look, not a copy of it
+namespace v2 {
+void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase);
+void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float clearH);
+}  // namespace v2
+
+namespace vb {
+namespace {
+// The colours are the main UI's numbers as they are, NOT through lin(): that panel was tuned by eye in the lifted space
+// (see lin()), and these are to look as it does
+constexpr int kLedStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+ImU32 veLed(float f, float alpha) {   // the LED's four hues round a loop, f in turns
+    f = (f - std::floor(f)) * 4.0f;
+    const int k = std::min(3, int(f));
+    const float m = f - float(k);
+    const auto ch = [&](int i) { return (float(kLedStops[k][i]) + float(kLedStops[k + 1][i] - kLedStops[k][i]) * m) / 255.0f; };
+    return ImGui::ColorConvertFloat4ToU32(ImVec4(ch(0), ch(1), ch(2), std::clamp(alpha, 0.0f, 1.0f)));
+}
+ImU32 veGlass(float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(0.004f, 0.005f, 0.008f, a)); }   // (yGlassBody's dark)
+ImU32 veRgb(float r, float g, float b, float a) { return ImGui::ColorConvertFloat4ToU32(ImVec4(r, g, b, a)); }
+// a word's width without the tracked face's trailing spacing (Jost's GlyphExtraSpacing) -- so it centres
+float veTextW(const char *t) {
+    float w = ImGui::CalcTextSize(t).x;
+    if (const ImFont *f = ImGui::GetFont(); f && f->ConfigData)
+        w -= f->ConfigData->GlyphExtraSpacing.x * (ImGui::GetFontSize() / std::max(1.0f, f->FontSize));
+    return w;
+}
+// the main UI's drop shadow: rings OUTSIDE the outline only (a filled shadow shows its corners through glass)
+void veRings(ImDrawList *dl, ImVec2 a, ImVec2 b, float r, int n, float st, float alpha) {
+    for (int i = 0; i < n; ++i) {
+        const float g = st * (float(i) + 0.5f), f = 1.0f - float(i) / float(n);
+        dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(alpha * f * f)), r + g, 0, st + 0.5f);
+    }
+}
+// a rounded box FILLED WITH THE LED'S COLOURS, cycling (the panel's selected tab, its sliders' fill): columns cut to the
+// outline, up to x1 (a progress)
+void veLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float r, float phase, float alpha, float x1 = 1e30f) {
+    r = std::min(r, 0.5f * std::min(b.x - a.x, b.y - a.y));
+    const float xe = std::min(b.x, x1);
+    if (xe <= a.x + 0.5f || alpha <= 0.0f) return;
+    const float cyc = float(ImGui::GetTime()) * 0.25f;
+    constexpr int kCols = 48;
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(kCols * 6, (kCols + 1) * 2);
+    const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+    for (int i = 0; i <= kCols; ++i) {
+        const float xx = a.x + (xe - a.x) * float(i) / float(kCols);
+        const float dxe = xx < a.x + r ? a.x + r - xx : xx > b.x - r ? xx - (b.x - r) : 0.0f;
+        const float in = r - std::sqrt(std::max(0.0f, r * r - dxe * dxe));
+        const ImU32 c = veLed((xx - a.x) / std::max(1.0f, b.x - a.x) * 0.6f - cyc + phase, alpha);
+        dl->PrimWriteVtx(ImVec2(xx, a.y + in), white, c);
+        dl->PrimWriteVtx(ImVec2(xx, b.y - in), white, c);
+    }
+    for (int i = 0; i < kCols; ++i) {
+        const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+    }
+}
+// THE KNOBS' GRADIENT (the panel's yKnob): every vertex drawn since v0 white at y0 to light grey at y1, alpha kept
+void veKnobShade(ImDrawList *dl, int v0, float y0, float y1) {
+    for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+        ImDrawVert &v = dl->VtxBuffer[i];
+        const float t = std::clamp((v.pos.y - y0) / std::max(1.0f, y1 - y0), 0.0f, 1.0f);
+        const uint32_t al = (v.col >> IM_COL32_A_SHIFT) & 0xFFu;
+        const auto ch = [&](float bottom) { return uint32_t(255.0f + (bottom - 255.0f) * t + 0.5f); };
+        v.col = IM_COL32(ch(196.0f), ch(198.0f), ch(204.0f), al);
+    }
+}
+// A PICTURE CUT TO A PILL (the timeline's clips, 2026-11-22: "make the video sections tips pills"): the tile [t0,t1] x
+// [a.y,b.y] of `tex`, only inside the pill (a, b, r) and the columns [x0,x1] -- fine columns round the ends, one across
+// the middle
+void veImagePill(ImDrawList *dl, ImTextureID tex, float t0, float t1, ImVec2 a, ImVec2 b, float r, float x0, float x1) {
+    r = std::min(r, 0.5f * std::min(b.x - a.x, b.y - a.y));
+    const float xs = std::max({t0, a.x, x0}), xe = std::min({t1, b.x, x1});
+    if (xe <= xs || t1 <= t0 || b.y <= a.y) return;
+    const auto inset = [&](float x) {
+        const float d = x < a.x + r ? a.x + r - x : x > b.x - r ? x - (b.x - r) : 0.0f;
+        return r - std::sqrt(std::max(0.0f, r * r - d * d));
+    };
+    std::vector<float> X{xs};
+    for (float x = xs; x < xe;) {
+        float nx = x < a.x + r ? std::min(x + 2.0f, a.x + r) : x >= b.x - r ? x + 2.0f : b.x - r;
+        nx = std::min(nx, xe);
+        if (nx <= x) nx = xe;
+        X.push_back(nx);
+        x = nx;
+    }
+    const int n = int(X.size()) - 1;
+    if (n <= 0) return;
+    const float h = b.y - a.y;
+    dl->PushTextureID(tex);
+    dl->PrimReserve(n * 6, n * 4);
+    for (int i = 0; i < n; ++i) {
+        const float xl = X[size_t(i)], xr = X[size_t(i) + 1], il = inset(xl), ir = inset(xr);
+        const float ul = (xl - t0) / (t1 - t0), ur = (xr - t0) / (t1 - t0);
+        dl->PrimQuadUV(ImVec2(xl, a.y + il), ImVec2(xr, a.y + ir), ImVec2(xr, b.y - ir), ImVec2(xl, b.y - il),
+                       ImVec2(ul, il / h), ImVec2(ur, ir / h), ImVec2(ur, 1.0f - ir / h), ImVec2(ul, 1.0f - il / h), IM_COL32_WHITE);
+    }
+    dl->PopTextureID();
+}
+int gVePillN = 0;          // (this frame's pills, so each LED's comet runs a little behind the one before)
+float gVeOpen = 0.0f;      // (the editor coming in: 0 -> 1, as the ESC panel drops in)
+int gVeLastFrame = -100;   // (ImGui's frame the editor last drew -- a gap is a new opening)
+}  // namespace
+
 void VideoEditor::draw(float fbW, float fbH, float scale) {
     if (!open_) return;
     const float dt = std::clamp(ImGui::GetIO().DeltaTime, 0.0f, 0.1f);
+    // IN LIKE THE ESC PANEL: it drops 2.5 lines into place and fades in over ~0.07 s (drawPanel's slide, the fade below)
+    if (ImGui::GetFrameCount() - gVeLastFrame > 2) gVeOpen = 0.0f;
+    gVeLastFrame = ImGui::GetFrameCount();
+    gVeOpen += (1.0f - gVeOpen) * (1.0f - std::exp(-dt / 0.07f));
+    if (gVeOpen > 0.995f) gVeOpen = 1.0f;
+    gVePillN = 0;
 
     ImGui::SetNextWindowPos(ImVec2(0, 0), ImGuiCond_Always);
     ImGui::SetNextWindowSize(ImVec2(fbW, fbH), ImGuiCond_Always);
@@ -1153,7 +1268,17 @@ void VideoEditor::draw(float fbW, float fbH, float scale) {
         ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoNav;
     if (ImGui::Begin("##v2video", nullptr, flags)) {
         ImGui::SetWindowFontScale(scale);
+        ImDrawList *dl = ImGui::GetWindowDrawList();
+        const int v0 = dl->VtxBuffer.Size;
         drawPanel(fbW, fbH, dt);
+        if (gVeOpen < 0.999f) {   // (every vertex it drew, its alpha x the open amount, smoothstepped)
+            const float fade = gVeOpen * gVeOpen * (3.0f - 2.0f * gVeOpen);
+            for (int i = v0; i < dl->VtxBuffer.Size; ++i) {
+                ImU32 &c = dl->VtxBuffer[i].col;
+                const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * fade + 0.5f);
+                c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+            }
+        }
     }
     ImGui::End();
     ImGui::PopStyleVar(3);
@@ -1164,13 +1289,15 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
     const float E = ImGui::GetFontSize();
     const float u = E / 12.0f;
 
-    // #vePanel: the game dimmed behind a modal.
-    dl->AddRectFilled(ImVec2(0, 0), ImVec2(fbW, fbH), lin(0x06080c, 0.82f));
+    // #vePanel: the game dimmed behind a modal (the blend is linear: 0.93 leaves about a quarter of the picture's
+    // brightness -- dark enough that the panel's dark glass reads dark, as it does over the night)
+    dl->AddRectFilled(ImVec2(0, 0), ImVec2(fbW, fbH), IM_COL32(0, 0, 0, 237));
 
     // -- the three pieces' sizes --------------------------------------
-    const float btnH = E + 13.0f * u;
-    const float gap = 12.0f * u;
-    const float dockPad = 13.0f * u;
+    // (the main UI's measures, in lines: its pills 1.9 tall, its card's padding 1.4)
+    const float btnH = std::floor(E * 1.9f);
+    const float gap = std::floor(E * 0.9f);
+    const float dockPad = std::floor(E * 1.4f);
     // the lanes: as many as there are tracks, squeezed if they would take
     // more than a third of the screen from the picture
     const int nV = lanesV(), nA = lanesA();
@@ -1200,24 +1327,28 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
     const float colH = btnH + gap + videoH + gap + dockH;
     const float dx0 = std::floor((fbW - dockW) * 0.5f);
     const float x0 = std::floor((fbW - wrapW) * 0.5f);
-    float y = std::floor((fbH - colH) * 0.5f);
+    // (dropping into place as it opens -- see draw's gVeOpen)
+    const float openE = gVeOpen * gVeOpen * (3.0f - 2.0f * gVeOpen);
+    float y = std::floor((fbH - colH) * 0.5f - (1.0f - openE) * 2.5f * E);
     const bool busy = exp_.active;
 
     // -- #veTop: the title, and the tools ------------------------------
     {
         const char *title = "video editor";
-        const ImVec2 ts = ImGui::CalcTextSize(title);
-        const float ty = y + (btnH - ts.y) * 0.5f;
-        dl->AddText(ImVec2(dx0 + 2.0f * u, ty + 2.0f * u), lin(0x000000, 0.5f), title);
-        dl->AddText(ImVec2(dx0, ty), lin(0xe8edf4), title);
+        const ImVec2 ts(veTextW(title), ImGui::GetFontSize());
+        const float ty = std::floor(y + (btnH - ts.y) * 0.5f);
+        // (an outline, not a drop shadow -- the main UI's words on the bare scene, shadowLine)
+        for (int k = 0; k < 4; ++k)
+            dl->AddText(ImVec2(dx0 + 0.4f * E + ((k & 1) ? 2.0f : -2.0f), ty + ((k & 2) ? 2.0f : -2.0f)), IM_COL32(0, 0, 0, 120), title);
+        dl->AddText(ImVec2(dx0 + 0.4f * E, ty), IM_COL32(255, 255, 255, 255), title);
 
         // Right to left, so the row ends flush with the dock.
         float rx = dx0 + dockW;
-        auto tool = [&](const char *id, const char *label, bool enabled) {
-            const float w = ImGui::CalcTextSize(label).x + 28.0f * u;
+        auto tool = [&](const char *id, const char *label, bool enabled, int look = kPillGlass, float fill = -1.0f) {
+            const float w = std::floor(veTextW(label) + 2.4f * E);
             rx -= w;
-            const bool hit = pill(id, label, ImVec2(rx, y), ImVec2(w, btnH), enabled, dt);
-            rx -= 8.0f * u;
+            const bool hit = pill(id, label, ImVec2(rx, y), ImVec2(w, btnH), enabled, dt, look, fill);
+            rx -= std::floor(0.6f * E);
             return hit;
         };
         if (tool("##done", "done", true)) requestClose();
@@ -1230,15 +1361,17 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
                           int(std::min<int64_t>(99, exp_.total > 0 ? exportedFrames() * 100 / exp_.total : 0)));
         else
             std::snprintf(exportLbl, sizeof(exportLbl), "export");
-        if (tool("##export", exportLbl, !busy && !clips_.empty())) startExport();
-        if (tool("##snap", "snapshot", !busy)) snapshot();
+        // (exporting: the pill fills with the LED's colours as it goes, as the loading bar's pill does)
+        const float expFill = busy ? std::clamp(exp_.total > 0 ? float(exportedFrames()) / float(exp_.total) : 0.0f, 0.0f, 1.0f) : -1.0f;
+        if (tool("##export", exportLbl, !busy && !clips_.empty(), kPillGlass, expFill)) startExport();
+        // (NO SNAPSHOT PILL -- user 2026-11-22: "remove the snapshot pill"; snapshot() itself is kept)
         // -- DELETE THE TAKE (user 2026-09-29: "add a delete button next to
         //    snapshot to delete the video from the folder and discard it") --
         // ONE CLICK (user: "remove the sure? when clicking delete, just
         // delete it"): it closes the editor and sends the file to the
         // Recycle Bin. The file goes in close(), after the readers have let
         // go of it. Only the take: a file brought in is never touched.
-        if (tool("##delete", "delete", !busy && !take_.path.empty())) {
+        if (tool("##delete", "delete", !busy && !take_.path.empty(), kPillRed)) {   // (red glass: the ESC panel's EXIT)
             pendingDelete_ = take_.path;
             requestClose();
         }
@@ -1248,10 +1381,10 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
         if (cap.empty() && !media_.empty() && media_.size() == 1 && clips_.size() <= 2)
             cap = "drop video or sound files here to layer them";
         if (!cap.empty()) {
-            const ImVec2 ss = ImGui::CalcTextSize(cap.c_str());
-            const float sx = std::max(dx0 + ts.x + 24.0f * u, rx - ss.x - 6.0f * u);
-            dl->PushClipRect(ImVec2(dx0 + ts.x + 16.0f * u, y), ImVec2(rx, y + btnH), true);
-            dl->AddText(ImVec2(sx, y + (btnH - ss.y) * 0.5f), lin(0x7f92ad), cap.c_str());
+            const ImVec2 ss(veTextW(cap.c_str()), ImGui::GetFontSize());
+            const float sx = std::max(dx0 + 0.4f * E + ts.x + 1.6f * E, rx - ss.x - 0.6f * E);
+            dl->PushClipRect(ImVec2(dx0 + 0.4f * E + ts.x + 1.2f * E, y), ImVec2(rx, y + btnH), true);
+            dl->AddText(ImVec2(sx, std::floor(y + (btnH - ss.y) * 0.5f)), IM_COL32(255, 255, 255, 140), cap.c_str());
             dl->PopClipRect();
         }
         y += btnH + gap;
@@ -1261,38 +1394,40 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
     drawStage(dl, ImVec2(x0, y), ImVec2(x0 + wrapW, y + videoH), u);
     y += videoH + gap;
 
-    // -- #veDock: the white scrubber box -------------------------------
+    // -- #veDock: the scrubber box -- THE ESC PANEL'S CARD (was v1's white box): shadow rings outside its edge, the dark
+    //    glass clearer toward its top, the LED flowing round it, its "iPhone corners" ------------------------------------
     {
         const ImVec2 a(dx0, y), b(dx0 + dockW, y + dockH);
-        const float r = 16.0f * u;
-        softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.35f);
-        dl->AddRectFilled(a, b, lin(0xffffff), r);
-        dl->AddRect(a, b, lin(0xd8dce4), r, 0, std::max(1.0f, u));
+        const float r = std::min(2.6f * E, 0.5f * dockH);
+        veRings(dl, a, b, r, 10, E * 0.09f, 30.0f);
+        v2::yGlassBody(dl, a, b, r, veGlass(0.86f), std::min(dockH * 0.55f, E * 15.0f));
+        v2::yLed(dl, a, b, r, E, 1.0f, 0.0f);
 
-        const float ix = dx0 + dockPad * 1.08f, iw = dockW - dockPad * 2.16f;
+        const float ix = dx0 + dockPad, iw = dockW - dockPad * 2.0f;
         float cy = y + dockPad;
 
         // #veCtrls: play, the time, the selected clip's numbers, a spacer, add / cut / delete.
-        const float playW = 38.0f * u;
-        if (pill("##play", "", ImVec2(ix, cy), ImVec2(playW, btnH), !busy, dt)) togglePlay();
+        // (play: a ROUND pill, as the panel's icon tabs -- lit with the LED's colours while it plays)
+        const float playW = btnH;
+        if (pill("##play", "", ImVec2(ix, cy), ImVec2(playW, btnH), !busy, dt, playing_ ? kPillLit : kPillGlass)) togglePlay();
         playGlyph(dl, ImVec2(ix, cy - pillLift("##play")), ImVec2(playW, btnH), !busy);
-        float lx = ix + playW + 12.0f * u;
+        float lx = ix + playW + std::floor(0.9f * E);
         {
             const std::string t = mmss(double(playhead_) / fps()) + " / " + mmss(double(endFrame()) / fps());
-            const ImVec2 ts = ImGui::CalcTextSize(t.c_str());
-            dl->AddText(ImVec2(lx, cy + (btnH - ts.y) * 0.5f), lin(0x4a5568), t.c_str());
-            lx += ts.x + 16.0f * u;
+            const ImVec2 ts(veTextW(t.c_str()), ImGui::GetFontSize());
+            dl->AddText(ImVec2(lx, std::floor(cy + (btnH - ts.y) * 0.5f)), IM_COL32(255, 255, 255, 215), t.c_str());
+            lx += ts.x + std::floor(1.2f * E);
         }
         float rx = ix + iw;
-        auto ctl = [&](const char *id, const char *label, bool enabled) {
-            const float w = ImGui::CalcTextSize(label).x + 28.0f * u;
+        auto ctl = [&](const char *id, const char *label, bool enabled, int look = kPillGlass) {
+            const float w = std::floor(veTextW(label) + 2.4f * E);
             rx -= w;
-            const bool hit = pill(id, label, ImVec2(rx, cy), ImVec2(w, btnH), enabled, dt);
-            rx -= 8.0f * u;
+            const bool hit = pill(id, label, ImVec2(rx, cy), ImVec2(w, btnH), enabled, dt, look);
+            rx -= std::floor(0.6f * E);
             return hit;
         };
         const int si = clipIndex(selId_);
-        if (ctl("##del", "delete", !busy && si >= 0)) deleteSelected();
+        if (ctl("##del", "delete", !busy && si >= 0, kPillRed)) deleteSelected();
         bool canCut = false;
         for (const TClip &c : clips_) canCut = canCut || (c.start < playhead_ && c.end() > playhead_);
         if (ctl("##cut", "cut", !busy && canCut)) cut();
@@ -1310,7 +1445,7 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
             if (!c.audio) {
                 lx += valuePill("##size", "size %d%%", c.scale, 0.05f, 4.0f, 1.0f, c.scale * 100.0f,
                                 ImVec2(lx, vy), btnH, dt) + 8.0f * u;
-                const float rw = ImGui::CalcTextSize("reset").x + 28.0f * u;
+                const float rw = std::floor(veTextW("reset") + 2.4f * E);
                 const bool moved = c.scale != 1.0f || c.x != 0.0f || c.y != 0.0f || c.opacity != 1.0f;
                 if (lx + rw < rx && pill("##reset", "reset", ImVec2(lx, vy), ImVec2(rw, btnH), moved, dt)) {
                     pushUndo();
@@ -1330,28 +1465,34 @@ void VideoEditor::drawPanel(float fbW, float fbH, float dt) {
 // The picture, and the selected layer's handle on it: drag to move it, roll the wheel to size it. A click
 // that does not drag plays and pauses, as it does in every player.
 void VideoEditor::drawStage(ImDrawList *dl, ImVec2 a, ImVec2 b, float u) {
-    // SQUARE (user 2026-11-17: "you seemed to have curved the edges of the video on playback. remove that"): the picture
-    // was drawn with 16 px rounded corners, cutting the take's own corners off
-    const float r = 0.0f * u;
+    // CURVED AGAIN (user 2026-11-22, the main UI's look: "make the video box have curved edges as well.. not square
+    // edges"; it was made square 11-17, "you seemed to have curved the edges of the video on playback. remove that"):
+    // the dock's rounding, a little less -- the picture's own corners are cut, the export is not
+    const float E = ImGui::GetFontSize();
     const float W = b.x - a.x, H = b.y - a.y;
-    softShadow(dl, a, b, r, 18.0f * u, 44.0f * u, 0.55f);
-    dl->AddRectFilled(a, b, lin(0x0a0c11), r);
+    const float r = std::min(1.8f * E, 0.25f * std::min(W, H)) + 0.0f * u;
+    veRings(dl, a, b, r, 10, E * 0.09f, 30.0f);   // (the main UI's drop shadow; no rim -- the panel lost its outlines)
+    dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 255), r);
     if (canvas_)
         dl->AddImageRounded(reinterpret_cast<ImTextureID>(canvas_.get()), a, b, ImVec2(0, 0), ImVec2(1, 1),
                             IM_COL32_WHITE, r);
-    dl->AddRect(a, b, lin(0x2a3342), r, 0, std::max(1.0f, u));
+    // THE LED ROUND THE VIDEO (user 2026-11-22: "remove the white outline around the video and add the led"): the
+    // panel's light on the picture's rounded edge, a beat behind the dock's
+    v2::yLed(dl, a, b, r, E, 1.0f, 0.5f);
 
     const bool busy = exp_.active;
     const int si = clipIndex(selId_);
     TClip *sc = si >= 0 && !clips_[size_t(si)].audio ? &clips_[size_t(si)] : nullptr;
     const bool live = sc && !vHidden_[size_t(sc->track)] && sc->covers(playhead_) && !busy;
     if (live) {
+        // THE SELECTED LAYER'S BOX -- only when it is NOT the whole picture (a full-frame clip's box was the square white
+        // outline over the rounded video): a moved or sized layer wears the LED, cut to the part on the picture
         const Falcor::float4 rc = layerRect(*sc);
         const float kx = W / float(std::max(1, take_.width)), ky = H / float(std::max(1, take_.height));
-        const ImVec2 la(a.x + rc.x * kx, a.y + rc.y * ky), lb(a.x + rc.z * kx, a.y + rc.w * ky);
-        dl->PushClipRect(a, b, true);
-        dl->AddRect(la, lb, lin(kGold, 0.9f), 0.0f, 0, std::max(1.0f, 1.5f * u));
-        dl->PopClipRect();
+        const ImVec2 la(std::max(a.x, a.x + rc.x * kx), std::max(a.y, a.y + rc.y * ky));
+        const ImVec2 lb(std::min(b.x, a.x + rc.z * kx), std::min(b.y, a.y + rc.w * ky));
+        const bool whole = la.x <= a.x + 1.0f && la.y <= a.y + 1.0f && lb.x >= b.x - 1.0f && lb.y >= b.y - 1.0f;
+        if (!whole && lb.x - la.x > 4.0f && lb.y - la.y > 4.0f) v2::yLed(dl, la, lb, 0.0f, E, 0.8f, 0.0f);
     }
 
     ImGui::SetCursorScreenPos(a);
@@ -1384,9 +1525,10 @@ void VideoEditor::drawStage(ImDrawList *dl, ImVec2 a, ImVec2 b, float u) {
 }
 
 void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
-    const float r = 12.0f * u;
-    dl->AddRectFilled(o, ImVec2(o.x + sz.x, o.y + sz.y), lin(0x0d1017), r);
-    dl->AddRect(o, ImVec2(o.x + sz.x, o.y + sz.y), lin(0x232c3a), r, 0, std::max(1.0f, u));
+    // A WELL IN THE CARD: darker glass, no rim (the main UI has none)
+    const float E = ImGui::GetFontSize();
+    const float r = std::min(1.2f * E, 0.5f * sz.y);
+    v2::yGlassBody(dl, o, ImVec2(o.x + sz.x, o.y + sz.y), r, IM_COL32(0, 0, 0, 120), sz.y * 0.5f);
 
     const float in = 6.0f * u;
     const float headW = ImGui::CalcTextSize("V8").x + 16.0f * u;
@@ -1468,14 +1610,14 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
             off = !off;
         }
         const bool hov = ImGui::IsItemHovered();
-        dl->AddRectFilled(ha, hb, lin(l.audio ? 0x152019 : 0x1d1a12), 5.0f * u);
-        dl->AddRect(ha, hb, lin(hov ? kGoldDeep : 0x2a3342), 5.0f * u, 0, std::max(1.0f, u));
-        const ImVec2 ts = ImGui::CalcTextSize(label);
+        // (NO BOX -- user 2026-11-22: "remove the boxes around the v2, v1, a1, etc": the words alone, white; off: dim,
+        //  struck through in the switches' red)
+        const ImVec2 ts(veTextW(label), ImGui::GetFontSize());
         const ImVec2 tp(std::floor(ha.x + (hb.x - ha.x - ts.x) * 0.5f), std::floor(ha.y + (hb.y - ha.y - ts.y) * 0.5f));
-        dl->AddText(tp, off ? lin(0x4a5568) : lin(l.audio ? 0x8fe0b0 : kGoldLight), label);
+        dl->AddText(tp, off ? IM_COL32(255, 255, 255, 80) : IM_COL32(255, 255, 255, hov ? 255 : 220), label);
         if (off)   // struck through: hidden / muted
             dl->AddLine(ImVec2(ha.x + 4.0f * u, hb.y - 4.0f * u), ImVec2(hb.x - 4.0f * u, ha.y + 4.0f * u),
-                        lin(0xd65a5a), std::max(1.0f, 1.5f * u));
+                        IM_COL32(255, 64, 64, 235), std::max(1.0f, 1.5f * u));
         if (hov) ImGui::SetTooltip(l.audio ? "click to mute this sound track" : "click to hide this picture track");
     }
 
@@ -1695,24 +1837,24 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
         const double s0 = std::floor(viewStart_ / fps() / st) * st;
         for (double s = s0; s <= (viewStart_ + viewLenNow) / fps() + st; s += st) {
             const float x = std::floor(xOfNow(s * fps()));
-            dl->AddLine(ImVec2(x, ay0 + rulerH_ * 0.55f), ImVec2(x, ay0 + rulerH_), lin(0x3a4558), std::max(1.0f, u));
+            dl->AddLine(ImVec2(x, ay0 + rulerH_ * 0.55f), ImVec2(x, ay0 + rulerH_), IM_COL32(255, 255, 255, 70), std::max(1.0f, u));
             const std::string t = mmss(s);
-            dl->AddText(ImVec2(x + 3.0f * u, ay0), lin(0x7f92ad), t.c_str());
+            dl->AddText(ImVec2(x + 0.5f * E, ay0), IM_COL32(255, 255, 255, 140), t.c_str());   // (clear of the playhead's knob)
             const float hx = std::floor(xOfNow((s + st * 0.5) * fps()));
-            dl->AddLine(ImVec2(hx, ay0 + rulerH_ * 0.8f), ImVec2(hx, ay0 + rulerH_), lin(0x2a3342), std::max(1.0f, u));
+            dl->AddLine(ImVec2(hx, ay0 + rulerH_ * 0.8f), ImVec2(hx, ay0 + rulerH_), IM_COL32(255, 255, 255, 35), std::max(1.0f, u));
         }
     }
     // -- the lanes' floors ---------------------------------------------
     for (const Lane &l : lanes) {
         const bool off = l.audio ? aMuted_[size_t(l.track)] : vHidden_[size_t(l.track)];
-        dl->AddRectFilled(ImVec2(lx0, l.y0 + u), ImVec2(lx1, l.y1 - u), lin(l.audio ? 0x111712 : 0x14130f, off ? 0.5f : 1.0f));
+        dl->AddRectFilled(ImVec2(lx0, l.y0 + u), ImVec2(lx1, l.y1 - u), IM_COL32(255, 255, 255, off ? 4 : 10),
+                         0.5f * (l.y1 - l.y0 - 2.0f * u));   // (PILL ENDS -- "make the video sections tips pills")
     }
     // the boundary between pictures and sound
     if (const Lane *a1 = laneOf(true, 0))
-        dl->AddLine(ImVec2(lx0, a1->y0), ImVec2(lx1, a1->y0), lin(0x3a4558), std::max(1.0f, u));
+        dl->AddLine(ImVec2(lx0, a1->y0), ImVec2(lx1, a1->y0), IM_COL32(255, 255, 255, 45), std::max(1.0f, u));
 
     // -- the clips ---------------------------------------------------------
-    const float cr = 6.0f * u;
     auto drawClip = [&](size_t i) {
         const TClip &c = clips_[i];
         const Lane *l = laneOf(c.audio, c.track);
@@ -1721,10 +1863,13 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
         const float xb = std::max(xa + 3.0f * u, xOfNow(double(c.end())));
         if (xb < lx0 || xa > lx1) return;
         const ImVec2 a(xa, l->y0 + 2.0f * u), b(xb, l->y1 - 2.0f * u);
+        // PILLS (user 2026-11-22: "make the video sections tips pills as well"): a clip's ends are half its height round
+        const float cr = 0.5f * std::min(b.y - a.y, b.x - a.x);
         const bool sel = inSelection(int(i));
         const Media &md = *media_[size_t(c.media)];
         if (!c.audio) {
-            gradientRect(dl, a, b, cr, lin(sel ? 0x8a6d2a : 0x6a5524), lin(sel ? 0x5e4a1c : 0x4a3b18));
+            // (a picture: dark blue glass, the LED's first hue -- in the main UI's lifted space, see veRgb)
+            gradientRect(dl, a, b, cr, veRgb(0.020f, 0.034f, sel ? 0.110f : 0.080f, 0.96f), veRgb(0.006f, 0.010f, 0.030f, 0.96f));
             // THE FILMSTRIP: whole frames tiled along the timeline at one per lane-height of width, drawn only
             // where this clip is -- a tile keeps its place when a trim moves an edge
             if (!md.strip.empty() && md.w > 0 && md.h > 0) {
@@ -1738,18 +1883,19 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
                     const int64_t tf = std::clamp<int64_t>(int64_t(viewStart_ + double(((t0 + t1) * 0.5f - lx0) / LW) * viewLenNow),
                                                            c.start, c.end() - 1);
                     if (Falcor::Texture *tex = stripNearest(md, mediaFrame(c, tf)))
-                        dl->AddImage(reinterpret_cast<ImTextureID>(tex), ImVec2(t0, a.y), ImVec2(t1, b.y));
+                        veImagePill(dl, reinterpret_cast<ImTextureID>(tex), t0, t1, a, b, cr, lx0, lx1);   // (cut to the pill)
                 }
                 dl->PopClipRect();
             }
         } else {
-            gradientRect(dl, a, b, cr, lin(sel ? 0x3a7a58 : 0x2f5a46), lin(sel ? 0x285a3e : 0x21412f));
-            // THE WAVEFORM: the loudest 10 ms under each column
+            // (a sound: dark violet glass, the LED's second hue)
+            gradientRect(dl, a, b, cr, veRgb(0.045f, 0.022f, sel ? 0.120f : 0.090f, 0.96f), veRgb(0.014f, 0.007f, 0.032f, 0.96f));
+            // THE WAVEFORM: the loudest 10 ms under each column -- IN THE LED'S COLOURS, flowing as the main UI's sliders do
             if (!md.peaks.empty()) {
                 const float step = std::max(1.0f, 2.0f * u);
                 const float mid = (a.y + b.y) * 0.5f, half = (b.y - a.y) * 0.5f - 2.0f * u;
                 const double spf = 48000.0 / fps();   // samples a frame
-                const ImU32 wc = lin(0x9ff0c0, 0.85f);
+                const float cyc = float(ImGui::GetTime()) * 0.25f;
                 for (float x = std::max(a.x, lx0); x < std::min(b.x, lx1); x += step) {
                     const double f0 = viewStart_ + double((x - lx0) / LW) * viewLenNow;
                     const double f1 = viewStart_ + double((x + step - lx0) / LW) * viewLenNow;
@@ -1759,29 +1905,44 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
                     const int64_t b1 = std::min<int64_t>(int64_t(md.peaks.size()), int64_t(s1) / kPeakSamples + 1);
                     int pk = 0;
                     for (int64_t k = b0; k < b1; ++k) pk = std::max(pk, int(md.peaks[size_t(k)]));
-                    const float hh = std::max(0.5f * u, half * std::min(1.0f, float(pk) / 255.0f * c.volume));
-                    dl->AddRectFilled(ImVec2(x, mid - hh), ImVec2(x + std::max(1.0f, step - 0.5f * u), mid + hh), wc);
+                    // (inside the pill's round ends too)
+                    const float dxe = x < a.x + cr ? a.x + cr - x : x > b.x - cr ? x - (b.x - cr) : 0.0f;
+                    const float room = std::sqrt(std::max(0.0f, cr * cr - dxe * dxe)) - 2.0f * u;
+                    const float hh = std::min(std::max(0.0f, room),
+                                              std::max(0.5f * u, half * std::min(1.0f, float(pk) / 255.0f * c.volume)));
+                    dl->AddRectFilled(ImVec2(x, mid - hh), ImVec2(x + std::max(1.0f, step - 0.5f * u), mid + hh),
+                                      veLed((x - lx0) / LW * 0.6f - cyc, sel ? 0.95f : 0.80f));
                 }
             }
         }
         // the file's name, top left
         if (b.x - a.x > 30.0f * u) {
             dl->PushClipRect(ImVec2(std::max(a.x, lx0), a.y), ImVec2(std::min(b.x, lx1) - 6.0f * u, b.y), true);
-            const ImVec2 tp(std::max(a.x, lx0) + 7.0f * u, a.y + 2.0f * u);
-            dl->AddText(ImVec2(tp.x + u, tp.y + u), lin(0x000000, 0.7f), md.name.c_str());
-            dl->AddText(tp, lin(0xf4ecd8), md.name.c_str());
+            const ImVec2 tp(std::max(a.x + 0.9f * cr, lx0 + 7.0f * u), a.y + 2.0f * u);   // (clear of the round end)
+            dl->AddText(ImVec2(tp.x + u, tp.y + u), IM_COL32(0, 0, 0, 180), md.name.c_str());
+            dl->AddText(tp, IM_COL32(255, 255, 255, sel ? 255 : 225), md.name.c_str());
             dl->PopClipRect();
         }
         const bool off = c.audio ? aMuted_[size_t(c.track)] : vHidden_[size_t(c.track)];
-        if (off) dl->AddRectFilled(a, b, lin(0x000000, 0.55f), cr);
-        dl->AddRect(a, b, lin(sel ? kGoldLight : (c.audio ? 0x4f8a6a : 0x8a6f33)), cr, 0, std::max(1.0f, u));
-        if (sel)
-            dl->AddRect(ImVec2(a.x + u, a.y + u), ImVec2(b.x - u, b.y - u), lin(kGoldLight), std::max(0.0f, cr - u), 0,
-                        std::max(1.0f, u));
-        // .veHandle, both ends -- GOLD
-        const float hw = std::min(handleW, (b.x - a.x) * 0.5f);
-        dl->AddRectFilled(a, ImVec2(a.x + hw, b.y), lin(kGold, sel ? 0.95f : 0.6f), cr, ImDrawFlags_RoundCornersLeft);
-        dl->AddRectFilled(ImVec2(b.x - hw, a.y), b, lin(kGold, sel ? 0.95f : 0.6f), cr, ImDrawFlags_RoundCornersRight);
+        if (off) dl->AddRectFilled(a, b, IM_COL32(0, 0, 0, 170), cr);
+        // (a faint rim; THE SELECTION WEARS THE LED -- the panel's light round what is chosen, over the part in view)
+        dl->AddRect(a, b, IM_COL32(255, 255, 255, sel ? 200 : 30), cr, 0, std::max(1.0f, u));
+        if (sel) {
+            const ImVec2 va(std::max(a.x, lx0), a.y), vb2(std::min(b.x, lx1), b.y);
+            if (vb2.x - va.x > 2.0f * cr) v2::yLed(dl, va, vb2, cr, E, 0.7f, 0.0f);
+        }
+        // .veHandle, both ends -- the main UI's KNOB WHITE (was gold): white at the top to a light grey
+        // (each the pill's own round end -- the whole pill drawn, cut to the end's width)
+        const float hw = std::min(std::max(handleW, 0.6f * cr), (b.x - a.x) * 0.5f);
+        const int hv0 = dl->VtxBuffer.Size;
+        const int hA = sel ? 245 : 120;
+        dl->PushClipRect(ImVec2(a.x, a.y - 1.0f), ImVec2(a.x + hw, b.y + 1.0f), true);
+        dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, hA), cr);
+        dl->PopClipRect();
+        dl->PushClipRect(ImVec2(b.x - hw, a.y - 1.0f), ImVec2(b.x, b.y + 1.0f), true);
+        dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, hA), cr);
+        dl->PopClipRect();
+        veKnobShade(dl, hv0, a.y, b.y);
     };
     for (size_t i = 0; i < clips_.size(); ++i)
         if (!inSelection(int(i))) drawClip(i);
@@ -1791,46 +1952,61 @@ void VideoEditor::drawTimeline(ImDrawList *dl, ImVec2 o, ImVec2 sz, float u) {
     // a file on its way in
     if (!imports_.empty()) {
         const char *t = "adding...";
-        dl->AddText(ImVec2(lx1 - ImGui::CalcTextSize(t).x - 6.0f * u, ay0), lin(kGoldLight), t);
+        dl->AddText(ImVec2(lx1 - veTextW(t) - 6.0f * u, ay0), IM_COL32(255, 255, 255, 200), t);
     }
 
-    // #vePlayhead: 2 px of GOLD with a glow, over everything, and a cap on the ruler
+    // #vePlayhead: THE MAIN UI'S SLIDER KNOB on the ruler and a white line down from it, a dark line under both so it
+    // reads over any clip (was gold with a glow)
     const float px = std::floor(xOfNow(double(playhead_)));
-    for (int k = 3; k >= 1; --k)
-        dl->AddRectFilled(ImVec2(px - float(k) * 2.0f * u, ay0), ImVec2(px + 2.0f * u + float(k) * 2.0f * u, ay1),
-                          lin(kGold, 0.10f), float(k) * 2.0f * u);
-    dl->AddRectFilled(ImVec2(px, ay0), ImVec2(px + std::max(2.0f, 2.0f * u), ay1), lin(kGold));
-    const float cw = 5.0f * u;
-    dl->AddTriangleFilled(ImVec2(px + u - cw, ay0), ImVec2(px + u + cw, ay0), ImVec2(px + u, ay0 + cw * 1.3f), lin(kGold));
+    const float pw = std::max(2.0f, 2.0f * u);
+    dl->AddRectFilled(ImVec2(px - pw, ay0), ImVec2(px + 2.0f * pw, ay1), IM_COL32(0, 0, 0, 90));
+    dl->AddRectFilled(ImVec2(px, ay0), ImVec2(px + pw, ay1), IM_COL32(255, 255, 255, 245));
     dl->PopClipRect();
+    {   // (the knob is drawn unclipped, so it stays whole at either end of the view)
+        const float kr = std::max(4.0f, 0.42f * E);
+        const ImVec2 kc(px + 0.5f * pw, ay0 + kr * 0.9f);
+        if (kc.x >= lx0 - kr && kc.x <= lx1 + kr) {
+            dl->AddCircleFilled(ImVec2(kc.x, kc.y + 0.08f * E), kr + 0.12f * E, IM_COL32(0, 0, 0, 110), 24);
+            const int kv0 = dl->VtxBuffer.Size;
+            dl->AddCircleFilled(kc, kr, IM_COL32(255, 255, 255, 255), 24);
+            veKnobShade(dl, kv0, kc.y - kr, kc.y + kr);
+        }
+    }
 }
 
 bool VideoEditor::pill(const char *id, const char *label, ImVec2 pos, ImVec2 size, bool enabled,
-                       float dt) {
+                       float dt, int look, float fill) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    const float u = ImGui::GetFontSize() / 12.0f;
+    const float E = ImGui::GetFontSize();
     ImGui::SetCursorScreenPos(pos);
     if (!enabled) ImGui::BeginDisabled();
     const bool pressed = ImGui::InvisibleButton(id, size);
     const bool hov = enabled && ImGui::IsItemHovered();
+    const bool act = enabled && ImGui::IsItemActive();
     if (!enabled) ImGui::EndDisabled();
 
+    // THE MAIN UI'S HOVER: it lifts toward you (pillLift), eased over ~0.08 s, and settles while pressed
     float &t = pillLiftRef(liftId(id));
-    const float target = hov ? 1.0f : 0.0f;
-    t += (target - t) * std::min(1.0f, dt / 0.05f);  // ~0.15 s to settle
-    const float lift = t * 3.0f * u;
+    t += ((hov && !act ? 1.0f : 0.0f) - t) * (1.0f - std::exp(-dt / 0.08f));
+    const float lift = pillLift(id);
     const ImVec2 a(pos.x, pos.y - lift), b(pos.x + size.x, pos.y + size.y - lift);
-    const float r = size.y * 0.5f;
-    const float alpha = enabled ? 1.0f : 0.4f;
-    if (t > 0.01f) softShadow(dl, a, b, r, 6.0f * u, 14.0f * u, 0.5f * t);
-    dl->AddRectFilled(a, b, lin(0x1a2331, alpha), r);
-    const uint32_t edge = !enabled ? 0x2a3342 : (hov ? 0xd2a453 : 0x33405a);
-    dl->AddRect(a, b, lin(edge, alpha), r, 0, std::max(1.0f, u));
+    const float r = 0.5f * size.y;
+    const bool shown = enabled || fill >= 0.0f;   // (exporting: not a button, but not greyed either)
+    const float phase = 0.17f * float(gVePillN++);
+    veRings(dl, a, b, r, 6, E * 0.07f, shown ? 34.0f : 16.0f);
+    if (look == kPillRed) {   // the ESC panel's EXIT
+        v2::yGlassBody(dl, a, b, r, veRgb(214.0f / 255.0f, 64.0f / 255.0f, 64.0f / 255.0f,
+                                          !enabled ? 0.30f : act ? 1.0f : hov ? 0.92f : 0.75f), size.y * 0.6f);
+    } else if (look == kPillLit && enabled) {   // the page shown on the panel's tabs
+        veLedFill(dl, a, b, r, phase, 1.0f);
+    } else {
+        v2::yGlassBody(dl, a, b, r, veGlass(!shown ? 0.55f : hov ? 0.90f : 0.80f), size.y * 0.6f);
+        if (fill >= 0.0f) veLedFill(dl, a, b, r, phase, 0.85f, a.x + (b.x - a.x) * std::clamp(fill, 0.0f, 1.0f));
+        if (shown) v2::yLed(dl, a, b, r, E, 1.0f, phase);
+    }
     if (label && *label) {
-        const ImVec2 ts = ImGui::CalcTextSize(label);
-        dl->AddText(ImVec2(std::floor(a.x + (size.x - ts.x) * 0.5f),
-                           std::floor(a.y + (size.y - ts.y) * 0.5f)),
-                    lin(hov ? 0xffd76a : 0xcfe0f4, alpha), label);
+        dl->AddText(ImVec2(std::floor(a.x + (size.x - veTextW(label)) * 0.5f), std::floor(a.y + (size.y - E) * 0.5f)),
+                    IM_COL32(255, 255, 255, !shown ? 90 : hov ? 255 : 235), label);
     }
     return pressed && enabled;
 }
@@ -1839,11 +2015,12 @@ float VideoEditor::valuePill(const char *id, const char *fmt, float &v, float lo
                              float shown, ImVec2 pos, float h, float dt) {
     ImDrawList *dl = ImGui::GetWindowDrawList();
     const float u = ImGui::GetFontSize() / 12.0f;
+    const float E = ImGui::GetFontSize();
     char label[48];
     std::snprintf(label, sizeof(label), fmt, int(std::lround(shown)));
     char widest[48];
     std::snprintf(widest, sizeof(widest), fmt, 400);   // a steady width while the number changes
-    const float w = ImGui::CalcTextSize(widest).x + 28.0f * u;
+    const float w = std::floor(veTextW(widest) + 2.4f * E);
     ImGui::SetCursorScreenPos(pos);
     ImGui::InvisibleButton(id, ImVec2(w, h));
     const bool hov = ImGui::IsItemHovered() || ImGui::IsItemActive();
@@ -1863,23 +2040,19 @@ float VideoEditor::valuePill(const char *id, const char *fmt, float &v, float lo
     if (hov) ImGui::SetMouseCursor(ImGuiMouseCursor_ResizeEW);
 
     float &t = pillLiftRef(liftId(id));
-    t += ((hov ? 1.0f : 0.0f) - t) * std::min(1.0f, dt / 0.05f);
-    const float lift = t * 3.0f * u;
+    t += ((ImGui::IsItemHovered() && !ImGui::IsItemActive() ? 1.0f : 0.0f) - t) * (1.0f - std::exp(-dt / 0.08f));
+    const float lift = pillLift(id);
     const ImVec2 a(pos.x, pos.y - lift), b(pos.x + w, pos.y + h - lift);
     const float r = h * 0.5f;
-    if (t > 0.01f) softShadow(dl, a, b, r, 6.0f * u, 14.0f * u, 0.5f * t);
-    dl->AddRectFilled(a, b, lin(0x1a2331), r);
-    // how far along: gold, under the label
+    const float phase = 0.17f * float(gVePillN++);
+    veRings(dl, a, b, r, 6, E * 0.07f, 34.0f);
+    v2::yGlassBody(dl, a, b, r, veGlass(hov ? 0.90f : 0.80f), h * 0.6f);
+    // how far along: THE LED'S COLOURS, as the main UI's sliders fill -- under the label
     const float k = std::clamp((v - lo) / std::max(1e-6f, hi - lo), 0.0f, 1.0f);
-    if (k > 0.0f) {
-        dl->PushClipRect(a, ImVec2(a.x + (b.x - a.x) * k, b.y), true);
-        dl->AddRectFilled(a, b, lin(kGoldDeep, 0.35f), r);
-        dl->PopClipRect();
-    }
-    dl->AddRect(a, b, lin(hov ? kGoldDeep : 0x33405a), r, 0, std::max(1.0f, u));
-    const ImVec2 ts = ImGui::CalcTextSize(label);
-    dl->AddText(ImVec2(std::floor(a.x + (w - ts.x) * 0.5f), std::floor(a.y + (h - ts.y) * 0.5f)),
-                lin(hov ? kGoldLight : 0xcfe0f4), label);
+    if (k > 0.0f) veLedFill(dl, a, b, r, phase, hov ? 0.75f : 0.60f, a.x + (b.x - a.x) * k);
+    v2::yLed(dl, a, b, r, E, 1.0f, phase);
+    dl->AddText(ImVec2(std::floor(a.x + (w - veTextW(label)) * 0.5f), std::floor(a.y + (h - E) * 0.5f)),
+                IM_COL32(255, 255, 255, hov ? 255 : 235), label);
     return w;
 }
 

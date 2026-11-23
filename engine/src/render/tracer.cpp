@@ -303,8 +303,13 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     if (frozen) return;   // (the web panel is over the frame -- see Tracer::frozen)
     // THE GRASS SWAY'S CODE FOLLOWS ITS SWITCH, as the ocean's below (2026-10-11: compiled in
     // with the sway off it cost 2.1 ms of camera trace at 3820x1990). [\] recompiles once.
+    // ...BUT NO LONGER FLIPPED IN PLAY (user 2026-11-22: "when toggling off wind. it crashed my game"): the flip recompiled
+    // the trace on the spot -- a frame of minutes (157 s measured 2026-11-15), the game frozen and taken for dead. The
+    // blades' code is compiled in for good now; the walk asks gClip8.z (the disc's radius, 0 with the wind off) as it
+    // always did, so the wind box costs nothing to switch. V2_GRASS_SWAY_FLIP=1: the old per-switch define (A/B)
     {
-        const bool want = grassWind.z > 0.0f;
+        static const bool kFlip = std::getenv("V2_GRASS_SWAY_FLIP") != nullptr;
+        const bool want = kFlip ? grassWind.z > 0.0f : true;
         if (want != grassCompiled_) {
             grassCompiled_ = want;
             const char *v = want ? "1" : "0";
@@ -1627,6 +1632,11 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), wakeMode, 0.0f, 0.0f);   // (y: 1 a plane's wash -- washEta)
     var["gClipCB"]["gClip39"] = wakeBoat;      // ...and the boat's wake -- see wake
     var["gClipCB"]["gClip41"] = tunnelRoad;    // the dug road tunnel's road -- see tunnelRoad
+    var["gClipCB"]["gShadowCfg"] = shadowCfg;  // [L]'s SHADOWS box -- see shadowCfg
+    var["gClipCB"]["gShadowCfg2"] = shadowCfg2;
+    var["gClipCB"]["gStrandFade"] = strandFade;
+    var["gClipCB"]["gPlantFade0"] = plantFade0;
+    var["gClipCB"]["gPlantFade1"] = plantFade1;
     for (int i = 0; i < 4; ++i) var["gClipCB"]["gTunnelPts"][i] = tunnelPts[i];
     // ...zw: THE FAR FOREST's level-of-detail bias (V2_CANOPY_LOD, a MEASURING switch: the camera takes a
     // block of canopy whole this many mips sooner than it would bare ground)

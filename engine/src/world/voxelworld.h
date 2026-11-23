@@ -1008,7 +1008,13 @@ class Palette {
         // green from a bark is right here, where the colour is still in hand.
         // Recovering it later from the MaterialLook would be inferring a fact
         // that was already known and thrown away.
-        foliage_[id] = foliage ? 1u : 0u;
+        // ...BUT WOLF LICHEN IS BARK'S (user 2026-11-22, a red fir's chartreuse patches left hanging in the air as the tree
+        // came down: "theres a certain tree that doesnt tilt correctly"): pinegen's kPgWolfLichen (178, 212, 44) is green-
+        // dominant, so it was a LEAF -- and the fell holds leaves by leaf touching leaf from the stump's wood, so a strip
+        // of lichen up the bole stood where the trunk had been. It grows ON the bark: the wood's class for the physics,
+        // the fell and the blows; its look (the needles' lift, below) stays as it was
+        const bool wolfLichen = c[0] == 178 && c[1] == 212 && c[2] == 44;
+        foliage_[id] = (foliage && !wolfLichen) ? 1u : 0u;
         // ...AND WHETHER IT IS A PETAL, which is a narrower fact than foliage
         // and is needed by everything that reads the canopy to build something
         // ELSE out of it. See deriveGroundFromTrees.

@@ -354,13 +354,13 @@ class ToolSounds {
     // a column has turned ("also when the hoe tills dirt/grass"). A hoe blow on
     // the ground stays Silent in blow() so neither plays twice. One bag with the shovel,
     // so the two tools never repeat a take back to back between them.
-    void soil() { sfx_.play(soil_[size_t(soilBag_.next())]); }
+    void soil() { sfx_.play(soil_[size_t(soilBag_.next())], blowG_); }
 
     Blow blow(Takes takes, const Swing &s) {
         if (!s.hit) return Blow::Silent;  // a whiff is silent over there too
         // A PLANT, WHATEVER TOOL (a cave's vine, fern, mushroom, blossom or web -- see THE LEAF TAKE)
         if (s.foliage) {
-            sfx_.play(leaf_);
+            sfx_.play(leaf_, blowG_);
             return Blow::Leaf;
         }
         // A mushroom cap is one of the materials that engine never recorded,
@@ -392,10 +392,10 @@ class ToolSounds {
         if (toolTakes(takes, s)) {
             switch (takes) {
                 case Takes::Wood:
-                    sfx_.play(wood_[size_t(woodBag_.next())]);
+                    sfx_.play(wood_[size_t(woodBag_.next())], blowG_);
                     return Blow::Wood;
                 case Takes::Stone:
-                    sfx_.play(rock_[size_t(rockBag_.next())]);
+                    sfx_.play(rock_[size_t(rockBag_.next())], blowG_);
                     return Blow::Rock;
                 case Takes::Soil:
                     soil();
@@ -422,9 +422,22 @@ class ToolSounds {
         // The wrong tool, and the materials no tool in the kit takes -- rock to
         // an axe, a trunk to a shovel, bedrock to anything. That engine answers
         // all of them with the knock.
-        sfx_.play(block_);
+        sfx_.play(block_, blowG_);
         return Blow::Knock;
     }
+    // A ROUND'S IMPACT SOUNDS AS THE FIST'S BLOW ON THE SAME THING (user 2026-11-22: "when I shoot the hunting rifle into
+    // something play the correct sound effect. for example when I shoot a tree, play the wood thumping sound from the fist
+    // hitting the tree... do this for every surface"): blow() itself, at a gain -- quieter the further off it struck
+    Blow blowAt(Takes takes, const Swing &s, float g) {
+        blowG_ = g;
+        const Blow b = blow(takes, s);
+        blowG_ = 1.0f;
+        return b;
+    }
+    // ...and the impacts that are no swing: a house's wood, the level's stone, a shot apple's leaves
+    void woodAt(float g) { sfx_.play(wood_[size_t(woodBag_.next())], g); }
+    void rockAt(float g) { sfx_.play(rock_[size_t(rockBag_.next())], g); }
+    void leafAt(float g) { sfx_.play(leaf_, g); }
 
     // -- the bow, one voice per stage of the shot ---------------------------
     void draw() { sfx_.play(stretch_); }
@@ -546,6 +559,7 @@ class ToolSounds {
     int soil_[kSfxSoilTakes] = {-1, -1, -1, -1, -1};
     int block_ = -1, stretch_ = -1, swish_ = -1, impact_ = -1, reload_ = -1, pickUp_ = -1;
     int leaf_ = -1;   // impact_sounds/leaf/00.mp4 (a plant's blow)
+    float blowG_ = 1.0f;   // (blow's gain -- 1 but inside blowAt)
     static constexpr int kRifleTakes = 4;
     int rifle_[kRifleTakes] = {-1, -1, -1, -1};
     int rifles_ = 0;

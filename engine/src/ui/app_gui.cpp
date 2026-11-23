@@ -8,6 +8,8 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "platform/obsrec.h"   // (the record key driving OBS)
+#include "ui/compass.h"   // (gCompassInverted -- the compass above the coords)
 
 // JOST'S OWN OUTLINES, for apple.bat's ".net" (user 2026-11-22: "make the .net have the same styling as the download
 // button... a dark grey with transparency at the top and have the leds go around each letter of .net"): the LED has to
@@ -255,7 +257,15 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // the take is the window as the screen shows it (recorder.h screenHwnd), so whatever is drawn here is in the video.
     // Off while recording: the frame rate and latency, the REC / held / dropped box, the cinema word, the compass with its
     // coordinates and the place name. Back the frame the take stops.
-    const bool recClean = recorder_.recording();
+    // (OBS RECORDING COUNTS TOO -- platform/obsrec.h: its Game Capture takes the window as drawn, so the overlay hides the same
+    //  way; its lines -- "recording (OBS)", "saved -- ..." -- come up on the console line)
+    // ...BUT NOT WHILE IT RECORDS (user 2026-11-22: "when you record, dont record the obs: recording obs pill"): the line
+    // "recording (OBS)" came up the moment the take began and sat in its first seconds. While OBS records, none of its
+    // lines is shown, and one already up (a "starting OBS" still on its hold) goes at once; "saved -- ..." comes after
+    if (const std::string om = obsrec::takeMessage(); !om.empty() && !obsrec::active())
+        consoleMsg_ = "obs: " + om, consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
+    if (obsrec::active() && consoleMsg_.rfind("obs: ", 0) == 0) consoleMsg_.clear(), consoleMsgUntil_ = 0.0;
+    const bool recClean = recorder_.recording() || obsrec::active();
 
     // THE FACE FIRST, AND NOTHING ELSE ON THE FRAME THAT BAKES IT. The
     // window is what decides the size, so this cannot be done at load
@@ -269,8 +279,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // game, so a readout or a crosshair drawn after it would sit on top of
     // a modal; drawn before it they would only be dimmed clutter.
     if (videoEdit_.isOpen()) {
-        px3Font face(px3_);
-        const float scale = px3_ ? 1.0f : v2FontPx(fbH) / maxf(1.0f, ImGui::GetFontSize());
+        // IN THE MAIN UI'S TYPE (user 2026-11-22: "update and modernize the video editor with the main ui's styling"):
+        // Jost, the ESC panel's face (yFont_), the pixel face only when it was never baked
+        ImFont *veFace = yFont_ ? yFont_ : px3_;
+        px3Font face(veFace);
+        const float scale = veFace ? 1.0f : v2FontPx(fbH) / maxf(1.0f, ImGui::GetFontSize());
         videoEdit_.draw(fbW, fbH, scale);
         if (videoEdit_.wantsClose()) closeVideoEditor();
         return;
@@ -715,114 +728,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     if (!cinema_) drawConsoleBox(pGui, fbH);
     drawZombieRoundHud();   // (/zombie's round -- player/app_zombie.cpp)
     drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel; every frame: it slides out as it closes)
-    if (waterPanelOpen_) {
-        styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
-        Gui::Window ww(pGui, "water##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        // NO KEY IN THE TITLE, because it no longer has one -- this said
-        // "[I]" for a day after the panel had moved to [O], which is the
-        // argument for not naming a binding in a label at all.
-        ww.text("WATER");
-        ww.separator();
-        static const char *kWaterRows[12] = {
-            "sun sparkle",      // kWFGlint -- the PIXELATED one
-            "caustics",         // kWFCaustic
-            "world reflection", // kWFReflect
-            "absorption",       // kWFAbsorb
-            "in-scatter",       // kWFScatter
-            "sunlight to bed",  // kWFSunPath
-            "voxel swell",      // kWFSwell
-            "surface ripple",   // kWFRipple
-            "shore foam",       // kWFFoam
-            "sun glare",        // kWFSunGlare -- the smooth one
-            "waves from wind",  // kWFSpectrum -- off is v1's four trains
-            "voxel ocean (v3)", // kWFOcean -- the FFT ocean as columns
-        };
-        uint32_t wf = 0;
-        for (int b = 0; b < 12; ++b) {
-            // (NOT ON THE PANEL -- user 2026-11-17: "remove voxel ocean (v3) from the l keybind": its row is gone, its flag
-            //  keeps its default, so the water looks as it did)
-            if (b != 11) ww.checkbox(kWaterRows[b], waterTerm_[b]);
-            if (waterTerm_[b]) wf |= (1u << b);
-        }
-        tracer_.waterFlags = wf;
-        ww.separator();
-        // ---------------------------------------- THE WAVE HEIGHT, LIVE
-        // The nine above are on/off; this one is the amount, and it is the
-        // term that has actually been argued about. "Water mounds" twice
-        // and "you turned off the waves" once is one number being set from
-        // two rooms away, so it belongs on the panel with the rest of the
-        // water and not in a command-line flag nobody has open.
-        //
-        // 0 is a mirror, 1.0 is the full authored table (0.256 m of
-        // displacement over a 5.2 m wavelength -- a sea state), and the
-        // default sits under half of that.
-        ww.slider("wave height", tracer_.waterWaveGain, 0.0f, 1.0f);
-        ww.separator();
-        if (ww.button("all on")) {
-            for (int b = 0; b < 12; ++b) waterTerm_[b] = true;
-        }
-        const ImVec2 wsz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - wsz.x - 12.0f), 12.0f));
-        windBoxY_ = 12.0f + wsz.y + 8.0f;
-    }
-    // -- THE WIND, a box of its own UNDER the water panel (user 2026-10-11: "when pressing l give me
-    //    another box for these new settings. put a toggle there for wind" -- "put it under the water
-    //    settings"). WIND is the master: off, nothing in the wood moves; on, each group below that is
-    //    ticked does. Live, and saved with the rest of the settings.
-    if (waterPanelOpen_) {
-        styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
-        Gui::Window wn(pGui, "wind##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        wn.text("WIND");
-        wn.separator();
-        if (wn.checkbox("wind", opt_.swayOn)) saveSettings();   // the trees, bushes, flowers and grass alike
-        const ImVec2 nsz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - nsz.x - 12.0f), windBoxY_));
-        lifeBoxY_ = windBoxY_ + nsz.y + 8.0f;
-    }
-    // -- THE LIFE, a box under the wind's (user 2026-10-11: "let me toggle the life on and off under
-    //    the wind settings"): every animal and bird -- off, they sleep and are hidden; on, they wake
-    if (waterPanelOpen_) {
-        styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
-        Gui::Window lf(pGui, "life##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        lf.text("LIFE");
-        lf.separator();
-        if (lf.checkbox("life", opt_.lifeOn)) saveSettings();
-        const ImVec2 lsz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - lsz.x - 12.0f), lifeBoxY_));
-        worldBoxY_ = lifeBoxY_ + lsz.y + 8.0f;
-    }
-    // -- THE WORLD, a box under the life's (user 2026-10-11: "wipe the world again ... I want to add
-    //    things back one at a time"): each layer of the wood on its own switch, all off to start --
-    //    the trees, shrubs, boulders and flowers stream in and out live; grass and water repaint the
-    //    ground (a few seconds, level by level)
-    if (waterPanelOpen_) {
-        styleV2 style(pGui, px3_, 1.0f, fbH);
-        ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
-        Gui::Window wd(pGui, "world##v2", {0, 0}, {0, 0}, kBare);
-        px3Font face(px3_);
-        ImGui::SetWindowFontScale(style.scale);
-        wd.text("WORLD");
-        wd.separator();
-        bool ch = wd.checkbox("trees", opt_.showTrees);
-        ch |= wd.checkbox("shrubs", opt_.showShrubs);
-        ch |= wd.checkbox("boulders", opt_.showBoulders);
-        ch |= wd.checkbox("flowers", opt_.showFlowers);
-        ch |= wd.checkbox("mushrooms", opt_.showMushrooms);
-        ch |= wd.checkbox("grass", opt_.showGrass);
-        ch |= wd.checkbox("water", opt_.showWater);
-        if (ch) saveSettings();
-        const ImVec2 dsz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(maxf(0.0f, fbW - dsz.x - 12.0f), worldBoxY_));
-    }
+    // [L]: THE WATER, WIND & LIFE AND WORLD SWITCHES -- one card in the middle, in the settings panel's look (drawLPanel;
+    // user 2026-11-22: "modernize our l settings ui to match the main ui" -- the four pixel-font boxes down the right are gone)
+    drawLPanel(pGui, fbW, fbH);   // (every frame: it slides out as it closes -- see drawLPanel's lOpen)
 
     // -------------------------------------------------------------------
     // THE STACK BADGE'S FOUR NUMBERS, LIVE.
@@ -1333,12 +1241,114 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // next to each other horizontally") -- x y z on one line, the biome's size,
         // and the biome name a line lower. (They lived in the top-left corner under
         // the frame rate until now.)
+        // A SLEEK COMPASS ABOVE THE COORDINATES (user 2026-11-22: "when turning on coordinates add a sleek compass at the
+        // top... put it above the coords. make it modern using the modern text"): a heading tape in the website's Jost
+        // (yFont_) -- 120 degrees across, a tick every 5, taller every 15, N E S W large and the four between small, N in
+        // the site's red, the ends fading out, and the heading under a centre notch. On with the coords, off while a take
+        // records (recClean -- the block this sits in)
+        if (showCoords_ && (yFont_ || yBigFont_)) {
+            ImFont *cf = yBigFont_ ? yBigFont_ : yFont_;
+            ImDrawList *cdl = ImGui::GetForegroundDrawList();
+            const float U = noticeUi_;
+            const float cx = fbW * 0.5f, halfW = 210.0f * U, arc = 60.0f;
+            const float labY = y, tickB = y + 30.0f * U;
+            auto wrap180c = [](float d) {
+                while (d > 180.0f) d -= 360.0f;
+                while (d < -180.0f) d += 360.0f;
+                return d;
+            };
+            auto fade = [&](float off) {   // 1 in the middle, 0 at the ends
+                const float e = clampf((std::fabs(off) / arc - 0.55f) / 0.45f, 0.0f, 1.0f);
+                return 1.0f - e * e * (3.0f - 2.0f * e);
+            };
+            auto col = [](int r, int g, int b, float a) { return IM_COL32(r, g, b, int(clampf(a, 0.0f, 1.0f) * 255.0f + 0.5f)); };
+            auto cLabel = [&](const char *t, float x, float top, float size, ImU32 c, float a) {
+                // CENTRED ON ITS INK (user 2026-11-22: "center the compass letters better on the tick"): the tracked face's
+                // width carries spacing after the last letter, so the ink's own span -- first glyph's X0 to last's X1 --
+                // is what sits on the tick
+                const float gk = size / maxf(1.0f, cf->FontSize);
+                float pen = 0.0f, ink0 = 1e9f, ink1 = -1e9f;
+                for (const char *p = t; *p; ++p) {
+                    const ImFontGlyph *g = cf->FindGlyph(ImWchar(*p));
+                    if (!g) continue;
+                    ink0 = std::min(ink0, pen + g->X0 * gk), ink1 = std::max(ink1, pen + g->X1 * gk);
+                    pen += g->AdvanceX * gk;
+                }
+                if (ink1 < ink0) ink0 = 0.0f, ink1 = cf->CalcTextSizeA(size, FLT_MAX, 0.0f, t).x;
+                const ImVec2 at(floorf(x - 0.5f * (ink0 + ink1) + 0.5f), floorf(top));
+                // a SOFT shadow: nine faint copies round a small drop (as the coords' under it)
+                for (int s = 0; s < 9; ++s) {
+                    const float ang = 6.2831853f * float(s) / 8.0f, rr = s == 8 ? 0.0f : 1.6f * U;
+                    cdl->AddText(cf, size, ImVec2(at.x + 1.0f * U + rr * std::cos(ang), at.y + 1.2f * U + rr * std::sin(ang)),
+                                 col(0, 0, 0, 0.07f * a), t);
+                }
+                cdl->AddText(cf, size, at, c, t);
+            };
+            // (no hairline under the ticks -- user 2026-11-22: "remove the line under the ticks")
+            const float lw = maxf(1.0f, 1.0f * U);
+            static const char *kPts[8] = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+            for (int b = 0; b < 360; b += 5) {
+                const float off = wrap180c(float(b) - yaw_);
+                if (std::fabs(off) > arc) continue;
+                const float x = cx + off / arc * halfW, a = fade(off);
+                if (b % 45 == 0) {
+                    const int k = b / 45;
+                    const bool card = k % 2 == 0;
+                    // (N in the settings switches' OFF red -- user 2026-11-22: "make the n for north slightly darker red" /
+                    //  "same red in the ui switches when off": ui::rgb(255, 64, 64), as switchAt's, so it shows the same)
+                    ImVec4 nRed = ui::rgb(255, 64, 64);
+                    nRed.w = a;
+                    const ImU32 c = k == 0 ? ImGui::GetColorU32(nRed) : col(238, 240, 244, (card ? 0.95f : 0.7f) * a);
+                    // (the rest INVERT what is under them, drawn by drawCompassPass before this -- user 2026-11-22: "can you
+                    //  make the font match the circle color? dynamic"; ImGui draws them only when that pass could not run)
+                    if (k == 0 || !gCompassInverted) cLabel(kPts[k], x, card ? labY : labY + 5.0f * U, (card ? 22.0f : 15.0f) * U, c, a);
+                    if (!gCompassInverted)
+                        cdl->AddRectFilled(ImVec2(floorf(x - 0.5f * lw), tickB - 5.0f * U), ImVec2(floorf(x - 0.5f * lw) + lw, tickB),
+                                           col(238, 240, 244, 0.8f * a));
+                } else if (!gCompassInverted) {
+                    const float h = (b % 15 == 0 ? 6.0f : 3.0f) * U;
+                    cdl->AddRectFilled(ImVec2(floorf(x - 0.5f * lw), tickB - h), ImVec2(floorf(x - 0.5f * lw) + lw, tickB),
+                                       col(238, 240, 244, (b % 15 == 0 ? 0.6f : 0.3f) * a));
+                }
+            }
+            // (no notch and no heading number under it -- user 2026-11-22: "remove the green arrow and the number beneath it")
+            y = tickB + 10.0f * U;
+        }
         if (showCoords_) {
             const std::string where = fmt("%.0f  %.0f  %.0f", pos_.x, pos_.y, pos_.z);
             // (25% bigger since 2026-11-21 -- user: "make the coords at the top of the screen 25% bigger": 0.5 -> 0.625,
             //  the line under it moved down with it)
-            noticeText(pGui, where.c_str(), fbW * 0.5f, y, 0.625f, 0.95f, ImVec4(0.77f, 0.80f, 0.84f, 1.0f),
-                       /*tracking=*/1.5f);
+            // (noticeText's lettering, but a SOFT drop shadow -- user 2026-11-22: "make the drop shadow under the numbers at
+            //  top softer": nine faint copies round a small drop, not one hard 2 px copy)
+            {
+                const float baseFs = px3_ ? px3_->FontSize : ImGui::GetFontSize();
+                const float npx = baseFs * 0.625f * noticeUi_;
+                ImFont *nf = yFont_ ? ((yBigFont_ && npx > 1.4f * yFont_->FontSize) ? yBigFont_ : yFont_)
+                                    : (px3_ ? px3_ : ImGui::GetFont());
+                const float sp = 1.5f * noticeUi_;
+                auto adv = [&](char ch) {
+                    const char one[2] = {ch, 0};
+                    return nf->CalcTextSizeA(npx, 1e9f, 0.0f, one).x;
+                };
+                float wide = 0.0f;
+                for (const char *p = where.c_str(); *p; ++p) wide += adv(*p) + sp;
+                wide -= sp;
+                if (nf->ConfigData) wide -= nf->ConfigData->GlyphExtraSpacing.x * (npx / maxf(1.0f, nf->FontSize));
+                ImDrawList *ndl = ImGui::GetForegroundDrawList();
+                const float U = noticeUi_;
+                const ImU32 txt = IM_COL32(196, 204, 214, int(0.95f * 255.0f));
+                float x = floorf(fbW * 0.5f - wide * 0.5f);
+                for (const char *p = where.c_str(); *p; ++p) {
+                    const char one[2] = {*p, 0};
+                    for (int s = 0; s < 9; ++s) {
+                        const float ang = 6.2831853f * float(s) / 8.0f, rr = s == 8 ? 0.0f : 1.8f * U;
+                        ndl->AddText(nf, npx, ImVec2(x + 1.0f * U + rr * std::cos(ang), y + 1.4f * U + rr * std::sin(ang)),
+                                     IM_COL32(0, 0, 0, 20), one);
+                    }
+                    ndl->AddText(nf, npx, ImVec2(floorf(x), floorf(y)), txt, one);
+                    x += adv(*p) + sp;
+                }
+            }
             y += cpx * 0.625f * noticeUi_ * 1.6f;
         }
         // half size (user 2026-09-27), with "loading..." -- see app_hud.inl
@@ -3515,9 +3525,28 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
         };
         const float now = float(ImGui::GetTime());
         const float flow = now * 0.25f + phase, breathe = 0.85f + 0.15f * sinf(now * 1.7f);
-        constexpr int kN = 320;
-        ImVec2 P[kN], Nm[kN];
-        for (int i = 0; i < kN; ++i) P[i] = at(L * float(i) / float(kN));
+        // SMOOTH CORNERS ON A BIG BOX (user 2026-11-22, the video editor's picture: "the corners... are not smooth"): 320
+        // points spread evenly round the whole edge left a large box ~5 a corner -- facets. Now the points are laid by
+        // piece: every corner's arc ~1 a 3 px of curve (at least 10), the straights ~1 a 10 px; Sf = each point's place
+        // round the loop (0..1), which the colour and the comet run on
+        std::vector<float> sAt;
+        sAt.reserve(512);
+        {
+            const float pieces[8] = {sw, arc, sh, arc, sw, arc, sh, arc};
+            float s0 = 0.0f;
+            for (int q = 0; q < 8; ++q) {
+                const float len = pieces[q];
+                const bool curve = (q & 1) != 0;
+                const int n = len <= 0.0f ? 0 : curve ? std::clamp(int(len / 3.0f), 10, 96) : std::clamp(int(len / 10.0f), 1, 400);
+                for (int j = 0; j < n; ++j) sAt.push_back(s0 + len * float(j) / float(n));
+                s0 += len;
+            }
+        }
+        const int kN = int(sAt.size());
+        if (kN < 8) return;
+        std::vector<ImVec2> P(static_cast<size_t>(kN)), Nm(static_cast<size_t>(kN));   // (not size_t(kN): that declares a function)
+        std::vector<float> Sf(static_cast<size_t>(kN));
+        for (int i = 0; i < kN; ++i) P[size_t(i)] = at(sAt[size_t(i)]), Sf[size_t(i)] = sAt[size_t(i)] / L;
         for (int i = 0; i < kN; ++i) {
             const ImVec2 t(P[(i + 1) % kN].x - P[(i + kN - 1) % kN].x, P[(i + 1) % kN].y - P[(i + kN - 1) % kN].y);
             const float tl = maxf(1e-4f, sqrtf(t.x * t.x + t.y * t.y));
@@ -3529,7 +3558,7 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
         // the rest of the edge dark; the head itself eases in over a short run ahead of it (no hard front)
         const float head = (now / 3.0f + phase) - floorf(now / 3.0f + phase);
         const auto comet = [&](int i) {
-            const float f = float(i) / float(kN);
+            const float f = Sf[size_t(i)];
             float behind = head - f;
             behind -= floorf(behind);
             float ahead = f - head;
@@ -3543,7 +3572,7 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
             dl->PrimReserve(kN * 12, kN * 3);
             const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
             for (int i = 0; i < kN; ++i) {
-                const float c = float(i) / float(kN) + flow;
+                const float c = Sf[size_t(i)] + flow;
                 const ImU32 mid = dark ? IM_COL32(0, 0, 0, int(255.0f * clampf(aMid * comet(i), 0.0f, 1.0f))) : colourAt(c, aMid * comet(i), lift);
                 const ImU32 off = dark ? IM_COL32(0, 0, 0, 0) : colourAt(c, 0.0f, lift);
                 dl->PrimWriteVtx(ImVec2(P[i].x - Nm[i].x * wIn, P[i].y - Nm[i].y * wIn), white, off);
@@ -3848,6 +3877,330 @@ static int gVolumesAgainAt = 0;
 static void volumesAgainTick(ForestApp *app, void (ForestApp::*apply)()) {
     if (gVolumesAgainAt < 0) return;
     if (++gVolumesAgainAt >= 120) gVolumesAgainAt = -1, (app->*apply)();
+}
+
+// =====================================================================================================================
+// [L], REDESIGNED (user 2026-11-22: "can you modernize our l settings ui to match the main ui?" / "put it in the middle of
+// the screen" / "can you put shadow settings on the world settings" / "put wind and life under world" / "make the titles
+// gold" / "your not giving me all the shadow settings" / "design the layout like the main ui... where theres one large
+// box in the middle and pills at the top with the titles"): ONE card in the middle of the screen in the settings panel's
+// clothes -- the dark glass with the LED flowing round it (yGlassBody, yLed), Jost, the [Y] panel's pill switches and
+// LED sliders -- and over it a row of title pills, as [Y]'s tabs: the page shown filled with the LED's colours, the
+// others glass with their LED round them, each lifting on hover. WATER: its terms, the wave height, all on. WORLD: the
+// wood's layers, wind and life under them. SHADOWS: every shadow setting there is. The card is as tall as the tallest
+// page, so the pills never move. What each does is as it was (the water's live and unsaved; the rest saved)
+// =====================================================================================================================
+void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
+    // IN AND OUT LIKE [Y] (user 2026-11-22: "port the drop down effect of the panels from the main ui to the visual effects
+    // on the l key"): drawn every frame with an OPEN AMOUNT easing toward [L]'s state, as drawYPanel's yOpen -- opening, the
+    // pills and the card slide DOWN 2.5 lines into place and fade in (0.07 s); closing, they rise twice as far and fade over
+    // the last half (0.11 s), then it stops drawing with the card folded, so the next open drops. And a NEW PAGE DROPS
+    // DOWN as [Y]'s does: the card folds to 4 lines and eases back down to its height (0.10 s), its rows clipped to the glass
+    static float lOpen = 0.0f, lShownH = 40.0f;
+    static int lShownPage = -1;
+    const bool lWant = waterPanelOpen_;
+    const float lDt = ImGui::GetIO().DeltaTime;
+    lOpen += ((lWant ? 1.0f : 0.0f) - lOpen) * (1.0f - expf(-lDt / (lWant ? 0.07f : 0.11f)));
+    if (lWant && lOpen > 0.995f) lOpen = 1.0f;
+    if (!lWant && lOpen < 0.01f) {
+        lOpen = 0.0f;
+        if (lShownH > 40.0f) lShownH = 40.0f;   // (folded: the next open drops down)
+        return;
+    }
+    const float lEase = lOpen * lOpen * (3.0f - 2.0f * lOpen);
+    const float lFade = lWant ? lEase : minf(1.0f, lEase * 2.0f);
+    const auto fadeFrom = [lFade](ImDrawList *d, int v0) {   // (every vertex drawn since v0, its alpha x the open amount)
+        if (lFade >= 0.999f) return;
+        for (int i = v0; i < d->VtxBuffer.Size; ++i) {
+            ImU32 &c = d->VtxBuffer[i].col;
+            const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * lFade + 0.5f);
+            c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+        }
+    };
+    styleV2 style(pGui, px3_, 1.0f, fbH);
+    px3Font face(yFont_ ? yFont_ : px3_);
+    const float uu = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize() * style.scale;
+    const ImU32 cText = IM_COL32(255, 255, 255, 215), cGold = ImGui::GetColorU32(ui::kGold());
+    const auto textW = [&](const char *t, float size) { return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x; };
+    // (renamed -- user 2026-11-22: "rename surface ripple to just ripple. rename world reflect to just reflection" /
+    //  "rename sunlight to bed.... just sunlight")
+    static const char *kWaterRows[11] = {"sun sparkle", "caustics", "reflection", "absorption", "in-scatter", "sunlight",
+                                         "voxel swell", "ripple", "shore foam", "sun glare", "waves from wind"};
+    static const char *kWorldRows[7] = {"trees", "shrubs", "boulders", "flowers", "mushrooms", "grass", "water"};
+    static const char *kPages[3] = {"water", "world", "shadows"};
+    static int page = 0;
+    const float pad = floorf(uu * 1.4f);
+    // ROOM FROM THE WORDS THEMSELVES (user 2026-11-22, a shot of GRASS HEIG / GRASS REAC run into their sliders: "give more
+    // room on the water tab and the shadows tab"): Jost's tracked capitals are wide, so each column is as wide as the
+    // widest name it holds -- a switch's name, its pill and air; a slider's name, its track (at least 9 lines), its value
+    static const char *kSwitchNames[] = {"long shadows", "lamp shadows", "far trees", "your shadow", "smooth slopes", "sky shadows",
+                                         "wind", "life"};
+    static const char *kSliderNames[] = {"wave height", "long length", "edge softness", "grass height", "grass reach", "sun samples"};
+    float nameW = 0.0f, sNameW = 0.0f;
+    for (const char *t : kWaterRows) nameW = maxf(nameW, textW(t, fs));
+    for (const char *t : kWorldRows) nameW = maxf(nameW, textW(t, fs));
+    for (const char *t : kSwitchNames) nameW = maxf(nameW, textW(t, fs));
+    for (const char *t : kSliderNames) sNameW = maxf(sNameW, textW(t, fs));
+    // AS WIDE AS THE MAIN MENU (user 2026-11-22: "on the l menu... try to make the width of the menu match the main menu"):
+    // [Y]'s card is 24 lines of rows and 1.4 of padding a side, and so is this. Two columns of switches fit in that only
+    // if their words are a little smaller than [Y]'s, so the rows' text is sized to fit (fr: never under 72%, never over
+    // the menu's own) -- one size for every row on the card; the title pills keep the menu's
+    const float W = floorf(uu * 24.0f);
+    const float rowH = floorf(uu * 1.8f), colGap = floorf(uu * 1.6f);
+    // ...AND THE MAIN UI'S OWN TEXT SIZE (user 2026-11-22: "make the text on the visual settings the same size as the main
+    // ui"): at the menu's width and its size two columns do not fit, so every page is ONE column, as [Y]'s rows are
+    const float colW = W;
+    const float fr = fs;
+    (void)nameW;
+    const float sLabelW = floorf(sNameW * (fr / fs) + uu * 1.0f), sValW = floorf(textW("0.32 deg", fr) + uu * 0.8f);
+    const float cw = W + 2.0f * pad, ch = 13.0f * rowH + 2.0f * pad;   // (13 rows: the water's page -- 11, the wave height, all on)
+    const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.6f);
+    const float blockH = tabH + tabGap + ch;
+    const float slide = -(1.0f - lEase) * uu * (lWant ? 2.5f : 5.0f);   // (above its place when closed -- see lOpen)
+    const ImVec2 ca(floorf(0.5f * (fbW - cw)), floorf(0.5f * (fbH - blockH) + slide) + tabH + tabGap), cb(ca.x + cw, ca.y + ch);
+    ImGui::SetNextWindowPos(ImVec2(ca.x, ca.y - tabH - tabGap - uu), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(cw, blockH + uu), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##v2lpanel", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    const int dlV0 = dl->VtxBuffer.Size, bgV0 = bg->VtxBuffer.Size;   // (the fade -- fadeFrom)
+    dl->PushClipRectFullScreen();   // (a lifted pill or switch stands over the window's edge)
+    // -- THE TITLE PILLS, centred over the card ------------------------------------------------------------------------
+    {
+        float tw[3], all = 0.0f;
+        for (int t = 0; t < 3; ++t) tw[t] = floorf(textW(kPages[t], fs) + uu * 2.4f), all += tw[t];
+        all += 2.0f * tabSep;
+        float x = floorf(ca.x + 0.5f * (cw - all));
+        const float y = ca.y - tabGap - tabH;
+        static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        for (int t = 0; t < 3; ++t) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            ImGui::PushID(t + 100);
+            const bool hit = ImGui::InvisibleButton("##tab", ImVec2(tw[t], tabH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##tab"));
+            const bool hov = ImGui::IsItemHovered();
+            const float dy = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+            ImGui::PopID();
+            if (hit && page != t) page = t, yPanelSound(toolSfx_, opt_.soundDir, 2);
+            const bool on = page == t;
+            const ImVec2 a(x, y + dy), b(x + tw[t], y + tabH + dy);
+            const float rr = 0.5f * tabH;
+            for (int i = 0; i < 6; ++i) {   // (the pills' shadow rings, outside the edge only)
+                const float st = uu * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+                dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), rr + g, 0, st + 0.5f);
+            }
+            if (on) {   // THE PAGE SHOWN, FILLED WITH THE LED'S COLOURS (as [Y]'s): 48 columns cut to the pill's shape, cycling
+                const float cyc = float(ImGui::GetTime()) * 0.25f;
+                const auto tabCol = [&](float f) {
+                    f = f * 0.6f - cyc + 0.33f * float(t);
+                    f = (f - floorf(f)) * 4.0f;
+                    const int k = std::min(3, int(f));
+                    const float m = f - float(k);
+                    const ImVec4 c0 = ui::rgb(kTab[k][0], kTab[k][1], kTab[k][2]), c1 = ui::rgb(kTab[k + 1][0], kTab[k + 1][1], kTab[k + 1][2]);
+                    return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                };
+                constexpr int kCols = 48;
+                const float cyy = 0.5f * (a.y + b.y);
+                const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+                dl->PrimReserve(kCols * 6, (kCols + 1) * 2);
+                const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+                for (int i = 0; i <= kCols; ++i) {
+                    const float fx = float(i) / float(kCols), xx = a.x + (b.x - a.x) * fx;
+                    const float dxe = xx < a.x + rr ? (a.x + rr - xx) : xx > b.x - rr ? (xx - (b.x - rr)) : 0.0f;
+                    const float half = sqrtf(maxf(0.0f, rr * rr - dxe * dxe));
+                    const ImU32 c = tabCol(fx);
+                    dl->PrimWriteVtx(ImVec2(xx, cyy - half), white, c);
+                    dl->PrimWriteVtx(ImVec2(xx, cyy + half), white, c);
+                }
+                for (int i = 0; i < kCols; ++i) {
+                    const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+                    dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+                    dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+                }
+            } else {
+                yGlassBody(dl, a, b, rr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)), tabH * 0.6f);
+                yLed(dl, a, b, rr, uu, 1.0f, 0.33f * float(t));
+            }
+            // (the titles WHITE -- user 2026-11-22: "make the text at the top pills white, not gold"; they were gold that
+            //  morning, "make the titles gold")
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kPages[t], fs))), floorf(a.y + 0.5f * (tabH - fs))),
+                        IM_COL32(255, 255, 255, 255), kPages[t]);
+            x += tw[t] + tabSep;
+        }
+    }
+    (void)cGold;
+    // -- THE CARD, AS FAR DOWN AS IT HAS DROPPED (after the pills, so a page picked this frame folds it at once -- see lOpen)
+    if (lShownPage != page) {
+        if (lShownPage >= 0) lShownH = minf(lShownH, uu * 4.0f);
+        lShownPage = page;
+    }
+    // AS TALL AS THIS PAGE'S OWN ROWS (user 2026-11-22: "have the box adjust to the length of the content... the main ui
+    // does this"): water 13 (its 11, the wave height, all on), world 9 (its 7, wind, life), shadows 11 (6 switches, 5
+    // sliders) -- the pills stay where the tallest put them, as [Y]'s do (yCardMaxH2), and the card eases to each
+    const float pageRows = page == 0 ? 13.0f : page == 1 ? 9.0f : 11.0f;
+    const float chPage = minf(ch, pageRows * rowH + 2.0f * pad);
+    lShownH += (chPage - lShownH) * (1.0f - expf(-lDt / 0.10f));
+    if (fabsf(chPage - lShownH) < 0.5f) lShownH = chPage;
+    const ImVec2 cbs(cb.x, ca.y + lShownH);
+    const float cr = minf(uu * 2.6f, 0.5f * lShownH);
+    {   // the card: shadow rings outside its edge, the glass, the LED
+        for (int i = 0; i < 10; ++i) {
+            const float st = uu * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+            bg->AddRect(ImVec2(ca.x - g, ca.y - g), ImVec2(cbs.x + g, cbs.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), cr + g, 0, st + 0.5f);
+        }
+        yGlassBody(bg, ca, cbs, cr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.86f)), minf(lShownH * 0.55f, uu * 15.0f));
+        yLed(bg, ca, cbs, cr, uu, 1.0f, 0.0f);
+    }
+    dl->PushClipRect(ca, cbs, true);   // (the page revealed as the card drops -- popped after the rows)
+    // A ROW: its name on the left, the [Y] panel's pill switch on the right -- the whole row is the button
+    const auto switchRow = [&](const char *id, const char *name, ImVec2 at, float wRow, bool &v) {
+        const float pw = floorf(uu * 2.3f), ph = floorf(uu * 1.25f);
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(id);
+        const bool hit = ImGui::InvisibleButton("##row", ImVec2(wRow, rowH));
+        yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##row"));
+        const bool hov = ImGui::IsItemHovered();
+        const float liftY = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+        float &k = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##k"), v ? 1.0f : 0.0f);
+        ImGui::PopID();
+        if (hit) v = !v, yPanelSound(toolSfx_, opt_.soundDir, v ? 3 : 1);
+        k += ((v ? 1.0f : 0.0f) - k) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.06f));
+        const float e = k * k * (3.0f - 2.0f * k);
+        dl->AddText(font, fr, ImVec2(at.x, floorf(at.y + 0.5f * (rowH - fr))), hov ? IM_COL32(255, 255, 255, 255) : cText, name);
+        ImVec4 off = ui::rgb(255, 64, 64), on = ui::rgb(129, 229, 107);
+        off.w = on.w = hov ? 1.0f : 0.88f;
+        const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w);
+        const ImVec2 sa(at.x + wRow - pw, floorf(at.y + 0.5f * (rowH - ph)) + liftY);
+        dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
+        const float r = ph * 0.5f - maxf(2.0f, uu * 0.14f);
+        const float kx0 = sa.x + ph * 0.5f, kx1 = sa.x + pw - ph * 0.5f;
+        yKnob(dl, ImVec2(kx0 + (kx1 - kx0) * e, sa.y + ph * 0.5f), r, 20);
+        return hit;
+    };
+    // A SLIDER ROW: [Y]'s -- the name, the track with the LED's colours over the part it covers, the knob, the value on the
+    // right. `steps` > 1: it lands on that many evenly spaced values. True on the frame it is let go
+    const auto sliderRow = [&](const char *id, const char *name, ImVec2 at, float wRow, float &v, float lo, float hi, int steps,
+                               const char *shown) {
+        const float tx0 = at.x + sLabelW, tx1 = at.x + wRow - sValW;
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(id);
+        ImGui::InvisibleButton("##s", ImVec2(wRow, rowH));
+        yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##s"));
+        const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive(), done = ImGui::IsItemDeactivated();
+        ImGui::PopID();
+        if (act) {
+            float t = clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f);
+            if (steps > 1) t = floorf(t * float(steps - 1) + 0.5f) / float(steps - 1);
+            v = lo + t * (hi - lo);
+        }
+        dl->AddText(font, fr, ImVec2(at.x, floorf(at.y + 0.5f * (rowH - fr))), hov || act ? IM_COL32(255, 255, 255, 255) : cText, name);
+        const float cy = floorf(at.y + rowH * 0.5f), th = maxf(3.0f, floorf(uu * 0.26f));
+        const float kx = tx0 + clampf((v - lo) / maxf(1e-6f, hi - lo), 0.0f, 1.0f) * (tx1 - tx0);
+        dl->AddRectFilled(ImVec2(tx0, cy - th), ImVec2(tx1, cy + th), IM_COL32(255, 255, 255, 40), th);
+        if (kx > tx0 + 1.0f) yLedFill(dl, ImVec2(tx0, cy - th), ImVec2(kx, cy + th), 0.0f, 1.0f);
+        yKnob(dl, ImVec2(kx, cy), uu * (hov || act ? 0.66f : 0.56f), 32);
+        dl->AddText(font, fr, ImVec2(at.x + wRow - textW(shown, fr), floorf(at.y + 0.5f * (rowH - fr))), cText, shown);
+        return done;
+    };
+    const float x = ca.x + pad;
+    float y = ca.y + pad;
+    const auto cell = [&](int i) { return ImVec2(x, y + float(i) * rowH); };   // (one column)
+    char vb[24];
+    if (page == 0) {
+        // -- WATER: its terms (live bits of tracer_.waterFlags -- the voxel ocean's stays off the panel), the wave height,
+        //    and "all on"
+        for (int b = 0; b < 11; ++b) {
+            char id[16];
+            std::snprintf(id, sizeof id, "w%d", b);
+            switchRow(id, kWaterRows[b], cell(b), colW, waterTerm_[b]);
+        }
+        y += 11.0f * rowH;
+        std::snprintf(vb, sizeof vb, "%.2f", double(tracer_.waterWaveGain));
+        sliderRow("wave", "wave height", ImVec2(x, y), W, tracer_.waterWaveGain, 0.0f, 1.0f, 0, vb);
+        y += rowH;
+        {
+            const char *t = "all on";
+            const float chipH = floorf(uu * 1.4f), chipW = textW(t, fr) + uu * 2.4f;
+            const ImVec2 at(x + W - chipW, floorf(y + 0.5f * (rowH - chipH)));
+            ImGui::SetCursorScreenPos(at);
+            const bool hit = ImGui::InvisibleButton("##allon", ImVec2(chipW, chipH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##allon"));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            const float dy = yHoverLift(ImGui::GetID("##allonlift"), hov && !act, uu);
+            dl->AddRectFilled(ImVec2(at.x, at.y + dy), ImVec2(at.x + chipW, at.y + chipH + dy),
+                              act ? IM_COL32(255, 255, 255, 40) : hov ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * chipH);
+            dl->AddText(font, fr, ImVec2(floorf(at.x + 0.5f * (chipW - textW(t, fr))), floorf(at.y + dy + 0.5f * (chipH - fr))),
+                        hov ? IM_COL32(255, 255, 255, 255) : cText, t);
+            if (hit) {
+                for (int b = 0; b < 12; ++b) waterTerm_[b] = true;
+                yPanelSound(toolSfx_, opt_.soundDir, 3);
+            }
+        }
+    } else if (page == 1) {
+        // -- WORLD: the wood's layers, then wind and life under them (no line between -- user 2026-11-22: "you are still
+        //    seperating wind and life within the box with a line. remove that border")
+        bool *vals[7] = {&opt_.showTrees, &opt_.showShrubs, &opt_.showBoulders, &opt_.showFlowers, &opt_.showMushrooms,
+                         &opt_.showGrass, &opt_.showWater};
+        bool chg = false;
+        for (int b = 0; b < 7; ++b) {
+            char id[16];
+            std::snprintf(id, sizeof id, "l%d", b);
+            chg |= switchRow(id, kWorldRows[b], cell(b), colW, *vals[b]);
+        }
+        chg |= switchRow("wind", "wind", cell(7), colW, opt_.swayOn);   // the trees, bushes, flowers and grass alike
+        chg |= switchRow("life", "life", cell(8), colW, opt_.lifeOn);
+        if (chg) saveSettings();
+    } else {
+        // -- SHADOWS: every one there is
+        bool save = false;
+        bool skyOn = opt_.r.skyRays > 0;
+        save |= switchRow("longsh", "long shadows", cell(0), colW, opt_.longShadows);
+        save |= switchRow("lampsh", "lamp shadows", cell(1), colW, opt_.lampShadows);
+        save |= switchRow("farsh", "far trees", cell(2), colW, opt_.farTreeShadows);
+        save |= switchRow("bodysh", "your shadow", cell(3), colW, opt_.bodyShadow);
+        save |= switchRow("slopesh", "smooth slopes", cell(4), colW, opt_.slopeSmooth);
+        if (switchRow("skysh", "sky shadows", cell(5), colW, skyOn)) opt_.r.skyRays = skyOn ? 1 : 0, save = true;
+        y += 6.0f * rowH;
+        std::snprintf(vb, sizeof vb, "%.1fx", double(opt_.longShadowX));
+        save |= sliderRow("longx", "long length", ImVec2(x, y), W, opt_.longShadowX, 1.0f, 6.0f, 11, vb);
+        y += rowH;
+        // (the sun's size for its shadows: 0.27 the real sun, 0.32 the game's -- softer edges the larger)
+        std::snprintf(vb, sizeof vb, "%.2f deg", double(opt_.sunSizeDeg));
+        save |= sliderRow("sunsz", "edge softness", ImVec2(x, y), W, opt_.sunSizeDeg, 0.265f, 1.0f, 0, vb);
+        y += rowH;
+        std::snprintf(vb, sizeof vb, "%.1f m", double(opt_.grassShadeM));
+        save |= sliderRow("grassm", "grass height", ImVec2(x, y), W, opt_.grassShadeM, 0.3f, 3.2f, 0, vb);
+        y += rowH;
+        float rings = float(opt_.grassShadeRings);
+        static const char *kRingShown[3] = {"100 m", "200 m", "400 m"};
+        save |= sliderRow("grassr", "grass reach", ImVec2(x, y), W, rings, 1.0f, 3.0f, 3, kRingShown[std::clamp(opt_.grassShadeRings, 1, 3) - 1]);
+        opt_.grassShadeRings = std::clamp(int(rings + 0.5f), 1, 3);
+        y += rowH;
+        // (the sun's rays a pixel: more is less grain in the penumbrae, and slower)
+        float rays = float(std::clamp(opt_.r.shadowRays, 1, 4));
+        std::snprintf(vb, sizeof vb, "%d", std::clamp(opt_.r.shadowRays, 1, 4));
+        save |= sliderRow("sunrays", "sun samples", ImVec2(x, y), W, rays, 1.0f, 4.0f, 4, vb);
+        opt_.r.shadowRays = std::clamp(int(rays + 0.5f), 1, 4);
+        if (save) saveSettings();
+    }
+    {   // the water's flags, whichever page is up (its switches are live)
+        uint32_t wf = 0;
+        for (int b = 0; b < 12; ++b)
+            if (waterTerm_[b]) wf |= (1u << b);
+        tracer_.waterFlags = wf;
+    }
+    dl->PopClipRect();   // (the card's)
+    dl->PopClipRect();
+    fadeFrom(dl, dlV0);
+    fadeFrom(bg, bgV0);
+    ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {

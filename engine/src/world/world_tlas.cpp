@@ -885,6 +885,8 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         info.triOffset = hm->tri;
         info.matBase = hm->matBase;
         if (size_t(ts.model) < grassModelFlag_.size() && grassModelFlag_[size_t(ts.model)]) info.treeFlags |= 8u;   // a blade
+        for (int pf = 0; pf < 4; ++pf)   // (its plant layer's fade class -- setPlantFadeRange)
+            if (int(s) >= plantFadeLo_[pf] && int(s) < plantFadeHi_[pf]) info.treeFlags |= plantFadeFlags_[pf];
     } else {
         static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         static const float kZ[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};

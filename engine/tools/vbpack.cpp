@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <barrier>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -72,21 +73,20 @@ bool packAll(const Source &s, FILE *out, Packed *p) {
     const unsigned nt = std::max(1u, std::thread::hardware_concurrency());
     const size_t batch = 512;
     std::vector<std::vector<uint8_t>> in(batch), blob(batch);
-    for (size_t b0 = 0; b0 < count; b0 += batch) {
-        const size_t b1 = std::min(count, b0 + batch);
-        for (size_t r = b0; r < b1; ++r) {
-            if (!s.read(r, &in[r - b0])) {
-                std::fprintf(stderr, "vbpack: short read at record %zu\n", r);
-                return false;
-            }
-            p->inBytes += in[r - b0].size();
-        }
-        std::atomic<size_t> next{b0};
-        std::atomic<bool> bad{false};
-        std::vector<std::thread> pool;
-        for (unsigned t = 0; t < nt; ++t)
-            pool.emplace_back([&] {
-                std::vector<uint8_t> scratch;
+    // ONE POOL FOR THE WHOLE RUN (user 2026-11-22, dia100's 2.44 M outcrop records: a pool made per batch left each
+    // thread's LZMS + XPRESS compressors behind -- tilepack keeps them for the thread's life, never freed -- and at
+    // ~700 k records the leaked compressors ran memory out: "a record would not unpack or pack")
+    size_t b0 = 0, b1 = 0;
+    std::atomic<size_t> next{0};
+    std::atomic<bool> bad{false}, quit{false};
+    std::barrier sync(std::ptrdiff_t(nt) + 1);
+    std::vector<std::thread> pool;
+    for (unsigned t = 0; t < nt; ++t)
+        pool.emplace_back([&] {
+            std::vector<uint8_t> scratch;
+            for (;;) {
+                sync.arrive_and_wait();   // a batch is read (or the run is over)
+                if (quit) return;
                 for (size_t r; (r = next.fetch_add(1)) < b1;) {
                     blob[r - b0].clear();
                     std::vector<uint8_t> &rr = in[r - b0];
@@ -95,10 +95,30 @@ bool packAll(const Source &s, FILE *out, Packed *p) {
                         !tpPack(rr.data(), rr.size(), &blob[r - b0], kTpLzms))
                         bad = true;
                 }
-            });
+                sync.arrive_and_wait();   // this batch packed
+            }
+        });
+    auto stop = [&] {
+        quit = true;
+        sync.arrive_and_wait();
         for (auto &t : pool) t.join();
+    };
+    for (b0 = 0; b0 < count; b0 += batch) {
+        b1 = std::min(count, b0 + batch);
+        for (size_t r = b0; r < b1; ++r) {
+            if (!s.read(r, &in[r - b0])) {
+                std::fprintf(stderr, "vbpack: short read at record %zu\n", r);
+                stop();
+                return false;
+            }
+            p->inBytes += in[r - b0].size();
+        }
+        next = b0;
+        sync.arrive_and_wait();   // go
+        sync.arrive_and_wait();   // done
         if (bad) {
             std::fprintf(stderr, "vbpack: a record in %zu..%zu would not unpack or pack\n", b0, b1);
+            stop();
             return false;
         }
         for (size_t r = b0; r < b1; ++r) {
@@ -113,6 +133,7 @@ bool packAll(const Source &s, FILE *out, Packed *p) {
             std::printf("  %zu / %zu records, %.0f MB in -> %.0f MB\n", b1, count, p->inBytes / 1048576.0,
                         p->packedBytes / 1048576.0);
     }
+    stop();
     return true;
 }
 

@@ -7,6 +7,8 @@
 // of them recompiles this file instead of the whole engine.
 // ---------------------------------------------------------------------------
 #include "world/world.h"
+#include <chrono>
+#include <cstdlib>
 
 namespace v2 {
 
@@ -942,12 +944,23 @@ int World::cloneFlyerMesh(int base, const VoxMesh &mesh, int sx, int sy, int sz)
     fm.matBase = flyers_[size_t(base)].matBase;   // the base's table -- it lays the private entries
     fm.tableBorrowed = true;
     fm.ids = flyers_[size_t(base)].ids;
+    // (V2_CLONE_PROF=1: the clone's two halves timed -- the snow's first-fall hitch, 2026-11-22)
+    static const bool prof = std::getenv("V2_CLONE_PROF") != nullptr;
+    const auto t0 = std::chrono::steady_clock::now();
     fm.tri = pool_.upload(ctx_, mesh.tri);
     fm.triCount = mesh.tri.size();
+    const auto t1 = std::chrono::steady_clock::now();
     // RECORDED, NOT BUILT: buildBlas is the load path (a forced drain and two blocking submits -- from a
     // running frame that has taken the device out) and cost ~15 ms a blow; this is the chips' build, its
     // compaction dropped so no late copy can land over a newer blow's mesh
     fm.blas = recordLooseBuild(mesh);
+    if (prof) {
+        const auto t2 = std::chrono::steady_clock::now();
+        const double up = std::chrono::duration<double, std::milli>(t1 - t0).count();
+        const double bl = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        if (up + bl > 1.0)
+            std::printf("  clone    %zu tris: upload %.1f ms, blas record %.1f ms%c", mesh.tri.size(), up, bl, 10);
+    }
     if (!fm.blas.valid()) {
         if (fm.tri != TriPool::kInvalid) pool_.release(fm.tri, fm.triCount);
         return -1;

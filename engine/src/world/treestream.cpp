@@ -3843,9 +3843,25 @@ void TreeStream::startSnowDress() {
     });
 }
 
+// THE TRIANGLE POOL'S ROOM FOR THE SNOWY COPIES, MADE AT LOAD (user 2026-11-22: "theres an initial hitch when turning on
+// snow" -- the copies grew the pool mid-game: 168 ms in one frame). Every dressable kind's bare triangles, a third more
+// for the snow's own voxels, on top of the streaming's room
+void TreeStream::reserveSnowRoom(World &world) {
+    if (!ok) return;
+    size_t tris = 0;
+    for (size_t q = 0; q < snowable_.size() && q < kinds_.size(); ++q)
+        if (snowable_[q]) tris += world.flyerTris(kinds_[q].model);
+    if (tris == 0) return;
+    const size_t want = tris + tris / 3;
+    const double mbBefore = double(world.poolBytes()) / (1024.0 * 1024.0);
+    world.reserveTriHeadroom(want);
+    std::printf("  snow     room for the snowy copies kept in the triangle pool: %.0f MB (%zu tris; pool %.0f -> %.0f MB)%c",
+                double(want * sizeof(uint16_t)) / (1024.0 * 1024.0), tris, mbBefore,
+                double(world.poolBytes()) / (1024.0 * 1024.0), 10);
+}
+
 int TreeStream::buildSnow(World &world, double budgetMs) {
     if (!ok) return 0;
-    (void)budgetMs;
     worldForSnow_ = &world;
     if (!snowDressStarted_) startSnowDress();
     // THE READY ONES AS CLONES OF THEIR BARE MODELS -- at most World::kLooseBuildsPerFrame a frame (the loose ring's)
@@ -3855,7 +3871,10 @@ int TreeStream::buildSnow(World &world, double budgetMs) {
     for (size_t q = 0; q < snowable_.size() && q < snowDressN_ && world.looseBuildsLeft() > 0; ++q) {
         // (AND ~5 ms A FRAME: a big tree's clone -- its triangles up, its structure recorded -- is up to ~16 ms; 24 of
         //  them were a 170-380 ms frame)
-        if (made > 0 && std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() > 5.0) break;
+        // (budgetMs 0: ONE a frame -- the card is short of room, 2026-11-22; see app_frame's kSnowSlowGB)
+        if (made > 0 && (budgetMs <= 0.0 ||
+                         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count() > 5.0))
+            break;
         if (!snowable_[q] || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
         if (!snowDressReady_[q].load(std::memory_order_acquire)) continue;
         const Kind &k = kinds_[q];
@@ -6621,6 +6640,14 @@ void TreeStream::filledMap(double wx, double wz, std::vector<uint32_t> *out, int
 bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     // (the tree layer's slots and the eye, for the top level's split -- World::setFarTreeRange)
     world.setFarTreeRange(lay_[kTreeL].on ? lay_[kTreeL].base : 0, lay_[kTreeL].on ? lay_[kTreeL].base + kSlots : 0);
+    {   // the short-range layers' slots, for their fades (World::setPlantFadeRange, plantFade)
+        static const int kLay[4] = {kFlowerL, kMushL, kShrubL, kRockL};
+        static const uint32_t kFlag[4] = {64u, 128u, 64u | 128u, 4u};
+        for (int q = 0; q < 4; ++q) {
+            const Layer &PL = lay_[kLay[q]];
+            world.setPlantFadeRange(q, PL.on ? PL.base : 0, PL.on ? PL.base + PL.slots : 0, kFlag[q]);
+        }
+    }
     world.setTlasEye(eye.x, eye.z);
     world.setFarTreeReserve(allCrowns_ > 0 ? allCrowns_ : farReserve_);
     {   // the freed blocks whose wait is over (limbo_): a far build since, or ~25 s
@@ -7055,8 +7082,14 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                     return ac != L.active.end() && treeStepAt(std::sqrt(q.first), ac->second.step) > ac->second.step;
                 });
             }
+            // ...BUT ONLY THE NEARER NEW ONES (user 2026-11-22: "can you speed up the speed in which the extra tree detail
+            // load in... its worse when moving fast"): every region to 40 km is wanted, so moving, new ones keep coming at
+            // the far edge -- a few dozen trees each, under the canopy's tint -- and all of them went before a single
+            // region near the eye was filled in finer. The new ones past kNewFirstM now wait in distance order with the
+            // refills, so the detail you are flying into comes first
+            const double kNewFirst2 = std::max(6000.0, 3.0 * double(thinR_)) * std::max(6000.0, 3.0 * double(thinR_));
             const auto mid = std::stable_partition(it0, in.end(), [&](const std::pair<double, int64_t> &q) {
-                return L.active.find(q.second) == L.active.end();
+                return q.first < kNewFirst2 && L.active.find(q.second) == L.active.end();
             });
             newEnd = size_t(mid - in.begin());
             anyRe = mid != in.end();
@@ -7064,7 +7097,9 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // (V2_FAR_FILL_MULT, MEASURING: the far regions' multiple of the regions an update -- each region is a ground
         //  view of its own, and 16x put 72 ms tree updates in a 90 m/s flight, 11-13 afternoon)
         static const int kFarMult = std::getenv("V2_FAR_FILL_MULT") ? std::max(1, std::atoi(std::getenv("V2_FAR_FILL_MULT"))) : 16;
-        const int regionCap = (thin ? kFarMult : 1) * (bootRush ? 8 * kFillsPerUpdate : kFillsPerUpdate);
+        // (x the slice's growth too, up to 4x -- the frame's time is what bounds it, and the slice says how much there is)
+        const int regionCap = (thin ? kFarMult : 1) * (bootRush ? 8 * kFillsPerUpdate
+                                                                : int(kFillsPerUpdate * std::clamp(gFrameBudget.budgetMs / 4.0, 1.0, 4.0)));
         int fills = 0;
         // THE FRAME'S SLICE (platform/framebudget.h): past the first region, another is taken only while what this
         // layer's regions have been costing (fillAvgMs_ -- the main thread's whole share of one, pooled fills included)
@@ -7075,7 +7110,9 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // ...AND A FEW THOUSAND RECORDS A FRAME, NOT ONLY A FEW REGIONS (user 2026-10-28: "when flying ... it was very
         // laggy"): a streamed square's regions, released and filled again together, were 7-11k trees a frame, 16-22 ms;
         // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
-        constexpr int kFillRecs = 4000;
+        // ...SCALED BY THE FRAME'S SLICE (2026-11-22, the same ask): 4,000 at the 4 ms slice, up to 6x that when the slice
+        // has grown with the card's wait (gFrameBudget -- app_frame's) -- the time is there, the trees go in with it
+        const int kFillRecs = bootRush ? 4000 : int(4000.0 * std::clamp(gFrameBudget.budgetMs / 4.0, 1.0, 6.0));
         int recs = 0;
         int recsNet = 0;   // (this update's picks' net change in the layer's trees -- the far room's guard below)
         // ...ON EVERY CORE (the 10-30 optimisation pass: "optimize terrain generation"): the regions are picked and their
@@ -7162,11 +7199,39 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 // nearest always going in; coarser fills (fewer) and the regions left behind bring the count back down.
                 // kFarRoom of the reserve: under the far buffers' (x1.1 x1.125), with the near trees and ghosts in the count
                 static const double kFarRoom = std::getenv("V2_FAR_ROOM") ? std::atof(std::getenv("V2_FAR_ROOM")) : 1.12;
+                // ...BUT NEVER LEFT BARE FOR IT (user 2026-11-22, two shots from a jet at 550 mph -- bare 256 m squares in
+                // the forest, right under the plane too: "its also missing patches that dissapear and reappear" / "the tree
+                // LODs are very buggy"; the log: "3081360 region fill(s) held for the far structure's room"). The guard
+                // held every region that would add trees while the count was over the room -- at a jet's speed the count
+                // stays over it (the regions behind have not thinned yet), so every NEW region waited with no trees at all.
+                // Now: a region already drawn and wanting more keeps what it has, as before; a NEW one goes in COARSER --
+                // a halving at a time until it fits the room, or to the coarsest (a region's trees / 256: next to nothing)
+                // -- sparse where it would have been bare, and filled again at its own step as the room comes back. And
+                // the regions round the eye (inside the whole-tree radius) go in whole up to kFarNearRoom: the far
+                // buffers' own size (x1.1 x1.125 of the reserve) is still over that
+                static const double kFarNearRoom = 1.19;
                 if (isTree && farReserve_ > 0 && fills > 0 && kFarRoom > 0.0) {
-                    const int grow = a.n - (ac != L.active.end() ? ac->second.n : 0);
-                    if (grow > 0 && double(count + recsNet + grow) > kFarRoom * double(farReserve_)) {
-                        ++heldFar_;
-                        continue;
+                    const bool isNew = ac == L.active.end();
+                    int grow = a.n - (isNew ? 0 : ac->second.n);
+                    const double room = kFarRoom * double(farReserve_), nearRoom = kFarNearRoom * double(farReserve_);
+                    if (grow > 0 && double(count + recsNet + grow) > room) {
+                        if (!isNew) {
+                            ++heldFar_;
+                            continue;
+                        }
+                        const bool nearEye = std::sqrt(q.first) <= double(thinR_) + double(kRegionM);
+                        if (!(nearEye && double(count + recsNet + grow) <= nearRoom)) {
+                            const int nAll = int(L.regions[q.second].size());
+                            const int maxL = kThinMaxB * kThinLevels;
+                            int lv = thinLevel(a.step);
+                            while (lv < maxL && double(count + recsNet + a.n) > room) {
+                                lv = std::min(maxL, lv + kThinLevels);   // (a halving)
+                                a.step = kThinCode0 + lv;
+                                a.n = thinKeep(nAll, a.step);
+                            }
+                            grow = a.n;
+                            ++coarseFar_;
+                        }
                     }
                     recsNet += grow;
                 }
@@ -7174,6 +7239,18 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             a.start = allocBlock(L, a.n);
             if (a.start < 0) {   // the band is full: this region waits
                 if (isTree) ++waitBand_;
+                // (SAID, for the short-range layers too -- 2026-11-22, the bushes that "spawned in really late": a region
+                //  with no room in its layer's pool stands bare until another is let go, and nothing said so)
+                if (!isTree) {
+                    static std::chrono::steady_clock::time_point told[kLayers];
+                    if (std::chrono::steady_clock::now() - told[li] > std::chrono::seconds(5)) {
+                        told[li] = std::chrono::steady_clock::now();
+                        int freeN = 0, biggest = 0;
+                        for (const auto &f : L.free) freeN += f.second, biggest = std::max(biggest, f.second);
+                        std::printf("plants: layer %d has NO ROOM for a region of %d (%.0f m off) -- %d of %d slots free, the largest "
+                                    "run %d, %zu regions in%c", li, a.n, std::sqrt(q.first), freeN, L.slots, biggest, L.active.size(), 10);
+                    }
+                }
                 continue;
             }
             if (!pool) fill(ground, li, q.second, a);
@@ -7314,6 +7391,12 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                     ground.demTiles().cachedBytes >> 20, ground.demTiles().loads, ground.tilesWarmQueued());
         std::fflush(stdout);
         waitGround_ = waitBand_ = waitCap_ = 0;
+    }
+    if (coarseFar_ > 0 && regionTick_ - coarseFarTold_ > 600u) {   // (said every ~10 s, as the held ones are)
+        coarseFarTold_ = regionTick_;
+        std::printf("trees: %llu new region(s) filled coarser for the far structure's room (never bare) -- %d trees, reserve %u%c",
+                    (unsigned long long)coarseFar_, activeTrees, farReserve_, 10);
+        coarseFar_ = 0;
     }
     if (heldFar_ > 0 && regionTick_ - heldFarTold_ > 600u) {   // (the far room's guard, said every ~10 s it is holding)
         heldFarTold_ = regionTick_;

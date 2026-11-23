@@ -10,6 +10,9 @@
 #include "platform/app_unit.h"
 #include <chrono>
 #include "world/world_wind.h"
+#include "platform/obsrec.h"
+#include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
+namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
 
 namespace v2 {
 // WHAT THE SNOW COSTS A FRAME (2026-11-20: "can you optimize the snow... it runs terrible"): any of its jobs past 2 ms says so
@@ -963,6 +966,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     lap(kLapPreTail);
     const Vec3 streamAt = (world_.levelOn() || world_.staged()) ? woodPos_ : pos_;
     segEnd(kSegPre);
+    // THE STREAMING SLICE IS AS LONG AS THE CARD KEEPS THIS THREAD WAITING (user 2026-11-22, the jet's bare squares: "the
+    // tree LODs are very buggy"): the slice was 4 ms a frame whatever the frame -- but at 3820x1990 the frame is the
+    // CARD's (the log: "gpu wait 30-44 ms" of a ~50 ms frame), this thread idle for most of it, and the wood's regions
+    // went in a few a frame while a jet crossed a row of them a second. Now: 4 ms, or 60% of the wait this thread has
+    // been spending on the card (smoothed, 24 ms at most) when that is more -- work done while it would have waited
+    // costs no frame. A frame the CPU bounds waits ~0 and keeps its 4 ms. V2_STREAM_WAIT_SHARE=0: the fixed slice
+    if (bootShown_) {
+        static const double kShare = std::getenv("V2_STREAM_WAIT_SHARE") ? std::atof(std::getenv("V2_STREAM_WAIT_SHARE")) : 0.6;
+        static double waitEma = 0.0;
+        waitEma = 0.85 * waitEma + 0.15 * std::clamp(segFrame_[kSegPre], 0.0, 100.0);
+        gFrameBudget.budgetMs = std::max(gFrameBudget.budgetMs, std::min(24.0, kShare * waitEma));
+    }
     const auto streamT0 = std::chrono::steady_clock::now();
     {
         // Its GPU work too -- structure builds, compaction copies, the top
@@ -1660,7 +1675,27 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         const auto tb = std::chrono::steady_clock::now();
                         // (NEW COPIES ASK FOR ONE FULL WALK -- not a walk a batch: ~27 batches came, each a 40-50 ms walk.
                         //  Owed while they arrive, done in a frame none came, at most every 2 s)
-                        if (trees_.buildSnow(world_, 3.0) > 0) fullOwed = true;
+                        // ...AS THE CARD HAS ROOM FOR THEM (user 2026-11-22: "theres an initial hitch when turning on snow":
+                        //  measured headless on dia80, the copies -- ~1.5 GB -- took the card from 0.36 GB free to 0.17 GB OVER
+                        //  its budget in 3 s, and over budget the driver pages: the 50-144 ms buildSnow frames in the user's
+                        //  log, at 10.20 of 10.32 GB). Now none is made under kSnowRoomGB free -- the vram guard pulls the
+                        //  full-detail disc in and they follow as room comes back -- and one a frame under kSnowSlowGB.
+                        //  A kind without its copy yet stays bare a little longer (setWorldSnow skips it). Read every 10 frames
+                        static constexpr float kSnowRoomGB = 0.7f, kSnowSlowGB = 1.6f;
+                        static int roomTick = 0;
+                        static float snowRoom = 99.0f;
+                        if (roomTick++ % 10 == 0) {
+                            float vu = 0.0f, vb = 0.0f;
+                            snowRoom = vramNow(&vu, &vb) && vb > 0.0f ? vb - vu : 99.0f;
+                        }
+                        static bool heldSaid = false;
+                        if (snowRoom < kSnowRoomGB) {
+                            if (!heldSaid) {
+                                heldSaid = true;
+                                std::printf("v2: snow copies held -- %.2f GB of video memory free (the guard makes room first)%c",
+                                            double(snowRoom), 10);
+                            }
+                        } else if (trees_.buildSnow(world_, snowRoom < kSnowSlowGB ? 0.0 : 3.0) > 0) fullOwed = true;
                         else if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
                         snowCostNote("buildSnow", tb);
                     } else if (!trees_.snowPending() && ++meltTick % 120 == 0) {
@@ -2134,7 +2169,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const bool bot = im.from >= kTeamShooter0;
             if (bot && kBotNoCarve) continue;
             const auto t0 = std::chrono::steady_clock::now();
+            // (its impact sound, as the fist's blow on what it met -- arrowChip; quieter the further off, the fighters' too)
+            {
+                const float d = length(im.at - pos_);
+                gBulletChipGain = std::clamp(1.0f - (d - 2.0f) / 58.0f, 0.12f, 1.0f);
+            }
             arrowChip(im.at, im.dir, im.chip);
+            gBulletChipGain = 0.0f;
             profMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
             ++profN, profBotN += bot ? 1 : 0;
         }
@@ -2377,6 +2418,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     const bool lakeLive = ((!arcadeLife && !streamLife) || (streamLife && opt_.showWater)) && !songOnly;   // (and the frogs)
     if (!lakeLive && lakeShown_) world_.hideFlyerBand(kButterflySlots + kBirdSlots, kLakeSlots);
     lakeShown_ = lakeLive;
+    // THE STOCKED WATER AT /fishing 2 (user 2026-11-22: "add some fish there" -- the creek is too shallow for the open
+    // water's 1.2 m): world (-1334, 3128) on the North Cascades, 250 m round, kept on its world point as the origin moves
+    if (clip_.ok && place().name == "diablo") {
+        lake_.stockX = float(-1334.0 - clip_.originX), lake_.stockZ = float(3128.0 - clip_.originZ), lake_.stockR = 250.0f;
+    } else {
+        lake_.stockR = 0.0f;
+    }
     if (lakeLive) lake_.update(dt, world_.terrain, player_.pos, forward());
     // ...AND ANY DUCKLING THAT WEPT THIS TICK GETS ITS DROPLET. The lake
     // queues world points rather than reaching into the particle pool --
@@ -3727,6 +3775,34 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // [L]'s WORLD box: which layers of the wood stream in (a layer switched off gives its regions back)
         trees_.setShown(opt_.showTrees, opt_.showShrubs, opt_.showFlowers, opt_.showBoulders, opt_.showMushrooms);
         // ...and what the ground paints: the grass blades and the lakes (a change repaints every level)
+        // [L]'s SHADOWS box: the shader's numbers every frame, and the rings that carry blades (a change repaints)
+        tracer_.shadowCfg = Falcor::float4(opt_.longShadows ? std::clamp(opt_.longShadowX, 1.0f, 6.0f) : 1.0f,
+                                           std::clamp(opt_.grassShadeM, 0.3f, 3.2f), std::clamp(12.0f * opt_.grassShadeM, 4.0f, 24.0f),
+                                           opt_.slopeSmooth ? 1.0f : 0.0f);
+        {   // THE FADES: the grass's strands by how many rings carry them (their half widths ~102 / 205 / 410 m, less room
+            // for the level's re-centring), the plant layers' from the stream
+            static const float kStrandGone[3] = {82.0f, 175.0f, 350.0f};
+            const float sg = clip_.ok ? kStrandGone[std::clamp(clip_.strandRings, 1, 3) - 1] : 0.0f;
+            tracer_.strandFade = Falcor::float4(pos_.x, pos_.z, 0.62f * sg, sg);
+            float f[4] = {0, 0, 0, 0}, g[4] = {0, 0, 0, 0};
+            if (trees_.ok)
+                for (int q = 0; q < 4; ++q) trees_.plantFade(q, &f[q], &g[q]);
+            tracer_.plantFade0 = Falcor::float4(f[0], g[0], f[1], g[1]);
+            tracer_.plantFade1 = Falcor::float4(f[2], g[2], f[3], g[3]);
+        }
+        // (V2_LONG_X / V2_GRASS_SHADE_M, MEASURING: the long shadows' length and the grass's shadow height over the settings --
+        //  a headless run reads no settings file, 2026-11-22's frame-time A/B)
+        if (const char *e = std::getenv("V2_LONG_X")) tracer_.shadowCfg.x = std::clamp(float(std::atof(e)), 1.0f, 6.0f);
+        if (const char *e = std::getenv("V2_GRASS_SHADE_M")) {
+            const float m = std::clamp(float(std::atof(e)), 0.1f, 3.2f);
+            tracer_.shadowCfg.y = m, tracer_.shadowCfg.z = std::clamp(12.0f * m, 1.0f, 24.0f);
+        }
+        tracer_.shadowCfg2 = Falcor::float4(std::cos(std::clamp(opt_.sunSizeDeg, 0.265f, 1.5f) * 0.01745329f), opt_.lampShadows ? 1.0f : 0.0f,
+                                            opt_.farTreeShadows ? 1.0f : 0.0f, opt_.bodyShadow ? 1.0f : 0.0f);
+        if (clip_.ok && clip_.strandRings != std::clamp(opt_.grassShadeRings, 1, 3)) {
+            clip_.strandRings = std::clamp(opt_.grassShadeRings, 1, 3);
+            clip_.repaintAll();
+        }
         if (clip_.ok && (clip_.showStrands != opt_.showGrass || clip_.showWater != opt_.showWater)) {
             // ...and the secondary rays' mesh under the lakes follows the water (GroundMesh::dropLakes),
             // every tile regathered a few a frame -- left drained under a filled lake, its half-dropped
@@ -4290,6 +4366,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (webOpen_ && webTex_ && webCamOk_) drawWebRec(ctx, target, true);
         if (!cinema_) {
             drawCrosshair(ctx, target);
+            // THE COMPASS ABOVE THE COORDS, its ticks and letters INVERTING what is under them as the ring does (user
+            // 2026-11-22: "can you make the font match the circle color? dynamic") -- the N stays red, ImGui's (app_gui)
+            drawCompassPass(getDevice().get(), ctx, target.get(), yaw_, noticeUi_, yBigFont_ ? yBigFont_ : yFont_,
+                            showCoords_ && !quitting_ && !(recorder_.recording() || obsrec::active()));
             // AFTER the crosshair, because a dying player should not be
             // squinting past a mark, and the curtain is meant to cover it.
             drawVitals(ctx, target);
@@ -4365,6 +4445,14 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         streamer_.tick(ctx, recSrc, recW, recH, nowSec);
         vb::Take take;
         if (recorder_.poll(take)) onTakeSaved(take, nowSec);
+        // ...AND OBS'S TAKE, INTO OUR EDITOR (user 2026-11-22: "when I record footage... put the footage in our own
+        // editor so we can edit it"): the file OBS just finished, in <voxelbit>/recordings, opened as the recorder's are
+        if (const std::string obsTake = obsrec::takeSaved(); !obsTake.empty()) {
+            vb::Take t;
+            t.path = obsTake;
+            openVideoEditor(t);
+            std::printf("v2: OBS take opened in the editor -- %s (%s)%c", obsTake.c_str(), videoEdit_.isOpen() ? "open" : "could not open", 10);
+        }
         // The editor decodes, plays and exports here, on the render
         // thread, where the context is -- and releases the textures a
         // closed panel left behind (see VideoEditor::close).

@@ -62,6 +62,25 @@ float treeFarSkipM(uint instId, float3x4 o2w)
     const V6Instance inst = gInstances[instId];
     if (inst.kind != KIND_TREE || (inst.treeFlags & 8u) != 0u) return 0.0f;
     const float2 at = float2(o2w[0][3], o2w[2][3]);
+    // THE SHORT-RANGE PLANTS FADE AT THEIR OWN EDGE (user 2026-11-22: "shadows will appear instantly or dissapear
+    // instantly"): the flowers' layer, the mushrooms', the shrubs' and the boulders' come and go a whole 256 m region at
+    // a time, and only the trees had a fade -- at THEIR radius, kilometres out -- so a square of bushes stood up at once
+    // 140-400 m off, each with its shadow (four times its length now). Each layer's stand whole inside gPlantFade's first
+    // distance and thin out to its second by a hash of the plant's own place: past it nothing of the layer is drawn or
+    // shades, so a region filling or let go is never seen. The class is the slot's (World::setPlantFadeRange)
+    {
+        const uint cls = ((inst.treeFlags >> 6) & 3u) | ((inst.treeFlags & 4u) != 0u ? 4u : 0u);
+        if (cls != 0u)
+        {
+            const float2 fr = cls == 1u ? gPlantFade0.xy : cls == 2u ? gPlantFade0.zw : cls == 3u ? gPlantFade1.xy : gPlantFade1.zw;
+            if (fr.y <= 0.0f) return 0.0f;
+            const float d = length(at - gStrandFade.xy);
+            if (d <= fr.x) return 0.0f;
+            const float fp = saturate((fr.y - d) / max(1.0f, fr.y - fr.x));
+            const float jump = cls == 4u ? 2.5f : cls == 3u ? 1.5f : 0.75f;   // (past it: a boulder is metres through)
+            return hash01(int2(floor((at + gClip10.xy) / 0.25f)), 0x51Du) >= fp ? jump : 0.0f;
+        }
+    }
     const float f = treeEdgeIn(length(at - gClip4.yz));
     return f < 1.0f && hash01(int2(floor((at + gClip10.xy) / 0.5f)), 0x7EEu) >= f ? 6.0f : 0.0f;
 }
@@ -251,6 +270,7 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     h.privateColour = false;
     h.noEmit = true;
     h.stepLift = float3(0.0f);
+    h.grassShade = 0.0f;
     h.foam = 0.0f;
     h.waterTop = 0.0f;
     h.mat.type = MAT_OPAQUE;
@@ -1143,8 +1163,13 @@ bool occludedPastWaterIn(RaytracingAccelerationStructure scene, RayDesc ray, uin
     }
     return false;
 }
-bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f, uint skip = 0u)
+// THE LONG SHADOWS' RAY MET THE GROUND ITSELF HERE (traceOccluded's lowered pass -- INF: it did not): sampleSunSplit ends
+// its own lowered ray in the structure there, so a blade behind a rise does not shade through the hill
+static float gLowGroundT = 1.0e30f;
+bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM = -1.0f, uint skip = 0u,
+                   float3 lowDir = float3(0.0f, 0.0f, 0.0f), float lowMax = 0.0f)
 {
+    gLowGroundT = 1.0e30f;
     RayDesc ray;
     ray.Origin = o;
     ray.Direction = d;
@@ -1161,7 +1186,16 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
         int lg;
         // with the MESH up the columns answer only the first gClip3.w metres -- the
         // contact shadow a 10 cm column casts; the mesh (in gScene) does the rest
-        float tSoft = groundMeshOn() ? min(tmax, softM >= 0.0f ? softM : gClip3.w) : tmax;
+        // ...AS FAR AS THE GRASS CAN REACH (user 2026-11-22: "just make the grass blade shadow share the same shadow distance
+        // as the trees. (and anything that shares the grass strands data values)"): the ground's strands answered only the
+        // first gClip3.w (1 m) of the sun's ray, while the swaying disc's blades -- instances, as the trees are -- shade
+        // at any distance, so the grass's shadows changed length at the disc's edge round the eye. A ray can only meet a
+        // strand while it is under the grass's top, so the columns are walked until the ray has risen kGrassShadeTopM
+        // (capped at kGrassShadeMaxM for a sun near the horizon): every ordinary blade's whole shadow, as a tree's is
+        const float kGrassShadeTopM = gShadowCfg.y > 0.0f ? gShadowCfg.y : 1.0f;   // ([L]'s SHADOWS box)
+        const float kGrassShadeMaxM = gShadowCfg.z > 0.0f ? gShadowCfg.z : 12.0f;
+        const float grassReach = min(kGrassShadeMaxM, kGrassShadeTopM / max(d.y, 1e-3f));
+        float tSoft = groundMeshOn() ? min(tmax, softM >= 0.0f ? softM : max(gClip3.w, grassReach)) : tmax;
         // ...FROM A CAVE'S AIR not the mesh (caveAir in traceRadiance: the mesh's wall across the passage where the dug mouth
         // meets the hill) -- and NOT the columns all the way either (the perf pass, user 2026-10-26: "the caves are
         // extrememly laggy"): walked to tmax, a sun ray from the cave's air took the camera pass from 4 to 15 ms at
@@ -1181,18 +1215,41 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
             ray.TMin = max(ray.TMin, min(tmax, (wTop - o.y) / d.y + 0.05f));
             tSoft = 0.0f;
         }
-        if (tSoft > 0.0f && !(gWalkCamRay = false) &&
-            traceGround(o, d, max(1e-5f, gClip2.w), tSoft, groundConeShadow(), /*sheets=*/false, tg, ng, cg, lg, kShadowJump))
-            return true;
+        // ...AND THE GRASS'S LONG SHADOWS, AT EVERY DISTANCE (user 2026-11-22: "its something on the long shadows... the
+        // grass strands have a really small radius"): the long shadows' lowered ray (sampleSunSplit) asked only the
+        // structure, where the grass is blades for 15 m round the eye and nothing past that -- so the sward threw long
+        // shadows in a small disc that walked with you. The ground's own strands answer it now: a second pass of the
+        // SAME walk (one call, looped -- a second call site would be compiled in whole again) down the lowered ray. It
+        // shades only where it meets a STRAND -- over its column's ground -- never the ground's own steps (those striped
+        // every hillside, 2026-11-20); where it meets the ground itself the ray ends (gLowGroundT)
+        const int groundPasses = (lowMax > 0.0f && tSoft > 0.0f) ? 2 : 1;
+        [loop]
+        for (int gp = 0; gp < groundPasses; ++gp)
+        {
+            const float3 gd = gp == 0 ? d : lowDir;
+            const float gMax = gp == 0 ? tSoft : lowMax;
+            if (gMax > 0.0f && !(gWalkCamRay = false) &&
+                traceGround(o, gd, max(1e-5f, gClip2.w), gMax, groundConeShadow(), /*sheets=*/false, tg, ng, cg, lg, kShadowJump))
+            {
+                if (gp == 0) return true;
+                const uint hvL = gClipH.Load(int4(cg, lg, 0));
+                const float groundY = gClip0.x + float(hvL & 0xFFFFu) * gClipLevel[0].y;
+                if (lg < 3 && gTexStrand(hvL) != 0u && o.y + gd.y * tg >= groundY - 0.01f) return true;
+                gLowGroundT = tg;
+            }
+        }
         if (ray.TMin >= ray.TMax) return false;
     }
 
     // NOT THE CAMERA'S TOOL (user 2026-10-13: "the hand held objects/hand does not match the shadow"): MASK_HELD is
     // bolted to the eye, so its shadow fell cut off from the body -- the tool's shadow is cast from the body's fist
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
-    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~skip;   // (nor the showcase's studio -- MASK_BACKDROP; nor the smoke)
+    // ([L]'s SHADOWS page: your own shadow -- the body's pieces wear MASK_SHADOW alone -- and the far trees', each on a switch)
+    const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~skip &
+                             (gShadowCfg2.w > 0.5f ? 0xFFu : ~MASK_SHADOW);   // (nor the showcase's studio -- MASK_BACKDROP; nor the smoke)
+    const bool farTrees = gShadowCfg2.z > 0.5f;
     // BOTH STRUCTURES (gScene: what moves, the ground, the near trees; gSceneFar: the far trees -- World's split)
-    if (!passWater) return occludedIn(gScene, ray, kShadowMask) || occludedFar(ray, kShadowMask);
+    if (!passWater) return occludedIn(gScene, ray, kShadowMask) || (farTrees && occludedFar(ray, kShadowMask));
 
     // A lake is a shell, not a solid: the mesher emits its top, its bed-facing
     // underside and its sides, so a ray leaving the bed crosses at most a few
@@ -1200,6 +1257,7 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // means calling the point LIT, which errs towards the bug this fixes
     // rather than back into it.
     if (occludedPastWaterIn(gScene, ray, kShadowMask)) return true;
+    if (farTrees)
     {
         float2 s0, s1;
         const int n = farSpans(gClip33, ray.Origin, ray.Direction, ray.TMin, ray.TMax, s0, s1);

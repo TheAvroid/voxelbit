@@ -125,7 +125,7 @@ void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 
     // dropped the light entirely, so walking up to a pendant turned it off. It
     // is the one place there is certainly nothing between you and the filament,
     // so the occlusion test is what gets skipped, not the light.
-    if (!gBulbNoShadow && tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
+    if (!gBulbNoShadow && gShadowCfg2.y > 0.5f && tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
         return;
 
     const float r = gParams.bulbRadius;
@@ -319,7 +319,12 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
     sumDiff = float3(0.0f);
     sumSpec = float3(0.0f);
 
-    const float3 Lsun = keyRadiance(gParams.sky);
+    // THE SUN'S SIZE FOR ITS SHADOWS ([L]'s SHADOWS page -- gShadowCfg2.x, its half-angle's cosine; 0 the engine's own):
+    // the cone the rays are drawn from and its pdf, and the radiance scaled by the two solid angles, so the light that
+    // lands is the same however soft the edges are. The moon keeps its own
+    const bool sunKey = gParams.sky.sunDir.y > 0.0f;
+    const float keyCos = (sunKey && gShadowCfg2.x > 0.0f && gShadowCfg2.x < 1.0f) ? gShadowCfg2.x : keyCosR(gParams.sky);
+    const float3 Lsun = keyRadiance(gParams.sky) * ((1.0f - keyCosR(gParams.sky)) / max(1e-9f, 1.0f - keyCos));
     if (isBlack(Lsun))
         return;
 
@@ -330,7 +335,7 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
     const int n = (depth < gParams.shadowRayDepth) ? max(1, gParams.shadowRays) : 1;
 
     const Frame sf = Frame.make(keyDir(gParams.sky));
-    const float lightPdf = uniformConePdf(keyCosR(gParams.sky));
+    const float lightPdf = uniformConePdf(keyCos);
 
     for (int i = 0; i < n; ++i)
     {
@@ -339,7 +344,7 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // penumbra through a canopy, so if only one sample in the whole path
         // were to get the mask it would be this one.
         const float2 uSun = bn.next2DIf(i < 8, kBnDimSun + uint(i), rng);
-        const float3 wWorld = sf.toWorld(sampleUniformCone(uSun, keyCosR(gParams.sky)));
+        const float3 wWorld = sf.toWorld(sampleUniformCone(uSun, keyCos));
         const float3 wi = fr.toLocal(wWorld);
 
         // A needle transmits, so a direction on the far side is still a valid
@@ -375,35 +380,58 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         // true one at EVERY distance (the lowered ray meets only its bottom 3 m, whose long shadow lies inside the true
         // one); (b) the lowering eases back to the true sun from 90 to 150 m, so nothing changes length at a line
         float3 wShadow = wWorld;
+        const float longX = max(1.0f, gShadowCfg.x);   // ([L]'s SHADOWS box: the long shadows' length, 1 for none)
         {
             // (...AND THE SAME AT EVERY DISTANCE since 2026-11-21 -- user: "the grass seems to have 2 different types of
             //  shadows... there seems to be a shadow at a distance but another shadow that grows as a move": the long
             //  shadow eased in from 150 to 90 m, so a patch's shadow stretched as you walked up to it. Now no distance
             //  limit and no fade -- the short rise (kLowShadowRiseM) keeps it cheap)
-            const float k = lerp(1.0f, 0.5f, saturate((wWorld.y - 0.087f) / 0.087f));
+            // (DOUBLED AGAIN, 2026-11-22 -- user: "double the long shadows of grass, flowers, stones, animals": the rise a
+            //  quarter of the sun's, not half, so they lie FOUR times their true length)
+            // ([L]'s SHADOWS box sets the length -- gShadowCfg.x, 1 for none; 4 as it was)
+            const float k = lerp(1.0f, 1.0f / longX, saturate((wWorld.y - 0.087f) / 0.087f));
             if (wWorld.y > 0.0f && k < 1.0f && groundMeshOn()) wShadow = normalize(float3(wWorld.x, wWorld.y * k, wWorld.z));
         }
         const float3 sunO = offsetRayHit(h, wWorld);   // (far ground lifted -- TraceSurface.slang)
+        // (the long shadows' lowered ray rides with it over the ground's strands -- traceOccluded's second pass: until it
+        //  has risen over the tallest strand, 0.8 m, 16 m at most)
+        const bool longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld);
         if (caveSealedFromSky(h, wWorld) ||
-            traceOccluded(sunO, wWorld, INF, inWater, -1.0f, heldSkip(h)))
+            traceOccluded(sunO, wWorld, INF, inWater, -1.0f, heldSkip(h), wShadow,
+                          longOn ? min(16.0f, 0.8f / max(wShadow.y, 1e-3f)) : 0.0f))
             continue;
+        const float lowGroundT = gLowGroundT;
         // (CHEAP, 2026-11-20 -- "the game is hitching in general": the full test here was ~8 ms a frame. Now what the eye sees
         //  only, within 150 m of it; the near structure only (gScene -- the far trees' shadows stay true), out 60 m; not
         //  under water)
-        if (depth == 0 && !inWater && any(wShadow != wWorld))
+        if (longOn)
         {
             RayDesc lr;
             lr.Origin = offsetRayHit(h, wShadow);
             lr.Direction = wShadow;
             lr.TMin = 1e-5f;
-            lr.TMax = min(60.0f, 3.0f / max(wShadow.y, 1e-3f));   // (kLowShadowRiseM 3: low things only -- see above)
+            lr.TMax = min(30.0f * longX, 3.0f / max(wShadow.y, 1e-3f));   // (kLowShadowRiseM 3: low things only -- see above; 120 m
+                                                                   //  since the shadows doubled again, 2026-11-22)
             const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
-            if (occludedIn(gScene, lr, lm))
+            // ...BUT NOT THE SWAYING GRASS'S BLADES (user 2026-11-22: "there still seems to be a shadow growing near the
+            // player... looks like its coming from grass"): the blades are instances only in the 15 m disc round the eye
+            // (TreeStream::kGrassR) -- past it the grass is the ground's own, which this ray never meets -- so the disc's
+            // grass alone threw the long shadow, a patch that moved and grew with you. A blade (a strand-coded triangle)
+            // is passed through here; the grass keeps its true shadow everywhere (the sun's ray above), and the flowers,
+            // stones, bushes and the animals keep the long one
+            // ...THE BLADES AGAIN, NOW THE GROUND'S STRANDS CAST IT TOO (2026-11-22: the pass-through above never took --
+            // it looked for a strand code the blades' models do not carry -- and is not wanted: near blades and far
+            // strands are one grass, and both throw the long shadow now); ended where the lowered ray met the ground
+            lr.TMax = min(lr.TMax, lowGroundT);
+            if (lr.TMax > lr.TMin && occludedIn(gScene, lr, lm))
                 continue;
         }
 
         const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
-        const float3 common = Lsun * (abs(wi.z) * w / lightPdf);
+        // (coarse grass -- Hit::grassShade: the share of the ground its blades would shade, measured off the user's own
+        //  take: the bladed sward ~0.75-0.88 the brightness of the bare one beside it -- more with the long shadows)
+        const float bladeCut = h.grassShade * clamp(0.18f + 0.06f * (max(1.0f, gShadowCfg.x) - 1.0f), 0.0f, 0.40f);
+        const float3 common = Lsun * (abs(wi.z) * w / lightPdf) * (1.0f - bladeCut);
         float3 cD = fD * common;
         float3 cS = fS * common;
 

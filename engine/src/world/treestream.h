@@ -128,7 +128,11 @@ struct TreeStream {
     //    from the cover: the green meadows thickest, the aspens' floor, the dry
     //    meadows, the odd sunny opening in the woods -- in colonies of one or two
     //    kinds (genFlowers). Their slots lead the band; call this FIRST.
-    static constexpr int kFlowerSlots = 32768;
+    // (x4, 2026-11-22 -- user, a shot of bushes that "spawned in really late": a region here is ~10,000 plants now -- the
+    //  understory, the floor's cones, sticks and apples joined the flowers -- and near a region's corner FOUR are wanted
+    //  (the nearest-point rule, 140 m), ~40,000 against 32,768: the fourth found no block and stood bare until you had
+    //  walked far enough for another to be let go, then came in at your feet. 131,072: four regions of up to 32,000)
+    static constexpr int kFlowerSlots = 131072;
     static constexpr float kFlowerRadiusM = 140.0f;
     // -- THE BOULDERS AS BODIES (user 2026-10-11: "overhaul the rocks. they need to resemble rocks
     //    as their own bodies. currently they seem to just be glued to the flore") -----------------
@@ -776,6 +780,22 @@ struct TreeStream {
     World *worldForSnow_ = nullptr;   // (buildSnow's -- startSnowDress copies the bare models' colour tables from it)
   public:
     int buildSnow(World &world, double budgetMs);   // kinds' snowy copies made, up to budgetMs this call; how many
+    // WHERE A SHORT-RANGE LAYER'S PLANTS ARE ALL THERE, AND WHERE THE LAST IS GONE (the shader's gPlantFade -- q: 0 the
+    // flowers' layer, 1 mushrooms, 2 shrubs, 3 boulders): every plant within `gone` of the eye is loaded -- the layer's
+    // radius for the two that take a region by its NEAREST point, and a region's half diagonal (181 m) short of it for
+    // the two that take it by its middle -- so nothing past `gone` is drawn and a region coming or going is not seen
+    void plantFade(int q, float *full, float *gone) const {
+        static const int kLay[4] = {kFlowerL, kMushL, kShrubL, kRockL};
+        *full = *gone = 0.0f;
+        if (q < 0 || q >= 4 || !lay_[kLay[q]].on) return;
+        const float R = lay_[kLay[q]].radius;
+        const bool nearest = q < 2;
+        const float g = nearest ? R - 2.0f : R - 0.7072f * kRegionM - 2.0f;
+        if (g < 20.0f) return;
+        *gone = g;
+        *full = nearest ? g * 0.72f : g * 0.80f;
+    }
+    void reserveSnowRoom(World &world);             // the triangle pool grown at load for every snowy copy (no mid-game growth)
     bool releaseSnow(World &world);                  // all given back if no plant wears one -- false: not yet
   private:
     void addSnowStages(World &world, const VoxModel &bare, const Kind &k, int kindIx, const std::string &name,
@@ -1302,6 +1322,8 @@ private:
     // every 10 s while any tree region has no trees yet -- its ground's tiles not read in, no block free in the band, the
     // far structure's room (heldFar_), or the frame's share spent
     uint64_t waitGround_ = 0, waitBand_ = 0, waitCap_ = 0;
+    uint64_t coarseFar_ = 0;        // new regions filled coarser for the far room (update's guard)
+    uint32_t coarseFarTold_ = 0;
     int bareRegions_ = 0;   // (tree regions wanted with no trees drawn yet, this update)
     std::chrono::steady_clock::time_point waitTold_{};
     bool fastEye_ = false, eyeSeen_ = false;
