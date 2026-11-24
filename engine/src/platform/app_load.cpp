@@ -689,7 +689,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 // ...NO LONGER: A DEVELOPER LAUNCH IS AT /home, every one (user 2026-10-31: "when the player spawns in,
                 // make the exact spawn point the same as when the player types /home" -> "Always /home") -- see HomeSpot.
                 // The players' build still resumes, below.
-                if (!opt_.playerBuild && pickHomeSpawn()) {
+                if (!opt_.playerSaves && pickHomeSpawn()) {
                 } else if (opt_.randomSpawn) {
                     // (...but a place's OWN home on its very first launch -- user 2026-10-29, the Maroon Bells: "that
                     //  intial view is so important": the launchers' --forest-spawn dropped a new map's first session in
@@ -698,7 +698,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     if (!resumeLastPos() && !((place().home || setHome().on) && pickFirstSpawn(/*exact=*/true))) pickRandomSpawn();
                 } else if (!resumeLastPos()) {
                     // (the players' build: the shipped cabin, since 2026-11-01 -- "I dont see a cabin on spawn")
-                    if (!(opt_.playerBuild && pickHomeSpawn()) && !pickFirstSpawn(/*exact=*/true)) pickForestSpawn();
+                    if (!(opt_.playerSaves && pickHomeSpawn()) && !pickFirstSpawn(/*exact=*/true)) pickForestSpawn();
                 }
             }
             // V2_SPAWN_AIR=<m>: a TEST knob -- start that high over the ground instead

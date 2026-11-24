@@ -4845,6 +4845,20 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
             ImGui::Dummy(ImVec2(W, 0.0f));
         }
+        // FULLSCREEN ON AND OFF (user 2026-11-24: "add a fullscreen toggle to the settings menu"): the whole monitor, no
+        // frame (applyFullscreen -- the old 3D Esc room's switch, here now), at once and saved ("fullscreen") for the next
+        // launch
+        {
+            const ImVec2 p = ImGui::GetCursorScreenPos();
+            label(p, "fullscreen", false);
+            const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+            if (switchAt("fullscreen", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), opt_.fullscreen)) {
+                applyFullscreen(opt_.fullscreen);
+                saveSettings();
+            }
+            ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+            ImGui::Dummy(ImVec2(W, 0.0f));
+        }
         // -- CONTROLS (the old 3D Esc room's rows -- app_room.cpp -- on their ranges)
         section("controls");
         sliderRow("sens", "sensitivity", opt_.sensitivity, 0.02f, 0.154f, "%.3f");

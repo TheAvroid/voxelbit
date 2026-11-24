@@ -229,6 +229,24 @@ class LifeVoices {
             c = sfx_.load(path(dir, nm), kThudGain, 2, /*optional=*/true);
             if (c >= 0) smallThud_[smallThuds_++] = c, ++n;
         }
+        // -- THE LIFE MOVING, NOT ONLY CALLING (user 2026-11-24, sound design #5 -- "wingbeats when birds take off near
+        //    you, deer crashing off through the brush, fish splashing in lakes"): life/moves -- wings_1..4 (Freesound CC0:
+        //    Matteo_Fusi 843855 two bursts, sinewave1kHz 207387 pigeon take-off, 164477 birds flapping), splash_1..2
+        //    (paulprit 507091/507092 fish jumping), bolt_1..3 (built from the game's own hoof and leaf steps, a bound
+        //    through the brush fading off) -- all -20 LUFS, CREDITS.txt
+        {
+            auto bank = [&](const char *stem, int count, int *cues, int *got) {
+                for (int k = 0; k < count; ++k) {
+                    char nm[48];
+                    std::snprintf(nm, sizeof(nm), "life/moves/%s_%d", stem, k + 1);
+                    const int c = sfx_.load(path(dir, nm), 1.0f, 2, /*optional=*/true);
+                    if (c >= 0) cues[(*got)++] = c, ++n;
+                }
+            };
+            bank("wings", 4, wings_, &wingsN_);
+            bank("bolt", 3, bolt_, &boltN_);
+            bank("splash", 2, splash_, &splashN_);
+        }
         crickets_.open(dev, dir + "/life/insects/crickets.mp3", kCricketGain, /*palindrome=*/true);
         std::printf("  life     %d call(s) from the NPS sound gallery -- see sound/life/CREDITS.txt\n", n);
         return n > 0;
@@ -237,6 +255,8 @@ class LifeVoices {
     // beds over each other would only be a louder, muddier one.
     void dropCrickets() { crickets_.stop(); }
     // Under water (platform/soundscape.h's muffleHz) -- 0 = open.
+    // what is in the way of a call (Sfx::occluder) -- the app's ridge and walls test
+    void setOccluder(std::function<float(const float *, const float *)> f) { sfx_.occluder = std::move(f); }
     void setMuffle(float hz) {
         sfx_.setMuffle(hz);
         crickets_.setMuffle(hz);
@@ -253,6 +273,7 @@ class LifeVoices {
     // its silverback comes, a jaguar or panther snarls; the rest are bears.
     void roar(const Vec3 &at, float distM, const char *what = "bear") {
         if (distM > kRoarRangeM) return;
+        vb::duckAmbience(0.8f * (1.0f - distM / kRoarRangeM));   // (the beds step back for a roar near you)
         const std::string w = what ? what : "bear";
         if (w == "jaguar" || w == "panther") return;   // the cats are silent (2026-10-04)
         if (w == "wolf") { howl(at, distM); return; }   // a struck wolf howls, not a bear's roar (2026-10-28)
@@ -297,6 +318,24 @@ class LifeVoices {
         const float p[3] = {at.x, at.y, at.z};
         return sfx_.playAt(little ? smallCrack_[next] : crack_[next], 1.0f, p, little ? kSmallRangeM : kCrackRangeM,
                            /*floor=*/0.1f);
+    }
+    // -- A BIRD FLUSHED, A DEER BOLTING, A FISH BREAKING THE SURFACE (sound design #5): each from where it happened, placed
+    //    and fading with distance as the calls are (Sfx::playAt), the next take each time; a few near-simultaneous ones
+    //    (a flock flushing together) are one sound, not a pile of them
+    void wingsAt(const Vec3 &at) { moveAt(at, wings_, wingsN_, wingsNext_, wingsT_, 0.55f, 40.0f, 0.35f); }
+    void boltAt(const Vec3 &at) { moveAt(at, bolt_, boltN_, boltNext_, boltT_, 0.9f, 90.0f, 0.8f); }
+    void splashAt(const Vec3 &at) { moveAt(at, splash_, splashN_, splashNext_, splashT_, 0.6f, 50.0f, 0.4f); }
+    void moveAt(const Vec3 &at, const int *cues, int count, int &next, float &lastT, float gain, float rangeM, float gapS) {
+        if (count == 0 || t_ - lastT < gapS) return;
+        if (distTo(at) > rangeM) return;
+        lastT = t_;
+        next = (next + 1) % count;
+        const float p[3] = {at.x, at.y, at.z};
+        sfx_.playAt(cues[next], gain, p, rangeM, /*floor=*/0.0f);
+    }
+    float distTo(const Vec3 &at) const {
+        const float dx = at.x - eye_.x, dy = at.y - eye_.y, dz = at.z - eye_.z;
+        return std::sqrt(dx * dx + dy * dy + dz * dz);
     }
     // ...AND IT MEETS THE GROUND: the crack stops (a quick fade, Sfx::stopLive), the thud from where the trunk lies
     void treeLands(const Vec3 &at, float heightM, int crackVoice) {
@@ -406,6 +445,7 @@ class LifeVoices {
     void tick(float dt, const Vec3 &eye, float hour, const std::vector<LifeAt> &who, float woods, float swamp,
               float desert, float water = 0.0f, float tropics = 0.0f) {
         t_ += dt;
+        eye_ = eye;
         syncTable();   // (a call added in the code, live -- see syncTable)
         // -- EVERY CALL STILL SOUNDING, FROM WHERE ITS ANIMAL IS NOW -----------
         // (user 2026-10-01: "make the sound louder or quiter depending on the
@@ -465,7 +505,17 @@ class LifeVoices {
             if (named(v, "snake")) continue;   // (the snakes hiss with their tongue -- hissAt)
             if (v.place == 1 && swamp > 0.5f) continue;
             if (v.place == 2 && swamp < 0.5f) continue;
-            const float act = activity(v.when, hour);
+            float act = activity(v.when, hour);
+            // -- THE SONGBIRDS' DAY (user 2026-11-24: "fix the song birds daily curve"): kDay's curve made noon busier
+            //    than dawn (0.77 to 0.67); real songbirds are loudest at dawn, quiet at midday, with a lesser evening song.
+            //    2.2x round 06:00, 2.5x round 19:00 (its base is low by then), 0.6x in the midday lull -- the songbirds only (the rest keep kDay's) --
+            {
+                const bool song = named(v, "songbird") || named(v, "cardinal") || named(v, "robin") || named(v, "blue bird") ||
+                                  named(v, "wren");
+                if (song)
+                    act *= (1.0f + 1.2f * lifeclock::bump(hour, 6.2f, 2.2f) + 1.5f * lifeclock::bump(hour, 19.2f, 2.0f)) *
+                            (1.0f - 0.4f * lifeclock::bump(hour, 13.5f, 4.0f));
+            }
             if (act <= 0.02f) continue;
             int inRange = 0;
             const LifeAt *pick = nullptr;
@@ -556,6 +606,10 @@ class LifeVoices {
     static inline const Voice kRoarVoice{{"bear", "polar bear", nullptr, nullptr}, {}, {}, 0, 0.0f, 0.0f, kAny, 0.0f, 0.0f, 0};
     int roar_[3] = {-1, -1, -1};
     int crack_[2] = {-1, -1};
+    int wings_[4] = {-1, -1, -1, -1}, bolt_[3] = {-1, -1, -1}, splash_[2] = {-1, -1};   // (life/moves -- wingsAt and the rest)
+    int wingsN_ = 0, boltN_ = 0, splashN_ = 0, wingsNext_ = 0, boltNext_ = 0, splashNext_ = 0;
+    float wingsT_ = -1e9f, boltT_ = -1e9f, splashT_ = -1e9f;
+    Vec3 eye_{0.0f, 0.0f, 0.0f};   // (the listener, as tick last had it -- moveAt's range)
     int cracks_ = 0, crackNext_ = 0;
     int smallCrack_[kSmallCracks] = {-1, -1, -1, -1};
     int smallCracks_ = 0, smallCrackNext_ = 0;
@@ -598,19 +652,24 @@ class LifeVoices {
         return h;
     }
     static void voiceTable(std::vector<Voice> &out) {
+        // (SONGBIRDS HEARD AS FAR AS REAL ONES -- user 2026-11-24, "do they match the real life sound ranges?" -> "yes": point
+        //  counts hear forest songbirds out to 100-200 m, so 120 m for the songbird, bluebird and wren, 150 for the robin
+        //  and cardinal; was 60/70. The far ones come in dull through the air -- Sfx::air)
         out = {
-        {{"songbird", "flock", nullptr, nullptr}, {"robin/robin", "songbird/jay", "songbird/sparrow", "songbird/thrush"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        // (3 SONGS A MINUTE EACH, NOT 5 -- user 2026-11-24, asked whether the birds sing as often as real ones: ~1.5 songs a
+        //  second mid-morning in a dense wood was about 1.5-2x a real wood's, near non-stop; "yes" to bringing it down)
+        {{"songbird", "flock", nullptr, nullptr}, {"robin/robin", "songbird/jay", "songbird/sparrow", "songbird/thrush"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
         // ...EACH PERCHED SONGBIRD ITS OWN SPECIES' SONG (user 2026-11-20: "match each bird with their correct calls.... the red
         // bird is the cardinal... the black bird is the robin... and the blue bird is... a blue bird"): xeno-canto field
         // recordings (CC BY-SA, CREDITS.txt; the robin and bluebird re-picked for clarity, "sound terrible"), whole song phrases
         // cut and levelled -20 LUFS; heard from the bird singing (birdCensusName names species 0-2)
-        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
-        {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
-        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 3.0f, 150.0f, kDay, 0.55f, 1.2f, 0},
+        {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 3.0f, 150.0f, kDay, 0.55f, 1.2f, 0},
+        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
         // (THE WREN SINGS THE USER'S WREN -- user 2026-11-23: "take wren.mp3 from the desktop... play the yellow version
         //  with this sound", then "call the yellow bird wren": its 30 s cut at its silences into four phrases, -20 LUFS as
         //  the others -- sound/life/wren, the original in source/audio/wren_user)
-        {{"wren", nullptr, nullptr, nullptr}, {"wren/wren_song_1", "wren/wren_song_2", "wren/wren_song_3", "wren/wren_song_4"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        {{"wren", nullptr, nullptr, nullptr}, {"wren/wren_song_1", "wren/wren_song_2", "wren/wren_song_3", "wren/wren_song_4"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
         // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
@@ -692,7 +751,10 @@ class LifeVoices {
         //   walrus -- SoundBits "Collected Animals" (seals)      flamingo -- SoundBits "Collected Animals" (flamingos)
         {{"horse", "horses", nullptr, nullptr}, {"nature/horse_call_1", "nature/horse_call_2", "nature/horse_call_3", "nature/horse_call_4"}, {}, 0, 0.4f, 120.0f, kDay, 0.65f, 10.0f, 0},
         {{"cow", "calf", nullptr, nullptr}, {"nature/cow_moo_1", "nature/cow_moo_2", "nature/cow_moo_3", "nature/cow_moo_4"}, {}, 0, 0.4f, 140.0f, kDay, 0.65f, 10.0f, 0},
-        {{"eagle", "bald eagle", nullptr, nullptr}, {"nature/eagle_call_1", "nature/eagle_call_2", "nature/eagle_call_3", "nature/eagle_call_4"}, {}, 0, 0.3f, 220.0f, kDay, 0.6f, 15.0f, 0},
+        // (HEARD WHERE THEY FLY -- user 2026-11-24: "I dont hear them [in earth.bat]. they seem to work in asset.bat": they
+        //  circle 100-250 m off and 45-80 m up (ai/eagles.h spawn), where 220 m and the (1-d/R)^2 fall left a call ~6% loud at
+        //  150 m, 0.3 a minute each. Now 450 m (a bald eagle's call carries hundreds of metres), 1 a minute, a little louder)
+        {{"eagle", "bald eagle", nullptr, nullptr}, {"nature/eagle_call_1", "nature/eagle_call_2", "nature/eagle_call_3", "nature/eagle_call_4"}, {}, 0, 1.0f, 450.0f, kDay, 0.75f, 15.0f, 0},
         {{"wild boar", "boar", nullptr, nullptr}, {"nature/boar_grunt_1", "nature/boar_grunt_2", "nature/boar_grunt_3", "nature/boar_grunt_4"}, {}, 0, 0.8f, 45.0f, kAny, 0.6f, 6.0f, 0},
         // (THE CAMEL SILENT -- user 2026-11-22: "remove the camel sounds"; nature/camel_call_1/2 stay on disk)
         {{"cobra", "cottonmouth", "snake", nullptr}, {"nature/snake_hiss_1", nullptr, nullptr, nullptr}, {}, 0, 0.6f, 14.0f, kAny, 0.5f, 6.0f, 0},
@@ -712,7 +774,9 @@ class LifeVoices {
         // ducks had no voice): the hen's falling QUAACK-quack-quack series, whole, its first three and one quack
         // (gibarroule, Kuhhorst, 96 kHz -- a -91 dB floor) and a quick series across the ice (vhio, Karlskrona);
         // Freesound CC0, CREDITS.txt. "duck" = LakeLife::livePoints' hens and ducklings, by day
-        {{"duck", "mallard", nullptr, nullptr}, {"mallard/mallard_1", "mallard/mallard_2", "mallard/mallard_3", "mallard/mallard_4"}, {}, 0, 0.8f, 120.0f, kDay, 0.6f, 5.0f, 0},
+        // (60 m, NOT 120 -- user 2026-11-24: "im hearing the duck sound when there are no ducks around": a family is born on
+        //  any pond 30-90 m off and kept to 180 m, so at 120 m one on a pond out of sight through the trees was heard)
+        {{"duck", "mallard", nullptr, nullptr}, {"mallard/mallard_1", "mallard/mallard_2", "mallard/mallard_3", "mallard/mallard_4"}, {}, 0, 0.8f, 60.0f, kDay, 0.6f, 5.0f, 0},
         // ...THE WOLVES' NOW SHORT, SINGLE HOWLS (user 2026-11-17: "find a new wolf sound. it goes on for way too long" --
         // the 10-31 takes ran 7.6-16.5 s): four of ~4.6 s, faded -- NaturesTemper's lone howl and three from Davyd
         // Betchkal's Cooper Creek wolf (Freesound, CC0), cleaned and levelled to -18 LUFS

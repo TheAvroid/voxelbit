@@ -198,6 +198,11 @@ struct Options {
     //    dev build's is v1.exe. --player / --dev override.
     bool playerBuild = false;
     bool playerBuildGiven = false;
+    // THE PLAYERS' SAVES WITHOUT THE PLAYERS' LIMITS (user 2026-11-24: "I WANT THE player game to get the same earth.bat
+    // that I play" -> every developer key and command, saves kept): --player-saves on a --dev launch keeps the place, the
+    // kit, the world, the barrels, the discoveries and the shipped cabin as the players' build does. The launcher's run
+    // line passes it (tools/publish_update.py); --player implies it
+    bool playerSaves = false;
     // [B] BUILD MODE, run.bat's only (user 2026-10-21: "bring the blue cottage back to the b keybind only on
     // run.bat") -- --build-mode loads game/assets/build/cottage.vox and opens [B]; developer.bat and player.bat
     // never pass it. See ForestApp::loadBuildHouse.

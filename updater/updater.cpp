@@ -82,7 +82,9 @@
 // THIS LAUNCHER'S OWN NUMBER: one more than the last published, on every launcher change. A launcher only ever moves
 // UP to a newer number (never back to an older one a stale manifest names). tools/publish_update.py reads it.
 // (v5, 2026-11-21: the loading screen is the engine's apple take -- splash.h kAppleFootPx 89, the bar under its foot)
-#define VB_LAUNCHER_VERSION 5
+#define VB_LAUNCHER_VERSION 9   // (9: ReShade.ini seed-only) (6: 2026-11-24 -- the loading video as earth.bat has it, no white flash at the end;
+                                // 7: "updating..." in the modern face, Jost with the LED run; 8: in capitals, and the
+                                // install's share of the bar by its time, with "installing... x / y gb")
 
 namespace fs = std::filesystem;
 
@@ -503,6 +505,11 @@ struct State {
     bool canPlay = false;
 };
 static State gS;
+// THE BAR'S SPLIT (2026-11-24, user: "seem to be stuck in the updating phase" -- 21 GB already downloaded on an earlier
+// try, so the download went by in 8 s and the INSTALL, 21 GB at ~150 MB/s, crawled over the bar's last tenth): the
+// download's share of the bar is its share of the time, guessed from what is still to fetch (~20 MB/s) against what is
+// to put together (~150 MB/s). Set before the download; read by the screen's loop
+static std::atomic<float> gDlShare{0.9f};
 static void setPhase(Phase p, const std::string &line, bool canPlay = false) {
     {
         std::lock_guard<std::mutex> lk(gS.mu);
@@ -639,6 +646,7 @@ static bool assemble(const FileEnt &f, const fs::path &out) {
         if (d.empty() && f.s > 0) { ok = false; break; }
         s.add(d.data(), d.size());
         if (fwrite(d.data(), 1, d.size(), o) != d.size()) { ok = false; break; }
+        gS.done += int64_t(d.size());   // (the install's bar goes by bytes -- one map tile file is 9 GB)
     }
     fclose(o);
     if (ok && s.hex() != f.h) ok = false;
@@ -771,6 +779,8 @@ static std::string mb(int64_t b) {
 // auto updates very quickly. even when I just booted up the game"). Put down when missing; never checked, replaced or
 // removed after that.
 static bool seedOnly(const std::string &p) {
+    // (ReShade.ini: ReShade writes it back on every exit -- 2026-11-24, the frame-gen unlock shipped again)
+    if (p == "ReShade.ini") return true;
     return p.rfind(".shadercache/", 0) == 0 || p.rfind("__pycache__/", 0) == 0 || p.find("/__pycache__/") != std::string::npos;
 }
 
@@ -838,6 +848,20 @@ static bool updateGame(Http &http) {
             return false;
         }
     }
+    {   // (see gDlShare: what is already here from an earlier try costs nothing to fetch)
+        int64_t fetch = 0, put = 0;
+        const fs::path pdir = workDir() / L"pieces";
+        for (const Need &n : need) {
+            int64_t sz = 0;
+            fileTime(pdir / widen(n.h), &sz);
+            if (sz != n.raw) fetch += n.z;
+        }
+        for (const FileEnt *f : stale) put += f->s;
+        const double tFetch = double(fetch) / 20e6, tPut = double(put) / 150e6;
+        gDlShare = tFetch + tPut > 0.0 ? float(std::clamp(tFetch / (tFetch + tPut), 0.05, 0.95)) : 0.9f;
+        logf("the bar: %.0f%% download (%s still to fetch), the rest the install (%s)", 100.0 * gDlShare.load(),
+             mb(fetch).c_str(), mb(put).c_str());
+    }
     setPhase(Phase::Downloading, "downloading the update (" + mb(bytes) + ")");
     gS.done = 0, gS.total = bytes;
     if (!fetchPieces(http, need)) {
@@ -846,14 +870,18 @@ static bool updateGame(Http &http) {
     }
     // 3. PUT TOGETHER, CHECKED -- into <work>\stage
     setPhase(Phase::Applying, "installing");
-    gS.done = 0, gS.total = int64_t(stale.size());
+    {
+        int64_t put = 0;
+        for (const FileEnt *f : stale) put += f->s;
+        gS.done = 0, gS.total = std::max<int64_t>(1, put);   // (in bytes -- assemble counts them)
+    }
     for (const FileEnt *f : stale) {
         if (!assemble(*f, localFile(workDir() / L"stage", f->p))) {
             setPhase(Phase::Failed, "a downloaded file did not check out: " + f->p);
             return false;
         }
-        ++gS.done;
     }
+    gS.done = gS.total.load();
     // 4. THE GAME MUST BE CLOSED to have its files replaced
     const fs::path exe = localFile(gO.dir, gM.runExe);
     while (gameRunning(exe) && !gS.stop) {
@@ -1000,7 +1028,8 @@ static fs::path loadingDir() {
     fs::create_directories(d, ec);
     const struct {
         const wchar_t *res, *file;
-    } files[] = {{L"VIDEO", L"bg_video.mp4"}, {L"POSTER", L"poster.jpg"}, {L"TICK", L"tick.wav"}};
+    } files[] = {{L"VIDEO", L"bg_video.mp4"}, {L"POSTER", L"poster.jpg"}, {L"TICK", L"tick.wav"},
+                 {L"FONT", L"Jost-Medium.ttf"}};   // (the word's modern face -- splash.h, 2026-11-24)
     for (const auto &f : files) {
         HRSRC r = FindResourceW(nullptr, f.res, RT_RCDATA);
         if (!r) continue;
@@ -1110,8 +1139,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         }
         const double done = double(gS.done.load()), total = double(gS.total.load());
         // THE BAR: the download to nine tenths, the install the rest (checking and starting: the screen's own creep)
-        if (ph == Phase::Downloading && total > 0) screen.setProgress(0.9f * float(done / total));
-        else if (ph == Phase::Applying && total > 0) screen.setProgress(0.9f + 0.1f * float(done / total));
+        // (...ITS SPLIT BY THE TIME EACH TAKES -- gDlShare, 2026-11-24; it was nine tenths the download, always)
+        const float dl = gDlShare.load();
+        if (ph == Phase::Downloading && total > 0) screen.setProgress(dl * float(done / total));
+        else if (ph == Phase::Applying && total > 0) screen.setProgress(dl + (1.0f - dl) * float(std::min(1.0, done / total)));
         const bool updating = ph == Phase::Downloading || ph == Phase::Applying || ph == Phase::GameRunning;
         // HOW FAR, IN GIGABYTES, AND HOW LONG (2026-11-05, user: "it was stalling on 1 percent while it says
         // updating..."): a 10 GB download moves the bar 1% every ~35 s, which reads as stuck -- the bytes and the time
@@ -1135,6 +1166,11 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
                 sizes += b;
             }
             word = word.empty() ? sizes : word + " " + sizes;
+        } else if (ph == Phase::Applying && total > 1 && done < total) {
+            // ...AND THE INSTALL SAYS HOW FAR TOO (2026-11-24: "seem to be stuck") -- "installing... 15.0 / 21.0 gb"
+            char b[96];
+            snprintf(b, sizeof b, "%.1f / %.1f gb", done / 1e9, total / 1e9);
+            word = std::string(hadGame ? "installing... " : "") + b;
         }
         screen.setWord(word);
         // (the top bar's x ends this process outright -- splash.h; the pieces written so far are kept for next time)

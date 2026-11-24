@@ -260,7 +260,7 @@ void ForestApp::saveSettings() {
                      opt_.footsteps,
                      opt_.showFps ? 1 : 0, opt_.extraInfo ? 1 : 0);
         // (a players' build runs with every layer on and writes back the file's own -- see Options::worldFile)
-        const Options::WorldFile wf = opt_.playerBuild ? opt_.worldFile
+        const Options::WorldFile wf = opt_.playerSaves ? opt_.worldFile
                                                        : Options::WorldFile{opt_.showTrees, opt_.showShrubs, opt_.showBoulders,
                                                                             opt_.showFlowers, opt_.showGrass, opt_.showWater, opt_.lifeOn,
                                                                             opt_.showMushrooms, opt_.swayOn};
@@ -467,7 +467,7 @@ static bool noAmbience() {
 
 void ForestApp::applyVolumes() {
     const float m = clampf(opt_.volume, 0.0f, 1.0f);
-    const float amb = noAmbience() ? 0.0f : opt_.ambience;
+    const float amb = noAmbience() ? 0.0f : opt_.ambience * vb::gAmbDuckF;   // (vb::duckAmbience: a loud moment's dip)
     ambience_.setMasterGain(amb * m);
     desertBed_.setMasterGain(kDesertBedGain * amb * m);
     scape_.setMasterGain(amb * m);

@@ -24,7 +24,10 @@
         if (i < 0 || i >= held_.count() || world_.levelOn()) return false;   // the arcade has its own
         // (...AND THE FISHING ROD -- user 2026-11-18: "give the player a fishing rod on spawn... keep it in inventory even
         //  on death like the other items": --start-kit's third, handed back on every respawn as the axe and rifle are)
-        return i == huntTool_ || i == rodTool_ || std::string(held_.tool(i).name) == "stone axe";
+        // (...THE STONE PICK, NOT THE AXE -- user 2026-11-24: "dont have the player spawn with an axe... the axe is on the
+        //  table in the cabin... only the fishing rod and hunting rifle should be the inventory... also add the stone
+        //  pickaxe": the bare hand in front, the rod, the rifle and the pick in the wheel)
+        return i == huntTool_ || i == rodTool_ || std::string(held_.tool(i).name) == "stone pick";
     }
 
     void publishLife();
@@ -456,6 +459,9 @@
     bool strikeWeb();
     // ...and a fist's or a tool's blow on the foliage or a flower in front of what it struck (TreeStream::cutPlant, 2026-11-23)
     bool strikePlant();
+    // a flower-layer plant along the ray, nearer than what `sw` met (within `within` when it met nothing): `sw` becomes the
+    // bite on it, as a bush's (TreeStream::plantAlong) -- true when it did
+    bool plantSwing(const Vec3 &from, const Vec3 &dir, float within, Swing *sw);
     // A ROUND OR AN ARROW THROUGH A WEB breaks it as a blow does (user 2026-11-21: "when shooting the spider web with a
     // rifle... it does nothing.. a chunk should break off") -- the flight's segment a..b; the round flies on
     void breakWebsAlong(const Vec3 &a, const Vec3 &b);

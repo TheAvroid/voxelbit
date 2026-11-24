@@ -212,7 +212,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
         // ...TWICE AS RARE (user 2026-11-21: "make the apples twice as rare"): ~1.5 in 1000 square metres (was 0.003)
         // ...AND TWICE AS RARE AGAIN (user 2026-11-23, the same words): ~0.75 in 1000 square metres (was 0.0015)
         // ...AND AGAIN (user 2026-11-23 evening: "make the apple 2x as rare"): ~0.375 in 1000 square metres (was 0.00075)
-        if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.000375f;
+        if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.0001875f;   // (half again -- user 2026-11-24: "make the apples twice as rare again"; was 0.000375)
         if (c > 0.4f) {   // under the crowns
             if (wet > 0.3f) pF = 0.12f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
             else if (wet > -0.3f) pH = 0.05f, pF = 0.03f, pB = 0.006f;
@@ -599,6 +599,7 @@ bool TreeStream::cutPlant(World &world, const Vec3 &eye, const Vec3 &dir, float 
             const auto km = kindOfModel_.find(sl.model);
             if (km == kindOfModel_.end()) continue;
             const Kind &k = kinds_[size_t(km->second)];
+            if (k.genKind == 3) continue;   // (one that bites -- plantAlong: a chunk out, never the whole plant)
             const float hx = 0.5f * float(k.sx) * VOXEL_M, hz = 0.5f * float(k.sz) * VOXEL_M;
             const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
             const Vec3 mid(sl.x + (c * hx + sn * hz), sl.y, sl.z + (-sn * hx + c * hz));
@@ -631,6 +632,102 @@ bool TreeStream::cutPlant(World &world, const Vec3 &eye, const Vec3 &dir, float 
     if (at) *at = bestAt;
     if (dist) *dist = bestT;
     return true;
+}
+
+// -- A CHUNK OUT, NOT THE WHOLE PLANT (user 2026-11-24: "when hitting this fower/bush it instantly dissapears... it should
+//    only take a chunk out like everything else... nothing should instantly dissapear") --------------------------------
+// The flower layer's plants that keep their voxels (genKind 3, loadModels) are found along the ray as cutPlant finds them
+// and handed back as the shrubs are (shrubsNear): a toolOnly solid on its slot, carved by the same bite (World::carveModel)
+bool TreeStream::plantAlong(const Vec3 &eye, const Vec3 &dir, float reachM, Solid *so, float *dist) const {
+    const Layer &L = lay_[kFlowerL];
+    if (!ok || !L.on || !shown_[kFlowerL]) return false;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    int best = -1, bestKind = -1;
+    float bestT = 1e30f;
+    for (const auto &kv : L.active) {
+        if (kv.second.step != 1) continue;
+        // (the region's square against the ray's reach first: 256 m regions, a reach of a few to 120 m)
+        const int rx = int(kv.first >> 32), rz = int(int32_t(uint32_t(kv.first)));
+        (void)rx, (void)rz;
+        for (int i = 0; i < kv.second.n; ++i) {
+            const int s = kv.second.start + i;
+            if (s < 0 || size_t(s) >= slots_.size()) continue;
+            const World::TreeSlot &sl = slots_[size_t(s)];
+            const int h = findHandle(s);
+            if (sl.model < 0 && !(h >= 0 && !worked_[size_t(h)].felled)) continue;
+            int kind = kindOfDrawn(sl.model);
+            if (kind < 0 && h >= 0) kind = worked_[size_t(h)].kind;
+            if (kind < 0 || size_t(kind) >= kinds_.size()) continue;
+            const Kind &k = kinds_[size_t(kind)];
+            if (k.genKind != 3 || layerOfGroup(k.group) != kFlowerL) continue;
+            const float hx = 0.5f * float(k.sx) * VOXEL_M, hz = 0.5f * float(k.sz) * VOXEL_M;
+            const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
+            const Vec3 mid(sl.x + (c * hx + sn * hz), sl.y, sl.z + (-sn * hx + c * hz));
+            // (quick out: the plant's middle more than the reach and its size off the ray's start)
+            const float ex = mid.x - eye.x, ez = mid.z - eye.z, ext = std::max(hx, hz) + 0.3f;
+            if (ex * ex + ez * ez > (reachM + ext) * (reachM + ext)) continue;
+            static constexpr float kHalfMinM = 0.15f, kPadM = 0.06f;
+            const float bh = std::max(kHalfMinM, std::max(hx, hz)) + kPadM;
+            const Vec3 lo(mid.x - bh, sl.y - kPadM, mid.z - bh), hi(mid.x + bh, sl.y + k.hM + kPadM, mid.z + bh);
+            float t0 = 0.0f, t1 = reachM;
+            bool miss = false;
+            for (int ax = 0; ax < 3 && !miss; ++ax) {
+                const float o = ax == 0 ? eye.x : ax == 1 ? eye.y : eye.z, dd = ax == 0 ? dir.x : ax == 1 ? dir.y : dir.z;
+                const float a = ax == 0 ? lo.x : ax == 1 ? lo.y : lo.z, b = ax == 0 ? hi.x : ax == 1 ? hi.y : hi.z;
+                if (std::fabs(dd) < 1e-6f) {
+                    if (o < a || o > b) miss = true;
+                    continue;
+                }
+                float ta = (a - o) / dd, tb = (b - o) / dd;
+                if (ta > tb) std::swap(ta, tb);
+                t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+                if (t0 > t1) miss = true;
+            }
+            if (miss || t0 >= bestT) continue;
+            bestT = t0, best = s, bestKind = kind;
+        }
+    }
+    if (best < 0) return false;
+    const World::TreeSlot &sl = slots_[size_t(best)];
+    const Kind &kd = kinds_[size_t(bestKind)];
+    const float hx = 0.5f * float(kd.sx) * VOXEL_M, hz = 0.5f * float(kd.sz) * VOXEL_M;
+    const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
+    Solid o;
+    o.cx = sl.x + (c * hx + sn * hz), o.cz = sl.z + (-sn * hx + c * hz);
+    o.hx = (sl.turn & 1) ? hz : hx, o.hz = (sl.turn & 1) ? hx : hz;
+    o.top = sl.y + float(kd.sy) * VOXEL_M;
+    o.standable = false;
+    o.toolOnly = true;
+    o.ownerChunk = World::kStreamTreeOwner;
+    o.decorSlot = int32_t(best);
+    o.modelIndex = int16_t(snowCode(bestKind, -1));
+    o.tx = sl.x, o.tz = sl.z;
+    o.yaw = uint8_t(sl.turn & 3u);
+    o.baseY = sl.y;
+    o.msx = int16_t(kd.sx), o.msz = int16_t(kd.sz), o.vsy = int16_t(kd.sy);
+    if (so) *so = o;
+    if (dist) *dist = bestT;
+    return true;
+}
+
+float TreeStream::aspenShareNear(double wx, double wz, float r) const {
+    const Layer &L = lay_[kTreeL];
+    if (!ok || !L.on) return -1.0f;
+    const int rx0 = int(std::floor((wx - r) / kRegionM)), rx1 = int(std::floor((wx + r) / kRegionM));
+    const int rz0 = int(std::floor((wz - r) / kRegionM)), rz1 = int(std::floor((wz + r) / kRegionM));
+    int n = 0, a = 0;
+    for (int rz = rz0; rz <= rz1; ++rz)
+        for (int rx = rx0; rx <= rx1; ++rx) {
+            const auto it = L.regions.find(key(rx, rz));
+            if (it == L.regions.end()) continue;
+            for (const Rec &rc : it->second) {
+                const double dx = double(rc.x) - wx, dz = double(rc.z) - wz;
+                if (dx * dx + dz * dz > double(r) * double(r)) continue;
+                ++n;
+                if (rc.group == kAspen) ++a;
+            }
+        }
+    return n ? float(a) / float(n) : -1.0f;
 }
 
 bool TreeStream::nearestVeg(int veg, const Vec3 &from, Vec3 *at) const {
@@ -2795,6 +2892,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+            // (a flower bites as a bush -- plantAlong; a vegetable is pulled, not cut)
+            if (i < size_t(kCarrotFlower)) k.genKind = 3, k.genSlot = int(shrubVox_.size()), shrubVox_.push_back(fl[i]);
             kinds_.push_back(k);
             ++nFlower;
         }
@@ -2817,6 +2916,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
+            // (the ferns, berries, beargrass and the rest bite as bushes -- plantAlong; the apples, cones and sticks are picked)
+            if (!solid) k.genKind = 3, k.genSlot = int(shrubVox_.size()), shrubVox_.push_back(gen.under[i]);
             kinds_.push_back(k);
         }
     }
@@ -3209,6 +3310,17 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
     if (rit == lay_[layer].regions.end()) return;
     const std::vector<Rec> &rs = rit->second;
     if (rs.empty() || kinds_.empty()) return;
+    // (A FLOWER REGION WITH A BITTEN PLANT -- worked or saved -- fills its rows here, one at a time, and looks each one up;
+    //  every other gives its plants their ids alone -- plantAlong)
+    bool flowerWorked = false;
+    if (layer == kFlowerL) {
+        const int64_t key = idKey(k, kFlowerIdBit);
+        const TreeId lo{key, INT32_MIN};
+        const auto w = workedOf_.lower_bound(lo);
+        const auto p = pendingWork_.lower_bound(lo);
+        flowerWorked = (w != workedOf_.end() && w->first.k == key) || (p != pendingWork_.end() && p->first.k == key);
+        if (slotTree_.size() < slots_.size()) slotTree_.resize(slots_.size());
+    }
     double x0 = 1e30, z0 = 1e30, x1 = -1e30, z1 = -1e30;
     for (const Rec &r : rs) x0 = std::min(x0, double(r.x)), z0 = std::min(z0, double(r.z)), x1 = std::max(x1, double(r.x)), z1 = std::max(z1, double(r.z));
     // (a rock's footprint reaches a few metres out; a tree's foot asks the peaks' snow, which reads the
@@ -3668,12 +3780,19 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         const bool isWeb = layer == kMushL && r.group == kWebGroup;
         // ...A MUSHROOM TOO (shrubsNear): its id shares the web's bit -- one layer, so its index is its own
         const bool isShroom = layer == kMushL && r.group >= kMushGroup && r.group < kMushGroup + plantgen::kShKinds;
+        // ...AND A FLOWER-LAYER PLANT THAT BITES (plantAlong): its id always; its worked state only where the region has
+        // one (flowerWorked -- the rows may run on the pool, and the worked table is this thread's)
+        const bool isBitFlower = layer == kFlowerL && kd.genKind == 3;
+        if (isBitFlower && !flowerWorked) {
+            slotTree_[size_t(a.start + j)] = TreeId{idKey(k, kFlowerIdBit), int32_t(i)};
+        }
         bool growing = false;   // a felled tree's sapling stands here (see Worked::plantS): drawn, no trunk
         Worked *grower = nullptr;
-        if (layer == kTreeL || layer == kShrubL || isWeb || isShroom) {
+        if (layer == kTreeL || layer == kShrubL || isWeb || isShroom || (isBitFlower && flowerWorked)) {
             const int ts = a.start + j;
             if (slotTree_.size() < slots_.size()) slotTree_.resize(slots_.size());
-            slotTree_[size_t(ts)] = TreeId{idKey(k, layer == kShrubL ? kShrubIdBit : (isWeb || isShroom) ? kWebIdBit : 0), int32_t(i)};
+            slotTree_[size_t(ts)] = TreeId{idKey(k, layer == kShrubL ? kShrubIdBit : (isWeb || isShroom) ? kWebIdBit
+                                                    : isBitFlower ? kFlowerIdBit : 0), int32_t(i)};
             auto w = workedOf_.find(slotTree_[size_t(ts)]);
             // (felled last time: the save keeps it gone, its trunk too -- or its sapling growing; a worked one now)
             if (w == workedOf_.end() && fillSaved(ts, slotTree_[size_t(ts)], best)) w = workedOf_.find(slotTree_[size_t(ts)]);
@@ -3728,8 +3847,9 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
     }
     };
     static const bool kRowsSerial = std::getenv("V2_FILL_SERIAL") != nullptr || std::getenv("V2_CORE_OLD") != nullptr;
-    if (layer == kFlowerL && a.n >= 512 && !kRowsSerial) {
+    if (layer == kFlowerL && a.n >= 512 && !kRowsSerial && !flowerWorked) {
         // (the side tables sized here, not inside a chunk)
+        if (slotTree_.size() < slots_.size()) slotTree_.resize(slots_.size());
         if (slotPeakSnow_.size() < slots_.size()) slotPeakSnow_.resize(slots_.size(), 0);
         if (slotDesert_.size() < slots_.size()) slotDesert_.resize(slots_.size(), 0);
         constexpr int kChunk = 128;
@@ -6745,6 +6865,12 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     }
     world.setTlasEye(eye.x, eye.z);
     world.setFarTreeReserve(allCrowns_ > 0 ? allCrowns_ : farReserve_);
+    {   // THE FAR BUILD IN THE BACKGROUND (World::farAsync_): each of its two far structures holds World::farStreamCap() --
+        // the far trees are thinned to fit (kFarNearRoom, 1.19 of the reserve, is the most the fills let in): the densest
+        // view a little thinner, the rest as it was. 0 (before the first build, or the background build off): as before
+        const uint32_t cap = world.farStreamCap();
+        farResEff_ = (cap > 0 && farReserve_ > 0) ? std::min(farReserve_, uint32_t(double(cap) / 1.19)) : farReserve_;
+    }
     {   // the freed blocks whose wait is over (limbo_): a far build since, or ~25 s
         limboOn_ = world.farSplitOn();
         farBuildsSeen_ = world.farBuilds(); const bool ghostsWait = world.farGhostsWaiting();   // (see World::farGhostsWaiting)
@@ -7179,7 +7305,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             static const bool kThinFirst = !(std::getenv("V2_THIN_FIRST") && std::atoi(std::getenv("V2_THIN_FIRST")) == 0);
             static const double kRefineNearX = std::getenv("V2_REFINE_NEAR_X") ? std::atof(std::getenv("V2_REFINE_NEAR_X")) : 2.0;
             constexpr size_t kOrderK = 4096;
-            const bool overRes = kThinFirst && isTree && farReserve_ > 0 && count > int(farReserve_);
+            const bool overRes = kThinFirst && isTree && farResEff_ > 0 && count > int(farResEff_);
             const double rn2 = (isTree && kRefineNearX > 0.0) ? (kRefineNearX * double(thinR_)) * (kRefineNearX * double(thinR_)) : -1.0;
             const double kNewFirst2 = std::max(6000.0, 3.0 * double(thinR_)) * std::max(6000.0, 3.0 * double(thinR_));
             size_t nb = 0;
@@ -7190,6 +7316,11 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             std::vector<Ord> ord;
             ord.reserve(in.size() - 1);
             int nCat[4] = {0, 0, 0, 0};
+            // (A NEAR REGION WITH NOTHING IN IT GOES BEFORE ONE DRAWN TOO COARSE -- user 2026-11-24, a shot from the jet:
+            //  "theres patches not even loading in until much later": bare tan squares beside the forest, behind ~1,000
+            //  coarse refills in the queue. A bare one reads as a hole; a coarse one as a thinner wood. V2_BARE_FIRST=0: the
+            //  coarse first, as before)
+            static const bool kBareFirst = !(std::getenv("V2_BARE_FIRST") && std::atoi(std::getenv("V2_BARE_FIRST")) == 0);
             int bare = L.active.find(in[0].second) == L.active.end() ? 1 : 0;
             for (size_t i = 1; i < in.size(); ++i) {
                 const double d2 = in[i].first;
@@ -7199,15 +7330,16 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                     const int st = ac->second.step;
                     const int ws = treeStepAt(std::sqrt(d2), st);
                     if (overRes && ws > st) cat = 0;
-                    else if (d2 < rn2 && ws < st) cat = 1;
+                    else if (d2 < rn2 && ws < st) cat = kBareFirst ? 2 : 1;
                 } else {
                     ++bare;
-                    if (d2 < kNewFirst2) cat = 2;
+                    if (d2 < kNewFirst2) cat = kBareFirst ? 1 : 2;
                 }
                 ++nCat[cat];
                 ord.push_back({cat, d2, in[i].second});
             }
-            coarseNear_ = nCat[1];
+            coarseNear_ = nCat[kBareFirst ? 2 : 1];
+            nearWant_ = nCat[1] + nCat[2];   // (the near bare and the near coarse -- the extra room's trigger)
             bareKnown = bare;
             const auto ahead = std::partition(ord.begin(), ord.end(), [](const Ord &o) { return o.cat < 3; });
             auto firstK = [](std::vector<Ord>::iterator b, std::vector<Ord>::iterator e, size_t k) {
@@ -7238,7 +7370,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 // after the nearest, before the new regions: each one in lowers the count. V2_THIN_FIRST=0: as before
                 static const bool kThinFirst = !(std::getenv("V2_THIN_FIRST") && std::atoi(std::getenv("V2_THIN_FIRST")) == 0);
                 auto it0 = in.begin() + 1;
-                if (kThinFirst && isTree && farReserve_ > 0 && count > int(farReserve_)) {
+                if (kThinFirst && isTree && farResEff_ > 0 && count > int(farResEff_)) {
                     it0 = std::stable_partition(it0, in.end(), [&](const std::pair<double, int64_t> &q) {
                         const auto ac = L.active.find(q.second);
                         return ac != L.active.end() && treeStepAt(std::sqrt(q.first), ac->second.step) > ac->second.step;
@@ -7291,7 +7423,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // flying at 110 m/s the wood's edge wants ~230 a frame. The nearest region always goes in.
         // ...SCALED BY THE FRAME'S SLICE (2026-11-22, the same ask): 4,000 at the 4 ms slice, up to 6x that when the slice
         // has grown with the card's wait (gFrameBudget -- app_frame's) -- the time is there, the trees go in with it
-        const int kFillRecs = bootRush ? 4000 : int(4000.0 * std::clamp(gFrameBudget.budgetMs / 4.0, 1.0, 6.0));
+        static const double kRecsX = std::getenv("V2_FILL_RECS_X") ? std::atof(std::getenv("V2_FILL_RECS_X")) : 1.0;   // (a MEASURING knob)
+        const int kFillRecs = bootRush ? 4000 : int(4000.0 * kRecsX * std::clamp(gFrameBudget.budgetMs / 4.0, 1.0, 6.0));
         int recs = 0;
         int recsNet = 0;   // (this update's picks' net change in the layer's trees -- the far room's guard below)
         // ...ON EVERY CORE (the 10-30 optimisation pass: "optimize terrain generation"): the regions are picked and their
@@ -7336,7 +7469,20 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         // thousands). While any are bare, the tree layer may take kTreeFloorMs of its own whatever the others spent.
         // V2_TREE_FILL_FLOOR_MS=0: as before
         static const double kTreeFloorMs = std::getenv("V2_TREE_FILL_FLOOR_MS") ? std::atof(std::getenv("V2_TREE_FILL_FLOOR_MS")) : 3.0;
-        const double sliceLeft = (isTree && bareRegions_ > 0) ? std::max(gFrameBudget.left(), kTreeFloorMs) : gFrameBudget.left();
+        // ...AND THE NEAR DETAIL FIRST, WITH ROOM OF ITS OWN (user 2026-11-24: "when I fly in a jet outside of the initial spawn,
+        // the distant tree detail is not loading in until the distance is very close. it just shows blobs of trees that are
+        // sparse"): the regions within 2 x the whole-tree radius drawn COARSER than their distance wants (coarseNear_, the
+        // ordering's cat 1 -- the blobs) climbed to 283-872 on a 250 m/s flight: the frame's 4,000 trees (kFillRecs, half of
+        // it for the near and new) let one dense refill in a frame. While any wait, the near, the coarse and the new share
+        // kNearRecsX times that and the floor's time -- measured: 11-200 waiting instead; the far ones keep the old pace.
+        // V2_FILL_NEAR_X=1: as before
+        static const double kNearRecsX = std::getenv("V2_FILL_NEAR_X") ? std::atof(std::getenv("V2_FILL_NEAR_X")) : 3.0;
+        const bool nearWaits = isTree && nearWant_ > 0 && kNearRecsX > 1.0;
+        // (...MORE THE FURTHER BEHIND IT IS -- the user's own flight, same day: 365 then 347 waiting at 3x, the cap again the
+        //  brake: kNearRecsX up to 8x and the floor up to 8 ms as the count climbs past 50 -- 3x / 3 ms under it)
+        const double nearX = nearWaits ? std::clamp(double(nearWant_) / 50.0, kNearRecsX, std::max(kNearRecsX, 8.0)) : 1.0;
+        const double floorMs = nearWaits ? std::clamp(double(nearWant_) / 40.0, kTreeFloorMs, 8.0) : kTreeFloorMs;
+        const double sliceLeft = (isTree && (bareRegions_ > 0 || nearWaits)) ? std::max(gFrameBudget.left(), floorMs) : gFrameBudget.left();
         for (size_t qi = 0; qi < in.size(); ++qi) {
             const auto &q = in[qi];
             if (fills >= regionCap) break;   // (bootRush: nobody sees these frames)
@@ -7346,7 +7492,14 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             }
             if (!bootRush && fills > 0) {
                 if (thin && qi < newEnd) {   // (the new regions' share is spent: on to the ones to fill again)
-                    if (recs >= (anyRe ? kFillRecs / 2 : kFillRecs)) {
+                    // (...AND WITH NO COUNT AT ALL while the near wait -- the user's flight again: 689-812 waiting at the
+                    //  scaled cap, each region 0.23 ms of this thread (the fill is the pool's) -- only the slice and its
+                    //  floor bound them then. V2_FILL_NEAR_UNCAPPED=0: the scaled cap)
+                    // (...OFF AGAIN, same day: a 718 ms frame flying -- "pre: trees update 670.4": with no count, one frame took a
+                    //  batch of regions whose fills ran long (the average said 0.2 ms each). The scaled cap -- up to 8x -- holds.
+                    //  V2_FILL_NEAR_UNCAPPED=1: no count)
+                    static const bool kNearUncapped = std::getenv("V2_FILL_NEAR_UNCAPPED") && std::atoi(std::getenv("V2_FILL_NEAR_UNCAPPED")) == 1;
+                    if (!(nearWaits && kNearUncapped) && recs >= int(double(anyRe ? kFillRecs / 2 : kFillRecs) * nearX)) {
                         qi = newEnd - 1;
                         continue;
                     }
@@ -7400,10 +7553,10 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 // the regions round the eye (inside the whole-tree radius) go in whole up to kFarNearRoom: the far
                 // buffers' own size (x1.1 x1.125 of the reserve) is still over that
                 static const double kFarNearRoom = 1.19;
-                if (isTree && farReserve_ > 0 && fills > 0 && kFarRoom > 0.0) {
+                if (isTree && farResEff_ > 0 && fills > 0 && kFarRoom > 0.0) {
                     const bool isNew = ac == L.active.end();
                     int grow = a.n - (isNew ? 0 : ac->second.n);
-                    const double room = kFarRoom * double(farReserve_), nearRoom = kFarNearRoom * double(farReserve_);
+                    const double room = kFarRoom * double(farResEff_), nearRoom = kFarNearRoom * double(farResEff_);
                     if (grow > 0 && double(count + recsNet + grow) > room) {
                         if (!isNew) {
                             ++heldFar_;
@@ -7443,6 +7596,11 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 }
                 continue;
             }
+            // (A REGION ALREADY IN, FILLED AGAIN -- finer, or coarser: it shows its old trees till the far structure's next
+            //  build, so its trees are not urgent there -- World::markFarRefill)
+            // (...but a NEAR one -- within 2 x the whole-tree radius -- is the detail being looked at: drawn at the quick
+            //  cadence, user 2026-11-24 "the distant tree detail is not loading in until the distance is very close")
+            if (isTree && L.active.count(q.second) && q.first > 4.0 * double(thinR_) * double(thinR_)) world.markFarRefill(a.start, a.n);
             if (!pool) fill(ground, li, q.second, a);
             gFillMs[li] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
             if (static const bool kSlowFill = std::getenv("V2_SLOW_FILL") != nullptr; kSlowFill) {
@@ -8451,7 +8609,7 @@ void TreeStream::fellStreamed(World &world, int handle) {
     // ...AND THE BEEHIVE HUNG ON IT goes with it, as v1.6's did (World's "hide the cones and hives") -- and its web
     // (a TREE's only: a web or a bush felled has no hive -- and r.r is its host's index, which a web's own index could
     //  have matched, taking another tree's hive or web with it)
-    if (size_t(s) < slotTree_.size() && (slotTree_[size_t(s)].k & (kRockIdBit | kShrubIdBit | kWebIdBit)) == 0) {
+    if (size_t(s) < slotTree_.size() && (slotTree_[size_t(s)].k & (kRockIdBit | kShrubIdBit | kWebIdBit | kFlowerIdBit)) == 0) {
         const TreeId id = slotTree_[size_t(s)];
         const Layer &M = lay_[kMushL];
         const auto ai = M.active.find(regionOfId(id.k));

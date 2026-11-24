@@ -54,16 +54,24 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace v2 {
 namespace sampleprof {
 
-constexpr int kDepth = 24;
+constexpr int kDepth = 48;   // (24 before the deep walk: a driver's wait is a dozen frames under the game's)
 using Stack = std::array<uint64_t, kDepth>;   // innermost first, 0-terminated
 
 struct State {
     std::mutex mx;
     std::vector<HANDLE> threads;
+    std::vector<DWORD> threadIds;        // (a thread registered twice would be sampled twice)
     std::vector<Stack> samples;
+    std::vector<uint32_t> sampleFrame;   // (each sample's frame -- frameMark's count when it was taken)
     std::atomic<bool> stop{false};
     std::thread th;
     bool running = false;
+    // THE HITCH MODE (2026-11-23, the optimization push: "find any hitches in the game and fix them"): frameMark() from the
+    // frame loop counts the frames and times each; V2_SAMPLE_HITCH=ms has report() keep only the samples of frames that
+    // took at least that long -- what the frame thread was doing in the spikes, not across the whole run
+    std::atomic<uint32_t> frame{0};
+    std::vector<float> frameMs;          // (frame n's wall time, ms -- written by the frame thread only)
+    uint64_t frameT0 = 0;
 };
 inline State &st() {
     static State s;
@@ -105,24 +113,38 @@ struct Image {
 // Walk a suspended thread's stack into `out`. Exe frames only, past the first.
 inline void walk(const Image &img, CONTEXT c, Stack *out) {
     out->fill(0);
+    // V2_SAMPLE_DEEP=1 (2026-11-23, the hitch push: the frame thread's spikes were 75-86% "ZwWaitForMultipleObjects" with
+    // no caller -- the walk stopped one hop outside the exe): frames in ntdll / KernelBase / the driver are unwound through
+    // their own .pdata (RtlLookupFunctionEntry), so a wait names the game function that waited. A MEASURING switch: that
+    // lookup can take the loader's table lock, which a thread suspended mid-module-load would hold
+    static const bool kDeep = std::getenv("V2_SAMPLE_DEEP") != nullptr;
     for (int n = 0; n < kDepth; ++n) {
         const uint64_t pc = c.Rip;
         if (!pc) break;
         (*out)[size_t(n)] = pc;
+        if (kDeep && !img.has(pc)) {
+            DWORD64 modBase = 0;
+            if (PRUNTIME_FUNCTION ef = RtlLookupFunctionEntry(pc, &modBase, nullptr)) {
+                void *hd = nullptr;
+                DWORD64 est = 0;
+                RtlVirtualUnwind(UNW_FLAG_NHANDLER, modBase, pc, ef, &c, &hd, &est, nullptr);
+                continue;
+            }
+        }
         const RUNTIME_FUNCTION *rf = img.has(pc) ? img.lookup(pc) : nullptr;
         if (!rf) {
             // a leaf (or a frame outside the exe): the return address is at RSP
             if (!c.Rsp) break;
             c.Rip = *reinterpret_cast<const uint64_t *>(c.Rsp);
             c.Rsp += 8;
-            if (!img.has(c.Rip)) break;   // only one hop outside, back into the exe
+            if (!kDeep && !img.has(c.Rip)) break;   // only one hop outside, back into the exe (deep: on through it)
             continue;
         }
         void *hd = nullptr;
         DWORD64 est = 0;
         RtlVirtualUnwind(UNW_FLAG_NHANDLER, img.base, pc, const_cast<PRUNTIME_FUNCTION>(rf), &c, &hd, &est,
                          nullptr);
-        if (!img.has(c.Rip)) break;
+        if (!kDeep && !img.has(c.Rip)) break;
     }
 }
 
@@ -151,6 +173,7 @@ inline void samplerLoop() {
         {
             std::lock_guard<std::mutex> lk(s.mx);
             s.samples.insert(s.samples.end(), got.begin(), got.begin() + long(k));
+            s.sampleFrame.insert(s.sampleFrame.end(), k, s.frame.load(std::memory_order_relaxed));
         }
         Sleep(1);
     }
@@ -160,6 +183,12 @@ inline void samplerLoop() {
 // Call from the thread to be sampled, once.
 inline void registerThisThread() {
     if (!enabled()) return;
+    {
+        State &s0 = st();
+        std::lock_guard<std::mutex> lk(s0.mx);
+        if (std::find(s0.threadIds.begin(), s0.threadIds.end(), GetCurrentThreadId()) != s0.threadIds.end()) return;
+        s0.threadIds.push_back(GetCurrentThreadId());
+    }
     HANDLE h = nullptr;
     if (!DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &h,
                          THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, 0))
@@ -173,6 +202,21 @@ inline void registerThisThread() {
     }
 }
 
+// The frame loop's mark, once a frame at its start (the frame thread): the last frame's time, the count moved on
+inline void frameMark() {
+    if (!enabled()) return;
+    State &s = st();
+    if (s.frameMs.empty()) registerThisThread();   // (the frame thread, from its first frame)
+    LARGE_INTEGER q, f;
+    QueryPerformanceCounter(&q);
+    QueryPerformanceFrequency(&f);
+    const uint64_t now = uint64_t(q.QuadPart);
+    if (s.frameT0) s.frameMs.push_back(float(double(now - s.frameT0) * 1000.0 / double(f.QuadPart)));
+    else s.frameMs.push_back(0.0f);
+    s.frameT0 = now;
+    s.frame.store(uint32_t(s.frameMs.size()), std::memory_order_relaxed);
+}
+
 // Stop sampling and print. Safe to call when off.
 inline void report(int topN = 45) {
     if (!enabled()) return;
@@ -180,9 +224,47 @@ inline void report(int topN = 45) {
     s.stop = true;
     if (s.th.joinable()) s.th.join();
     std::vector<Stack> samples;
+    std::vector<uint32_t> sframe;
     {
         std::lock_guard<std::mutex> lk(s.mx);
         samples.swap(s.samples);
+        sframe.swap(s.sampleFrame);
+    }
+    // ...THE HITCH MODE: only the samples of frames at least V2_SAMPLE_HITCH ms long (a sample taken during frame n --
+    // frame[] counted n at its start -- belongs to frameMs[n], written at the next mark)
+    const char *hitchEnv = std::getenv("V2_SAMPLE_HITCH");
+    const float hitchMs = hitchEnv ? float(std::atof(hitchEnv)) : 0.0f;
+    std::vector<std::pair<float, uint32_t>> hitches;   // (ms, frame)
+    if (hitchMs > 0.0f && !s.frameMs.empty()) {
+        const auto msOf = [&](uint32_t fr) { return fr < s.frameMs.size() ? s.frameMs[fr] : 0.0f; };
+        std::vector<Stack> keep;
+        std::vector<uint32_t> keepFrame;
+        std::unordered_map<uint32_t, int> perFrame;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            const uint32_t fr = i < sframe.size() ? sframe[i] : 0;
+            if (msOf(fr) >= hitchMs) keep.push_back(samples[i]), keepFrame.push_back(fr), ++perFrame[fr];
+        }
+        std::vector<float> sorted(s.frameMs.begin() + 1, s.frameMs.end());
+        std::sort(sorted.begin(), sorted.end());
+        const auto pct = [&](double p) { return sorted.empty() ? 0.0f : sorted[size_t(p * double(sorted.size() - 1))]; };
+        // (the load's frames left out -- V2_HITCH_SKIP, as --hitch: the loading screen's frames are no one's hitch)
+        const uint32_t skipN = std::getenv("V2_HITCH_SKIP") ? uint32_t(std::atoi(std::getenv("V2_HITCH_SKIP"))) : 0u;
+        for (uint32_t fr = std::max(1u, skipN); fr < s.frameMs.size(); ++fr)
+            if (s.frameMs[fr] >= hitchMs) hitches.push_back({s.frameMs[fr], fr});
+        for (size_t i = 0; i < keep.size();)
+            if (keepFrame.size() > i && keepFrame[i] < skipN) keep.erase(keep.begin() + long(i)), keepFrame.erase(keepFrame.begin() + long(i));
+            else ++i;
+        sframe = keepFrame;
+        std::printf("\n=== HITCHES (V2_SAMPLE_HITCH=%.0f ms): %zu of %zu frames; frames median %.1f, p90 %.1f, p99 %.1f, max %.1f ms ===\n",
+                    double(hitchMs), hitches.size(), sorted.size(), double(pct(0.5)), double(pct(0.9)), double(pct(0.99)),
+                    double(sorted.empty() ? 0.0f : sorted.back()));
+        std::vector<std::pair<float, uint32_t>> worst = hitches;
+        std::sort(worst.begin(), worst.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+        for (size_t i = 0; i < worst.size() && i < 40; ++i)
+            std::printf("  frame %6u  %7.1f ms  %d samples\n", worst[i].second, double(worst[i].first), perFrame[worst[i].second]);
+        samples.swap(keep);
+        // (each of the worst few on its own, below, after the names are known)
+        hitches = worst;
     }
     if (samples.empty()) return;
     const uint64_t total = samples.size();
@@ -253,6 +335,23 @@ inline void report(int topN = 45) {
 
     std::unordered_map<std::string, uint64_t> self, byLine, incl, firstOurs;
     std::unordered_set<std::string> seen;
+    // V2_SAMPLE_FOCUS=<name> (the hitch push): only the samples with that function anywhere on their stack -- what is
+    // UNDER it, in the frames kept
+    if (const char *focus = std::getenv("V2_SAMPLE_FOCUS")) {
+        std::vector<Stack> f;
+        std::vector<uint32_t> ff;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            bool has = false;
+            for (int d = 0; d < kDepth && samples[i][size_t(d)] && !has; ++d)
+                for (const std::string &n : names(samples[i][size_t(d)]).chain)
+                    if (n.find(focus) != std::string::npos) { has = true; break; }
+            if (has) f.push_back(samples[i]), ff.push_back(i < sframe.size() ? sframe[i] : 0u);
+        }
+        std::printf("  (V2_SAMPLE_FOCUS=%s: %zu of %zu samples)\n", focus, f.size(), samples.size());
+        samples.swap(f);
+        sframe.swap(ff);
+        if (samples.empty()) return;
+    }
     for (const Stack &stk : samples) {
         const Names &top = names(stk[0]);
         ++self[top.inner];
@@ -271,7 +370,52 @@ inline void report(int topN = 45) {
             break;
         }
     }
+    // ...EACH OF THE WORST HITCHES ON ITS OWN (the hitch mode): its samples' inclusive functions, the frame loop's own
+    // outer ones left out by being on every stack (shown only when under 95% of the frame's samples)
+    std::vector<std::string> perHitch;
+    for (size_t h = 0; h < hitches.size() && h < 12; ++h) {
+        const uint32_t fr = hitches[h].second;
+        std::unordered_map<std::string, uint64_t> inc, top;
+        uint64_t n = 0;
+        for (size_t i = 0; i < samples.size(); ++i) {
+            if (i >= sframe.size() || sframe[i] != fr) continue;
+            ++n;
+            seen.clear();
+            for (int f = 0; f < kDepth && samples[i][size_t(f)]; ++f)
+                for (const std::string &nm : names(samples[i][size_t(f)]).chain)
+                    if (seen.insert(nm).second) ++inc[nm];
+            for (int f = 0; f < kDepth && samples[i][size_t(f)]; ++f) {
+                const Names &nm = names(samples[i][size_t(f)]);
+                if (nm.inner.rfind("std::", 0) == 0 || nm.inner == "?" || nm.inner.rfind("mem", 0) == 0) continue;
+                ++top[nm.inner + "  @ " + nm.line];
+                break;
+            }
+        }
+        if (!n) continue;
+        char head[96];
+        std::snprintf(head, sizeof head, "  == hitch: frame %u, %.1f ms, %llu samples ==\n", fr, double(hitches[h].first), (unsigned long long)n);
+        std::string out = head;
+        std::vector<std::pair<uint64_t, std::string>> v;
+        for (const auto &kv : inc)
+            if (double(kv.second) < 0.95 * double(n)) v.push_back({kv.second, kv.first});
+        std::sort(v.begin(), v.end(), [](const auto &x, const auto &y) { return x.first > y.first; });
+        for (size_t i = 0; i < v.size() && i < 14; ++i) {
+            char ln[256];
+            std::snprintf(ln, sizeof ln, "     incl %5.1f%%  %s\n", 100.0 * double(v[i].first) / double(n), v[i].second.substr(0, 150).c_str());
+            out += ln;
+        }
+        std::vector<std::pair<uint64_t, std::string>> t;
+        for (const auto &kv : top) t.push_back({kv.second, kv.first});
+        std::sort(t.begin(), t.end(), [](const auto &x, const auto &y) { return x.first > y.first; });
+        for (size_t i = 0; i < t.size() && i < 5; ++i) {
+            char ln[256];
+            std::snprintf(ln, sizeof ln, "     self %5.1f%%  %s\n", 100.0 * double(t[i].first) / double(n), t[i].second.substr(0, 150).c_str());
+            out += ln;
+        }
+        perHitch.push_back(out);
+    }
     SymCleanup(proc);
+    for (const std::string &s2 : perHitch) std::printf("%s", s2.c_str());
 
     const auto print = [&](const char *title, const std::unordered_map<std::string, uint64_t> &m) {
         std::vector<std::pair<uint64_t, std::string>> v;

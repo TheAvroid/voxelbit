@@ -397,6 +397,7 @@ void ForestApp::teamShoot(int i, const Vec3 &at) {
     if (round >= 0 && round < kBulletRounds) roundAim_[size_t(round)].slot = -1;
     const float heard = length(f.walker.pos - player_.pos);
     toolSfx_.gunFiredAt(std::clamp(10.0f / std::max(1.0f, heard), 0.08f, 0.85f));
+    vb::duckAmbience(std::clamp(10.0f / std::max(1.0f, heard), 0.0f, 0.85f));
 }
 
 int ForestApp::teamBodyAt(const Vec3 &p, int notTeam) const {

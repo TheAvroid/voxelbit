@@ -187,7 +187,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // the crafting the item to craft it is not working" -> "only on the developer build"): with the E menu open, Tab
     // makes the item on show whatever the voxel memory holds (craftMake asks tabHeld() -- see craftAffordable); held,
     // its repeats make the next as each lands. Never in the players' build (Options::playerBuild).
-    if (e.key == Input::Key::Tab && craftOpen_ && !invMode_ && !consoleOpen_ && !quitting_ && !opt_.playerBuild) {
+    // (...GONE, user 2026-11-24: "remove the free crafting" -- earth.bat and the players' game alike; a test's only)
+    if (e.key == Input::Key::Tab && craftOpen_ && !invMode_ && !consoleOpen_ && !quitting_ && opt_.background) {
         craftMake();
         return true;
     }

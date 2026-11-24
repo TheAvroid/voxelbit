@@ -837,6 +837,7 @@ void ForestApp::botShoot() {
     const int round = bullets_.launch(muzzle, dir, kBulletChipVox, kMuzzleRifle, /*shooter=*/1);
     if (round >= 0 && round < kBulletRounds) roundAim_[size_t(round)].slot = -1;   // (it follows nothing -- steerRounds)
     toolSfx_.gunFiredAt(std::clamp(10.0f / std::max(1.0f, L), 0.2f, 0.85f));
+    vb::duckAmbience(std::clamp(10.0f / std::max(1.0f, L), 0.0f, 0.85f));
 }
 
 bool ForestApp::botBodyAt(const Vec3 &p) const {

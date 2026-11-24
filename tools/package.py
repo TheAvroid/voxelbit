@@ -160,12 +160,12 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 # the metatrees, the *.before-* / *-undo backups or the .done stamps. A place's list check accepts its .vbtile when the
 # .vbdem is not there (ui/app_locate.cpp placeBaked). They land in data/engine/assets/dem/ as the island did.
 PLACES = [   # (the name the compass lists, the files' stem, the bake folder under the repo)
-    ('north cascades', 'dia50', 'source/places/diablo/bake'),
+    ('north cascades', 'dia100', 'source/places/diablo/bake'),   # (dia50 until 2026-11-24 -- user: ship dia100, as earth.bat)
     ('smokies', 'smk50', 'source/places/smokies/bake'),
     # (rocky mountains rmn50 REMOVED 2026-11-23 -- user: "remove the rockies from the files and add the 10kmx10km joshua
     #  desert"; its bake folder source/places/rmnp is deleted)    # (yosemite yos50 REMOVED 2026-11-19 -- user: "delete yellowstone and yosemite"; its bake is gone)
 ]
-MAP = 'dia50'   # the place the game boots on (publish_update.py's run line; earth.bat's WORLD)
+MAP = 'dia100'   # the place the game boots on (publish_update.py's run line; earth.bat's WORLD)
 PLACE_EXT = [
     '.vbtile',                               # the ground and its cover, tiled (LZMS in the stage)
     '.vboutcrops', '.vbboulders',            # the lidar rock: outcrops in the ground, boulders as bodies
@@ -244,7 +244,10 @@ SKIP_FILES |= {'nrc_session_log.txt'}
 # publish (a file the last manifest had and this one does not is deleted), and
 # voxelbit.iss [InstallDelete] does the same for an install over an old one. Without
 # the addon, sl_.maxGeneratedFrames() is the card's own (2x on RTX 40, up to 6x on 50).
-SKIP_FILES |= {'dxgi.dll', 'renodx-mfgunlock.addon64', 'ReShade.ini'}
+# ...SHIPPED AGAIN 2026-11-24 (user: "I WANT THE player game to get the same earth.bat that I play" -> "Ship the
+# unlock", told of clause 2d and that NVIDIA may end the DLSS licence over it): dxgi.dll, the addon and a players'
+# ReShade.ini (tools/release/ReShade.ini -- no screenshot key, no path of this PC) go out again; the launcher installs
+# ReShade.ini once and never repairs it (updater.cpp seedOnly -- ReShade writes it back on exit)
 SKIP_FILES |= {'ReShadePreset.ini', 'MFGAdaUnlock.ini', 'libxess_fg.dll', 'libxell.dll'}
 # THE BOT'S BRAIN (2026-10-31, "dont include the bot in the player.bat"): llama.cpp
 # is delay-loaded and the players' build never asks for it (no /bot there).
@@ -340,6 +343,8 @@ def stage():
             # app/ is 1.3 GB, seconds to copy; copy2 keeps the times, so the file cache still hits. (Shaders were always
             # copies: strip_shaders rewrites them in the stage.) Only the content below -- data no build writes -- links.
             shutil.copy2(src, dst)
+            if name == 'ReShade.ini' and rel == '.':   # (the players' own -- see SKIP_FILES' unlock note)
+                shutil.copyfile(os.path.join(ROOT, 'tools', 'release', 'ReShade.ini'), dst)
             copied += os.path.getsize(src)
     print('  app      %s' % human(copied))
     strip_shaders(app)

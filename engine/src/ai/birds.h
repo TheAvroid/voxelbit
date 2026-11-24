@@ -302,6 +302,12 @@ class Birds {
     // set by the app on the streamed map -- true where the ground is the Sonoran desert (ForestApp::lifeWood). Empty: none.
     std::function<bool(float, float)> barren;
 
+    // WHERE A BIRD WAS FLUSHED since the last ask (a scared take-off) -- the app plays its wings there (LifeVoices::wingsAt)
+    std::vector<Vec3> takeFlushes() {
+        std::vector<Vec3> r;
+        r.swap(flushes_);
+        return r;
+    }
     void startle(const Vec3 &at, float radiusM) {
         startleAt_ = at;
         startleR_ = radiusM;
@@ -535,6 +541,7 @@ class Birds {
         int airFrame = 0;
     };
     enum : int { kPerched = 0, kTakeoff, kCruise, kLanding };
+    std::vector<Vec3> flushes_;   // see takeFlushes
 
     // -----------------------------------------------------------------------
     // WHERE IT IS IN ITS TURN, and HOW FAR IT TURNED TO GET THERE.

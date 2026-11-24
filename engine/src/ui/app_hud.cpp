@@ -1258,7 +1258,7 @@ void ForestApp::unlockAch(const char *key, const char *label) {
     // ...AND ONLY FOR THE PLAYERS' BUILD (user 2026-10-20: "make the discovery acheivements work when running run.bat
     // ... first try I mean"): a developer run (run.bat, developer.bat) is once a SESSION again, so every launch's
     // first stone/shot/sowing shows its discovery -- the file had them all marked from earlier play
-    const bool keep = opt_.playerBuild && !opt_.background && opt_.shotPath.empty();
+    const bool keep = opt_.playerSaves && !opt_.background && opt_.shotPath.empty();
     const char *base = std::getenv("LOCALAPPDATA");
     const std::string file = base && *base ? std::string(base) + "\\voxelbit-discoveries.txt" : std::string();
     static bool read = false;

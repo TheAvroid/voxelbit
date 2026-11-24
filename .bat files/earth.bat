@@ -72,6 +72,11 @@ set "V2_NO_REEDS=1"
 REM (THE GPU'S OWN CRASH REPORT -- user 2026-11-13, "the game crashed": two GPU hangs that day, cause unknown -- D3D12
 REM  DRED names the GPU operation that hung in crash.log. A little slower; remove once the hang is found)
 set "V2_DRED=1"
+REM (THE HITCH WATCH -- user 2026-11-24: "monitor the game as Im playing it to identify the hitching": a line in the log
+REM  for every frame over 60 ms and 1.8x the recent -- "hitch:" -- text only. Remove once the hitching is found)
+set "V2_HITCH_LIVE=60"
+REM (...and the top-level rebuilds over 5 ms by their stages -- the same hunt; remove with it)
+set "V2_TLAS_PROF=1"
 set "LOGS=%ENGINE%\build\logs"
 if not exist "%LOGS%" mkdir "%LOGS%"
 if exist "%LOGS%\earth-5.log" del /q "%LOGS%\earth-5.log"

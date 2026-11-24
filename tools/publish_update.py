@@ -59,8 +59,11 @@ RUN_EXE = 'voxelbit.exe'
 # (--places), WaveWorks on the water as earth.bat. No --spawn-plane / --start-kit / --build-mode: earth.bat's developer
 # extras -- a player spawns with nothing and types /plane or /car (the T box, ui/app_gui.cpp). Was the island, tahoe80OA.
 _DEMDIR = '{app}\\data\\engine\\assets\\dem\\'
-RUN_ARGS = ('--player --loading-window --water waveworks --places "%s" --clip-dem "%s%s.vbdem" --no-dome --granite '
-            '--forest-spawn' % (';'.join('%s=%s%s.vbdem' % (n, _DEMDIR, stem) for n, stem, _ in package.PLACES),
+# EARTH.BAT'S OWN SINCE 2026-11-24 (user: "I WANT THE player game to get the same earth.bat that I play" -> every key and
+# command): --dev (the developer's keys) with --player-saves (the players' saves -- Options::playerSaves), earth.bat's
+# --start-kit and --build-mode
+RUN_ARGS = ('--dev --player-saves --start-kit --build-mode --loading-window --water waveworks --places "%s" '
+            '--clip-dem "%s%s.vbdem" --no-dome --granite --forest-spawn' % (';'.join('%s=%s%s.vbdem' % (n, _DEMDIR, stem) for n, stem, _ in package.PLACES),
                                 _DEMDIR, package.MAP))
 
 

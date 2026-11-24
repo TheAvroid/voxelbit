@@ -1334,6 +1334,8 @@ void Bunnies::huntRabbit(March *s, uint32_t i) {
     s->flee = true;
 }
 
+const char *Bunnies::marchName(int kind) const { return (kind >= 0 && kind < kMarchKinds) ? kMarchSpec[kind].name : ""; }
+
 void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
     // ONE THAT BOLTS TAKES THE REST WITH IT. Only an animal the PLAYER
     // spooked raises the alarm -- counting ones the alarm itself set off
@@ -1370,6 +1372,8 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
             s->restT = 0.0f;
         }
     }
+    // (A BOLT'S FIRST FRAME: its crash through the brush -- takeBolts; not a pair at play, not a hunter's dash)
+    if (s->flee && !s->wasFlee && !s->play && !s->hunt && bolts_.size() < 32) bolts_.push_back({s->x, s->y, s->z, s->kind});
     s->wasFlee = s->flee;
     // -- A PAIR AT PLAY: bouts of ~24 s every 40, the roles swapping every
     //    3.5 s -- one runs at its mate, the other away, jinking (the steering

@@ -45,10 +45,11 @@ if not exist pubkey.h ( echo updater: no pubkey.h -- run  py -3 tools\publish_up
 >> launcher.rc echo VIDEO RCDATA "..\\engine\\assets\\loading\\bg_video.mp4"
 >> launcher.rc echo POSTER RCDATA "..\\engine\\assets\\loading\\poster.jpg"
 >> launcher.rc echo TICK RCDATA "..\\engine\\assets\\loading\\tick.wav"
+>> launcher.rc echo FONT RCDATA "..\\game\\assets\\fonts\\Jost-Medium.ttf"
 rc /nologo /fo launcher.res launcher.rc
 if errorlevel 1 ( echo updater: the resources did not compile. & exit /b 1 )
 
-cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /DUNICODE /D_UNICODE /I ..\engine\src ^
+cl /nologo /std:c++17 /O2 /MT /EHsc /W3 /utf-8 /DUNICODE /D_UNICODE /I ..\engine\src ^
    updater.cpp launcher.res ^
    /link /SUBSYSTEM:WINDOWS /OUT:voxelbit.exe
 if errorlevel 1 ( echo updater: build failed. & exit /b 1 )

@@ -2572,6 +2572,21 @@ class Bunnies {
     };
 
     // -- ...AND THE MARCHER ------------------------------------------------
+    // A BIG ANIMAL BOLTING since the last ask -- its first frame of flight (behave) -- the app plays the crash through the
+    // brush there (LifeVoices::boltAt)
+   public:
+    struct Bolt {
+        float x, y, z;
+        int kind;
+    };
+    std::vector<Bolt> takeBolts() {
+        std::vector<Bolt> r;
+        r.swap(bolts_);
+        return r;
+    }
+    const char *marchName(int kind) const;
+   private:
+    std::vector<Bolt> bolts_;
     struct March {
         bool live = false;
         // WHICH OF THE FOUR. Its slot decides it -- the band is laid out by

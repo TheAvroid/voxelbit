@@ -660,14 +660,41 @@ class Player {
         //    on that boulder's top -- a boulder, not a cliff: at most kRockOutM up
         if (!fly && !dead) {
             constexpr float kRockOutM = 8.0f;
-            for (int i = 0; i < w.solidCount; ++i) {
-                const Solid &s = w.solids[i];
-                if (!s.standable || s.interior || s.toolOnly || !hasVol(s)) continue;
-                if (s.top <= pos.y + stepUp || s.top - pos.y > kRockOutM) continue;
-                if (!solidBoxOverlap(s, pos.x, pos.y + stepUp, pos.z, pos.y + kBodyHeightM, halfWidth, VOXEL_M)) continue;
-                pos.y = s.top + 0.02f;
-                vy = maxf(vy, 0.0f);
-                break;
+            // (...A ROCK TALLER THAN THAT -- user 2026-11-24, a black screen from inside a big boulder after a teleport that
+            //  hit its 8 s cap: "I clipped inside of a large rock ... prevent the player from clipping". It was skipped as a
+            //  cliff and held you in it. Now you are put OUT beside it: the nearest ground, in rings to kRockSideM, where the
+            //  body's box meets no stone)
+            constexpr float kRockSideM = 16.0f;
+            auto inStone = [&](float x, float y, float z) {
+                for (int i = 0; i < w.solidCount; ++i) {
+                    const Solid &s = w.solids[i];
+                    if (!s.standable || s.interior || s.toolOnly || !hasVol(s)) continue;
+                    if (s.top <= y + stepUp) continue;
+                    if (solidBoxOverlap(s, x, y + stepUp, z, y + kBodyHeightM, halfWidth, VOXEL_M)) return &s;
+                }
+                return static_cast<const Solid *>(nullptr);
+            };
+            if (const Solid *s = inStone(pos.x, pos.y, pos.z)) {
+                if (s->top - pos.y <= kRockOutM) {
+                    pos.y = s->top + 0.02f;
+                    vy = maxf(vy, 0.0f);
+                } else {
+                    bool out = false;
+                    for (float r = 0.5f; r <= kRockSideM && !out; r += 0.5f)
+                        for (int a = 0; a < 24 && !out; ++a) {
+                            const float th = float(a) * (TWO_PI / 24.0f);
+                            const float cx = pos.x + cosf(th) * r, cz = pos.z + sinf(th) * r;
+                            const float gy = walkGroundM(w, cx, cz);
+                            if (gy < -1e8f || inStone(cx, gy, cz) || blocked(w, cx, cz)) continue;
+                            pos.x = cx, pos.z = cz, pos.y = gy + 0.02f;
+                            vy = 0.0f, hvx_ = hvz_ = 0.0f;
+                            out = true;
+                        }
+                    if (!out) {   // (nothing round it: on top after all -- the tallest rock is better than inside one)
+                        pos.y = s->top + 0.02f;
+                        vy = maxf(vy, 0.0f);
+                    }
+                }
             }
         }
         // NOT WHILE FLYING, exactly as tick-body.js has it: in the air the same

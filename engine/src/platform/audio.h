@@ -61,6 +61,10 @@
 
 #include <xaudio2.h>
 #include <x3daudio.h>   // the life's calls placed in the room -- see Sfx::playAt (in xaudio2.lib for 2.9)
+#ifdef _MSC_VER
+#include <xaudio2fx.h>  // the place's reverb -- see AudioDevice::setReverb (MSVC only: the g++ sound tests play dry)
+#define V2_HAVE_REVERB 1
+#endif
 
 #include "platform/audiotap.h"
 
@@ -68,6 +72,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <functional>
 #include <cstring>
 #include <deque>
 #include <filesystem>
@@ -196,6 +201,15 @@ inline bool decodeToPcm48Stereo(const std::string &path, std::vector<int16_t> *o
 // low-pass at coefficient 1.0 is y = x exactly. So a voice is set open the
 // instant it is made, and "open" is that, never the default.
 // ---------------------------------------------------------------------------
+// -- THE BEDS STEP BACK FOR A LOUD MOMENT (user 2026-11-24, sound design #6 -- "dip the ambience slightly for gunshots,
+//    falling trees and close animal calls so they hit harder") --------------------------------------------------------
+// duckAmbience(0..1) at the moment: the most asked at once wins, and it eases back over ~1.2 s (app_frame). The app scales
+// the ambience bus by gAmbDuckF = 1 - 0.55 x the duck (up to -7 dB) -- applyVolumes. V2_NO_DUCK=1: never
+inline float gAmbDuck = 0.0f, gAmbDuckF = 1.0f;
+inline void duckAmbience(float amount) {
+    if (amount > gAmbDuck) gAmbDuck = amount > 1.0f ? 1.0f : amount;
+}
+
 inline void setVoiceMuffle(IXAudio2SourceVoice *v, float hz) {
     if (!v) return;
     // Spelled out rather than named: MinGW's xaudio2.h (the g++ sound tests)
@@ -287,8 +301,54 @@ class AudioDevice {
             delete tap_;
             tap_ = nullptr;
         }
+        // -- THE PLACE'S OWN SPACE (user 2026-11-24, sound design #1 -- "a meadow dry, a bit of echo under the trees,
+        //    long echoes in canyons and caves") --------------------------------------------------------------------------
+        // One reverb, a stereo submix every effect voice sends a little into (Sfx: the life's calls, the tools, the
+        // guns); setReverb picks its preset by the place, setReverbSend how much goes in. A device without it plays dry.
+        // V2_NO_REVERB=1: none
+#ifdef V2_HAVE_REVERB
+        if (!std::getenv("V2_NO_REVERB")) {
+            IUnknown *apo = nullptr;
+            if (SUCCEEDED(XAudio2CreateReverb(&apo))) {
+                XAUDIO2_EFFECT_DESCRIPTOR rd{};
+                rd.pEffect = apo;
+                rd.InitialState = TRUE;
+                rd.OutputChannels = 2;
+                XAUDIO2_EFFECT_CHAIN rc{};
+                rc.EffectCount = 1;
+                rc.pEffectDescriptors = &rd;
+                if (FAILED(xa_->CreateSubmixVoice(&rev_, 2, det.InputSampleRate, 0, 0, nullptr, &rc))) rev_ = nullptr;
+                apo->Release();
+            }
+            if (rev_) setReverb(0, true);
+            std::printf("  audio    the place's reverb %s\n", rev_ ? "on (a stereo submix every effect sends into)" : "UNAVAILABLE -- dry");
+        }
+#endif
         return true;
     }
+
+    // THE REVERB'S PRESET BY PLACE: 0 open ground, 1 a wood, 2 a canyon or the mountains' walls, 3 a cave, 4 a room
+    // (indoors). Changed only when the place does (a parameter swap on the running effect)
+    void setReverb(int place, bool force = false) {
+#ifdef V2_HAVE_REVERB
+        if (!rev_ || (place == revPlace_ && !force)) return;
+        revPlace_ = place;
+        static const XAUDIO2FX_REVERB_I3DL2_PARAMETERS kP[5] = {XAUDIO2FX_I3DL2_PRESET_PLAIN, XAUDIO2FX_I3DL2_PRESET_FOREST,
+                                                                 XAUDIO2FX_I3DL2_PRESET_MOUNTAINS, XAUDIO2FX_I3DL2_PRESET_CAVE,
+                                                                 XAUDIO2FX_I3DL2_PRESET_ROOM};
+        XAUDIO2FX_REVERB_PARAMETERS native{};
+        ReverbConvertI3DL2ToNative(&kP[place < 0 ? 0 : place > 4 ? 4 : place], &native);
+        native.WetDryMix = 100.0f;   // (the submix is all wet: the dry is each voice's own path to the master)
+        rev_->SetEffectParameters(0, &native, sizeof(native));
+#else
+        (void)place, (void)force;
+#endif
+    }
+    // how much of each effect goes into it, 0..1 -- the place's (app_frame), read by Sfx at every play
+    void setReverbSend(float s) { revSend_ = s < 0.0f ? 0.0f : s > 1.0f ? 1.0f : s; }
+    float reverbSend() const { return revSend_; }
+    IXAudio2SubmixVoice *reverb() const { return rev_; }
+    IXAudio2MasteringVoice *masterVoice() const { return master_; }
 
     // What the mastering voice is playing, for the recorder. Null when the tap
     // could not be attached.
@@ -312,6 +372,10 @@ class AudioDevice {
     // Called after every voice made from this engine is already destroyed --
     // see the note on Ambience::stop for why that order is not optional.
     void close() {
+        if (rev_) {   // (before the master it sends into)
+            rev_->DestroyVoice();
+            rev_ = nullptr;
+        }
         if (master_) {
             // THE CHAIN COMES OFF BEFORE THE VOICE GOES, and the tap after
             // both: XAudio2 holds a reference to the effect while it is in a
@@ -329,6 +393,9 @@ class AudioDevice {
   private:
     ComPtr<IXAudio2> xa_;
     IXAudio2MasteringVoice *master_ = nullptr;  // owned by xa_, destroyed by hand
+    IXAudio2SubmixVoice *rev_ = nullptr;         // the place's reverb (setReverb), sent into by every Sfx voice
+    int revPlace_ = -1;
+    float revSend_ = 0.15f;
     AudioTap *tap_ = nullptr;                   // ...and this one is ours
     AudioRing ring_;
     AudioRing streamRing_;
@@ -393,6 +460,10 @@ class Sfx {
     }
 
     // -- WHERE THE LISTENER IS, for playAt: the eye, and which way it faces --
+    // WHAT IS IN THE WAY between the listener and a call, 0 open .. 1 shut off -- set by the app (a ridge, the cabin's
+    // walls); asked by updateLive. Unset: nothing ever is
+    std::function<float(const float *from, const float *to)> occluder;
+
     void setListener(const float pos[3], const float front[3]) {
         for (int k = 0; k < 3; ++k) lPos_[k] = pos[k], lFront_[k] = front[k];
         haveListener_ = true;
@@ -425,6 +496,8 @@ class Sfx {
             const float d = distTo(at);
             IXAudio2SourceVoice *v = start(cue, g * falloff(d, rangeM, floor));
             if (!v) return 0;
+            air(v, d);
+            revTo(v, d);
             Live l;
             l.v = v;
             l.cue = cue;
@@ -450,6 +523,8 @@ class Sfx {
         IXAudio2SourceVoice *v = start(cue, g);
         if (!v) return 0;
         place(v, at);
+        air(v, distTo(at));
+        revTo(v, distTo(at));
         v->Start(0);
         return 0;
     }
@@ -494,7 +569,17 @@ class Sfx {
                 lv *= float(l.fade) / float(kLiveFadeSteps + 1);
                 --l.fade;
             }
+            // -- HEARD THROUGH WHAT IS IN THE WAY (user 2026-11-24, sound design #8 -- "calls behind a ridge or the cabin
+            //    walls sound muffled"): the app's occluder (0 open .. 1 shut off) asked every 15th update for each call, its
+            //    answer eased in -- half the level and the highs gone at 1. V2_NO_OCCLUDE=1: never
+            if (occluder) {
+                if (l.occN++ % 15 == 0) l.occWant = occluder(lPos_, l.at);
+                l.occ += (l.occWant - l.occ) * 0.15f;
+                lv *= 1.0f - 0.5f * l.occ;
+            }
             l.v->SetVolume(lv);
+            air(l.v, distTo(l.at), l.occ);
+            revTo(l.v, distTo(l.at));
             if (dev_ && dev_->spatial() && haveListener_) place(l.v, l.at);
             ++i;
         }
@@ -506,6 +591,8 @@ class Sfx {
         float g = 1.0f, rangeM = 0.0f, floor = 0.0f;
         float at[3] = {0, 0, 0};
         int fade = -1;   // updates left of a stopLive fade; -1 = playing on
+        float occ = 0.0f, occWant = 0.0f;   // how shut off it is (the occluder's), eased; and the last answer
+        int occN = 0;
     };
     static constexpr int kLiveFadeSteps = 8;   // ~0.13 s at 60 fps
     std::vector<Live> live_;
@@ -520,6 +607,20 @@ class Sfx {
         float f = 1.0f - d / rangeM;
         f = f < 0.0f ? 0.0f : f;
         return floor + (1.0f - floor) * f * f;
+    }
+    // -- THE AIR BETWEEN (user 2026-11-24: "it sounds like the duck is right in front of me, but its at a distance") --
+    // Distance took only the level down, so a far call kept every bit of its treble and a quiet quack sounded like a
+    // near one. Air and the leaves between take the highs first: a one-pole low-pass falling with distance, open up
+    // close -- ~16 kHz at 10 m, 11 at 25, 7 at 50, 4.4 at 100, 2.4 at 200 -- under the water's muffle when that is
+    // lower. Every placed call (life, the felled trees' cracks), set with its level every frame. V2_NO_AIR=1: off.
+    static float airHz(float d) { return 22000.0f / (1.0f + d / 25.0f); }
+    void air(IXAudio2SourceVoice *v, float d, float occ = 0.0f) {
+        static const bool kOff = std::getenv("V2_NO_AIR") != nullptr;
+        if (kOff || !haveListener_) return;
+        float hz = airHz(d);
+        if (occ > 0.0f) hz += (std::fmin(hz, 900.0f) - hz) * occ;   // (shut off: down to ~900 Hz -- updateLive's occluder)
+        if (muffleHz_ > 0.0f && muffleHz_ < hz) hz = muffleHz_;
+        setVoiceMuffle(v, hz >= 19000.0f ? 0.0f : hz);
     }
     // The speaker mix for a source at `at` -- see the note over playAt.
     void place(IXAudio2SourceVoice *v, const float at[3]) {
@@ -551,7 +652,7 @@ class Sfx {
         dsp.pMatrixCoefficients = mtx;
         X3DAudioCalculate(dev_->x3d(), &L, &E, X3DAUDIO_CALCULATE_MATRIX, &dsp);
         for (UINT32 k = 0; k < 2 * dsp.DstChannelCount; ++k) mtx[k] *= 0.7071f;
-        v->SetOutputMatrix(nullptr, 2, dsp.DstChannelCount, mtx);
+        v->SetOutputMatrix(dev_->masterVoice(), 2, dsp.DstChannelCount, mtx);
         placed_.insert(v);
     }
 
@@ -592,8 +693,21 @@ class Sfx {
         wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
         for (int i = 0; i < (voices < 1 ? 1 : voices); ++i) {
             IXAudio2SourceVoice *v = nullptr;
-            if (FAILED(xa_->CreateSourceVoice(&v, &wfx, XAUDIO2_VOICE_USEFILTER))) break;
+            // (TWO WAYS OUT when the place has a reverb: the master, and the reverb's submix -- AudioDevice::setReverb)
+            XAUDIO2_SEND_DESCRIPTOR sd[2] = {};
+            XAUDIO2_VOICE_SENDS vs{};
+            if (dev_ && dev_->reverb()) {
+                sd[0].pOutputVoice = dev_->masterVoice();
+                sd[1].pOutputVoice = dev_->reverb();
+                vs.SendCount = 2;
+                vs.pSends = sd;
+            }
+            if (FAILED(xa_->CreateSourceVoice(&v, &wfx, XAUDIO2_VOICE_USEFILTER, XAUDIO2_DEFAULT_FREQ_RATIO, nullptr,
+                                              vs.SendCount ? &vs : nullptr)) &&
+                (!vs.SendCount || FAILED(xa_->CreateSourceVoice(&v, &wfx, XAUDIO2_VOICE_USEFILTER))))   // (dry, if two ways out fail)
+                break;
             setVoiceMuffle(v, muffleHz_);   // open unless already under -- see setVoiceMuffle
+            revTo(v, 0.0f);
             c.voices.push_back(v);
         }
         if (c.voices.empty()) {
@@ -719,6 +833,8 @@ class Sfx {
         b.Flags = XAUDIO2_END_OF_STREAM;
         if (FAILED(v->SubmitSourceBuffer(&b))) return nullptr;
         v->SetVolume(level(cue, g));
+        setVoiceMuffle(v, muffleHz_);   // (the last call's air off it -- see air)
+        revTo(v, 0.0f);                 // (the place's reverb, as it is now)
         return v;
     }
     // A cue's level at per-play gain `g`, through the bus and the master trim.
@@ -738,7 +854,16 @@ class Sfx {
             mtx[0 * 2 + 0] = 1.0f;   // front left <- L
             mtx[1 * 2 + 1] = 1.0f;   // front right <- R
         }
-        v->SetOutputMatrix(nullptr, 2, UINT32(out), mtx);
+        v->SetOutputMatrix(dev_->masterVoice(), 2, UINT32(out), mtx);
+    }
+    // HOW MUCH OF A VOICE GOES INTO THE PLACE'S REVERB: the place's send, more the farther the sound -- the direct path
+    // falls with distance (falloff), the room's tail much less, which is how a far call sounds far
+    void revTo(IXAudio2SourceVoice *v, float d) {
+        if (!dev_ || !dev_->reverb()) return;
+        float k = dev_->reverbSend() * (0.6f + 1.4f * (d > 60.0f ? 1.0f : d / 60.0f));
+        if (k > 1.0f) k = 1.0f;
+        const float m[4] = {k, 0.0f, 0.0f, k};
+        v->SetOutputMatrix(dev_->reverb(), 2, 2, m);
     }
     static constexpr float kNearM = 2.0f;
     std::deque<Cue> cues_;

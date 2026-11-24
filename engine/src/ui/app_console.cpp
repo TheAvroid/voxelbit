@@ -94,7 +94,7 @@ static constexpr bool kStreamDisabled = true;
 
 bool ForestApp::streamAllowed() const {
     if (kStreamDisabled) return false;
-    if (opt_.playerBuild || opt_.warmShaders || opt_.outGiven) return false;
+    if (opt_.playerSaves || opt_.warmShaders || opt_.outGiven) return false;
     if (opt_.background) {
         const char *t = std::getenv("V2_STREAM_TEST");
         return t && *t && std::string(t) != "0";
@@ -328,7 +328,7 @@ std::string ForestApp::runCommand(std::string line) {
     // see hopTo), so a headless run can drive it with --cmd-at.
     // /discovery (2026-11-23, developer only, unlisted): the last discovery again (or "stone age") -- replayDiscovery, so its
     // words and trophy can be looked at (the modern-face words, kAchUiText in ui/app_hud.cpp)
-    if (verb == "discovery" && !opt_.playerBuild) {
+    if (verb == "discovery" && opt_.background) {   // (user 2026-11-24: gone from earth.bat and the players' game alike -- an automated test only, opt_.background)
         replayDiscovery();
         return std::string();
     }
@@ -413,6 +413,23 @@ std::string ForestApp::runCommand(std::string line) {
             for (int k = 0; k < AsSlabHeap::kClasses; ++k)
                 std::printf(" %s %d (%.0f MB free)", kCls[k], nCls[k], double(frCls[k]) / 1048576.0);
             std::printf("\n");
+        }
+        // ...AND WHOSE THEY ARE (user 2026-11-24: 5.2 GB of structures live, 12.5 of 10.3 GB, the game at 4 fps): every
+        // live model's structure, and of it the houses' and bridges' tiles (bridges_)
+        {
+            uint64_t allB = 0, brB = 0;
+            int allN = 0, brN = 0, brWanted = 0;
+            for (int m = 0; m < world_.flyerCount(); ++m) {
+                const uint64_t b = world_.flyerBlasBytes(m);
+                if (b) allB += b, ++allN;
+            }
+            for (const Bridge &br : bridges_)
+                for (const Bridge::Tile &t : br.tiles) {
+                    if (t.model >= 0) brB += world_.flyerBlasBytes(t.model), ++brN;
+                    if (t.want) ++brWanted;
+                }
+            std::printf("  models: %d live, %.0f MB of structures -- houses/bridges %d tiles built (%d wanted now), %.0f MB%c", allN,
+                        double(allB) / 1048576.0, brN, brWanted, double(brB) / 1048576.0, 10);
         }
         std::fflush(stdout);
         return led.substr(0, led.find('\n')) + " -- the rest in the log";
@@ -1006,9 +1023,9 @@ std::string ForestApp::runCommand(std::string line) {
     // THE ZOMBIES (user 2026-11-13: "let me spawn in a zombie with /zombie"): /zombie one more in front of you, /zombie
     // clear every one gone -- player/app_zombie.cpp. Not the players' build (as /bot).
     if (verb == "zombie" && !opt_.playerBuild) return zombieCommand(arg);   // (/zombie again, 2026-11-19 -- "change the command to /zombie instead of /zombies")
-    if (verb == "tdm" && !opt_.playerBuild) return teamCommand(arg);
+    if (verb == "tdm" && opt_.background) return teamCommand(arg);   // (user 2026-11-24: gone from earth.bat and the players' game alike -- an automated test only, opt_.background)
     // /boom (a developer's, 2026-11-14): a missile's blast on the ground 40 m ahead -- NVIDIA Flow's fireball, seen from here
-    if (verb == "boom" && !opt_.playerBuild) {
+    if (verb == "boom" && opt_.background) {   // (user 2026-11-24: gone from earth.bat and the players' game alike -- an automated test only, opt_.background)
         const Vec3 f = forward();
         Vec3 at = pos_ + Vec3(f.x, 0.0f, f.z) * 40.0f;
         const float gy = carGroundY(at.x, at.z, at.y + 50.0f, true);
@@ -1017,7 +1034,7 @@ std::string ForestApp::runCommand(std::string line) {
         return "boom";
     }
     // /water [waveworks|smooth|v16] -- the waters by name ([\] steps them); bare: which one is on
-    if (verb == "water" && !opt_.playerBuild && (arg.empty() || arg == "waveworks" || arg == "ww" || arg == "nvidia" ||
+    if (verb == "water" && opt_.background && (arg.empty() || arg == "waveworks" || arg == "ww" || arg == "nvidia" ||
                                                   arg == "smooth" || arg == "fft" || arg == "v16" || arg == "old")) {
         if (!arg.empty()) {
             const int want = (arg == "waveworks" || arg == "ww" || arg == "nvidia") ? 2 : (arg == "smooth" || arg == "fft") ? 1 : 0;
@@ -1970,7 +1987,7 @@ std::string ForestApp::runCommand(std::string line) {
     // /give <tool> (user 2026-10-27: "can you put the torch in my inventory"): a tool by its name ("torch", "stone pick",
     // "flint and steel" ...) into the wheel and into the hand -- run.bat and developer.bat only, never the players' build
     if (verb == "give") {
-        if (opt_.playerBuild) return std::string("give: not in this build");
+        if (!opt_.background) return std::string("unknown command: give");   // (user 2026-11-24: gone from earth.bat and the players' game alike -- an automated test only, opt_.background)
         if (arg.empty()) return std::string("give: a tool's name -- torch, stone pick, stone axe, flint and steel ...");
         for (int i = 0; i < held_.count(); ++i)
             if (!menuHandTool(i) && held_.tool(i).name && arg == held_.tool(i).name) {
@@ -2480,6 +2497,37 @@ std::string ForestApp::runCommand(std::string line) {
         if (arg == "report") {
             const int h = lastSlot >= 0 ? trees_.findHandle(lastSlot) : -1;
             std::snprintf(buf, sizeof buf, "shrubgo report: slot %d %s", lastSlot, h >= 0 ? "WAS BITTEN (worked)" : "untouched");
+        } else if (arg == "flower") {
+            // (/shrubgo flower, 2026-11-24: the nearest flower-layer plant from where you stand -- the fern, berry, flower
+            //  a swing now bites (TreeStream::plantAlong) -- faced along the ray that meets it first, within 2.5 m)
+            float bestD = 1e30f, bestYaw = 0.0f, bestPitch = 0.0f;
+            int bestSlot = -1;
+            auto scan = [&](float reach, int pitchLo) {
+                pos_ = player_.eyePosition();
+                bestD = 1e30f, bestSlot = -1;
+                for (int py = -5; py >= pitchLo; py -= 5)
+                    for (int yw = 0; yw < 360; yw += 3) {
+                        const float yr = float(yw) * 0.0174533f, pr = float(py) * 0.0174533f;
+                        const Vec3 d(std::sin(yr) * std::cos(pr), std::sin(pr), -std::cos(yr) * std::cos(pr));
+                        Solid so;
+                        float t = 0.0f;
+                        if (trees_.plantAlong(pos_, d, reach, &so, &t) && t < bestD)
+                            bestD = t, bestYaw = float(yw), bestPitch = float(py), bestSlot = int(so.decorSlot);
+                    }
+            };
+            scan(2.5f, -85);
+            if (bestSlot < 0) {   // (none in reach: the nearest out to 8 m, and the player stood 1.2 m short of it)
+                scan(8.0f, -40);
+                if (bestSlot < 0) return "shrubgo flower: no flower-layer plant within 8 m";
+                const float yr = bestYaw * 0.0174533f, pr = bestPitch * 0.0174533f;
+                const Vec3 p = pos_ + Vec3(std::sin(yr) * std::cos(pr), std::sin(pr), -std::cos(yr) * std::cos(pr)) * bestD;
+                player_.placeOnGround(walkWorld(), p.x - std::sin(yr) * 1.2f, p.z + std::cos(yr) * 1.2f);
+                scan(2.5f, -85);
+                if (bestSlot < 0) return "shrubgo flower: walked up to one, then lost it";
+            }
+            lastSlot = bestSlot;
+            yaw_ = bestYaw, pitch_ = bestPitch;
+            std::snprintf(buf, sizeof buf, "shrubgo flower: slot %d, %.2f m off -- facing it", lastSlot, double(bestD));
         } else {
             std::vector<Solid> sh;
             trees_.shrubsNear(clip_.originX + player_.pos.x, clip_.originZ + player_.pos.z, 40.0f, clip_.originX, clip_.originZ, &sh);

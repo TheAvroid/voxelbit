@@ -102,10 +102,8 @@ void ForestApp::drainVitals() {
         deathAtMs_ = simMs_;
         vitals_.deathWhy = nullptr;
         toolSfx_.died();   // the 8-bit "try again" (user 2026-10-13: "play this sound on death")
-        // ...AND THE VOXEL MEMORY IS LOST WITH THE BODY (user 2026-10-12: "when you die, you lose all your bits in
-        // inventory") -- every kind back to nothing, and saved so, at once
-        for (int k = 0; k < kVoxKinds; ++k) world_.setVoxMem(k, 0u);
-        saveVoxMem();
+        // (THE VOXEL MEMORY IS KEPT NOW -- user 2026-11-24: "on respawn, make sure the player keeps his inventory, what ever
+        //  is in it". It was lost with the body since 2026-10-12, "when you die, you lose all your bits in inventory")
         // -- THE BODY LETS GO AND SO DOES THE PACK ------------------
         //
         // (user 2026-09-21: "have the player start floating upwards ...
@@ -188,11 +186,15 @@ void ForestApp::drainVitals() {
         //    items"): the axe and the rifle spill with the rest, and the body gets up with an empty hand.
         // THE POOL HOLDS kDropSlots: past that a spill would recycle one already on the ground, so the rest of the pack
         // is lost with the body -- nothing is carried through a death.
+        // -- ...AND NOW NOTHING SPILLS AT ALL (user 2026-11-24: "on respawn, make sure the player keeps his inventory,
+        //    what ever is in it"): every tool, stack and food stays carried through the death; the body gets up with the
+        //    same wheel and the same thing in hand. V2_DEATH_SPILL=1: the pack spills where you fell, as before
+        static const bool kDeathSpill = std::getenv("V2_DEATH_SPILL") != nullptr;
         int spilled = 0, lost = 0;
         // (IN A LEVEL nothing spills -- the fight's guns are handed back on the respawn, fps.bat 2026-11-09)
         if (world_.levelOn())
             for (int i = 0; i < held_.count(); ++i) held_.stow(i);
-        for (int i = 0; i < held_.count() && !world_.levelOn(); ++i) {
+        for (int i = 0; i < held_.count() && !world_.levelOn() && kDeathSpill; ++i) {
             const Tool &t = held_.tool(i);
             if (!t.carried || t.models.empty()) continue;
             if (spilled >= kDropSlots) {
@@ -265,7 +267,10 @@ void ForestApp::drainVitals() {
         // ...AND ON earth.bat THE AXE AND THE HUNTING RIFLE AGAIN (user 2026-11-18: "even on death... spawn the player with
         // a axe and hunting rifle"): --start-kit's two (kitTool) back in the wheel as you get up -- what spilled where you
         // died stays there to be found. (The bare hand still in front, as the opening kit has it)
-        if (opt_.startKit && !world_.levelOn())
+        // (...AND IN THE PLAYERS' GAME TOO -- user 2026-11-24: "when they die they respawn with the starter kit (stone
+        //  pickaxe, fishing rod, hunting rifle)": the shipped launch has no --start-kit, so a death there gave nothing back;
+        //  what was carried stays carried either way)
+        if ((opt_.startKit || opt_.playerBuild) && !world_.levelOn())
             for (int i = 0; i < held_.count(); ++i)
                 if (kitTool(i)) held_.give(i);
         if (respawnPicked_) {   // where it was loaded (see respawnPicked_)
@@ -312,8 +317,11 @@ void ForestApp::drainVitals() {
         vitals_.reset(player_.pos);
         vitLastHp_ = kVitHpMax;
         // AN EMPTY HAND (user 2026-10-14: "on death the player should have no items"): the bare arm up, nothing else
+        // ...NOT ANY MORE (user 2026-11-24: "make sure the player keeps his inventory, what ever is in it"): what was in the
+        // hand stays there -- the bare arm only with V2_DEATH_SPILL=1 (the pack spilled, as before)
+        static const bool kDeathSpillR = std::getenv("V2_DEATH_SPILL") != nullptr;
         if (!world_.levelOn()) {
-            for (int i = 0; i < held_.count(); ++i)
+            for (int i = 0; i < held_.count() && kDeathSpillR; ++i)
                 if (held_.tool(i).bare >= 0) {
                     held_.give(i);
                     held_.select(i);
@@ -936,6 +944,7 @@ bool ForestApp::fireGun() {
     // cracked on a trigger pull that fired nothing would be the one way
     // this could lie about what happened. See ToolSounds::gunFired.
     toolSfx_.gunFired();
+    vb::duckAmbience(1.0f);   // (the beds step back for the bang)
     // ONE LINE PER ROUND UNDER --swing-log, exactly as the arrow's flight
     // reports under the same flag. A tracer at 120 m/s is gone in a frame
     // or two, so this is the only way to see that the muzzle is where it
@@ -1504,6 +1513,17 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         const float back = (along > 0.0f && length(perp) < 2.0f) ? std::min(along, 120.0f) : 3.0f;
         Vec3 pat{0.0f, 0.0f, 0.0f};
         float pd = 0.0f;
+        // ...BITTEN, NOT KNOCKED OUT (user 2026-11-24: "nothing should instantly dissapear"): a plant that bites
+        // (plantAlong) takes the round as the chip at it -- this function again, from just short of it, where the
+        // re-probe's ray meets it (gPlantChip: once)
+        static bool gPlantChip = false;
+        Solid pso;
+        if (!gPlantChip && trees_.plantAlong(at - dir * back, dir, back + 0.3f, &pso, &pd)) {
+            gPlantChip = true;
+            arrowChip(at - dir * back + dir * (pd + 0.05f), dir, chipVox);
+            gPlantChip = false;
+            return;
+        }
         if (trees_.cutPlant(world_, at - dir * back, dir, back + 0.3f, &pat, &pd)) {
             if (sg > 0.0f) toolSfx_.leafAt(sg);
             if (opt_.swingLog) std::printf("v2: a round knocked out a plant at (%.1f %.1f %.1f)%c", pat.x, pat.y, pat.z, 10);
@@ -1657,6 +1677,7 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         houseHit_ = HouseHit{};
     }
     Swing sw = swingRay(wideWalkWorld(kArrowSolidsM), from, dir);
+    plantSwing(from, dir, sw.hit ? sw.dist : 1.2f, &sw);   // (a flower-layer plant nearer than what it met -- plantAlong)
     // -- ...OR A LOOSE BODY, which swingRay cannot see (user 2026-09-29:
     //    "make sure the bullet can damage everything") -- a felled trunk,
     //    its pieces, a chip. Asked the way the axe asks, nearer wins.
@@ -2192,7 +2213,24 @@ void ForestApp::tickSpiders(float dt) {
         // FOOT, which was the ground while the web was a triangle hung from it -- an orb in a tree's boughs has its foot
         // in the air. Now down to the ground under it, where it lies flat (drawn below), and is gone after kSpiderDeadSec
         if (s.falling) {
-            static constexpr float kSpiderDeadSec = 6.0f;
+            // ...AND ON THE GROUND IT RUNS (user 2026-11-24: "when the spider lands on the ground have it scurry away on the
+            // ground away from the player instead of just staying still on the ground"): upright, away from you along
+            // the ground at kSpiderRunMs with a little zig-zag, gone once kSpiderGoneM off (or kSpiderRunSec on)
+            static constexpr float kSpiderRunMs = 1.5f, kSpiderGoneM = 15.0f, kSpiderRunSec = 12.0f;
+            if (s.restT > 0.0f) {
+                Vec3 away(s.at.x - pos_.x, 0.0f, s.at.z - pos_.z);
+                const float ad = std::sqrt(away.x * away.x + away.z * away.z);
+                away = ad > 1e-3f ? away * (1.0f / ad) : Vec3(1.0f, 0.0f, 0.0f);
+                const float wig = 0.45f * std::sin(7.0f * s.restT + float(s.rng & 255u));   // (the zig-zag, radians)
+                const float cw = std::cos(wig), sw = std::sin(wig);
+                s.run = Vec3(away.x * cw - away.z * sw, 0.0f, away.x * sw + away.z * cw);
+                s.at.x += s.run.x * kSpiderRunMs * dt, s.at.z += s.run.z * kSpiderRunMs * dt;
+                s.vy = 0.0f;
+                if (ad > kSpiderGoneM || s.restT > kSpiderRunSec) {
+                    it = spiders_.erase(it);
+                    continue;
+                }
+            }
             s.vy -= 9.8f * dt;
             s.at.y += s.vy * dt;
             float g = lifeGroundM(s.at.x, s.at.z) + 0.5f * VOXEL_M;   // (its body's middle, lying, on the ground)
@@ -2201,15 +2239,11 @@ void ForestApp::tickSpiders(float dt) {
                                                int(std::floor(s.at.y / VOXEL_M)));
                 if (top != INT_MIN) g = float(top + 1) * VOXEL_M + 0.5f * VOXEL_M;
             }
-            if (s.at.y <= g) {
+            if (s.at.y <= g || s.restT > 0.0f) {   // (landed: it keeps to the ground as it runs, up and down)
                 if (s.restT == 0.0f)
-                    std::printf("v2: a spider fell dead to the ground at (%.1f, %.1f, %.1f), from its web %.1f m up%c", s.at.x, g, s.at.z,
-                                double(s.web.y - g), 10);
-                s.at.y = g, s.vy = 0.0f, s.restT += dt;
-            }
-            if (s.restT > kSpiderDeadSec) {
-                it = spiders_.erase(it);
-                continue;
+                    std::printf("v2: a spider fell to the ground at (%.1f, %.1f, %.1f), from its web %.1f m up -- it runs%c", s.at.x, g,
+                                s.at.z, double(s.web.y - g), 10);
+                s.at.y = g, s.vy = 0.0f, s.restT += std::max(dt, 1e-4f);
             }
             ++it;
             continue;
@@ -2285,10 +2319,11 @@ void ForestApp::tickSpiders(float dt) {
         const Vec3 F = U * float(-s.fu) + V * float(-s.fv), Sd = U * float(s.fv) + V * float(-s.fu);
         if (!s.falling)
             s.at = Vec3(w.x, w.y, w.z) + U * ((s.u + 0.5f) * VOXEL_M) + V * ((s.v + 0.5f) * VOXEL_M) + N * (w.d + 0.5f * VOXEL_M);
-        // ...DOWN, IT LIES FLAT: its body turned out of the web's plane onto the ground -- the web's out and through as
-        // its two sides, its back to the sky (U x N is straight down: a turn, not a mirror)
+        // ...DOWN, ON ITS FEET AND RUNNING: its body turned out of the web's plane onto the ground, its back to the sky,
+        // its head the way it runs (the model's +x is its tail: -run; bF x bS straight down -- a turn, not a mirror)
         const bool lying = s.falling && s.restT > 0.0f;
-        const Vec3 bF = lying ? U : F, bS = lying ? N : Sd, bN = lying ? Vec3(0.0f, -1.0f, 0.0f) : N;
+        const Vec3 rF(-s.run.x, 0.0f, -s.run.z), rS(s.run.z, 0.0f, -s.run.x);
+        const Vec3 bF = lying ? rF : F, bS = lying ? rS : Sd, bN = lying ? Vec3(0.0f, -1.0f, 0.0f) : N;
         const Vec3 legAt = s.at + bF * ((kSpiderLegX - 0.5f) * VOXEL_M) + bS * (-1.5f * VOXEL_M);
         world_.publishProp(kSpiderSlot0 + 2 * slot, true, body, 2, 2, 1, s.at, bF, bS, bN, false);
         world_.publishProp(kSpiderSlot0 + 2 * slot + 1, true, leg, 1, 1, 1, legAt, bF, bS, bN, false);
@@ -2356,6 +2391,30 @@ bool ForestApp::strikeWeb() {
 // foilage and flowers should be hittable"): a fern, a huckleberry, beargrass, a flower -- the flower layer, which no swing
 // could find -- in front of whatever the swing struck, within its reach: knocked out (TreeStream::cutPlant), the leaves'
 // sound, the blow spent on it
+bool ForestApp::plantSwing(const Vec3 &from, const Vec3 &dir, float within, Swing *sw) {
+    if (!clip_.ok || !sw) return false;
+    Solid so;
+    float d = 0.0f;
+    if (!trees_.plantAlong(from, dir, within, &so, &d)) return false;
+    if (sw->hit && d >= sw->dist) return false;
+    world_.decorateStreamSolid(so);   // (a bitten one: its own carved voxels)
+    Swing s;
+    s.hit = true;
+    s.kind = Swing::Trunk;
+    s.solid = so;
+    s.eye = from;
+    s.dir = dir;
+    s.reach = d + 2.0f;   // (through the plant: the carve walks the ray to its voxels)
+    s.soft = true;
+    s.anyTool = true;     // a bush takes any tool -- see toolTakes
+    s.foliage = true;     // ...and sounds of leaves, not of the tool's stone (as a cave's fern -- Swing::foliage)
+    s.material = mat::AIR;
+    s.dist = d;
+    s.point = from + dir * d;
+    *sw = s;
+    return true;
+}
+
 bool ForestApp::strikePlant() {
     if (!clip_.ok) return false;
     const Vec3 dir = forward();
@@ -2973,7 +3032,7 @@ static std::string housesFile(bool player = false) {
 
 void ForestApp::saveHouses() {
     const std::string path = housesFile();
-    if (path.empty() || opt_.playerBuild) return;
+    if (path.empty() || opt_.playerSaves) return;
     std::string keep;
     if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other place's houses
         char line[256];
@@ -2997,7 +3056,7 @@ void ForestApp::saveHouses() {
 }
 
 void ForestApp::loadHouses() {
-    const std::string path = housesFile(opt_.playerBuild);
+    const std::string path = housesFile(opt_.playerSaves);
     FILE *f = path.empty() || houseModel_ < 0 ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return;
     // ...EACH ON THE DATUM IT WAS SAVED ON (user 2026-10-31, the canyon merged into Tahoe took the datum 514.7 m down:
@@ -3029,7 +3088,7 @@ bool ForestApp::savedCabin(double *wx, double *wz) const {
     // (a launcher's own buildings -- V2_HOUSES_FILE, fps.bat's camp -- are the MAP's, not a home: the spawn stays the
     //  place's own, spawn A)
     if (const char *e = std::getenv("V2_HOUSES_FILE"); e && *e) return false;
-    const std::string path = housesFile(opt_.playerBuild);
+    const std::string path = housesFile(opt_.playerSaves);
     FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return false;
     bool got = false;

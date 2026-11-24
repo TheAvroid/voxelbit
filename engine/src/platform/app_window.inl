@@ -1023,8 +1023,9 @@
         int fu = 1, fv = 0;          // which way along the thread it faces
         uint32_t rng = 1, seen = 0;  // its own dice; the frame its web was last round you (+1)
         bool falling = false;        // its web broke under it
-        float vy = 0, restT = 0;
+        float vy = 0, restT = 0;     // restT: on the ground (s) -- it runs (tickWebs)
         Vec3 at{0, 0, 0};            // where it was drawn, LOCAL
+        Vec3 run{1, 0, 0};           // ...and which way it runs there, away from the player
     };
     std::map<std::pair<int64_t, int32_t>, SpiderWalk> spiders_;
     int spidersShown_ = 0;

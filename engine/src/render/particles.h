@@ -576,7 +576,11 @@ class Particles {
         if (i < 0 || i >= kParticleSlots || !p_[size_t(i)].live) return false;
         const P &q = p_[size_t(i)];
         if (out) *out = pos(q, float((nowMs - q.born) * 0.001));
-        if (smoke) *smoke = q.smoke || q.tear;   // a tear or spray wears the smoke's white voxel: no light
+        // (a tear or spray wears the smoke's white voxel: no light -- AND THE BLOOD, user 2026-11-23 "the blood voxels are
+        //  still emmitting light... remove that from the blood": its material was made unlit on 11-21, but every live
+        //  particle not smoke was offered to the spark lights' list (ForestApp's ember lights), so each drop lying on the
+        //  ground lit a glowing pool round itself for its 30 s)
+        if (smoke) *smoke = q.smoke || q.tear || q.blood;
         return true;
     }
 

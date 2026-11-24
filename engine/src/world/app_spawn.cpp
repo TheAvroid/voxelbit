@@ -503,7 +503,7 @@ bool ForestApp::pickHomeSpawn() {
 
 // (see the note over freshEachLaunch in app_spawn.inl)
 bool ForestApp::freshEachLaunch() const {
-    return v2::gLicenseNewCustomer || (!opt_.playerBuild && !std::getenv("V2_LOAD_SAVES"));
+    return v2::gLicenseNewCustomer || (!opt_.playerSaves && !std::getenv("V2_LOAD_SAVES"));
 }
 
 // ...A DEVELOPER LAUNCH'S OWN (user 2026-10-25: "rememer my position when I leave the game"): run.bat and developer.bat
@@ -521,7 +521,7 @@ static std::string mapName(const std::string &dem) {
 }
 
 bool ForestApp::resumeLastPos() {
-    const std::string path = lastPosFile(!opt_.playerBuild);
+    const std::string path = lastPosFile(!opt_.playerSaves);
     if (path.empty() || !clip_.ok) return false;
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return false;
@@ -531,7 +531,16 @@ bool ForestApp::resumeLastPos() {
     // THE SAME WORLD, WHATEVER ITS FILE (user 2026-10-27: "if they autoupdate the game then it should also remember the
     // items in hand, as well as the location"): every Tahoe map shares the world's frame -- tahoe40, 60, 70, 80 put
     // world 0 and every saved coordinate in the one place -- so an update that ships a bigger Tahoe keeps the spot
-    const auto tahoe = [](const std::string &m) { return m.rfind("tahoe", 0) == 0; };
+    // ...AND EVERY SIZE OF ONE PLACE THE SAME (user 2026-11-24: "if a player exits the game and joins back in, do they spawn
+    // where they left off?" -- the 11-24 publish swapped dia50 for dia100, and the players' "dia50.vbdem" line matched
+    // nothing, so they woke at /home): a place's sizes are one world centred on one point (dia50/80/100 have the one
+    // home, 609 289), so the letters before the size -- "dia", "smk", "tahoe" -- name the family
+    const auto family = [](const std::string &m) {
+        size_t k = 0;
+        while (k < m.size() && !(m[k] >= '0' && m[k] <= '9') && m[k] != '.') ++k;
+        return k > 0 && k < m.size() && m[k] >= '0' && m[k] <= '9' ? m.substr(0, k) : std::string();
+    };
+    const auto tahoe = [&](const std::string &m) { return m.rfind("tahoe", 0) == 0; };
     const std::string now = mapName(opt_.clipDem);
     char name[260] = {};
     double wx = 0.0, wz = 0.0;
@@ -545,7 +554,9 @@ bool ForestApp::resumeLastPos() {
         int lfly = 0, used = 0;
         const int g = std::sscanf(line, "%259s %lf %lf %f %f %f %d%n", n, &lx, &lz, &lyaw, &lpitch, &ly, &lfly, &used);
         if (g < 5) continue;
-        const int rank = now == n ? 2 : tahoe(now) && tahoe(n) ? 1 : 0;   // (its own line over a sibling Tahoe's)
+        const std::string fam = family(now);
+        const bool sibling = (tahoe(now) && tahoe(n)) || (!fam.empty() && fam == family(n));
+        const int rank = now == n ? 2 : sibling ? 1 : 0;   // (its own line over a sibling's)
         if (rank <= pickedRank) continue;
         pickedRank = rank;
         std::snprintf(name, sizeof name, "%s", n);
@@ -578,7 +589,7 @@ void ForestApp::saveLastPos() {
     if (opt_.background || !clip_.ok) return;   // (a developer launch too -- its own file, lastPosFile)
     if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
     if (world_.staged() || world_.levelOn()) return;   // (the deck and the level are not places in the wood)
-    const std::string path = lastPosFile(!opt_.playerBuild);
+    const std::string path = lastPosFile(!opt_.playerSaves);
     if (path.empty()) return;
     // the tool in hand, by name, last (saveInventory's rule: the E menu's pencil is the menu's, not yours)
     int sel = held_.ready() ? held_.selected() : -1;

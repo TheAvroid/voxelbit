@@ -211,12 +211,19 @@ size_t World::shedVram(bool hard) {
     // (the sway kits and the ring it shed went with the terrain.) WHAT IT SHEDS NOW (user 2026-11-22, the 2x tree
     // distance's room): the empty structure slabs, down to 256 MB of free room near the budget, 128 MB over it -- the
     // vram guard's "near budget" line had handed back 0 MB since the terrain went
-    if (!asHeap_) return 0;
+    // ...AND THE FAR TREES' BUILD SCRATCH, when it is idle and the budget is tight (hard) -- it was let go after any 900
+    // quiet frames and made again in play (the 11-23 hitch push; see refitTlas in world_bands.cpp)
+    size_t farBack = 0;
+    if (hard && tlasFarScratch_ && !farInFlight_ && farFramesSince_ > 900 && !farSoft_ && !farNow_ && !farLazy_) {
+        farBack = size_t(tlasFarScratch_->getSize());
+        tlasFarScratch_ = nullptr;
+    }
+    if (!asHeap_) return farBack;
     asHeap_->reclaim(deviceDone_);
     const uint64_t back = asHeap_->releaseEmpty(hard ? (128ull << 20) : (256ull << 20));
     asHeap_->cost.handedBack += size_t(back / AsSlabHeap::kSlab);
     asHeap_->cost.handedBackBytes += back;
-    return size_t(back);
+    return size_t(back) + farBack;
 }
 
 void World::finishPrime(Vec3 camPos) {

@@ -717,8 +717,10 @@ class Splash {
         sc->frame = makeLayer(screen, W, H);
         ReleaseDC(nullptr, screen);
         {   // the share's face (see Scene::face)
-            const std::filesystem::path fp = std::filesystem::path(dir) / ".." / ".." / ".." / "game" / "assets" / "fonts" / "Jost-Medium.ttf";
+            std::filesystem::path fp = std::filesystem::path(dir) / ".." / ".." / ".." / "game" / "assets" / "fonts" / "Jost-Medium.ttf";
             std::error_code fec;
+            // (...OR BESIDE THE VIDEO -- the launcher's own copy, put down in %TEMP% with it: updater.cpp loadingDir)
+            if (!std::filesystem::exists(fp, fec)) fp = std::filesystem::path(dir) / "Jost-Medium.ttf";
             if (std::filesystem::exists(fp, fec)) {
                 auto pfc = std::make_unique<PrivateFontCollection>();
                 if (pfc->AddFontFile(fp.wstring().c_str()) == Ok && pfc->GetFamilyCount() > 0) {
@@ -1006,11 +1008,21 @@ class Splash {
         const float mid = 0.5f * (x0 + x1), ty = cy + r + gc * 2.2f;
         const float textH = 0.0f;
         (void)now, (void)sh01, (void)sc;
-        // THE WORD, GREEN, centred under the share (setWord: the launcher's "updating...")
+        // THE WORD centred under the pill (setWord: the launcher's "updating...") -- IN THE MODERN FACE since 2026-11-24
+        // (user: "change the updating text to be the modern text"): Jost Medium with the buy button's LED run over it, as
+        // the share was (drawLedWord); it was the green pixel face. V2_SPLASH_PIXEL_WORD=1: the green pixel word
         if (!word.empty()) {
-            const float pc = gc * 0.75f;
-            const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
-            pixelWord(g, word, mid - 0.5f * ww, ty + textH + pc * 2.0f, pc, Color(255, 96, 224, 96));
+            static const bool kPixelWord = std::getenv("V2_SPLASH_PIXEL_WORD") != nullptr;
+            if (kPixelWord) {
+                const float pc = gc * 0.75f;
+                const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
+                pixelWord(g, word, mid - 0.5f * ww, ty + textH + pc * 2.0f, pc, Color(255, 96, 224, 96));
+            } else {
+                std::wstring w(word.begin(), word.end());   // (ASCII: "updating... 1.2 / 9.8 gb - 42 min")
+                // ...IN CAPITALS (user 2026-11-24: "also make the text uppcase" -- "for the updating text")
+                for (wchar_t &ch : w) if (ch >= L'a' && ch <= L'z') ch = wchar_t(ch - L'a' + L'A');
+                drawLedWord(g, sc, w, mid, ty + textH + gc * 1.5f, gc * 5.5f, now);
+            }
         }
         return true;
     }
@@ -1030,6 +1042,9 @@ class Splash {
             RectF bb;
             g.MeasureString(&text[i], 1, &font, PointF(0.0f, 0.0f), &fmt, &bb);
             adv[i] = bb.Width;
+            // (A SPACE IS MEASURED AS NOTHING by the typographic format -- "updating...1.2/9.8gb" ran together, 2026-11-24
+            //  -- so it gets the face's own width of one, about 0.27 em)
+            if (text[i] == L' ') adv[i] = std::max(adv[i], em * 0.27f);
             tw += bb.Width + (i + 1 < text.size() ? track : 0.0f);
         }
         GraphicsPath path;

@@ -1877,6 +1877,8 @@ void World::refitTlas() {
     // at the pine spot, 4,800 frames, menu closed: camera 8.5 -> 12.8 ms and the fog
     // 1.1 -> 1.8 ms, DLSS-RR flat. A rebuild is ~2 ms of main thread and ~1 ms of
     // GPU; one every 240 refits is the price. V2_TLAS_REFRESH=0 turns it off.
+    // THE FAR BUILD IN THE BACKGROUND (farAsync_, world.h): one finished on the compute queue is swapped in here, first
+    if (farInFlight_ && !farKickPending_) farAsyncPoll(/*wait=*/false);
     static const bool kRefresh = !(std::getenv("V2_TLAS_REFRESH") && std::atoi(std::getenv("V2_TLAS_REFRESH")) == 0);
     if (kRefresh && refitsSinceBuild_ >= 240) rebuildTlas("refresh after 240 refits");
     // THE NEAR TREES' SET follows the eye (the split, world.h): the anchor moved kNearHyst -> taken again at this
@@ -1919,7 +1921,11 @@ void World::refitTlas() {
     if (farNow_ || (tlasFar_ && farDue())) buildFarTlas();   // (world.h -- the frame's slice asked too)
     // (its build scratch -- half the structure's own size, ~470 MB at 4.6 M trees -- let go once nothing has asked
     //  for a build in a while; the next build makes it again)
-    if (tlasFarScratch_ && farFramesSince_ > 900 && !farSoft_ && !farNow_ && !farLazy_) tlasFarScratch_ = nullptr;
+    // ...ONLY UNDER VRAM PRESSURE NOW (the 11-23 hitch push: let go after 900 quiet frames, it was made again IN PLAY the
+    // moment the far trees streamed after a pause -- a 200-280 MB create, 30-90 ms on the 4070, and grown again after).
+    // World::shedVram lets it go when the guard says the budget is tight (hard); V2_FAR_SCRATCH_IDLE_FREE=1: as before
+    static const bool kIdleFree = std::getenv("V2_FAR_SCRATCH_IDLE_FREE") != nullptr;
+    if (kIdleFree && tlasFarScratch_ && farFramesSince_ > 900 && !farSoft_ && !farNow_ && !farLazy_) tlasFarScratch_ = nullptr;
     RtAccelerationStructureBuildInputs inputs = {};
     inputs.kind = RtAccelerationStructureKind::TopLevel;
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace |

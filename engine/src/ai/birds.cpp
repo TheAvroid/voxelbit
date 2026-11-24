@@ -699,6 +699,7 @@ void Birds::takeOff(Bird *b, const std::vector<Solid> &trees, const Vec3 &player
     seekPerch(b, trees, centre, player, salt);
     b->onGround = false;
     b->mode = kTakeoff;
+    if (scared && flushes_.size() < 64) flushes_.push_back(b->p);   // (its wings -- takeFlushes)
     b->modeT = 0.0f;
     b->seekT = 1.0f;
     b->clk = hashUnit(0x3C1Au + salt, uint32_t(nowMs_)) * 3.0f;
@@ -821,6 +822,18 @@ void Birds::flyTick(Bird *b, float dt, const std::vector<Solid> &trees, const Ve
     // (0.3 m, not 0.1: at the landing's 0.8 m/s floor a 0.1 m sphere is
     //  crossed in one frame and missed, and the bird hovered 0.2 m off the
     //  branch until the 4 s clock -- the flare covers the last hop)
+    // ...AND NEVER ONTO ANOTHER BIRD (2026-11-24): one already sitting within a metre of the perch -- a race the choice
+    // above cannot see (both picked before either landed) -- and this one goes on looking instead
+    if (b->mode == kLanding && (dist < 0.3f || b->modeT > 4.0f)) {
+        for (const Bird &o : birds_)
+            if (o.live && &o != b && o.mode == kPerched) {
+                const Vec3 d = o.p - b->dest;
+                if (d.x * d.x + d.y * d.y + d.z * d.z < 1.0f) {
+                    b->mode = kCruise, b->modeT = 0.0f, b->hasDest = false, b->seekT = 0.0f;
+                    return;
+                }
+            }
+    }
     if (b->mode == kLanding && (dist < 0.3f || b->modeT > 4.0f)) {
         ++landed_;
         b->p = b->dest;
@@ -937,6 +950,16 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
                     if (ox * ox + oz * oz < kBirdOneTreeM * kBirdOneTreeM) {
                         taken = true;
                         break;
+                    }
+                    // ...OR ON ITS WAY THERE (user 2026-11-24, a hummingbird and a brown songbird "in the exact same spot
+                    // spinning in a tree": the check read only where birds SAT, so two in the air could both pick one
+                    // crown and land in each other) -- a bird flying to a perch has that tree already
+                    if (o.mode != kPerched && o.hasDest) {
+                        const float dx = o.dtx - s.cx, dz = o.dtz - s.cz;
+                        if (dx * dx + dz * dz < kBirdOneTreeM * kBirdOneTreeM) {
+                            taken = true;
+                            break;
+                        }
                     }
                 }
             if (taken) continue;

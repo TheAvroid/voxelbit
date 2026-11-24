@@ -38,6 +38,21 @@ struct Bridge {
     int hKind = -1, hRoof = 0, hLevels = 1;
     float hH = 0.0f, hLo = 0.0f, hHi = 0.0f, hDatum = 0.0f;
     uint32_t hSeed = 0;
+    // ...ITS VOXELS MADE ON A WORKER TOO (user 2026-11-24, live-watched: "alot of hitching when in the jet" -- 25-419 ms
+    // frames, every one in tickBridges -> buildBridgeTile -> buildHouse, a house's voxels made on the main thread the first
+    // time it was wanted, several a second at a jet's speed). The worker builds into a box of its own (HouseOut -- the
+    // fields buildHouse writes); tickBridges' next ask takes it into the house once done
+    struct HouseOut {
+        int64_t i0 = 0, j0 = 0;
+        int y0 = 0, nx = 0, ny = 0, nz = 0;
+        float half = 0.0f;
+        int flags = 0;
+        SparseGrid vox;
+        std::vector<int16_t> col, colLo;
+        bool ok = false;
+        std::atomic<bool> done{false};
+    };
+    std::shared_ptr<HouseOut> houseJob;
 };
 std::vector<Bridge> bridges_;
 // A HOUSE'S FOOTPRINT AS A WALL TO LIFE (user 2026-11-18: "I saw a deer go right through a house.. prevent that from

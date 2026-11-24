@@ -244,7 +244,8 @@ void ForestApp::updateMenuCursor() {
     // (...AND ON A WEB PAGE -- user 2026-11-19: "when navigating the internet... give me the circle cursor")
     // (...AND OVER [L]'S PANEL -- user 2026-11-22: "give me the circle cursor" on the visual effects: waterPanelOpen_)
     const bool want = !hide && !looking_ &&
-                      (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || helpUp || (webOpen_ && webFocus_));
+                      (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || helpUp || (webOpen_ && webFocus_) ||
+                       videoEdit_.isOpen());   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
     // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
     const bool square = want && (gCapPanelOpen || waterPanelOpen_) && gPanelHover;
     if (square != gMenuSquare.load()) {
@@ -1574,6 +1575,9 @@ bool ForestApp::processInput(float dt) {
             // is the verdict and nothing else -- see the header of
             // render/helditem.h for why there is nothing to carve.
             lastSwing_ = swingRay(wideWalkWorld(kSwingWorldM), pos_, forward());
+            // ...A FLOWER-LAYER PLANT NEARER TAKES IT, a chunk out as a bush's (user 2026-11-24: "when hitting this
+            // fower/bush it instantly dissapears... it should only take a chunk out like everything else")
+            plantSwing(pos_, forward(), lastSwing_.hit ? lastSwing_.dist : swingReachM(forward()), &lastSwing_);
             // ...A HOUSE IN THE WAY TAKES THE BLOW (user 2026-11-17: "make the buildings able to be hit with tools, just like
             // the environment"): the map's buildings (world/app_bridge.cpp) -- nearer than whatever the swing found, a bite
             // out of the wall with any tool or the bare hand, the knock, and nothing behind it struck

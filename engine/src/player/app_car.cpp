@@ -1912,6 +1912,43 @@ void ForestApp::publishWake() {
 }
 
 // IN FRONT OF YOU, FACING THE WAY YOU FACE, AND YOU IN IT. One at a time: a new one takes the last one's place.
+// A VEHICLE'S MODELS MADE BEFORE IT IS ASKED FOR (user 2026-11-24, live-watched: 1.3-2.1 s frozen getting into the jet --
+// "alot of hitching when in the jet" -- the F-16's body, its four missiles and its afterburner all made on the frame of
+// /jet): loaded into vehicleModels_ as loadVehicleModels does, under the loading screen, and whatever vehicle was current
+// put back -- the spawn then finds them made. V2_NO_VEHICLE_PRELOAD=1: made when first asked, as before
+void ForestApp::preloadVehicle(const std::string &name) {
+    if (std::getenv("V2_NO_VEHICLE_PRELOAD") || world_.levelOn() || vehicleModels_.count(name)) return;
+    CarSpec sp;
+    if (!readVehicle(asset("game/assets/vehicles/" + name + ".vehicle"), &sp)) return;
+    sp.name = name;
+    const auto t0 = std::chrono::steady_clock::now();
+    const CarSpec wasSpec = carSpec_;
+    const int body = carBodyModel_, bsx = carBodySx_, bsy = carBodySy_, bsz = carBodySz_;
+    const int wheel = carWheelModel_, wsx = carWheelSx_, wsy = carWheelSy_, wsz = carWheelSz_;
+    const int rear = carRearWheelModel_, rsx = carRearWheelSx_, rsy = carRearWheelSy_, rsz = carRearWheelSz_;
+    const int prop = carPropModel_, psx = carPropSx_, psy = carPropSy_, psz = carPropSz_;
+    int sail[2], sd[2][3];
+    float sa[2], sv[2];
+    for (int s = 0; s < 2; ++s) {
+        sail[s] = carSailModel_[s], sa[s] = sailAngle_[s], sv[s] = sailVel_[s];
+        for (int q = 0; q < 3; ++q) sd[s][q] = carSailDims_[s][q];
+    }
+    carSpec_ = sp;
+    const bool ok = loadVehicleModels();
+    carSpec_ = wasSpec;
+    carBodyModel_ = body, carBodySx_ = bsx, carBodySy_ = bsy, carBodySz_ = bsz;
+    carWheelModel_ = wheel, carWheelSx_ = wsx, carWheelSy_ = wsy, carWheelSz_ = wsz;
+    carRearWheelModel_ = rear, carRearWheelSx_ = rsx, carRearWheelSy_ = rsy, carRearWheelSz_ = rsz;
+    carPropModel_ = prop, carPropSx_ = psx, carPropSy_ = psy, carPropSz_ = psz;
+    for (int s = 0; s < 2; ++s) {
+        carSailModel_[s] = sail[s], sailAngle_[s] = sa[s], sailVel_[s] = sv[s];
+        for (int q = 0; q < 3; ++q) carSailDims_[s][q] = sd[s][q];
+    }
+    std::printf("v2: %s's models made ahead (%s, %.0f ms) -- /jet will not wait for them\n", name.c_str(), ok ? "ok" : "FAILED",
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    std::fflush(stdout);
+}
+
 std::string ForestApp::spawnVehicle(const std::string &name) {
     if (world_.levelOn()) return "this level has its own car -- right click it";
     if (!clip_.ok) return "no ground here to put it on";
@@ -1926,6 +1963,10 @@ std::string ForestApp::spawnVehicle(const std::string &name) {
         car_ = Car{};
         return "its models did not load -- see the log";
     }
+    // A PLANE OPENS TWO NOTCHES OUT (user 2026-11-24: "when typing in /plane, have the plane model be zoomed out slightly...
+    // for me its just one scroll wheel zoomed out to be fine" -> "make it 2 scroll wheels"): the wheel's own step twice
+    // (x1.15 a notch -- app_input.cpp)
+    if (sp.plane()) carZoom_ = std::clamp(1.15f * 1.15f, kCarZoomMin, kCarZoomMax);
     // THE AI'S ONE TAKEN OVER (user 2026-11-18: "when I type /boat for example... spawn me in the boat... it will despawn
     // the current boat and spawn my boat. do the same for all the vehicles"): where the AI's sailboat / car / plane is, going
     // as it went -- it is gone and yours is there, you in it. (/jet takes nothing: the jet is only ever yours)
@@ -2718,6 +2759,7 @@ void ForestApp::missileBurst(const Vec3 &at) {
     for (int k = 0; k < 4; ++k) particles_.hitSparks(at + Vec3(0.0f, 0.5f * float(k), 0.0f), simMs_, false);
     const float d = length(at - pos_);
     toolSfx_.playCueAt(explosionCue_, std::clamp(1.0f - d / 2500.0f, 0.12f, 1.0f));
+    vb::duckAmbience(std::clamp(1.0f - d / 1500.0f, 0.0f, 1.0f));
     int killed = 0;
     if (world_.flyersLoaded()) {
         const int rideSlot = bunnies_.ridden() >= 0 ? kMarchSlot0 + bunnies_.ridden() : -1;

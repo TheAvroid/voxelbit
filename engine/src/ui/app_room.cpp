@@ -5119,7 +5119,7 @@ static std::string barrelsFile(bool player) {
 }
 
 void ForestApp::saveBarrels() const {
-    const std::string path = barrelsFile(opt_.playerBuild);
+    const std::string path = barrelsFile(opt_.playerSaves);
     if (path.empty()) return;
     std::string keep;
     if (FILE *f = std::fopen(path.c_str(), "rb")) {   // every other map's barrels
@@ -5147,7 +5147,7 @@ void ForestApp::saveBarrels() const {
 }
 
 void ForestApp::loadPlacedBarrels() {
-    const std::string path = barrelsFile(opt_.playerBuild);
+    const std::string path = barrelsFile(opt_.playerSaves);
     FILE *f = path.empty() ? nullptr : std::fopen(path.c_str(), "rb");
     if (!f) return;
     char line[256];
@@ -6540,6 +6540,12 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     {"carrot", "carrot", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
     // THE APPLE (user 2026-11-20: "add an apple too"): carried food off the trees, never made -- with the food
     {"apple", "apple", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
+    // THE ONION (user 2026-11-24: "when I picked up onion, I don't see it in my inventory") -- pulled up as the carrot is and
+    // carried as food (addFood), but not on this table, so no place showed it; the ORANGE (picked off the trees as the
+    // apple is) and the COOKED STEAK (a steak off the fire) were the same. Carried, never made: with the food
+    {"onion", "onion", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
+    {"orange", "orange", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
+    {"cooked steak", "cooked steak", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},   // (12 glyphs: over two slots, as the flint's)
 };
 static constexpr int craftCount() {
     int n = 0;
@@ -7145,7 +7151,7 @@ void ForestApp::refreshInv() {
     // ...NOR WHAT IS ALREADY CARRIED AND DOES NOT STACK (user 2026-10-28: "if the player has an item that is not stackable
     // in their inventory, then it will not display in the crafting section. the tools/weapons are an example") -- craftMake
     // refuses it anyway ("you already have the ..."); a steak's pile still shows
-    const bool free = tabHeld() && !opt_.playerBuild;
+    const bool free = tabHeld() && opt_.background;
     const auto haveOne = [&](int c) {
         const int t = c < int(craftShow_.size()) ? craftShow_[size_t(c)].tool : -1;
         return held_.ready() && t >= 0 && held_.tool(t).carried && !held_.stacks(t);
@@ -7312,6 +7318,22 @@ void ForestApp::openShowcase(bool inventory) {
 // craftPrevTool_ back as it closes -- this one now)
 void ForestApp::invTake() {
     refreshInv();
+    // AN EMPTY PLACE TAKES THE EMPTY HAND (user 2026-11-24: "let the player be able to select an empty slot on the inventory
+    // and it changes to the empty hand"): the bare arm into the hand and the menu away, as an item's landing does
+    if (craftOpen_ && invMode_ && barrelOpen_ < 0 && craftItem_ < 0 && held_.ready() &&
+        simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0) {
+        int bare = -1;
+        for (int i = 0; i < held_.count() && bare < 0; ++i)
+            if (held_.tool(i).bare >= 0) bare = i;
+        if (bare >= 0) {
+            held_.give(bare);
+            craftPrevTool_ = bare;
+            std::printf("v2: inventory -- an empty place: the empty hand%c", 10);
+            std::fflush(stdout);
+            setCraftOpen(false);
+            return;
+        }
+    }
     // (-1000: not carried -- the bottom row is -1 since packRows, and its things were refused: "I cant left click on
     //  everything in the inventory like the feather", user 2026-10-26)
     if (!craftOpen_ || !invMode_ || craftItem_ < 0 || craftItem_ >= int(craftShow_.size()) || gInvRow[craftItem_] <= -1000) {
@@ -7376,7 +7398,7 @@ bool ForestApp::craftMake() {
     // A FULL PILE TAKES NO MORE (user 2026-10-17: "if the hand held items is maxed at 10, dont let the player craft
     // anymore. apply the same red cancel thing that you play when theres not enough bits") -- the same refusal as below
     const bool full = held_.tool(s.tool).carried && held_.stacks(s.tool) && held_.tool(s.tool).stack >= HeldItem::kStackMax;
-    const bool free = tabHeld() && !opt_.playerBuild;   // (TAB held, a developer: free -- see craftAffordable)
+    const bool free = tabHeld() && opt_.background;   // (TAB held, a developer: free -- see craftAffordable)
     if (full || !craftAffordable(world_, c, free)) {
         craftDenyMs_ = simMs_;
         toolSfx_.craftDenied();   // (the tool flashes red with it)
@@ -7544,7 +7566,7 @@ void ForestApp::tickCraft(float dt) {
     refreshInv();   // (what the hand carries, this frame -- the inventory's rows)
     if (craftOpen_ && !invMode_ && !consoleOpen_ && craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) &&
         simMs_ - gCraftAbsorb.t0 >= kCraftAbsorbMs + 60.0 && !pileFull() &&
-        craftAffordable(world_, kCraftables[craftItem_], tabHeld() && !opt_.playerBuild)) {
+        craftAffordable(world_, kCraftables[craftItem_], tabHeld() && opt_.background)) {
         // (LEFT CLICK HELD now -- user 2026-10-17: "replace it with left click"; was the Enter key)
         const Falcor::InputState &in = getInputState();
         if (looking_ && !menuOpen_ && in.isMouseButtonDown(Input::MouseButton::Left)) craftMake();
@@ -7935,7 +7957,7 @@ void ForestApp::tickCraft(float dt) {
             const float gb = maxf(gold.x, maxf(gold.y, gold.z));
             if (mx > 0.0f) enough = float3(lin[0], lin[1], lin[2]) * (gb / mx);
         }
-        const bool can = cr && craftAffordable(world_, *cr, tabHeld() && !opt_.playerBuild);
+        const bool can = cr && craftAffordable(world_, *cr, tabHeld() && opt_.background);
         for (int j = 0; j < 3; ++j) {
             V2Holo &h = tracer_.holo[kHoloMenu0 + 1 + j];
             V2Holo &hn = tracer_.holo[kHoloMenu0 + 5 + j];   // its need, over it

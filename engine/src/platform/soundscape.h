@@ -71,6 +71,12 @@ class Soundscape {
         // IN A CAVE (user 2026-10-26: "take the nature sounds out of the caves" + "find a more ambient cave sound thats
         // high quality") -- ForestApp::caveInside_: every bed of the outdoors goes, the cave's own comes in
         float cave = 0.0f;
+        // THE GUST WHERE YOU STAND, 0..1 (TreeStream::gustAt -- the same field the crowns sway to; ~0.45 on average): the
+        // leaves' rattle swells and falls with it
+        float gust = 0.45f;
+        // HOW MUCH OF THE WOOD ROUND YOU IS BROADLEAF (aspen), 0..1 (TreeStream::aspenShareNear, 40 m): a pine wood hisses
+        // (wind_trees, wind in pines), an aspen stand flutters (leaves_wind) -- sound design #3, 2026-11-24
+        float broad = 0.0f;
     };
 
     // THE GRAND CANYON'S OWN (a .vbplace with 'life songbirds' -- user 2026-10-30: "replace the ambient sound files in the
@@ -206,8 +212,17 @@ class Soundscape {
         const float cm = canyonMix();
         const float notCanyon = 1.0f - cm;
         // (--no-wind, fps.bat 2026-11-09 "remove the wind from fps.bat": no wind to hear either -- calm_ is 0 then)
-        level(kWindTrees, calm_ * p.woods * dry * (1.0f - 0.5f * p.swamp) * wet * notCanyon, dt);
+        level(kWindTrees, calm_ * p.woods * dry * (1.0f - 0.5f * p.swamp) * wet * notCanyon * (1.0f - 0.6f * p.broad), dt);
         level(kWindOpen, calm_ * (1.0f - p.woods) * dry * (1.0f - p.swamp) * wet * notCanyon, dt);
+        // -- THE LEAVES RATTLED BY THE WIND (user 2026-11-24: "can you add a high quality sound for the leaves being
+        //    rattled by the wind?") -- in the wood, over its wind: a quiet rustle in a lull, the whole rattle in a gust,
+        //    following the gust the crowns sway to (Place::gust) -----------------------------------------------------------
+        {
+            const float g = clampf01((p.gust - 0.2f) / 0.6f);
+            // (...louder in an aspen stand than among the pines, which keep a little of it -- their own needles' rattle)
+            level(kLeaves, calm_ * p.woods * dry * (1.0f - 0.5f * p.swamp) * wet * notCanyon * (0.3f + 0.7f * g) *
+                               (0.55f + 0.45f * p.broad), dt);
+        }
         if (canyon_) {
             level(kCanyonDay, day * wet * cm, dt);
             level(kCanyonWind, calm_ * (0.55f + 0.45f * night) * wet * cm, dt);   // (the day's own bed carries a wind of its own)
@@ -246,7 +261,7 @@ class Soundscape {
     }
 
     enum { kWindTrees, kWindOpen, kWindHigh, kNight, kLake, kStream, kRiver, kSwampDay, kSwampNight, kWinter, kUnderwater, kCave,
-           kCanyonDay, kCanyonWind, kBeds };
+           kCanyonDay, kCanyonWind, kLeaves, kBeds };
     struct Bed {
         const char *file;
         float gain;          // under the birds -- see the header
@@ -274,6 +289,9 @@ class Soundscape {
         // the walls' reverb -- the bird bed's place, so as loud as it; Soundrangers' desert wind under it
         {"canyon_day", 1.3f, false, true},    //                                     -2 dB
         {"canyon_wind", 0.65f, false, true},  //                                     -8 dB
+        // the leaves in the wind (2026-11-24): Freesound 848978 "Wind rustling leaves through tree Cardiff" (gsparrysound,
+        // CC0 -- game/sound/life/CREDITS.txt), its lows cut under 400 Hz (wind_trees has the roar), a 3 s seam, -20 LUFS
+        {"leaves_wind", 0.82f},   //                                                 -6 dB
     };
     float master_ = 1.0f;
     float winter_ = 0.0f, cave_ = 0.0f;

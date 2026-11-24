@@ -746,6 +746,7 @@ const Flag kFlags[] = {
     {{"--tdm"}, V2_FLAG { o->tdm = true; return Took; }},
     {{"--spawn-plane"}, V2_FLAG { o->spawnPlane = true; return Took; }},
     {{"--start-kit"}, V2_FLAG { o->startKit = true; return Took; }},
+    {{"--player-saves"}, V2_FLAG { o->playerSaves = true; return Took; }},
     {{"--forest-sound"}, V2_FLAG { o->levelForestSound = true; return Took; }},
     // --level-map <name>: arrive in one named map of the arcade -- what
     // `/locate <name>` does from the console, for a headless shot of it.

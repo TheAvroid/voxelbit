@@ -284,6 +284,7 @@
     int carPropModel_ = -1, carPropSx_ = 0, carPropSy_ = 0, carPropSz_ = 0;
     std::map<std::string, VehicleModels> vehicleModels_;
     std::string spawnVehicle(const std::string &name);   // /car /plane: in front of you, and you in it
+    void preloadVehicle(const std::string &name);         // its models made ahead, under the loading screen (no spawn)
     std::string heliToggle();   // /helicopter: the EC135 parked in front of you, or (shown) taken away -- app_console.cpp
     void tickHeli(float dt);    // a helicopter's flight, rotor, camera and draw -- app_car.cpp
     float carGroundY(float x, float z, float nearY, bool water) const;   // the level's floor or the clip ground's top

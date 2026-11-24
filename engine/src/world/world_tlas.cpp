@@ -455,6 +455,19 @@ void World::rebuildTlasNow() {
         }
     }
 
+    // -- ...AND THE TREES' PLACE KEPT STILL (user 2026-11-24, live-watched: 160-260 ms frames ~20 s after every spawn,
+    //    "all-trees" -- 592 MB re-sent): the prefix growing by a few instances (a band's pieces) moved treeBase_, and the
+    //    trees' 7.3 M slots were written and sent whole. Padded with instances nothing can meet (mask 0) to the next
+    //    kTreeBaseStep, it moves only when it crosses one. V2_TLAS_PREFIX_PAD=0: unpadded, as before
+    if (!level_ && !stage_) {
+        static const bool kPad = !(std::getenv("V2_TLAS_PREFIX_PAD") && std::atoi(std::getenv("V2_TLAS_PREFIX_PAD")) == 0);
+        constexpr size_t kTreeBaseStep = 4096;
+        if (kPad) {
+            const size_t want = (instanceDescs_.size() + kTreeBaseStep - 1) / kTreeBaseStep * kTreeBaseStep;
+            RtInstanceDesc pad = {};   // (mask 0, no structure: never met -- as the held item's slot before it loads)
+            while (instanceDescs_.size() < want) push(pad, V6Instance{});
+        }
+    }
     // -- THE TREES (world/treestream.h): the KEPT band after everything else, in
     //    the wood only -- see setTreeBand. Rewritten whole only when it moved
     //    (the prefix changed length) or a model's structure did (compaction).
@@ -463,12 +476,55 @@ void World::rebuildTlasNow() {
     bool treeAll = treeUpAll_;
     if (nt) {
         bool moved = treeBase_ != int(n0);
+        // -- A MODEL'S STRUCTURE MOVED: ONLY ITS TREES ARE WRITTEN AGAIN (user 2026-11-24, live-watched: 160-260 ms
+        //    frames ~20 s after every spawn at the cabin -- "all-trees", 592 MB sent, 448 MB past the ring -- as a mushroom
+        //    region came in). One model's structure moving (its compaction, a few frames after it is built) re-wrote and
+        //    re-sent all 7.3 M slots; the slots drawing that model are the only ones it changes. The prefix moving (every
+        //    slot's place) still writes them all. V2_TLAS_MOVED_ALL=1: any change writes them all, as before
+        static const bool kMovedAll = std::getenv("V2_TLAS_MOVED_ALL") != nullptr;
+        std::vector<int> changedModels;
         for (int m : treeModels_) {
             const uint64_t a = (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as)
                                    ? flyers_[size_t(m)].blas.as->getGpuAddress() : 0;
-            if (size_t(m) < treeAsSeen_.size() && treeAsSeen_[size_t(m)] != a) moved = true;
+            if (size_t(m) < treeAsSeen_.size() && treeAsSeen_[size_t(m)] != a) changedModels.push_back(m);
+        }
+        if (std::getenv("V2_TLAS_PROF") && (moved || !changedModels.empty()))
+            std::printf("  tlasprof moved: prefix %d -> %u%s, %zu tree model(s) with a new structure address%s\n", treeBase_, n0,
+                        moved ? " (EVERY slot)" : "", changedModels.size(), (!moved && !kMovedAll) ? " -- only their slots" : "");
+        if (!moved && !changedModels.empty() && !kMovedAll && treeBase_ >= 0) {
+            std::vector<uint8_t> isCh(flyers_.size(), 0u);
+            for (int m : changedModels) {
+                isCh[size_t(m)] = 1;
+                treeAsSeen_[size_t(m)] = flyers_[size_t(m)].blas.as ? flyers_[size_t(m)].blas.as->getGpuAddress() : 0;
+            }
+            std::vector<uint32_t> which;
+            for (size_t q = 0; q < treeSlots_.size() && q < treeDescs_.size(); ++q) {
+                const int m = treeSlots_[q].model;
+                if (m >= 0 && size_t(m) < isCh.size() && isCh[size_t(m)]) which.push_back(uint32_t(q));
+            }
+            // (A FAR TREE'S MODEL among them: the far structure holds the OLD address, whose memory the compaction lets
+            //  go -- built this frame, as the whole rewrite always had it. The near layers' models -- the mushrooms here --
+            //  are not in it)
+            bool farToo = false;
+            for (uint32_t q : which)
+                if (isFarSlot(q)) { farToo = true; break; }
+            if (farToo) {
+                if (farInFlight_) farAsyncPoll(/*wait=*/true);
+                farNow_ = true;
+            }
+            writeTreeSlots(which);
+            for (size_t i = 0; i < which.size();) {   // (as ranges, joined across short gaps -- setTreeBand's way)
+                const uint32_t a = which[i];
+                uint32_t b = a + 1;
+                for (++i; i < which.size() && which[i] <= b + 64; ++i) b = which[i] + 1;
+                treeDirty_.push_back({int(a), int(b)});
+            }
+        } else if (!changedModels.empty()) {
+            moved = true;
         }
         if (moved) {
+            // (every slot written again -- a background far build in flight finishes and is swapped in first)
+            if (farInFlight_) farAsyncPoll(/*wait=*/true);
             treeBase_ = int(n0);
             treeAsSeen_.assign(flyers_.size(), 0);
             for (int m : treeModels_)
@@ -483,6 +539,9 @@ void World::rebuildTlasNow() {
     }
 
     const auto tt1 = std::chrono::steady_clock::now();
+    // (the uploads' GPU scope -- the 11-23 hitch push: what the copies of a far build's frame cost the GPU)
+    std::optional<Falcor::ScopedProfilerEvent> upScope;
+    if (ctx_) upScope.emplace(ctx_, "tlasup");
     // THE GROUND'S MESH (world/groundmesh.h): its tiles' instances in their own gap after the prefix -- see the split
     const uint32_t ng = (!level_ && !stage_) ? uint32_t(std::min<size_t>(groundDescs_.size(), size_t(kGroundCap))) : 0u;
     // THE BAND, PACKED -- the near layers into this buffer, the far trees into their own (repackTrees keeps both)
@@ -539,6 +598,13 @@ void World::rebuildTlasNow() {
         static const bool kDescGrow = std::getenv("V2_CORE_OLD") != nullptr;
         uint32_t nRoom = n;
         if (!kDescGrow && farLo_ < farHi_ && nt > uint32_t(farHi_ - farLo_)) nRoom = std::max(n, descBase + (nt - uint32_t(farHi_ - farLo_)));
+        // ...WITH ROOM TO GROW FROM THE FIRST (user 2026-11-24, live-watched: 160-260 ms ~20 s after EVERY spawn --
+        // "tlasprof why 'tree band' sent 592 MB ... all-trees 1", with no "moved"): ensureBuffer grows a buffer by half,
+        // but MAKES it to the byte -- so the first mushroom region past the band's end (+200 slots) outgrew the load's
+        // buffer, a new one "holds nothing yet", and every tree's desc and info went up again. kDescSlack descs (4 MB)
+        // over what it needs, so growth in play fits. V2_TLAS_DESC_SLACK=0: to the byte, as before
+        static const uint32_t kDescSlack = std::getenv("V2_TLAS_DESC_SLACK") ? uint32_t(std::atoi(std::getenv("V2_TLAS_DESC_SLACK"))) : 65536u;
+        if (!instanceDescBuf_ || instanceDescBuf_->getSize() < size_t(nRoom) * sizeof(RtInstanceDesc)) nRoom += kDescSlack;
         ensureBuffer(instanceDescBuf_, size_t(nRoom) * sizeof(RtInstanceDesc), ResourceBindFlags::ShaderResource,
                      "v2::instanceDescs");
         if (instanceDescBuf_.get() != was) treeAll = true, nearGapClean_ = false;   // a new buffer holds nothing yet
@@ -548,6 +614,7 @@ void World::rebuildTlasNow() {
         farBufNew = farDescBuf_.get() != wasF;
     }
     // the moving bands' reservations (or, kept, whatever they last held)
+    const double upPre0 = upMs(tt1);   // (V2_TLAS_PROF's finer parts -- the 11-23 hitch push)
     withStageMask([&] { upload(instanceDescBuf_.get(), instanceDescs_.data(), uint64_t(n0) * sizeof(RtInstanceDesc)); });
 
     if (!instanceInfo_ || instanceInfo_->getElementCount() < ni) {
@@ -565,8 +632,15 @@ void World::rebuildTlasNow() {
     }
     if (n0 > 0) upload(instanceInfo_.get(), instanceInfos_.data(), uint64_t(n0) * sizeof(V6Instance));
     // the tree band: every slot when the base moved, the changed runs otherwise
+    const double upBand0 = upMs(tt1);
     if (nt) {
         const auto putDesc = [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
+            // (THE FAR BUILD IN THE BACKGROUND reads the far descs as they were: a far run waits for the swap)
+            if (inFar && farInFlight_) {
+                const size_t s0 = size_t(static_cast<const RtInstanceDesc *>(src) - treeDescs_.data());
+                farDescPending_.push_back({uint32_t(s0), uint32_t(s0 + size_t(bytes / sizeof(RtInstanceDesc)))});
+                return;
+            }
             upload(inFar ? farDescBuf_.get() : instanceDescBuf_.get(), src, bytes, at);
         };
         auto band = [&](size_t a, size_t b) {
@@ -579,12 +653,58 @@ void World::rebuildTlasNow() {
         if (treeAll) {
             band(0, nt);
         } else {
-            if (descsAll || treeDescsAll_)   // (...or a re-base moved them all -- rebaseTreeBand)
-                uploadTreeDescs(0, nt, putDesc);
-            else if (farBufNew)
+            if (descsAll || treeDescsAll_) {   // (...or a re-base moved them all -- rebaseTreeBand)
+                // EACH BAND IN ONE COPY (the 11-23 hitch push: a fresh pack -- holes over a quarter after a far build's
+                // ghosts went -- sent every desc again as one copy a run, 145-170 MB in 1,500-3,800 copies, 11-14 ms of
+                // the frame): packed afresh, each band is one run of places from its start, so its runs are gathered
+                // into one stretch of the ring on every core and sent at once. Past the ring's room: as before
+                bool gathered = !upOld && upRing_.buf;
+                for (int bandI = 0; bandI < 2 && gathered; ++bandI) {
+                    const bool farB = bandI == 1;
+                    const uint32_t cntB = farB ? packedB_ : treePacked_;
+                    if (!cntB) continue;
+                    std::vector<std::pair<uint32_t, uint32_t>> bandRuns;
+                    for (const auto &r : treeRuns_)
+                        if (isFarSlot(r.first) == farB && r.second > r.first && r.first < nt) bandRuns.push_back({r.first, uint32_t(std::min<size_t>(r.second, nt))});
+                    if (farB && farInFlight_) {   // (the background far build reads them: they wait for its swap)
+                        farDescPending_.insert(farDescPending_.end(), bandRuns.begin(), bandRuns.end());
+                        continue;
+                    }
+                    const uint64_t bytes = uint64_t(cntB) * sizeof(RtInstanceDesc);
+                    uint64_t off = 0;
+                    if (!upRing_.alloc(bytes, epoch_, &off)) {
+                        if (bandI == 0) gathered = false;   // (nothing sent yet: the old way for both)
+                        else for (const auto &r : bandRuns) uploadTreeDescs(r.first, r.second, putDesc);
+                        continue;
+                    }
+                    auto *dstD = reinterpret_cast<RtInstanceDesc *>(upRing_.ptr + off);
+                    const unsigned nth = unsigned(std::max<size_t>(1, std::min<size_t>(std::min(16u, std::thread::hardware_concurrency()), bandRuns.size() / 64 + 1)));
+                    auto part = [&](unsigned t) {
+                        for (size_t i = bandRuns.size() * t / nth; i < bandRuns.size() * (t + 1) / nth; ++i) {
+                            const auto &r = bandRuns[i];
+                            const int32_t pk = treePos_[r.first];
+                            if (pk < 0 || uint64_t(pk) + (r.second - r.first) > cntB) continue;
+                            std::memcpy(dstD + pk, &treeDescs_[r.first], size_t(r.second - r.first) * sizeof(RtInstanceDesc));
+                        }
+                    };
+                    if (nth == 1) part(0);
+                    else {
+                        std::vector<std::thread> ts;
+                        for (unsigned t = 0; t < nth; ++t) ts.emplace_back(part, t);
+                        for (auto &t : ts) t.join();
+                    }
+                    ctx_->copyBufferRegion(farB ? farDescBuf_.get() : instanceDescBuf_.get(),
+                                           uint64_t(farB ? 0u : bandDescBase_) * sizeof(RtInstanceDesc), upRing_.buf.get(), off, bytes);
+                    upBytes += bytes, ++upCalls;
+                }
+                if (!gathered) uploadTreeDescs(0, nt, putDesc);
+            } else if (farBufNew)
                 uploadTreeDescs(size_t(std::max(farLo_, 0)), std::min<size_t>(size_t(std::max(farHi_, 0)), nt), putDesc);
             else   // (runs added at the end: theirs whole, their empty slots too)
                 for (const auto &r : freshRuns) uploadTreeDescs(r.first, r.second, putDesc);
+            // (the empty ghosts of a background far build's request: their descs, not their infos -- finalizeFarGhosts)
+            if (!(descsAll || treeDescsAll_ || farBufNew))
+                for (const auto &r : farDescOnly_) uploadTreeDescs(r.first, std::min<size_t>(r.second, nt), putDesc);
             std::sort(treeDirty_.begin(), treeDirty_.end());
             size_t a = 0, b = 0;
             for (const auto &r : treeDirty_) {
@@ -597,6 +717,7 @@ void World::rebuildTlasNow() {
             band(a, b);
         }
         treeDirty_.clear();
+        farDescOnly_.clear();
         treeUpAll_ = false;
         treeDescsAll_ = false;
     }
@@ -616,7 +737,9 @@ void World::rebuildTlasNow() {
             upload(instanceInfo_.get(), groundInfos_.data(), uint64_t(ng) * sizeof(V6Instance),
                    uint64_t(n0 + nt) * sizeof(V6Instance));
     }
+    const double upNear0 = upMs(tt1);
     uploadNearCopies(!nearGapClean_);
+    const double upNear1 = upMs(tt1);
     farCount_ = npB;
     if (treeAll) farNow_ = true;   // (the instance IDs moved, or every slot was written again)
     tlasCount_ = n;
@@ -630,6 +753,7 @@ void World::rebuildTlasNow() {
     }
 
     const auto tt2 = std::chrono::steady_clock::now();
+    upScope.reset();
     RtAccelerationStructureBuildInputs inputs = {};
     inputs.kind = RtAccelerationStructureKind::TopLevel;
     // No compaction here, unlike the bottom-level structures: this is
@@ -701,7 +825,10 @@ void World::rebuildTlasNow() {
     bd.dest = tlas_.get();
     bd.scratchData = tlasScratch_->getGpuAddress();
     v2::gpuMark(ctx_, L"v2 build: near TLAS rebuild (rebuildTlasNow)");
-    ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    {
+        FALCOR_PROFILE(ctx_, "nearbuild");
+        ctx_->buildAccelerationStructure(bd, 0, nullptr);
+    }
     ctx_->uavBarrier(tlasBuffer_.get());
     // ...AND THE FAR TREES', when they changed -- see the split (world.h)
     if (farDue())   // (world.h -- the frame's slice asked too)
@@ -729,6 +856,9 @@ void World::rebuildTlasNow() {
                         std::chrono::duration<double, std::milli>(tt2 - tt1).count(), upGhostMs, upPackMs,
                         rescanned ? "" : " (none)", upRescanMs,
                         std::chrono::duration<double, std::milli>(tt3 - tt2).count(), n);
+            std::printf("  tlasprof upload parts: to the prefix %.1f | prefix %.1f | band %.1f | to near %.1f | near copies %.1f | after %.1f ms\n",
+                        upPre0, upBand0 - upPre0, upNear0 - upBand0, 0.0, upNear1 - upNear0,
+                        std::chrono::duration<double, std::milli>(tt2 - tt1).count() - upNear1);
         }
         tlasSwayMs_ = 0.0;
     }
@@ -787,6 +917,8 @@ void World::writeTreeSlot(size_t s, bool keepPlace) {
 bool World::rebaseTreeBand(float dx, float dz, const std::vector<std::pair<uint32_t, uint32_t>> *ranges) {
     static const bool kOld = std::getenv("V2_REBASE_OLD") != nullptr;
     if (kOld || treeBase_ < 0 || treeSlots_.empty() || treeDescs_.size() != treeSlots_.size()) return false;
+    // (every tree moves: a background far build in flight finishes and is swapped in first -- the re-base builds in the frame)
+    if (farInFlight_) farAsyncPoll(/*wait=*/true);
     const size_t n = treeSlots_.size();
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
     // (THE SLOTS THAT HOLD SOMETHING, when TreeStream says which -- sorted runs of slots, see its re-base: three quarters
@@ -916,6 +1048,16 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
     }
     d.instanceID = uint32_t(std::max(treeBase_, 0)) + uint32_t(s);
     const uint8_t live = d.instanceMask != 0 ? 1u : 0u;
+    // (THE FAR BUILD IN THE BACKGROUND, in flight: a far slot whose desc changes is remembered with the desc that build
+    //  took -- its marks are taken again against it at the swap; see World::farAsyncSwap)
+    if (farInFlight_ && isFarSlot(s) && s < farTouched_.size() && !sameFarDesc(treeDescs_[s], d)) {
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        if (!farTouched_[s]) {
+            farTouched_[s] = 1;
+            farTouchedList_.push_back(uint32_t(s));
+            farReqDesc_.emplace(uint32_t(s), treeDescs_[s]);
+        }
+    }
     // A TREE-LAYER SLOT is in the far structure whenever it is drawn, and has a COPY in the near one while it stands
     // within kNearR + kNearPad of the anchor -- see the split (world.h). And a slot that is NOT what the far structure
     // was built with any more (farStaleMark_: 1 it came since, 2 it changed or went -- what was built kept in farStale_)
@@ -936,13 +1078,14 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
                 if (!live) return;
                 farGhost_[s] = 0;
                 gGhostEarly.fetch_add(1u, std::memory_order_relaxed);
-            } else if (mk == 0 && !live && o.instanceMask != 0 && !farNow_) {
+            } else if (mk == 0 && !live && o.instanceMask != 0 && !farDueNow()) {
                 const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
                 if (wx * wx + wz * wz >= kFarSoftM * kFarSoftM) {
                     std::lock_guard<std::mutex> lk(farStaleMx_);
                     farGhosts_.push_back(uint32_t(s));
                     farGhost_[s] = 1;
-                    gGhostMade.fetch_add(1u, std::memory_order_relaxed); farWaitN_.fetch_add(1u, std::memory_order_relaxed);
+                    gGhostMade.fetch_add(1u, std::memory_order_relaxed);
+                    (std::getenv("V2_FAR_REFILL_URGENT") ? farWaitN_ : farRefillN_).fetch_add(1u, std::memory_order_relaxed);   // (still drawn: not urgent)
                     farSoft_ = true;
                     return;
                 }
@@ -951,7 +1094,7 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         if (mk == 0) {
             // (a build already due this frame takes it as it is -- nothing to mark. A MASS change -- a re-base moves every
             //  tree -- builds at once: millions of stale instances would each cost a ray a retrace, the 11-13 crash)
-            if (!sameFarDesc(o, d) && !farNow_) {
+            if (!sameFarDesc(o, d) && !farDueNow()) {
                 if (o.instanceMask != 0) {
                     std::lock_guard<std::mutex> lk(farStaleMx_);
                     farStale_.emplace(uint32_t(s), o);
@@ -987,7 +1130,9 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
                     if (nearPos_[s] < 0 && forcedN_.fetch_add(1) + 1 >= kForceBuild) farNow_ = true;
                 } else {
                     farSoft_ = true;
-                    farWaitN_.fetch_add(1u, std::memory_order_relaxed);
+                    // (a region already drawn, filled in finer: not urgent -- markFarRefill; a new one is)
+                    if (s < farRefill_.size() && farRefill_[s]) farRefillN_.fetch_add(1u, std::memory_order_relaxed);
+                    else farWaitN_.fetch_add(1u, std::memory_order_relaxed);
                 }
             }
             // (a build is owed only for a change the hole does not cover: one inside it -- a crown kit open as the eye
@@ -1027,6 +1172,16 @@ int World::repackTrees(std::vector<std::pair<uint32_t, uint32_t>> *fresh) {
     constexpr size_t kGap = 64;
     const size_t n = treeDescs_.size();
     if (treeLive_.size() != n) treeLive_.resize(n, 0u);
+    // -- ...AND A BAND GROWN AT ITS TAIL KEEPS ITS PACKING (user 2026-11-24, live-watched: a 171 ms frame -- "just now" --
+    //    after a mushroom region filled 207 slots past the band's end, 7,333,177 -> 7,333,384): the table one size short
+    //    sent all 7.3 M slots to be PACKED AFRESH below, every desc re-sent and the far structure built in the frame. The
+    //    new tail is empty in the table (-1) and its live slots are already in treeUncovered_ (writeTreeSlotOn), so the
+    //    runs-added path takes them as any other. A shrunk band, or a jump past kTailGrow, still packs afresh.
+    //    V2_TLAS_TAIL_REPACK=1: every growth packs afresh, as before
+    static const bool kTailRepack = std::getenv("V2_TLAS_TAIL_REPACK") != nullptr;
+    constexpr size_t kTailGrow = 65536;
+    if (kPack && kKeep && !kTailRepack && !treeRuns_.empty() && treePos_.size() < n && treePos_.size() + kTailGrow >= n)
+        treePos_.resize(n, -1);
     // -- RUNS ADDED AT THE END: the slots drawn since the last build that no run holds, joined across kGap empty
     //    ones (never into a run that is there), each run's descs after the last
     if (kPack && kKeep && treePos_.size() == n && !treeRuns_.empty()) {
@@ -1201,6 +1356,7 @@ void World::setFarTreeRange(int lo, int hi) {
     static const bool kSplit = !(std::getenv("V2_TLAS_SPLIT") && std::atoi(std::getenv("V2_TLAS_SPLIT")) == 0);
     if (!kSplit) lo = hi = 0;
     if (lo == farLo_ && hi == farHi_) return;
+    if (farInFlight_) farAsyncPoll(/*wait=*/true);   // (every slot placed again: a background build in flight first)
     farLo_ = lo, farHi_ = hi;
     // (every slot is placed again: the bands' packing, the near set, both structures)
     treeRuns_.clear();
@@ -1242,7 +1398,8 @@ void World::finalizeFarGhosts() {
         g.swap(farGhosts_);
     }
     if (g.empty()) return;
-    farNow_ = true;
+    // (a build this frame -- farGhostNow_, not farNow_: it may go to the background build, which a forced one may not)
+    farGhostNow_ = true;
     // (ON EVERY CORE, AND AS RUNS -- the streaming core, 2026-11-15: a far build after a stretch of flight writes the
     //  ghosts of every region left behind, thousands of them one writeTreeSlot at a time on this thread -- "ghosts 9-13 ms"
     //  of a rebuild, every forty frames of a flight -- and each as a one-slot range for the upload to sort and join.
@@ -1250,15 +1407,138 @@ void World::finalizeFarGhosts() {
     static const bool kGhostOld = std::getenv("V2_CORE_OLD") != nullptr;
     std::vector<uint32_t> which;
     which.reserve(g.size());
-    for (uint32_t s : g) {
-        if (s >= treeDescs_.size() || s >= farGhost_.size() || !farGhost_[s]) continue;
-        farGhost_[s] = 0;
-        gGhostDone.fetch_add(1u, std::memory_order_relaxed);
-        which.push_back(s);
+    // (IN SLOT ORDER WITHOUT A SORT -- the 11-23 hitch push: 150-460 thousand ghosts a build in a flight, sorted and each
+    //  counted with an atomic, were most of a background build's request: many -> the marks of the far range read in
+    //  order, a word at a time; few -> as before)
+    const size_t gLo = size_t(std::max(farLo_, 0)), gHi = std::min({size_t(std::max(farHi_, 0)), farGhost_.size(), treeDescs_.size()});
+    if (g.size() > 20000 && gHi > gLo) {
+        const uint8_t *m = farGhost_.data();
+        size_t s = gLo;
+        for (; s < gHi && (s & 7u); ++s)
+            if (m[s]) which.push_back(uint32_t(s));
+        for (; s + 8 <= gHi; s += 8) {
+            uint64_t w;
+            std::memcpy(&w, m + s, 8);
+            if (!w) continue;
+            for (size_t k = 0; k < 8; ++k)
+                if (m[s + k]) which.push_back(uint32_t(s + k));
+        }
+        for (; s < gHi; ++s)
+            if (m[s]) which.push_back(uint32_t(s));
+        for (uint32_t q : which) farGhost_[q] = 0;
+        // (a ghost outside the far range -- none should be -- as before)
+        for (uint32_t q : g)
+            if (q < farGhost_.size() && q < treeDescs_.size() && farGhost_[q]) farGhost_[q] = 0, which.push_back(q);
+        if (!std::is_sorted(which.begin(), which.end())) std::sort(which.begin(), which.end());
+    } else {
+        for (uint32_t s : g) {
+            if (s >= treeDescs_.size() || s >= farGhost_.size() || !farGhost_[s]) continue;
+            farGhost_[s] = 0;
+            which.push_back(s);
+        }
+        std::sort(which.begin(), which.end());
     }
+    gGhostDone.fetch_add(uint32_t(which.size()), std::memory_order_relaxed);
     if (which.empty()) return;
-    std::sort(which.begin(), which.end());
-    if (kGhostOld || which.size() < 512) {
+    // THE FAR BUILD IN THE BACKGROUND (farAsync_): the structure bound until its swap still draws these ghosts as built,
+    // so their infos stay on the GPU as they are -- the new ones wait in farHeldInfo_ and go up at the swap (their descs
+    // go up now: the build's input)
+    const bool hold = farAsyncCan(packedB_) && !farNow_;
+    if (hold) {
+        // ...AND A GHOST EMPTY NOW -- nearly every one (its region let go; 150-460 thousand a build in a flight) -- has only
+        // its DESC changed, masked and parked as writeTreeSlotOn parks an empty slot: its info stays as it is, what the
+        // bound structure draws it with, and nothing in the new one can reach it (masked) -- no info written, held or sent
+        // (they were 20-35 ms of a request's frame and of its swap's, written whole and held). A ghost given a tree (rare):
+        // written whole, its new info held for the swap
+        if (treeLive_.size() < treeDescs_.size()) treeLive_.resize(treeDescs_.size(), 0u);
+        uint64_t anyAs = 0;
+        for (int m : treeModels_)   // (any tree model's structure: they are never released -- as writeTreeSlotOn)
+            if (m >= 0 && m < int(flyers_.size()) && flyers_[size_t(m)].blas.as) {
+                anyAs = flyers_[size_t(m)].blas.as->getGpuAddress();
+                break;
+            }
+        RtInstanceDesc park = {};
+        static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        writeTransform(park, kI, 0.0f, -10000.0f, 0.0f);
+        park.instanceMask = 0;
+        park.accelerationStructure = anyAs;
+        // (on every core, each its share -- each slot its own; the counts and lists merged after)
+        const unsigned nth = unsigned(std::max<size_t>(1, std::min<size_t>(std::min(16u, std::thread::hardware_concurrency()), which.size() / 4096 + 1)));
+        std::vector<std::vector<uint32_t>> wholeT(nth), nearT(nth);
+        std::vector<long long> deltaT(nth, 0);
+        auto part = [&](unsigned t) {
+            const size_t a = which.size() * t / nth, b = which.size() * (t + 1) / nth;
+            for (size_t i = a; i < b; ++i) {
+                const uint32_t s = which[i];
+                const TreeSlot &ts = treeSlots_[s];
+                const bool empty = !(ts.model >= 0 && ts.model < int(flyers_.size()) && !flyers_[size_t(ts.model)].released &&
+                                     flyers_[size_t(ts.model)].blas.as);
+                if (!empty || !anyAs) {
+                    wholeT[t].push_back(s);
+                    continue;
+                }
+                RtInstanceDesc d = park;
+                d.instanceID = uint32_t(std::max(treeBase_, 0)) + s;
+                treeDescs_[s] = d;
+                if (treeLive_[s]) treeLive_[s] = 0, --deltaT[t];
+                if (s < nearMask_.size() && (nearMask_[s] || nearPos_[s] >= 0)) {
+                    nearMask_[s] = 0;
+                    if (!nearIn_[s]) nearIn_[s] = 1, nearT[t].push_back(s);
+                }
+            }
+        };
+        if (nth == 1) part(0);
+        else {
+            std::vector<std::thread> ts;
+            for (unsigned t = 0; t < nth; ++t) ts.emplace_back(part, t);
+            for (auto &t : ts) t.join();
+        }
+        std::vector<uint32_t> whole;
+        long long liveDelta = 0;
+        for (unsigned t = 0; t < nth; ++t) {
+            whole.insert(whole.end(), wholeT[t].begin(), wholeT[t].end());
+            nearList_.insert(nearList_.end(), nearT[t].begin(), nearT[t].end());
+            liveDelta += deltaT[t];
+        }
+        treeLiveN_ = size_t((long long)treeLiveN_ + liveDelta);
+        // (their descs go up at this frame's rebuild -- the build's input -- and not their infos, which did not change)
+        {
+            std::vector<uint32_t> emp;
+            emp.reserve(which.size() - whole.size());
+            size_t wi = 0;
+            std::sort(whole.begin(), whole.end());
+            for (uint32_t s : which) {
+                while (wi < whole.size() && whole[wi] < s) ++wi;
+                if (wi < whole.size() && whole[wi] == s) continue;
+                emp.push_back(s);
+            }
+            if (!emp.empty()) {
+                uint32_t a = emp[0], b = a + 1;
+                for (size_t i = 1; i < emp.size(); ++i) {
+                    if (emp[i] == b) { ++b; continue; }
+                    farDescOnly_.push_back({a, b});
+                    a = emp[i], b = a + 1;
+                }
+                farDescOnly_.push_back({a, b});
+            }
+        }
+        if (!whole.empty()) {
+            std::vector<V6Instance> oldInfo;
+            oldInfo.reserve(whole.size());
+            for (uint32_t s : whole) oldInfo.push_back(treeInfos_[s]);
+            if (whole.size() < 512) {
+                for (uint32_t s : whole) writeTreeSlot(s);
+            } else {
+                writeTreeSlots(whole);
+            }
+            for (size_t i = 0; i < whole.size(); ++i) {
+                farHeldInfo_.push_back({whole[i], treeInfos_[whole[i]]});
+                treeInfos_[whole[i]] = oldInfo[i];
+            }
+        }
+        which.swap(whole);   // (only the ones written whole go up as changed runs below; the empty ones' descs are listed)
+        if (which.empty()) return;
+    } else if (kGhostOld || which.size() < 512) {
         for (uint32_t s : which) writeTreeSlot(s);
     } else {
         writeTreeSlots(which);
@@ -1435,6 +1715,13 @@ void World::uploadNearCopies(bool whole) {
 void World::buildFarTlas() {
     if (!ctx_ || !device_) return;
     FrameBudget::Scope job(gFrameBudget, kJobFarTrees, /*counts=*/false);   // (booked -- platform/framebudget.h)
+    if (!farAsyncTried_) farAsyncInit();
+    // (THE FAR BUILD IN THE BACKGROUND: one in flight -- only a forced build comes here (farDue), and it waits for that one
+    //  to finish and be swapped in first, then is built here as before)
+    if (farInFlight_) {
+        if (!farNow_) return;
+        farAsyncPoll(/*wait=*/true);
+    }
     const uint32_t cnt = (!level_ && !stage_) ? farCount_ : 0u;
     // V2_FAR_LOG=1 (a MEASURING switch): each build of the far trees' structure, and what asked
     static const bool kFarLog = std::getenv("V2_FAR_LOG") != nullptr;
@@ -1449,6 +1736,15 @@ void World::buildFarTlas() {
             size_t waited = 0;
             for (size_t q = 0; q < farStaleMark_.size() && q < nearPos_.size(); ++q) waited += (farStaleMark_[q] == 1 && nearPos_[q] < 0) ? 1 : 0;
             std::printf("far waited: %zu trees came and waited undrawn, %u copies held\n", waited, unsigned(nearUsed_));
+        }
+        {   // (...and how many of the packed far slots hold a tree -- the 11-23 hitch push: the build pays for every slot)
+            size_t packed = 0, live = 0;
+            for (const auto &r : treeRuns_) {
+                if (!isFarSlot(r.first)) continue;
+                for (uint32_t q = r.first; q < r.second && q < treeSlots_.size(); ++q) packed += 1, live += treeSlots_[q].model >= 0 ? 1 : 0;
+            }
+            std::printf("far slots: %zu packed, %zu hold a tree (%.0f%%), %zu runs\n", packed, live, packed ? 100.0 * double(live) / double(packed) : 0.0,
+                        treeRuns_.size());
         }
         std::fflush(stdout);
     }
@@ -1465,6 +1761,8 @@ void World::buildFarTlas() {
     inputs.kind = RtAccelerationStructureKind::TopLevel;
     // (MinimizeMemory TRIED here 2026-11-22, twice the far trees on the jet path: the same 1116 MB result and the same
     //  scratch on the 4070's driver -- no saving for a top level)
+    // (PreferFastBuild TRIED 2026-11-23, the hitch push: the far build's frame +31.7 ms over its median against +34.2 --
+    //  ~7%, not worth the trace)
     inputs.flags = RtAccelerationStructureBuildFlags::PreferFastTrace;
     inputs.descCount = std::max(cnt, 1u);
     // NEVER GROWN IN PLAY ONCE MADE FOR THE RESERVE (user 2026-11-14 "game crashed": DEVICE REMOVED, HUNG -- V2_DRED put it
@@ -1474,7 +1772,42 @@ void World::buildFarTlas() {
     // (TreeStream::update -- over the reserve, the regions that thin go first) brings the count back under. A missing far
     // tree for a second beats a GPU that stops. V2_FAR_GROW=1: grown as before
     static const bool kFarGrow = std::getenv("V2_FAR_GROW") != nullptr;
-    if (!kFarGrow && farReserve_ > 0 && farBufFor_ >= farReserve_ && tlasFarBuffer_ && inputs.descCount > farBufFor_) {
+    // THE FAR BUILD IN THE BACKGROUND: its TWO structures, made once (the first build -- behind the loading screen), each
+    // for farAsyncCap_ = V2_FAR_ASYNC_SHARE (0.55) of the reserve's buffer (dia100: 5.69 M x1.125 -> 3.52 M instances,
+    // ~610 MB each -- one at the reserve's whole size was 1089 MB; 0.6 measured +300 MB on the 4070, 11-23). TreeStream thins the far trees to fit them
+    // (World::farStreamCap): the densest view (4.5 M) a little thinner, the middle of the map (2.9 M) as it was
+    if (farAsyncOn() && farReserve_ > 0 && !tlasFarBufs_[0]) {
+        const uint32_t full = farReserve_ + farReserve_ / 8;
+        static const double kShare = std::getenv("V2_FAR_ASYNC_SHARE") ? std::atof(std::getenv("V2_FAR_ASYNC_SHARE")) : 0.55;
+        uint32_t cap = uint32_t(double(full) * std::clamp(kShare, 0.1, 1.0));
+        cap = std::min(full, std::max(cap, std::min(full, 2000000u)));   // (a small map: room for all of it)
+        RtAccelerationStructureBuildInputs s = inputs;
+        s.descCount = cap;
+        const auto pb = RtAccelerationStructure::getPrebuildInfo(device_.get(), s);
+        const auto ta = std::chrono::steady_clock::now();
+        for (int i = 0; i < 2; ++i) {
+            tlasFarBufs_[i] = device_->createBuffer(pb.resultDataMaxSize, ResourceBindFlags::AccelerationStructure, Falcor::MemoryType::DeviceLocal);
+            tlasFarBufs_[i]->setName(i ? "v2::tlasFar1" : "v2::tlasFar0");
+            RtAccelerationStructure::Desc d;
+            d.setKind(RtAccelerationStructureKind::TopLevel);
+            d.setBuffer(tlasFarBufs_[i], 0, tlasFarBufs_[i]->getSize());
+            tlasFarAs_[i] = RtAccelerationStructure::create(device_, d);
+        }
+        farAsyncCap_ = cap, farBufFor_ = cap, farCur_ = 0;
+        tlasFarBuffer_ = tlasFarBufs_[0];
+        tlasFar_ = tlasFarAs_[0];
+        std::printf("far tlas: two structures for the background build, %.0f MB each, %u instances each (%.2f of the reserve's %u), in %.1f ms\n",
+                    double(pb.resultDataMaxSize) / 1048576.0, cap, double(cap) / double(full), full,
+                    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ta).count());
+    }
+    if (farAsyncCap_ > 0 && inputs.descCount > farAsyncCap_) {   // (the background build's: never grown -- TreeStream thins)
+        static uint64_t cappedA = 0;
+        if (cappedA++ % 120 == 0)
+            std::printf("far tlas: %u far trees, built %u -- the two structures' size (%llu builds capped)\n", cnt, farAsyncCap_,
+                        (unsigned long long)cappedA);
+        inputs.descCount = farAsyncCap_;
+    }
+    if (!kFarGrow && farAsyncCap_ == 0 && farReserve_ > 0 && farBufFor_ >= farReserve_ && tlasFarBuffer_ && inputs.descCount > farBufFor_) {
         static uint64_t capped = 0;
         if (capped++ % 120 == 0)
             std::printf("far tlas: %u far trees, built %u -- the buffers' size, not grown in play (%llu builds capped)\n", cnt,
@@ -1496,12 +1829,26 @@ void World::buildFarTlas() {
     const auto preNow = RtAccelerationStructure::getPrebuildInfo(device_.get(), inputs);
     if (!tlasFarScratch_ || tlasFarScratch_->getSize() < preNow.scratchDataSize) {
         const auto ta = std::chrono::steady_clock::now();
-        tlasFarScratch_ = device_->createBuffer(preNow.scratchDataSize + preNow.scratchDataSize / 4, ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal);
+        // ...MADE ONCE AT THE SIZE PLAY REACHES, BEHIND THE LOADING SCREEN (the 11-23 hitch push: grown +1/4 at a time it was
+        // made nine times a load, the last two or three in play -- 218 MB in 80 ms, 277 MB in 89 ms on the 4070, and the
+        // user's earth.logs: 222-281 MB in 29-84 ms, once or twice a session). The first build sizes it for
+        // kFarScratchShare of the reserve (dia100: 5.69 M -> 3.1 M instances, ~310 MB; play peaks at 2.6-2.9 M, 277-281 MB)
+        // -- the same peak, just reached at the load. Past it, grown as before. V2_FAR_SCRATCH_SHARE=0: grown from small
+        static const double kFarScratchShare = std::getenv("V2_FAR_SCRATCH_SHARE") ? std::atof(std::getenv("V2_FAR_SCRATCH_SHARE")) : 0.55;
+        uint64_t want = preNow.scratchDataSize + preNow.scratchDataSize / 4;
+        if (!tlasFarScratch_ && farReserve_ > 0 && kFarScratchShare > 0.0) {
+            RtAccelerationStructureBuildInputs peak = inputs;
+            peak.descCount = std::max(inputs.descCount, uint32_t(double(farReserve_) * kFarScratchShare));
+            // (the background build's two structures: as many as they hold -- the scratch is never grown in play then)
+            if (farAsyncCap_ > 0) peak.descCount = std::max(peak.descCount, farAsyncCap_);
+            want = std::max(want, RtAccelerationStructure::getPrebuildInfo(device_.get(), peak).scratchDataSize);
+        }
+        tlasFarScratch_ = device_->createBuffer(want, ResourceBindFlags::UnorderedAccess, Falcor::MemoryType::DeviceLocal);
         tlasFarScratch_->setName("v2::tlasFarScratch");
         std::printf("far tlas: new scratch, %.0f MB, in %.1f ms (%u instances, %u reserved)\n", double(tlasFarScratch_->getSize()) / 1048576.0,
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ta).count(), cnt, farReserve_);
     }
-    if (!tlasFarBuffer_ || tlasFarBuffer_->getSize() < pre.resultDataMaxSize) {
+    if (farAsyncCap_ == 0 && (!tlasFarBuffer_ || tlasFarBuffer_->getSize() < pre.resultDataMaxSize)) {   // (one structure, as before)
         const auto ta = std::chrono::steady_clock::now();
         tlasFarBuffer_ = device_->createBuffer(pre.resultDataMaxSize + (farReserve_ >= inputs.descCount ? 0 : pre.resultDataMaxSize / 4),
                                                ResourceBindFlags::AccelerationStructure, Falcor::MemoryType::DeviceLocal);
@@ -1511,6 +1858,51 @@ void World::buildFarTlas() {
         std::printf("far tlas: new result buffer, %.0f MB, in %.1f ms (%u instances, %u reserved)\n", double(tlasFarBuffer_->getSize()) / 1048576.0,
                     std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - ta).count(), cnt, farReserve_);
     }
+    // -- THE FAR BUILD IN THE BACKGROUND (farAsync_): asked for here, sent to the compute queue at the next frame's top ----
+    // (this frame's far descs went up before this -- the build's input; the bound structure goes on being traced)
+    if (!farNow_ && farAsyncCan(inputs.descCount)) {
+        farTarget_ = 1 - farCur_;
+        farFlightCnt_ = inputs.descCount;
+        farFlightDesc_ = farDescBuf_, farFlightScratch_ = tlasFarScratch_;
+        farFlightFrame_ = frameNo_;
+        // (the slots marked as changed since the bound one's build: taken again against this one at the swap)
+        farReqMarked_.clear();
+        {
+            const size_t lo = size_t(std::max(farLo_, 0)), hi = std::min(size_t(std::max(farHi_, 0)), farStaleMark_.size());
+            const uint8_t *m = farStaleMark_.data();
+            size_t s = lo;
+            for (; s < hi && (s & 7u); ++s)
+                if (m[s]) farReqMarked_.push_back(uint32_t(s));
+            for (; s + 8 <= hi; s += 8) {
+                uint64_t w;
+                std::memcpy(&w, m + s, 8);
+                if (!w) continue;
+                for (size_t k = 0; k < 8; ++k)
+                    if (m[s + k]) farReqMarked_.push_back(uint32_t(s + k));
+            }
+            for (; s < hi; ++s)
+                if (m[s]) farReqMarked_.push_back(uint32_t(s));
+        }
+        if (farTouched_.size() < treeDescs_.size()) farTouched_.resize(treeDescs_.size(), 0u);
+        farInFlight_ = true, farKickPending_ = true;
+        farNow_ = false, farSoft_ = false, farLazy_ = false, farGhostNow_ = false;
+        farFramesSince_ = 0;
+        farWaitN_ = 0;
+        farRefillN_ = uint32_t(farGhosts_.size());   // (the ghosts left: still drawn)
+        std::fill(farRefill_.begin(), farRefill_.end(), uint8_t(0));
+        if (!farGhosts_.empty()) farSoft_ = true;   // (ghosts made since this build's frame began: the next one)
+        ++farAsyncBuilds_;
+        return;
+    }
+    // (built here, in the frame after all: ghosts' infos held for a background build go up with this one)
+    if (!farHeldInfo_.empty()) {
+        std::vector<uint32_t> up;
+        up.reserve(farHeldInfo_.size());
+        for (const auto &h : farHeldInfo_) treeInfos_[h.first] = h.second, up.push_back(h.first);
+        farHeldInfo_.clear();
+        uploadInfoSlots(up);
+    }
+    if (farAsyncOn()) ++farAsyncSync_;
     if (!tlasFar_) {
         RtAccelerationStructure::Desc d;
         d.setKind(RtAccelerationStructureKind::TopLevel);
@@ -1526,9 +1918,12 @@ void World::buildFarTlas() {
     bd.dest = tlasFar_.get();
     bd.scratchData = tlasFarScratch_->getGpuAddress();
     v2::gpuMark(ctx_, L"v2 build: far trees TLAS (buildFarTlas)");
+    // (NOT given a GPU scope of its own: the profiler reads its times frames late and lists only the last frame's events,
+    //  so a build every ~40 frames never shows -- measured 11-23 by difference instead: a far build's frame's "tlas" less
+    //  its uploads (tlasup) and the near build = ~33 ms of GPU for 2.6 M instances on the 4070)
     ctx_->buildAccelerationStructure(bd, 0, nullptr);
     ctx_->uavBarrier(tlasFarBuffer_.get());
-    farNow_ = false, farSoft_ = false, farLazy_ = false;
+    farNow_ = false, farSoft_ = false, farLazy_ = false, farGhostNow_ = false;
     forcedN_ = 0;
     staleN_ = 0;
     {   // EVERY SLOT IS AS BUILT AGAIN: the old instances' marks off their infos, the copies that stood for a changed tree
@@ -1549,25 +1944,9 @@ void World::buildFarTlas() {
             treeInfos_[s].treeFlags &= ~kTreeFarStale;
             marked.push_back(uint32_t(s));
         }
-        if (treeBase_ >= 0 && instanceInfo_ && !marked.empty()) {
-            std::sort(marked.begin(), marked.end());
-            const uint64_t cap = instanceInfo_->getElementCount();
-            auto put = [&](uint32_t r0, uint32_t r1) {   // slots [r0, r1)
-                const uint64_t e1 = std::min<uint64_t>(uint64_t(treeBase_) + r1, cap), e0 = uint64_t(treeBase_) + r0;
-                if (e1 <= e0) return;
-                ctx_->updateBuffer(instanceInfo_.get(), &treeInfos_[r0], e0 * sizeof(V6Instance), (e1 - e0) * sizeof(V6Instance));
-            };
-            const uint32_t gap = marked.size() > 1024 ? 4096u : 64u;
-            uint32_t r0 = marked[0], r1 = r0 + 1;
-            for (size_t i = 1; i < marked.size(); ++i) {
-                const uint32_t q = marked[i];
-                if (q < r1) continue;
-                if (q <= r1 + gap) { r1 = q + 1; continue; }
-                put(r0, r1);
-                r0 = q, r1 = q + 1;
-            }
-            put(r0, r1);
-        }
+        // (as runs, the gap they are joined over the smallest that keeps it to ~2048 copies -- uploadInfoSlots; a fixed 4096
+        //  over 200 thousand strewn marks sent most of the layer, ~370 MB -- the 11-23 hitch push)
+        if (treeBase_ >= 0 && instanceInfo_ && !marked.empty()) uploadInfoSlots(marked);
         farStale_.clear();
         std::fill(farStaleMark_.begin(), farStaleMark_.end(), uint8_t(0));
         const float rN = kNearR + kNearPad;
@@ -1586,11 +1965,325 @@ void World::buildFarTlas() {
     farFramesSince_ = 0;
     farBuiltN_ = cnt;
     ++farBuildCount_;
-    farWaitN_ = uint32_t(farGhosts_.size());
+    farWaitN_ = 0;
+    farRefillN_ = uint32_t(farGhosts_.size());   // (the ghosts left: still drawn)
+    std::fill(farRefill_.begin(), farRefill_.end(), uint8_t(0));
     if (!farGhosts_.empty()) farSoft_ = true;   // (ghosts made since this build's frame began: the next one)
     ++prof_.tlasFarBuilds;
     prof_.tlasFarInstances = cnt;
     prof_.tlasFarHeld = uint32_t(nearUsed_);
+}
+
+// ===========================================================================================================================
+// THE FAR BUILD IN THE BACKGROUND (user 2026-11-23: the hitch push -> "yes"; see farAsync_ in world.h)
+// ===========================================================================================================================
+// The compute queue, its one list and allocator (one build in flight at a time), its fence. World's graphics queue and
+// fence are Falcor's -- borrowed, not released. Destroyed FIRST of the far structures' members (declared after them): a
+// build still in flight is waited for before its buffers go.
+struct World::FarAsync {
+    ID3D12Device5 *dev = nullptr;
+    ID3D12CommandQueue *gfxQ = nullptr;   // (Falcor's)
+    ID3D12Fence *gfxFence = nullptr;      // (World's fence_, Falcor's)
+    ID3D12CommandQueue *q = nullptr;
+    ID3D12CommandAllocator *alloc = nullptr;
+    ID3D12GraphicsCommandList4 *list = nullptr;
+    ID3D12Fence *fence = nullptr;
+    HANDLE ev = nullptr;
+    uint64_t signaled = 0;
+    void waitFor(uint64_t v, DWORD ms) const {
+        if (!fence || fence->GetCompletedValue() >= v) return;
+        if (SUCCEEDED(fence->SetEventOnCompletion(v, ev))) WaitForSingleObject(ev, ms);
+    }
+    ~FarAsync() {
+        waitFor(signaled, 10000);
+        if (list) list->Release();
+        if (alloc) alloc->Release();
+        if (fence) fence->Release();
+        if (q) q->Release();
+        if (dev) dev->Release();
+        if (ev) CloseHandle(ev);
+    }
+};
+
+bool World::farAsyncOn() const { return farAsync_ != nullptr; }
+
+void World::farAsyncInit() {
+    farAsyncTried_ = true;
+    // ...OFF BY DEFAULT NOW (user 2026-11-24: "theres patches of trees unloading and loading again" from the jet; with
+    // V2_FAR_ASYNC=0 in earth.bat, the same flight: "ITS looking better"): the background build's hand-over leaves a
+    // refilled region's far trees out for a while -- a gap still to find. The far build is in the frame again, one
+    // structure (its hitches back), until it is. V2_FAR_ASYNC=1: in the background
+    if (!(std::getenv("V2_FAR_ASYNC") && std::atoi(std::getenv("V2_FAR_ASYNC")) == 1)) return;
+    if (!device_ || !ctx_ || !fence_ || device_->getType() != Falcor::Device::Type::D3D12) return;
+    auto fa = std::make_shared<FarAsync>();
+    ID3D12Device *d = device_->getNativeHandle().as<ID3D12Device *>();
+    if (!d || FAILED(d->QueryInterface(IID_PPV_ARGS(&fa->dev)))) return;
+    fa->gfxQ = ctx_->getLowLevelData()->getCommandQueueNativeHandle().as<ID3D12CommandQueue *>();
+    fa->gfxFence = fence_->getNativeHandle().as<ID3D12Fence *>();
+    if (!fa->gfxQ || !fa->gfxFence) return;
+    D3D12_COMMAND_QUEUE_DESC qd = {};
+    qd.Type = D3D12_COMMAND_LIST_TYPE_COMPUTE;
+    qd.Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL;
+    if (FAILED(fa->dev->CreateCommandQueue(&qd, IID_PPV_ARGS(&fa->q)))) return;
+    fa->q->SetName(L"v2 far trees' background build");
+    if (FAILED(fa->dev->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_COMPUTE, IID_PPV_ARGS(&fa->alloc)))) return;
+    if (FAILED(fa->dev->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_COMPUTE, fa->alloc, nullptr, IID_PPV_ARGS(&fa->list)))) return;
+    fa->list->Close();
+    if (FAILED(fa->dev->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fa->fence)))) return;
+    fa->ev = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    if (!fa->ev) return;
+    farAsync_ = std::move(fa);
+    std::printf("far tlas: built in the background on a compute queue (V2_FAR_ASYNC=0: in the frame, as before)\n");
+    std::fflush(stdout);
+}
+
+// may this build go to the background: the queue there, the first build done (in the frame), none in flight, the other
+// structure no longer read by a frame on the GPU, and it fits
+bool World::farAsyncCan(uint32_t cnt) const {
+    return farAsync_ && tlasFarBufs_[1] && farBuildCount_ > 0 && !farInFlight_ && cnt > 0 && cnt <= farAsyncCap_ &&
+           !level_ && !stage_ && deviceDone_ >= farFreeAt_[1 - farCur_];
+}
+
+// THE FRAME'S TOP (World::frameMark): the last frame's work -- the request's far descs went up in it -- is all submitted;
+// the fence is told, the compute queue waits on it, builds into the other structure, signals its own fence
+void World::farAsyncKick() {
+    if (!farAsync_ || !ctx_ || !fence_) { farKickPending_ = farNeedSignal_ = false; return; }
+    const uint64_t v = epoch_;
+    ctx_->signal(fence_.get(), epoch_);
+    ++epoch_;
+    farNeedSignal_ = false;
+    if (!farKickPending_) return;
+    farKickPending_ = false;
+    FarAsync &fa = *farAsync_;
+    if (FAILED(fa.alloc->Reset()) || FAILED(fa.list->Reset(fa.alloc, nullptr))) {   // (cannot: built in the frame instead)
+        farAsyncCancel();
+        return;
+    }
+    D3D12_BUILD_RAYTRACING_ACCELERATION_STRUCTURE_DESC b = {};
+    b.Inputs.Type = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL;
+    b.Inputs.Flags = D3D12_RAYTRACING_ACCELERATION_STRUCTURE_BUILD_FLAG_PREFER_FAST_TRACE;   // (as the frame's own build)
+    b.Inputs.NumDescs = farFlightCnt_;
+    b.Inputs.DescsLayout = D3D12_ELEMENTS_LAYOUT_ARRAY;
+    b.Inputs.InstanceDescs = farFlightDesc_->getGpuAddress();
+    b.DestAccelerationStructureData = tlasFarAs_[farTarget_]->getGpuAddress();
+    b.ScratchAccelerationStructureData = farFlightScratch_->getGpuAddress();
+    fa.list->BuildRaytracingAccelerationStructure(&b, 0, nullptr);
+    D3D12_RESOURCE_BARRIER uav = {};
+    uav.Type = D3D12_RESOURCE_BARRIER_TYPE_UAV;
+    fa.list->ResourceBarrier(1, &uav);
+    fa.list->Close();
+    fa.q->Wait(fa.gfxFence, v);
+    ID3D12CommandList *ls[] = {fa.list};
+    fa.q->ExecuteCommandLists(1, ls);
+    fa.q->Signal(fa.fence, ++fa.signaled);
+    farFlightIdx_ = fa.signaled;
+}
+
+// done? swapped in -- or, wait: finished (or, never sent, dropped) before a forced build. true when none is in flight after
+bool World::farAsyncPoll(bool wait) {
+    if (!farInFlight_) return true;
+    if (farKickPending_) {   // (asked for this frame, not sent yet)
+        if (!wait) return false;
+        farAsyncCancel();
+        return true;
+    }
+    FarAsync &fa = *farAsync_;
+    if (fa.fence->GetCompletedValue() < farFlightIdx_) {
+        if (!wait) return false;
+        const auto t0 = std::chrono::steady_clock::now();
+        fa.waitFor(farFlightIdx_, 10000);
+        farAsyncWaitMs_ += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (fa.fence->GetCompletedValue() < farFlightIdx_) {   // (10 s and not done: the GPU is gone -- say so, swap nothing)
+            std::printf("far tlas: the background build did not finish in 10 s\n");
+            std::fflush(stdout);
+            return false;
+        }
+    }
+    farAsyncSwap();
+    return true;
+}
+
+// THE SWAP: the new structure bound from this frame on; what was held for it now, against it
+void World::farAsyncSwap() {
+    const auto tSwap0 = std::chrono::steady_clock::now();
+    struct SwapTime {   // (V2_TLAS_PROF: a swap over 3 ms, said -- the 11-23 hitch push)
+        std::chrono::steady_clock::time_point t0;
+        size_t marked, held, pending;
+        ~SwapTime() {
+            static const bool tp = std::getenv("V2_TLAS_PROF") != nullptr;
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            if (tp && ms > 3.0)
+                std::printf("  farswap %.1f ms -- %zu marked, %zu ghosts held, %zu desc runs waited\n", ms, marked, held, pending);
+        }
+    } swapTime{tSwap0, farReqMarked_.size(), farHeldInfo_.size(), farDescPending_.size()};
+    FarAsync &fa = *farAsync_;
+    fa.gfxQ->Wait(fa.fence, farFlightIdx_);   // (done already -- the queue told as well, before this frame's work)
+    const int old = farCur_;
+    farCur_ = farTarget_;
+    farTarget_ = -1;
+    tlasFar_ = tlasFarAs_[farCur_];
+    tlasFarBuffer_ = tlasFarBufs_[farCur_];
+    // (the old one was traced up to the frames before this one: free once the fence passes the epoch told at the next
+    //  frame's top -- farAsyncKick)
+    farFreeAt_[old] = epoch_;
+    farNeedSignal_ = true;
+    std::vector<uint32_t> up;
+    // the ghosts written at the request: their new infos (a slot written again since keeps what that wrote)
+    for (const auto &h : farHeldInfo_) {
+        if (!(h.first < farTouched_.size() && farTouched_[h.first])) treeInfos_[h.first] = h.second;
+        up.push_back(h.first);
+    }
+    farHeldInfo_.clear();
+    {   // the slots marked at the request, taken again against THIS build (what it was given: the desc then)
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        // (farStale_ made again, not erased from a slot at a time -- 140-220 thousand marked a build in a flight: its
+        //  entries for the request's slots go, those made in flight -- against this build already -- stay; bit 2 of
+        //  farTouched_ says "marked at the request" meanwhile)
+        for (uint32_t s : farReqMarked_)
+            if (s < farTouched_.size()) farTouched_[s] |= 2u;
+        std::unordered_map<uint32_t, RtInstanceDesc> keep;
+        keep.reserve(farStale_.size() / 4 + 16);
+        for (const auto &kv : farStale_)
+            if (!(kv.first < farTouched_.size() && (farTouched_[kv.first] & 2u))) keep.emplace(kv.first, kv.second);
+        for (uint32_t s : farReqMarked_) {
+            if (s >= treeDescs_.size() || s >= farStaleMark_.size()) continue;
+            const bool touched = s < farTouched_.size() && (farTouched_[s] & 1u);
+            const auto rd = touched ? farReqDesc_.find(s) : farReqDesc_.end();
+            const RtInstanceDesc &now = treeDescs_[s];
+            uint8_t mk = 0;
+            if (touched && rd != farReqDesc_.end() && !sameFarDesc(rd->second, now)) mk = rd->second.instanceMask != 0 ? 2 : 1;
+            farStaleMark_[s] = mk;
+            if (mk == 2) {
+                keep[s] = rd->second;
+                treeInfos_[s].treeFlags |= kTreeFarStale;
+            } else {
+                treeInfos_[s].treeFlags &= ~kTreeFarStale;
+            }
+            up.push_back(s);
+            if (s < farTouched_.size()) farTouched_[s] = 0;
+        }
+        farStale_.swap(keep);
+        for (uint32_t s : farTouchedList_)
+            if (s < farTouched_.size()) farTouched_[s] = 0;
+        farTouchedList_.clear();
+        farReqDesc_.clear();
+        farReqMarked_.clear();
+    }
+    uploadInfoSlots(up);
+    // the copies that stood for trees this build holds, let go outside the hole (as a build in the frame does -- not one
+    // still marked: it changed again since the request)
+    const float rN = kNearR + kNearPad;
+    bool dropped = false;
+    for (uint32_t p = 0; p < nearHigh_ && p < nearSlotAt_.size(); ++p) {
+        const uint32_t s = nearSlotAt_[p];
+        if (s >= nearMask_.size() || nearMask_[s] == 0 || s >= treeSlots_.size()) continue;
+        if (s < farStaleMark_.size() && farStaleMark_[s] != 0) continue;
+        const float ex = treeSlots_[s].x - anchorX_, ez = treeSlots_[s].z - anchorZ_;
+        if (!(ex * ex + ez * ez < rN * rN)) {
+            nearMask_[s] = 0, dropped = true;
+            if (!nearIn_[s]) nearIn_[s] = 1, nearList_.push_back(s);
+        }
+    }
+    // the far descs that waited: up with the next rebuild (as changed runs)
+    for (const auto &r : farDescPending_) treeDirty_.push_back({int(r.first), int(r.second)});
+    const bool descsWaited = !farDescPending_.empty();
+    farDescPending_.clear();
+    if (dropped || descsWaited) rebuildTlas(dropped ? "the far trees built (background)" : "the far descs that waited");
+    farFlightDesc_ = nullptr, farFlightScratch_ = nullptr;
+    farInFlight_ = false;
+    forcedN_ = 0;
+    staleN_ = int(farStale_.size());
+    farBuiltN_ = farFlightCnt_;
+    ++farBuildCount_;   // (TreeStream's ghost blocks free now -- farBuilds)
+    ++prof_.tlasFarBuilds;
+    prof_.tlasFarInstances = farFlightCnt_;
+    prof_.tlasFarHeld = uint32_t(nearUsed_);
+    if (farAsyncBuilds_ <= 3 || farAsyncBuilds_ % 50 == 0) {
+        std::printf("far tlas: background build %llu -- %u instances, swapped in %llu frames after it was asked for (%llu built in the frame)\n",
+                    (unsigned long long)farAsyncBuilds_, farFlightCnt_, (unsigned long long)(frameNo_ - farFlightFrame_),
+                    (unsigned long long)farAsyncSync_);
+        std::fflush(stdout);
+    }
+}
+
+// a request never sent (a forced build in its own frame): as if not asked -- what was held goes up now; the marks were
+// never touched; the far descs that waited go up now (the build in the frame reads them)
+void World::farAsyncCancel() {
+    farInFlight_ = false, farKickPending_ = false;
+    std::vector<uint32_t> up;
+    for (const auto &h : farHeldInfo_) {
+        if (!(h.first < farTouched_.size() && farTouched_[h.first])) treeInfos_[h.first] = h.second;
+        up.push_back(h.first);
+    }
+    farHeldInfo_.clear();
+    uploadInfoSlots(up);
+    for (uint32_t s : farTouchedList_)
+        if (s < farTouched_.size()) farTouched_[s] = 0;
+    farTouchedList_.clear();
+    farReqDesc_.clear();
+    farReqMarked_.clear();
+    if (!farDescPending_.empty()) {
+        uploadFarDescRuns(farDescPending_);
+        farDescPending_.clear();
+    }
+    farFlightDesc_ = nullptr, farFlightScratch_ = nullptr;
+    if (farAsyncBuilds_ > 0) --farAsyncBuilds_;
+    farNow_ = true;   // (the build it stood for is still owed: in the frame)
+}
+
+// treeInfos_ of these slots up (sorted, joined as runs)
+void World::uploadInfoSlots(std::vector<uint32_t> &slots) {
+    if (slots.empty() || !instanceInfo_ || !ctx_ || treeBase_ < 0) return;
+    if (!std::is_sorted(slots.begin(), slots.end())) std::sort(slots.begin(), slots.end());   // (the marks come sorted)
+    const uint64_t cap = instanceInfo_->getElementCount();
+    auto put = [&](uint32_t r0, uint32_t r1) {
+        if (r1 > treeInfos_.size()) r1 = uint32_t(treeInfos_.size());
+        const uint64_t e0 = uint64_t(treeBase_) + r0, e1 = std::min<uint64_t>(uint64_t(treeBase_) + r1, cap);
+        if (e1 <= e0) return;
+        const uint64_t bytes = (e1 - e0) * sizeof(V6Instance);
+        uint64_t off = 0;
+        if (upRing_.buf && upRing_.alloc(bytes, epoch_, &off)) {
+            copyWide(upRing_.ptr + off, &treeInfos_[r0], size_t(bytes));
+            ctx_->copyBufferRegion(instanceInfo_.get(), e0 * sizeof(V6Instance), upRing_.buf.get(), off, bytes);
+        } else {
+            ctx_->updateBuffer(instanceInfo_.get(), &treeInfos_[r0], e0 * sizeof(V6Instance), bytes);
+        }
+    };
+    // (THE GAP JOINED OVER: the smallest that keeps it to ~2048 copies -- one copy a slot was the 11-13 crash, and a fixed
+    //  4096 over 200 thousand slots strewn through the 5.8 M of the layer sent most of it, ~370 MB)
+    const auto runsAt = [&](uint32_t gap) {
+        size_t n = 1;
+        uint32_t r1 = slots[0] + 1;
+        for (size_t i = 1; i < slots.size(); ++i) {
+            const uint32_t q = slots[i];
+            if (q < r1) continue;
+            if (q > r1 + gap) ++n;
+            r1 = q + 1;
+        }
+        return n;
+    };
+    uint32_t gap = 64;
+    while (gap < (1u << 20) && runsAt(gap) > 2048) gap *= 2;
+    uint32_t r0 = slots[0], r1 = r0 + 1;
+    for (size_t i = 1; i < slots.size(); ++i) {
+        const uint32_t q = slots[i];
+        if (q < r1) continue;
+        if (q <= r1 + gap) { r1 = q + 1; continue; }
+        put(r0, r1);
+        r0 = q, r1 = q + 1;
+    }
+    put(r0, r1);
+}
+
+// far slot runs' descs up to farDescBuf_ now (a cancelled request's: the build in the frame reads them)
+void World::uploadFarDescRuns(const std::vector<std::pair<uint32_t, uint32_t>> &runs) {
+    if (!farDescBuf_ || !ctx_) return;
+    for (const auto &r : runs)
+        uploadTreeDescs(r.first, r.second, [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
+            if (!inFar) return;
+            if (at + bytes > farDescBuf_->getSize()) return;
+            ctx_->updateBuffer(farDescBuf_.get(), src, at, bytes);
+        });
 }
 
 void World::setGroundBand(const std::vector<GroundInst> &band) {
@@ -1629,6 +2322,11 @@ bool World::putTreeRangeLive(size_t a, size_t b) {
     };
     uploadTreeDescs(a, b, [&](bool inFar, uint64_t at, const void *src, uint64_t bytes) {
         if (inFar && !farDescBuf_) return;
+        if (inFar && farInFlight_) {   // (the background far build reads them -- see rebuildTlasNow's putDesc)
+            const size_t s0 = size_t(static_cast<const RtInstanceDesc *>(src) - treeDescs_.data());
+            farDescPending_.push_back({uint32_t(s0), uint32_t(s0 + size_t(bytes / sizeof(RtInstanceDesc)))});
+            return;
+        }
         up(inFar ? farDescBuf_.get() : instanceDescBuf_.get(), src, bytes, at);
     });
     up(instanceInfo_.get(), &treeInfos_[a], uint64_t(b - a) * sizeof(V6Instance),

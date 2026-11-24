@@ -453,6 +453,15 @@ int main(int argc, char **argv) {
         o.playerBuild = _stricmp(base, "voxelbit.exe") == 0;
     }
     if (o.playerBuild) std::printf("v2: the players' build -- no flight, console, day speed or arcade key\n");
+    if (o.playerBuild) o.playerSaves = true;   // (see Options::playerSaves)
+    // ...AND earth.bat's OWN SETTINGS on the players' game (2026-11-24, "the same earth.bat that I play"): the launcher
+    // cannot hand the game an environment, so the ones earth.bat sets that change what is seen are set here
+    if (o.playerSaves) {
+        static const char *kEarth[][2] = {{"V2_DECK_ALL", "1"}, {"V2_CANOPY_FAR", "1.334"}, {"V2_CANOPY_LOD", "-2"}};
+        for (const auto &e : kEarth)
+            if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
+        std::printf("v2: the players' saves%s\n", o.playerBuild ? "" : " on the developer's build (earth.bat's keys and commands)");
+    }
     // THE KEY IS ASKED FOR AGAIN -- AFTER TEN FREE MINUTES (user 2026-11-05: "let them play for 10 minutes for free.
     // then after 10 minutes, it requires them to buy it/enter a key. similar to how it was before"). The shipped game
     // (voxelbit.exe, or V2_LICENSE_FORCE=1 / new) starts licenseUnlock(): a saved or bought key plays at once, no key
@@ -490,7 +499,7 @@ int main(int argc, char **argv) {
     //
     // ...AND THE WIND (user 2026-10-16: player.bat "seems to be missing foliage sway"): the WIND box is
     // [L]'s too, and its default is the sway-off one, so a player never saw a tree move.
-    if (o.playerBuild) {
+    if (o.playerSaves) {   // (--player-saves too since 2026-11-24 -- the players' game runs --dev now)
         o.worldFile = {o.showTrees, o.showShrubs, o.showBoulders, o.showFlowers, o.showGrass, o.showWater, o.lifeOn,
                        o.showMushrooms, o.swayOn};
         o.showTrees = o.showShrubs = o.showBoulders = o.showFlowers = o.showGrass = o.showWater = o.lifeOn = true;

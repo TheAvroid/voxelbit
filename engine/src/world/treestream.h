@@ -53,6 +53,7 @@ struct TreeStream {
     // radius is set at load from the density (radius_, V2_TREE_RADIUS overrides).
     float radius_ = kRadiusM;
     uint32_t farReserve_ = 0;   // ...or, thinned, what the far structure is sized for once (update -> World::setFarTreeReserve)
+    uint32_t farResEff_ = 0;    // ...what the thinning holds the far trees to: the reserve, or less to fit the background build's (update)
     uint32_t allCrowns_ = 0;   // every crown of the map, when they all fit the band (World::setFarTreeReserve)
     // THE FAR TREES THINNED (thin_far, 2026-11-13): past thinR_ a tree region draws every step-th record, step = 2^b with
     // b = round(kThinP * log2(d / thinR_)), d its middle's distance; 0 = off (every region whole, or the disc)
@@ -218,6 +219,9 @@ struct TreeStream {
     // ...and a blow on the foliage or a flower along that ray (a fist, a tool, a round -- user 2026-11-23): the nearest
     // understory plant or flower knocked out for the session; where it stood (local, its middle) and how far, or false
     bool cutPlant(World &world, const Vec3 &eye, const Vec3 &dir, float reachM, Vec3 *at, float *dist);
+    // THE FLOWER LAYER'S PLANT THE RAY MEETS FIRST, as a bush to bite (Solid::toolOnly, as shrubsNear's): an understory
+    // plant or a flower (not a picking), from `eye` (local) within reachM -- its solid and the distance to its box
+    bool plantAlong(const Vec3 &eye, const Vec3 &dir, float reachM, Solid *so, float *dist) const;
     // ...and the nearest one of a kind standing, local (the /tp)
     bool nearestVeg(int veg, const Vec3 &from, Vec3 *at) const;
     void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
@@ -372,6 +376,9 @@ struct TreeStream {
     static constexpr int64_t kShrubIdBit = int64_t(1) << 61;
     // ...and a spider web's (user 2026-10-13: "let me take chunks out of the spider web")
     static constexpr int64_t kWebIdBit = int64_t(1) << 60;
+    // ...and the flower layer's plants, bitten as bushes (user 2026-11-24: "when hitting this fower/bush it instantly
+    // dissapears... it should only take a chunk out like everything else"): the last of the four top bits
+    static constexpr int64_t kFlowerIdBit = int64_t(uint64_t(1) << 63);
     // ...ON A KEY WITH ROOM FOR THEM (user 2026-10-14: "a tree falling, creating a copy of itself and breaking into chunks
     // while a copy stays behind ... this has been a persistent issue for a while"): key() puts the region's x, SIGNED, in
     // the top half -- every region west of x 0 (all of Tahoe's play) already had bits 60..63 set, so a tree, the boulder,
@@ -1164,6 +1171,9 @@ struct TreeStream {
     }
 public:
     bool desertAt(float x, float z) const;   // sagebrush / desert scrub (LANDFIRE) at WORLD x, z -- no life there
+    // HOW MUCH OF THE WOOD ROUND (WORLD x, z) IS ASPEN, 0..1 -- the share of the streamed trees within r that are aspens
+    // (Kind::group kAspen), not conifers; -1 when no tree stands within r. The soundscape's needles-or-leaves mix
+    float aspenShareNear(double wx, double wz, float r) const;
     bool desertLifeAt(float x, float z) const;
     bool oasisAt(float x, float z) const;    // the desert's oasis (ClipGround::kOasisEvt) at WORLD x, z   // desertAt, or a woods' pocket with desert all round -- the desert's life
 private:
@@ -1330,6 +1340,7 @@ private:
     uint64_t waitGround_ = 0, waitBand_ = 0, waitCap_ = 0;
     uint64_t waitSlice_ = 0;   // (updates whose tree fills stopped at the frame's slice -- the 11-23 floor, kTreeFloorMs)
     int coarseNear_ = 0;       // (regions within 2 x thinR_ drawn coarser than wanted -- the 11-23 refine-near order)
+    int nearWant_ = 0;         // (...and with the near NEW ones -- bare -- the extra room's trigger, 11-24)
     uint64_t coarseFar_ = 0;        // new regions filled coarser for the far room (update's guard)
     uint32_t coarseFarTold_ = 0;
     int bareRegions_ = 0;   // (tree regions wanted with no trees drawn yet, this update)

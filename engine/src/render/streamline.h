@@ -166,6 +166,7 @@ class Streamline {
     void markPresentStart() {}
     void markPresentEnd() {}
     void pollFrameGenState() {}
+    void setFront(bool) {}
     std::string frameGenStatus() const { return "unavailable"; }
     static std::string moduleReport() { return "  (no Streamline)\n"; }
     bool setFrameConstants(const float *, const float *, const float *, const float *,
@@ -957,9 +958,25 @@ class Streamline {
     void pollFrameGenState() {
         if (ready_ && hasFG_ && fg_ != FrameGen::Off) refreshState();
     }
+    // whether the game's window is in front -- the app's to say (framesPresented: a 1 in front is not believed)
+    void setFront(bool f) { front_ = f; }
 
     int framesPresented() const {
         if (!ready_ || !hasFG_ || fg_ == FrameGen::Off) return 1;
+        // ...AND 0 IS "NOT COUNTED YET", NOT "NOTHING SHOWN" (user 2026-11-24: "when I first spawn into earth.bat the
+        // fps says 20 fps when its clearly fine"): after a (re)declare DLSS-G read 0 for ~10 s (earth.log "presenting 0
+        // of a possible 6") while it generated -- 1 is what it reports when it really shows only the rendered frame.
+        // So 0 counts as what was asked of it, capped at the card's maximum.
+        // ...AND SO DOES 1 WITH THE WINDOW IN FRONT (user 2026-11-24, after: "the in game fps is fine... its just the
+        // counter seems to be broken"): over the VRAM budget DLSS-G read "presenting 1 of a possible 6" for minutes while
+        // the game played smooth. In the background it really does present only the rendered frame, so 1 is kept there.
+        // V2_FG_COUNT_RAW=1: DLSS-G's own number, as before
+        static const bool kRaw = std::getenv("V2_FG_COUNT_RAW") != nullptr;
+        if (cachedPresented_ <= 0 || (!kRaw && cachedPresented_ == 1 && front_)) {
+            int extra = std::max(1, frameGenExtraFrames(fg_));
+            if (cachedValid_ && cachedMaxGen_ >= 1) extra = std::min(extra, cachedMaxGen_);
+            return extra + 1;
+        }
         return cachedPresented_;   // read only; polled at the top of the frame
     }
 
@@ -1179,6 +1196,7 @@ class Streamline {
     mutable std::chrono::steady_clock::time_point lastPoll_{};
     mutable int cachedPresented_ = 1, cachedMaxGen_ = 1;
     mutable bool cachedValid_ = false;
+    bool front_ = true;
 
     // The depth range ndcDepth() in Trace.cs.slang was written against. These
     // two numbers exist in three places -- there, in tracer.h, and here -- and
@@ -1228,8 +1246,9 @@ class Streamline {
     void refreshState() const {
         if (!slDLSSGGetState_) return;
         const auto now = std::chrono::steady_clock::now();
-        if (cachedValid_ &&
-            std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll_).count() < 1000)
+        // (every 250 ms while the count still reads 0, so the real one takes over as soon as DLSS-G has it)
+        if (cachedValid_ && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll_).count() <
+                                (cachedPresented_ <= 0 ? 250 : 1000))
             return;
         lastPoll_ = now;
 

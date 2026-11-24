@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include <ctime>   // (V2_HITCH_LIVE's clock)
 #include <chrono>
 #include "world/world_wind.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
@@ -253,6 +254,9 @@ static struct {
 bool bareArmVox(const std::string &dir, VoxModel *out);   // app_load.cpp: the body's right arm as the empty hand
 bool v2SoftPointerOn();   // app_capture.cpp: the game draws the menu pointer itself (Falcor patch 18)
 bool v2HelpIsOpen();      // ui/app_hud.cpp: the /help list is up under the T box
+static std::chrono::steady_clock::time_point gAmbT[7];   // (the ambience stage's first part, by its calls -- V2_HITCH_LIVE)
+static double gLapWas[32] = {};   // (V2_HITCH_LIVE: the lap sums at the last frame's start)
+static bool gIndoorsAudio = false;   // standing in a building or a placed cabin (the calls' walls and the room reverb)
 static int gGuardR = 0;   // the full-detail disc it has pulled in to; 0 the whole ring
 static double gGuardAt = -1e9, gGuardRoomSince = -1e9;
 // ...and how fast the room is going (GB/s, smoothed), from the last reading -- the
@@ -379,6 +383,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
 #endif
     // THE FRAME'S STREAMING SLICE (platform/framebudget.h): limited once the game is on screen, not while it loads
     gFrameBudget.begin(bootShown_);
+    v2::sampleprof::frameMark();   // (V2_SAMPLE_PROF + V2_SAMPLE_HITCH: the frames timed, the spikes' samples kept -- 11-23)
     // the mouse taken when the load ends -- see "THE MOUSE IS IN THE GAME" below
     // (a static, not a member: blink reloads this function while the game runs)
     static double bootCaptureUntil = 0.0;
@@ -482,6 +487,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                     std::printf("v2: the loading screen timed out with %d chunks still to come\n", missing);
             }
             if (go) {
+                // (THE JET'S MODELS NOW, under the screen still up -- preloadVehicle: getting in was a 1.3-2.1 s freeze)
+                if (clip_.ok && !opt_.spawnPlane) preloadVehicle("f16");
                 bootShown_ = true;
                 v2::loadMark("world resident, loading screen down");
                 // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen
@@ -609,6 +616,53 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (hw && ::IsIconic(hw)) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
     const auto hitchT0 = std::chrono::steady_clock::now();
+    // -- V2_HITCH_LIVE=<ms> (user 2026-11-24: "is it possible for you to monitor the game as Im playing it to identify the
+    //    hitching?" -> "yes"): every frame over <ms> AND 1.8x the recent ones, one line as it happens -- the clock, the
+    //    frame, the far trees' builds (the 11-24 suspect: frames since the last), the speed, and the last frame's split
+    //    (segFrame_, read before segBegin resets it). Text only: no profiler, nothing on screen ------------------------------
+    {
+        static const double kLiveMs = std::getenv("V2_HITCH_LIVE") ? std::atof(std::getenv("V2_HITCH_LIVE")) : 0.0;
+        static std::chrono::steady_clock::time_point prevT0{};
+        static double ema = 0.0;
+        static uint64_t farWas = 0;
+        static int farFrame = -100000;
+        static Vec3 posWas{0.0f, 0.0f, 0.0f};
+        if (kLiveMs > 0.0) {
+            const uint64_t farNow = world_.farBuildsDone();
+            if (farNow != farWas) farWas = farNow, farFrame = frameTick_;
+            if (prevT0.time_since_epoch().count() != 0 && bootShown_) {
+                const double wall = std::chrono::duration<double, std::milli>(hitchT0 - prevT0).count();
+                if (wall > kLiveMs && wall > 1.8 * ema && ema > 0.0) {
+                    const Vec3 d = pos_ - posWas;
+                    const float spd = std::min(9999.0f, std::sqrt(d.x * d.x + d.z * d.z) / float(std::max(wall, 1.0) * 0.001));
+                    const std::time_t tt = std::time(nullptr);
+                    std::tm lt{};
+                    localtime_s(&lt, &tt);
+                    char sp[32];   // (a re-base or a teleport moves the eye kilometres in a frame: "jump", not a speed)
+                    if (spd > 1500.0f) std::snprintf(sp, sizeof sp, "jump");
+                    else std::snprintf(sp, sizeof sp, "%.0f m/s", double(spd));
+                    std::printf("hitch: %02d:%02d:%02d  %.0f ms (recent %.0f) | far build %d frames ago | %s%s |", lt.tm_hour,
+                                lt.tm_min, lt.tm_sec, wall, ema, frameTick_ - farFrame, sp,
+                                car_.on ? " (vehicle)" : player_.fly ? " (flying)" : "");
+                    for (int k = 0; k < int(kSegCount); ++k)
+                        if (segFrame_[k] >= 2.0) std::printf("  %s %.1f", kSegName[k], segFrame_[k]);
+                    // ...AND THE STAGES BY THEIR NAMED PARTS (the lap timers -- life's populations, pre's ground and
+                    // trees, publish's parts), the last frame's, 3 ms and up
+                    std::printf("  ||");
+                    for (int k = 0; k < int(kLapCount); ++k) {
+                        const double lapMs = lapSum_[k] - gLapWas[k];
+                        if (lapMs >= 3.0) std::printf("  %s %.1f", kLapName[k], lapMs);
+                    }
+                    std::printf("%c", 10);
+                    std::fflush(stdout);
+                }
+                ema = ema <= 0.0 ? wall : 0.95 * ema + 0.05 * std::min(wall, 3.0 * ema);
+            }
+            for (int k = 0; k < int(kLapCount); ++k) gLapWas[k] = lapSum_[k];   // (the next frame's laps from here)
+            posWas = pos_;
+        }
+        prevT0 = hitchT0;
+    }
     {   // the last frame's waits, for dynamic resolution, before the split resets
         double busy = 0.0;
         for (int s = 0; s < int(kSegCount); ++s)
@@ -681,6 +735,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // starts and just after the previous present finished, which is the
     // only point they describe a completed frame.
     sl_.pollFrameGenState();
+    {
+        HWND hwP = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        sl_.setFront(!hwP || ::GetForegroundWindow() == hwP);
+    }
     // WHAT WAS ACTUALLY PRESENTED, counted here because nothing else can
     // see it. framesPresented() is DLSS-G's own count for the frame just
     // finished -- 1 means it presented only the rendered frame, 2 means it
@@ -2468,7 +2526,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     for (const Vec3 &t : lake_.tearsThisTick()) particles_.tear(t, simMs_);
     // ...AND ANY FISH THAT BROKE THE SURFACE, its ring of spray -- if you are near enough to see it
     for (const Vec3 &sp : lake_.splashesThisTick())
-        if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_);
+        if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_), lifeVoices_.splashAt(sp);   // (+ its sound)
     tickChunkSplashes();   // ...and any chunk falling into the water (see tickChunkSplashes)
     // ...AND THE SHARK'S BITE, as a cat's is taken (user 2026-10-11: "have the shark attack the person")
     if (lakeLive && lake_.biteThisTick() > 0) {
@@ -3034,6 +3092,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     gLifeProf.done();   // (V2_LIFE_PROF)
     segEnd(kSegLife);
+    const auto amb0 = std::chrono::steady_clock::now();   // (the ambience stage by its parts -- V2_HITCH_LIVE, below)
 
     // -- THE PENDANTS IN NUKETOWN'S ROOMS -------------------------------
     //
@@ -3083,11 +3142,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         publishPlacedTorchLights();   // ...and the placed torches (ui/app_room.cpp)
         publishCarLights();           // ...and your car's headlights (player/app_car.cpp)
         publishFireLights();          // ...and the explosions' fire (player/app_car.cpp, 2026-11-20)
+        gAmbT[0] = std::chrono::steady_clock::now();
         tickSkidMarks();              // ...and the drift marks it leaves (player/app_car.cpp)
+        gAmbT[1] = std::chrono::steady_clock::now();
         publishCaveLights();       // ...and the caves' glow mushrooms (world/app_cave.cpp)
+        gAmbT[2] = std::chrono::steady_clock::now();
         tickCliffVines();          // the cliffs' swaying vines (world/app_cave.cpp) -- their berries' lights next
+        gAmbT[3] = std::chrono::steady_clock::now();
         tickBridges();             // the map's bridges (world/app_bridge.cpp): their tiles, every frame
+        gAmbT[4] = std::chrono::steady_clock::now();
         publishCliffMossLights();  // ...and those berries' golden lights (world/app_cave.cpp)
+        gAmbT[5] = std::chrono::steady_clock::now();
         // ...AND A LEVEL'S SCREENS, animated (earth.bat's Times Square, 2026-11-10: "can you animate the bill boards") --
         // World::levelScreenMtl, the marker colour's own material; out of the table when no level is open
         {
@@ -3126,6 +3191,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // fps.bat"): there are no trees round it to measure, so it is stood in the wood outright -- the birds' bed at the
     // hour's chorus, the wind in the trees, the woods' calls; nothing else of the place (no water, desert, snow)
     const bool levelWood = world_.levelOn() && opt_.levelForestSound;
+    gAmbT[6] = std::chrono::steady_clock::now();
     ambience_.update(dt, notCanyon * (levelWood ? 1.0f : forestGain()) * (0.25f + 0.75f * lifeclock::chorus(gDayHour)) *
                              (1.0f - 0.8f * scape_.winter()) *
                              (1.0f - clampf(world_.terrain.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f)) *
@@ -3139,6 +3205,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // sets how near the water is. WHETHER IT RUNS is the spread of the
     // surfaces it found: a lake is one level, a stream falls. 33 column
     // queries a quarter second is nothing next to a frame.
+    const auto amb1 = std::chrono::steady_clock::now();
     static const bool scapeWhy = std::getenv("V2_SCAPE_WHY") != nullptr;   // a TEST knob: print the place
     scapeProbeAt_ += dt;
     if (scapeProbeAt_ >= 0.25f && (scape_.any() || scapeWhy)) {
@@ -3193,6 +3260,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // in Lake Tahoe -- so the ring's own answer takes the woods away:
         // gone in the water, half at 9 m out, all back by 18 m.
         pl.woods *= 1.0f - clampf((pl.water - 0.6f) / 0.4f, 0.0f, 1.0f);
+        // (the needles or the leaves: how much of the wood within 40 m is aspen -- the last answer kept where no tree stands)
+        if (clip_.ok && trees_.ok) {
+            const float a = trees_.aspenShareNear(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), 40.0f);
+            pl.broad = a >= 0.0f ? a : scapeAt_.broad;
+        }
         if (levelWood) pl = Soundscape::Place{}, pl.woods = 1.0f;   // (the level: the wood and nothing else -- see levelWood)
         scapeAt_ = pl;
         if (scapeWhy) {
@@ -3204,7 +3276,30 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             pl.snow, pl.high, gDayHour, streamCrowns_);
         }
     }
+    const auto amb2 = std::chrono::steady_clock::now();
     scapeAt_.cave = caveInside_ ? 1.0f : 0.0f;   // (every frame: the probe's four a second would lag the doorway)
+    // (the gust at the eye, for the leaves' rattle -- the crowns' own field)
+    scapeAt_.gust = (clip_.ok && trees_.ok) ? trees_.gustAt(clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z)) : 0.45f;
+    // (the beds' dip for a loud moment eases back -- vb::duckAmbience)
+    {
+        static const bool kNoDuck = std::getenv("V2_NO_DUCK") != nullptr;
+        vb::gAmbDuck = kNoDuck ? 0.0f : std::max(0.0f, vb::gAmbDuck - dt / 1.2f);
+        const float f = 1.0f - 0.55f * vb::gAmbDuck;
+        if (std::fabs(f - vb::gAmbDuckF) > 0.01f || (f == 1.0f && vb::gAmbDuckF != 1.0f)) {
+            vb::gAmbDuckF = f;
+            applyVolumes();
+        }
+    }
+    // ...AND THE PLACE'S REVERB (sound design #1, 2026-11-24): its preset and how much goes in, by where you are --
+    // a cave, indoors (gIndoorsAudio, the occluder's test), a canyon or among the high walls, a wood, the open
+    if (audio_.ready()) {
+        const bool canyonNow = scape_.canyonMix() > 0.5f;
+        const int rp = scape_.cave() > 0.5f ? 3 : gIndoorsAudio ? 4 : (canyonNow || scapeAt_.high > 0.6f) ? 2
+                     : scapeAt_.woods > 0.4f ? 1 : 0;
+        static const float kSend[5] = {0.10f, 0.28f, 0.40f, 0.50f, 0.22f};
+        audio_.setReverb(rp);
+        audio_.setReverbSend(player_.submerged() ? 0.0f : kSend[rp]);
+    }
     scape_.update(dt, scapeAt_, gDayHour, player_.submerged());
     // ...and under the surface the rest of the mix is heard through water
     {
@@ -3215,6 +3310,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         toolSfx_.setMuffle(mh);
         feet_.setMuffle(mh);
     }
+    const auto amb3 = std::chrono::steady_clock::now();
     // ...and every creature's own call, heard before it is seen -- platform/lifesound.h.
     {
         lifeHeardAt_ += dt;
@@ -3232,7 +3328,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 flies_.livePoints(&lifeHeard_);
             }
             birds_.livePoints(&lifeHeard_);
-            lake_.livePoints(&lifeHeard_);
+            if (lakeShown_) lake_.livePoints(&lifeHeard_);   // (not while the lake life is hidden -- [L] water off: no quack from nowhere)
             caveLifePoints(&lifeHeard_);   // ...and the cave's frogs, deep in (world/app_cave.cpp)
             // (THE ASSET EDITOR SPEAKS FOR ITS ANIMAL ALONE -- user 2026-11-19, the turkey still gobbling on the next one's
             //  slot: the shown animal's call is publishDeckCow's; the census heard none of the deck's rows)
@@ -3244,6 +3340,42 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             : clip_.ok ? scapeAt_.woods
                                        : clampf((tt.standDensity(pos_.x, pos_.z) - 0.2f) / 0.4f, 0.0f, 1.0f);
         lifeVoices_.setListener(pos_, forward());   // every call placed against the eye -- see Sfx::playAt
+        // ...AND WHAT IS IN THE WAY OF EACH (sound design #8, 2026-11-24): a RIDGE -- the ground standing a metre over the
+        // line from the eye to the call anywhere along it -- or the CABIN'S WALLS round you (an interior solid you stand
+        // in: every call outside is through them). V2_NO_OCCLUDE=1: none
+        {
+            static const bool kNoOcc = std::getenv("V2_NO_OCCLUDE") != nullptr;
+            bool &indoors = gIndoorsAudio;
+            if (frameTick_ % 15 == 0) {
+                indoors = false;
+                const WalkWorld ww = walkWorld();
+                for (int i = 0; i < ww.solidCount && !indoors; ++i) {
+                    const Solid &s = ww.solids[i];
+                    if (!s.interior) continue;
+                    indoors = std::fabs(player_.pos.x - s.cx) < s.hx && std::fabs(player_.pos.z - s.cz) < s.hz &&
+                              player_.pos.y >= s.baseY - 0.2f && player_.pos.y < s.top;
+                }
+            }
+            static bool occSet = false;   // (set once: the test reads `indoors` and the ground as they are)
+            if (!kNoOcc && clip_.ok && !occSet && (occSet = true))
+                lifeVoices_.setOccluder([this](const float *a, const float *b) {
+                    float occ = gIndoorsAudio ? 0.75f : 0.0f;
+                    const float dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+                    const float len = std::sqrt(dx * dx + dz * dz);
+                    if (len < 6.0f) return occ;
+                    // (only within kOccludeM: past it the line's far end is over ground that may not be loaded -- a 450 m
+                    //  eagle call read tiles from disk on the frame; a call that far is faint, and dulled by the air anyway)
+                    constexpr float kOccludeM = 120.0f;
+                    if (len > kOccludeM) return occ;
+                    const int n = std::clamp(int(len / 6.0f), 4, 24);
+                    for (int k = 1; k < n; ++k) {
+                        const float t = float(k) / float(n);
+                        const float x = a[0] + dx * t, z = a[2] + dz * t, y = a[1] + dy * t;
+                        if (lifeGroundM(x, z) > y + 1.0f) return 1.0f;
+                    }
+                    return occ;
+                });
+        }
         // (IN A CAVE THE OUTDOORS' CALLS ARE NOT HEARD -- the woods', the swamp's, the desert's, the water's birds all
         //  read nothing there; an animal in the cave with you is still heard)
         const float out = 1.0f - scape_.cave();
@@ -3258,7 +3390,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);
         hissWithTongues(lifeVoices_, bunnies_, pos_, deckCow());   // (a snake hisses as its tongue comes out)
+        // ...AND THE LIFE MOVING (sound design #5, 2026-11-24): a flushed bird's wings, a big animal's bolt through the
+        // brush (the deer, elk, moose, the horses, a boar or a bear -- not a rabbit's), a fish breaking the surface
+        for (const Vec3 &f : birds_.takeFlushes()) lifeVoices_.wingsAt(f);
+        for (const Bunnies::Bolt &b : bunnies_.takeBolts()) {
+            const std::string nm = bunnies_.marchName(b.kind);
+            const bool big = nm.find("deer") != std::string::npos || nm.find("doe") != std::string::npos ||
+                             nm.find("buck") != std::string::npos || nm.find("elk") != std::string::npos ||
+                             nm.find("moose") != std::string::npos || nm.find("horse") != std::string::npos ||
+                             nm.find("boar") != std::string::npos || nm.find("bear") != std::string::npos ||
+                             nm.find("caribou") != std::string::npos || nm.find("goat") != std::string::npos;
+            if (big) lifeVoices_.boltAt(Vec3(b.x, b.y, b.z));
+        }
     }
+    const auto amb4 = std::chrono::steady_clock::now();
     desertBed_.update(dt, clampf(world_.terrain.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * (1.0f - scape_.cave()) * notCanyon *
                               (levelWood ? 0.0f : 1.0f));
     // A TREE COMING DOWN CRACKS, AND THUDS WHEN IT LANDS (user 2026-10-19) -- life on or off (World::takeFellSounds):
@@ -3276,6 +3421,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 // remove that sound from the mushrooms") -- a cut one goes over through the same fell, silently
                 if (trees_.isMushroomKind(f.kind)) continue;
                 const int v = lifeVoices_.treeFalls(f.at, f.heightM);
+                vb::duckAmbience(0.6f * std::clamp(1.0f - length(f.at - pos_) / 80.0f, 0.0f, 1.0f));
                 if (cracking.size() >= 32) cracking.erase(cracking.begin());
                 cracking.push_back({f.born, f.slot, v});
                 std::printf("v2: a %.0f m tree cracks as it goes\n", double(f.heightM));
@@ -3289,6 +3435,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         break;
                     }
                 lifeVoices_.treeLands(f.at, f.heightM, v);
+                vb::duckAmbience(std::clamp(1.0f - length(f.at - pos_) / 80.0f, 0.0f, 1.0f));
                 std::printf("v2: a %.0f m tree hits the ground -- thud%s\n", double(f.heightM),
                             !matched ? " (no crack heard for it)" : v ? ", its crack stopped" : ", its crack (silent here) stopped");
             }
@@ -3305,6 +3452,22 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // fault anywhere in the GPU half, including on a driver thread we do
     // not own, still knows which frame and which place it died in.
     v2::crumbFrame(long(frameTick_), player_.pos.x, player_.pos.y, player_.pos.z, simMs_);
+    // -- THE AMBIENCE STAGE BY ITS PARTS (user 2026-11-24, live-watched: a 378 ms frame flying, 350 of it here): with
+    //    V2_HITCH_LIVE on, a stage over 30 ms says which part -- the beds and their probe, the place's reverb and
+    //    soundscape, the life's calls (their census, the occluder's ground samples), the rest
+    if (static const bool kLive = std::getenv("V2_HITCH_LIVE") != nullptr; kLive) {
+        const auto amb5 = std::chrono::steady_clock::now();
+        auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        if (ms(amb0, amb5) > 30.0)
+            std::printf("hitch-ambience: %.1f ms -- lights %.1f skid %.1f cave lights %.1f cliff vines %.1f BRIDGES %.1f moss %.1f "
+                        "vr+canyon %.1f bird bed %.1f | place probe %.1f | reverb + soundscape %.1f | life calls %.1f | desert bed, rest "
+                        "%.1f%c",
+                        ms(amb0, amb5), ms(amb0, gAmbT[0]), ms(gAmbT[0], gAmbT[1]), ms(gAmbT[1], gAmbT[2]), ms(gAmbT[2], gAmbT[3]),
+                        ms(gAmbT[3], gAmbT[4]), ms(gAmbT[4], gAmbT[5]), ms(gAmbT[5], gAmbT[6]), ms(gAmbT[6], amb1), ms(amb1, amb2),
+                        ms(amb2, amb3), ms(amb3, amb4), ms(amb4, amb5), 10);
+    }
     segEnd(kSegAmbience);
     sl_.markSimulationEnd();
 

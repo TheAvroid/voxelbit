@@ -19,6 +19,13 @@
 #include <algorithm>
 #include <filesystem>
 #include <thread>
+#include <atomic>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 #include <tuple>
 
 namespace v2 {
@@ -680,6 +687,19 @@ size_t ForestApp::cutBridgeTile(const Bridge &br, const Bridge::Tile &t, VoxMode
 static int gBridgeTpl = -1;
 static std::vector<uint8_t> gBridgeTplIds;
 static int gBridgeJobs = 0;   // (tiles on the workers now -- at most kBridgeJobs at once)
+// THE HOUSES' OWN WORKERS, FOUR AT ONCE TOO (user 2026-11-24, "are you watching my game for hitches": 10 of 20-170 ms in
+// tickBridges with nothing added, standing still) -- a house's voxels were started on a thread of their own for EVERY
+// wanted house the frame it came into the list, uncounted: hundreds at once on every core, the main thread starved.
+// Counted by the thread itself (it ends it), so one whose tile left the list still gives its place back
+static std::atomic<int> gHouseJobs{0};
+static constexpr int kHouseJobs = 4;
+static int gHouseStarts = 0, gCutStarts = 0;   // (this frame's -- the hitch line)
+// (and every bridge/house worker under the game's own threads: they wait, the frame does not)
+static void bridgeWorkerLow() {
+#ifdef _WIN32
+    ::SetThreadPriority(::GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+#endif
+}
 
 // ...AND ONE MADE NOW, ON THIS THREAD (a bite into a house: houseChip re-meshes the tiles it reached at once)
 bool ForestApp::buildBridgeTileNow(Bridge &br, Bridge::Tile &t) {
@@ -700,13 +720,46 @@ bool ForestApp::buildBridgeTileNow(Bridge &br, Bridge::Tile &t) {
 // cut and the mesh on a worker. false: nothing to build (t.model -2)
 bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
     if (br.hKind >= 0 && br.col.empty()) {   // (a house's voxels, the first time it is wanted -- see loadBridges)
+        // ...ON A WORKER (Bridge::HouseOut): started the first time, taken in when done -- until then the tile waits
+        // (true, no job: asked again next frame). V2_HOUSE_SYNC=1: made here, as before
+        static const bool kSync = std::getenv("V2_HOUSE_SYNC") != nullptr;
         HouseRec hr;
         hr.xz = br.hxz;
         hr.kind = br.hKind, hr.roof = br.hRoof, hr.levels = br.hLevels;
         hr.height = br.hH, hr.footLo = br.hLo, hr.footHi = br.hHi, hr.seed = br.hSeed;
-        if (!buildHouse(br, hr, br.hDatum) || br.col.empty()) {
-            t.model = -2;
-            return false;
+        if (kSync) {
+            if (!buildHouse(br, hr, br.hDatum) || br.col.empty()) {
+                t.model = -2;
+                return false;
+            }
+        } else if (!br.houseJob) {
+            if (gHouseJobs.load(std::memory_order_acquire) >= kHouseJobs) return true;   // (four already: asked again later)
+            auto hj = std::make_shared<Bridge::HouseOut>();
+            br.houseJob = hj;
+            const float datum = br.hDatum;
+            gHouseJobs.fetch_add(1, std::memory_order_acq_rel);
+            ++gHouseStarts;
+            std::thread([hj, hr, datum]() {
+                bridgeWorkerLow();
+                hj->ok = buildHouse(*hj, hr, datum) && !hj->col.empty();
+                hj->done.store(true, std::memory_order_release);
+                gHouseJobs.fetch_sub(1, std::memory_order_acq_rel);
+            }).detach();
+            return true;
+        } else if (!br.houseJob->done.load(std::memory_order_acquire)) {
+            return true;   // (still being made)
+        } else {
+            const std::shared_ptr<Bridge::HouseOut> hj = std::move(br.houseJob);
+            if (!hj->ok) {
+                t.model = -2;
+                return false;
+            }
+            // (the box is the load's -- buildHouse's boxOnly made the same numbers -- so only the voxels come in)
+            br.i0 = hj->i0, br.j0 = hj->j0, br.y0 = hj->y0, br.nx = hj->nx, br.ny = hj->ny, br.nz = hj->nz;
+            br.half = hj->half, br.flags = hj->flags;
+            br.vox = std::move(hj->vox);
+            br.colLo = std::move(hj->colLo);
+            br.col = std::move(hj->col);
         }
     }
     if (gBridgeTpl < 0 || !world_.flyerEntryIds(gBridgeTpl)) {
@@ -735,7 +788,9 @@ bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
     Bridge::Tile geo = t;
     geo.job.reset();
     const std::vector<uint8_t> ids = gBridgeTplIds;
+    ++gCutStarts;
     std::thread([bp, geo, ids, job]() {
+        bridgeWorkerLow();
         VoxModel m;
         job->got = cutBridgeTile(*bp, geo, &m);
         if (job->got) {
@@ -748,10 +803,19 @@ bool ForestApp::buildBridgeTile(Bridge &br, Bridge::Tile &t) {
     return true;
 }
 
+static uint64_t gBridgeBytes = 0;   // the built tiles' structures, bytes (tickBridges' budget)
+static bool gBridgeCount = true;    // (counted again at the next tick)
+static bool gBridgeTight = false;   // (the card within kBridgeRoomGB of its budget: no new tile, the far ones let go)
 void ForestApp::tickBridges() {
     if (bridges_.empty() || !clip_.ok) return;
     const bool show = !world_.levelOn();
     constexpr float kBridgeDrawM = 3000.0f, kBridgeKeepM = 3600.0f;
+    // (V2_HITCH_LIVE: the parts of a slow one -- user 2026-11-24, a 419 ms jet frame here)
+    const auto bt0 = std::chrono::steady_clock::now();
+    std::chrono::steady_clock::time_point bt1 = bt0, bt2 = bt0;
+    int brReleased = 0, brAdded = 0;
+    size_t brTiles = 0;
+    gHouseStarts = 0, gCutStarts = 0;
     auto midOf = [&](const Bridge &br, const Bridge::Tile &t) {
         const Vec3 corner(float(double(br.i0 + t.x0) * VOXEL_M - clip_.originX), clip_.datumY + float(double(br.y0 + t.y0) * VOXEL_M),
                           float(double(br.j0 + t.z0) * VOXEL_M - clip_.originZ));
@@ -771,7 +835,9 @@ void ForestApp::tickBridges() {
                 else if (t.model >= 0 && d2 > kBridgeKeepM * kBridgeKeepM) {
                     world_.releaseFlyerModel(t.model);   // (no slot wears it: it left the near list before it got this far)
                     t.model = -1;
+                    ++brReleased;
                 }
+                ++brTiles;
             }
         }
         const size_t keep = std::min(cands.size(), size_t(kBridgeSlots));
@@ -786,6 +852,35 @@ void ForestApp::tickBridges() {
         for (Bridge &br : bridges_)
             for (Bridge::Tile &t : br.tiles) t.want = false;
         for (const auto &w : bridgeWant_) bridges_[size_t(w.first)].tiles[size_t(w.second)].want = true;
+        // ...AND A BUILT ONE NO LONGER WANTED GIVES ITS MODEL BACK NOW (user 2026-11-24: the game at 4 fps, 12.5 of 10.3 GB --
+        // "v2::blasSlab 5250 MB", 4954 MB of it live -- after a x12 flight over the bridges and houses: every tile built kept
+        // its structure until 3.6 km behind, the big ones 100+ MB each). Its slot is let go just below; the model goes
+        // kFlyerReleaseFrames later (releaseFlyerModel), when nothing draws it. V2_BRIDGE_KEEP_OLD=1: kept to 3.6 km
+        static const bool kKeepOld = std::getenv("V2_BRIDGE_KEEP_OLD") != nullptr;
+        // (a margin past the near list's edge, kBridgeMarginM, so one hovering at the edge does not build and drop the same
+        // tile over and over)
+        constexpr float kBridgeMarginM = 300.0f;
+        const float edgeM = (keep > 0 && keep == size_t(kBridgeSlots) ? std::sqrt(std::get<0>(cands[keep - 1])) : kBridgeDrawM) + kBridgeMarginM;
+        if (!kKeepOld)
+            for (Bridge &br : bridges_)
+                for (Bridge::Tile &t : br.tiles)
+                    if (t.model >= 0 && !t.want) {   // (its slot, if any, goes dark on the hold model just below)
+                        const Vec3 q = midOf(br, t) - pos_;
+                        if (!gBridgeTight && q.x * q.x + q.z * q.z <= edgeM * edgeM) continue;
+                        world_.releaseFlyerModel(t.model);
+                        t.model = -1;
+                        ++brReleased;
+                    }
+        // A JOB WHOSE TILE LEFT THE LIST IS COLLECTED HERE (2026-11-24, found in the A/B on the user's route: the finished
+        // jobs were taken only off the near list, so one whose tile fell out of it while on a worker -- a jet does that in
+        // seconds -- held its place in kBridgeJobs for ever; four of them, and no house or bridge was built again)
+        for (Bridge &br : bridges_)
+            for (Bridge::Tile &t : br.tiles)
+                if (!t.want && t.job && t.job->done.load(std::memory_order_acquire)) {
+                    t.job.reset();
+                    --gBridgeJobs;
+                }
+        gBridgeCount = true;   // (counted again below)
         for (int s = 0; s < kBridgeSlots; ++s) {
             auto &own = bridgeSlotOwner_[size_t(s)];
             if (own.first < 0) continue;
@@ -798,6 +893,7 @@ void ForestApp::tickBridges() {
                                    Vec3(0, 1, 0), Vec3(0, 0, 1), /*flush=*/false);
         }
     }
+    bt1 = std::chrono::steady_clock::now();
     // BUILT ON WORKERS, NEAREST FIRST (2026-11-20, "the game is hitching in general" -- a tile's model was 100-470 ms of the
     // main thread): each wanted tile's voxels are cut and meshed on a worker (buildBridgeTile -- at most kBridgeJobs at
     // once), and the finished ones go in as models of their own with the bridges' template's colour table, their
@@ -808,10 +904,33 @@ void ForestApp::tickBridges() {
         constexpr int kBridgeJobs = 4;
         const auto t0 = std::chrono::steady_clock::now();
         bool batch = false;
+        // ...WITHIN A BUDGET OF VIDEO MEMORY (the same 12.5 GB): the built tiles' structures counted (every scan, and as
+        // each goes in); past kBridgeBudgetMB no new tile is built -- the near list is nearest first, so the nearest are
+        // in. V2_BRIDGE_BUDGET_MB=0: no budget
+        static const double kBridgeBudgetMB = std::getenv("V2_BRIDGE_BUDGET_MB") ? std::atof(std::getenv("V2_BRIDGE_BUDGET_MB")) : 768.0;
+        if (gBridgeCount) {
+            gBridgeCount = false;
+            gBridgeBytes = 0;
+            for (const Bridge &br : bridges_)
+                for (const Bridge::Tile &t : br.tiles)
+                    if (t.model >= 0) gBridgeBytes += world_.flyerBlasBytes(t.model);
+        }
+        // ...AND WITHIN WHAT THE CARD HAS LEFT (the A/B on the user's route, 2026-11-24: the world alone at 10.1-10.3 of
+        // 10.5 GB, so 768 MB of houses still put it over): past kBridgeRoomGB of the budget Windows gives the game, no
+        // new tile -- but the nearest kBridgeFloorMB always. Asked every 20 frames
+        static const double kBridgeRoomGB = std::getenv("V2_BRIDGE_ROOM_GB") ? std::atof(std::getenv("V2_BRIDGE_ROOM_GB")) : 0.4;
+        constexpr double kBridgeFloorMB = 128.0;
+        if (bridgeTickN_ % 20 == 1) {
+            const double use = vramUsedGB(), bud = vramBudgetGB();
+            gBridgeTight = bud > 0.0 && use > bud - kBridgeRoomGB;
+        }
+        const double brMB = double(gBridgeBytes) / 1048576.0;
+        const bool overBudget = (kBridgeBudgetMB > 0.0 && brMB > kBridgeBudgetMB) || (gBridgeTight && brMB > kBridgeFloorMB);
         for (const auto &w : bridgeWant_) {
             Bridge &br = bridges_[size_t(w.first)];
             Bridge::Tile &t = br.tiles[size_t(w.second)];
             if (t.model != -1) continue;   // (built, or nothing to build)
+            if (overBudget) break;         // (the budget spent: the rest wait for room -- nearest first)
             if (!t.job) {
                 if (gBridgeJobs < kBridgeJobs) buildBridgeTile(br, t);
                 continue;
@@ -826,6 +945,8 @@ void ForestApp::tickBridges() {
             }
             if (!batch) world_.beginFlyerBatch(), world_.setLazyMaterials(true), batch = true;
             t.model = world_.addFlyerMesh(gBridgeTpl, job->mesh, job->sx, job->sy, job->sz);
+            ++brAdded;
+            if (t.model >= 0) gBridgeBytes += world_.flyerBlasBytes(t.model);
             if (t.model < 0) {
                 t.model = -2;
                 continue;
@@ -834,6 +955,7 @@ void ForestApp::tickBridges() {
         }
         if (batch) world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);
     }
+    bt2 = std::chrono::steady_clock::now();
     // DRAWN: each built tile of the near list in ITS OWN slot (see the near list above) -- a free one taken the first
     // frame it is built, nearest first
     int freeAt = 0;
@@ -852,6 +974,17 @@ void ForestApp::tickBridges() {
     }
     world_.flushFlyerInstances();   // (the vines flush before this is called: its own slots go up here)
     bridgesShown_ = show;
+    if (static const bool kLive = std::getenv("V2_HITCH_LIVE") != nullptr; kLive) {
+        auto ms = [](std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        const auto bt3 = std::chrono::steady_clock::now();
+        if (ms(bt0, bt3) > 20.0)
+            std::printf("hitch-bridges: %.1f ms -- the near list %.1f (%zu tiles looked at, %d models given back) | built ones in %.1f "
+                        "(%d added; started %d houses, %d tiles -- %d houses on workers) | drawn + flush %.1f%c",
+                        ms(bt0, bt3), ms(bt0, bt1), brTiles, brReleased, ms(bt1, bt2), brAdded, gHouseStarts, gCutStarts,
+                        gHouseJobs.load(), ms(bt2, bt3), 10);
+    }
 }
 
 bool ForestApp::houseRay(const Vec3 &from, const Vec3 &dir, float reachM, Vec3 *at, float *dist) const {
@@ -938,6 +1071,7 @@ int ForestApp::houseChip(const Vec3 &at, const Vec3 &dir, int radiusVox) {
             if (t.model == -1) continue;   // (not built now: it is cut from the carved voxels when it is)
             const int old = t.model;
             t.model = -1;
+            gBridgeCount = true;   // (its structure changes size: tickBridges counts again)
             world_.beginFlyerBatch(), world_.setLazyMaterials(true);
             buildBridgeTileNow(br, t);
             world_.endFlyerBatchLazy(), world_.setLazyMaterials(false);

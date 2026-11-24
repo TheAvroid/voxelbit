@@ -3510,6 +3510,9 @@ class World {
     // how many trees the layer will hold once every region is in (0: not known) -- the far structure's buffers are
     // made that size once, not grown build by build through a load (each growth a second copy for a while)
     void setFarTreeReserve(uint32_t n) { farReserve_ = n + n / 10; }
+    // (what TreeStream thins the far trees to: each of the background build's two far structures holds farAsyncCap_ --
+    //  0 before the first build, or with the background build off)
+    uint32_t farStreamCap() const { return farAsyncCap_; }
     // THE HOLE the far trees' structure is not asked in (LOCAL m): x, z its middle, R^2, 1 when there is one
     void farHole(float out[4]) const {
         out[0] = anchorX_, out[1] = anchorZ_, out[2] = kNearR * kNearR;
@@ -3779,6 +3782,13 @@ class World {
     // kFlyerReleaseFrames frames later -- every instance is re-published each
     // frame, so by then nothing draws it -- and its index stays, empty, so no
     // other model's number moves. Never pass a model something still wears.
+    // A MODEL'S STRUCTURE BYTES (its slab range; its own buffer otherwise), 0 when given back -- /vram's model census
+    uint64_t flyerBlasBytes(int i) const {
+        if (i < 0 || i >= int(flyers_.size()) || flyers_[size_t(i)].released) return 0;
+        const Blas &b = flyers_[size_t(i)].blas;
+        return b.range ? b.range->len : (b.buffer ? b.buffer->getSize() : 0);
+    }
+    int flyerCount() const { return int(flyers_.size()); }
     void releaseFlyerModel(int i) {
         if (i < 0 || i >= int(flyers_.size()) || flyers_[size_t(i)].released) return;
         flyerRelease_.push_back({i, frameNo_ + kFlyerReleaseFrames});
@@ -10080,7 +10090,14 @@ class World {
         // cover is kept, in trees. 0: as it is. x and z are the corner of the model so scaled (TreeStream::fill)
         uint8_t wide = 0;
         // (`wide` in QUARTER halvings since 2026-11-21 -- TreeStream::kThinLevels: the kept trees widen as smoothly as they thin)
-        static float wideXZ(int b) { return b <= 0 ? 1.0f : std::min(8.0f, std::pow(2.0f, 0.5f * float(b) / 4.0f)); }
+        // (...AND A LITTLE PAST THE CROWNS' OWN COVER -- user 2026-11-24, a shot from the jet: "theres still sparseness at a
+        //  distance ... should you double the tree detail distance?" -- no room for that on a 12 GB card; the kept trees
+        //  spread instead: kFarWideK of a halving a step (0.5 is their cover exactly). V2_FAR_WIDE_K: the exponent)
+        static float farWideK() {
+            static const float k = std::getenv("V2_FAR_WIDE_K") ? float(std::atof(std::getenv("V2_FAR_WIDE_K"))) : 0.75f;   // (0.5 = the crowns' cover exactly, as before 11-24)
+            return k;
+        }
+        static float wideXZ(int b) { return b <= 0 ? 1.0f : std::min(8.0f, std::pow(2.0f, farWideK() * float(b) / 4.0f)); }
         static float wideY(int b) { return b <= 0 ? 1.0f : std::min(1.6f, 1.0f + 0.12f * float(b) / 4.0f); }
     };
     // THE SLOTS CHANGED: [first, end) ranges of them (all of them when `all`).
@@ -10362,8 +10379,67 @@ class World {
     std::vector<uint8_t> farGhost_;                           // per slot: 1 = a ghost
     std::vector<uint32_t> farGhosts_;                         // ...listed
     uint32_t farBuildCount_ = 0;
+    // -- THE FAR BUILD IN THE BACKGROUND (user 2026-11-23: the hitch push -> "yes") ---------------------------------------
+    // A far build was ~33 ms of GPU in the frame it ran (2.6 M instances on the 4070), every 1.2-2 s while far regions
+    // streamed in -- THE hitch after a flight. Now it is built on a D3D12 COMPUTE QUEUE into the OTHER of two far
+    // structures while the frames go on tracing the one bound; swapped in the frame its fence says it is done:
+    //   * the request (farAsyncRequest, the build's frame R): the far descs as uploaded this frame are its input; the
+    //     ghosts written (finalizeFarGhosts) keep their OLD infos on the GPU (farHeldInfo_) and the marks of what changed
+    //     since the last build stay (farReqMarked_) -- the bound structure still draws what it was built with;
+    //   * the kick (farAsyncKick, the next frame's top): the graphics queue signals the frame R work, the compute queue
+    //     waits on it, builds, signals its own fence;
+    //   * in flight: the far descs' uploads wait (farDescPending_); a far slot whose desc changes is remembered with its
+    //     desc as built (farTouched_, farReqDesc_);
+    //   * the swap (farAsyncPoll -> farAsyncSwap): bound, the held infos up, the marks taken again against the new build,
+    //     the copies that stood for built trees let go, the far build counted (TreeStream's ghost blocks free).
+    // A forced build (farNow_: a re-base, the instance IDs moved, the copies' gap full) waits for one in flight and is
+    // built at once, as before. Each far structure holds farAsyncCap_ (V2_FAR_ASYNC_SHARE of the reserve's buffer,
+    // TreeStream thins to it). V2_FAR_ASYNC=0 (or Vulkan): one structure, built in the frame, as before.
+    struct FarAsync;                                          // (world_tlas.cpp: the compute queue, its list, its fence)
+    ref<Buffer> tlasFarBufs_[2];
+    ref<RtAccelerationStructure> tlasFarAs_[2];
+    int farCur_ = 0;                                          // the one bound (tlasFar_ / tlasFarBuffer_)
+    uint64_t farFreeAt_[2] = {0, 0};                          // a structure is free to build into once deviceDone_ >= it
+    bool farNeedSignal_ = false;                              // (frameMark signals the epoch the old one waits on)
+    bool farInFlight_ = false, farKickPending_ = false, farGhostNow_ = false;
+    int farTarget_ = -1;
+    uint32_t farFlightCnt_ = 0, farAsyncCap_ = 0;
+    uint64_t farFlightIdx_ = 0;                               // (the in-flight build's number, its fence value)
+    uint64_t farFlightFrame_ = 0;                             // (the frame it was asked for in)
+    ref<Buffer> farFlightDesc_, farFlightScratch_;            // (held while the compute queue reads/writes them)
+    std::vector<uint32_t> farReqMarked_;                      // slots marked (farStaleMark_ != 0) at the request
+    std::vector<uint8_t> farTouched_;                         // per slot: its far desc changed in flight
+    std::vector<uint32_t> farTouchedList_;
+    std::unordered_map<uint32_t, RtInstanceDesc> farReqDesc_; // ...its desc at the request (the build's)
+    std::vector<std::pair<uint32_t, V6Instance>> farHeldInfo_;// ghosts written at the request: their new info, at the swap
+    std::vector<std::pair<uint32_t, uint32_t>> farDescPending_;   // far slot runs whose descs wait to go up
+    std::vector<std::pair<uint32_t, uint32_t>> farDescOnly_;      // runs whose DESCS go up at the next rebuild, not their
+                                                                  // infos (empty ghosts at a background build's request)
+    uint64_t farAsyncBuilds_ = 0, farAsyncSync_ = 0;          // (counted for the profile line)
+  public:
+    uint64_t farBuildsDone() const { return farAsyncBuilds_ + farAsyncSync_ + uint64_t(prof_.tlasFarBuilds); }   // (V2_HITCH_LIVE)
+  private:
+    double farAsyncWaitMs_ = 0.0;
+    bool farAsyncTried_ = false;
+    void farAsyncInit();
+    // (a build due THIS frame: forced (farNow_), or the ghosts written for it (farGhostNow_ -- may go to the background).
+    //  A change in such a frame is not marked: the build takes it as it is)
+    bool farDueNow() const { return farNow_ || farGhostNow_; }
+    void uploadFarDescRuns(const std::vector<std::pair<uint32_t, uint32_t>> &runs);   // (a cancelled request's: now)
+    bool farAsyncOn() const;                                  // V2_FAR_ASYNC and D3D12, and the queue made
+    bool farAsyncCan(uint32_t cnt) const;                     // ...and this build may go there
+    void farAsyncKick();
+    bool farAsyncPoll(bool wait);
+    void farAsyncSwap();
+    void farAsyncCancel();
+    void uploadInfoSlots(std::vector<uint32_t> &slots);       // treeInfos_ of these slots up, as runs
+    // (LAST of these: destroyed first -- it waits for its build. shared_ptr: its deleter made where FarAsync is whole,
+    //  world_tlas.cpp -- World is destroyed in units that never see it)
+    std::shared_ptr<FarAsync> farAsync_;
     bool farDue() const {
-        if (!tlasFar_ || farNow_) return true;
+        // (one in flight: only a forced build -- which waits for it first)
+        if (farInFlight_) return bool(farNow_);
+        if (!tlasFar_ || farNow_ || farGhostNow_) return true;
         const bool soft = farSoft_ && farFramesSince_ >= farEvery(), lazy = farLazy_ && farFramesSince_ >= kFarLazyFrames;
         if (!soft && !lazy) return false;
         // ...IN A FRAME WITH ROOM (platform/framebudget.h): one whose streaming slice is spent passes it on -- up to twice
@@ -10383,8 +10459,20 @@ class World {
     // (MEASURED 2026-11-13, dia50 thinned: every ~85 frames a 1.4 M build was 107 builds a load and 8% hitches -- the far
     //  trees streaming in now come in batches, 4-10 s apart; nothing near waits on it: a change near you has its copy)
     // THE WAIT BETWEEN FAR BUILDS WHILE TREES WAIT UNDRAWN -- SECONDS, AND SHORTER THE MORE THERE ARE (user 2026-11-13, a video: a valley bare for seconds after a fast flight, then every tree at once): it was 240..600 FRAMES whatever waited -- 6 s at 40 fps, 13 s at the recorder's 19 -- and at 400 m/s 290-390 thousand trees stood loaded and undrawn. farWaitN_: the trees that came with no copy + the ghosts, since the last build; farFrameMs_: the frame, smoothed (refitTlas)
-    int farEvery() const { const uint32_t w = farWaitN_.load(std::memory_order_relaxed); const float secs = w >= 100000u ? 1.2f : w >= 20000u ? 2.0f : w >= 2000u ? 3.0f : 6.0f;   /* (0.6 / 1.2 / 2.5 / 5 s put a far build every 15-20 frames of a load, each writing up to 156k replaced slots: 19-75 ms frames -- 11-13 hitch pass) */ return std::max(8, int(secs * 1000.0f / std::max(farFrameMs_, 4.0f))); }
+    // ...ONLY WHAT WOULD BE BARE IS URGENT (user 2026-11-24: "theres still some major hitching in the game"): every far build
+    // is ~30-40 ms of GPU however little changed -- on the compute queue it still stretches the frame it shares to 55-75 ms
+    // -- and after a flight they came every ~1.5 s for minutes, standing still: ~170 k trees "waiting" at each, nearly all
+    // of them regions ALREADY DRAWN being filled in finer, and the ghosts (gone trees, still drawn) of the same. Neither
+    // leaves anything bare, so they count in farRefillN_, on a slow clock (8 s, 4 s past 400 k); a NEW region's trees
+    // (farWaitN_ -- the bare valley after a flight, 11-13) keep the quick one. V2_FAR_REFILL_URGENT=1: all urgent, as before
+    int farEvery() const {
+        const uint32_t w = farWaitN_.load(std::memory_order_relaxed), r = farRefillN_.load(std::memory_order_relaxed);
+        const float secs = w >= 100000u ? 1.2f : w >= 20000u ? 2.0f : w >= 2000u ? 3.0f : r >= 400000u ? 4.0f : r > 0u ? 8.0f : 6.0f;   /* (0.6 / 1.2 / 2.5 / 5 s put a far build every 15-20 frames of a load, each writing up to 156k replaced slots: 19-75 ms frames -- 11-13 hitch pass) */
+        return std::max(8, int(secs * 1000.0f / std::max(farFrameMs_, 4.0f)));
+    }
     std::atomic<uint32_t> farWaitN_{0};
+    std::atomic<uint32_t> farRefillN_{0};   // (the trees of regions filled in again finer + the ghosts, since the last build -- farEvery)
+    std::vector<uint8_t> farRefill_;        // per slot: written by a region filling in again (markFarRefill) -- not urgent
     float farFrameMs_ = 22.0f;
     int farFramesSince_ = 1000;
     bool isFarSlot(size_t s) const { return s >= size_t(farLo_) && s < size_t(farHi_); }
@@ -12016,6 +12104,10 @@ class World {
         stagedSinceFrame_ = 0;
         if (!framesMarked_++) deviceFramesAtLoad_ = deviceFramesForced_;
         ringSignalAtFrame();
+        // THE FAR BUILD IN THE BACKGROUND (see farAsync_): a request of the last frame goes to the compute queue now --
+        // the last frame's work, its far descs' uploads with it, all submitted -- and a swapped-out structure's last
+        // frames are told to the fence (farFreeAt_)
+        if (farKickPending_ || farNeedSignal_) farAsyncKick();
     }
     void ringSignalAtFrame();      // the staging ring's epoch told to the fence (world_stream.cpp)
     static int ringSignalMode();   // V2_RING_SIGNAL
@@ -13133,6 +13225,14 @@ public:
     // INCLUDING the pools' floors, and every sway kit no plant is wearing.
     // Returns the bytes let go (they leave the device's count a frame later).
     size_t shedVram(bool hard = true);   // !hard: the pools keep their floors -- see app_frame
+    // THESE SLOTS ARE A REGION ALREADY DRAWN, FILLED IN AGAIN (TreeStream::update): their far trees are not urgent -- the
+    // region shows its old trees until the next far build (farEvery's slow clock). V2_FAR_REFILL_URGENT=1: ignored
+    void markFarRefill(int start, int n) {
+        static const bool kOff = std::getenv("V2_FAR_REFILL_URGENT") != nullptr;
+        if (kOff || start < 0 || n <= 0) return;
+        if (farRefill_.size() < size_t(start + n)) farRefill_.resize(size_t(start + n) + 65536, 0);
+        std::fill(farRefill_.begin() + start, farRefill_.begin() + start + n, uint8_t(1));
+    }
     double bytesPerNearChunk() const {
         if (!asHeap_ || chunks_.empty()) return 0.0;
         return double(asHeap_->live) / double(chunks_.size());

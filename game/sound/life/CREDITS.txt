@@ -121,6 +121,18 @@ wolf_1.mp3, wolf_2.mp3  <-  "Wolf howls.ogg", Wikimedia Commons, from USFWS
   https://commons.wikimedia.org/wiki/File:Wolf_howls.ogg
 
 -- Freesound, CC0 (public domain dedication) --
+moves/wings_1.mp3, wings_2.mp3  <-  "Bird wing flaps and leaves rustling close nature" by Matteo_Fusi,
+  https://freesound.org/people/Matteo_Fusi/sounds/843855/ (two bursts, 5.5 s and 11.7 s; 2026-11-24)
+moves/wings_3.mp3  <-  "pigeon_take_off" by sinewave1kHz, https://freesound.org/s/207387/
+moves/wings_4.mp3  <-  "Birds_flapping 1.wav", https://freesound.org/s/164477/
+moves/splash_1.mp3, splash_2.mp3  <-  "Fish Jumping Splash 2 / 1" by paulprit,
+  https://freesound.org/s/507091/ and https://freesound.org/s/507092/
+moves/bolt_1..3.mp3  <-  built from the game's own nature/steps hoof_* and leaves_* takes (a bound through
+  the brush, fading off). All cut, high-passed and levelled to -20 LUFS (HQ previews as the source).
+../nature/leaves_wind.mp3  <-  "Wind rustling leaves through tree Cardiff" by gsparrysound,
+  https://freesound.org/people/gsparrysound/sounds/848978/ -- a windy autumn evening, a Zoom H8 on
+  one tree (2026-11-24). Cut to a seamless loop (3 s seam), high-passed 200 Hz, lows shelved -8 dB
+  under 400 Hz, levelled to -20 LUFS (the HQ preview was the source).
 deer_1.mp3, deer_2.mp3  <-  "Hot summer woods hawk Deer snort Little Grassy RTR Trail
   July 2 2025" by kvgarlic, https://freesound.org/people/kvgarlic/sounds/816601/
   -- a white-tailed deer buck's alarm SNORTS at 40.7 s and 44.1 s, Crab Orchard
