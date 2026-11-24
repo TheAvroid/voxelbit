@@ -63,7 +63,6 @@ target_sources(v1 PRIVATE
     src/player/app_mapedit.cpp
     src/player/app_net.cpp
     src/platform/netplay.cpp
-    src/platform/obsrec.cpp
     src/player/botbrain.cpp
     src/ui/app_cinema.cpp
     src/ui/app_console.cpp
@@ -296,8 +295,6 @@ target_link_libraries(v1 PRIVATE Cabinet.lib)
 # THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
 # precompiled header already holds
 set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
-# (the record key driving OBS -- platform/obsrec.cpp, 2026-11-22: winsock2.h first, as netplay.cpp)
-set_source_files_properties(src/platform/obsrec.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(v1 PRIVATE ws2_32.lib)
 
 # ---------------------------------------------------------------------------

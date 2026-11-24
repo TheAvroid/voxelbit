@@ -454,6 +454,8 @@
     void tickWebs();
     void tickSpiders(float dt);
     bool strikeWeb();
+    // ...and a fist's or a tool's blow on the foliage or a flower in front of what it struck (TreeStream::cutPlant, 2026-11-23)
+    bool strikePlant();
     // A ROUND OR AN ARROW THROUGH A WEB breaks it as a blow does (user 2026-11-21: "when shooting the spider web with a
     // rifle... it does nothing.. a chunk should break off") -- the flight's segment a..b; the round flies on
     void breakWebsAlong(const Vec3 &a, const Vec3 &b);

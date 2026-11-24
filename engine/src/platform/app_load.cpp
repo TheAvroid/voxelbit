@@ -241,7 +241,11 @@ bool ForestApp::openAudio() {
     // (this thread's COM, as the load thread had it: the decoders and the device ask for it -- left up, the voices live on)
     ::CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     if (!audio_.open()) return false;
-    ambience_.open(audio_, opt_.sound, opt_.ambience);
+    // THE BIRD BED OFF (user 2026-11-23: "can you remove that background bird ambience?"): the wood's looping birdsong
+    // recording is not opened -- the wind, water, night, snow and cave beds stay (scape_), and so do the life's own calls
+    // (LifeVoices: a bird you see singing is still heard). V2_BIRD_BED=1: the bed as before
+    static const bool kBirdBed = std::getenv("V2_BIRD_BED") != nullptr;
+    if (kBirdBed) ambience_.open(audio_, opt_.sound, opt_.ambience);
     // ...and the desert's wind, where there is a desert to hear it in.
     if (world_.terrain.hasDesertMap() || (world_.terrain.forced && world_.terrain.biome == Biome::Desert))
         desertBed_.open(audio_, opt_.soundDir + "/desert_ambience.mp4", kDesertBedGain * opt_.ambience,
@@ -743,7 +747,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     // ...AND v1.6's BEEHIVES in their layer, on the aspens and a few tall conifers (the bees' homes)
                     // (neither in a songbirds' place -- the Grand Canyon is no pine wood, user 2026-10-30 "take all of the
                     //  pine forest life out of the canyons" -> "go for it": the mushrooms; its bees are already gone)
-                    if (!place().songbirdsOnly) {
+                    if (!place().songbirdsOnly && !place().sonoranLife) {   // (nor in the Superstitions: no mushrooms, no hives)
                         trees_.enableMushrooms(v2::asset("game/assets/foilage/amanita"));
                         trees_.enableHives(v2::asset("game/assets/decoration/beehive.vox"));
                     }
@@ -1594,6 +1598,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             ravens_.load(world_);
             flies_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
             flies_.load(world_);
+        } else if (place().sonoranLife) {   // (the Superstitions: the canyon's flies, no ravens -- user 2026-11-23)
+            flies_.ground = [this](float x, float z) { return lifeGroundM(x, z); };
+            flies_.load(world_);
         }
         // ...and the player's own body, for F5's third person (player/playerbody.h, 2026-10-12)
         // A TEARDOWN CHARACTER by default (user 2026-10-12: "find the player model in the teardown files. then import it
@@ -1664,6 +1671,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             //  in the desert. not from vox files" -- the grown one too, gen_scorpion, reptilegen.h's red desert hairy scorpion)
             if (place().songbirdsOnly) {
                 bunnies_.setOnlyKinds({kMarchChipmunk, kMarchCobra, kMarchGreenGecko, kMarchScorpion});
+                bunnies_.anyWood = true;
+            } else if (place().sonoranLife) {
+                // THE SUPERSTITIONS' OWN, AND NOTHING ELSE (user 2026-11-23: "the only life should be: 1. scorpion 2. cobra
+                // snake 3. desert gecko. 4. camel and baby 5. flies") -- on any of its ground, no rabbits; the flies are
+                // the canyon's (app_frame: canyonLife), every bird, bee, butterfly and lake creature off (sonoranOnly)
+                bunnies_.setOnlyKinds({kMarchScorpion, kMarchCobra, kMarchGecko, kMarchCamel, kMarchCamelCalf});
                 bunnies_.anyWood = true;
             } else {
                 bunnies_.setStreamKinds();

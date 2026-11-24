@@ -47,9 +47,10 @@ REM THE SMOKIES BY DEFAULT (user 2026-11-14: "open earth.bat on the smokies on d
 REM the other place (--places). The 50 km Smokies (5 fps at first -- its 1359 bridge tiles all built at load and a peak-snow
 REM copy of every tree; both fixed 11-14: 38 fps, 9 GB). smk10 is still on disk
 set "SMKDEM=%VBROOT%\source\places\smokies\bake\smk50.vbdem"
-REM ROCKY MOUNTAIN NATIONAL PARK 50 km (user 2026-11-14, source\places\rmnp\chain50.sh, baked 11-15 05:37): Bear Lake
-REM spawn, 59.6 M trees, 37 fps / 7.8 GB headless. A place in the list, not the default
-set "RMNDEM=%VBROOT%\source\places\rmnp\bake\rmn50.vbdem"
+REM (ROCKY MOUNTAIN NATIONAL PARK 50 km REMOVED from the places 2026-11-23 -- user: "remove the rockies from the files and
+REM  add the 10kmx10km joshua desert". It was source\places\rmnp\chain50.sh, baked 11-15, Bear Lake spawn.)
+REM (JOSHUA TREE 10 km, added 2026-11-23 and DELETED the same day -- user: "delete joshua and joshua.bat", the map, its
+REM  launcher and the engine code made for it)
 REM YOSEMITE 50 km (user 2026-11-17, source\places\yosemite\chain50.sh + chain50b.sh, baked 11-17 14:31): Olmsted Point
 REM spawn, 20.3 M trees (lidar in 39 windows, Meta canopy in 61), 18 new foothill tree models, 54 fps / 9.4 GB headless
 set "YOSDEM=%VBROOT%\source\places\yosemite\bake\yos50.vbdem"
@@ -109,7 +110,7 @@ REM (bryce canyon REMOVED from the places 2026-11-20 -- user: "remove bryce cany
 REM  It was in since 2026-11-20 -- user: "actually do bryce canyon utah": source\places\bryce\chain10.sh, the 10 km round
 REM  the Bryce Amphitheater, home Sunset Point)
 set "BRYDEM=%VBROOT%\source\places\bryce\bake\bry10.vbdem"
-set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
+set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%"
 pushd "%ENGINE%\build\bin\Release"
 REM --build-mode: [B] places the cabin, as run.bat
 REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane... just like what /plane does"): /plane on

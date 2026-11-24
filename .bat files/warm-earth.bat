@@ -12,7 +12,6 @@ set "VOXELBIT_DATA=%VBROOT%\."
 set "VOXELBIT_HOME=%VBROOT%\."
 set "MAPDEM=%VBROOT%\source\places\diablo\bake\dia80.vbdem"
 set "SMKDEM=%VBROOT%\source\places\smokies\bake\smk50.vbdem"
-set "RMNDEM=%VBROOT%\source\places\rmnp\bake\rmn50.vbdem"
 set "V2_DECK_ALL=1"
 set "V2_TREE_SLOTS=5767168"
 set "V2_CANOPY=0"
@@ -21,7 +20,7 @@ set "V2_CANOPY_LOD=-2"
 set "V2_ONLINE_FORCE=1"
 set "V2_NO_REEDS=1"
 set "V2_DRED=1"
-set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%;rocky mountains=%RMNDEM%"
+set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%"
 "%EXE%" --warm-shaders --windowed --loading-window --load-trace --build-mode --start-kit --water waveworks ^
   --places "%PLACES%" --clip-dem "%MAPDEM%" --no-dome --granite --forest-spawn %*
 endlocal

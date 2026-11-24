@@ -8,7 +8,6 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
-#include "platform/obsrec.h"   // (the record key driving OBS)
 #include "ui/compass.h"   // (gCompassInverted -- the compass above the coords)
 
 // JOST'S OWN OUTLINES, for apple.bat's ".net" (user 2026-11-22: "make the .net have the same styling as the download
@@ -257,15 +256,8 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // the take is the window as the screen shows it (recorder.h screenHwnd), so whatever is drawn here is in the video.
     // Off while recording: the frame rate and latency, the REC / held / dropped box, the cinema word, the compass with its
     // coordinates and the place name. Back the frame the take stops.
-    // (OBS RECORDING COUNTS TOO -- platform/obsrec.h: its Game Capture takes the window as drawn, so the overlay hides the same
-    //  way; its lines -- "recording (OBS)", "saved -- ..." -- come up on the console line)
-    // ...BUT NOT WHILE IT RECORDS (user 2026-11-22: "when you record, dont record the obs: recording obs pill"): the line
-    // "recording (OBS)" came up the moment the take began and sat in its first seconds. While OBS records, none of its
-    // lines is shown, and one already up (a "starting OBS" still on its hold) goes at once; "saved -- ..." comes after
-    if (const std::string om = obsrec::takeMessage(); !om.empty() && !obsrec::active())
-        consoleMsg_ = "obs: " + om, consoleMsgUntil_ = nowSeconds() + kConsoleMsgHold;
-    if (obsrec::active() && consoleMsg_.rfind("obs: ", 0) == 0) consoleMsg_.clear(), consoleMsgUntil_ = 0.0;
-    const bool recClean = recorder_.recording() || obsrec::active();
+    // (OBS's takes counted here too, 11-22 -- OBS is out of the game since 2026-11-23)
+    const bool recClean = recorder_.recording();
 
     // THE FACE FIRST, AND NOTHING ELSE ON THE FRAME THAT BAKES IT. The
     // window is what decides the size, so this cannot be done at load
@@ -1912,9 +1904,10 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                       // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
                                       // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
                                       v == "car" || v == "plane" || v == "jet" || v == "boat" || v == "reset" ||   // (/reset: 11-20)
-                                      v == "cascades" || v == "rockies" || v == "smokies"   // (the places by name: 11-21)
+                                      v == "smokies" ||   // (the place by name: 11-21; /cascades + /rockies removed 11-23)
+                                      v == "rtp"          // (a random teleport on this map / in this level: 11-23)
                                   ? runCommand(typed)
-                                  : "/car, /plane, /jet, /boat, /reset, /cascades, /rockies, /smokies, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
+                                  : "/car, /plane, /jet, /boat, /reset, /rtp, /smokies, /home, /join, /leave, /name <name>, /login <name> <password>, /logout, /players, /web, /youtube -- anything else is chat";
                 if (!reply.empty()) consoleMsg_ = reply;
             } else {
                 consoleMsg_.clear();   // (as above: a command's notice survives its empty answer)

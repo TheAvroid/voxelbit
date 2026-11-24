@@ -314,6 +314,9 @@ bluebird_song_1..4.mp3  <-  the user's own "blue bird.mp3" (2026-11-20: "grab bl
 
 Buck and doe calls -- buck_call_1..3, doe_call_1..3 (2026-11-21): the user's own recordings buck.mp3 / doe.mp3 (originals kept
                             in source/audio/deer_user), three calls each cut whole, -18 LUFS. SOURCE/LICENCE TO BE CONFIRMED before it ships.
+Wren song (was the yellow bird) -- wren/wren_song_1..4 (2026-11-23): the user's own wren.mp3 (original kept in
+                            source/audio/wren_user), its first four phrases cut whole at the silences, -20 LUFS.
+                            SOURCE/LICENCE TO BE CONFIRMED before it ships.
 
 -- Freesound, CC0 (public domain dedication) -- added 2026-11-22 --
 squirrel/squirrel_chatter_1..3.mp3 (cut, high-passed, levelled to -18 LUFS):
@@ -323,3 +326,10 @@ rat/rat_squeak_1..4.mp3 (the mouse -- the WildMesh rat; cut, high-passed, levell
   "Creature - Rat - Vocalizations" by LandeAudio, https://freesound.org/s/574107/
 (also downloaded, not used in the cuts: Freesound 111393, 820322, 841571, 143125, 463789 -- all CC0; source/audio/squirrel, source/audio/rat)
 mouse/mouse_1..4.mp3 (2026-11-22): the user's own mouse.mp3 (source/audio/mouse/mouse_user_2026-11-22.mp3), four squeak runs cut whole.
+
+-- Freesound, CC0 (public domain dedication) -- added 2026-11-23 --
+mallard/mallard_1..4.mp3 (the lake's mallards; cut, high-passed at 280 Hz, levelled to -19.7 LUFS):
+  "Duck Quack" by gibarroule (Kuhhorst, Germany, 96 kHz), https://freesound.org/s/365133/ -- takes 1-3
+  "BIRDFowl Mallards crossing over ice in the inlet and quacking, Karlskrona, Sweden" by vhio,
+  https://freesound.org/s/842617/ -- take 4 (372.25-375.0 s, denoised)
+(also downloaded, not used in the cuts: Freesound 263104 (pillonoise), 456770 (WavJunction.com) -- both CC0; source/audio/mallard)

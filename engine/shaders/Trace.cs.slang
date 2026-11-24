@@ -971,20 +971,58 @@ void traceMain(uint3 tid)
         //    shared with the neighbours, so an edge crossing between two pixels is seen by both) -- and only where one
         //    meets glass does it trace the display pixels below; elsewhere they are written clear. A glass piece smaller
         //    than a render pixel and touching none of its five points is missed; nothing on the menus is that small.
+        // (ONE TRACE FOR THE PROBES AND THE TAPS -- 2026-11-23, the slimming, see "ONE CALL SITE" in the bounce loop: the
+        //  two loops below were two pasted copies of traceRadiance. Ray s < 5 is a probe; past them, while glass is
+        //  near, ray 5 + 4 k + t is display pixel k's tap t. The same rays in the same order)
+        const float2 kProbe[5] = {float2(0.5f, 0.5f), float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, 1.0f),
+                                  float2(1.0f, 1.0f)};
+        const int gw = max(d1.x - d0.x, 0), gh = max(d1.y - d0.y, 0);
         bool glassNear = false;
+        float4 glass = float4(0.0f);
+        [loop] for (int s = 0; s < 5 + 4 * gw * gh; ++s)
         {
-            const float2 kProbe[5] = {float2(0.5f, 0.5f), float2(0.0f, 0.0f), float2(1.0f, 0.0f), float2(0.0f, 1.0f),
-                                      float2(1.0f, 1.0f)};
-            [unroll] for (int s = 0; s < 5; ++s)
+            if (s >= 5 && !glassNear)
+                break;
+            const int k = (s - 5) >> 2, t = (s - 5) & 3;
+            const int2 dp = int2(d0.x + (gw > 0 ? k % gw : 0), d0.y + (gw > 0 ? k / gw : 0));
+            float3 gd;
+            if (s < 5)
             {
                 const float px = (2.0f * (float(pix.x) + kProbe[s].x) / float(gParams.dim.x) - 1.0f) * c.halfW;
                 const float py = (1.0f - 2.0f * (float(pix.y) + kProbe[s].y) / float(gParams.dim.y)) * c.halfH;
-                const Hit pr = traceRadiance(c.pos, normalize(c.w + c.u * px + c.v * py), MASK_GLASS);
-                if (pr.hit && pr.fade > 0.0f)
+                gd = normalize(c.w + c.u * px + c.v * py);
+            }
+            else
+            {
+                const float gx = (2.0f * (float(dp.x) + 0.5f + kGlassTap[t].x) / float(gItemGlassDim.x) - 1.0f) * c.halfW;
+                const float gy = (1.0f - 2.0f * (float(dp.y) + 0.5f + kGlassTap[t].y) / float(gItemGlassDim.y)) * c.halfH;
+                gd = normalize(c.w + c.u * gx + c.v * gy);
+            }
+            const Hit g = traceRadiance(c.pos, gd, MASK_GLASS);
+            if (s < 5)
+            {
+                if (g.hit && g.fade > 0.0f)
                 {
                     glassNear = true;
-                    break;
+                    s = 4;   // (on to the taps)
                 }
+                continue;
+            }
+            if (g.hit && g.fade > 0.0f)
+            {
+                const float3 ng = dot(g.ns, gd) > 0.0f ? -g.ns : g.ns;   // (the side facing the camera)
+                const float cv = saturate(dot(ng, -gd));
+                const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
+                const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
+                const float body = saturate(1.0f - g.fade);
+                const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
+                glass += float4(g.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim,
+                                saturate(body * (1.0f - rim) + rim));   // premultiplied
+            }
+            if (t == 3)
+            {
+                gItemGlass[uint2(dp)] = glass * 0.25f;
+                glass = float4(0.0f);
             }
         }
         if (!glassNear)
@@ -993,35 +1031,44 @@ void traceMain(uint3 tid)
                 for (int dx = d0.x; dx < d1.x; ++dx)
                     gItemGlass[uint2(dx, dy)] = float4(0.0f);
         }
-        else
-        for (int dy = d0.y; dy < d1.y; ++dy)
-            for (int dx = d0.x; dx < d1.x; ++dx)
-            {
-                float4 glass = float4(0.0f);
-                [unroll] for (int s = 0; s < 4; ++s)
-                {
-                    const float gx = (2.0f * (float(dx) + 0.5f + kGlassTap[s].x) / float(gItemGlassDim.x) - 1.0f) * c.halfW;
-                    const float gy = (1.0f - 2.0f * (float(dy) + 0.5f + kGlassTap[s].y) / float(gItemGlassDim.y)) * c.halfH;
-                    const float3 gd = normalize(c.w + c.u * gx + c.v * gy);
-                    const Hit g = traceRadiance(c.pos, gd, MASK_GLASS);
-                    if (!g.hit || g.fade <= 0.0f) continue;
-                    const float3 ng = dot(g.ns, gd) > 0.0f ? -g.ns : g.ns;   // (the side facing the camera)
-                    const float cv = saturate(dot(ng, -gd));
-                    const float fres = 0.04f + 0.96f * pow(1.0f - cv, 5.0f);   // Schlick, glass's F0
-                    const float lit = 0.45f + 0.55f * saturate(dot(ng, gParams.sky.sunDir));
-                    const float body = saturate(1.0f - g.fade);
-                    const float rim = saturate(0.55f * fres + 0.25f * pow(1.0f - cv, 2.0f));
-                    glass += float4(g.mat.albedo * lit * body * (1.0f - rim) + float3(0.85f, 0.9f, 1.0f) * lit * rim,
-                                    saturate(body * (1.0f - rim) + rim));   // premultiplied
-                }
-                gItemGlass[uint2(dx, dy)] = glass * 0.25f;
-            }
     }
 
     for (int depth = 0; depth < gParams.maxDepth; ++depth)
     {
         Hit h;
         bool heldWon = false;   // the camera ray found the hand or a 3D menu (MASK_HELD) -- nothing laid over it after
+        // -- ONE CALL SITE FOR THIS VERTEX'S RAYS (user 2026-11-23, "start on this": slim the camera pass) ----------
+        //    A compute shader has no real calls: every traceRadiance written here was pasted in whole -- the ground
+        //    march, the water, the instance hit, ~7,500 statements each -- and this loop had four of them (the world's,
+        //    the hand's, a bounce's, the see-through pane's re-trace), the pass seven in all: 172,497 DXIL instructions,
+        //    the "no instruction" stall Nsight measured (the warps waiting on the instruction cache). Now ONE trace,
+        //    run as many times as the vertex needs: stage 0 the world (or the bounce's ray), 1 the hand's mask, 2+ the
+        //    ray carried on past a pane. The same rays as before, in the same order
+        //    (THE WATER'S MIRROR RAY STAYS ITS OWN TRACE -- measured 2026-11-23: carried to the next vertex's trace here,
+        //    the program shrank 92,934 -> 71,147 instructions but the camera pass went 16.6 -> 17.5 ms: its 13 values held
+        //    across the whole loop cost more registers than the copy cost code.)
+        Hit hwFirst;   // (stage 0's world hit while the hand's trace is still to come)
+        float3 rayO = o;
+        uint rayMask = depth == 0 ? MASK_WORLD : (0xFFu & ~MASK_SHADOW);
+        bool rayGrid = depth == 0;   // (the bounces see the still water, not the surf's columns -- see below)
+        int rayStage = 0;
+        int wing = 0;              // (the panes passed -- the see-through block below)
+        float skipped = 0.0f;      // (...and the distance to them, added back to h.t)
+        [loop] for (;;)
+        {
+        const Hit rq = traceRadiance(rayO, d, rayMask, rayGrid);
+        if (rayStage == 0 && depth == 0 && gParams.heldOn != 0)
+        {
+            hwFirst = rq;
+            rayStage = 1;
+            rayMask = MASK_HELD;
+            rayGrid = true;
+            continue;
+        }
+        if (rayStage >= 2)
+            h = rq;   // (past a pane: the world behind it)
+        else
+        {
         if (depth == 0)
         {
             // -- THE TOOL WINS THE PIXEL, WHATEVER IS IN FRONT OF IT --------
@@ -1036,17 +1083,17 @@ void traceMain(uint3 tid)
             // the tool shadows, occludes and bounces light exactly as the
             // geometry it is -- which is the entire reason it is in the
             // structure rather than drawn over the top.
-            const Hit hw = traceRadiance(o, d, MASK_WORLD);
             // (A bounding-sphere test to skip this second trace was measured
             //  2026-09-23 and bought nothing: the held mask culls every other
             //  instance at the top level almost for free -- +2% and -1% in two
             //  phases of the same run, inside the noise. Not worth a field.)
             // ONLY WHILE A TOOL IS DRAWN (2026-10-11 GPU Trace): with empty hands nothing
             // carries MASK_HELD and the query still walked the top level -- 0.26 ms a frame.
-            Hit hh = hw;
-            hh.hit = false;
-            if (gParams.heldOn != 0)
-                hh = traceRadiance(o, d, MASK_HELD);
+            // (both traces are the one above: stage 0 the world, stage 1 the hand's)
+            const Hit hw = rayStage == 1 ? hwFirst : rq;
+            Hit hh = rq;
+            if (rayStage == 0)
+                hh.hit = false;
             h = hh.hit ? hh : hw;
             heldWon = hh.hit;
 
@@ -1091,7 +1138,8 @@ void traceMain(uint3 tid)
             // water"): in first person the body is shadow-only (MASK_SHADOW) and stands at the camera -- a bounce or a
             // reflection off the water met its head and arm as a dark block by the crosshair and a tint on the drawn
             // arm. It still casts the sun's shadow (traceOccluded); the bounces leave it out.
-            h = traceRadiance(o, d, 0xFFu & ~MASK_SHADOW, false);
+            // (the trace above: rayMask 0xFF & ~MASK_SHADOW, rayGrid false)
+            h = rq;
         }
 
 #if V2_SER
@@ -1316,13 +1364,12 @@ void traceMain(uint3 tid)
         // surface whatever its alpha, which is invisible at any thickness a
         // wing has and bounds the worst case.
 
-        if (h.hit && h.mat.alpha < 1.0f)
+        }   // (the first hit's stage: the hand, the hologram, the flakes -- once a vertex, before any pane)
+        // (THE PANES ARE A STEP OF THE ONE TRACE ABOVE, not a second copy of it -- see "ONE CALL SITE")
+        // (SIX: a window pane is one too -- a look through a house crosses two, through the car four)
         {
-            float skipped = 0.0f;
-            // (SIX: a window pane is one too -- a look through a house crosses two, through the car four)
-            [loop] for (int wing = 0; wing < 6; ++wing)
             {
-                if (!h.hit || h.mat.alpha >= 1.0f) break;
+                if (!h.hit || h.mat.alpha >= 1.0f || wing >= 6) break;
                 // CLEAR GLASS IS NOT DICED (user 2026-11-17: "theres alot of noise on the glass. fix the noise"): the
                 // windows' alpha is 0.12 (World: behaviourMtl 6), and a ray in eight stopping at the pane at random was a
                 // field of grey specks over whatever stood behind it. Every ray goes through a pane (alpha <= 0.2) and
@@ -1352,10 +1399,16 @@ void traceMain(uint3 tid)
                 // WORLD ONLY. The held tool has already won or lost the pixel
                 // in the branch above, and re-running that argument here would
                 // let an axe reappear behind a wing it was never in front of.
-                h = traceRadiance(through, d, depth == 0 ? MASK_WORLD : (0xFFu & ~MASK_SHADOW));
+                // (the loop's one trace, from just past the pane; the default water grid, as this re-trace always had)
+                rayO = through;
+                rayMask = depth == 0 ? MASK_WORLD : (0xFFu & ~MASK_SHADOW);
+                rayGrid = true;
+                rayStage = 2;
+                ++wing;
             }
-            h.t += skipped;
         }
+        }   // (the one trace's loop)
+        h.t += skipped;
 
         // -- AND A LABEL IN FRONT OF ALL OF IT TAKES THE PIXEL FROM BOTH ----
         //
@@ -2636,16 +2689,24 @@ void traceMain(uint3 tid)
             // the one place the BSDF can still tell them apart for free -- it is
             // being evaluated anyway. Deeper down the split is inherited from
             // wDiff, so the cheaper composited form is used.
-            if (depth == 0)
+            // ONE SET OF LIGHT SAMPLES FOR EVERY DEPTH (2026-11-23, the slimming -- see "ONE CALL SITE"): the
+            // primary vertex's split calls and the bounces' composite ones were two pasted copies of the sun's, the
+            // sky's and the lamps' sampling, each with its own shadow rays. Now the split ones serve both: a bounce
+            // takes the unjittered blue noise its composite wrapper gave it (BlueNoise.make(0,0,0)), and its sum
+            // is weighed by wDiff as before
             {
-                float3 neeD, neeS, skyD, skyS;
-                sampleSunSplit(h, fr, wo, rng, bn, depth, inWater, neeD, neeS);
+                const BlueNoise bnV = depth == 0 ? bn : BlueNoise.make(uint2(0u, 0u), 0u, 0u);
+                float3 neeD, neeS, skyD = float3(0.0f), skyS = float3(0.0f);
+                // (V2_SKY_NEE_DEPTH, gClip6.x: deeper than that, the dome is left to the
+                // bounces that escape to it -- the 2026-10-10 Kebler gate's measuring knob)
                 // The dome, sampled as its own light. Summed into the sun's
                 // channels rather than kept apart: they are the same two lobes
                 // of the same surface, and everything downstream -- the
                 // demodulated split, ReSTIR, the denoiser guides -- asks about
                 // the lobe, not about which light it came from.
-                sampleSkySplit(h, fr, wo, rng, bn, depth, inWater, skyD, skyS);
+                // (the sun's and the sky's samples in one loop, one shadow ray between them -- sampleSunSkySplit)
+                sampleSunSkySplit(h, fr, wo, rng, bnV, depth, inWater, depth == 0 || float(depth) <= gClip6.x,
+                                  neeD, neeS, skyD, skyS);
                 neeD += skyD;
                 neeS += skyS;
                 // ...and the bulb, into the same two channels and for the same
@@ -2655,21 +2716,19 @@ void traceMain(uint3 tid)
                 sampleBulbSplit(h, fr, wo, rng, inWater, bulbD, bulbS);
                 neeD += bulbD;
                 neeS += bulbS;
-                L += beta * (neeD + neeS);
-                Ldiff += beta * neeD;
-                Lspec += beta * neeS;
-            }
-            else
-            {
-                // (V2_SKY_NEE_DEPTH, gClip6.x: deeper than that, the dome is left to the
-                // bounces that escape to it -- the 2026-10-10 Kebler gate's measuring knob)
-                const float3 skyC = float(depth) <= gClip6.x ? sampleSky(h, fr, wo, rng, depth, inWater) : float3(0.0f);
-                const float3 c =
-                    beta * (sampleSun(h, fr, wo, rng, depth, inWater) + skyC +
-                            sampleBulb(h, fr, wo, rng, inWater));
-                L += c;
-                Ldiff += c * wDiff;
-                Lspec += c * (1.0f - wDiff);
+                if (depth == 0)
+                {   // At the primary vertex the two lobes are kept apart
+                    L += beta * (neeD + neeS);
+                    Ldiff += beta * neeD;
+                    Lspec += beta * neeS;
+                }
+                else
+                {   // ...deeper, the split is inherited from wDiff
+                    const float3 c = beta * (neeD + neeS);
+                    L += c;
+                    Ldiff += c * wDiff;
+                    Lspec += c * (1.0f - wDiff);
+                }
             }
         }
 

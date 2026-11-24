@@ -36,6 +36,8 @@
 #include <setupapi.h>
 #pragma comment(lib, "setupapi.lib")
 #include <cctype>
+#include <chrono>
+#include <cstdlib>
 #include <cwchar>
 #include <cstring>
 #include <cstdio>
@@ -190,7 +192,7 @@ static void apply4050Settings(Options &o, int argc, char **argv) {
     static const char *kEnv[][2] = {
         {"V2_DRED", "1"},           {"V2_NO_GMESH", "1"},         {"V2_LOW_VRAM", "1"},
         {"V2_FLYER_DRAIN", "32"},   {"V2_TREE_RADIUS", "1200"},   {"V2_TREE_SLOTS", "1048576"},
-        {"V2_SHRUB_RADIUS", "300"}, {"V2_ROCK_RADIUS", "410"},    {"V2_FLOWER_RADIUS", "90"},
+        {"V2_SHRUB_RADIUS", "300"}, {"V2_ROCK_RADIUS", "1230"},   {"V2_FLOWER_RADIUS", "90"},
         {"V2_MUSHROOM_RADIUS", "100"},
     };
     for (const auto &e : kEnv)
@@ -297,6 +299,25 @@ int main(int argc, char **argv) {
     // costs one system call to install. See platform/crashlog.h for what it
     // writes and why the WER record on its own was not enough to act on.
     v2::installCrashHandler();
+    // -- A PLACE SWITCH WAITS FOR THE OLD GAME TO BE GONE (user 2026-11-23: "typing /smokies... on the loading screen my
+    //    game crashed"). switchPlace's relaunch (app_window.cpp) starts this process and then TerminateProcess's itself --
+    //    but a process holding ~9 GB of VRAM and a DLSS-G swap chain takes seconds to die, and this one reached
+    //    Swapchain::Swapchain in about one: ACCESS_VIOLATION in Streamline's NGX dll (190_E658703.dll + 0x4F765), frame 0,
+    //    five times in crash.log since 11-11. So nothing touches the GPU (not even Streamline's preInit) until the old
+    //    process has exited -- V2_WAIT_PID is its pid, set by the relaunch, cleared here so a later relaunch sets its own.
+    if (const char *wp = std::getenv("V2_WAIT_PID"); wp && *wp) {
+        const DWORD pid = DWORD(std::strtoul(wp, nullptr, 10));
+        _putenv_s("V2_WAIT_PID", "");
+        if (HANDLE h = pid ? ::OpenProcess(SYNCHRONIZE, FALSE, pid) : nullptr) {
+            const auto w0 = std::chrono::steady_clock::now();
+            const DWORD r = ::WaitForSingleObject(h, 30000);
+            ::CloseHandle(h);
+            std::printf("v2: places -- waited %.0f ms for the old game (pid %lu) to exit%s\n",
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - w0).count(),
+                        (unsigned long)pid, r == WAIT_OBJECT_0 ? "" : " -- GAVE UP after 30 s");
+            std::fflush(stdout);
+        }
+    }
 #if V2_LIVE
     v2::startFreezeWatch();   // (blink's game: a freeze leaves its stacks -- crashlog.h)
 #endif

@@ -1239,6 +1239,12 @@ void Bunnies::readManifest(int k, const std::string &path0) {
     else if (clipSpec_[k][kClipRun].frames > 0 && t.find("\"run\"") != std::string::npos)
         fleeFps_[k] = clipSpec_[k][kClipRun].fps;   // a run clip with no measured speed: the row's speed
     else if (ws > 0.05f) fleeFps_[k] = fps_[k] * fleeSpeed_[k] / speed_[k];   // no run clip: the walk, quicker
+    // THE MOUSE RUNS FROM YOU TWICE AS FAST (user 2026-11-23: "make the mouse 2x faster when running from the player"):
+    // the rat's clips measured 1.54 m/s -- its row's 8.0 (11-22, "twice as fast when running") never reached the game,
+    // this file's speeds win -- so the x2 is applied here, to the speed it really runs at, and its run's frames go
+    // twice as fast with it so the feet still meet the ground they cover
+    static constexpr float kMouseRunX = 2.0f;
+    if (k == kMarchMouse) fleeSpeed_[k] *= kMouseRunX, fleeFps_[k] *= kMouseRunX;
     manBodyHX_[k] = num("body", "hx", 0.0f), manBodyHZ_[k] = num("body", "hz", 0.0f);
     std::printf("  %-8s baked: walk %.2f m/s @ %.1f fps, run %.2f m/s @ %.1f fps, body %.2f x %.2f m\n",
                 kMarchSpec[k].name, double(speed_[k]), double(fps_[k]), double(fleeSpeed_[k]),

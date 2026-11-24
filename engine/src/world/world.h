@@ -505,7 +505,8 @@ constexpr int kBunnySlots = 10;   // >= kBunnyCount, and >= 4 for the editor
 // when the huddles doubled to twelve and eight (69) -- and to 96 when the
 // GROUPS doubled, four huddles of six with sixteen chicks (89) -- and to 136
 // when the colonies were spread over the whole arctic, eight huddles (129).
-constexpr int kMarchSlots = 482;   // + 6 mountain goats (2026-11-20)
+constexpr int kMarchSlots = 486;   // + 4 camel calves (2026-11-23)
+// was: constexpr int kMarchSlots = 482;   // + 6 mountain goats (2026-11-20)
 // was: constexpr int kMarchSlots = 476;   // + 8 snow bunnies (2026-11-20)
 // was: constexpr int kMarchSlots = 468;   // + 8 turkeys (2026-11-18)
 // was: constexpr int kMarchSlots = 460;   // + 6 horses (2026-10-19)

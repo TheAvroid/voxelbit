@@ -296,6 +296,9 @@ enum MarchKind {
     // bake (life/mountaingoat -- WildMesh's MountainGoat, its coat lifted to white), the North Cascades' own, on the peaks'
     // snow with the arctic fox and the snow bunny
     kMarchMountainGoat,
+    // ...AND THE CAMEL'S CALF (user 2026-11-23, the Superstitions: "the only life should be... camel and baby"): the asset
+    // editor's bake (life/camel_calf -- the camel's model baked small), born at a camel's side and kept to her (parentOf)
+    kMarchCamelCalf,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -680,6 +683,9 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // its just moving still"): the baked walk moves 5-11 of its 68 voxels a frame -- feet too small to see at 10 cm, so
     // it glided -- where the run's moves 8-53. Its 10 frames at the run's own stride (1.54 m/s at 26.7 fps) slowed to the
     // walk's 0.8 m/s: 14 fps, the feet meeting the ground they cover
+    // (2026-11-23: NONE OF THIS ROW'S SPEEDS REACH THE GAME while life/rat_wm/clips.json is there -- readManifest takes
+    //  the clips' measured speeds over the row's: the log said "mouse baked: walk 0.34 m/s @ 16.0 fps, run 1.54 m/s @
+    //  26.7 fps". The run's x2 is applied there now -- kMouseRunX in bunnies.cpp)
     {"rat_wm/run", "mouse",         10, 10, 11.0f, 0x3005u, 0.8f, 8.0f, 14.0f, 84.0f, 7.0f, 8.6f,
      uint8_t(kWoodGreen | kWoodDesert), 1, false, 0, 0.35f},
     // THE WORM KEEPS kWoodForest, AND THAT IS THE ONE ROW THAT DID NOT MOVE.
@@ -1175,6 +1181,10 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // the bake's own walk and run (clips.json), bolts at 15 m, struck it runs -- the elk's rules
     {"mountaingoat/walk", "mountain goat", 16, 3, 60.0f, 0x60A7u, 1.0f, 8.0f, 7.8f, 14.5f, 15.0f, 22.0f, kWoodArctic, 1,
      false, 0, 0.45f},
+    // THE CAMEL'S CALF (2026-11-23): the camel's row -- its lattice and salt, so a calf's cell is its mother's -- one to a
+    // band (cellCap), born at her side (bornLitter) and following her (parentOf); its own bake's clips.json gives its speeds
+    {"camel_calf/walk", "camel calf", 24, 4, 40.0f, 0xCA3Eu, 1.70f, 4.5f, 8.5f, 17.0f, 6.0f, 8.0f, kWoodDesert, 44,
+     false, 0, 0.45f},
 };
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
@@ -1236,7 +1246,7 @@ inline float marchActivity(int k, float h) {
     case kMarchAlligator: return 1.25f - 0.8f * lifeclock::bump(h, 13.0f, 6.0f);   // basks at midday
     case kMarchTurtle: return 1.25f - 0.8f * lifeclock::bump(h, 12.0f, 7.0f);      // basks through the day
     case kMarchCottonmouth: return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
-    case kMarchBear: case kMarchBearCub: case kMarchSquirrel: case kMarchCamel: case kMarchSnake:
+    case kMarchBear: case kMarchBearCub: case kMarchSquirrel: case kMarchCamel: case kMarchCamelCalf: case kMarchSnake:
         return lifeclock::diurnal(h);
     default: return 1.0f;
     }
@@ -3023,6 +3033,7 @@ class Bunnies {
         if ((kind == kMarchWolf || kind == kMarchWolfPup) && !wolfCell(cx, cz)) return 0;
         if (kind == kMarchBearCub) return litterSize(cx, cz);
         if (kind == kMarchRooster) return 1;   // one rooster to a flock, never more
+        if (kind == kMarchCamelCalf) return 1;   // one calf to a band of camels (2026-11-23)
         if (kind == kMarchGorilla) return troopSize(cx, cz);
         if (kind == kMarchGorillaBaby) return babyCount(cx, cz);
         if (kind == kMarchChick) return broodSize(cx, cz);
@@ -3640,6 +3651,8 @@ class Bunnies {
             // HER LITTER IS BORN WITH HER (user 2026-10-04: "make sure all bears
             // spawn with atleast 1-3 cubs. never 0") -- see bornLitter
             if (kind == kMarchBear) bornLitter(int(i), ground);
+            // ...AND A CAMEL'S CALF AT HER SIDE (user 2026-11-23: "camel and baby") -- cellCap keeps it to one a band
+            if (kind == kMarchCamel && kMarchSpec[kMarchCamelCalf].count > 0) bornLitter(int(i), ground, kMarchCamelCalf, 1, 2.6f);
             // ...AND A DOE'S BUCK WITH HER (user 2026-10-17: "always spawn a buck and a doe together as a couple"), a
             // body off her flank -- her spot has just passed the unseen test, so his beside it has too
             if (mateOf(kind) >= 0 && kMarchSpec[mateOf(kind)].count > 0) bornLitter(int(i), ground, mateOf(kind), 1, 2.6f);
@@ -4761,7 +4774,7 @@ class Bunnies {
             kind == kMarchGrouse || kind == kMarchCrab || kind == kMarchIguana || kind == kMarchSnowBunny)
             return false;
         return (kind >= 0 && kind < kMarchKinds && marchHZ_[kind] > kMarchBigHZ) || mammalMarcher(kind) ||
-               kind == kMarchCamel || kind == kMarchAlligator;   // (the turtle is small: born near, like the rest)
+               kind == kMarchCamel || kind == kMarchCamelCalf || kind == kMarchAlligator;   // (the turtle is small: born near, like the rest)
     }
     // Kinds that come for you when struck: the bear, and the muskox's herd.
     static bool fights(int kind) {
@@ -4819,6 +4832,7 @@ class Bunnies {
                : kind == kMarchChick ? int(kMarchChicken)     // (a hen's, 2026-10-04)
                : kind == kMarchGorilla ? int(kMarchSilverback) : kind == kMarchGorillaBaby ? int(kMarchGorilla)
                : kind == kMarchWolfPup ? int(kMarchWolf)   // (a pack's pups, 2026-10-12)
+               : kind == kMarchCamelCalf ? int(kMarchCamel)   // (a camel's calf, 2026-11-23)
                : doeOf(kind);                              // (a buck's doe, 2026-10-17 -- see mateOf)
     }
 

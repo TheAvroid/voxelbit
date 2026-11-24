@@ -435,6 +435,11 @@ struct ClipGround {
     static bool isDesertEvt(int code, double wx) {
         (void)wx;
         if (!place().desert) return false;
+        // THE SUPERSTITIONS ARE DESERT ALL THROUGH (user 2026-11-23: "give me Sonoran Desert again... lots of different
+        // kinds of foliage"): LANDFIRE has the square 56% paloverde-cacti (7109) but its summits pinyon-juniper (7025),
+        // its upper slopes chaparral (7104), Gold Canyon's edge developed (72xx/79xx) -- every one of them the desert's
+        // plants on a 'life sonoran' place; only open water is not
+        if (place().sonoranLife) return code != 7292;
         return code == 7109 || code == 7090 || code == 7091 ||   // Paloverde-Mixed Cacti, Granite Outcrop, Mid-Elevation Scrub
                code == kOasisEvt;
     }

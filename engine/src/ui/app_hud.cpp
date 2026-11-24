@@ -285,6 +285,12 @@ void ForestApp::drawGameOver(Falcor::RenderContext *ctx, const Falcor::ref<Fbo> 
     gameOver_->execute(ctx, target);
 }
 
+// THE DISCOVERY WORDS IN THE MODERN FACE (user 2026-11-23: "make the discovery text the same modern text as everything else
+// and not the pixel text"): "discovery" and the name under it are drawn by drawNoticeGui in the panel's Jost (noticeText),
+// put on the screen where tickDiscovery's holo words stood -- 3 m out, 0.48 of that up the view, under the trophy, which
+// stays in the world. false: the pixel words in the world as before
+static constexpr bool kAchUiText = true;
+
 void ForestApp::drawNoticeGui(Gui *pGui) {
     // THE WINDOW, ASKED HERE. onGuiRender takes these off the target fbo
     // and this is called from inside it, so the same question has the same
@@ -436,6 +442,32 @@ void ForestApp::drawNoticeGui(Gui *pGui) {
                    /*tracking=*/4.0f);
     }
 
+    // -- THE DISCOVERY'S TWO LINES, IN THE MODERN FACE (kAchUiText): tickDiscovery's fade, at the holo words' place ------
+    if (kAchUiText && achAtMs_ >= 0.0 && !achLabel_.empty()) {
+        const double age = simMs_ - achAtMs_;
+        const float a = age >= kAchHoldMs + kAchFadeMs ? 0.0f
+                        : age < kAchFadeMs             ? float(age / kAchFadeMs)
+                        : age < kAchHoldMs             ? 1.0f
+                                                       : float((kAchHoldMs + kAchFadeMs - age) / kAchFadeMs);
+        if (a > 0.0f) {
+            // (tickDiscovery's numbers: 3 m out, the word's middle 0.48 x 3 m up the view, 6-row glyphs of 0.016 m; the name's
+            //  middle 0.152 m under it in 0.018 m cells -- on the screen through the view's own vertical field)
+            constexpr float kReach = 3.0f, kWordCell = 0.016f, kNameCell = 0.018f;
+            const float halfH = std::tan(0.5f * viewFov() * PI / 180.0f) * kReach;   // metres of half the view's height at 3 m
+            const float ppm = 0.5f * ch / maxf(1e-3f, halfH);                         // screen pixels a metre there
+            const float wordY = 0.5f * ch - 0.48f * kReach * ppm;
+            const float nameY = wordY + (3.0f * kWordCell + 3.0f * kNameCell + 0.05f) * ppm;
+            // the pixel glyph's 6 rows = the modern face's lower-case height ~ half its size: sized so the words read as
+            // large as before, then laid with their middles where the old ones' were
+            const float baseFs = (px3_ ? px3_->FontSize : ImGui::GetFontSize()) * noticeUi_;
+            const float wordPx = 6.0f * kWordCell * ppm * 1.55f, namePx = 6.0f * kNameCell * ppm * 1.55f;
+            const ImVec4 gold(1.0f, 0.78f, 0.36f, 1.0f), white(0.96f, 0.96f, 0.94f, 1.0f);
+            noticeText(pGui, "discovery", cw * 0.5f, wordY - 0.62f * wordPx, wordPx / maxf(1.0f, baseFs), a, gold,
+                       /*tracking=*/0.10f * wordPx / maxf(0.01f, noticeUi_));
+            noticeText(pGui, achLabel_.c_str(), cw * 0.5f, nameY - 0.62f * namePx, namePx / maxf(1.0f, baseFs), a, white,
+                       /*tracking=*/0.03f * namePx / maxf(0.01f, noticeUi_));
+        }
+    }
     // -- v1's BANNER: IN THE WORLD NOW (see tickDiscovery) -- this 2D one is kept, off, for a look back ----------
     constexpr float achA = 0.0f;
     if (achA > 0.0f) {
@@ -688,11 +720,19 @@ void ForestApp::tickDiscovery(float dt) {
     const Vec3 mid = player_.eyePosition() + F * kReach + U * (0.48f * kReach);   // the view's upper middle ("move the discovery text/trophy up on the screen more")
     const float3 r3(R.x, R.y, R.z), u3(U.x, U.y, U.z);
     const float k = 0.8f * 4.0f;                     // the menus' ink (goldInk / the labels' white)
-    holoSetWord(word, "discovery", float3(mid.x, mid.y, mid.z), r3, u3, kWordCell, float3(k, k * 0.72f, k * 0.25f) * a);
-    const Vec3 nm = mid - U * (3.0f * kWordCell + 3.0f * kNameCell + 0.05f);
-    holoSetWord(name, achLabel_, float3(nm.x, nm.y, nm.z), r3, u3, kNameCell, float3(k, k, k) * a);
+    if (kAchUiText) {   // (the words are drawNoticeGui's now, in the modern face -- 2026-11-23)
+        word = V2Holo{};
+        name = V2Holo{};
+    } else {
+        holoSetWord(word, "discovery", float3(mid.x, mid.y, mid.z), r3, u3, kWordCell, float3(k, k * 0.72f, k * 0.25f) * a);
+        const Vec3 nm = mid - U * (3.0f * kWordCell + 3.0f * kNameCell + 0.05f);
+        holoSetWord(name, achLabel_, float3(nm.x, nm.y, nm.z), r3, u3, kNameCell, float3(k, k, k) * a);
+    }
     // THE TROPHY over the words, turning about the view's up (kCraftSpinRad's 0.45 rad/s), bobbing as the showcase does
-    const float spin = 0.0f;   // held still since 2026-11-18 (user: "stop rotating objects in the ui"); still bobs
+    // (held still 2026-11-18 -- user: "stop rotating objects in the ui"; TURNING AGAIN 2026-11-23 -- user: "make the trophy
+    //  asset spin instead of staying still": the old 0.45 rad/s, one turn in ~14 s, on the discovery's own clock)
+    constexpr float kTrophySpinRad = 0.45f;
+    const float spin = kTrophySpinRad * trophySpin_;
     const Vec3 tr = R * cosf(spin) + F * sinf(spin), ti = F * cosf(spin) - R * sinf(spin);
     const Vec3 tc = mid + U * (3.0f * kWordCell + 0.18f + 0.5f * float(trophySy_) * VOXEL_M + 0.04f * sinf(1.6f * trophySpin_));
     // ...TILTED TOWARDS YOU a little, its top coming at you (user 2026-10-13: "then rotate it forward a little" -> "or tilt
@@ -1073,7 +1113,7 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
                 {"/car", "drive a car", true},            {"/plane", "fly a plane", true},
                 {"/jet", "fly the f-16", true},           {"/boat", "sail a boat", true},
                 {"/reset", "a stuck vehicle upright", true},
-                {"/cascades", "go to north cascades", true}, {"/rockies", "go to the rockies", true},
+                {"/rtp", "a random spot on this map", true},   // (/cascades + /rockies removed -- user 2026-11-23)
                 {"/smokies", "go to the smokies", true},
                 {"/helicopter", "summon one / send it away", false},
                        

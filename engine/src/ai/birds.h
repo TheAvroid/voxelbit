@@ -92,7 +92,13 @@ namespace v2 {
 // and never a glide (see the beat in step).
 // ...AND THE GREAT HORNED OWL (user 2026-10-12: "add a procedurally generated owl ... at night"), songgen's
 // kGreatHornedOwl: dealt only at night, in a fifth of the slots (owlSlot), on the streamed map's list.
-inline constexpr int kBirdSpecies = 11;
+// ...AND THE WREN (user 2026-11-23: "make a yellow version of the song birds.... and play the yellow version with this
+// sound" -- wren.mp3 -- then "call the yellow bird wren. I updated the vox file"): the user's hand-made blue bird turned
+// yellow (tools/recolor_songbird.py), then repainted a wren's browns by the user and carried onto every frame
+// (tools/paint_frames.py -> life/wren), species 11, last so no index above moves; on the streamed map's list with the
+// other songbirds
+inline constexpr int kBirdSpecies = 12;
+inline constexpr int kBirdWren = 11;
 inline constexpr int kBirdToucan = 4;
 inline constexpr int kBirdScarletMacaw = 5, kBirdBlueMacaw = 6, kBirdGreenMacaw = 7, kBirdCockatoo = 8;
 inline constexpr int kBirdHummingbird = 9;
@@ -106,7 +112,7 @@ inline const char *birdCensusName(int s) {
          // (EACH SONGBIRD ITS OWN SONG -- user 2026-11-20: "the red bird is the cardinal... the black bird is the robin... and
          //  the blue bird is... a blue bird": species 0-2 answer to their own names -- LifeSound's blue bird, robin and
          //  cardinal voices; the pink bird keeps the shared songbird calls)
-         : s == 0 ? "blue bird" : s == 1 ? "robin" : s == 2 ? "cardinal" : "songbird";
+         : s == 0 ? "blue bird" : s == 1 ? "robin" : s == 2 ? "cardinal" : s == kBirdWren ? "wren" : "songbird";
 }
 // ...AND HOW MANY OF THEM THE ORDINARY WOODS DEAL. The pink bird is the last
 // entry, so a roll over [0, kBirdWoodSpecies) is every bird EXCEPT it, and the
@@ -232,10 +238,10 @@ class Birds {
         *bx = sp.abx[0], *by = sp.aby[0], *bz = sp.abz[0];
         return sp.air[0][f];
     }
-    float deckScale(int s) const { return s <= 3 ? drawScale_ : 1.0f; }
+    float deckScale(int s) const { return (s <= 3 || s == kBirdWren) ? drawScale_ : 1.0f; }
     static const char *deckName(int s) {
         static const char *kN[kBirdSpecies] = {"blue bird", "robin", "cardinal", "pink bird", "toucan", "scarlet macaw",
-                                               "blue macaw", "green macaw", "cockatoo", "hummingbird", "owl"};
+                                               "blue macaw", "green macaw", "cockatoo", "hummingbird", "owl", "wren"};
         return (s >= 0 && s < kBirdSpecies) ? kN[s] : "?";
     }
     float drawScale_ = 1.0f;   // see init: the songbirds' voxel over VOXEL_M
@@ -405,7 +411,10 @@ class Birds {
     // quarter of the slots beside the first's -- see tryPerch
     // ...AND UP TO FOUR (2026-10-11, user: "import the hand crafted song birds from v1.6. the
     // cardinal, the robin, and the blue bird"): a quarter of the slots each, by slot
-    void setOnlySpecies(int s, int s2 = -1, int s3 = -1, int s4 = -1) { onlySpecies_ = s, onlySpecies2_ = s2, onlySpecies3_ = s3, onlySpecies4_ = s4; }
+    // ...AND A FIFTH (2026-11-23, the wren): with it the slots go by fifths
+    void setOnlySpecies(int s, int s2 = -1, int s3 = -1, int s4 = -1, int s5 = -1) {
+        onlySpecies_ = s, onlySpecies2_ = s2, onlySpecies3_ = s3, onlySpecies4_ = s4, onlySpecies5_ = s5;
+    }
     // THE OWLS (user 2026-10-12): on the streamed map's list, a fifth of the perched slots (owlSlot) are an
     // owl's AT NIGHT and their songbird's by day. A slot holding the wrong one for the hour is recycled once
     // it is out past kOwlSwapM, so nothing changes under the player's eyes. `night` is set by the app.
@@ -413,7 +422,7 @@ class Birds {
     static constexpr float kOwlSwapM = 30.0f;
     // ...A TENTH since 2026-10-17 (user: "make the owls 50% more rare") -- was a fifth
     static bool owlSlot(uint32_t i) { return hashU32(i * 2654435761u, 0x0771u) % 10u == 0u; }
-    int onlySpecies_ = -1, onlySpecies2_ = -1, onlySpecies3_ = -1, onlySpecies4_ = -1;
+    int onlySpecies_ = -1, onlySpecies2_ = -1, onlySpecies3_ = -1, onlySpecies4_ = -1, onlySpecies5_ = -1;
     // the species in slot i (0 if none) -- see App::lifeKindAt
     int speciesAt(int i) const { return (i >= 0 && size_t(i) < birds_.size()) ? birds_[size_t(i)].species : 0; }
     // ...of any of [lo, hi] -- /locate macaw (all three)

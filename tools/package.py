@@ -162,8 +162,8 @@ ISS = os.path.join(ROOT, 'tools', 'voxelbit.iss')
 PLACES = [   # (the name the compass lists, the files' stem, the bake folder under the repo)
     ('north cascades', 'dia50', 'source/places/diablo/bake'),
     ('smokies', 'smk50', 'source/places/smokies/bake'),
-    ('rocky mountains', 'rmn50', 'source/places/rmnp/bake'),
-    # (yosemite yos50 REMOVED 2026-11-19 -- user: "delete yellowstone and yosemite"; its bake is gone)
+    # (rocky mountains rmn50 REMOVED 2026-11-23 -- user: "remove the rockies from the files and add the 10kmx10km joshua
+    #  desert"; its bake folder source/places/rmnp is deleted)    # (yosemite yos50 REMOVED 2026-11-19 -- user: "delete yellowstone and yosemite"; its bake is gone)
 ]
 MAP = 'dia50'   # the place the game boots on (publish_update.py's run line; earth.bat's WORLD)
 PLACE_EXT = [

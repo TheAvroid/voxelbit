@@ -8309,6 +8309,9 @@ static const DeckFamily kDeckFamilies[] = {
     {"robin", {{"file:robin", 0.0f, 0.0f}, {nullptr, 0, 0}}},
     {"cardinal", {{"file:cardinal", 0.0f, 0.0f}, {nullptr, 0, 0}}},
     {"pink bird", {{"file:pink_bird", 0.0f, 0.0f}, {nullptr, 0, 0}}},
+    // (user 2026-11-23: "make a yellow version of the song birds" -- the blue bird turned yellow; then "call the yellow bird
+    //  wren", repainted brown by the user, life/wren; its own tab, fifth in the line-up, singing the user's wren)
+    {"wren", {{"file:wren", 0.0f, 0.0f}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the wolf and wolf pup on one")
     {"wolves", {{"wolf", 0.0f, 0.0f}, {"wolf pup", -1.3f, 1.8f}, {"wolf pup", 1.2f, 2.1f}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "generate a calf next to the cow. high quality based off the mother") -- life/cow (the WildMesh cow,
@@ -8432,6 +8435,7 @@ static const char *deckVoiceFor(std::string l) {
     if (has("deer") || has("doe") || has("whitetail")) return "deer";
     if (has("squirrel")) return "squirrel";
     if (has("loon")) return "loon";
+    if (has("duck") || has("mallard")) return "duck";   // (the mallards' quacks -- 2026-11-23; ducklings too)
     if (has("owl")) return "owl";
     if (has("toucan")) return "toucan";
     if (has("macaw") || has("parrot")) return "macaw";
@@ -8443,6 +8447,7 @@ static const char *deckVoiceFor(std::string l) {
     if (has("cardinal")) return "cardinal";
     if (has("robin")) return "robin";
     if (has("blue bird") || has("bluebird")) return "blue bird";
+    if (has("wren")) return "wren";   // (the yellow bird renamed the wren, repainted by the user -- 2026-11-23)
     if (has("songbird") || has("pink bird")) return "songbird";
     if (l == "bee" || l == "file:bee" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/bee") == 0)) return "bee";
     if (l == "fly" || l == "file:fly" || (l.size() > 4 && l.compare(l.size() - 4, 4, "/fly") == 0)) return "fly";
@@ -8636,11 +8641,12 @@ void ForestApp::publishDeckCow() {
             if (s == "robin") return 1;
             if (s == "cardinal") return 2;
             if (s == "pink bird") return 3;
-            if (s == "cow and calf") return 4;
-            if (s == "bear family") return 5;
-            if (s == "polar bears") return 6;
+            if (s == "wren") return 4;   // (the fifth songbird, 2026-11-23)
+            if (s == "cow and calf") return 5;
+            if (s == "bear family") return 6;
+            if (s == "polar bears") return 7;
             for (int g = 0; g < int(sizeof(kGrouped) / sizeof(kGrouped[0])); ++g)
-                if (s == kGrouped[g]) return 7 + g;
+                if (s == kGrouped[g]) return 8 + g;
             return 1000;
         };
         std::stable_sort(all.begin(), all.end(), [&](const auto &a, const auto &b) {
@@ -9397,6 +9403,17 @@ void ForestApp::publishDeckApple() {
         // (V2_APPLE_NOFLASH=1: NONE -- the loading screen's recording, user 2026-11-21: "at the end dont show the flash but keep
         //  the apple falling over and over again": the room as it is throughout, the apple simply falling in again each loop)
         static const bool kNoFlash = std::getenv("V2_APPLE_NOFLASH") != nullptr;
+        // THE DISCORD ICON'S TAKE, ITS OWN (user 2026-11-23, the Discord gif: "keep the apple intact for a full rotation. and dont
+        // speed it up in the beggining... also keep the discord apple seperate from the ending apple"): V2_APPLE_DISCORD=1 --
+        // the apple turns at the loading screen's steady kAppleSoloTurn the whole take (no whip on landing), at
+        // kDiscordStartTurn turns at kDiscordStart (the gif's first frame, the bounces done: the angle the gif began at before),
+        // and the bites, the leaf and the float away all come kDiscordShift later, so the whole apple makes one full turn
+        // (1 / kAppleSoloTurn = 4 s) from the gif's start before the first bite. Record with V2_APPLE_LOOP=12.6 (the old 9.8 +
+        // the shift); the gif is one loop from kDiscordStart. Unset (apple.bat's ending, the loading screen): as ever
+        static const bool kDiscord = std::getenv("V2_APPLE_DISCORD") != nullptr;
+        constexpr float kDiscordStart = 3.0f, kDiscordShift = 2.8f, kDiscordStartTurn = 0.022f;
+        const float dShift = kDiscord ? kDiscordShift : 0.0f;
+        const float bite1 = kAppleSoloBite1 + dShift, bite2 = kAppleSoloBite2 + dShift, riseAt = kAppleSoloRiseAt + dShift;
         if (!kNoFlash) {
             float w = 1.0f;
             if (t >= 0.0f) {
@@ -9437,7 +9454,7 @@ void ForestApp::publishDeckApple() {
             // ...AND FLOATS AWAY at the end (kAppleSoloRiseAt), stretched a little up as it speeds
             // (THE LOADING SCREEN'S ONLY -- user 2026-11-22: "on apple.bat dont let the apple float up... keep it on the
             //  ground": it rises only in the loading screen's recording, V2_APPLE_NOFLASH)
-            const float tauRise = t - kAppleSoloRiseAt;
+            const float tauRise = t - riseAt;
             if (kNoFlash && tauRise > 0.0f) {
                 y += 0.5f * kAppleSoloRiseA * tauRise * tauRise;
                 sy = 1.0f + std::min(0.12f, 0.025f * kAppleSoloRiseA * tauRise);
@@ -9445,9 +9462,14 @@ void ForestApp::publishDeckApple() {
             }
         }
         // ...ITS SPIN: still falling; at the touch a whip easing to the loading screen's turn
-        float spin = 0.0f;
-        if (since >= 0.0f)
-            spin = kTau * (kAppleSoloTurn * since + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * since)));
+        // (the Discord take: one steady turn, no whip -- see kDiscord above)
+        const auto spinAt = [&](float tt) {
+            if (kDiscord) return kTau * (kAppleSoloTurn * (tt - kDiscordStart) + kDiscordStartTurn);
+            const float s = tt - kAppleSoloLand;
+            return s < 0.0f ? 0.0f
+                            : kTau * (kAppleSoloTurn * s + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * s)));
+        };
+        const float spin = t < 0.0f ? 0.0f : spinAt(t);
         // (NO HOVER -- user 2026-11-21: "keep the apple on the ground. dont let it levitate off the ground": it stays where it
         //  lands)
         // ...ITS DUST: a ring of white puffs round its foot the frame it lands
@@ -9524,7 +9546,7 @@ void ForestApp::publishDeckApple() {
         int stage = 0;
         float chomp = 0.0f;
         for (int f = 1; f < 3; ++f) {
-            const float at = f == 1 ? kAppleSoloBite1 : kAppleSoloBite2;
+            const float at = f == 1 ? bite1 : bite2;
             if (t >= at && sEatBody[f] >= 0) {
                 stage = f;
                 const float tau = t - at;
@@ -9551,7 +9573,7 @@ void ForestApp::publishDeckApple() {
         if (sEatLeaf >= 0) {
             const Vec3 lmin(sLeafMin[0] * VOXEL_M, sLeafMin[1] * VOXEL_M, sLeafMin[2] * VOXEL_M);
             const Vec3 lmid(0.5f * sLeafSize[0] * VOXEL_M, 0.5f * sLeafSize[1] * VOXEL_M, 0.5f * sLeafSize[2] * VOXEL_M);
-            const float fallT = t - kAppleSoloBite2;
+            const float fallT = t - bite2;
             if (t < 0.0f || fallT < 0.0f) {   // (on it: the apple's own turn and squash)
                 const Vec3 o = vrMul(m, pivot - lmin);
                 world_.setFlyerInstance(kDeckKitSlot0, sEatLeaf, m, foot.x - o.x, foot.y + y - o.y, foot.z - o.z, nullptr, true);
@@ -9583,11 +9605,9 @@ void ForestApp::publishDeckApple() {
                 curve(std::max(0.0f, u - 0.07f), &oxa, &oya);
                 curve(std::min(1.0f, u + 0.07f), &ox2, &oy2);
                 // ITS TURN IS THE APPLE'S AS IT LET GO (no longer spinning with it), drifting a little on its own
-                const float letGo = kTau * (kAppleSoloTurn * (kAppleSoloBite2 - kAppleSoloLand) +
-                                            (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK *
-                                                (1.0f - std::exp(-kAppleSpinK * (kAppleSoloBite2 - kAppleSoloLand))));
+                const float letGo = spinAt(bite2);
                 // (ITS FLOAT AWAY after the apple's, kAppleSoloLeafLag behind: a slow turn and a flutter coming in)
-                const float tauLeaf = kNoFlash ? t - kAppleSoloRiseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
+                const float tauLeaf = kNoFlash ? t - riseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
                 const float upLeaf = tauLeaf > 0.0f ? 0.5f * kAppleSoloRiseA * tauLeaf * tauLeaf : 0.0f;
                 const float flutter = tauLeaf > 0.0f ? 0.28f * std::sin(6.0f * tauLeaf) * std::min(1.0f, tauLeaf / 0.5f) : 0.0f;
                 const float yaw = kVrCamYaw + letGo + 0.6f * u + (tauLeaf > 0.0f ? 0.9f * tauLeaf * tauLeaf : 0.0f);

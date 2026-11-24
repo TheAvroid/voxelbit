@@ -10,7 +10,6 @@
 #include "platform/app_unit.h"
 #include <chrono>
 #include "world/world_wind.h"
-#include "platform/obsrec.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
 
@@ -442,11 +441,37 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 static int settledRun = 0;
                 const bool settled = clip_.settled && gmesh_.queued == 0 && trees_.pendingRegions == 0 && trees_.grassReady();
                 settledRun = (bootReadyT_ >= 0.0 && settled) ? settledRun + 1 : 0;
-                go = (bootReadyT_ >= 0.0 && (settledRun >= 8 || now - bootReadyT_ >= kBootSettleS)) ||
+                // ...AND RUNNING SMOOTHLY (user 2026-11-23: "when I first spawn in, the fps is very low.... can you only let
+                // the player spawn in when the fps is high"): "settled" came 2.7-4.7 s after the world was resident on every
+                // launch, but the trees went on filling in finer (110-120 ms updates of 150-177k trees) and the far trees'
+                // 1 GB structure was built in the first second shown -- 23 fps, frames to 168 ms, then 46-48. Now also the
+                // last kSmoothN frames with no hitch: the slowest under kSmoothX x their median (+4 ms). The settle's cap
+                // stays the most it waits (kBootSettleS, then kBootHoldMaxS). V2_BOOT_SMOOTH=0: settled alone, as before
+                static const bool kWantSmooth = !(std::getenv("V2_BOOT_SMOOTH") && std::atoi(std::getenv("V2_BOOT_SMOOTH")) == 0);
+                constexpr size_t kSmoothN = 45;
+                constexpr double kSmoothX = 1.6;
+                static std::vector<double> frameDt;
+                static double lastFrameAt = -1.0;
+                if (lastFrameAt >= 0.0) {
+                    frameDt.push_back(now - lastFrameAt);
+                    if (frameDt.size() > kSmoothN) frameDt.erase(frameDt.begin());
+                }
+                lastFrameAt = now;
+                bool smooth = !kWantSmooth;
+                double smMed = 0.0, smWorst = 0.0;
+                if (frameDt.size() >= kSmoothN) {
+                    std::vector<double> s = frameDt;
+                    std::sort(s.begin(), s.end());
+                    smMed = s[s.size() / 2], smWorst = s.back();
+                    smooth = smooth || smWorst < kSmoothX * smMed + 0.004;
+                }
+                go = (bootReadyT_ >= 0.0 && ((settledRun >= 8 && smooth) || now - bootReadyT_ >= kBootSettleS)) ||
                      now - bootHoldT0_ >= kBootHoldMaxS;
                 if (go && bootReadyT_ >= 0.0)
-                    std::printf("v2: the loading screen goes %.2f s after the world was resident (%s)\n", now - bootReadyT_,
-                                settledRun >= 8 ? "settled" : "the cap"), std::fflush(stdout);
+                    std::printf("v2: the loading screen goes %.2f s after the world was resident (%s; frames %.1f ms median, "
+                                "slowest %.1f of the last %zu)\n", now - bootReadyT_,
+                                (settledRun >= 8 && smooth) ? "settled and smooth" : "the cap", smMed * 1000.0, smWorst * 1000.0,
+                                frameDt.size()), std::fflush(stdout);
                 // ...AND AT THE CAP, WHAT WAS STILL UNSETTLED (the loading screen pass, 2026-10-25: every run.bat launch
                 // of the day went at the cap -- which of the four keeps it up)
                 if (go && bootReadyT_ >= 0.0 && settledRun < 8)
@@ -2293,14 +2318,24 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
     }
     // (the canyon's own -- its flies and ravens -- only in the canyon; Antarctica has none of the forest's life either)
-    const bool canyonLife = place().songbirdsOnly || canyonHere_;
+    // (...AND THE SUPERSTITIONS' -- user 2026-11-23, "the only life should be: scorpion, cobra, desert gecko, camel and
+    //  baby, flies": the canyon's flies and none of the rest -- no bird, songbird, owl, eagle, raven, bee, butterfly or lake
+    //  creature: sonoranOnly gates each below; the animals are app_load's list)
+    const bool sonoranOnly = place().sonoranLife;
+    const bool canyonLife = place().songbirdsOnly || canyonHere_ || sonoranOnly;
     const bool songOnly = canyonLife || arcticHere_;
     if (streamLife && !streamLifeSet_) {
         streamLifeSet_ = true;
         if (!songOnly) bunnies_.setStreamKinds();   // elk .. red fox, chipmunk, mouse, snake, beaver -- see setStreamKinds
         // the hummingbird, and v1.6's hand-made cardinal, robin and blue bird (user 2026-10-11)
-        birds_.setOnlySpecies(kBirdHummingbird, 2 /*cardinal*/, 1 /*robin*/, 0 /*blue bird*/);
+        // (...and the wren -- user 2026-11-23, its song the user's wren.mp3)
+        birds_.setOnlySpecies(kBirdHummingbird, 2 /*cardinal*/, 1 /*robin*/, 0 /*blue bird*/, kBirdWren);
         birds_.owls = !songOnly;   // ...and the great horned owl by night (user 2026-10-12 -- see Birds::owlSlot)
+        if (sonoranOnly) {   // (the Superstitions: every bird's and the eagles' slots emptied once -- none ever ticks there)
+            world_.hideFlyerBand(kButterflySlots, kBirdSlots);                            // perched birds
+            world_.hideFlyerBand(kButterflySlots + kBirdSlots + kLakeSlots, kFlockSlots);  // the songbirds' flock
+            world_.hideFlyerBand(kBeeSlot0, kBeeSlots), world_.hideFlyerBand(kEagleSlot0, kEagleSlots);
+        }
     }
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
@@ -2389,7 +2424,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     if (clip_.ok && !birds_.barren && !songOnly)
         birds_.barren = flock_.barren = flock2_.barren = [this](float x, float z) { return lifeWood(x, z) == kWoodDesert; };
     birds_.night = world_.sky.sunDir().y < -0.05f;   // the owls' hour: the sun ~3 degrees under (Birds::owlSlot)
-    if ((!arcadeLife || streamLife) && !arcticHere_) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");   // (none in Antarctica)
+    if ((!arcadeLife || streamLife) && !arcticHere_ && !sonoranOnly) birds_.update(dt, perches_, player_.pos); gLifeProf.mark("birds");   // (none in Antarctica)
     lap(kLapBirds);
     // WHAT LIVES ON THE WATER. Ticked beside the birds because it is the
     // same kind of thing -- a small population that follows the player --
@@ -2451,7 +2486,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // lookahead sample per bird per frame.
     // (and on the streamed map, over its own ground: user 2026-10-12, "I also dont really see any song birds
     //  flying in the air? can you import this feature from v1.6")
-    if ((!arcadeLife || streamLife) && !arcticHere_) flock2_.update(dt, player_.pos,
+    if ((!arcadeLife || streamLife) && !arcticHere_ && !sonoranOnly) flock2_.update(dt, player_.pos,
                    [this](float x, float z) {
                        if (clip_.ok) return lifeAirFloorM(x, z);   // (over a lake its surface, not its bed)
                        const int i = int(std::floor(x / VOXEL_M)), j = int(std::floor(z / VOXEL_M));
@@ -2461,7 +2496,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                    // ...AND THE WOOD, which a bird thirty metres up was
                    // argued not to need -- see the note over its update.
                    &perches_);
-    if ((!arcadeLife || streamLife) && !arcticHere_) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots); gLifeProf.mark("flock2");
+    if ((!arcadeLife || streamLife) && !arcticHere_ && !sonoranOnly) flock2_.publish(world_, kButterflySlots + kBirdSlots + kLakeSlots); gLifeProf.mark("flock2");
     // THE PLAYER'S BODY (player/playerbody.h) -- shown in F5's two outside views and while the
     // cinema rig has the camera; sent with the eagles' flush below (or its own, when they are off)
 #if V2_LIVE
@@ -2603,12 +2638,13 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     const bool eaglesFlush = (!arcadeLife || streamLife) && eagles_.ready();
     if (!arcadeLife || streamLife) {   // (the streamed map's too: user 2026-10-12 -- see eagles_.wood)
         // (the Grand Canyon's ravens first: eagles_.publish flushes the band)
-        if (ravens_.ready() && canyonLife) {   // (in a map with the canyon inside: only in its square)
+        if (ravens_.ready() && canyonLife && !sonoranOnly) {   // (in a map with the canyon inside: only in its square)
             ravens_.update(dt, player_.pos);
             ravens_.publish(world_, kRavenBand0);
         }
-        if (!arcticHere_) eagles_.update(dt, player_.pos);   // (no eagles over Antarctica -- their band cleared on the way in)
-        eagles_.publish(world_); gLifeProf.mark("eagles");
+        if (!arcticHere_ && !sonoranOnly) eagles_.update(dt, player_.pos);   // (no eagles over Antarctica -- their band cleared on the way in)
+        if (!sonoranOnly) eagles_.publish(world_);
+        gLifeProf.mark("eagles");
     }
     if (playerBody_.ready() && !eaglesFlush) world_.flushFlyerInstances();
     lap(kLapFlock);
@@ -3084,7 +3120,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         scape_.setCanyonHere(canyonHere_, true);
     }
     // (a merged canyon: only in its square, eased; Antarctica: no wood's birds at all)
-    const float notCanyon = (1.0f - scape_.canyonMix()) * (arcticHere_ ? 0.0f : 1.0f);
+    // (...nor the Superstitions: no birds live there, so none are heard -- 2026-11-23, sonoranLife)
+    const float notCanyon = (1.0f - scape_.canyonMix()) * ((arcticHere_ || place().sonoranLife) ? 0.0f : 1.0f);
     // A LEVEL HEARD AS THE WOOD (--forest-sound, fps.bat 2026-11-09: "give me the ambient sounds of the run.bat forest. on
     // fps.bat"): there are no trees round it to measure, so it is stood in the wood outright -- the birds' bed at the
     // hour's chorus, the wind in the trees, the woods' calls; nothing else of the place (no water, desert, snow)
@@ -3211,7 +3248,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //  read nothing there; an animal in the cave with you is still heard)
         const float out = 1.0f - scape_.cave();
         const float place = levelWood ? 0.0f : 1.0f;   // (the level's wood: no swamp, desert or tropics under it)
-        gLifeAmbientOff = deckCow();   // (asset.bat: the shown animal alone -- the raven cawed over the cardinal)
+        // (asset.bat: the shown animal alone -- the raven cawed over the cardinal)
+        // ...AND EVERYWHERE NOW (user 2026-11-23: "can you remove that background bird ambience?" -> "just keep the 3 bird
+        //  sounds that in the bird itself"): no call from nowhere -- the ambient raven, goshawk, owls, geese and the rest
+        //  off, as the bird bed is (app_load); a bird you can see is heard with its own calls. V2_AMBIENT_CALLS=1: as before
+        static const bool kAmbientCalls = std::getenv("V2_AMBIENT_CALLS") != nullptr;
+        gLifeAmbientOff = deckCow() || !kAmbientCalls;
         lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * place,
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);
@@ -3722,7 +3764,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (!world_.levelOn()) {   // see arcadeLife
             // (not where they do not tick: the canyon's flies and Antarctica hold their slots -- see songOnly)
             if (!place().songbirdsOnly && !canyonHere_ && !arcticHere_) flock_.publish(world_);
-            if (!arcticHere_) birds_.publish(world_);
+            if (!arcticHere_ && !place().sonoranLife) birds_.publish(world_);
         }
         hPub_ += hStop();
         lap(kLapPubMovers);
@@ -4369,7 +4411,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             // THE COMPASS ABOVE THE COORDS, its ticks and letters INVERTING what is under them as the ring does (user
             // 2026-11-22: "can you make the font match the circle color? dynamic") -- the N stays red, ImGui's (app_gui)
             drawCompassPass(getDevice().get(), ctx, target.get(), yaw_, noticeUi_, yBigFont_ ? yBigFont_ : yFont_,
-                            showCoords_ && !quitting_ && !(recorder_.recording() || obsrec::active()));
+                            showCoords_ && !quitting_ && !recorder_.recording());
             // AFTER the crosshair, because a dying player should not be
             // squinting past a mark, and the curtain is meant to cover it.
             drawVitals(ctx, target);
@@ -4445,14 +4487,6 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         streamer_.tick(ctx, recSrc, recW, recH, nowSec);
         vb::Take take;
         if (recorder_.poll(take)) onTakeSaved(take, nowSec);
-        // ...AND OBS'S TAKE, INTO OUR EDITOR (user 2026-11-22: "when I record footage... put the footage in our own
-        // editor so we can edit it"): the file OBS just finished, in <voxelbit>/recordings, opened as the recorder's are
-        if (const std::string obsTake = obsrec::takeSaved(); !obsTake.empty()) {
-            vb::Take t;
-            t.path = obsTake;
-            openVideoEditor(t);
-            std::printf("v2: OBS take opened in the editor -- %s (%s)%c", obsTake.c_str(), videoEdit_.isOpen() ? "open" : "could not open", 10);
-        }
         // The editor decodes, plays and exports here, on the render
         // thread, where the context is -- and releases the textures a
         // closed panel left behind (see VideoEditor::close).
@@ -4632,6 +4666,46 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
     tickHitboxAudit();                      // V2_HITBOX_AUDIT only; ui/app_cinema.inl
     tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
+    // V2_CAM_BENCH=<frame> (with --profile): THE CAMERA PASS'S GPU TIME, EVERY FRAME, from that frame for V2_CAM_BENCH_N
+    // (600) frames, then its median, mean, p10 and p90 printed once -- the trace-shader slimming's A/B (2026-11-23: the
+    // profiler's average read at exit swung 16.4-19.3 ms for one shader, as wide as the change being measured)
+    {
+        static const int kBench = std::getenv("V2_CAM_BENCH") ? std::atoi(std::getenv("V2_CAM_BENCH")) : 0;
+        static const int kBenchN = std::getenv("V2_CAM_BENCH_N") ? std::max(10, std::atoi(std::getenv("V2_CAM_BENCH_N"))) : 600;
+        static std::vector<float> camMs, frameGpuMs;
+        static Falcor::Profiler::Event *camEv = nullptr, *rootEv = nullptr;
+        if (kBench > 0 && opt_.profile && shotFrames_ >= kBench && int(camMs.size()) < kBenchN)
+            if (Falcor::Profiler *pr = getDevice()->getProfiler()) {
+                if (!camEv)
+                    for (Falcor::Profiler::Event *e : pr->getEvents()) {
+                        if (!e) continue;
+                        const std::string &nm = e->getName();
+                        auto ends = [&nm](const char *t) {
+                            const size_t n = std::strlen(t);
+                            return nm.size() >= n && nm.compare(nm.size() - n, n, t) == 0;
+                        };
+                        if (ends("/camera")) camEv = e;
+                        else if (ends("/onFrameRender")) rootEv = e;
+                    }
+                if (camEv) {
+                    camMs.push_back(camEv->getGpuTime());
+                    frameGpuMs.push_back(rootEv ? rootEv->getGpuTime() : 0.0f);
+                    if (int(camMs.size()) == kBenchN) {
+                        auto stats = [](std::vector<float> v, const char *what) {
+                            std::sort(v.begin(), v.end());
+                            double sum = 0.0;
+                            for (float x : v) sum += x;
+                            std::printf("cam bench: %-10s median %.3f ms  mean %.3f  p10 %.3f  p90 %.3f  (%zu frames)\n", what,
+                                        double(v[v.size() / 2]), sum / double(v.size()), double(v[v.size() / 10]),
+                                        double(v[v.size() * 9 / 10]), v.size());
+                        };
+                        stats(camMs, "camera");
+                        stats(frameGpuMs, "frame gpu");
+                        std::fflush(stdout);
+                    }
+                }
+            }
+    }
     if (!opt_.shotPath.empty() || opt_.profile || !opt_.shotUi.empty()) {
         ++shotFrames_;
         // V2_SHOT_SEQ=N: a TEST knob -- the N frames before the shot too, as <shot>_seqNN.png (the water's
@@ -5088,7 +5162,11 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     } else {
         tracer_.dome = Falcor::float4(0.0f);
     }
-    trees_.bootRush = !bootShown_;   // (the loading screen still up: fill faster -- see TreeStream::bootRush)
+    // (the loading screen still up: fill faster -- see TreeStream::bootRush)
+    // ...AND UNDER THE DEATH CURTAIN (user 2026-11-23: "on death they arnt loading in at all" -- the log: "respawn -- the
+    // world loaded 19.0 s after the death (gave up waiting)" with 51,411 tree regions still bare: under the curtain the
+    // fills kept the playing frame's 4 ms slice, though nobody sees those frames either)
+    trees_.bootRush = !bootShown_ || (respawnMoved_ && deathAtMs_ >= 0.0);
     if (!trees_.modelsLoading()) trees_.update(clip_, pos_, world_);   // regions in and out: a top-level rebuild when the band changed
     lap(kLapPreTrees);
     tickWebs();                           // ...and the spider webs on them you walk through

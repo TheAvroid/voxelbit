@@ -168,6 +168,12 @@ def trees():
     if P.get('city'):   # (a CITY keeps its street and park trees -- they are the city's, not a farm's windbreak)
         log('trees: a city -- its planted trees kept')
         return
+    # ...AND A DESERT THAT ASKS (keep_planted -- the Superstitions, 2026-11-23: the rule took 278,280 of 818,194 crowns, a
+    #  third -- LANDFIRE's 30 m road cells (7299, 7.9% of the square) and Gold Canyon's edge: saguaros by the trails and
+    #  washes, desert plants on any crown there)
+    if P.get('keep_planted'):
+        log('trees: keep_planted -- every crown kept (no farm or town rule)')
+        return
     import naturalize
     naturalize.set_dem(BAKE + '.vbdem')
     b = open(BAKE + '.vbtrees', 'rb').read()

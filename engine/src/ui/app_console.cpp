@@ -326,6 +326,12 @@ std::string ForestApp::runCommand(std::string line) {
 
     // /respawn IS [G], typed -- the same deferred hop (load there, then go;
     // see hopTo), so a headless run can drive it with --cmd-at.
+    // /discovery (2026-11-23, developer only, unlisted): the last discovery again (or "stone age") -- replayDiscovery, so its
+    // words and trophy can be looked at (the modern-face words, kAchUiText in ui/app_hud.cpp)
+    if (verb == "discovery" && !opt_.playerBuild) {
+        replayDiscovery();
+        return std::string();
+    }
     if (verb == "respawn") {
         if (hopPending()) return "already loading a respawn";
         respawnToNextBiome(/*deferred=*/true);
@@ -1058,11 +1064,73 @@ std::string ForestApp::runCommand(std::string line) {
     // (or /plane a320 / airliner / jet). "/car out" gets out; while you are in one, "/car w" etc. hold its keys (a test's)
     // /boat (user 2026-11-15: "let me type /boat to spawn the player in a boat... similar to how /car and /plane works"):
     // the runabout on the water in front of you (tools/boat_vox.py -> game/assets/vehicles/boat.vehicle), you at the helm
-    // /cascades, /rockies, /smokies -- THE PLACES BY NAME (user 2026-11-21: "do you have commands like /smokies and /rockies
-    // that teleports to those maps?" -> "I want you to add those commands" ... "no yellowstone"): the teleport page's own
-    // click (switchPlace: saved and relaunched on that map), the --places entry found by a word of its name
-    if (verb == "cascades" || verb == "rockies" || verb == "smokies") {
-        const char *word = verb == "cascades" ? "cascade" : verb == "rockies" ? "rock" : "smok";
+    // /rtp -- A RANDOM TELEPORT IN THE MAP YOU ARE IN (user 2026-11-23: "add a /rtp command for a random teleport in
+    // whereever level they are in"): on an earth map (the DEM), a spot anywhere on it 200 m in from its edge, dry (no lake
+    // or river under it -- lakeTopVox reads the cover past the near window too) and walkable (the ground within 4 m across
+    // 8 m: under ~45 degrees); in an arcade / fps level, a spot on its floor at the level's ground height (a roof refused:
+    // over 1.5 m above the lowest quarter of 64 samples). Up to 200 tries, then the best one found
+    if (verb == "rtp") {
+        uint64_t s = uint64_t(std::chrono::steady_clock::now().time_since_epoch().count()) ^ 0x9E3779B97F4A7C15ull;
+        const auto rnd = [&s]() {   // (splitmix64 -> [0, 1))
+            uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+            return double((z ^ (z >> 31)) >> 11) * (1.0 / 9007199254740992.0);
+        };
+        char cmd[96];
+        if (world_.levelOn()) {
+            const float x0 = world_.levelMinX() + 2.0f, x1 = world_.levelMaxX() - 2.0f;
+            const float z0 = world_.levelMinZ() + 2.0f, z1 = world_.levelMaxZ() - 2.0f;
+            if (x1 <= x0 || z1 <= z0) return std::string("rtp: this level has no room");
+            const float none = World::levelOrigin().y + 0.05f;
+            std::vector<float> fl;
+            for (int k = 0; k < 64; ++k) {
+                const float f = world_.levelFloorBelowM(float(x0 + rnd() * (x1 - x0)), 1.0e4f, float(z0 + rnd() * (z1 - z0)));
+                if (f > none) fl.push_back(f);
+            }
+            if (fl.empty()) return std::string("rtp: no floor found in this level");
+            std::nth_element(fl.begin(), fl.begin() + fl.size() / 4, fl.end());
+            const float ground = fl[fl.size() / 4];
+            for (int k = 0; k < 200; ++k) {
+                const float x = float(x0 + rnd() * (x1 - x0)), z = float(z0 + rnd() * (z1 - z0));
+                const float f = world_.levelFloorBelowM(x, 1.0e4f, z);
+                if (f <= none || f > ground + 1.5f) continue;
+                std::snprintf(cmd, sizeof cmd, "tp %.2f %.2f %.2f", double(x), double(f + player_.eyeHeight() + 0.05f), double(z));
+                yaw_ = float(rnd() * 360.0 - 180.0);
+                return "rtp: " + runCommand(cmd);
+            }
+            return std::string("rtp: no open floor found -- try again");
+        }
+        if (!clip_.ok) return std::string("rtp: only on a map or in a level");
+        const DemTiles &dt = clip_.demTiles();
+        const double hx = 0.5 * dt.w0 - 200.0, hz = 0.5 * dt.h0 - 200.0;
+        if (hx <= 0.0 || hz <= 0.0) return std::string("rtp: this map is too small");
+        double bx = 0.0, bz = 0.0, bestRise = 1.0e9;
+        for (int k = 0; k < 200; ++k) {
+            const double wx = (rnd() * 2.0 - 1.0) * hx, wz = (rnd() * 2.0 - 1.0) * hz;
+            const double lx = wx - clip_.originX, lz = wz - clip_.originZ;
+            if (clip_.lakeTopVox(int(std::floor(lx / ClipGround::kCell0)), int(std::floor(lz / ClipGround::kCell0))) !=
+                ClipGround::kNoLake)
+                continue;   // (water)
+            const float hE = clip_.demHeightM(wx + 4.0, wz), hW = clip_.demHeightM(wx - 4.0, wz);
+            const float hS = clip_.demHeightM(wx, wz + 4.0), hN = clip_.demHeightM(wx, wz - 4.0);
+            const double rise = std::max(std::abs(double(hE - hW)), std::abs(double(hS - hN)));
+            if (rise < bestRise) bestRise = rise, bx = wx, bz = wz;
+            if (rise <= 4.0) break;   // (walkable: under ~45 degrees)
+        }
+        if (bestRise >= 1.0e9) return std::string("rtp: no dry ground found -- try again");
+        std::snprintf(cmd, sizeof cmd, "tp world %.1f %.1f", bx, bz);
+        const std::string at = runCommand(cmd);
+        yaw_ = float(rnd() * 360.0 - 180.0);
+        pitch_ = 0.0f;
+        return "rtp: " + at;
+    }
+    // /smokies -- THE PLACE BY NAME (user 2026-11-21: "do you have commands like /smokies and /rockies that teleports to
+    // those maps?" -> "I want you to add those commands" ... "no yellowstone"): the teleport page's own click (switchPlace:
+    // saved and relaunched on that map), the --places entry found by a word of its name
+    // (/cascades and /rockies REMOVED -- user 2026-11-23: "remove /rockies from the list and /cascades")
+    if (verb == "smokies") {
+        const char *word = "smok";
         const std::vector<PlaceItem> ps = placeList();
         for (size_t i = 0; i < ps.size(); ++i) {
             std::string n = ps[i].name;

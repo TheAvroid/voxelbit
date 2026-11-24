@@ -1713,7 +1713,7 @@ bool ForestApp::processInput(float dt) {
             // (...THE CARROT, THE ONION AND THE FOREST'S APPLES ON THE RIGHT BUTTON since 2026-11-21 -- user: "let the player
             //  pick up the apple by right clicking... make the carrot pickup also right click instead of left click":
             //  pickCarrot is in the right button's chain, app_input.cpp, after the tree fruit)
-            const bool spentOnLife = strikeLife() || strikeWeb() || caveStrikeWeb();
+            const bool spentOnLife = strikeLife() || strikeWeb() || caveStrikeWeb() || strikePlant();   // (+ the foliage, 2026-11-23)
             if (spentOnLife) lastSwing_ = Swing{};
             // -- AND A CHUNK COMES OUT OF IT ------------------------------
             //

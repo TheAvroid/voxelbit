@@ -43,8 +43,13 @@ def log(s):
 
 
 def game_running():
-    r = subprocess.run(['tasklist', '/FI', 'IMAGENAME eq v1.exe', '/NH'], capture_output=True, text=True)
-    return 'v1.exe' in r.stdout
+    # A GAME WITH THIS MAP OPEN (its command line names the bake -- earth.bat's --places list does too), not any game:
+    # 2026-11-23, another session's headless tests on joshua's jtr10 kept this tool waiting between its own steps
+    r = subprocess.run(['powershell', '-NoProfile', '-Command',
+                        "Get-CimInstance Win32_Process -Filter \"Name='v1.exe'\" | ForEach-Object { $_.CommandLine }"],
+                       capture_output=True, text=True)
+    name = os.path.basename(BAKE).lower()
+    return any(name in ln.lower() for ln in r.stdout.splitlines())
 
 
 def border_z():
@@ -88,47 +93,66 @@ def glo30(ra, rb, ca, cb):
     from rasterio.transform import from_origin
     from rasterio.warp import reproject, Resampling
     url = '/vsicurl/https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_%s_DEM/Copernicus_DSM_COG_10_%s_DEM.tif'
+    from rasterio.merge import merge
+    from pyproj import Transformer
     out = np.full((rb - ra, cb - ca), np.nan, np.float32)
     tr = from_origin(CE - W / 2 + ca, CN + W / 2 - ra, 1.0, 1.0)
     utm = 'EPSG:%d' % (26900 + int(P['zone']))
+    # THE TILES MERGED FIRST, THEN ONE REPROJECTION (2026-11-23, dia100): each 1-degree tile was reprojected alone and the
+    # next filled only the first's holes -- at the tiles' shared edge, 49 N (the border itself), the first tile's last row
+    # was interpolated against nothing: a seam of up to ~50 m in the bridge, 15 m north of the line
+    t = Transformer.from_crs(utm, 'EPSG:4326', always_xy=True)
+    xs = [CE - W / 2 + ca, CE - W / 2 + cb]
+    ys = [CN + W / 2 - ra, CN + W / 2 - rb]
+    lons, lats = zip(*[t.transform(x, y) for x in xs for y in ys])
+    bounds = (min(lons) - 0.01, min(lats) - 0.01, max(lons) + 0.01, max(lats) + 0.01)
+    srcs = []
     for lat in (48, 49):
         for lon in (123, 122, 121, 120):
             tid = 'N%02d_00_W%03d_00' % (lat, lon)
             try:
-                with rasterio.open(url % (tid, tid)) as src:
-                    tmp = np.full_like(out, np.nan)
-                    reproject(rasterio.band(src, 1), tmp, dst_transform=tr, dst_crs=utm, dst_nodata=np.nan,
-                              resampling=Resampling.bilinear)
+                srcs.append(rasterio.open(url % (tid, tid)))
             except Exception:
                 continue
-            m = np.isnan(out) & ~np.isnan(tmp)
-            out[m] = tmp[m]
+    try:
+        if srcs:
+            mos, mtr = merge(srcs, bounds=bounds, nodata=np.nan, dtype='float32')
+            reproject(mos[0], out, src_transform=mtr, src_crs=srcs[0].crs, src_nodata=np.nan, dst_transform=tr,
+                      dst_crs=utm, dst_nodata=np.nan, resampling=Resampling.bilinear)
+    finally:
+        for s in srcs:
+            s.close()
     log('border_seam: GLO-30 sampled, %.1f%% of the window covered' % (100.0 * (~np.isnan(out)).mean()))
     return np.nan_to_num(out, nan=float(np.nanmean(out)) if (~np.isnan(out)).any() else 0.0)
 
 
-def run(dry):
-    if not dry and game_running():
-        sys.exit('border_seam: the game is running -- close it first.')
-    if not dry and os.path.exists(UNDO):
-        sys.exit('border_seam: already applied -- --undo first')
+def gap_mask(dem):
+    """THE GAP, as run() finds it: (r0, r1, bad) -- the map's rows r0..r1 and, over them, the cells to replace, widened
+    along the border, BEFORE the water is taken out (border_water_fix makes the gap's water land first -- 2026-11-23,
+    dia100's west: the plateau was water in the cover, so it was skipped and stood as a 1,125 m wall)"""
     zb = border_z()
     inside = (zb > -W / 2 + kNorthM + kAnchorM + 2) & (zb < W / 2 - kSouthM - kAnchorM - 2)
     if not inside.any():
         sys.exit('border_seam: the border is not on this map')
     r0 = max(0, int(np.floor(zb[inside].min())) - 1100 + W // 2)
     r1 = min(W, int(np.ceil(zb[inside].max())) + 1100 + W // 2)
-    log('border_seam: the border from z %.0f to %.0f; rows %d..%d' % (zb[inside].min(), zb[inside].max(), r0, r1))
-    dem = np.memmap(BAKE + '.vbdem', np.float32, 'r' if dry else 'r+', 104, (W, W))
-    cov = np.memmap(BAKE + '.vbcov', np.uint8, 'r', 210, (2, W, W))
     band = np.asarray(dem[r0:r1, :]).astype(np.float32)
-    old = band.copy()
-    water = (np.asarray(cov[0, r0:r1, :]) >> 4) == 5
+    bad, nfix = _find_gap(band, zb, inside, r0)
+    return r0, r1, bad
+
+
+def _find_gap(band, zb, inside, r0):
     # THE GAP, BY WHERE IT IS: south from the border's line, a WILD band (Canada's 30 m model resampled into no data --
     # swings of hundreds of metres, 45-60 m) and then a PLATEAU (one exact height, 60-100 m -- geobake's fill), then the US
     # ground. Per column: the longest run of one exact height (kRunM+) starting within kSearchM south of the line; the strip
     # from kNorthPadM north of the line to kSouthPadM past the run's end. A column with no run is left alone (the east)
-    kNorthPadM, kSouthPadM, kSearchM, kRunM = 10, 3, 260, 12
+    # (kSearchM 260 -> 400, 2026-11-23: dia100's west plateau ends ~236-260 m south of the line -- cut off at 260, its last
+    #  strip was taken for the US ground and bridged UP TO: a 400 m cliff at x -48,000)
+    # (kSouthPadM 3 -> 30, the same day: the plateau's edge is smeared over 10-30 m (resampled), and 3 m past the run the
+    #  south anchor still stood in that smear -- the bridge ended at 925 m over 709 m ground: a 215 m step, x -49,700..-47,700)
+    # (kNorthPadM 10 -> 40, the same day: at x -44,225..-43,850 the wild data began 13 m north of the line, a 194 m drop
+    #  just outside the strip; the feather above meets the ground 40 m north instead)
+    kNorthPadM, kSouthPadM, kSearchM, kRunM = 40, 30, 400, 12
     bad = np.zeros(band.shape, bool)
     nfix = 0
     for i in np.nonzero(inside)[0]:
@@ -154,7 +178,30 @@ def run(dry):
         bad[z0 - kNorthPadM:pe + kSouthPadM, i] = True
         nfix += 1
     if nfix:
-        bad = ndimage.binary_dilation(bad, structure=np.ones((1, 2 * kWidenM + 1), bool)) & ~water
+        bad = ndimage.binary_dilation(bad, structure=np.ones((1, 2 * kWidenM + 1), bool))
+    return bad, nfix
+
+
+def run(dry):
+    if not dry and game_running():
+        sys.exit('border_seam: the game is running -- close it first.')
+    if not dry and os.path.exists(UNDO):
+        sys.exit('border_seam: already applied -- --undo first')
+    zb = border_z()
+    inside = (zb > -W / 2 + kNorthM + kAnchorM + 2) & (zb < W / 2 - kSouthM - kAnchorM - 2)
+    if not inside.any():
+        sys.exit('border_seam: the border is not on this map')
+    r0 = max(0, int(np.floor(zb[inside].min())) - 1100 + W // 2)
+    r1 = min(W, int(np.ceil(zb[inside].max())) + 1100 + W // 2)
+    log('border_seam: the border from z %.0f to %.0f; rows %d..%d' % (zb[inside].min(), zb[inside].max(), r0, r1))
+    dem = np.memmap(BAKE + '.vbdem', np.float32, 'r' if dry else 'r+', 104, (W, W))
+    cov = np.memmap(BAKE + '.vbcov', np.uint8, 'r', 210, (2, W, W))
+    band = np.asarray(dem[r0:r1, :]).astype(np.float32)
+    old = band.copy()
+    water = (np.asarray(cov[0, r0:r1, :]) >> 4) == 5
+    bad, nfix = _find_gap(band, zb, inside, r0)   # (the gap -- see _find_gap; gap_mask is the same for border_water_fix)
+    if nfix:
+        bad &= ~water   # (a river that crosses the gap is left -- border_water_fix makes the gap's own water land first)
     log('border_seam: %d columns with the gap, %.2f km2 replaced' % (nfix, bad.sum() / 1e6))
     # THE FILL: Copernicus GLO-30 (ESA, the 30 m global DEM -- one model across the border) for the strip's SHAPE, lifted to
     # meet the ground either side: per column an offset from the Canadian side's edge (north) to the US side's (south), each
@@ -196,7 +243,22 @@ def run(dry):
                 continue
             t0, t1 = top[k], bot[k]
             tt = (np.arange(t0, t1 + 1, dtype=np.float32) - t0 + 0.5) / (t1 - t0 + 1)
+            # (the ground either side, read BEFORE this column's strip is written -- the feather below meets it)
+            gN = float(sub[t0 - 1, k]) if t0 > 0 else None
+            gS = float(sub[t1 + 1, k]) if t1 + 1 < sub.shape[0] else None
             sub[t0:t1 + 1, k] = glo[t0:t1 + 1, k] + offN[k] + (offS[k] - offN[k]) * tt
+            # FEATHERED TO MEET THE GROUND EXACTLY (2026-11-23, dia100: on steep slopes the offsets, smoothed over kSmoothM
+            # columns so the strip never stripes, left a column's bridge 60-140 m off the ground at its edge -- a step at
+            # x -43,950, -44,200, -7,950): what is left at each end is taken out over the last kFeatherM metres
+            kFeatherM = 30
+            L = t1 - t0 + 1
+            f = min(kFeatherM, L // 2)
+            if f > 0:
+                ramp = 1.0 - (np.arange(f, dtype=np.float32) + 0.5) / f
+                if gN is not None:
+                    sub[t0:t0 + f, k] += (gN - float(sub[t0, k])) * ramp
+                if gS is not None:
+                    sub[t1 - f + 1:t1 + 1, k] += (gS - float(sub[t1, k])) * ramp[::-1]
         band[q0:q1, c0:c1] = sub
     if dry:
         global DRY_OUT

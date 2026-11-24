@@ -10,7 +10,6 @@
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 #include "platform/args.h"   // settingsFile
-#include "platform/obsrec.h"   // (shutdown: the OBS this game started, closed with it)
 
 namespace v2 {
 
@@ -293,7 +292,6 @@ void ForestApp::saveSettings() {
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
     v2::onlineBye();   // off the website's players online at once (license.h)
-    obsrec::shutdown();   // a take still running finished, and the OBS this game started closed (platform/obsrec.cpp)
     shutdownWeb();     // the web panel's browser closed and Chromium down (ui/app_web.cpp)
     saveLastPos();   // where you were, for the next launch -- see resumeLastPos
     saveVoxMem();    // ...and the voxel memory -- see ForestApp::saveVoxMem
@@ -432,6 +430,9 @@ void ForestApp::onShutdown() {
         si.hStdOutput = ::GetStdHandle(STD_OUTPUT_HANDLE);
         si.hStdError = ::GetStdHandle(STD_ERROR_HANDLE);
         PROCESS_INFORMATION pi{};
+        // the new game waits for this one to have EXITED before it touches the GPU (main.cpp V2_WAIT_PID: two DLSS-G
+        // swap chains at once crashed in Streamline's NGX dll, 11-23)
+        ::SetEnvironmentVariableW(L"V2_WAIT_PID", std::to_wstring(::GetCurrentProcessId()).c_str());
         std::vector<wchar_t> buf(cmd.begin(), cmd.end());
         buf.push_back(0);
         const BOOL ok = ::CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);

@@ -482,7 +482,8 @@ class LifeVoices {
             // ...THE SONGBIRDS SING AS OFTEN AS REAL ONES (user 2026-11-21: "it seems like the sounds dont play enough compared
             // to real life"): 5 songs a minute each (was 0.5 -- a robin or cardinal sings every 5-10 s at the chorus), and up
             // to 20 of them counted in range (the rest of the life keeps 10): one bird ~every 15 s, a wood near-continuous
-            const int cap = named(v, "songbird") || named(v, "cardinal") || named(v, "robin") || named(v, "blue bird") ? 20 : 10;
+            const int cap = named(v, "songbird") || named(v, "cardinal") || named(v, "robin") || named(v, "blue bird") ||
+                                    named(v, "wren") ? 20 : 10;
             const float n = float(inRange < cap ? inRange : cap);
             if (u() > n * v.perMin / 60.0f * step * act) continue;
             (void)pickD;   // the level is Sfx's now, from the distance every frame
@@ -606,6 +607,10 @@ class LifeVoices {
         {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
         {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 5.0f, 70.0f, kDay, 0.55f, 1.2f, 0},
         {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
+        // (THE WREN SINGS THE USER'S WREN -- user 2026-11-23: "take wren.mp3 from the desktop... play the yellow version
+        //  with this sound", then "call the yellow bird wren": its 30 s cut at its silences into four phrases, -20 LUFS as
+        //  the others -- sound/life/wren, the original in source/audio/wren_user)
+        {{"wren", nullptr, nullptr, nullptr}, {"wren/wren_song_1", "wren/wren_song_2", "wren/wren_song_3", "wren/wren_song_4"}, {}, 0, 5.0f, 60.0f, kDay, 0.55f, 1.2f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
         // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
@@ -703,6 +708,11 @@ class LifeVoices {
         // carry across a lake -- most at dusk and dawn -- and a wolf pack's
         // chorus carries further still, at night. US FWS / NPS, public domain.
         {{"loon", nullptr, nullptr, nullptr}, {"loon/loon_1", "loon/loon_2", "loon/loon_3", nullptr}, {}, 0, 0.6f, 220.0f, kDawnDusk, 0.6f, 18.0f, 0},
+        // THE MALLARDS' QUACKS (user 2026-11-23: "find a high quality mallard sounds for our mallard ducks" -- the lake's
+        // ducks had no voice): the hen's falling QUAACK-quack-quack series, whole, its first three and one quack
+        // (gibarroule, Kuhhorst, 96 kHz -- a -91 dB floor) and a quick series across the ice (vhio, Karlskrona);
+        // Freesound CC0, CREDITS.txt. "duck" = LakeLife::livePoints' hens and ducklings, by day
+        {{"duck", "mallard", nullptr, nullptr}, {"mallard/mallard_1", "mallard/mallard_2", "mallard/mallard_3", "mallard/mallard_4"}, {}, 0, 0.8f, 120.0f, kDay, 0.6f, 5.0f, 0},
         // ...THE WOLVES' NOW SHORT, SINGLE HOWLS (user 2026-11-17: "find a new wolf sound. it goes on for way too long" --
         // the 10-31 takes ran 7.6-16.5 s): four of ~4.6 s, faded -- NaturesTemper's lone howl and three from Davyd
         // Betchkal's Cooper Creek wolf (Freesound, CC0), cleaned and levelled to -18 LUFS

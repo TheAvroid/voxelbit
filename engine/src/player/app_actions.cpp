@@ -1492,6 +1492,24 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
         if (sg > 0.0f) toolSfx_.leafAt(sg);
         return;
     }
+    // -- ...AND SO DO THE FOLIAGE AND THE FLOWERS -----------------------
+    // (user 2026-11-23: "my bullets are not effecting these plants" -> "all foilage and flowers should be hittable"): the
+    // round passed through them -- no solid to it -- and chipped the ground behind. The understory and the flowers along
+    // its path are asked (TreeStream::cutPlant): the player's own round its whole way from the eye (the impact on the
+    // line from it), anything else's the last 3 m; the nearest one is knocked out and the round is spent on it
+    if (clip_.ok) {
+        const Vec3 toAt = at - pos_;
+        const float along = toAt.x * dir.x + toAt.y * dir.y + toAt.z * dir.z;
+        const Vec3 perp = toAt - dir * along;
+        const float back = (along > 0.0f && length(perp) < 2.0f) ? std::min(along, 120.0f) : 3.0f;
+        Vec3 pat{0.0f, 0.0f, 0.0f};
+        float pd = 0.0f;
+        if (trees_.cutPlant(world_, at - dir * back, dir, back + 0.3f, &pat, &pd)) {
+            if (sg > 0.0f) toolSfx_.leafAt(sg);
+            if (opt_.swingLog) std::printf("v2: a round knocked out a plant at (%.1f %.1f %.1f)%c", pat.x, pat.y, pat.z, 10);
+            return;
+        }
+    }
     // -- ...AND SO DOES A LAMP ------------------------------------------
     //
     // (user 2026-09-17: "when the player shoots the lightbulb, it goes out.
@@ -1658,7 +1676,13 @@ void ForestApp::arrowChip(const Vec3 &at, const Vec3 &dir, int chipVox) {
     }
     // THE ROUND'S IMPACT, AS THE FIST'S BLOW ON THE SAME THING: a trunk or a log the wood, a boulder the rock, the ground
     // its dirt, a plant its leaves (the hand's take for it -- handAs, as the fist's own blow asks)
-    if (sg > 0.0f) {
+    // (A MUSHROOM SHOT SOUNDS LIKE ITS BOUNCE -- user 2026-11-23: "when shooting a mushroom have it play the mushroom sound
+    //  when jumping on it" -- as the fist's blow on one already does, app_capture's mushHit)
+    const bool mushShot = sw.kind != Swing::Loose &&
+                          (sw.solid.bouncy || (sw.solid.ownerChunk == World::kStreamTreeOwner && trees_.isMushroomKind(sw.solid.modelIndex)));
+    if (sg > 0.0f && mushShot && feet_.ready() && feet_.hasBounce()) {
+        feet_.bounce(0.0f);
+    } else if (sg > 0.0f) {
         const Takes bt = roundTakes(sw);
         const Blow b = toolSfx_.blowAt(bt != Takes::Nothing ? bt : held_.takes(), sw, sg);
         if (opt_.swingLog) std::printf("v2: round's impact sound: %d (kind %d, material %u)%c", int(b), int(sw.kind), unsigned(sw.material), 10);
@@ -1865,6 +1889,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         // TEN of anything else -- see LifeKind::arrows / axe / tough.
         // ...and each leaves TWO steaks, as one stack (user 2026-09-28).
         case kMarchCamel:      return {"camel", true, false, 10, 3, 2, 2};   // two axe blows (user 2026-09-30)
+        case kMarchCamelCalf:  return {"camel calf", true, false, 10, 2, 1, 1};   // (the calf, 2026-11-23: smaller, one steak)
         case kMarchDeer:       return {"deer", true, false, 10, 3, 3, 2};
         case kMarchBuck:       return {"buck", true, false, 10, 3, 3, 2};
         case kMarchBear:       return {"bear", true, false, 10, 3, 3, 2};
@@ -2325,6 +2350,23 @@ bool ForestApp::strikeWeb() {
             }
     }
     return false;
+}
+
+// THE FOLIAGE AND THE FLOWERS TAKE A BLOW (user 2026-11-23: "my fists do nothing either.. make them hittable" -> "all
+// foilage and flowers should be hittable"): a fern, a huckleberry, beargrass, a flower -- the flower layer, which no swing
+// could find -- in front of whatever the swing struck, within its reach: knocked out (TreeStream::cutPlant), the leaves'
+// sound, the blow spent on it
+bool ForestApp::strikePlant() {
+    if (!clip_.ok) return false;
+    const Vec3 dir = forward();
+    float reach = swingReachM(dir);
+    if (lastSwing_.hit) reach = std::min(reach, length(lastSwing_.point - pos_) + 0.1f);   // nearer than what it hit
+    Vec3 at{0.0f, 0.0f, 0.0f};
+    float d = 0.0f;
+    if (!trees_.cutPlant(world_, pos_, dir, reach, &at, &d)) return false;
+    toolSfx_.leafAt(1.0f);
+    if (opt_.swingLog) std::printf("v2: swing knocked out a plant %.2f m off at (%.1f %.1f %.1f)%c", double(d), at.x, at.y, at.z, 10);
+    return true;
 }
 
 bool ForestApp::tillGround() {

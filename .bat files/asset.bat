@@ -155,7 +155,7 @@ echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new
 REM cabin in the developer.bat with lake tahoe as well"); player.bat never
 REM (THE MAPS, as earth.bat lists them -- the [Y] teleport page shows them; a pick relaunches on that map)
-set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia80.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem;rocky mountains=%ROOT%\source\places\rmnp\bake\rmn50.vbdem"
+set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia80.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem"
 set GAMEARGS=--loading-window --load-trace %WORLD% %ARGS%
 REM (no pines or decor: no terrain to stand them on)
 

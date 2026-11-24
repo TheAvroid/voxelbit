@@ -271,15 +271,19 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
         lampAt += float3(rr * cos(ph), 0.0f, rr * sin(ph));
     }
     // (no lamp in the list: the single bulbPos, where a level hangs one -- the pause room's)
-    gBulbNoShadow = haveLamp && lampW >= 700.0f;
-    if (haveLamp)   // (scaled by 1 / its chance of being drawn)
-        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * (lampGain * lampSum / lampPick) * bulbSpot(lampW, lampAt, h.p),
+    // ONE addOneBulb, RUN FOR EACH LIGHT THIS POINT GETS (2026-11-23, the camera pass's slimming): the lamp (or the
+    // level's one bulb) and the ember were three pasted calls -- three shadow-ray walks of the ground in the program,
+    // six with this function's two callers. The same two lights, in the same order, through one
+    const bool lampOn = haveLamp || (gParams.bulbMtl != kNoBulb && !listHasLamp);
+    const float3 lampE = haveLamp ? bulbTintOf(lampW) * (lampGain * lampSum / lampPick) * bulbSpot(lampW, lampAt, h.p)
+                                  : bulbTintOf(lampW) * lampGain;   // (scaled by 1 / its chance of being drawn)
+    [loop] for (int li = lampOn ? 0 : 1; li < (emberGain > 0.0f ? 2 : 1); ++li)
+    {
+        gBulbNoShadow = li == 0 && haveLamp && lampW >= 700.0f;
+        addOneBulb(h, fr, wo, inWater, li == 0 ? lampAt : emberAt, li == 0 ? lampE : gParams.bulbRadiance * emberGain,
                    sumDiff, sumSpec);
-    else if (gParams.bulbMtl != kNoBulb && !listHasLamp)
-        addOneBulb(h, fr, wo, inWater, lampAt, bulbTintOf(lampW) * lampGain, sumDiff, sumSpec);
+    }
     gBulbNoShadow = false;
-    if (emberGain > 0.0f)
-        addOneBulb(h, fr, wo, inWater, emberAt, gParams.bulbRadiance * emberGain, sumDiff, sumSpec);
 }
 
 float3 sampleBulb(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater)
@@ -697,6 +701,173 @@ void sampleSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
     const float inv = 1.0f / float(n);
     sumDiff *= inv;
     sumSpec *= inv;
+}
+
+// THE SUN'S AND THE SKY'S SAMPLES THROUGH ONE SHADOW RAY (2026-11-23, the camera pass's slimming -- see "ONE CALL SITE"
+// in Trace.cs.slang): sampleSunSplit and sampleSkySplit, run one after the other at every vertex, were two pasted copies
+// of traceOccluded (a ground walk each) in the program, both run every bounce. This is the two of them in one loop --
+// the sun's n samples, then the sky's, in that order, each as written above (its own draws, its own tests, its own
+// sum), the shadow ray between them one call. sampleSunSplit / sampleSkySplit stay for the other passes; a change to
+// either is a change here too. skyOn: the caller's gate on the dome (V2_SKY_NEE_DEPTH)
+void sampleSunSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int depth, bool inWater, bool skyOn,
+                       out float3 sunDiff, out float3 sunSpec, out float3 skyDiff, out float3 skySpec)
+{
+    sunDiff = float3(0.0f);
+    sunSpec = float3(0.0f);
+    skyDiff = float3(0.0f);
+    skySpec = float3(0.0f);
+
+    // -- the sun's setup (sampleSunSplit)
+    const bool sunKey = gParams.sky.sunDir.y > 0.0f;
+    const float keyCos = (sunKey && gShadowCfg2.x > 0.0f && gShadowCfg2.x < 1.0f) ? gShadowCfg2.x : keyCosR(gParams.sky);
+    const float3 Lsun = keyRadiance(gParams.sky) * ((1.0f - keyCosR(gParams.sky)) / max(1e-9f, 1.0f - keyCos));
+    const int nSun = isBlack(Lsun) ? 0 : ((depth < gParams.shadowRayDepth) ? max(1, gParams.shadowRays) : 1);
+    const Frame sf = Frame.make(keyDir(gParams.sky));
+    const float sunPdf = uniformConePdf(keyCos);
+    const float longX = max(1.0f, gShadowCfg.x);
+
+    // -- the sky's (sampleSkySplit)
+    float portal = cavePortalShare(h.p, h.ng, h.ns);
+    bool skyGo = skyOn;
+    if (skyGo && gParams.skyRays <= 0)
+    {
+        if (portal <= 0.0f || depth > kCavePortalDepth)
+            skyGo = false;
+        else
+            portal = 1.0f;
+    }
+    const int nSky = skyGo ? ((depth < gParams.skyRayDepth) ? max(1, gParams.skyRays) : 1) : 0;
+
+    [loop] for (int j = 0; j < nSun + nSky; ++j)
+    {
+        const bool isSun = j < nSun;
+        const int i = isSun ? j : j - nSun;
+        float3 wWorld, wi;
+        float lightPdf;
+        if (isSun)
+        {
+            const float2 uSun = bn.next2DIf(i < 8, kBnDimSun + uint(i), rng);
+            wWorld = sf.toWorld(sampleUniformCone(uSun, keyCos));
+            wi = fr.toLocal(wWorld);
+            if (wi.z <= 0.0f && h.mat.translucency <= 0.0f)
+                continue;
+            lightPdf = sunPdf;
+        }
+        else
+        {
+            const float2 u2 = bn.next2DIf(i < 8, kBnDimSky + uint(i), rng);
+            if (portal > 0.0f)
+            {
+                if (rng.nextFloat() < portal)
+                    wWorld = normalize(gClip13.xyz + gClip14.xyz * (2.0f * u2.x - 1.0f) + gClip15.xyz * (2.0f * u2.y - 1.0f) - h.p);
+                else
+                    wWorld = fr.toWorld(sampleCosineHemisphere(u2));
+                wi = fr.toLocal(wWorld);
+                lightPdf = skyDomePdf(h.p, h.ng, h.ns, wWorld);
+            }
+            else
+            {
+                wi = sampleCosineHemisphere(u2);
+                lightPdf = wi.z * INV_PI;
+                wWorld = fr.toWorld(wi);
+            }
+            if (lightPdf <= 1e-6f)
+                continue;
+        }
+
+        float pdf = 0.0f;
+        float3 fD, fS;
+        evalOpaqueSplit(h.mat, wo, wi, fD, fS, pdf);
+        if (pdf <= 0.0f || (isBlack(fD) && isBlack(fS)))
+            continue;
+        float3 Lray = Lsun;
+        if (!isSun)
+        {
+            Lray = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, wWorld);
+            if (isBlack(Lray))
+                continue;
+        }
+
+        // the shadow ray's arguments: the sun's (the long shadows' lowered ray with it -- sampleSunSplit's notes) or the
+        // sky's (the ground mesh, not the columns; 150 m out of a cave's mouth -- sampleSkySplit's)
+        float3 wShadow = wWorld;
+        bool longOn = false;
+        float tMax = INF, softM = -1.0f, lowMax = 0.0f;
+        if (isSun)
+        {
+            const float k = lerp(1.0f, 1.0f / longX, saturate((wWorld.y - 0.087f) / 0.087f));
+            if (wWorld.y > 0.0f && k < 1.0f && groundMeshOn()) wShadow = normalize(float3(wWorld.x, wWorld.y * k, wWorld.z));
+            longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld);
+            lowMax = longOn ? min(16.0f, 0.8f / max(wShadow.y, 1e-3f)) : 0.0f;
+        }
+        else
+        {
+            tMax = portal > 0.0f ? 150.0f : INF;
+            softM = gClip5.w;
+        }
+        if (caveSealedFromSky(h, wWorld) ||
+            traceOccluded(offsetRayHit(h, wWorld), wWorld, tMax, inWater, softM, heldSkip(h), wShadow, lowMax))
+            continue;
+        if (longOn)
+        {
+            const float lowGroundT = gLowGroundT;
+            RayDesc lr;
+            lr.Origin = offsetRayHit(h, wShadow);
+            lr.Direction = wShadow;
+            lr.TMin = 1e-5f;
+            lr.TMax = min(30.0f * longX, 3.0f / max(wShadow.y, 1e-3f));
+            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
+            lr.TMax = min(lr.TMax, lowGroundT);
+            if (lr.TMax > lr.TMin && occludedIn(gScene, lr, lm))
+                continue;
+        }
+
+        const float w = powerHeuristic(1.0f, lightPdf, 1.0f, pdf);
+        const float bladeCut = isSun ? h.grassShade * clamp(0.18f + 0.06f * (max(1.0f, gShadowCfg.x) - 1.0f), 0.0f, 0.40f) : 0.0f;
+        const float3 common = Lray * (abs(wi.z) * w / lightPdf) * (1.0f - bladeCut);
+        float3 cD = fD * common;
+        float3 cS = fS * common;
+        if (depth > 0 && gParams.clampIndirect > 0.0f)
+        {
+            const float m = maxComp(cD + cS);
+            if (m > gParams.clampIndirect)
+            {
+                const float kc = gParams.clampIndirect / m;
+                cD *= kc;
+                cS *= kc;
+            }
+        }
+        if (isSun)
+        {
+            sunDiff += cD;
+            sunSpec += cS;
+        }
+        else
+        {
+            skyDiff += cD;
+            skySpec += cS;
+        }
+    }
+
+    if (nSun > 0)
+    {
+        const float inv = 1.0f / float(nSun);
+        sunDiff *= inv;
+        sunSpec *= inv;
+        if (inWater)   // (UNDER WATER THE SUN IS PARTLY A GLOW -- sampleSunSplit)
+        {
+            static const float kWaterSunFill = 0.45f;
+            const float up = max(keyDir(gParams.sky).y, 0.0f);
+            sunDiff = sunDiff * (1.0f - kWaterSunFill) + h.mat.albedo * INV_PI * Lsun * (up / sunPdf) * kWaterSunFill;
+            sunSpec *= 1.0f - kWaterSunFill;
+        }
+    }
+    if (nSky > 0)
+    {
+        const float inv = 1.0f / float(nSky);
+        skyDiff *= inv;
+        skySpec *= inv;
+    }
 }
 
 float3 sampleSky(Hit h, Frame fr, float3 wo, inout Rng rng, int depth, bool inWater)

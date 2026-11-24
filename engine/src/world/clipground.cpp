@@ -2265,7 +2265,10 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // shadowed sward reaches ~4x as far. V2_STRAND_RINGS=<n> sets how many rings carry them (1: level 0 alone, as before)
     static const int kStrandRingsEnv = std::getenv("V2_STRAND_RINGS") ? std::clamp(std::atoi(std::getenv("V2_STRAND_RINGS")), 1, 4) : 0;
     const int kStrandRings = kStrandRingsEnv > 0 ? kStrandRingsEnv : strandRings;   // ([L]'s SHADOWS box -- strandRings)
-    if (k < kStrandRings && (fam == Grass || cls == 11) && !thatch && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5)) {
+    // (NONE IN THE SUPERSTITIONS -- user 2026-11-23, the Sonoran place's first look: green blades over the bajada; its
+    //  floor is the desert's (desert_floor.py, class 10) but blades still stood -- a 'life sonoran' place grows no grass)
+    if (k < kStrandRings && (fam == Grass || cls == 11) && !thatch && !kNoStrands && showStrands && !onRoad(wx, wz, 0.5) &&
+        !place().sonoranLife) {
         float p = 0.15f + 0.55f * (warpNoise(int(ci), int(cj), 307u) + 0.5f);
         if (cls == 7) p *= 0.6f;          // a dry meadow: thin
         else if (cls == 8) p *= 1.25f;    // under aspens: thick

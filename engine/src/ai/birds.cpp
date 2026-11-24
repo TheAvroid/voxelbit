@@ -11,7 +11,8 @@ namespace v2 {
 
 bool Birds::init(World &world, const std::string &dir) {
     static const char *kNames[kBirdSpecies] = {"blue_bird", "robin", "cardinal", "pink_bird", "toucan",
-                                              "scarlet_macaw", "blue_macaw", "green_macaw", "cockatoo", "hummingbird", "owl"};
+                                              "scarlet_macaw", "blue_macaw", "green_macaw", "cockatoo", "hummingbird", "owl",
+                                              "wren"};
     // WHERE THE WOOD IS, kept so tryPerch can ask which band a perch is in
     // -- it is handed trees and a player and has never needed the terrain
     // before. World outlives every population in it.
@@ -1084,8 +1085,9 @@ void Birds::tryPerch(Bird *b, const std::vector<Solid> &trees, const Vec3 &playe
             // a quarter of the perched slots each: ~24 in reach, not 96 -- the first
             // species in the slots = 0 mod 4, the second (the cardinal) in 1 mod 4
             // (and the third and fourth -- the robin and the blue bird -- in 2 and 3 mod 4)
-            const uint32_t q = salt & 3u;
-            sp = q == 0u ? onlySpecies_ : q == 1u ? onlySpecies2_ : q == 2u ? onlySpecies3_ : onlySpecies4_;
+            // (...a fifth each with a fifth species -- the wren, 2026-11-23)
+            const uint32_t q = onlySpecies5_ >= 0 ? salt % 5u : salt & 3u;
+            sp = q == 0u ? onlySpecies_ : q == 1u ? onlySpecies2_ : q == 2u ? onlySpecies3_ : q == 3u ? onlySpecies4_ : onlySpecies5_;
             // ...AN OWL'S SLOT AT NIGHT (see owlSlot)
             if (owls && night && !displaced && owlSlot(salt) && species_[size_t(kBirdOwl)].ok) sp = kBirdOwl;
             if (sp < 0 || !species_[size_t(sp)].ok) return;

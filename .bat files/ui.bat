@@ -152,7 +152,7 @@ echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new
 REM cabin in the developer.bat with lake tahoe as well"); player.bat never
 REM (THE MAPS, as earth.bat lists them -- the [Y] teleport page shows them; a pick relaunches on that map)
-set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia80.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem;rocky mountains=%ROOT%\source\places\rmnp\bake\rmn50.vbdem"
+set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia80.vbdem;smokies=%ROOT%\source\places\smokies\bake\smk50.vbdem"
 REM [B] PULLS UP THE BUY SCREEN, HERE ONLY (user 2026-11-20: "let me pull it up with the b key" -- "only in ui.bat"): the
 REM  panel the trial ends on (drawBuyPanel), up and down again on [B] -- see app_input.cpp, V2_BUY_KEY
 set "V2_BUY_KEY=1"

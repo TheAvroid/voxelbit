@@ -142,8 +142,11 @@ struct TreeStream {
     // line on the lowest ground under it; never swaying. The terrain keeps only the outcrops then
     // (<name>.vboutcrops -- ClipGround), and the walk stands on the bodies (rockTopVox). A layer of
     // its own after the trees' slots, streamed by region as they are. Call AFTER load().
-    static constexpr int kRockSlots = 131072;
-    static constexpr float kRockRadiusM = 820.0f;   // ~where the terrain's own rocks ended (clip levels 0..3)
+    // (x3 THE DISTANCE, 2026-11-23 -- user: "3x the rock render distance and everything associated with it": 820 -> 2460 m,
+    //  and the slots x9 with it -- the radius is the SLOTS' to give (loadRocks: sqrt(0.8 x slots / density)), which held
+    //  dia100 at 361 m and sup10 at 486 m, so x9 slots is what lets every map reach x3. Was 131072 / 820 m)
+    static constexpr int kRockSlots = 1179648;
+    static constexpr float kRockRadiusM = 2460.0f;   // 3x where the terrain's own rocks end (clip levels 0..3, 819 m)
     bool loadRocks(const std::string &path, std::string *err);
     // -- THE FLY AGARICS (user 2026-10-11: "find me some high quality red mushrooms on the internet"
     //    -> "voxelize it and spread it around the pine forest" + "make sure it obeys foilage sway") ----
@@ -212,6 +215,9 @@ struct TreeStream {
     // the vegetable along the ray from `eye` (local) within reachM, taken out of the ground for good (this session):
     // which one (kVeg*, -1 none) and where it stood (local, its middle at the ground)
     int takeVeg(World &world, const Vec3 &eye, const Vec3 &dir, float reachM, Vec3 *at);
+    // ...and a blow on the foliage or a flower along that ray (a fist, a tool, a round -- user 2026-11-23): the nearest
+    // understory plant or flower knocked out for the session; where it stood (local, its middle) and how far, or false
+    bool cutPlant(World &world, const Vec3 &eye, const Vec3 &dir, float reachM, Vec3 *at, float *dist);
     // ...and the nearest one of a kind standing, local (the /tp)
     bool nearestVeg(int veg, const Vec3 &from, Vec3 *at) const;
     void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
@@ -1322,11 +1328,14 @@ private:
     // every 10 s while any tree region has no trees yet -- its ground's tiles not read in, no block free in the band, the
     // far structure's room (heldFar_), or the frame's share spent
     uint64_t waitGround_ = 0, waitBand_ = 0, waitCap_ = 0;
+    uint64_t waitSlice_ = 0;   // (updates whose tree fills stopped at the frame's slice -- the 11-23 floor, kTreeFloorMs)
+    int coarseNear_ = 0;       // (regions within 2 x thinR_ drawn coarser than wanted -- the 11-23 refine-near order)
     uint64_t coarseFar_ = 0;        // new regions filled coarser for the far room (update's guard)
     uint32_t coarseFarTold_ = 0;
     int bareRegions_ = 0;   // (tree regions wanted with no trees drawn yet, this update)
     std::chrono::steady_clock::time_point waitTold_{};
     bool fastEye_ = false, eyeSeen_ = false;
+    bool highEye_ = false;   // (the eye well above the ground: no new flowers or mushrooms grown -- update's kPlantHighM)
 public:
     bool swayPaused() const;   // the eye is too fast for the wind's motion to be seen (sway, the grass, the seaweed)
 private:

@@ -309,6 +309,20 @@ PLACES = {
     'sonoran': dict(zone=12, ce=320000, cn=3555000, dir='C:/voxelbit/source/places/sonoran', prefix='son', km=30,
                     main=('AZ_OrganPipeCactusNM_',), fillers=('AZ_PimaCo_',), fill_tag='PimaCo', spawn=(0.0, 0.0),
                     min_ndvi=0.05),
+    # THE SUPERSTITION MOUNTAINS, SONORAN DESERT (user 2026-11-23: "give me Sonoran Desert again... we want mountains and
+    # lots of different kinds of foliage... make the ground rocky... just do 10kmx10km", own launcher superstition.bat --
+    # the references: Superstition Mountain's west face over the saguaro bajada at Lost Dutchman SP). UTM 12, middle
+    # E 459000 N 3696800 (33.40975, -111.44095): lon -111.4950..-111.3870, lat 33.3644..33.4550 -- 100% under Amazon's EPT
+    # AZ_MaricopaPinal_1_2020 (the survey's gap is the north-east, First Water; this square stops 500 m short of it).
+    # Holds the summit (x -33 z -95), the Flatiron (x -2106 z -2110), the west-face bajada; Siphon Draw TH ~500 m north of
+    # the edge, Weaver's Needle ~1 km east. Volcanic cliffs (rhyolite/dacite tuff): TraceGround's rhyolite faces
+    'superstition': dict(zone=12, ce=459000, cn=3696800, dir='C:/voxelbit/source/places/superstition', prefix='sup', km=10,
+                         main=('AZ_MaricopaPinal_1_2020',), fillers=(), fill_tag='_none_', spawn=(0.0, 0.0), rock_cell=0.25,
+                         min_ndvi=0.05,
+                         keep_planted=True,   # (tahoe_finish: no 'planted trees' drop -- it took a third of the crowns, the road cells' saguaros)
+                         tree_min_multi=0.0,   # (the first bake kept 0 of ~260k tops a window: 212,682 "multi-return share < 0.10" -- a saguaro is a solid column, desert trees sparse; the steep-rock test stays)
+                         place=dict(name='superstition', snowline=9000, desert=1, lake=0, home=(-4200, -1800, 90),
+                                    rock='rhyolite', life='sonoran')),   # (life sonoran: the scorpion, cobra, desert gecko, camel + calf and the flies, nothing else -- place.h sonoranLife)   # (home PROVISIONAL: the bajada under the west face, facing east at the cliffs -- refit from sup10's DEM)
 }
 
 NAME = sys.argv[sys.argv.index('--place') + 1] if '--place' in sys.argv else 'tahoe'
