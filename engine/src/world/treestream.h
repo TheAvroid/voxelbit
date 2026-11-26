@@ -779,6 +779,46 @@ struct TreeStream {
     std::vector<std::array<int, 3>> snowDims_;
     std::unique_ptr<std::atomic<bool>[]> snowDressReady_;  // ...and whether it is made
     size_t snowDressN_ = 0;
+    // NEAREST FIRST (user 2026-11-25, a screenshot: "some trees are not getting snow: make sure everything gets snow" -- the
+    // card ran out of room part way, "snow copies held -- 0.24 GB free", and the kinds were made in index order, so the
+    // ones round the player could be the ones left bare): the kinds by how near their nearest plant stands, taken when the
+    // snow starts (startSnowDress) -- dressed and put in in this order
+    std::vector<int> snowOrder_;
+    std::vector<float> snowNearD_;   // (per kind: its nearest plant's region, m from the eye -- 1e30 none within 2 km)
+    // THE SNOW ALONE (user 2026-11-25, "go ahead" with drawing the snow as a layer of its own): per kind, the dressed
+    // copy's snow voxels without the tree -- drawn as a second instance over a bare tree near the eye, at a fraction of
+    // a whole copy's room on the card
+    std::vector<VoxMesh> snowOverMesh_;
+    std::vector<std::array<int, 3>> snowOverDims_;
+    std::vector<size_t> snowFullTris_, snowOverTris_;
+    bool snowMeasured_ = false;
+    // ...ITS MODELS (clones of the bare ones -- buildSnow, short of room), and WHO WEARS ONE: every plant and stone within
+    // kOverInM of the eye whose slot shows its bare model gets a slot of the PIECE POOL with the kind's snow-alone model on
+    // the same corner and turn; the tracer brings its voxels in with the cover as it does a whole copy's (treeSnowHidden)
+    static constexpr double kOverInM = 300.0, kOverOutM = 340.0;   // (in when a region's middle is this near; out past the second)
+    static constexpr int kOverAddPerFrame = 3000;                  // (a few thousand a frame: never all at once -- 11-01's GPU fault)
+    std::vector<int> snowOver_;          // per kind: its snow-alone model, -1 none yet
+    std::vector<uint8_t> overWant_;      // per kind: a plant within reach waits for its model (buildSnow makes these first)
+    struct OverRun {
+        int start = 0, n = 0;            // the region's run when its layers went on (a refill moves it: they come off)
+        int gen = -1;                    // snowOverGen_ when last walked (a newer model may cover more of it)
+        bool partial = false;            // some plant in it still waits for its kind's model
+        std::vector<std::array<int, 3>> pairs;   // (the plant's slot, the pool slot, the plant's model then)
+    };
+    std::map<std::pair<int, int64_t>, OverRun> overRuns_;   // (layer, region) -> its snow layers
+    std::unordered_set<int> overSrc_;    // the plants' slots wearing one (no kit opens on them -- flutterOpenClose)
+    int snowOverGen_ = 0;                // bumped when a kind's snow-alone model is made
+    // (NOT ALL OF IT EVERY FRAME -- the first test, 11-25: ~3 ms a frame with 8,190 layers on): the walk for new runs only
+    // when the eye has moved kOverScanM, a model came, a run went, the band's regions changed (bandGen_), or every 120th frame; the changed-plant check a slice a frame
+    static constexpr double kOverScanM = 10.0;
+    uint32_t overTick_ = 0;
+    double overScanX_ = 1e30, overScanZ_ = 1e30;
+    int overScanGen_ = -1;
+    uint32_t bandGen_ = 0, overScanBand_ = ~0u;   // (bumped when the band's regions change -- update)
+    size_t overCheckAt_ = 0;
+    bool overPoolFullSaid_ = false, overPoolSaid_ = false;
+    int overReleased_ = 0;   // (releaseSnow: snow-alone models given back so far this melt)
+    int snowNearKinds_ = 0;   // (how many of snowOrder_'s first kinds have plants near -- snowProgress)
     bool snowDressStarted_ = false;
     float snowSharePrev_ = -1.0f;   // (setWorldSnow: the share it last applied; -1 none)
     // ...A WALK OVER SEVERAL FRAMES (2026-11-20: one walk was 30-40 ms -- a dip every 3% of the lay): the active slots'
@@ -792,7 +832,31 @@ struct TreeStream {
     void startSnowDress();
     World *worldForSnow_ = nullptr;   // (buildSnow's -- startSnowDress copies the bare models' colour tables from it)
   public:
-    int buildSnow(World &world, double budgetMs);   // kinds' snowy copies made, up to budgetMs this call; how many
+    // kinds' snowy copies made, up to budgetMs this call; how many. roomMB >= 0: short of room -- only kinds with plants
+    // near, each if its estimated size (kSnowBytesPerTri) still fits; usedMB gets the estimate of what was made
+    int buildSnow(World &world, double budgetMs, double roomMB = -1.0, double *usedMB = nullptr);
+    // a snowy copy's cost on the card per triangle -- its mesh and its share of the structure. MEASURED 2026-11-25 (dia100,
+    // the cabin): 19 near kinds took 0.54 -> 0.14 GB free against ~300 MB estimated at 80 B -- ~110 B a triangle
+    static constexpr double kSnowBytesPerTri = 110.0;
+    // the triangle pool's run kept for the snow layers' models (World::holdTriRoom): 8 M units, 16 MB
+    static constexpr size_t kSnowHoldUnits = size_t(8) << 20;
+    // THE SNOW ALONE, DRAWN OVER THE NEAR PLANTS (see snowOver_): called every frame while snow lies or falls -- and with
+    // lain 0 once more when it has gone, to take every layer off. Returns how many plants wear one
+    int snowOverlayUpdate(World &world, float lain);
+    // how far the snowy copies have come: kinds with one / kinds that can have one, and of the kinds with plants near the
+    // eye (snowOrder_'s first), how many still have none -- the log's "snow copies" lines
+    void snowProgress(int *made, int *total, int *nearBare) const {
+        *made = *total = *nearBare = 0;
+        for (size_t q = 0; q < snowable_.size(); ++q) {
+            const bool has = q < snowModel_.size() && snowModel_[q] >= 0;
+            *total += snowable_[q] || has;
+            *made += has;
+        }
+        for (int i = 0; i < snowNearKinds_ && size_t(i) < snowOrder_.size(); ++i) {
+            const size_t q = size_t(snowOrder_[size_t(i)]);
+            *nearBare += q < snowable_.size() && snowable_[q] && !(q < snowModel_.size() && snowModel_[q] >= 0);
+        }
+    }
     // WHERE A SHORT-RANGE LAYER'S PLANTS ARE ALL THERE, AND WHERE THE LAST IS GONE (the shader's gPlantFade -- q: 0 the
     // flowers' layer, 1 mushrooms, 2 shrubs, 3 boulders): every plant within `gone` of the eye is loaded -- the layer's
     // radius for the two that take a region by its NEAREST point, and a region's half diagonal (181 m) short of it for

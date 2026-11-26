@@ -21,8 +21,31 @@ static uint32_t gSpoilBase = 0u;
 // boulder went through it to the ground behind. Every tool's blow asks the wide world now, out this far.
 static constexpr float kSwingWorldM = 8.0f;
 
+// [M]'S SERVER PANEL (ui.bat only -- V2_SERVER_KEY, app_input.cpp; drawn by drawServerPanel): hands out the pointer while
+// it is up and takes it back as it goes, as [L]'s does; one card in the middle at a time
+bool gSrvPanelOpen = false;
+static bool gCaptureBeforeSrv = false;
+extern bool gCapPanelOpen;
+void yPanelSound(ToolSounds &t, const std::string &dir, int k);   // (ui/app_gui.cpp)
+void ForestApp::setServerPanelOpen(bool on) {
+    if (on == gSrvPanelOpen) return;
+    if (on && waterPanelOpen_) setWaterPanelOpen(false);
+    if (on && gCapPanelOpen) closeCapPanelQuiet();
+    gSrvPanelOpen = on;
+    yPanelSound(toolSfx_, opt_.soundDir, on ? 0 : 5);
+    if (on) {
+        gCaptureBeforeSrv = looking_;
+        if (looking_) setCapture(false);
+        holdLook_ = false;
+    } else {
+        if (gCaptureBeforeSrv) setCapture(true);
+        gCaptureBeforeSrv = false;
+    }
+}
+
 void ForestApp::setWaterPanelOpen(bool on) {
     if (on == waterPanelOpen_) return;
+    if (on && gSrvPanelOpen) setServerPanelOpen(false);
     waterPanelOpen_ = on;
     if (on) {
         captureBeforeWater_ = looking_;
@@ -56,6 +79,7 @@ void ForestApp::setCapPanelOpen(bool on) {
     if (on == gCapPanelOpen) return;
     // (one card in the middle at a time: [Y] coming up shuts [L]'s -- drawLPanel, 2026-11-22)
     if (on && waterPanelOpen_) setWaterPanelOpen(false);
+    if (on && gSrvPanelOpen) setServerPanelOpen(false);
     gCapPanelOpen = on;
     // ITS 8-BIT CUES (user 2026-11-19: "add ui sounds from the 8 bit sound folder"): up, and down unless quieted
     if (on || !gCapPanelQuiet) yPanelSound(toolSfx_, opt_.soundDir, on ? 0 : 5);   // (5: Lose Item -- the panel going)
@@ -244,10 +268,10 @@ void ForestApp::updateMenuCursor() {
     // (...AND ON A WEB PAGE -- user 2026-11-19: "when navigating the internet... give me the circle cursor")
     // (...AND OVER [L]'S PANEL -- user 2026-11-22: "give me the circle cursor" on the visual effects: waterPanelOpen_)
     const bool want = !hide && !looking_ &&
-                      (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || helpUp || (webOpen_ && webFocus_) ||
+                      (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || helpUp || (webOpen_ && webFocus_) ||
                        videoEdit_.isOpen());   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
     // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
-    const bool square = want && (gCapPanelOpen || waterPanelOpen_) && gPanelHover;
+    const bool square = want && (gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen) && gPanelHover;
     if (square != gMenuSquare.load()) {
         gMenuSquare = square;
         if (want && want == gMenuCross.load()) ::SetCursor(menuRingCursor(square));
@@ -1117,7 +1141,7 @@ bool ForestApp::processInput(float dt) {
                           //  here every frame all the same; the settings panel's clicks are its own too)
                           // (...and none while a page is up at all -- "the hand keeps hitting repeatedly when opening up the
                           //  internet": the click that took the page was read as a held swing here)
-                          !webOpen_ && !(consoleOpen_ && v2HelpIsOpen()) && !gCapPanelOpen &&
+                          !webOpen_ && !(consoleOpen_ && v2HelpIsOpen()) && !gCapPanelOpen && !gSrvPanelOpen &&
                           in.isMouseButtonDown(Input::MouseButton::Left));
         if (!lmb) swingArmed_ = true;
         // -- A GUN DOES NOT SWING -------------------------------------

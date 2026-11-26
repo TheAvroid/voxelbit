@@ -219,3 +219,5 @@ source/treemap/
 # 2026-11-17: the rifle's takes are cut from the Sonniss GDC 2016 bundle (Pole Position Remington 700) -- no redistribution
 # as standalone files; package.py ships game/sound from disk
 game/sound/gun/rifle_*.mp3
+# PLAYERS' crash reports fetched from the VPS (tools/crash_fetch.py, 2026-11-25) -- other people's machines, never pushed
+/crashes/

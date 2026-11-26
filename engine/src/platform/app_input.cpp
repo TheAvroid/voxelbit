@@ -92,6 +92,21 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             return true;
         }
     }
+    // THE SERVER PANEL ON [M], IN ui.bat ONLY (user 2026-11-25, the ForestRacks dashboard: "redesign this panel with our
+    // modern designs.. put this panel on the m key. only on ui.bat, nowhere else"): V2_SERVER_KEY=1 (ui.bat sets it, nothing
+    // else does) -- [M] brings up drawServerPanel and [M] again puts it away; the map view's [M] is not reached there.
+    // Not while typing in the console (the letter is the console's)
+    {
+        static const bool kSrvKey = [] { const char *v = std::getenv("V2_SERVER_KEY"); return v && *v == '1'; }();
+        if (kSrvKey && e.key == Input::Key::M && !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_) {
+            if (e.type == KeyboardEvent::Type::KeyPressed) {
+                setServerPanelOpen(!gSrvPanelOpen);
+                std::printf("v2: [M] server panel %s (ui.bat)%c", gSrvPanelOpen ? "up" : "down", 10);
+                std::fflush(stdout);
+            }
+            return true;
+        }
+    }
     // THE BUY PANEL HOLDS THE WORLD (drawBuyPanel): no key is the game's while it is up. Its key box is ImGui's, and
     // ImGui has the keys before this does while a text field is active.
     if (v2::licenseUnlock().blocking()) return true;
@@ -516,6 +531,10 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // panels.
         if (waterPanelOpen_) {
             setWaterPanelOpen(false);
+            return true;
+        }
+        if (gSrvPanelOpen) {   // ([M]'s server panel, ui.bat -- see setServerPanelOpen)
+            setServerPanelOpen(false);
             return true;
         }
         // THE SETTINGS ARE ON ESC (user 2026-11-19: "move the y settings menu to the esc button and take it off of y"): Esc
@@ -1429,7 +1448,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
     // from ever reaching the balls below (user: "the main menu buttons dont work").
     // The wings read the mouse themselves (tickVolume3d polls the input state), so
     // the balls can have the click event.
-    if ((menuOpen_ && !pauseOpen_) || waterPanelOpen_ || biomeMenu_ || creditsOpen_ || gCapPanelOpen) return false;
+    if ((menuOpen_ && !pauseOpen_) || waterPanelOpen_ || biomeMenu_ || creditsOpen_ || gCapPanelOpen || gSrvPanelOpen) return false;
 
     // -- IN THE ROOM, A CLICK IS A BUTTON PRESS AND NOTHING ELSE --------
     //

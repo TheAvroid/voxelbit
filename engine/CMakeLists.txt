@@ -63,6 +63,8 @@ target_sources(v1 PRIVATE
     src/player/app_mapedit.cpp
     src/player/app_net.cpp
     src/platform/netplay.cpp
+    src/platform/discord.cpp
+    src/platform/crashsend.cpp
     src/player/botbrain.cpp
     src/ui/app_cinema.cpp
     src/ui/app_console.cpp
@@ -295,6 +297,10 @@ target_link_libraries(v1 PRIVATE Cabinet.lib)
 # THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
 # precompiled header already holds
 set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# "Playing voxelbit" on Discord (platform/discord.cpp, 2026-11-24): its own small includes, no Falcor
+set_source_files_properties(src/platform/discord.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+# players' crash reports to the VPS (platform/crashsend.cpp, 2026-11-25): the same -- http.h + windows.h of its own
+set_source_files_properties(src/platform/crashsend.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_link_libraries(v1 PRIVATE ws2_32.lib)
 
 # ---------------------------------------------------------------------------
@@ -1005,3 +1011,14 @@ target_include_directories(voxelbit-splash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/s
 target_compile_definitions(voxelbit-splash PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_features(voxelbit-splash PRIVATE cxx_std_20)
 set_target_properties(voxelbit-splash PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${FALCOR_RUNTIME_OUTPUT_DIRECTORY})
+
+# THE CRASH REPORT SENDER (user 2026-11-25: "when the game crashes the first time it gets sent") --
+# src/platform/crash_host.cpp: the dying game starts it, it posts crash.log's new text to the VPS. Beside v1.exe;
+# package.py ships every exe of the build (SKIP_EXES aside), so the players get it with the game.
+add_executable(voxelbit-crash WIN32 src/platform/crash_host.cpp src/platform/crashsend.cpp)
+target_include_directories(voxelbit-crash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_compile_definitions(voxelbit-crash PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE)
+target_compile_features(voxelbit-crash PRIVATE cxx_std_20)
+target_link_libraries(voxelbit-crash PRIVATE winhttp)
+set_target_properties(voxelbit-crash PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${FALCOR_RUNTIME_OUTPUT_DIRECTORY})
+add_dependencies(v1 voxelbit-crash)

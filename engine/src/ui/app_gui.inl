@@ -182,6 +182,9 @@
     // THE BUY PANEL over the running world while the game is not yet paid for -- true when it drew (and nothing else
     // should); see LicenseUnlock in platform/license.h
     bool drawBuyPanel(Gui *pGui, float fbW, float fbH);
+    // [M] IN ui.bat ONLY (V2_SERVER_KEY): the server dashboard -- see drawServerPanel; state gSrvPanelOpen (app_capture.cpp)
+    void drawServerPanel(Gui *pGui, float fbW, float fbH);
+    void setServerPanelOpen(bool on);
 
     static ImGuiWindowFlags cardWinFlags() {
         return ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |

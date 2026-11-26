@@ -248,6 +248,13 @@ class TriPool {
 
     const ref<Buffer> &buffer() const { return buffer_; }
     size_t capacityUnits() const { return units_; }
+    // A RUN KEPT ASIDE, never grown for (World::holdTriRoom): kInvalid when there is no such run free now
+    uint32_t takeNoGrow(size_t count) { return count ? take(count) : kInvalid; }
+    size_t largestFreeUnits() const {   // (the biggest run an upload could take without growing -- the snow layers ask)
+        size_t b = 0;
+        for (const auto &kv : free_) b = std::max(b, size_t(kv.second));
+        return b;
+    }
     size_t usedUnits() const {
         size_t f = 0;
         for (const auto &kv : free_) f += kv.second;
@@ -3878,6 +3885,24 @@ class World {
     // ROOM IN THE TRIANGLE POOL FOR WHAT WILL COME LATER (user 2026-11-22, the snow's first-fall hitch: the snowy copies
     // grew the pool 160 -> 200 MB mid-game -- a new buffer, a copy of everything and a WAITED submit, 168 ms in one
     // frame). Grown here, at load, behind the loading screen, when the free room is under `extraUnits`
+    // ...and the biggest run of it free now: what one more model could take without the pool growing (TreeStream's snow
+    // layers -- user 2026-11-25 test: a growth under a full card, 173 -> 216 MB, was a 243 ms frame as the snow began)
+    size_t triPoolLargestFree() const { return pool_.largestFreeUnits(); }
+    // ...AND A RUN OF IT KEPT FOR THEM (the same test, the next run: the streaming had taken the snow's room by the time
+    // it snowed, so not one layer fitted): taken at load behind the loading screen, given back to the pool the moment the
+    // snow layers start (their models then go into it without a growth), taken again once they have melted
+    void holdTriRoom(size_t units) {
+        if (heldTri_ != TriPool::kInvalid) return;
+        heldTri_ = pool_.takeNoGrow(units);
+        heldTriUnits_ = heldTri_ != TriPool::kInvalid ? units : 0;
+    }
+    void freeHeldTriRoom() {
+        if (heldTri_ == TriPool::kInvalid) return;
+        pool_.release(heldTri_, heldTriUnits_);
+        heldTri_ = TriPool::kInvalid, heldTriUnits_ = 0;
+    }
+    uint32_t heldTri_ = TriPool::kInvalid;
+    size_t heldTriUnits_ = 0;
     void reserveTriHeadroom(size_t extraUnits) {
         const size_t cap = pool_.capacityUnits(), used = pool_.usedUnits();
         if (ctx_ && cap - std::min(cap, used) < extraUnits) pool_.reserve(ctx_, used + extraUnits);

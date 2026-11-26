@@ -1,4 +1,5 @@
 #pragma once
+#include "platform/crashsend.h"   // crashlogAfterReport -- the players' reports leave at once
 // ---------------------------------------------------------------------------
 // crashlog.h -- WHAT THE ENGINE WAS DOING WHEN IT DIED.
 //
@@ -334,6 +335,8 @@ inline void report(EXCEPTION_POINTERS *ep, bool unhandled) {
         std::fprintf(stderr, "v2: crash report appended to %s\n", log.c_str());
         std::fflush(stderr);
     }
+    // ...AND OFF TO THE VPS NOW, by voxelbit-crash.exe (platform/crashsend.h) -- set only in the players' game
+    if (crashlogAfterReport()) crashlogAfterReport()();
 }
 
 inline LONG WINAPI vectoredTap(EXCEPTION_POINTERS *ep) {

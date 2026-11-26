@@ -30,6 +30,7 @@ namespace v2 {
 // A flag out here rather than a ForestApp member so it could go into a running game;
 // see ForestApp::setCapPanelOpen (platform/app_capture.cpp).
 extern bool gCapPanelOpen;
+extern bool gSrvPanelOpen;   // ([M]'s server panel, ui.bat only -- platform/app_capture.cpp setServerPanelOpen)
 
 enum BindAct : int {
     kBindSprint,

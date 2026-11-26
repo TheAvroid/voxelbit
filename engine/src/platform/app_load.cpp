@@ -13,6 +13,8 @@
 #include "world/plantgen.h"   // the held wheat -- see generateWheat
 #include "world/cavegen.h"    // the cave's amethyst colours, reserved early (cave::kAmethystRgb)
 #include "ui/vrheadset.h"     // vr.bat's showcase glows, reserved early (vr::kSurfaceRgb)
+#include "platform/discord.h" // "Playing voxelbit" on Discord, at the end of onLoad
+#include "platform/crashsend.h" // the players' crash reports to the VPS, at the end of onLoad
 
 namespace v2 {
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
@@ -289,6 +291,18 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     // Before anything slow, so the window is where it belongs while the
     // wood is still loading rather than jumping there afterwards.
     if (!opt_.background) restoreWindowPlacement();
+    // THE PLAYERS' CRASH REPORTS (user 2026-11-25, platform/crashsend.h): what crash.log gained since the last report goes
+    // to the VPS, FIRST THING (a game that dies while loading still reports) -- the players' game (--player-saves) only, never a script's run; V2_CRASH_REPORTS=0 off, =1 on anywhere
+    {
+        const char *cr = std::getenv("V2_CRASH_REPORTS");
+        const bool on = cr ? cr[0] == '1' : (opt_.playerSaves && !opt_.background && opt_.shotPath.empty());
+        if (on) {
+            std::string about = "gpu       " + getDevice()->getInfo().adapterName + "\n";
+            about += "map       " + opt_.clipDem.substr(opt_.clipDem.find_last_of("\\/") + 1) + "\n";
+            v2::crashReportsSend(about);   // ...what an earlier run left unsent
+            v2::crashReportsArm(about);    // ...and this run's, the moment it crashes (voxelbit-crash.exe)
+        }
+    }
     // -- A SMALL CARD LOADS LEANER (user 2026-11-02, the friend's 6 GB RTX 4050 laptop: "DEVICE REMOVED ... RESET" while
     //    loading) -- under 7.5 GB of budget, V2_LOW_VRAM and a smaller model batch (V2_FLYER_DRAIN) are set before the
     //    first model is built, so the load hands its build buffers back as it goes (World::addFlyerModel). Either set by
@@ -3375,6 +3389,27 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     }
 
     v2::loadMark("onLoad done (held items, room, level, ...)");
+    // "PLAYING VOXELBIT" ON DISCORD (user 2026-11-24, platform/discord.h): the place this launch is on, by its --places
+    // name ("north cascades" -> "North Cascades"); not for a script's run (--background, --warm-shaders, --shot, --out)
+    if (!opt_.background && opt_.shotPath.empty() && !opt_.settingsSkipped) {
+        // (the same map: compared as app_locate.cpp's samePlaceFile does -- earth.bat's %VBROOT% path vs the args')
+        auto same = [](const std::string &a, const std::string &b) {
+            std::error_code ea, eb;
+            const auto pa = std::filesystem::weakly_canonical(std::filesystem::path(a), ea);
+            const auto pb = std::filesystem::weakly_canonical(std::filesystem::path(b), eb);
+            if (!ea && !eb) return _wcsicmp(pa.wstring().c_str(), pb.wstring().c_str()) == 0;
+            return _stricmp(a.c_str(), b.c_str()) == 0;
+        };
+        std::string place;
+        for (const PlaceItem &p : placeList())
+            if (same(p.dem, opt_.clipDem)) place = p.name;
+        bool up = true;
+        for (char &c : place) {
+            if (up && c >= 'a' && c <= 'z') c = char(c - 'a' + 'A');
+            up = (c == ' ' || c == '-');
+        }
+        v2::discordPresence(place, "Exploring");
+    }
     deck1cmBooted_ = true;   // (the 1 cm deck's tree comes in on the first frame -- see deck1cmBooted_)
     printHelp();
     lastTime_ = std::chrono::steady_clock::now();

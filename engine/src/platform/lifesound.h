@@ -658,18 +658,21 @@ class LifeVoices {
         out = {
         // (3 SONGS A MINUTE EACH, NOT 5 -- user 2026-11-24, asked whether the birds sing as often as real ones: ~1.5 songs a
         //  second mid-morning in a dense wood was about 1.5-2x a real wood's, near non-stop; "yes" to bringing it down)
-        {{"songbird", "flock", nullptr, nullptr}, {"robin/robin", "songbird/jay", "songbird/sparrow", "songbird/thrush"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
+        // (25% QUIETER -- user 2026-11-25: "the bird song is constant and loud" -> "make it 25% more silent, maybe by
+        //  extending the time of silence between calls": every songbird row 3 -> 2.25 songs a minute and 1.2 -> 1.6 s of
+        //  quiet after each song; the dawn chorus 1.2 -> 0.9 a minute)
+        {{"songbird", "flock", nullptr, nullptr}, {"robin/robin", "songbird/jay", "songbird/sparrow", "songbird/thrush"}, {}, 0, 2.25f, 120.0f, kDay, 0.55f, 1.6f, 0},
         // ...EACH PERCHED SONGBIRD ITS OWN SPECIES' SONG (user 2026-11-20: "match each bird with their correct calls.... the red
         // bird is the cardinal... the black bird is the robin... and the blue bird is... a blue bird"): xeno-canto field
         // recordings (CC BY-SA, CREDITS.txt; the robin and bluebird re-picked for clarity, "sound terrible"), whole song phrases
         // cut and levelled -20 LUFS; heard from the bird singing (birdCensusName names species 0-2)
-        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 3.0f, 150.0f, kDay, 0.55f, 1.2f, 0},
-        {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 3.0f, 150.0f, kDay, 0.55f, 1.2f, 0},
-        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
+        {{"cardinal", "northern cardinal", nullptr, nullptr}, {"cardinal/cardinal_song_1", "cardinal/cardinal_song_2", "cardinal/cardinal_song_3", "cardinal/cardinal_song_4"}, {}, 0, 2.25f, 150.0f, kDay, 0.55f, 1.6f, 0},
+        {{"robin", "american robin", nullptr, nullptr}, {"robin/robin_song_1", "robin/robin_song_2", "robin/robin_song_3", "robin/robin_song_4"}, {}, 0, 2.25f, 150.0f, kDay, 0.55f, 1.6f, 0},
+        {{"blue bird", "bluebird", nullptr, nullptr}, {"bluebird/bluebird_song_1", "bluebird/bluebird_song_2", "bluebird/bluebird_song_3", "bluebird/bluebird_song_4"}, {}, 0, 2.25f, 120.0f, kDay, 0.55f, 1.6f, 0},
         // (THE WREN SINGS THE USER'S WREN -- user 2026-11-23: "take wren.mp3 from the desktop... play the yellow version
         //  with this sound", then "call the yellow bird wren": its 30 s cut at its silences into four phrases, -20 LUFS as
         //  the others -- sound/life/wren, the original in source/audio/wren_user)
-        {{"wren", nullptr, nullptr, nullptr}, {"wren/wren_song_1", "wren/wren_song_2", "wren/wren_song_3", "wren/wren_song_4"}, {}, 0, 3.0f, 120.0f, kDay, 0.55f, 1.2f, 0},
+        {{"wren", nullptr, nullptr, nullptr}, {"wren/wren_song_1", "wren/wren_song_2", "wren/wren_song_3", "wren/wren_song_4"}, {}, 0, 2.25f, 120.0f, kDay, 0.55f, 1.6f, 0},
         // THE FROG SAYS RIBBIT (user 2026-10-11: "find me a better high quality frog sound. like a
         // ribbet"): three takes of one clean close call -- as recorded, 6 % higher, 7 % lower -- in place
         // of the spring-peeper chorus and the pig frog's grunt (neither a Sierra frog). See CREDITS.txt.
@@ -826,7 +829,7 @@ class LifeVoices {
         {{"raven/raven"}, {}, 0, 0.4f, kDay, 0.45f, 3},
         {{"anhinga/anhinga"}, {}, 0, 1.0f, kDay, 0.5f, 1},
         {{"insects/grasshopper"}, {}, 0, 1.5f, kDay, 0.35f, 2},
-        {{"songbird/dawn_chorus"}, {}, 0, 1.2f, kDawn, 0.5f, 0},
+        {{"songbird/dawn_chorus"}, {}, 0, 0.9f, kDawn, 0.5f, 0},   // (1.2 until 11-25: 25% quieter)
         // -- Sonniss (sound/nature) --
         {{"nature/coyote_1", "nature/coyote_2", "nature/coyote_3"}, {}, 0, 0.5f, kNight, 0.5f, 3},
         {{"nature/goshawk_1", "nature/goshawk_2"}, {}, 0, 0.25f, kDay, 0.4f, 0},

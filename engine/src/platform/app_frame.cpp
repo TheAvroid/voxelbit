@@ -1753,6 +1753,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 static bool fullOwed = false;
                 static double fullAtMs = -1.0e9;
                 bool fullNow = false;
+                static int snowLayersOnly_ = -1;   // (this snowfall's way: -1 not chosen yet, 1 the snow layers only, 0 whole copies)
                 if (clip_.ok && trees_.ok) {
                     if (snowOn_ || snowLain_ > 0.0f) {
                         const auto tb = std::chrono::steady_clock::now();
@@ -1772,17 +1773,67 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                             snowRoom = vramNow(&vu, &vb) && vb > 0.0f ? vb - vu : 99.0f;
                         }
                         static bool heldSaid = false;
-                        if (snowRoom < kSnowRoomGB) {
+                        // ...BUT THE NEAR ONES STILL COME (user 2026-11-25: "some trees are not getting snow: make sure
+                        //  everything gets snow" -- with the 2x tree distance the card sat at 0.52 GB free all snowfall and
+                        //  not one kind was dressed): short of room, the kinds with plants near the eye, one a frame, each
+                        //  only if its estimate leaves kSnowFloorGB free; what they took is counted until the next reading
+                        static constexpr float kSnowFloorGB = 0.25f;
+                        static double spentMB = 0.0;
+                        if (roomTick % 10 == 1) spentMB = 0.0;   // (the reading just taken holds them)
+                        // ONE WAY FOR THE WHOLE SNOWFALL, chosen as it starts (user 2026-11-25 test: the card went over
+                        // kSnowRoomGB part way, 19 whole copies came, and their turning -- a band update and a far build
+                        // every 3% of the lay -- was 80-100 ms every ~4 s for 90 s): under kSnowSlowGB free then, the snow
+                        // alone and nothing else until it has melted; over it, the whole copies as before
+                        if (snowLayersOnly_ < 0) {
+                            snowLayersOnly_ = snowRoom < kSnowSlowGB ? 1 : 0;
+                            std::printf("v2: snow -- %.2f GB of video memory free: %s%c", double(snowRoom),
+                                        snowLayersOnly_ ? "a snow layer over the near plants (no whole copies this snowfall)"
+                                                        : "whole snowy copies, nearest first", 10);
+                        }
+                        if (snowLayersOnly_ == 1 || snowRoom < kSnowRoomGB) {
                             if (!heldSaid) {
                                 heldSaid = true;
-                                std::printf("v2: snow copies held -- %.2f GB of video memory free (the guard makes room first)%c",
+                                std::printf("v2: snow copies -- %.2f GB of video memory free: the near kinds only, while it is short%c",
                                             double(snowRoom), 10);
                             }
+                            const double room = (double(snowRoom) - kSnowFloorGB) * 1024.0 - spentMB;
+                            // (short of room: the SNOW ALONE -- a layer over the near plants, ~2.5x less of the card than a whole
+                            //  copy; measured at the cabin 11-25: 274 MB for the 180 kinds within ~450 m vs 680 MB)
+                            double used = 0.0;
+                            if (room > 0.0) trees_.buildSnow(world_, 0.0, room, &used), spentMB += used;
+                            if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
                         } else if (trees_.buildSnow(world_, snowRoom < kSnowSlowGB ? 0.0 : 3.0) > 0) fullOwed = true;
                         else if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
                         snowCostNote("buildSnow", tb);
-                    } else if (!trees_.snowPending() && ++meltTick % 120 == 0) {
-                        trees_.releaseSnow(world_);
+                        // THE SNOW LAYERS PUT ON AND TAKEN OFF round the eye (TreeStream::snowOverlayUpdate)
+                        static int overN = 0;
+                        {
+                            const auto to = std::chrono::steady_clock::now();
+                            overN = trees_.snowOverlayUpdate(world_, snowLain_ > 0.0f ? snowLain_ : 0.001f);
+                            snowCostNote("snow layers", to);
+                        }
+                        // HOW FAR THEY HAVE COME (user 2026-11-25: "some trees are not getting snow"): every 10 s until all
+                        // are made, then once -- the kinds with a copy, and the near ones (nearest first) still bare
+                        {
+                            static double progAt = -1.0e9;
+                            static bool doneSaid = false;
+                            int made = 0, total = 0, nearBare = 0;
+                            if (simMs_ - progAt > 10000.0) {
+                                trees_.snowProgress(&made, &total, &nearBare);
+                                const bool done = made >= total && total > 0;
+                                if (!done || !doneSaid) {
+                                    progAt = simMs_;
+                                    doneSaid = done;
+                                    std::printf("v2: snow copies -- %d of %d kinds made whole, %d plants wear a snow layer, %.2f GB free%s%c",
+                                                made, total, overN, double(snowRoom), done ? " -- ALL MADE" : "", 10);
+                                    (void)nearBare;
+                                }
+                            }
+                        }
+                    } else {
+                        trees_.snowOverlayUpdate(world_, 0.0f);   // (melted: every snow layer off -- before the models go back)
+                        snowLayersOnly_ = -1;                     // (the next snowfall chooses again)
+                        if (!trees_.snowPending() && ++meltTick % 120 == 0) trees_.releaseSnow(world_);
                     }
                 }
                 // (ONLY WHERE ANY PLANT TURNS, IN STEPS OF 3% -- 2026-11-20, "can you optimize the snow... it runs terrible":

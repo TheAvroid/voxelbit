@@ -156,6 +156,9 @@ set "PLACES=north cascades=%ROOT%\source\places\diablo\bake\dia80.vbdem;smokies=
 REM [B] PULLS UP THE BUY SCREEN, HERE ONLY (user 2026-11-20: "let me pull it up with the b key" -- "only in ui.bat"): the
 REM  panel the trial ends on (drawBuyPanel), up and down again on [B] -- see app_input.cpp, V2_BUY_KEY
 set "V2_BUY_KEY=1"
+REM [M] = THE SERVER PANEL (user 2026-11-25: the ForestRacks dashboard "with our modern designs.. on the m key. only on
+REM  ui.bat, nowhere else") -- drawServerPanel, ui/app_gui.cpp; app_input.cpp, V2_SERVER_KEY
+set "V2_SERVER_KEY=1"
 REM the coords on from the start, and the compass above them (user 2026-11-22: "PUT THE COMPASS on ui.bat as well")
 set "V2_SHOW_COORDS=1"
 set GAMEARGS=--loading-window %WORLD% --no-wind --cmd-at 60 ypanel --places "%PLACES%" %ARGS%

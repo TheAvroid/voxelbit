@@ -723,6 +723,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // [L]: THE WATER, WIND & LIFE AND WORLD SWITCHES -- one card in the middle, in the settings panel's look (drawLPanel;
     // user 2026-11-22: "modernize our l settings ui to match the main ui" -- the four pixel-font boxes down the right are gone)
     drawLPanel(pGui, fbW, fbH);   // (every frame: it slides out as it closes -- see drawLPanel's lOpen)
+    drawServerPanel(pGui, fbW, fbH);   // ([M] in ui.bat only -- V2_SERVER_KEY; returns at once when never opened)
 
     // -------------------------------------------------------------------
     // THE STACK BADGE'S FOUR NUMBERS, LIVE.
@@ -4209,6 +4210,337 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     dl->PopClipRect();
     fadeFrom(dl, dlV0);
     fadeFrom(bg, bgV0);
+    ImGui::End();
+    ImGui::PopStyleVar(2);
+}
+
+// ---- [M] THE SERVER PANEL, ui.bat ONLY -----------------------------------------------------------------------------
+// (user 2026-11-25, a shot of the ForestRacks dashboard -- account, notifications, traffic, the voxelbit server and its
+// tasks: "on the ui.bat I want you to redesign this panel with our modern designs.. put this panel on the m key. only on
+// ui.bat, nowhere else"): the same figures in [L]'s clothes -- three title pills (OVERVIEW | SERVER | TASKS), one dark
+// glass card with the LED round it, Jost capitals, rows of name left / value right, status chips with a dot (ACTIVE's
+// breathes), the month's traffic as a track filled with the LED's colours, MANAGE as the LED pill (the ForestRacks panel
+// in the web panel). Opens and folds like [L] (sOpen), a page change drops the card (sShownH).
+// V2_SERVER_KEY=1 (ui.bat sets it, nothing else does -- app_input.cpp); the state is gSrvPanelOpen (app_capture.cpp).
+// THE FIGURES ARE THE SHOT'S, 2026-11-25 -- typed in, not fetched (nothing here talks to the VPS); the overview says so.
+extern bool gSrvPanelOpen;
+void ForestApp::drawServerPanel(Gui *pGui, float fbW, float fbH) {
+    static float sOpen = 0.0f, sShownH = 40.0f;
+    static int sShownPage = -1;
+    const bool sWant = gSrvPanelOpen;
+    const float sDt = ImGui::GetIO().DeltaTime;
+    sOpen += ((sWant ? 1.0f : 0.0f) - sOpen) * (1.0f - expf(-sDt / (sWant ? 0.07f : 0.11f)));
+    if (sWant && sOpen > 0.995f) sOpen = 1.0f;
+    if (!sWant && sOpen < 0.01f) {
+        sOpen = 0.0f;
+        if (sShownH > 40.0f) sShownH = 40.0f;   // (folded: the next open drops down)
+        return;
+    }
+    const float sEase = sOpen * sOpen * (3.0f - 2.0f * sOpen);
+    const float sFade = sWant ? sEase : minf(1.0f, sEase * 2.0f);
+    const auto fadeFrom = [sFade](ImDrawList *d, int v0) {
+        if (sFade >= 0.999f) return;
+        for (int i = v0; i < d->VtxBuffer.Size; ++i) {
+            ImU32 &c = d->VtxBuffer[i].col;
+            const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * sFade + 0.5f);
+            c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+        }
+    };
+    styleV2 style(pGui, px3_, 1.0f, fbH);
+    px3Font face(yFont_ ? yFont_ : px3_);
+    const float uu = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize() * style.scale;
+    const float fsS = floorf(fs * 0.78f), fsT = floorf(fs * 1.6f);
+    // (the tracked face's trailing space off every width -- right-aligned words end on the edge, centred ones sit centred)
+    const auto textW = [&](const char *t, float size) {
+        const float trail = font->ConfigData ? font->ConfigData->GlyphExtraSpacing.x * (size / maxf(1.0f, font->FontSize)) : 0.0f;
+        return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x - trail;
+    };
+    const ImU32 cText = IM_COL32(255, 255, 255, 215), cDim = IM_COL32(255, 255, 255, 125), cWhite = IM_COL32(255, 255, 255, 255);
+    static const int kGreen[3] = {129, 229, 107}, kRed[3] = {255, 64, 64}, kBlue[3] = {70, 150, 255}, kPeach[3] = {255, 170, 70};
+    static const char *kPages[3] = {"overview", "server", "tasks"};
+    static int page = std::getenv("V2_SRV_PAGE") ? std::clamp(std::atoi(std::getenv("V2_SRV_PAGE")), 0, 2) : 0;   // (a shot's page)
+    static bool bookmarked = true;
+    static double copiedAt = -10.0;
+    static const char *kPlan[5] = {"x86 32/64 bit", "2048 mb memory", "1 cpu core", "20 gb storage", "1280 gb traffic"};
+    const char *kPanelUrl = "https://virt.forestracks.com/server/222211cd-208f-4621-ae4f-450a85e12560";
+
+    // -- THE MEASURES (every page's height from them, so the pills stand where the tallest page puts them)
+    const float pad = floorf(uu * 1.4f), W = floorf(uu * 28.0f);
+    const float rowH = floorf(uu * 1.8f), secH = floorf(uu * 1.6f), gapS = floorf(uu * 0.7f);
+    const float hdrH = fsT + floorf(uu * 0.35f) + fsS + floorf(uu * 0.9f);
+    const float colHdrH = floorf(uu * 1.2f), chipH = floorf(uu * 1.5f), chipGap = floorf(uu * 0.5f);
+    const float btnH = floorf(uu * 2.1f), itemH = floorf(uu * 3.4f);
+    int planLines = 1;
+    {
+        float lx = 0.0f;
+        for (const char *t : kPlan) {
+            const float w = floorf(textW(t, fsS) + uu * 1.8f);
+            if (lx > 0.0f && lx + w > W) ++planLines, lx = 0.0f;
+            lx += w + chipGap;
+        }
+    }
+    const float hPage[3] = {
+        hdrH + secH + 5.0f * rowH + gapS + secH + colHdrH + 3.0f * rowH + 2.0f * pad,
+        hdrH + secH + 3.0f * rowH + gapS + secH + float(planLines) * chipH + float(planLines - 1) * chipGap + gapS * 1.6f + btnH + 2.0f * pad,
+        hdrH + secH + itemH + gapS + rowH + 2.0f * pad,
+    };
+    const float ch = maxf(hPage[0], maxf(hPage[1], hPage[2]));
+    const float cw = W + 2.0f * pad;
+    const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.6f);
+    const float blockH = tabH + tabGap + ch;
+    const float slide = -(1.0f - sEase) * uu * (sWant ? 2.5f : 5.0f);
+    const ImVec2 ca(floorf(0.5f * (fbW - cw)), floorf(0.5f * (fbH - blockH) + slide) + tabH + tabGap), cb(ca.x + cw, ca.y + ch);
+    ImGui::SetNextWindowPos(ImVec2(ca.x, ca.y - tabH - tabGap - uu), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(cw, blockH + uu), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##v2srvpanel", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    const int dlV0 = dl->VtxBuffer.Size, bgV0 = bg->VtxBuffer.Size;
+    dl->PushClipRectFullScreen();
+    // -- THE TITLE PILLS ([L]'s): the page shown filled with the LED's colours, the others dark glass with the LED round them
+    {
+        float tw[3], all = 0.0f;
+        for (int t = 0; t < 3; ++t) tw[t] = floorf(textW(kPages[t], fs) + uu * 2.4f), all += tw[t];
+        all += 2.0f * tabSep;
+        float x = floorf(ca.x + 0.5f * (cw - all));
+        const float y = ca.y - tabGap - tabH;
+        for (int t = 0; t < 3; ++t) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            ImGui::PushID(t + 300);
+            const bool hit = ImGui::InvisibleButton("##tab", ImVec2(tw[t], tabH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##tab"));
+            const bool hov = ImGui::IsItemHovered();
+            const float dy = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+            ImGui::PopID();
+            if (hit && page != t) page = t, yPanelSound(toolSfx_, opt_.soundDir, 2);
+            const ImVec2 a(x, y + dy), b(x + tw[t], y + tabH + dy);
+            const float rr = 0.5f * tabH;
+            for (int i = 0; i < 6; ++i) {
+                const float st = uu * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+                dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), rr + g, 0, st + 0.5f);
+            }
+            if (page == t) {
+                yLedFill(dl, a, b, 0.33f * float(t), 1.0f);
+            } else {
+                yGlassBody(dl, a, b, rr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)), tabH * 0.6f);
+                yLed(dl, a, b, rr, uu, 1.0f, 0.33f * float(t));
+            }
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kPages[t], fs))), floorf(a.y + 0.5f * (tabH - fs))), cWhite, kPages[t]);
+            x += tw[t] + tabSep;
+        }
+    }
+    // -- THE CARD, AS FAR DOWN AS IT HAS DROPPED (a new page folds it to 4 lines and lets it down to its own height)
+    if (sShownPage != page) {
+        if (sShownPage >= 0) sShownH = minf(sShownH, uu * 4.0f);
+        sShownPage = page;
+    }
+    const float chPage = hPage[page];
+    sShownH += (chPage - sShownH) * (1.0f - expf(-sDt / 0.10f));
+    if (fabsf(chPage - sShownH) < 0.5f) sShownH = chPage;
+    const ImVec2 cbs(cb.x, ca.y + sShownH);
+    const float cr = minf(uu * 2.6f, 0.5f * sShownH);
+    {
+        for (int i = 0; i < 10; ++i) {
+            const float st = uu * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+            bg->AddRect(ImVec2(ca.x - g, ca.y - g), ImVec2(cbs.x + g, cbs.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), cr + g, 0, st + 0.5f);
+        }
+        yGlassBody(bg, ca, cbs, cr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.86f)), minf(sShownH * 0.55f, uu * 15.0f));
+        yLed(bg, ca, cbs, cr, uu, 1.0f, 0.0f);
+    }
+    dl->PushClipRect(ca, cbs, true);
+    const float x = ca.x + pad;
+    float y = ca.y + pad;
+    // THE PIECES
+    const auto header = [&](const char *title, const char *sub, bool dot) {
+        float tx = x;
+        if (dot) {   // (the server's OS mark, as the dashboard's: an orange disc)
+            const float r = floorf(fsT * 0.3f);
+            const ImVec2 c(x + r, floorf(y + 0.52f * fsT));
+            dl->AddCircleFilled(c, r, IM_COL32(233, 84, 32, 255), 28);
+            dl->AddCircle(c, r * 0.5f, IM_COL32(255, 255, 255, 230), 20, maxf(1.5f, r * 0.22f));
+            tx += 2.0f * r + floorf(uu * 0.55f);
+        }
+        dl->AddText(font, fsT, ImVec2(tx, y), cWhite, title);
+        y += fsT + floorf(uu * 0.35f);
+        dl->AddText(font, fsS, ImVec2(x, y), cDim, sub);
+        y += fsS + floorf(uu * 0.9f);
+    };
+    const auto section = [&](const char *t) {
+        dl->AddText(font, fsS, ImVec2(x, floorf(y + secH - fsS - uu * 0.3f)), cDim, t);
+        y += secH;
+    };
+    const auto rgbA = [](const int *c, int a) { return IM_COL32(c[0], c[1], c[2], a); };
+    // a status chip, its right edge at xr, centred on ym: a tinted pill, a dot (breathing when `pulse`), the word
+    const auto chip = [&](float xr, float ym, const char *t, const int *c, bool pulse) {
+        const float h = floorf(uu * 1.3f), dotR = maxf(2.5f, floorf(uu * 0.2f));
+        const float w = floorf(uu * 0.55f + 2.0f * dotR + uu * 0.4f + textW(t, fsS) + uu * 0.65f);
+        const ImVec2 a(floorf(xr - w), floorf(ym - 0.5f * h)), b(a.x + w, a.y + h);
+        dl->AddRectFilled(a, b, rgbA(c, 42), 0.5f * h);
+        const ImVec2 dc(a.x + floorf(uu * 0.55f) + dotR, ym);
+        if (pulse) {
+            const float p = float(fmod(ImGui::GetTime() * 0.7, 1.0));
+            dl->AddCircleFilled(dc, dotR * (1.0f + 1.4f * p), rgbA(c, int(150.0f * (1.0f - p) * (1.0f - p))), 24);
+        }
+        dl->AddCircleFilled(dc, dotR, rgbA(c, 255), 16);
+        dl->AddText(font, fsS, ImVec2(dc.x + dotR + floorf(uu * 0.4f), floorf(ym - 0.5f * fsS)), rgbA(c, 255), t);
+        return w;
+    };
+    const auto row = [&](const char *name, const char *val, ImU32 vc) {
+        dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cText, name);
+        if (val) dl->AddText(font, fs, ImVec2(floorf(x + W - textW(val, fs)), floorf(y + 0.5f * (rowH - fs))), vc, val);
+        y += rowH;
+    };
+    // a pill button: the panel's faint glass chip, or (`led`) filled with the LED's colours; lifts on hover
+    const auto button = [&](const char *id, const char *t, ImVec2 at, float w, float h, bool led, ImU32 tc) {
+        ImGui::SetCursorScreenPos(at);
+        ImGui::PushID(id);
+        const bool hit = ImGui::InvisibleButton("##b", ImVec2(w, h));
+        yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##b"));
+        const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+        const float dy = yHoverLift(ImGui::GetID("##lift"), hov && !act, uu);
+        ImGui::PopID();
+        const ImVec2 a(at.x, at.y + dy), b(at.x + w, at.y + h + dy);
+        if (led) yLedFill(dl, a, b, 0.0f, hov ? 1.0f : 0.88f);
+        else dl->AddRectFilled(a, b, act ? IM_COL32(255, 255, 255, 40) : hov ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * h);
+        const float ts = led ? fs * 1.1f : fs;
+        dl->AddText(font, ts, ImVec2(floorf(a.x + 0.5f * (w - textW(t, ts))), floorf(a.y + 0.5f * (h - ts))), hov ? cWhite : tc, t);
+        return hit;
+    };
+
+    if (page == 0) {
+        // -- OVERVIEW: the account (with the notifications), then the traffic -- this week, this month, the month's allowance
+        header("greetings, blake helton", "forestracks  -  dashboard", false);
+        section("account");
+        row("email", "r***@gmail.com", cText);
+        {
+            dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cText, "two-factor");
+            chip(x + W, floorf(y + 0.5f * rowH), "off", kRed, false);
+            y += rowH;
+        }
+        row("last login", "nov 25, 2026 12:05 pm", cText);
+        row("timezone", "america/chicago", cText);
+        {
+            dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cText, "notifications");
+            chip(x + W, floorf(y + 0.5f * rowH), "none unread", kGreen, false);
+            y += rowH;
+        }
+        y += gapS;
+        section("traffic  -  as of nov 25");
+        // three columns on the right: in (the LED's blue), out (its peach), total (white)
+        const float colW = floorf(uu * 6.2f);
+        const float cx[3] = {x + W - 2.0f * colW, x + W - colW, x + W};
+        const char *hd[3] = {"in", "out", "total"};
+        for (int k = 0; k < 3; ++k)
+            dl->AddText(font, fsS, ImVec2(floorf(cx[k] - textW(hd[k], fsS)), floorf(y + 0.5f * (colHdrH - fsS))), cDim, hd[k]);
+        y += colHdrH;
+        const auto tRow = [&](const char *name, const char *vi, const char *vo, const char *vt) {
+            const float ty = floorf(y + 0.5f * (rowH - fs));
+            dl->AddText(font, fs, ImVec2(x, ty), cText, name);
+            dl->AddText(font, fs, ImVec2(floorf(cx[0] - textW(vi, fs)), ty), rgbA(kBlue, 255), vi);
+            dl->AddText(font, fs, ImVec2(floorf(cx[1] - textW(vo, fs)), ty), rgbA(kPeach, 255), vo);
+            dl->AddText(font, fs, ImVec2(floorf(cx[2] - textW(vt, fs)), ty), cWhite, vt);
+            y += rowH;
+        };
+        tRow("this week", "2.8 gb", "38.8 mb", "2.9 gb");
+        tRow("this month", "37.8 gb", "50.1 gb", "87.9 gb");
+        {   // the month's allowance: [L]'s slider track, the LED's colours over the part used
+            const char *name = "allowance", *val = "87.9 / 1280 gb";
+            const float tx0 = x + floorf(textW(name, fs) + uu * 1.2f), tx1 = x + W - floorf(textW(val, fs) + uu * 1.0f);
+            const float cy = floorf(y + 0.5f * rowH), th = maxf(3.0f, floorf(uu * 0.26f));
+            dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cText, name);
+            dl->AddRectFilled(ImVec2(tx0, cy - th), ImVec2(tx1, cy + th), IM_COL32(255, 255, 255, 40), th);
+            const float used = 87.9f / 1280.0f;
+            yLedFill(dl, ImVec2(tx0, cy - th), ImVec2(maxf(tx0 + 2.0f * th, tx0 + (tx1 - tx0) * used), cy + th), 0.0f, 1.0f);
+            dl->AddText(font, fs, ImVec2(floorf(x + W - textW(val, fs)), floorf(y + 0.5f * (rowH - fs))), cText, val);
+            y += rowH;
+        }
+    } else if (page == 1) {
+        // -- SERVER: the one there is -- its state, address (click: copied), plan chips, MANAGE and the bookmark
+        const float hy = y;
+        header("voxelbit", "ubuntu  -  kvm  -  forestracks", true);
+        chip(x + W, floorf(hy + 0.5f * fsT), "active", kGreen, true);
+        section("details");
+        {
+            const bool fresh = ImGui::GetTime() - copiedAt < 1.4;
+            const char *ip = "23.148.201.93";
+            const char *shown = fresh ? "copied" : ip;
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            const bool hit = ImGui::InvisibleButton("##ip", ImVec2(W, rowH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##ip"));
+            const bool hov = ImGui::IsItemHovered();
+            const float dy = yHoverLift(ImGui::GetID("##iplift"), hov, uu);
+            if (hit) ImGui::SetClipboardText(ip), copiedAt = ImGui::GetTime(), yPanelSound(toolSfx_, opt_.soundDir, 3);
+            dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), hov ? cWhite : cText, "address");
+            const float vw = textW(shown, fs);
+            dl->AddText(font, fs, ImVec2(floorf(x + W - vw), floorf(y + 0.5f * (rowH - fs)) + dy),
+                        fresh ? rgbA(kGreen, 255) : hov ? cWhite : cText, shown);
+            if (hov && !fresh)
+                dl->AddText(font, fsS, ImVec2(floorf(x + W - vw - textW("copy", fsS) - uu * 0.8f), floorf(y + 0.5f * (rowH - fsS)) + dy), cDim, "copy");
+            y += rowH;
+        }
+        row("created", "nov 1, 2026 11:50 am", cText);
+        row("relay port", "tcp 40000", cText);
+        y += gapS;
+        section("plan");
+        {
+            float lx = 0.0f;
+            for (const char *t : kPlan) {
+                const float w = floorf(textW(t, fsS) + uu * 1.8f);
+                if (lx > 0.0f && lx + w > W) lx = 0.0f, y += chipH + chipGap;
+                const ImVec2 a(x + lx, y);
+                dl->AddRectFilled(a, ImVec2(a.x + w, a.y + chipH), IM_COL32(255, 255, 255, 16), 0.5f * chipH);
+                dl->AddText(font, fsS, ImVec2(floorf(a.x + 0.5f * (w - textW(t, fsS))), floorf(a.y + 0.5f * (chipH - fsS))), cText, t);
+                lx += w + chipGap;
+            }
+            y += chipH;
+        }
+        y += gapS * 1.6f;
+        {   // MANAGE (the LED pill: the ForestRacks panel, in the web panel) and the bookmark, centred as a pair
+            const char *bt = bookmarked ? "bookmarked" : "bookmark";
+            const float mw = floorf(maxf(uu * 8.0f, textW("manage", fs * 1.1f) + uu * 2.6f));
+            const float bw = floorf(textW("bookmarked", fs) + uu * 2.4f), gap = floorf(uu * 0.8f);
+            const float bx = floorf(x + 0.5f * (W - mw - gap - bw));
+            if (button("manage", "manage", ImVec2(bx, y), mw, btnH, true, cWhite)) {
+                yPanelSound(toolSfx_, opt_.soundDir, 3);
+                setServerPanelOpen(false);
+                openWeb(kPanelUrl);
+            }
+            if (button("bookmark", bt, ImVec2(bx + mw + gap, y), bw, btnH, false, bookmarked ? ImGui::GetColorU32(ui::kGold()) : cText))
+                bookmarked = !bookmarked, yPanelSound(toolSfx_, opt_.soundDir, bookmarked ? 3 : 1);
+            y += btnH;
+        }
+    } else {
+        // -- TASKS: recently completed -- one card a task: what, where and when, how long, done
+        header("tasks", "recently completed on the server", false);
+        section("recent");
+        {
+            const ImVec2 a(x, y), b(x + W, y + itemH);
+            dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 12), floorf(uu * 1.0f));
+            const float ip = floorf(uu * 0.9f), l1 = floorf(a.y + uu * 0.55f), l2 = floorf(a.y + itemH - uu * 0.55f - fsS);
+            dl->AddText(font, fs, ImVec2(a.x + ip, l1), cWhite, "build");
+            chip(b.x - ip, floorf(l1 + 0.5f * fs), "complete", kGreen, false);
+            dl->AddText(font, fsS, ImVec2(a.x + ip, l2), cDim, "voxelbit  -  nov 1, 2026 12:30 pm");
+            dl->AddText(font, fsS, ImVec2(floorf(b.x - ip - textW("37 sec", fsS)), l2), cText, "37 sec");
+            y += itemH;
+        }
+        y += gapS;
+        dl->AddText(font, fsS, ImVec2(x, floorf(y + 0.5f * (rowH - fsS))), cDim, "1 task  -  nothing running");
+        y += rowH;
+    }
+    dl->PopClipRect();   // (the card's)
+    dl->PopClipRect();
+    fadeFrom(dl, dlV0);
+    fadeFrom(bg, bgV0);
+    // CLICKED OFF IT: back into the game, as [Y]
+    if (gSrvPanelOpen && ImGui::IsMouseClicked(0) &&
+        !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && !ImGui::IsAnyItemHovered())
+        setServerPanelOpen(false);
     ImGui::End();
     ImGui::PopStyleVar(2);
 }

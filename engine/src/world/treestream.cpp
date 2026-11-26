@@ -4007,12 +4007,43 @@ void TreeStream::startSnowDress() {
     snowDressStarted_ = true;
     snowDressN_ = snowable_.size();
     snowMesh_.assign(snowDressN_, VoxMesh{});
+    snowOverMesh_.assign(snowDressN_, VoxMesh{});
     snowDims_.assign(snowDressN_, {0, 0, 0});
+    snowOverDims_.assign(snowDressN_, {0, 0, 0});
+    snowFullTris_.assign(snowDressN_, 0), snowOverTris_.assign(snowDressN_, 0);
+    snowMeasured_ = false;
     snowDressReady_.reset(new std::atomic<bool>[snowDressN_]);
+    // NEAREST FIRST (see snowOrder_): each kind's nearest plant among the regions within kNearM of the eye (a region by its
+    // middle -- the walk is the near regions' slots only, not the band's millions); the rest after, as they were
+    {
+        constexpr double kNearM = 2000.0;
+        std::vector<float> nearD(snowDressN_, 1.0e30f);
+        for (const int li : {kTreeL, kShrubL, kMushL, kRockL})
+            for (const auto &kv : lay_[li].active) {
+                const int rx = int(int32_t(kv.first >> 32)), rz = int(int32_t(uint32_t(kv.first)));
+                const double d = std::hypot((rx + 0.5) * kRegionM - eyeX_, (rz + 0.5) * kRegionM - eyeZ_);
+                if (d > kNearM) continue;
+                for (int s = kv.second.start; s < kv.second.start + kv.second.n; ++s) {
+                    if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+                    const int kind = kindOfDrawn(slots_[size_t(s)].model);
+                    if (kind >= 0 && size_t(kind) < snowDressN_) nearD[size_t(kind)] = std::min(nearD[size_t(kind)], float(d));
+                }
+            }
+        snowNearD_ = nearD;
+        snowOrder_.resize(snowDressN_);
+        for (size_t q = 0; q < snowDressN_; ++q) snowOrder_[q] = int(q);
+        std::stable_sort(snowOrder_.begin(), snowOrder_.end(), [&](int a, int b) { return nearD[size_t(a)] < nearD[size_t(b)]; });
+        int nearKinds = 0;
+        for (size_t q = 0; q < snowDressN_; ++q) nearKinds += nearD[q] < 1.0e29f && snowable_[q];
+        snowNearKinds_ = 0;
+        while (size_t(snowNearKinds_) < snowOrder_.size() && nearD[size_t(snowOrder_[size_t(snowNearKinds_)])] < 1.0e29f) ++snowNearKinds_;
+        std::printf("  snow     %d of %zu snowy kinds have plants within %.0f m -- dressed first%c", nearKinds, snowDressN_, kNearM, 10);
+    }
     struct Todo { int q; std::vector<uint8_t> ids; };
     auto todo = std::make_shared<std::vector<Todo>>();
-    for (size_t q = 0; q < snowDressN_; ++q) {
-        snowDressReady_[q].store(false, std::memory_order_relaxed);
+    for (size_t q = 0; q < snowDressN_; ++q) snowDressReady_[q].store(false, std::memory_order_relaxed);
+    for (const int qi : snowOrder_) {
+        const size_t q = size_t(qi);
         if (!snowable_[q] || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
         if (snowRecipe_.find(int(q)) == snowRecipe_.end() || q >= kinds_.size()) continue;
         const std::vector<uint8_t> *ids = (*worldForSnow_).flyerEntryIds(kinds_[q].model);
@@ -4044,6 +4075,19 @@ void TreeStream::startSnowDress() {
                         const VoxAsset a = toWorldWhole(sm);
                         snowDims_[size_t(q)] = {a.sx, a.sy, a.sz};
                         if (a.sx > 0) snowMesh_[size_t(q)] = meshAsset(a, td.ids, VOXEL_M);
+                        snowFullTris_[size_t(q)] = snowMesh_[size_t(q)].triCount();
+                        // ...AND ITS SNOW ALONE (the overlay -- see snowOverMesh_): the dressed copy less every voxel the bare
+                        // model has (snowDress only ADDS, in empty cells above, so the rest is the bare tree exactly)
+                        const VoxModel &b = r.bare;
+                        if (b.sx == sm.sx && b.sy == sm.sy && b.sz <= sm.sz && b.m.size() == size_t(b.sx) * b.sy * b.sz) {
+                            VoxModel ov = sm;
+                            for (size_t c = 0; c < b.m.size(); ++c)
+                                if (b.m[c]) ov.m[c] = 0;
+                            const VoxAsset ao = toWorldWhole(ov);
+                            snowOverDims_[size_t(q)] = {ao.sx, ao.sy, ao.sz};
+                            if (ao.sx > 0) snowOverMesh_[size_t(q)] = meshAsset(ao, td.ids, VOXEL_M);
+                            snowOverTris_[size_t(q)] = snowOverMesh_[size_t(q)].triCount();
+                        }
                     }
                     snowDressReady_[size_t(q)].store(true, std::memory_order_release);
                 }
@@ -4064,20 +4108,94 @@ void TreeStream::reserveSnowRoom(World &world) {
     const size_t want = tris + tris / 3;
     const double mbBefore = double(world.poolBytes()) / (1024.0 * 1024.0);
     world.reserveTriHeadroom(want);
+    world.holdTriRoom(kSnowHoldUnits);   // (the snow layers' own run -- World::holdTriRoom)
     std::printf("  snow     room for the snowy copies kept in the triangle pool: %.0f MB (%zu tris; pool %.0f -> %.0f MB)%c",
                 double(want * sizeof(uint16_t)) / (1024.0 * 1024.0), tris, mbBefore,
                 double(world.poolBytes()) / (1024.0 * 1024.0), 10);
 }
 
-int TreeStream::buildSnow(World &world, double budgetMs) {
+int TreeStream::buildSnow(World &world, double budgetMs, double roomMB, double *usedMB) {
+    if (usedMB) *usedMB = 0.0;
     if (!ok) return 0;
     worldForSnow_ = &world;
     if (!snowDressStarted_) startSnowDress();
+    // MEASURED ONCE ALL ARE DRESSED (V2_SNOW_LOG): what the whole copies and the snow-alone overlays would take, by how
+    // near each kind's nearest plant stands -- MB at kSnowBytesPerTri
+    if (!snowMeasured_ && std::getenv("V2_SNOW_LOG") && snowDressJob_.valid() &&
+        snowDressJob_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        snowMeasured_ = true;
+        const double bands[5] = {150.0, 300.0, 600.0, 1000.0, 2000.0};
+        for (const double R : bands) {
+            int n = 0;
+            double full = 0.0, over = 0.0;
+            for (size_t q = 0; q < snowDressN_ && q < snowNearD_.size(); ++q)
+                if (snowNearD_[q] <= R) ++n, full += double(snowFullTris_[q]), over += double(snowOverTris_[q]);
+            std::printf("  snow     within %4.0f m: %3d kinds -- whole copies %6.0f MB, snow alone %6.0f MB%c", R, n,
+                        full * kSnowBytesPerTri / 1048576.0, over * kSnowBytesPerTri / 1048576.0, 10);
+        }
+        double full = 0.0, over = 0.0;
+        for (size_t q = 0; q < snowDressN_; ++q) full += double(snowFullTris_[q]), over += double(snowOverTris_[q]);
+        std::printf("  snow     every kind: whole copies %.0f MB, snow alone %.0f MB%c", full * kSnowBytesPerTri / 1048576.0,
+                    over * kSnowBytesPerTri / 1048576.0, 10);
+    }
     // THE READY ONES AS CLONES OF THEIR BARE MODELS -- at most World::kLooseBuildsPerFrame a frame (the loose ring's)
     int made = 0;
     double cloneMs = 0.0;
     const auto c0 = std::chrono::steady_clock::now();
-    for (size_t q = 0; q < snowable_.size() && q < snowDressN_ && world.looseBuildsLeft() > 0; ++q) {
+    // SHORT OF ROOM (roomMB >= 0 -- app_frame, under kSnowRoomGB free): no whole copies -- THE SNOW ALONE instead (user
+    // 2026-11-25: 229 kinds near the cabin, room for 19 whole copies; "go ahead" with drawing the snow as a layer of its
+    // own): one kind's snow-alone model a frame, the ones a plant within reach waits for first (overWant_), then the
+    // ones near when it began; each only if its estimate fits what is left of roomMB. snowOverlayUpdate puts them on
+    if (roomMB >= 0.0) {
+        world.freeHeldTriRoom();   // (the run kept for them since the load: theirs now -- no growth as they go in)
+        if (snowOver_.size() < snowDressN_) snowOver_.resize(snowDressN_, -1);
+        if (overWant_.size() < snowDressN_) overWant_.resize(snowDressN_, 0);
+        int madeO = 0;
+        for (int pass = 0; pass < 2 && madeO == 0; ++pass)
+            for (size_t oi = 0; oi < snowOrder_.size() && world.looseBuildsLeft() > 0 && madeO == 0; ++oi) {
+                const size_t q = size_t(snowOrder_[oi]);
+                if (q >= snowDressN_) continue;
+                if (pass == 0 ? !overWant_[q] : !(q < snowNearD_.size() && snowNearD_[q] <= kOverOutM + 182.0)) continue;
+                if (snowOver_[q] >= 0 || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
+                if (!snowDressReady_[q].load(std::memory_order_acquire)) continue;
+                if (snowOverMesh_[q].triCount() == 0) continue;
+                const double estMB = double(snowOverMesh_[q].triCount()) * kSnowBytesPerTri / (1024.0 * 1024.0);
+                if ((usedMB ? *usedMB : 0.0) + estMB > roomMB) continue;   // (a smaller one may still fit)
+                // ...AND IN THE TRIANGLE POOL AS IT IS (never grown for it: a growth on a full card was a 243 ms frame),
+                // kPoolKeepUnits left over for the streaming
+                constexpr size_t kPoolKeepUnits = size_t(1) << 20;   // (2 MB)
+                if (snowOverMesh_[q].tri.size() + kPoolKeepUnits > world.triPoolLargestFree()) {
+                    if (!overPoolSaid_) {
+                        overPoolSaid_ = true;
+                        std::printf("  snow     the triangle pool has no room for more snow layers -- %zu kinds made, the rest stay bare%c",
+                                    size_t(snowOverGen_), 10);
+                    }
+                    continue;
+                }
+                const Kind &k = kinds_[q];
+                const std::array<int, 3> d = snowOverDims_[q];
+                if (d[0] != k.sx || d[2] != k.sz) {   // (a footprint that moved would shift it: none)
+                    snowOverMesh_[q] = VoxMesh{};
+                    continue;
+                }
+                const int m = world.cloneFlyerMesh(k.model, snowOverMesh_[q], d[0], d[1], d[2]);
+                if (m < 0) continue;
+                snowOverMesh_[q] = VoxMesh{};
+                snowOver_[q] = m;
+                overWant_[q] = 0;
+                ++snowOverGen_;
+                if (usedMB) *usedMB += estMB;
+                ++madeO;
+            }
+        if (madeO) {
+            world.requestTlasRebuild();
+            snowNext_ = std::max<size_t>(snowNext_, 1);
+        }
+        return 0;   // (no whole copy: nothing for setWorldSnow to turn)
+    }
+    for (size_t oi = 0; oi < snowOrder_.size() && world.looseBuildsLeft() > 0; ++oi) {
+        const size_t q = size_t(snowOrder_[oi]);   // (nearest first -- see snowOrder_)
+        if (q >= snowable_.size() || q >= snowDressN_) continue;
         // (AND ~5 ms A FRAME: a big tree's clone -- its triangles up, its structure recorded -- is up to ~16 ms; 24 of
         //  them were a 170-380 ms frame)
         // (budgetMs 0: ONE a frame -- the card is short of room, 2026-11-22; see app_frame's kSnowSlowGB)
@@ -4086,6 +4204,7 @@ int TreeStream::buildSnow(World &world, double budgetMs) {
             break;
         if (!snowable_[q] || (q < snowModel_.size() && snowModel_[q] >= 0)) continue;
         if (!snowDressReady_[q].load(std::memory_order_acquire)) continue;
+        const double estMB = double(snowMesh_[q].triCount()) * kSnowBytesPerTri / (1024.0 * 1024.0);
         const Kind &k = kinds_[q];
         const std::array<int, 3> d = snowDims_[q];
         int m = -1;
@@ -4101,6 +4220,7 @@ int TreeStream::buildSnow(World &world, double budgetMs) {
         snowStage_[q] = got;
         snowModel_[q] = m;
         kindOfSnow_[m] = int(q), stageOfSnow_[m] = kSnowStages - 1;
+        if (usedMB) *usedMB += estMB;
         ++made;
     }
     cloneMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - c0).count();
@@ -4113,18 +4233,193 @@ int TreeStream::buildSnow(World &world, double budgetMs) {
     return made;
 }
 
+// THE SNOW ALONE, PUT ON AND TAKEN OFF (see snowOver_). By region: a region of the tree, shrub, mushroom or stone layer
+// whose middle comes within kOverInM gets a layer on each plant showing its bare model (an open kit closed first: a snowy
+// plant stands still), from the piece pool; it comes off when the region goes, is refilled, or passes kOverOutM. A plant
+// whose model changes (cut, bitten, felled, regrown, worn as a whole copy) loses its layer the next frame. lain 0: all off
+int TreeStream::snowOverlayUpdate(World &world, float lain) {
+    if (!ok) return 0;
+    std::vector<std::pair<int, int>> dirty;
+    auto takeOff = [&](const std::array<int, 3> &p) {
+        freePieces(p[1], 1);
+        dirty.push_back({p[1], p[1] + 1});
+        overSrc_.erase(p[0]);
+    };
+    auto flush = [&]() {
+        if (dirty.empty()) return;
+        std::sort(dirty.begin(), dirty.end());
+        std::vector<std::pair<int, int>> merged;
+        for (const auto &r : dirty)
+            if (!merged.empty() && r.first <= merged.back().second) merged.back().second = std::max(merged.back().second, r.second);
+            else merged.push_back(r);
+        world.setTreeBand(slots_, merged, false, /*soft=*/true);
+    };
+    if (lain <= 0.0f || snowOver_.empty()) {
+        // (a few thousand a frame, as they went on -- the 11-25 test: all 8,190 off in one frame was a 63 ms frame)
+        int off = 0;
+        for (auto it = overRuns_.begin(); it != overRuns_.end() && off < kOverAddPerFrame;) {
+            auto &ps = it->second.pairs;
+            while (!ps.empty() && off < kOverAddPerFrame) takeOff(ps.back()), ps.pop_back(), ++off;
+            if (ps.empty()) it = overRuns_.erase(it);
+            else ++it;
+        }
+        flush();
+        return int(overSrc_.size());
+    }
+    const double kInM = kOverInM, kOutM = kOverOutM;
+    auto regionD = [&](int64_t k) {
+        const int rx = int(int32_t(k >> 32)), rz = int(int32_t(uint32_t(k)));
+        return std::hypot((rx + 0.5) * kRegionM - eyeX_, (rz + 0.5) * kRegionM - eyeZ_);
+    };
+    ++overTick_;
+    bool runGone = false;
+    // 1. RUNS THAT GO: the region gone, refilled (its run moved) or out of reach
+    for (auto it = overRuns_.begin(); it != overRuns_.end();) {
+        const Layer &L = lay_[it->first.first];
+        const auto a = L.active.find(it->first.second);
+        const bool keep = a != L.active.end() && a->second.start == it->second.start && a->second.n == it->second.n &&
+                          regionD(it->first.second) <= kOutM;
+        if (keep) { ++it; continue; }
+        for (const auto &p : it->second.pairs) takeOff(p);
+        it = overRuns_.erase(it);
+        runGone = true;
+    }
+    // 2. PLANTS THAT CHANGED: its slot no longer shows the model it had (cut, regrown, a whole copy, a kit opened by hand)
+    //    -- one run in four a frame, in turn (a cut tree's snow goes within a few frames)
+    size_t ri = 0;
+    for (auto &kv : overRuns_) {
+        if ((ri++ + overCheckAt_) % 4 != 0) continue;
+        auto &ps = kv.second.pairs;
+        for (size_t i = 0; i < ps.size();) {
+            const int s = ps[i][0];
+            if (slots_[size_t(s)].model == ps[i][2] && findHandle(s) < 0) { ++i; continue; }
+            takeOff(ps[i]);
+            ps[i] = ps.back(), ps.pop_back();
+            kv.second.partial = true;   // (walk it again: the plant may want one back -- a bare model regrown)
+            kv.second.gen = -2;         // (...at the next walk)
+        }
+    }
+    ++overCheckAt_;
+    // 3. RUNS THAT COME (nearest first) and runs a newer model may cover more of -- a few thousand layers a frame. Only
+    //    when something may have changed: the eye moved kOverScanM, a model came, a run went, the last walk stopped short,
+    //    or every 8th frame
+    const bool scan = runGone || snowOverGen_ != overScanGen_ || bandGen_ != overScanBand_ || overTick_ % 120 == 0 ||
+                      std::hypot(eyeX_ - overScanX_, eyeZ_ - overScanZ_) > kOverScanM;
+    if (!scan) {
+        flush();
+        return int(overSrc_.size());
+    }
+    overScanGen_ = snowOverGen_, overScanBand_ = bandGen_, overScanX_ = eyeX_, overScanZ_ = eyeZ_;
+    struct Want { double d; int li; int64_t k; };
+    std::vector<Want> want;
+    for (const int li : {kTreeL, kShrubL, kMushL, kRockL}) {
+        if (!lay_[li].on || !shown_[li]) continue;
+        for (const auto &kv : lay_[li].active) {
+            const double d = regionD(kv.first);
+            if (d > kInM) continue;
+            const auto r = overRuns_.find({li, kv.first});
+            if (r != overRuns_.end() && !(r->second.partial && r->second.gen != snowOverGen_)) continue;
+            want.push_back({d, li, kv.first});
+        }
+    }
+    std::sort(want.begin(), want.end(), [](const Want &a, const Want &b) { return a.d < b.d; });
+    if (overWant_.size() < snowOver_.size()) overWant_.resize(snowOver_.size(), 0);
+    int added = 0;
+    bool poolFull = false;
+    for (const Want &w : want) {
+        if (added >= kOverAddPerFrame || poolFull) {
+            if (!poolFull) overScanGen_ = -1;   // (stopped short: walk again next frame -- not when the pool is full)
+            break;
+        }
+        const Active &a = lay_[w.li].active.at(w.k);
+        OverRun &run = overRuns_[{w.li, w.k}];
+        if (run.gen < 0) run.start = a.start, run.n = a.n;
+        run.gen = snowOverGen_;
+        run.partial = false;
+        for (int s = a.start; s < a.start + a.n; ++s) {
+            if (s < 0 || size_t(s) >= slots_.size() || overSrc_.count(s)) continue;
+            if (size_t(s) >= slotTree_.size() || slotTree_[size_t(s)].i < 0) continue;
+            if (size_t(s) < slotPeakSnow_.size() && slotPeakSnow_[size_t(s)]) continue;   // (the peaks' own: always snowy)
+            if (size_t(s) < slotDesert_.size() && slotDesert_[size_t(s)]) continue;       // (the desert's shrub land: bare)
+            if (findHandle(s) >= 0) continue;                                              // (worked: as it was left)
+            World::TreeSlot &sl = slots_[size_t(s)];
+            // its kit closed: the whole model back in its slot (a snowy plant stands still)
+            if (const auto op = open_.find(s); op != open_.end()) {
+                freePieces(op->second.start, op->second.n);
+                dirty.push_back({op->second.start, op->second.start + op->second.n});
+                sl.model = op->second.full;
+                dirty.push_back({s, s + 1});
+                open_.erase(op);
+            }
+            if (const auto so = shrubOpen_.find(s); so != shrubOpen_.end()) {
+                freePieces(so->second.start, so->second.n);
+                dirty.push_back({so->second.start, so->second.start + so->second.n});
+                sl.model = so->second.full;
+                dirty.push_back({s, s + 1});
+                shrubOpen_.erase(so);
+            }
+            if (sl.model < 0) continue;
+            const auto km = kindOfModel_.find(sl.model);
+            if (km == kindOfModel_.end() || km->second < 0 || sl.model != kinds_[size_t(km->second)].model) continue;   // (bare only)
+            const size_t kind = size_t(km->second);
+            if (kind >= snowOver_.size() || snowOver_[kind] < 0) {
+                if (kind < overWant_.size() && kind < snowable_.size() && snowable_[kind]) overWant_[kind] = 1, run.partial = true;
+                continue;
+            }
+            const int p = allocPieces(1);
+            if (p < 0) {
+                poolFull = true;
+                run.partial = true;
+                break;
+            }
+            World::TreeSlot o = sl;
+            o.model = snowOver_[kind];
+            slots_[size_t(p)] = o;
+            dirty.push_back({p, p + 1});
+            run.pairs.push_back({s, p, sl.model});
+            overSrc_.insert(s);
+            ++added;
+        }
+    }
+    if (poolFull && !overPoolFullSaid_) {
+        overPoolFullSaid_ = true;
+        std::printf("  snow     the piece pool is full: %zu plants wear a snow layer, the rest past them stay bare%c", overSrc_.size(), 10);
+    }
+    flush();
+    return int(overSrc_.size());
+}
+
 // WHEN THE LAST OF IT HAS MELTED: every snowy copy given back (World::releaseFlyerModel -- frames later, nothing draws it
 // by then). Not while any slot still wears one (a pass still to come, a worked plant left as it was): false, ask again
 bool TreeStream::releaseSnow(World &world) {
     if (!ok) return false;
+    if (!overRuns_.empty()) return false;   // (snowOverlayUpdate takes the snow layers off first, with lain 0)
+    {   // the snow-alone models (snowOver_): nothing wears one now -- given back kReleasePerCall a call (the 11-25 test:
+        // 194 at once, with the meshes freed, was an 80 ms frame); false until the last has gone
+        constexpr int kReleasePerCall = 24;
+        int freedO = 0;
+        for (int &m : snowOver_)
+            if (m >= 0 && freedO < kReleasePerCall) world.releaseFlyerModel(m), m = -1, ++freedO;
+        overReleased_ += freedO;
+        bool left = false;
+        for (const int m : snowOver_) left = left || m >= 0;
+        if (left) return false;
+        if (overReleased_) std::printf("  snow     melted: %d snow-alone model%s given back%c", overReleased_, overReleased_ == 1 ? "" : "s", 10);
+        overReleased_ = 0;
+        snowOver_.clear(), overWant_.clear(), overSrc_.clear(), overPoolFullSaid_ = false, overPoolSaid_ = false;
+        world.holdTriRoom(kSnowHoldUnits);   // (kept for the next snowfall, if a run that long is free)
+    }
     if (snowDressJob_.valid()) {   // (the workers finish first -- they write into snowDressed_)
         if (snowDressJob_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
         snowDressJob_.get();
     }
     if (snowDressStarted_) {
         snowDressStarted_ = false;
-        snowMesh_.clear(), snowMesh_.shrink_to_fit(), snowDims_.clear();
-        snowDressReady_.reset(), snowDressN_ = 0;
+        // (the meshes left -- hundreds of MB of the PC's memory -- freed on a thread of their own, not in the frame)
+        std::thread([a = std::move(snowMesh_), b = std::move(snowOverMesh_)]() mutable { a.clear(), b.clear(); }).detach();
+        snowMesh_ = {}, snowOverMesh_ = {};
+        snowDims_.clear(), snowOverDims_.clear();
+        snowDressReady_.reset(), snowDressN_ = 0, snowOrder_.clear();
     }
     if (snowNext_ == 0) return false;
     for (const World::TreeSlot &sl : slots_)
@@ -4992,6 +5287,7 @@ void TreeStream::flutterOpenClose(World &world, double wx, double wz) {
                 if (kindIx < 0 || kindIx >= int(kinds_.size())) continue;
                 const Kind &kd = kinds_[size_t(kindIx)];
                 if (kd.kitBase < 0 || (!wk && sl.model != kd.model)) continue;
+                if (overSrc_.count(s)) continue;   // (wearing a snow layer: it stands still -- snowOverlayUpdate)
                 if (wk && wk->kit.size() != kd.pieces.size() + 1) continue;
                 const int n = int(kd.pieces.size());
                 const int start = allocPieces(n);
@@ -5072,6 +5368,7 @@ void TreeStream::shrubOpenClose(World &world, double wx, double wz) {
             if (kindIx < 0 || kindIx >= int(kinds_.size())) continue;
             const Kind &kd = kinds_[size_t(kindIx)];
             if (kd.kitBase < 0 || (!wk && sl.model != kd.model)) continue;
+            if (overSrc_.count(s)) continue;   // (wearing a snow layer: it stands still -- snowOverlayUpdate)
             if (wk && wk->kit.size() != kd.pieces.size() + 1) continue;
             const int n = int(kd.pieces.size());
             const int start = allocPieces(n);
@@ -7772,6 +8069,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         pendDirty_.insert(pendDirty_.end(), dirty.begin(), dirty.end());
         pendAll_ = pendAll_ || all;
         ++changes;
+        ++bandGen_;   // (a region came, went or was refilled -- snowOverlayUpdate walks again)
     }
     bool published = false;
     const auto tp0 = std::chrono::steady_clock::now();

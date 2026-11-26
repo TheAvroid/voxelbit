@@ -3123,6 +3123,13 @@ void ForestApp::tickHouses() {
     static int settle = 0;
     if (ox != shownOx || oz != shownOz) housesDirty_ = true, shownOx = ox, shownOz = oz, settle = 2;
     else if (settle > 0 && --settle == 0) housesDirty_ = true;
+    // ...AND WHEN A SNOWFALL STARTS TO LIE OR HAS MELTED (user 2026-11-25: "the cabin too" -- see publishHouses' snowy):
+    // the cabins change copies then
+    {
+        static bool wasSnowy = false;
+        const bool snowy = snowLain_ > 0.0f;
+        if (snowy != wasSnowy) housesDirty_ = true, wasSnowy = snowy;
+    }
     // ...AND AFTER A STRUCK HOUSE'S MESH IS SWAPPED IN (user 2026-10-30: "when hitting the house, it started to shimmer"):
     // the same settling publish, so its motion is still again
     if (swapped) settle = 2;
@@ -3176,8 +3183,11 @@ void ForestApp::tickHouses() {
             // the snow-dressed copy was worn everywhere, snow or none; now only where its roof stands over the place's
             // snow line (ASL = the datum + its local height + its own height), else the bare model
             const double datumAsl = clip_.ok ? double(clip_.demTiles().datum) : kLegacyTahoeDatumAsl;
+            // ...OR WHILE A SNOWFALL LIES ANYWHERE (user 2026-11-25, a cabin in the valley bare in the falling snow: "the
+            // cabin too"): its snow voxels then come with the ground's cover, a voxel at a time, as the trees' do
             const bool snowy = k.snowModel >= 0 && !kBare &&
-                               datumAsl + double(h.baseY) + double(k.sy) * double(VOXEL_M) >= double(place().snowLineAsl);
+                               (snowLain_ > 0.0f ||
+                                datumAsl + double(h.baseY) + double(k.sy) * double(VOXEL_M) >= double(place().snowLineAsl));
             const int model = snowy ? k.snowModel : k.model;
             const int sy = snowy ? k.snowSy : k.sy;
             // (a struck one: its own carved copy, bare -- the snow-dressed copy is the untouched model's)
