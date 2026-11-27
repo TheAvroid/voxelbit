@@ -1316,6 +1316,10 @@ struct Options {
     // --start-kit (earth.bat, user 2026-11-14: "in the players inventory.... spawn an axe and a hunting rifle"): the stone
     // axe and the hunting rifle in the wheel at the start (kitTool's two), the bare hand in front -- see app_load
     bool startKit = false;
+    // --kit stone_axe,hunting_rifle (physics.bat, '_' = a space; user 2026-11-26: "spawn the player with an axe and hunting rifle"):
+    // --start-kit with ITS OWN tools, by name, comma-separated -- in place of kitTool's rod/rifle/pick, at the start and on
+    // every respawn. Empty: kitTool's as ever
+    std::string kitNames;
     // --forest-sound (fps.bat, 2026-11-09: "can you give me the ambient sounds of the run.bat forest. on fps.bat"): a
     // level heard as if stood in the wood -- the birds' bed, the wind in the trees, the woods' calls (app_frame)
     bool levelForestSound = false;

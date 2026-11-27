@@ -27,7 +27,43 @@ void World::pumpStumps(Physics &ph, double nowMs) {
     }
 }
 
+// ON JOLT THE TREE DOES NOT STOP BEFORE IT BREAKS (user 2026-11-26: "the tree seems to stop before breaking into
+// chunks... dont have the tree stop"). The break is read off the fall being arrested, so by the reveal the trunk has
+// already been stopped by the ground and its pieces were handed that stillness. So the hinged tree's motion is kept
+// at its fastest -- the frame before the ground took it -- and the pieces leave with THAT: each meets the ground with its
+// own share of the swing and the pile is made by the impact, not set down after it. (Plain constant-initialised file
+// statics -- blink takes them live.)
+static int gCarrySlot = -1;
+static double gCarryBorn = 0.0;
+static float gCarrySpeed = 0.0f;
+static Vec3 gCarryLin{0.0f, 0.0f, 0.0f}, gCarryAng{0.0f, 0.0f, 0.0f};
+// ...AND IT DOES NOT TURN TO RUBBLE ALL AT ONCE (user 2026-11-26: the tree "breaks too completely" -- "its instant"). On
+// Jolt a fallen tree's pieces are let go GLUED to their neighbours (Physics::addGlue): wood joints that tear where they
+// are loaded -- the crown that strikes first and hardest goes to pieces, the trunk lies as logs that break again only
+// where something bends or strikes them hard enough. Set at the reveal of a felled tree, spent when its pieces wake.
+static bool gGlueNext = false;
+static float glueScale() {
+    // OFF UNLESS ASKED (V2_JOLT_GLUE=1 = the strength below, 2 = twice it): separate convex pieces held by joints never
+    // settled -- chains swung at 2-7 m/s, pairs bent into each other and, let go, fought for good (671 of 711 awake at 15 s
+    // with no joint left; without glue all sleep by 10 s). The next try is a break in two stages instead: logs, then chunks
+    const char *e = std::getenv("V2_JOLT_GLUE");
+    return e ? float(std::atof(e)) : 0.0f;
+}
+
 void World::drainShatterQueue(Physics &ph, double nowMs) {
+    if (ph.onJolt() && shatterParent_ >= 0 && shatterParent_ < kDebrisInstances) {
+        const Debris &pd = debris_[shatterParent_];
+        if (pd.live && pd.felled && pd.topples && pd.phys >= 0 && !pd.breakNow) {
+            if (gCarrySlot != shatterParent_ || gCarryBorn != pd.bornMs)
+                gCarrySlot = shatterParent_, gCarryBorn = pd.bornMs, gCarrySpeed = 0.0f;
+            Vec3 l{0, 0, 0}, a{0, 0, 0};
+            if (ph.velocityOf(pd.phys, &l, &a)) {
+                // (its motion NOW -- it breaks once it has settled, so the pieces leave as the tree lies, not with the
+                //  swing it fell with: that threw a settled tree's pieces as if it were still coming down)
+                gCarrySpeed = std::sqrt(a.x * a.x + a.y * a.y + a.z * a.z) + 0.06f, gCarryLin = l, gCarryAng = a;
+            }
+        }
+    }
     // -- THE PARENT IS HELD FOR SEVERAL FRAMES, NOT ONE --------------
     //
     // (user 2026-09-22: "now it is dissapearing breifly".)
@@ -81,7 +117,8 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     const auto wk0 = std::chrono::steady_clock::now();
     if (!wake_.empty()) {
         int woke = 0;
-        while (!wake_.empty() && woke < kShatterWakePerFrame) {
+        std::vector<int> glued;   // (this frame's pieces of a felled tree -- gGlueNext)
+        while (!wake_.empty() && (woke < kShatterWakePerFrame || ph.onJolt())) {   // (Jolt: every piece at once -- none held)
             const Waking w = wake_.back();
             wake_.pop_back();
             ++woke;
@@ -109,6 +146,66 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
             // are going to be, and holding them awake for the ordinary two
             // seconds is what a felled oak's worth of contact pile costs.
             if (w.atRest) ph.allowSleep(d.phys, kLootSleepThresh);
+            if (gGlueNext) glued.push_back(w.slot);
+        }
+        // THE WOOD BETWEEN THEM -- every pair whose bounds meet (2 cm), at most 8 a piece: holds 25x the pair's weight
+        // pulling, and that on a 0.3 m lever bending (x V2_JOLT_GLUE)
+        if (gGlueNext && glued.size() > 1 && wake_.empty()) {
+            gGlueNext = false;
+            const float k = glueScale();
+            if (k > 0.0f) {
+                const auto g0 = std::chrono::steady_clock::now();
+                struct GB { Vec3 lo, hi; float kg; int h, n; };
+                std::vector<GB> gb;
+                gb.reserve(glued.size());
+                for (int s : glued) {
+                    GB b{};
+                    b.h = debris_[s].phys, b.n = 0;
+                    if (b.h < 0 || !ph.boundsOf(b.h, &b.lo, &b.hi)) continue;
+                    b.kg = ph.massOf(b.h);
+                    gb.push_back(b);
+                }
+                int made = 0;
+                constexpr float pad = 0.02f;
+                // EACH PIECE TO ITS THREE NEAREST THAT IT TOUCHES (centre to centre), not to all of them: every extra
+                // joint closes a loop, and a pile of loops buzzes forever (8 a piece: 2,492 joints, nothing slept)
+                std::vector<std::pair<int, int>> linked;
+                std::vector<std::pair<float, size_t>> nbr;
+                auto mid = [](const GB &b) { return Vec3{0.5f * (b.lo.x + b.hi.x), 0.5f * (b.lo.y + b.hi.y), 0.5f * (b.lo.z + b.hi.z)}; };
+                for (size_t a = 0; a < gb.size(); ++a) {
+                    nbr.clear();
+                    const Vec3 ca = mid(gb[a]);
+                    for (size_t c = 0; c < gb.size(); ++c) {
+                        if (c == a) continue;
+                        const GB &A = gb[a], &B = gb[c];
+                        if (A.lo.x > B.hi.x + pad || B.lo.x > A.hi.x + pad || A.lo.y > B.hi.y + pad || B.lo.y > A.hi.y + pad ||
+                            A.lo.z > B.hi.z + pad || B.lo.z > A.hi.z + pad)
+                            continue;
+                        const Vec3 cb = mid(B);
+                        nbr.push_back({(ca.x - cb.x) * (ca.x - cb.x) + (ca.y - cb.y) * (ca.y - cb.y) + (ca.z - cb.z) * (ca.z - cb.z), c});
+                    }
+                    std::sort(nbr.begin(), nbr.end());
+                    for (size_t q = 0; q < nbr.size() && q < 3; ++q) {
+                        const size_t c = nbr[q].second;
+                        const std::pair<int, int> key{int(std::min(a, c)), int(std::max(a, c))};
+                        if (std::find(linked.begin(), linked.end(), key) != linked.end()) continue;
+                        GB &A = gb[a], &B = gb[c];
+                        const float n = k * 25.0f * (A.kg + B.kg) * 9.81f;
+                        if (ph.addGlue(A.h, B.h, n, n * 0.3f)) ++made, ++A.n, ++B.n, linked.push_back(key);
+                    }
+                }
+                std::printf("  reveal   JOLT: %zu piece(s) glued by %d joint(s) of wood (x%.2f), %.1f ms%c", gb.size(), made,
+                            double(k), std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - g0).count(), 10);
+            }
+        }
+    }
+    {   // (the wood torn since the last report -- said once a second while it goes)
+        static double tornAt = 0.0;
+        static int tornSum = 0;
+        tornSum += ph.takeGlueTorn();
+        if (tornSum > 0 && nowMs - tornAt > 1000.0) {
+            std::printf("  glue     %d joint(s) of wood tore, %d hold%c", tornSum, ph.liveGlue(), 10);
+            tornSum = 0, tornAt = nowMs;
         }
     }
     udWakeMs_ = std::chrono::duration<double, std::milli>(
@@ -456,10 +553,16 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     const bool parentTilting = shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
                                debris_[shatterParent_].live && debris_[shatterParent_].tilt == 1 &&
                                nowMs - debris_[shatterParent_].bornMs < kFellBreakMs;
+    // (ON JOLT a hinged tree has no clock: its pieces wait for it to hit or lie still -- breakNow, set in
+    //  updateDebris off its own fall -- with kFellBreakMs the backstop. See the hinge in updateDebris.)
+    const bool joltFell = shatterParent_ >= 0 && shatterParent_ < kDebrisInstances && ph.onJolt() &&
+                          debris_[shatterParent_].live && debris_[shatterParent_].felled &&
+                          debris_[shatterParent_].topples;
     const bool onTheClock =
         shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
         debris_[shatterParent_].live && !debris_[shatterParent_].breakNow &&
-        (nowMs - debris_[shatterParent_].bornMs < kBreakAfterMs || parentTilting);
+        (joltFell ? nowMs - debris_[shatterParent_].bornMs < kFellBreakMs
+                  : (nowMs - debris_[shatterParent_].bornMs < kBreakAfterMs || parentTilting));
     if (shatterQueue_.empty() && shatterParent_ >= 0 && !onTheClock) {
         if (drainFrames_ > 0) {
             std::printf("  drain    %d piece(s) over %d frame(s)  %.1f ms total, "
@@ -599,6 +702,14 @@ void World::revealShatter(Physics &ph, double nowMs) {
     bool haveParent = false;
     if (par >= 0 && par < kDebrisInstances && debris_[par].live && debris_[par].phys >= 0) {
         ph.velocityOf(debris_[par].phys, &plin, &pang);
+        // (Jolt: the swing it had before the ground stopped it -- see gCarrySlot)
+        if (ph.onJolt() && gCarrySlot == par && gCarryBorn == debris_[par].bornMs && gCarrySpeed > 0.05f) {
+            plin = gCarryLin, pang = gCarryAng;
+            std::printf("  reveal   JOLT: the pieces carry the tree's swing, %.2f rad/s, %.1f m/s%c", double(gCarrySpeed),
+                        double(std::sqrt(plin.x * plin.x + plin.y * plin.y + plin.z * plin.z)), 10);
+            gCarrySlot = -1;
+        }
+        if (ph.onJolt() && debris_[par].felled && debris_[par].topples) gGlueNext = true;   // (its pieces go glued)
         spin = ph.centreOfMass(debris_[par].phys, &pcom);
         // A TREE HELD AT ITS IMPACT IS KINEMATIC, so the solver reports it
         // still: its pieces take kImpactCarry of the swing it struck with,

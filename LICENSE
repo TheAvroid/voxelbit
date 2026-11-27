@@ -477,6 +477,9 @@ here.
                     full permission notice and disclaimers are shipped beside
                     them as amd_fidelityfx_license.txt.
      PhysX 5        NVIDIA's physics engine, BSD-3-Clause.
+     Jolt Physics   Jorrit Rouwe's physics engine (v5.7.0), MIT. Copyright 2021
+                    Jorrit Rouwe; its permission notice is shipped as
+                    jolt-physics.txt.
      Falcor         NVIDIA's rendering framework, BSD-3-Clause.
      Slang          the shader compiler and its runtime, Apache-2.0.
      DXC            the DirectX Shader Compiler, University of Illinois/NCSA.

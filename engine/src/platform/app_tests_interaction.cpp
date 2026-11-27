@@ -4574,6 +4574,15 @@ bool ForestApp::chopNearestTree(float *trunkX, float *trunkZ, int *bodySlot) {
         return false;
     }
     std::printf("  felled after %d blows\n\n", blows);
+    // ...AND THE FELL'S WORKER HALF LANDS BEFORE THE CLOCK RUNS ON (2026-11-26, the Jolt A/B): computeStreamFell takes
+    // ~8 ms of WALL time on its thread, and a headless test steps the sim as fast as it can -- on Jolt an empty step is
+    // 0.1 ms, so 9.4 s of sim passed before the tree's body even existed and every timing below read wrong. A game frame
+    // is 16 ms, so in play the fell is picked up within one; here the test waits for it the same way
+    for (int k = 0; k < 4000 && world_.anyPendingFell(); ++k) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        world_.updateDebris(physics_, player_.eyePosition(), simMs_,
+                            [&](float x, float z) { return player_.surfaceAt(walkWorld(), x, z); });
+    }
     // ...AND THEN STEPS BACK OUT OF REACH, so the pieces are still lying
     // there for the ABSORB arm to walk up to. A tree is long enough that
     // most of it lands out of reach anyway; a 1 m cap lands at your feet.
@@ -4667,7 +4676,10 @@ void ForestApp::runFellTest() {
     Vec3 wPrev{0, 0, 0}, wSec0{0, 0, 0};
     float wPath = 0.0f, wPeak = 0.0f, wSpin = 0.0f;
     bool wHave = false;
-    for (int f = 0; f < 15 * perSec; ++f) {
+    // (V2_FELL_TEST_S: how many seconds it is followed -- 15; a Jolt tree with no push is down at ~8 s, and its pile
+    //  needs the rest of a longer run to be seen asleep)
+    const int fellSecs = std::getenv("V2_FELL_TEST_S") ? std::max(5, std::atoi(std::getenv("V2_FELL_TEST_S"))) : 15;
+    for (int f = 0; f < fellSecs * perSec; ++f) {
         maybeRebuildGroundPatch();
         physics_.step(dt);
         if (physics_.stepMs() > physWorst) physWorst = physics_.stepMs();

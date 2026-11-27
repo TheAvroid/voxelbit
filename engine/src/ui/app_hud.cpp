@@ -53,18 +53,48 @@ bool ForestApp::bakePx3(Gui *gui, float fbH) {
     const bool locked = io.Fonts->Locked;
     io.Fonts->Locked = false;
 
+    // -- ALL THE FACES FIRST, THEN ONE UPLOAD (2026-11-26: a tester's RX 7600 XT crashed on its FIRST FRAME, twice, inside
+    // Gui::addFont -> createTexture2D -> the atlas texture's upload, at two different ones of the three calls this made:
+    // each addFont rebuilt the whole atlas and uploaded it again as a NEW texture, three in one frame, each with a 14 px
+    // copy of its face Falcor adds besides). Now the three faces go in, the atlas is built and uploaded ONCE (the one
+    // addFont below), and the case remaps -- a rebuild makes every face's lookup tables afresh -- come after it.
+    //
+    // THE px3 FACE: NO OVERSAMPLING, WHICH IS NOT THE DEFAULT. stb's is a horizontal prefilter: it rasterises at three
+    // times the width and blurs back down -- right for an outline face, wrong for a grid of squares (a blur). PixelSnapH
+    // keeps the text origin whole, so the cells cannot drift off the grid they were baked onto.
     ImFontConfig cfg;
-    // NO OVERSAMPLING, WHICH IS NOT THE DEFAULT. stb's is a horizontal
-    // prefilter: it rasterises at three times the width and blurs back
-    // down so a glyph still reads at a fractional position. That is the
-    // right answer for an outline face and the exact wrong one for a grid
-    // of squares -- it is a blur, and here the squares are the whole
-    // picture. PixelSnapH is the other half: it keeps the text origin
-    // whole, so the cells cannot drift off the grid they were baked onto.
     cfg.OversampleH = 1;
     cfg.OversampleV = 1;
     cfg.PixelSnapH = true;
     ImFont *face = io.Fonts->AddFontFromFileTTF(opt_.font.c_str(), want, &cfg);
+
+    // [Y]'S TEXT IS THE WEBSITE'S DOWNLOAD BUTTON'S (user 2026-11-19): voxelbit.net's .btn -- Jost 500, uppercase,
+    // letter-spacing 0.26em -- game/assets/fonts/Jost-Medium.ttf (SIL OFL 1.1), the tracking baked into every advance,
+    // a to z pointed at A to Z (below). Missing file: [Y] keeps px3. ...AND MADE BIG (user 2026-11-19, the zombie round's
+    // banner: "this text looks blurry.. fix it"): the same face at the banner's own size, never stretched -- 96..220 px,
+    // and on a card that is not NVIDIA no more than 120 (the biggest thing in the atlas; V2_NOT_NVIDIA, main.cpp)
+    ImFont *jf = nullptr, *bf = nullptr;
+    float jpx = 0.0f, bpx = 0.0f, jSpace = 0.0f;
+    yFont_ = nullptr;
+    if (face) {
+        const std::string jp = asset("game/assets/fonts/Jost-Medium.ttf");
+        if (FILE *fj = std::fopen(jp.c_str(), "rb")) {
+            std::fclose(fj);
+            jpx = clampf(roundf(0.93f * want), 18.0f, 33.0f);   // (x1.5 -- user 2026-11-19: "can you make the ui 50% larger")
+            ImFontConfig jc;
+            jc.GlyphExtraSpacing.x = jSpace = roundf(0.26f * jpx * 10.0f) / 10.0f;
+            jf = io.Fonts->AddFontFromFileTTF(jp.c_str(), jpx, &jc);
+            if (jf) {
+                bpx = clampf(roundf(jpx * 6.3f), 96.0f, 220.0f);
+                if (std::getenv("V2_NOT_NVIDIA")) bpx = std::min(bpx, 120.0f);
+                ImFontConfig bc;
+                bc.GlyphExtraSpacing.x = roundf(0.26f * bpx * 10.0f) / 10.0f;
+                bc.OversampleH = 1;   // (big already: no need to oversample -- keeps the atlas small)
+                bf = io.Fonts->AddFontFromFileTTF(jp.c_str(), bpx, &bc);
+            }
+        }
+    }
+    // THE ONE UPLOAD (Falcor rebuilds the atlas and makes its texture here)
     bool ok = face != nullptr;
     if (ok) {
         try {
@@ -80,126 +110,36 @@ bool ForestApp::bakePx3(Gui *gui, float fbH) {
         px3_ = nullptr;
         return false;
     }
-    // ---- NO CAPITALS, AND IT IS DONE IN THE FACE ---------------------
-    //
-    // Asked for as a rule about the interface rather than about any one
-    // label, so it is kept somewhere no label can get past it: A to Z are
-    // pointed at the glyphs for a to z, in this font and no other.
-    //
-    // NOT BY LOWERCASING THE STRINGS, which is the obvious way and is a
-    // trap. ImGui hashes a widget's LABEL into its ID: rewriting the
-    // literals renames every control in the engine, the positions and
-    // sizes ImGui remembers between runs are filed under those names, and
-    // any two labels differing only in case would collapse onto one id and
-    // become one widget. Remapping the face leaves every string exactly as
-    // it was written -- and catches the text v2 does not own as well, the
-    // framework's own included.
-    //
-    // What is typed is also untouched: a capital in the console still
-    // reaches runCommand as a capital, it is only drawn as a lowercase.
-    //
-    // TWO TABLES, because ImGui reads case-sensitively from both.
-    // FindGlyph goes through IndexLookup and CalcTextSize takes a fast
-    // path through IndexAdvanceX; remap only the first and the capitals
-    // draw as lowercase but are still laid out at their old, wider
-    // advance -- a line of gaps.
-    if (face->IndexLookup.Size > 'z' && face->IndexAdvanceX.Size > 'z') {
+    // ---- NO CAPITALS, AND IT IS DONE IN THE FACE --------------------- (px3: A to Z pointed at a to z, in this face and no
+    // other -- NOT by lowercasing the strings: ImGui hashes a label into its widget ID. TWO TABLES, because FindGlyph reads
+    // IndexLookup and CalcTextSize reads IndexAdvanceX)
+    if (face->IndexLookup.Size > 'z' && face->IndexAdvanceX.Size > 'z')
         for (int up = 'A'; up <= 'Z'; ++up) {
             const int lo = up - 'A' + 'a';
             face->IndexLookup[up] = face->IndexLookup[lo];
             face->IndexAdvanceX[up] = face->IndexAdvanceX[lo];
         }
-    }
-
-    // [Y]'S TEXT IS THE WEBSITE'S DOWNLOAD BUTTON'S (user 2026-11-19: "for the text in the y settings... I want you to use
-    // the download text on the website. the text on the download button.. make everything uppercase"): voxelbit.net's .btn
-    // -- Jost 500, uppercase, letter-spacing 0.26em -- as a face of its own: game/assets/fonts/Jost-Medium.ttf (Google
-    // Fonts, SIL OFL 1.1 -- OFL-Jost.txt beside it), the tracking baked into every advance (GlyphExtraSpacing), and a to z
-    // pointed at A to Z's glyphs (the px3 face's trick, the other way round) so every label is capitals without one string
-    // changing. An outline face: ImGui's own oversampling kept. Missing file: [Y] keeps px3
-    {
-        const std::string jp = asset("game/assets/fonts/Jost-Medium.ttf");
-        yFont_ = nullptr;
-        if (FILE *fj = std::fopen(jp.c_str(), "rb")) {
-            std::fclose(fj);
-            const float jpx = clampf(roundf(0.93f * want), 18.0f, 33.0f);   // (x1.5 -- user 2026-11-19: "can you make the ui 50% larger"; was 0.62, 12..22)
-            ImFontConfig jc;
-            jc.GlyphExtraSpacing.x = roundf(0.26f * jpx * 10.0f) / 10.0f;
-            const bool lk = io.Fonts->Locked;
-            io.Fonts->Locked = false;
-            ImFont *jf = io.Fonts->AddFontFromFileTTF(jp.c_str(), jpx, &jc);
-            bool jok = jf != nullptr;
-            if (jok) {
-                try {
-                    gui->addFont("jost", jp);   // (the atlas rebuilt and uploaded with it -- as px3's above)
-                } catch (const std::exception &e) {
-                    std::fprintf(stderr, "v2: [Y] font upload failed (%s)\n", e.what());
-                    jok = false;
-                }
-            }
-            io.Fonts->Locked = lk;
-            if (jok) {
-                if (jf->IndexLookup.Size > 'z' && jf->IndexAdvanceX.Size > 'z')
-                    for (int lo = 'a'; lo <= 'z'; ++lo) {
-                        const int up = lo - 'a' + 'A';
-                        jf->IndexLookup[lo] = jf->IndexLookup[up];
-                        jf->IndexAdvanceX[lo] = jf->IndexAdvanceX[up];
-                    }
-                yFont_ = jf;
-                std::printf("v2: [Y] text in Jost Medium at %.0f px, capitals, tracked %.1f px\n", jpx, jc.GlyphExtraSpacing.x);
-                // ...AND MADE BIG (user 2026-11-19, the zombie round's banner: "this text looks blurry.. fix it"): the
-                // banner drew the 28 px face at ~180 px, a bitmap stretched six times. The same face at the banner's own
-                // size (96 px at 1080p, as the screen grows), drawn at that size or under -- never stretched
-                const float bpx = clampf(roundf(jpx * 6.3f), 96.0f, 220.0f);
-                ImFontConfig bc;
-                bc.GlyphExtraSpacing.x = roundf(0.26f * bpx * 10.0f) / 10.0f;
-                bc.OversampleH = 1;   // (big already: no need to oversample -- keeps the atlas small)
-                const bool lk2 = io.Fonts->Locked;
-                io.Fonts->Locked = false;
-                ImFont *bf = io.Fonts->AddFontFromFileTTF(jp.c_str(), bpx, &bc);
-                bool bok = bf != nullptr;
-                if (bok) {
-                    try {
-                        gui->addFont("jostbig", jp);   // (the atlas rebuilt and uploaded with it)
-                    } catch (const std::exception &e) {
-                        std::fprintf(stderr, "v2: big font upload failed (%s)\n", e.what());
-                        bok = false;
-                    }
-                }
-                io.Fonts->Locked = lk2;
-                if (bok) {
-                    if (bf->IndexLookup.Size > 'z' && bf->IndexAdvanceX.Size > 'z')
-                        for (int lo = 'a'; lo <= 'z'; ++lo) {
-                            const int up = lo - 'a' + 'A';
-                            bf->IndexLookup[lo] = bf->IndexLookup[up];
-                            bf->IndexAdvanceX[lo] = bf->IndexAdvanceX[up];
-                        }
-                    yBigFont_ = bf;
-                    std::printf("v2: big words in Jost Medium at %.0f px\n", bpx);
-                }
-                // ...AND THE CAPITALS PUT BACK (user 2026-11-19: "you made all the text lowercase? make it back to
-                // uppercase"): the big face's upload rebuilt the atlas, and a rebuild makes every face's lookup tables
-                // afresh -- the panel's a..z -> A..Z (above) and px3's A..Z -> a..z were both undone. Both again, after
-                // the last upload
-                if (jf->IndexLookup.Size > 'z' && jf->IndexAdvanceX.Size > 'z')
-                    for (int lo = 'a'; lo <= 'z'; ++lo) {
-                        const int up = lo - 'a' + 'A';
-                        jf->IndexLookup[lo] = jf->IndexLookup[up];
-                        jf->IndexAdvanceX[lo] = jf->IndexAdvanceX[up];
-                    }
-                if (face->IndexLookup.Size > 'z' && face->IndexAdvanceX.Size > 'z')
-                    for (int up = 'A'; up <= 'Z'; ++up) {
-                        const int lo = up - 'A' + 'a';
-                        face->IndexLookup[up] = face->IndexLookup[lo];
-                        face->IndexAdvanceX[up] = face->IndexAdvanceX[lo];
-                    }
-            }
+    // ...and the Jost faces the other way: every label capitals
+    for (ImFont *f : {jf, bf}) {
+        if (!f || f->IndexLookup.Size <= 'z' || f->IndexAdvanceX.Size <= 'z') continue;
+        for (int lo = 'a'; lo <= 'z'; ++lo) {
+            const int up = lo - 'a' + 'A';
+            f->IndexLookup[lo] = f->IndexLookup[up];
+            f->IndexAdvanceX[lo] = f->IndexAdvanceX[up];
         }
+    }
+    if (jf) {
+        yFont_ = jf;
+        std::printf("v2: [Y] text in Jost Medium at %.0f px, capitals, tracked %.1f px\n", jpx, jSpace);
+    }
+    if (bf) {
+        yBigFont_ = bf;
+        std::printf("v2: big words in Jost Medium at %.0f px\n", bpx);
     }
     px3_ = face;
     px3Size_ = want;
     const bool lower = face->FindGlyph('A') == face->FindGlyph('a');
-    std::printf("v2: text in %s at %.0f px (%.0f-pixel cells), %s\n", opt_.font.c_str(),
+    std::printf("v2: text in %s at %.0f px (%.0f-pixel cells), %s -- the atlas uploaded once\n", opt_.font.c_str(),
                 want, want / 10.0f,
                 lower ? "lowercase only" : "MIXED CASE -- the remap did not take");
     return true;

@@ -233,10 +233,41 @@ inline void debugLayerErrors(std::string &out) {
 }
 }  // namespace detail
 
+// ---------------------------------------------------------------------------
+// WAS THE DEVICE ALREADY GONE WHEN THE CPU FAULTED? (crash auto-diagnosis 2026-11-26, the friend's RX 7600 XT: two runs
+// ended "DEVICE REMOVED ... HUNG in camera", the run between them died at frame 2 with an access violation INSIDE gfx.dll's
+// texture upload -- read of 0xFFFFFFFFFFFFFFF8, an earlier one a write to 0x20 in its memcpy -- and that report could not
+// say whether the device was alive. A removed device makes gfx's staging allocation fail and gfx then writes through the
+// null it got back, so the GPU hang shows up as a CPU crash and the hang's own record was never printed: the access
+// violation exits before at_quick_exit/atexit run.) So crashlog.h's report asks, through crashExtra: "device alive", or
+// the whole DEVICE REMOVED block, once.
+// ---------------------------------------------------------------------------
+inline bool deviceRemovedText(std::string &out);
+namespace detail {
+inline void crashDeviceState(std::string &out) {
+    static bool told = false;   // the vectored tap and the last-chance filter both ask; the record is printed once
+    if (dredDevice()) {
+        if (told) {
+            out += "  device    REMOVED (its record is in the block above)\n";
+        } else {
+            std::string dr;
+            if (deviceRemovedText(dr)) {
+                told = true;
+                out += "  device    REMOVED BEFORE THIS FAULT -- the fault is most likely its symptom, the GPU's record:\n";
+                out += dr;
+            } else {
+                out += "  device    alive (GetDeviceRemovedReason = S_OK)\n";
+            }
+        }
+    }
+    debugLayerErrors(out);
+}
+}  // namespace detail
+
 // Remembered once the device exists. Falcor hands out the native handle.
 inline void noteDredDevice(void *nativeD3D12Device) {
     detail::dredDevice() = static_cast<ID3D12Device *>(nativeD3D12Device);
-    detail::crashExtra() = &detail::debugLayerErrors;
+    detail::crashExtra() = &detail::crashDeviceState;
 }
 
 // ---------------------------------------------------------------------------
@@ -247,13 +278,14 @@ inline void noteDredDevice(void *nativeD3D12Device) {
 // when the device never died -- this is called from the catch in main(), which
 // sees every failure and not only this one.
 // ---------------------------------------------------------------------------
-inline void reportDeviceRemoved(const char *logPath) {
+// (deviceRemovedText: the block itself, false = the device is alive -- shared with the crash report, crashDeviceState)
+inline bool deviceRemovedText(std::string &out) {
     ID3D12Device *dev = detail::dredDevice();
-    if (!dev) return;
+    if (!dev) return false;
     const HRESULT reason = dev->GetDeviceRemovedReason();
-    if (reason == S_OK) return;   // the device is fine; this was some other failure
+    if (reason == S_OK) return false;   // the device is fine; this was some other failure
 
-    std::string out = "\n=== v2 DEVICE REMOVED ===\n";
+    out += "\n=== v2 DEVICE REMOVED ===\n";
     char line[512];
     std::snprintf(line, sizeof(line), "  reason    0x%08lX%s\n", (unsigned long)reason,
                   reason == DXGI_ERROR_DEVICE_HUNG      ? "  HUNG (a shader did not finish)"
@@ -384,7 +416,12 @@ inline void reportDeviceRemoved(const char *logPath) {
             dred->Release();
         }
     }
+    return true;
+}
 
+inline void reportDeviceRemoved(const char *logPath) {
+    std::string out;
+    if (!deviceRemovedText(out)) return;
     detail::debugLayerErrors(out);   // under --debug; see debugLayerErrors
 
     std::fputs(out.c_str(), stderr);

@@ -661,6 +661,9 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     winBoxes_.clear();
     for (const Solid &sl : winSolids_) {
         if (sl.ownerChunk == kStreamTreeOwner) {   // its own voxels, or its trunk -- see the rule in world.h
+            bool ownStumpOff = false;   // (a hinged tree's own stump -- see joltOwnStumpOff_)
+            for (const auto &hs : joltOwnStumpOff_) ownStumpOff = ownStumpOff || hs.second == int(sl.decorSlot);
+            if (ownStumpOff) continue;
             appendStreamTreeBoxes(sl, lo, hi);
             if (winBoxes_.size() >= kStaticMaxBoxes) break;
             continue;
@@ -861,6 +864,9 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     const auto wT3 = std::chrono::steady_clock::now();
     const size_t groundBox0 = winBoxes_.size();
     int topLo = INT_MAX, topHi = INT_MIN;
+    // ON JOLT WITH THE VOXEL GROUND UP, the solver already has the ground at 10 cm, everywhere near -- ForestApp::
+    // joltGroundTiles -- so a window is only the trees, stones and buildings beside it (voxel-native collision)
+    if (ph.onJolt() && onVoxelGround(lo.x, lo.z, hi.x, hi.z)) skipGround = true;
     if (!skipGround) {   // (skipGround: the solver's height-field patch is the ground there -- the car, 2026-11-19)
         TerrainMemo memo;
         const int i0 = int(std::floor(lo.x / VOXEL_M));

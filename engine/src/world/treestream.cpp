@@ -921,6 +921,11 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Big Sur)";
                 d.name = nm.c_str();
+            } else if (pinegen::pgIsPnw(kind)) {   // (labelled -- the North Cascades' own, 2026-11-27)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
+                std::string &nm = names[size_t(i)];
+                if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (North Cascades)";
+                d.name = nm.c_str();
             } else if (kind == pinegen::kPgWhiteFir || kind == pinegen::kPgIncenseCedar || kind == pinegen::kPgDouglasFirW ||
                        kind == pinegen::kPgPonderosa || kind == pinegen::kPgCalBlackOak || kind == pinegen::kPgCanyonOak ||
                        kind == pinegen::kPgWhiteAlder || kind == pinegen::kPgCottonwood) {
@@ -1360,6 +1365,64 @@ uint8_t TreeStream::speciesAt(float x, float z, uint32_t hash, float hM) const {
             if (hM >= 38.0f) return uint8_t(kPgCoastRedwood);
             return pick({{kPgCoastLiveOak, 50}, {kPgBayLaurel, 25}, {kPgTanoak, 15}, {kPgMadrone, 10}});
     }
+    // THE NORTH CASCADES' OWN (user 2026-11-27: "id the 100kmx100km diablo correct in terms of vegetation" -> "do
+    // everything in one go"): dia100's LANDFIRE types, weighted from their BpS descriptions and Silvics -- the west slope's
+    // western hemlock, Pacific silver fir, Douglas-fir and western redcedar (Douglas-fir and redcedar the emergents over
+    // 50 m); the mountain hemlock belt and the maritime parkland above it; the east slope's spruce-fir, interior Douglas-fir,
+    // western larch and ponderosa; subalpine larch, whitebark and subalpine fir at treeline and on the rock; red alder,
+    // bigleaf maple and black cottonwood on the lowland, landslide and riparian ground. NO STAND-INS: each its own model.
+    if (pnw_) switch (c) {
+        case 7042:   // mesic western hemlock-silver fir (26%)
+            if (hM >= 50.0f) return pick({{kPgDouglasFirW, 40}, {kPgWRedcedar, 30}, {kPgWHemlock, 20}, {kPgSilverFir, 10}});
+            return pick({{kPgWHemlock, 38}, {kPgSilverFir, 30}, {kPgDouglasFirW, 14}, {kPgWRedcedar, 12}, {kPgHemlock, 6}});
+        case 7174:   // dry-mesic silver fir-western hemlock-Douglas-fir (10%)
+            if (hM >= 50.0f) return pick({{kPgDouglasFirW, 60}, {kPgWRedcedar, 20}, {kPgWHemlock, 20}});
+            return pick({{kPgDouglasFirW, 35}, {kPgWHemlock, 25}, {kPgSilverFir, 20}, {kPgWRedcedar, 10}, {kPgWhitePine, 5}, {kPgSubFir, 5}});
+        case 7178:   // hypermaritime western redcedar-western hemlock
+            return pick({{kPgWRedcedar, 50}, {kPgWHemlock, 40}, {kPgSilverFir, 10}});
+        case 7037: case 7039:   // maritime Douglas-fir-western hemlock
+            return pick({{kPgDouglasFirW, 50}, {kPgWHemlock, 25}, {kPgWRedcedar, 15}, {kPgBigleafMaple, 5}, {kPgRedAlder, 5}});
+        case 7036:   // seasonal Sitka spruce (no Sitka model: the spruce's nearest, the Engelmann)
+            return pick({{kPgWHemlock, 40}, {kPgWRedcedar, 30}, {kPgEngSpruce, 20}, {kPgDouglasFirW, 10}});
+        case 7041:   // mountain hemlock forest (8%)
+            return pick({{kPgHemlock, 55}, {kPgSilverFir, 22}, {kPgSubFir, 15}, {kPgWHemlock, 8}});
+        case 7038:   // maritime mesic subalpine parkland
+            return pick({{kPgHemlock, 45}, {kPgSubFir, 35}, {kPgSilverFir, 10}, {kPgWhitebark, 10}});
+        case 7046:   // the east side's subalpine woodland and parkland: the larch basins
+            return pick({{kPgSubLarch, 35}, {kPgWhitebark, 30}, {kPgSubFir, 25}, {kPgEngSpruce, 10}});
+        case 7056:   // mesic-wet spruce-fir (8%)
+            return pick({{kPgSubFir, 45}, {kPgEngSpruce, 40}, {kPgLodgepole, 8}, {kPgSubLarch, 7}});
+        case 7055:   // dry-mesic spruce-fir
+            return pick({{kPgEngSpruce, 40}, {kPgSubFir, 35}, {kPgLodgepole, 15}, {kPgWLarch, 5}, {kPgWhitebark, 5}});
+        case 7045:   // the east slope's dry-mesic montane mixed conifer
+            return pick({{kPgDougFir, 45}, {kPgWLarch, 20}, {kPgPonderosa, 15}, {kPgLodgepole, 12}, {kPgEngSpruce, 8}});
+        case 7018:   // East Cascades mesic montane mixed conifer
+            return pick({{kPgDougFir, 35}, {kPgWLarch, 20}, {kPgWRedcedar, 10}, {kPgWHemlock, 10}, {kPgPonderosa, 10},
+                         {kPgEngSpruce, 10}, {kPgWhitePine, 5}});
+        case 7050: return pick({{kPgLodgepole, 80}, {kPgSubFir, 10}, {kPgEngSpruce, 10}});       // lodgepole forest
+        case 7053: return pick({{kPgPonderosa, 70}, {kPgDougFir, 30}});                         // ponderosa woodland
+        case 7010: return pick({{kPgWLarch, 70}, {kPgDougFir, 20}, {kPgPonderosa, 10}});        // western larch savanna
+        case 9170:   // lowland mixed hardwood-conifer
+            return pick({{kPgRedAlder, 30}, {kPgDouglasFirW, 25}, {kPgBigleafMaple, 20}, {kPgWRedcedar, 15}, {kPgWHemlock, 10}});
+        case 7156:   // lowland riparian forest
+            return pick({{kPgCottonwood, 35}, {kPgRedAlder, 35}, {kPgBigleafMaple, 15}, {kPgWRedcedar, 15}});
+        case 7158: case 7159: case 7157: case 9165:   // montane riparian, the swamps
+            return pick({{kPgRedAlder, 35}, {kPgCottonwood, 25}, {kPgWRedcedar, 20}, {kPgBigleafMaple, 10}, {kPgEngSpruce, 10}});
+        case 9022: return pick({{kPgEngSpruce, 40}, {kPgSubFir, 25}, {kPgCottonwood, 20}, {kPgRedAlder, 15}});   // subalpine riparian
+        case 7063: return pick({{kPgRedAlder, 60}, {kPgBigleafMaple, 30}, {kPgDouglasFirW, 10}});            // broadleaf landslide forest
+        case 7083: return pick({{kPgRedAlder, 50}, {kPgSubFir, 30}, {kPgSilverFir, 20}});                    // avalanche chutes
+        case 7734: case 7735: case 7069:   // alpine bedrock, scree, ice, fell-field: the odd crown
+            return pick({{kPgSubFir, 35}, {kPgHemlock, 25}, {kPgWhitebark, 15}, {kPgSubLarch, 15}, {kPgEngSpruce, 10}});
+        case 7733:   // montane cliff and talus
+            return pick({{kPgSubFir, 30}, {kPgDouglasFirW, 20}, {kPgHemlock, 20}, {kPgWhitebark, 15}, {kPgWHemlock, 15}});
+        case 7171: case 7084: case 7068: case 7106: case 9272:   // grass, shrub and meadow edges
+            return pick({{kPgSubFir, 40}, {kPgHemlock, 25}, {kPgWhitebark, 15}, {kPgSubLarch, 10}, {kPgEngSpruce, 10}});
+        case 7139: case 7126: case 7125: case 7165:   // the east's foothill grass and sagebrush: scattered ponderosa
+            return pick({{kPgPonderosa, 60}, {kPgDougFir, 40}});
+        default:     // the towns, roads, pasture and ruderal ground (and anything else): the lowland's mix
+            if (hM >= 45.0f) return pick({{kPgDouglasFirW, 50}, {kPgWRedcedar, 25}, {kPgWHemlock, 25}});
+            return pick({{kPgDouglasFirW, 30}, {kPgRedAlder, 25}, {kPgBigleafMaple, 15}, {kPgWRedcedar, 15}, {kPgWHemlock, 15}});
+    }
     if (rockies_) switch (c) {
         case 7055: return pick({{kPgEngSpruce, 58}, {kPgSubFir, 35}, {kPgLodgepole, 7}});        // dry-mesic spruce-fir
         case 7056: return pick({{kPgEngSpruce, 62}, {kPgSubFir, 38}});                          // mesic-wet spruce-fir
@@ -1592,7 +1655,8 @@ template <class R> void TreeStream::speciesCensus(const std::vector<R> &recs, bo
         }
         if (r.group == kAspen) return "quaking aspen";
         if (r.group == kDesertTree) return "desert tree";
-        return r.sp < 48 ? pinegen::pgKindName(r.sp) : "conifer (any)";
+        // (every pinegen kind -- this said < 48, so the Smokies', Yosemite's and the North Cascades' read "conifer (any)")
+        return r.sp <= pinegen::kPgRedAlder ? pinegen::pgKindName(r.sp) : "conifer (any)";
     };
     // what grows only on the west slope (the basin's crowns of these would be wrong)
     auto westOnly = [&](const std::string &n) {
@@ -1647,6 +1711,10 @@ template <class R> void TreeStream::speciesCensus(const std::vector<R> &recs, bo
 
 uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
     using namespace shrubgen;
+    // (the North Cascades' shrubs' groups -- coGroup keeps its own copy so its header needs no shrubgen.h)
+    static_assert(TreeStream::kCoFirstPnw == shrubgen::kCoFirstPnw, "TreeStream::kCoFirstPnw out of step with shrubgen");
+    static_assert(kPnwShrubGroup + (kCoSpeciesCount - shrubgen::kCoFirstPnw) <= kDesertShrubGroup,
+                  "the North Cascades' shrub groups run into the desert's");
     int c = 0;
     if (!evt_.empty()) {
         const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
@@ -1671,6 +1739,32 @@ uint8_t TreeStream::shrubAt(float x, float z, uint32_t hash) const {
             return u < 0.6f ? co(kCoWillow) : u < 0.85f ? co(kCoDogwood) : co(kCoCoyoteBrush);
         case 7015: return u < 0.45f ? co(kCoDogwood) : u < 0.7f ? co(kCoWillow) : co(kCoCoyoteBrush);
         default: return u < 0.8f ? co(kCoCoyoteBrush) : co(kCoChamise);
+    }
+    // THE NORTH CASCADES' (user 2026-11-27: "do everything in one go" -- its forests drew SAGEBRUSH and snowberry, this
+    // switch having no row for them): LANDFIRE's BpS descriptions -- the west slope's floor vine maple and salal, devil's
+    // club in the wet; the creeks willow, red-osier dogwood and devil's club; the avalanche chutes and the subalpine slide
+    // alder; the treeline and rock common juniper and slide alder; the east slope's snowberry, bitter cherry and
+    // bitterbrush, its sagebrush steppe sagebrush (the huckleberries and the heathers are the understory's)
+    if (pnw_) switch (c) {
+        case 7042: case 7174: case 7178: case 7037: case 7039: case 7036:
+            return u < 0.40f ? co(kCoVineMaple) : u < 0.75f ? co(kCoSalal) : u < 0.90f ? co(kCoDevilsClub) : co(kCoSnowberry);
+        case 9170: case 7156: case 7158: case 7159: case 7157: case 9165:
+            return u < 0.35f ? co(kCoWillow) : u < 0.60f ? co(kCoDevilsClub) : u < 0.80f ? co(kCoVineMaple) : co(kCoDogwood);
+        case 7083: return u < 0.70f ? co(kCoSitkaAlder) : u < 0.90f ? co(kCoVineMaple) : co(kCoWillow);   // avalanche chutes
+        case 7063: return u < 0.40f ? co(kCoVineMaple) : u < 0.70f ? co(kCoSitkaAlder) : co(kCoSalal);    // landslide forest
+        case 7041: case 7038:   // mountain hemlock, maritime parkland
+            return u < 0.45f ? co(kCoSitkaAlder) : u < 0.70f ? co(kCoJuniper) : co(kCoVineMaple);
+        case 7056: case 7055: case 7046:   // the east's spruce-fir and larch parkland
+            return u < 0.30f ? co(kCoSitkaAlder) : u < 0.60f ? co(kCoJuniper) : co(kCoSnowberry);
+        case 7045: case 7018: case 7050: case 7053: case 7010:   // the east's dry mixed conifer, lodgepole, ponderosa, larch
+            return u < 0.45f ? co(kCoSnowberry) : u < 0.65f ? co(kCoBitterCherry) : u < 0.85f ? co(kCoBitterbrush) : co(kCoVineMaple);
+        case 7084: return u < 0.30f ? co(kCoVineMaple) : u < 0.60f ? co(kCoSitkaAlder) : u < 0.80f ? co(kCoBitterCherry) : co(kCoSnowberry);
+        case 7068: case 7069: case 7171: case 7734: case 7733: case 7735:   // alpine, rock and ice
+            return u < 0.50f ? co(kCoJuniper) : u < 0.85f ? co(kCoSitkaAlder) : co(kCoWillow);
+        case 7139: case 7126: case 7125: case 7165: case 7106:   // the east's foothill grass and sagebrush steppe
+            return u < 0.50f ? co(kCoSagebrush) : u < 0.80f ? co(kCoBitterbrush) : co(kCoSnowberry);
+        case 9022: case 9272: case 7662: return u < 0.60f ? co(kCoWillow) : u < 0.80f ? co(kCoSitkaAlder) : co(kCoDogwood);
+        default: return u < 0.35f ? co(kCoVineMaple) : u < 0.65f ? co(kCoSalal) : u < 0.85f ? co(kCoSnowberry) : co(kCoWillow);
     }
     switch (c) {
     // -- the Great Basin, either side of the country
@@ -2012,16 +2106,10 @@ bool TreeStream::loadTreeMap(const std::string &path) {
     using namespace pinegen;
     const bool yos = place().name == "yosemite";
     tmKindOnMap_ = 0;
+    // (pgSlotOnMap: the one rule generatePines grows by -- the North Cascades' kinds since 2026-11-27)
     for (size_t i = 0; i < kPgSlots.size(); ++i) {
         const int k = kPgSlots[i].kind;
-        if (!(rockies_ || east_) && pgIsRockies(k)) continue;
-        if ((rockies_ || east_) && pgIsWestSierra(k)) continue;
-        if (!east_ && pgIsSmokies(k)) continue;
-        if (k == kPgSierraJuniper || pgIsRemovedSlot(int(i))) continue;
-        if (!sequoias_ && k == kPgSequoia) continue;
-        if (!coast_ && pgIsCoast(k)) continue;
-        if (!city_ && pgIsCity(k)) continue;
-        if (!yos && pgIsYosemiteSlot(int(i))) continue;
+        if (!pgSlotOnMap(i, rockies_ || east_, sequoias_, yos, coast_, city_, east_, pnw_)) continue;
         if (k >= 0 && k < 64) tmKindOnMap_ |= uint64_t(1) << k;
     }
     return true;
@@ -2046,6 +2134,30 @@ int TreeStream::tmapSpecies(int spcd) const {
             if (k >= 0 && k < 64 && (tmKindOnMap_ >> k & 1u)) return k;
         return -1;
     };
+    // THE NORTH CASCADES' OWN (2026-11-27, pnw_): each FIA species its own model, no stand-in where one is grown --
+    // Pacific silver fir and noble fir the silver fir (noble the nearest shape), grand fir too (the low east slope's: a
+    // true fir of the same sprays); western redcedar its own, Alaska yellow-cedar on it (the same drooping sprays); the two
+    // hemlocks each their own; the larches; red alder; Sitka spruce the Engelmann's (one valley's, 0.5% of the map)
+    if (pnw_) switch (spcd) {
+        case 11: case 22: case 17: return first({kPgSilverFir, kPgSubFir});          // Pacific silver, noble, grand fir
+        case 242: case 42: return first({kPgWRedcedar, kPgWHemlock});                 // western redcedar, Alaska yellow-cedar
+        case 263: return first({kPgWHemlock, kPgHemlock});                           // western hemlock
+        case 264: return first({kPgHemlock, kPgWHemlock});                           // mountain hemlock
+        case 73: return first({kPgWLarch});                                          // western larch
+        case 72: return first({kPgSubLarch, kPgWLarch});                             // subalpine larch
+        case 351: return first({kPgRedAlder});                                       // red alder
+        case 352: return first({kPgRedAlder});                                       // (white alder: not here -- the red's)
+        case 201: case 202: return first({kPgDouglasFirW, kPgDougFir});              // Douglas-fir (tmapPick: the east slope's interior)
+        case 96: case 113: case 102: case 142: return -1;                            // blue spruce, limber, bristlecones: not here
+        // (California's, which TreeMap's imputed plots now and then carry this far north -- first run 2026-11-27: 36k red
+        //  fir, 3.6k Jeffrey, 3k sugar pine on dia100): the North Cascades' nearest of each
+        case 20: case 21: return first({kPgSilverFir, kPgSubFir});                   // California / Shasta red fir
+        case 116: return first({kPgPonderosa});                                      // Jeffrey pine
+        case 117: return first({kPgWhitePine});                                      // sugar pine
+        case 15: return first({kPgSilverFir, kPgSubFir});                            // white fir
+        case 81: return first({kPgWRedcedar});                                       // incense cedar
+        default: break;
+    }
     switch (spcd) {
         case 15: return first({kPgWhiteFir, kPgRedFir, kPgSubFir});                  // white fir
         case 17: return first({kPgWhiteFir, kPgRedFir, kPgSubFir});                  // grand fir
@@ -2144,14 +2256,16 @@ int TreeStream::tmapPick(float x, float z, uint32_t hash, float hM) const {
     for (uint32_t t = a; t < b; ++t) total += weight(t, &k);
     if (total <= 0.0) return -1;
     double u = double((hash >> 8) & 0xFFFFFFu) / double(0x1000000u) * total;
+    // (the North Cascades' Douglas-fir: the coast's west of the crest, the interior's on the dry east slope -- pnwEastAt)
+    auto side = [&](int kk) { return pnw_ && kk == pinegen::kPgDouglasFirW && pnwEastAt(x, z) ? int(pinegen::kPgDougFir) : kk; };
     for (uint32_t t = a; t < b; ++t) {
         const double w = weight(t, &k);
         if (w <= 0.0) continue;
         last = k;
-        if (u < w) return k;
+        if (u < w) return side(k);
         u -= w;
     }
-    return last;
+    return side(last);
 }
 
 bool TreeStream::loadSpecies(const std::string &path) {
@@ -2192,8 +2306,36 @@ bool TreeStream::loadSpecies(const std::string &path) {
     }
     // ...THE ROCKIES when theirs are and the Sierra's are not (the Elk Mountains, 2026-10-24)
     rockies_ = spruceFir && !sierra_;
-    if (rockies_) std::printf("  trees    the Rockies' species (Engelmann spruce, subalpine fir, Douglas-fir, limber pine, blue spruce)\n");
+    // ...AND THE NORTH CASCADES when LANDFIRE's North Pacific forests are (2026-11-27: dia100 is 26% mesic western
+    // hemlock-silver fir 7042, 10% dry-mesic silver fir-hemlock-Douglas-fir 7174, 2% redcedar-hemlock 7178 -- it was
+    // drawn as the Rockies: limber pine and blue spruce, California red fir for its silver fir, incense cedar for its
+    // redcedar). V2_NO_PNW=1 turns it off (the A/B)
+    pnw_ = false;
+    if (!sierra_ && !coast_ && !city_ && !east_ && !std::getenv("V2_NO_PNW"))
+        for (int16_t c : evt_)
+            if (c == 7042 || c == 7174 || c == 7178) { pnw_ = true; break; }
+    if (pnw_) {
+        rockies_ = true;   // (the east slope's spruce, fir and interior Douglas-fir are the Rockies' models)
+        std::printf("  trees    the North Cascades' species (western redcedar, western hemlock, Pacific silver fir, mountain hemlock, "
+                    "Douglas-fir, subalpine fir, Engelmann spruce, western and subalpine larch, red alder, bigleaf maple)\n");
+    } else if (rockies_) {
+        std::printf("  trees    the Rockies' species (Engelmann spruce, subalpine fir, Douglas-fir, limber pine, blue spruce)\n");
+    }
     return true;
+}
+
+// THE DRY EAST SLOPE'S CELLS (2026-11-27): LANDFIRE's Rocky Mountain and East Cascades types on a pnw map -- the
+// interior Douglas-fir (var. glauca, the Rockies' model) grows there, the coast's (var. menziesii) west of the crest
+bool TreeStream::pnwEastAt(float x, float z) const {
+    if (evt_.empty()) return false;
+    const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
+    if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return false;
+    switch (evt_[size_t(j) * size_t(evtW_) + size_t(i)]) {
+        case 7045: case 7055: case 7056: case 7046: case 7018: case 7050: case 7053: case 7010: case 7165: case 7139:
+        case 7126: case 7125: case 7106: case 9022: case 7011:
+            return true;
+        default: return false;
+    }
 }
 
 // LANDFIRE EVT codes (LF2024): 7011 Rocky Mountain aspen forest; 7061 aspen-mixed
@@ -2283,6 +2425,9 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
     const int i = int(std::floor((x - evtX0_) / evtCell_)), j = int(std::floor((z - evtZ0_) / evtCell_));
     if (i < 0 || j < 0 || i >= evtW_ || j >= evtH_) return kConifer;
     const int c = naturalCode(evt_[size_t(j) * size_t(evtW_) + size_t(i)], x, z);   // (a town's cell: the woods round it)
+    // (THE NORTH CASCADES' streamside woods are pinegen's own -- red alder, black cottonwood, redcedar, spruce: speciesAt;
+    //  only a real aspen stand, 7011, is the aspens', 2026-11-27)
+    if (pnw_) return c == 7011 ? kAspen : kConifer;
     // (on a Rockies map the streamside woods are half BLUE SPRUCE, half the broadleaves -- narrowleaf cottonwood,
     //  drawn as aspen like the rest)
     if (rockies_ && (c == 9019 || c == 9022)) return (hash >> 31) ? kAspen : kConifer;
@@ -2297,7 +2442,7 @@ uint8_t TreeStream::groupAt(float x, float z, uint32_t hash) const {
 TreeStream::ModelGen TreeStream::generateModels() const {
     const auto t0 = std::chrono::steady_clock::now();
     ModelGen g;
-    g.pines = generatePines(0x9A1E5EEDu, rockies_ || east_, sequoias_, false, place().name == "yosemite", coast_, city_, east_);   // (the Smokies' own + the Rockies' spruce/fir on the Smokies, 2026-11-13)
+    g.pines = generatePines(0x9A1E5EEDu, rockies_ || east_, sequoias_, false, place().name == "yosemite", coast_, city_, east_, pnw_);   // (the Smokies' own + the Rockies' spruce/fir on the Smokies, 2026-11-13; the North Cascades' own, 2026-11-27)
     // (Big Sur's on a coast map, New York's on a city)   // (Yosemite's own trees on its map)   // (the Rockies' trees only on a Rockies map, the giant sequoias where there is a grove -- loadSpecies)
     // ...AND EACH PINE SNOW-DRESSED (see snowModel_), meshed beside the bare ones
     // -- every stage of it (kSnowStages: the snow growing in, column by column -- snowDress)
@@ -3121,7 +3266,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
                           kHiveConiferN);
     if (nRock) std::printf("  rocks    %d boulders grown (stonegen's library) for the lidar's rocks\n", nRock);
     if (nAspen) std::printf("  trees    %d aspen models for %d lidar crowns in aspen stands\n", nAspen, aspens_);
-    if (nShrub) std::printf("  shrubs   %d shrub models (Colorado set%s)\n", nShrub, sierra_ ? " + the Sierra's chaparral" : "");
+    if (nShrub) std::printf("  shrubs   %d shrub models (the western set%s%s)\n", nShrub, sierra_ ? " + the Sierra's chaparral" : "",
+                            pnw_ ? " -- the North Cascades' vine maple, salal, devil's club and Sitka alder in it" : "");
     float lo = 1e30f, hi = 0.0f;
     for (const Kind &k : kinds_)
         if (k.group < kShrubGroup) lo = std::min(lo, k.hM), hi = std::max(hi, k.hM);
@@ -4512,6 +4658,19 @@ void TreeStream::trunksNear(double wx, double wz, float radiusM, double originX,
                 // slot's corner and quarter turn ARE solidWorldSpace's (see crownsNear). modelKind
                 // stays -1: these are not chunk decor, and nothing may look them up as such.
                 const World::TreeSlot &sl = slots_[size_t(s)];
+                // ON JOLT A TREE WITH NOTHING LEFT OF IT IS NO TRUNK (user 2026-11-26, pictures of chunks hanging in the air
+                // beside the trees): its stump cut through (fellStreamed -- "nothing left standing"), its trunk entry still
+                // stood until the region was filled again, half the tree's height, invisible -- and pieces lay on it. A
+                // sapling growing in its place is drawn, and keeps its trunk. (Plain static: blink takes it; earth.bat as was.)
+                static int joltOn = -1;
+                if (joltOn < 0) {
+                    const char *e = std::getenv("V2_JOLT");
+                    joltOn = (e && std::atoi(e) != 0) ? 1 : 0;
+                }
+                if (joltOn == 1 && sl.model < 0) {
+                    const int hg = findHandle(s);
+                    if (hg >= 0 && worked_[size_t(hg)].felled) continue;
+                }
                 int kind = -1;
                 bool snowy = false;   // (its snow-dressed copy drawn -- kSnowKindBit, at its stage)
                 int snowStageOut = -1;

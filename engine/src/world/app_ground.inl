@@ -83,7 +83,27 @@
     // Which is the question that decides whether the patch may stay where it
     // is, and therefore whether the re-sample can be a partial one. Six copies
     // of a decision is also five places for the next change to miss.
+    // THE PHYSICS WATCH (V2_PHYS_WATCH=1 -- physics.bat; user 2026-11-26: "setup the watcher for physics.bat and watch the
+    // game to observe everything going on"): every loose piece, every frame -- one that hangs in the air at rest
+    // (FLOATING, with what holds it up) and one that jitters in place (SPAZZING) said in the log as it happens, and a
+    // summary every 5 s. world/app_physwatch.cpp. `ww` is the frame's walk world (updateDebris's)
+    void tickPhysWatch(const WalkWorld &ww);
+
+    // -- THE VOXEL GROUND (V2_JOLT only -- physics.bat; user 2026-11-26: "voxel native collision"): the solver's ground
+    // as 10 cm height tiles off the world's own columns (World::groundPatch at step 1, so the very column tops the
+    // player walks on, holes and all), kJgN samples a side, kJgRing tiles out round the player, nearest first, a few a
+    // frame, re-cut where the ground is dug. Over the full square it covers (World::setVoxelGroundRect) a window carries
+    // no ground of its own and the floor backstop stands down. V2_JOLT_TILES=0 = the 0.4 m patch, as before
+    void joltGroundTiles();
+    static constexpr int kJgN = 128;          // samples a side (a power of two: Jolt's field takes it as it is)
+    static constexpr int kJgStride = kJgN - 1;   // 12.7 m a tile, neighbours sharing their edge row
+    static constexpr int kJgRing = 4;          // 9 x 9 tiles: ~57 m out at the least
+    std::vector<int16_t> jgBuf_;
+    std::vector<int64_t> jgHave_;
+    double jgOX_ = 1e300, jgOZ_ = 1e300;
+
     void maybeRebuildGroundPatch() {
+        if (physics_.onJolt()) joltGroundTiles();   // (first: it reads the dirty box the patch below takes)
         // ...AND WHEN ITS BOULDERS CHANGE (user 2026-10-13: "clean up the physics on the rocks"): a body's ground under a
         // boulder is the boulder's ground line (TreeStream::rockBaseVox), off a snapshot rebuilt as the eye moves, a
         // rock is cut or comes into the stream -- a patch sampled before that held the lidar's lump inside the stone,

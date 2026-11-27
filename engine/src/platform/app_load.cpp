@@ -17,6 +17,59 @@
 #include "platform/crashsend.h" // the players' crash reports to the VPS, at the end of onLoad
 
 namespace v2 {
+
+// THE PLAYERS' FIRST LAUNCH ON A MAP STARTS IN THE CABIN (user 2026-11-26: "make sure that all players spawn in this
+// cabin ... whether they are new or old ... but only on their first log in. after that remember there position"):
+// %LOCALAPPDATA%\voxelbit-cabin-start.txt, a place's name a line. True when `place` is not in it yet -- and it is written
+// in now (a test run -- `dryRun`, --background -- reads it and never writes), so every launch after resumes as before
+static bool firstCabinStart(const std::string &place, bool dryRun) {
+    const char *base = std::getenv("LOCALAPPDATA");
+    if (!base || !*base || place.empty()) return false;
+    const std::string path = std::string(base) + "\\voxelbit-cabin-start.txt";
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        char line[256];
+        bool seen = false;
+        while (!seen && std::fgets(line, sizeof line, f)) {
+            std::string s(line);
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ')) s.pop_back();
+            seen = s == place;
+        }
+        std::fclose(f);
+        if (seen) return false;
+    }
+    if (!dryRun)
+        if (FILE *f = std::fopen(path.c_str(), "ab")) {
+            std::fprintf(f, "%s\n", place.c_str());
+            std::fclose(f);
+        }
+    std::printf("  spawn    the first launch on %s since the cabin came -- in it\n", place.c_str());
+    return true;
+}
+
+// THE CRASH-LOOP GUARD (user 2026-11-26, the AMD friend: every launch died on frame 1-2 IN THE CABIN, and started with
+// --cam-x/--cam-z 400 m away "it works"): %LOCALAPPDATA%\voxelbit-early-crash.txt is written as the spawn is chosen and
+// removed once the run has lived ~10 s (saveLastPos -- earlyCrashClear, world/app_spawn.cpp). Still there at the next
+// launch = the last one died before that, so this one starts in the wood instead (pickForestSpawn) rather than on the
+// spot that killed it. True when it tripped; a test run (`dryRun`, --background) reads it and never writes.
+bool earlyCrashArm(bool dryRun) {
+    const char *base = std::getenv("LOCALAPPDATA");
+    if (!base || !*base) return false;
+    const std::string path = std::string(base) + "\\voxelbit-early-crash.txt";
+    bool died = false;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        died = true;
+        std::fclose(f);
+    }
+    if (!dryRun)
+        if (FILE *f = std::fopen(path.c_str(), "wb")) {
+            std::fprintf(f, "the game started and has not lived 10 s yet\n");
+            std::fclose(f);
+        }
+    if (died)
+        std::printf("  spawn    the last launch died in its first seconds -- this one starts in the wood, not where it died\n");
+    return died;
+}
+
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model
 bool campfireFrames(std::vector<VoxModel> *out);   // ...and every flame frame over the base
 size_t campfireFlameIsSpark(World &world, const VoxModel &mo);   // ui/app_room.cpp -- its orange = the sparks'
@@ -703,7 +756,17 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 // ...NO LONGER: A DEVELOPER LAUNCH IS AT /home, every one (user 2026-10-31: "when the player spawns in,
                 // make the exact spawn point the same as when the player types /home" -> "Always /home") -- see HomeSpot.
                 // The players' build still resumes, below.
+                // ...AND EVERY PLAYER'S FIRST LAUNCH ON A MAP IS TOO, new or old (user 2026-11-26: "make sure that all
+                // players spawn in this cabin" -- "whether they are new or old" -- "but only on their first log in. after
+                // that remember there position when they leave"): voxelbit-cabin-start.txt lists the maps a player has
+                // already been started in the cabin on; a map not in it starts there (and is written in), every launch
+                // after resumes where the last one left off, as before
+                // (the crash-loop guard first: a launch that died in its first seconds is not sent back there -- above)
+                const bool diedEarly = opt_.playerSaves && earlyCrashArm(opt_.background);
                 if (!opt_.playerSaves && pickHomeSpawn()) {
+                } else if (diedEarly) {
+                    pickForestSpawn();
+                } else if (opt_.playerSaves && firstCabinStart(place().name, opt_.background) && pickHomeSpawn()) {
                 } else if (opt_.randomSpawn) {
                     // (...but a place's OWN home on its very first launch -- user 2026-10-29, the Maroon Bells: "that
                     //  intial view is so important": the launchers' --forest-spawn dropped a new map's first session in
@@ -3067,6 +3130,24 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (opt_.startKit && !toolNamed)
             for (int i = 0; i < held_.count(); ++i)
                 if (kitTool(i)) held_.give(i);
+        // (--kit NAMES -- physics.bat: the kit said in the log, and its FIRST tool in the hand -- a sandbox opens ready to
+        //  swing, user 2026-11-26: "spawn the player with an axe and hunting rifle")
+        if (!opt_.kitNames.empty() && !toolNamed) {
+            std::string said;
+            int first = -1;
+            for (int i = 0; i < held_.count(); ++i)
+                if (kitTool(i)) {
+                    said += (said.empty() ? "" : ", ") + std::string(held_.tool(i).name ? held_.tool(i).name : "?");
+                    const std::string nm = held_.tool(i).name ? held_.tool(i).name : "";
+                    const size_t c = opt_.kitNames.find(',');
+                    std::string head = opt_.kitNames.substr(0, c);
+                    for (char &ch : head) if (ch == '_') ch = ' ';
+                    if (nm == head) first = i;
+                }
+            if (first >= 0) opt_.tool = first, held_.select(first);
+            std::printf("  kit      --kit: %s%s\n", said.empty() ? "NOTHING matched " : said.c_str(),
+                        said.empty() ? opt_.kitNames.c_str() : (first >= 0 ? " (the first in hand)" : ""));
+        }
         // -- ...AND ON run.bat AND developer.bat, THE FISHING ROD (user 2026-10-24: "on run.bat the player should spawn
         //    with a rod and nothing else" + "make sure all of this works on developer.bat as well"): the rod in the
         //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool

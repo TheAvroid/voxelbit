@@ -3,9 +3,14 @@ REM physics.bat -- THE PHYSICS SANDBOX, UNDER BLINK (user 2026-11-26: "what if y
 REM with blink so we can iterate quickly" -- for the step-by-step move from PhysX to Jolt: chunks/debris first, then felled
 REM trees and severed bodies, animals, the car, then PhysX out). apple.bat's launcher (engine\build-live, blink --watch
 REM engine\src: save an edit and it reloads in place; a change to a class layout or the libraries still needs a restart).
-REM THE PLACE: the 10 km SMOKIES (source\places\smokies\bake\smk10, 381 MB -- the smallest bake left, loads fast): hardwood
-REM forest, rocks, the road at Newfound Gap -- things to fell, chip and break. The kit (axe etc.) and [B] build mode, so a
-REM cabin can be placed and collapsed. Logs: engine\build-live\physics.log (blink) and physics-game.log (the game).
+REM THE PLACE (user 2026-11-26: "get a very small 1kmx1km peice of our earth.bat world and put it in physics.bat for
+REM testing... make sure this 1km area has trees"): source\places\physics\bake\phys1 -- a 1 km square of earth.bat's dia100
+REM cut by engine\tools\bakecrop.py at world (-11500, 5250): the Skagit valley floor west of Newhalem, old forest (9,837
+REM trees, 8,300 over 15 m), 2,596 boulders, slope ~7 deg, the river along its north edge, a forest road. 7 MB. You start
+REM at its home (-100, -150) facing the river. THE KIT (user: "spawn the player with an axe and hunting rifle"): --kit
+REM names them (in the wheel, the bare hand in front; back on every respawn). [B] build mode, so a cabin can be placed and
+REM collapsed. Logs: engine\build-live\physics.log (blink) and physics-game.log (the game).
+REM (was the 10 km Smokies, smk10, for its first hour)
 setlocal
 for %%I in ("%~dp0..") do set "ROOT=%%~fI"
 if defined VOXELBIT_ROOT set "ROOT=%VOXELBIT_ROOT%"
@@ -94,7 +99,16 @@ set "V2_CANOPY=0"
 set "V2_CANOPY_FAR=1.334"
 set "V2_CANOPY_LOD=-2"
 set "V2_NO_REEDS=1"
-set "WORLD=--clip-dem %ROOT%\source\places\smokies\bake\smk10.vbdem --no-dome --granite --forest-spawn --build-mode --start-kit"
+REM THE PHYSICS ON JOLT (user 2026-11-26: "go ahead with everything and put it exclusively on physics.bat"): every body and
+REM static in Jolt Physics instead of PhysX (engine\src\player\joltworld.cpp). Set V2_JOLT=0 before launching for PhysX,
+REM to compare the two on the same ground.
+if not defined V2_JOLT set "V2_JOLT=1"
+REM THE WATCH (user 2026-11-26: "setup the watcher for physics.bat and watch the game to observe everything going on"):
+REM every floating or jittering piece said in physics-game.log as it happens + a summary every 5 s
+REM (world\app_physwatch.cpp), and earth.bat's hitch line for every frame over 60 ms
+set "V2_PHYS_WATCH=1"
+set "V2_HITCH_LIVE=60"
+set "WORLD=--clip-dem %ROOT%\source\places\physics\bake\phys1.vbdem --no-dome --granite --build-mode --kit stone_axe,hunting_rifle"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set GAMEARGS=--loading-window --load-trace %WORLD% %ARGS%
 

@@ -666,10 +666,39 @@ enum PgKind : int {
     kPgBigleafMaple = 55,   // Acer macrophyllum, bigleaf maple: 15-30 (35) m; a broad rounded crown on several trunks or
                             // stout spreading limbs, moss-hung; grey-brown bark, ridged old; the biggest leaves of any
                             // maple (15-30 cm), bright green -- the Valley's talus, streams and shaded canyons
-    kPgPacDogwood = 56      // Cornus nuttallii, Pacific dogwood: 6-15 (20) m under the conifers; a slender trunk and LAYERED
+    kPgPacDogwood = 56,     // Cornus nuttallii, Pacific dogwood: 6-15 (20) m under the conifers; a slender trunk and LAYERED
                             // near-level limbs, a rounded crown; thin smooth grey-brown bark, small plates old; oval
                             // medium green leaves (the white bracts of April and May) -- the Valley's and Wawona's
+    // -- THE NORTH CASCADES' OWN (user 2026-11-27: "id the 100kmx100km diablo correct in terms of vegetation" -> "do
+    //    everything in one go"): the trees dia100's LANDFIRE and TreeMap name that pinegen drew with California and Rockies
+    //    stand-ins. From Silvics of North America (Agriculture Handbook 654) and FEIS:
+    kPgWRedcedar = 57,      // Thuja plicata, western redcedar: 45-60 (70) m, 1.5-3 m DBH old; a FLARED, BUTTRESSED, fluted
+                            // foot; thin fibrous bark in long vertical strips, cinnamon-red weathering silver-grey; a
+                            // conical crown of limbs that DROOP and turn up at the tips (a J), flat lacy sprays hanging;
+                            // glossy yellow-green; old trees spike-topped -- the valley floors and wet slopes
+    kPgSilverFir = 58,      // Abies amabilis, Pacific silver fir: 40-55 m, 0.6-1.2 m; a SYMMETRIC NARROW SPIRE of short
+                            // near-level limbs, to the ground in the shade; SMOOTH light silver-grey bark, resin blisters,
+                            // chalky patches; dark glossy green, silver-white beneath -- the mesic middle slopes
+    kPgWHemlock = 59,       // Tsuga heterophylla, western hemlock: 50-60 m, 1-2 m; a narrow cone with the DROOPING LEADER,
+                            // slender drooping limbs, feathery sprays; dark yellowish-green; red-brown furrowed scaly
+                            // bark -- the commonest tree of the west slope
+    kPgWLarch = 60,         // Larix occidentalis, western larch: 30-55 m, 0.9-1.5 m; a tall CLEAN straight bole under a
+                            // SHORT, OPEN, narrow crown of short level limbs; thick cinnamon-red plated bark; soft light
+                            // green needles in tufts (gold in October, bare in winter -- pinegen grows summer's) -- the
+                            // east slope's dry mixed conifer
+    kPgSubLarch = 61,       // Larix lyallii, subalpine larch: 10-25 m; a sparse, IRREGULAR, gnarled crown at treeline
+                            // (1,800-2,400 m), stout for its height; thin grey-brown furrowed bark; soft blue-green tufts
+                            // -- the east side's high basins (Washington Pass, Maple Pass)
+    kPgRedAlder = 62        // Alnus rubra, red alder: 20-30 m, 0.3-0.6 m; a narrow rounded crown on a straight stem;
+                            // SMOOTH grey bark BLOTCHED WHITE with crustose lichens; dark green leaves -- the river bars,
+                            // landslides and roadsides of the west slope
 };
+inline bool pgIsPnw(int k) { return k >= kPgWRedcedar && k <= kPgRedAlder; }   // (the North Cascades' own -- generatePines pnw)
+// (THE PACIFIC NORTHWEST'S OTHER TREES pinegen already grows for other maps -- built on a pnw map as well: the west
+//  slope's Douglas-fir, ponderosa, black cottonwood, bigleaf maple, Pacific dogwood)
+inline bool pgIsPnwBorrowed(int k) {
+    return k == kPgDouglasFirW || k == kPgPonderosa || k == kPgCottonwood || k == kPgBigleafMaple || k == kPgPacDogwood;
+}
 inline bool pgIsYosFoothill(int k) { return k >= kPgGrayPine && k <= kPgPacDogwood; }   // (Yosemite's foothill + Valley kinds, 2026-11-17)
 inline bool pgIsWestSierra(int k) { return (k >= kPgWhiteFir && k <= kPgBayLaurel) || pgIsYosFoothill(k); }   // (and Big Sur's coast trees: the Pacific slope's, never on a Rockies map)
 inline bool pgIsCoast(int k) { return k >= kPgCoastRedwood && k <= kPgBayLaurel; }   // (Big Sur's own -- generatePines coast)
@@ -679,7 +708,7 @@ inline bool pgIsRockies(int k) { return k >= kPgEngSpruce && k <= kPgBlueSpruce;
 // (the Smokies' own -- generatePines east: the Appalachian oak wood's seven kinds, grown as streamed slots only there, and
 //  the four new ones)
 inline bool pgIsSmokies(int k) { return (k >= kPgWhiteOak && k <= kPgTulip) || (k >= kPgBeech && k <= kPgEHemlock); }
-inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch) || (k >= kPgBlueOak && k <= kPgPacDogwood); }
+inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch) || (k >= kPgBlueOak && k <= kPgPacDogwood) || k == kPgRedAlder; }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
 inline const char *pgKindName(int k) {
@@ -741,6 +770,12 @@ inline const char *pgKindName(int k) {
         case kPgCalBuckeye: return "California buckeye";
         case kPgBigleafMaple: return "bigleaf maple";
         case kPgPacDogwood: return "Pacific dogwood";
+        case kPgWRedcedar: return "western redcedar";
+        case kPgSilverFir: return "Pacific silver fir";
+        case kPgWHemlock: return "western hemlock";
+        case kPgWLarch: return "western larch";
+        case kPgSubLarch: return "subalpine larch";
+        case kPgRedAlder: return "red alder";
         default: return "?";
     }
 }
@@ -1081,6 +1116,36 @@ inline PgSp pgSp(int kind) {
         case kPgPacDogwood:
             return {0.08f, kPgBrOak, 0.15f, 0.30f, 3.5f, 5.0f, 2, 3, 0.15f, 0.5f, 0.9f, -0.05f, 0.25f,
                     0.1f, 0.25f, 0.2f, 2.6f, 2.0f, 2.2f, 12, 0.3f, 0.05f, 0.1f, 0.3f, 0, 1};
+        // ...THE NORTH CASCADES' (2026-11-27): the redcedar the incense cedar's sprays on a far stouter, flared foot (a 60 m
+        // tree ~2.2 m through), its limbs DROOPING (pitch well below level) and turning up hard at the tips (the J: a big
+        // rise), the sprays hanging; the silver fir the white fir's sprays on short NEAR-LEVEL limbs, a symmetric narrow
+        // spire low on the stem; the western hemlock the mountain hemlock's nodding, drooping sprays, longer and taller;
+        // western larch a SHORT open crown high on a clean bole (the top third to half), few short level limbs, the
+        // needles in tufts on the spurs; subalpine larch the whitebark's gnarled upswept limbs, sparse; red alder the white
+        // alder's rounded crown, a little narrower and higher on the straight stem
+        // (deck round 1, 2026-11-27: a generic fir cone -- the J was too weak to read: the limbs now leave the stem well
+        //  below level all the way up, sag more mid-branch and turn up harder at the tips; the foot stouter)
+        case kPgWRedcedar:
+            return {0.20f, kPgBrFir, 0.05f, 0.14f, 5.5f, 8.0f, 4, 6, 0.12f, 0.75f, 1.2f, -0.65f, -0.15f,
+                    0.30f, 0.45f, 0.25f, 5.6f, 2.6f, 2.4f, 0, 0.12f, 0.06f, 0.15f, 0.5f, 2, 5};
+        case kPgSilverFir:
+            return {0.12f, kPgBrFir, 0.10f, 0.20f, 4.5f, 6.5f, 5, 6, 0.05f, 0.8f, 1.05f, -0.20f, 0.15f,
+                    0.10f, 0.14f, 0.10f, 4.6f, 2.2f, 2.0f, 0, 0.1f, 0.04f, 0.12f, 0.5f, 2, 4};
+        case kPgWHemlock:
+            return {0.13f, kPgBrHem, 0.12f, 0.25f, 4.5f, 6.5f, 4, 6, 0.1f, 0.72f, 1.15f, -0.40f, 0.05f,
+                    0.10f, -0.02f, -0.5f, 4.8f, 2.4f, 2.0f, 0, 0.15f, 0.045f, 0.15f, 0.4f, 2, 5};
+        // (deck round 1: the western larch a TUFT on a bare 45 m pole -- the crown now from a third of the way up, more
+        //  limbs a whorl, closer whorls, the twigs and tufts longer: an open narrow pyramid on the clean lower bole; the
+        //  subalpine larch's crown low on the stem; the red alder's from a third up, not half)
+        case kPgWLarch:
+            return {0.11f, kPgBrPine, 0.30f, 0.42f, 4.5f, 6.5f, 4, 6, 0.2f, 0.65f, 1.05f, -0.12f, 0.20f,
+                    0.12f, 0.2f, 0.2f, 3.4f, 3.0f, 2.8f, 12, 0.3f, 0.035f, 0.2f, 0.5f, 4, 9};
+        case kPgSubLarch:
+            return {0.18f, kPgBrUp, 0.04f, 0.14f, 3.0f, 4.5f, 3, 5, 0.25f, 0.6f, 1.1f, 0.05f, 0.40f,
+                    0.06f, 0.25f, 0.6f, 2.4f, 2.4f, 2.6f, 10, 0.35f, 0.07f, 0.2f, 0.3f, 1, 3};
+        case kPgRedAlder:
+            return {0.10f, kPgBrOak, 0.28f, 0.40f, 5.0f, 7.5f, 1, 2, 0.2f, 0.45f, 0.85f, 0.45f, 1.2f,
+                    0.12f, 0.25f, 0.3f, 3.0f, 2.2f, 2.3f, 12, 0.3f, 0.05f, 0.15f, 0.3f, 0, 2};
         default:  // mountain hemlock
             return {0.13f, kPgBrHem, 0.06f, 0.14f, 4.0f, 6.0f, 4, 6, 0.12f, 0.7f, 1.1f, -0.45f, 0.05f,
                     0.06f, -0.02f, -0.55f, 4.0f, 2.2f, 2.0f, 0, 0.15f, 0.04f, 0.15f, 0.4f, 2, 4};
@@ -1133,8 +1198,9 @@ struct PgSlotSpec {
 //  thirty-nine, 2026-10-25, 75..113; the Klamath's madrone and tanoak, 2026-10-28, 114..121; the giant sequoia,
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
 //  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204;
-//  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222)
-inline constexpr int kPgLiveCount = 223;
+//  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222; the North Cascades' own, 2026-11-27, 223..243)
+inline constexpr int kPgLiveCount = 244;
+inline constexpr int kPgPnw0 = 223, kPgPnwN = 21;   // (the North Cascades' own slots -- generatePines pnw)
 inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
 inline constexpr int kPgYosFoot0 = 205, kPgYosFootN = 18;     // (...and its foothills' and Valley's, 2026-11-17 -- the same switch)
@@ -1460,6 +1526,36 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgPacDogwood, 12.0f, 0.85f, 0.9f, kPgOpen, 0, "Pacific dogwood under the Valley's pines, layered limbs"},
     {kPgPacDogwood, 8.0f, 0.90f, 0.9f, kPgOpen, kPgMulti, "small dogwood of the understorey"},
     {kPgPacDogwood, 15.0f, 0.80f, 0.9f, kPgOpen, 0, "tall Pacific dogwood by the Merced"},
+    // -- THE NORTH CASCADES' OWN: 223..243 (user 2026-11-27, "do everything in one go") -- grown only on a pnw map (and the
+    //    deck), balanced from the start (no flag, one-side or lean)
+    //    western redcedar 223..226
+    {kPgWRedcedar, 50.0f, 0.36f, 0.95f, kPgSpire, kPgDroop | kPgDense, "western redcedar of the valley floor, J-curved limbs, sprays to the ground"},
+    {kPgWRedcedar, 60.0f, 0.34f, 0.95f, kPgOpen, kPgSpike | kPgSnags, "old-growth western redcedar, a spike top on a flared foot"},
+    {kPgWRedcedar, 34.0f, 0.40f, 0.95f, kPgFull, kPgDroop | kPgDense, "young western redcedar, a full drooping cone"},
+    {kPgWRedcedar, 42.0f, 0.36f, 0.95f, kPgSpire, kPgDroop, "western redcedar by the creek, hanging lacy sprays"},
+    //    Pacific silver fir 227..230
+    {kPgSilverFir, 45.0f, 0.28f, 0.95f, kPgSpire, kPgDense, "Pacific silver fir, a symmetric narrow spire"},
+    {kPgSilverFir, 52.0f, 0.26f, 0.95f, kPgColumn, 0, "old Pacific silver fir, a narrow column of short limbs"},
+    {kPgSilverFir, 30.0f, 0.32f, 0.95f, kPgFull, kPgDense, "young silver fir in the shade, limbs to the ground"},
+    {kPgSilverFir, 38.0f, 0.28f, 0.95f, kPgSpire, kPgSnags, "silver fir of the upper slope"},
+    //    western hemlock 231..234
+    {kPgWHemlock, 48.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop, "western hemlock, the drooping leader, feathery sprays"},
+    {kPgWHemlock, 58.0f, 0.30f, 0.95f, kPgColumn, kPgNod | kPgDroop | kPgSnags, "old-growth western hemlock"},
+    {kPgWHemlock, 32.0f, 0.38f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "young western hemlock in the understorey"},
+    {kPgWHemlock, 40.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "western hemlock on the mossy slope"},
+    //    western larch 235..237
+    // (deck round 1: kPgHigh / kPgOpen left a tuft on a pole -- spires now, the open look from the larch's own limbs)
+    {kPgWLarch, 45.0f, 0.28f, 0.95f, kPgSpire, kPgSnags, "western larch, an open narrow crown on a clean straight bole"},
+    {kPgWLarch, 52.0f, 0.26f, 0.95f, kPgSpire, kPgSnags | kPgGappy, "old western larch, gappy whorls on a tall straight pole"},
+    {kPgWLarch, 30.0f, 0.30f, 0.95f, kPgSpire, 0, "young western larch, a narrow open cone"},
+    //    subalpine larch 238..240
+    {kPgSubLarch, 14.0f, 0.50f, 0.95f, kPgOpen, kPgTwist, "subalpine larch at treeline, an open irregular crown"},
+    {kPgSubLarch, 20.0f, 0.46f, 0.95f, kPgOpen, kPgDeadLimb | kPgTwist, "old subalpine larch, gnarled limbs"},
+    {kPgSubLarch, 9.0f, 0.55f, 0.95f, kPgOpen, kPgMulti, "low many-stemmed subalpine larch on the talus"},
+    //    red alder 241..243
+    {kPgRedAlder, 24.0f, 0.55f, 0.9f, kPgOpen, 0, "red alder of the river bar, a narrow rounded crown"},
+    {kPgRedAlder, 18.0f, 0.60f, 0.9f, kPgOpen, kPgMulti, "red alder clump on the landslide"},
+    {kPgRedAlder, 28.0f, 0.50f, 0.9f, kPgOpen, kPgDense, "tall red alder, the white-blotched bark"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1539,6 +1635,12 @@ inline float pgMatureM(int kind) {
         case kPgCalBuckeye: return 8.0f;
         case kPgBigleafMaple: return 22.0f;
         case kPgPacDogwood: return 10.0f;
+        case kPgWRedcedar: return 50.0f;
+        case kPgSilverFir: return 40.0f;
+        case kPgWHemlock: return 45.0f;
+        case kPgWLarch: return 40.0f;
+        case kPgSubLarch: return 15.0f;
+        case kPgRedAlder: return 24.0f;
         default: return 28.0f;
     }
 }
@@ -1653,6 +1755,8 @@ inline float pgDbhM(int kind, float hM) {
     if (kind == kPgCalBuckeye) return 0.036f * hM;
     if (kind == kPgBigleafMaple) return 0.032f * hM;
     if (kind == kPgPacDogwood) return 0.024f * hM;
+    // THE NORTH CASCADES' red alder (Silvics): a 24 m tree ~0.5 m
+    if (kind == kPgRedAlder) return 0.021f * hM;
     if (pgIsOak(kind)) {
         const PgCurtisArney c = pgOakHd(kind);
         const float hft = std::min(hM * 3.2808f - 4.5f, c.p2 * 0.97f);
@@ -1825,10 +1929,13 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     PgSp sp = pgSp(kind);
     // (the Rockies' spruces, firs and Douglas-fir grow on the fir's sprays; the limber pine as the whitebark)
     // (...and the Sierra's white fir, incense cedar and Douglas-fir on the same sprays, its juniper as the Utah one)
+    // (...and the North Cascades' redcedar and silver fir on them too, their western hemlock the hemlocks' nodding sprays,
+    //  their subalpine larch on the whitebark's upswept limbs -- 2026-11-27)
     const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber) || kind == kPgWhiteFir ||
-                     kind == kPgIncenseCedar || kind == kPgDouglasFirW,
-               hem = kind == kPgHemlock || kind == kPgEHemlock;
-    const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper || kind == kPgSequoia;
+                     kind == kPgIncenseCedar || kind == kPgDouglasFirW || kind == kPgWRedcedar || kind == kPgSilverFir,
+               hem = kind == kPgHemlock || kind == kPgEHemlock || kind == kPgWHemlock;
+    const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper || kind == kPgSequoia ||
+                        kind == kPgSubLarch;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
     // THE OAK WOOD (oakgen.h): every place an oak or a hickory differs from a
     // pine or a birch is an `oak` branch. No line a pine or a birch reaches
@@ -2056,6 +2163,40 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         case kPgWhiteAlder:
             cA = pal.add(kPgPaleBark), cB = pal.add(kPgGrey), cC = pal.add(kPgChalk), cFis = pal.add(kPgGrey);
+            cLimb = cA, cDead = cB;
+            break;
+        // THE NORTH CASCADES' BARKS (2026-11-27, Silvics / FEIS): redcedar thin fibrous strips, cinnamon-red weathering
+        // silver-grey; silver fir SMOOTH light silver-grey, chalky patches, resin blisters; western hemlock red-brown to dark
+        // brown, scaly furrowed ridges; western larch thick cinnamon-red plates in dark furrows (the ponderosa's colours,
+        // redder); subalpine larch thin grey-brown, furrowed; red alder smooth grey BLOTCHED WHITE with lichen
+        case kPgWRedcedar:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgGrey), cC = pal.add(kPgHemBark), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgPaleBark), cCone = pal.add(kPgW3);
+            cLimb = cC, cPale = cDead, cChar = cFis, cCone2 = cC, cFleck = cB;
+            break;
+        case kPgSilverFir:
+            cA = pal.add(PgCol{150, 148, 140}), cB = pal.add(kPgGrey), cC = pal.add(kPgPaleBark), cFis = pal.add(PgCol{98, 94, 88});
+            cDead = cB, cCone = pal.add(kPgSugarBark);
+            cLimb = cB, cPale = cC, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
+        case kPgWHemlock:
+            cA = pal.add(kPgHemBark), cB = pal.add(kPgRedBrown), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cCone = pal.add(kPgW3);
+            cLimb = cC, cPale = cDead, cChar = cFis, cCone2 = cC, cFleck = cB;
+            break;
+        case kPgWLarch:
+            cA = pal.add(kPgRedBrown), cB = pal.add(kPgOrange), cC = pal.add(kPgW1), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgGrey), cLimb = pal.add(kPgW0), cCone = pal.add(kPgW3), cCone2 = cC, cFleck = cB;
+            cPale = cDead, cChar = cFis;
+            break;
+        case kPgSubLarch:
+            cA = pal.add(kPgGrey), cB = pal.add(kPgW1), cC = pal.add(kPgRedBrown), cFis = pal.add(kPgFissure);
+            cDead = pal.add(kPgPaleBark), cCone = pal.add(kPgW3);
+            cLimb = cB, cPale = cDead, cChar = cFis, cCone2 = cCone, cFleck = cC;
+            break;
+        case kPgRedAlder:
+            cA = pal.add(PgCol{128, 128, 122}), cB = pal.add(PgCol{108, 108, 104}), cC = pal.add(PgCol{212, 210, 202});
+            cFis = pal.add(PgCol{92, 92, 88});
             cLimb = cA, cDead = cB;
             break;
         // ...the madrone's smooth red-orange bark peeling to green-tan; the tanoak's smooth grey-brown
@@ -2336,6 +2477,27 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         case kPgPacDogwood:     // medium green oval leaves
             greens = {pal.add(PgCol{56, 92, 40}), pal.add(PgCol{70, 106, 48}), pal.add(PgCol{86, 120, 58}), pal.add(PgCol{102, 132, 70})};
+            break;
+        // the North Cascades' (2026-11-27): redcedar glossy YELLOW-green lacy sprays; silver fir dark glossy green, the
+        // silver-white undersides in the light; western hemlock dark yellowish-green; western larch the soft LIGHT green of
+        // summer's needles; subalpine larch soft blue-green; red alder dark green
+        case kPgWRedcedar:
+            greens = {pal.add(PgCol{52, 86, 34}), pal.add(PgCol{70, 106, 40}), pal.add(PgCol{90, 124, 50}), pal.add(PgCol{112, 140, 64})};
+            break;
+        case kPgSilverFir:
+            greens = {pal.add(PgCol{28, 54, 36}), pal.add(PgCol{38, 66, 44}), pal.add(PgCol{50, 80, 56}), pal.add(PgCol{120, 140, 132})};
+            break;
+        case kPgWHemlock:
+            greens = {pal.add(PgCol{38, 64, 30}), pal.add(PgCol{50, 78, 36}), pal.add(PgCol{64, 92, 44}), pal.add(PgCol{84, 108, 60})};
+            break;
+        case kPgWLarch:
+            greens = {pal.add(PgCol{92, 130, 56}), pal.add(PgCol{108, 146, 64}), pal.add(PgCol{124, 160, 74}), pal.add(PgCol{142, 174, 88})};
+            break;
+        case kPgSubLarch:
+            greens = {pal.add(PgCol{96, 132, 100}), pal.add(PgCol{112, 148, 112}), pal.add(PgCol{128, 162, 122}), pal.add(PgCol{146, 176, 136})};
+            break;
+        case kPgRedAlder:
+            greens = {pal.add(PgCol{44, 78, 32}), pal.add(PgCol{56, 94, 38}), pal.add(PgCol{72, 108, 48}), pal.add(PgCol{88, 122, 60})};
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
@@ -2752,6 +2914,13 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         case kPgCalBuckeye: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;        // smooth silver-grey
         case kPgBigleafMaple: ps = {2.8f, 10.0f, 0.28f, 0.1f}; break;       // grey-brown ridges
         case kPgPacDogwood: ps = {2.0f, 2.2f, 0.14f, 0.14f}; break;         // thin, small plates
+        // the North Cascades' (2026-11-27)
+        case kPgWRedcedar: ps = {2.0f, 30.0f, 0.22f, 0.03f}; break;         // long narrow fibrous strips
+        case kPgSilverFir: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;         // smooth, the faintest seams
+        case kPgWHemlock: ps = {3.0f, 8.0f, 0.34f, 0.12f}; break;           // scaly furrowed ridges (the hemlocks')
+        case kPgWLarch: ps = {4.2f, 10.0f, 0.26f, 0.14f}; break;            // thick plates in deep furrows
+        case kPgSubLarch: ps = {2.6f, 6.0f, 0.28f, 0.16f}; break;           // thin furrowed scales
+        case kPgRedAlder: ps = {5.0f, 14.0f, 0.04f, 0.03f}; break;          // smooth (the white blotches the flecks)
         case kPgYellowBirch: ps = {6.0f, 2.0f, 0.05f, 0.28f}; break;        // papery strips curling ACROSS the stem
         case kPgWhiteOak: ps = {2.6f, 4.0f, 0.2f, 0.22f}; break;            // small scaly plates, shallow
         case kPgBurOak: ps = {3.0f, 10.0f, 0.36f, 0.1f}; break;             // deep corky ridges
@@ -2974,7 +3143,12 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             case kPgSugarPine:
                 if (fleck < 0.06f) return cC;
                 return hp < 0.6f ? cA : (hp < 0.88f ? cB : cC);
-            case kPgHemlock: case kPgEHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
+            case kPgHemlock: case kPgEHemlock: case kPgWHemlock: return hp < 0.62f ? cA : (hp < 0.9f ? cB : cDead);
+            // (the redcedar's weathered silver-grey strips among the cinnamon; the alder's white lichen blotches)
+            case kPgWRedcedar: return hp < 0.5f ? cA : (hp < 0.82f ? cB : cC);
+            case kPgRedAlder:
+                if (fleck < 0.14f) return cC;
+                return hp < 0.6f ? cA : cB;
             case kPgPinyon: return hp < 0.5f ? cA : (hp < 0.85f ? cB : cC);
             case kPgJuniper:
                 if (fleck < 0.1f) return cC;
@@ -3409,7 +3583,8 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             // limbs sweep up, never hang (user 2026-10-29, deck 73's limber pine: "has an awkward limb: remove it")
             // ...and an ASPEN's not at all (its limbs are short, stiff and upswept -- user 2026-10-29, deck 142's twin aspen:
             // a 10 m limb out past the crown, hanging: 14 such limbs on 9 aspens)
-            const float dropMax = style == kPgBrAspen ? 0.05f : style == kPgBrUp ? 0.25f : 0.5f;
+            // (...and the western redcedar's DROOP is its J -- 2026-11-27: 0.5 cut its limbs back into a plain fir cone)
+            const float dropMax = style == kPgBrAspen ? 0.05f : style == kPgBrUp ? 0.25f : kind == kPgWRedcedar ? 0.85f : 0.5f;
             if (!hem)
                 for (int cut = 0; cut < 5; ++cut) {
                     const float reach = std::sqrt((B.x - A.x) * (B.x - A.x) + (B.y - A.y) * (B.y - A.y));
@@ -4873,11 +5048,42 @@ inline VoxModel pgBirch(uint32_t seed, const PgBirchSlot &sl) {
 
 }  // namespace pinegen
 
+// WHICH SLOTS A MAP GROWS -- generatePines' filter, and TreeStream::loadTreeMap's (tmKindOnMap_) so a pick never names a
+// model that is not there. pnw: THE NORTH CASCADES' map (2026-11-27 -- TreeStream pnw_): their own kinds (pgIsPnw), the
+// Pacific slope's that pinegen grows for other maps (pgIsPnwBorrowed, the Yosemite-only maple and dogwood slots included)
+// and the Rockies' Engelmann spruce, subalpine fir and interior Douglas-fir -- but not the Rockies' limber pine and blue
+// spruce, which do not grow there
+inline bool pgSlotOnMap(size_t i, bool rockies, bool sequoias, bool yosemite, bool coast, bool city, bool east, bool pnw) {
+    using namespace pinegen;
+    const int k = kPgSlots[i].kind;
+    if (!rockies && pgIsRockies(k)) return false;
+    if (rockies && pgIsWestSierra(k) && !(pnw && pgIsPnwBorrowed(k))) return false;   // (and the Sierra's own not on the Rockies')
+    if (pnw && (k == kPgLimber || k == kPgBlueSpruce)) return false;
+    // (...nor, on it, the live slots of California's Jeffrey, red fir and sugar pine and the Great Basin's pinyon and
+    //  juniper -- nothing there picks them since 2026-11-27, and 36 models were ~1 GB of the first run's over-budget;
+    //  their SNAGS stay, the grey dead the scatter draws by height)
+    // (the five young slots kept whatever their kind -- the saplings)
+    if (pnw && i >= size_t(kPgYoungCount) && i < size_t(kPgLiveCount) &&
+        (k == kPgJeffrey || k == kPgRedFir || k == kPgSugarPine || pgIsBasin(k)))
+        return false;
+    if (!pnw && pgIsPnw(k)) return false;
+    // (NOR THE SIERRA JUNIPER, anywhere -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they
+    //  look bad": its slots stay, empty, so every other keeps its index and seed)
+    if (k == kPgSierraJuniper) return false;
+    if (pgIsRemovedSlot(int(i))) return false;   // (nor the slots taken out -- pgIsRemovedSlot)
+    if (!sequoias && k == kPgSequoia) return false;
+    if (!coast && pgIsCoast(k)) return false;
+    if (!city && pgIsCity(k)) return false;
+    if (!east && pgIsSmokies(k)) return false;   // (the Smokies' 42: only their map, and the deck)
+    if (!yosemite && pgIsYosemiteSlot(int(i)) && !(pnw && pgIsPnwBorrowed(k))) return false;
+    return true;
+}
+
 // Fifty pines, in slot order (see kPgSlots). Grown on every hardware thread:
 // each tree has its own seed and its own grid, so the order they finish in
 // changes nothing and the set is as deterministic as it was single-threaded.
 #if V2_GEN_DECL_ONLY
-std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false, bool coast = false, bool city = false, bool east = false);   // defined in platform/gen.cpp -- see core/gensplit.h
+std::vector<VoxModel> generatePines(uint32_t seed, bool rockies = true, bool sequoias = false, bool all = false, bool yosemite = false, bool coast = false, bool city = false, bool east = false, bool pnw = false);   // defined in platform/gen.cpp -- see core/gensplit.h
 #else
 // (rockies false: the Rockies' slots are left EMPTY -- a map with none of their types never draws them, so Lake Tahoe
 //  does not grow, mesh and hold eighteen trees it cannot use; every other slot keeps its index and seed)
@@ -4911,9 +5117,10 @@ inline void pgHangCones(VoxModel &m, int kind, uint32_t seed) {
     switch (kind) {
     case kPgSugarPine: len = 4; break;
     case kPgJeffrey: case kPgPonderosa: case kPgGrayPine: len = 2; break;
-    case kPgRedFir: case kPgSubFir: case kPgWhiteFir: len = 2, upright = true; break;
-    case kPgLodgepole: case kPgWhitePine: case kPgWhitebark: case kPgLimber: case kPgPinyon: case kPgSequoia: len = 1; break;
-    case kPgDougFir: case kPgDouglasFirW: case kPgEngSpruce: case kPgBlueSpruce: case kPgHemlock: case kPgEHemlock:
+    case kPgRedFir: case kPgSubFir: case kPgWhiteFir: case kPgSilverFir: len = 2, upright = true; break;
+    case kPgLodgepole: case kPgWhitePine: case kPgWhitebark: case kPgLimber: case kPgPinyon: case kPgSequoia:
+    case kPgWLarch: case kPgSubLarch: len = 1; break;
+    case kPgDougFir: case kPgDouglasFirW: case kPgEngSpruce: case kPgBlueSpruce: case kPgHemlock: case kPgEHemlock: case kPgWHemlock:
         len = 1, upper = false; break;   // (all through the crown)
     default: return;
     }
@@ -5041,24 +5248,17 @@ inline void pgHangCones(VoxModel &m, int kind, uint32_t seed) {
     }
 }
 
-V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city, bool east) {
+V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city, bool east,
+                                                  bool pnw = false) {
     using namespace pinegen;
     std::vector<VoxModel> out(kPgSlots.size());
     std::atomic<size_t> next{0};
     const bool noCones = std::getenv("V2_NO_CONES") != nullptr;   // (pgHangCones)
     auto work = [&] {
         for (size_t i = next++; i < kPgSlots.size(); i = next++) {
-            if (!all && !rockies && pgIsRockies(kPgSlots[i].kind)) continue;
-            if (!all && rockies && pgIsWestSierra(kPgSlots[i].kind)) continue;   // (and the Sierra's own not on the Rockies')
-            // (NOR THE SIERRA JUNIPER, anywhere -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they
-            //  look bad": its slots stay, empty, so every other keeps its index and seed)
-            if (kPgSlots[i].kind == kPgSierraJuniper) continue;
-            if (pgIsRemovedSlot(int(i))) continue;   // (nor the slots taken out -- pgIsRemovedSlot)
-            if (!all && !sequoias && kPgSlots[i].kind == kPgSequoia) continue;
-            if (!all && !coast && pgIsCoast(kPgSlots[i].kind)) continue;
-            if (!all && !city && pgIsCity(kPgSlots[i].kind)) continue;
-            if (!all && !east && pgIsSmokies(kPgSlots[i].kind)) continue;   // (the Smokies' 42: only their map, and the deck)
-            if (!all && !yosemite && pgIsYosemiteSlot(int(i))) continue;
+            if (!all && !pgSlotOnMap(i, rockies, sequoias, yosemite, coast, city, east, pnw)) continue;
+            // (the deck -- all -- grows every slot but the Sierra juniper's and the removed: pgSlotOnMap's two rules for all)
+            if (all && (kPgSlots[i].kind == kPgSierraJuniper || pgIsRemovedSlot(int(i)))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
             if (i < size_t(kPgLiveCount) && !noCones) pgHangCones(out[i], kPgSlots[i].kind, pgHash(seed * 31u + 0xC0E5u + uint32_t(i)));
         }

@@ -1,3 +1,9 @@
+// THE SELF-TEST'S SWITCHES (voxelbit.exe --diagnose, 2026-11-26 -- the AMD friend's camera-pass hang): V2_DIAG_OFF, from
+// the env var of that name (render/tracer.cpp), a mask of parts of the trace taken away -- 1 the ground, 2 the water,
+// 4 the objects (trees, rocks, houses, life, tools), 8 the shadow rays, 16 the lamps. 0, the game, unless a test sets it.
+#ifndef V2_DIAG_OFF
+#define V2_DIAG_OFF 0
+#endif
 // ---------------------------------------------------------------------------
 // TraceRadiance.slang -- part of Trace.cs.slang: the two ray queries every bounce is made of: traceRadiance and traceOccluded.
 //
@@ -336,7 +342,13 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     // (...and MASK_CAMONLY -- the smoke trail -- for the camera's own ray alone: not the water's reflection ray, which
     //  also asks with MASK_WORLD (gReflectTrace), nor any bounce)
     const uint instMask = mask == MASK_WORLD ? (MASK_WORLD | MASK_BACKDROP | (gReflectTrace ? 0u : MASK_CAMONLY)) : (mask & ~MASK_CAMONLY);
-    q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, ray);
+    // (the self-test's objects-off run, V2_DIAG_OFF bit 4 -- see TraceGround.slang: the query asks an empty span, so
+    //  no tree, rock, house, animal or held tool is ever met; the far trees below are skipped with it)
+    RayDesc instRay = ray;
+#if (V2_DIAG_OFF & 4)
+    instRay.TMax = instRay.TMin;
+#endif
+    q.TraceRayInline(gScene, RAY_FLAG_FORCE_OPAQUE, instMask, instRay);
     q.Proceed(); // opaque by construction: nothing to run, one call is enough
     // A TREE'S SNOW THAT HAS NOT COME YET (treeSnowHidden): the ray goes on past it, to the bough under it (the mesher
     // keeps that face -- meshAsset) or whatever is beyond. The same query again from just past it, a few times at most.
@@ -366,7 +378,7 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     sh.o2w = float3x4(1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     sh.w2o = sh.o2w;
     SCENE_HIT_FROM(sh, q)
-    if ((instMask & MASK_WORLD) != 0u)
+    if ((instMask & MASK_WORLD) != 0u && (V2_DIAG_OFF & 4) == 0)
     {
         float2 fs0, fs1;
         const int fsN = farSpans(gClip33, o, d, ray.TMin, sh.hit ? sh.t : ray.TMax, fs0, fs1);
@@ -1170,6 +1182,9 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
                    float3 lowDir = float3(0.0f, 0.0f, 0.0f), float lowMax = 0.0f)
 {
     gLowGroundT = 1.0e30f;
+#if (V2_DIAG_OFF & 8)
+    return false;   // (the self-test's shadows-off run -- see TraceGround.slang's V2_DIAG_OFF)
+#endif
     RayDesc ray;
     ray.Origin = o;
     ray.Direction = d;

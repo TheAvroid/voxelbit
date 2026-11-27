@@ -197,6 +197,10 @@ CONTENT = [
     # SDK licences want their words beside the binaries, not "in this repository" (which is private). Built by
     # tools/collect_notices.py -- rerun it after adding a DLL or an SDK.
     ('notices', 'app/third-party-notices'),
+    # ...AND THE TESTING GUIDE (2026-11-26, user: "tooling kits where his claude [can] work better to fix the game without
+    # giving up the source code"): what a player, or an AI helping one, can run and read -- voxelbit.exe --diagnose, the
+    # logs, the launch switches -- beside the exe. Only what the installed game already shows.
+    ('TESTING.md', 'app/TESTING.md'),
     ('game/assets', 'data/game/assets'),
     ('game/sound', 'data/game/sound'),
     ('game/3x3-pixel.otf', 'data/game/3x3-pixel.otf'),
@@ -233,6 +237,9 @@ SKIP_EXES = {
 SKIP_FILES = {'nvngx_dlss.dll', 'usd_ms.dll'}
 # (2026-11-18) the neural radiance cache's per-run log, written beside the exe -- this machine's paths, not the game's
 SKIP_FILES |= {'nrc_session_log.txt'}
+# (a self-test's results, written beside the exe by voxelbit.exe --diagnose -- a developer's test run leaves one in the
+#  build's bin, and the 2026.11.26.2200 pack took it; crash.sent, the crash reports' offset, likewise)
+SKIP_FILES |= {'selftest.txt', 'crash.sent'}
 # THE 3X/4X ON RTX 40 (2026-10-30, "lets do MFGAdaunlock"): ReShade, as dxgi.dll,
 # loads the MFG Unlock addon (renodx-mfgunlock.addon64), which patches DLSS-G in
 # memory so an RTX 40 runs 3x+. Shipped 2026-11-01 .. 2026-11-18. TAKEN OUT OF THE

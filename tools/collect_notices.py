@@ -24,6 +24,7 @@ HOME = os.path.expanduser('~')
 FILES = [
     ('falcor.md', os.path.join(EXT, 'falcor', 'LICENSE.md')),
     ('physx-flow-blast.md', os.path.join(EXT, 'physx', 'LICENSE.md')),
+    ('jolt-physics.txt', os.path.join(EXT, 'jolt', 'LICENSE')),   # (physics.bat's V2_JOLT, 2026-11-26 -- MIT)
     ('cef.txt', os.path.join(EXT, 'cef', 'LICENSE.txt')),
     ('chromium-credits.html', os.path.join(EXT, 'cef', 'CREDITS.html')),
     ('slang.txt', os.path.join(PACKMAN, 'slang', 'LICENSE')),

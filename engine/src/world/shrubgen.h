@@ -1463,11 +1463,24 @@ namespace shrubgen {
 //                      bright green leaves, the female plants' white fluffy seed heads in autumn; on the windy bluffs a
 //                      low prostrate mat.
 // Every colour one the world's table already holds (the Sierra chaparral's and the pines' own).
+// ...AND THE NORTH CASCADES' (user 2026-11-27, "do everything in one go": dia100's forests drew sagebrush and snowberry
+// under western hemlock -- its LANDFIRE types had no row here). Their BpS descriptions and the Pojar & MacKinnon flora:
+//   VINE MAPLE         Acer circinatum. 2-8 m, many ARCHING, sprawling stems, often rooting where they touch; bright green
+//                      palmate leaves of 7-9 lobes -- the understorey of the west slope's hemlock and fir, the talus.
+//   SALAL              Gaultheria shallon. A dense low thicket 0.3-2 m of zig-zag red-brown stems, LEATHERY glossy dark green
+//                      oval leaves, pinkish-white urn flowers -- the lowland forest floor.
+//   DEVIL'S CLUB       Oplopanax horridus. 1-3 m, a few THICK pale spiny stems, upright, crowned by HUGE maple-like leaves
+//                      (20-40 cm) and a cone of bright red berries -- the wet seeps and creek bottoms.
+//   SITKA ALDER        Alnus viridis ssp. sinuata, slide alder. 1-5 m, many stems BOWED DOWNSLOPE by the snow, glossy dark
+//                      green leaves -- the avalanche chutes and wet subalpine slopes.
 enum CoSpecies : int { kCoGambelOak = 0, kCoSagebrush = 1, kCoWillow = 2, kCoJuniper = 3, kCoSnowberry = 4,
                        kCoBitterbrush = 5, kCoMahogany = 6, kCoTobaccoBrush = 7, kCoBitterCherry = 8, kCoMisery = 9,
                        kCoDeerBrush = 10, kCoMtnAlder = 11, kCoDogwood = 12, kCoWhiteleafMz = 13, kCoChamise = 14,
-                       kCoCoyoteBrush = 15 };
-inline constexpr int kCoSpeciesCount = 16;   // (16 = the last west shrub group, 39: TreeStream::kFlowerGroup is 40)
+                       kCoCoyoteBrush = 15, kCoVineMaple = 16, kCoSalal = 17, kCoDevilsClub = 18, kCoSitkaAlder = 19 };
+// (16..19, the North Cascades', take groups 26..29 -- TreeStream::coGroup: 31..39 are full, 30 is the desert's and the
+//  Sierra's chaparral ends at 25)
+inline constexpr int kCoSpeciesCount = 20;
+inline constexpr int kCoFirstPnw = 16;
 
 struct CoLook {
     SgCol twig[3];
@@ -1552,6 +1565,22 @@ inline const CoLook &coLook(int sp) {
         {{{104, 96, 84}, {128, 118, 102}, {88, 78, 66}},
          {{58, 92, 38}, {72, 108, 44}, {88, 122, 52}, {66, 98, 46}},
          {232, 228, 214}, 0.03f, 0.7f, 1.25f, 0.2f, 0.8f, 0.45f, 0.55f, 1.7f, 0.30f, 1.0f, 8, 14, 1.0f},
+        // VINE MAPLE: many arching green-brown stems, an open spreading crown of bright green palmate leaves
+        {{{110, 96, 74}, {92, 104, 64}, {126, 112, 86}},
+         {{78, 120, 44}, {94, 136, 52}, {112, 150, 62}, {130, 164, 78}},
+         {0, 0, 0}, 0.0f, 0.7f, 1.25f, 0.2f, 1.0f, 0.55f, 0.7f, 1.4f, 0.16f, 1.4f, 5, 9, 0.95f},
+        // SALAL: a dense low thicket, zig-zag red-brown stems, leathery glossy dark green leaves, pale urn flowers
+        {{{112, 70, 52}, {134, 88, 62}, {96, 60, 46}},
+         {{32, 66, 34}, {44, 82, 40}, {56, 96, 46}, {70, 108, 56}},
+         {226, 206, 210}, 0.03f, 0.35f, 1.0f, 0.3f, 1.1f, 0.4f, 0.5f, 1.8f, 0.36f, 1.1f, 8, 14, 1.0f},
+        // DEVIL'S CLUB: a few thick pale spiny upright stems, the huge leaves high on them, a cone of red berries
+        {{{150, 132, 100}, {128, 112, 86}, {170, 152, 118}},
+         {{70, 118, 40}, {86, 134, 48}, {104, 150, 58}, {122, 164, 72}},
+         {196, 40, 32}, 0.04f, 1.2f, 1.45f, 0.1f, 0.6f, 0.7f, 0.82f, 1.2f, 0.12f, 2.0f, 2, 5, 0.95f},
+        // SITKA ALDER: many grey stems bowed low, glossy dark green leaves
+        {{{112, 104, 110}, {146, 140, 150}, {90, 88, 92}},
+         {{48, 82, 32}, {60, 98, 38}, {76, 112, 46}, {92, 126, 58}},
+         {0, 0, 0}, 0.0f, 0.5f, 1.0f, 0.2f, 1.0f, 0.5f, 0.62f, 1.6f, 0.18f, 1.4f, 6, 11, 1.0f},
     };
     return k[std::clamp(sp, 0, kCoSpeciesCount - 1)];
 }
@@ -1573,6 +1602,10 @@ inline const char *coSpeciesName(int sp) {
         case kCoWhiteleafMz: return "whiteleaf manzanita";
         case kCoChamise: return "chamise";
         case kCoCoyoteBrush: return "coyote brush";
+        case kCoVineMaple: return "vine maple";
+        case kCoSalal: return "salal";
+        case kCoDevilsClub: return "devil's club";
+        case kCoSitkaAlder: return "Sitka alder";
         default: return "snowberry";
     }
 }
@@ -1583,7 +1616,7 @@ struct CoSlot {
 };
 // (bitterbrush and mahogany, 2026-10-23, appended: every slot before them keeps its index and its seed; the Sierra's
 //  own eight, 2026-10-25, the same way)
-inline constexpr std::array<CoSlot, 56> kCoSlots{{   // (Big Sur's coyote brush, 2026-11-04, appended: 53..55)
+inline constexpr std::array<CoSlot, 68> kCoSlots{{   // (Big Sur's coyote brush, 2026-11-04, appended: 53..55; the North Cascades' four, 2026-11-27: 56..67)
     {kCoGambelOak, 0.8f, 1.4f},  {kCoGambelOak, 1.2f, 1.9f},  {kCoGambelOak, 1.6f, 2.4f},  {kCoGambelOak, 2.1f, 2.8f},
     {kCoSagebrush, 0.5f, 0.8f},  {kCoSagebrush, 0.7f, 1.1f},  {kCoSagebrush, 0.9f, 1.4f},  {kCoSagebrush, 1.2f, 1.7f},
     {kCoWillow, 1.0f, 1.0f},     {kCoWillow, 1.5f, 1.4f},     {kCoWillow, 2.1f, 1.9f},
@@ -1601,6 +1634,10 @@ inline constexpr std::array<CoSlot, 56> kCoSlots{{   // (Big Sur's coyote brush,
     {kCoWhiteleafMz, 1.0f, 1.2f},  {kCoWhiteleafMz, 1.8f, 2.0f},  {kCoWhiteleafMz, 2.8f, 2.8f},  {kCoWhiteleafMz, 3.8f, 3.4f},
     {kCoChamise, 0.8f, 1.0f},      {kCoChamise, 1.4f, 1.6f},      {kCoChamise, 2.2f, 2.2f},
     {kCoCoyoteBrush, 0.5f, 1.6f},  {kCoCoyoteBrush, 1.3f, 1.8f},  {kCoCoyoteBrush, 2.4f, 2.6f},
+    {kCoVineMaple, 2.0f, 2.4f},    {kCoVineMaple, 3.5f, 3.6f},    {kCoVineMaple, 5.0f, 4.8f},
+    {kCoSalal, 0.5f, 1.2f},        {kCoSalal, 0.9f, 1.8f},        {kCoSalal, 1.5f, 2.4f},
+    {kCoDevilsClub, 1.2f, 1.4f},   {kCoDevilsClub, 2.0f, 2.0f},   {kCoDevilsClub, 2.8f, 2.6f},
+    {kCoSitkaAlder, 1.5f, 2.2f},   {kCoSitkaAlder, 2.8f, 3.4f},   {kCoSitkaAlder, 4.0f, 4.4f},
 }};
 
 inline VoxModel coShrub(uint32_t seed, const CoSlot &sl) {

@@ -614,11 +614,20 @@ struct TreeStream {
     // desert's; still the shrub layer (layerOfGroup)
     static constexpr uint8_t kWestShrubGroup = 31;
     static constexpr int kCoFirstWest = 7;
-    static uint8_t coGroup(int s) { return uint8_t(s < kCoFirstWest ? kShrubGroup + s : kWestShrubGroup + (s - kCoFirstWest)); }
+    // ...and the North Cascades' four (shrubgen::kCoFirstPnw.., 2026-11-27) take 26..29: 31..39 are full, the Sierra's
+    // chaparral ends at 25 and 30 is the desert's -- still the shrub layer
+    static constexpr uint8_t kPnwShrubGroup = 26;
+    static constexpr int kCoFirstPnw = 16;   // (= shrubgen::kCoFirstPnw -- checked in treestream.cpp)
+    static uint8_t coGroup(int s) {
+        return uint8_t(s < kCoFirstWest ? kShrubGroup + s
+                       : s < kCoFirstPnw ? kWestShrubGroup + (s - kCoFirstWest)
+                                         : kPnwShrubGroup + (s - kCoFirstPnw));
+    }
     static int coSpeciesOfGroup(int g) {
-        return g >= kWestShrubGroup && g < kFlowerGroup ? kCoFirstWest + (g - kWestShrubGroup)
-               : g >= kShrubGroup && g < kSierraGroup  ? g - kShrubGroup
-                                                       : -1;
+        return g >= kWestShrubGroup && g < kFlowerGroup       ? kCoFirstWest + (g - kWestShrubGroup)
+               : g >= kPnwShrubGroup && g < kDesertShrubGroup ? kCoFirstPnw + (g - kPnwShrubGroup)
+               : g >= kShrubGroup && g < kSierraGroup         ? g - kShrubGroup
+                                                              : -1;
     }
     static constexpr uint8_t kFlowerGroup = 40;   // + plantgen's flower slot (0..5), the carrot (6) and the onion (7)
     static constexpr uint8_t kMushGroup = 50;     // + plantgen's PlShroom species (Kind::species = the variant, by age)
@@ -1189,6 +1198,12 @@ struct TreeStream {
                              // scrub) -- the coast redwood, coast live oak, bay laurel and coyote brush (loadSpecies)
     bool sequoias_ = false;  // the map has a giant sequoia grove (loadSpecies: EVT 9990, tools/burn_groves.py) -- generateModels
     bool rockies_ = false;   // the map is the Rockies' (loadSpecies: its spruce-fir, no Sierra types) -- speciesAt     // ...a slot's plant or stone stands on the desert's shrub land: no snow (fill)
+    // THE NORTH CASCADES (2026-11-27, user: "do everything in one go"): the map has LANDFIRE's North Pacific forest types
+    // (7042 / 7174 / 7178 -- loadSpecies) -- pinegen's North Cascades kinds (pgIsPnw) and the Pacific slope's it grows for
+    // other maps, its own LANDFIRE picks (speciesAt) and TreeMap's species on them (tmapSpecies). rockies_ stays as found
+    // (the east slope's Engelmann spruce, subalpine fir and interior Douglas-fir are the Rockies' models)
+    bool pnw_ = false;
+    bool pnwEastAt(float x, float z) const;   // the cell is one of the dry east slope's types (interior Douglas-fir there)
     bool shown_[kLayers] = {true, true, true, true, true};   // see setShown
     std::string mushDir_;   // enableMushrooms: the baked scan's folder (V2_MUSHROOM_SCAN=1)
     int mushCount_[4] = {};   // variants loaded per species (loadModels), so genMushrooms picks only real ones

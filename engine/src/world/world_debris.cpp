@@ -190,11 +190,43 @@ int World::sinkExpiredMeat(Physics &ph, double nowMs) {
     return n;
 }
 
+// ONE AT A TIME, QUICKLY (user 2026-11-26, physics.bat: "make it where instead of the chunks dissapearing all at once...
+// it dissapears one at a time. quickly"): a tree's ~900 pieces are born on one frame, so their lifetime ran out on one
+// frame and the whole pile vanished. On Jolt (physics.bat) at most kExpirePerFrame pieces whose time is up are retired a
+// frame, in slot order (their build order -- a ripple through the pile), the rest wait their turn: ~900 in 5 s at 60 fps.
+// Plain constant-initialised file statics -- blink takes them live
+static double gExpireFrameMs = -1.0;
+static int gExpireThisFrame = 0;
+constexpr int kExpirePerFrame = 3;
+// ...FROM THE TOP DOWN (user 2026-11-26: "when the chunks start dissapearing.... chunks float. maybe only make it where
+// the tree chunks dissapear from the top down"): each frame the kExpirePerFrame HIGHEST pieces whose time is up are the
+// ones retired -- a pile is taken off its top, never out from under what lies on it. (And what did rest on a piece that
+// goes is woken -- JoltWorld::releaseBody -- so it settles instead of hanging.)
+static int gExpirePick[kExpirePerFrame] = {-1, -1, -1};
+static int gExpirePickN = 0;
+
 void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                       const std::function<float(float, float)> &terrainAt) {
     pumpCorpse(ph, nowMs);   // a big corpse's pieces still waiting to be built -- see corpseQ_
     pumpStreamMeshes();      // a worked tree's mesh, made off the frame -- see StreamHurt::meshF
     pumpPendingFells(ph);    // ...and a fell's heavy half -- see computeStreamFell
+    // (on Jolt: this frame's expiries, the highest first -- see gExpirePick)
+    gExpirePickN = 0;
+    if (ph.onJolt()) {
+        float pickY[kExpirePerFrame];
+        for (int i = 0; i < kDebrisInstances; ++i) {
+            const Debris &d = debris_[i];
+            if (!d.live || d.absorbing || d.hurtT0 > -1e8) continue;
+            const double life = d.lifeMs > 0.0 ? d.lifeMs : ((d.felled || d.scenery) ? kFelledLifeMs : kDebrisLifeMs);
+            if (nowMs - d.bornMs <= life) continue;
+            int at = gExpirePickN;
+            while (at > 0 && pickY[at - 1] < d.pos.y) --at;
+            if (at >= kExpirePerFrame) continue;
+            for (int k = std::min(gExpirePickN, kExpirePerFrame - 1); k > at; --k) gExpirePick[k] = gExpirePick[k - 1], pickY[k] = pickY[k - 1];
+            gExpirePick[at] = i, pickY[at] = d.pos.y;
+            if (gExpirePickN < kExpirePerFrame) ++gExpirePickN;
+        }
+    }
     // THE CLOCK THE CORPSE FADE READS. setDebrisInstance is handed no time
     // of its own -- it is called from here and from the spawn -- so the one
     // place that has it every frame keeps it. See corpseFade.
@@ -320,8 +352,10 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                             double(std::sqrt(lv.x * lv.x + lv.y * lv.y + lv.z * lv.z)),
                             double(std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z)), d.phys >= 0 ? ph.stateOf(d.phys) : -1, d.voxels);
             }
+            // (NOT ON JOLT -- user 2026-11-26, physics.bat: "nothing is scripted, everything is raw physics": a corpse
+            //  piece lies where the solver puts it, not snapped onto the ground and frozen there)
             if (corpsePiece && !d.frozen && !d.unseen && d.phys >= 0 && (level_ || terrainAt) &&
-                nowMs - d.hurtT0 > 60.0) {
+                nowMs - d.hurtT0 > 60.0 && !ph.onJolt()) {
                 Vec3 bl{0, 0, 0}, bh{0, 0, 0};
                 if (ph.boundsOf(d.phys, &bl, &bh)) {
                     const auto groundAt = [&](float x, float z) {
@@ -400,6 +434,12 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     ++whyMoving_;
                 } else if (d.stillT0 < 0.0) {
                     d.stillT0 = nowMs;
+                } else if (ph.onJolt()) {
+                    // NO FREEZE ON JOLT (user 2026-11-26, physics.bat: "nothing is scripted, everything is raw physics" --
+                    // and the physics watch caught it: every floating chunk was FROZEN, several "held by NOTHING"; the
+                    // went-nowhere test froze a tree's pieces where the tree had stood while they waited to be let go).
+                    // A resting body is left to the solver: Jolt puts it to sleep and wakes it when what holds it goes
+                    (void)0;
                 } else if (nowMs - d.stillT0 > (corpsePiece ? 150.0 : kRestMs)) {   // a corpse lies only 1.5 s
                     const float reach =
                         maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])) + 0.35f;
@@ -419,6 +459,16 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 }
             }
 
+            // (Jolt: a piece a kilometre under the world has left it for good -- it goes, instead of falling forever with
+            //  a window cut round it every few metres: the 11-26 piles that lost their ground, "NO GROUND" at y -10 km)
+            // (NOT A PIECE STILL HIDDEN behind its tree -- `unseen` pieces are parked out of sight down there, and this took
+            //  the next tree's pieces before they were ever shown: 20 "fell out of the world" at once, physics.bat 11-26)
+            if (ph.onJolt() && d.pos.y < -1000.0f && !d.absorbing && !d.unseen) {
+                static int told = 0;
+                if (told++ < 20) std::printf("  debris   slot %d fell out of the world (y %.0f) -- retired%c", int(i), double(d.pos.y), 10);
+                retireDebris(ph, i);
+                continue;
+            }
             // ...and a floor under it wherever the ground patch does not
             // reach. A BACKSTOP, not a contact: it only fires when a piece
             // is already well below the surface, which means it has left
@@ -471,7 +521,11 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // LENGTH, not about being a tree. A 3.4 m light pole clamped by
             // its 1.7 m half height hangs exactly as wrongly.
             // (not a corpse piece sinking away on purpose -- see kCorpseSinkMs)
-            if (!d.felled && !d.longBody && d.sinkT0 < -1e8 && (level_ || terrainAt)) {
+            // (NOT ON JOLT OVER THE VOXEL GROUND: the solver has the real ground there, and a teleport is a script --
+            //  user 2026-11-26, "nothing is scripted" -- and was the piece seen bobbing up and down: the backstop's loop)
+            // (NOT ON JOLT AT ALL -- user 2026-11-26: "nothing is scripted": a teleport is a script. A piece that goes
+            //  through the ground falls, and is retired a kilometre down)
+            if (!d.felled && !d.longBody && d.sinkT0 < -1e8 && (level_ || terrainAt) && !ph.onJolt()) {
                 const float px = maxf(d.halfM[0], VOXEL_M * 2.0f);
                 const float pz = maxf(d.halfM[2], VOXEL_M * 2.0f);
                 // THE LOWEST FLOOR IT OVERLAPS, at its own corners -- the
@@ -547,6 +601,89 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // the ground before it tipped (--fell-test: y 251.40 -> 250.05
             // in the first half second), which is not how a tree goes.
             const bool atOnce = classicFell() && d.topples;
+            // -- ON JOLT IT IS RAW PHYSICS: A HINGE OF WOOD, NOT A TILT -------------------------------------------------
+            // (user 2026-11-26: "take the tree off of the tilt and put it on the universal jolt physics engine" / "nothing
+            // is scripted, everything is raw physics"). What a feller leaves standing is a strip of uncut wood on the side
+            // it falls to: the trunk turns on that strip and nothing else. So the body is hinged to the world at the front
+            // of its cut, about tipAxis, free only the way it falls (and a hair back); the swing's push starts it and from
+            // there gravity, the ground and whatever it hits do all of it. The wood TEARS -- the hinge goes -- when the
+            // trunk has gone over far enough (57 degrees) or when something pulls on it harder than six times its weight (it lands,
+            // it is caught in another crown). No assist, no kinematic tilt, no landing script.
+            if (ph.onJolt() && d.felled && d.tipArmed && d.topples) {
+                Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
+                if (ph.centreOfMass(d.phys, &c) && ph.boundsOf(d.phys, &lo, &hi)) {
+                    const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};   // tipAxis x up: where +angle takes the top
+                    // THE HINGE IS JUST BEHIND THE WEIGHT, so gravity takes the tree over (user 2026-11-26: "some trees just
+                    // stay up right and dont fall at all"). It was 0.4 m AHEAD of the centre of mass, at the front of the
+                    // butt: the weight then sat behind the hinge, gravity held the tree back on its stop, and only the
+                    // swing's push could carry it over -- a tree leaning back the least bit settled on the stop, slept and
+                    // stood for good (trees 4 and 7 of the first session: no tear, no fall). A feller's notch does the same
+                    // thing: it puts the weight on the side it falls to.
+                    // ...BUT ON THE TRUNK'S OWN FRONT EDGE, NOT INSIDE IT. A hinge in the middle of the butt (tried: 5 cm
+                    // behind the weight) turns the front half of the butt DOWN into the stump, 5 cm under the cut: the
+                    // --fell-test pine stopped dead at 2.9 degrees. And the first hinge was 0.4 m ahead of the middle off
+                    // the WHOLE TREE's width, crown and all -- inside a thick butt, where its front jammed on the stump
+                    // the same way, under the 20 degree gate on tearing: the trees that stood. So: the farthest point of
+                    // the butt's own boxes along the fall, 2 cm in from the bark -- the strip a feller leaves.
+                    float m3[9];
+                    quatMat3(d.quat, m3);
+                    float lowY = 1e30f;
+                    for (const VoxBox &b : d.boxes) lowY = minf(lowY, d.pos.y + m3[3] * b.cx + m3[4] * b.cy + m3[5] * b.cz - b.hy);
+                    float front = -1e30f;
+                    for (const VoxBox &b : d.boxes) {
+                        const float wy = d.pos.y + m3[3] * b.cx + m3[4] * b.cy + m3[5] * b.cz;
+                        if (wy - b.hy > lowY + 0.3f) continue;   // (the butt: boxes within 0.3 m of its foot)
+                        const float wx = d.pos.x + m3[0] * b.cx + m3[1] * b.cy + m3[2] * b.cz;
+                        const float wz = d.pos.z + m3[6] * b.cx + m3[7] * b.cy + m3[8] * b.cz;
+                        const float reach = b.hx * std::fabs(m3[0] * fall.x + m3[6] * fall.z) +
+                                            b.hy * std::fabs(m3[1] * fall.x + m3[7] * fall.z) +
+                                            b.hz * std::fabs(m3[2] * fall.x + m3[8] * fall.z);
+                        front = maxf(front, wx * fall.x + wz * fall.z + reach);
+                    }
+                    // -- NO PUSH AT ALL (user 2026-11-26: "I want raw physics across everything" / "this needs to be a key
+                    // principle... nothing is scripted"): the strip is 15 cm BEHIND the weight, so gravity alone takes it
+                    // over -- it creeps the first degrees and goes faster and faster, as a felled tree does. Its own stump
+                    // is out of its window while it hangs (joltOwnStumpOff_), so the butt cannot jam on it; `front` is kept
+                    // for the report. (Before: the strip at the bark, the weight behind it, a spin to carry it over)
+                    const float cF = c.x * fall.x + c.z * fall.z;
+                    (void)cF;
+                    const float rootR = -0.15f;
+                    const Vec3 pivot{c.x + fall.x * rootR, lowY < 1e29f ? lowY : lo.y, c.z + fall.z * rootR};
+                    const float kg = ph.massOf(d.phys);
+                    // THE STRIP HOLDS THE BUTT ON THE STUMP UNTIL THE TREE IS MOST OF THE WAY DOWN, as a real hinge of uncut
+                    // wood does (user 2026-11-26: "it needs to mirror real life") -- 77 degrees, not 57: torn earlier, the
+                    // butt slid off the stump while the trunk was still high in the air
+                    const int hid = ph.addHinge(d.phys, pivot, d.tipAxis, -0.05f, 1.9f, 6.0f * kg * 9.81f, 1.35f);
+                    // THE SWING'S PUSH OFF THE STUMP, enough to carry the weight over the strip: the weight sits rootR
+                    // behind it and h over it, so it has to rise sqrt(h^2 + r^2) - h; a trunk about its foot is about a
+                    // rod about its end (I = 4/3 m R^2). Never less than the old kTiltKick, a third more than it needs
+                    const float hgt = maxf(0.1f, c.y - pivot.y), rr = std::sqrt(hgt * hgt + rootR * rootR);
+                    const float need = std::sqrt(2.0f * 9.81f * (rr - hgt) / (1.3333f * rr * rr));
+                    // ...AND ONLY JUST ENOUGH OF IT (user 2026-11-26: "it needs to mirror real life"): a felled tree does
+                    // not leave the stump at a swing's speed -- the wedge gets the weight over the strip and from there it
+                    // CREEPS, a few degrees in the first second or two, and gravity takes it faster and faster: 4-7 s to
+                    // the ground for a 30 m tree. kTiltKick (0.35 rad/s) had it 10 degrees over in half a second and down
+                    // in 2.3. So: 1.3x what carries the weight over the strip, nothing more
+                    const float kick = 0.0f;   // (nothing scripted: no push -- see the strip above)
+                    (void)need;
+                    if (fellWhy())
+                        std::printf("  fellwhy  JOLT hinge %d at (%.2f %.2f %.2f), %.0f kg, strip %.2f m ahead of the weight "
+                                    "(%.1f m up), push %.2f rad/s\n",
+                                    hid, double(pivot.x), double(pivot.y), double(pivot.z), double(kg), double(rootR),
+                                    double(hgt), double(kick));
+                }
+                d.tipArmed = false;
+            }
+            // ...AND ITS STUMP COMES BACK ONCE THE WOOD HAS TORN (57 degrees -- the butt then slides off it) or it breaks
+            if (ph.onJolt() && d.felled && d.srcChunk == kStreamTreeOwner && !joltOwnStumpOff_.empty()) {
+                const float uyS = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
+                auto it = joltOwnStumpOff_.begin();
+                while (it != joltOwnStumpOff_.end() && it->first != d.srcSlot) ++it;
+                if (it != joltOwnStumpOff_.end() && !d.tipArmed && (uyS < 0.22f || d.breakNow)) {   // (77 deg: the tear)
+                    joltOwnStumpOff_.erase(it);
+                    d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};   // (its window is cut again, the stump in it)
+                }
+            }
             if (d.felled && d.tipArmed && (atOnce || nowMs - d.bornMs > 100.0)) {
                 Vec3 lin{0, 0, 0}, ang{0, 0, 0};
                 if (ph.velocityOf(d.phys, &lin, &ang) && (atOnce || lin.y > -0.35f)) {
@@ -582,7 +719,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // DEFAULT axis when it had none of its own: a cut cactus could
             // not turn against its stump, read as stuck, and the branch
             // below lifted it 0.3 m every second -- the jitter.
-            if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell()) {
+            if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell() && !ph.onJolt()) {   // (no assist on Jolt)
                 const float uyNow =
                     1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                 static const float leanAcc = [] {
@@ -922,7 +1059,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     // parked there. A felled tree is scenery by then, and
                     // scenery that lies still beats scenery that tumbles
                     // through the world.
-                    if (hi.y < g - kUnderWorldM) {
+                    if (hi.y < g - kUnderWorldM && !ph.onJolt()) {   // (not on Jolt: a teleport -- "nothing is scripted")
                         ph.liftBy(d.phys, g - lo.y);
                         ph.makeKinematic(d.phys);
                         ph.poseOf(d.phys, &d.pos, d.quat);
@@ -1058,6 +1195,83 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // never gets here.
             const bool severed =
                 d.severed && (d.voxSolid > kAbsorbSize || d.scenery);
+            // ON JOLT A HINGED TREE IS STILL WATCHED FOR ITS IMPACT AFTER ITS PIECES ARE SUBMITTED -- the block below stops
+            // asking once they are (noBreak), and they are submitted at the cut (kShatterLeadMs), so it never saw the hit
+            // and the tree lay whole to the 20 s backstop. The same readings, its own copy.
+            if (ph.onJolt() && d.felled && d.topples && d.noBreak && !d.breakNow) {
+                Vec3 lv{0, 0, 0}, av{0, 0, 0};
+                const bool got = ph.velocityOf(d.phys, &lv, &av);
+                const float uy = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
+                const float down = (got && lv.y < 0.0f) ? -lv.y : 0.0f;
+                if (uy > kFellTiltUp) {
+                    d.fellPeak = 0.0f;
+                    d.hitT0 = -1e9;
+                } else {
+                    if (down > d.fellPeak) d.fellPeak = down;
+                    const bool arrested = d.fellPeak > kFellHitVy && down < d.fellPeak * kFellHitFrac;
+                    if (!arrested) d.hitT0 = -1e9;
+                    else if (d.hitT0 < -1e8) d.hitT0 = nowMs;
+                }
+                const bool moving = got && (lv.x * lv.x + lv.y * lv.y + lv.z * lv.z > kFellCalmLin * kFellCalmLin ||
+                                            av.x * av.x + av.y * av.y + av.z * av.z > kFellCalmAng * kFellCalmAng);
+                if (moving || d.tipArmed || d.calmT0 < -1e8) d.calmT0 = nowMs;
+                // STILL STANDING ON ITS HINGE AND NOT GOING: said once, with what it touches (user 2026-11-26: "the tree
+                // tilts slightly then stops" -- see joltOwnStumpOff_ for the cause found)
+                if (!moving && uy > kFellTiltUp && ph.liveHinges() > 0) {
+                    static double saidBorn = -1.0;   // (once a tree: WHAT HOLDS IT)
+                    if (saidBorn != d.bornMs && nowMs - d.bornMs > 1500.0) {
+                        saidBorn = d.bornMs;
+                        std::printf("  fell     JOLT STUCK on its hinge: slot %d, %.1f degrees over at %.1f s, spin %.3f rad/s, %d hinge(s) live; "
+                                    "it touches:%c", int(i), double(std::acos(std::clamp(uy, -1.0f, 1.0f)) * 57.29578f),
+                                    (nowMs - d.bornMs) / 1000.0, double(std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z)),
+                                    ph.liveHinges(), 10);
+                        ph.printTouching(d.phys, 0.05f, 10);
+                        std::fflush(stdout);
+                    }
+                }
+                const double age = nowMs - d.bornMs;
+                // (on the frame the ground takes it -- not kFellHitMs after, which was the tree seen to stop first)
+                // ...AND ONLY WHEN IT IS DOWN (user 2026-11-26, "the trees are breaking into chunks to quickly" -> "breaks
+                // in mid-air"): an arrest on the way down -- the butt kicking off the stump as the hinge tears, a clip of
+                // something half way (two hinges tore under ~100,000 kN at 46-53 degrees) -- read as the impact. So it
+                // counts only with the trunk ON the ground: from the weight out towards the crown, some point of its
+                // axis within 1.5 m of the ground under it. One that comes to rest on a log or a rock still breaks when
+                // it lies still (byCalm).
+                // ...OR WELL OVER: a trunk that lands on a pile, a log or a rock is down too, and lay there whole
+                // (6 s, 11-26) waiting to be within 1.5 m of the ground; the false arrests were all at 46-57 degrees,
+                // round the hinge's tear, so past 65 degrees a hit is a landing
+                bool down2 = !terrainAt || uy < 0.4226f;
+                if (terrainAt) {
+                    Vec3 cm{0, 0, 0};
+                    float m3[9];
+                    quatMat3(d.quat, m3);
+                    const Vec3 ax{m3[1], m3[4], m3[7]};   // the trunk's own up
+                    const float reachM = float(d.vsy) * VOXEL_M * 0.5f;
+                    if (ph.centreOfMass(d.phys, &cm))
+                        for (int k = 0; k <= 4 && !down2; ++k) {
+                            const float s = reachM * float(k) / 4.0f;
+                            const Vec3 p{cm.x + ax.x * s, cm.y + ax.y * s, cm.z + ax.z * s};
+                            down2 = p.y - terrainAt(p.x, p.z) < 1.5f;
+                        }
+                }
+                // ...AND IT SETTLES FIRST (user 2026-11-26: "let the tree settle more before it breaks into chunks"): from
+                // the hit it lies, bounces and rolls whole -- and breaks once it has slowed (0.5 m/s, 0.3 rad/s), 0.4 s
+                // down at the least, 2.5 s at the most. (Its seconds down are kept in leanStuckS, the lean assist's,
+                // which never runs on Jolt.)
+                if (d.hitT0 > -1e8 && down2 && d.leanStuckS <= 0.0f) d.leanStuckS = 1e-4f;   // (landed)
+                if (d.leanStuckS > 0.0f) d.leanStuckS += debrisDt_;
+                const bool settled = got && lv.x * lv.x + lv.y * lv.y + lv.z * lv.z < 0.25f &&
+                                     av.x * av.x + av.y * av.y + av.z * av.z < 0.09f;
+                const bool byHit = d.leanStuckS > 0.0f && ((d.leanStuckS > 0.4f && settled) || d.leanStuckS > 2.5f);
+                const bool byCalm = uy <= kFellTiltUp && age > kFellMinMs && nowMs - d.calmT0 > kFellCalmMs;
+                if (byHit || byCalm) {
+                    d.breakNow = true;
+                    fellWhy_ = byHit ? "impact" : "it went quiet";
+                    std::printf("  fell     JOLT break on %s at %.2f s, %.0f degrees over, fall %.1f m/s (now %.1f), %.2f s down%s\n",
+                                byHit ? "impact" : "rest", age / 1000.0, double(std::acos(std::clamp(uy, -1.0f, 1.0f)) * 57.29578f),
+                                double(d.fellPeak), double(down), double(d.leanStuckS), settled ? ", settled" : "");
+                }
+            }
             if ((wood || severed || (d.takesAs == kDebrisSoft && !corpse)) && !d.noBreak) {
                 Vec3 lv{0, 0, 0}, av{0, 0, 0};
                 // A BODY THE SOLVER WILL NOT ANSWER FOR IS NOT MOVING --
@@ -1159,6 +1373,15 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // for them at once and always has. Said out loud because
                 // it is narrower than the words of the ask.
                 const bool falls = wood || severed;
+                // ON JOLT A HINGED TREE BREAKS WHEN IT HITS, measured off its own fall (byHit: the drop arrested), or
+                // once it lies over and still (byCalm) -- not on a clock. (world_shatter's onTheClock holds its pieces
+                // until then; kFellBreakMs stays the backstop for one hung up for good.)
+                if (ph.onJolt() && d.felled && d.topples && (byHit || byCalm) && !d.breakNow) {
+                    d.breakNow = true;
+                    if (fellWhy())
+                        std::printf("  fellwhy  JOLT break on %s at %.2f s, fall %.1f m/s\n", byHit ? "impact" : "rest",
+                                    age / 1000.0, double(d.fellPeak));
+                }
                 // -- ...AND ONE BODY DOES NOT WAIT -- see Debris::breakNow.
                 //    A stump is born inside the ground it is standing in
                 //    and has no floor backstop to hold it there, so five
@@ -1340,6 +1563,15 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // waives that wait, so the real condition has to be said.
         if (!d.absorbing && !d.unseen && (inReach || toBot) && !d.felled && !d.scenery && carryable &&
             nowMs - d.bornMs > (d.absorbNow ? 0.0 : kAbsorbWaitMs)) {
+            // ON JOLT IT IS TAKEN, NOT FLOWN (user 2026-11-26: "nothing is scripted"): the flight to the hand below is a
+            // scripted curve -- so the piece goes straight into the kit where it lies, the same credit, no motion
+            if (ph.onJolt()) {
+                thawAt(d.pos, maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])));
+                if (d.frozen) { d.frozen = false; --frozenNow_; }
+                creditAbsorbed(i);
+                retireDebris(ph, i);
+                continue;
+            }
             d.absorbing = true;
             d.toBot = toBot;
             d.absorbT0 = nowMs;
@@ -1505,6 +1737,12 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // now lie there 1.5 s before they go, 3.5 s at most)
             constexpr double kCorpseSinkMs = 1500.0;
             const bool lain = d.restT0 > -1e8 && nowMs - d.restT0 > 1500.0;
+            // (ON JOLT IT IS NOT DRAWN DOWN -- a scripted sink, user 2026-11-26 "nothing is scripted": it lies as a rigid
+            //  body and goes when its time is up, as every piece does)
+            if (ph.onJolt() && (lain || nowMs - d.hurtT0 > 3500.0)) {
+                retireDebris(ph, i);
+                continue;
+            }
             if (d.sinkT0 < -1e8 && (lain || nowMs - d.hurtT0 > 3500.0)) {
                 d.sinkT0 = nowMs;
                 d.sinkFrom = d.pos;
@@ -1527,8 +1765,14 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                  (d.lifeMs > 0.0 ? d.lifeMs
                                  : ((d.felled || d.scenery) ? kFelledLifeMs
                                                             : kDebrisLifeMs))) {
-            retireDebris(ph, i);
-            continue;
+            if (nowMs != gExpireFrameMs) gExpireFrameMs = nowMs, gExpireThisFrame = 0;
+            bool picked = !ph.onJolt();   // (on Jolt: only this frame's highest few -- gExpirePick)
+            for (int k = 0; k < gExpirePickN && !picked; ++k) picked = gExpirePick[k] == int(i);
+            if (picked) {
+                ++gExpireThisFrame;
+                retireDebris(ph, i);
+                continue;
+            }
         }
         // ---- ...OR IT IS OUTSIDE THE RING -----------------------------
         //
@@ -2390,6 +2634,8 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     // ITS STUMP, for the tilt to stand it on (buildTiltStump) -- the tree's handle, not a chunk's slot
     d.srcChunk = kStreamTreeOwner;
     d.srcSlot = handle;
+    // (Jolt: it will hang on its hinge -- its own stump stays out of the windows until the wood tears; joltOwnStumpOff_)
+    if (ph.onJolt() && d.tipArmed && d.topples) joltOwnStumpOff_.push_back({handle, int(so.decorSlot)});
     sh.stumpSo = so;
     sh.stumpTop = j.stayN > 0 ? j.stumpTop : -1;
     d.halfM[0] = 0.5f * float(t.sx) * VOXEL_M;

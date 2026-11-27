@@ -33,7 +33,10 @@
 #include "platform/app_unit.h"
 #include "platform/args.h"   // the flags -- one table, see args.cpp
 #include "platform/license.h"   // the bought key -- see LicenseUnlock
+#include "platform/crashsend.h"   // crashReportPost -- the self-test's summary (--diagnose)
 #include <setupapi.h>
+#include <algorithm>
+#include <iterator>
 #pragma comment(lib, "setupapi.lib")
 #include <cctype>
 #include <chrono>
@@ -215,7 +218,8 @@ static void apply4050Settings(Options &o, int argc, char **argv) {
 //   V2_DRED -- if the GPU still hangs, the crash log names the GPU operation that did not finish (platform/dred.h)
 // An env var already set wins; V2_NO_AMD_SAFE=1 skips it all (to compare).
 static void applyNonNvidiaSettings(const std::string &name) {
-    static const char *kEnv[][2] = {{"V2_LOW_VRAM", "1"}, {"V2_FLYER_DRAIN", "32"}, {"V2_DRED", "1"}};
+    // (V2_NOT_NVIDIA: read by what sizes itself for the card -- bakePx3 caps the banner face, 2026-11-26)
+    static const char *kEnv[][2] = {{"V2_LOW_VRAM", "1"}, {"V2_FLYER_DRAIN", "32"}, {"V2_DRED", "1"}, {"V2_NOT_NVIDIA", "1"}};
     for (const auto &e : kEnv)
         if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
     std::printf("v2: %s is not an NVIDIA card -- the lean load (build buffers handed back as it goes) and the GPU hang "
@@ -291,6 +295,260 @@ static void tuneFrameThreadCpu() {
     if (!ids.empty() && SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(), ULONG(ids.size())))
         std::printf("v2: frame thread on the %zu fastest logical cores, above normal, never throttled\n", ids.size());
 }
+
+// =====================================================================================================================
+// THE SELF-TEST: voxelbit.exe --diagnose (user 2026-11-26, the AMD friend's GPU hang on every launch: "could you set up
+// some kind of tooling kits where his claude [can] work better to fix the game without giving up the source code" ->
+// "build both"). One command and the game tests itself: it starts the game again and again, as the launcher does, each
+// time with one part of the frame switched off; each run lives 30 s of play (V2_DIAG_SECONDS, app_frame.cpp) or dies.
+// Then ONE summary -- which runs lived, which died, the end of each run's game.log -- kept beside the exe as
+// selftest.txt and sent home as a crash report (the crash watch toasts it, the auto-fix reads it). The runs that crash
+// send their own crash reports as ever. Nothing here touches the GPU (the GPUs are named from the device list, as
+// nvidiaDisplayPresent does: no DXGI before the AMD route has chosen its dxgi.dll).
+// The player's install folder is everything it needs: with --diagnose alone, the launcher's own run line is read from
+// .vbinstall.json beside the exe; given a run line too, that one is used.
+// =====================================================================================================================
+namespace selftest {
+std::wstring exeDir() {
+    wchar_t buf[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, buf, MAX_PATH);
+    std::wstring p(buf);
+    return p.substr(0, p.find_last_of(L"\\/"));
+}
+std::wstring widen(const std::string &s, UINT cp) {
+    if (s.empty()) return std::wstring();
+    const int n = MultiByteToWideChar(cp, 0, s.data(), int(s.size()), nullptr, 0);
+    std::wstring w(size_t(n), L'\0');
+    MultiByteToWideChar(cp, 0, s.data(), int(s.size()), w.data(), n);
+    return w;
+}
+std::string utf8(const std::wstring &w) {
+    if (w.empty()) return std::string();
+    const int n = WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), nullptr, 0, nullptr, nullptr);
+    std::string s(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.data(), int(w.size()), s.data(), n, nullptr, nullptr);
+    return s;
+}
+std::string readAll(const std::wstring &path) {
+    std::string out;
+    if (FILE *f = _wfopen(path.c_str(), L"rb")) {
+        char buf[65536];
+        size_t n;
+        while ((n = std::fread(buf, 1, sizeof buf, f)) > 0) out.append(buf, n);
+        std::fclose(f);
+    }
+    return out;
+}
+// "args":"..." inside "run":{...} of .vbinstall.json (the updater's own record of the run line), unescaped
+std::string installedRunArgs(const std::wstring &dir) {
+    const std::string j = readAll(dir + L"\\.vbinstall.json");
+    size_t at = j.find("\"run\"");
+    if (at == std::string::npos || (at = j.find("\"args\"", at)) == std::string::npos) return std::string();
+    if ((at = j.find('"', j.find(':', at))) == std::string::npos) return std::string();
+    std::string s;
+    for (size_t i = at + 1; i < j.size() && j[i] != '"'; ++i) {
+        if (j[i] == '\\' && i + 1 < j.size()) {
+            const char c = j[++i];
+            s += c == 'n' ? '\n' : c == 't' ? '\t' : c;   // (\" \\ \/ as themselves)
+        } else {
+            s += j[i];
+        }
+    }
+    return s;
+}
+std::string installedVersion(const std::wstring &dir) {
+    const std::string j = readAll(dir + L"\\.vbinstall.json");
+    size_t at = j.find("\"version\"");
+    if (at == std::string::npos || (at = j.find('"', j.find(':', at))) == std::string::npos) return "?";
+    const size_t end = j.find('"', at + 1);
+    return end == std::string::npos ? "?" : j.substr(at + 1, end - at - 1);
+}
+std::string gpuNames() {
+    static const GUID kDisplayClass = {0x4d36e968, 0xe325, 0x11ce, {0xbf, 0xc1, 0x08, 0x00, 0x2b, 0xe1, 0x03, 0x18}};
+    std::string out;
+    HDEVINFO set = SetupDiGetClassDevsW(&kDisplayClass, nullptr, nullptr, DIGCF_PRESENT);
+    if (set == INVALID_HANDLE_VALUE) return "?";
+    SP_DEVINFO_DATA dev{};
+    dev.cbSize = sizeof(dev);
+    for (DWORD i = 0; SetupDiEnumDeviceInfo(set, i, &dev); ++i) {
+        wchar_t name[512] = {};
+        if (SetupDiGetDeviceRegistryPropertyW(set, &dev, SPDRP_DEVICEDESC, nullptr, reinterpret_cast<BYTE *>(name),
+                                              sizeof(name) - sizeof(wchar_t), nullptr))
+            out += (out.empty() ? "" : " + ") + utf8(name);
+    }
+    SetupDiDestroyDeviceInfoList(set);
+    return out.empty() ? "?" : out;
+}
+std::wstring quoted(const std::wstring &a) {
+    if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) return a;
+    std::wstring q = L"\"";
+    for (wchar_t c : a) q += c == L'"' ? std::wstring(L"\\\"") : std::wstring(1, c);
+    return q + L"\"";
+}
+
+struct Run {
+    const char *name;
+    const wchar_t *extra;   // the flags this run adds -- every one a switch the shipped game already has
+    const wchar_t *env;   // the variables it sets, "A=1;B=2" -- cleared again after it
+};
+// ONE PART OFF A RUN (second round, 2026-11-26: the first -- frame generation, FSR, bounces, GI, grass, a small window --
+// showed the AMD friend's hang is in the camera trace itself whatever the frame's size or upscaler): first as installed;
+// then the NVIDIA card's load (V2_NO_AMD_SAFE: no lean load, the one AMD-only path a 4070 never runs by itself -- the
+// crash auto-fix's idea, 11-26; DRED kept so a hang is still named); then one part of the trace compiled out at a time
+// (V2_DIAG_OFF -- render/tracer.cpp), then all of them. The run that lives names the part that hangs.
+const Run kRuns[] = {
+    {"as installed", L"", L""},
+    {"no lean load (V2_NO_AMD_SAFE=1)", L"", L"V2_NO_AMD_SAFE=1;V2_DRED=1;V2_NOT_NVIDIA=1"},
+    {"no ground (V2_DIAG_OFF=1)", L"", L"V2_DIAG_OFF=1"},
+    {"no water (V2_DIAG_OFF=2)", L"", L"V2_DIAG_OFF=2"},
+    {"no objects: trees, rocks, houses (V2_DIAG_OFF=4)", L"", L"V2_DIAG_OFF=4"},
+    {"no shadow rays (V2_DIAG_OFF=8)", L"", L"V2_DIAG_OFF=8"},
+    {"no lamps (V2_DIAG_OFF=16)", L"", L"V2_DIAG_OFF=16"},
+    {"one bounce (--depth 1)", L"--depth 1", L""},
+    {"all five off + one bounce (V2_DIAG_OFF=31)", L"--depth 1", L"V2_DIAG_OFF=31"},
+};
+
+// "A=1;B=2" into this process's environment (the next child inherits it); the names, to clear them after
+std::vector<std::wstring> setEnv(const wchar_t *list) {
+    std::vector<std::wstring> names;
+    for (std::wstring rest = list ? list : L""; !rest.empty();) {
+        const size_t semi = rest.find(L';');
+        const std::wstring kv = rest.substr(0, semi);
+        rest = semi == std::wstring::npos ? std::wstring() : rest.substr(semi + 1);
+        const size_t eq = kv.find(L'=');
+        if (eq == std::wstring::npos || eq == 0) continue;
+        names.push_back(kv.substr(0, eq));
+        SetEnvironmentVariableW(names.back().c_str(), kv.substr(eq + 1).c_str());
+    }
+    return names;
+}
+
+int run(int argc, char **argv) {
+    const std::wstring dir = exeDir();
+    wchar_t exeBuf[MAX_PATH] = {};
+    GetModuleFileNameW(nullptr, exeBuf, MAX_PATH);
+    const std::wstring exe = exeBuf;
+    // the run line: the one given, else the launcher's
+    std::wstring base;
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--diagnose") != 0) base += (base.empty() ? L"" : L" ") + quoted(widen(argv[i], CP_ACP));
+    if (base.empty()) {
+        std::string a = installedRunArgs(dir);
+        const std::string app = utf8(dir);
+        for (size_t at; (at = a.find("{app}")) != std::string::npos;) a.replace(at, 5, app);
+        base = widen(a, CP_UTF8);
+    }
+    const int seconds = std::getenv("V2_DIAG_SECONDS") ? std::max(5, std::atoi(std::getenv("V2_DIAG_SECONDS"))) : 30;
+    const int nRuns = int(std::size(kRuns));
+    std::printf("voxelbit self-test: %d runs of the game, each %d s of play once it has loaded (a few minutes each).\n"
+                "  the game opens and closes by itself; leave the PC alone until it says done.\n",
+                nRuns, seconds);
+    if (base.empty()) std::printf("  (no run line found -- .vbinstall.json missing: the game's defaults)\n");
+    std::fflush(stdout);
+
+    std::string table, logs;
+    int lived = 0;
+    bool cool = false;   // the last run died: the graphics driver gets time to come back before the next starts
+    for (int r = 0, tries = 0; r < nRuns; ++r) {
+        const Run &R = kRuns[r];
+        // (THE PAUSE AFTER A DEATH -- the first round, 11-26: four runs started straight after a GPU hang each closed by
+        //  themselves seconds into the load, exit 0, nothing in crash.log -- Windows was still resetting the driver)
+        if (cool) {
+            std::printf("  (30 s for the graphics driver to recover)\n");
+            std::fflush(stdout);
+            Sleep(30000);
+            cool = false;
+        }
+        std::printf("  run %d/%d  %-50s ", r + 1, nRuns, R.name);
+        std::fflush(stdout);
+        const std::string crashBefore = readAll(dir + L"\\crash.log");
+        SetEnvironmentVariableW(L"V2_DIAG_SECONDS", std::to_wstring(seconds).c_str());
+        SetEnvironmentVariableW(L"V2_DIAG_RUN", widen(R.name, CP_UTF8).c_str());
+        const std::vector<std::wstring> envSet = setEnv(R.env);
+        std::wstring cmd = quoted(exe) + L" " + base + (R.extra[0] ? L" " : L"") + R.extra;
+        STARTUPINFOW si{};
+        si.cb = sizeof si;
+        PROCESS_INFORMATION pi{};
+        const auto t0 = std::chrono::steady_clock::now();
+        std::string verdict;
+        const BOOL started = CreateProcessW(exe.c_str(), cmd.data(), nullptr, nullptr, FALSE, 0, nullptr, dir.c_str(), &si, &pi);
+        const DWORD startErr = GetLastError();
+        for (const std::wstring &n : envSet) SetEnvironmentVariableW(n.c_str(), nullptr);   // (the child has its copy)
+        if (!started) {
+            verdict = "COULD NOT START (error " + std::to_string(startErr) + ")";
+        } else {
+            // (a load is a minute or two; a hang is ended by Windows within seconds -- 12 minutes is a stuck run)
+            const bool done = WaitForSingleObject(pi.hProcess, 12 * 60 * 1000) == WAIT_OBJECT_0;
+            if (!done) TerminateProcess(pi.hProcess, 1);   // (this run's own process, by its handle)
+            DWORD code = 0;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hThread);
+            CloseHandle(pi.hProcess);
+            const double s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            const std::string log = readAll(dir + L"\\game.log");
+            const bool played = log.find("diag: playing") != std::string::npos;
+            const bool survived = log.find("diag: survived") != std::string::npos;
+            const bool crashed = readAll(dir + L"\\crash.log").size() > crashBefore.size();
+            char b[200];
+            // ENDED BY ITSELF: no crash, no play, a clean exit -- not this run's answer. Once more after a pause.
+            const bool selfEnded = !survived && !played && !crashed && code == 0 && done;
+            if (selfEnded && tries == 0) {
+                std::printf("ended by itself before play (not a crash) -- trying it once more\n");
+                std::fflush(stdout);
+                ++tries, --r, cool = true;
+                continue;
+            }
+            tries = 0;
+            if (survived) {
+                std::snprintf(b, sizeof b, "LIVED %d s of play (%.0f s in all)", seconds, s);
+                ++lived;
+            } else if (selfEnded) {
+                std::snprintf(b, sizeof b, "ENDED BY ITSELF before play, twice (exit 0, no crash) -- no answer");
+                cool = true;
+            } else {
+                std::snprintf(b, sizeof b, "DIED %s after %.0f s, exit 0x%08lX%s%s", played ? "while playing" : "before play",
+                              s, (unsigned long)code, crashed ? ", crash.log written" : "", done ? "" : " -- STUCK, ended");
+                cool = true;
+            }
+            verdict = b;
+            // the run's own words: the last 6 KB of its game.log, from a whole line
+            std::string tail = log.size() > 6144 ? log.substr(log.size() - 6144) : log;
+            if (log.size() > 6144 && tail.find('\n') != std::string::npos) tail = tail.substr(tail.find('\n') + 1);
+            logs += "\n=== run " + std::to_string(r + 1) + ": " + R.name + " -- game.log's last lines ===\n" + tail;
+        }
+        std::printf("%s\n", verdict.c_str());
+        std::fflush(stdout);
+        char line[400];
+        std::snprintf(line, sizeof line, "  run %d  %-50s %s\n", r + 1, R.name, verdict.c_str());
+        table += line;
+    }
+    SetEnvironmentVariableW(L"V2_DIAG_SECONDS", nullptr);
+    SetEnvironmentVariableW(L"V2_DIAG_RUN", nullptr);
+
+    // ("voxelbit crash report" first: the server takes nothing else -- cloud/crash/crashd.py)
+    std::string body = "voxelbit crash report -- SELF-TEST (voxelbit.exe --diagnose)\n";
+    body += "version   " + installedVersion(dir) + "\n";
+    body += "gpu       " + gpuNames() + "\n";
+    body += "run line  " + utf8(base) + "\n\n";
+    body += "=== v2 SELF-TEST: " + std::to_string(lived) + " of " + std::to_string(nRuns) + " runs lived ===\n" + table;
+    body += logs;
+    if (body.size() > (240u << 10)) body.resize(240u << 10);   // (the server's 256 KB)
+    if (FILE *f = _wfopen((dir + L"\\selftest.txt").c_str(), L"wb")) {
+        std::fwrite(body.data(), 1, body.size(), f);
+        std::fclose(f);
+    }
+    // (V2_CRASH_REPORTS=0: kept here, not sent -- a developer's own test of the self-test)
+    const char *cr = std::getenv("V2_CRASH_REPORTS");
+    const bool off = cr && std::strcmp(cr, "0") == 0;
+    const bool sent = !off && v2::crashReportPost(body);
+    std::printf("\nself-test done: %d of %d runs lived. Results in %s\\selftest.txt -- %s\n", lived, nRuns,
+                utf8(dir).c_str(), sent ? "and sent to the developer."
+                                   : off ? "not sent (V2_CRASH_REPORTS=0)."
+                                         : "NOT sent (offline?): send that file instead.");
+    std::fflush(stdout);
+    return 0;
+}
+}  // namespace selftest
 
 int main(int argc, char **argv) {
     // -- BEFORE ANYTHING ELSE, INCLUDING THE STOPWATCH ------------------
@@ -376,6 +634,9 @@ int main(int argc, char **argv) {
             freopen_s(&f, "CONOUT$", "w", stderr);
         }
     }
+    // --diagnose: the self-test runs the game as child processes and never becomes one itself (see selftest above)
+    for (int i = 1; i < argc; ++i)
+        if (std::strcmp(argv[i], "--diagnose") == 0) return selftest::run(argc, argv);
     // THE CONSOLE OUTPUT INTO A FILE, WHEN THERE IS NO CONSOLE TO READ (Proton round 3, 2026-10-17):
     // under Wine every "v2 --" startup line and every --stats line went nowhere -- the umu log holds
     // Proton's own lines only -- so DLSS, PhysX and the frame rate could not be read off a Linux run.
@@ -405,7 +666,10 @@ int main(int argc, char **argv) {
             }
         }
         if (!to.empty() && std::freopen(to.c_str(), "w", stdout)) {
-            std::setvbuf(stdout, nullptr, _IOLBF, 1 << 14);
+            // UNBUFFERED, NOT _IOLBF (2026-11-26, found by the crash auto-fix): Microsoft's C runtime has no line
+            // buffering -- _IOLBF is full buffering there -- so a run that died kept its log only up to the last 16 KB
+            // flushed (the AMD friend's self-test runs 3-6 "ended mid-load"). Every line reaches the file as written.
+            std::setvbuf(stdout, nullptr, _IONBF, 0);
             std::freopen(to.c_str(), "a", stderr);
             std::setvbuf(stderr, nullptr, _IONBF, 0);
         }

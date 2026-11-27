@@ -1396,7 +1396,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // Windows and a mouse's own software turn Shift + the wheel into a horizontal scroll -- wheelDelta.x, y zero --
         // which this read as no notch (and the bare branch below as a step LEFT). The menus take either axis.
         const float menuNotch = e.wheelDelta.y != 0.0f ? e.wheelDelta.y : e.wheelDelta.x;
-        if (craftOpen_ && shiftHeld && !consoleOpen_ && !menuOpen_ && !cinema_) {
+        // (...AND NOT THE INVENTORY AT ALL -- user 2026-11-26: "I cant use the scroll wheel on the inventory while
+        //  sprinting": Shift is the sprint, and this branch swallowed every notch the inventory's ring was owed. With the
+        //  inventory up the wheel goes on to the ring below, Shift or not, either axis)
+        if (craftOpen_ && shiftHeld && !invMode_ && !consoleOpen_ && !menuOpen_ && !cinema_) {
             // ...ROUND AND ROUND (user 2026-10-25: "let the player endlessly scroll up/down and recycle the rows in the e
             // menu"): past the top row the bottom one, as the 3 x 3 grid draws them (it stopped at the ends)
             // (NOT IN THE INVENTORY -- user 2026-11-20: "remove the shift + scroll wheel mechanic from the inventory ui": its
@@ -1404,7 +1407,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (menuNotch != 0.0f && !invMode_) cycleCraftRow(menuNotch > 0.0f ? 1 : -1, true);
             return true;
         }
-        if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_))) {
+        if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_ && !craftOpen_))) {   // (the inventory's wheel first)
             player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
             std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
             std::fflush(stdout);
@@ -1427,8 +1430,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // (...NOT IN A VEHICLE: the kit is only to hand once you are out -- user 2026-11-14, "spawn an axe and a hunting
         //  rifle. only accessible when the user exits a vehcile")
-        if (held_.ready() && !menuOpen_ && !car_.on) {
-            cycleHandInRow(e.wheelDelta.y > 0.0f ? 1 : -1);   // (the held item's inventory row -- see cycleHandInRow)
+        // (...EITHER AXIS, user 2026-11-26 -- "I cant use the scroll wheel on the inventory while sprinting": Shift held for
+        //  the sprint turns the wheel sideways -- wheelDelta.x, y zero -- and "y > 0 ? 1 : -1" stepped every notch the
+        //  same way. menuNotch reads either; a zero notch is no step)
+        if (held_.ready() && !menuOpen_ && !car_.on && menuNotch != 0.0f) {
+            cycleHandInRow(menuNotch > 0.0f ? 1 : -1);   // (the held item's inventory row -- see cycleHandInRow)
             std::printf("v2: hand %s\n", held_.name());
             std::fflush(stdout);
         }

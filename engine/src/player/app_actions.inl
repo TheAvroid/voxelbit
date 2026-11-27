@@ -22,6 +22,24 @@
     // death keeps and a respawn hands back.
     bool kitTool(int i) const {
         if (i < 0 || i >= held_.count() || world_.levelOn()) return false;   // the arcade has its own
+        // (--kit NAMES -- physics.bat, user 2026-11-26: "spawn the player with an axe and hunting rifle": those tools alone)
+        if (!opt_.kitNames.empty()) {
+            const std::string nm = held_.tool(i).name ? held_.tool(i).name : "";
+            if (nm.empty()) return false;
+            size_t a = 0;
+            while (a <= opt_.kitNames.size()) {
+                size_t b = opt_.kitNames.find(',', a);
+                if (b == std::string::npos) b = opt_.kitNames.size();
+                size_t s = a, e = b;
+                while (s < e && opt_.kitNames[s] == ' ') ++s;
+                while (e > s && opt_.kitNames[e - 1] == ' ') --e;
+                std::string want = opt_.kitNames.substr(s, e - s);
+                for (char &c : want) if (c == '_') c = ' ';   // (stone_axe = "stone axe": no quotes through a launcher)
+                if (want == nm) return true;
+                a = b + 1;
+            }
+            return false;
+        }
         // (...AND THE FISHING ROD -- user 2026-11-18: "give the player a fishing rod on spawn... keep it in inventory even
         //  on death like the other items": --start-kit's third, handed back on every respawn as the axe and rifle are)
         // (...THE STONE PICK, NOT THE AXE -- user 2026-11-24: "dont have the player spawn with an axe... the axe is on the

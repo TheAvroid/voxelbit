@@ -52,6 +52,7 @@
 
 #include "core/vecmath.h"
 #include "voxel/voxbox.h"
+#include "player/joltworld.h"   // (V2_JOLT=1 -- physics.bat: the same scene on Jolt)
 
 #include <cstdlib>
 #include <cstring>
@@ -206,6 +207,7 @@ class Physics {
 
     // Where it is now: a position and a quaternion (x, y, z, w).
     bool poseOf(int h, Vec3 *p, float *quat) const {
+        if (jolt_) return jolt_->poseOf(h, p, quat);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h; (void)p; (void)quat;
         return false;
@@ -224,6 +226,7 @@ class Physics {
     // HANDED TO THE SOLVER. The other direction: a body that was being
     // driven by hand stops being, and takes the motion it had as its own.
     void makeDynamic(int h, const Vec3 &vel, const Vec3 &spin) {
+        if (jolt_) { jolt_->makeDynamic(h, vel, spin); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -237,6 +240,7 @@ class Physics {
     }
 
     void makeKinematic(int h) {
+        if (jolt_) { jolt_->makeKinematic(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         // CCD OFF FIRST: PhysX refuses it on a kinematic body and says so on
@@ -261,6 +265,7 @@ class Physics {
     // pose the moment it returns -- and it works on a body that has been taken
     // out with setSimulated(false), which is exactly when the shatter needs it.
     void placeAt(int h, const Vec3 &p, const float *quat) {
+        if (jolt_) { jolt_->placeAt(h, p, quat); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         const physx::PxQuat q = quat ? physx::PxQuat(quat[0], quat[1], quat[2], quat[3])
@@ -397,6 +402,7 @@ class Physics {
     // long to be described by one clamp -- see the note in World::updateDebris
     // on why a felled tree needs its own floor.
     void nudgeUp(int h, float dy) {
+        if (jolt_) { jolt_->nudgeUp(h, dy); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)] || dy <= 0.0f) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -423,6 +429,7 @@ class Physics {
     // to what a tree actually weighs and lets the inertia be scaled to match,
     // so the shape still says how it turns and only the scale is corrected.
     void setBodyMass(int h, float kg) {
+        if (jolt_) { jolt_->setBodyMass(h, kg); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)] || kg <= 0.0f) return;
         physx::PxRigidBodyExt::setMassAndUpdateInertia(*bodies_[size_t(h)], kg);
@@ -458,6 +465,7 @@ class Physics {
     // world stopping for a moment -- and a piece born at rest inside a moving
     // parent is a piece the solver has to push out of the way.
     void setVelocity(int h, const Vec3 &lin, const Vec3 &ang) {
+        if (jolt_) { jolt_->setVelocity(h, lin, ang); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -509,6 +517,7 @@ class Physics {
     // picked up mid-wobble. A sleeping body still wakes on contact, so a piece
     // you walk into or land on behaves exactly as before.
     void allowSleep(int h, float threshold) {
+        if (jolt_) { jolt_->allowSleep(h, threshold); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         bodies_[size_t(h)]->setSleepThreshold(threshold);
@@ -538,6 +547,7 @@ class Physics {
     // Wake a sleeping dynamic body -- its world just changed under it. A
     // kinematic one has nothing to wake.
     void wake(int h) {
+        if (jolt_) { jolt_->wake(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -550,6 +560,7 @@ class Physics {
     }
 
     void setSimulated(int h, bool on) {
+        if (jolt_) { jolt_->setSimulated(h, on); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         bodies_[size_t(h)]->setActorFlag(physx::PxActorFlag::eDISABLE_SIMULATION, !on);
@@ -562,6 +573,7 @@ class Physics {
     void setKinematic(int h, bool on);
 
     void stopBody(int h) {
+        if (jolt_) { jolt_->stopBody(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -579,6 +591,7 @@ class Physics {
     // of building it, and the body can never go over faster than the constant.
     // See kFellLeanAcc.
     void addSpin(int h, const Vec3 &axis, float radPerSec) {
+        if (jolt_) { jolt_->addSpin(h, axis, radPerSec); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -605,6 +618,7 @@ class Physics {
     // `add` true adds it to what the body is doing; false replaces it.
     // -----------------------------------------------------------------------
     void spinAbout(int h, const Vec3 &axis, float radPerSec, const Vec3 &pivot, bool add) {
+        if (jolt_) { jolt_->spinAbout(h, axis, radPerSec, pivot, add); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -626,6 +640,7 @@ class Physics {
 
     // THIS BODY IS A CHUNK OF THE TERRAIN -- see v2PatchVsGroundChip: its window is its floor, the patch is not
     void markGroundChip(int h) {
+        if (jolt_) { jolt_->markGroundChip(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -644,6 +659,7 @@ class Physics {
     }
     // THIS BODY IS A FALLING TREE -- see v2FelledVsTrees.
     void markFelled(int h, bool on) {
+        if (jolt_) { jolt_->markFelled(h, on); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -662,6 +678,7 @@ class Physics {
     }
 
     void nudgeSpin(int h, const Vec3 &axis, float radPerSec) {
+        if (jolt_) { jolt_->nudgeSpin(h, axis, radPerSec); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -687,6 +704,7 @@ class Physics {
     // "is it under the ground" has to be asked of.
     // -----------------------------------------------------------------------
     bool boundsOf(int h, Vec3 *lo, Vec3 *hi) const {
+        if (jolt_) return jolt_->boundsOf(h, lo, hi);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h; (void)lo; (void)hi;
         return false;
@@ -703,6 +721,7 @@ class Physics {
     // ...and lift it bodily by this much, keeping its attitude. Used only by
     // the backstop below the world -- see World::updateDebris.
     void liftBy(int h, float dy) {
+        if (jolt_) { jolt_->liftBy(h, dy); return; }   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h; (void)dy;
 #else
@@ -737,6 +756,7 @@ class Physics {
     // The actor's own mass pose, transformed to world. Nothing else in the
     // engine needed this, which is why it was not here.
     bool centreOfMass(int h, Vec3 *out) const {
+        if (jolt_) return jolt_->centreOfMass(h, out);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h; (void)out;
         return false;
@@ -752,6 +772,7 @@ class Physics {
     // ITS ANGULAR DAMPING (World::updateDebris: a body turning in place is braked -- PhysX's default solver has no
     // torsional friction, so one spinning on a contact point otherwise turns for as long as the damping allows)
     void setAngularDamping(int h, float damping) {
+        if (jolt_) { jolt_->setAngularDamping(h, damping); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         bodies_[size_t(h)]->setAngularDamping(damping);
@@ -763,6 +784,7 @@ class Physics {
 
     // A DIAGNOSTIC (/rockcut report): 1 asleep, 2 kinematic, 4 gravity off; -1 no such body
     int stateOf(int h) const {
+        if (jolt_) return jolt_->stateOf(h);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h;
         return -1;
@@ -776,6 +798,7 @@ class Physics {
 
     // What it is doing right now, for the hand-over to the absorb.
     bool velocityOf(int h, Vec3 *lin, Vec3 *ang) const {
+        if (jolt_) return jolt_->velocityOf(h, lin, ang);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)h; (void)lin; (void)ang;
         return false;
@@ -793,6 +816,7 @@ class Physics {
     // this static is woken when it goes. False only for a like-for-like swap
     // -- see World::applyThaws, which wakes what a change really reaches.
     void removeStatic(int h, bool wakeTouching = true) {
+        if (jolt_) { jolt_->removeStatic(h, wakeTouching); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= statics_.size() || !statics_[size_t(h)]) return;
         scene_->removeActor(*statics_[size_t(h)], wakeTouching);
@@ -804,6 +828,7 @@ class Physics {
     }
 
     void releaseBody(int h) {
+        if (jolt_) { jolt_->releaseBody(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         scene_->removeActor(*bodies_[size_t(h)]);
@@ -826,6 +851,7 @@ class Physics {
     // IS THERE ANYTHING SOLID HERE AT ALL? Asked of the scene itself, because
     // every other way of answering it has been an assumption.
     int overlapCount(const Vec3 &at, float r) const {
+        if (jolt_) return jolt_->overlapCount(at, r);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
         (void)at; (void)r;
         return -1;
@@ -866,6 +892,7 @@ class Physics {
     int staticIdOf(int h) const { return h; }
 
     int liveStatics() const {
+        if (jolt_) return jolt_->liveStatics();   // (V2_JOLT: player/joltworld.h)
         int k = 0;
 #if V2_HAS_PHYSX
         for (auto *a : statics_)
@@ -875,6 +902,7 @@ class Physics {
     }
 
     int liveBodies() const {
+        if (jolt_) return jolt_->liveBodies();   // (V2_JOLT: player/joltworld.h)
         int k = 0;
 #if V2_HAS_PHYSX
         for (auto *b : bodies_)
@@ -945,6 +973,7 @@ class Physics {
 
     // A PUSH AT A POINT (an impulse, N s, at a world point) -- the car's wheels on its body. Wakes it
     void impulseAt(int h, const Vec3 &J, const Vec3 &at) {
+        if (jolt_) { jolt_->impulseAt(h, J, at); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -972,6 +1001,7 @@ class Physics {
     }
 #endif
     float massOf(int h) const {
+        if (jolt_) return jolt_->massOf(h);   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return 0.0f;
         return bodies_[size_t(h)]->getMass();
@@ -984,6 +1014,7 @@ class Physics {
     // driven into at a car's pace not a chip's (`depenMs`), continuous collision so a fast one does not pass through a
     // trunk between steps, and never put to sleep under its own wheels' pushes
     void tuneVehicle(int h, const Vec3 &comLocal, float depenMs) {
+        if (jolt_) { jolt_->tuneVehicle(h, comLocal, depenMs); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
         physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -1008,6 +1039,7 @@ class Physics {
     // damped the same way. The submerged part is read off the body's box.
     void airAndWater(float h);
     void liftTimber() {
+        if (jolt_) return;   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (timberLift() <= 0.0f) return;
         for (physx::PxRigidDynamic *a : bodies_) {
@@ -1022,6 +1054,7 @@ class Physics {
 #endif
     }
     void settleTimber() {
+        if (jolt_) return;   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         for (physx::PxRigidDynamic *a : bodies_) {
             if (!a || a->isSleeping()) continue;
@@ -1059,6 +1092,7 @@ class Physics {
     // HOW MANY BODIES THE SOLVER IS STILL WORKING ON -- a pile that never
     // goes to sleep costs a pile's worth every step, for ever.
     int activeDynamics() const {
+        if (jolt_) return jolt_->activeDynamics();   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (!scene_) return 0;
         physx::PxSimulationStatistics st;
@@ -1072,6 +1106,23 @@ class Physics {
     void resetWorstStep() { worstStepMs_ = 0.0; }
 
     bool available() const { return ready_; }
+    bool onJolt() const { return jolt_ != nullptr; }   // (V2_JOLT)
+    // -- JOLT ONLY (physics.bat; on PhysX each is a no-op: -1 / false / 0) -- see player/joltworld.h ------------------------
+    // the felled tree's tearing hinge (raw felling) and the 10 cm voxel ground tiles (voxel-native collision)
+    int addHinge(int h, const Vec3 &pivot, const Vec3 &axis, float minRad, float maxRad, float breakN, float breakRad) {
+        return jolt_ ? jolt_->addHinge(h, pivot, axis, minRad, maxRad, breakN, breakRad) : -1;
+    }
+    void removeHinges(int h) { if (jolt_) jolt_->removeHinges(h); }
+    int liveHinges() const { return jolt_ ? jolt_->liveHinges() : 0; }
+    bool addGlue(int a, int b, float breakN, float breakNm) { return jolt_ ? jolt_->addGlue(a, b, breakN, breakNm) : false; }
+    int liveGlue() const { return jolt_ ? jolt_->liveGlue() : 0; }
+    int takeGlueTorn() { return jolt_ ? jolt_->takeGlueTorn() : 0; }
+    bool setGroundTile(int64_t key, const int16_t *heightVox, int n, int i0, int j0, float voxelM) {
+        return jolt_ ? jolt_->setGroundTile(key, heightVox, n, i0, j0, voxelM) : false;
+    }
+    void removeGroundTile(int64_t key) { if (jolt_) jolt_->removeGroundTile(key); }
+    void clearGroundTiles() { if (jolt_) jolt_->clearGroundTiles(); }
+    int groundTiles() const { return jolt_ ? jolt_->groundTiles() : 0; }
     bool active() const { return ready_ && enabled; }
     const std::string &status() const { return status_; }
 
@@ -1105,6 +1156,10 @@ class Physics {
     int loudN_ = 0, loudLeft_ = 40;
     bool ready_ = false;
     std::string status_ = "not initialised";
+    // V2_JOLT=1 (physics.bat ONLY, user 2026-11-26: "put it exclusively on physics.bat"): the whole scene on Jolt
+    // (player/joltworld.h) -- every call above answered there first; null = PhysX as ever
+    JoltWorld *jolt_ = nullptr;
+    void stepJolt(float dt);
 };
 
 }  // namespace v2

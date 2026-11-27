@@ -113,7 +113,25 @@ struct SendLock {
     ~SendLock() { if (m) { ReleaseMutex(m); CloseHandle(m); } }
 };
 
-void sendNow(const std::string &about) {
+// THE GAME'S OWN LOG TOO (user 2026-11-26: "I thought we took care of him having to send us files?" -- the AMD friend's
+// reports said where it died but not what the run was doing, and getting game.log meant asking him for it): the last
+// 48 KB of the crashed run's game.log rides along. At the crash (voxelbit-crash.exe) that run's log is game.log; at a
+// relaunch main() has already moved it to game.prev.log. Scrubbed with the rest.
+constexpr size_t kMaxGameLog = 48u << 10;
+std::string gameLogTail(bool atCrash) {
+    const std::string name = atCrash ? "game.log" : "game.prev.log";
+    std::string t;
+    if (!readFile(exeDir() + "\\" + name, &t) || t.empty()) return std::string();
+    if (t.size() > kMaxGameLog) {
+        t = t.substr(t.size() - kMaxGameLog);
+        const size_t nl = t.find('\n');
+        if (nl != std::string::npos) t = t.substr(nl + 1);   // (from a whole line)
+        t = "(... earlier lines cut ...)\n" + t;
+    }
+    return "\n=== " + name + " (its last lines) ===\n" + t;
+}
+
+void sendNow(const std::string &about, bool atCrash) {
     SendLock lock;
     const std::string dir = exeDir();
     const std::string logPath = dir + "\\crash.log", markPath = dir + "\\crash.sent";
@@ -137,6 +155,7 @@ void sendNow(const std::string &about) {
         body += about;
         if (!body.empty() && body.back() != '\n') body += '\n';
         body += "\n" + fresh;
+        body += gameLogTail(atCrash);
         scrub(body);
 
         http::Request rq;
@@ -189,8 +208,22 @@ void (*&crashlogAfterReport())() {
     return f;
 }
 
+bool crashReportPost(const std::string &body0) {
+    std::string body = body0;
+    scrub(body);
+    http::Request rq;
+    rq.host = L"update.voxelbit.net";
+    rq.method = L"POST";
+    rq.path = L"/crash";
+    rq.headers = {{L"Content-Type", L"text/plain; charset=utf-8"}, {L"X-VB-Crash", L"1"}};
+    rq.body = body;
+    rq.connectMs = 8000, rq.sendMs = 15000, rq.recvMs = 15000;
+    const http::Response r = http::send(rq);
+    return r.status == 200 && r.body.compare(0, 2, "ok") == 0;
+}
+
 void crashReportsSend(const std::string &about) {
-    std::thread([about] { sendNow(about); }).detach();
+    std::thread([about] { sendNow(about, false); }).detach();
 }
 
 void crashReportsArm(const std::string &about) {
@@ -218,7 +251,7 @@ int crashSenderMain(const std::string &aboutLine) {
     // (the game is still dying when this starts: a moment for the last-chance report to land in crash.log after the
     //  first-chance one that started this)
     Sleep(1500);
-    sendNow(about);
+    sendNow(about, true);
     return 0;
 }
 

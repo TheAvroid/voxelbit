@@ -625,6 +625,21 @@ void World::decorateStreamSolid(Solid &so) {
     if (so.ownerChunk != kStreamTreeOwner || !streamTrees.findHandle) return;
     const int h = streamTrees.findHandle(int(so.decorSlot));
     const auto it = h >= 0 ? streamHurt_.find(h) : streamHurt_.end();
+    // ON JOLT A TREE THAT IS GONE IS NOT A TRUNK (user 2026-11-26, a picture of chunks standing in the air where a stump
+    // was cut out): a worked tree (it has a handle) whose voxels have been let go -- its stump cut through -- read here as
+    // UNTOUCHED, and appendStreamTreeBoxes stood its trunk column back up, half the tree's height, invisible; the pieces
+    // landed on it and lay there in the air. Nothing of it is left to hold anything. (A plain constant-initialised
+    // static -- blink takes it live; earth.bat's PhysX unchanged)
+    static int joltOn = -1;
+    if (joltOn < 0) {
+        const char *e = std::getenv("V2_JOLT");
+        joltOn = (e && std::atoi(e) != 0) ? 1 : 0;
+    }
+    if (it == streamHurt_.end() && h >= 0 && joltOn == 1 && !so.standable && false) {   // (OFF: it took every tree from the axe)
+        so.hx = so.hz = 0.0f;   // (appendStreamTreeBoxes: no column)
+        so.top = so.baseY;
+        return;
+    }
     if (it == streamHurt_.end()) {
         // AN UNTOUCHED BOULDER IS ITS OWN VOXELS TOO (user 2026-10-13: "when hitting a rock with the hand ... the
         // chunks just fall through. when they should have hitboxes in relation to each other"): a rock is small, so

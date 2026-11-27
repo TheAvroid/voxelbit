@@ -1,3 +1,9 @@
+// THE SELF-TEST'S SWITCHES (voxelbit.exe --diagnose, 2026-11-26 -- the AMD friend's camera-pass hang): V2_DIAG_OFF, from
+// the env var of that name (render/tracer.cpp), a mask of parts of the trace taken away -- 1 the ground, 2 the water,
+// 4 the objects (trees, rocks, houses, life, tools), 8 the shadow rays, 16 the lamps. 0, the game, unless a test sets it.
+#ifndef V2_DIAG_OFF
+#define V2_DIAG_OFF 0
+#endif
 // ---------------------------------------------------------------------------
 // TraceLights.slang -- part of Trace.cs.slang: next event estimation: the bulb, the sun and the sky dome.
 //
@@ -139,6 +145,10 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
 {
     sumDiff = float3(0.0f);
     sumSpec = float3(0.0f);
+    // (the self-test's lamps-off run: V2_DIAG_OFF bit 16 -- see TraceGround.slang's V2_DIAG_OFF)
+#if (V2_DIAG_OFF & 16)
+    return;
+#endif
     // -- THE LIST IS THE SWITCH NOW, NOT THE MATERIAL --------------------
     //
     // (user 2026-09-17: "can you make the spark voxel emit volumetric light

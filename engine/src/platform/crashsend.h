@@ -32,6 +32,10 @@ void crashReportsSend(const std::string &about);
 void crashReportsArm(const std::string &about);
 void (*&crashlogAfterReport())();
 
+// ONE REPORT, NOW, WAITED FOR (the self-test's summary -- main.cpp, --diagnose): scrubbed as every report is, POSTed to
+// the same place. `body` must start "voxelbit crash report" (the server takes nothing else). True when it arrived.
+bool crashReportPost(const std::string &body);
+
 // voxelbit-crash.exe's whole job: wait a moment, send what crash.log gained (the same lock and crash.sent as the game's)
 int crashSenderMain(const std::string &aboutLine);
 

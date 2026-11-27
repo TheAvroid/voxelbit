@@ -8400,6 +8400,7 @@ class World {
     bool fellStreamStump(Physics &ph, int handle, double nowMs, int chunkVoxHint);
     void pumpPendingFells(Physics &ph);
     bool fellPending(int handle) const;
+    bool anyPendingFell() const { return !pendingFells_.empty(); }   // (--fell-test: wait for the worker before the clock runs)
     struct StreamHurt {
         VoxAsset a;          // the tree's own voxels: WORLD layout, palette ids (the drawn model's)
         int model = -1;      // its own flyer model (cloneFlyerMesh), -1 until the first blow lands
@@ -9859,6 +9860,26 @@ class World {
         *j1 = gdJ1_;
         return true;
     }
+
+    // -- THE VOXEL GROUND'S REACH (Jolt only -- physics.bat): the square of local voxel columns [i0..i1] x [j0..j1]
+    // where the solver has the ground as 10 cm height tiles (ForestApp::joltGroundTiles). Inside it a window carries no
+    // ground boxes and the floor backstop does not teleport -- the tiles ARE the ground. Empty (i1 < i0) = nowhere.
+    void setVoxelGroundRect(int i0, int j0, int i1, int j1) { vgI0_ = i0, vgJ0_ = j0, vgI1_ = i1, vgJ1_ = j1; }
+    bool onVoxelGround(float x0, float z0, float x1, float z1) const {
+        if (vgI1_ < vgI0_) return false;
+        return int(std::floor(x0 / VOXEL_M)) >= vgI0_ && int(std::floor(x1 / VOXEL_M)) <= vgI1_ &&
+               int(std::floor(z0 / VOXEL_M)) >= vgJ0_ && int(std::floor(z1 / VOXEL_M)) <= vgJ1_;
+    }
+    int vgI0_ = 0, vgJ0_ = 0, vgI1_ = -1, vgJ1_ = -1;
+    // -- A TREE ON ITS HINGE IS NOT IN ITS OWN STUMP (Jolt only -- user 2026-11-26: "the tree seems to 'reset' the moment
+    // it gets severed. like it 'jumps'" / "the tree tilts slightly then stops"). The stump's carved voxels go in every
+    // window exactly; the fallen part's collider is coarser, so where the axe's notch interlocks them the two overlapped:
+    // the solver shoved the trunk out of its stump on its first step (the jump) and it jammed there a few degrees over.
+    // The hinge carries it, so these streamed trees' own stumps are left out of every window from the cut until the wood
+    // tears (77 degrees) or it breaks -- then they are back, for the butt to slide off. {stream handle, band slot}: the
+    // window knows a tree by its SLOT (Solid::decorSlot), the body by its handle (Debris::srcSlot) -- the first cut kept
+    // handles only and never matched a window's tree: the stump stayed in, and a tree with no push stuck at 3 degrees
+    std::vector<std::pair<int, int>> joltOwnStumpOff_;
 
     // WHERE THE HOLES ARE, for anything that has to ask outside this class.
     //

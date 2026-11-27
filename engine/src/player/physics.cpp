@@ -13,6 +13,18 @@
 namespace v2 {
 
 bool Physics::init() {
+    // V2_JOLT=1 (physics.bat ONLY): the scene on Jolt -- player/joltworld.h. PhysX is not brought up at all
+    if (const char *e = std::getenv("V2_JOLT"); e && e[0] == '1') {
+        jolt_ = new JoltWorld();
+        if (jolt_->init(&status_)) {
+            ready_ = true;
+            std::printf("v2: physics on JOLT -- %s\n", status_.c_str());
+            return true;
+        }
+        delete jolt_;
+        jolt_ = nullptr;
+        std::printf("v2: V2_JOLT asked for but Jolt did not come up -- PhysX as ever\n");
+    }
 #if !V2_HAS_PHYSX
     status_ = "built without PhysX";
     return false;
@@ -105,6 +117,11 @@ bool Physics::init() {
 
 bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, float voxelM,
                         int stepVox) {
+    if (jolt_) {   // (V2_JOLT: player/joltworld.h)
+        if (!jolt_->setGroundPatch(heightVox, n, i0, j0, voxelM, stepVox)) return false;
+        groundStep_ = stepVox < 1 ? 1 : stepVox, groundI0_ = i0, groundJ0_ = j0, groundN_ = n;
+        return true;
+    }
 #if !V2_HAS_PHYSX
     (void)heightVox; (void)n; (void)i0; (void)j0; (void)voxelM; (void)stepVox;
     return false;
@@ -160,6 +177,7 @@ bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, fl
 }
 
 bool Physics::setCarGround(const float *heightY, int n, float x0, float z0, float spacing) {
+    if (jolt_) return jolt_->setCarGround(heightY, n, x0, z0, spacing);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)heightY; (void)n; (void)x0; (void)z0; (void)spacing;
     return false;
@@ -202,6 +220,7 @@ bool Physics::setCarGround(const float *heightY, int n, float x0, float z0, floa
 }
 
 void Physics::clearCarGround() {
+    if (jolt_) { jolt_->clearCarGround(); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (carGround_) {
         if (scene_) scene_->removeActor(*carGround_);
@@ -212,6 +231,7 @@ void Physics::clearCarGround() {
 }
 
 void Physics::setMass(int h, float kg) {
+    if (jolt_) { jolt_->setBodyMass(h, kg); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)] || kg <= 0.0f) return;
     physx::PxRigidBodyExt::setMassAndUpdateInertia(*bodies_[size_t(h)], kg);
@@ -221,6 +241,7 @@ void Physics::setMass(int h, float kg) {
 }
 
 void Physics::setBodyWord2(int h, uint32_t w) {
+    if (jolt_) { jolt_->setBodyWord2(h, w); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
     physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -239,6 +260,7 @@ void Physics::setBodyWord2(int h, uint32_t w) {
 int Physics::addBox(const Vec3 &centre, const Vec3 &half, const Vec3 &vel, const Vec3 &spin,
                float density, bool kinematic, float yawRad,
                int ignoreStatic) {
+    if (jolt_) return jolt_->addBox(centre, half, vel, spin, density, kinematic, yawRad, ignoreStatic);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)centre; (void)half; (void)vel; (void)spin; (void)density;
     return -1;
@@ -285,6 +307,7 @@ int Physics::addBox(const Vec3 &centre, const Vec3 &half, const Vec3 &vel, const
 }
 
 void Physics::setPose(int h, const Vec3 &p, const float *quat) {
+    if (jolt_) { jolt_->setPose(h, p, quat); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
     const physx::PxQuat q = quat ? physx::PxQuat(quat[0], quat[1], quat[2], quat[3])
@@ -312,6 +335,7 @@ void Physics::setPose(int h, const Vec3 &p, const float *quat) {
 }
 
 void Physics::clampAbove(int h, float minCentreY) {
+    if (jolt_) { jolt_->clampAbove(h, minCentreY); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
     physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -335,6 +359,7 @@ void Physics::clampAbove(int h, float minCentreY) {
 
 int Physics::addStaticHeightField(const int16_t *colTop, int sx, int sz, float voxelM,
                              const Vec3 &origin, float yawRad) {
+    if (jolt_) return jolt_->addStaticHeightField(colTop, sx, sz, voxelM, origin, yawRad);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)colTop; (void)sx; (void)sz; (void)voxelM; (void)origin; (void)yawRad;
     return -1;
@@ -397,6 +422,7 @@ int Physics::addStaticHeightField(const int16_t *colTop, int sx, int sz, float v
 
 int Physics::addStaticConvex(const int16_t *colTop, int sx, int sz, float voxelM, const Vec3 &origin,
                         float yawRad) {
+    if (jolt_) return jolt_->addStaticConvex(colTop, sx, sz, voxelM, origin, yawRad);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)colTop; (void)sx; (void)sz; (void)voxelM; (void)origin; (void)yawRad;
     return -1;
@@ -457,6 +483,7 @@ int Physics::addStaticConvex(const int16_t *colTop, int sx, int sz, float voxelM
 }
 
 int Physics::addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees) {
+    if (jolt_) return jolt_->addStaticBoxes(boxes, n, holdsTrees);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)boxes; (void)n; (void)holdsTrees;
     return -1;
@@ -484,6 +511,7 @@ int Physics::addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees) {
 }
 
 int Physics::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawRad, float density) {
+    if (jolt_) return jolt_->addChunkBody(pts, n, centre, yawRad, density);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)pts; (void)n; (void)centre; (void)yawRad; (void)density;
     return -1;
@@ -549,6 +577,7 @@ int Physics::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawR
 
 int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
                         float density, const float *quat) {
+    if (jolt_) return jolt_->addCompoundBody(boxes, n, origin, yawRad, density, quat);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)boxes; (void)n; (void)origin; (void)yawRad; (void)density; (void)quat;
     return -1;
@@ -620,6 +649,7 @@ int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, flo
 }
 
 void Physics::setKinematic(int h, bool on) {
+    if (jolt_) { jolt_->setKinematic(h, on); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
     physx::PxRigidDynamic *a = bodies_[size_t(h)];
@@ -642,6 +672,7 @@ void Physics::setKinematic(int h, bool on) {
 }
 
 void Physics::staticsNear(const Vec3 &at, float r, std::vector<int> *ids) const {
+    if (jolt_) { jolt_->staticsNear(at, r, ids); return; }   // (V2_JOLT: player/joltworld.h)
     ids->clear();
 #if V2_HAS_PHYSX
     if (!ready_ || !scene_) return;
@@ -665,6 +696,15 @@ void Physics::staticsNear(const Vec3 &at, float r, std::vector<int> *ids) const 
 }
 
 int Physics::typeBelow(const Vec3 &at, float maxDist, float *dist) const {
+    if (jolt_) {   // (V2_JOLT: player/joltworld.h)
+        const int k = jolt_->shapeKindBelow(at, maxDist, dist);
+#if V2_HAS_PHYSX
+        return k < 0 ? -1 : int(k == 0 ? physx::PxGeometryType::eBOX : k == 1 ? physx::PxGeometryType::eCONVEXMESH
+                                : k == 2 ? physx::PxGeometryType::eHEIGHTFIELD : physx::PxGeometryType::eTRIANGLEMESH);
+#else
+        return k;
+#endif
+    }
 #if !V2_HAS_PHYSX
     (void)at; (void)maxDist; (void)dist;
     return -1;
@@ -686,6 +726,7 @@ int Physics::typeBelow(const Vec3 &at, float maxDist, float *dist) const {
 }
 
 int Physics::supportBelow(int self, const Vec3 &from, float maxDist) const {
+    if (jolt_) return jolt_->supportBelow(self, from, maxDist);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)self; (void)from; (void)maxDist;
     return 0;
@@ -716,6 +757,7 @@ int Physics::supportBelow(int self, const Vec3 &from, float maxDist) const {
 }
 
 void Physics::printBelow(int self, const Vec3 &from, float maxDist) const {
+    if (jolt_) { jolt_->printBelow(self, from, maxDist); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (!ready_ || !scene_) return;
     const physx::PxRigidActor *me = (self >= 0 && size_t(self) < bodies_.size()) ? bodies_[size_t(self)] : nullptr;
@@ -747,6 +789,7 @@ void Physics::printBelow(int self, const Vec3 &from, float maxDist) const {
 }
 
 void Physics::printTouching(int self, float pad, int maxLines) const {
+    if (jolt_) { jolt_->printTouching(self, pad, maxLines); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (!ready_ || !scene_ || self < 0 || size_t(self) >= bodies_.size() || !bodies_[size_t(self)]) return;
     const physx::PxRigidDynamic *me = bodies_[size_t(self)];
@@ -786,6 +829,7 @@ void Physics::printTouching(int self, float pad, int maxLines) const {
 }
 
 void Physics::airAndWater(float h) {
+    if (jolt_) { jolt_->airAndWater(h, waterY, waterFlow); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     // (the river's current, asked once a body every few steps: a sleeping log in running water is woken to be carried)
     static int flowTick = 0;
@@ -838,6 +882,7 @@ void Physics::airAndWater(float h) {
 }
 
 void Physics::step(float dt) {
+    if (jolt_) { stepJolt(dt); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
     if (!ready_ || !enabled || !scene_) return;
     acc_ += (dt > 0.25f) ? 0.25f : dt;   // a long hitch is dropped, never caught up on
@@ -964,7 +1009,56 @@ void Physics::step(float dt) {
 #endif
 }
 
+// THE SAME FIXED STEP AS step() -- 60 Hz, accumulated, a long hitch dropped, up to 8 cheap steps or 4 dear ones and an
+// 8 ms budget a frame, the loud steps said out loud -- on Jolt (V2_JOLT, physics.bat)
+void Physics::stepJolt(float dt) {
+    if (!ready_ || !enabled || !jolt_) return;
+    acc_ += (dt > 0.25f) ? 0.25f : dt;
+    const float h = 1.0f / 60.0f;
+    const int cap = stepMs_ < kCheapStepMs ? 8 : 4;
+    int guard = 0;
+    double spentMs = 0.0;
+    bool overBudget = false;
+    while (acc_ >= h && guard++ < cap) {
+        const auto t0 = std::chrono::steady_clock::now();
+        if (preStep) preStep(h);
+        jolt_->airAndWater(h, waterY, waterFlow);
+        jolt_->simulate(h);
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        stepMs_ = ms;
+        stepSumMs_ += ms;
+        if (ms > kStepLoudMs) ++stepLoudAll_;
+        if (ms > worstStepMs_) worstStepMs_ = ms;
+        if (ms > kStepLoudMs && loudLeft_ > 0) {
+            --loudLeft_, loudMs_ += ms, ++loudN_;
+            std::printf("v2: PHYSICS STEP %.1f ms with %d live bodies, %d active (%d loud steps, %.0f ms total) [jolt]\n", ms,
+                        liveBodies(), jolt_->activeDynamics(), loudN_, loudMs_);
+            std::fflush(stdout);
+        }
+        acc_ -= h;
+        spentMs += ms;
+        if (spentMs >= 8.0 && acc_ >= h) {
+            overBudget = true;
+            break;
+        }
+    }
+    if (guard >= cap || overBudget) {
+        if (loudLeft_ > 0) {
+            --loudLeft_;
+            std::printf("v2: PHYSICS backlog dropped (%d substeps queued, %.1f ms each) [jolt]\n", guard, stepMs_);
+            std::fflush(stdout);
+        }
+        acc_ = 0.0f;
+    }
+}
+
 void Physics::shutdown() {
+    if (jolt_) {   // (V2_JOLT: player/joltworld.h)
+        jolt_->shutdown();
+        delete jolt_;
+        jolt_ = nullptr;
+        ready_ = false;
+    }
 #if V2_HAS_PHYSX
     for (auto *&b : bodies_) {
         if (b) { b->release(); b = nullptr; }

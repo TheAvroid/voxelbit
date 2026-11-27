@@ -4880,6 +4880,30 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     tickCubCryTest();                       // V2_CUB_CRY_TEST only; ui/app_cinema.inl
     tickHitboxAudit();                      // V2_HITBOX_AUDIT only; ui/app_cinema.inl
     tickScreenshot(ctx);                    // the 6 key; world/app_sun.inl
+    // THE SELF-TEST'S RUN (V2_DIAG_SECONDS, set by voxelbit.exe --diagnose -- platform/main.cpp): once the world is up,
+    // "diag: playing"; after that many seconds of it, "diag: survived" and a clean exit. The self-test reads both from
+    // game.log -- a run that never says them died first.
+    if (static const double kDiag = std::getenv("V2_DIAG_SECONDS") ? std::atof(std::getenv("V2_DIAG_SECONDS")) : 0.0;
+        kDiag > 0.0 && !bootLoading_ && clip_.ok) {
+        static auto t0 = std::chrono::steady_clock::now();
+        static int stage = 0;
+        // ("playing" only after 2 s of frames -- the first round, 11-26: printed on frame 1, a run that hung on that same
+        //  first frame read "died while playing")
+        const double inPlay = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        if (stage == 0) {
+            stage = 1;
+            t0 = std::chrono::steady_clock::now();
+        } else if (stage == 1 && inPlay >= 2.0) {
+            stage = 2;
+            std::printf("diag: playing (frame %llu, 2 s in)\n", (unsigned long long)frameTick_);
+            std::fflush(stdout);
+        } else if (stage == 2 && inPlay >= kDiag) {
+            stage = 3;
+            std::printf("diag: survived %.0f s of play\n", kDiag);
+            std::fflush(stdout);
+            askShutdown(0);
+        }
+    }
     // V2_CAM_BENCH=<frame> (with --profile): THE CAMERA PASS'S GPU TIME, EVERY FRAME, from that frame for V2_CAM_BENCH_N
     // (600) frames, then its median, mean, p10 and p90 printed once -- the trace-shader slimming's A/B (2026-11-23: the
     // profiler's average read at exit swung 16.4-19.3 ms for one shader, as wide as the change being measured)

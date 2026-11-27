@@ -1,3 +1,9 @@
+// THE SELF-TEST'S SWITCHES (voxelbit.exe --diagnose, 2026-11-26 -- the AMD friend's camera-pass hang): V2_DIAG_OFF, from
+// the env var of that name (render/tracer.cpp), a mask of parts of the trace taken away -- 1 the ground, 2 the water,
+// 4 the objects (trees, rocks, houses, life, tools), 8 the shadow rays, 16 the lamps. 0, the game, unless a test sets it.
+#ifndef V2_DIAG_OFF
+#define V2_DIAG_OFF 0
+#endif
 // ---------------------------------------------------------------------------
 // TraceWater.slang -- part of Trace.cs.slang: the water surface: the wave field, the voxelised column march, the medium, foam, duckweed and caustics.
 //
@@ -834,7 +840,7 @@ Texture2D<float4> gOceanDisp1;
 Texture2D<float4> gOceanDisp2;
 SamplerState gOceanSamp;
 
-bool oceanOn() { return (gParams.waterFlags & kWFOcean) != 0u && gParams.oceanInfo.z > 0.5f; }
+bool oceanOn() { return (V2_DIAG_OFF & 2) == 0 && (gParams.waterFlags & kWFOcean) != 0u && gParams.oceanInfo.z > 0.5f; }   // (bit 2: the self-test's water-off run)
 
 float gridTop(int L, int2 c, int m)
 {

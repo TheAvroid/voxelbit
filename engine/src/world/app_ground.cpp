@@ -85,6 +85,7 @@ void ForestApp::stepLoose(float dt) {
                 return walkGroundM(ww, x, z);
             });
         world_.flushDebrisInstances();
+        tickPhysWatch(ww);   // (V2_PHYS_WATCH -- physics.bat)
         lap(kLapDebris);
         hDebris_ += hStop();   // --fell-live reads it
         // -- WHATEVER A FELLED TREE WAS CARRYING, FALLING -----------------
@@ -116,6 +117,105 @@ void ForestApp::stepLoose(float dt) {
                 std::fflush(stdout);
             }
         }
+    }
+}
+
+void ForestApp::joltGroundTiles() {
+    static const bool off = [] {
+        const char *e = std::getenv("V2_JOLT_TILES");
+        return e && e[0] == '0';
+    }();
+    if (off || !clip_.ok) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    auto key = [](int ti, int tj) { return (int64_t(ti) << 32) ^ int64_t(uint32_t(tj)); };
+    auto tileOf = [](int v) { return v >= 0 ? v / kJgStride : -((-v + kJgStride - 1) / kJgStride); };
+    // THE WORLD WAS RE-CENTRED: every local column means another place now
+    if (clip_.originX != jgOX_ || clip_.originZ != jgOZ_) {
+        if (!jgHave_.empty()) std::printf("jolt ground: origin moved -- %zu tile(s) dropped%c", jgHave_.size(), 10);
+        physics_.clearGroundTiles();
+        jgHave_.clear();
+        world_.setVoxelGroundRect(0, 0, -1, -1);
+        jgOX_ = clip_.originX, jgOZ_ = clip_.originZ;
+    }
+    jgBuf_.resize(size_t(kJgN) * size_t(kJgN));
+    double sampleMs = 0.0;
+    auto build = [&](int ti, int tj) {
+        const int i0 = ti * kJgStride, j0 = tj * kJgStride;
+        const auto s0 = std::chrono::steady_clock::now();
+        world_.groundPatch(jgBuf_.data(), kJgN, i0, j0, 1);
+        sampleMs += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - s0).count();
+        // NOT WHILE ITS GROUND IS STILL STREAMING IN: a column with no answer yet is a hole, and a tile cut then kept it
+        // for good -- a flight to new ground left holes the piles fell through (physics.bat 11-26: "NO GROUND" at
+        // y -600 just after "flying"). Such a tile is not cut; it is asked again later
+        for (const int16_t v : jgBuf_)
+            if (v <= -32000) return false;
+        if (!physics_.setGroundTile(key(ti, tj), jgBuf_.data(), kJgN, i0, j0, VOXEL_M)) return false;
+        const int64_t k = key(ti, tj);
+        if (std::find(jgHave_.begin(), jgHave_.end(), k) == jgHave_.end()) jgHave_.push_back(k);
+        return true;
+    };
+    int rebuilt = 0, added = 0;
+    // DUG: every tile the box touches is cut again now, whatever the budget -- the ground under a body moved
+    int bi0 = 0, bj0 = 0, bi1 = 0, bj1 = 0;
+    if (world_.groundDirtyBox(&bi0, &bj0, &bi1, &bj1)) {
+        // (a sample sits on its column, and a tile's last column is its neighbour's first: both are cut)
+        for (int tj = tileOf(bj0 - 1); tj <= tileOf(bj1 + 1); ++tj)
+            for (int ti = tileOf(bi0 - 1); ti <= tileOf(bi1 + 1); ++ti)
+                if (std::find(jgHave_.begin(), jgHave_.end(), key(ti, tj)) != jgHave_.end()) rebuilt += build(ti, tj) ? 1 : 0;
+    }
+    // ROUND THE PLAYER, nearest first: the inner 3 x 3 at once (what is falling now lands on it), the rest a few a frame
+    const int pi = tileOf(int(std::floor(player_.pos.x / VOXEL_M))), pj = tileOf(int(std::floor(player_.pos.z / VOXEL_M)));
+    int tries = 0;   // (the inner 3 x 3 at once: at most its 9 a frame, whether they take or not)
+    for (int r = 0, budget = 1; r <= kJgRing; ++r) {   // (one a frame past the inner 3 x 3: ~3 ms each)
+        for (int tj = pj - r; tj <= pj + r; ++tj)
+            for (int ti = pi - r; ti <= pi + r; ++ti) {
+                if (std::max(std::abs(ti - pi), std::abs(tj - pj)) != r) continue;   // this ring only
+                if (std::find(jgHave_.begin(), jgHave_.end(), key(ti, tj)) != jgHave_.end()) continue;
+                if (budget <= 0 && (r > 1 || tries >= 9)) continue;
+                ++tries;
+                if (build(ti, tj)) ++added;
+                if (r > 1) --budget;   // (a refused tile spends its turn too: ~3 ms of sampling either way)
+            }
+    }
+    // ...AND THE ONES CUT BEFORE THAT RULE ARE CUT AGAIN, once, one a frame (user 2026-11-26, "theres still a chunk spasing
+    // out": a piece over a hole such a tile kept fell through it and the floor backstop put it back, over and over -- the
+    // watcher's SPAZZING with 2-4 m travelled, no turn, back where it began). Plain constant-initialised: blink takes it
+    {
+        static size_t refreshAt = 0;
+        if (refreshAt < jgHave_.size()) {
+            const int64_t k = jgHave_[refreshAt++];
+            const int ti = int(k >> 32), tj = int(int32_t(uint32_t(k & 0xffffffff)));
+            if (build(ti, tj)) ++rebuilt;
+            if (refreshAt == jgHave_.size()) {
+                std::printf("jolt ground: every tile cut again (%zu) -- no holes left%c", jgHave_.size(), 10);
+                refreshAt = size_t(-1);   // (once: a tile cut since is whole by the rule above)
+            }
+        }
+    }
+    // ...AND NONE IS EVER TAKEN AWAY. Tiles far behind were dropped (two past the ring) -- and with them the floor under
+    // every pile left there: its windows were cut inside the voxel ground, so they carry none of their own, and 600
+    // pieces woke and fell out of the world as the player walked off (physics.bat 11-26: windows "NO GROUND" at y -10 km,
+    // 928 pieces shown -> 295). A tile is ~17 KB in Jolt; all of phys1's 1 km at 10 cm is ~100 MB, so they stay.
+    // THE SQUARE THAT IS WHOLE: the widest ring round the player with every tile in it built
+    int whole = -1;
+    for (int r = 0; r <= kJgRing && whole == r - 1; ++r) {
+        bool all = true;
+        for (int tj = pj - r; tj <= pj + r && all; ++tj)
+            for (int ti = pi - r; ti <= pi + r && all; ++ti)
+                all = std::find(jgHave_.begin(), jgHave_.end(), key(ti, tj)) != jgHave_.end();
+        if (all) whole = r;
+    }
+    if (whole >= 0)   // (a body's own edge kept a column in from the square's)
+        world_.setVoxelGroundRect((pi - whole) * kJgStride + 1, (pj - whole) * kJgStride + 1,
+                                  (pi + whole + 1) * kJgStride - 1, (pj + whole + 1) * kJgStride - 1);
+    else
+        world_.setVoxelGroundRect(0, 0, -1, -1);
+    if (added || rebuilt) {
+        static int told = 0;
+        const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (told++ < 40 || ms > 8.0)
+            std::printf("jolt ground: %d tile(s) cut, %d re-cut (dug) in %.1f ms (sampling %.1f) -- %zu up, whole out to ring %d (%.0f m)%c",
+                        added, rebuilt, ms, sampleMs, jgHave_.size(), whole, double(whole + 0.5) * kJgStride * VOXEL_M, 10);
     }
 }
 

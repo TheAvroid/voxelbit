@@ -588,6 +588,9 @@ bool ForestApp::resumeLastPos() {
 void ForestApp::saveLastPos() {
     if (opt_.background || !clip_.ok) return;   // (a developer launch too -- its own file, lastPosFile)
     if (bootLoading_ || travelT0_ >= 0.0) return;   // (the boot's view over the spawn, or a jump under way: not a place)
+    // THE RUN LIVED (~10 s in, or a clean exit): the crash-loop guard's mark goes (earlyCrashArm, platform/app_load.cpp)
+    if (const char *base = std::getenv("LOCALAPPDATA"); base && *base)
+        std::remove((std::string(base) + "\\voxelbit-early-crash.txt").c_str());
     if (world_.staged() || world_.levelOn()) return;   // (the deck and the level are not places in the wood)
     const std::string path = lastPosFile(!opt_.playerSaves);
     if (path.empty()) return;

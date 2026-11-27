@@ -75,6 +75,7 @@ target_sources(v1 PRIVATE
     src/ui/app_locate.cpp
     src/ui/app_room.cpp
     src/world/app_ground.cpp
+    src/world/app_physwatch.cpp   # (V2_PHYS_WATCH -- physics.bat's watch, 2026-11-26)
     src/world/app_cave.cpp
     src/world/app_tunnel.cpp
     src/world/app_bridge.cpp
@@ -414,6 +415,25 @@ if(EXISTS ${V2_PHYSX_DIR}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
 else()
     message(STATUS "v1: no PhysX build under ${V2_PHYSX_DIR}/bin -- run build_physx.bat; "
                    "building without rigid body physics")
+endif()
+
+# ---------------------------------------------------------------------------
+# Jolt Physics -- the physics.bat SANDBOX's engine (user 2026-11-26: "I want to have better physics... what if we
+# switched to jolt?" -> "go ahead with everything and put it exclusively on physics.bat"). V2_JOLT=1 (set by
+# physics.bat only) puts the whole Physics scene on Jolt (player/joltworld.cpp); unset, PhysX as ever. Fetched into
+# external/jolt (git clone --branch v5.7.0 https://github.com/jrouwe/JoltPhysics.git jolt), built by cmake/jolt.
+# Absent: player/joltworld_stub.cpp, and V2_JOLT says so and stays on PhysX.
+# ---------------------------------------------------------------------------
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/external/jolt/Jolt/Jolt.cmake)
+    add_subdirectory(cmake/jolt)
+    target_link_libraries(v1 PRIVATE Jolt)
+    target_sources(v1 PRIVATE src/player/joltworld.cpp)
+    set_source_files_properties(src/player/joltworld.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+    target_compile_definitions(v1 PRIVATE V2_HAS_JOLT=1)
+    message(STATUS "v1: Jolt Physics from external/jolt (V2_JOLT=1 -- physics.bat)")
+else()
+    target_sources(v1 PRIVATE src/player/joltworld_stub.cpp)
+    message(STATUS "v1: no external/jolt -- V2_JOLT unavailable, PhysX only")
 endif()
 
 # ---------------------------------------------------------------------------

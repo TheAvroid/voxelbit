@@ -52,6 +52,11 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // THE VOXEL OCEAN'S CODE IS NOT IN THE PROGRAM UNTIL IT IS ON -- see
     // renderSample, which flips V2_OCEAN with kWFOcean
     defs.add("V2_OCEAN", "0");
+    // THE SELF-TEST'S SWITCHES (voxelbit.exe --diagnose -- platform/main.cpp): V2_DIAG_OFF=<mask> takes parts of the
+    // trace away (1 ground, 2 water, 4 objects, 8 shadows, 16 lamps -- TraceGround.slang), to find which one a GPU hangs
+    // in. A number only; anything else is ignored.
+    if (const char *e = std::getenv("V2_DIAG_OFF"); e && *e && std::strspn(e, "0123456789") == std::strlen(e))
+        defs.add("V2_DIAG_OFF", e);
     oceanCompiled_ = false;
     // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
     // carried through every bounce while off -- renderSample flips them

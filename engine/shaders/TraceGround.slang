@@ -1,3 +1,9 @@
+// THE SELF-TEST'S SWITCHES (voxelbit.exe --diagnose, 2026-11-26 -- the AMD friend's camera-pass hang): V2_DIAG_OFF, from
+// the env var of that name (render/tracer.cpp), a mask of parts of the trace taken away -- 1 the ground, 2 the water,
+// 4 the objects (trees, rocks, houses, life, tools), 8 the shadow rays, 16 the lamps. 0, the game, unless a test sets it.
+#ifndef V2_DIAG_OFF
+#define V2_DIAG_OFF 0
+#endif
 // ---------------------------------------------------------------------------
 // TraceGround.slang -- part of Trace.cs.slang: THE GROUND AS A CLIPMAP OF 10 cm
 // COLUMN GRIDS, TRACED DIRECTLY (the streaming test, 2026-10-09; the one-tile
@@ -253,7 +259,7 @@ static const int kClipTopMip = 11;
 float groundConeCamera() { return gClip1.x; }
 float groundConeBounce() { return gClip1.y; }
 float groundConeShadow() { return gClip1.z; }
-bool groundOn() { return gClip0.z > 0.5f; }
+bool groundOn() { return (V2_DIAG_OFF & 1) == 0 && gClip0.z > 0.5f; }   // (bit 1: the self-test's ground-off run -- V2_DIAG_OFF above)
 bool groundMeshOn() { return gClip3.z > 0.5f; }
 
 // -- THE GRASS IN THE WIND, v1.6's WAY (2026-10-11, user: "implement the v1.6 grass sway

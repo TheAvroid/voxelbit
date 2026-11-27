@@ -746,6 +746,10 @@ const Flag kFlags[] = {
     {{"--tdm"}, V2_FLAG { o->tdm = true; return Took; }},
     {{"--spawn-plane"}, V2_FLAG { o->spawnPlane = true; return Took; }},
     {{"--start-kit"}, V2_FLAG { o->startKit = true; return Took; }},
+    {{"--kit"}, V2_FLAG {   // (--start-kit with its own tools by name -- Options::kitNames)
+        if (i + 1 < argc) o->kitNames = argv[++i], o->startKit = true;
+        return Took;
+    }},
     {{"--player-saves"}, V2_FLAG { o->playerSaves = true; return Took; }},
     {{"--forest-sound"}, V2_FLAG { o->levelForestSound = true; return Took; }},
     // --level-map <name>: arrive in one named map of the arcade -- what
