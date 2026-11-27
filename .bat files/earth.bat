@@ -122,6 +122,8 @@ REM --spawn-plane (user 2026-11-14: "on spawn, automatically spawn me in a plane
 REM every spawn and respawn -- kept on a place relaunch too (outside WORLD). --water waveworks (user 2026-11-14: "implement nvidia
 REM wave works 2 and replace our current water. let me toggle the waters"): NVIDIA WaveWorks 2 makes the lake's waves; [\] steps
 REM WaveWorks -> our FFT lake -> the v1.6 sheet; /water names one
+REM (the auto-exposure test, --auto-exposure --exposure-min 1, was on here for an hour on 2026-11-27 and taken back out --
+REM user: "I want you to restore the lighting")
 "%EXE%" --loading-window --load-trace --build-mode               --start-kit --water waveworks --places "%PLACES%" %WORLD% %VOXELBIT_RUNARGS% >> "%LOG%" 2>&1
 popd
 exit /b 0

@@ -327,12 +327,56 @@ void Recorder::screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg,
     bool engineNew = false;     // an engine frame came since the last picture written
     const HWND hw = static_cast<HWND>(screen_);
     ScreenGrab grab;
-    double focusSince = -1.0;
+    constexpr double kNoFocus = -1.0e30;   // (not in front)
+    double focusSince = kNoFocus;
     const double fps = captureFps();
     timeBeginPeriod(1);   // (Windows' 15.6 ms tick is coarser than a slot: the frames came unevenly -- the streamer's)
     std::vector<Job> jobs;
     int64_t n = 0, heldRun = 0;
     bool firstSaid = false;
+    // THE TAKE STARTS ON A PICTURE (user 2026-11-27: "on playback after recording, the starting frame is black. and it lags in
+    // the begining"): slot 0 was due the instant the key was pressed, before the screen grab had opened, copied and read back
+    // its first picture (~0.1-0.5 s) and before the engine's first converted frame had come back -- so the take began on the
+    // fallback buffer's black, then ran the engine's own frames (the RENDERED rate, 13-24 a second, frame generation's left
+    // out) held and repeated in clumps until the focus settle (kFocusSettleS, meant for coming BACK to the window) let the
+    // screen in. Now the clock waits here, up to kStartWaitS, for the first real picture -- the screen's when the game is in
+    // front (it was: the key was pressed in it), else the engine's -- and the take's time and its sound both start on it (the
+    // sound heard while waiting is dropped, so they stay together). In front at the start counts as settled.
+    {
+        constexpr double kStartWaitS = 1.5;
+        const auto w0 = Clock::now();
+        const bool frontAtStart = GetForegroundWindow() == hw && !IsIconic(hw);
+        bool stop = false, got = false;
+        for (;;) {
+            {
+                std::unique_lock<std::mutex> lk(m_);
+                cv_.wait_for(lk, std::chrono::milliseconds(4), [this] { return !queue_.empty() || stopRequested_; });
+                jobs.assign(queue_.begin(), queue_.end());
+                queue_.clear();
+                stop = stopRequested_;
+            }
+            for (const Job &j : jobs) {   // (the engine's frames as they come -- the fallback picture, as below)
+                std::memcpy(engine.data(), ring_[j.ring].mapped, bytes);
+                ring_[j.ring].withEncoder.store(false, std::memory_order_release);
+                engineNew = true;
+            }
+            jobs.clear();
+            if (stop || abandon_) break;
+            const double w = std::chrono::duration<double>(Clock::now() - w0).count();
+            if ((got = frontAtStart ? grab.grab(hw, cfg.width, cfg.height, shot.data(), w) : engineNew)) break;
+            if (w >= kStartWaitS) break;   // (nothing yet: start anyway, on whatever there is)
+        }
+        t0Clock_ = Clock::now();
+        if (audio_ && writer.hasAudio() && !fbuf_.empty()) {   // (the sound heard while waiting: dropped)
+            const int ch = audio_->channels();
+            while (audio_->read(fbuf_.data(), int(fbuf_.size()) / ch) > 0) {}
+        }
+        if (frontAtStart) focusSince = -kFocusSettleS;   // (in front when the key was pressed: settled already)
+        std::printf("v2: the take starts on %s, %.0f ms after the key\n",
+                    !got ? "no picture yet (waited)" : frontAtStart ? "the screen's first picture" : "the engine's first frame",
+                    1000.0 * std::chrono::duration<double>(t0Clock_ - w0).count());
+        std::fflush(stdout);
+    }
     for (;;) {
         const double due = double(n) / fps;
         bool stop = false;
@@ -357,8 +401,8 @@ void Recorder::screenEncode(VideoWriter &writer, const VideoWriter::Config &cfg,
 
         const double t = secs();
         const bool front = GetForegroundWindow() == hw && !IsIconic(hw);
-        if (!front) focusSince = -1.0;
-        else if (focusSince < 0.0) focusSince = t;
+        if (!front) focusSince = kNoFocus;
+        else if (focusSince == kNoFocus) focusSince = t;
         const bool late = t - due > 1.0 / fps && writer.hasLastFrame();
         bool shotOk = false;
         if (!late && front && t - focusSince >= kFocusSettleS)

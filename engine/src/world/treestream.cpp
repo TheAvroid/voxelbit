@@ -114,6 +114,24 @@ uint32_t flHash(int x, int z, uint32_t s) {
     h = (h ^ (h >> 13)) * 1274126177u;
     return h ^ (h >> 16);
 }
+// THE FOREST THINNED (user 2026-11-27: "the trees are so dense I cant really move through the forest" -> "lets try to thin out
+// the forest by 25%"): V2_FOREST_THIN=<percent> leaves that share of the tree layer's crowns out, each by a fixed hash of
+// where it stands -- the same trees every launch, on every map. A thinned crown keeps its RECORD (its index is its TreeId and
+// seeds every later tree's species -- deleting it would re-roll the forest and point the saves' felled trees at others):
+// fill gives it an empty slot, so it has no model, no trunk to walk into, no share of the far ground's canopy tint, and no
+// web or beehive hung on it. 0 / unset: every crown, as before.
+static int forestThinPermille() {
+    static const int v = [] {
+        const char *e = std::getenv("V2_FOREST_THIN");
+        const double p = e && *e ? std::atof(e) : 0.0;
+        return int(std::clamp(p, 0.0, 100.0) * 10.0 + 0.5);
+    }();
+    return v;
+}
+static bool forestThinned(float x, float z) {
+    const int pm = forestThinPermille();
+    return pm > 0 && int(flHash(int(std::lround(x * 10.0f)), int(std::lround(z * 10.0f)), 0x7A1Bu) % 1000u) < pm;
+}
 float flNoise(double x, double z, double cell, uint32_t s) {   // 0..1, smooth, on a cell lattice
     const double fx = x / cell, fz = z / cell;
     const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
@@ -1134,6 +1152,7 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
         static const bool kCount = std::getenv("V2_WEB_COUNT") != nullptr;
         static long nOld = 0, nNew = 0, nRegions = 0;
         auto host = [&](const Rec &t, int n, uint32_t salt, float layer, size_t ti) {
+            if (layer == 0.0f && forestThinned(t.x, t.z)) return;   // (no web on a thinned tree -- see forestThinned)
             const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), salt);
             if (h % uint32_t(n) != 0u) return;
             if ((v.cover(t.x, t.z) >> 4) == 5 || ground.peakSnowAt(v, t.x, t.z) >= 0.05f) return;
@@ -1166,6 +1185,7 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
     if (hiveKind < 0) return;
     for (size_t ti = 0; ti < trees.size(); ++ti) {
         const Rec &t = trees[ti];
+        if (forestThinned(t.x, t.z)) continue;   // (no hive on a thinned tree -- see forestThinned)
         const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0xB33Eu);
         const bool aspen = t.group == kAspen;
         if (aspen ? (t.h < kHiveMinAspenM || float(h & 4095u) / 4095.0f >= kHiveAspenP)
@@ -1873,6 +1893,42 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         }
     });
     std::vector<float>().swap(rec);
+    // THE UNDERSTOREY (user 2026-11-27: "implement all 4" -- #4: the lidar finds the canopy's crowns, not the young trees
+    // under them -- 64-103 a hectare against a real west-side wood's 200-600 stems): on the North Cascades' map, beside
+    // kUnderPct% of the conifers 25 m and over, one sapling 3-9 m off the trunk, 2.5-7.5 m tall -- the shade-tolerant three
+    // a west-side wood regenerates with (western hemlock 55%, Pacific silver fir 25%, western redcedar 20%; pinegen's
+    // understorey slots 244..249, picked by height). None on the dry east slope (pnwEastAt: open pine and fir, little
+    // understorey). APPENDED after the file's crowns, so every real tree keeps its index -- its TreeId and its species'
+    // seed; marked Rec::aux = 1, so a far thinned region (fill, a.step > 1) and the far ground's tint leave them out.
+    // V2_UNDERSTORY=<percent> (0: none).
+    if (pnw_) {
+        static const int kUnderPct = std::getenv("V2_UNDERSTORY") ? std::clamp(std::atoi(std::getenv("V2_UNDERSTORY")), 0, 100) : 35;
+        if (kUnderPct > 0) {
+            std::vector<Rec> add;
+            add.reserve(recs.size() / 6);
+            for (const Rec &t : recs) {
+                if (t.group != kConifer || t.h < 25.0f || t.aux) continue;
+                const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0x0DE5u);
+                if (h % 100u >= uint32_t(kUnderPct)) continue;
+                if (pnwEastAt(t.x, t.z)) continue;
+                const float ang = 6.2831853f * float((h >> 8) & 1023u) / 1023.0f;
+                const float dist = 3.0f + 6.0f * float((h >> 18) & 255u) / 255.0f;
+                Rec u;
+                u.x = float(double(t.x) + double(dist * std::cos(ang)));
+                u.z = float(double(t.z) + double(dist * std::sin(ang)));
+                u.h = 2.5f + 5.0f * float((h >> 26) & 63u) / 63.0f;
+                u.r = std::clamp(0.28f * u.h, 0.7f, 2.0f);
+                u.group = kConifer;
+                u.aux = 1;
+                const uint32_t q = flHash(int(h & 0xFFFFu), int(h >> 16), 0x5A9Eu) % 20u;
+                u.sp = uint8_t(q < 11u ? pinegen::kPgWHemlock : q < 16u ? pinegen::kPgSilverFir : pinegen::kPgWRedcedar);
+                add.push_back(u);
+            }
+            recs.insert(recs.end(), add.begin(), add.end());
+            std::printf("  trees    the understorey: %zu saplings beside %d%% of the 25 m+ conifers (V2_UNDERSTORY=0: none)\n", add.size(),
+                        kUnderPct);
+        }
+    }
     int overPlots = 0, conifers = 0;
     for (const Rec &r : recs) {   // (the counts, as the one loop kept them)
         if (r.group == kConifer) ++conifers, overPlots += !tmGrid_.empty() && tmPlotAt(r.x, r.z) > 0;
@@ -1900,6 +1956,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         if (w > 0 && hgt > 0 && w <= 4096 && hgt <= 4096) {
             std::vector<float> area(size_t(w) * size_t(hgt), 0.0f);
             for (const Rec &r : recs) {
+                if (forestThinned(r.x, r.z) || r.aux == 1) continue;   // (a thinned crown, a sapling under the canopy: no tint)
                 const int i = int((double(r.x) - coverX0_) / kCoverCellM), j = int((double(r.z) - coverZ0_) / kCoverCellM);
                 const float cr = std::clamp(r.r, 1.0f, 8.0f);
                 area[size_t(j) * size_t(w) + size_t(i)] += 3.14159265f * cr * cr;
@@ -3509,6 +3566,13 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         // OVER A CAVE'S DUG MOUTH: nothing (see addNoPlace) -- a boulder by its whole footprint
         if (!noPlace_.empty() &&
             noPlaceAt(r.x, r.z, layer == kRockL ? 0.75f * std::max(0.3f, 2.0f * r.r) : layer == kTreeL ? 0.6f : 0.3f)) {
+            slots_[size_t(a.start + j)] = World::TreeSlot{};
+            continue;
+        }
+        // THINNED OUT (V2_FOREST_THIN -- see forestThinned): nothing in its slot, the record kept
+        // ...and THE UNDERSTOREY'S SAPLINGS (Rec::aux 1 -- see load) only near: a far region drawn every step-th tree
+        // would spend its few slots on 3 m saplings standing under a canopy no one sees into from there
+        if (layer == kTreeL && (forestThinned(r.x, r.z) || (r.aux == 1 && stepA > 1))) {
             slots_[size_t(a.start + j)] = World::TreeSlot{};
             continue;
         }

@@ -55,6 +55,18 @@ struct BedTiles {
     // (half of it ~0 m: a straight seam), and every pond would have taken the fill's Tahoe depths. Water whose surface
     // is not this one's is not the survey's (ClipGround::waterDepthM). -1e9: not known (everything is).
     float levelM = -1.0e9f;
+    // ...OR SEVERAL LAKES, EACH AT ITS OWN SURFACE (2026-11-27, user: "implement" real lake depth -- the North Cascades'
+    // three reservoirs, Ross ~495 m, Diablo ~366 m, Gorge lower, in one bed file): <name>.vbbed.levels, one surface a
+    // line (metres, the DEM's datum), read at open; when it is there, water at ANY of them takes the bed (within the same
+    // tolerances levelM had) and levelM is the first. No file: levelM's one median, as Tahoe has always had.
+    static constexpr int kMaxLevels = 8;
+    float levels[kMaxLevels] = {};
+    int nLevels = 0;
+    bool levelNear(float hm, float tol) const {
+        for (int i = 0; i < nLevels; ++i)
+            if (hm - levels[i] <= tol && levels[i] - hm <= tol) return true;
+        return false;
+    }
     std::vector<std::pair<double, double>> surveyedAt;   // a few surveyed cells' world (x, z), for that
 
     struct View {
@@ -64,6 +76,13 @@ struct BedTiles {
         std::vector<uint16_t> cm;
         std::shared_ptr<const Coarse> coarse;   // the whole lake's (any view of a bed file has it, holes or not)
         float levelM = -1.0e9f;                 // the surveyed lake's surface (BedTiles::levelM)
+        float levels[BedTiles::kMaxLevels] = {};   // ...or the lakes' surfaces (BedTiles::levels, the .levels file)
+        int nLevels = 0;
+        bool levelNear(float hm, float tol) const {
+            for (int i = 0; i < nLevels; ++i)
+                if (hm - levels[i] <= tol && levels[i] - hm <= tol) return true;
+            return false;
+        }
         float coarseDepthM(double wx, double wz) const { return coarse ? coarse->depthM(wx, wz) : -1.0f; }
         // the depth under the surface at a world point, metres (< 0: none known)
         float depthM(double wx, double wz) const;

@@ -3186,7 +3186,12 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 const float streak = 0.45f + 0.9f * wNoise2(float2(pw.x * 0.9f + pw.y * 0.35f, pw.y * 2.6f - pw.x * 0.5f));
                 const float v = saturate(fc * shoal * streak);
                 const float r = frac(sin(dot(cell, float2(12.9898f, 78.233f))) * 43758.5453f);
-                h.foam = v * (1.0f - river) > 0.12f + 0.6f * r ? 0.9f + 0.1f * frac(r * 7.13f) : 0.0f;
+                // HALF THE WHITECAPS (user 2026-11-27, on the lakes: "can you reduce the foam in half"): a cell that would be
+                // foam stays foam on its own second coin, kWwFoamKeep of them -- half the white, the same look (a dimmer
+                // value would grey every patch instead; a lower density reshapes them)
+                static const float kWwFoamKeep = 0.5f;
+                const float keep = frac(sin(dot(cell, float2(39.3467f, 11.1353f))) * 43758.5453f);
+                h.foam = (v * (1.0f - river) > 0.12f + 0.6f * r && keep < kWwFoamKeep) ? 0.9f + 0.1f * frac(r * 7.13f) : 0.0f;
             }
             // THE SURF'S, THE RIVER'S AND THE WAKE'S FOAM, in voxels as the whitecaps' (each 10 cm cell of the world's grid
             // all foam or none, its own threshold)

@@ -1199,8 +1199,9 @@ struct PgSlotSpec {
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
 //  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204;
 //  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222; the North Cascades' own, 2026-11-27, 223..243)
-inline constexpr int kPgLiveCount = 244;
-inline constexpr int kPgPnw0 = 223, kPgPnwN = 21;   // (the North Cascades' own slots -- generatePines pnw)
+inline constexpr int kPgLiveCount = 250;   // (244 until 2026-11-27: + the Cascades' six understorey saplings, 244..249)
+inline constexpr int kPgPnw0 = 223, kPgPnwN = 27;   // (the North Cascades' own slots -- generatePines pnw)
+inline constexpr int kPgUnder0 = 244, kPgUnderN = 6;   // (...the last six of them its understorey saplings -- young)
 inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
 inline constexpr int kPgYosFoot0 = 205, kPgYosFootN = 18;     // (...and its foothills' and Valley's, 2026-11-17 -- the same switch)
@@ -1556,6 +1557,16 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgRedAlder, 24.0f, 0.55f, 0.9f, kPgOpen, 0, "red alder of the river bar, a narrow rounded crown"},
     {kPgRedAlder, 18.0f, 0.60f, 0.9f, kPgOpen, kPgMulti, "red alder clump on the landslide"},
     {kPgRedAlder, 28.0f, 0.50f, 0.9f, kPgOpen, kPgDense, "tall red alder, the white-blotched bark"},
+    //    THE UNDERSTOREY 244..249 (user 2026-11-27: "implement all 4" -- #4, the small trees the lidar misses under the
+    //    canopy): the shade-tolerant three a west-side wood regenerates with, as SAPLINGS -- young (age < 1), so their limbs
+    //    run to the ground (the adults' crowns start 30% up -- see crownBaseV). TreeStream's understorey picks them by
+    //    height (kindFor: the species' nearest), 2.5-7.5 m.
+    {kPgWHemlock, 3.5f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "western hemlock sapling in the shade, nodding tip"},
+    {kPgWHemlock, 6.5f, 0.45f, 0.95f, kPgFull, kPgNod | kPgDroop, "young western hemlock under the canopy"},
+    {kPgSilverFir, 3.0f, 0.55f, 0.95f, kPgFull, kPgDense, "Pacific silver fir sapling, flat sprays"},
+    {kPgSilverFir, 6.0f, 0.45f, 0.95f, kPgFull, 0, "young Pacific silver fir in the shade"},
+    {kPgWRedcedar, 4.0f, 0.55f, 0.95f, kPgFull, kPgDroop | kPgDense, "western redcedar sapling, lacy sprays to the ground"},
+    {kPgWRedcedar, 7.5f, 0.50f, 0.95f, kPgFull, kPgDroop, "young western redcedar under the canopy"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1787,7 +1798,9 @@ inline std::array<PgSlot, kPgPineCount> pgMakeSlots() {
     for (int i = 0; i < kPgPineCount; ++i) {
         const PgSlotSpec &sp = kPgSlotSpecs[size_t(i)];
         const float a = sp.hM / pgMatureM(sp.kind);
-        const float age = i < kPgYoungCount ? std::clamp(a, 0.1f, 0.9f) : std::clamp(a, 1.0f, 1.8f);
+        // (the Cascades' understorey saplings, kPgUnder0.., are young too -- grown as saplings, their limbs to the ground)
+        const bool youngSlot = i < kPgYoungCount || (i >= kPgUnder0 && i < kPgUnder0 + kPgUnderN);
+        const float age = youngSlot ? std::clamp(a, 0.1f, 0.9f) : std::clamp(a, 1.0f, 1.8f);
         const int sz = int(sp.hM * kPgGrow * 10.0f + 0.5f);   // 10 cm voxels
         const float w = std::max(15.0f, float(sz) * sp.wr);
         const int sx = int(w) | 1;
@@ -2638,6 +2651,17 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     static const bool lowLimbs = std::getenv("V2_TROPICS_LOW_LIMBS") != nullptr;
     if (pgIsTropics(kind) && kind != kPgHau && !lowLimbs)
         crownBaseV = std::max(crownBaseV, std::min(26.0f, float(H) * 0.6f));
+    // ...AND THE NORTH CASCADES' TOO (user 2026-11-27: "the trees are so dense I cant really move through the forest" ->
+    // "implement all 4"): on foot the player is walled by a tree's WOOD (needles pass), and the Cascades kinds limbed from
+    // 0.7 m (kPgFull 2-7% of H, redcedar 5-14%, hemlock 12-25%) -- chest-high limbs every ~10 m. A mature conifer in a closed
+    // stand self-prunes: its live crown starts 30-60% up the bole. An ADULT's crown now starts at 30% of its height, never
+    // under 3 m, never over 15 m; the young (the understory, limbs to the ground in the shade) keep theirs.
+    // V2_PNW_LOW_LIMBS=1: the old low limbs, for an A/B.
+    static const bool pnwLowLimbs = std::getenv("V2_PNW_LOW_LIMBS") != nullptr;
+    // (the Cascades' OWN kinds only: pgTree knows no map, and the borrowed ones -- Douglas-fir, ponderosa... -- grow on the
+    //  Sierra maps too; the west slope's Douglas-fir already starts its crown 18-32% up)
+    if (pgIsPnw(kind) && !young && !pnwLowLimbs)
+        crownBaseV = std::max(crownBaseV, std::clamp(float(H) * 0.30f, 30.0f, 150.0f));
     const float crownBase = crownBaseV;
 
     if (has(kPgMulti)) {

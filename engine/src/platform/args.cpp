@@ -563,6 +563,8 @@ const Flag kFlags[] = {
         o->expKeyGiven = true;
         return Took;
     }},
+    {{"--exposure-min"}, V2_FLAG { argFloat(argc, argv, i, &o->expMin); o->expMinGiven = true; return Took; }},
+    {{"--exposure-max"}, V2_FLAG { argFloat(argc, argv, i, &o->expMax); o->expMaxGiven = true; return Took; }},
     {{"--cloud-moon-key"}, V2_FLAG {
         argFloat(argc, argv, i, &o->cloudMoonKey); o->cloudMoonKeyGiven = true;
         return Took;

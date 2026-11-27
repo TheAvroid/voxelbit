@@ -452,7 +452,8 @@ struct ClipGround {
     bool snowAt(double wx, double wz) const;   // the peaks' snow lies there (world m, >= 5 cm: as drawn, 2026-11-21) -- the life's snow
    private:
     bool builtWaterGone(double x, double z, float hM) const {
-        return builtAt(x, z) && !(bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);
+        return builtAt(x, z) && !(bed_.nLevels > 0 ? bed_.levelNear(hM, 2.0f)
+                                                   : bed_.levelM > -1.0e8f && std::fabs(hM - bed_.levelM) < 2.0f);
     }
     uint8_t natPhoto_[8] = {};   // the photograph's NATURAL colours (no roof grey, no road white, no water)
     int natPhotoN_ = 0;

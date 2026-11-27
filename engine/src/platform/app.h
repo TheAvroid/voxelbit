@@ -1396,6 +1396,10 @@ struct Options {
     bool bloomThresholdGiven = false;
     float expKey = 0.14f;
     bool expKeyGiven = false;
+    // the auto-exposure multiplier's rails (Post::expMin / expMax) -- --exposure-min 1 = it only ever BRIGHTENS past the
+    // manual stop (user 2026-11-27: "its very dark on the floor" -- a wood floor lifted, an open view left as tuned)
+    float expMin = 0.15f, expMax = 6.0f;
+    bool expMinGiven = false, expMaxGiven = false;
     float moonScale = 1.0f;
     bool moonScaleGiven = false;
     // Pins the phase, 0 full .. 0.5 new. Without it the phase runs off the day

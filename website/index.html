@@ -463,9 +463,10 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   <!-- (the NEWEST v1.8 -- user 2026-11-23: "update the website with the new video. again, cut out the ending with the apple falling": cut at 52.83 s, the white room at 52.850; was timeline4) -->
   <!-- (v1.8 again -- user 2026-11-24: "take v1.8 on the desktop and upload it to the website": re-saved 17:09, white apple room at 52.850 s -> cut at 52.83; was timeline5) -->
   <!-- (v1.8 again -- user 2026-11-25: "take v1.8 on the desktop and make that the website landing page. remove the apple at the end as per usual": re-saved 16:09, apple room at 52.850 s -> cut at 52.83; was timeline6) -->
-  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline7.jpg?v=1" aria-hidden="true">
-    <source src="timeline7.mp4?v=1" type="video/mp4">
-    <source src="timeline7.webm?v=1" type="video/webm">
+  <!-- (v1.9 -- user 2026-11-27: "I want you to put the v1.9 on the website": OneDrive/Desktop/v1.9.mp4 (the North Cascades forests trailer, HEVC 3820x1990, 39.0 s) cut 6.55 -> 29.60 s: after its own "voxelbit presents" black has gone (this page draws that itself, over the video) and before the dissolve into the apple room at 29.617; 2560 wide like timeline7; was timeline7) -->
+  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline8.jpg?v=1" aria-hidden="true">
+    <source src="timeline8.mp4?v=1" type="video/mp4">
+    <source src="timeline8.webm?v=1" type="video/webm">
   </video>
   <div class="hero-shade" aria-hidden="true"></div>
   <div class="seq" aria-hidden="true">
@@ -515,8 +516,24 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   var root = document.documentElement;
   var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+  // THE FILM WAITS FOR THE INTRO (user 2026-11-27: "it seems it doesnt start on the first clip on the website?" ... "I mean
+  // the first world clip"): the .seq black covers the hero for 4.3 s and fades by 6.5 s, and the video used to autoplay
+  // under it -- the v1.9 loop's first shot (the Diablo Lake overlook, ~4 s) was over before it showed. Now it holds on its
+  // first frame and starts as the black begins to fade (seqout's start), or at once on a skip; with reduced motion (no
+  // intro) it just plays.
+  var film = document.querySelector('.hero-video');
+  var seq = document.querySelector('.seq');
+  function roll() { if (film && film.paused) { var p = film.play(); if (p && p.catch) p.catch(function () {}); } }
+  if (film && seq && !reduce) {
+    film.removeAttribute('autoplay');
+    film.pause();
+    film.currentTime = 0;
+    seq.addEventListener('animationstart', function (e) { if (e.animationName === 'seqout') roll(); });
+    setTimeout(roll, 4300);   // (the same moment, should the event not come)
+  } else roll();
+
   // skip the opening sequence (button, a key, or any scroll)
-  function skip() { root.classList.add('skipped'); }
+  function skip() { root.classList.add('skipped'); roll(); }
   document.getElementById('skip').addEventListener('click', skip);
   window.addEventListener('keydown', skip, { once: true });
   window.addEventListener('scroll', function () { if (window.scrollY > 20) skip(); }, { passive: true });

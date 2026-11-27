@@ -211,6 +211,8 @@ auto BedTiles::view(double wx0, double wz0, double wx1, double wz1) -> View {
     v.fillHoles();
     v.coarse = coarse_;
     v.levelM = levelM;
+    v.nLevels = nLevels;
+    for (int i = 0; i < nLevels; ++i) v.levels[i] = levels[i];
     return v;
 }
 

@@ -302,6 +302,17 @@ bool ClipGround::load(const std::string &demPath, const std::string &covPath, st
                 std::printf("  lake bed its lake's surface %.1f m ASL -- other water keeps the shore rule\n",
                             double(bed_.levelM + tiles_.datum));
             }
+            // ...OR THE LAKES' SURFACES, LISTED (<name>.vbbed.levels -- see BedTiles::levels): several reservoirs in one bed
+            if (FILE *lf = std::fopen((bp + ".levels").c_str(), "r")) {
+                double m = 0.0;
+                while (bed_.nLevels < BedTiles::kMaxLevels && std::fscanf(lf, "%lf", &m) == 1)
+                    bed_.levels[bed_.nLevels++] = float(m - tiles_.datum);
+                std::fclose(lf);
+                if (bed_.nLevels > 0) {
+                    bed_.levelM = bed_.levels[0];
+                    std::printf("  lake bed %d lakes' surfaces from %s.levels\n", bed_.nLevels, bp.c_str());
+                }
+            }
         }
     }
     buildLakeReach();
@@ -613,7 +624,9 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     // south shore (Pope marsh, round (-1417, 16721)) stand 0.7..1.9 m over Tahoe's hydro-flattened 1897.89 and read
     // the survey's 512 m tiles -- junk 0.3..3.7 m depths in some cells, the coarse fill in the rest: turquoise blots
     // cut off square at the tile edges. Tahoe's own DEM is flat to the centimetre; a lagoon is not Tahoe.
-    if (sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 0.5f) return rule(shoreD);
+    if (sh.bed.nLevels > 0 ? !sh.bed.levelNear(v.heightM(wx, wz), 0.5f)
+                           : sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 0.5f)
+        return rule(shoreD);
     if (sh.bed.any) {
         float d = sh.bed.depthM(wx, wz);
         // THE SURVEY MEETS THE SHORE ON A SLOPE: its 2 m cells carry their depth right up to the waterline

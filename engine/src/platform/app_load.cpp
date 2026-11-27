@@ -1305,6 +1305,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     tracer_.post().bloom = opt_.bloom;
     if (opt_.bloomThresholdGiven) tracer_.post().bloomThreshold = opt_.bloomThreshold;
     if (opt_.expKeyGiven) tracer_.post().expKey = opt_.expKey;
+    if (opt_.expMinGiven) tracer_.post().expMin = opt_.expMin;
+    if (opt_.expMaxGiven) tracer_.post().expMax = opt_.expMax;
     if (volfog_.init(getDevice())) {
         tracer_.setVolFog(&volfog_);
         std::printf("  fog      volumetric, %s\n", volfog_.status().c_str());
