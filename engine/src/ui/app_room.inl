@@ -184,7 +184,13 @@
     //    and cinema mode following it once it has been drawn a moment. Built after onLoad, as the 1 cm trees are.
     bool deckVr() const { return opt_.deckVr; }
     bool vrTrees() const { return opt_.deckVrTrees; }
-    bool deckCow() const { return opt_.deckCow; }   // (asseteditor.bat: the cow alone -- publishDeckCow)
+    // (asseteditor.bat: the animals -- publishDeckCow; ...or the trees, [L]'s two buttons since 2026-11-28: deckLifeNow_ -1 =
+    //  as launched (--deck-cow), else what the button picked -- setDeckLife)
+    bool deckCow() const { return deckLifeNow_ >= 0 ? deckLifeNow_ != 0 : opt_.deckCow; }
+    int deckLifeNow_ = -1;
+    void setDeckLife(bool life);
+    // [L]'s scanned Douglas-firs switch (asset.bat -- TreeStream::deckScans): the list taken again, the shown tree regrown
+    void setDeckScans(bool on);
     // APPLE.BAT'S END CARD (--deck-apple): the logo's letters and the apple, built once after the load (buildDeckApple),
     // animated on their own clock from the moment the camera is set (publishDeckApple)
     bool deckApple() const { return opt_.deckApple; }
@@ -200,7 +206,10 @@
     // THE SHOWCASE'S ORBIT CAMERA AND ITS TAKEN KEYS: vr.bat and the trees' asseteditor -- NOT the cow's room, where you
     // walk in first person as in the game (user 2026-11-18: "on the asset editor let me walk around in first person like
     // on the earth.bat"): every key, the mouse look, Esc's ladder and the cursor are the game's own there
-    bool vrOrbit() const { return opt_.deckVr && !opt_.deckCow; }   // (asseteditor.bat: the deck's trees in the showcase's room)
+    // (EVERY SHELF FILMED since 2026-11-28 -- user: "remove the player from the asset.bat... only have it in cinema mode, or the
+    //  current mode where it centered on the object. I dont want the player in this": the animals' room was walked in first
+    //  person (--deck-cow); now it is filmed round the animal as the trees are -- no player, no walk, the pointer free)
+    bool vrOrbit() const { return opt_.deckVr; }   // (asseteditor.bat: the deck's trees in the showcase's room)
     int vrBase_ = -1, vrModel_ = -1, vrSx_ = 0, vrSy_ = 0, vrSz_ = 0, vrFrames_ = 0;
     bool vrTried_ = false, vrCineDone_ = false;
     void buildDeckVr();

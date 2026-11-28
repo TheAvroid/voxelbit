@@ -889,7 +889,39 @@ static std::vector<stonegen::LidarShape> gRockShapes;
 
 // A DECK TREE'S VOXELS, grown again (V2_DECK_ALL's species the map has no model for): slot < 1000 a pinegen slot, as
 // generatePines grows it; 1000 + i the birchgen aspen slot i, as generateModels does
+// THE SCANNED DOUGLAS-FIRS (user 2026-11-28: "do the real step data for the douglas firs" -> "make sure to only build these
+// new trees in asset.bat, not earth"): tools/dfir_scan.py's real trees -- Weiser et al. 2022's ground laser scans (CC-BY-SA
+// 4.0), voxelized at 10 cm in the game's own Douglas-fir colours -- C:/voxelbit/library/trees_scan/douglas-fir/*.vox.
+// ASSET.BAT'S DECK ONLY: nothing in the wood draws them (deckTrees / deckVoxels are the deck's). Sorted by name: deck
+// slot kScanSlot0 + i is file i
+static constexpr int kScanSlot0 = 3000;
+// ...SHOWN BY [L]'S SWITCH (user 2026-11-28: "I dont see a toggle to toggle the new with the old"): V2_DECK_SCANS=1 (set by
+// ForestApp::setDeckScans -- the process's environment lives through a live reload) puts the scans in the line-up IN
+// PLACE OF the game's Douglas-firs; off, the game's and no scans
+bool TreeStream::deckScans() {
+    const char *e = std::getenv("V2_DECK_SCANS");
+    return e && std::atoi(e) != 0;
+}
+static const std::vector<std::string> &scanDfirFiles() {
+    static std::vector<std::string> files = [] {
+        std::vector<std::string> v;
+        std::error_code ec;
+        for (const auto &e : std::filesystem::directory_iterator("C:/voxelbit/library/trees_scan/douglas-fir", ec))
+            if (e.path().extension() == ".vox") v.push_back(e.path().string());
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    return files;
+}
 VoxModel TreeStream::deckVoxels(int slot) {
+    if (slot >= kScanSlot0) {
+        VoxModel m;
+        const auto &f = scanDfirFiles();
+        std::string err;
+        if (size_t(slot - kScanSlot0) < f.size() && !voxLoad(f[size_t(slot - kScanSlot0)], &m, &err))
+            std::printf("v2: deck scan tree %s: %s\n", f[size_t(slot - kScanSlot0)].c_str(), err.c_str());
+        return m;
+    }
     if (slot >= 1000) return birchgen::growBirch(0xA5BE17u, slot - 1000);
     return pinegen::pgTree(pinegen::pgHash(0x9A1E5EEDu * 31u + 0x5100u + uint32_t(slot)), slot);
 }
@@ -912,35 +944,76 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 if (k.model >= 0 && k.genKind == genKind && k.genSlot == slot && layerOfGroup(k.group) == kTreeL) return &k;
             return nullptr;
         };
-        for (int i = 0; i < pinegen::kPgPineCount; ++i) {   // (the snags too, since 2026-11-27 late -- the stand's dead)
+        // THE SCANNED DOUGLAS-FIRS (scanDfirFiles -- the deck's alone), named by their plot and tree
+        bool scansIn = false;
+        auto addScans = [&] {
+            static std::vector<std::string> scanNames;   // (not "names": a live reload matches statics by name)
+            const auto &f = scanDfirFiles();
+            scanNames.resize(f.size());
+            for (size_t k = 0; k < f.size(); ++k) {
+                const std::string stem = std::filesystem::path(f[k]).stem().string();   // dfir_scan_BR04_01_50m
+                std::string id = stem.size() > 10 ? stem.substr(10) : stem;            // BR04_01_50m
+                const size_t us = id.rfind('_');
+                const float hM = us != std::string::npos ? float(std::atof(id.substr(us + 1).c_str())) : 0.0f;
+                if (us != std::string::npos) id = id.substr(0, us);
+                scanNames[k] = "Douglas-fir (scan " + id + ")";
+                DeckTree d;
+                d.name = scanNames[k].c_str(), d.slot = kScanSlot0 + int(k), d.hM = hM;
+                out.push_back(d);
+            }
+        };
+        for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
             const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
             if (kind == pinegen::kPgSierraJuniper) continue;   // (gone from the game -- generatePines)
             if (kind == pinegen::kPgSequoia) continue;         // (off the deck -- user 2026-10-29: "remove the giant sequoia trees from the asset editor")
             if (pinegen::pgIsRemovedSlot(i)) continue;          // (out of the game -- pgIsRemovedSlot)
+            // ONLY EARTH.BAT'S TREES (user 2026-11-28: "remove all the trees in the asset.bat that is not being actively used
+            // in earth.bat"): the slots the North Cascades grows -- pgSlotOnMap with the flags its LANDFIRE map sets
+            // (TreeStream::loadEvt: pnw, and with it the Rockies' east-slope kinds) -- and no other place's.
+            // V2_DECK_EVERY=1 brings every place's back
+            static const bool every = std::getenv("V2_DECK_EVERY") && std::atoi(std::getenv("V2_DECK_EVERY")) != 0;
+            if (!every && !pgSlotOnMap(size_t(i), true, false, false, false, false, false, true)) continue;
+            // ONLY FULL ADULTS ON THE DECK (user 2026-11-28: "the baby trees are still on asset.bat, remove them"): the young
+            // slots and every seedling / sapling / young / pole model under 20 m are left off it -- still in the game, where a
+            // short lidar crown takes them, but not shown on asset.bat's shelf
+            {
+                const pinegen::PgSlotSpec &sp = pinegen::kPgSlotSpecs[size_t(i)];
+                const std::string a = sp.arch;
+                if (pinegen::pgIsYouthSlot(i)) continue;   // (earth.bat's 25% growing trees -- kPgYouth0..: the game's, not the deck's)
+                const bool juvenile = i < pinegen::kPgYoungCount || a.find("seedling") != std::string::npos ||
+                                      a.find("sapling") != std::string::npos || a.find("young ") == 0 ||
+                                      a.find(" pole") != std::string::npos;
+                if (juvenile && sp.hM < 20.0f) continue;
+            }
+            // (the game's Douglas-firs, or in their place the scanned ones -- deckScans)
+            if ((kind == pinegen::kPgDouglasFirW || kind == pinegen::kPgDougFir) && deckScans()) {
+                if (!scansIn) scansIn = true, addScans();
+                continue;
+            }
             DeckTree d;
             d.name = pinegen::pgKindName(kind), d.hM = pinegen::kPgSlotSpecs[size_t(i)].hM, d.slot = i;
             if (pinegen::pgIsYosemiteSlot(i)) {   // (labelled -- user 2026-10-29: "make sure to label them yosemite")
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;   // (both ranges -- the foothills' 205..222 too)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;   // (both ranges -- the foothills' 205..222 too)
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Yosemite)";
                 d.name = nm.c_str();
             } else if (pinegen::pgIsSmokies(kind)) {   // (labelled -- the Great Smoky Mountains' own, 2026-11-13)
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Smokies)";
                 d.name = nm.c_str();
             } else if (pinegen::pgIsCity(kind)) {   // (labelled -- New York's own, 2026-11-04)
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (New York)";
                 d.name = nm.c_str();
             } else if (pinegen::pgIsCoast(kind)) {   // (labelled -- Big Sur's own, 2026-11-04)
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Big Sur)";
                 d.name = nm.c_str();
-            } else if (pinegen::pgIsPnw(kind) || pinegen::pgIsFitSlot(i) || pinegen::pgIsPnwSnagSlot(i)) {   // (labelled -- the North Cascades' own, 2026-11-27)
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;
+            } else if (pinegen::pgIsPnw(kind)) {   // (labelled -- the North Cascades' own, 2026-11-27)
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (North Cascades)";
                 d.name = nm.c_str();
@@ -949,7 +1022,7 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                        kind == pinegen::kPgWhiteAlder || kind == pinegen::kPgCottonwood) {
                 // (labelled -- user 2026-10-29, Calaveras: "put the new trees in the asset editor and make sure to label
                 //  them nevada": the Sierra Nevada's west-slope pine belt, the trees Calaveras draws that Tahoe does not)
-                static std::array<std::string, size_t(pinegen::kPgPineCount)> names;
+                static std::array<std::string, size_t(pinegen::kPgLiveCount)> names;
                 std::string &nm = names[size_t(i)];
                 if (nm.empty()) nm = std::string(pinegen::pgKindName(kind)) + " (Sierra Nevada)";
                 d.name = nm.c_str();
@@ -964,6 +1037,12 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
             if (const Kind *k = have(1, i)) d.model = k->model, d.sx = k->sx, d.sy = k->sy, d.sz = k->sz, d.hM = k->hM, d.slot = -1, takeKit(d, *k);
             out.push_back(d);
         }
+        {   // (kept for the live reload -- the scans' list stood here as a static "names" in the build asset.bat runs; blink
+            //  matches a function's statics by name, so it stays, unused, until the next restart can drop it)
+            static std::vector<std::string> names;
+            (void)names;
+        }
+        if (deckScans() && !scansIn) addScans();   // (no Douglas-fir on this deck's list: the scans at its end)
         return out;
     }
     // V2_DECK_SHRUBS=1: the shrubs after the trees (a look at the shrub models, one at a time)
@@ -1876,16 +1955,6 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         if (!std::getenv("V2_NO_TREEMAP") && loadTreeMap(tp))
             std::printf("  trees    TreeMap 2023 plots from %s (%d x %d at %.0f m, %zu plots, %zu trees)\n", tp.c_str(), tmW_, tmH_,
                         double(tmCell_), tmFirst_.empty() ? size_t(0) : tmFirst_.size() - 1, tmTrees_.size());
-        std::string sp = path;   // (the stand -- dead share, old growth -- beside them: loadStand)
-        if (sp.size() > 8 && sp.compare(sp.size() - 8, 8, ".vbtrees") == 0) sp.replace(sp.size() - 8, 8, ".vbstand");
-        if (!std::getenv("V2_NO_STAND") && loadStand(sp)) {
-            size_t old = 0;
-            double dead = 0.0;
-            for (size_t c = 0; c < standDead_.size(); ++c) old += standFlags_[c] & 1, dead += standDead_[c];
-            std::printf("  trees    the stand from %s (%d x %d at %.0f m): %.1f%% dead on average a cell, %.0f%% of cells old growth\n",
-                        sp.c_str(), standW_, standH_, double(standCell_), 100.0 * dead / 200.0 / double(std::max<size_t>(1, standDead_.size())),
-                        100.0 * double(old) / double(std::max<size_t>(1, standDead_.size())));
-        }
     }
     std::vector<Rec> recs(static_cast<size_t>(n));
     parallelRange(int(n), [&](int i0, int i1) {   // (each crown's group and species, from the map -- see parallelRange)
@@ -1903,62 +1972,6 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         }
     });
     std::vector<float>().swap(rec);
-    {   // WHICH WAY EACH CROWN OPENS (tools/crown_lean.py), beside the trees -- in the file's record order
-        FILE *lf = std::fopen((path + ".lean").c_str(), "rb");
-        char mg[8] = {};
-        int32_t ln = 0;
-        if (lf && std::fread(mg, 8, 1, lf) == 1 && std::memcmp(mg, "VBLEAN1", 7) == 0 && std::fread(&ln, 4, 1, lf) == 1 &&
-            ln == int32_t(n) && !std::getenv("V2_NO_LEAN")) {
-            std::vector<uint8_t> lv(static_cast<size_t>(n));   // (not lv(size_t(n)) -- C++ reads that as a function declaration)
-            if (std::fread(lv.data(), 1, lv.size(), lf) == lv.size()) {
-                size_t nl = 0;
-                for (size_t q = 0; q < lv.size(); ++q) recs[q].lean = lv[q], nl += lv[q] != 0;
-                std::printf("  trees    crowns' open sides from %s.lean: %zu of %zu lean\n", path.c_str(), nl, lv.size());
-            }
-        }
-        if (lf) std::fclose(lf);
-    }
-    // THE UNDERSTOREY (user 2026-11-27: "implement all 4" -- #4: the lidar finds the canopy's crowns, not the young trees
-    // under them -- 64-103 a hectare against a real west-side wood's 200-600 stems): on the North Cascades' map, beside
-    // kUnderPct% of the conifers 25 m and over, one sapling 3-9 m off the trunk, 2.5-7.5 m tall -- the shade-tolerant three
-    // a west-side wood regenerates with (western hemlock 55%, Pacific silver fir 25%, western redcedar 20%; pinegen's
-    // understorey slots 244..249, picked by height). None on the dry east slope (pnwEastAt: open pine and fir, little
-    // understorey). APPENDED after the file's crowns, so every real tree keeps its index -- its TreeId and its species'
-    // seed; marked Rec::aux = 1, so a far thinned region (fill, a.step > 1) and the far ground's tint leave them out.
-    // V2_UNDERSTORY=<percent> (0: none).
-    if (pnw_) {
-        // (15%, not 35% -- user 2026-11-27: "make sure the ratio look correct between fully mature trees and baby trees":
-        //  the lidar itself already finds 14% of a west-slope stand under 10 m (measured at -21897 10518: 73% over 25 m,
-        //  27% under), so 35% more doubled the young; a closed canopy suppresses most regeneration -- 15% adds ~8% of stems)
-        // (OFF BY DEFAULT since 2026-11-27 late -- user: "remove the saplings you added... It needs to match the data
-        //  exactly": every tree drawn is a lidar crown; V2_UNDERSTORY=<percent> brings them back)
-        static const int kUnderPct = std::getenv("V2_UNDERSTORY") ? std::clamp(std::atoi(std::getenv("V2_UNDERSTORY")), 0, 100) : 0;
-        if (kUnderPct > 0) {
-            std::vector<Rec> add;
-            add.reserve(recs.size() / 6);
-            for (const Rec &t : recs) {
-                if (t.group != kConifer || t.h < 25.0f || t.aux) continue;
-                const uint32_t h = flHash(int(std::lround(t.x * 10.0f)), int(std::lround(t.z * 10.0f)), 0x0DE5u);
-                if (h % 100u >= uint32_t(kUnderPct)) continue;
-                if (pnwEastAt(t.x, t.z)) continue;
-                const float ang = 6.2831853f * float((h >> 8) & 1023u) / 1023.0f;
-                const float dist = 3.0f + 6.0f * float((h >> 18) & 255u) / 255.0f;
-                Rec u;
-                u.x = float(double(t.x) + double(dist * std::cos(ang)));
-                u.z = float(double(t.z) + double(dist * std::sin(ang)));
-                u.h = 2.5f + 5.0f * float((h >> 26) & 63u) / 63.0f;
-                u.r = std::clamp(0.28f * u.h, 0.7f, 2.0f);
-                u.group = kConifer;
-                u.aux = 1;
-                const uint32_t q = flHash(int(h & 0xFFFFu), int(h >> 16), 0x5A9Eu) % 20u;
-                u.sp = uint8_t(q < 11u ? pinegen::kPgWHemlock : q < 16u ? pinegen::kPgSilverFir : pinegen::kPgWRedcedar);
-                add.push_back(u);
-            }
-            recs.insert(recs.end(), add.begin(), add.end());
-            std::printf("  trees    the understorey: %zu saplings beside %d%% of the 25 m+ conifers (V2_UNDERSTORY=0: none)\n", add.size(),
-                        kUnderPct);
-        }
-    }
     int overPlots = 0, conifers = 0;
     for (const Rec &r : recs) {   // (the counts, as the one loop kept them)
         if (r.group == kConifer) ++conifers, overPlots += !tmGrid_.empty() && tmPlotAt(r.x, r.z) > 0;
@@ -2200,45 +2213,6 @@ bool TreeStream::loadTreeMap(const std::string &path) {
         if (k >= 0 && k < 64) tmKindOnMap_ |= uint64_t(1) << k;
     }
     return true;
-}
-
-bool TreeStream::loadStand(const std::string &path) {
-    standDead_.clear(), standFlags_.clear();
-    FILE *f = std::fopen(path.c_str(), "rb");
-    if (!f) return false;
-    char magic[9] = {};
-    int32_t wh[2] = {};
-    float g[3] = {};
-    bool good = std::fread(magic, 9, 1, f) == 1 && std::memcmp(magic, "VBSTAND1", 8) == 0 && std::fread(wh, 4, 2, f) == 2 &&
-                std::fread(g, 4, 3, f) == 3 && wh[0] > 0 && wh[1] > 0 && wh[0] < 100000 && wh[1] < 100000 && g[2] > 0.0f;
-    if (good) {
-        standDead_.resize(size_t(wh[0]) * size_t(wh[1]));
-        standFlags_.resize(standDead_.size());
-        good = std::fread(standDead_.data(), 1, standDead_.size(), f) == standDead_.size() &&
-               std::fread(standFlags_.data(), 1, standFlags_.size(), f) == standFlags_.size();
-    }
-    std::fclose(f);
-    if (!good) {
-        standDead_.clear(), standFlags_.clear();
-        std::printf("  trees    %s: not a VBSTAND1 -- no snags, no old-growth lean\n", path.c_str());
-        return false;
-    }
-    standW_ = wh[0], standH_ = wh[1], standX0_ = g[0], standZ0_ = g[1], standCell_ = g[2];
-    return true;
-}
-
-float TreeStream::standDeadAt(float x, float z) const {
-    if (standDead_.empty()) return 0.0f;
-    const int i = int(std::floor((x - standX0_) / standCell_)), j = int(std::floor((z - standZ0_) / standCell_));
-    if (i < 0 || j < 0 || i >= standW_ || j >= standH_) return 0.0f;
-    return float(standDead_[size_t(j) * size_t(standW_) + size_t(i)]) / 200.0f;
-}
-
-int TreeStream::standFlagsAt(float x, float z) const {
-    if (standFlags_.empty()) return 0;
-    const int i = int(std::floor((x - standX0_) / standCell_)), j = int(std::floor((z - standZ0_) / standCell_));
-    if (i < 0 || j < 0 || i >= standW_ || j >= standH_) return 0;
-    return standFlags_[size_t(j) * size_t(standW_) + size_t(i)];
 }
 
 int TreeStream::tmPlotAt(float x, float z) const {
@@ -2871,11 +2845,7 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             world.beginFlyerDefer(pre);
         }
     }
-    // (...and the SNAGS after the live slots, where the map has a stand grid to say which crowns stand dead -- loadStand)
-    //  (OFF since 2026-11-27 late, user: "I dont want the dead trees. restore" -- V2_DEAD_TREES=1 brings them back)
-    const size_t pineKinds = (standDead_.empty() || !std::getenv("V2_DEAD_TREES")) ? size_t(pinegen::kPgLiveCount)
-                                                                                   : size_t(pinegen::kPgPineCount);
-    for (; r.i < std::min(pineKinds, pines.size()); ++r.i) {
+    for (; r.i < std::min(size_t(pinegen::kPgLiveCount), pines.size()); ++r.i) {
         if (out()) return false;
         ++r.done;
         const int i = int(r.i);
@@ -2888,27 +2858,8 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
         k.species = pinegen::kPgSlotSpecs[size_t(i)].kind;
         k.genKind = 0, k.genSlot = i;   // regenVoxels: pinegen::pgTree, slot i
-        k.dead = i >= pinegen::kPgLiveCount;   // (a snag -- loadStand)
-        {   // (an old-growth form: its archetype says so -- kindFor's lean in an old-growth stand)
-            const std::string arch = pinegen::kPgSlotSpecs[size_t(i)].arch;
-            k.old = !k.dead && (arch.find("old") != std::string::npos || arch.find("giant") != std::string::npos ||
-                                arch.find("veteran") != std::string::npos);
-        }
         exportTree(pines[size_t(i)], pinegen::pgKindName(k.species));
         k.bark = barkOf(pines[size_t(i)]);   // (a beehive's bark -- fill)
-        {   // its fuller side: the centroid of its upper 60% off the box's middle (turnFor)
-            const VoxModel &vm = pines[size_t(i)];
-            double sx = 0, sy = 0, cnt = 0;
-            for (int zz = vm.sz * 4 / 10; zz < vm.sz; ++zz)
-                for (int yy = 0; yy < vm.sy; ++yy)
-                    for (int xx = 0; xx < vm.sx; ++xx)
-                        if (vm.at(xx, yy, zz)) sx += xx, sy += yy, ++cnt;
-            if (cnt > 0) {
-                const double ox = sx / cnt - 0.5 * double(vm.sx - 1), oy = sy / cnt - 0.5 * double(vm.sy - 1);
-                if (std::sqrt(ox * ox + oy * oy) > 0.04 * 0.5 * double(std::min(vm.sx, vm.sy)))
-                    k.leanQ = int8_t(std::fabs(ox) >= std::fabs(oy) ? (ox > 0 ? 0 : 2) : (oy > 0 ? 1 : 3));
-            }
-        }
         {   // the column tops, for the perched birds (crownsNear) -- the .vox is z-up and
             // toWorldWhole puts its y on the world's z: world column (x, z) is vox (x, y)
             const VoxModel &vm = pines[size_t(i)];
@@ -2943,22 +2894,6 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
         if (size_t(i) < gen.pineGrow.size()) addGrowStages(world, int(kinds_.size()) - 1, gen.pineGrow[size_t(i)]);
     }
     {
-        // THE SECOND LOOKS' TABLE (kindFor): each base kind's looks, by their slots' kPgVarBase
-        lookOf_.assign(kinds_.size(), {});
-        isLook_.assign(kinds_.size(), 0);
-        {
-            std::vector<int> kindOfSlot(size_t(pinegen::kPgPineCount), -1);
-            for (size_t q = 0; q < kinds_.size(); ++q)
-                if (kinds_[q].genKind == 0 && kinds_[q].genSlot >= 0 && kinds_[q].genSlot < pinegen::kPgPineCount)
-                    kindOfSlot[size_t(kinds_[q].genSlot)] = int(q);
-            int nLooks = 0;
-            for (int v = 0; v < pinegen::kPgVarN; ++v) {
-                const int lk = kindOfSlot[size_t(pinegen::kPgVar0 + v)], base = kindOfSlot[size_t(pinegen::kPgVarBase[v])];
-                if (lk < 0 || base < 0) continue;
-                lookOf_[size_t(base)].push_back(lk), isLook_[size_t(lk)] = 1, ++nLooks;
-            }
-            if (nLooks) std::printf("  trees    %d second looks of the most-drawn models (pinegen kPgVar0..)\n", nLooks);
-        }
         std::printf("  trees    species by LANDFIRE:");
         for (int s = 0; s < 64; ++s)
             if (speciesCount_[s]) std::printf(" %s %d", pinegen::pgKindName(s), speciesCount_[s]);
@@ -3537,115 +3472,49 @@ void TreeStream::giveBack(Layer &L, int start, int len) {
 // A REGION'S TREES INTO ITS BLOCK: each the nearest pine by height and crown,
 // its trunk on the streamed ground (the lowest of four samples round it, so no
 // root hangs over a slope), positions LOCAL to the ground's origin.
-uint8_t TreeStream::turnFor(const Rec &r, const Kind &k) const {
-    const uint8_t hashTurn = uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
-    if (r.lean == 0 || k.leanQ < 0) return hashTurn;
-    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
-    const float wantX = (r.lean == 1) ? 1.0f : (r.lean == 3) ? -1.0f : 0.0f, wantZ = (r.lean == 2) ? 1.0f : (r.lean == 4) ? -1.0f : 0.0f;
-    const float mx = k.leanQ == 0 ? 1.0f : k.leanQ == 2 ? -1.0f : 0.0f, mz = k.leanQ == 1 ? 1.0f : k.leanQ == 3 ? -1.0f : 0.0f;
-    int best = hashTurn;
-    float bestDot = -2.0f;
-    for (int t = 0; t < 4; ++t) {   // (fill's corner turn: model (x, z) -> world (c x + s z, -s x + c z))
-        const float wx = kC[t] * mx + kS[t] * mz, wz = -kS[t] * mx + kC[t] * mz;
-        const float d = wx * wantX + wz * wantZ;
-        if (d > bestDot + 1e-3f) bestDot = d, best = t;
-    }
-    return uint8_t(best);
-}
-
 int TreeStream::kindFor(const Rec &r, int layer) const {
     int best = 0;
     float bestErr = 1e30f;
+    auto youth = [&](const Kind &kk) { return kk.genKind == 0 && pinegen::pgIsYouthSlot(kk.genSlot); };
     // within the tree's own species group (any, if the group has no models)
     bool groupHas = false, speciesHas = false;
-    float speciesTop = 0.0f;
     for (const Kind &kk : kinds_) {
         groupHas |= kk.group == r.group;
-        const bool own = kk.group == r.group && r.sp != 255 && kk.species == int(r.sp);
-        speciesHas |= own;
-        if (own && !kk.dead) speciesTop = std::max(speciesTop, kk.hM);
+        speciesHas |= kk.group == r.group && r.sp != 255 && kk.species == int(r.sp);
     }
-    // A CROWN TALLER THAN ANY MODEL OF ITS SPECIES TAKES THE NEAREST TALL ONE OF ITS GROUP (2026-11-27 night, the 60 m cap
-    // undone -- tools/giant_tops.py): the species is TreeMap's plot's, rolled per crown, so a 78 m crown could be "western
-    // redcedar" (tallest model 64 m) and drawn 14 m short -- the census had 75-80 m crowns 13 m under. The emergents over
-    // the North Cascades' old growth are Douglas-firs; past its species' tallest model + 3 m a crown picks by height alone
-    if (layer == kTreeL && speciesHas && r.aux == 0 && r.h > speciesTop + 3.0f) speciesHas = false;
-    // THE UNDERSTOREY'S SAPLINGS ARE ITS OWN (user 2026-11-27: "wait you replaces alot of our trees with baby trees?"): the
-    // nearest-height pick below put every SHORT lidar hemlock, silver fir and redcedar (under ~15 m) on the new 3-7 m
-    // sapling models instead of the models they always had. Sapling slots (pinegen kPgUnder0..) now go only to the added
-    // understorey records (Rec::aux 1), and those only to them -- every real crown picks exactly as before 11-27.
-    const bool underRec = layer == kTreeL && r.aux == 1;
-    auto underSlot = [](const Kind &kk) {
-        return kk.genKind == 0 && kk.genSlot >= pinegen::kPgUnder0 && kk.genSlot < pinegen::kPgUnder0 + pinegen::kPgUnderN;
-    };
-    // A DEAD CROWN (user 2026-11-27 late: "do all 3" -- real dead trees and burn scars): where the map has a stand grid
-    // (loadStand: TreeMap's plots, MTBS's burns) a conifer 5 m or more rolls its cell's dead share -- by its own position,
-    // so every caller (the fill, the hive, the regrowth) agrees -- and a dead one is drawn as the snag NEAREST ITS HEIGHT,
-    // its own species' snag where there is one. Live crowns never take a snag.
-    // (OFF by default since 2026-11-27 late, user: "I dont want the dead trees. restore" -- V2_DEAD_TREES=1 turns it on)
-    static const bool kDeadTrees = std::getenv("V2_DEAD_TREES") != nullptr;
-    bool deadRec = false;
-    if (kDeadTrees && layer == kTreeL && r.group == kConifer && r.aux == 0 && r.h >= 5.0f && !standDead_.empty()) {
-        const float p = standDeadAt(r.x, r.z);
-        if (p > 0.0f) {
-            const uint32_t hh = flHash(int(std::lround(r.x * 10.0f)), int(std::lround(r.z * 10.0f)), 0x5DEADu);
-            deadRec = float(hh % 10000u) < p * 10000.0f;
+    // ONE IN FOUR STILL GROWING (user 2026-11-27 night: "75% of trees are full grown adults, while 25% of trees are in the
+    // growing stage ... anywhere from sapling size to teenager, different sizes"): a conifer's position decides, once and the
+    // same every launch (every caller -- the fill, the hive, the web -- agrees), whether it is one of the growing; if so it is
+    // drawn as its own species' young model nearest a height between 5% and 50% of its measured one (1.5..17 m) -- a sapling,
+    // a pole or an adolescent. Only where its species has young models (the North Cascades', pinegen kPgYouth0..); the rest
+    // and every full-grown crown pick as before and never a young model. V2_YOUNG_PCT=<pct> (default 25; 0 off).
+    // (25 again 2026-11-28 -- off for an hour by mistake; the user meant asset.bat's deck only: "I only meant remove the baby
+    //  trees from the asset.bat not earth.bat" -- deckTrees leaves the young off the deck)
+    static const int kYoungPct = std::getenv("V2_YOUNG_PCT") ? std::clamp(std::atoi(std::getenv("V2_YOUNG_PCT")), 0, 100) : 25;
+    if (kYoungPct > 0 && layer == kTreeL && r.group == kConifer && r.sp != 255 && speciesHas) {
+        const uint32_t hh = flHash(int(std::lround(r.x * 10.0f)), int(std::lround(r.z * 10.0f)), 0x9047u);
+        if (hh % 100u < uint32_t(kYoungPct)) {
+            const float f = 0.05f + 0.45f * float((hh >> 8) & 1023u) / 1023.0f;
+            const float want = std::clamp(r.h * f, 1.5f, 17.0f);
+            int yb = -1;
+            float ye = 1e30f;
+            for (int q = 0; q < int(kinds_.size()); ++q) {
+                const Kind &kk = kinds_[size_t(q)];
+                if (!youth(kk) || kk.species != int(r.sp) || kk.model < 0) continue;
+                const float e = std::fabs(kk.hM - want);
+                if (e < ye) ye = e, yb = q;
+            }
+            if (yb >= 0) return yb;
         }
     }
-    if (deadRec) {
-        bool deadSpecies = false;
-        for (const Kind &kk : kinds_) deadSpecies |= kk.dead && r.sp != 255 && kk.species == int(r.sp);
-        int bestDead = -1;
-        float bestDeadErr = 1e30f;
-        // (its own species' snag preferred only by a little -- a 55 m dead hemlock is not drawn as the 34 m hemlock snag: the
-        //  height first, as for the living, and a short one counts double past 25 m)
-        for (int q = 0; q < int(kinds_.size()); ++q) {
-            const Kind &kk = kinds_[size_t(q)];
-            if (!kk.dead || kk.model < 0) continue;
-            const float dh = kk.hM - r.h;
-            const float shortW = dh < 0.0f ? 1.0f + std::clamp((r.h - 25.0f) / 10.0f, 0.0f, 1.0f) : 1.0f;
-            const float e = shortW * std::fabs(dh) / std::max(r.h, 1.0f) + ((deadSpecies && kk.species != int(r.sp)) ? 0.12f : 0.0f);
-            if (e < bestDeadErr) bestDeadErr = e, bestDead = q;
-        }
-        if (bestDead >= 0) return bestDead;
-    }
-    // OLD GROWTH OR YOUNG (the same evening, #3): in a cell the stand grid calls old growth (>= 8 trees an acre over 81 cm on
-    // the wet side, >= 10 over 53 cm up high -- tools/stand_bake.py) a tall crown leans to the old-growth forms (Kind::old:
-    // broken tops, heavy limbs, columns); outside it, away from them -- the height still decides, the form breaks the tie
-    const bool ogCell = layer == kTreeL && r.h >= 20.0f && !standFlags_.empty() && (standFlagsAt(r.x, r.z) & 1) != 0;
-    const bool youngCell = layer == kTreeL && r.h >= 20.0f && !standFlags_.empty() && !ogCell;
     for (int q = 0; q < int(kinds_.size()); ++q) {
-        if (kinds_[size_t(q)].dead) continue;   // (a snag only for a dead crown -- above)
-        if (size_t(q) < isLook_.size() && isLook_[size_t(q)]) continue;   // (a second look: its base is scored -- below)
+        if (youth(kinds_[size_t(q)])) continue;   // (a full-grown crown never takes a young model -- above)
         if (groupHas && kinds_[size_t(q)].group != r.group) continue;
         if (speciesHas && kinds_[size_t(q)].species != int(r.sp)) continue;   // ITS species (speciesAt)
-        // (...since 2026-11-27 late -- the understorey off, user: "It needs to match the data exactly" -- a REAL crown may take a
-        //  sapling slot too: a 4 m lidar hemlock IS a sapling. The added understorey records still take only them.)
-        if (underRec && !underSlot(kinds_[size_t(q)])) continue;
         if (layerOfGroup(kinds_[size_t(q)].group) != layer) continue;   // a shrub is never a tree, a flower never a shrub
-        // (the crown's weight a QUARTER on the North Cascades, half elsewhere -- 2026-11-27 late, "It needs to match the data
-        //  exactly": the height is what the lidar measures best, and at half the giants took shorter, wider models)
-        const float crownW = pnw_ ? 0.25f : 0.5f;
-        // ...AND A TALL TREE NOT DRAWN SHORT (user 2026-11-27 late, "Tall trees really are a little short ... do this": the
-        // census had the 30-60 m crowns 1.4-2.6 m under on average -- the ladder's rungs and the crown term both lean low):
-        // on the North Cascades, past 25 m, a model SHORTER than the crown counts kShortPenalty (2.2) times its miss (ramped in
-        // over 25-35 m), so of two near models the taller wins. V2_TREE_SHORT=<x> tunes it (1: the plain nearest).
-        static const float kShortPenalty = std::getenv("V2_TREE_SHORT") ? float(std::atof(std::getenv("V2_TREE_SHORT"))) : 2.2f;   // (2.2: the census 30-60 m bias -2 m -> ~0)
-        const float dh = kinds_[size_t(q)].hM - r.h;
-        const float shortW = (pnw_ && dh < 0.0f) ? 1.0f + (kShortPenalty - 1.0f) * std::clamp((r.h - 25.0f) / 10.0f, 0.0f, 1.0f) : 1.0f;
-        float e = shortW * std::fabs(dh) / std::max(r.h, 1.0f) +
-                  crownW * std::fabs(kinds_[size_t(q)].rM - r.r) / std::max(r.r, 0.5f);
-        if (ogCell) e *= kinds_[size_t(q)].old ? 0.9f : 1.0f;
-        else if (youngCell) e *= kinds_[size_t(q)].old ? 1.1f : 1.0f;
+        const float e = std::fabs(kinds_[size_t(q)].hM - r.h) / std::max(r.h, 1.0f) +
+                        0.5f * std::fabs(kinds_[size_t(q)].rM - r.r) / std::max(r.r, 0.5f);
         if (e < bestErr) bestErr = e, best = q;
-    }
-    // ...THEN ONE OF ITS LOOKS (2026-11-27 night, "do all 5" #1): the base and its second looks (pinegen kPgVarBase) are one
-    // spec grown on different seeds -- which one stands here is the crown's position's, so every caller agrees
-    if (size_t(best) < lookOf_.size() && !lookOf_[size_t(best)].empty()) {
-        const std::vector<int> &lk = lookOf_[size_t(best)];
-        const uint32_t hh = flHash(int(std::lround(r.x * 10.0f)), int(std::lround(r.z * 10.0f)), 0x100Cu);
-        const size_t pick = size_t(hh % uint32_t(lk.size() + 1));
-        if (pick > 0) best = lk[pick - 1];
     }
     return best;
 }
@@ -3774,14 +3643,6 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         // ...and THE UNDERSTOREY'S SAPLINGS (Rec::aux 1 -- see load) only near: a far region drawn every step-th tree
         // would spend its few slots on 3 m saplings standing under a canopy no one sees into from there
         if (layer == kTreeL && (forestThinned(r.x, r.z) || (r.aux == 1 && stepA > 1))) {
-            slots_[size_t(a.start + j)] = World::TreeSlot{};
-            continue;
-        }
-        // NO TREE IN THE ROAD (user 2026-11-27 late, a sapling standing on the centre line: "remove trees in the road"):
-        // the understorey's saplings are set 3-9 m off a roadside trunk with no look at the road -- none within the
-        // road's half width + its own crown + 1 m; and a lidar crown whose top leans out over the asphalt (the record is
-        // the crown's highest point, not the trunk) is not drawn standing in the lane either -- its trunk 0.5 m clear
-        if (layer == kTreeL && ground.onRoad(r.x, r.z, r.aux == 1 ? double(r.r) + 1.0 : 0.5)) {
             slots_[size_t(a.start + j)] = World::TreeSlot{};
             continue;
         }
@@ -3947,65 +3808,6 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         }
         const int best = kindFor(r, layer);
         const Kind &kd = kinds_[size_t(best)];
-        // V2_TREE_FIT=1: HOW FAR THE DRAWN TREE IS FROM THE MEASURED ONE (user 2026-11-27 late: "It needs to match the data
-        // exactly" / "focus on the trees") -- the model is the species' nearest in height and crown, never scaled (10 cm
-        // voxels); a census of |model height - lidar height| by 5 m band of the lidar's, printed every 500k trees placed
-        if (layer == kTreeL) {
-            static const bool kFit = std::getenv("V2_TREE_FIT") != nullptr;
-            if (kFit) {
-                static std::mutex mu;
-                static double sumAbs[16] = {}, sumSigned[16] = {}, sumAbsR[16] = {};
-                static int64_t n[16] = {}, within2[16] = {}, total = 0;
-                const int b = std::clamp(int(r.h / 5.0f), 0, 15);
-                const float e = kd.hM - r.h;
-                std::lock_guard<std::mutex> lk(mu);
-                sumAbs[b] += std::fabs(e), sumSigned[b] += e, sumAbsR[b] += std::fabs(kd.rM - r.r), ++n[b];
-                within2[b] += std::fabs(e) <= 2.0f;
-                static int64_t nDead = 0, nOld = 0, nOgCell = 0;   // (the stand's: snags drawn, old forms, crowns in an old-growth cell)
-                nDead += kd.dead, nOld += kd.old, nOgCell += (standFlagsAt(r.x, r.z) & 1) != 0;
-                // (...and WHICH MODELS carry the forest -- 2026-11-27 night, "do all 5": the most-drawn are the ones worth
-                //  variants; every 2 M crowns the top 48)
-                static std::vector<int64_t> perKind;
-                if (perKind.size() < kinds_.size()) perKind.resize(kinds_.size(), 0);
-                ++perKind[size_t(best)];
-                if ((total + 1) % 2000000 == 0) {
-                    std::vector<int> ord(perKind.size());
-                    for (size_t q = 0; q < ord.size(); ++q) ord[q] = int(q);
-                    std::sort(ord.begin(), ord.end(), [&](int a2, int b2) { return perKind[size_t(a2)] > perKind[size_t(b2)]; });
-                    for (size_t q = 0; q < std::min<size_t>(48, ord.size()); ++q) {
-                        const Kind &kq = kinds_[size_t(ord[q])];
-                        std::printf("[tree use] %2zu slot %3d %-20s %5.1f m %8lld (%.1f%%) %s\n", q, kq.genSlot,
-                                    kq.species >= 0 ? pinegen::pgKindName(kq.species) : "-", kq.hM, (long long)perKind[size_t(ord[q])],
-                                    100.0 * double(perKind[size_t(ord[q])]) / double(total + 1),
-                                    kq.genKind == 0 && kq.genSlot >= 0 ? pinegen::kPgSlotSpecs[size_t(kq.genSlot)].arch : "");
-                    }
-                }
-                if ((total + 1) % 500000 == 0)
-                    std::printf("[tree fit] stand: %.1f%% drawn dead (snags), %.1f%% in old-growth cells, %.1f%% old-growth forms\n",
-                                100.0 * double(nDead) / double(total + 1), 100.0 * double(nOgCell) / double(total + 1),
-                                100.0 * double(nOld) / double(total + 1));
-                // (the giants, 50 m and over: by species, the model they took)
-                static int64_t gN[64] = {};
-                static double gH[64] = {}, gR[64] = {}, gMR[64] = {};
-                if (r.h >= 50.0f && r.sp < 64) ++gN[r.sp], gH[r.sp] += kd.hM, gR[r.sp] += r.r, gMR[r.sp] += kd.rM;
-                if ((total + 1) % 500000 == 0)
-                    for (int sk = 0; sk < 64; ++sk)
-                        if (gN[sk])
-                            std::printf("[tree fit] 50 m+ %-20s %8lld trees, model %.0f m (crown r %.1f, the lidar's %.1f)\n",
-                                        pinegen::pgKindName(sk), (long long)gN[sk], gH[sk] / double(gN[sk]), gMR[sk] / double(gN[sk]),
-                                        gR[sk] / double(gN[sk]));
-                if (++total % 500000 == 0) {
-                    std::printf("[tree fit] %lld trees -- by lidar height: band | trees | mean |err| | mean err | within 2 m | crown |err|\n",
-                                (long long)total);
-                    for (int bk = 0; bk < 16; ++bk)
-                        if (n[bk])
-                            std::printf("[tree fit] %2d-%2d m | %9lld | %5.1f m | %+5.1f m | %3.0f%% | %4.1f m\n", bk * 5, bk * 5 + 5,
-                                        (long long)n[bk], sumAbs[bk] / double(n[bk]), sumSigned[bk] / double(n[bk]),
-                                        100.0 * double(within2[bk]) / double(n[bk]), sumAbsR[bk] / double(n[bk]));
-                    std::fflush(stdout);
-                }
-            }
-        }
         // EVERY TREE PLANTED AT LEAST 5 VOXELS DEEP (user 2026-10-11: "make sure all the trees are
         // atleast 5 voxels planted in the ground"): the lowest ground under its WHOLE trunk -- its
         // own radius (trunksNear's), not a fixed 30 cm, which a big trunk overhangs on a slope --
@@ -4093,7 +3895,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                 }
                 if (side >= 0) --drop;   // (the loop stepped past the row it found)
                 if (side >= 0) {
-                    const int tt = int(turnFor(tre, tk));   // (its tree's own turn -- fill)
+                    const int tt = int((uint32_t(std::lround(tre.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(tre.z * 10.0f))) >> 30);
                     const float mdx = side == 0 ? 1.0f : side == 1 ? -1.0f : 0.0f, mdz = side == 2 ? 1.0f : side == 3 ? -1.0f : 0.0f;
                     const float wdx = kC[tt] * mdx + kS[tt] * mdz, wdz = -kS[tt] * mdx + kC[tt] * mdz;   // (fill's corner turn)
                     hiveTurn = tt;   // the hive turned with its tree: its half widths along the world's axes are known
@@ -4169,7 +3971,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                     const uint32_t hh = flHash(int(std::lround(tre.x * 10.0f)), int(std::lround(tre.z * 10.0f)), 0x0B1Bu + r.sp);
                     const int row = fits[size_t(hh % uint32_t(fits.size()))].first, side = fits[size_t(hh % uint32_t(fits.size()))].second;
                     const float reach = tk.bark[size_t(row)][side];
-                    const int tt = int(turnFor(tre, tk));   // (its tree's own turn -- fill)
+                    const int tt = int((uint32_t(std::lround(tre.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(tre.z * 10.0f))) >> 30);
                     const float mdx = side == 0 ? 1.0f : side == 1 ? -1.0f : 0.0f, mdz = side == 2 ? 1.0f : side == 3 ? -1.0f : 0.0f;
                     const float wdx = kC[tt] * mdx + kS[tt] * mdz, wdz = -kS[tt] * mdx + kC[tt] * mdz;   // (fill's corner turn)
                     int turn = -1;   // the web's turn: its model +x, (c, -s), out from the plant
@@ -4238,8 +4040,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
             if (peak && size_t(best) < peakModel_.size() && peakModel_[size_t(best)] >= 0) t.model = peakModel_[size_t(best)];
             else if (dressed && st >= 0 && snowModelAt(best, st) >= 0 && !desert) t.model = snowModelAt(best, st);
         }
-        t.turn = layer == kTreeL ? turnFor(r, kd)
-                                 : uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
+        t.turn = uint8_t((uint32_t(std::lround(r.x * 10.0f)) * 2654435761u ^ uint32_t(std::lround(r.z * 10.0f))) >> 30);
         if (hiveTurn >= 0) t.turn = uint8_t(hiveTurn);   // (a hive on its bark: turned as its tree, see above)
         // the model's corner, so its middle stands on the trunk point after the turn
         // (...a far thinned tree as WIDE as the ones it stands for -- World::TreeSlot::wide: its middle still on the trunk)
@@ -7101,7 +6902,9 @@ void TreeStream::deckLean(const DeckTree &t, float dt, float *lx, float *lz, std
                           std::vector<float> *pieceZ) {
     *lx = *lz = 0.0f;
     pieceX->assign(t.kit.size(), 0.0f), pieceZ->assign(t.kit.size(), 0.0f);
-    if (!treeSwayOn) return;
+    // (THE DECK'S TREE ALWAYS SWAYS since 2026-11-28 -- user: "I want you to add the foilage sway to the trees": this returned
+    //  unless treeSwayOn, which only the wood's frame sets from [L]'s saved wind switch -- never run in asset.bat's room, so
+    //  every tree there stood rigid. The deck is where a tree is looked at; it sways there whatever the wood's switch says)
     dt = std::clamp(dt, 0.0f, 0.05f);
     deckClock_ += dt;
     if (deckClock_ > 3600.0f) deckClock_ -= 3600.0f;

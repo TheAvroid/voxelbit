@@ -128,9 +128,14 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // here"): no walk, no tool, no leaving the cinema or the deck -- only Esc (the menu, to quit) and the console's
     // [L] -- THE SHOWCASE'S OWN SETTINGS (user 2026-11-06: "let me press l for these settings"): the headset's turn on
     // and off, and how far out the camera sits -- drawVrLPanel
-    if (vrOrbit() && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::L && !consoleOpen_ && !menuOpen_ &&
-        !videoEdit_.isOpen()) {
+    // (...and on asset.bat's animal shelf too, walked in first person -- 2026-11-28: [L] has the two shelf buttons, so it opens
+    //  there as well, and opening it hands the pointer back (the walk's capture let go) so its buttons can be clicked; a click
+    //  in the room takes it again)
+    const bool lifeShelf = deckVr() && vrTrees() && !deckApple() && deckCow();
+    if ((vrOrbit() || lifeShelf) && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::L && !consoleOpen_ &&
+        !menuOpen_ && !videoEdit_.isOpen()) {
         vrLPanel_ = !vrLPanel_;
+        if (lifeShelf && vrLPanel_) setCapture(false);
         return true;
     }
     // (...AND THE RECORDER, as in the game -- user 2026-11-06: "let me record the screen with enter. same thing as in the
@@ -1288,11 +1293,29 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             cineZoom_ = clampf(cineZoom_, kVrZoomMin, kVrZoomMax);
             return true;
         }
-        vrDrag_ = false;   // (no drag: the mouse does not move the camera -- the old orbit drag is in git)
-        // (a click in the scene -- not on a panel: ImGui has those first -- hides the cursor again, and the next Esc frees
-        //  it rather than quitting)
-        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonDown && vrCursorFree_)
-            vrCursorFree_ = false;
+        // THE MOUSE TURNS IT ON ASSET.BAT (user 2026-11-28: "let me rotate the objects with the mouse, not the wasds"): hold the
+        // left button in the room and drag -- sideways round the model (a full width ~ a full turn), up and down over it
+        // (eye level to kVrElevMax) -- what A/D and W/S did, which no longer move asset.bat's camera (tickCinema). vr.bat's
+        // showcase keeps its keys and no drag. (A click on a panel never gets here: ImGui has those first)
+        const bool roomDrag = vrTrees();
+        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonDown) {
+            if (vrCursorFree_) vrCursorFree_ = false;   // (a click in the scene hides the cursor again; the next Esc frees it)
+            if (roomDrag) vrDrag_ = true, vrDragX_ = e.pos.x, vrDragY_ = e.pos.y;
+            return true;
+        }
+        if (e.button == Input::MouseButton::Left && e.type == MouseEvent::Type::ButtonUp) {
+            vrDrag_ = false;
+            return true;
+        }
+        if (roomDrag && vrDrag_ && e.type == MouseEvent::Type::Move) {
+            const float dx = e.pos.x - vrDragX_, dy = e.pos.y - vrDragY_;
+            vrDragX_ = e.pos.x, vrDragY_ = e.pos.y;
+            cineAzUser_ -= dx * 6.2832f;   // (drag right: the model turns right under the hand)
+            cineElevGoal_ = clampf(cineElevGoal_ + dy * 2.5f, kVrElevMin, kVrElevMax);   // (drag down: over its top)
+            cineSteered_ = true;
+            return true;
+        }
+        if (!roomDrag) vrDrag_ = false;
         return true;
     }
     // AN `if` WITH NO BODY BINDS TO THE NEXT STATEMENT, and the next

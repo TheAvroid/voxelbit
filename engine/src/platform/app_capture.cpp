@@ -267,11 +267,14 @@ void ForestApp::updateMenuCursor() {
     //  cross cursor": gCapPanelOpen, Esc's panel)
     // (...AND ON A WEB PAGE -- user 2026-11-19: "when navigating the internet... give me the circle cursor")
     // (...AND OVER [L]'S PANEL -- user 2026-11-22: "give me the circle cursor" on the visual effects: waterPanelOpen_)
+    // (...AND OVER ASSET.BAT'S [L] PANEL -- user 2026-11-28: "when on the l panel, make sure you give me the circle cursor":
+    //  vrLPanel_, the room's line-up card; its buttons the square, as earth.bat's [L])
+    const bool roomPanel = deckVr() && vrLPanel_;
     const bool want = !hide && !looking_ &&
                       (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || helpUp || (webOpen_ && webFocus_) ||
-                       videoEdit_.isOpen());   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
+                       videoEdit_.isOpen() || roomPanel);   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
     // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
-    const bool square = want && (gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen) && gPanelHover;
+    const bool square = want && (gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || roomPanel) && gPanelHover;
     if (square != gMenuSquare.load()) {
         gMenuSquare = square;
         if (want && want == gMenuCross.load()) ::SetCursor(menuRingCursor(square));
@@ -304,6 +307,10 @@ void ForestApp::updateMenuCursor() {
 // anything that wants a pointer is up ([L], [Y], the video editor, the console, a menu). Only on a change, so Windows'
 // show count never drifts; a background (test) run never hides it.
 void ForestApp::vrCursorApply() {
+    // ([L] OPEN = THE POINTER IS YOURS, in either shelf -- 2026-11-28, user: "when I press l to switch to life, I lose the cursor":
+    //  the animals' room walks with the game's capture, and leaving the trees' cinema for it took the mouse while [L] was still
+    //  up. Whatever took it, it is let go while the panel is open; a click in the room takes it back once [L] is shut)
+    if (vrLPanel_ && looking_ && !opt_.background) setCapture(false);
     const bool show = opt_.background || vrCursorFree_ || vrLPanel_ || gCapPanelOpen || videoEdit_.isOpen() || menuOpen_ ||
                       consoleOpen_;
     if (show == vrCursorShown_) return;

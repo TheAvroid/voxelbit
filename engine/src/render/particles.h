@@ -320,8 +320,6 @@ class Particles {
     // properties as the spark voxel" -- so a tracer costs no model, no material
     // and none of the 255-entry palette. See render/bullets.h.
     int sparkModel() const { return spark_; }
-    // ...and the pale spray voxel (the splash and the tear's) -- the PhysX fluid's drops wear it (player/pxfluid.h)
-    int tearModel() const { return tear_; }
     // WHAT THE EMBER ACTUALLY IS, for anything that wants to BE one -- see
     // Critters::load, where the firefly repaints itself onto this exact voxel.
     uint8_t sparkMtl() const { return sparkMtl_; }

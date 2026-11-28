@@ -1057,11 +1057,6 @@
     int waterMode_ = 1;
     WaveWorksWater ww_;
     bool wwTried_ = false;
-    // THE INTERACTION WAVES (render/wavelets.h, Water Surface Wavelets -- 2026-11-27): wakes and their reflections off the
-    // shores, over the smooth water; started with it (app_frame.cpp, after WaveWorks)
-    Wavelets wavelets_;
-    bool waveletsTried_ = false;
-    double waveletLastX_ = 0.0, waveletLastZ_ = 0.0;   // the player's last world position (their speed through the water)
     bool setWaterMode(int mode);   // (app_frame.cpp) -- false: WaveWorks would not start, left as it was   // [\] / --smooth-water: the FFT lake as a smooth surface -- see app_frame.cpp
     std::vector<Solid> perches_;  // trees a songbird may sit in -- see the note at its update
     // Where seeds have to come back out of the ground this frame -- see the

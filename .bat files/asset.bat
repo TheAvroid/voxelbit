@@ -150,7 +150,10 @@ REM NO AMBIENCE (user 2026-11-20: "remove all the sounds from the ui.bat. not th
 REM the beds and the soundscape's calls silent -- ForestApp::applyVolumes, engine/src/platform/app_window.cpp
 REM (+ --rod-kit, 2026-11-20 -- user: "add the fishing rod to asset.bat... add the inventory wheel if its not already there":
 REM  the rod and the spear join the axe and the rifle in the wheel, which the deck already leaves to the hand)
-set "WORLD=--no-clip --no-dome --deck-vr-trees --deck-cow --start-kit --rod-kit --build-mode --no-wind --time 11 --exposure 0.5"
+REM (THE TREES, ONE AT A TIME -- user 2026-11-28: "put the trees on asset.bat": every tree model on the deck, grown on demand;
+REM  , and . step them; [L] has the two buttons -- life assets / tree assets. Was --deck-cow, the animals first)
+set "V2_DECK_ALL=1"
+set "WORLD=--no-clip --no-dome --deck-vr-trees --start-kit --rod-kit --build-mode --no-wind --time 11 --exposure 0.5"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new
 REM cabin in the developer.bat with lake tahoe as well"); player.bat never

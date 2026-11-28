@@ -168,7 +168,6 @@ bool Physics::setGroundPatch(const int16_t *heightVox, int n, int i0, int j0, fl
         }
     }
     scene_->addActor(*groundActor_);
-    ++groundVer_;    // (the fluid copies it -- groundVersion)
     hf->release();   // the shape holds its own reference now
     groundI0_ = i0;
     groundJ0_ = j0;

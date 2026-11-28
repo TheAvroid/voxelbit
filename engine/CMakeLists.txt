@@ -126,7 +126,6 @@ target_sources(v1 PRIVATE
     src/render/tracer.cpp
     src/player/physics.cpp
     src/player/pxcar.cpp      # (the car on PhysX's Vehicle SDK -- 2026-11-20)
-    src/player/pxfluid.cpp    # (PhysX 5's PBD particle fluid, the splashes -- 2026-11-27; GPU PhysX only)
     src/ai/butterflies.cpp
     src/ui/assetedit.cpp
     src/render/clusters.cpp
@@ -254,7 +253,6 @@ target_sources(v1 PRIVATE
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang
     shaders/WaveWorksAdapt.cs.slang
-    shaders/Wavelets.cs.slang
     shaders/WaterGrid.cs.slang
     shaders/SurfSim.cs.slang
     shaders/VolFog.slang
@@ -387,26 +385,13 @@ endif()
 # is unavailable at startup.
 # ---------------------------------------------------------------------------
 set(V2_PHYSX_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/physx/physx CACHE PATH "PhysX 5 SDK")
-# ...OR THE SAME SDK BUILT WITH ITS GPU HALF (build_physx_gpu.bat -> external/physx-gpu, 2026-11-27: the particle fluids,
-# player/pxfluid.cpp, run on CUDA only). Taken when it has built (its PhysXGpu_64.dll is there); -DV2_PHYSX_GPU=OFF: the
-# CPU one as before. The rigid bodies, the controller and the car are the same code either way -- the GPU scene is the
-# fluid's alone.
-option(V2_PHYSX_GPU "Use the GPU PhysX build (external/physx-gpu) when it exists" ON)
-set(V2_PHYSX_GPU_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/physx-gpu/physx)
-file(GLOB V2_PHYSX_GPU_DLL "${V2_PHYSX_GPU_DIR}/bin/*/release/PhysXGpu_64.dll")
-set(V2_PHYSX_USE ${V2_PHYSX_DIR})
-if(V2_PHYSX_GPU AND V2_PHYSX_GPU_DLL)
-    set(V2_PHYSX_USE ${V2_PHYSX_GPU_DIR})
-    target_compile_definitions(v1 PRIVATE V2_HAS_PHYSX_GPU=1)
-    message(STATUS "v1: GPU PhysX (the particle fluid) from ${V2_PHYSX_GPU_DIR}")
-endif()
-file(GLOB V2_PHYSX_LIBDIRS "${V2_PHYSX_USE}/bin/*/release")
+file(GLOB V2_PHYSX_LIBDIRS "${V2_PHYSX_DIR}/bin/*/release")
 list(LENGTH V2_PHYSX_LIBDIRS V2_PHYSX_NDIRS)
 
-if(EXISTS ${V2_PHYSX_USE}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
+if(EXISTS ${V2_PHYSX_DIR}/include/PxPhysicsAPI.h AND V2_PHYSX_NDIRS GREATER 0)
     list(GET V2_PHYSX_LIBDIRS 0 V2_PHYSX_LIB)
     message(STATUS "v1: PhysX from ${V2_PHYSX_LIB}")
-    target_include_directories(v1 PRIVATE ${V2_PHYSX_USE}/include)
+    target_include_directories(v1 PRIVATE ${V2_PHYSX_DIR}/include)
     # The static halves (extensions, the character controller) and the shared
     # core. PhysXCommon and PhysXFoundation are pulled in by PhysX itself but
     # named here anyway, because link order on Windows is not transitive.

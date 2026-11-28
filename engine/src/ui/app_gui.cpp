@@ -598,7 +598,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
             }
             // ASSETEDITOR.BAT'S TREE, named (--deck-vr-trees): which of the deck's trees, its name and height, and the keys --
             // top right, the asset editor's panel's words, on the foreground list
-            if (vrTrees() && !vrLPanel_) {
+            // (NOT ON ASSET.BAT since 2026-11-28 -- user: "remove the top right text": [L]'s line-up names and numbers them now;
+            //  building.bat's 1 cm deck keeps its label)
+            if (vrTrees() && deck1cm()) {
                 ImDrawList *dl = ImGui::GetForegroundDrawList();
                 if (px3_) ImGui::PushFont(px3_);
                 char l1[96], l2[128];
@@ -667,6 +669,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         }
         if (px3_) ImGui::PopFont();
     }
+    // ...AND [L] ON THE WALKED ANIMAL SHELF (2026-11-28, user: "the l panel isnt working"): the room's panel was drawn only in the
+    // cinema's branch above, so on the life shelf -- walked, no cinema -- [L] opened it unseen. Its two shelf buttons here too
+    if (deckVr() && vrTrees() && deckCow() && vrLPanel_ && !menuOpen_ && !consoleOpen_) drawVrLPanel(pGui, fbW, fbH);
 
     // NO TITLE BAR, NO MOVE, NO RESIZE GRIP on either panel. v2 drew its
     // own title and put the panel where it belonged; ImGui's chrome on top
@@ -5557,22 +5562,255 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
 // [L]: THE VR SHOWCASE'S SETTINGS (user 2026-11-06: "let me press l for these settings. one option to stop and start the
 // headset rotation" ... "let me zoom out with a slider in the l menu"): the turn on its podium on or off, and the camera's
 // distance -- the wheel's own zoom, kVrZoomMin to kVrZoomMax. In the top-right corner, out of the [Y] panel's way.
+// ...MODERNIZED (user 2026-11-28: "modernize the l panel on asset.bat to match our ui on the earth.bat. remove the zoom out
+// slider, thatl be scroll wheel, remove the brightness slider" / "put the panel on the right side but in the middle" / "make
+// sure you have the names of each tree with their number in the line up as well"): earth.bat's [L] card -- the dark glass
+// with the LED round it (yGlassBody, yLed), Jost, the pill switch -- on the right of the screen, half way down, dropping in
+// as [L]'s does. Its title pills are asset.bat's two shelves (life assets / tree assets -- setDeckLife), the one shown
+// filled with the LED's colours. On the card: the turn on the podium, then THE LINE-UP -- every model on the shelf, its
+// number, its name and height, the one shown lit; a click goes to it, the wheel over the card scrolls it (over the room the
+// wheel zooms, as it always did -- the zoom slider's job). The brightness slider is gone (vrExposure_ stays at its start).
 void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
-    const Gui::WindowFlags kBare = Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize;
+    yHoverTick(toolSfx_, opt_.soundDir);   // (last frame's hover marks -- and gPanelHover, the square cursor on a button)
+    static double lastDrawn = -1.0, openedAt = 0.0;
+    const double now = ImGui::GetTime();
+    if (lastDrawn < 0.0 || now - lastDrawn > 0.25) openedAt = now;   // (shut a while: it drops in again)
+    lastDrawn = now;
+    const float open = clampf(float((now - openedAt) / 0.12), 0.0f, 1.0f);
+    const float ease = open * open * (3.0f - 2.0f * open);
     styleV2 style(pGui, px3_, 1.0f, fbH);
-    ImGui::GetStyle().WindowPadding = ImVec2(10.0f, 10.0f);
-    Gui::Window lw(pGui, "showcase##vrL", {0, 0}, {0, 0}, kBare);
-    px3Font face(px3_);
-    ImGui::SetWindowFontScale(style.scale);
-    static int lFrames = 0;
-    if (lFrames < 3) {
-        ++lFrames;
-        const ImVec2 sz = ImGui::GetWindowSize();
-        ImGui::SetWindowPos(ImVec2(floorf(fbW - sz.x - 16.0f), 16.0f));
+    px3Font face(yFont_ ? yFont_ : px3_);
+    const float uu = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+    ImFont *font = ImGui::GetFont();
+    const float fs = ImGui::GetFontSize() * style.scale;
+    const ImU32 cText = IM_COL32(255, 255, 255, 215), cDim = IM_COL32(255, 255, 255, 140), cGold = ImGui::GetColorU32(ui::kGold());
+    const auto textW = [&](const char *t, float size) { return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x; };
+    const bool shelves = vrTrees() && !deckApple() && !deck1cm();
+    const bool life = deckCow();
+    // THE LINE-UP: the shelf shown -- the trees (deckTrees_) or the animals (deckAnimals_)
+    const int n = !shelves ? 0 : life ? int(deckAnimals_.size()) : int(deckTrees_.size());
+    const int cur = n > 0 ? (((life ? deckAnimal_ : deckTree_) % n) + n) % n : -1;
+    const float pad = floorf(uu * 1.2f), rowH = floorf(uu * 1.7f);
+    constexpr int kVisible = 12;   // (the line-up's rows on the card at once; the wheel scrolls the rest)
+    const float W = floorf(uu * 22.0f);   // (17 at first -- user 2026-11-28, a shot: "the letters are overlapping")
+    const float cw = W + 2.0f * pad;
+    // (the line-up's heading on asset.bat -- its turn switch gone, user 2026-11-28: "remove the turn off the podium text with the
+    //  button"; vr.bat's showcase, no shelves, keeps the switch)
+    // (...and the tree shelf's SCANNED DOUGLAS-FIRS switch above it -- user 2026-11-28: "I dont see a toggle to toggle the
+    //  new with the old": TreeStream::deckScans)
+    const bool scanRow = shelves && !life;
+    const float rowsAbove = scanRow ? 2.0f : 1.0f;
+    const float ch = (rowsAbove + (shelves ? float(kVisible) : 0.0f)) * rowH + 2.0f * pad;
+    const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.5f);
+    const float blockH = (shelves ? tabH + tabGap : 0.0f) + ch;
+    const float slide = -(1.0f - ease) * uu * 2.5f;
+    const ImVec2 ca(floorf(fbW - cw - uu * 2.0f), floorf(0.5f * (fbH - blockH)) + (shelves ? tabH + tabGap : 0.0f) + slide);
+    const ImVec2 cb(ca.x + cw, ca.y + ch);
+    ImGui::SetNextWindowPos(ImVec2(ca.x - uu, ca.y - (shelves ? tabH + tabGap : 0.0f) - uu), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(cw + 2.0f * uu, blockH + 2.0f * uu), ImGuiCond_Always);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+    ImGui::Begin("##v2vrlpanel", nullptr,
+                 ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoScrollbar |
+                     ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    ImDrawList *bg = ImGui::GetBackgroundDrawList();
+    const int dlV0 = dl->VtxBuffer.Size, bgV0 = bg->VtxBuffer.Size;
+    dl->PushClipRectFullScreen();
+    // -- THE TITLE PILLS: the two shelves ---------------------------------------------------------------------------------
+    if (shelves) {
+        static const char *kShelf[2] = {"life assets", "tree assets"};
+        static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        float tw[2], all = tabSep;
+        for (int t = 0; t < 2; ++t) tw[t] = floorf(textW(kShelf[t], fs) + uu * 2.2f), all += tw[t];
+        float x = floorf(ca.x + 0.5f * (cw - all));
+        const float y = ca.y - tabGap - tabH;
+        for (int t = 0; t < 2; ++t) {
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            ImGui::PushID(t + 300);
+            const bool hit = ImGui::InvisibleButton("##shelf", ImVec2(tw[t], tabH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##shelf"));
+            const bool hov = ImGui::IsItemHovered();
+            const float dy = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+            ImGui::PopID();
+            const bool on = (t == 0) == life;
+            if (hit && !on) setDeckLife(t == 0), yPanelSound(toolSfx_, opt_.soundDir, 2);
+            const ImVec2 a(x, y + dy), b(x + tw[t], y + tabH + dy);
+            const float rr = 0.5f * tabH;
+            for (int i = 0; i < 6; ++i) {
+                const float st = uu * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+                dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), rr + g, 0, st + 0.5f);
+            }
+            if (on) {   // (the shelf shown, filled with the LED's colours -- [L]'s page pill)
+                const float cyc = float(ImGui::GetTime()) * 0.25f;
+                const auto tabCol = [&](float f) {
+                    f = f * 0.6f - cyc + 0.33f * float(t);
+                    f = (f - floorf(f)) * 4.0f;
+                    const int k = std::min(3, int(f));
+                    const float m = f - float(k);
+                    const ImVec4 c0 = ui::rgb(kTab[k][0], kTab[k][1], kTab[k][2]), c1 = ui::rgb(kTab[k + 1][0], kTab[k + 1][1], kTab[k + 1][2]);
+                    return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                };
+                constexpr int kCols = 48;
+                const float cyy = 0.5f * (a.y + b.y);
+                const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+                dl->PrimReserve(kCols * 6, (kCols + 1) * 2);
+                const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+                for (int i = 0; i <= kCols; ++i) {
+                    const float fx = float(i) / float(kCols), xx = a.x + (b.x - a.x) * fx;
+                    const float dxe = xx < a.x + rr ? (a.x + rr - xx) : xx > b.x - rr ? (xx - (b.x - rr)) : 0.0f;
+                    const float half = sqrtf(maxf(0.0f, rr * rr - dxe * dxe));
+                    const ImU32 c = tabCol(fx);
+                    dl->PrimWriteVtx(ImVec2(xx, cyy - half), white, c);
+                    dl->PrimWriteVtx(ImVec2(xx, cyy + half), white, c);
+                }
+                for (int i = 0; i < kCols; ++i) {
+                    const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+                    dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+                    dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+                }
+            } else {
+                yGlassBody(dl, a, b, rr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)), tabH * 0.6f);
+                yLed(dl, a, b, rr, uu, 1.0f, 0.33f * float(t));
+            }
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kShelf[t], fs))), floorf(a.y + 0.5f * (tabH - fs))),
+                        IM_COL32(255, 255, 255, 255), kShelf[t]);
+            x += tw[t] + tabSep;
+        }
     }
-    lw.checkbox("headset turns", vrSpinOn_);
-    lw.slider("zoom out", cineZoom_, kVrZoomMin, kVrZoomMax);
-    lw.slider("brightness", vrExposure_, 0.1f, 1.5f);   // (the exposure in the sun -- vrExposure_; 0.4 to start)
+    // -- THE CARD: shadow rings, the glass, the LED -----------------------------------------------------------------------
+    const float cr = minf(uu * 2.2f, 0.5f * ch);
+    for (int i = 0; i < 10; ++i) {
+        const float st = uu * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+        bg->AddRect(ImVec2(ca.x - g, ca.y - g), ImVec2(cb.x + g, cb.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), cr + g, 0, st + 0.5f);
+    }
+    yGlassBody(bg, ca, cb, cr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.86f)), minf(ch * 0.55f, uu * 15.0f));
+    yLed(bg, ca, cb, cr, uu, 1.0f, 0.0f);
+    const float x = ca.x + pad;
+    float y = ca.y + pad;
+    // -- [L]'S PILL SWITCH, the whole row its button: true when clicked --------------------------------------------------
+    const auto pillRow = [&](const char *id, const char *name, const char *note, bool state) -> bool {
+        const float pw = floorf(uu * 2.3f), ph = floorf(uu * 1.25f);
+        ImGui::SetCursorScreenPos(ImVec2(x, y));
+        ImGui::PushID(id);
+        const bool hit = ImGui::InvisibleButton("##pill", ImVec2(W, rowH));
+        yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##pill"));
+        const bool hov = ImGui::IsItemHovered();
+        const float liftY = yHoverLift(ImGui::GetID("##pilllift"), hov, uu);
+        float &k = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##pillk"), state ? 1.0f : 0.0f);
+        ImGui::PopID();
+        const bool st = hit ? !state : state;
+        k += ((st ? 1.0f : 0.0f) - k) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.06f));
+        const float e = k * k * (3.0f - 2.0f * k);
+        dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), hov ? IM_COL32(255, 255, 255, 255) : cText, name);
+        if (note && note[0])   // (what the switch shows, dim, left of the pill)
+            dl->AddText(font, fs * 0.8f, ImVec2(x + W - pw - uu * 0.8f - textW(note, fs * 0.8f), floorf(y + 0.5f * (rowH - fs * 0.8f))),
+                        cDim, note);
+        ImVec4 off = ui::rgb(255, 64, 64), on = ui::rgb(129, 229, 107);
+        off.w = on.w = hov ? 1.0f : 0.88f;
+        const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w);
+        const ImVec2 sa(x + W - pw, floorf(y + 0.5f * (rowH - ph)) + liftY);
+        dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
+        const float r = ph * 0.5f - maxf(2.0f, uu * 0.14f);
+        const float kx0 = sa.x + ph * 0.5f, kx1 = sa.x + pw - ph * 0.5f;
+        yKnob(dl, ImVec2(kx0 + (kx1 - kx0) * e, sa.y + ph * 0.5f), r, 20);
+        y += rowH;
+        return hit;
+    };
+    // -- THE TURN ON THE PODIUM (vr.bat's showcase only) -------------------------------------------------------------------
+    if (!shelves && pillRow("vrspin", "turn on the podium", nullptr, vrSpinOn_))
+        vrSpinOn_ = !vrSpinOn_, yPanelSound(toolSfx_, opt_.soundDir, vrSpinOn_ ? 3 : 1);
+    // -- THE SCANNED DOUGLAS-FIRS (asset.bat's trees): the real trees in the line-up, or the game's grown ones ----------------
+    if (scanRow) {
+        const bool on = TreeStream::deckScans();
+        if (pillRow("dfscans", "scanned douglas-firs", nullptr, on))
+            setDeckScans(!on), yPanelSound(toolSfx_, opt_.soundDir, !on ? 3 : 1);
+    }
+    // -- THE LINE-UP --------------------------------------------------------------------------------------------------------
+    if (shelves) {
+        char head[64];
+        std::snprintf(head, sizeof head, "%s  %d / %d", life ? "animals" : "trees", cur + 1, n);
+        dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cGold, head);
+        y += rowH;
+        static float scroll = 0.0f;
+        static int lastCur = -1, lastN = -1;
+        const float maxScroll = float(std::max(0, n - kVisible));
+        const ImVec2 la(x, y), lb(x + W, y + float(kVisible) * rowH);
+        if (ImGui::IsMouseHoveringRect(ca, cb) && ImGui::GetIO().MouseWheel != 0.0f) scroll -= ImGui::GetIO().MouseWheel * 3.0f;
+        if (cur != lastCur || n != lastN) {   // (, and . stepped it -- or a new shelf: the one shown kept in sight)
+            if (float(cur) < scroll) scroll = float(cur);
+            if (float(cur) > scroll + float(kVisible - 1)) scroll = float(cur - kVisible + 1);
+            if (n != lastN) scroll = clampf(float(cur - kVisible / 2), 0.0f, maxScroll);
+            lastCur = cur, lastN = n;
+        }
+        scroll = clampf(scroll, 0.0f, maxScroll);
+        const int first = int(scroll);
+        dl->PushClipRect(la, lb, true);
+        if (n == 0) dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cDim, life ? "no animals found" : "the trees are still loading");
+        for (int i = first; i < std::min(n, first + kVisible); ++i) {
+            const float ry = y + float(i - first) * rowH;
+            ImGui::SetCursorScreenPos(ImVec2(x, ry));
+            ImGui::PushID(i + 1000);
+            const bool hit = ImGui::InvisibleButton("##item", ImVec2(W, rowH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##item"));
+            const bool hov = ImGui::IsItemHovered();
+            ImGui::PopID();
+            const bool sel = i == cur;
+            if (sel || hov)
+                dl->AddRectFilled(ImVec2(x - uu * 0.4f, ry + 1.0f), ImVec2(x + W + uu * 0.4f, ry + rowH - 1.0f),
+                                  sel ? IM_COL32(255, 255, 255, 34) : IM_COL32(255, 255, 255, 16), rowH * 0.5f);
+            if (sel) yLedFill(dl, ImVec2(x - uu * 0.4f, ry + rowH - 3.0f), ImVec2(x + W + uu * 0.4f, ry + rowH - 1.0f), 0.0f, 1.0f);
+            if (hit && !sel) stepDeckTree(i - cur), yPanelSound(toolSfx_, opt_.soundDir, 2);
+            char num[16], hgt[24];
+            std::snprintf(num, sizeof num, "%d", i + 1);
+            const char *name = life ? deckAnimals_[size_t(i)].c_str() : deckTrees_[size_t(i)].name;
+            const ImU32 tc = sel || hov ? IM_COL32(255, 255, 255, 255) : cText;
+            const float numW = textW("000", fs) + uu * 0.8f;
+            dl->AddText(font, fs, ImVec2(x + numW - uu * 0.8f - textW(num, fs), floorf(ry + 0.5f * (rowH - fs))), sel ? cGold : cDim, num);
+            // THE HEIGHT ON THE RIGHT, THE NAME IN WHAT IS LEFT (user 2026-11-28, a shot of "ENGELMANN SPRUCE" run into its
+            // "14.5 M": "the letters are overlapping") -- Jost's tracked capitals are wide: a long name is drawn a little
+            // smaller (to 70%), and past that cut short with ".."
+            hgt[0] = 0;
+            if (!life) std::snprintf(hgt, sizeof hgt, "%.1f m", double(deckTrees_[size_t(i)].hM));
+            else if (sel && deckCowH_ > 0.0f) std::snprintf(hgt, sizeof hgt, "%.1f m", double(deckCowH_));
+            const float hgtW = hgt[0] ? textW("00.0 m", fs) : 0.0f;
+            if (hgt[0]) dl->AddText(font, fs, ImVec2(x + W - textW(hgt, fs), floorf(ry + 0.5f * (rowH - fs))), sel || life ? tc : cDim, hgt);
+            const float room = W - numW - hgtW - uu * 1.0f;
+            float nfs = fs;
+            std::string shown = name;
+            if (textW(shown.c_str(), nfs) > room) nfs = maxf(fs * 0.7f, fs * room / textW(shown.c_str(), fs));
+            if (textW(shown.c_str(), nfs) > room) {   // (still too long at 70%: a letter off at a time, then "..")
+                std::string base = shown;
+                do {
+                    base.pop_back();
+                    while (!base.empty() && base.back() == ' ') base.pop_back();
+                    shown = base + "..";
+                } while (base.size() > 1 && textW(shown.c_str(), nfs) > room);
+            }
+            dl->AddText(font, nfs, ImVec2(x + numW, floorf(ry + 0.5f * (rowH - nfs))), tc, shown.c_str());
+        }
+        dl->PopClipRect();
+        if (maxScroll > 0.0f) {   // (where in the line-up the card shows: a thin bar on the right edge)
+            const float tH = lb.y - la.y, bH = maxf(uu, tH * float(kVisible) / float(n)), bY = la.y + (tH - bH) * (scroll / maxScroll);
+            dl->AddRectFilled(ImVec2(cb.x - pad * 0.45f, bY), ImVec2(cb.x - pad * 0.45f + maxf(2.0f, uu * 0.15f), bY + bH),
+                              IM_COL32(255, 255, 255, 60), 2.0f);
+        }
+    }
+    dl->PopClipRect();
+    // (the drop-in's fade -- every vertex drawn here, its alpha x the open amount)
+    if (ease < 0.999f) {
+        for (ImDrawList *d : {dl, bg}) {
+            const int v0 = d == dl ? dlV0 : bgV0;
+            for (int i = v0; i < d->VtxBuffer.Size; ++i) {
+                ImU32 &c = d->VtxBuffer[i].col;
+                const uint32_t a = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * ease + 0.5f);
+                c = (c & ~IM_COL32_A_MASK) | (a << IM_COL32_A_SHIFT);
+            }
+        }
+    }
+    ImGui::End();
+    ImGui::PopStyleVar(2);
 }
 
 // THE FRAME RATE (and the extra info) in the top-left corner, as guiBody draws it -- and the vr showcase (user

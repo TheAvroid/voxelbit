@@ -298,10 +298,13 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             // -- WASD: round it and up and down -- see kCineSteerRad. D moves
             // the camera to ITS right, which is +azimuth: d(pos)/d(az) is
             // (cos az, 0, -sin az), camRight()'s own formula for this view.
-            const float steer = (cineKey(Input::Key::D, 2u) ? 1.0f : 0.0f) -
-                                (cineKey(Input::Key::A, 1u) ? 1.0f : 0.0f);
-            const float lift = (cineKey(Input::Key::W, 4u) ? 1.0f : 0.0f) -
-                               (cineKey(Input::Key::S, 8u) ? 1.0f : 0.0f);
+            // (NOT ON ASSET.BAT since 2026-11-28 -- user: "let me rotate the objects with the mouse, not the wasds": its room
+            //  turns with a left-drag, app_input.cpp; vr.bat's showcase keeps these)
+            const bool keysSteer = !(deckVr() && vrTrees());
+            const float steer = !keysSteer ? 0.0f : (cineKey(Input::Key::D, 2u) ? 1.0f : 0.0f) -
+                                                        (cineKey(Input::Key::A, 1u) ? 1.0f : 0.0f);
+            const float lift = !keysSteer ? 0.0f : (cineKey(Input::Key::W, 4u) ? 1.0f : 0.0f) -
+                                                       (cineKey(Input::Key::S, 8u) ? 1.0f : 0.0f);
             if (steer != 0.0f) {
                 cineAzUser_ += steer * kCineSteerRad * dt;
                 cineSteered_ = true;

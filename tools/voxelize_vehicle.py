@@ -371,7 +371,7 @@ STEARMAN_MARKS = [((44, 403, 190, 438), 'red'), ((340, 410, 360, 425), 'red'),
                   ((14, 452, 34, 466), 'trim'), ((34, 452, 46, 466), 'red'),
                   ((544, 208, 686, 243), 'red'), ((837, 217, 856, 229), 'red'),
                   ((512, 256, 530, 270), 'trim'), ((530, 256, 541, 270), 'red')]
-TRIM = (232, 226, 206)   # a cream
+TRIM = (242, 242, 240)   # WHITE (user 2026-11-27 night: "THE BIPLANE IS YELLOW AND RED. IT SHOULD BE WHITE AND RED" -- the cream (232, 226, 206) snapped to a yellow in the world table; was a cream)
 
 
 def livery_stearman(col, px, py, size, tex=None):

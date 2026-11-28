@@ -1270,13 +1270,6 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::printf("  physx    %s\n", physics_.status().c_str());
     else
         std::printf("  physx    unavailable: %s\n", physics_.status().c_str());
-#if V2_HAS_PHYSX
-    // THE FLUID'S OWN GPU SCENE beside it (player/pxfluid.h) -- not on Jolt (physics.bat), not without CUDA
-    if (physics_.available() && !physics_.onJolt()) {
-        fluid_.init(physics_.sdk(), physics_.foundation());
-        std::printf("  fluid    %s\n", fluid_.status().c_str());
-    }
-#endif
     // THE WATERLINE, for buoyancy (core/physrules.h): wood floats.
     physics_.waterY = [this](float x, float z) { return world_.terrain.waterSurfaceAt(x, z); };
     // ...ON THE CLIP GROUND, ITS LAKES AND RIVERS (user 2026-11-15: "floating ... objects float based on material density"):

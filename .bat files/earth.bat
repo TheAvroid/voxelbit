@@ -69,6 +69,8 @@ set "V2_CANOPY_LOD=-2"
 set "V2_ONLINE_FORCE=1"
 REM (no reeds in Diablo's water -- user 2026-11-12: "remove the reeds from the water")
 set "V2_NO_REEDS=1"
+REM (THE FOREST THINNED 25% was here, 2026-11-27 night -> REMOVED 2026-11-28, user: "remove the 25% tree density... the 25%
+REM  thinning we did earlier": every crown drawn again. set "V2_FOREST_THIN=25" brings it back -- treestream forestThinned)
 REM (THE GPU'S OWN CRASH REPORT -- user 2026-11-13, "the game crashed": two GPU hangs that day, cause unknown -- D3D12
 REM  DRED names the GPU operation that hung in crash.log. A little slower; remove once the hang is found)
 set "V2_DRED=1"

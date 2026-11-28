@@ -1219,6 +1219,38 @@ void ForestApp::standOnDeck() {
     lookAt(Vec3(c.x, c.y + 0.25f, c.z));
 }
 
+// ASSET.BAT'S TWO SHELVES (user 2026-11-28: "put the trees on asset.bat. one tree at a time. under the l settings menu, I want
+// you to have 2 buttons. one button for the life assets and one button for the tree assets"): the room's subject swapped live --
+// the animals (publishDeckCow, , and . step them) or the world's trees one at a time (deckTrees, , and . step them). The room
+// is staged again for the new shelf (stageSubject: the list made, the slots cleared and filled) and its camera placed again
+// (vrCineDone_: the animals are walked round, the trees are filmed -- publishDeckVr). Only in the asset room (--deck-vr-trees).
+void ForestApp::setDeckLife(bool life) {
+    if (!deckVr() || !vrTrees() || deckApple() || deck1cm() || life == deckCow()) return;
+    deckLifeNow_ = life ? 1 : 0;
+    deckAnimalShown_ = -1;
+    vrCineDone_ = false, vrFrames_ = 0;
+    stageSubject();
+    std::printf("v2: asset room -- %s\n", life ? "the life assets (, and . to step)" : "the tree assets (, and . to step)");
+}
+
+void ForestApp::setDeckScans(bool on) {
+    if (on == TreeStream::deckScans()) return;
+    _putenv_s("V2_DECK_SCANS", on ? "1" : "0");   // (the process's own: lives through a live reload, as a member would not)
+    if (deckTrees_.empty() || trees_.modelsLoading()) return;   // (taken with it when the list is)
+    // (kept on the same tree where it can be: the shown one's name, or else the first Douglas-fir of the other kind)
+    const std::string was = deckTrees_[size_t(deckTree_)].name;
+    releaseDeckGrown();
+    deckTrees_ = trees_.deckTrees();
+    int pick = -1, firstDf = -1;
+    for (int i = 0; i < int(deckTrees_.size()); ++i) {
+        if (was == deckTrees_[size_t(i)].name && pick < 0) pick = i;
+        if (firstDf < 0 && std::string(deckTrees_[size_t(i)].name).rfind("Douglas-fir", 0) == 0) firstDf = i;
+    }
+    const bool wasDf = was.rfind("Douglas-fir", 0) == 0;
+    deckTree_ = pick >= 0 && !wasDf ? pick : firstDf >= 0 && wasDf ? firstDf : std::clamp(deckTree_, 0, std::max(0, int(deckTrees_.size()) - 1));
+    std::printf("v2: asset room -- %s Douglas-firs (deck %d of %zu)\n", on ? "the scanned" : "the game's", deckTree_ + 1, deckTrees_.size());
+}
+
 void ForestApp::stageSubject() {
     const Vec3 c = World::stageCentre();
     bunnies_.despawnAll();
@@ -1297,6 +1329,7 @@ void ForestApp::stageSubject() {
 
 // THE DECK'S TREE: its model's own origin at the translation, so the trunk's middle on the deck's is half its footprint
 // back; standing on the deck's top (stageCentre's y). Every frame on the deck, as the editor's subject was.
+static int gDeckShownModel = -1;   // (the tree model on the deck's slots last frame -- publishDeckTree's "a new tree starts still")
 void ForestApp::publishDeckTree() {
     if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
         if (deckVr()) publishDeckVr();   // (building.bat, 2026-11-09: the asset editor's white room round them -- --deck-vr-trees too)
@@ -1323,6 +1356,18 @@ void ForestApp::publishDeckTree() {
         if (std::getenv("V2_DECK_LIST"))   // (see stageSubject's)
             for (size_t i = 0; i < deckTrees_.size(); ++i)
                 std::printf("  deck %3zu  %-30s %5.1f m\n", i + 1, deckTrees_[i].name, double(deckTrees_[i].hM));
+    }
+    // THE LIST TAKEN AGAIN ONCE A LOAD OF THIS FILE (2026-11-28: "remove all the trees in the asset.bat that is not being
+    // actively used in earth.bat" -- TreeStream::deckTrees' filter changed with the game running; a live reload resets this
+    // static, so a changed list reaches the open deck, the shown tree regrown in its place)
+    static bool listFresh = false;
+    if (!listFresh && !deckTrees_.empty() && !trees_.modelsLoading()) {
+        listFresh = true;
+        releaseDeckGrown();
+        const int cur = deckTree_;
+        deckTrees_ = trees_.deckTrees();
+        deckTree_ = deckTrees_.empty() ? 0 : std::clamp(cur, 0, int(deckTrees_.size()) - 1);
+        std::printf("v2: asset room -- %zu trees on the deck\n", deckTrees_.size());
     }
     if (deckTrees_.empty()) return;
     // V2_DECK_ALL's species the map has no model for (TreeStream::DeckTree::slot): grown now, and the one grown before let
@@ -1376,6 +1421,20 @@ void ForestApp::publishDeckTree() {
     for (int i = nk; i < kDeckKitSlots - (vrTrees() ? 1 : 0); ++i)
         world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
     if (t.model < 0) return;
+    // A NEW TREE STARTS STILL (user 2026-11-28: "the trees are still glitching when I move onto them"): the deck's slots are
+    // the same slots whatever tree is in them, and an instance's motion is read from where that SLOT was last frame -- so
+    // stepping to the next tree, crown piece i jumped from the old tree's piece i to the new one's, and the denoiser dragged
+    // every piece across the screen for a few frames. The first frame a different model is on the deck its slots go dark
+    // ("not shown" -- place() then measures no motion), and the frame after the new tree comes in at rest
+    // ...THAT WAS NOT IT (v2_edit_019, 09:27): the new tree came in with the OLD crown's ghost over it, fading over ~6 frames --
+    // the denoiser's history, not motion: the room stands still, so the old crown's pixels were reprojected onto the new
+    // tree's. A new model on the deck is a cut, as a teleport is: the history is dropped (Tracer::resetHistory), one frame
+    // rebuilt from scratch, and the new tree stands clean. (A whole-frame reset for every model change would be wrong in the
+    // wood -- see Tracer::resetHistory's note -- but here the deck's tree IS the frame, and it changes only on a step.)
+    if (t.model != gDeckShownModel) {
+        gDeckShownModel = t.model;
+        tracer_.resetHistory();
+    }
     const Vec3 c = World::stageCentre();
     // (a boulder's buried rows under the deck's top, as the ground takes them -- else they stood up as a pale wall)
     // ...LEANING IN THE WIND (deckLeanX_/Z_): a small turn about the trunk's foot, (lz, 0, -lx) -- a point y up moves
@@ -2688,17 +2747,20 @@ void ForestApp::publishDeckVr() {
         // THE LIGHT HOLDS STILL (user 2026-11-06: "keep the lighting still on vr.bat"): the day clock stopped at its
         // --time -- the sun and every shadow where they are; X + the wheel steps it by hand (app_input.cpp)
         clock_.paused = true;
-        // THE COW'S ROOM IS WALKED, NOT FILMED (vrOrbit): stood on the floor 5 m off her side, facing her -- no cinema
-        if (deckCow()) {
-            const Vec3 sc = World::stageCentre();
-            const Vec3 camToward(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));
-            if (cinema_) toggleCinema();
-            player_.fly = false;
-            player_.pos = Vec3(sc.x + camToward.x * 5.0f, World::stageFloorY(), sc.z + camToward.z * 5.0f);
-            player_.vy = 0.0f;
-            pos_ = player_.eyePosition();
-            lookAt(Vec3(sc.x, sc.y + 0.5f * std::max(1.0f, deckCowH_), sc.z));
-        } else if (!cinema_) toggleCinema();
+        // THE ANIMALS ARE FILMED TOO (user 2026-11-28: "I dont want the player in this" -- they were walked round in first
+        // person): the cinema on the animal, stood off by its size (toggleCinema's own framing, done here as well when the
+        // cinema was already on for the trees), the same held, mouse-turned camera as the trees'
+        if (!cinema_) toggleCinema();
+        if (deckCow() && cinemaFollow(kBunnySlot0)) {
+            const float h = std::max(2.0f, std::max(deckCowH_, 0.75f * deckCowL_));
+            cineBaseDist_ = 0.72f * h + 2.0f;
+            cineLookUp_ = 0.0f;
+            cineElevGoal_ = cineElev_ = kVrCamPitch;
+            cineAzAuto_ = cineAzGoal_ = cineAz_ = kVrCamYaw;
+            cineAzUser_ = 0.0f;
+            cineZoom_ = cineZoomSm_ = 1.667f;
+            cineSteered_ = true;
+        }
         if (!deckCow() && cinemaFollow(kBunnySlot0)) {
             cineBaseDist_ = kVrCamDist;
             cineLookUp_ = kVrLookUp;

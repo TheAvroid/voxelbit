@@ -48,7 +48,6 @@ void ForestApp::stepLoose(float dt) {
         maybeRebuildGroundPatch();
         lap(kLapGround);
         physics_.step(dt);
-        tickFluid(dt);   // (the PhysX fluid's GPU scene -- player/pxfluid.h)
         lap(kLapSolver);
         hPhys_ += hStop();
         // Gathered ONCE for the whole band rather than per body: walkWorld
@@ -500,47 +499,6 @@ void ForestApp::pushOutOfLife(const WalkWorld &w) {
                 return;
             }
         }
-}
-
-// THE PHYSX FLUID, A FRAME (player/pxfluid.h): its ground kept the solver's ground patch, the player's way into the water
-// a splash by how hard they came down, V2_FLUID_TEST's test source, then a step -- particles back through a lake's
-// surface rejoin it
-void ForestApp::tickFluid(float dt) {
-    if (!fluid_.ready()) return;
-#if V2_HAS_PHYSX
-    fluid_.syncGround(physics_.groundActor(), physics_.groundVersion());
-#endif
-    const double now = double(simMs_) * 0.001;
-    const auto surface = [this](float x, float z) {
-        const float y = physics_.waterY ? physics_.waterY(x, z) : -1.0e30f;
-        return y < -1.0e29f ? std::numeric_limits<float>::quiet_NaN() : y;
-    };
-    {   // THE PLAYER INTO THE WATER: feet down through the surface at 2 m/s or more (a jump off a rock, a fall)
-        const float feet = player_.pos.y, prev = fluidPrevFeet_;
-        fluidPrevFeet_ = feet;
-        const float s = surface(player_.pos.x, player_.pos.z);
-        const float vy = dt > 1e-4f ? (prev - feet) / dt : 0.0f;
-        if (std::isfinite(s) && prev < 1.0e29f && prev > s && feet <= s && vy > 2.0f && vy < 60.0f)
-            fluid_.splash(Vec3(player_.pos.x, s, player_.pos.z), std::clamp(vy / 12.0f, 0.25f, 1.0f), now);
-    }
-    // V2_FLUID_TEST="x z every_s [energy]": a splash at that WORLD point every so many seconds (a hidden take has no swimmer)
-    static double kTx = 0.0, kTz = 0.0;
-    static float kEvery = -1.0f, kEnergy = 0.7f;
-    if (kEvery < -0.5f) {
-        kEvery = 0.0f;
-        if (const char *e = std::getenv("V2_FLUID_TEST")) std::sscanf(e, "%lf %lf %f %f", &kTx, &kTz, &kEvery, &kEnergy);
-    }
-    if (kEvery > 0.0f && now >= fluidTestNext_) {
-        const float lx = float(kTx - clip_.originX), lz = float(kTz - clip_.originZ);
-        if (const float s = surface(lx, lz); std::isfinite(s)) {
-            const int made = fluid_.splash(Vec3(lx, s, lz), kEnergy, now);
-            std::printf("v2: fluid test splash at (%.0f, %.0f): %d particles, %d live, last step %.2f ms\n", kTx, kTz, made,
-                        fluid_.live(), fluid_.stepMs());
-            std::fflush(stdout);
-        }
-        fluidTestNext_ = now + double(kEvery);
-    }
-    fluid_.step(dt, now, surface);
 }
 
 }  // namespace v2

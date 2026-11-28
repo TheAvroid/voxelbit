@@ -114,13 +114,15 @@ struct TreeStream {
     //    600 m), drawn as shrubgen's Colorado set by LANDFIRE's type there. Its slots
     //    come FIRST in the band (so a band with no shrubs costs nothing): call this
     //    BEFORE load().
-    static constexpr int kShrubSlots = 65536;
+    // (x3 THE DISTANCE, 2026-11-28 -- user 2026-11-28: "on earth.bat I need you to make mushroom, plants, and flowers appear at a distance. Try to triple the current render distance": the radius is the slots' to give (loadShrubs:
+    //  sqrt(0.8 x slots / densest)) -- dia100 held 441 m on 65536 -- so x9 slots for x3, 1323 m there; the cap 600 -> 1800 m)
+    static constexpr int kShrubSlots = 589824;
     // V2_SHRUB_SLOTS=<n>: a MEASURING switch -- the shrub layer's slots (2026-10-11, the perf pass)
     static int shrubSlots() {
         static const int n = std::getenv("V2_SHRUB_SLOTS") ? std::max(256, std::atoi(std::getenv("V2_SHRUB_SLOTS"))) : kShrubSlots;
         return n;
     }
-    static constexpr float kShrubRadiusM = 600.0f;
+    static constexpr float kShrubRadiusM = 1800.0f;   // (600 until 2026-11-28 -- see kShrubSlots)
     // -- v1.6's FLOWERS (the Lake Tahoe build, 2026-10-10, user: "can you redo the
     //    flowers. v1.6 flowers were fine"): plantgen's six real models -- shooting
     //    star, pussypaws, penstemon, lupine, mule's ears, paintbrush -- instanced on
@@ -133,8 +135,11 @@ struct TreeStream {
     //  understory, the floor's cones, sticks and apples joined the flowers -- and near a region's corner FOUR are wanted
     //  (the nearest-point rule, 140 m), ~40,000 against 32,768: the fourth found no block and stood bare until you had
     //  walked far enough for another to be let go, then came in at your feet. 131,072: four regions of up to 32,000)
-    static constexpr int kFlowerSlots = 131072;
-    static constexpr float kFlowerRadiusM = 140.0f;
+    // (x3 THE DISTANCE, 2026-11-28 -- user 2026-11-28: "on earth.bat I need you to make mushroom, plants, and flowers appear at a distance. Try to triple the current render distance": 140 -> 420 m -- the flowers, the understory, the floor's
+    //  cones, sticks and apples. A region is wanted when its nearest point is in reach: ~4 regions at 140 m, ~16 at 420 m,
+    //  so x4 the slots, 524,288 -- not x9: every slot is a TLAS instance whether it holds a plant or not)
+    static constexpr int kFlowerSlots = 524288;
+    static constexpr float kFlowerRadiusM = 420.0f;
     // -- THE BOULDERS AS BODIES (user 2026-10-11: "overhaul the rocks. they need to resemble rocks
     //    as their own bodies. currently they seem to just be glued to the flore") -----------------
     // <name>.vbboulders (tools/rock2boulders: every free-standing lidar rock -- its middle, long and
@@ -146,7 +151,10 @@ struct TreeStream {
     // (x3 THE DISTANCE, 2026-11-23 -- user: "3x the rock render distance and everything associated with it": 820 -> 2460 m,
     //  and the slots x9 with it -- the radius is the SLOTS' to give (loadRocks: sqrt(0.8 x slots / density)), which held
     //  dia100 at 361 m and sup10 at 486 m, so x9 slots is what lets every map reach x3. Was 131072 / 820 m)
-    static constexpr int kRockSlots = 1179648;
+    // (...AND x1.5 MORE, 2026-11-28 -- user 2026-11-28: "on earth.bat I need you to make mushroom, plants, and flowers appear at a distance. Try to triple the current render distance ... like the rocks as well": dia100 held 1082 m on 1,179,648 slots
+    //  (its densest 2565 a hectare); x3 would want x9 the slots, 10.6 M, and the band's instance ids are 24 bits (16.7 M,
+    //  DXR's InstanceID -- World treeBase_ + slot) with the trees' 5.8 M in it. x2.25 the slots: x1.5 the distance, ~1620 m)
+    static constexpr int kRockSlots = 2654208;
     static constexpr float kRockRadiusM = 2460.0f;   // 3x where the terrain's own rocks end (clip levels 0..3, 819 m)
     bool loadRocks(const std::string &path, std::string *err);
     // -- THE FLY AGARICS (user 2026-10-11: "find me some high quality red mushrooms on the internet"
@@ -160,8 +168,9 @@ struct TreeStream {
     // ...REPLACED THE SAME DAY (user: "could you actually just procedurally generate organic red mushroom
     // with lots of variety between them" + "also generate brown mushrooms as well"): plantgen's plShroomRaw
     // -- fly agaric, spring king, slippery jack, honey tuft, many variants each by age (genMushrooms).
-    static constexpr int kMushSlots = 16384;
-    static constexpr float kMushRadiusM = 160.0f;
+    // (x3 THE DISTANCE, 2026-11-28 -- user 2026-11-28: "on earth.bat I need you to make mushroom, plants, and flowers appear at a distance. Try to triple the current render distance": 160 -> 480 m, ~4.5 regions -> ~19.5: x4 the slots)
+    static constexpr int kMushSlots = 65536;
+    static constexpr float kMushRadiusM = 480.0f;
     void enableMushrooms(const std::string &dir);
     // THE CAVES' DUG GROUND (world/app_cave.cpp -- user 2026-10-26: "you have rocks floating at the cave entrance"): those
     // columns are taken down to the cave's floor, and a boulder, plant or stick stood on the DEM's height over them -- in
@@ -368,6 +377,7 @@ struct TreeStream {
     static constexpr int kFilledN = 64;
     void filledMap(double wx, double wz, std::vector<uint32_t> *out, int *rx0, int *rz0, float *filledR) const;
     static VoxModel deckVoxels(int slot);
+    static bool deckScans();   // asset.bat's [L] switch: the scanned Douglas-firs in the line-up (V2_DECK_SCANS -- deckTrees)
     // a deck tree grown from vm (deckVoxels) its crown kit, cut as the wood's are (cutKit; false: none -- no crown)
     static bool deckKit(World &world, const VoxModel &vm, DeckTree *d);
     // a boulder's TreeId lives apart from the trees' (its region key with this bit): one worked-tree table for both
@@ -591,10 +601,6 @@ struct TreeStream {
         uint8_t sp = 255;   // a conifer's SPECIES (pinegen's PgKind), from the same map (speciesAt); 255: any
                             // (a ROCK's: its long side's heading, 0..255 over a half turn)
         uint8_t aux = 0;    // a ROCK's short side over its long, 0..255 (the record's spare byte)
-        // WHICH WAY THE CROWN OPENS (tools/crown_lean.py, <map>.vbtrees.lean -- 2026-11-27 night): 0 even or unknown, 1 + d
-        // (d 0 +x, 1 +z, 2 -x, 3 -z), the side its lidar neighbours are lowest; turnFor faces the model's fuller side there.
-        // (the struct's padding byte: a Rec stays 20 bytes)
-        uint8_t lean = 0;
     };
     // THE SPECIES (the Kebler prototype, 2026-10-10): LANDFIRE's existing
     // vegetation type at each lidar crown picks the model set -- the aspen stands
@@ -697,13 +703,6 @@ struct TreeStream {
     struct Kind {
         int group = kConifer;
         int species = -1;   // pinegen's PgKind for a pine; -1 otherwise
-        // A SNAG (pinegen's kPgDead slots, built where the map has a stand grid -- loadStand): only a crown the stand's dead
-        // share rolls dead takes one, and that crown only them (kindFor). OLD: an old-growth form (its archetype says old or
-        // giant) -- kindFor leans to it in an old-growth cell and away from it elsewhere.
-        bool dead = false, old = false;
-        // the model's own fuller side (its upper crown's centroid off the trunk, model axes: 0 +x, 1 +y(world z), 2 -x, 3 -y);
-        // -1 even (under 4% of its half width) -- turnFor
-        int8_t leanQ = -1;
         int model = -1;
         float hM = 0.0f, rM = 0.0f;
         int sx = 0, sy = 0, sz = 0;
@@ -735,13 +734,6 @@ struct TreeStream {
     };
     // the kind fill draws a lidar record with (its group, its species, nearest in height and crown)
     int kindFor(const Rec &r, int layer) const;
-    // a crown's quarter turn: its model's fuller side toward its lidar crown's open side where both lean (Rec::lean,
-    // Kind::leanQ), else the old hash of its trunk -- every caller (fill, the hive, the web) the same
-    uint8_t turnFor(const Rec &r, const Kind &k) const;
-    // THE SECOND LOOKS (pinegen kPgVar0.., 2026-11-27 night): lookOf_[k] the other kinds grown from kind k's slot spec on their
-    // own seeds; isLook_[k] a kind that is one of them (kindFor scores only the base, then picks a look by position)
-    std::vector<std::vector<int>> lookOf_;
-    std::vector<uint8_t> isLook_;
     std::vector<Kind> kinds_;
     // THE BOULDERS' VOXELS, KEPT from loadModels (user 2026-10-13: "sometimes right as I punch a rock with my fist,
     // the game freezes/hitches really bad"): regenVoxels used to grow the whole 108-stone library again (~1 s) on
@@ -1296,15 +1288,6 @@ private:
     std::vector<TmTree> tmTrees_;
     int tmW_ = 0, tmH_ = 0;
     float tmX0_ = 0, tmZ0_ = 0, tmCell_ = 30;
-    // THE STAND UNDER EVERY 30 m CELL (tools/stand_bake.py -> <map>.vbstand, user 2026-11-27 late: "do all 3"): its share
-    // standing dead (TreeMap 2023's plots, MTBS's burns since 1984 -- 0..200 = 0..100%) and its flags (1 old growth by the
-    // Pacific Northwest's structural test, 2 the dead mostly fire-killed, 4 insects or disease). None: no snags, no lean.
-    std::vector<uint8_t> standDead_, standFlags_;
-    int standW_ = 0, standH_ = 0;
-    float standX0_ = 0, standZ0_ = 0, standCell_ = 30;
-    bool loadStand(const std::string &path);
-    float standDeadAt(float x, float z) const;   // 0..1
-    int standFlagsAt(float x, float z) const;
     uint64_t tmKindOnMap_ = 0;   // bit k: pinegen kind k has a model on this map (generatePines' own filters)
     int tmPlotAt(float x, float z) const;   // the cell's local plot number (0: none)
     bool loadTreeMap(const std::string &path);

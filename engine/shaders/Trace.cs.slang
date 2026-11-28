@@ -163,11 +163,6 @@ SamplerState gCloudSamp;
 // on 99 percent repeatedly": the march inlined here took the first frame's compile to minutes): xyz the primary ray, w
 // how far it went (1e30 the sky), < 0 no clouds
 RWTexture2D<float4> gCloudRay;
-// ...AND THE WATER'S REFLECTION OF THEM (user 2026-11-27: "make the classic water carry sky and cloud reflections as well
-// as tree, etc."): where the camera's ray met water, xyz the reflected ray and w how much of it the water sends back (the
-// Fresnel this pixel took -- the path's weight then 1); CumulusComposite marches the clouds along it from the surface
-// (gCloudRay's point) and lays them over the reflected sky. w <= 0: none
-RWTexture2D<float4> gCloudRefl;
 
 // -- the irradiance probes ---------------------------------------------------
 //
@@ -869,7 +864,6 @@ void traceMain(uint3 tid)
     }
     const bool camUnder = inWater;   // (the camera's own segment is under a lake: kUnderwaterSigmaMul below)
     float primaryDist = -1.0f;
-    float4 cloudRefl = float4(0.0f, 0.0f, 0.0f, -1.0f);   // the water's reflected ray for the clouds -- see gCloudRefl
     float starVis = 0.0f;   // the stars' clear sight down this pixel -- see gStarVis
     // Whether the primary vertex is the tool in the player's hand. Read once,
     // by the motion vector -- see the note where it is used.
@@ -2410,20 +2404,13 @@ void traceMain(uint3 tid)
                 // water pixel, and a reflection seen IN a reflection is not
                 // worth a second round of that.
                 // -------------------------------------------------------------
-                // (THE WORLD IN THE WATER, ALWAYS -- 2026-11-27, the physical lake, then for the classic one too (user: "make
-                //  the classic water carry sky and cloud reflections as well as tree, etc."): the panel's reflection row
-                //  no longer gates it, and what it shows is hazed over its own length as the camera's view is)
-                // (...RESTORED the same evening, user: "just restore the water": the world's reflection is the panel's row
-                //  again -- off by default (0x2BB) -- and the physical lake's alone, V2_WATER_PHYSICAL)
-                bool reflHitWorld = false;
-                if ((waterOn(kWFReflect) || V2_WATER_PHYSICAL) && depth == 0 && entering)
+                if (waterOn(kWFReflect) && depth == 0 && entering)
                 {
                     gReflectTrace = true;   // (no smoke in the mirror -- MASK_CAMONLY)
                     const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, MASK_WORLD);
                     gReflectTrace = false;
                     if (rh.hit)
                     {
-                        reflHitWorld = true;
                         float3 lit = float3(0.0f);
                         const float ndl = max(dot(rh.ns, gParams.sky.sunDir), 0.0f);
                         if (ndl > 0.0f && !isBlack(gParams.sky.sunRadiance) &&
@@ -2439,21 +2426,8 @@ void traceMain(uint3 tid)
                                        float3(0.0f, 1.0f, 0.0f)) *
                                0.35f;
                         reflR = lit;
-                        // ...SEEN THROUGH THE AIR BETWEEN (the physical lake): a far ridge in the lake is as hazed as
-                        // the ridge itself, not a crisp dark cut-out on the water -- aerialTerms over the ray's length
-                        if (V2_WATER_PHYSICAL)
-                        {
-                            float Ta;
-                            float3 Sa;
-                            aerialTerms(rdir, rh.t, Ta, Sa);
-                            reflR = lit * Ta + Sa;
-                        }
                     }
                 }
-                // (the camera's own water: its reflected ray, for the clouds' pass -- see gCloudRefl. Only what goes up
-                //  at the sky; a ray that met the bank sees the bank, not the clouds)
-                // (the physical lake's only since "just restore the water" -- the classic lake reflects the clear sky alone)
-                if (V2_WATER_PHYSICAL && depth == 0 && entering && rdir.y > 0.0f && !reflHitWorld) cloudRefl = float4(rdir, Fr);
                 L += beta * Fr * reflR;
                 beta *= (1.0f - Fr);
 
@@ -2917,7 +2891,6 @@ void traceMain(uint3 tid)
     }
     // (THE CLOUDS go over this in their own pass -- CumulusComposite.cs.slang -- marched to here: the sky's 1e5 is the
     //  sky, anything nearer the surface they stand in front of)
-    gCloudRefl[pix] = (gParams.clouds != 0 && gCloudDeck.y > 0.5f && primaryDist > 0.0f) ? cloudRefl : float4(0.0f, 0.0f, 0.0f, -1.0f);
     gCloudRay[pix] = (gParams.clouds != 0 && gCloudDeck.y > 0.5f && primaryDist > 0.0f)
                          ? float4(primaryDir, primaryDist >= 99999.0f ? 1e30f : primaryDist)
                          : float4(0.0f, 0.0f, 0.0f, -1.0f);

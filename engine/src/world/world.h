@@ -839,9 +839,6 @@ constexpr int kZombieSlots = kZombieMax * kPlayerBodySlots;
 // ForestApp::tickAiVehicles (player/app_car.cpp).
 constexpr int kAiVehMax = 5;   // (the car, the plane and THREE sailboats -- user 2026-11-18: "add 2 more sailboats to the north cascades lake")
 constexpr int kAiVehSlots = kAiVehMax * 5;
-// THE PHYSX FLUID'S DROPS (user 2026-11-27 late: "add physx 5 particle fluids" -> "also start on the particle fluids"): a
-// splash thrown up as real PBD water particles on the GPU (player/pxfluid.h), one 10 cm voxel a particle. Last of all.
-constexpr int kFluidSlots = 1024;
 constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots +
                                 kBunnySlots + kMarchSlots + kBeeSlots + kButtonSlots +
                                 kCritterSlots + kParticleSlots + kBulletSlots + kGasSlots + kEagleSlots +
@@ -849,7 +846,7 @@ constexpr int kFlyerInstances =kButterflySlots + kBirdSlots + kLakeSlots + kFloc
                                 kCampfireSlots + kNightEyeSlots + kSpiderSlots + kCropSlots * kCropBands + kEggSlots + kHeartSlots +
                                 kHouseSlots + kCaveSlots + kCaveLifeSlots + kCaveFloraSlots + kDeckKitSlots + kBotSlots + kTorchSlots +
                                 kHouseAxeSlots + kNetSlots + kBarrelSlots + kHouseDoorSlots + kCarSlots + kEditSlots + kCliffVineSlots +
-                                kBridgeSlots + kZombieSlots + kAiVehSlots + kFluidSlots;
+                                kBridgeSlots + kZombieSlots + kAiVehSlots;
 constexpr int kBunnySlot0 = kButterflySlots + kBirdSlots + kLakeSlots + kFlockSlots;
 constexpr int kMarchSlot0 = kBunnySlot0 + kBunnySlots;
 constexpr int kBeeSlot0 = kMarchSlot0 + kMarchSlots;
@@ -887,7 +884,6 @@ constexpr int kCliffVineSlot0 = kEditSlot0 + kEditSlots;
 constexpr int kBridgeSlot0 = kCliffVineSlot0 + kCliffVineSlots;
 constexpr int kZombieSlot0 = kBridgeSlot0 + kBridgeSlots;
 constexpr int kAiVehSlot0 = kZombieSlot0 + kZombieSlots;
-constexpr int kFluidSlot0 = kAiVehSlot0 + kAiVehSlots;
 static_assert(kBotSlots >= kPlayerBodySlots, "the bot wears a PlayerBody: as many slots as the player's");
 // How tall the 3D sound slider's bar is, in 10 cm voxels -- a metre.
 constexpr int kVolBarVox = 10;
@@ -13667,4 +13663,3 @@ private:
 }  // namespace v2
 
 // (2026-10-30 12:40: a full recompile forced -- a first-frame crash after lock-failed links, see stale-objects-after-lock-failures)
-// (full recompile 2026-11-27 night: a C1083 Permission denied while another build ran -- stale-objects rule)

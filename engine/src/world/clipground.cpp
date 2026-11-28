@@ -632,8 +632,14 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     // its bank -- the survey rules below cut a 3 m shelf, a 45 degree wall and a step at kShoreM into it, all off the 1 m
     // cover's chamfer distance, creased along every stair of the pixel shoreline. Only a waterline guard is kept (no
     // steeper than 45 degrees from the 1 m bank, where the 4 m bed and the 1 m cover disagree by a cell).
+    // (put back 2026-11-27 night after the restore to f12b2c7c -- user: "whats wrong with the water?": the smooth bed
+    //  data stayed, this reader went with the restore, and the old rules stepped it into rings again)
     if (sh.bed.any && sh.bed.nLevels > 0) {
-        const float guard = shoreD < kShoreM ? 0.15f + shoreD : 1.0e9f;   // (shoreD stops at kShoreM: no cap past it)
+        // (the guard only on the fine levels, cells of 4 m or less -- the user 2026-11-27 night, from the air: "the water is
+        //  still doing it": a far level's shore distance is its own cells' chamfer, nearest-sampled, so on a 16 m level it
+        //  stepped 16, 32, 48 m and the 45 degree cap turned the bed into nested terraces of turquoise; there the bed's own
+        //  4 m cells are finer than the level, nothing to guard)
+        const float guard = (shoreD < kShoreM && v.d <= 2) ? 0.15f + shoreD : 1.0e9f;   // (shoreD stops at kShoreM: no cap past it)
         if (const float d = sh.bed.depthM(wx, wz); d > 0.0f) return std::min(d, guard);
         if (const float n = sh.bed.nearDepthM(wx, wz); n > 0.0f) return std::min(n, guard);
         if (const float c = sh.bed.coarseDepthM(wx, wz); c > 0.0f) return std::min(c, guard);

@@ -414,13 +414,6 @@
     std::vector<uint8_t> splashDone_;
     std::map<int64_t, float> splashSurfMemo_;
     void tickChunkSplashes();
-    // THE PHYSX FLUID (player/pxfluid.h, user 2026-11-27 late: "add physx 5 particle fluids"): its GPU scene, stepped
-    // after the solver (world/app_ground.cpp tickFluid) -- the player going into the water throws a splash, as a chunk,
-    // a fish and V2_FLUID_TEST's test source do
-    PxFluid fluid_;
-    float fluidPrevFeet_ = 1.0e30f;
-    double fluidTestNext_ = 0.0;
-    void tickFluid(float dt);
     // -----------------------------------------------------------------------------
     // A BOAT IS STOOD ON (user 2026-11-18: "the player is still clipping through the boat.. the player should be able to stand
     // on the boat"): every boat on the water -- the AI's three, and yours when you are out of it -- as a chain of discs along

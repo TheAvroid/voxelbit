@@ -243,10 +243,6 @@ class Tracer {
     Falcor::float4 smoothWater{0.0f, 0.0f, 0.0f, 0.0f};
     // ...its three cascades' tiles (m) and w 1 when NVIDIA WaveWorks fills them (gClip34 -- render/waveworks.h)
     Falcor::float4 smoothTiles{0.0f, 0.0f, 0.0f, 0.0f};
-    // THE INTERACTION WAVES (render/wavelets.h -- Water Surface Wavelets, 2026-11-27): their surface texture (height, slope,
-    // amplitude) over a square round the camera, and gClip42 = (its WORLD corner x, z, size m, reach m; 0: none)
-    Falcor::ref<Falcor::Texture> waveletSurf;
-    Falcor::float4 waveletDomain{0.0f, 0.0f, 0.0f, 0.0f};
     // THE SHORE'S SURF (TraceGround surfAt, user 2026-11-15: "finish the shore surf"): gClip37 = (on, the incoming waves'
     // height m, their period s, the beach's run-up reach m) -- set each frame by the app from the sea state
     Falcor::float4 surf{0.0f, 0.0f, 0.0f, 0.0f};
@@ -1010,7 +1006,6 @@ class Tracer {
     Falcor::ref<Texture> holo_, buildVol_;
     Falcor::ref<Texture> itemGlass_;   // the E menu's glass items at DISPLAY resolution (ow_ x oh_) -- see Trace.cs.slang
     Falcor::ref<Texture> cloudRay_;          // the primary ray + its hit distance, for the Cumulus clouds' own pass
-    Falcor::ref<Texture> cloudRefl_;         // the water's reflected ray + its Fresnel, for the same pass (clouds in the lake)
     Falcor::ref<ComputePass> cuComp_;        // CumulusComposite.cs.slang (made on first use)
     bool cuCompFailed_ = false;
     Falcor::float4 cloudDeck_ = Falcor::float4(0.0f);   // gCloudCB.gCloudDeck as bindTrace set it this frame
@@ -1090,7 +1085,6 @@ class Tracer {
     void bindGround(const Falcor::ShaderVar &var, float pixelCone);
     Falcor::ref<Falcor::Texture> simNone_;   // no square: one dry column
     Falcor::ref<Falcor::Texture> waveNone_, waveGustNone_;   // flat water when there is no module
-    Falcor::ref<Falcor::Texture> waveletNone_;   // ...and no interaction waves (render/wavelets.h) when they are off
     Atmosphere *atmo_ = nullptr;
     bool restirWarm_ = false;
     bool coopVec_ = false;

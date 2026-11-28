@@ -396,18 +396,16 @@ struct Run {
 // then the NVIDIA card's load (V2_NO_AMD_SAFE: no lean load, the one AMD-only path a 4070 never runs by itself -- the
 // crash auto-fix's idea, 11-26; DRED kept so a hang is still named); then one part of the trace compiled out at a time
 // (V2_DIAG_OFF -- render/tracer.cpp), then all of them. The run that lives names the part that hangs.
-// THIRD ROUND (2026-11-27, report 20261128-015850-b261): of round two only "no shadow rays" (8) and "all five off" (31)
-// lived -- the lean load, the ground's columns, the water, the camera's objects, the lamps and the bounces are all OUT.
-// Now the sun's shadow ray taken apart (TraceRadiance.slang, above occludedIn): one of its parts off a run, then all.
 const Run kRuns[] = {
     {"as installed", L"", L""},
-    {"no shadow rays (V2_DIAG_OFF=8) -- lived in round 2", L"", L"V2_DIAG_OFF=8"},
-    {"shadows: no far trees (V2_DIAG_OFF=32)", L"", L"V2_DIAG_OFF=32"},
-    {"shadows: no ground mesh (V2_DIAG_OFF=64)", L"", L"V2_DIAG_OFF=64"},
-    {"shadows: no first-hit flag (V2_DIAG_OFF=128)", L"", L"V2_DIAG_OFF=128"},
-    {"shadows: 4 km long, not endless (V2_DIAG_OFF=256)", L"", L"V2_DIAG_OFF=256"},
-    {"shadows: first hit, no skip loops (V2_DIAG_OFF=512)", L"", L"V2_DIAG_OFF=512"},
-    {"shadows: all five parts off (V2_DIAG_OFF=992)", L"", L"V2_DIAG_OFF=992"},
+    {"no lean load (V2_NO_AMD_SAFE=1)", L"", L"V2_NO_AMD_SAFE=1;V2_DRED=1;V2_NOT_NVIDIA=1"},
+    {"no ground (V2_DIAG_OFF=1)", L"", L"V2_DIAG_OFF=1"},
+    {"no water (V2_DIAG_OFF=2)", L"", L"V2_DIAG_OFF=2"},
+    {"no objects: trees, rocks, houses (V2_DIAG_OFF=4)", L"", L"V2_DIAG_OFF=4"},
+    {"no shadow rays (V2_DIAG_OFF=8)", L"", L"V2_DIAG_OFF=8"},
+    {"no lamps (V2_DIAG_OFF=16)", L"", L"V2_DIAG_OFF=16"},
+    {"one bounce (--depth 1)", L"--depth 1", L""},
+    {"all five off + one bounce (V2_DIAG_OFF=31)", L"--depth 1", L"V2_DIAG_OFF=31"},
 };
 
 // "A=1;B=2" into this process's environment (the next child inherits it); the names, to clear them after

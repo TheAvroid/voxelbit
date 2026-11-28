@@ -985,10 +985,7 @@ inline PgSp pgSp(int kind) {
         case kPgSubFir:      // the shortest limbs of all, dense, the lowest drooping
             return {0.10f, kPgBrFir, 0.06f, 0.24f, 3.8f, 5.5f, 5, 6, 0.04f, 0.82f, 1.05f, -0.34f, 0.10f,
                     0.12f, 0.10f, 0.08f, 3.8f, 2.0f, 2.0f, 0, 0.1f, 0.03f, 0.15f, 0.5f, 2, 4};
-        case kPgDougFir:     // longer, irregular limbs, the sprays drooping (2026-11-27 night: raggeder, as the coast tree's;
-                             //  its limbs "more ascending" -- NRCan -- so pitchHi stays higher, the low ones sag less)
-            //  (...RESTORED the same night: the tuned set was skip 0.2, jit 0.55-1.18, pitch -0.3..0.4, dip 0.14, rise 0.24,
-            //   twigUp 0.08)
+        case kPgDougFir:     // longer, irregular limbs, the sprays drooping
             return {0.13f, kPgBrFir, 0.15f, 0.28f, 6.0f, 8.5f, 4, 6, 0.12f, 0.7f, 1.12f, -0.28f, 0.25f,
                     0.10f, 0.14f, 0.2f, 4.6f, 2.4f, 2.2f, 0, 0.15f, 0.05f, 0.15f, 0.45f, 2, 5};
         case kPgLimber:      // whitebark's upswept limbs on a taller, single or few-stemmed tree
@@ -1008,11 +1005,7 @@ inline PgSp pgSp(int kind) {
         case kPgIncenseCedar:
             return {0.14f, kPgBrFir, 0.06f, 0.20f, 5.5f, 8.0f, 4, 6, 0.1f, 0.7f, 1.12f, -0.30f, 0.25f,
                     0.10f, 0.20f, 0.25f, 5.2f, 2.6f, 2.4f, 0, 0.12f, 0.05f, 0.15f, 0.5f, 2, 5};
-        case kPgDouglasFirW:   // (2026-11-27 night, against a coast Douglas-fir plate and the user's photo: was skip 0.12,
-                               //  jit 0.7-1.14, pitch -0.32..0.22, dip 0.12, rise 0.16, twigUp 0.12 -- an even Christmas
-                               //  tree of upswept planks; now ragged, gappy, the low limbs sagging and turning up at the tip)
-            //  ...RESTORED the same night (user: "I dont like these new branches") -- the tuned set was
-            //  skip 0.22, jit 0.62-1.25, pitch -0.45..0.35, dip 0.2, rise 0.3, twigUp 0
+        case kPgDouglasFirW:
             return {0.13f, kPgBrFir, 0.18f, 0.32f, 6.5f, 9.0f, 4, 6, 0.12f, 0.7f, 1.14f, -0.32f, 0.22f,
                     0.12f, 0.16f, 0.12f, 5.0f, 2.6f, 2.4f, 0, 0.15f, 0.05f, 0.15f, 0.45f, 2, 5};
         case kPgPonderosa:
@@ -1206,18 +1199,10 @@ struct PgSlotSpec {
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
 //  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204;
 //  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222; the North Cascades' own, 2026-11-27, 223..243)
-inline constexpr int kPgLiveCount = 332;   // (289 until the second looks, 289..331, 2026-11-27 night; 284 before the tallest five)
-// (was:) kPgLiveCount = 284;   // (244 until 2026-11-27: + the Cascades' six understorey saplings 244..249, six poles 250..255;
-                                           //  256 until that night: + the heights filled in, 256..283 -- kPgFit0)
-inline constexpr int kPgFit0 = 256, kPgFitN = 76;   // (28 until the tallest five, 33 until the second looks, 11-27 night)   // (the North Cascades' filled-in heights -- North Cascades only)
-inline bool pgIsFitSlot(int i) { return i >= kPgFit0 && i < kPgFit0 + kPgFitN; }
-// THE SECOND LOOKS (2026-11-27 night): slot kPgVar0 + v is another tree of slot kPgVarBase[v] -- the same spec on its own
-// seed. pgBaseSlot: the slot whose rules (young or adult) and whose place in kindFor's pick a slot takes.
-inline constexpr int kPgVar0 = 289, kPgVarN = 43;
-inline constexpr int kPgVarBase[kPgVarN] = {247, 68, 4, 270, 229, 269, 253, 271, 230, 67, 280, 245, 234, 233, 246, 268, 256, 248, 251, 252, 250, 65, 267, 249, 62, 227, 231, 47, 86, 3, 266, 244, 260, 275, 257, 259, 87, 232, 38, 258, 247, 68, 4};
-inline constexpr int pgBaseSlot(int i) { return i >= kPgVar0 && i < kPgVar0 + kPgVarN ? kPgVarBase[i - kPgVar0] : i; }
-inline constexpr int kPgPnw0 = 223, kPgPnwN = 33;   // (the North Cascades' own slots -- generatePines pnw)
-inline constexpr int kPgUnder0 = 244, kPgUnderN = 6;   // (...the last six of them its understorey saplings -- young)
+inline constexpr int kPgLiveCount = 276;   // (244 until 2026-11-27 night: + the growing ones, 244..275 -- kPgYouth0)
+inline constexpr int kPgYouth0 = 244, kPgYouthN = 32;   // (the young of the North Cascades' conifers -- kindFor's youth roll)
+inline bool pgIsYouthSlot(int i) { return i >= kPgYouth0 && i < kPgYouth0 + kPgYouthN; }
+inline constexpr int kPgPnw0 = 223, kPgPnwN = 21;   // (the North Cascades' own slots -- generatePines pnw)
 inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
 inline constexpr int kPgYosFoot0 = 205, kPgYosFootN = 18;     // (...and its foothills' and Valley's, 2026-11-17 -- the same switch)
@@ -1231,10 +1216,10 @@ inline bool pgIsYosemiteSlot(int i) {
 // black cottonwood with broken limbs: the map's cottonwoods take the other three (slots 106, 108, 109)
 // ...AND (user 2026-11-04, "remove tree 84. the douglas fir") deck 84 = slot 85, the 58 m old-growth Douglas-fir with few
 // heavy limbs: the map's Douglas-firs take the other models (slots 84, 86, 87 and the Rockies' own)
+// (the growing ones, kPgYouth0.., stay in the game -- user 2026-11-28: "I only meant remove the baby trees from the asset.bat not
+//  earth.bat": TreeStream::deckTrees leaves them, and every juvenile under 20 m, off asset.bat's deck instead)
 inline bool pgIsRemovedSlot(int i) { return i == 9 || i == 49 || i == 85 || i == 107; }
-inline constexpr int kPgSnagCount = 14;   // (8 until 2026-11-27 late: + the North Cascades' six, kPgPnwSnag0..)
-inline constexpr int kPgPnwSnag0 = kPgLiveCount + 8, kPgPnwSnagN = 6;
-inline bool pgIsPnwSnagSlot(int i) { return i >= kPgPnwSnag0 && i < kPgPnwSnag0 + kPgPnwSnagN; }
+inline constexpr int kPgSnagCount = 8;
 inline constexpr int kPgPineCount = kPgLiveCount + kPgSnagCount;
 inline constexpr int kPgYoungCount = 5;
 // (BALANCED, user 2026-10-29 on the asset editor's deck numbers 15, 30, 47, 62, 80: "they are not balanced properly.
@@ -1360,10 +1345,7 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgIncenseCedar, 40.0f, 0.28f, 0.85f, kPgSpire, kPgCatface | kPgLean, "fire-scarred leaning incense cedar"},
     // -- Douglas-fir (the west slope's): 84..87
     {kPgDouglasFirW, 50.0f, 0.30f, 0.92f, kPgSpire, kPgCones | kPgDroop, "tall Douglas-fir, drooping sprays, cones hanging"},
-    // (58 m: kPgSparse until 2026-11-27 night -- user: "some of the really tall red woods seem a bit sparse": 9.9k leaf voxels
-    //  against 45-120k on every other tall model, a bare pole with five tufts. A real old-growth Douglas-fir's crown is the
-    //  top ~40% of it, irregular but full: now the giants' narrow column, the stubs and spike top kept)
-    {kPgDouglasFirW, 58.0f, 0.32f, 0.9f, kPgColumn, kPgSnags | kPgSpike, "old-growth Douglas-fir, a heavy irregular crown"},
+    {kPgDouglasFirW, 58.0f, 0.32f, 0.9f, kPgSparse, kPgSnags | kPgSpike, "old-growth Douglas-fir, few heavy limbs"},
     {kPgDouglasFirW, 32.0f, 0.34f, 0.92f, kPgSpire, kPgDense, "young-mature Douglas-fir pyramid"},
     {kPgDouglasFirW, 42.0f, 0.36f, 0.8f, kPgOpen, kPgFork | kPgGappy, "forked Douglas-fir, irregular crown"},
     // -- ponderosa pine: 88..92
@@ -1578,127 +1560,43 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgRedAlder, 24.0f, 0.55f, 0.9f, kPgOpen, 0, "red alder of the river bar, a narrow rounded crown"},
     {kPgRedAlder, 18.0f, 0.60f, 0.9f, kPgOpen, kPgMulti, "red alder clump on the landslide"},
     {kPgRedAlder, 28.0f, 0.50f, 0.9f, kPgOpen, kPgDense, "tall red alder, the white-blotched bark"},
-    //    THE UNDERSTOREY 244..249 (user 2026-11-27: "implement all 4" -- #4, the small trees the lidar misses under the
-    //    canopy): the shade-tolerant three a west-side wood regenerates with, as SAPLINGS -- young (age < 1), so their limbs
-    //    run to the ground (the adults' crowns start 30% up -- see crownBaseV). TreeStream's understorey picks them by
-    //    height (kindFor: the species' nearest), 2.5-7.5 m.
-    {kPgWHemlock, 3.5f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "western hemlock sapling in the shade, nodding tip"},
-    {kPgWHemlock, 6.5f, 0.45f, 0.95f, kPgFull, kPgNod | kPgDroop, "young western hemlock under the canopy"},
-    {kPgSilverFir, 3.0f, 0.55f, 0.95f, kPgFull, kPgDense, "Pacific silver fir sapling, flat sprays"},
-    {kPgSilverFir, 6.0f, 0.45f, 0.95f, kPgFull, 0, "young Pacific silver fir in the shade"},
-    {kPgWRedcedar, 4.0f, 0.55f, 0.95f, kPgFull, kPgDroop | kPgDense, "western redcedar sapling, lacy sprays to the ground"},
-    {kPgWRedcedar, 7.5f, 0.50f, 0.95f, kPgFull, kPgDroop, "young western redcedar under the canopy"},
-    //    THE POLES AND THE YOUNG-MATURE 250..255 (user 2026-11-27: "we're honestly just going for realism here"): the lidar's
-    //    10-25 m hemlock, silver fir and redcedar took the 32 m model (nothing smaller), then -- for an hour -- the
-    //    saplings; a crown is drawn by the species' model NEAREST its measured height (TreeStream::kindFor), so the
-    //    species now has one there. Adults to pinegen (age 1: the stand's 30% crown base), the lidar's own -- the
-    //    understorey never picks them.
-    {kPgWHemlock, 13.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole western hemlock in the stand"},
-    {kPgWHemlock, 21.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "young-mature western hemlock"},
-    {kPgSilverFir, 12.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "pole Pacific silver fir"},
-    {kPgSilverFir, 20.0f, 0.30f, 0.95f, kPgSpire, 0, "young-mature Pacific silver fir"},
-    {kPgWRedcedar, 14.0f, 0.40f, 0.95f, kPgSpire, kPgDroop, "pole western redcedar"},
-    {kPgWRedcedar, 22.0f, 0.38f, 0.95f, kPgSpire, kPgDroop | kPgDense, "young-mature western redcedar"},
-    //    THE HEIGHTS FILLED IN 256..283 (user 2026-11-27 late: "It needs to match the data exactly" -> "go ahead and build
-    //    it"): a crown is drawn by its species' model NEAREST its lidar height, never scaled (10 cm voxels), and a census on
-    //    the North Cascades (V2_TREE_FIT, 2 M trees) found 43% of the crowns under 10 m drawn 6-9 m too tall (the west-side
-    //    Douglas-fir's smallest was 32 m, the alder's 18 m) and the 55-60 m giants 14 m short. These fill each common
-    //    species' ladder to a step of ~4-6 m. North Cascades only (pgIsFitSlot -- pgSlotOnMap). The <= 6 m ones are young
-    //    (pgMakeSlots: limbs to the ground), the rest adults.
-    //      west-side Douglas-fir 256..261
-    {kPgDouglasFirW, 5.0f, 0.50f, 0.95f, kPgFull, kPgDense, "Douglas-fir sapling, a full little pyramid"},
-    {kPgDouglasFirW, 9.0f, 0.42f, 0.95f, kPgSpire, kPgDense, "young Douglas-fir in the opening"},
-    {kPgDouglasFirW, 14.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole Douglas-fir"},
-    {kPgDouglasFirW, 19.0f, 0.34f, 0.95f, kPgSpire, 0, "young Douglas-fir in the stand"},
-    {kPgDouglasFirW, 25.0f, 0.34f, 0.92f, kPgSpire, kPgDense, "young-mature Douglas-fir"},
-    {kPgDouglasFirW, 61.0f, 0.21f, 0.9f, kPgColumn, kPgSnags | kPgSpike, "giant old-growth Douglas-fir, a narrow crown, a spike top"},   // (kPgSparse until 11-27 night: 4.9k leaf voxels, a bare pole -- as 85)
-    //      interior (east-side) Douglas-fir 262..265
-    {kPgDougFir, 6.0f, 0.50f, 0.9f, kPgFull, kPgDense, "interior Douglas-fir sapling"},
-    {kPgDougFir, 12.0f, 0.40f, 0.9f, kPgSpire, 0, "young interior Douglas-fir on the dry slope"},
-    {kPgDougFir, 16.0f, 0.38f, 0.88f, kPgSpire, kPgGappy, "pole interior Douglas-fir"},
-    {kPgDougFir, 40.0f, 0.32f, 0.9f, kPgSpire, kPgCones | kPgSnags, "big interior Douglas-fir, thick bark"},
-    //      western hemlock 266..268
-    {kPgWHemlock, 9.0f, 0.40f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "young western hemlock, nodding tip"},
-    {kPgWHemlock, 17.0f, 0.35f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole western hemlock"},
-    {kPgWHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "western hemlock in the stand"},
-    //      Pacific silver fir 269..271
-    {kPgSilverFir, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "young Pacific silver fir"},
-    {kPgSilverFir, 16.0f, 0.31f, 0.95f, kPgSpire, kPgDense, "pole Pacific silver fir in the stand"},
-    {kPgSilverFir, 25.0f, 0.30f, 0.95f, kPgSpire, 0, "Pacific silver fir, a narrow spire"},
-    //      western redcedar 272..274
-    {kPgWRedcedar, 10.0f, 0.44f, 0.95f, kPgFull, kPgDroop, "young western redcedar, a drooping cone"},
-    {kPgWRedcedar, 18.0f, 0.39f, 0.95f, kPgSpire, kPgDroop, "pole western redcedar, lacy sprays"},
-    {kPgWRedcedar, 28.0f, 0.38f, 0.95f, kPgSpire, kPgDroop | kPgDense, "western redcedar in the stand"},
-    //      red alder 275..277
-    {kPgRedAlder, 5.0f, 0.60f, 0.9f, kPgOpen, kPgDense, "red alder sapling on the bar"},
-    {kPgRedAlder, 9.0f, 0.58f, 0.9f, kPgOpen, 0, "young red alder"},
-    {kPgRedAlder, 13.0f, 0.56f, 0.9f, kPgOpen, kPgMulti, "red alder thicket stem"},
-    //      bigleaf maple 278..279, mountain hemlock 280
-    {kPgBigleafMaple, 6.0f, 0.85f, 0.9f, kPgOpen, kPgMulti, "young bigleaf maple sprouts"},
-    {kPgBigleafMaple, 10.0f, 0.85f, 0.9f, kPgOpen, kPgDense, "young bigleaf maple by the creek"},
-    {kPgHemlock, 11.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "young mountain hemlock, nodding tip"},
-    //      THE GIANTS 281..283 (the census's 55-60 m band: 41k western hemlock, 25k silver fir, 6k redcedar drawn 14 m short --
-    //      their lidar crowns are NARROW, 5.4-7.3 m in radius, and the old tall models' wide boxes lost the nearest pick to
-    //      shorter ones): narrow old-growth columns at the lidar's own crown widths
-    {kPgWHemlock, 64.0f, 0.19f, 0.95f, kPgColumn, kPgNod | kPgDroop | kPgSnags, "giant old-growth western hemlock, a narrow column"},
-    {kPgSilverFir, 58.0f, 0.25f, 0.95f, kPgColumn, kPgSnags, "giant old Pacific silver fir, a narrow column"},
-    {kPgWRedcedar, 56.0f, 0.20f, 0.95f, kPgColumn, kPgDroop | kPgSpike, "giant western redcedar, a narrow crown, a spike top"},
-    //      THE TALLEST 284..288 (user 2026-11-27 night, the 60 m lidar cap -> "yes"): tools/giant_tops.py re-read ~198k capped
-    //      crowns' real tops from the windows' surface.npz -- 57k of them 65-70 m, 23k 70-75, 7k over 75 (to 92 m, the Baker
-    //      River's emergent Douglas-firs). Never scaled, so the ladder goes on up: narrow old-growth columns
-    {kPgDouglasFirW, 68.0f, 0.21f, 0.9f, kPgColumn, kPgSnags | kPgSpike, "towering old-growth Douglas-fir, a narrow crown high on the bole"},
-    {kPgDouglasFirW, 76.0f, 0.20f, 0.9f, kPgColumn, kPgSnags | kPgSpike, "emergent Douglas-fir over the old growth, a spike top"},
-    {kPgWHemlock, 72.0f, 0.19f, 0.95f, kPgColumn, kPgNod | kPgDroop | kPgSnags, "towering western hemlock, a narrow column"},
-    {kPgSilverFir, 66.0f, 0.23f, 0.95f, kPgColumn, kPgSnags, "tallest Pacific silver fir, a narrow column"},
-    {kPgWRedcedar, 64.0f, 0.21f, 0.95f, kPgColumn, kPgDroop | kPgSpike, "towering western redcedar, a candelabra of spike tops"},
-    //      THE SECOND LOOKS 289..331 (user 2026-11-27 night: "do all 5" -- #1, more than one model a height: a stand of one
-    //      species was the same tree over and over). The census's most-drawn 40 slots (V2_TREE_FIT [tree use], ~92% of the
-    //      crowns round /home) each a copy of their spec on its own seed -- the same kind, height, form and traits, another
-    //      shape; the top three a third. kindFor picks the base by the data, then one of its looks by the crown's position
-    //      (kPgVarBase / pgBaseSlot). North Cascades only (fit slots).
-    {kPgSilverFir, 6.0f, 0.45f, 0.95f, kPgFull, 0, "young Pacific silver fir in the shade (another of slot 247)"},
-    {kPgSubFir, 4.0f, 1.0f, 0.95f, kPgSpire, kPgMulti | kPgDroop, "layered subalpine fir mat (balanced 2026-10-29) (another of slot 68)"},
-    {kPgHemlock, 6.0f, 0.42f, 0.9f, kPgSpire, kPgNod | kPgDroop, "nodding sapling (another of slot 4)"},
-    {kPgSilverFir, 16.0f, 0.31f, 0.95f, kPgSpire, kPgDense, "pole Pacific silver fir in the stand (another of slot 270)"},
-    {kPgSilverFir, 30.0f, 0.32f, 0.95f, kPgFull, kPgDense, "young silver fir in the shade, limbs to the ground (another of slot 229)"},
-    {kPgSilverFir, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "young Pacific silver fir (another of slot 269)"},
-    {kPgSilverFir, 20.0f, 0.30f, 0.95f, kPgSpire, 0, "young-mature Pacific silver fir (another of slot 253)"},
-    {kPgSilverFir, 25.0f, 0.30f, 0.95f, kPgSpire, 0, "Pacific silver fir, a narrow spire (another of slot 271)"},
-    {kPgSilverFir, 38.0f, 0.28f, 0.95f, kPgSpire, kPgSnags, "silver fir of the upper slope (another of slot 230)"},
-    {kPgSubFir, 10.0f, 0.34f, 0.9f, kPgFull, kPgDroop | kPgDense, "open-grown, lower limbs layering to the ground (another of slot 67)"},
-    {kPgHemlock, 11.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "young mountain hemlock, nodding tip (another of slot 280)"},
-    {kPgWHemlock, 6.5f, 0.45f, 0.95f, kPgFull, kPgNod | kPgDroop, "young western hemlock under the canopy (another of slot 245)"},
-    {kPgWHemlock, 40.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "western hemlock on the mossy slope (another of slot 234)"},
-    {kPgWHemlock, 32.0f, 0.38f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "young western hemlock in the understorey (another of slot 233)"},
-    {kPgSilverFir, 3.0f, 0.55f, 0.95f, kPgFull, kPgDense, "Pacific silver fir sapling, flat sprays (another of slot 246)"},
-    {kPgWHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "western hemlock in the stand (another of slot 268)"},
-    {kPgDouglasFirW, 5.0f, 0.50f, 0.95f, kPgFull, kPgDense, "Douglas-fir sapling, a full little pyramid (another of slot 256)"},
-    {kPgWRedcedar, 4.0f, 0.55f, 0.95f, kPgFull, kPgDroop | kPgDense, "western redcedar sapling, lacy sprays to the ground (another of slot 248)"},
-    {kPgWHemlock, 21.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "young-mature western hemlock (another of slot 251)"},
-    {kPgSilverFir, 12.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "pole Pacific silver fir (another of slot 252)"},
-    {kPgWHemlock, 13.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole western hemlock in the stand (another of slot 250)"},
-    {kPgSubFir, 15.0f, 0.2f, 0.95f, kPgSpire, kPgDense, "narrow dense spire (another of slot 65)"},
-    {kPgWHemlock, 17.0f, 0.35f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole western hemlock (another of slot 267)"},
-    {kPgWRedcedar, 7.5f, 0.50f, 0.95f, kPgFull, kPgDroop, "young western redcedar under the canopy (another of slot 249)"},
-    {kPgEngSpruce, 6.0f, 1.0f, 0.95f, kPgSpire, kPgMulti | kPgStunted, "krummholz spruce above treeline (balanced 2026-10-29) (another of slot 62)"},
-    {kPgSilverFir, 45.0f, 0.28f, 0.95f, kPgSpire, kPgDense, "Pacific silver fir, a symmetric narrow spire (another of slot 227)"},
-    {kPgWHemlock, 48.0f, 0.34f, 0.95f, kPgSpire, kPgNod | kPgDroop, "western hemlock, the drooping leader, feathery sprays (another of slot 231)"},
-    {kPgHemlock, 26.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "classic nodding leader (another of slot 47)"},
-    {kPgDouglasFirW, 32.0f, 0.34f, 0.92f, kPgSpire, kPgDense, "young-mature Douglas-fir pyramid (another of slot 86)"},
-    {kPgWhitePine, 11.0f, 0.36f, 0.95f, kPgSpire, 0, "whorled pole (another of slot 3)"},
-    {kPgWHemlock, 9.0f, 0.40f, 0.95f, kPgSpire, kPgNod | kPgDroop | kPgDense, "young western hemlock, nodding tip (another of slot 266)"},
-    {kPgWHemlock, 3.5f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop | kPgDense, "western hemlock sapling in the shade, nodding tip (another of slot 244)"},
-    {kPgDouglasFirW, 25.0f, 0.34f, 0.92f, kPgSpire, kPgDense, "young-mature Douglas-fir (another of slot 260)"},
-    {kPgRedAlder, 5.0f, 0.60f, 0.9f, kPgOpen, kPgDense, "red alder sapling on the bar (another of slot 275)"},
-    {kPgDouglasFirW, 9.0f, 0.42f, 0.95f, kPgSpire, kPgDense, "young Douglas-fir in the opening (another of slot 257)"},
-    {kPgDouglasFirW, 19.0f, 0.34f, 0.95f, kPgSpire, 0, "young Douglas-fir in the stand (another of slot 259)"},
-    {kPgDouglasFirW, 42.0f, 0.36f, 0.8f, kPgOpen, kPgFork | kPgGappy, "forked Douglas-fir, irregular crown (another of slot 87)"},
-    {kPgWHemlock, 58.0f, 0.30f, 0.95f, kPgColumn, kPgNod | kPgDroop | kPgSnags, "old-growth western hemlock (another of slot 232)"},
-    {kPgWhitebark, 6.0f, 1.0f, 0.95f, kPgDome, kPgMulti, "treeline whitebark mat (balanced 2026-10-29) (another of slot 38)"},
-    {kPgDouglasFirW, 14.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole Douglas-fir (another of slot 258)"},
-    {kPgSilverFir, 6.0f, 0.45f, 0.95f, kPgFull, 0, "young Pacific silver fir in the shade (another of slot 247)"},
-    {kPgSubFir, 4.0f, 1.0f, 0.95f, kPgSpire, kPgMulti | kPgDroop, "layered subalpine fir mat (balanced 2026-10-29) (another of slot 68)"},
-    {kPgHemlock, 6.0f, 0.42f, 0.9f, kPgSpire, kPgNod | kPgDroop, "nodding sapling (another of slot 4)"},
+    //   THE GROWING ONES 244..275 (user 2026-11-27 night: "I want you to make 25% of trees of different sizes ... 75% of
+    //   trees are full grown adults, while 25% of trees are in the growing stage ... anywhere from sapling size to
+    //   teenager"): the North Cascades' eight common conifers each a sapling, a young tree, a pole and an adolescent,
+    //   grown YOUNG (pgMakeSlots: limbs to the ground, the cone of a tree still growing). Only the youth roll picks them
+    //   (TreeStream::kindFor, V2_YOUNG_PCT); a full-grown crown never does. North Cascades only (pgSlotOnMap).
+    {kPgWHemlock, 2.5f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop, "sapling western hemlock, still growing"},
+    {kPgWHemlock, 5.0f, 0.45f, 0.95f, kPgFull, kPgNod | kPgDroop, "young western hemlock, still growing"},
+    {kPgWHemlock, 9.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole western hemlock, still growing"},
+    {kPgWHemlock, 15.0f, 0.32f, 0.95f, kPgSpire, kPgNod | kPgDroop, "adolescent western hemlock, still growing"},
+    {kPgSilverFir, 2.5f, 0.50f, 0.95f, kPgFull, kPgDense, "sapling Pacific silver fir, still growing"},
+    {kPgSilverFir, 5.0f, 0.45f, 0.95f, kPgFull, kPgDense, "young Pacific silver fir, still growing"},
+    {kPgSilverFir, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole Pacific silver fir, still growing"},
+    {kPgSilverFir, 15.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "adolescent Pacific silver fir, still growing"},
+    {kPgWRedcedar, 2.5f, 0.50f, 0.95f, kPgFull, kPgDroop, "sapling western redcedar, still growing"},
+    {kPgWRedcedar, 5.0f, 0.45f, 0.95f, kPgFull, kPgDroop, "young western redcedar, still growing"},
+    {kPgWRedcedar, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDroop, "pole western redcedar, still growing"},
+    {kPgWRedcedar, 15.0f, 0.32f, 0.95f, kPgSpire, kPgDroop, "adolescent western redcedar, still growing"},
+    {kPgDouglasFirW, 2.5f, 0.50f, 0.95f, kPgFull, kPgDense, "sapling Douglas-fir, still growing"},
+    {kPgDouglasFirW, 5.0f, 0.45f, 0.95f, kPgFull, kPgDense, "young Douglas-fir, still growing"},
+    {kPgDouglasFirW, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole Douglas-fir, still growing"},
+    {kPgDouglasFirW, 15.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "adolescent Douglas-fir, still growing"},
+    {kPgHemlock, 2.0f, 0.50f, 0.95f, kPgFull, kPgNod | kPgDroop, "sapling mountain hemlock, still growing"},
+    {kPgHemlock, 4.5f, 0.45f, 0.95f, kPgFull, kPgNod | kPgDroop, "young mountain hemlock, still growing"},
+    {kPgHemlock, 8.0f, 0.36f, 0.95f, kPgSpire, kPgNod | kPgDroop, "pole mountain hemlock, still growing"},
+    {kPgHemlock, 13.0f, 0.32f, 0.95f, kPgSpire, kPgNod | kPgDroop, "adolescent mountain hemlock, still growing"},
+    {kPgSubFir, 2.0f, 0.50f, 0.95f, kPgFull, kPgDense, "sapling subalpine fir, still growing"},
+    {kPgSubFir, 4.5f, 0.45f, 0.95f, kPgFull, kPgDense, "young subalpine fir, still growing"},
+    {kPgSubFir, 8.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole subalpine fir, still growing"},
+    {kPgSubFir, 13.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "adolescent subalpine fir, still growing"},
+    {kPgEngSpruce, 2.0f, 0.50f, 0.95f, kPgFull, kPgDense, "sapling Engelmann spruce, still growing"},
+    {kPgEngSpruce, 4.5f, 0.45f, 0.95f, kPgFull, kPgDense, "young Engelmann spruce, still growing"},
+    {kPgEngSpruce, 8.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole Engelmann spruce, still growing"},
+    {kPgEngSpruce, 13.0f, 0.32f, 0.95f, kPgSpire, kPgDense, "adolescent Engelmann spruce, still growing"},
+    {kPgLodgepole, 2.0f, 0.50f, 0.95f, kPgFull, 0, "sapling lodgepole pine, still growing"},
+    {kPgLodgepole, 4.5f, 0.45f, 0.95f, kPgFull, 0, "young lodgepole pine, still growing"},
+    {kPgLodgepole, 8.0f, 0.36f, 0.95f, kPgSpire, 0, "pole lodgepole pine, still growing"},
+    {kPgLodgepole, 13.0f, 0.32f, 0.95f, kPgSpire, 0, "adolescent lodgepole pine, still growing"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir
@@ -1713,17 +1611,6 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgRedFir, 24.0f, 0.2f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgSnags, "snapped red fir, broken limbs"},
     {kPgSugarPine, 44.0f, 0.26f, 0.9f, kPgArms, kPgDead | kPgLichen, "drought-killed sugar pine, bare arms"},
     {kPgWhitePine, 27.0f, 0.18f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgPistol, "silver white pine snag"},
-    // -- THE NORTH CASCADES' SNAGS (user 2026-11-27 late: "do all 3" -- #2, real dead trees and burn scars): where
-    //    TreeMap's plots and MTBS's burns say a stand stands dead (TreeStream::loadStand, <map>.vbstand), a lidar crown is
-    //    drawn as the snag of its species nearest its height. Their own trees' dead: the fire-killed Douglas-fir giants of
-    //    the 2015-2023 burns, the spike-topped redcedar, hemlock and silver fir of the wet side, the subalpine fir of the
-    //    beetle-killed high basins. North Cascades only (pgIsPnwSnagSlot).
-    {kPgDouglasFirW, 52.0f, 0.16f, 0.9f, kPgSparse, kPgDead | kPgLichen | kPgSpike, "fire-killed Douglas-fir giant, grey, stubs"},
-    {kPgDouglasFirW, 30.0f, 0.18f, 0.9f, kPgSpire, kPgDead | kPgLichen | kPgCatface, "burned Douglas-fir snag, charred foot"},
-    {kPgWRedcedar, 40.0f, 0.18f, 0.95f, kPgOpen, kPgDead | kPgLichen | kPgSpike, "silver redcedar snag, a bleached spike"},
-    {kPgWHemlock, 34.0f, 0.16f, 0.95f, kPgColumn, kPgDead | kPgLichen | kPgSnags, "western hemlock snag, broken top"},
-    {kPgSilverFir, 22.0f, 0.18f, 0.95f, kPgSpire, kPgDead | kPgLichen, "Pacific silver fir snag"},
-    {kPgSubFir, 14.0f, 0.22f, 0.9f, kPgSpire, kPgDead | kPgLichen, "beetle-killed subalpine fir, grey spire"},
 }};
 inline const char *pgSlotArchetype(int i) {
     return i >= 0 && i < kPgPineCount ? kPgSlotSpecs[size_t(i)].arch : "?";
@@ -1941,10 +1828,8 @@ inline std::array<PgSlot, kPgPineCount> pgMakeSlots() {
     for (int i = 0; i < kPgPineCount; ++i) {
         const PgSlotSpec &sp = kPgSlotSpecs[size_t(i)];
         const float a = sp.hM / pgMatureM(sp.kind);
-        // (the Cascades' understorey saplings, kPgUnder0.., are young too -- grown as saplings, their limbs to the ground)
-        // (...and the filled-in heights' <= 6 m ones, kPgFit0.. -- saplings too)
-        const int bi = pgBaseSlot(i);   // (a second look grows by its base's rules)
-        const bool youngSlot = bi < kPgYoungCount || (bi >= kPgUnder0 && bi < kPgUnder0 + kPgUnderN) || (pgIsFitSlot(bi) && sp.hM <= 6.0f);
+        // (...and the growing ones, kPgYouth0.. -- 2026-11-27 night)
+        const bool youngSlot = i < kPgYoungCount || pgIsYouthSlot(i);
         const float age = youngSlot ? std::clamp(a, 0.1f, 0.9f) : std::clamp(a, 1.0f, 1.8f);
         const int sz = int(sp.hM * kPgGrow * 10.0f + 0.5f);   // 10 cm voxels
         const float w = std::max(15.0f, float(sz) * sp.wr);
@@ -2059,7 +1944,7 @@ inline void pgColonize(std::vector<PgNode> &nodes, const std::vector<PgV3> &attr
 V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const PgSlot &sl, bool youngSlot);
 // One tree: slot `slot` of kPgSlotSpecs, grown in its kPgSlots box.
 inline VoxModel pgTree(uint32_t seed, int slot) {
-    return pgTreeFrom(seed, kPgSlotSpecs[size_t(slot)], kPgSlots[size_t(slot)], pgBaseSlot(slot) < kPgYoungCount);
+    return pgTreeFrom(seed, kPgSlotSpecs[size_t(slot)], kPgSlots[size_t(slot)], slot < kPgYoungCount);
 }
 // ...or any spec in any box. THE BIRCH WOOD COMES THROUGH HERE TOO (user
 // 2026-09-27: "rebuild the birch trees inside pgTree"): birchgen.h hands its
@@ -2092,19 +1977,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     const bool fir = kind == kPgRedFir || (pgIsRockies(kind) && kind != kPgLimber) || kind == kPgWhiteFir ||
                      kind == kPgIncenseCedar || kind == kPgDouglasFirW || kind == kPgWRedcedar || kind == kPgSilverFir,
                hem = kind == kPgHemlock || kind == kPgEHemlock || kind == kPgWHemlock;
-    // THE DOUGLAS-FIRS' OWN SPRAY (user 2026-11-27 night: "improving the branch generation of the trees to match their real
-    // life counterpart", with a coast Douglas-fir plate): still `fir` for the limbs, but not the true firs' flat comb --
-    // see dfSpray
-    // ...OFF the same night (user: "I dont like these new branches") -- kPgDfirBranches false: every dfir path below is
-    // dead and the Douglas-firs grow exactly as before it (their pgSp numbers restored too)
-    constexpr bool kPgDfirBranches = false;
-    const bool dfir = kPgDfirBranches && (kind == kPgDouglasFirW || kind == kPgDougFir);
-    // THE REDCEDAR'S HANGING SPRAYS (user 2026-11-27 night, "do all 5" -- #2, the species' own branching, shown first):
-    // PG_CEDAR_SPRAY 0 until the user has seen it -- see cedarSpray
-#ifndef PG_CEDAR_SPRAY
-#define PG_CEDAR_SPRAY 1   // (ON since 2026-11-27 night, user: "turn on all 3")
-#endif
-    const bool cedarHang = PG_CEDAR_SPRAY && kind == kPgWRedcedar;
     const bool upPine = kind == kPgWhitebark || pgIsBasin(kind) || kind == kPgLimber || kind == kPgSierraJuniper || kind == kPgSequoia ||
                         kind == kPgSubLarch;
     const bool broad = kind == kPgBirch || kind == kPgQAspen;
@@ -2672,46 +2544,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             break;
         default: greens = {pal.add(kPgBG0), pal.add(kPgBG1), pal.add(kPgGlaucous), pal.add(kPgB2)}; break;
     }
-    // THE AIR'S COLOURS (user 2026-11-27 night, "do all 5" -- #4; tools/species_colour.py): NAIP 2023 over 200k sunlit
-    // crowns in one-species stands, each against its own tile's conifer mean, has the North Cascades' conifers within a few
-    // per cent of each other -- western hemlock the bluest (B/G 0.83, the firs 0.69-0.75), silver fir the darkest of the
-    // big three, the redcedar the greenest-yellow (G/R 1.23) -- where the models' foliage ran far apart (redcedar ~40%
-    // brighter than the rest, the west-side Douglas-fir near no blue at all, B/G 0.22). Each species' green ramp scaled by
-    // (the forest's model mean x its NAIP ratio) / its own model mean, channel by channel -- the ramp's shading kept.
-    // PG_NAIP_TINT 0 until the user has seen it (a look change: shown first, user 2026-11-27).
-#ifndef PG_NAIP_TINT
-#define PG_NAIP_TINT 1   // (ON since 2026-11-27 night, user: "turn on all 3")
-#endif
-    // (each ramp entry keeps its LIGHTNESS against the species' old mean and takes the target's hue -- three quarters; a
-    //  quarter of its own hue kept for the ramp's play. A plain channel scale blew the Douglas-fir's one blue-green entry
-    //  to bright blue.) T: the target mean, C: the models' measured mean (the probe, 2026-11-27 night)
-    if (PG_NAIP_TINT) {
-        float T[3] = {0, 0, 0}, C[3] = {0, 0, 0};
-        auto set = [&](float t0, float t1, float t2, float c0, float c1, float c2) {
-            T[0] = t0, T[1] = t1, T[2] = t2, C[0] = c0, C[1] = c1, C[2] = c2;
-        };
-        switch (kind) {
-            case kPgSilverFir: set(99, 156, 90, 88, 141, 103); break;
-            case kPgSubFir: set(103, 160, 90, 102, 166, 125); break;
-            case kPgHemlock: set(103, 159, 87, 114, 180, 134); break;
-            case kPgWHemlock: set(102, 162, 101, 94, 148, 69); break;
-            case kPgDouglasFirW: set(101, 162, 97, 127, 182, 40); break;
-            case kPgWRedcedar: set(98, 165, 96, 142, 209, 84); break;
-            default: break;
-        }
-        if (T[1] > 0.0f) {
-            auto lum = [](float r0, float g0, float b0) { return 0.3f * r0 + 0.59f * g0 + 0.11f * b0; };
-            const float lC = lum(C[0], C[1], C[2]), lT = lum(T[0], T[1], T[2]);
-            for (const uint8_t gi : greens) {
-                std::array<uint8_t, 3> &c = pal.c[size_t(gi) - 1];
-                const float k = lum(float(c[0]), float(c[1]), float(c[2])) / lC;   // its lightness against the old mean
-                for (int ch = 0; ch < 3; ++ch) {
-                    const float own = float(c[size_t(ch)]) * lT / lC, tgt = T[ch] * k;
-                    c[size_t(ch)] = uint8_t(std::clamp(std::lround(0.25f * own + 0.75f * tgt), 0L, 255L));
-                }
-            }
-        }
-    }
     const bool lichen = has(kPgLichen);
     const uint8_t cLichen = lichen ? pal.add(kPgWolfLichen) : 0;
     const int nG = int(greens.size());
@@ -2849,22 +2681,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     static const bool lowLimbs = std::getenv("V2_TROPICS_LOW_LIMBS") != nullptr;
     if (pgIsTropics(kind) && kind != kPgHau && !lowLimbs)
         crownBaseV = std::max(crownBaseV, std::min(26.0f, float(H) * 0.6f));
-    // ...AND THE NORTH CASCADES' TOO (user 2026-11-27: "the trees are so dense I cant really move through the forest" ->
-    // "implement all 4"): on foot the player is walled by a tree's WOOD (needles pass), and the Cascades kinds limbed from
-    // 0.7 m (kPgFull 2-7% of H, redcedar 5-14%, hemlock 12-25%) -- chest-high limbs every ~10 m. A mature conifer in a closed
-    // stand self-prunes: its live crown starts 30-60% up the bole. An ADULT's crown now starts at 30% of its height, never
-    // under 3 m, never over 15 m; the young (the understory, limbs to the ground in the shade) keep theirs.
-    // V2_PNW_LOW_LIMBS=1: the old low limbs, for an A/B.
-    static const bool pnwLowLimbs = std::getenv("V2_PNW_LOW_LIMBS") != nullptr;
-    // (the Cascades' OWN kinds only: pgTree knows no map, and the borrowed ones -- Douglas-fir, ponderosa... -- grow on the
-    //  Sierra maps too; the west slope's Douglas-fir already starts its crown 18-32% up)
-    if (pgIsPnw(kind) && !young && !pnwLowLimbs)
-        crownBaseV = std::max(crownBaseV, std::clamp(float(H) * 0.30f, 30.0f, 150.0f));
-    // ...AND A DOUGLAS-FIR'S CROWN STARTS HIGH ON AN OLD TREE (2026-11-27 night; USFS Silvics: old trees "typically have a
-    // narrow, cylindric crown beginning 65 to 130 feet above a branch-free bole"): 28% of a 30 m tree, rising to 55% of a
-    // 70 m one -- the giants were limbed to 10% of their height
-    if (dfir && !young && form != kPgHigh)
-        crownBaseV = std::max(crownBaseV, float(H) * (0.28f + 0.27f * std::clamp((float(H) - 300.0f) / 400.0f, 0.0f, 1.0f)));
     const float crownBase = crownBaseV;
 
     if (has(kPgMulti)) {
@@ -3589,108 +3405,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             if (pgHashF(pgHash(h ^ uint32_t(i * 257))) < 0.3f) g.putf(p + PgV3{0, 0, -1}, green(bright - 0.35f));
         }
     };
-    // A DOUGLAS-FIR SPRAY (2026-11-27 night). The true firs' comb above is needles in two ranks straight along the twig;
-    // a Douglas-fir's shoot is PINNATE -- its lateral shoots ramify again and again in the branch's plane (Ishii & Ford's
-    // plagiotropic shoot clusters: one or two daughter shoots a lateral a year), so a spray is a flat, ragged, triangular
-    // frond, broadest at its base, of side shoots each clothed in needles spreading from the sides and below and parted on
-    // top (NRCan's factsheet: "spreading out from the sides in 2 ranks or from 3 sides, parted on the upper side"). On the
-    // coast tree the side shoots HANG -- the curtains of the plate's lower crown -- more the lower in the crown; the interior
-    // tree's are held more level (its branches "more ascending"). u: the height in the crown, 0..1.
-    float curU = 0.5f;
-    auto dfSpray = [&](PgV3 a, PgV3 b, float bright, uint32_t h, float u) {
-        const PgV3 d = pgNorm(b - a);
-        const PgV3 side = pgNorm(PgV3{-d.y, d.x, 0});
-        const float L = pgLen(b - a);
-        const float droop = kind == kPgDouglasFirW ? 0.2f + 1.0f * std::pow(1.0f - u, 1.5f) : 0.08f + 0.3f * (1.0f - u);
-        auto needles = [&](PgV3 p, PgV3 sd, float br, uint32_t hh) {
-            g.putf(p, green(br - 0.1f));
-            if (pgHashF(hh) < 0.8f) g.putf(p + sd, green(br + (pgHashF(hh >> 3) - 0.5f) * 0.4f));
-            if (pgHashF(hh >> 6) < 0.8f) g.putf(p - sd, green(br + (pgHashF(hh >> 9) - 0.5f) * 0.4f));
-            if (pgHashF(hh >> 12) < 0.55f) g.putf(p + PgV3{0, 0, -1}, green(br - 0.3f));
-            if (pgHashF(hh >> 15) < 0.2f) g.putf(p + PgV3{0, 0, 1}, green(br + 0.3f));
-        };
-        // the main shoot, clothed
-        const int n = std::max(1, int(L * 1.3f));
-        for (int i = 0; i <= n; ++i) needles(a + (b - a) * (float(i) / float(n)), side, bright, pgHash(h + uint32_t(i) * 7u));
-        // its side shoots, alternate, ~55 deg forward, the frond's outline a triangle
-        int sg = (h & 1u) ? 1 : -1;
-        const float step = 1.6f;
-        int k = 0;
-        for (float sA = 0.6f; sA < L - 0.8f; sA += step, ++k) {
-            sg = -sg;
-            const uint32_t hk = pgHash(h ^ (0x9E37u + uint32_t(k) * 131u));
-            if (pgHashF(hk) < 0.12f) continue;   // a shoot lost
-            const float t = sA / L;
-            const float sl = L * (0.6f - 0.45f * t) * (0.7f + 0.6f * pgHashF(hk >> 4));
-            if (sl < 0.8f) continue;
-            const PgV3 o = a + d * sA;
-            const PgV3 sd = pgNorm(d * 0.6f + side * (0.85f * float(sg)));
-            const PgV3 sideOfS = pgNorm(PgV3{-sd.y, sd.x, 0});
-            const PgV3 e = o + sd * sl + PgV3{0, 0, -droop * sl * (0.6f + 0.8f * pgHashF(hk >> 8))};
-            const int m = std::max(1, int(pgLen(e - o) * 1.3f));
-            for (int j = 1; j <= m; ++j) {
-                const float tj = float(j) / float(m);
-                // (a hanging shoot curves: down more toward its tip)
-                const PgV3 q = o + (e - o) * tj + PgV3{0, 0, -droop * sl * 0.35f * tj * (1.0f - tj)};
-                if (q.z < 7.0f) break;
-                needles(q, sideOfS, bright + 0.08f * tj, pgHash(hk + uint32_t(j) * 13u));
-            }
-            // a long side shoot ramifies once more (the third order), out along the frond
-            if (sl > 3.5f && pgHashF(hk >> 12) < 0.6f) {
-                const PgV3 o2 = o + (e - o) * 0.45f;
-                const PgV3 sd2 = pgNorm(sd * 0.7f + side * (0.6f * float(sg)));
-                const PgV3 e2 = o2 + sd2 * (sl * 0.4f) + PgV3{0, 0, -droop * sl * 0.3f};
-                const int m2 = std::max(1, int(pgLen(e2 - o2) * 1.3f));
-                for (int j = 1; j <= m2; ++j) {
-                    const PgV3 q = o2 + (e2 - o2) * (float(j) / float(m2));
-                    if (q.z < 7.0f) break;
-                    needles(q, pgNorm(PgV3{-sd2.y, sd2.x, 0}), bright + 0.1f, pgHash(hk + 0x51u + uint32_t(j) * 17u));
-                }
-            }
-        }
-    };
-    // A REDCEDAR SPRAY (2026-11-27 night). Not a fir's comb: NRCan -- "shoot complexes elongated, tapering, often fern-like
-    // and pendulous"; Virginia Tech -- "pendulous, frond-like branches"; the secondary and tertiary branches off the long
-    // laterals "loop downwards". So the spray HANGS from its twig: its axis falls steeply out and down, a flat frond in the
-    // plane of that fall and the twig's side, its side shoots alternate and short (scale leaves -- the frond's own flat
-    // ranks, nothing above or below it), longest near its top and tapering to the tip. u: the height in the crown (the
-    // upper crown's hang less).
-    auto cedarSpray = [&](PgV3 a, PgV3 b, float bright, uint32_t h, float u) {
-        const PgV3 d0 = pgNorm(b - a);
-        const PgV3 side = pgNorm(PgV3{-d0.y, d0.x, 0});
-        const float L = pgLen(b - a) * 1.1f;
-        const float hang = 0.55f + 0.35f * (1.0f - u);   // how steeply the frond falls
-        const PgV3 d = pgNorm(PgV3{d0.x, d0.y, 0} * (1.0f - hang) + PgV3{0, 0, -1} * hang);
-        const PgV3 e = a + d * L;
-        const int n = std::max(1, int(L * 1.4f));
-        for (int i = 0; i <= n; ++i) {   // the frond's axis, its scales either side
-            const float t = float(i) / float(n);
-            const PgV3 q = a + (e - a) * t + PgV3{0, 0, 0.6f * L * t * (1.0f - t)};   // (an arc: out, then down)
-            if (q.z < 7.0f) break;
-            g.putf(q, green(bright - 0.05f));
-            const uint32_t hh = pgHash(h + uint32_t(i) * 11u);
-            if (pgHashF(hh) < 0.85f) g.putf(q + side, green(bright + (pgHashF(hh >> 3) - 0.5f) * 0.3f));
-            if (pgHashF(hh >> 6) < 0.85f) g.putf(q - side, green(bright + (pgHashF(hh >> 9) - 0.5f) * 0.3f));
-        }
-        int sg = (h & 1u) ? 1 : -1;
-        int k = 0;
-        for (float sA = 0.5f; sA < L - 0.6f; sA += 1.3f, ++k) {
-            sg = -sg;
-            const uint32_t hk = pgHash(h ^ (0xCEDu + uint32_t(k) * 97u));
-            const float t = sA / L;
-            const PgV3 o = a + (e - a) * t + PgV3{0, 0, 0.6f * L * t * (1.0f - t)};
-            const float sl = L * (0.32f - 0.26f * t) * (0.75f + 0.5f * pgHashF(hk));
-            if (sl < 0.8f) continue;
-            const PgV3 sd = pgNorm(d * 0.55f + side * (0.85f * float(sg)));
-            const int m = std::max(1, int(sl * 1.4f));
-            for (int j = 1; j <= m; ++j) {
-                const PgV3 q = o + sd * (sl * float(j) / float(m));
-                if (q.z < 7.0f) break;
-                g.putf(q, green(bright + 0.05f + (pgHashF(pgHash(hk + uint32_t(j))) - 0.5f) * 0.3f));
-                if (pgHashF(pgHash(hk + 0x77u + uint32_t(j))) < 0.6f) g.putf(q + d * 0.8f, green(bright));
-            }
-        }
-    };
     // A hemlock spray: short needles all round a drooping twig (a star in
     // section, where a fir's are two flat ranks), its tip hanging.
     auto hemSpray = [&](PgV3 a, PgV3 b, float bright, uint32_t h) {
@@ -3783,11 +3497,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                                                                                                            : cLimb;
     auto foliage = [&](PgV3 p, PgV3 e, PgV3 td, float bright, float tl) {
         hs = pgHash(hs + 1u);
-        if (dfir) {
-            dfSpray(p, e, bright, hs, curU);
-        } else if (cedarHang) {
-            cedarSpray(p, e, bright, hs, curU);
-        } else if (fir) {
+        if (fir) {
             spray(p, e, bright, hs);
         } else if (hem) {
             hemSpray(p, e, bright, hs);
@@ -3867,7 +3577,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                       float lift) -> std::vector<PgV3> {
         const PgV3 hd{std::cos(az), std::sin(az), 0};
         std::vector<PgV3> P;
-        curU = u;
         const float pitch = sp.pitchLo + (sp.pitchHi - sp.pitchLo) * u + r.range(-0.12f, 0.12f);
         if (style == kPgBrArm) {
             // A SUGAR PINE ARM: long, near level, kinked where it lost its
@@ -3918,10 +3627,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             // ...and an ASPEN's not at all (its limbs are short, stiff and upswept -- user 2026-10-29, deck 142's twin aspen:
             // a 10 m limb out past the crown, hanging: 14 such limbs on 9 aspens)
             // (...and the western redcedar's DROOP is its J -- 2026-11-27: 0.5 cut its limbs back into a plain fir cone)
-            // (...and the Douglas-fir's low limbs SAG and turn up at the tip -- 2026-11-27 night: at 0.5 every low limb was
-            //  cut back to a third, the crown's foot came out narrow and the width promise sent one lone limb to the wall)
-            const float dropMax = style == kPgBrAspen ? 0.05f : style == kPgBrUp ? 0.25f : kind == kPgWRedcedar ? 0.85f
-                                  : dfir ? 0.8f : 0.5f;
+            const float dropMax = style == kPgBrAspen ? 0.05f : style == kPgBrUp ? 0.25f : kind == kPgWRedcedar ? 0.85f : 0.5f;
             if (!hem)
                 for (int cut = 0; cut < 5; ++cut) {
                     const float reach = std::sqrt((B.x - A.x) * (B.x - A.x) + (B.y - A.y) * (B.y - A.y));
@@ -3960,9 +3666,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         }
         const float bright = 0.25f + 0.45f * u;
         const bool bigLimb = style == kPgBrLimb || style == kPgBrArm;
-        // (a Douglas-fir's foliage runs most of the limb's length: its epicormic shoots keep re-clothing the inner branch --
-        //  Ishii & Ford 2001, they "distribute foliage more uniformly within branches")
-        const float tw0 = dead ? 0.4f : (bigLimb ? 0.5f : (dfir ? 0.12f : (L > 14.0f ? sp.twigFrom : 0.1f)));
+        const float tw0 = dead ? 0.4f : (bigLimb ? 0.5f : (L > 14.0f ? sp.twigFrom : 0.1f));
         const float gap = sp.twigGap * r.range(0.85f, 1.15f) * (style == kPgBrLimb ? 1.3f : 1.0f);
         int side = (r.next() & 1u) ? 1 : -1;
         for (float sA = tw0 * total; sA < total - 1.0f; sA += gap) {
@@ -4011,13 +3715,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
         const PgV3 B = atArc(total, &tanE);
         const PgV3 tipDir = pgNorm(tanE + PgV3{0, 0, hem ? -0.3f : 0.4f});
         hs = pgHash(hs + 1u);
-        if (dfir) {
-            const float tipL = 2.5f * std::min(1.0f, 0.3f + L / 10.0f);
-            dfSpray(atArc(total * 0.55f, nullptr), B + tipDir * tipL, bright + 0.1f, hs, u);
-            pgLine(B, B + tipDir * tipL, [&](int x, int y, int z, float) { g.put(x, y, z, cLimb); });
-        } else if (cedarHang) {
-            cedarSpray(atArc(total * 0.5f, nullptr), B, bright + 0.1f, hs, u);
-        } else if (fir) {
+        if (fir) {
             spray(atArc(total * 0.4f, nullptr), B, bright, hs);
             const float tipL = 2.5f * std::min(1.0f, 0.3f + L / 10.0f);
             spray(B, B + tipDir * tipL, bright + 0.1f, hs ^ 9u);
@@ -4164,9 +3862,7 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
             const PgV3 d = pgNorm(n.p - q + PgV3{0, 0, 0.6f});
             hs = pgHash(hs + 1u);
             const float b = bright + 0.25f * (n.p.z - E.z) / std::max(1.0f, prz);
-            if (dfir) dfSpray(q, n.p + d, b, hs, curU);
-            else if (cedarHang) cedarSpray(q, n.p + d, b, hs, curU);
-            else if (fir) spray(q, n.p + d, b, hs);
+            if (fir) spray(q, n.p + d, b, hs);
             else tuft(n.p, d, sp.tuftLen * (n.kids ? 0.8f : 1.15f), n.kids ? sp.tuftN / 2 : sp.tuftN + 2, b, hs);
             if (!n.kids) tips.push_back(n.p);
         }
@@ -4213,9 +3909,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
     if (has(kPgStunted)) gapA *= 0.7f, gapB *= 0.75f, sp.rMaxPerM *= 1.8f, jitA = std::min(jitA, 0.45f);
     if (has(kPgGappy)) whorlSkip = 0.3f, skip = std::min(0.6f, skip * 1.6f);
     if (has(kPgSnags)) brokenP = 0.12f, sp.deadChance = std::min(0.9f, sp.deadChance + 0.25f), sp.deadFrac += 0.15f;
-    // (a Douglas-fir's self-pruning is its high crown base now -- crownBase -- so the live crown above it is not killed a
-    //  second time: at the snags' 20% / 40% three in four of the 61 m giant's lowest limbs were grey -- 2026-11-27 night)
-    if (dfir) sp.deadFrac = std::min(sp.deadFrac, 0.08f), sp.deadChance = std::min(sp.deadChance, 0.3f);
     if (kind == kPgJeffrey) skip = std::min(0.62f, skip * (1.0f + 0.5f * old));
     if (form == kPgUmbrella || form == kPgSparse) skip = 0.8f, jitA = 0.25f, jitB = 0.55f;
     if (form == kPgArms) skip = 0.5f, jitA = 0.3f, jitB = 0.6f;
@@ -4552,16 +4245,6 @@ V2_GEN_INLINE VoxModel pgTreeFrom(uint32_t seed, const PgSlotSpec &spec, const P
                 if (r.f() < sk * (u > 0.85f ? 0.3f : 1.0f)) continue;
                 const float az = azW + twoPi * float(k) / float(nb) + r.range(-0.35f, 0.35f);
                 spawn(ai, z, az, thin ? r.range(jitA, jitB) : r.range(sp.jitA, sp.jitB), 0);
-            }
-            // A DOUGLAS-FIR'S LESSER BRANCHES BETWEEN THE WHORLS (NRCan: "principal branches in irregular whorls at the
-            // annual nodes, lesser branches in between"): one to three, shorter, in the gap below the next whorl
-            if (dfir && u < 0.92f) {
-                const int ni = r.irange(1, 3);
-                for (int k = 0; k < ni; ++k) {
-                    const float zi = z + gz * r.range(0.25f, 0.75f);
-                    if (zi >= a.cHi) break;
-                    spawn(ai, zi, r.range(0.0f, twoPi), r.range(jitA, jitB) * r.range(0.4f, 0.65f), 0);
-                }
             }
             z += gz;
         }
@@ -5427,8 +5110,7 @@ inline bool pgSlotOnMap(size_t i, bool rockies, bool sequoias, bool yosemite, bo
         (k == kPgJeffrey || k == kPgRedFir || k == kPgSugarPine || pgIsBasin(k)))
         return false;
     if (!pnw && pgIsPnw(k)) return false;
-    if (!pnw && pgIsFitSlot(int(i))) return false;   // (the North Cascades' filled-in heights: theirs alone -- kPgFit0)
-    if (!pnw && pgIsPnwSnagSlot(int(i))) return false;   // (...and their snags -- kPgPnwSnag0)
+    if (!pnw && pgIsYouthSlot(int(i))) return false;   // (the growing ones: the North Cascades' only)
     // (NOR THE SIERRA JUNIPER, anywhere -- user 2026-10-25: "remove all of the sierra juniper trees from the map. they
     //  look bad": its slots stay, empty, so every other keeps its index and seed)
     if (k == kPgSierraJuniper) return false;
@@ -5610,130 +5292,6 @@ inline void pgHangCones(VoxModel &m, int kind, uint32_t seed) {
     }
 }
 
-// THE WET SIDE'S MOSS AND LICHEN (user 2026-11-27 night, "do all 5" -- #5): the North Cascades' west-side old growth wears
-// its epiphytes -- witch's hair / old man's beard (Alectoria, Usnea) hanging pale grey-green off the limbs of the old
-// hemlocks, Douglas-firs, silver firs and redcedars, moss mats along the limbs' tops and up the trunks' feet, and the
-// bigleaf maple, the valley's moss tree, clothed in it. Stamped into the grown model as the cones are: lichen strands
-// 2-6 voxels (0.2-0.6 m) hanging under limb wood with air below in the crown's middle and upper parts; moss one voxel on
-// a limb's top and on the trunk's outside up to a quarter of the tree. Both are needle-class colours (they sway and snow
-// as the foliage does) and stay in the 12-colour budget (no room: none). PG_DRAPE 0 until the user has seen it (a look
-// change -- shown first).
-#ifndef PG_DRAPE
-#define PG_DRAPE 1   // (ON since 2026-11-27 night, user: "turn on all 3")
-#endif
-inline void pgDrape(VoxModel &m, int slot, uint32_t seed) {
-    using namespace pinegen;
-    if (!PG_DRAPE || m.sx <= 0 || m.sz < 80) return;
-    const PgSlotSpec &spec = kPgSlotSpecs[size_t(slot)];
-    const std::string arch = spec.arch;
-    const bool maple = spec.kind == kPgBigleafMaple;
-    const bool wet = spec.kind == kPgWHemlock || spec.kind == kPgWRedcedar || spec.kind == kPgSilverFir || spec.kind == kPgDouglasFirW;
-    const bool oldTree = arch.find("old") != std::string::npos || arch.find("giant") != std::string::npos ||
-                         arch.find("mossy") != std::string::npos || arch.find("valley") != std::string::npos || spec.hM >= 45.0f;
-    if (!maple && !(wet && oldTree)) return;
-    const float pLichen = maple ? 0.01f : 0.05f, pMossLimb = maple ? 0.7f : 0.25f, pMossTrunk = maple ? 0.8f : 0.35f;
-    const float trunkTop = maple ? 0.6f : 0.25f;
-    const size_t sxy = size_t(m.sx) * size_t(m.sy);
-    auto idx = [&](int x, int y, int z) { return size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * sxy; };
-    bool inUse[256] = {}, leaf[256] = {};
-    for (uint8_t c : m.m) inUse[c] = true;
-    int used = 0;
-    for (int c = 1; c < 256; ++c) {
-        if (!inUse[c]) continue;
-        ++used;
-        const auto &p = m.pal[size_t(c - 1)];
-        leaf[c] = p[1] >= std::max(p[0], p[2]) + 8;
-    }
-    auto colour = [&](PgCol k) -> int {
-        for (int c = 1; c < 256; ++c)
-            if (inUse[c] && m.pal[size_t(c - 1)][0] == k.r && m.pal[size_t(c - 1)][1] == k.g && m.pal[size_t(c - 1)][2] == k.b) return c;
-        if (used >= 12) return 0;
-        for (int c = 1; c < 256; ++c)
-            if (!inUse[c] && m.pal[size_t(c - 1)][3] == 0) {
-                m.pal[size_t(c - 1)] = {k.r, k.g, k.b, 255};
-                inUse[c] = true, leaf[c] = true, ++used;
-                return c;
-            }
-        return 0;
-    };
-    int cMoss = colour(PgCol{86, 116, 44});      // a feather moss mat, damp
-    if (!cMoss) {   // (no room in the 12: the tree's own green nearest it -- the mats still read on the bark)
-        int best = 1 << 30;
-        for (int c = 1; c < 256; ++c)
-            if (inUse[c] && leaf[c]) {
-                const auto &p = m.pal[size_t(c - 1)];
-                const int d = std::abs(p[0] - 86) + std::abs(p[1] - 116) + std::abs(p[2] - 44);
-                if (d < best) best = d, cMoss = c;
-            }
-    }
-    const int cLichen = maple ? 0 : colour(PgCol{170, 186, 152});   // witch's hair, pale grey-green
-    if (!cMoss && !cLichen) return;
-    // the trunk's radius a layer: its wood within a tenth of the box round the axis
-    const float cx = 0.5f * float(m.sx - 1), cy = 0.5f * float(m.sy - 1);
-    const float core = 0.1f * float(std::min(m.sx, m.sy));
-    std::vector<float> rT(size_t(m.sz), 0.0f);
-    for (int z = 0; z < m.sz; ++z) {
-        int n = 0;
-        for (int y = 0; y < m.sy; ++y)
-            for (int x = 0; x < m.sx; ++x) {
-                const uint8_t c = m.m[idx(x, y, z)];
-                if (!c || leaf[c]) continue;
-                const float dx = float(x) - cx, dy = float(y) - cy;
-                if (dx * dx + dy * dy <= core * core) ++n;
-            }
-        rT[size_t(z)] = std::sqrt(float(n) / 3.14159f);
-    }
-    PgRng rr(seed);
-    std::vector<size_t> put;   // (written after the scan: a strand never seeds another)
-    std::vector<uint8_t> putC;
-    for (int z = 1; z + 1 < m.sz; ++z) {
-        const float u = float(z) / float(m.sz);
-        for (int y = 1; y + 1 < m.sy; ++y)
-            for (int x = 1; x + 1 < m.sx; ++x) {
-                const uint8_t c = m.m[idx(x, y, z)];
-                if (!c || leaf[c]) continue;
-                const float dx = float(x) - cx, dy = float(y) - cy, d = std::sqrt(dx * dx + dy * dy);
-                const bool trunk = d <= rT[size_t(z)] + 1.0f;
-                // (a maple's leaning, forked stems are not the axis's trunk: below its moss line every bark voxel takes it on
-                //  an open side)
-                if (maple && cMoss && u <= trunkTop) {
-                    if (rr.f() >= pMossTrunk) continue;
-                    static const int kD[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
-                    const int k0 = int(rr.f() * 4.0f) & 3;
-                    for (int q = 0; q < 4; ++q) {
-                        const int ox = x + kD[(k0 + q) & 3][0], oy = y + kD[(k0 + q) & 3][1];
-                        if (!m.m[idx(ox, oy, z)]) {
-                            put.push_back(idx(ox, oy, z)), putC.push_back(uint8_t(cMoss));
-                            break;
-                        }
-                    }
-                    if (!m.m[idx(x, y, z + 1)]) put.push_back(idx(x, y, z + 1)), putC.push_back(uint8_t(cMoss));
-                    continue;
-                }
-                if (trunk) {
-                    // moss on the trunk's outside, low: the empty neighbour outward
-                    if (!cMoss || u > trunkTop || rr.f() >= pMossTrunk) continue;
-                    const int ox = x + (dx > 0.5f ? 1 : dx < -0.5f ? -1 : 0), oy = y + (dy > 0.5f ? 1 : dy < -0.5f ? -1 : 0);
-                    if ((ox != x || oy != y) && !m.m[idx(ox, oy, z)]) put.push_back(idx(ox, oy, z)), putC.push_back(uint8_t(cMoss));
-                    continue;
-                }
-                // a limb: moss on its top, lichen hanging from its underside
-                if (cMoss && u < 0.8f && !m.m[idx(x, y, z + 1)] && rr.f() < pMossLimb) put.push_back(idx(x, y, z + 1)), putC.push_back(uint8_t(cMoss));
-                if (cLichen && u > 0.3f && u < 0.92f && !m.m[idx(x, y, z - 1)] && rr.f() < pLichen) {
-                    const int len = 2 + int(rr.f() * 5.0f);
-                    int sx2 = x, sy2 = y;
-                    for (int k = 1; k <= len && z - k >= 1; ++k) {
-                        if (k > 2 && rr.f() < 0.25f) sx2 += rr.f() < 0.5f ? 1 : -1;   // (a strand sways a little)
-                        if (sx2 < 0 || sx2 >= m.sx || m.m[idx(sx2, sy2, z - k)]) break;
-                        put.push_back(idx(sx2, sy2, z - k)), putC.push_back(uint8_t(cLichen));
-                    }
-                }
-            }
-    }
-    for (size_t k = 0; k < put.size(); ++k)
-        if (!m.m[put[k]]) m.m[put[k]] = putC[k];
-}
-
 V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, bool sequoias, bool all, bool yosemite, bool coast, bool city, bool east,
                                                   bool pnw = false) {
     using namespace pinegen;
@@ -5747,7 +5305,6 @@ V2_GEN_INLINE std::vector<VoxModel> generatePines(uint32_t seed, bool rockies, b
             if (all && (kPgSlots[i].kind == kPgSierraJuniper || pgIsRemovedSlot(int(i)))) continue;
             out[i] = pgTree(pgHash(seed * 31u + 0x5100u + uint32_t(i)), int(i));
             if (i < size_t(kPgLiveCount) && !noCones) pgHangCones(out[i], kPgSlots[i].kind, pgHash(seed * 31u + 0xC0E5u + uint32_t(i)));
-            if (i < size_t(kPgLiveCount)) pgDrape(out[i], int(i), pgHash(seed * 31u + 0xD4A9u + uint32_t(i)));
         }
     };
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));

@@ -78,8 +78,6 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
                            // the lake's mirror ray drew each puff's unlit underside into the water -- kMaskCamOnly, the
                            // camera's own rays alone
                            : (slot >= kParticleSlot0 + kParticleTrailFirst && slot < kParticleSlot0 + kParticleSlots) ? kMaskCamOnly
-                           // (...and the PhysX fluid's spray the same: a thousand pale drops, no black squares on the lake)
-                           : (slot >= kFluidSlot0 && slot < kFluidSlot0 + kFluidSlots) ? kMaskCamOnly
                            : slot == shadowOnlySlot ? kMaskShadow   // (...and its shell that shuts out the sun)
                                                   : kMaskWorld;
     place(idx, ok ? m : kI, tx, ty, tz, fm, ok,

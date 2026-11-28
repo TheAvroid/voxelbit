@@ -996,11 +996,6 @@ class Physics {
 #if V2_HAS_PHYSX
     // THE SDK AND A BODY ITSELF, for the car's Vehicle SDK (player/pxcar.cpp -- it drives the body in place, 2026-11-20)
     physx::PxPhysics *sdk() const { return physics_; }
-    // ...AND FOR THE FLUID (player/pxfluid.h): the foundation its CUDA context hangs off, and the ground patch it
-    // stands its water on, with a version that moves each time setGroundPatch rebuilds it
-    physx::PxFoundation *foundation() const { return foundation_; }
-    physx::PxRigidStatic *groundActor() const { return groundActor_; }
-    int groundVersion() const { return groundVer_; }
     physx::PxRigidDynamic *rawBody(int h) const {
         return (h < 0 || size_t(h) >= bodies_.size()) ? nullptr : bodies_[size_t(h)];
     }
@@ -1155,7 +1150,6 @@ class Physics {
 #endif
     int convexMade_ = 0, convexTried_ = 0;
     int groundI0_ = 0, groundJ0_ = 0, groundN_ = 0, groundStep_ = 1;
-    int groundVer_ = 0;   // (setGroundPatch: +1 each rebuild -- groundVersion)
     float acc_ = 0.0f;
     double stepMs_ = 0.0, worstStepMs_ = 0.0, loudMs_ = 0.0, stepSumMs_ = 0.0;
     int stepLoudAll_ = 0;

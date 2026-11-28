@@ -489,21 +489,11 @@ std::string ForestApp::runCommand(std::string line) {
         if (arg.empty()) return locateMenu("tp where?  x z  |  x y z  |  a name:");
         // /tp east (user 2026-10-24: "give me a /tp east command"): the east ocean's coast (tools/tahoe_ocean.py), on land
         // 40 m from the water level with the lake's middle, facing out to sea
-        // ...NOW ANY MAP'S FOUR QUARTERS (user 2026-11-27: "let me type /tp north,west, south, east, to teleport me to a
-        // specific quadrant"): the middle of that quarter of the map -- a quarter of its width out from its middle (the
-        // 100 km North Cascades: 25 km) -- on the ground there, facing that way. (Tahoe's east coast is gone with its map.)
-        if (arg == "north" || arg == "south" || arg == "east" || arg == "west") {
-            if (!clip_.ok) return std::string("tp: the quarters are the streamed maps' only");
-            const DemTiles &dt = clip_.demTiles();
-            const double qx = 0.25 * double(dt.w0), qz = 0.25 * double(dt.h0);
-            const double wx = arg == "east" ? qx : arg == "west" ? -qx : 0.0;
-            const double wz = arg == "south" ? qz : arg == "north" ? -qz : 0.0;   // (z runs south)
-            char cmd[96];
-            std::snprintf(cmd, sizeof cmd, "tp world %.0f %.0f", wx, wz);
-            const std::string at = runCommand(cmd);
-            yaw_ = arg == "east" ? 90.0f : arg == "south" ? 180.0f : arg == "west" ? 270.0f : 0.0f;
+        if (arg == "east") {
+            const std::string at = runCommand("tp world 15623 0");
+            yaw_ = 90.0f;
             pitch_ = 0.0f;
-            return "the " + arg + " quarter -- " + at;
+            return at;
         }
         // /tp capitan (user 2026-11-17: "make a command /tp capitan and teleport the player to el capitan on the map"): on
         // the Yosemite map, El Capitan Meadow under the wall (37.72228 N 119.63604 W), looking up the face to the summit

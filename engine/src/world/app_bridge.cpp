@@ -831,7 +831,9 @@ void ForestApp::tickBridges() {
                 Bridge::Tile &t = br.tiles[size_t(ti)];
                 const Vec3 q = midOf(br, t) - pos_;
                 const float d2 = q.x * q.x + q.z * q.z;
-                if (d2 <= kBridgeDrawM * kBridgeDrawM) cands.emplace_back(d2, bi, ti);
+                // (a house counts twice as far for its place in the near list -- 2026-11-27 night, a bridge cut short: a
+                //  town's houses round it filled the kBridgeSlots before the bridge's own far tiles got in)
+                if (d2 <= kBridgeDrawM * kBridgeDrawM) cands.emplace_back(br.hKind >= 0 ? 4.0f * d2 : d2, bi, ti);
                 else if (t.model >= 0 && d2 > kBridgeKeepM * kBridgeKeepM) {
                     world_.releaseFlyerModel(t.model);   // (no slot wears it: it left the near list before it got this far)
                     t.model = -1;
@@ -926,11 +928,17 @@ void ForestApp::tickBridges() {
         }
         const double brMB = double(gBridgeBytes) / 1048576.0;
         const bool overBudget = (kBridgeBudgetMB > 0.0 && brMB > kBridgeBudgetMB) || (gBridgeTight && brMB > kBridgeFloorMB);
+        // ...BUT A BRIDGE IS BUILT WHOLE (user 2026-11-27 night: "BRIDGE ISNT LOADING IN" -- the deck stopped dead over the water
+        // at a tile's edge: the game at 10.2-10.4 of 9.96 GB, so tight, and the 128 MB floor went on the houses round it, some
+        // 100+ MB a house): when tight, a bridge's tile (hKind -1, a few MB of deck) still goes in, up to kBridgeBudgetMB; only
+        // the houses wait for room
+        const bool hardBudget = kBridgeBudgetMB > 0.0 && brMB > kBridgeBudgetMB;
         for (const auto &w : bridgeWant_) {
             Bridge &br = bridges_[size_t(w.first)];
             Bridge::Tile &t = br.tiles[size_t(w.second)];
             if (t.model != -1) continue;   // (built, or nothing to build)
-            if (overBudget) break;         // (the budget spent: the rest wait for room -- nearest first)
+            if (hardBudget) break;         // (the budget spent: the rest wait for room -- nearest first)
+            if (overBudget && br.hKind >= 0) continue;   // (tight: a house waits; a bridge goes on)
             if (!t.job) {
                 if (gBridgeJobs < kBridgeJobs) buildBridgeTile(br, t);
                 continue;

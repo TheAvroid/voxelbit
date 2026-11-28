@@ -57,9 +57,6 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // in. A number only; anything else is ignored.
     if (const char *e = std::getenv("V2_DIAG_OFF"); e && *e && std::strspn(e, "0123456789") == std::strlen(e))
         defs.add("V2_DIAG_OFF", e);
-    // V2_WATER_PHYSICAL=1: the physical lake (Material.slang's kWaterReflect, Trace.cs's reflection) -- the classic lake is
-    // the default again since 2026-11-27 evening (user: "restore the water")
-    if (const char *e = std::getenv("V2_WATER_PHYSICAL"); e && std::atoi(e) != 0) defs.add("V2_WATER_PHYSICAL", "1");
     oceanCompiled_ = false;
     // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
     // carried through every bounce while off -- renderSample flips them
@@ -306,7 +303,6 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     // read by the tone map, which draws the stars at display resolution
     starVis_ = tex(ResourceFormat::R16Float, w_, h_, "v2::starVis");
     cloudRay_ = tex(ResourceFormat::RGBA32Float, w_, h_, "v2::cloudRay");   // (the Cumulus clouds' ray -- CumulusComposite)
-    cloudRefl_ = tex(ResourceFormat::RGBA32Float, w_, h_, "v2::cloudRefl");   // (...and the water's reflection of them)
     if (!buildVol_) {
         // nothing to show yet: one empty voxel keeps the binding valid
         const uint8_t empty = 0;
@@ -738,7 +734,6 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     var["gItemGlassCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
     var["gStarVis"] = starVis_;
     var["gCloudRay"] = cloudRay_;   // (the Cumulus clouds' own pass reads it -- runCumulus)
-    var["gCloudRefl"] = cloudRefl_;
     var["gBuildVol"] = buildVol_;
     var["gBlueNoise"] = blueNoiseTex_;
     // Bound every frame even when demodulation is off. Slang reflects the
@@ -1113,7 +1108,6 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             cv["gCuSamp"] = clouds_->cuSampler();
             cv["gCloudSamp"] = clouds_->sampler();
             cv["gCloudRay"] = cloudRay_;
-            cv["gCloudRefl"] = cloudRefl_;
             cv["gColor"] = color_;
             cv["gDiffRadiance"] = diffRadiance_;
             cv["gSpecRadiance"] = specRadiance_;
@@ -1677,13 +1671,6 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip8"] = grassWind;      // the swaying grass's disc -- see grassWind
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
     var["gClipCB"]["gClip34"] = smoothTiles;   // ...whose waves (WaveWorks' tiles) -- see smoothTiles
-    // ...and the interaction waves on them (render/wavelets.h): their square, and their surface or a flat one
-    if (!waveletNone_) {
-        const uint16_t zero[16] = {};   // (2 x 2 RGBA16F zeros -- never read while gClip42.w is 0)
-        waveletNone_ = device_->createTexture2D(2, 2, ResourceFormat::RGBA16Float, 1, 1, zero, Falcor::ResourceBindFlags::ShaderResource);
-    }
-    var["gClipCB"]["gClip42"] = waveletSurf ? waveletDomain : Falcor::float4(0.0f);
-    var["gWaveletSurf"].setTexture(waveletSurf ? waveletSurf : waveletNone_);
     var["gClipCB"]["gClip37"] = surf;          // ...the shore's surf -- see surf
     for (int i = 0; i < kWakeN; ++i) var["gClipCB"]["gWake"][i] = i < wakeN ? wake[i] : Falcor::float4(0.0f);
     var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), wakeMode, 0.0f, 0.0f);   // (y: 1 a plane's wash -- washEta)
