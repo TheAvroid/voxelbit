@@ -35,6 +35,9 @@ Texture3D<float2> gCuLight;
 SamplerState gCuSamp;     // wrap across, clamp up and down
 SamplerState gCloudSamp;  // wrap every way (the noise)
 Texture2D<float4> gCloudRay;
+// THE WATER'S REFLECTION OF THE CLOUDS (Trace.cs gCloudRefl, 2026-11-27 -- user: "make the classic water carry sky and
+// cloud reflections"): xyz the reflected ray from the water this pixel met, w its Fresnel (<= 0: none)
+Texture2D<float4> gCloudRefl;
 
 RWTexture2D<float4> gColor;
 RWTexture2D<float4> gDiffRadiance;
@@ -76,6 +79,34 @@ void main(uint3 tid: SV_DispatchThreadID)
     const float4 ray = gCloudRay[pix];
     if (ray.w <= 0.0f) return;
     const float3 d = ray.xyz;
+    // THE CLOUDS IN THE WATER: marched along the reflected ray from the surface the camera's ray met, and laid over the
+    // reflected sky by the water's Fresnel -- the pixel dimmed by what they hide of it (w x alpha), their light added
+    {
+        const float4 rf = gCloudRefl[pix];
+        if (rf.w > 0.0f && ray.w < 1.0e29f)
+        {
+            const float3 dr = rf.xyz;
+            const float3 sunR = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
+                                (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);
+            const float3 ambR = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.cloudAmb;
+            const float3 hazeR = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(dr.x, max(dr.y, 0.02f), dr.z)));
+            float tR;
+            const float4 dk = cumulusMarch(gCuNvdf, gCuSdf, gCuNoise, gCuLight, gCuSamp, gCloudSamp, gParams.cam.pos + d * ray.w, dr,
+                                           keyDir(gParams.sky), sunR, ambR, hazeR, gParams.cloudWindT,
+                                           cgIGN(float2(pix) + 17.0f, gParams.tick), 1.0e30f, gOrigin, gNoSkip != 0u, tR);
+            if (dk.a > 1e-4f && all(isfinite(dk)))
+            {
+                const float w = saturate(rf.w);
+                const float kr = 1.0f - w * dk.a;
+                gColor[pix] = float4(gColor[pix].xyz * kr + w * dk.rgb, 1.0f);
+                if (gDemod != 0u)
+                {
+                    gSpecRadiance[pix] = float4(gSpecRadiance[pix].xyz * kr, 1.0f);
+                    gEmission[pix] = float4(gEmission[pix].xyz + w * dk.rgb, 1.0f);
+                }
+            }
+        }
+    }
     // the light, as the old deck's sky composite set it up: the unboosted key disc, the dome overhead, the horizon haze
     const float3 sunC = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
                         (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);

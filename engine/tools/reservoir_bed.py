@@ -16,11 +16,22 @@ Writes <map>.vbbed (VBBED1, 4 m cells -- bedtiles.h) and <map>.vbbed.levels (eac
 engine's BedTiles::levels). Always NEW files: refuses to overwrite either (move them aside first). The .coarse beside the
 bed is built by the engine at its first open.
 
-    py -3 engine/tools/reservoir_bed.py C:/voxelbit/source/places/diablo/bake/dia100.vbdem [--dry]
+    py -3 engine/tools/reservoir_bed.py C:/voxelbit/source/places/diablo/bake/dia100.vbdem [--dry] [--out BASE] [--shape edt]
+
+THE BED SMOOTH (user 2026-11-27 late: "can you smooth out the terrain under the water. it is very jagged"): the shape was
+the shore DISTANCE (an EDT) -- a cone, creased along the lake's middle and up every bay -- and the engine cut its own
+3 m shelf and a 45 deg wall into it within 128 m of the bank. Now (--shape poisson, the default) the shape is a SOAP FILM:
+the solution of  laplacian(phi) = -1, phi = 0 at the shore  (8 m cells, a sparse solve) -- smooth everywhere, deepest
+down the lake's middle, no creases -- and depth = Dmax * (phi / phimax) ** p, p solved for the published volume as
+before (p > 1 shoals it gently to the bank). Every lake cell at least 1 cm (the engine reads 0 as no bed). The engine
+takes such a bed as it is (ClipGround::waterDepthM, a .levels bed: only a waterline guard). --out writes BASE.vbbed and
+BASE.vbbed.levels instead (e.g. beside the live ones, swapped in when the game is closed). --shape edt: the old shape.
 """
 import os, struct, sys
 import numpy as np
 from scipy import ndimage as nd
+from scipy import sparse
+from scipy.sparse import linalg as sla
 
 AF = 1233.48184   # m3 an acre-foot
 # name, a seed (world x, z) in it, a window round it (x0, x1, z0, z1), the published storage (acre-feet), greatest depth (m)
@@ -41,11 +52,53 @@ CELL = 4.0
 TC = 256
 
 
+def arg(name, default=None):
+    return sys.argv[sys.argv.index(name) + 1] if name in sys.argv else default
+
+
+def membrane(m, cell, sc=2):
+    """The soap film over mask m (cell metres): laplacian(phi) = -1 inside, 0 outside, solved at cell*sc and brought
+    back to m's cells bilinearly; metres^2 / 4 units (only its shape matters)."""
+    h, w = m.shape
+    hc, wc = (h + sc - 1) // sc, (w + sc - 1) // sc
+    mp = np.zeros((hc * sc, wc * sc), bool)
+    mp[:h, :w] = m
+    mc = mp.reshape(hc, sc, wc, sc).mean(axis=(1, 3)) > 0.5
+    mc = nd.binary_erosion(mc, border_value=0) | (mc & ~nd.binary_erosion(mc, border_value=0))   # (as is: keep it whole)
+    idx = -np.ones(mc.shape, np.int64)
+    n = int(mc.sum())
+    idx[mc] = np.arange(n)
+    rows, cols, vals = [np.arange(n)], [np.arange(n)], [np.full(n, 4.0)]
+    yy, xx = np.nonzero(mc)
+    for dy, dx in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        y2, x2 = yy + dy, xx + dx
+        ok = (y2 >= 0) & (x2 >= 0) & (y2 < mc.shape[0]) & (x2 < mc.shape[1])
+        nb = np.full(n, -1, np.int64)
+        nb[ok] = idx[y2[ok], x2[ok]]
+        k = nb >= 0
+        rows.append(np.arange(n)[k]), cols.append(nb[k]), vals.append(np.full(int(k.sum()), -1.0))
+    A = sparse.csr_matrix((np.concatenate(vals), (np.concatenate(rows), np.concatenate(cols))), shape=(n, n))
+    hc_m = cell * sc
+    phi_c = np.zeros(mc.shape)
+    phi_c[mc] = sla.spsolve(A.tocsc(), np.full(n, hc_m * hc_m))
+    # back to the fine cells (bilinear, cell centres), zero off the mask
+    fy = (np.arange(h) + 0.5) / sc - 0.5
+    fx = (np.arange(w) + 0.5) / sc - 0.5
+    gy, gx = np.meshgrid(fy, fx, indexing='ij')
+    phi = nd.map_coordinates(phi_c, [gy, gx], order=1, mode='nearest')
+    # the fine mask's own bank: the coarse film reaches 0 a cell or so off it -- eased to 0 over the last 8 m
+    d = nd.distance_transform_edt(m) * cell
+    phi = np.maximum(phi, 0.0) * np.clip(d / 8.0, 0.0, 1.0) ** 0.5
+    return phi * m
+
+
 def main():
     dem_path = sys.argv[1]
     dry = '--dry' in sys.argv
+    shape = arg('--shape', 'poisson')
     base = dem_path[:-len('.vbdem')]
-    out, outl = base + '.vbbed', base + '.vbbed.levels'
+    ob = arg('--out', base)
+    out, outl = ob + '.vbbed', ob + '.vbbed.levels'
     if not dry and (os.path.exists(out) or os.path.exists(outl)):
         sys.exit('reservoir_bed: %s or its .levels exists -- move it aside first (never overwritten)' % out)
     W = 100000
@@ -76,6 +129,9 @@ def main():
             m = m | np.isin(hl, np.nonzero(hs < 400.0)[0] + 1)
         area = m.sum() * CELL * CELL
         d = nd.distance_transform_edt(m) * CELL   # metres to the nearest non-lake cell
+        dfar = d.max()
+        if shape == 'poisson':
+            d = membrane(m, CELL)   # (the film: "d" from here on is its shape, not a distance)
         dmax = d.max()
         V = vol_af * AF
 
@@ -94,14 +150,16 @@ def main():
             p = 0.5 * (lo + hi)
         z = np.zeros_like(d)
         z[m] = D * (d[m] / dmax) ** p
-        z = nd.gaussian_filter(z, 3.0) * m
-        got = float(z[m].sum()) * CELL * CELL
-        z[m] *= V / got   # (the smoothing's loss, given back)
+        if shape != 'poisson':
+            z = nd.gaussian_filter(z, 3.0) * m
+            got = float(z[m].sum()) * CELL * CELL
+            z[m] *= V / got   # (the smoothing's loss, given back)
+        z[m] = np.maximum(z[m], 0.01)   # (every lake cell a depth: 0 is "no bed" to the engine)
         gy, gx = np.gradient(z, CELL)
-        sl = np.degrees(np.arctan(np.hypot(gx, gy)))[m & (d > 30.0)]
+        sl = np.degrees(np.arctan(np.hypot(gx, gy)))[m & (nd.distance_transform_edt(m) * CELL > 30.0)]
         print('%-6s surface %.2f m | %.1f km2 | farthest from shore %.0f m | Dmax %.0f m, p %.2f | volume %.0f acre-ft (published %.0f) '
               '| mean depth %.1f m | slope past 30 m from shore: median %.1f deg, 90%% %.1f, max %.1f, over 12 deg %.0f%%'
-              % (name, lvl, area / 1e6, dmax, z.max(), p, z[m].sum() * CELL * CELL / AF, vol_af, z[m].mean(),
+              % (name, lvl, area / 1e6, dfar, z.max(), p, z[m].sum() * CELL * CELL / AF, vol_af, z[m].mean(),
                  np.median(sl), np.percentile(sl, 90), sl.max(), 100.0 * (sl > 12.0).mean()), flush=True)
         beds.append((wx0, wz0, np.clip(np.round(z * 100.0), 0, 65535).astype(np.uint16)))
         levels.append(lvl)

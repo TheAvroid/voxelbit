@@ -1093,16 +1093,30 @@ Hit traceRadiance(float3 o, float3 d, uint mask = 0xFFu, bool waterGrid = true)
 // plays its punch -- its arm and the fist's copy of the tool came forward through the drawn arm and blacked it out.
 // A held hit's shadow rays leave MASK_SHADOW out (`skip`); the world still shades it.
 uint heldSkip(Hit h) { return h.held ? MASK_SHADOW : 0u; }
+// THE SELF-TEST'S THIRD ROUND (2026-11-27, the AMD friend's camera-pass hang): round two's only run that lived was "no
+// shadow rays" (V2_DIAG_OFF=8) -- and in it the long shadows' lowered ray still asked gScene through occludedIn, so the
+// hang is in the TRUE sun ray's own part. These bits take that apart (V2_DIAG_OFF, from the env -- TraceGround.slang):
+//   32 no far trees (gSceneFar) for shadow rays;  64 no ground mesh (MASK_GROUND) for shadow rays;
+//  128 no ACCEPT_FIRST_HIT_AND_END_SEARCH (a plain nearest-hit query);  256 shadow rays end at 4 km, not INF (1e30);
+//  512 the first hit is the answer (no tree-fade / snow / stale checks, no skip loops)
+#if (V2_DIAG_OFF & 128)
+#define V2_OCC_FLAGS (RAY_FLAG_FORCE_OPAQUE)
+#else
+#define V2_OCC_FLAGS (RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE)
+#endif
 // ONE STRUCTURE'S ANSWER TO A SHADOW RAY (traceOccluded asks gScene, then gSceneFar): anything that casts, a tree's
 // snow not yet come and a tree past the fade passed through
 bool occludedIn(RaytracingAccelerationStructure scene, RayDesc ray, uint kShadowMask, bool far = false)
 {
-    RayQuery<RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE> q;
+    RayQuery<V2_OCC_FLAGS> q;
     q.TraceRayInline(scene,
-                     RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH | RAY_FLAG_FORCE_OPAQUE, kShadowMask,
+                     V2_OCC_FLAGS, kShadowMask,
                      ray);
     q.Proceed();
     if (q.CommittedStatus() != COMMITTED_TRIANGLE_HIT) return false;
+#if (V2_DIAG_OFF & 512)
+    return true;
+#endif
     if (treeFarSkipM(q.CommittedInstanceID(), q.CommittedObjectToWorld3x4()) == 0.0f &&
         !(far && treeFarStaleM(q.CommittedInstanceID()) > 0.0f) &&
         !treeSnowHidden(q.CommittedInstanceID(), q.CommittedPrimitiveIndex(), q.CommittedObjectRayOrigin(),
@@ -1133,6 +1147,9 @@ bool occludedIn(RaytracingAccelerationStructure scene, RayDesc ray, uint kShadow
 // (the far trees' answer: along the ray's spans outside the hole -- farSpans)
 bool occludedFar(RayDesc ray, uint kShadowMask)
 {
+#if (V2_DIAG_OFF & 32)
+    return false;   // (the self-test's no-far-trees-in-shadow run -- see V2_OCC_FLAGS above)
+#endif
     float2 s0, s1;
     const int n = farSpans(gClip33, ray.Origin, ray.Direction, ray.TMin, ray.TMax, s0, s1);
     for (int i = 0; i < n; ++i)
@@ -1184,6 +1201,9 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     gLowGroundT = 1.0e30f;
 #if (V2_DIAG_OFF & 8)
     return false;   // (the self-test's shadows-off run -- see TraceGround.slang's V2_DIAG_OFF)
+#endif
+#if (V2_DIAG_OFF & 256)
+    tmax = min(tmax, 4000.0f);   // (the self-test's finite-shadow-ray run -- see V2_OCC_FLAGS)
 #endif
     RayDesc ray;
     ray.Origin = o;
@@ -1261,8 +1281,9 @@ bool traceOccluded(float3 o, float3 d, float tmax, bool passWater, float softM =
     // instead (World::setHeldInstance, kMaskShadow), and the bare arm's by the body's own arm
     // ([L]'s SHADOWS page: your own shadow -- the body's pieces wear MASK_SHADOW alone -- and the far trees', each on a switch)
     const uint kShadowMask = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~skip &
-                             (gShadowCfg2.w > 0.5f ? 0xFFu : ~MASK_SHADOW);   // (nor the showcase's studio -- MASK_BACKDROP; nor the smoke)
-    const bool farTrees = gShadowCfg2.z > 0.5f;
+                             (gShadowCfg2.w > 0.5f ? 0xFFu : ~MASK_SHADOW)    // (nor the showcase's studio -- MASK_BACKDROP; nor the smoke)
+                             & ((V2_DIAG_OFF & 64) != 0 ? ~MASK_GROUND : 0xFFu);   // (the self-test's no-ground-mesh-in-shadow run)
+    const bool farTrees = gShadowCfg2.z > 0.5f && (V2_DIAG_OFF & 32) == 0;   // (the self-test's no-far-trees-in-shadow run)
     // BOTH STRUCTURES (gScene: what moves, the ground, the near trees; gSceneFar: the far trees -- World's split)
     if (!passWater) return occludedIn(gScene, ray, kShadowMask) || (farTrees && occludedFar(ray, kShadowMask));
 

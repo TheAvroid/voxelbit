@@ -128,6 +128,8 @@ cbuffer gClipCB
     float4 gClip41;         // THE DUG ROAD TUNNEL'S ROAD (tunnelPaint): x its points (0: none dug), y / z its floor's top at its two
                             // ends (m over the datum), w the road's half width (m)
     float4 gTunnelPts[4];   // ...its centreline, WORLD x z, two points a float4 (up to 8)
+    float4 gClip42;         // THE INTERACTION WAVES (render/wavelets.h, Water Surface Wavelets): xy their square's WORLD corner,
+                            // z its size (m), w how far they reach either side of the still line (m; 0: none) -- gWaveletSurf
     // THE SHADOWS' SETTINGS ([L]'s SHADOWS box -- user 2026-11-22: "can you put shadow settings on the world settings"):
     // x the long shadows' length (1: off, the true sun; 4 the default), y how high over the ground the grass's shadow is
     // looked for along the sun's ray (m, 1), z the most metres that look may run (12), w the slopes' smoothing (1 on: a
@@ -148,6 +150,29 @@ cbuffer gClipCB
     float4 gPlantFade0;
     float4 gPlantFade1;
 };
+
+// THE INTERACTION WAVES' SURFACE (render/wavelets.h): (height m, dh/dx, dh/dz, amplitude) over gClip42's square
+Texture2D<float4> gWaveletSurf;
+// their height at local pl (and the slope), faded out over the square's outer tenth -- 0 past it or when there are none
+float waveletEta(float2 pl, out float2 sl)
+{
+    sl = float2(0.0f);
+    if (gClip42.w <= 0.0f) return 0.0f;
+    const float2 uv = (pl + gClip10.xy - gClip42.xy) / gClip42.z;
+    if (any(uv <= 0.0f) || any(uv >= 1.0f)) return 0.0f;
+    const float2 e = min(uv, 1.0f - uv);
+    const float fade = smoothstep(0.0f, 0.1f, min(e.x, e.y));
+    uint w, h;
+    gWaveletSurf.GetDimensions(w, h);
+    const float2 g = uv * float2(w, h) - 0.5f;
+    const int2 i0 = clamp(int2(floor(g)), int2(0, 0), int2(w - 2, h - 2));
+    const float2 f = saturate(g - float2(i0));
+    const float4 a = gWaveletSurf.Load(int3(i0, 0)), b = gWaveletSurf.Load(int3(i0 + int2(1, 0), 0));
+    const float4 c = gWaveletSurf.Load(int3(i0 + int2(0, 1), 0)), d = gWaveletSurf.Load(int3(i0 + int2(1, 1), 0));
+    const float4 s = lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y) * fade;
+    sl = s.yz;
+    return s.x;
+}
 
 static const int kClipN = 2048;
 
@@ -790,6 +815,7 @@ float surfExtraHeight(float2 pl)
         h += surfWave(pl + gClip10.xy, d, gSurfLin.grad, sl, f);
     }
     if (gClip39.w > 0.0f && dot(pl - gClip39.xy, pl - gClip39.xy) < 200.0f * 200.0f) h += wakeEta(pl, f);
+    h += waveletEta(pl, sl);   // (the interaction waves -- render/wavelets.h)
     return h;
 }
 // ...and how far either side of the still line it can reach (the march's slab)
@@ -798,6 +824,7 @@ float surfExtraReach(float d0)
     float a = 0.0f;
     if (gSurfLin.on > 0.5f) a += min(2.2f * gClip37.y, 0.78f * max(d0, 0.0f) + 0.05f) + 0.05f;
     if (gClip39.w > 0.0f) a += 0.5f;
+    a += gClip42.w;   // (the interaction waves' reach)
     return a;
 }
 
@@ -3163,6 +3190,11 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 }
                 slX += float2(ex - e0, ez - e0) / e;
                 foamX = max(foamX, fw);
+            }
+            {   // THE INTERACTION WAVES' SLOPE (render/wavelets.h) -- their own, from the surface texture
+                float2 slw;
+                waveletEta(h.p.xz, slw);
+                slX += slw;
             }
             h.ng = float3(0.0f, 1.0f, 0.0f);
             h.ns = normalize(float3(-sl.x * shoal - slX.x, 1.0f, -sl.y * shoal - slX.y));

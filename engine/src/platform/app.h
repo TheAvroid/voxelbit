@@ -90,9 +90,11 @@
 #include "render/cuda.h"
 #include "render/clusters.h"
 #include "player/physics.h"
+#include "player/pxfluid.h"
 #include "player/pxcar.h"   // (the car on PhysX's Vehicle SDK -- carPx_, app_car.inl)
 #include "render/tracer.h"
 #include "render/waveworks.h"
+#include "render/wavelets.h"
 #include "world/world.h"
 #include "world/clipground.h"   // the streamed ground (the streaming test)
 #include "world/treestream.h"   // ...and its trees, by region
@@ -1707,3 +1709,4 @@ class ForestApp : public SampleApp {
     #include "platform/app_load.inl"
     #include "platform/app_frame.inl"
 // (2026-10-30 12:40: a full recompile forced -- see world.h's last line)
+// (full recompile 2026-11-27 night: a C1083 Permission denied while another build ran -- stale-objects rule)

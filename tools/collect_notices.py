@@ -58,6 +58,9 @@ FILES = [
     # DXC 1.7.2207's own texts, fetched from github.com/microsoft/DirectXShaderCompiler at that tag (none on disk)
     ('directx-shader-compiler.txt', os.path.join(ROOT, 'tools', 'notices-src', 'dxc-LICENSE.TXT')),
     ('directx-shader-compiler-third-party.txt', os.path.join(ROOT, 'tools', 'notices-src', 'dxc-ThirdPartyNotices.txt')),
+    # Water Surface Wavelets (render/wavelets.h, shaders/Wavelets.cs.slang -- 2026-11-27): a port of Tomas Skrivan's MIT
+    # C++ (github.com/lecopivo/WaterSurfaceWavelets @ 69c88a7), its LICENSE kept here
+    ('water-surface-wavelets.txt', os.path.join(ROOT, 'tools', 'notices-src', 'water-surface-wavelets-LICENSE.txt')),
 ]
 # vcpkg's own copyright files for everything in Falcor's dependency set (assimp, FreeImage and its codecs, OpenEXR,
 # OpenVDB, HDF5, TBB, zlib ...): one file each, the boost-* modules as one (they share the Boost licence).

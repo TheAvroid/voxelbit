@@ -591,6 +591,10 @@ struct TreeStream {
         uint8_t sp = 255;   // a conifer's SPECIES (pinegen's PgKind), from the same map (speciesAt); 255: any
                             // (a ROCK's: its long side's heading, 0..255 over a half turn)
         uint8_t aux = 0;    // a ROCK's short side over its long, 0..255 (the record's spare byte)
+        // WHICH WAY THE CROWN OPENS (tools/crown_lean.py, <map>.vbtrees.lean -- 2026-11-27 night): 0 even or unknown, 1 + d
+        // (d 0 +x, 1 +z, 2 -x, 3 -z), the side its lidar neighbours are lowest; turnFor faces the model's fuller side there.
+        // (the struct's padding byte: a Rec stays 20 bytes)
+        uint8_t lean = 0;
     };
     // THE SPECIES (the Kebler prototype, 2026-10-10): LANDFIRE's existing
     // vegetation type at each lidar crown picks the model set -- the aspen stands
@@ -693,6 +697,13 @@ struct TreeStream {
     struct Kind {
         int group = kConifer;
         int species = -1;   // pinegen's PgKind for a pine; -1 otherwise
+        // A SNAG (pinegen's kPgDead slots, built where the map has a stand grid -- loadStand): only a crown the stand's dead
+        // share rolls dead takes one, and that crown only them (kindFor). OLD: an old-growth form (its archetype says old or
+        // giant) -- kindFor leans to it in an old-growth cell and away from it elsewhere.
+        bool dead = false, old = false;
+        // the model's own fuller side (its upper crown's centroid off the trunk, model axes: 0 +x, 1 +y(world z), 2 -x, 3 -y);
+        // -1 even (under 4% of its half width) -- turnFor
+        int8_t leanQ = -1;
         int model = -1;
         float hM = 0.0f, rM = 0.0f;
         int sx = 0, sy = 0, sz = 0;
@@ -724,6 +735,13 @@ struct TreeStream {
     };
     // the kind fill draws a lidar record with (its group, its species, nearest in height and crown)
     int kindFor(const Rec &r, int layer) const;
+    // a crown's quarter turn: its model's fuller side toward its lidar crown's open side where both lean (Rec::lean,
+    // Kind::leanQ), else the old hash of its trunk -- every caller (fill, the hive, the web) the same
+    uint8_t turnFor(const Rec &r, const Kind &k) const;
+    // THE SECOND LOOKS (pinegen kPgVar0.., 2026-11-27 night): lookOf_[k] the other kinds grown from kind k's slot spec on their
+    // own seeds; isLook_[k] a kind that is one of them (kindFor scores only the base, then picks a look by position)
+    std::vector<std::vector<int>> lookOf_;
+    std::vector<uint8_t> isLook_;
     std::vector<Kind> kinds_;
     // THE BOULDERS' VOXELS, KEPT from loadModels (user 2026-10-13: "sometimes right as I punch a rock with my fist,
     // the game freezes/hitches really bad"): regenVoxels used to grow the whole 108-stone library again (~1 s) on
@@ -1278,6 +1296,15 @@ private:
     std::vector<TmTree> tmTrees_;
     int tmW_ = 0, tmH_ = 0;
     float tmX0_ = 0, tmZ0_ = 0, tmCell_ = 30;
+    // THE STAND UNDER EVERY 30 m CELL (tools/stand_bake.py -> <map>.vbstand, user 2026-11-27 late: "do all 3"): its share
+    // standing dead (TreeMap 2023's plots, MTBS's burns since 1984 -- 0..200 = 0..100%) and its flags (1 old growth by the
+    // Pacific Northwest's structural test, 2 the dead mostly fire-killed, 4 insects or disease). None: no snags, no lean.
+    std::vector<uint8_t> standDead_, standFlags_;
+    int standW_ = 0, standH_ = 0;
+    float standX0_ = 0, standZ0_ = 0, standCell_ = 30;
+    bool loadStand(const std::string &path);
+    float standDeadAt(float x, float z) const;   // 0..1
+    int standFlagsAt(float x, float z) const;
     uint64_t tmKindOnMap_ = 0;   // bit k: pinegen kind k has a model on this map (generatePines' own filters)
     int tmPlotAt(float x, float z) const;   // the cell's local plot number (0: none)
     bool loadTreeMap(const std::string &path);

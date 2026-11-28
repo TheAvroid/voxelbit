@@ -26,7 +26,23 @@ static const uint MAT_DIELECTRIC = 1; // water
 
 // How much of the physical Fresnel reflection a water surface actually keeps.
 // v1's WATER_BAKE ships reflection: 0.45 -- see the note in sampleDielectric.
+// THE PHYSICAL LAKE (user 2026-11-27: "the water still looks the same... I want a different water engine" -> the look): the
+// real Fresnel, uncapped -- clear straight down, a mirror at a glance -- and the world in it (Trace.cs: the reflection ray
+// on by default, lit and hazed). V2_WATER_CLASSIC=1 (tracer.cpp's define): v1's 0.45 cap and the sky-only reflection, as
+// it was until then.
+// ...RESTORED THE SAME EVENING (user 2026-11-27: "restore the water"): the classic lake is the default again; the physical
+// one is V2_WATER_PHYSICAL=1 (tracer.cpp's define), V2_WATER_CLASSIC is what it always was otherwise
+#ifndef V2_WATER_PHYSICAL
+#define V2_WATER_PHYSICAL 0
+#endif
+// (preprocessor branches: `(!V2_WATER_PHYSICAL) ? ...` is no compile-time constant to slang -- E31226, ProbeTrace)
+#if V2_WATER_PHYSICAL
+#define V2_WATER_CLASSIC 0
+static const float kWaterReflect = 1.0f;
+#else
+#define V2_WATER_CLASSIC 1
 static const float kWaterReflect = 0.45f;
+#endif
 
 struct Surface
 {

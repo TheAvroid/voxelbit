@@ -627,6 +627,18 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     if (sh.bed.nLevels > 0 ? !sh.bed.levelNear(v.heightM(wx, wz), 0.5f)
                            : sh.bed.levelM > -1.0e8f && std::fabs(v.heightM(wx, wz) - sh.bed.levelM) > 0.5f)
         return rule(shoreD);
+    // A RECONSTRUCTED RESERVOIR BED IS TAKEN AS IT IS (user 2026-11-27 late: "can you smooth out the terrain under the
+    // water. it is very jagged"): a .levels bed (tools/reservoir_bed.py, the soap-film shape) already shoals smoothly to
+    // its bank -- the survey rules below cut a 3 m shelf, a 45 degree wall and a step at kShoreM into it, all off the 1 m
+    // cover's chamfer distance, creased along every stair of the pixel shoreline. Only a waterline guard is kept (no
+    // steeper than 45 degrees from the 1 m bank, where the 4 m bed and the 1 m cover disagree by a cell).
+    if (sh.bed.any && sh.bed.nLevels > 0) {
+        const float guard = shoreD < kShoreM ? 0.15f + shoreD : 1.0e9f;   // (shoreD stops at kShoreM: no cap past it)
+        if (const float d = sh.bed.depthM(wx, wz); d > 0.0f) return std::min(d, guard);
+        if (const float n = sh.bed.nearDepthM(wx, wz); n > 0.0f) return std::min(n, guard);
+        if (const float c = sh.bed.coarseDepthM(wx, wz); c > 0.0f) return std::min(c, guard);
+        return rule(shoreD);
+    }
     if (sh.bed.any) {
         float d = sh.bed.depthM(wx, wz);
         // THE SURVEY MEETS THE SHORE ON A SLOPE: its 2 m cells carry their depth right up to the waterline

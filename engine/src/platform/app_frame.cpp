@@ -2577,7 +2577,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     for (const Vec3 &t : lake_.tearsThisTick()) particles_.tear(t, simMs_);
     // ...AND ANY FISH THAT BROKE THE SURFACE, its ring of spray -- if you are near enough to see it
     for (const Vec3 &sp : lake_.splashesThisTick())
-        if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) particles_.splash(sp, simMs_), lifeVoices_.splashAt(sp);   // (+ its sound)
+        if (lengthSq(sp - player_.pos) < 60.0f * 60.0f) {   // (as real water when the PhysX fluid is up -- player/pxfluid.h)
+            if (!fluid_.ready() || fluid_.splash(sp, 0.08f, double(simMs_) * 0.001) == 0) particles_.splash(sp, simMs_);
+            lifeVoices_.splashAt(sp);   // (+ its sound)
+        }
     tickChunkSplashes();   // ...and any chunk falling into the water (see tickChunkSplashes)
     // ...AND THE SHARK'S BITE, as a cat's is taken (user 2026-10-11: "have the shark attack the person")
     if (lakeLive && lake_.biteThisTick() > 0) {
@@ -3074,6 +3077,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // is a closed form off its birth, so nothing here integrates.
         particles_.update(simMs_);
         particles_.publish(world_, simMs_);
+        fluid_.publish(world_, particles_.tearModel());   // (the PhysX fluid's drops -- player/pxfluid.h)
         gas_.update(simMs_);
         gas_.publish(world_, simMs_); gLifeProf.mark("particles");
         // WALKED INTO IT: the notice, once a spell -- see drawNoticeGui
@@ -4251,6 +4255,61 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         ocean_.significantHeight(), ocean_.peakLength(), pos_.y,
                         lt == ClipGround::kNoLake ? -1.0f : clip_.datumY + float(lt + 1) * ClipGround::kCell0);
             std::fflush(stdout);
+        }
+    }
+    // THE INTERACTION WAVES (render/wavelets.h -- Water Surface Wavelets, user 2026-11-27: "go ahead and implement water
+    // surface wavelets"): over the smooth water, the waves the player and the boat make, travelling out and back off the
+    // real shores. Started with the smooth water; V2_WAVELETS=0 keeps them off
+    tracer_.waveletSurf = nullptr;
+    tracer_.waveletDomain = Falcor::float4(0.0f);
+    if (tracer_.smoothWater.x > 0.5f && clip_.ok) {
+        if (!waveletsTried_) {
+            waveletsTried_ = true;
+            wavelets_.init(getDevice());
+            std::printf("  water    wavelets: %s\n", wavelets_.status().c_str());
+            std::fflush(stdout);
+        }
+        if (wavelets_.available()) {
+            FALCOR_PROFILE(ctx, "wavelets");
+            // water at a WORLD point: a lake there and the ground (its carved bed) under its surface
+            auto waterAt = [&](double wx, double wz) {
+                const float lx = float(wx - clip_.originX), lz = float(wz - clip_.originZ);
+                const int lt = clip_.lakeTopVox(int(std::floor(lx / ClipGround::kCell0)), int(std::floor(lz / ClipGround::kCell0)));
+                if (lt == ClipGround::kNoLake) return false;
+                const float surface = clip_.datumY + float(lt + 1) * ClipGround::kCell0;
+                return clip_.topAt(lx, lz) < surface - 0.05f;
+            };
+            std::vector<Wavelets::Source> src;
+            {   // THE PLAYER, in the water to the knee or swimming: a wake by how fast they go through it
+                const double px = clip_.originX + double(player_.pos.x), pz = clip_.originZ + double(player_.pos.z);
+                const float sp = dt > 1e-4f ? float(std::hypot(px - waveletLastX_, pz - waveletLastZ_)) / dt : 0.0f;
+                waveletLastX_ = px, waveletLastZ_ = pz;
+                const int lt = clip_.lakeTopVox(int(std::floor(player_.pos.x / ClipGround::kCell0)),
+                                                int(std::floor(player_.pos.z / ClipGround::kCell0)));
+                const bool wet = lt != ClipGround::kNoLake &&
+                                 player_.pos.y < clip_.datumY + float(lt + 1) * ClipGround::kCell0 + 0.3f && waterAt(px, pz);
+                if ((wet || player_.swimming()) && sp > 0.2f && sp < 30.0f)
+                    src.push_back({px, pz, std::min(sp * 0.35f, 2.0f), 1.0f});
+            }
+            // V2_WAVELET_SRC="x z strength": a steady source at that WORLD point (a test -- a hidden run has no swimmer)
+            static double kSrcX = 0.0, kSrcZ = 0.0;
+            static float kSrcS = -1.0f;
+            if (kSrcS < -0.5f) {
+                kSrcS = 0.0f;
+                if (const char *e = std::getenv("V2_WAVELET_SRC")) std::sscanf(e, "%lf %lf %f", &kSrcX, &kSrcZ, &kSrcS);
+            }
+            if (kSrcS > 0.0f) src.push_back({kSrcX, kSrcZ, kSrcS, 2.0f});
+            if (tracer_.wakeN > 0) {   // THE BOAT (its bow) or a plane's wash -- the head of the wake the app already keeps
+                const Falcor::float4 w = tracer_.wake[0];
+                const float strength = tracer_.wakeMode > 0.5f ? w.w * 1.5f : std::min(std::fabs(w.w), 15.0f) * 0.15f;
+                if (strength > 0.01f)
+                    src.push_back({clip_.originX + double(w.x), clip_.originZ + double(w.y), strength,
+                                   std::max(2.0f, 0.25f * tracer_.wakeBoat.w)});
+            }
+            wavelets_.update(ctx, dt, double(simMs_) * 0.001, clip_.originX + double(pos_.x), clip_.originZ + double(pos_.z), src,
+                             waterAt);
+            tracer_.waveletSurf = wavelets_.surface();
+            tracer_.waveletDomain = wavelets_.domain();
         }
     }
     // THE SHORE'S SURF (user 2026-11-15: "finish the shore surf" -- TraceGround's surfWave): the waves that reach every
@@ -5605,7 +5664,8 @@ void ForestApp::tickChunkSplashes() {
         if (lengthSq(p - player_.pos) > 80.0f * 80.0f) return;
         const float s = surf(p.x, p.z);
         if (!std::isfinite(s) || !(prev > s && p.y <= s + 0.1f)) return;
-        particles_.splash(Vec3(p.x, s, p.z), simMs_);
+        if (!fluid_.ready() || fluid_.splash(Vec3(p.x, s, p.z), 0.18f, double(simMs_) * 0.001) == 0)   // (real water -- pxfluid.h)
+            particles_.splash(Vec3(p.x, s, p.z), simMs_);
         splashDone_[k] = 1;
         ++made;
     });
