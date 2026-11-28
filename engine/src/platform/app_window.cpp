@@ -244,6 +244,31 @@ void ForestApp::saveWindowPlacement() {
     }
 }
 
+void ForestApp::applyNewWater(bool repaint) {
+    const bool on = opt_.newWater;
+    // the water's terms: the ones the game started with (--water-flags), and with the new water the REFLECTION on and the
+    // small RIPPLE normal and the CAUSTICS off (user 2026-11-28: "make reflection on by default", "remove the small
+    // ripples", "remove the caustic off by default") -- [L]'s rows below the switch still move each one after
+    // ...ONE FIXED SET, not the start's terms bent (user 2026-11-28: "make sure they are exactly the same"): 0x23D = the sun
+    // sparkle, reflection, absorption, in-scatter, sunlight to the bed, sun glare -- whatever --water-flags the launcher gave
+    constexpr uint32_t kNewWaterFlags = 0x23Du;
+    const uint32_t wf = on ? kNewWaterFlags : opt_.waterFlags;
+    for (int b = 0; b < 12; ++b) waterTerm_[b] = (wf >> b) & 1u;
+    tracer_.waterFlags = wf;
+    // its waves: our FFT sea, not WaveWorks (water.bat's) -- off, the launcher's own (--water)
+    setWaterMode(on ? 1 : opt_.waterMode >= 0 ? opt_.waterMode : (opt_.smoothWater ? 1 : 0));
+    const char *pk = std::getenv("V2_WATER_PEAK_MIN"), *sh = std::getenv("V2_WATER_SHORTEST");   // (off: the env's, else the defaults)
+    ocean_.setPeakMin(on ? kNewWaterPeakMinM : pk ? float(std::atof(pk)) : 2.0f);
+    ocean_.setShortest(on ? kNewWaterShortestM : sh ? float(std::atof(sh)) : 0.2f);
+    tracer_.waterGlacial = on ? 1.0f : 0.0f;   // ...its colour: North Cascades' glacial jade-cyan on that sea too
+    ClipGround::setPondTerraces(on, repaint);   // the beds in organic layers, cascading down
+    // the ripples you and the fish make: the sim made the first time it is wanted
+    if (on && !ripple_.available()) {
+        const bool ok = ripple_.init(getDevice());
+        std::printf("  ripples  %s%s (the new water)\n", ok ? "" : "unavailable: ", ripple_.status().c_str());
+    }
+}
+
 void ForestApp::saveSettings() {
     if (opt_.background || opt_.settingsSkipped) return;   // a run that never read the file never writes it
     const std::string path = settingsFile();
@@ -273,6 +298,8 @@ void ForestApp::saveSettings() {
         std::fprintf(f, "long_shadows %d\nlong_shadow_x %.2f\ngrass_shadow_m %.2f\ngrass_shadow_rings %d\n", opt_.longShadows ? 1 : 0,
                      opt_.longShadowX, opt_.grassShadeM, opt_.grassShadeRings);
         std::fprintf(f, "tree_distance %d\n", opt_.treeDist);   // [L] -> world: the trees' detail distance (0 auto)
+        // [L] -> water: the new water (water.bat forces it on -- V2_NEW_WATER -- and writes the file's own value back)
+        std::fprintf(f, "new_water %d\n", (std::getenv("V2_NEW_WATER") ? opt_.newWaterFile : opt_.newWater) ? 1 : 0);
         std::fprintf(f, "sun_size %.3f\nlamp_shadows %d\nfar_tree_shadows %d\nbody_shadow %d\nslope_smooth %d\nshadow_rays %d\nsky_rays %d\n",
                      opt_.sunSizeDeg, opt_.lampShadows ? 1 : 0, opt_.farTreeShadows ? 1 : 0, opt_.bodyShadow ? 1 : 0,
                      opt_.slopeSmooth ? 1 : 0, opt_.r.shadowRays, opt_.r.skyRays);

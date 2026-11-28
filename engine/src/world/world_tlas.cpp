@@ -1022,6 +1022,12 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
         if (size_t(ts.model) < grassModelFlag_.size() && grassModelFlag_[size_t(ts.model)]) info.treeFlags |= 8u;   // a blade
         for (int pf = 0; pf < 4; ++pf)   // (its plant layer's fade class -- setPlantFadeRange)
             if (int(s) >= plantFadeLo_[pf] && int(s) < plantFadeHi_[pf]) info.treeFlags |= plantFadeFlags_[pf];
+        // ...A BOULDER'S SIZE, for its own fade (TraceRadiance treeFarSkipM, user 2026-11-28: "at a distance the LODs are
+        // noticable"): bits 8..11 its largest side in half metres (1..15)
+        if ((info.treeFlags & 4u) != 0u) {
+            const float m = 0.1f * float(std::max(hm->sx, std::max(hm->sy, hm->sz)));
+            info.treeFlags |= uint32_t(std::clamp(int(std::lround(2.0f * m)), 1, 15)) << 8;
+        }
     } else {
         static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
         static const float kZ[9] = {0, 0, 0, 0, 0, 0, 0, 0, 0};

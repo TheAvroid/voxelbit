@@ -65,6 +65,7 @@
 #include "render/waterwaves.h"
 #include "render/watersim.h"
 #include "render/oceanfft.h"
+#include "render/ripplesim.h"
 #include "render/watergrid.h"
 #include "world/world.h"
 #include "core/assetroot.h"
@@ -246,6 +247,10 @@ class Tracer {
     // THE SHORE'S SURF (TraceGround surfAt, user 2026-11-15: "finish the shore surf"): gClip37 = (on, the incoming waves'
     // height m, their period s, the beach's run-up reach m) -- set each frame by the app from the sea state
     Falcor::float4 surf{0.0f, 0.0f, 0.0f, 0.0f};
+    // THE POND'S RIPPLES (render/ripplesim.h -- water.bat): the shader's gClip42 (world corner, cell, cells; w 0 = off) and
+    // the sim's result texture (none: a flat one stands in)
+    Falcor::float4 ripple{0.0f, 0.0f, 0.0f, 0.0f};
+    Falcor::ref<Falcor::Texture> rippleTex;
     // THE BOAT'S WAKE (TraceGround wakeAt, user 2026-11-15: "a boat with a wake"): its trail, newest first, LOCAL m --
     // (x, z, age s, speed m/s); wakeN of them; wakeBoat = (bow x, z local, heading rad, length m; length 0: no boat)
     static constexpr int kWakeN = 24;
@@ -618,6 +623,8 @@ class Tracer {
     // \"): 1, the key unbound -- kWaterClearNew kept for a look back
     static constexpr float kWaterClearNew = 0.5625f;
     float waterClear = 1.0f;
+    // THE NEW WATER'S COLOUR (V6Params::waterGlacial): 1 -- North Cascades' glacial jade-cyan on any wave model ([L] -> water)
+    float waterGlacial = 0.0f;
     bool heldPartOn_[2] = {false, false};
     float heldPartLo_[2][3] = {}, heldPartHi_[2][3] = {}, heldPartD_[2][3] = {};
     // THE LEFT HAND IS DRAWN (World::setOffHandInstance, the torch): it carries MASK_HELD too, so the camera's

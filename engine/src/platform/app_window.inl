@@ -166,6 +166,13 @@
     // The settings menu's rows to %LOCALAPPDATA% -- see loadSettings in args.h.
     // On the menu closing and on shutdown; never under --background.
     void saveSettings();
+    // THE NEW WATER, as Options::newWater says (app_window.cpp): the water's terms, the layered beds, the ripples.
+    // repaint: switched mid-game ([L]), so the beds already drawn are rebuilt
+    void applyNewWater(bool repaint);
+    // ...ITS SEA, ONE SET OF NUMBERS for water.bat and earth.bat alike (user 2026-11-28: "the new water on earth.bat doesnt
+    // match the water on water.bat make sure they are exactly the same"): the FFT waves (not WaveWorks) in a fresh breeze over
+    // a pond's reach -- ~11 cm waves ~2 m long -- nothing shorter than 0.8 m; the beds' depth cap is ClipGround's (10 m)
+    static constexpr float kNewWaterWindMps = 7.5f, kNewWaterFetchM = 800.0f, kNewWaterShortestM = 0.8f, kNewWaterPeakMinM = 0.3f;
 
     void onShutdown() override;
 
@@ -946,6 +953,7 @@
     WaterWaves waves_;   // the wave spectrum -- render/waterwaves.h
     WaterSim sim_;       // the lake as real water round the player -- render/watersim.h
     OceanFFT ocean_;     // water v3: the FFT ocean -- render/oceanfft.h
+    RippleSim ripple_;   // the pond's own ripples (V2_RIPPLES=1, water.bat) -- render/ripplesim.h
     WaterGrid grid_;     // water v3: the water as voxel columns -- render/watergrid.h
     Atmosphere atmo_;
     Ddgi ddgi_;

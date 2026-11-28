@@ -809,50 +809,141 @@ int ForestApp::vehicleRunsOverLife(float dt) {
     return killed;
 }
 
+// THE BOARDING (boardBlend): the moment you got into the canoe, and where you were then -- your eye and its view, your
+// feet -- and the view the canoe's camera wants; carEnter sets them, tickBoat and the body's seat (app_frame) blend from
+// them. File statics: a blink reload drops a boarding in progress, which only ends it early
+namespace {
+constexpr double kBoardMs = 700.0;
+double gBoardAtMs = -1.0;
+Vec3 gBoardEye{0.0f, 0.0f, 0.0f}, gBoardFeet{0.0f, 0.0f, 0.0f};
+float gBoardYaw0 = 0.0f, gBoardPitch0 = 0.0f, gBoardYaw1 = 0.0f, gBoardPitch1 = 0.0f;
+}   // namespace
+
+float ForestApp::boardBlend() const {
+    if (gBoardAtMs < 0.0 || !car_.on || carSpec_.name != "canoe") return 1.0f;
+    const float t = float(std::clamp((simMs_ - gBoardAtMs) / kBoardMs, 0.0, 1.0));
+    return t * t * (3.0f - 2.0f * t);
+}
+
+Vec3 ForestApp::boardFeet() const { return gBoardFeet; }
+
+// E HELD ON THE CANOE: when the hold began (sim ms, -1 none) -- a second of it gets you in (tickCanoeHold)
+namespace {
+// (INSTANT since the same afternoon -- user 2026-11-28: "actually just make the mechanics instant": the press boards on the
+//  next tick; the button still pushes in for it -- app_hud.cpp)
+constexpr double kCanoeHoldMs = 0.0;
+double gCanoeHoldAt = -1.0;
+}   // namespace
+
+void ForestApp::canoeHold(bool down) {
+    if (!down) gCanoeHoldAt = -1.0;
+    else if (gCanoeHoldAt < 0.0) gCanoeHoldAt = simMs_;   // (the key's repeats do not start it again)
+}
+
+float ForestApp::canoeHoldT() const {
+    // (a 0 ms hold -- instant -- is full at once: no division by it)
+    if (gCanoeHoldAt < 0.0) return -1.0f;
+    return kCanoeHoldMs <= 0.0 ? 1.0f : float(std::clamp((simMs_ - gCanoeHoldAt) / std::max(kCanoeHoldMs, 1.0), 0.0, 1.0));
+}
+
+void ForestApp::tickCanoeHold() {
+    if (gCanoeHoldAt < 0.0) return;
+    if (!canoeAimed()) {   // (looked away, or something else took you: the hold is let go)
+        gCanoeHoldAt = -1.0;
+        return;
+    }
+    if (simMs_ - gCanoeHoldAt >= kCanoeHoldMs) {
+        gCanoeHoldAt = -1.0;
+        const int t = boardAimed();
+        if (t == 0) carEnter();
+        else if (t > 0) {   // (an AI's: /boat /car /plane's takeover, as the right button did)
+            const std::string name = aiVeh_[t - 1].spec.name;
+            spawnTakesAi_ = true;
+            std::printf("v2: car -- E held on the AI's %s: %s\n", name.c_str(), spawnVehicle(name).c_str());
+            std::fflush(stdout);
+        }
+    }
+}
+
 // THE RIGHT BUTTON: out of the car when you are in it; into it when the crosshair is on it, within kCarReachM
 bool ForestApp::carClick() {
+    // (NOT OUT OF THE CANOE -- user 2026-11-28: "I want be able to fish in third person": E leaves it now, and the right
+    //  button is the rod's reel there, as on foot)
+    // (...THE CANOE LEFT BY IT AGAIN unless the rod is in hand -- user 2026-11-28: "also let me open the inventory while on the
+    //  boat by pressing e": E is the inventory there now, so the right button is the way out; with the rod drawn it reels)
+    if (car_.on && carSpec_.name == "canoe" && rodTool_ >= 0 && held_.ready() && held_.selected() == rodTool_) return false;
     if (car_.on) {
         carExit();
         return true;
     }
-    if (player_.dead || deathAtMs_ >= 0.0) return false;
-    // (the ray from your eye against a vehicle's box, slab by slab, in its own frame -- within its reach)
-    const auto aimedAt = [&](const Car &cc, const CarSpec &sp) {
-        const Vec3 c = cc.pos + Vec3(0.0f, sp.halfTall, 0.0f);
-        const Vec3 ax[3] = {Vec3(std::sin(cc.yaw), 0.0f, std::cos(cc.yaw)), Vec3(std::cos(cc.yaw), 0.0f, -std::sin(cc.yaw)),
-                            Vec3(0.0f, 1.0f, 0.0f)};
-        const float half[3] = {sp.halfLong, sp.halfWide, sp.halfTall};
-        const Vec3 o = pos_, d = forward();
-        float t0 = 0.0f, t1 = sp.reach;
-        for (int i = 0; i < 3; ++i) {
-            const float e = dot(ax[i], c - o), fd = dot(ax[i], d);
-            if (std::fabs(fd) < 1e-6f) {
-                if (std::fabs(e) > half[i]) return false;
-                continue;
-            }
-            float ta = (e - half[i]) / fd, tb = (e + half[i]) / fd;
-            if (ta > tb) std::swap(ta, tb);
-            t0 = std::max(t0, ta), t1 = std::min(t1, tb);
-            if (t0 > t1) return false;
-        }
-        return true;
-    };
-    if (car_.placed && !(car_.world ? world_.levelOn() : !world_.levelOn()) && aimedAt(car_, carSpec_)) {
+    // INTO IT AGAIN BY THE RIGHT BUTTON (user 2026-11-28: "remove the e from getting it. put it back to right click" -- for
+    // an hour it was E, held then instant): whichever vehicle boardAimed finds under the crosshair -- your own (the canoe's
+    // whole hull, 7 m), or an AI's (the takeover) -- at once. The prompt over it is a mouse with its right button lit
+    // (ui/app_hud.cpp)
+    const int t = boardAimed();
+    if (t == 0) {
         carEnter();
         return true;
     }
-    // AN AI'S VEHICLE (the one you got out of, or any of theirs): back in it, where it is -- /boat /car /plane's takeover
+    if (t > 0) {
+        const std::string name = aiVeh_[t - 1].spec.name;
+        spawnTakesAi_ = true;
+        std::printf("v2: car -- right click on the AI's %s: %s\n", name.c_str(), spawnVehicle(name).c_str());
+        std::fflush(stdout);
+        return true;
+    }
+    return false;
+}
+
+// WHICH VEHICLE E BOARDS (the right button's old test): your own where it stands -- the canoe from 7 m and 30 cm round its
+// hull, the rest 20 cm round theirs at their own reach -- else an AI's (the one you got out of, or any of theirs)
+int ForestApp::boardAimed() const {
+    if (car_.on || player_.dead || deathAtMs_ >= 0.0) return -1;
+    const bool canoe = carSpec_.name == "canoe";
+    if (car_.placed && !(car_.world ? world_.levelOn() : !world_.levelOn()) &&
+        vehicleAimed(car_, carSpec_, canoe ? 0.3f : 0.2f, canoe ? 7.0f : -1.0f))
+        return 0;
     if (!world_.levelOn())
         for (int k = 0; k < kAiVehMax; ++k) {
             const AiVeh &v = aiVeh_[k];
-            if (!v.on || !v.car.placed || !aimedAt(v.car, v.spec)) continue;
-            const std::string name = v.spec.name;
-            spawnTakesAi_ = true;
-            std::printf("v2: car -- right click on the AI's %s: %s\n", name.c_str(), spawnVehicle(name).c_str());
-            std::fflush(stdout);
-            return true;
+            if (v.on && v.car.placed && vehicleAimed(v.car, v.spec, 0.2f)) return 1 + k;
         }
-    return false;
+    return -1;
+}
+
+Vec3 ForestApp::boardPromptAt(int target) const {
+    const Car &cc = target <= 0 ? car_ : aiVeh_[target - 1].car;
+    const CarSpec &sp = target <= 0 ? carSpec_ : aiVeh_[target - 1].spec;
+    return cc.pos + Vec3(0.0f, sp.bodyUpVox * VOXEL_M + sp.halfTall + 0.5f, 0.0f);
+}
+
+// (the ray from your eye against a vehicle's box, slab by slab, in its own frame -- within its reach)
+bool ForestApp::vehicleAimed(const Car &cc, const CarSpec &sp, float pad, float reach) const {
+    const Vec3 c = cc.pos + Vec3(0.0f, sp.halfTall, 0.0f);
+    const Vec3 ax[3] = {Vec3(std::sin(cc.yaw), 0.0f, std::cos(cc.yaw)), Vec3(std::cos(cc.yaw), 0.0f, -std::sin(cc.yaw)),
+                        Vec3(0.0f, 1.0f, 0.0f)};
+    const float half[3] = {sp.halfLong + pad, sp.halfWide + pad, sp.halfTall + pad};
+    const Vec3 o = pos_, d = forward();
+    float t0 = 0.0f, t1 = reach > 0.0f ? reach : sp.reach;
+    for (int i = 0; i < 3; ++i) {
+        const float e = dot(ax[i], c - o), fd = dot(ax[i], d);
+        if (std::fabs(fd) < 1e-6f) {
+            if (std::fabs(e) > half[i]) return false;
+            continue;
+        }
+        float ta = (e - half[i]) / fd, tb = (e + half[i]) / fd;
+        if (ta > tb) std::swap(ta, tb);
+        t0 = std::max(t0, ta), t1 = std::min(t1, tb);
+        if (t0 > t1) return false;
+    }
+    return true;
+}
+
+// THE CANOE YOU ARE OUT OF, UNDER YOUR CROSSHAIR (the E prompt over it -- ui/app_hud.cpp -- and E's way back in, app_input.cpp)
+bool ForestApp::canoeAimed() const {
+    // (THE WHOLE CANOE -- user 2026-11-28: "the e only pops up in a very specific spot on the canoe. have the whole canoe pop
+    //  the e up": its 4 m reach from your eye left most of a 3.6 m hull out of it from the bank -- 7 m, and 30 cm round it)
+    return boardAimed() >= 0;   // (every vehicle's since E boards them all)
 }
 
 void ForestApp::carEnter() {
@@ -866,9 +957,13 @@ void ForestApp::carEnter() {
     houseHoldMs_ = -1.0;
     tpHoldS_ = -1.0;
     c.w = c.s = c.a = c.d = false;
+    // (INTO THE CANOE SMOOTHLY -- boardBlend: where you were, kept; the view below is where the camera goes)
+    const bool board = carSpec_.name == "canoe";
+    if (board) gBoardAtMs = simMs_, gBoardEye = pos_, gBoardFeet = player_.pos, gBoardYaw0 = yaw_, gBoardPitch0 = pitch_;
     // looking the way it faces, a little down onto it
     yaw_ = 180.0f - c.yaw * kRadToDeg;
     pitch_ = -12.0f;
+    if (board) gBoardYaw1 = yaw_, gBoardPitch1 = pitch_, yaw_ = gBoardYaw0, pitch_ = gBoardPitch0;
     vehKnock();
     c.q = c.e = false;
     // (out of [F]'s flight at the wheel: a vehicle's crash must reach you -- see planeCrash)
@@ -994,6 +1089,7 @@ void ForestApp::tickCar(float dt) {
     tickJetTracers(dt);   // (the jet's tracers fly on, whether or not it does)
     tickJetMissiles(dt);  // (...and its missiles)
     tickFlowFire();       // (...and NVIDIA Flow's fires: the explosions and the afterburner)
+    tickCanoeHold();      // (...and E held on the canoe: in at a full second)
     // A SWIMMER IN A RIVER IS CARRIED (user 2026-11-15, "bring rivers"): most of the current's speed, downstream
     if (!c.on && clip_.ok && player_.swimming() && !player_.fly && !player_.dead) {
         float fx = 0.0f, fz = 0.0f;
@@ -1753,10 +1849,23 @@ void ForestApp::tickBoat(float dt) {
         player_.pos = c.pos + Vec3(0.0f, 0.3f, 0.0f);
         player_.vy = 0.0f;
         yaw_ -= (c.yaw - yawWas) * kRadToDeg;
+        // (GETTING INTO THE CANOE -- boardBlend: the view turned from yours to the canoe's, the eye carried from where you
+        //  stood to the chase camera, over kBoardMs)
+        const float bu = boardBlend();
+        if (bu < 1.0f) {
+            gBoardYaw1 -= (c.yaw - yawWas) * kRadToDeg;   // (the canoe turning under you: its view with it)
+            const float dyaw = std::fmod(gBoardYaw1 - gBoardYaw0 + 540.0f, 360.0f) - 180.0f;
+            yaw_ = gBoardYaw0 + dyaw * bu, pitch_ = gBoardPitch0 + (gBoardPitch1 - gBoardPitch0) * bu;
+        }
         const Vec3 mid = c.pos + Vec3(0.0f, sp.bodyUpVox * VOXEL_M, 0.0f);
         Vec3 cam = mid + Vec3(0.0f, sp.camUp * carZoom_, 0.0f) - forward() * (sp.camBack * carZoom_);   // (carZoom_: the wheel)
         cam.y = std::max(cam.y, c.pos.y + 0.8f);
-        pos_ = cam;
+        // IN THE CANOE, FIRST PERSON IS JACK'S OWN EYE (user 2026-11-28: "when I go in first person on the boat. let he
+        // keep holding whatevers in my hand in first person"): F5's first view sits the camera in his head on the seat --
+        // the seat 25 cm over the water (app_frame's kCanoeSeatM), his eye ~72 cm over it -- the hand and what it holds
+        // drawn there as on foot; the outside views keep the chase camera
+        if (sp.name == "canoe" && view_ == 0) cam = c.pos + Vec3(0.0f, 0.25f + 0.72f, 0.0f);
+        pos_ = bu < 1.0f ? gBoardEye + (cam - gBoardEye) * bu : cam;
     }
     Vec3 right, up, into;
     vehicleBasis(c.yaw, c.pitch, c.roll, &right, &up, &into);
@@ -2871,7 +2980,9 @@ void ForestApp::tickVehicleSound(float dt) {
     }
     const bool here = c.placed && c.on;
     // (a sailboat under sail makes no engine's note: "sail" opens no loop)
-    const std::string kind = !here ? vehSndKind_ : sp.name == "sailboat" ? "sail" : sp.heli() ? "heli" : !sp.plane() ? "car" : sp.name == "f16" ? "fighter" : sp.name == "a320" ? "jet" : "prop";
+    // (THE CANOE IS PADDLED, NOT DRIVEN -- user 2026-11-28: "can you remove the canoe sounds and find an actual canoe sound"
+    //  / "your using the car engine": it fell through to "car". Its own kind, "canoe": paddle strokes, below)
+    const std::string kind = !here ? vehSndKind_ : sp.name == "canoe" ? "canoe" : sp.name == "sailboat" ? "sail" : sp.heli() ? "heli" : !sp.plane() ? "car" : sp.name == "f16" ? "fighter" : sp.name == "a320" ? "jet" : "prop";
     if (here && kind != vehSndKind_) {
         vehSndKind_ = kind;
         const std::string d = opt_.soundDir + "/vehicles/";
@@ -2890,6 +3001,11 @@ void ForestApp::tickVehicleSound(float dt) {
         } else if (kind == "prop") {
             vehLow_.open(audio_, d + "prop_low.wav", g);
             vehHigh_.open(audio_, d + "prop_high.wav", g);
+        } else if (kind == "canoe") {
+            // THE CANOE: a paddle's strokes on a lake -- Freesound 870597 "Kayak or Canoe, Paddling on Lake" by CHallSmith
+            // (CC0), its steadiest 34.5 s (76.7-111.2 s, a stroke every ~2.1 s) looped with a half-second crossfade, -22 LUFS
+            // (source/audio/canoe; game/sound/life/CREDITS.txt). No high take: a paddle has no gears
+            vehLow_.open(audio_, d + "canoe_paddle.wav", g);
         } else if (kind == "fighter") {
             // THE F-16 (user 2026-11-14: "get me high quality jet sounds for the jet"): a Gripen's single afterburning
             // turbofan, recorded in flight (Sonniss GDC) -- the low take the engine throttled back, the high its full
@@ -2954,6 +3070,12 @@ void ForestApp::tickVehicleSound(float dt) {
         const float h = std::clamp(c.rpmHz, 0.0f, 1.0f);
         rLow = 0.88f + 0.22f * h, rHigh = 0.9f + 0.15f * h;
         low = 0.9f * std::sqrt(1.0f - h) + 0.25f, high = std::sqrt(h);
+    } else if (here && kind == "canoe") {
+        // THE PADDLE: its strokes while you paddle (W or S); let go, the wash fades with the glide -- silent at rest
+        const float v = std::clamp(std::fabs(c.speed) / std::max(0.5f, sp.top), 0.0f, 1.0f);
+        low = (c.w || c.s) ? 0.9f + 0.1f * v : 0.55f * v;
+        low *= 0.5f;   // (half as loud -- user 2026-11-28: "lower the sound of the canoe by 50%")
+        rLow = 0.97f + 0.06f * v;   // (a touch quicker, the faster it goes -- no engine's note)
     } else if (here) {
         // THE AIRLINER: one cruise drone, spooling with the throttle (a turbofan's whine rises with N1) -- slowly
         const float want = 0.78f + 0.3f * c.throttle;

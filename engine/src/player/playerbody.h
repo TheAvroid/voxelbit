@@ -52,6 +52,11 @@ namespace v2 {
 // How far F5's outside views stand off the eye -- Minecraft's four blocks.
 inline constexpr float kThirdPersonM = 4.0f;
 
+// THE WIND-UP AND THROW CLOCKS ARE THE FISHING ROD'S CAST this frame (app_frame.cpp sets it before publish): poseSpear on
+// the rod's angles (kRodBack...). A global rather than a State field or a member -- neither the body nor the app changes
+// its layout, so a running game takes it on a code swap (blink)
+inline bool gBodyRodCast = false;
+
 class PlayerBody {
   public:
     // idle, walk and run are always the first three; the rest of rig.txt's clips follow by name (see readRig)
@@ -729,8 +734,15 @@ class PlayerBody {
         if (st.riding && !st.dead) poseRide();
         spearHold_ = 0.0f;
         if (bowOn_) poseBow(fwd, st.draw);
-        else if (st.spearThrow >= 0.0f && st.spearThrow < 1.0f && !st.dead && !st.swimming) poseSpear(1.0f, st.spearThrow);
-        else if (st.spearCock > 0.0f && !st.dead && !st.swimming) poseSpear(st.spearCock, -1.0f);
+        // (THE ROD'S CAST rides the same two clocks on its own angles -- gBodyRodCast, set by app_frame.cpp: the spear's
+        //  wind-up takes the arm back and up, which swings a rod held forward DOWN; a cast lifts it UP and back first --
+        //  user 2026-11-28: "your moving the rod downwards, it should be moving upwards")
+        else if (st.spearThrow >= 0.0f && st.spearThrow < 1.0f && !st.dead && !st.swimming)
+            gBodyRodCast ? poseSpear(1.0f, st.spearThrow, kRodBack, kRodThrough, kRodTwist, kRodTwistThrough)
+                         : poseSpear(1.0f, st.spearThrow);
+        else if (st.spearCock > 0.0f && !st.dead && !st.swimming)
+            gBodyRodCast ? poseSpear(st.spearCock, -1.0f, kRodBack, kRodThrough, kRodTwist, kRodTwistThrough)
+                         : poseSpear(st.spearCock, -1.0f);
         else if (st.swing >= 0.0f && st.swing < 1.0f && !st.dead && !st.swimming) poseSwing(st.swing, fwd);
         if (st.zombie && !st.dead && !st.swimming && !st.riding) poseZombie(st.claw, st.rise);
         // -- ...AND THE ONE-SHOT OVER IT (act): eased in and out, on the upper body alone or the whole of him ------
@@ -1773,21 +1785,26 @@ class PlayerBody {
     //    and through to forward and a little down (kSpearThrough), quick out of the wind-up and easing at the end, the body
     //    turning through with it
     static constexpr float kSpearBack = 2.5f, kSpearThrough = -1.4f, kSpearTwist = 0.35f, kSpearTwistThrough = -0.25f;
-    void poseSpear(float cock, float thr) {
+    // THE ROD'S CAST (gBodyRodCast): the arm the OTHER way round -- forward and up (-1.3 rad: a rod held out in front comes
+    // up and over his shoulder, its tip back), then flicked down through to a little under level (+0.35) -- the body
+    // turning less than for a throw
+    static constexpr float kRodBack = -1.3f, kRodThrough = 0.35f, kRodTwist = 0.15f, kRodTwistThrough = -0.10f;
+    void poseSpear(float cock, float thr, float back = kSpearBack, float through = kSpearThrough, float twistBack = kSpearTwist,
+                   float twistThrough = kSpearTwistThrough) {
         const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ch = partIndex("chest");
         if (ul < 0 || fl < 0) return;
         float angle, twist;
         if (thr >= 0.0f) {
             const float e = 1.0f - std::pow(1.0f - std::fmin(1.0f, thr), 3.0f);
-            angle = kSpearBack + (kSpearThrough - kSpearBack) * e;
-            twist = kSpearTwist + (kSpearTwistThrough - kSpearTwist) * e;
+            angle = back + (through - back) * e;
+            twist = twistBack + (twistThrough - twistBack) * e;
             // (let back to the clip's arms over the throw's last fifth)
             const float out = smooth(std::fmax(0.0f, (thr - 0.8f) / 0.2f));
             angle *= 1.0f - out, twist *= 1.0f - out;
             spearHold_ = 1.0f - out;
         } else {
             const float w = smooth(std::fmin(1.0f, std::fmax(0.0f, cock)));
-            angle = kSpearBack * w, twist = kSpearTwist * w;
+            angle = back * w, twist = twistBack * w;
             spearHold_ = w;
         }
         // THE BODY'S TURN, about the up axis through the chest's foot: + takes his right shoulder BACK (+y)

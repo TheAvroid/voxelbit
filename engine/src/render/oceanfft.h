@@ -61,6 +61,10 @@ class OceanFFT {
         const ResourceBindFlags rw = ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess;
         if (const char *e = std::getenv("V2_OCEAN_SPEED")) speed_ = std::max(0.0f, float(std::atof(e)));
         if (const char *e = std::getenv("V2_OCEAN_CHOP")) chop_ = std::max(0.0f, float(std::atof(e)));
+        // V2_WATER_PEAK_MIN (m): the shortest peak wavelength a LAKE's sea may have (2 m by default). A pond's is far less --
+        // Big Beaver pond, ~300 m of fetch in a 2.5 m/s breeze, peaks at ~0.5 m (JONSWAP's fetch laws below) -- water.bat
+        if (const char *e = std::getenv("V2_WATER_PEAK_MIN")) peakMin_ = std::clamp(float(std::atof(e)), 0.1f, 6.0f);
+        if (const char *e = std::getenv("V2_WATER_SHORTEST")) shortest_ = std::clamp(float(std::atof(e)), 0.2f, 1.4f);
         uint32_t seed = 0x6A09E667u;
         auto rnd = [&seed]() {
             seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
@@ -136,6 +140,17 @@ class OceanFFT {
         fetch_ = f;
     }
     float fetch() const { return fetch_; }
+    // THE NEW WATER'S SEA ([L] -> water, ForestApp::applyNewWater): the shortest peak a lake's sea may have (m; 2 by default,
+    // V2_WATER_PEAK_MIN) and the shortest wave carried at all (m; 0.2, V2_WATER_SHORTEST) -- the sea state summed again
+    void setPeakMin(float m) {
+        m = std::clamp(m, 0.1f, 6.0f);
+        if (m != peakMin_) peakMin_ = m, normF_ = -1.0f, normAcc_ = 1.0f;
+    }
+    void setShortest(float m) {
+        m = std::clamp(m, 0.2f, 1.4f);
+        if (m != shortest_) shortest_ = m, normF_ = -1.0f, normAcc_ = 1.0f;
+    }
+    float peakMin() const { return peakMin_; }
     float peakLength() const { return 6.2831853f / kp_; }   // the sea state's peak wavelength (m)
 
     // THE WIND, once a frame (m/s): smoothed over ~6 s -- a sea builds slowly
@@ -154,7 +169,7 @@ class OceanFFT {
         if (!ready_ || !ctx) return;
         normalise(dt);
         const float bandLo[kCascades] = {0.0f, 6.2831853f / split0_, 6.2831853f / split1_};
-        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / 0.2f};
+        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / shortestM()};
         for (int c = 0; c < kCascades; ++c) {
             Cascade &q = cas_[c];
             auto cb = [&](const Falcor::ShaderVar &var) {
@@ -212,6 +227,11 @@ class OceanFFT {
         Falcor::ref<Falcor::Texture> xi, phase, a, b, out0, out1;
     };
 
+    // THE SHORTEST WAVE (m) the chop cascade carries -- 0.2 m by default. The new water raises it (setShortest; user
+    // 2026-11-28: "can you remove the small ripples.. make the waves a little more dramatic"): no wind ripples under it,
+    // only the waves themselves. V2_WATER_SHORTEST (m) holds it from the start.
+    float shortestM() const { return shortest_; }
+
     // The shader's spectrumW, word for word -- the normalisation sums it.
     float spectrumW(float kx, float kz, float kMin, float kMax) const {
         const float kl = std::sqrt(kx * kx + kz * kz);
@@ -251,10 +271,10 @@ class OceanFFT {
             hs_ = std::min(hs_, 1.6e-3f * std::sqrt(x) * U * U / g);
             peakL = std::min(peakL, g * tp * tp / 6.2831853f);
         }
-        kp_ = 6.2831853f / std::clamp(peakL, fetch_ > 0.0f ? 2.0f : 6.0f, 120.0f);
+        kp_ = 6.2831853f / std::clamp(peakL, fetch_ > 0.0f ? peakMin_ : 6.0f, 120.0f);
         hs_ = std::clamp(hs_, 0.02f, 3.2f);
         const float bandLo[kCascades] = {0.0f, 6.2831853f / split0_, 6.2831853f / split1_};
-        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / 0.2f};
+        const float bandHi[kCascades] = {6.2831853f / split0_, 6.2831853f / split1_, 6.2831853f / shortestM()};
         double sum = 0.0;
         for (int c = 0; c < kCascades; ++c) {
             const float dk = 6.2831853f / tile(c);
@@ -279,6 +299,8 @@ class OceanFFT {
     float windS_ = 5.0f, dirX_ = 1.0f, dirZ_ = 0.0f;
     float kp_ = 0.3f, hs_ = 1.5f, scale_ = 0.0f, normAcc_ = 0.0f;
     float fetch_ = 0.0f, split0_ = 12.0f, split1_ = 2.0f;   // see setFetch
+    float peakMin_ = 2.0f;   // V2_WATER_PEAK_MIN -- see init
+    float shortest_ = 0.2f;  // V2_WATER_SHORTEST / setShortest -- see shortestM
     float normU_ = 0.0f, normDx_ = 0.0f, normDz_ = 0.0f, normF_ = -1.0f;   // the sea state normalise last summed for
     bool ready_ = false;
     std::string status_ = "not initialised";

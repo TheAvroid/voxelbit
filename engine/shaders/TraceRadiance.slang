@@ -78,8 +78,18 @@ float treeFarSkipM(uint instId, float3x4 o2w)
         const uint cls = ((inst.treeFlags >> 6) & 3u) | ((inst.treeFlags & 4u) != 0u ? 4u : 0u);
         if (cls != 0u)
         {
-            const float2 fr = cls == 1u ? gPlantFade0.xy : cls == 2u ? gPlantFade0.zw : cls == 3u ? gPlantFade1.xy : gPlantFade1.zw;
+            float2 fr = cls == 1u ? gPlantFade0.xy : cls == 2u ? gPlantFade0.zw : cls == 3u ? gPlantFade1.xy : gPlantFade1.zw;
             if (fr.y <= 0.0f) return 0.0f;
+            // A BOULDER GOES BY ITS OWN SIZE (user 2026-11-28: "at a distance the LODs are noticable... refine them a bit"):
+            // bits 8..11 its largest side in half metres (World::writeTreeSlotOn). A stone under ~1.5 pixels is a dark speck,
+            // not a stone -- a 1 m one by ~600 m -- so each fades out by 600 m a metre of it (from 60% of that), the big ones
+            // keeping the layer's whole reach
+            const uint halfM = (inst.treeFlags >> 8) & 15u;
+            if (cls == 4u && halfM != 0u)
+            {
+                const float e = 0.5f * float(halfM) * 600.0f;
+                fr = float2(min(fr.x, 0.6f * e), min(fr.y, e));
+            }
             const float d = length(at - gStrandFade.xy);
             if (d <= fr.x) return 0.0f;
             const float fp = saturate((fr.y - d) / max(1.0f, fr.y - fr.x));

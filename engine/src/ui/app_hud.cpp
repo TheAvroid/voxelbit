@@ -995,6 +995,93 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
         dl->AddText(f, gAmmoPx, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 110), gAmmoText);
         dl->AddText(f, gAmmoPx, at, gAmmoText[0] == '0' && gAmmoText[1] == 0 ? IM_COL32(255, 96, 80, 255) : IM_COL32(255, 255, 255, 255), gAmmoText);
     }
+    // THE CANOE'S PROMPT (user 2026-11-28: "when the user has his mouse over the canoe, have a pop up in 3d space above the
+    // canoe with has a white circle with the letter e"): while your crosshair is on the canoe you are out of (canoeAimed --
+    // E or the right button gets you in), a white disc with a dark E floats over its middle -- a point in the world 0.5 m
+    // over its rim, projected as the mph is; ~22 cm across there, never under 24 px or over 120
+    // ...BOUNCING IN, a lowercase e in its middle (user 2026-11-28: "center the e and make it lowercase. when the e key
+    // appears, have a bounce in. not instant"): its size over kPopS on an ease-out-back (a little past full, then back),
+    // from the moment the crosshair comes onto the canoe -- off it, it goes and the next look bounces it in again
+    // ...AND BOUNCING OUT (user 2026-11-28: "then when the user points of the canooe, make the e button bounce out"): off
+    // the vehicle it stays where it was, swells a touch and shrinks away over kOutS -- the in's ease-out-back run
+    // backwards; back on it in the meantime, it bounces in again from its start
+    static double ePopAt = -1.0, eOutAt = -1.0;
+    static Vec3 eLastP(0.0f, 0.0f, 0.0f);
+    const bool eOn = canoeAimed() && !menuOpen_ && !pauseOpen_ && !cinema_;
+    const double eNow = ImGui::GetTime();
+    if (eOn) {
+        if (ePopAt < 0.0) ePopAt = eNow;
+        eOutAt = -1.0;
+        eLastP = boardPromptAt(boardAimed());   // (over whichever vehicle E would board -- your own or an AI's)
+    } else if (ePopAt >= 0.0) {
+        ePopAt = -1.0, eOutAt = eNow;   // (just looked off it: out)
+    }
+    constexpr float kPopS = 0.35f, kOutS = 0.28f;
+    const auto easeOutBack = [](float t) { const float m = t - 1.0f; return 1.0f + 2.70158f * m * m * m + 1.70158f * m * m; };
+    float popNow = -1.0f, ptNow = 1.0f;
+    if (eOn) ptNow = std::clamp(float(eNow - ePopAt) / kPopS, 0.0f, 1.0f), popNow = easeOutBack(ptNow);
+    else if (eOutAt >= 0.0) {
+        const float ot = float(eNow - eOutAt) / kOutS;
+        if (ot >= 1.0f) eOutAt = -1.0;
+        else popNow = easeOutBack(1.0f - ot);
+    }
+    if (popNow > 0.0f) {
+        const float pt = ptNow, pop = popNow;
+        const Vec3 p = eLastP;
+        const Vec3 v = p - pos_, fw = forward(), rt = camRight(), up = camUp();
+        const float z = dot(v, fw);
+        const ImVec2 ds = ImGui::GetIO().DisplaySize;
+        if (z > 0.1f && ds.y > 0.0f) {
+            const float halfH = tanf(viewFov() * PI / 360.0f), halfWs = halfH * ds.x / ds.y;
+            const ImVec2 c(0.5f * ds.x * (1.0f + dot(v, rt) / (z * halfWs)), 0.5f * ds.y * (1.0f - dot(v, up) / (z * halfH)));
+            const float r = std::clamp(0.11f / (z * halfH) * 0.5f * ds.y, 12.0f, 60.0f) * pop;
+            // A MOUSE, ITS RIGHT BUTTON DOWN IN GREEN (user 2026-11-28: "remove the e button. instead show a vector icon of a
+            // mouse, and show the right button on the mouse pressed down with green" + "put it back to right click"): the
+            // E disc, its LED ring and its push are gone -- a pill-shaped mouse, the button's white gradient and the UI
+            // glass's clearer top kept, a thin dark outline, the two buttons split, a scroll wheel, and the RIGHT button
+            // filled green and shaded as pressed (darker at its top edge). Bounces in and out as the disc did
+            if (r > 0.5f) {
+                ImDrawList *dl = ImGui::GetBackgroundDrawList();
+                const float W = 1.5f * r, H = 2.3f * r, R = 0.5f * W, lw = std::max(1.5f, 0.07f * r);
+                const ImVec2 a(c.x - 0.5f * W, c.y - 0.5f * H), b(c.x + 0.5f * W, c.y + 0.5f * H);
+                const float yS = a.y + 0.42f * H;   // (where the buttons end)
+                const ImU32 shade = IM_COL32(0, 0, 0, int(70.0f * std::min(1.0f, pt * 2.0f)));
+                dl->AddRectFilled(ImVec2(a.x + 0.08f * r, a.y + 0.12f * r), ImVec2(b.x + 0.08f * r, b.y + 0.12f * r), shade, R);
+                // (the body: white to a cool white down it, clearer toward its top -- yGlassBody's curve)
+                {
+                    const int v0 = dl->VtxBuffer.Size;
+                    dl->AddRectFilled(a, b, IM_COL32(255, 255, 255, 240), R);
+                    for (int vi = v0; vi < dl->VtxBuffer.Size; ++vi) {
+                        ImDrawVert &dv = dl->VtxBuffer[vi];
+                        const float t = std::clamp((dv.pos.y - a.y) / H, 0.0f, 1.0f);
+                        const float tc = std::clamp(t / 0.55f, 0.0f, 1.0f), clear = 0.45f + 0.55f * tc * tc * (3.0f - 2.0f * tc);
+                        const int al = int(float((dv.col >> IM_COL32_A_SHIFT) & 0xFF) * clear);
+                        dv.col = IM_COL32(int(255.0f - 47.0f * t), int(255.0f - 40.0f * t), int(255.0f - 30.0f * t), al);
+                    }
+                }
+                // (the right button, pressed: green, a darker band at its top as the key sits down in its slot)
+                {
+                    const ImVec2 ra(c.x + 0.5f * lw, a.y + 0.5f * lw), rb(b.x - 0.5f * lw, yS - 0.5f * lw);
+                    const int v0 = dl->VtxBuffer.Size;
+                    dl->AddRectFilled(ra, rb, IM_COL32(70, 210, 120, 255), R - 0.5f * lw, ImDrawFlags_RoundCornersTopRight);
+                    for (int vi = v0; vi < dl->VtxBuffer.Size; ++vi) {
+                        ImDrawVert &dv = dl->VtxBuffer[vi];
+                        const float t = std::clamp((dv.pos.y - ra.y) / std::max(1.0f, rb.y - ra.y), 0.0f, 1.0f);
+                        const float k = 0.62f + 0.38f * std::min(1.0f, t / 0.35f);   // (the pressed edge's shadow, then lit)
+                        const int al = int((dv.col >> IM_COL32_A_SHIFT) & 0xFF);
+                        dv.col = IM_COL32(int(70.0f * k), int(210.0f * k), int(120.0f * k), al);
+                    }
+                }
+                const ImU32 ink = IM_COL32(40, 44, 52, 230);
+                dl->AddLine(ImVec2(a.x, yS), ImVec2(b.x, yS), ink, lw);   // (the buttons' edge)
+                dl->AddLine(ImVec2(c.x, a.y), ImVec2(c.x, yS), ink, lw);  // (between them)
+                // (the wheel, over the split)
+                dl->AddRectFilled(ImVec2(c.x - 0.11f * r, a.y + 0.17f * H), ImVec2(c.x + 0.11f * r, a.y + 0.33f * H),
+                                  IM_COL32(60, 64, 72, 255), 0.11f * r);
+                dl->AddRect(a, b, ink, R, 0, lw);   // (its outline, over all)
+            }
+        }
+    }
     if (!kConBoxUi || !gConBox.on || gConBox.rowText.empty()) return;
     styleV2 style(pGui, px3_, 1.0f, fbH);
     px3Font face(yFont_ ? yFont_ : px3_);   // (the panel's own face and size)

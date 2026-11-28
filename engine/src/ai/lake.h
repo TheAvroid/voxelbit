@@ -1865,6 +1865,15 @@ class LakeLife {
     // A TEST'S SHARK (/sharkhere, 2026-10-18 -- the circling): the first live one put at (x, y, z), its hunt reset
     // where a live fish swims (the /dive test -- a sure spot under the water)
     bool fishAt(float *x, float *y, float *z) const { for (const Fish &f : fish_) if (f.live && f.species != 19) { *x = f.x, *y = f.y, *z = f.z; return true; } return false; }
+    // THE FISH THAT TOUCH THE SURFACE (water.bat's ripples -- user 2026-11-28: "have the fish cause ripples in the water,
+    // like the player seems to cause ripples"): every live fish (not one leaving) within r of (cx, cz), as fn(x, y, z, speed)
+    template <class Fn> void forEachFishNear(float cx, float cz, float r, Fn &&fn) const {
+        for (const Fish &f : fish_) {
+            if (!f.live || f.dying >= 0.0f) continue;
+            const float dx = f.x - cx, dz = f.z - cz;
+            if (dx * dx + dz * dz < r * r) fn(f.x, f.y, f.z, f.spd);
+        }
+    }
     // -- THE FISHING ROD'S BOBBER (user 2026-10-24: "build catching") -------------------------------------------------
     // lureFish: the nearest live fish within r of the bobber (not the shark, the sea turtle or the dolphin) is sent for
     // it -- its fish_ index (= its slot in the lake's run of the band), or -1. setLure: where the bobber is now, and

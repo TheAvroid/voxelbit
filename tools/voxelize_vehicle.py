@@ -179,6 +179,18 @@ VEHICLES = {
         draft_m=1.5, sails=True,
         blue_to_red=True,   # (user 2026-11-15: "make it red instead of blue" -- its navy hull and stripe)
         drive=(1.6, 7.0, 2.5, 1.0, 2.0), steer=(0.55, 6.0, 4.0), cam=(18.0, 6.0), reach=9.0),
+    # THE CANOE (user 2026-11-28: "can you find me a high quality canoe and voxelize it. I want a wooden canoe" + "put it in
+    # water.bat" + "summon with /canoe"): Sketchfab's "Light brown wooden Canoe" (CC-BY), a ribbed wooden hull with its
+    # thwarts and seats, one textured material. The file is y-up, its length along z (0.6 units long, 0.18 across -- a
+    # beamy hull), so it is scaled to a 3.6 m solo / pack canoe: ~1.06 m across, ~0.64 m deep. Paddled: ~1 m/s^2 to 2.4 m/s
+    # (a brisk paddle, ~9 km/h), a slow, wide turn; it sits ~15 cm deep
+    'canoe': dict(
+        src='source/vehicles/canoe/canoe.glb', kind='boat', length_m=3.6, nose='+z',
+        credit='"Light brown wooden Canoe" by fernandezabiuso24\n'
+               '    https://sketchfab.com/3d-models/3c602bc5cce54338a78495cf18c6baf6',
+        draft_m=0.15,
+        wood=((92, 52, 28), (214, 158, 98)),   # (cedar: a dark heartwood to a honey sapwood -- see wood above)
+        drive=(0.9, 2.4, 1.5, 0.6, 1.2), steer=(0.7, 3.0, 3.0), cam=(6.0, 2.0), reach=4.0),
 }
 
 
@@ -831,6 +843,17 @@ def build(name, info=False):
         brgb = brgb.copy()
         brgb[blue] = np.clip(np.array(RED)[None, :] * k, 0, 255).astype(brgb.dtype)
         print('  blue_to_red: %d voxels repainted' % int(blue.sum()))
+    # CEDAR, NOT NOISE (cfg wood -- the canoe, user 2026-11-28: "I want a wooden canoe"): its texture's baked shading came
+    # through as near-black voxels and a few pinks and lilacs. Every voxel takes a warm cedar ramp at its own brightness,
+    # stretched over the hull's own range (the 5th..95th percentile) -- the grain's light and dark kept, one wood
+    if cfg.get('wood'):
+        c = brgb.astype(np.float64)
+        lum = c @ np.array([0.2126, 0.7152, 0.0722])
+        lo, hi = np.percentile(lum, 5), np.percentile(lum, 95)
+        t = np.clip((lum - lo) / max(hi - lo, 1.0), 0.0, 1.0)[:, None]
+        dark, light = np.array(cfg['wood'][0], float), np.array(cfg['wood'][1], float)
+        brgb = np.clip(dark + (light - dark) * t, 0, 255).astype(brgb.dtype)
+        print('  wood: %d voxels on the cedar ramp' % len(brgb))
     # THE SAILS AS THEIR OWN PIECES (cfg sails -- user 2026-11-15: "have the sail sway in the wind like the trees"): the
     # file's sails share meshes with the mast, so they are found in the VOXELS -- sailcloth is bright and grey-white, over
     # the lifelines, and not the mast's column (the column with the most voxels high up). Forward of the mast: the JIB,
@@ -1031,7 +1054,8 @@ def credits(name, cfg):
         tag, cfg.get('licence', 'CC-BY 4.0 -- https://creativecommons.org/licenses/by/4.0/'), cfg['credit'],
         {'sports_car': ', repainted red', 'cessna172': ', repainted red', 'a320': ', its airline livery painted over (red)', 'sailboat': ', its navy hull painted red, its sails cut out as their own pieces', 'stearman': ', one plane of its formation, repainted red with a cream trim, its markings painted over',
          'ec135': ', its rescue livery repainted red (its lettering and badges painted over), its main rotor cut out to spin',
-         'bell206': ', its blue repainted red-orange, its main rotor cut out to spin'}.get(name, ''))
+         'bell206': ', its blue repainted red-orange, its main rotor cut out to spin',
+         'canoe': ', recoloured on one cedar ramp by brightness (its baked shading evened out), scaled to a 3.6 m canoe'}.get(name, ''))
     open(p, 'w', newline='\n').write(txt)
 
 

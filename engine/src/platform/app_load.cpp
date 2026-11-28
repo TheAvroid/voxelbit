@@ -741,6 +741,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         std::string cov = opt_.clipDem;
         if (cov.size() > 6 && cov.compare(cov.size() - 6, 6, ".vbdem") == 0) cov.replace(cov.size() - 6, 6, ".vbcov");
         loadPlace(opt_.clipDem);   // (world/place.h: its snow line, desert, home -- before any ground is built)
+        // THE NEW WATER'S BEDS before any ground is built (Options::newWater; water.bat's V2_NEW_WATER=1 holds it on)
+        if (const char *e = std::getenv("V2_NEW_WATER"); e && std::atoi(e) != 0) opt_.newWater = true;
+        ClipGround::setPondTerraces(opt_.newWater, false);
         if (clip_.load(opt_.clipDem, cov, &cerr)) {
             v2::loadMark("  clip: DEM + cover read");
             if (!opt_.camGiven) opt_.camX = opt_.camZ = 0.0f;   // the middle of the data
@@ -1360,6 +1363,19 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         const bool ok = sim_.init(getDevice());
         tracer_.setWaterSim(&sim_);
         std::printf("  watersim %s%s\n", ok ? "" : "unavailable: ", sim_.status().c_str());
+    }
+    // THE POND'S RIPPLES (render/ripplesim.h -- Crest's dynamic waves; water.bat's V2_RIPPLES=1): made only when asked
+    if (const char *e = std::getenv("V2_RIPPLES"); e && std::atoi(e) != 0) {
+        const bool ok = ripple_.init(getDevice());
+        std::printf("  ripples  %s%s\n", ok ? "" : "unavailable: ", ripple_.status().c_str());
+    }
+    // BLACKWATER EVERYWHERE (V2_BLACKWATER=1 -- water.bat's beaver pond, user 2026-11-28: "We're going for realism"): every
+    // water's medium the swamp's tannin-stained tea brown (TraceWater waterMediumAt -- the bed gone within a metre, the
+    // trees and sky in it as in a dark mirror) instead of the clear mountain lake's turquoise: the cypress swamp's seam put
+    // past the map's east edge, so all of it lies west of it
+    if (const char *e = std::getenv("V2_BLACKWATER"); e && std::atoi(e) != 0) {
+        opt_.r.swampWaterX = 1.0e9f;
+        std::printf("  water    blackwater everywhere (V2_BLACKWATER): tannin-stained, the bed gone within a metre\n");
     }
     // WATER v3 (render/oceanfft.h, render/watergrid.h): the textures always
     // exist, so the trace's bindings hold even if a shader did not compile
@@ -2108,6 +2124,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     smoothWater_ = opt_.smoothWater;   // --smooth-water ([\] swaps it live)
     // THE WATERS: --water's pick, else the smooth FFT's flag (WaveWorks started here only when asked for -- setWaterMode)
     setWaterMode(opt_.waterMode >= 0 ? opt_.waterMode : (opt_.smoothWater ? 1 : 0));
+    // ...and THE NEW WATER over all of it when it is on ([L] -> water): its terms, its FFT sea, its colour, beds, ripples
+    if (opt_.newWater) applyNewWater(false);
     // -- AND THE WAVE HEIGHT, WHICH ONLY THE OFFLINE PATH WAS SETTING ----
     //
     // (user 2026-09-18: "you turned off the waves. turn them back on.")
@@ -2982,6 +3000,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         loadRod();      // the fishing rod and the stone spear (user 2026-10-24) -- see rodTool_
         loadTorch();    // the left hand's torch (user 2026-10-12) -- see torchModels_
         loadBarrels();  // the barrels [1] and [2] set down (user 2026-11-02) -- see barrels_
+        // THE OAR (user 2026-11-28: "find my ore.vox file and add it to the player model and inventory"): the user's
+        // source/wip/technology/ore.vox is a canoe paddle -- an 18-voxel shaft with a 3-wide blade at one end, light wood
+        // -- held as the spear is (a long haft up its z; in F5 in the body's fist), and kept: kitTool hands it over at the
+        // start and on every respawn (by name -- no member of its own, so a live reload keeps ForestApp's layout)
+        held_.add(world_, "oar", asset("source/wip/technology/ore.vox"),
+                  HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing);
         // THE ESC MENU'S THINGS, TO CARRY (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in
         // the inventory"): the feather's own .vox, the workbench's pencil, hammer and pliers (the menu's buttons), and
         // the compass's first frame with its gold -- stowed with the rest below, the opening kit hands them over

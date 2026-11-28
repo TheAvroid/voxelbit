@@ -301,6 +301,25 @@
                                        // cruise power; the airliner: one 757 drone in vehLow_)
     std::string vehSndKind_;           // which set is open in them
     bool carClick();                // the right button's press: out of the car, or into it when you aim at it
+    // your crosshair on a vehicle's box within its reach (carClick's test, app_car.cpp) -- and on the canoe you are out of
+    // (the E prompt over it and E's way in -- user 2026-11-28: "when the user has his mouse over the canoe, have a pop up in
+    // 3d space above the canoe with has a white circle with the letter e")
+    bool vehicleAimed(const Car &cc, const CarSpec &sp, float pad = 0.0f, float reach = -1.0f) const;   // (pad m round its box; reach m, -1 its own)
+    bool canoeAimed() const;   // (any vehicle E would board now -- boardAimed() >= 0; the name is the canoe's, where it began)
+    // WHICH VEHICLE E BOARDS (user 2026-11-28: "remove the right click function to get in a vehcile. its e now"): 0 your own
+    // (car_), 1 + k the AI's k-th, -1 none -- and the point over it the prompt floats at
+    int boardAimed() const;
+    Vec3 boardPromptAt(int target) const;
+    // GETTING INTO THE CANOE, SMOOTHLY (user 2026-11-28: "when getting in the canoe, make the transition smooth, not
+    // instant"): 0 -> 1 over the boarding (smoothstep, kBoardMs -- 1 when not boarding), and where your feet were
+    float boardBlend() const;
+    Vec3 boardFeet() const;
+    // E HELD ON THE CANOE (user 2026-11-28: "make it where the user has to hold e for a second to get it. have a led that
+    // goes around the e key representing the hold down function"): the key down / up (app_input.cpp), the hold so far
+    // (0..1 of kCanoeHoldS, -1 none -- the prompt's LED ring, app_hud.cpp), and its end -- in at a full second (tickCar)
+    void canoeHold(bool down);
+    float canoeHoldT() const;
+    void tickCanoeHold();
     void carEnter();
     void carExit();
     void tickCar(float dt);         // drive and draw it; while you drive, the chase camera (after the walk, app_capture)

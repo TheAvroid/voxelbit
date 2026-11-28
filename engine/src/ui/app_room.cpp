@@ -145,10 +145,14 @@ void ForestApp::setStackBadge() {
         const float ya = car_.yaw;
         const Vec3 carRight(-std::cos(ya), 0.0f, std::sin(ya));   // (player/app_car.cpp's vehicleBasis, level)
         // (a plane's beside its body, not past its wing tip -- user 2026-11-14: "bring the mph closer to the jet")
-        const float side = carSpec_.plane() ? carSpec_.halfWide * 0.45f + 0.3f : carSpec_.halfWide + 0.6f;
+        // (a SMALL boat's -- the canoe's, under 1.5 m tall -- close by its gunwale: 0.25 m off its side, ~0.35 m over its rim;
+        //  user 2026-11-28: "put the mph closer to the canoe" -- the sailboat's 0.6 m out and 1.8 m up hung far off it)
+        const bool smallBoat = carSpec_.boat() && carSpec_.halfTall < 1.5f;
+        const float side = carSpec_.plane() ? carSpec_.halfWide * 0.45f + 0.3f : carSpec_.halfWide + (smallBoat ? 0.25f : 0.6f);
         // (a boat's by its deck, not up its mast -- the sailboat's box stands 17 m tall)
         const Vec3 at = car_.pos + carRight * side +
-                        Vec3(0.0f, carSpec_.boat() ? 1.8f : carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
+                        Vec3(0.0f, smallBoat ? carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall + 0.35f
+                                   : carSpec_.boat() ? 1.8f : carSpec_.bodyUpVox * VOXEL_M + carSpec_.halfTall * 1.1f, 0.0f);
         constexpr float kHandM = 1.8f;   // (the hand's number's size on screen: 0.45 came out ~4x the ammo count)
         const float distM = std::max(0.5f, length(at - pos_));
         // (the plane's a quarter smaller -- user 2026-11-12: "make the number on the plane 25% smaller")
@@ -7333,7 +7337,10 @@ void ForestApp::openShowcase(bool inventory) {
     // handed over and never crafted -- X and E open nothing in a level
     // ...NOR IN A VEHICLE (user 2026-11-14: "remove crafting and inventory menus when in a vehicle" + "keep esc ui for
     // now"): at the wheel or the stick, X and E open nothing -- the Esc menu is its own path and stays
-    if (world_.levelOn() || car_.on) {
+    // ...BUT THE INVENTORY IN THE CANOE (user 2026-11-28: "also let me open the inventory while on the boat by pressing e"):
+    // you sit in it with your things in hand (the rod, the oar) -- E opens what you carry there; crafting stays shut
+    const bool canoeInv = inventory && car_.on && carSpec_.name == "canoe";
+    if (world_.levelOn() || (car_.on && !canoeInv)) {
         if (craftOpen_) setCraftOpen(false);
         return;
     }

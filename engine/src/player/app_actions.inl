@@ -45,7 +45,12 @@
         // (...THE STONE PICK, NOT THE AXE -- user 2026-11-24: "dont have the player spawn with an axe... the axe is on the
         //  table in the cabin... only the fishing rod and hunting rifle should be the inventory... also add the stone
         //  pickaxe": the bare hand in front, the rod, the rifle and the pick in the wheel)
-        return i == huntTool_ || i == rodTool_ || std::string(held_.tool(i).name) == "stone pick";
+        // (...AND THE OAR -- user 2026-11-28: "find my ore.vox file and add it to the player model and inventory": the
+        //  canoe's paddle, source/wip/technology/ore.vox, kept as the rest are)
+        // (...THE STONE AXE INSTEAD OF THE PICK -- user 2026-11-28: "instead of the pick in my inventory give me a stone axe";
+        //  supersedes 11-24's "only the fishing rod and hunting rifle ... also add the stone pickaxe")
+        return i == huntTool_ || i == rodTool_ || std::string(held_.tool(i).name) == "stone axe" ||
+               std::string(held_.tool(i).name) == "oar";
     }
 
     void publishLife();

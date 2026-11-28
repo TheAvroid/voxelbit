@@ -1149,7 +1149,9 @@ struct V6Params
     // THE WATER'S CLARITY (2026-10-26): its absorption and in-scatter scaled by this -- 0.5625 the clearer water, 1 the old,
     // [\] between them (ForestApp, Tracer::waterClear). TOOK skyPad1: same row, same size.
     float waterClear;
-    float skyPad2;
+    // 1: every water North Cascades' glacial jade-cyan whatever the wave model -- the NEW WATER ([L], Tracer::waterGlacial,
+    // Trace.cs.slang). TOOK skyPad2: same row, same size.
+    float waterGlacial;
 
     // -----------------------------------------------------------------------
     // WHERE THE TOOL WAS, as its own object-to-world of the PREVIOUS frame --

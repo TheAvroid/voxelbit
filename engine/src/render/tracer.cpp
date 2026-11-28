@@ -57,6 +57,12 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // in. A number only; anything else is ignored.
     if (const char *e = std::getenv("V2_DIAG_OFF"); e && *e && std::strspn(e, "0123456789") == std::strlen(e))
         defs.add("V2_DIAG_OFF", e);
+    // V2_GLACIAL_WATER=1: every water North Cascades' glacial jade-cyan, whatever the wave model (Trace.cs.slang -- water.bat's
+    // pond, user 2026-11-28: "make the color of the water more cyan like north cascades")
+    {
+        const char *e = std::getenv("V2_GLACIAL_WATER");
+        defs.add("V2_GLACIAL_WATER", e && std::atoi(e) != 0 ? "1" : "0");
+    }
     oceanCompiled_ = false;
     // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
     // carried through every bounce while off -- renderSample flips them
@@ -606,7 +612,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.blueNoise = blueNoise ? 1 : 0;
     p.skyTime = skyTime;
     p.waterClear = waterClear;   // (skyPad1 was -- see V6Params::waterClear)
-    p.skyPad2 = 0.0f;   // (skyPad0 is heldOn now -- set with heldPrevValid above)
+    p.waterGlacial = waterGlacial;   // (skyPad2 was -- the new water's colour; skyPad0 is heldOn, set with heldPrevValid above)
     // THE BUILD HOLOGRAM -- see setBuildHolo
     p.buildRow0 = float4(buildRows_[0], buildRows_[1], buildRows_[2], buildRows_[3]);
     p.buildRow1 = float4(buildRows_[4], buildRows_[5], buildRows_[6], buildRows_[7]);
@@ -899,6 +905,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gOceanSlope1"].setTexture(ocean_->slope(1));
         var["gOceanSlope2"].setTexture(ocean_->slope(2));
         var["gOceanSamp"] = ocean_->sampler();
+        var["gRipple"].setTexture(rippleTex ? rippleTex : ocean_->disp(0));   // (gClip42.w 0 keeps a stand-in unread)
     } else {
         if (!gridNone_) {
             const float dry = kGridNoWater;
@@ -932,6 +939,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         var["gOceanSlope0"].setTexture(waveNone_);
         var["gOceanSlope1"].setTexture(waveNone_);
         var["gOceanSlope2"].setTexture(waveNone_);
+        var["gRipple"].setTexture(waveNone_);
         var["gOceanSamp"] = ddgiSampler_;
     }
     if (restir_ && restir_->available()) {
@@ -1672,6 +1680,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     var["gClipCB"]["gClip9"] = smoothWater;    // the smooth water -- see smoothWater
     var["gClipCB"]["gClip34"] = smoothTiles;   // ...whose waves (WaveWorks' tiles) -- see smoothTiles
     var["gClipCB"]["gClip37"] = surf;          // ...the shore's surf -- see surf
+    var["gClipCB"]["gClip42"] = rippleTex ? ripple : Falcor::float4(0.0f);   // ...the pond's ripples -- see ripple
     for (int i = 0; i < kWakeN; ++i) var["gClipCB"]["gWake"][i] = i < wakeN ? wake[i] : Falcor::float4(0.0f);
     var["gClipCB"]["gClip38"] = Falcor::float4(float(wakeN), wakeMode, 0.0f, 0.0f);   // (y: 1 a plane's wash -- washEta)
     var["gClipCB"]["gClip39"] = wakeBoat;      // ...and the boat's wake -- see wake

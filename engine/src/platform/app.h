@@ -577,6 +577,13 @@ struct Options {
     // 0x2BB since 2026-10-14 -- kWFFoam (bit 8, "shore foam") OFF (user: "remove shore foam by default"); the
     // water panel still turns it on.
     uint32_t waterFlags = 0x2BBu;
+    // THE NEW WATER ([L] -> water's first switch -- user 2026-11-28: "can you put this new water on a toggle on earth.bat...
+    // under the l panel. toggle the new and old water"): water.bat's pond water on any map -- the reflection on, the small
+    // ripple normal and the caustics off, the unsurveyed beds in organic layers cascading down (ClipGround::setPondTerraces),
+    // and the ripples you and the fish make (render/ripplesim.h). Saved ("new_water"); V2_NEW_WATER=1 (water.bat) forces it
+    // on and writes the file's own value back (newWaterFile), so the pond never flips earth.bat's choice.
+    bool newWater = false;
+    bool newWaterFile = false;
     bool groundStats = false;
 
     // -- the built-in recorder, on R -------------------------------------

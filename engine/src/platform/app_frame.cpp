@@ -2699,16 +2699,43 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             bs.spearCock = spearSel && spearCockS_ > 0.0f ? std::min(1.0f, spearCockS_ / kSpearWindS) : -1.0f;
             const double since = simMs_ - spearThrowAtMs_;
             bs.spearThrow = since >= 0.0 && since < kSpearThrowMs ? float(since / kSpearThrowMs) : -1.0f;
+            // THE ROD'S CAST IN F5, ON THE SPEAR'S POSE (user 2026-11-28: "the fishing rod isnt playing the animation correctly
+            // when its casting. fix the third person animations"): its cast moved only the first person's hand (tickRodLine's
+            // nudge) -- out here his arm held still while the line flew. Now the arm goes up and back over his shoulder as the
+            // left button draws it (rodCharge_, rodCast_ 1) and whips over the top and through on the release (rodCast_ 2,
+            // kRodThrowS from the flick) -- the overhead cast the first person shows; the rod in his fist rides the arm.
+            // (Plain assignments, no block of their own: blink names this function's local types by its block count)
+            constexpr float kRodThrowS = 0.40f;
+            const bool rodArm = rodTool_ >= 0 && held_.ready() && held_.drawnTool() == rodTool_;
+            bs.spearCock = rodArm && rodCast_ == 1 ? std::max(0.02f, std::min(1.0f, rodCharge_)) : bs.spearCock;
+            bs.spearThrow = rodArm && rodCast_ == 2 && rodFlickS_ < kRodThrowS ? rodFlickS_ / kRodThrowS : bs.spearThrow;
+            // (...on the ROD's angles: up and back, then down through -- PlayerBody's kRodBack; the spear's took it down)
+            gBodyRodCast = rodArm && rodCast_ != 0;
         }
         // FIRST PERSON TOO, as a SHADOW (user 2026-10-12: "I cant see my character shadow in first person"): the
         // body is always posed and published; in first person its pieces wear kMaskShadow -- the sun and the
         // bounces meet it, the camera does not (the eye is inside its head)
         // (...BUT NOT THE RAGDOLL: dead, the body lies where it fell and the camera rising off it looks at it)
+        // JACK IN THE CANOE (user 2026-11-28: "put jack in third person in the canoe"): seated in its middle, facing its bow,
+        // the riding pose (PlayerBody: `feet` is the seat, his hips' underside on it) -- the whole of him, whatever the view
+        // (a vehicle's camera is always the chase camera behind it). Every other vehicle still hides him (below)
+        const bool inCanoe = car_.on && car_.shown && carSpec_.name == "canoe";
+        constexpr float kCanoeSeatM = 0.25f;   // (the seat over the waterline car_.pos stands on: the keel 15 cm under it)
+        // (in the canoe in FIRST PERSON too, his shadow alone -- the eye is in his head there: user 2026-11-28, "when I go in
+        //  first person on the boat. let he keep holding whatevers in my hand in first person" -- tickBoat's seat camera)
         world_.playerBodyShadowOnly = view_ == 0 && !cineRig_ && !(player_.dead && playerBody_.ragdollOn());
         // ON A HORSE (tickRide): seated on its saddle, facing the way it goes
         tickRide(dt);
         bs.riding = bunnies_.ridden() >= 0;
-        if (bs.riding) {
+        if (inCanoe) {
+            bs.riding = true, bs.airborne = bs.flying = bs.swimming = false, bs.crouch = 0.0f;
+            const float th = car_.yaw;
+            // (getting in: carried from where his feet were onto the seat -- boardBlend, the camera's own blend)
+            const float bu = boardBlend();
+            const Vec3 seat = car_.pos + Vec3(0.0f, kCanoeSeatM, 0.0f), from = boardFeet();
+            playerBody_.publish(world_, dt, bu < 1.0f ? from + (seat - from) * bu : seat, Vec3(std::sin(th), 0.0f, std::cos(th)),
+                                bs, !cinema_);
+        } else if (bs.riding) {
             bs.airborne = false;
             const float th = rideHeading();
             // (on the saddle as the horse stands, and gliding onto it -- rideShift_, the eye's own)
@@ -2727,7 +2754,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // car: "the shadows seem to be moving with the car??? it looks wrong"): the first person's shadow-only body was
         // posed where you sat, its hand's item (the rod, the spear) with it, and cast that line from inside the car. In a
         // vehicle your shadow is the vehicle's
-        if (car_.on) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);
+        if (car_.on && !inCanoe) world_.hideFlyerBand(kPlayerBodySlot0, kPlayerBodySlots);   // (but the canoe's seat -- above)
     }
     // ...AND THE BOT, when /bot has summoned him (player/app_bot.cpp): his mind, his step, his body -- before the flush
     tickBot(dt);
@@ -3877,7 +3904,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // CINEMA HIDES THE TOOL HERE, AT THE DRAW, and nowhere else -- see
         // toggleCinema for why it no longer touches held_.shown.
         // (the crafting grid puts the FEATHER in the hand instead -- setCraftOpen, user 2026-10-12)
-        const bool handDrawn = hx.show && !cinema_ && view_ == 0 && !bootLoading_ && !car_.on && !editOn_;   // F5's outside views show the body instead (and nothing in the hand at the wheel)
+        // (...but IN THE CANOE the hand keeps what it holds -- user 2026-11-28: "when I go in first person on the boat. let he
+        //  keep holding whatevers in my hand in first person" + "I want be able to fish in third person": first person, the
+        //  hand at the seat's eye; F5, the body's fist -- below)
+        const bool canoeHand = car_.on && car_.shown && carSpec_.name == "canoe";
+        const bool handDrawn = hx.show && !cinema_ && view_ == 0 && !bootLoading_ && (!car_.on || canoeHand) && !editOn_;   // F5's outside views show the body instead (and nothing in the hand at the wheel)
                                                                                        // (and the boot's 3D finish: a view, no hand)
         // ...AND THE BODY HOLDS IT THERE (user 2026-10-12: "the hand held items dont show in third person"): in its
         // right fist, as a thing in the world (heldInFist; World::setHeldInstance inWorld). The tracer is still told
@@ -4237,10 +4268,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     } else if (smoothWater_ && ocean_.available() && clip_.ok) {
         FALCOR_PROFILE(ctx, "ocean");
         static const float kFetch = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
-        ocean_.setFetch(kFetch);
+        // (the NEW WATER's sea -- [L], applyNewWater -- unless the env says otherwise: the same on every map)
+        ocean_.setFetch(opt_.newWater && !std::getenv("V2_WATER_FETCH") ? kNewWaterFetchM : kFetch);
         // V2_SMOOTH_WIND=<m/s>: a MEASURING override of the wind the sea is built by (Flow's direction kept)
         static const float kWind = std::getenv("V2_SMOOTH_WIND") ? float(std::atof(std::getenv("V2_SMOOTH_WIND"))) : -1.0f;
-        if (kWind >= 0.0f) ocean_.setWind(kWind * ocean_.windDirX(), kWind * ocean_.windDirZ(), 1.0e3f);
+        const float windNow = kWind >= 0.0f ? kWind : opt_.newWater ? kNewWaterWindMps : -1.0f;
+        if (windNow >= 0.0f) ocean_.setWind(windNow * ocean_.windDirX(), windNow * ocean_.windDirZ(), 1.0e3f);
         ocean_.update(ctx, dt);
         // (the march: at most 16 steps -- 24 cost more than it showed, the perf pass 2026-10-11)
         tracer_.smoothWater = Falcor::float4(1.0f, std::max(ocean_.significantHeight(), 0.02f), 3.0f, 16.0f);
@@ -4257,6 +4290,78 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             std::fflush(stdout);
         }
     }
+    // THE POND'S RIPPLES (render/ripplesim.h -- Crest's dynamic waves; user 2026-11-28, water.bat: "simulate a pond"): the
+    // window follows the player; what moves through the water pushes it -- the legs wading (a dip under each stride, and the
+    // bow ahead of them), a body swimming (wider), and now and then a fish rising for a fly somewhere round you
+    tracer_.ripple = Falcor::float4(0.0f);
+    tracer_.rippleTex = nullptr;
+    if (ripple_.available() && opt_.newWater && tracer_.smoothWater.x > 0.5f && clip_.ok) {   // (the new water's -- [L])
+        FALCOR_PROFILE(ctx, "ripples");
+        const double wx = clip_.originX + double(pos_.x), wz = clip_.originZ + double(pos_.z);
+        // the still water's surface at local (x, z) (y, local), or a NaN where it is dry
+        auto surfaceAt = [&](float x, float z) {
+            const int lt = clip_.lakeTopVox(int(std::floor(x / ClipGround::kCell0)), int(std::floor(z / ClipGround::kCell0)));
+            return lt == ClipGround::kNoLake ? std::nanf("") : clip_.datumY + float(lt + 1) * ClipGround::kCell0;
+        };
+        static Vec3 lastRip = pos_;
+        const float sdt = std::max(1e-3f, dt);
+        const float vx = (pos_.x - lastRip.x) / sdt, vz = (pos_.z - lastRip.z) / sdt;
+        lastRip = pos_;
+        const float speed = std::sqrt(vx * vx + vz * vz);
+        const float surf = surfaceAt(pos_.x, pos_.z);
+        const float feet = pos_.y - 1.62f;
+        if (!std::isnan(surf) && feet < surf && pos_.y > surf - 0.6f && speed < 12.0f) {
+            const float sub = std::clamp(surf - feet, 0.0f, 1.6f);   // how deep the body stands in it
+            const bool swim = sub > 1.3f;
+            if (speed > 0.15f) {
+                const float a = std::min(0.03f, (swim ? 0.010f : 0.007f) * speed * (0.4f + 0.6f * std::min(sub, 1.0f)));
+                ripple_.push(float(wx), float(wz), swim ? 0.45f : 0.3f, -a);   // the dip the legs / the body leave
+                const float ux = vx / speed, uz = vz / speed;
+                ripple_.push(float(wx) + ux * 0.45f, float(wz) + uz * 0.45f, swim ? 0.35f : 0.25f, 0.6f * a);   // the bow
+            } else {
+                static float bob = 0.0f;   // standing still: the odd small ring as the body sways
+                bob += dt;
+                if (bob > 1.7f) bob = 0.0f, ripple_.push(float(wx), float(wz), 0.25f, -0.004f);
+            }
+        }
+        // THE FISH THEMSELVES (user 2026-11-28: "have the fish cause ripples in the water, like the player seems to cause
+        // ripples" -- was a ring at a random spot every few seconds, no fish there): every live fish of the lake's within
+        // the sim's window that swims near the top pushes the water as it goes -- the dip its back leaves, harder the
+        // faster it swims and the nearer the surface it is (none past 0.8 m down; a leap that breaks the surface the
+        // most). The nearest first, as many as the frame's drops leave room for. V2_RIPPLE_FISH=0: none.
+        static const bool kFish = !(std::getenv("V2_RIPPLE_FISH") && std::atoi(std::getenv("V2_RIPPLE_FISH")) == 0);
+        if (kFish) {
+            constexpr float kFishWakeDepthM = 0.8f;
+            struct Wake { float d2, x, z, a; };
+            Wake wk[RippleSim::kMaxDrops];
+            int nw = 0;
+            const float reachM = 0.5f * RippleSim::kCell * float(RippleSim::kN) - 1.0f;   // (inside the 51 m window)
+            lake_.forEachFishNear(pos_.x, pos_.z, reachM, [&](float fx, float fy, float fz, float spd) {
+                const float fs = surfaceAt(fx, fz);
+                if (std::isnan(fs)) return;
+                const float depth = fs - fy;   // (negative: a leap, out of the water)
+                if (depth > kFishWakeDepthM || depth < -1.5f) return;
+                const float up = std::clamp(1.0f - depth / kFishWakeDepthM, 0.0f, 1.5f);   // (how near the top)
+                const float a = std::min(0.02f, 0.0035f * std::clamp(spd, 0.3f, 5.0f) * up * up);
+                if (a < 2.0e-4f) return;
+                const float dx = fx - pos_.x, dz = fz - pos_.z;
+                Wake w{dx * dx + dz * dz, fx, fz, a};
+                if (nw < RippleSim::kMaxDrops) wk[nw++] = w;
+                else {   // (keep the nearest)
+                    int fi = 0;
+                    for (int q = 1; q < nw; ++q) if (wk[q].d2 > wk[fi].d2) fi = q;
+                    if (w.d2 < wk[fi].d2) wk[fi] = w;
+                }
+            });
+            std::sort(wk, wk + nw, [](const Wake &p, const Wake &q) { return p.d2 < q.d2; });
+            for (int q = 0; q < nw; ++q)   // (push drops the ones past kMaxDrops -- the player's own went first)
+                ripple_.push(float(clip_.originX + double(wk[q].x)), float(clip_.originZ + double(wk[q].z)), 0.18f, -wk[q].a);
+        }
+        ripple_.update(ctx, dt, wx, wz);
+        const Falcor::float2 wc = ripple_.worldCorner();
+        tracer_.ripple = Falcor::float4(wc.x, wc.y, RippleSim::kCell, float(RippleSim::kN));
+        tracer_.rippleTex = ripple_.result();
+    }
     // THE SHORE'S SURF (user 2026-11-15: "finish the shore surf" -- TraceGround's surfWave): the waves that reach every
     // shore, from the same wind and fetch as the lake's own -- JONSWAP's fetch-limited height and peak period
     // (g Hs / U^2 = 1.6e-3 (g F / U^2)^1/2, g Tp / U = 0.286 (g F / U^2)^1/3, capped at a fully developed sea) -- and the
@@ -4265,7 +4370,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     if (tracer_.smoothWater.x > 0.5f) {
         static const bool kSurfOff = std::getenv("V2_SURF") && std::atoi(std::getenv("V2_SURF")) == 0;
         static const float kSurfH = std::getenv("V2_SURF_H") ? float(std::atof(std::getenv("V2_SURF_H"))) : -1.0f;
-        static const float kFetchS = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
+        static const float kFetchEnvS = std::getenv("V2_WATER_FETCH") ? float(std::atof(std::getenv("V2_WATER_FETCH"))) : 15000.0f;
+        const float kFetchS = opt_.newWater && !std::getenv("V2_WATER_FETCH") ? kNewWaterFetchM : kFetchEnvS;   // (the new water's)
         static const float kWindMinS = std::getenv("V2_WW_WIND_MIN") ? float(std::atof(std::getenv("V2_WW_WIND_MIN"))) : 10.0f;
         if (!kSurfOff) {
             const float U = std::max(waterMode_ == 2 ? std::max(kWindMinS, ocean_.windSpeed() * 1.6f) : ocean_.windSpeed(), 1.0f);
@@ -5388,7 +5494,12 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     const auto cp0 = std::chrono::steady_clock::now();
     {
         FrameBudget::Scope job(gFrameBudget, kJobClip, /*counts=*/false);   // (booked: the ground under you cannot wait)
-        clip_.update(ctx, pos_);
+        // THE NEW WATER'S BEDS, SAID AGAIN EVERY FRAME (user 2026-11-28, a shot of the pond in rectangles of dry stepped sand
+    // after a blink reload: "the water glitches"): the switch lives in clipground.cpp's file statics, and a reload brings
+    // fresh ones -- off -- so the strips rebuilt after it lost the layers beside strips that had them. opt_.newWater
+    // survives a reload; a change repaints once (setPondTerraces), the same answer costs one atomic store
+    ClipGround::setPondTerraces(opt_.newWater, true);
+    clip_.update(ctx, pos_);
     }
     const auto cp1 = std::chrono::steady_clock::now();
     {

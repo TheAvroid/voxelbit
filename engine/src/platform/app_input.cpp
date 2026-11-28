@@ -167,6 +167,23 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
             return true;   // (its repeats)
         }
     }
+    // E HELD ON THE CANOE (user 2026-11-28: "make it where the user has to hold e for a second to get it. have a led that
+    // goes around the e key"): with the crosshair on the canoe you are out of, the inventory key's press starts a hold
+    // and its release lets it go -- tickCanoeHold puts you in at a full second, the prompt's ring shows it filling
+    // (app_hud.cpp). Off the canoe E opens the inventory as ever
+    // (...AND E GETS YOU OUT OF A BOAT -- user 2026-11-28: "also make it e to leave the boat. not turn it": a press, at
+    //  once; a boat no longer turns on E -- app_capture.cpp. Its repeats and its release are eaten, so holding E after
+    //  boarding neither leaves again nor opens the inventory)
+    // (...AND NOW E OPENS THE INVENTORY IN THE CANOE, not out of it -- user 2026-11-28: "also let me open the inventory while
+    //  on the boat by pressing e": the press goes on to the inventory below (openShowcase lets the canoe's through); the
+    //  right button gets you out again -- carClick, unless the rod is in hand, whose reel it is. Other boats: E out, as asked)
+    if (bindHit(e.key, kBindInventory) && !consoleOpen_ && !pauseOpen_ && !quitting_ && car_.on && carSpec_.boat() &&
+        carSpec_.name != "canoe") {
+        if (e.type == KeyboardEvent::Type::KeyPressed) carExit();
+        return true;
+    }
+    // (E NO LONGER GETS YOU IN -- user 2026-11-28: "remove the e from getting it. put it back to right click": the right
+    //  button boards again, carClick; E leaving a boat, above, stays)
     // (Tab on its own replayed the last discovery -- "stone age" when none had fired yet -- from 2026-10-13 until the
     // user 2026-10-18: "take the stone age achievement get off of the tab button". Removed; replayDiscovery stays.)
     // X: TAPPED, THE CRAFTING MENU (user 2026-10-25: "put the crafting key on x" -- kBindCraft's default); HELD with the

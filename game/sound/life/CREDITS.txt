@@ -345,3 +345,10 @@ mallard/mallard_1..4.mp3 (the lake's mallards; cut, high-passed at 280 Hz, level
   "BIRDFowl Mallards crossing over ice in the inlet and quacking, Karlskrona, Sweden" by vhio,
   https://freesound.org/s/842617/ -- take 4 (372.25-375.0 s, denoised)
 (also downloaded, not used in the cuts: Freesound 263104 (pillonoise), 456770 (WavJunction.com) -- both CC0; source/audio/mallard)
+
+-- Freesound, CC0 (public domain dedication) -- added 2026-11-28 --
+../vehicles/canoe_paddle.wav (the canoe's paddle strokes; its steadiest 34.5 s, 76.7-111.2 s, looped with a 0.5 s
+crossfade, high-passed at 60 Hz, levelled to -22 LUFS):
+  "Kayak or Canoe, Paddling on Lake" by CHallSmith, https://freesound.org/s/870597/
+(also downloaded, not used: Freesound 702386 (egeexyz, CC0); Sonniss GDC 2019 The Sound Pack Tree "Jungle River Paddling -
+ Loop" and GDC 2018 Eiravaein Works kayak take -- source/audio/canoe)

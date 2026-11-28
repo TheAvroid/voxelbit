@@ -1,0 +1,12 @@
+# written by tools/voxelize_vehicle.py -- read by ForestApp::readVehicle (player/app_car.cpp)
+# lengths in VOXELS (10 cm) unless the key says _m; across + = the right, along + = toward the back
+kind boat
+body game/assets/vehicles/canoe_body.vox
+bodyup 2.00
+draft_m 0.15
+drive_m 0.90 2.40 1.50 0.60 1.20
+steer 0.70 3.00 3.00
+box_m 1.85 0.55 0.35
+cam_m 6.00 2.00
+reach_m 4.0
+spin_dps 45

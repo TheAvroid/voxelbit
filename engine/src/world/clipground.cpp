@@ -539,6 +539,27 @@ struct LakeReach {
             }
         return float(r);
     }
+    // ...AND EACH BODY'S ONE LEVEL (water.bat -- user 2026-11-28: "I want you to level out the water. just make it one y
+    // level" -> "well one body of water is at one y level"): lab = the cell's body (-1 land), lvl = that body's lowest
+    // water sample, metres over the datum -- its outlet, so it never stands over a bank. levelAt: the body under (wx, wz),
+    // or a neighbour's for a creek narrower than a 16 m cell (the lowest of them); -1 where none
+    std::vector<int32_t> lab;
+    std::vector<float> lvl;
+    float levelAt(double wx, double wz) const {
+        if (lab.empty()) return -1.0f;
+        const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
+        float best = -1.0f;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int x = ix + dx, z = iz + dz;
+                if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                const int32_t b = lab[size_t(z) * size_t(w) + size_t(x)];
+                if (b < 0) continue;
+                if (dx == 0 && dz == 0) return lvl[size_t(b)];
+                best = best < 0.0f ? lvl[size_t(b)] : std::min(best, lvl[size_t(b)]);
+            }
+        return best;
+    }
 };
 std::shared_ptr<const LakeReach> gLakeReach;
 // ...AND TWICE THAT (user 2026-10-14, later: "I want you to double the torqious water edges surface area"): every
@@ -568,8 +589,52 @@ constexpr int kFlatVox = 2;
 constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 2;   // (2: the levels held to the water's own height, 2026-11-17)
+constexpr int kWaterRulesVer = 19;   // (2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
 int gWaterRulesSeen20261012 = 0;
+std::atomic<bool> gPondTerraces{false};   // ClipGround::setPondTerraces -- read by waterDepthM on the strip workers
+std::atomic<bool> gTerraceRepaint{false};
+// THE NEW WATER'S BEACHES (user 2026-11-28, a shot of the pond's sand: "make the beaches have a smoother patterns, instead
+// of this jagged pattern"): the sand's 10 cm steps ran along the 1 m lidar's own cells -- straight runs, sharp corners,
+// zig-zags. On a beach cell (cover class 9) the height is the lidar's averaged over two rings (1.1 m and 2.2 m), so each
+// step's edge is a curve. Only with the new water (or water.bat's V2_POND_TERRACES); texelAt and nearColumn alike, so
+// what is drawn is what is walked.
+// (water.bat's V2_NEW_WATER / V2_POND_TERRACES -- and since the same afternoon earth.bat's [L] "new water" switch again:
+//  "I want you to impelement all of water.bats featured ... make the main lake on earth.bat have the same beach mechanics"
+//  -- it was water.bat's alone for an hour, "make sure to only be effecting water.bat")
+bool beachSmoothOn() {
+    static const bool env = (std::getenv("V2_POND_TERRACES") && std::atoi(std::getenv("V2_POND_TERRACES")) != 0) ||
+                            (std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0);
+    return env || gPondTerraces.load(std::memory_order_relaxed);
+}
+template <class H> float smoothBeachM(H &&h, double x, double z) {
+    float s = 4.0f * h(x, z);
+    for (int q = 0; q < 6; ++q) {
+        const double a = double(q) * 1.0471976;
+        s += 1.5f * h(x + 1.1 * std::cos(a), z + 1.1 * std::sin(a));
+    }
+    for (int q = 0; q < 8; ++q) {
+        const double a = double(q) * 0.7853982 + 0.3926991;
+        s += h(x + 2.2 * std::cos(a), z + 2.2 * std::sin(a));
+    }
+    return s / 21.0f;   // (4 + 6 x 1.5 + 8)
+}
+// A SMOOTH VALUE NOISE in [-1, 1] at world (x, z) over cells of `cell` metres (water.bat's organic pond bed): fixed by the
+// world point alone, so every level and the walk's window agree
+float bedNoise(double x, double z, double cell, uint32_t salt) {
+    const double fx = x / cell, fz = z / cell;
+    const double ix = std::floor(fx), iz = std::floor(fz);
+    const float tx = float(fx - ix), tz = float(fz - iz);
+    auto h = [salt](int64_t a, int64_t b) {
+        uint32_t k = uint32_t(a) * 0x8DA6B343u ^ uint32_t(b) * 0xD8163841u ^ salt;
+        k ^= k >> 15, k *= 0x2C1B3C6Du, k ^= k >> 12, k *= 0x297A2D39u, k ^= k >> 15;
+        return float(k & 0xFFFFFFu) / 8388607.5f - 1.0f;
+    };
+    const int64_t a = int64_t(ix), b = int64_t(iz);
+    const float sx = tx * tx * (3.0f - 2.0f * tx), sz = tz * tz * (3.0f - 2.0f * tz);
+    const float p = h(a, b) + (h(a + 1, b) - h(a, b)) * sx;
+    const float q = h(a, b + 1) + (h(a + 1, b + 1) - h(a, b + 1)) * sx;
+    return p + (q - p) * sz;
+}
 }  // namespace
 
 float ClipGround::waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const {
@@ -598,7 +663,74 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         const float t = std::clamp((shoreD - 48.0f) / (kShoreM - 48.0f), 0.0f, 1.0f);
         farD = shoreD + (c - shoreD) * t * t * (3.0f - 2.0f * t);
     }
-    auto rule = [&](float d) {
+    // V2_LAKE_MAX_DEPTH (m): no unsurveyed water deeper than this -- water.bat's pond (user 2026-11-28: "simulate a pond"):
+    // a beaver pond is 1-2.5 m deep, where this rule takes a 470 m pond's middle to 60 m
+    static const float kMaxDepthEnvM = std::getenv("V2_LAKE_MAX_DEPTH") ? std::max(0.3f, float(std::atof(std::getenv("V2_LAKE_MAX_DEPTH"))))
+                                                                      : -1.0f;
+    // (...and the NEW WATER's beds go no deeper than 10 m, every map alike -- [L], setPondTerraces; user 2026-11-28: "make
+    //  sure they are exactly the same")
+    constexpr float kNewWaterMaxDepthM = 10.0f;
+    static const bool kNewWaterEnv = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;   // (water.bat)
+    const float kMaxDepthM = kMaxDepthEnvM > 0.0f ? kMaxDepthEnvM
+                           : kNewWaterEnv || gPondTerraces.load(std::memory_order_relaxed) ? kNewWaterMaxDepthM : 1.0e9f;
+    // V2_POND_TERRACES=1 -- THE BED IN SMOOTH LAYERS DOWN INTO THE WATER (water.bat, user 2026-11-28: "smooth out the beaches
+    // and create a smooth cascading layers downwards into the water. not a fan of the current beach design"): the rule's
+    // straight shelf, its depth read off the cover's nearest 1 m shore distance, came out as rings of 10 cm steps cut along
+    // the shoreline's pixel staircase. Here, where nothing was surveyed: the smoothed shore distance (Shore::atSmooth), and
+    // the bed falls in even layers -- a flat tread of V2_TERRACE_W m (5), then a rounded drop of V2_TERRACE_H m (0.4) over
+    // its last 40% -- from 0.15 m at the waterline, until V2_LAKE_MAX_DEPTH
+    // (water.bat's V2_NEW_WATER holds them on too -- a blink reload's fresh gPondTerraces never drops them there)
+    static const bool kTerracesEnv = (std::getenv("V2_POND_TERRACES") && std::atoi(std::getenv("V2_POND_TERRACES")) != 0) ||
+                                     (std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0);
+    const bool kTerraces = kTerracesEnv || gPondTerraces.load(std::memory_order_relaxed);   // (or the new water's switch)
+    float terraceM = -1.0f;
+    // (the main lake: twice the cap, 20 m -- see stepM below; its drops 0.5 m, not 2 x 0.4 -- "I only see 2 layers. I want to
+    //  see atleast 5-6": six layers inside the ~3 m the jade shows the bed through, still deeper than ever by the middle)
+    const float kDeepMul = sh.bed.any ? 2.0f : 1.0f;
+    // (water.bat's own: 0.3 m drops on its unsurveyed water -- user 2026-11-28: "on water.bat. can you create smaller steps...
+    //  some of the cascading steps are too flat"; earth.bat's new water keeps its 0.4)
+    const float kDropMul = sh.bed.any ? 0.875f : kNewWaterEnv ? 0.75f : 1.0f;   // (0.35 m drops -- "MAKE THE STEPS SMALLER"; was 0.5 m)
+    {   // (once: which way the pond's bed goes -- the user: "the beaches are still uneffected")
+        static bool said = false;
+        if (kTerraces && !said) {
+            said = true;
+            std::printf("water: terraces on, survey bed %s (levels %d, level %.2f)\n", sh.bed.any ? "present (the layers over it -- the new water)" : "none",
+                        int(sh.bed.nLevels), double(sh.bed.levelM));
+            std::fflush(stdout);
+        }
+    }
+    // (...OVER THE SURVEYED BEDS TOO since 2026-11-28 -- user: "make the main lake on earth.bat have the same beach mechanics
+    //  ... along with the same cascading beach steps. ignore the real water data for the under water bed": with the new water
+    //  a reservoir's reconstructed bed (.levels) and Tahoe's survey give way to the layers like any unsurveyed lake)
+    if (kTerraces) {
+        // THE TREAD WEIGHTED BY THE WATER'S SIZE (user 2026-11-28: "can you extend the edges out more underwater: do 2x" -> "but
+        // also weight the shallow band against the size of the body of water. rivers should have these extended underwater
+        // edges for example" -> "double it again"): 2 m + 12% of its REACH (the farthest any of it lies from a bank -- the lake
+        // map's, 16 m cells), 3..18 m -- a creek's ~3 m layers, the pond's ~10 m, a big lake's 18 m. A river too narrow for the
+        // 16 m map to see counts as 8 m to its middle. V2_TERRACE_W (m) sets one width for all
+        static const float kTreadEnvM = std::getenv("V2_TERRACE_W") ? std::max(0.5f, float(std::atof(std::getenv("V2_TERRACE_W")))) : -1.0f;
+        const float reachR = reach > 0.0f ? reach : 8.0f;
+        // (the MAIN LAKE's half as wide -- user 2026-11-28, a shot of Diablo's shelf: "I only see 2 layers. I want to see atleast
+        //  5-6": its 18 m treads and 0.8 m drops put the third layer under more water than the jade lets the bed through)
+        const float kTreadM = kTreadEnvM > 0.0f ? kTreadEnvM : std::clamp(2.0f + 0.12f * reachR, 3.0f, 18.0f) * (sh.bed.any ? 0.35f : kNewWaterEnv ? 0.4f : 1.0f);   // (water.bat: 0.4 -- "too flat")   // ("MAKE THE STEPS SMALLER": 0.35, was 0.5)
+        static const float kStepM = std::getenv("V2_TERRACE_H") ? std::max(0.1f, float(std::atof(std::getenv("V2_TERRACE_H")))) : 0.4f;
+        // CLEAN CASCADING STEPS (user 2026-11-28, a shot of Diablo's shelf: "can you clean up this water pattern?" -> "it should
+        // be clean cascading steps"): no wander and no per-place drop any more -- they were the "organic" pass of the same
+        // morning ("make the beaches more organic, less of the weird patterns"), and grown with the 10-18 m treads they folded
+        // the layers into blobs, islands of shallow in the deep and pinched eyes. Now the shore distance averaged over a radius
+        // that grows with the tread (0.4 x, 3..8 m -- two rings of taps), and every layer the same width and the same drop:
+        // even bands following the shore down
+        const double smoothR = std::clamp(0.4 * double(kTreadM), 3.0, 8.0);
+        const float d = std::max(0.0f, sh.atSmooth(v, wx, wz, smoothR));
+        // THE MAIN LAKE TWICE AS DEEP (user 2026-11-28: "double the depth on earth.bat. the main lake again..we're focusing on
+        // the main lake, then we'll do the whole map"): a lake with a surveyed bed -- Diablo, and Ross and Gorge with it, the
+        // reservoirs' .levels beds -- goes to 2x the cap (20 m), its drops 1.25x and its treads half (5-6 layers in sight)
+        const float stepM = kDropMul * kStepM;
+        const float k = std::floor(d / kTreadM), f = d / kTreadM - k;   // (which layer; how far across it, 0..1)
+        const float u = std::clamp((f - 0.6f) / 0.4f, 0.0f, 1.0f);        // (the drop: the last 40% of the tread)
+        terraceM = 0.15f + stepM * (k + u * u * (3.0f - 2.0f * u));
+    }
+    auto ruleRaw = [&](float d) {
         // (the shelf NO WIDER THAN 45% OF THE WAY TO THE MIDDLE, 2026-10-25: widened to 96 m it was the whole of a 200 m
         //  lake bar its last few metres -- 3 m deep from bank to middle, no room for a fish; a pond keeps its old shelf)
         const float wide = std::min((kShelfDepthM - 0.15f) / (0.3f * mul), kShelfMaxEdgeM);
@@ -618,6 +750,14 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         const float u = 1.0f - (1.0f - t) * (1.0f - t);
         return kShelfDepthM + (deep - kShelfDepthM) * u;
     };
+    auto rule = [&](float d) { return std::min(ruleRaw(d), kMaxDepthM); };
+    // (the terraces ALL THE WAY DOWN -- user 2026-11-28: "keep the beaches cascading under water, the bottom is very flat":
+    //  layer after layer to the lake's own middle depth (the bowl's: 0.5 x its reach, 15..60 m) or V2_LAKE_MAX_DEPTH,
+    //  where it was the shelf's 3 m and a flat bottom past it)
+    if (terraceM >= 0.0f) {
+        const float deepM = std::clamp(0.5f * reach, std::max(15.0f, kShelfDepthM + 1.0f), 60.0f);
+        return std::min({terraceM, kMaxDepthM * kDeepMul, deepM});
+    }
     auto held = [&](float d) { return shelfDepthM(d, kShoreSlope, mul); };             // the survey's shore slope
     // NOT THE SURVEYED LAKE (its surface is not the survey's lake's: Fallen Leaf, a pond, a creek): its own rule
     // ...WITHIN HALF A METRE, NOT TWO (user 2026-10-14: "theres square artifacts in the water"): the lagoons behind the
@@ -689,16 +829,27 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     int rock = builtHere ? 0 : nearRockVox(x, z), wv = 0;
     if (rock && (const_cast<DemTiles &>(tiles_).coverAt(x, z) >> 4) == 9) rock = 0;   // (none on a beach -- texelAt's rule)
     float pondL = -1.0f;
+    float madeWetL = -1.0f, madeDryL = -1.0f;   // (the new water's smooth waterline -- smoothShoreAt)
     const NearWin *w = nearRaw_.load(std::memory_order_acquire);
     if (w && w->s.any && std::abs(x - w->x) < kNearHalfM - 2.0 && std::abs(z - w->z) < kNearHalfM - 2.0) {
         const int64_t ci = int64_t(i) + std::llround(originX / kCell0), cj = int64_t(j) + std::llround(originZ / kCell0);
         const double fx = (double(ci) + 0.5 + warpOf(int(ci), int(cj), 0)) * kCell0;
         const double fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
-        if (isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz) &&
-            !(builtHere && builtWaterGone(x, z, w->v.heightM(x, z)))) {   // (a puddle is ground -- Shore::dryAt; a pool too)
-            wv = int(std::clamp(std::lround(waterDepthHere(w->s, w->v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
+        const bool cw = isWater(w->v.cover(fx, fz)) && !w->s.dryAt(w->v, fx, fz) &&
+                        !(builtHere && builtWaterGone(x, z, w->v.heightM(x, z)));   // (a puddle is ground -- Shore::dryAt; a pool too)
+        bool wet = cw;
+        if (!builtHere && beachSmoothOn()) {   // (the new water's smooth waterline -- smoothShoreAt, as texelAt)
+            float L = -1.0f;
+            const bool s2 = smoothShoreAt(w->s, w->v, x, z, cw, &L);
+            if (s2 != cw) wet = s2, (s2 ? madeWetL : madeDryL) = L;
+        }
+        if (wet) {
+            // (water.bat: the bed read at the column's own middle, not through the patch warp's jitter -- the layers' edges under
+            //  the water as smooth as the waterline; user 2026-11-28: "on water.bat, smooth the edges under water as well")
+            const bool sm = beachSmoothOn();
+            wv = int(std::clamp(std::lround(waterDepthHere(w->s, w->v, sm ? x : fx, sm ? z : fz) / kCell0), 1L, long(kMaxWaterVox)));
             rock = 0;
-            pondL = w->s.levelAt(w->v, fx, fz);   // the water's level there, as texelAt
+            pondL = madeWetL >= 0.0f ? madeWetL : w->s.levelAt(w->v, fx, fz);   // the water's level there, as texelAt
         }
     } else if (isWater(const_cast<DemTiles &>(tiles_).coverAt(x, z)) &&
                !(builtHere && builtWaterGone(x, z, const_cast<DemTiles &>(tiles_).heightM(x, z)))) {
@@ -711,7 +862,10 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     }
 
     // the water's level IS its surface, flush with the bank, even over a DEM dipping under it
-    const float hM = pondL >= 0.0f ? pondL : nearHeightM(x, z);
+    float hM = pondL >= 0.0f ? pondL : nearHeightM(x, z);
+    if (wv == 0 && pondL < 0.0f && beachSmoothOn() && (beachAt(x, z) || madeDryL >= 0.0f))   // (the new water's smooth sand)
+        hM = smoothBeachM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z);
+    if (madeDryL >= 0.0f) hM = std::max(hM, madeDryL + kCell0);   // (sand made of a water cell: just over the water, as texelAt)
     *top = int(std::lround(hM / kCell0)) + rock - wv;
     // THE PEAKS' SNOW, walked on (texelAt adds the same)
     if (wv == 0 && !desertAt(x, z) && !beachAt(x, z))   // (none in the desert, nor on a beach -- see texelAt)
@@ -1428,16 +1582,20 @@ void ClipGround::buildLakeReach() {
     std::vector<uint8_t> seen(n, 0);
     std::vector<int> q, cells;
     int lakes = 0;
+    lr->lab.assign(n, -1);   // (each body's one level -- LakeReach::levelAt)
+    const bool hasHs = v.hs.size() == n;
     for (int start = 0; start < w * h; ++start) {
         if (seen[size_t(start)] || !d[size_t(start)]) continue;
         q.assign(1, start), cells.clear();
         seen[size_t(start)] = 1;
         uint32_t most = 0;
+        uint16_t low = 0xFFFFu;   // (its lowest water sample, voxels over the datum)
         while (!q.empty()) {
             const int c = q.back();
             q.pop_back();
             cells.push_back(c);
             most = std::max(most, d[size_t(c)]);
+            if (hasHs) low = std::min(low, v.hs[size_t(c)]);
             const int x = c % w, y = c / w;
             const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
             for (const auto &nn : nb) {
@@ -1447,7 +1605,8 @@ void ClipGround::buildLakeReach() {
             }
         }
         const uint16_t r = uint16_t(std::clamp(double(most) / 3.0 * lr->cell, 1.0, 65535.0));
-        for (int c : cells) lr->m[size_t(c)] = r;
+        for (int c : cells) lr->m[size_t(c)] = r, lr->lab[size_t(c)] = int32_t(lr->lvl.size());
+        lr->lvl.push_back(low != 0xFFFFu ? float(low) * kCell0 : -1.0f);
         ++lakes;
     }
     gLakeReach = lr;
@@ -1635,6 +1794,57 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                 else if (local[c] && dist[c] > 0.0f && sh.level[c] >= 0.0f)
                     sh.level[c] = std::clamp(sh.level[c], float(int(v.hs[c]) - kLevelDownVox) * kCell0, float(int(v.hs[c]) + kLevelUpVox) * kCell0);
             }
+            // THE NEW WATER'S LEVELS IN BANDS, NOT SPECKLE (user 2026-11-28, a shot of a creek's edge in scattered 10 cm steps:
+            // "make the water y level changes smoothed out. not scattered"): each cell above took the lowest bank within
+            // kRiverReachM -- and the lidar's bank wanders a voxel up and down from cell to cell, so neighbours took levels a
+            // voxel apart in a speckle, every one of them a little step with its edge lit. With the new water the levels set
+            // cell by cell are averaged over ~4 m (separable, over those cells only) and put back on whole voxels: the level
+            // falls in bands along the water. Never over the lowest bank in reach (bank[], filtered above) -- no water stands
+            // over the land beside it -- and still held to the water's own height
+            if (beachSmoothOn()) {
+                const int rb = std::max(1, int(std::lround(4.0 / double(1 << v.d))));
+                std::vector<float> sum(n, 0.0f), cnt(n, 0.0f), s2(n, 0.0f), c2(n, 0.0f);
+                for (size_t c = 0; c < n; ++c)
+                    if (local[c] && sh.level[c] >= 0.0f) sum[c] = sh.level[c], cnt[c] = 1.0f;
+                for (int y = 0; y < h; ++y)   // (along x)
+                    for (int x = 0; x < w; ++x) {
+                        float a = 0.0f, k = 0.0f;
+                        for (int o = std::max(0, x - rb); o <= std::min(w - 1, x + rb); ++o)
+                            a += sum[size_t(y) * w + o], k += cnt[size_t(y) * w + o];
+                        s2[size_t(y) * w + x] = a, c2[size_t(y) * w + x] = k;
+                    }
+                for (int y = 0; y < h; ++y)   // (along z)
+                    for (int x = 0; x < w; ++x) {
+                        const size_t c = size_t(y) * w + x;
+                        if (!local[c] || sh.level[c] < 0.0f) continue;
+                        float a = 0.0f, k = 0.0f;
+                        for (int o = std::max(0, y - rb); o <= std::min(h - 1, y + rb); ++o)
+                            a += s2[size_t(o) * w + x], k += c2[size_t(o) * w + x];
+                        if (k <= 0.0f) continue;
+                        float L = std::round(a / k / kCell0) * kCell0;
+                        if (bank[c] != 0xFFFFu) L = std::min(L, float(bank[c]) * kCell0);
+                        sh.level[c] = std::clamp(L, float(int(v.hs[c]) - kLevelDownVox) * kCell0,
+                                                 float(int(v.hs[c]) + kLevelUpVox) * kCell0);
+                    }
+            }
+        }
+        // ONE BODY OF WATER, ONE LEVEL (water.bat's V2_NEW_WATER -- user 2026-11-28: "I want you to level out the water.
+        // just make it one y level" -> "well one body of water is at one y level"): every water cell -- a pond's, a creek's,
+        // one cut off at this view's edge -- takes its whole body's level, the lowest of its water (buildLakeReach, the
+        // whole map at once, so every view and level agrees). A creek's upper reach lies in a cut channel under its banks
+        // rather than stepping down them. NOT earth.bat: its rivers join the big lakes for kilometres -- one level there
+        // would cut canyons
+        static const bool kOneLevel = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
+        if (kOneLevel && gLakeReach) {
+            const double cellS = double(1 << v.d);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const size_t c = size_t(y) * w + x;
+                    if (!isWater(v.cs[c]) || sh.level[c] == kDryLevel) continue;
+                    const float L = gLakeReach->levelAt((double(x + v.a0) + 0.5) * cellS - 0.5 * double(v.w0),
+                                                        (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0));
+                    if (L >= 0.0f) sh.level[c] = L;
+                }
         }
         // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)
         if (!oldS.empty()) {
@@ -1668,6 +1878,84 @@ float ClipGround::Shore::at(const DemTiles::View &v, double wx, double wz) const
     const int ix = std::clamp(int(std::lround((wx + v.w0 * 0.5) / s - 0.5)) - v.a0, 0, v.w - 1);
     const int iy = std::clamp(int(std::lround((wz + v.h0 * 0.5) / s - 0.5)) - v.b0, 0, v.h - 1);
     return m[size_t(iy) * v.w + ix];
+}
+
+void ClipGround::setPondTerraces(bool on, bool repaint) {
+    const bool was = gPondTerraces.exchange(on);
+    if (repaint && was != on) gTerraceRepaint = true;
+}
+
+// THE NEW WATER'S SMOOTH WATERLINE (user 2026-11-28, a shot of the pond's edge: "I want you to smooth the edges of the
+// sand"): the waterline was the 1 m cover's own -- each cell water or not, read through the patch warp's jitter (warpOf),
+// so the sand met the water in a frayed fringe of single voxels and stray squares. Here it is the cover's water smoothed:
+// bilinear between the cells' centres, averaged over a cross of +-0.8 cell, and wet past 0.5 -- give or take a slow noise
+// (+-0.1 over ~3 m) so the line wanders a little rather than tracing the cells' diagonals. A point it makes wet takes the
+// water's level from the water cells round it (their pond level, else their DEM -- a big lake's flat); a water cell it makes
+// dry stands just over that level (texelAt / nearColumn lift it), so no dry pit opens beside the water.
+bool ClipGround::smoothShoreAt(const Shore &sh, const DemTiles::View &v, double x, double z, bool coverWet, float *levelM) {
+    *levelM = -1.0f;
+    const double s = double(1 << v.d);
+    auto wetCell = [&](double cx, double cz) { return isWater(v.cover(cx, cz)) && !sh.dryAt(v, cx, cz); };
+    auto bil = [&](double px, double pz) {
+        const double fx = (px + v.w0 * 0.5) / s - 0.5, fz = (pz + v.h0 * 0.5) / s - 0.5;
+        const double ix = std::floor(fx), iz = std::floor(fz);
+        const float tx = float(fx - ix), tz = float(fz - iz);
+        const double x0 = (ix + 0.5) * s - v.w0 * 0.5, z0 = (iz + 0.5) * s - v.h0 * 0.5;
+        const float a = wetCell(x0, z0) ? 1.0f : 0.0f, b = wetCell(x0 + s, z0) ? 1.0f : 0.0f;
+        const float c = wetCell(x0, z0 + s) ? 1.0f : 0.0f, d = wetCell(x0 + s, z0 + s) ? 1.0f : 0.0f;
+        return (a + (b - a) * tx) + ((c + (d - c) * tx) - (a + (b - a) * tx)) * tz;
+    };
+    const double r = 0.8 * s;
+    const float m = 0.2f * (bil(x, z) + bil(x + r, z) + bil(x - r, z) + bil(x, z + r) + bil(x, z - r));
+    const bool wet = m > 0.5f + 0.1f * bedNoise(x, z, 3.0 * s, 0x6C1Fu);
+    if (wet == coverWet) return wet;
+    // the level: the highest of the water cells' round the point (a pond's one level, else their DEM -- the lake's flat)
+    float L = -1.0f, Llo = 1.0e30f;
+    for (int q = 0; q < 9; ++q) {
+        const double cx = x + double(q % 3 - 1) * s, cz = z + double(q / 3 - 1) * s;
+        if (!wetCell(cx, cz)) continue;
+        const float l = sh.levelAt(v, cx, cz), lv = l >= 0.0f ? l : v.heightM(cx, cz);
+        L = std::max(L, lv), Llo = std::min(Llo, lv);
+    }
+    if (L < 0.0f) return coverWet;   // (no water cell beside it to take a level from: as the cover says)
+    // ...NOT ON A RIVER (user 2026-11-28, a shot of a creek: "can you you patch up the rivers: some areas are lifted up and
+    // theres transparency"): a river's level steps down cell by cell, so a point made wet took the HIGHEST step beside it --
+    // water standing over its own stretch -- and a cell made dry was lifted over the step, a sand bar showing through the
+    // water. Where the water round the point is not one level (more than a voxel apart), the cover's own line stands
+    // (ANY step, not only past one voxel -- user 2026-11-28, a shot of white lines across a creek: "the water is artifacting..
+    //  must be an issue with water changing y levels": a single 10 cm step still lifted sand over the lower stretch)
+    if (L - Llo > 0.01f) return coverWet;
+    *levelM = L;
+    return wet;
+}
+
+float ClipGround::Shore::atSmooth(const DemTiles::View &v, double wx, double wz, double radiusM) const {
+    if (!any) return 0.0f;
+    const double s = double(1 << v.d);
+    auto cell = [&](int x, int y) {
+        x = std::clamp(x, 0, v.w - 1), y = std::clamp(y, 0, v.h - 1);
+        return m[size_t(y) * v.w + x];
+    };
+    auto bil = [&](double x, double z) {   // (cell (i, j)'s middle is at ((i + a0 + 0.5) s - w0 / 2) -- see at)
+        const double fx = (x + v.w0 * 0.5) / s - 0.5 - double(v.a0), fz = (z + v.h0 * 0.5) / s - 0.5 - double(v.b0);
+        const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+        const float tx = float(fx - ix), tz = float(fz - iz);
+        const float a = cell(ix, iz) + (cell(ix + 1, iz) - cell(ix, iz)) * tx;
+        const float b = cell(ix, iz + 1) + (cell(ix + 1, iz + 1) - cell(ix, iz + 1)) * tx;
+        return a + (b - a) * tz;
+    };
+    if (radiusM <= 0.0) {
+        const double r = 1.5 * s;
+        return 0.2f * (bil(wx, wz) + bil(wx + r, wz) + bil(wx - r, wz) + bil(wx, wz + r) + bil(wx, wz - r));
+    }
+    // (the middle, six taps at half the radius and six at all of it, the rings turned 30 degrees apart)
+    const double r = std::max(radiusM, 1.5 * s);
+    float sum = 2.0f * bil(wx, wz);
+    for (int q = 0; q < 6; ++q) {
+        const double a = double(q) * 1.0471976, b = a + 0.5235988;
+        sum += bil(wx + 0.5 * r * std::cos(a), wz + 0.5 * r * std::sin(a)) + bil(wx + r * std::cos(b), wz + r * std::sin(b));
+    }
+    return sum / 14.0f;
 }
 
 float ClipGround::Shore::levelAt(const DemTiles::View &v, double wx, double wz) const {
@@ -1876,22 +2164,41 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
         fx = (double(ci) + 0.5 + warpOf(int(ci), int(cj), 0)) * kCell0;
         fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
     }
-    const uint8_t cv = v.cover(fx, fz);
+    uint8_t cv = v.cover(fx, fz);
+    // THE NEW WATER'S SMOOTH WATERLINE (smoothShoreAt -- nearColumn decides the same): wet or dry off the cover's water
+    // smoothed into a curve; a point made wet is water (its level edgeL), a water cell made dry is sand standing over it
+    float edgeL = -1.0f;
+    bool madeWet = false, madeDry = false;
+    if (sh && sh->any && !builtHere && beachSmoothOn()) {
+        const bool cw = isWater(cv) && !sh->dryAt(v, fx, fz);
+        float L = -1.0f;
+        const bool w = smoothShoreAt(*sh, v, wx, wz, cw, &L);
+        if (w != cw) {
+            edgeL = L;
+            if (w) madeWet = true, cv = uint8_t((5u << 4) | (cv & 0x0Fu));
+            else madeDry = true, cv = uint8_t((9u << 4) | (cv & 0x0Fu));
+        }
+    }
     // (NO STONE ON THE SAND -- user 2026-11-12: "get the stone off the sandy beaches": a beach cell (class 9) takes no lidar
     //  rock raise; tools/beaches.py takes the loose boulders off it too)
     if ((cv >> 4) == 9) rock = 0;
+    // (the new water's smooth sand -- smoothBeachM; nearColumn walks the same)
+    if ((cv >> 4) == 9 && beachSmoothOn()) top = std::lround(smoothBeachM([&v](double px, double pz) { return v.heightM(px, pz); }, wx, wz) / kCell0);
+    if (madeDry) top = std::max(top, std::lround(edgeL / kCell0) + 1);   // (sand made of a water cell: just over the water)
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
     // too small to hold water -- or a pool on built land (builtWaterGone): ground
     const bool puddle = sh && sh->any && isWater(cv) && (sh->dryAt(v, fx, fz) || (builtHere && builtWaterGone(wx, wz, asl)));
     if (sh && sh->any && isWater(cv) && !puddle) {
-        const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthHere(*sh, v, fx, fz) / kCell0), 1L, long(kMaxWaterVox)));
+        // (water.bat: the bed at the column's own middle, not the warp's jittered point -- nearColumn reads the same)
+        const bool sm = beachSmoothOn();
+        const uint32_t d = uint32_t(std::clamp(std::lround(waterDepthHere(*sh, v, sm ? wx : fx, sm ? wz : fz) / kCell0), 1L, long(kMaxWaterVox)));
         if (showWater) water = d;
         else dryBed = d;   // the WORLD box's water off: the lake's bed, dry (a Sand column -- its class is water)
         rock = 0;
         // ...AT ITS LEVEL (see Shore::level and shoreOf): flush with the bank, even where the DEM
         // under the water dips below it (the creek's own bed -- under that the shore rule digs on)
-        const float L = sh->levelAt(v, fx, fz);
+        const float L = madeWet ? edgeL : sh->levelAt(v, fx, fz);   // (made wet: the level of the water beside it)
         if (L >= 0.0f) top = std::lround(L / kCell0);
     }
     top += long(rock) - long(water) - long(dryBed);
@@ -3290,7 +3597,12 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
         refreshInit_ = true;
         if (frame_ > 2) refreshMask_ |= (1u << kLevels) - 1u;
     }
-    if (gWaterRulesSeen20261012 != kWaterRulesVer) {   // new water rules swapped in: repaint, re-pin
+    // THE WHOLE-MAP LAKES, AGAIN AFTER A CODE SWAP (2026-11-28): gLakeReach is this file's static, and a blink reload brings a
+    // fresh, empty one -- every reach, tread and one-level rule then fell back to its default until the next launch. Made
+    // again here the frame it is missing (a few ms, once); the repaint below follows the new rules' version as before
+    if (!gLakeReach && ok) buildLakeReach();
+    // (...or the new water's beds switched mid-game -- setPondTerraces)
+    if (gWaterRulesSeen20261012 != kWaterRulesVer || gTerraceRepaint.exchange(false)) {   // new water rules swapped in: repaint, re-pin
         gWaterRulesSeen20261012 = kWaterRulesVer;
         if (frame_ > 2) {
             refreshMask_ |= (1u << kLevels) - 1u;

@@ -1910,6 +1910,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
                                       // THE VEHICLES (user 2026-11-17: "enable the prompt box for players. they should be able to spawn
                                       // the plane, car, etc"): /car, /plane, /jet, /boat -- with their names and "out"
                                       v == "car" || v == "plane" || v == "jet" || v == "boat" || v == "reset" ||   // (/reset: 11-20)
+                                      v == "canoe" ||     // (/canoe: 11-28, the cedar canoe -- not on the list below)
                                       v == "smokies" ||   // (the place by name: 11-21; /cascades + /rockies removed 11-23)
                                       v == "rtp"          // (a random teleport on this map / in this level: 11-23)
                                   ? runCommand(typed)
@@ -4116,16 +4117,20 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     char vb[24];
     if (page == 0) {
         // -- WATER: its terms (live bits of tracer_.waterFlags -- the voxel ocean's stays off the panel), the wave height,
-        //    and "all on"
+        //    and "all on" -- under THE NEW WATER's switch (user 2026-11-28: "can you put this new water on a toggle on
+        //    earth.bat... under the l panel. toggle the new and old water"; Options::newWater, applyNewWater)
+        if (switchRow("newwater", "new water", cell(0), colW, opt_.newWater)) {
+            applyNewWater(true);
+            saveSettings();
+        }
         for (int b = 0; b < 11; ++b) {
             char id[16];
             std::snprintf(id, sizeof id, "w%d", b);
-            switchRow(id, kWaterRows[b], cell(b), colW, waterTerm_[b]);
+            switchRow(id, kWaterRows[b], cell(b + 1), colW, waterTerm_[b]);
         }
-        y += 11.0f * rowH;
-        std::snprintf(vb, sizeof vb, "%.2f", double(tracer_.waterWaveGain));
-        sliderRow("wave", "wave height", ImVec2(x, y), W, tracer_.waterWaveGain, 0.0f, 1.0f, 0, vb);
-        y += rowH;
+        y += 12.0f * rowH;
+        // (no "wave height" slider since 2026-11-28 -- user: "remove wave hiehght slider from the panel, doesnt work": it
+        //  scaled tracer_.waterWaveGain, which the smooth water and WaveWorks never read)
         {
             const char *t = "all on";
             const float chipH = floorf(uu * 1.4f), chipW = textW(t, fr) + uu * 2.4f;

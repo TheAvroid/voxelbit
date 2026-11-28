@@ -252,6 +252,7 @@ target_sources(v1 PRIVATE
     shaders/WaterWaves.cs.slang
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang
+    shaders/RippleSim.cs.slang   # the pond's own ripples, Crest's dynamic waves (render/ripplesim.h -- water.bat)
     shaders/WaveWorksAdapt.cs.slang
     shaders/WaterGrid.cs.slang
     shaders/SurfSim.cs.slang

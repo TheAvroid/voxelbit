@@ -1178,6 +1178,24 @@ std::string ForestApp::runCommand(std::string line) {
         if (arg == "runabout" || arg == "motorboat" || arg == "speedboat" || arg == "motor") return spawnVehicle("boat");
         return spawnVehicle("sailboat");
     }
+    // /canoe (user 2026-11-28: "can you find me a high quality canoe and voxelize it. I want a wooden canoe" + "put it in
+    // water.bat" + "summon with /canoe"): the cedar canoe (tools/voxelize_vehicle.py canoe -> game/assets/vehicles/
+    // canoe.vehicle) on the water in front of you, you in it -- a boat as /boat's, its keys and "out" the same
+    if (verb == "canoe" && !world_.levelOn()) {
+        const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
+        if (arg == "out") {
+            carScript_.clear();
+            carExit();
+            return "canoe: out";
+        }
+        if (keys) {
+            if (!car_.on || !carSpec_.boat()) return "canoe: not in one -- /canoe first";
+            carScript_ = arg == "stop" ? std::string("-") : arg;
+            return "canoe: keys " + carScript_;
+        }
+        carScript_.clear();
+        return spawnVehicle("canoe");
+    }
     // /jet (user 2026-11-16: "make the jet on /jet and make this stunt plane on /plane"): the F-16, as /plane was -- the
     // same verb's keys and "out" ("jet w", "jet out")
     if (verb == "jet" && !world_.levelOn()) {

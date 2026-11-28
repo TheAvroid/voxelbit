@@ -1284,6 +1284,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         else if (k == "world_flowers") o->showFlowers = v != 0.0f;
         else if (k == "world_grass") o->showGrass = v != 0.0f;
         else if (k == "world_water") o->showWater = v != 0.0f;
+        else if (k == "new_water") o->newWater = o->newWaterFile = v != 0.0f;   // [L] -> water: the new water (Options)
         else if (k == "world_fungi") o->showMushrooms = v != 0.0f;   // (not world_mushrooms -- see Options::showMushrooms)
         else if (k == "long_shadows") o->longShadows = v != 0.0f;     // [L]'s SHADOWS box (2026-11-22)
         else if (k == "long_shadow_x") o->longShadowX = std::clamp(v, 1.0f, 6.0f);

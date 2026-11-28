@@ -147,6 +147,9 @@ cbuffer gClipCB
     // shrubs', 1.zw the boulders'
     float4 gPlantFade0;
     float4 gPlantFade1;
+    // THE POND'S OWN RIPPLES (render/ripplesim.h, gRipple -- Crest's dynamic waves; user 2026-11-28, water.bat: "simulate a
+    // pond"): xy the window's WORLD corner (m), z its cell (m), w its cells a side (0: off)
+    float4 gClip42;
 };
 
 static const int kClipN = 2048;
@@ -310,6 +313,7 @@ static int gWalkHitMip = 0;   // (V2_GROUND_DEBUG=5: the mip of the block the hi
 #ifndef V2_SMOOTH_WATER
 #define V2_SMOOTH_WATER 0
 #endif
+Texture2D<float4> gRipple;        // render/ripplesim.h's result: the ripples' height, dh/dx, dh/dz (gClip42) -- see rippleEta
 Texture2D<float4> gOceanSlope0;   // render/oceanfft.h's out1: dh/dx, dh/dz, the Jacobian
 Texture2D<float4> gOceanSlope1;
 Texture2D<float4> gOceanSlope2;
@@ -776,6 +780,25 @@ float wakeEta(float2 pl, out float foam)
     return A * (eta1 + eta2) - 0.08f * churnMask * min(U, 6.0f) / 6.0f + bowEta;
 }
 
+// THE POND'S RIPPLES at WORLD point pw (render/ripplesim.h -- Crest's dynamic waves): their height (m) and slope, faded to
+// nothing over the window's last 2 m. The texture is toroidal: texel = world cell mod N, so the wrap sampler reads it
+// straight from the world position
+float rippleEta(float2 pw, out float2 sl)
+{
+    sl = float2(0.0f, 0.0f);
+    if (gClip42.w < 1.0f)
+        return 0.0f;
+    const float side = gClip42.z * gClip42.w;
+    const float2 e = pw - gClip42.xy;
+    const float edge = min(min(e.x, e.y), min(side - e.x, side - e.y));
+    if (edge <= 0.0f)
+        return 0.0f;
+    const float k = saturate(edge / 2.0f);
+    const float4 r = gRipple.SampleLevel(gOceanSamp, pw / side, 0.0f);
+    sl = k * r.yz;
+    return k * r.x;
+}
+
 // A WATER COLUMN'S EXTRA HEIGHT (surf + wake) at local pl, for the camera's march -- the surf off the entry's depth and
 // gradient carried in a straight line (gSurfLin), so a step costs no texel reads
 struct SurfLin { float on; float d0; float2 p0; float2 grad; };
@@ -790,6 +813,7 @@ float surfExtraHeight(float2 pl)
         h += surfWave(pl + gClip10.xy, d, gSurfLin.grad, sl, f);
     }
     if (gClip39.w > 0.0f && dot(pl - gClip39.xy, pl - gClip39.xy) < 200.0f * 200.0f) h += wakeEta(pl, f);
+    if (gClip42.w > 0.5f) h += rippleEta(pl + gClip10.xy, sl);   // (the pond's ripples -- rippleEta)
     return h;
 }
 // ...and how far either side of the still line it can reach (the march's slab)
@@ -798,6 +822,7 @@ float surfExtraReach(float d0)
     float a = 0.0f;
     if (gSurfLin.on > 0.5f) a += min(2.2f * gClip37.y, 0.78f * max(d0, 0.0f) + 0.05f) + 0.05f;
     if (gClip39.w > 0.0f) a += 0.5f;
+    if (gClip42.w > 0.5f) a += 0.12f;   // (the ripples -- rippleEta)
     return a;
 }
 
@@ -1081,7 +1106,13 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // the surface (yIn < S on the way down) and goes on through no water to the bed -- shaded dry: a thin bright line
         // along the level's square. A ray coming down from above the water (its origin over this surface) that is within
         // a voxel and a half under it where it comes in is meeting the surface there.
-        if (wet && sheets && !crossS && D.y < 0.0f && yIn < S && yIn > S - 1.5f * vscale && yOut < yIn &&
+        // ...AND A RIVER'S STEP, WITH THE NEW WATER (user 2026-11-28, a shot of a creek with a band of dry stepped sand across
+        // it where its level drops: "its still broken"): the upper stretch ends in a face of water a voxel or several over the
+        // lower; a ray coming down the river meets that face UNDER the upper surface -- past 1.5 voxels it was taken for no
+        // water at all and the shallow terraced bed behind the face drawn dry. With the new water (V6Params::waterGlacial) a
+        // ray from above entering a wet column through its side within 10 voxels (1 m) under its top meets the water there
+        if (wet && sheets && !crossS && D.y < 0.0f && yIn < S &&
+            yIn > S - (gParams.waterGlacial > 0.5f ? 10.0f : 1.5f) * vscale && yOut < yIn &&
             o.y > gClip0.x + S * L.y)
         {
             crossS = true;
@@ -1106,7 +1137,7 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // (...the surf's and the wake's crests too -- 2026-11-15)
         if (crossS && gClip9.x > 0.5f && !gWalkCamRay &&
             abs(o.y - (gClip0.x + S * L.y)) < 4.0f * gClip9.y * shoalW + 0.15f + 2.2f * gClip37.y * gClip37.x +
-                                                   (gClip39.w > 0.0f ? 0.5f : 0.0f))
+                                                   (gClip39.w > 0.0f ? 0.5f : 0.0f) + (gClip42.w > 0.5f ? 0.12f : 0.0f))
             crossS = false;
         // THE SURF, THE RIVERS AND THE WAKE (2026-11-15): where the camera's ray crosses the still line -- a river there
         // carries no lake waves and no surf; a shore's shallows take the surf off the bed's depth and slope there
@@ -2272,7 +2303,15 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
         // (the seam a DARK STONE GREY, not near-black -- user 2026-11-19: "less dark grey in between the rocks")
         if (crack) tc = rockStoneMean() * (0.42f + 0.16f * r1);
         if (lvl >= 2) tc = lerp(tc, rockStoneMean() * (0.8f + 0.4f * s0), 0.65f);
-        tc *= (0.88f + 0.24f * wNoise2(wxz / 23.0f)) * lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 41.0f + 5.3f));
+        const float3 drift = (0.88f + 0.24f * wNoise2(wxz / 23.0f)) * lerp(float3(1.05f, 1.0f, 0.93f), float3(0.95f, 1.0f, 1.06f), wNoise2(wxz / 41.0f + 5.3f));
+        tc *= drift;
+        // FAR OFF, THE STONES' AVERAGE (user 2026-11-28, a far peak's talus in a lattice of dark dots: "at a distance the
+        // LODs are noticable... refine them a bit"): a stone is ~0.7 m and its seam a voxel; once a pixel's footprint is a
+        // good part of a stone, one pixel in a few lands on a seam and the rest on stones -- the seams alias into a regular
+        // grid of dark specks (the lvl >= 2 blend above still left them 35% dark). From a 25 cm footprint to 75 cm the
+        // stones and seams go over to their mean under the same 23 / 41 m drift -- the slope keeps its broad light and dark
+        const float stoneFar = saturate((t * groundConeCamera() - 0.25f) / 0.5f);
+        if (stoneFar > 0.0f) tc = lerp(tc, rockStoneMean() * drift, stoneFar);
         L.albedo = tc;
         L.roughness = 0.9f;
     }
@@ -2951,7 +2990,39 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     // THE PEAKS' SNOW (gTexSnow): v1.6's matte white (mat::SNOW_0..2, voxelworld.h), one of its three a voxel
     // -- taken down to late-season snow (~0.8: v1.6's 0.93 blew the summit out to one flat sheet) and
     // mottled over ~6 m, the sun-crust brighter than the older, dustier pack, so a slope reads its shape
-    if (gTexSnow(hv0) || pileSnow)
+    // ...ITS EDGE NOT IN SQUARES AT A DISTANCE (user 2026-11-28, a far ridge's snowfields in white blocks: "the white snow
+    // looks like squares at distance: fix that"): the snow is a bit a column, and out where a level's column is 0.4-13 m
+    // across its edge ran along the columns -- a staircase of squares. On a coarse level the hit now asks its column and
+    // the three toward its nearest corner, blends their snow by where in the column it lies (the four corners' share),
+    // and is snow where that share passes a threshold that wanders with a world-fixed noise about the column's own size
+    // and a finer grain: the edge runs between the columns' centres as a ragged line, the fields' shapes kept
+    bool snowHere = gTexSnow(hv0);
+    if (lvl >= 2)
+    {
+        const float cell = gClipLevel[lvl].y;
+        const float2 u = pv.xz / cell - 0.5f;
+        const float2 fu = u - floor(u);   // (where in the 2 x 2 of column centres round it, from the lower one)
+        // (the hit's own column is the centre nearest it: under half way, the lower one -- its neighbour the next up; past
+        //  half way, the upper -- its neighbour the one below)
+        const int2 sgn = int2(fu.x < 0.5f ? 1 : -1, fu.y < 0.5f ? 1 : -1);
+        const int2 cA = c, cB = (c + int2(sgn.x, 0)) & (kClipN - 1), cC = (c + int2(0, sgn.y)) & (kClipN - 1), cD = (c + sgn) & (kClipN - 1);
+        const float sA = gTexSnow(hv0) ? 1.0f : 0.0f;
+        const float sB = gTexSnow(gClipH.Load(int4(cB, lvl, 0))) ? 1.0f : 0.0f;
+        const float sC = gTexSnow(gClipH.Load(int4(cC, lvl, 0))) ? 1.0f : 0.0f;
+        const float sD = gTexSnow(gClipH.Load(int4(cD, lvl, 0))) ? 1.0f : 0.0f;
+        if (sA + sB + sC + sD > 0.5f && sA + sB + sC + sD < 3.5f)
+        {
+            // the weights: bilinear between the four centres -- this column's share along each way 1 at its own centre,
+            // 0.5 at its edge (dx, dz: how far from its centre, in columns, 0..0.5)
+            const float dx = fu.x < 0.5f ? fu.x : 1.0f - fu.x, dz = fu.y < 0.5f ? fu.y : 1.0f - fu.y;
+            const float ax = 1.0f - dx, az = 1.0f - dz;
+            const float share = sA * ax * az + sB * (1.0f - ax) * az + sC * ax * (1.0f - az) + sD * (1.0f - ax) * (1.0f - az);
+            const float2 pw = pv.xz + gClip10.xy;
+            const float thr = 0.5f + 0.32f * (wNoise2(pw / (1.7f * cell)) - 0.5f) + 0.18f * (wNoise2(pw / (0.45f * cell) + 7.3f) - 0.5f);
+            snowHere = share > thr;
+        }
+    }
+    if (snowHere || pileSnow)
     {
         const int3 vc = int3(floor(pv / gClipLevel[0].y));
         const float vj = frac(sin(dot(float3(vc), float3(27.17f, 91.31f, 43.73f))) * 43758.5453f);
@@ -3083,12 +3154,22 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             // meeting the water reads it at the bounce's cone, as its walk does -- the chop and the ripples it could
             // never resolve drop out, as they do for a far pixel; the camera's ray still reads every wave
             const float fp = h.t * (gWalkCamRay ? groundConeCamera() : groundConeBounce());
-            smoothEta(h.p.xz, fp, sl, foam);
+            // THE NEW WATER'S SURFACE IN VOXELS (user 2026-11-28, a shot of the glare off the pond: "can you make the sun glare
+            // on the water pixelated"): its normal -- so the sun's glare and every reflection with it -- read at the middle of
+            // the 10 cm cell of the WORLD's grid the point is in (the whitecaps' cells, below: one grows with range so it never
+            // shrinks under a pixel and shimmers). Each cell one facet: the glare breaks into voxels. pN: where it is read
+            float2 pN = h.p.xz;
+            if (gParams.waterGlacial > 0.5f)
+            {
+                const float cmN = featureSizeM(h.t, kVoxelM);
+                pN = (floor((h.p.xz + gClip10.xy) / cmN) + 0.5f) * cmN - gClip10.xy;
+            }
+            smoothEta(pN, fp, sl, foam);
             // THE RIPPLES UNDER THE CHOP (normal only): a JONSWAP lake under-counts the 5-40 cm
             // waves that make a glitter path, so the chop's slopes are read again at 1/3.7 of
             // their scale, turned 37 degrees -- the same slopes, smaller -- gone by ~9 cm a pixel
             {
-                const float2 pw = h.p.xz + gClip10.xy;
+                const float2 pw = pN + gClip10.xy;
                 const float2 q = float2(0.8f * pw.x - 0.6f * pw.y, 0.6f * pw.x + 0.8f * pw.y) * 3.7f;
                 const float wd = 0.7f * (1.0f - smoothstep(0.02f, 0.09f, fp));
                 if (wd > 0.0f) sl += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / smoothTile(2), 0.0f).xy;
@@ -3097,7 +3178,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             // coming out by the geometric normal (Trace.cs, 2026-10-14) -- one flipped to face the ray said "in" both ways
             // THE RIVER, THE SURF AND THE WAKE (2026-11-15 -- see surfWave): a river's water runs, it carries no lake
             // waves; a shore's shallows take the surf; the boat's trail its Kelvin wake. slX / foamX are theirs
-            const float2 pwR = h.p.xz + gClip10.xy;
+            const float2 pwR = pN + gClip10.xy;
             const float4 rv = riverFlow(pwR);
             const float rsp = length(rv.xy);
             const float river = rsp > 0.05f ? saturate(0.35f + 3.0f * rv.z) : 0.0f;
@@ -3139,7 +3220,7 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 float dd;
                 float2 gr, s2;
                 float f2;
-                if (surfField(h.p.xz, dd, gr))
+                if (surfField(pN, dd, gr))
                 {
                     surfWave(pwR, dd, gr, s2, f2);
                     slX += s2;
@@ -3156,13 +3237,19 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 for (int k = 0; k < 3; ++k)
                 {
                     float fk;
-                    const float hk = wakeEta(h.p.xz + (k == 1 ? float2(e, 0.0f) : k == 2 ? float2(0.0f, e) : float2(0.0f, 0.0f)), fk);
+                    const float hk = wakeEta(pN + (k == 1 ? float2(e, 0.0f) : k == 2 ? float2(0.0f, e) : float2(0.0f, 0.0f)), fk);
                     if (k == 0) { e0 = hk; fw = fk; }
                     else if (k == 1) ex = hk;
                     else ez = hk;
                 }
                 slX += float2(ex - e0, ez - e0) / e;
                 foamX = max(foamX, fw);
+            }
+            if (gClip42.w > 0.5f)
+            {   // THE POND'S RIPPLES (rippleEta): their slope on the normal, whatever the depth -- a ring runs to the bank
+                float2 sr;
+                rippleEta(pN + gClip10.xy, sr);
+                slX += sr;
             }
             h.ng = float3(0.0f, 1.0f, 0.0f);
             h.ns = normalize(float3(-sl.x * shoal - slX.x, 1.0f, -sl.y * shoal - slX.y));

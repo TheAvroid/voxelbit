@@ -1484,6 +1484,18 @@ void traceMain(uint3 tid)
                 waterScat = float3(0.022f, 0.132f, 0.140f);
             }
 #endif
+            // ...AND THE SAME WATER WITHOUT WaveWorks (water.bat's pond, user 2026-11-28: "make the color of the water more
+            // cyan like north cascades"): the NEW WATER ([L] -> V6Params::waterGlacial, or V2_GLACIAL_WATER=1 compiled in)
+            // gives every water this glacial jade-cyan whatever the wave model -- the smooth FFT water's pond was the swamp's
+            // tea brown (V2_BLACKWATER) before
+#ifndef V2_GLACIAL_WATER
+#define V2_GLACIAL_WATER 0   // (a program compiled without the tracer's defines -- the cache updates)
+#endif
+            if (V2_GLACIAL_WATER != 0 || gParams.waterGlacial > 0.5f)
+            {
+                waterSigma = float3(0.30f, 0.088f, 0.096f);
+                waterScat = float3(0.022f, 0.132f, 0.140f);
+            }
             // ...A QUARTER CLEARER (user 2026-10-26: "make the water 25% more transparent. then let me toggle between the old
             // water and the new water with \"): V6Params::waterClear scales the absorption and the in-scatter alike -- the
             // same colour, seen a third further; 1 is the old water
@@ -2404,12 +2416,18 @@ void traceMain(uint3 tid)
                 // water pixel, and a reflection seen IN a reflection is not
                 // worth a second round of that.
                 // -------------------------------------------------------------
-                if (waterOn(kWFReflect) && depth == 0 && entering)
+                // ...ONLY A MIRROR THAT LOOKS UP, AND ONLY WHAT STANDS ABOVE THE WATER (user 2026-11-28, water.bat with the
+                // reflection on: "the reflection in the water is creating a white band thats reflecting off the water"): a
+                // wave face tilted away sends the mirror DOWN -- traced, it went into the pond and met its own shallow sand
+                // bed, shaded at full sun with no water in the way: a hazy white band across the lake where the waves tip
+                // that far. A downward mirror keeps reflR (the water's own colour, above), and a hit under the surface
+                // (the bed, or the next wave's underside) is not a reflection either.
+                if (waterOn(kWFReflect) && depth == 0 && entering && rdir.y > 0.01f)
                 {
                     gReflectTrace = true;   // (no smoke in the mirror -- MASK_CAMONLY)
                     const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, MASK_WORLD);
                     gReflectTrace = false;
-                    if (rh.hit)
+                    if (rh.hit && rh.p.y > h.p.y + 0.05f)
                     {
                         float3 lit = float3(0.0f);
                         const float ndl = max(dot(rh.ns, gParams.sky.sunDir), 0.0f);

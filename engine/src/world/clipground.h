@@ -176,6 +176,9 @@ struct ClipGround {
     // ...and a lake's surface over it: the top WATER voxel, kNoLake where it is dry
     static constexpr int kNoLake = -1000000000;
     int lakeTopVox(int i, int j) const;
+    // THE ORGANIC LAYERED BEDS ON EVERY UNSURVEYED LAKE (the new water, [L] -> water -- Options::newWater; V2_POND_TERRACES=1
+    // holds them on): repaint = the running game's levels and the walk's window rebuilt with them (false before a load)
+    static void setPondTerraces(bool on, bool repaint);
     // -- WHAT THE PLAYER DUG (the Kebler prototype's step 6, 2026-10-10: edits in
     //    memory only, "do not need to be saved, at least not right now") --------
     // A dug column keeps its new height in a map keyed by its WORLD 10 cm index,
@@ -466,6 +469,10 @@ struct ClipGround {
         std::vector<float> m;
         bool any = false;
         float at(const DemTiles::View &v, double wx, double wz) const;
+        // ...SMOOTHED (water.bat's terraced pond bed, V2_POND_TERRACES): bilinear and averaged over a cell and a half round
+        // the point, so a depth contour follows the shore as a curve, not the cover's 1 m staircase
+        // radiusM > 0: averaged over two rings of that radius and half of it instead (the organic pond bed)
+        float atSmooth(const DemTiles::View &v, double wx, double wz, double radiusM = 0.0) const;
         // ONE LEVEL PER POND (user 2026-10-11: "the water in areas where there is small coverage
         // it is glitched", "square artifacts in the water"): the DEM is hydro-flattened only for
         // the big lakes, so a small pond's "surface" followed the bumpy ground in 10 cm steps --
@@ -492,6 +499,10 @@ struct ClipGround {
     // sea's level is the open sea -- shallow at the sand, 40 m a hundred metres out, 40 m everywhere past the data's
     // edge (the lake rule's reach and shelf know nothing out there: a 10 cm film over a sand floor in strips)
     float waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const;
+    // THE NEW WATER'S SMOOTH WATERLINE (texelAt and nearColumn alike -- clipground.cpp): wet or dry at world (x, z) off the
+    // cover's water smoothed into a curve, where the cover says coverWet. *levelM: a point made wet -- the water's level
+    // there (m over the datum); a water cell made dry -- the level it must stand over
+    static bool smoothShoreAt(const Shore &sh, const DemTiles::View &v, double x, double z, bool coverWet, float *levelM);
     // SWAPPED WHOLE, ATOMICALLY: the physics' patch samples it on a thread pool
     // while the frame re-pins it (2026-10-09: a re-pin freed it under a reader)
     struct NearWin {

@@ -87,14 +87,18 @@ def main():
     if os.path.exists(cs):
         with open(cs, 'rb') as f:
             ch = list(COVH.unpack(f.read(COVH.size)))
-        bpp = (os.path.getsize(cs) - COVH.size) // (ch[1] * ch[2])
-        cov = np.memmap(cs, dtype=np.uint8, mode='r', offset=COVH.size, shape=(ch[2], ch[1] * bpp))
-        cc = np.ascontiguousarray(cov[r0:r0 + N, c0 * bpp:(c0 + N) * bpp])
+        # PLANES, ONE AFTER THE OTHER (fixed 2026-11-28 -- water.bat's pond came out with no water): a .vbcov is
+        # W x H bytes of plane 0 (class << 4 | colour -- what the engine reads, demtiles.cpp) then W x H of plane 1 (the
+        # distance to shore, naip2cov.py). This read them as two bytes a sample side by side, so every crop's cover was
+        # plane 0's rows 2r, 2r+1 squeezed into one -- the classes scrambled (phys1's too)
+        planes = (os.path.getsize(cs) - COVH.size) // (ch[1] * ch[2])
+        cov = np.memmap(cs, dtype=np.uint8, mode='r', offset=COVH.size, shape=(planes, ch[2], ch[1]))
+        cc = np.ascontiguousarray(cov[:, r0:r0 + N, c0:c0 + N])
         ch[1], ch[2] = N, N
         ch[3] += c0 * ch[5]; ch[4] -= r0 * ch[6]
         with open(cd, 'wb') as f:
             f.write(COVH.pack(*ch)); f.write(cc.tobytes())
-        print('  .vbcov       %d bytes a sample' % bpp)
+        print('  .vbcov       %d plane(s)' % planes)
 
     # -- trees + shrubs: records in the DEM's sample grid
     for ext in ('.vbtrees', '.vbshrubs'):
