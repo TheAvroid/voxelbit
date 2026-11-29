@@ -35,6 +35,12 @@ Texture3D<float2> gCuLight;
 SamplerState gCuSamp;     // wrap across, clamp up and down
 SamplerState gCloudSamp;  // wrap every way (the noise)
 Texture2D<float4> gCloudRay;
+// THE WATER'S REFLECTION OF THE CLOUDS (Trace.cs gCloudRefl -- water.bat, V2_WATER_CLOUDS): xyz the reflected ray from the
+// water this pixel met, w its Fresnel (<= 0: none)
+#ifndef V2_WATER_CLOUDS
+#define V2_WATER_CLOUDS 0
+#endif
+Texture2D<float4> gCloudRefl;
 
 RWTexture2D<float4> gColor;
 RWTexture2D<float4> gDiffRadiance;
@@ -76,6 +82,41 @@ void main(uint3 tid: SV_DispatchThreadID)
     const float4 ray = gCloudRay[pix];
     if (ray.w <= 0.0f) return;
     const float3 d = ray.xyz;
+    // THE CLOUDS IN THE WATER: marched along the reflected ray from the surface the camera's ray met, and laid over the
+    // reflected sky by the water's Fresnel -- the pixel dimmed by what they hide of it (w x alpha), their light added.
+    // (Read always -- off, the texture is one texel and every other pixel reads 0: none)
+    {
+        const float4 rf = gCloudRefl[pix];
+        const float rfT = length(rf.xyz);   // (the water surface's distance -- Trace.cs: xyz = reflected ray x it)
+        if (rf.w > 0.0f && ray.w < 1.0e29f && rfT > 1e-4f)
+        {
+            const float3 dr = rf.xyz / rfT;
+            const float3 sunR = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
+                                (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);
+            const float3 ambR = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.cloudAmb;
+            const float3 hazeR = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(dr.x, max(dr.y, 0.02f), dr.z)));
+            float tR;
+            const float4 dk = cumulusMarch(gCuNvdf, gCuSdf, gCuNoise, gCuLight, gCuSamp, gCloudSamp, gParams.cam.pos + d * rfT, dr,
+                                           keyDir(gParams.sky), sunR, ambR, hazeR, gParams.cloudWindT,
+                                           0.5f, 1.0e30f, gOrigin, gNoSkip != 0u, tR);
+            // (NO JITTER IN THE MIRROR -- user 2026-11-28, "remove the pixelated reflection from the clouds": the march's
+            //  per-pixel, per-frame dither is noise Ray Reconstruction settles over frames by the pixel's motion -- and
+            //  through clear water that motion and depth are the BED's, so the noise settled in the bed's voxel blocks.
+            //  A fixed mid-step offset: no noise to settle; the ripples hide the march's steps)
+            if (dk.a > 1e-4f && all(isfinite(dk)))
+            {
+                const float w = saturate(rf.w);
+                const float kr = 1.0f - w * dk.a;
+                gColor[pix] = float4(gColor[pix].xyz * kr + w * dk.rgb, 1.0f);
+                // (A REFLECTION, SO IN THE SPECULAR CHANNEL -- user 2026-11-28, "remove the pixelated reflection from the
+                //  clouds": as emission, Ray Reconstruction rebuilt it as light OF the surface, and through clear water that
+                //  pixel's history and depth are the bed's -- the reflection came out in the bed's voxel blocks. The water
+                //  tells the denoiser it is a mirror (Trace.cs: gSpecular 1, rough 0); the clouds go where its sky does)
+                if (gDemod != 0u)
+                    gSpecRadiance[pix] = float4(gSpecRadiance[pix].xyz * kr + w * dk.rgb, 1.0f);
+            }
+        }
+    }
     // the light, as the old deck's sky composite set it up: the unboosted key disc, the dome overhead, the horizon haze
     const float3 sunC = keyDiscRadiance(gParams.sky) * keySolidAngle(gParams.sky) * gParams.cloudSun *
                         (gParams.sky.sunDir.y > 0.0f ? 1.0f : gParams.cloudMoonKey);

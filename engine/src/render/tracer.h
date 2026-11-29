@@ -1011,8 +1011,10 @@ class Tracer {
     Falcor::ref<Texture> guideAlbedo_, guideSpecular_, guideNormRough_, guideDepth_, guideMotion_;
     // The build hologram -- see setBuildHolo / setBuildModel.
     Falcor::ref<Texture> holo_, buildVol_;
+    uint32_t glassIdle_ = 0;   // frames since the glass items were last up (renderSample frees itemGlass_ past ~10 s)
     Falcor::ref<Texture> itemGlass_;   // the E menu's glass items at DISPLAY resolution (ow_ x oh_) -- see Trace.cs.slang
     Falcor::ref<Texture> cloudRay_;          // the primary ray + its hit distance, for the Cumulus clouds' own pass
+    Falcor::ref<Texture> cloudRefl_;         // the water's reflected ray + its Fresnel (V2_WATER_CLOUDS, water.bat: clouds in the lake)
     Falcor::ref<ComputePass> cuComp_;        // CumulusComposite.cs.slang (made on first use)
     bool cuCompFailed_ = false;
     Falcor::float4 cloudDeck_ = Falcor::float4(0.0f);   // gCloudCB.gCloudDeck as bindTrace set it this frame

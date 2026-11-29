@@ -930,7 +930,8 @@ struct TreeStream {
     // V2_GRASS_R=<m> sets a smaller radius for an A/B (the fade scales with it).
     static constexpr int kGrassSlots = 40960;
     // THE SEAWEED POOL (weedUpdate): [kWeedBase, kWeedBase + kWeedSlots), after the grass
-    static constexpr int kWeedSlots = 81920;   // (the far reed beds, the reeds' pieces, the seaweed to 80 m -- 2026-10-14)
+    // (+84,000 since 2026-11-28 night: the seaweed to 160 m -- "double the render distance of underwater reefs" -- 4x its area)
+    static constexpr int kWeedSlots = 81920 + 84000;   // (the far reed beds, the reeds' pieces, the seaweed to 160 m)
     static constexpr int kWeedBase = kPieceSlots + kGrassSlots;
     static constexpr int kFrontSlots = kPieceSlots + kGrassSlots + kWeedSlots;
     static constexpr float kGrassR = 15.0f;        // the swaying disc's radius
@@ -961,7 +962,7 @@ struct TreeStream {
     // to the trees' radius, one whole reed or cattail on a coarse lattice along the shallows -- picked off any clip level
     // (ClipGround::texelAny) on a worker every 40 m / 15 s
     enum BedKind : uint8_t { kBedWeed = 0, kBedBoulder, kBedClam, kBedReed, kBedCray, kBedReedFar, kBedKinds };
-    static constexpr float kWeedR = 80.0f;   // (the seaweed's reach -- each kind's own in weedUpdate's table)
+    static constexpr float kWeedR = 160.0f;   // (the seaweed's reach -- each kind's own in weedUpdate's table)
     static constexpr int kWeedHeights = 10, kWeedSeeds = 3;
     // ...TALLER IN DEEP WATER (user 2026-10-14: "put seaweed in the deeper lake beds and make it taller"): to 6 m
     static constexpr int kWeedH[kWeedHeights] = {6, 9, 12, 16, 20, 24, 32, 40, 50, 60};   // voxels

@@ -118,6 +118,16 @@ inline bool v2CarVsPatch(const physx::PxFilterData &a, const physx::PxFilterData
     return a.word2 == 5u && b.word2 == 3u;
 }
 
+// BRANCHES BREAK (V2_RAW_PHYSICS, physics.bat -- user 2026-11-28: "make sure the felled trees hit other trees and break
+// when hitting other object"): word1 says what a tree's shape is -- 1 a standing tree's branches (a raw felled tree's
+// window, World::appendCrownBoxes), 2 a falling tree's crown, 3 a standing tree's trunk. A pair with a standing tree's
+// branches in it, or a falling crown on a trunk, is a limb taking the blow: its contacts can push no harder than a limb
+// holds before it snaps (Physics::kBranchBreakN a contact -- the solver's own impulse cap, PxContactModifyCallback). Trunk
+// on trunk stays rigid: that is a tree hung up, as one is
+inline bool v2BranchPair(const physx::PxFilterData &a, const physx::PxFilterData &b) {
+    return a.word1 == 1u || b.word1 == 1u || (a.word1 == 2u && b.word1 == 3u) || (a.word1 == 3u && b.word1 == 2u);
+}
+
 inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, physx::PxFilterData f0,
                                           physx::PxFilterObjectAttributes a1, physx::PxFilterData f1,
                                           physx::PxPairFlags &pairFlags, const void *, physx::PxU32) {
@@ -128,6 +138,7 @@ inline physx::PxFilterFlags v2LooseFilter(physx::PxFilterObjectAttributes a0, ph
     if (physx::PxFilterObjectIsKinematic(a0) && physx::PxFilterObjectIsKinematic(a1))
         return physx::PxFilterFlag::eSUPPRESS;
     pairFlags |= physx::PxPairFlag::eDETECT_CCD_CONTACT;
+    if (v2BranchPair(f0, f1)) pairFlags |= physx::PxPairFlag::eMODIFY_CONTACTS;
     return physx::PxFilterFlag::eDEFAULT;
 }
 #endif
@@ -351,7 +362,28 @@ class Physics {
     // there is no transform to get wrong.
     // -----------------------------------------------------------------------
     // A WINDOW -- see v2FelledVsTrees for the tag and `holdsTrees`.
-    int addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees = true);
+    // softFrom >= 0: the boxes from that index on wear the crown's compliant contact (softCrownMaterial -- a standing
+    // tree's crown in a raw felled tree's window, World::appendCrownBoxes). PhysX only; Jolt's are all stone
+    // trunkFrom >= 0: the boxes from there (to softFrom) are a standing tree's trunk (word1 3 -- v2BranchPair)
+    int addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees = true, int softFrom = -1, int trunkFrom = -1);
+    // is body h's own shape inside this box already? (a scene overlap, dynamic shapes only)
+    bool boxHitsBody(int h, const VoxBox &b) const {
+        if (jolt_) return false;
+#if !V2_HAS_PHYSX
+        (void)h; (void)b;
+        return false;
+#else
+        if (!ready_ || !scene_ || h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return false;
+        physx::PxOverlapHit buf[64];
+        physx::PxOverlapBuffer hits(buf, 64);
+        physx::PxQueryFilterData fd;
+        fd.flags = physx::PxQueryFlag::eDYNAMIC | physx::PxQueryFlag::eNO_BLOCK;
+        scene_->overlap(physx::PxBoxGeometry(b.hx, b.hy, b.hz), physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)), hits, fd);
+        for (physx::PxU32 k = 0; k < hits.getNbTouches(); ++k)
+            if (hits.getTouch(k).actor == bodies_[size_t(h)]) return true;
+        return hits.getNbTouches() >= 64;   // (a full buffer: say yes -- leaving a box out is the safe side)
+#endif
+    }
 
     // -----------------------------------------------------------------------
     // THE CHUNK ITSELF, AS THE SHAPE IT ACTUALLY IS.
@@ -396,7 +428,7 @@ class Physics {
     // already given their parent or they snap upright on the frame they part.
     // xyzw, matching World::Debris::quat and Physics::poseOf.
     int addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
-                        float density, const float *quat = nullptr);
+                        float density, const float *quat = nullptr, int crownFrom = -1, float crownDensity = 0.0f);
 
     // RAISE A BODY BY dy, KEEPING ITS TURN. The backstop for something too
     // long to be described by one clamp -- see the note in World::updateDebris
@@ -1000,6 +1032,28 @@ class Physics {
         return (h < 0 || size_t(h) >= bodies_.size()) ? nullptr : bodies_[size_t(h)];
     }
 #endif
+    // A LEAN, AS ITS WEIGHT (physics.bat raw felling, user 2026-11-28: "2" -- a tree's lean): the body's centre of mass moved
+    // sideways by tan(angle) x its height over the body's origin (the tree's foot), toward world (dx, dz). Its shape and pose
+    // stay as they are -- a leaning tree carries its weight off its stump; the solver does the rest. PhysX only (the raw
+    // felling's engine); returns the offset (m) or 0
+    float leanMass(int h, float dx, float dz, float angleRad) {
+        if (jolt_) return 0.0f;
+#if V2_HAS_PHYSX
+        if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return 0.0f;
+        physx::PxRigidDynamic *a = bodies_[size_t(h)];
+        const float dl = std::sqrt(dx * dx + dz * dz);
+        if (dl < 1e-4f) return 0.0f;
+        physx::PxTransform cm = a->getCMassLocalPose();
+        const float off = std::tan(angleRad) * std::max(0.0f, cm.p.y);
+        const physx::PxVec3 local = a->getGlobalPose().q.rotateInv(physx::PxVec3(dx / dl * off, 0.0f, dz / dl * off));
+        cm.p += local;
+        a->setCMassLocalPose(cm);
+        return off;
+#else
+        (void)h; (void)dx; (void)dz; (void)angleRad;
+        return 0.0f;
+#endif
+    }
     float massOf(int h) const {
         if (jolt_) return jolt_->massOf(h);   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
@@ -1055,6 +1109,9 @@ class Physics {
     }
     void settleTimber() {
         if (jolt_) return;   // (V2_JOLT: player/joltworld.h)
+        // (nor under V2_RAW_PHYSICS -- physics.bat, user 2026-11-28 "I want raw physics": a bounce is a bounce)
+        static const bool kRaw = std::getenv("V2_RAW_PHYSICS") && std::atoi(std::getenv("V2_RAW_PHYSICS")) == 1;
+        if (kRaw) return;
 #if V2_HAS_PHYSX
         for (physx::PxRigidDynamic *a : bodies_) {
             if (!a || a->isSleeping()) continue;

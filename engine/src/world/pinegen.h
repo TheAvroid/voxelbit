@@ -711,6 +711,52 @@ inline bool pgIsSmokies(int k) { return (k >= kPgWhiteOak && k <= kPgTulip) || (
 inline bool pgIsOak(int k) { return (k >= kPgWhiteOak && k <= kPgOhia) || (k >= kPgCalBlackOak && k <= kPgTanoak) || k == kPgCoastLiveOak || k == kPgBayLaurel || pgIsCity(k) || (k >= kPgBeech && k <= kPgYellowBirch) || (k >= kPgBlueOak && k <= kPgPacDogwood) || k == kPgRedAlder; }
 inline bool pgIsTropics(int k) { return k >= kPgKukui && k <= kPgOhia; }
 
+// EACH SPECIES' OWN WOOD (user 2026-11-28, physics.bat: "make sure each tree has its own weight"): green (living) wood,
+// kg/m^3 -- the USDA Wood Handbook's green weights (lb/ft^3 x 16.02), the nearest kin where a species has none of its own.
+// A felled tree on physics.bat weighs its own trunk's voxels at this, its crown's at kCrownSolidFrac of it
+inline float pgGreenDensity(int k) {
+    switch (k) {
+        case kPgJeffrey: case kPgPonderosa: return 737.0f;
+        case kPgLodgepole: case kPgEngSpruce: return 625.0f;
+        case kPgWhitePine: return 561.0f;
+        case kPgSugarPine: return 833.0f;
+        case kPgWhitebark: case kPgLimber: return 641.0f;
+        case kPgRedFir: return 721.0f;
+        case kPgWhiteFir: return 753.0f;
+        case kPgSilverFir: return 737.0f;
+        case kPgSubFir: return 577.0f;
+        case kPgBlueSpruce: return 721.0f;
+        case kPgHemlock: case kPgWHemlock: return 657.0f;
+        case kPgEHemlock: return 801.0f;
+        case kPgDougFir: case kPgDouglasFirW: return 609.0f;
+        case kPgIncenseCedar: return 721.0f;
+        case kPgWRedcedar: return 433.0f;
+        case kPgWLarch: case kPgSubLarch: return 769.0f;
+        case kPgSequoia: case kPgCoastRedwood: return 801.0f;
+        case kPgPinyon: case kPgJuniper: case kPgSierraJuniper: case kPgGrayPine: return 801.0f;
+        case kPgBirch: return 801.0f;
+        case kPgYellowBirch: return 913.0f;
+        case kPgQAspen: return 689.0f;
+        case kPgCottonwood: return 785.0f;
+        case kPgWhiteAlder: case kPgRedAlder: return 737.0f;
+        case kPgWhiteOak: case kPgBurOak: case kPgBlueOak: return 993.0f;
+        case kPgRedOak: case kPgBlackOak: case kPgCalBlackOak: case kPgPinOak: return 1009.0f;
+        case kPgCanyonOak: case kPgCoastLiveOak: case kPgInteriorLiveOak: case kPgTanoak: return 1025.0f;
+        case kPgHickory: return 1025.0f;
+        case kPgHardwood: return 801.0f;
+        case kPgTulip: return 609.0f;
+        case kPgBeech: return 865.0f;
+        case kPgBuckeye: case kPgCalBuckeye: return 785.0f;
+        case kPgBigleafMaple: return 753.0f;
+        case kPgMadrone: case kPgPacDogwood: return 961.0f;
+        case kPgBayLaurel: return 897.0f;
+        case kPgLondonPlane: return 833.0f;
+        case kPgHoneyLocust: return 977.0f;
+        case kPgAmElm: return 865.0f;
+        default: return 750.0f;   // (kTimberDensity -- an unknown wood)
+    }
+}
+
 inline const char *pgKindName(int k) {
     switch (k) {
         case kPgJeffrey: return "Jeffrey pine";

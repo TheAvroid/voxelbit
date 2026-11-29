@@ -298,6 +298,15 @@ target_link_libraries(v1 PRIVATE mfplat.lib mfreadwrite.lib mfuuid.lib mf.lib sh
 target_link_libraries(v1 PRIVATE Cabinet.lib)
 # THE OTHER PLAYERS' LINE (platform/netplay.cpp, 2026-11-01): winsock2.h has to come before windows.h, which the
 # precompiled header already holds
+# NVIDIA BLAST'S STRESS SOLVER (user 2026-11-28, physics.bat: "implement the blasts stress solver") -- its core,
+# source/shared/stress_solver (BSD-3, notices/physx-flow-blast.md), compiled in whole; player/hingestress.cpp drives it on a
+# felled tree's hinge. Blast's own code: no PCH, its own include roots, warnings off (theirs, not ours)
+set(V2_BLAST_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/physx/blast)
+target_sources(v1 PRIVATE src/player/hingestress.cpp ${V2_BLAST_DIR}/source/shared/stress_solver/stress.cpp)
+set_source_files_properties(src/player/hingestress.cpp ${V2_BLAST_DIR}/source/shared/stress_solver/stress.cpp PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    INCLUDE_DIRECTORIES "${V2_BLAST_DIR}/source/shared/stress_solver;${V2_BLAST_DIR}/include/shared/NvFoundation;${V2_BLAST_DIR}/include/globals;${V2_BLAST_DIR}/include/lowlevel")
+set_source_files_properties(${V2_BLAST_DIR}/source/shared/stress_solver/stress.cpp PROPERTIES COMPILE_OPTIONS "/W0;/WX-")
 set_source_files_properties(src/platform/netplay.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 # "Playing voxelbit" on Discord (platform/discord.cpp, 2026-11-24): its own small includes, no Falcor
 set_source_files_properties(src/platform/discord.cpp PROPERTIES SKIP_PRECOMPILE_HEADERS ON)

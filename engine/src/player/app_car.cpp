@@ -3074,7 +3074,8 @@ void ForestApp::tickVehicleSound(float dt) {
         // THE PADDLE: its strokes while you paddle (W or S); let go, the wash fades with the glide -- silent at rest
         const float v = std::clamp(std::fabs(c.speed) / std::max(0.5f, sp.top), 0.0f, 1.0f);
         low = (c.w || c.s) ? 0.9f + 0.1f * v : 0.55f * v;
-        low *= 0.5f;   // (half as loud -- user 2026-11-28: "lower the sound of the canoe by 50%")
+        low *= 0.5f * 0.75f;   // (half as loud -- user 2026-11-28: "lower the sound of the canoe by 50%"; then 25% under
+                               //  that -- the same evening: "turn the canoe sounds down by 25%")
         rLow = 0.97f + 0.06f * v;   // (a touch quicker, the faster it goes -- no engine's note)
     } else if (here) {
         // THE AIRLINER: one cruise drone, spooling with the throttle (a turbofan's whine rises with N1) -- slowly
@@ -3157,7 +3158,8 @@ bool ForestApp::aiVehiclesHere() const {
     static const int kMode = [] { const char *e = std::getenv("V2_AI_VEHICLES"); return e ? std::atoi(e) : -1; }();
     if (kMode == 0 || world_.levelOn() || !clip_.ok) return false;
     // (OFF -- user 2026-11-19: "remove the ai planes, cars. and boats": none on any map now; V2_AI_VEHICLES=1 brings them back)
-    return kMode == 1;
+    // (...or the ONE held sailboat of V2_AI_SAIL_AT, a trailer's -- tickAiVehicles brings out slot 0 alone then)
+    return kMode == 1 || std::getenv("V2_AI_SAIL_AT") != nullptr;
 }
 
 int ForestApp::aiKindOf(const CarSpec &sp) {
@@ -3926,7 +3928,10 @@ void ForestApp::tickAiVehicles(float dt) {
             if (dd < best) best = dd, wakeK = j;
         }
     }
+    // (V2_AI_SAIL_AT without V2_AI_VEHICLES=1: the held sailboat, slot 0, and nothing else -- see aiVehiclesHere)
+    static const bool kSailOnly = std::getenv("V2_AI_SAIL_AT") && !(std::getenv("V2_AI_VEHICLES") && std::atoi(std::getenv("V2_AI_VEHICLES")) == 1);
     for (int k = 0; k < kAiVehMax; ++k) {
+        if (kSailOnly && k != 0) continue;
         const int kind = aiSlotKind(k);
         AiVeh &v = aiVeh_[k];
         if (!here) {
@@ -3964,7 +3969,22 @@ void ForestApp::tickAiVehicles(float dt) {
         if (kind == kAiBoat) {
             aiBoatBrain(v, dt);
             tB = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tA).count();
+            // V2_AI_SAIL_AT="wx wz yawDeg" (a TRAILER knob, 2026-11-28 -- user: "put a sail boat in the water about midway ...
+            // facing horizontal to the player so the player can see the good side of it"): the first AI sailboat held at
+            // that WORLD spot and heading (forward = (sin yaw, 0, cos yaw)), stopped -- its bob and sails as ever
+            static float sailAt[3] = {0.0f, 0.0f, 0.0f};
+            static const bool kSailAt = [] {
+                const char *e = std::getenv("V2_AI_SAIL_AT");
+                return e && std::sscanf(e, "%f %f %f", &sailAt[0], &sailAt[1], &sailAt[2]) == 3;
+            }();
+            const bool held = kSailAt && k == 0;
+            auto pin = [&] {
+                car_.pos.x = float(double(sailAt[0]) - clip_.originX), car_.pos.z = float(double(sailAt[1]) - clip_.originZ);
+                car_.yaw = sailAt[2] * 0.017453293f, car_.speed = 0.0f;
+            };
+            if (held) pin();
             tickBoat(dt);
+            if (held) pin(), v.stuckT = 0.0f, v.stucks = 0, v.backT = 0.0f;   // (held is not stuck -- never sent away)
             if (!yourBoat && k == wakeK) publishWake();   // (the water's one wake: yours when you have a boat, else the AI's)
         } else if (kind == kAiCar) {
             aiCarBrain(v, dt);

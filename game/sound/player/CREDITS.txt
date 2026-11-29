@@ -1,0 +1,11 @@
+Player breathing -- "BREATHING SOUNDS - Audio Pack" by VoiceBosch (SoundBiter SFX library),
+https://voicebosch.itch.io/breathing-sounds-audio-pack -- licensed CC BY-SA 4.0
+(https://creativecommons.org/licenses/by-sa/4.0/). Attribution: VoiceBosch.
+
+These three files are ADAPTATIONS of that pack and are released under the same licence, CC BY-SA 4.0
+(2026-11-29, tools/audio/breath_loops.py, 48 kHz stereo, levelled with ffmpeg ebur128):
+
+breath_run.wav    "07. Exertion Breathing", cut between two quiet gaps and looped with a 0.25 s crossfade
+breath_walk.wav   the single breaths of "01. Recovery Breathing (Moderate)" -- each one's loudness and brightness over time,
+                  re-voiced as airflow noise (no voice left) -- one every ~1.5 s
+breath_idle.wav   the same breaths low-passed at 4.5 kHz, one every ~2.4 s (loaded but silent in the game since 2026-11-29)

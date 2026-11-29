@@ -589,7 +589,7 @@ constexpr int kFlatVox = 2;
 constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 19;   // (2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
+constexpr int kWaterRulesVer = 20;   // (2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
 int gWaterRulesSeen20261012 = 0;
 std::atomic<bool> gPondTerraces{false};   // ClipGround::setPondTerraces -- read by waterDepthM on the strip workers
 std::atomic<bool> gTerraceRepaint{false};
@@ -726,7 +726,24 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         // the main lake, then we'll do the whole map"): a lake with a surveyed bed -- Diablo, and Ross and Gorge with it, the
         // reservoirs' .levels beds -- goes to 2x the cap (20 m), its drops 1.25x and its treads half (5-6 layers in sight)
         const float stepM = kDropMul * kStepM;
-        const float k = std::floor(d / kTreadM), f = d / kTreadM - k;   // (which layer; how far across it, 0..1)
+        // THE SAME STEPS ALL THE WAY DOWN (user 2026-11-28 night, a shot from above of a North Cascades shore: "make the steps
+        // match the initial cascading steps from the beach: keep these cascading steps all the way down consistently under
+        // the waterbed as well. the waterbed still has very flat areas"): the fine shore distance stops counting at kShoreM
+        // (128 m), so every layer past it was one flat floor. Past 30 m out it hands over (by 60 m) to the whole-map distance
+        // (LakeReach::distAt, 16 m cells), averaged over a 24 m ring so the deep contours run smooth, not in the map's
+        // straight runs and corners -- and the beach's own tread and drop go on unchanged to the middle
+        float dd = d;
+        if (lrp) {
+            const float tFar = std::clamp((d - 30.0f) / 30.0f, 0.0f, 1.0f);
+            if (tFar > 0.0f) {
+                float farAvg = 2.0f * lrp->distAt(wx, wz);
+                for (int q = 0; q < 8; ++q)
+                    farAvg += lrp->distAt(wx + 24.0 * std::cos(0.7853982 * q), wz + 24.0 * std::sin(0.7853982 * q));
+                farAvg /= 10.0f;
+                dd = d + (std::max(d, farAvg) - d) * tFar * tFar * (3.0f - 2.0f * tFar);
+            }
+        }
+        const float k = std::floor(dd / kTreadM), f = dd / kTreadM - k;   // (which layer; how far across it, 0..1)
         const float u = std::clamp((f - 0.6f) / 0.4f, 0.0f, 1.0f);        // (the drop: the last 40% of the tread)
         terraceM = 0.15f + stepM * (k + u * u * (3.0f - 2.0f * u));
     }
@@ -754,9 +771,13 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     // (the terraces ALL THE WAY DOWN -- user 2026-11-28: "keep the beaches cascading under water, the bottom is very flat":
     //  layer after layer to the lake's own middle depth (the bowl's: 0.5 x its reach, 15..60 m) or V2_LAKE_MAX_DEPTH,
     //  where it was the shelf's 3 m and a flat bottom past it)
+    // (...NO FLOOR UNDER THEM -- the same night: the 10 m new-water cap (20 m on a surveyed lake) and the bowl's 0.5 x reach
+    //  were the flat bottoms the steps ran into. The steps alone now, to the lake's middle -- where the shore distance stops
+    //  growing -- under a 90 m backstop; V2_LAKE_MAX_DEPTH, where a launcher sets it, still caps them)
     if (terraceM >= 0.0f) {
-        const float deepM = std::clamp(0.5f * reach, std::max(15.0f, kShelfDepthM + 1.0f), 60.0f);
-        return std::min({terraceM, kMaxDepthM * kDeepMul, deepM});
+        (void)kDeepMul;
+        constexpr float kStepsBackstopM = 90.0f;
+        return std::min(terraceM, kMaxDepthEnvM > 0.0f ? kMaxDepthEnvM : kStepsBackstopM);
     }
     auto held = [&](float d) { return shelfDepthM(d, kShoreSlope, mul); };             // the survey's shore slope
     // NOT THE SURVEYED LAKE (its surface is not the survey's lake's: Fallen Leaf, a pond, a creek): its own rule

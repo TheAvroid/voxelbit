@@ -129,6 +129,12 @@ REM a 7.5 m/s breeze over 800 m, nothing under 0.8 m; the glacial jade-cyan; the
 REM the small ripple normal off); the beds in organic layers cascading to 10 m and the smooth sand (clipground.cpp); the
 REM ripples you and the fish make
 set "V2_NEW_WATER=1"
+REM THE CLOUDS IN THE WATER (user 2026-11-28: "yes restore the cloud reflections on water.bat only"): the cumulus marched along
+REM the water's reflected ray and laid over the reflected sky by its Fresnel (Trace.cs gCloudRefl, CumulusComposite)
+REM ...OFF FOR NOW (user 2026-11-28 late: "keep the clouds reflections in code, but have them toggled off, but keep the tree
+REM reflections"): the code stays (V2_WATER_CLOUDS=1 brings them back, on the [L] reflection row); the reflection row's
+REM mirror ray -- the trees and banks in the water -- is unchanged
+set "V2_WATER_CLOUDS=0"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set GAMEARGS=--loading-window --load-trace --build-mode --start-kit --water smooth %WORLD% %ARGS%

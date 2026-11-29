@@ -560,7 +560,8 @@ int JoltWorld::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float ya
                        100.0f, 8, 4, 0);
 }
 
-int JoltWorld::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad, float density, const float *quat) {
+int JoltWorld::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad, float density, const float *quat,
+                                int crownFrom, float crownDensity) {
     Impl &m = *m_;
     if (!m.sys || !boxes || n <= 0) return -1;
     StaticCompoundShapeSettings cs;
@@ -570,7 +571,7 @@ int JoltWorld::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, f
         if (b.hx <= 0.0f || b.hy <= 0.0f || b.hz <= 0.0f) continue;
         const JPH::Vec3 h(std::max(b.hx, 0.01f), std::max(b.hy, 0.01f), std::max(b.hz, 0.01f));
         BoxShapeSettings *bs = new BoxShapeSettings(h, std::min(0.05f, 0.5f * h.ReduceMin()));
-        bs->mDensity = density;
+        bs->mDensity = (crownFrom >= 0 && k >= crownFrom && crownDensity > 0.0f) ? crownDensity : density;
         cs.AddShape(JPH::Vec3(b.cx, b.cy, b.cz), JPH::Quat::sIdentity(), bs);
         ++added;
     }

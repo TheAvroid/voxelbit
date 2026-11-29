@@ -57,11 +57,19 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // in. A number only; anything else is ignored.
     if (const char *e = std::getenv("V2_DIAG_OFF"); e && *e && std::strspn(e, "0123456789") == std::strlen(e))
         defs.add("V2_DIAG_OFF", e);
+    // V2_WATER_CLOUDS=1 (water.bat only -- user 2026-11-28): the clouds in the water (Trace.cs gCloudRefl, CumulusComposite)
+    if (const char *e = std::getenv("V2_WATER_CLOUDS"); e && std::atoi(e) != 0) defs.add("V2_WATER_CLOUDS", "1");
     // V2_GLACIAL_WATER=1: every water North Cascades' glacial jade-cyan, whatever the wave model (Trace.cs.slang -- water.bat's
     // pond, user 2026-11-28: "make the color of the water more cyan like north cascades")
     {
         const char *e = std::getenv("V2_GLACIAL_WATER");
         defs.add("V2_GLACIAL_WATER", e && std::atoi(e) != 0 ? "1" : "0");
+    }
+    // V2_REFL_TRACE=0 (a MEASURING switch, the 2026-11-28 optimisation pass): the water's mirror ray compiled out of the
+    // camera pass -- what its inlined trace costs every pixel, water or not
+    {
+        const char *e = std::getenv("V2_REFL_TRACE");
+        defs.add("V2_REFL_TRACE", e && std::atoi(e) == 0 ? "0" : "1");
     }
     oceanCompiled_ = false;
     // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
@@ -303,12 +311,18 @@ void Tracer::resize(int renderW, int renderH, int outW, int outH) {
     holo_ = tex(ResourceFormat::RGBA16Float, w_, h_, "v2::holo");
     // THE E MENU'S GLASS ITEMS, at the size of the screen (user 2026-11-03: "the white squares ... a little fuzzy"):
     // traced per display pixel and read 1:1 by the tone map, never stretched up from the render size
-    itemGlass_ = tex(ResourceFormat::RGBA16Float, ow_, oh_, "v2::itemGlass");
+    // (...1 x 1 UNTIL THE MENU OPENS since 2026-11-28, the optimisation pass: 60 MB at 3820x1990 held all game for a menu
+    //  open a few seconds at a time -- renderSample sizes it when glassItems comes on, and gives it back ~10 s after)
+    itemGlass_ = tex(ResourceFormat::RGBA16Float, 1, 1, "v2::itemGlass");
     // THE STARS' CLEAR SIGHT: 1 where the primary ray reached open night sky,
     // less under cloud and haze, 0 on anything solid -- written by the trace,
     // read by the tone map, which draws the stars at display resolution
     starVis_ = tex(ResourceFormat::R16Float, w_, h_, "v2::starVis");
     cloudRay_ = tex(ResourceFormat::RGBA32Float, w_, h_, "v2::cloudRay");   // (the Cumulus clouds' ray -- CumulusComposite)
+    {   // (...and the water's reflection of them -- V2_WATER_CLOUDS, water.bat; off, one texel that nothing writes or reads)
+        static const bool kWaterClouds = [] { const char *e = std::getenv("V2_WATER_CLOUDS"); return e && std::atoi(e) != 0; }();
+        cloudRefl_ = kWaterClouds ? tex(ResourceFormat::RGBA32Float, w_, h_, "v2::cloudRefl") : tex(ResourceFormat::RGBA32Float, 1, 1, "v2::cloudRefl");
+    }
     if (!buildVol_) {
         // nothing to show yet: one empty voxel keeps the binding valid
         const uint8_t empty = 0;
@@ -621,6 +635,17 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.buildMatBase = buildMatBase_;
     p.buildAlpha = 0.5f;   // (user: "make the hologram voxel 50% opacity")
     p.glassOn = glassItems ? 1u : 0u;
+    {   // THE GLASS ITEMS' TARGET, ONLY WHILE THEY ARE UP (resize's note at itemGlass_)
+        const bool full = itemGlass_ && itemGlass_->getWidth() == uint32_t(ow_) && itemGlass_->getHeight() == uint32_t(oh_);
+        if (glassItems) glassIdle_ = 0;
+        const bool want = glassItems ? !full : (full && ++glassIdle_ > 600);
+        if (want) {
+            const uint32_t gw = glassItems ? uint32_t(ow_) : 1u, gh = glassItems ? uint32_t(oh_) : 1u;
+            itemGlass_ = device_->createTexture2D(gw, gh, ResourceFormat::RGBA16Float, 1, 1, nullptr,
+                                                  ResourceBindFlags::ShaderResource | ResourceBindFlags::UnorderedAccess);
+            itemGlass_->setName("v2::itemGlass");
+        }
+    }
     // THE GUIDES ARE NOT ONLY FOR THE DENOISER any more. Demodulation
     // divides the specular channel by gGuideSpecular, and NRD reads the
     // normal, depth and motion guides directly -- so the guide block has to
@@ -737,9 +762,10 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     var["gGuideMotion"] = guideMotion_;
     var["gHolo"] = holo_;
     var["gItemGlass"] = itemGlass_;
-    var["gItemGlassCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
+    var["gItemGlassCB"]["gItemGlassDim"] = glassItems ? uint2(itemGlass_->getWidth(), itemGlass_->getHeight()) : uint2(0u, 0u);
     var["gStarVis"] = starVis_;
     var["gCloudRay"] = cloudRay_;   // (the Cumulus clouds' own pass reads it -- runCumulus)
+    var["gCloudRefl"] = cloudRefl_;
     var["gBuildVol"] = buildVol_;
     var["gBlueNoise"] = blueNoiseTex_;
     // Bound every frame even when demodulation is off. Slang reflects the
@@ -802,6 +828,12 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
                 std::printf("v2: cloud deck -- the map's median ground %.0f m ASL (datum %.0f): lift %.0f m, Cumulus base %.0f m ASL%c",
                             double(const_cast<ClipGround *>(ground)->mapMidAsl()), double(ground->demDatumAsl()), double(lift),
                             double(ground->demDatumAsl() + 760.0f + lift + kCuLiftM), 10);
+        }
+        // V2_CLOUD_LIFT_M (m, a RECORDING switch -- 2026-11-29, the six biomes' clip: the subalpine parkland and the alpine rock
+        // sit in the deck on the North Cascades, the camera saw only fog): the deck raised by this much. Off: nothing changes
+        {
+            static const float kExtraLift = std::getenv("V2_CLOUD_LIFT_M") ? float(std::atof(std::getenv("V2_CLOUD_LIFT_M"))) : 0.0f;
+            lift += std::max(0.0f, kExtraLift);
         }
         // (y: 1 the Cumulus port -- Cumulus.slang; 0 the old deck, V2_CLOUDS_OLD=1)
         static const float cuDebug = std::getenv("V2_CU_DEBUG") ? float(std::atoi(std::getenv("V2_CU_DEBUG"))) : 0.0f;   // (z: a view of one term)
@@ -1116,6 +1148,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             cv["gCuSamp"] = clouds_->cuSampler();
             cv["gCloudSamp"] = clouds_->sampler();
             cv["gCloudRay"] = cloudRay_;
+            cv["gCloudRefl"] = cloudRefl_;
             cv["gColor"] = color_;
             cv["gDiffRadiance"] = diffRadiance_;
             cv["gSpecRadiance"] = specRadiance_;
@@ -1459,7 +1492,7 @@ void Tracer::resolve(Falcor::RenderContext *ctx, const RenderSettings &cfg, bool
     var["gFlareDepth"].setTexture(guideDepth_);
     var["gHolo"].setTexture(holo_);   // the build hologram -- see setBuildHolo
     var["gItemGlass"].setTexture(itemGlass_);   // the E menu's glass items, display-sized
-    var["gTonemapCB"]["gItemGlassDim"] = uint2(uint32_t(ow_), uint32_t(oh_));
+    var["gTonemapCB"]["gItemGlassDim"] = uint2(itemGlass_->getWidth(), itemGlass_->getHeight());
     var["gTonemapCB"]["gItemGlassOn"] = glassItems ? 1u : 0u;
     // THE STARS, at display resolution (Stars.slang): the catalogue, the
     // trace's clear sight, the day clock that turns them and the wall clock

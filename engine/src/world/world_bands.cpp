@@ -1864,6 +1864,7 @@ void World::flushLinePieces(int n) {
 }
 
 void World::refitTlas() {
+    flushFlyerInstancesNow();   // (the band's one upload a frame -- see flushFlyerInstances)
     // A REBUILD ASKED FOR THIS FRAME IS DONE HERE, after every band has
     // been published -- and it uploads all of them, so there is nothing
     // left for a refit to do. See rebuildTlas.
@@ -2287,7 +2288,12 @@ void World::uploadMaterials() {
     // (...AND TWO CAVES AT ONCE: the next goes live before the last one's tables come back -- 10,615 at load, +2,777,
     //  +2,797 = 16,933 against room for 15,922 at "half again" (earth.log 11-12) -- so as many again, at least 8192:
     //  ~80 MB more on Diablo, of ~10 GB)
-    const uint32_t cap = n + uint32_t(palette.table().size()) * std::max(8192u, modelTables_);
+    // (...ONLY WITH THE CAVES ON since 2026-11-28, the optimisation pass: caves are off by default (app_cave.cpp, V2_CAVES=1),
+    //  and without them play adds ~440 tables after the load's ~14,900 (earth.log) -- the "as many again" was ~115 MB of
+    //  a card ~1 GB over its budget. 4096 spare without them, ~32 MB; a run past it takes the full rebuild, as before)
+    static const bool kCavesOn = std::getenv("V2_CAVES") && std::atoi(std::getenv("V2_CAVES")) == 1;
+    const uint32_t spare = kCavesOn ? std::max(8192u, modelTables_) : 4096u;
+    const uint32_t cap = n + uint32_t(palette.table().size()) * spare;
     materials_ = device_->createStructuredBuffer(sizeof(V6Material), cap,
                                                  ResourceBindFlags::ShaderResource,
                                                  Falcor::MemoryType::DeviceLocal, nullptr);

@@ -982,15 +982,45 @@ bool World::carveStreamTree(const Solid &so, const Vec3 &eye, const Vec3 &dir, f
     }
     const int r2 = radiusVox * radiusVox;
     size_t removed = 0;
+    // A NOTCH, NOT A BALL (user 2026-11-28, physics.bat's fresh Jolt trees: "add the notch"). A sphere a bite, bite after
+    // bite at one height, saws a level slot -- and a tree cut through on a level slot stands balanced on its stump (the
+    // fresh trees' --fell-test: 59.5 t, 0.0 degrees for 25 s). A feller's face notch is a WEDGE: a flat floor and a roof
+    // that slopes down 45 degrees into the trunk. So each bite takes that wedge along the swing (its horizontal part, in
+    // the model's own axes): across, as wide as the ball was; along, from the face in; up, from the floor (radiusVox under
+    // the hit) to a roof that falls one voxel for each voxel in. Chopped through, the butt bears only on the stump's far
+    // edge with its weight past it -- and tips into the notch, on gravity alone. (V2_JOLT_TREES_FRESH=1 only)
+    // (OFF -- user 2026-11-28: "I also want you to restore the axe chunking mechanics... you seem to be creating a notch. I dont
+    //  want that": the ball again, everywhere. V2_AXE_NOTCH=1 keeps the wedge for a comparison)
+    static const bool kNotch = std::getenv("V2_AXE_NOTCH") && std::atoi(std::getenv("V2_AXE_NOTCH")) == 1;
+    float nax = 0.0f, naz = 0.0f;   // (the swing, horizontal, in model voxels' axes -- 0,0: no notch, the ball)
+    if (kNotch) {
+        float p0x = 0.0f, p0z = 0.0f, p1x = 0.0f, p1z = 0.0f;
+        solidModelSpace(so, eye.x, eye.z, &p0x, &p0z);
+        solidModelSpace(so, eye.x + dir.x, eye.z + dir.z, &p1x, &p1z);
+        const float hx = p1x - p0x, hz = p1z - p0z, hl = std::sqrt(hx * hx + hz * hz);
+        if (hl > 1e-3f) nax = hx / hl, naz = hz / hl;
+    }
+    // (...ACROSS THE TRUNK'S WIDTH, NOT THE BALL'S (the cut map, 11-28: 7-voxel bites cut a channel through a 17-voxel
+    //  trunk -- gaps all round, the butt perched on scattered points): a face notch spans the trunk, so the wedge reaches
+    //  twice the bite's radius to each side. The chip that flies out stays the ball's size (the spoil cube)
+    const int span = (nax != 0.0f || naz != 0.0f) ? radiusVox * 2 : radiusVox;
     for (int dy = -radiusVox; dy <= radiusVox; ++dy)
-        for (int dz = -radiusVox; dz <= radiusVox; ++dz)
-            for (int dx = -radiusVox; dx <= radiusVox; ++dx) {
-                if (dx * dx + dy * dy + dz * dz > r2) continue;
+        for (int dz = -span; dz <= span; ++dz)
+            for (int dx = -span; dx <= span; ++dx) {
+                if (nax != 0.0f || naz != 0.0f) {
+                    const float along = float(dx) * nax + float(dz) * naz;    // (into the trunk, + away from you)
+                    const float across = float(dx) * -naz + float(dz) * nax;  // (sideways)
+                    if (std::fabs(across) > float(span) + 0.5f || along < -float(radiusVox) - 0.5f || along > float(radiusVox) + 0.5f) continue;
+                    // (the roof: radiusVox over the hit at the face, down to the floor at radiusVox in -- 45 degrees)
+                    if (float(dy) > -along + 0.5f) continue;
+                } else if (dx * dx + dy * dy + dz * dz > r2) {
+                    continue;
+                }
                 const int x = mx + dx, y = my + dy, z = mz + dz;
                 if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
                 uint8_t &v = d.a.a[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)];
                 if (v == mat::AIR) continue;
-                if (spoil && spoilN)
+                if (spoil && spoilN && std::abs(dx) <= radiusVox && std::abs(dz) <= radiusVox)
                     (*spoil)[size_t(dx + radiusVox) + size_t(dz + radiusVox) * size_t(sn) + size_t(dy + radiusVox) * size_t(sn) * size_t(sn)] = v;
                 v = mat::AIR;
                 ++removed;

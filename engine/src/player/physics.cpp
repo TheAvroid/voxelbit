@@ -12,6 +12,21 @@
 
 namespace v2 {
 
+#if V2_HAS_PHYSX
+// A LIMB SNAPS (v2BranchPair): every contact of a branch pair capped at kBranchBreakN over the step -- what a limb a
+// hand or two thick holds sideways before it goes (green softwood ~50 MPa in bending: a 10 cm limb ~5 kN m, ~1.5 kN at
+// a few metres out -- spread over the 2-4 points PhysX gives a box's contact: 600 N a point). V2_BRANCH_N tunes it. Called on PhysX's worker threads; it only writes the pairs it is handed
+struct BranchBreak : physx::PxContactModifyCallback {
+    float maxImpulse = 0.0f;   // (N s a contact, this step)
+    void onContactModify(physx::PxContactModifyPair *const pairs, physx::PxU32 count) override {
+        const float m = maxImpulse;
+        for (physx::PxU32 p = 0; p < count; ++p)
+            for (physx::PxU32 i = 0; i < pairs[p].contacts.size(); ++i) pairs[p].contacts.setMaxImpulse(i, m);
+    }
+};
+static BranchBreak gBranchBreak;
+#endif
+
 bool Physics::init() {
     // V2_JOLT=1 (physics.bat ONLY): the scene on Jolt -- player/joltworld.h. PhysX is not brought up at all
     if (const char *e = std::getenv("V2_JOLT"); e && e[0] == '1') {
@@ -78,6 +93,7 @@ bool Physics::init() {
     }
     desc.cpuDispatcher = dispatcher_;
     desc.filterShader = v2LooseFilter;   // see the note above it
+    desc.contactModifyCallback = &gBranchBreak;   // (v2BranchPair's pairs only -- eMODIFY_CONTACTS)
     // CONTINUOUS, because the things falling here are small and the things
     // they fall past are thin. A chip is 30 cm and reaches 5 m/s inside a
     // second, which is more than a third of its own size in one 60 Hz step
@@ -482,22 +498,42 @@ int Physics::addStaticConvex(const int16_t *colTop, int sx, int sz, float voxelM
 #endif
 }
 
-int Physics::addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees) {
+#if V2_HAS_PHYSX
+
+// A CROWN'S CONTACT (see addCompoundBody): PhysX 5's compliant spring, mass-independent, damped past critical -- a falling
+// crown's own boxes and, on physics.bat, a standing crown's in a falling tree's window (addStaticBoxes softFrom)
+static physx::PxMaterial *softCrownMaterial(physx::PxPhysics *px) {
+    static physx::PxMaterial *m = nullptr;
+    if (!m && px) {
+        constexpr float kStiff = 150.0f, kDamp = 40.0f;   // (1/s^2, 1/s: ~0.13 m of give under 2 g; critical damping is ~25)
+        m = px->createMaterial(0.9f, 0.8f, -kStiff);
+        if (m) {
+            m->setFlag(physx::PxMaterialFlag::eCOMPLIANT_ACCELERATION_SPRING, true);
+            m->setDamping(kDamp);
+        }
+    }
+    return m;
+}
+#endif
+
+int Physics::addStaticBoxes(const VoxBox *boxes, int n, bool holdsTrees, int softFrom, int trunkFrom) {
     if (jolt_) return jolt_->addStaticBoxes(boxes, n, holdsTrees);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
-    (void)boxes; (void)n; (void)holdsTrees;
+    (void)boxes; (void)n; (void)holdsTrees; (void)softFrom; (void)trunkFrom;
     return -1;
 #else
     if (!ready_ || !boxes || n <= 0) return -1;
     physx::PxRigidStatic *a = physics_->createRigidStatic(physx::PxTransform(physx::PxIdentity));
     if (!a) return -1;
+    physx::PxMaterial *soft = softFrom >= 0 ? softCrownMaterial(physics_) : nullptr;
     for (int k = 0; k < n; ++k) {
         const VoxBox &b = boxes[k];
         physx::PxShape *sh = physics_->createShape(
-            physx::PxBoxGeometry(b.hx, b.hy, b.hz), *stone_, true);
+            physx::PxBoxGeometry(b.hx, b.hy, b.hz), (soft && k >= softFrom) ? *soft : *stone_, true);
         if (!sh) continue;
         sh->setLocalPose(physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)));
-        sh->setSimulationFilterData(physx::PxFilterData(0, 0, 1u, holdsTrees ? 1u : 0u));
+        const physx::PxU32 tag = (soft && k >= softFrom) ? 1u : (trunkFrom >= 0 && k >= trunkFrom) ? 3u : 0u;   // (v2BranchPair)
+        sh->setSimulationFilterData(physx::PxFilterData(0, tag, 1u, holdsTrees ? 1u : 0u));
         a->attachShape(*sh);
         sh->release();   // the actor holds it now
     }
@@ -576,8 +612,8 @@ int Physics::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawR
 }
 
 int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
-                        float density, const float *quat) {
-    if (jolt_) return jolt_->addCompoundBody(boxes, n, origin, yawRad, density, quat);   // (V2_JOLT: player/joltworld.h)
+                        float density, const float *quat, int crownFrom, float crownDensity) {
+    if (jolt_) return jolt_->addCompoundBody(boxes, n, origin, yawRad, density, quat, crownFrom, crownDensity);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)boxes; (void)n; (void)origin; (void)yawRad; (void)density; (void)quat;
     return -1;
@@ -588,17 +624,32 @@ int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, flo
     physx::PxRigidDynamic *a = physics_->createRigidDynamic(
         physx::PxTransform(physx::PxVec3(origin.x, origin.y, origin.z), rot));
     if (!a) return -1;
+    std::vector<physx::PxReal> dens;   // (each attached shape's -- the crown's own past crownFrom, V2_RAW_PHYSICS's trees)
+    dens.reserve(size_t(n));
+    // A CROWN LANDS SOFT (user 2026-11-28, physics.bat: "when the tree hits the ground, it tends to fly through the air after
+    // it hits. why is this and how can we prevent that"): a rigid 30 m pole landing crown-first pivots on the crown and kicks
+    // its butt into the air -- what a rigid body does; a tree's crown is thousands of springy, breaking branches that take
+    // the blow. So the crown's boxes wear a COMPLIANT contact (PhysX 5: restitution < 0 = a spring's stiffness, with the
+    // acceleration-spring flag mass-independent, and its damping): ~kCrownGive of give, damped past critical -- the branches
+    // crushing. The trunk keeps timber's rigid contact
+    physx::PxMaterial *crownMat = crownFrom >= 0 ? softCrownMaterial(physics_) : nullptr;
     for (int k = 0; k < n; ++k) {
         const VoxBox &b = boxes[k];
+        const bool crown = crownFrom >= 0 && k >= crownFrom && crownMat;
         physx::PxShape *sh =
-            physics_->createShape(physx::PxBoxGeometry(b.hx, b.hy, b.hz), *timber_, true);
+            physics_->createShape(physx::PxBoxGeometry(b.hx, b.hy, b.hz), crown ? *crownMat : *timber_, true);
         if (!sh) continue;
         sh->setLocalPose(physx::PxTransform(physx::PxVec3(b.cx, b.cy, b.cz)));
+        if (crown) sh->setSimulationFilterData(physx::PxFilterData(0, 2u, 0, 0));   // (a falling crown -- v2BranchPair)
         a->attachShape(*sh);
         sh->release();
+        dens.push_back((crownFrom >= 0 && k >= crownFrom && crownDensity > 0.0f) ? crownDensity : density);
     }
     if (a->getNbShapes() == 0) { a->release(); return -1; }
-    physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
+    if (crownFrom >= 0 && crownDensity > 0.0f && dens.size() == size_t(a->getNbShapes()))
+        physx::PxRigidBodyExt::updateMassAndInertia(*a, dens.data(), physx::PxU32(dens.size()));
+    else
+        physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
     tagDensity(a, density);
     a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
     a->setSleepThreshold(0.05f);
@@ -920,6 +971,10 @@ void Physics::step(float dt) {
         if (preStep) preStep(h);   // (the car's wheels -- see preStep)
         liftTimber();
         airAndWater(h);
+        {   // (a limb's hold over this step -- BranchBreak)
+            static const float kBranchBreakN = envOr("V2_BRANCH_N", 600.0f);
+            gBranchBreak.maxImpulse = kBranchBreakN * h;
+        }
         scene_->simulate(h);
         scene_->fetchResults(true);
         // the rise clamp is off with the rest of the tuning (2026-09-30,

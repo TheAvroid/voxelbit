@@ -3296,7 +3296,7 @@ class Bunnies {
     // free site, flat enough to stand on, not inside anything, not where you
     // can watch it arrive.
     template <typename GroundF>
-    void fillSkunks(const Vec3 &player, const GroundF &ground) {
+    void fillSkunks(const Vec3 &playerNow, const GroundF &ground) {
         // -- A SPECIES THAT FOUND NOTHING IS NOT ASKED AGAIN AT ONCE ----------
         //
         // (2026-09-23, the optimisation pass: "bunnies + marchers" was 1.15 ms
@@ -3326,6 +3326,22 @@ class Bunnies {
         // looking (see kBirthMinM), and BirthGate's waiver after a jump lasts a
         // second -- sixty frames, far longer than this ever needs.
         int born = 0;
+        // A BUDGET A FRAME, AND A FAILING KIND BACKS OFF (the 2026-11-28 optimisation pass: standing by Diablo Lake the life
+        // segment ran 8-13 ms on 218 of 1450 frames, every one "bunnies" -- this search, V2_SAMPLE_PROF: a kind's whole grid
+        // of sites, five ground() reads and eight wet() probes a site, and near water most kinds find nothing, so each one
+        // searched again every kMarchRetrySec (0.25 s) and they piled up in the same frames). Now a frame starts no new
+        // kind's search past kFillBudgetMs, and a kind that keeps failing waits twice as long each time (to kMarchRetryMaxSec)
+        // until it is born or the player has gone kMarchRetryMoveM from where it last failed. V2_FILL_OLD=1: as before
+        static const bool kFillOld = std::getenv("V2_FILL_OLD") != nullptr;
+        const auto fillT0 = std::chrono::steady_clock::now();
+        int searched = 0;
+        // ...AND ONE KIND'S SEARCH IN PIECES (the same pass: a big animal's grid -- 216 m round you, nine tries a site, five
+        // ground reads a try -- was 7-19 ms on its own): past the budget it stops at the end of a row and goes on from the
+        // next row in the next frame, from the SAME player position, best-so-far kept (fillResume_) -- the same site wins,
+        // a few frames later
+        const bool canResume = !kFillOld && fillResume_.kind >= 0 && fillResume_.i < marchers_.size() &&
+                               !marchers_[fillResume_.i].live && marchers_[fillResume_.i].kind == fillResume_.kind;
+        if (!canResume) fillResume_.kind = -1;
         if (const char *w = std::getenv("V2_FILL_WHY")) {   // (the named kind's gates, every ~2 s -- see V2_FILL_WHY below)
             static float nextAt = 0.0f;
             if (clock_ >= nextAt) {
@@ -3342,10 +3358,16 @@ class Bunnies {
                     }
             }
         }
-        for (size_t i = 0; i < marchers_.size(); ++i) {
+        for (size_t i = canResume ? fillResume_.i : 0; i < marchers_.size(); ++i) {
             if (born >= kMarchBirthsPerFrame) break;
             March &s = marchers_[i];
+            const bool resuming = canResume && i == fillResume_.i;
+            const Vec3 player = resuming ? fillResume_.player : playerNow;   // (a resumed search: where it began)
             if (s.live || marchHold_.held(int(i))) continue;   // see KillHold
+            if (!kFillOld && marchFailN_[s.kind] > 0) {   // (moved on from where it failed: its back-off is over)
+                const float fx = player.x - marchFailX_[s.kind], fz = player.z - marchFailZ_[s.kind];
+                if (fx * fx + fz * fz > kMarchRetryMoveM * kMarchRetryMoveM) marchFailN_[s.kind] = 0, marchRetryAt_[s.kind] = 0.0f;
+            }
             if (failed[s.kind] || clock_ < marchRetryAt_[s.kind]) continue;
             // (a buck is born with his doe, never on his own -- see mateOf)
             if (doeOf(s.kind) >= 0) continue;
@@ -3357,6 +3379,10 @@ class Bunnies {
             if (!onlyKinds_.empty() && !onlyKinds_[size_t(s.kind)]) continue;   // see setOnlyKinds
             const MarchSpec &sp = kMarchSpec[s.kind];
             if (march_[s.kind].empty()) continue;
+            if (!kFillOld && searched > 0 &&
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fillT0).count() > kFillBudgetMs)
+                break;   // (the rest next frame -- see the budget's note above)
+            ++searched;
             // ...and the quiet is this SPECIES' -- an armadillo shot here is no
             // reason for the skunk to stay away. The band is laid out by kind.
             const int hlo = marchBase(s.kind), hhi = hlo + sp.count;
@@ -3374,11 +3400,20 @@ class Bunnies {
             // IN HASH ORDER, for the reason the rabbits' fill gives: two of an
             // animal taken nearest-first are two of it at your feet, and none
             // of it anywhere else.
-            int bcx = 0, bcz = 0;
-            float bx = 0, bz = 0, best = 2.0f;
-            bool found = false;
-            for (int dz = -r; dz <= r; ++dz)
+            int bcx = resuming ? fillResume_.bcx : 0, bcz = resuming ? fillResume_.bcz : 0;
+            float bx = resuming ? fillResume_.bx : 0, bz = resuming ? fillResume_.bz : 0, best = resuming ? fillResume_.best : 2.0f;
+            bool found = resuming && fillResume_.found;
+            const int dz0 = resuming ? fillResume_.dz : -r;
+            if (resuming) fillResume_.kind = -1;
+            bool paused = false;
+            for (int dz = dz0; dz <= r && !paused; ++dz)
                 for (int dx = -r; dx <= r; ++dx) {
+                    if (dx == -r && dz > dz0 && !kFillOld &&
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - fillT0).count() > kFillBudgetMs) {
+                        fillResume_ = {s.kind, i, dz, best, bx, bz, bcx, bcz, found, player};   // (the rest of the grid next frame)
+                        paused = true;
+                        break;
+                    }
                     const int cx = c0x + dx, cz = c0z + dz;
                     if (skunkClaimed(s.kind, cx, cz)) continue;
                     // A CHICK IS ONLY BORN BESIDE A PARENT. Same lattice as the
@@ -3502,14 +3537,22 @@ class Bunnies {
                     bz = sz;
                     found = true;
                 }
+            if (paused) break;   // (this kind's search goes on next frame -- fillResume_)
             if (why)
                 std::printf("[fill] %s: %s -- wood %d, slope %d, blocked %d (wood here %d)\n", kMarchSpec[s.kind].name,
                             found ? "BORN" : "nothing", nWhy[0], nWhy[1], nWhy[2], wood_ ? int(wood_(player.x, player.z)) : -1);
             if (!found) {
                 failed[s.kind] = true;
-                marchRetryAt_[s.kind] = clock_ + kMarchRetrySec;
+                if (kFillOld) {
+                    marchRetryAt_[s.kind] = clock_ + kMarchRetrySec;
+                } else {   // (backing off: 0.25, 0.5, 1, 2, 4 s)
+                    const int n = std::min(marchFailN_[s.kind]++, 4);
+                    marchRetryAt_[s.kind] = clock_ + std::min(kMarchRetryMaxSec, kMarchRetrySec * float(1 << n));
+                    marchFailX_[s.kind] = player.x, marchFailZ_[s.kind] = player.z;
+                }
                 continue;
             }
+            marchFailN_[s.kind] = 0;   // (a site found: no back-off)
 
             const int kind = s.kind;
             // -- BEFORE THE SLOT GOES LIVE ---------------------------------
@@ -3637,7 +3680,7 @@ class Bunnies {
             // a kill the survivor is often the deer right in front of you, and
             // the refill stood a whole deer beside it. So a big animal's final
             // spot is tested with the same rule; if it fails, the birth waits.
-            if (farRing(kind) && !bigUnseen(kind, bx, bz, player, ground)) {
+            if (farRing(kind) && !bigUnseen(kind, bx, bz, playerNow, ground)) {
                 failed[kind] = true;
                 marchRetryAt_[kind] = clock_ + kMarchRetrySec;
                 continue;
@@ -5653,6 +5696,19 @@ class Bunnies {
     // WHEN A KIND THAT FOUND NO SITE MAY LOOK AGAIN -- see fillSkunks. On the
     // population's own clock, so a paused or scripted run agrees with it.
     static constexpr float kMarchRetrySec = 0.25f;
+    static constexpr float kMarchRetryMaxSec = 4.0f, kMarchRetryMoveM = 40.0f;   // (fillSkunks' back-off)
+    static constexpr double kFillBudgetMs = 1.0;                                // (...and its budget a frame)
+    int marchFailN_[kMarchKinds] = {};
+    struct FillResume {   // (fillSkunks: one kind's search stopped at the end of a row -- the rest next frame)
+        int kind = -1;
+        size_t i = 0;
+        int dz = 0;
+        float best = 2.0f, bx = 0.0f, bz = 0.0f;
+        int bcx = 0, bcz = 0;
+        bool found = false;
+        Vec3 player{};
+    } fillResume_;
+    float marchFailX_[kMarchKinds] = {}, marchFailZ_[kMarchKinds] = {};
     static constexpr int kMarchBirthsPerFrame = 3;   // see fillSkunks
     float marchRetryAt_[kMarchKinds] = {};
     float bunRetryAt_ = 0.0f;

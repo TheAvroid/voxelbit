@@ -22,7 +22,7 @@ void JoltWorld::removeStatic(int /*h*/, bool /*wakeTouching*/) { }
 int JoltWorld::liveStatics() const { return 0; }
 int JoltWorld::addBox(const Vec3 &/*centre*/, const Vec3 &/*half*/, const Vec3 &/*vel*/, const Vec3 &/*spin*/, float /*density*/, bool /*kinematic*/, float /*yawRad*/, int /*ignoreStatic*/) { return -1; }
 int JoltWorld::addChunkBody(const Vec3 * /*pts*/, int /*n*/, const Vec3 &/*centre*/, float /*yawRad*/, float /*density*/) { return -1; }
-int JoltWorld::addCompoundBody(const VoxBox * /*boxes*/, int /*n*/, const Vec3 &/*origin*/, float /*yawRad*/, float /*density*/, const float * /*quat*/) { return -1; }
+int JoltWorld::addCompoundBody(const VoxBox * /*boxes*/, int /*n*/, const Vec3 &/*origin*/, float /*yawRad*/, float /*density*/, const float * /*quat*/, int, float) { return -1; }
 void JoltWorld::releaseBody(int /*h*/) { }
 int JoltWorld::liveBodies() const { return 0; }
 bool JoltWorld::poseOf(int /*h*/, Vec3 * /*p*/, float * /*quat*/) const { return false; }

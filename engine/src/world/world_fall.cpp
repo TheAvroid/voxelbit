@@ -659,12 +659,16 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     winTreesCut_ = 0;
     winTreesIn_ = 0;
     winBoxes_.clear();
+    winCrown_.clear();
+    winTreeTrunk_.clear();
     for (const Solid &sl : winSolids_) {
         if (sl.ownerChunk == kStreamTreeOwner) {   // its own voxels, or its trunk -- see the rule in world.h
             bool ownStumpOff = false;   // (a hinged tree's own stump -- see joltOwnStumpOff_)
             for (const auto &hs : joltOwnStumpOff_) ownStumpOff = ownStumpOff || hs.second == int(sl.decorSlot);
             if (ownStumpOff) continue;
-            appendStreamTreeBoxes(sl, lo, hi);
+            // (a raw falling tree's window: an untouched tree is its whole shape -- appendCrownBoxes -- not its column too)
+            if (winCrownBody_ >= 0 && !sl.vol && !sl.standable && !sl.toolOnly) appendCrownBoxes(sl, lo, hi);
+            else appendStreamTreeBoxes(sl, lo, hi);
             if (winBoxes_.size() >= kStaticMaxBoxes) break;
             continue;
         }
@@ -986,9 +990,33 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
         }
     }
     wGround = msSince(wT3);
+    // THE NEIGHBOURS' CROWNS LAST (appendCrownBoxes), soft, and none the falling tree is already in
+    int softFrom = -1, trunkFrom = -1;
+    if (winCrownBody_ >= 0 && (!winCrown_.empty() || !winTreeTrunk_.empty())) {
+        int inside = 0;
+        trunkFrom = int(winBoxes_.size());
+        for (const VoxBox &w : winTreeTrunk_) {
+            if (winBoxes_.size() >= kStaticMaxBoxes) break;
+            if (ph.boxHitsBody(winCrownBody_, w)) { ++inside; continue; }
+            winBoxes_.push_back(w);
+        }
+        softFrom = int(winBoxes_.size());
+        for (const VoxBox &w : winCrown_) {
+            if (winBoxes_.size() >= kStaticMaxBoxes) break;
+            if (ph.boxHitsBody(winCrownBody_, w)) { ++inside; continue; }
+            winBoxes_.push_back(w);
+        }
+        static const bool kWhyC = std::getenv("V2_FELL_WHY") != nullptr;
+        if (kWhyC)
+            std::printf("  window   crowns: %zu trunk + %zu branch boxes of the standing trees round it, %d left out (it is in "
+                        "them), %d + %d in%c", winTreeTrunk_.size(), winCrown_.size(), inside, softFrom - trunkFrom,
+                        int(winBoxes_.size()) - softFrom, 10);
+        if (softFrom == trunkFrom) trunkFrom = -1;
+        if (int(winBoxes_.size()) == softFrom) softFrom = -1;
+    }
     if (winBoxes_.empty()) return -1;
     const auto wT4 = std::chrono::steady_clock::now();
-    const int wId = ph.addStaticBoxes(winBoxes_.data(), int(winBoxes_.size()), /*holdsTrees=*/!skipTrees);
+    const int wId = ph.addStaticBoxes(winBoxes_.data(), int(winBoxes_.size()), /*holdsTrees=*/!skipTrees, softFrom, trunkFrom);
     if (wprof && msSince(wT0) > 3.0)
         std::printf("  wprof    window %.1f x %.1f x %.1f m: %.1f ms  (near %.1f: %zu solids  models %.1f: %zu boxes  "
                     "ground %.1f: %zu boxes  physx %.1f)\n",
@@ -1336,6 +1364,50 @@ void World::streamSolidsNear(const Vec3 &c, float reach, std::vector<Solid> *out
         Solid &so = (*out)[q];
         decorateStreamSolid(so);
         if (!so.vol && so.toolOnly) pristineStreamSolid(so);
+    }
+}
+
+void World::appendCrownBoxes(const Solid &sl0, const Vec3 &lo, const Vec3 &hi) {
+    Solid sl = sl0;
+    decorateSwingTree(sl);   // (its kind's pristine voxels -- made once a kind, streamTreePristine_)
+    if (!sl.vol || sl.msx <= 0 || sl.msz <= 0 || sl.vsy <= 0) return;
+    const int kind = int(sl0.modelIndex);
+    auto it = crownBoxes_.find(kind);
+    if (it == crownBoxes_.end()) {
+        std::vector<VoxBox> mb;
+        const int sx = sl.msx, sy = sl.vsy, sz = sl.msz, C = kCrownCellVox;
+        const int nx = (sx + C - 1) / C, ny = (sy + C - 1) / C, nz = (sz + C - 1) / C;
+        std::vector<uint16_t> cnt(size_t(nx) * size_t(ny) * size_t(nz), 0);
+        for (int y = 0; y < sy; ++y)
+            for (int z = 0; z < sz; ++z)
+                for (int x = 0; x < sx; ++x)
+                    if (sl.vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] != mat::AIR)
+                        ++cnt[size_t(x / C) + size_t(z / C) * size_t(nx) + size_t(y / C) * size_t(nx) * size_t(nz)];
+        const int need = maxi(1, int(kStaticFillFrac * float(C * C * C)));
+        greedyBoxes(nx, ny, nz, Vec3{0.0f, 0.0f, 0.0f}, float(C) * VOXEL_M,
+                    [&](int i, int j, int k) { return int(cnt[size_t(i) + size_t(k) * size_t(nx) + size_t(j) * size_t(nx) * size_t(nz)]) >= need; },
+                    &mb, 3000);
+        static const bool kWhy = std::getenv("V2_FELL_WHY") != nullptr;
+        if (kWhy) std::printf("  window   crown boxes for kind %d: %zu (%d x %d x %d model)%c", kind, mb.size(), sx, sy, sz, 10);
+        it = crownBoxes_.emplace(kind, std::move(mb)).first;
+    }
+    const bool swap = (sl.yaw & 1) != 0;
+    for (const VoxBox &b : it->second) {
+        VoxBox w;
+        solidWorldSpace(sl, b.cx, b.cz, &w.cx, &w.cz);
+        w.cy = sl.baseY + b.cy;
+        w.hx = swap ? b.hz : b.hx;
+        w.hz = swap ? b.hx : b.hz;
+        w.hy = b.hy;
+        if (w.cx + w.hx < lo.x || w.cx - w.hx > hi.x || w.cy + w.hy < lo.y || w.cy - w.hy > hi.y || w.cz + w.hz < lo.z ||
+            w.cz - w.hz > hi.z)
+            continue;
+        // ITS TRUNK OR ITS BRANCHES: a box over the trunk's own disc (sl0's centre and radius -- trunksNear) is the trunk
+        // -- one past kRigidTrunkR: a sapling's or a pole's stem bends and snaps under a falling tree, as a limb does
+        constexpr float kRigidTrunkR = 0.15f;
+        const float tr = sl0.hx + 0.3f, ddx = w.cx - sl0.cx, ddz = w.cz - sl0.cz;
+        const bool trunk = sl0.hx >= kRigidTrunkR && ddx * ddx + ddz * ddz <= tr * tr && w.hx <= tr && w.hz <= tr;
+        (trunk ? winTreeTrunk_ : winCrown_).push_back(w);
     }
 }
 

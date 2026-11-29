@@ -47,7 +47,8 @@ class JoltWorld {
     int addBox(const Vec3 &centre, const Vec3 &half, const Vec3 &vel, const Vec3 &spin, float density, bool kinematic,
                float yawRad, int ignoreStatic);
     int addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawRad, float density);
-    int addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad, float density, const float *quat);
+    int addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad, float density, const float *quat,
+                        int crownFrom = -1, float crownDensity = 0.0f);   // (boxes from crownFrom on at crownDensity)
     void releaseBody(int h);
     int liveBodies() const;
 

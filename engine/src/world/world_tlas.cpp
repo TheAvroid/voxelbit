@@ -17,6 +17,7 @@ static std::atomic<uint32_t> gGhostMade{0}, gGhostDone{0}, gGhostEarly{0}, gFarC
 namespace v2 {
 
 void World::rebuildTlasNow() {
+    flushFlyerInstancesNow();   // (the band's one upload a frame -- see flushFlyerInstances)
     static const bool kWhy = std::getenv("V2_TLAS_WHY") != nullptr;
     if (kWhy) {
         static std::map<std::string, int> why;

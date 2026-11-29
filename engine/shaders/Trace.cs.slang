@@ -163,6 +163,14 @@ SamplerState gCloudSamp;
 // on 99 percent repeatedly": the march inlined here took the first frame's compile to minutes): xyz the primary ray, w
 // how far it went (1e30 the sky), < 0 no clouds
 RWTexture2D<float4> gCloudRay;
+// ...AND THE WATER'S REFLECTION OF THEM (11-27's, brought back 2026-11-28 on water.bat ONLY -- user: "yes restore the cloud
+// reflections on water.bat only"; V2_WATER_CLOUDS=1, tracer.cpp's define): where the camera's ray met water, xyz the
+// reflected ray and w the Fresnel it took; CumulusComposite marches the clouds along it from the surface (gCloudRay's
+// point) and lays them over the reflected sky. w <= 0: none. Off, the texture is 1x1 and nothing is written
+#ifndef V2_WATER_CLOUDS
+#define V2_WATER_CLOUDS 0
+#endif
+RWTexture2D<float4> gCloudRefl;
 
 // -- the irradiance probes ---------------------------------------------------
 //
@@ -864,6 +872,7 @@ void traceMain(uint3 tid)
     }
     const bool camUnder = inWater;   // (the camera's own segment is under a lake: kUnderwaterSigmaMul below)
     float primaryDist = -1.0f;
+    float4 cloudRefl = float4(0.0f, 0.0f, 0.0f, -1.0f);   // the water's reflected ray for the clouds -- see gCloudRefl
     float starVis = 0.0f;   // the stars' clear sight down this pixel -- see gStarVis
     // Whether the primary vertex is the tool in the player's hand. Read once,
     // by the motion vector -- see the note where it is used.
@@ -1488,6 +1497,9 @@ void traceMain(uint3 tid)
             // cyan like north cascades"): the NEW WATER ([L] -> V6Params::waterGlacial, or V2_GLACIAL_WATER=1 compiled in)
             // gives every water this glacial jade-cyan whatever the wave model -- the smooth FFT water's pond was the swamp's
             // tea brown (V2_BLACKWATER) before
+#ifndef V2_REFL_TRACE
+#define V2_REFL_TRACE 1   // (0: the water's mirror ray compiled out -- a measuring switch, tracer.cpp)
+#endif
 #ifndef V2_GLACIAL_WATER
 #define V2_GLACIAL_WATER 0   // (a program compiled without the tracer's defines -- the cache updates)
 #endif
@@ -2422,13 +2434,15 @@ void traceMain(uint3 tid)
                 // bed, shaded at full sun with no water in the way: a hazy white band across the lake where the waves tip
                 // that far. A downward mirror keeps reflR (the water's own colour, above), and a hit under the surface
                 // (the bed, or the next wave's underside) is not a reflection either.
-                if (waterOn(kWFReflect) && depth == 0 && entering && rdir.y > 0.01f)
+                bool reflHitWorld = false;
+                if (V2_REFL_TRACE != 0 && waterOn(kWFReflect) && depth == 0 && entering && rdir.y > 0.01f)
                 {
                     gReflectTrace = true;   // (no smoke in the mirror -- MASK_CAMONLY)
                     const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, MASK_WORLD);
                     gReflectTrace = false;
                     if (rh.hit && rh.p.y > h.p.y + 0.05f)
                     {
+                        reflHitWorld = true;
                         float3 lit = float3(0.0f);
                         const float ndl = max(dot(rh.ns, gParams.sky.sunDir), 0.0f);
                         if (ndl > 0.0f && !isBlack(gParams.sky.sunRadiance) &&
@@ -2445,6 +2459,20 @@ void traceMain(uint3 tid)
                                0.35f;
                         reflR = lit;
                     }
+                }
+                // (the camera's own water: its reflected ray, for the clouds' pass -- see gCloudRefl. Only what goes up at the
+                //  sky; a ray that met the bank sees the bank)
+                // (...ITS LENGTH THE SURFACE'S DISTANCE -- user 2026-11-28, a screenshot: "remove the pixelated reflection from
+                //  the clouds": the clouds' pass marched from gCloudRay's point, the camera's FIRST SOLID hit -- under water that
+                //  is the bed, so each bed voxel's depth printed into the reflection as blocks. It starts at the surface now)
+                // (...ON THE [L] PANEL'S REFLECTION ROW -- user 2026-11-28: "put these cloud reflections on the reflection toggle":
+                //  kWFReflect off, no clouds in the water either)
+                if (V2_WATER_CLOUDS != 0 && waterOn(kWFReflect) && depth == 0 && entering && !reflHitWorld)
+                {   // (...OFF THE SMOOTH SURFACE, not the glare's 10 cm facets -- gWaterSmoothN: the facets made the clouds a mosaic)
+                    const float3 nS = (dot(gWaterSmoothN, gWaterSmoothN) > 0.5f && gWaterSmoothN.y > 0.0f) ? gWaterSmoothN : nF;
+                    const float3 rS = reflect(d, nS);
+                    const float FrS = Fr * saturate(schlick(0.02f, saturate(dot(-d, nS))) / max(schlick(0.02f, cosI), 1e-4f));
+                    if (rS.y > 0.0f) cloudRefl = float4(rS * max(length(h.p - gParams.cam.pos), 0.01f), FrS);
                 }
                 L += beta * Fr * reflR;
                 beta *= (1.0f - Fr);
@@ -2909,6 +2937,7 @@ void traceMain(uint3 tid)
     }
     // (THE CLOUDS go over this in their own pass -- CumulusComposite.cs.slang -- marched to here: the sky's 1e5 is the
     //  sky, anything nearer the surface they stand in front of)
+    gCloudRefl[pix] = (gParams.clouds != 0 && gCloudDeck.y > 0.5f && primaryDist > 0.0f) ? cloudRefl : float4(0.0f, 0.0f, 0.0f, -1.0f);
     gCloudRay[pix] = (gParams.clouds != 0 && gCloudDeck.y > 0.5f && primaryDist > 0.0f)
                          ? float4(primaryDir, primaryDist >= 99999.0f ? 1e30f : primaryDist)
                          : float4(0.0f, 0.0f, 0.0f, -1.0f);

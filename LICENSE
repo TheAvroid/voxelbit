@@ -314,6 +314,12 @@ here.
    CC BY-SA, and section 3 does not restrict what their licences permit for
    them.
 
+   The player's breathing (game/sound/player) is adapted from "BREATHING SOUNDS
+   - Audio Pack" by VoiceBosch (https://voicebosch.itch.io/breathing-sounds-
+   audio-pack), CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
+   The three files were cut, looped, slowed (the still breath) and levelled;
+   they remain under CC BY-SA 4.0, credited in game/sound/player/CREDITS.txt.
+
    ── The Sonniss sounds (game/sound/nature, game/sound/vehicles, the rifle) ──
    The nature sounds and footsteps, the vehicles' engines and the jets, and
    the hunting rifle's shots (game/sound/gun/rifle_*) were cut, looped,

@@ -364,6 +364,9 @@ void ForestApp::onShutdown() {
     steps_.stop();
     reelIn_.stop();   // (the fishing reel's two loops -- 2026-10-25)
     reelOut_.stop();
+    breathIdle_.stop();   // (the breathing's three loops -- 2026-11-28)
+    breathWalk_.stop();
+    breathRun_.stop();
     toolSfx_.close();
     lifeVoices_.close();
     scape_.close();
@@ -502,6 +505,9 @@ void ForestApp::applyVolumes() {
     steps_.setMasterGain(kStepGain * opt_.sfx * opt_.footsteps * m);
     reelIn_.setMasterGain(kReelGain * opt_.sfx * m);
     reelOut_.setMasterGain(kReelGain * opt_.sfx * m);
+    breathIdle_.setMasterGain(kBreathIdleGain * opt_.sfx * m);
+    breathWalk_.setMasterGain(kBreathWalkGain * opt_.sfx * m);
+    breathRun_.setMasterGain(kBreathRunGain * opt_.sfx * m);
     feet_.setGain(kFootGain * opt_.sfx * opt_.footsteps * m);
     toolSfx_.setGain(opt_.sfx * m);
     // (...AND THE CALLS FROM NOWHERE -- user 2026-11-20, in ui.bat: "I still here a cacaw sound... remove that sound": the

@@ -291,6 +291,10 @@ static bool gCaveDone = false;
 // camera's smooth-wave branch, met the waves again from inside and was taken for a ray leaving the water: the bare bed,
 // bright speckles over the wave disc. Only the camera's ray meets the waves; every other ignores the sheet near its start.
 static bool gWalkCamRay = false;
+// THE WATER'S SMOOTH NORMAL, for the clouds in it (water.bat, V2_WATER_CLOUDS -- user 2026-11-28: "remove the pixelated
+// reflection from the clouds"): the camera's water normal read at the hit point itself, not at its 10 cm cell's middle (the
+// glare's voxel facets -- "make the sun glare on the water pixelated" -- stay on h.ns). Trace.cs reflects the clouds by it
+static float3 gWaterSmoothN = float3(0.0f, 1.0f, 0.0f);
 // A DIFFUSE BOUNCE'S HIT (Trace.cs.slang sets it with gSharpUnderwater): groundHit takes the ground's plain colour there --
 // see `lite`
 static bool gGroundLite = false;
@@ -3159,10 +3163,31 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             // the 10 cm cell of the WORLD's grid the point is in (the whitecaps' cells, below: one grows with range so it never
             // shrinks under a pixel and shimmers). Each cell one facet: the glare breaks into voxels. pN: where it is read
             float2 pN = h.p.xz;
-            if (gParams.waterGlacial > 0.5f)
+            // ...AND AT A DISTANCE TOO (user 2026-11-28: "up close the sun glare on the water is pixelated but at a distance its
+            // not. fix this. make it pixelated at a distance as well"): far off a cell was held to only 3 render pixels and the
+            // waves resolved there are long, so neighbouring facets tilted alike and the denoiser blended them -- a smooth
+            // glare. Now a cell is at least kGlarePx render pixels, grown in whole doublings of the 10 cm voxel (10, 20, 40 cm
+            // ...: steps, never a size that swims), and a grown cell takes a small tilt of its own (glareJit, below) -- the
+            // chop too fine to see at that range, which is what breaks a real glare into glitter -- so each far facet lights
+            // or not on its own: blocks. Up close (a 10 cm cell) nothing changes
+            float2 glareJit = float2(0.0f);
+            // (ALL OF IT OFF -- user 2026-11-28 night: "revert the pixel effect" -> "All pixelation": the glare smooth
+            //  everywhere again, the normal read at the hit point. The code kept; kWaterGlarePixels true brings it back)
+            static const bool kWaterGlarePixels = false;
+            if (kWaterGlarePixels && gParams.waterGlacial > 0.5f)
             {
-                const float cmN = featureSizeM(h.t, kVoxelM);
-                pN = (floor((h.p.xz + gClip10.xy) / cmN) + 0.5f) * cmN - gClip10.xy;
+                const float kGlarePx = 6.0f;
+                const float want = max(kVoxelM, h.t * kPixelRad * kGlarePx);
+                const float grow = exp2(ceil(log2(want / kVoxelM)));
+                const float cmN = kVoxelM * grow;
+                const float2 cellN = floor((h.p.xz + gClip10.xy) / cmN);
+                pN = (cellN + 0.5f) * cmN - gClip10.xy;
+                if (grow > 1.5f)
+                {
+                    const float j0 = frac(sin(dot(cellN + grow * 7.13f, float2(12.9898f, 78.233f))) * 43758.5453f);
+                    const float j1 = frac(sin(dot(cellN + grow * 3.71f, float2(39.3467f, 11.135f))) * 24634.6345f);
+                    glareJit = (float2(j0, j1) - 0.5f) * 0.12f * saturate((grow - 1.0f) / 3.0f);
+                }
             }
             smoothEta(pN, fp, sl, foam);
             // THE RIPPLES UNDER THE CHOP (normal only): a JONSWAP lake under-counts the 5-40 cm
@@ -3252,7 +3277,33 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
                 slX += sr;
             }
             h.ng = float3(0.0f, 1.0f, 0.0f);
+            slX += glareJit * shoal;   // (a far facet's own tilt -- see glareJit)
             h.ns = normalize(float3(-sl.x * shoal - slX.x, 1.0f, -sl.y * shoal - slX.y));
+#if defined(V2_WATER_CLOUDS) && V2_WATER_CLOUDS
+            gWaterSmoothN = h.ns;
+            if (gWalkCamRay && gParams.waterGlacial > 0.5f)
+            {   // (the chop, its ripples and the pond's rings read again at the point itself -- see gWaterSmoothN)
+                float2 slS;
+                float foamS;
+                smoothEta(h.p.xz, fp, slS, foamS);
+                {
+                    const float2 pw = h.p.xz + gClip10.xy;
+                    const float2 q = float2(0.8f * pw.x - 0.6f * pw.y, 0.6f * pw.x + 0.8f * pw.y) * 3.7f;
+                    const float wd = 0.7f * (1.0f - smoothstep(0.02f, 0.09f, fp));
+                    if (wd > 0.0f) slS += wd * gOceanSlope2.SampleLevel(gOceanSamp, q / smoothTile(2), 0.0f).xy;
+                }
+                slS *= 1.0f - river;
+                float2 slXS = slX - glareJit * shoal;   // (no far facet tilt in the smooth surface)
+                if (gClip42.w > 0.5f)
+                {
+                    float2 srP, srS;
+                    rippleEta(pN + gClip10.xy, srP);
+                    rippleEta(h.p.xz + gClip10.xy, srS);
+                    slXS += srS - srP;
+                }
+                gWaterSmoothN = normalize(float3(-slS.x * shoal - slXS.x, 1.0f, -slS.y * shoal - slXS.y));
+            }
+#endif
             if (waterOn(kWFFoam)) h.foam = saturate(foam * shoal);
             // WAVEWORKS' FOAM, ALWAYS (user 2026-11-14, "do all 3"): its whitecaps and the streaks they leave, whatever the
             // panel's foam row says -- broken up along the wind by a stretched noise so a patch reads as streaks of froth

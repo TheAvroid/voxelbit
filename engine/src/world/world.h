@@ -1497,6 +1497,9 @@ constexpr int kMinLooseCells = 4;
 
 // Green timber. Roughly what a living conifer weighs once it is wet.
 constexpr float kTimberDensity = 750.0f;
+// a crown's voxel weighs this much of its species' solid wood (limbs, twigs, needles in a 10 cm cube of mostly air -- the
+// test fir's crown ~20% of its 24 t, as a conifer's is): physics.bat's felled trees (pinegen::pgGreenDensity)
+constexpr float kCrownSolidFrac = 0.08f;
 
 // How hard it is pushed off the stump. Small on purpose: the fall is gravity
 // acting on a twenty-six metre lever, and this only has to break the standing
@@ -4790,7 +4793,16 @@ class World {
 
 
     // The whole band, in two writes. Called once a frame, before refitTlas.
+    // ...AND NOW ONLY THAT ONCE (2026-11-28, the optimisation pass: ~30 places call this, each to put up what it just
+    // published -- and each call sent the WHOLE band, ~16 k slots, ~2 MB. The inventory alone called it once a cell every
+    // frame with the menu shut: --profile put 3.1 ms of GPU and 1.2 ms of CPU a frame there). A call marks it; the band
+    // goes up once, at refitTlas / rebuildTlasNow's start and again before the trace if anything was published between
+    // (flushFlyerInstancesNow) -- every publish still reaches the frame it was made in. V2_FLYER_FLUSH_OLD=1: at once
     void flushFlyerInstances() {
+        static const bool kOld = std::getenv("V2_FLYER_FLUSH_OLD") != nullptr;
+        if (kOld) flushFlyerInstancesNow();
+    }
+    void flushFlyerInstancesNow() {
         if (!flyersDirty_ || flyerBase_ < 0 || !instanceDescBuf_ || !instanceInfo_) return;
         flyersDirty_ = false;
         const size_t base = size_t(flyerBase_);
@@ -6573,6 +6585,20 @@ class World {
     // then is it handed back to the solver, at rest, for the break.
     // V2_FELL_PHYSICS=1 brings back the old physics fall for an A/B.
     // -----------------------------------------------------------------------
+    // V2_FELL_RAW=1 (physics.bat, user 2026-11-28: "remove the scripted fall"): with V2_FELL_PHYSICS, no push off the stump
+    // (kFellNudge) and no lean assist (kFellLeanAcc) -- a cut tree falls by gravity and what it touches, or stands
+    // V2_RAW_PHYSICS=1 (physics.bat on PhysX, user 2026-11-28: "I want raw physics" -> "do everything but 1"): what Jolt
+    // already does without -- no freezing of resting pieces, no floor backstop or felled-tree teleport out of the ground,
+    // no corpse snapped down and sunk, timber not held under kTimberMaxRise (Physics::rawPhysics), and a felled tree
+    // weighed trunk and crown apart (computeStreamFell's fresh collider). The absorb's flight is NOT in it (user's call)
+    static bool rawPhysics() {
+        static const bool on = std::getenv("V2_RAW_PHYSICS") && std::atoi(std::getenv("V2_RAW_PHYSICS")) == 1;
+        return on;
+    }
+    static bool fellRaw() {
+        static const bool on = std::getenv("V2_FELL_RAW") && std::atoi(std::getenv("V2_FELL_RAW")) == 1;
+        return on;
+    }
     static bool classicFell() {
         static const bool physics = std::getenv("V2_FELL_PHYSICS") != nullptr;
         return !physics;
@@ -8328,6 +8354,8 @@ class World {
         // own voxels' tops (x + z * sx, voxels over its base; 0 an empty column) -- the walk and a body's ground read
         // them (TreeStream::rockTopVox / rockBaseVox), not the stone as it was grown. isRockKind says which to send.
         std::function<bool(int kind)> isRockKind;
+        // a kind's species (pinegen's PgKind; -1 none) -- its wood's weight on physics.bat (pinegen::pgGreenDensity)
+        std::function<int(int kind)> speciesOfKind;
         std::function<void(int handle, std::vector<int16_t> &&colTop)> setColTop;
         // the streamed trees' trunk Solids round a LOCAL point (TreeStream::trunksNear) -- set by the app
         std::function<void(const Vec3 &c, float reach, std::vector<Solid> *out)> solidsNear;
@@ -8348,6 +8376,19 @@ class World {
     // an UNTOUCHED small streamed solid (a boulder, a bush, a mushroom) given its kind's pristine voxels, kept once a kind
     void pristineStreamSolid(Solid &so);
     void appendStreamTreeBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi);
+    // THE NEIGHBOURS' WHOLE SHAPE FOR A FALLING TREE (V2_RAW_PHYSICS, physics.bat -- user 2026-11-28: "make sure the felled
+    // trees hit other trees and break when hitting other object. they are currently clipping through eachother"): an
+    // untouched streamed tree in a raw felled tree's window gives its trunk only up to Trunk::top -- about half its height --
+    // and no crown, so a falling crown went through it. For that window (winCrownBody_ >= 0, the falling body) its whole
+    // model goes in as kCrownCellVox-voxel cells (each in at kStaticFillFrac of its voxels), the kind's boxes made once
+    // (crownBoxes_), into winCrown_ -- put on the window last, with the crown's soft contact (Physics::addStaticBoxes
+    // softFrom). A box the falling tree is already inside is left out (born overlapping, it would kick it)
+    void appendCrownBoxes(const Solid &sl, const Vec3 &lo, const Vec3 &hi);
+    static constexpr int kCrownCellVox = 5;   // (0.5 m)
+    int winCrownBody_ = -1;
+    std::vector<VoxBox> winCrown_;
+    std::vector<VoxBox> winTreeTrunk_;   // (...its trunk's core: rigid, word1 3 -- v2BranchPair)
+    std::unordered_map<int, std::vector<VoxBox>> crownBoxes_;
     std::unordered_map<int, ModelTemplate> streamTemplates_;   // by kind: the pristine model (fellStreamTree)
     // by kind: an UNTOUCHED boulder's own voxels, for the bodies' windows (decorateStreamSolid) -- the drawn
     // model's ids, as StreamHurt::a. Node-based, so a Solid's vol pointer into it stays good.
@@ -8377,6 +8418,9 @@ class World {
         bool topples = false, ok = false;
         float toppleRatio = 0.0f;
         std::vector<VoxBox> boxes;
+        int crownFrom = -1;   // (V2_JOLT_TREES_FRESH: boxes from here on are the CROWN -- kCrownDensity, not timber)
+        long trunkVox = 0;
+        long crownVox = 0;   // (...and the crown's: limbs, twigs, needles -- its own weight, physics.bat)    // (...and how many of its voxels are the trunk's -- the body's mass is weighed off them)
         double splitMs = 0.0, meshMs = 0.0, boxMs = 0.0;
     };
     struct PendingFell {
@@ -10958,6 +11002,7 @@ class World {
         float halfM[3] = {0, 0, 0};
         int voxels = 0;
         double bornMs = 0.0;
+        int tiltSaid = -1;         // (V2_FELL_WHY on physics.bat: the last second its tilt was printed)
         // WHEN THIS PIECE WAS CUT OFF A LIVING THING, or the sentinel for
         // every ordinary chip of stone. See corpseFade.
         double hurtT0 = -1e9;
@@ -11217,6 +11262,7 @@ class World {
         // arrested -- the impact test, see kFellHitVy. The peak is the body's
         // OWN so the threshold scales with how far it had to come down.
         float fellPeak = 0.0f;
+        float fellPeakW = 0.0f;    // (V2_RAW_PHYSICS: its fastest turn yet, rad/s -- a hit is the turn checked; see byHit)
         double hitT0 = -1e9;
         // THE FELLING HINGE, HELD UNTIL THE PIECE LANDS. v1's tipArm/tipAx:
         // the topple is ARMED at the cut and applied on the frame the trunk

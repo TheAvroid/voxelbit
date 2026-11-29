@@ -473,6 +473,7 @@ void ForestApp::renderOffline(Falcor::RenderContext *ctx) {
         bullets_.publish(world_);
             world_.refitTlas();
         }
+        world_.flushFlyerInstancesNow();   // (see World::flushFlyerInstances)
         tracer_.renderSample(ctx, c.gpu(tracer_.width(), tracer_.height()), opt_.r);
         if ((s % 16) == 15 || s + 1 == opt_.r.spp) {
             ctx->submit(true);

@@ -7551,9 +7551,12 @@ void ForestApp::tickCraft(float dt) {
     }
     if (craftOpen_ && pauseOpen_) setCraftOpen(false);   // the ESC menu takes the space in front of you
     {   // (A TEST: V2_CRAFT_SHOT=1 opens the inventory once, for a --shot-ui of its empty slots -- 2026-11-07)
-        static const bool kCraftShot = std::getenv("V2_CRAFT_SHOT") != nullptr;
+        // (...ITS NUMBER THE SECOND IT OPENS AT -- 2026-11-28, the canoe's centred ring: after a --cmd-at "canoe" boards it)
+        static const char *kCraftShotE = std::getenv("V2_CRAFT_SHOT");
+        static const bool kCraftShot = kCraftShotE != nullptr;
+        static const double kCraftShotMs = kCraftShot ? std::max(0.0, std::atof(kCraftShotE)) * 1000.0 : 0.0;
         static bool shotOpened = false;
-        if (kCraftShot && !shotOpened && !pauseOpen_) { shotOpened = true; setCraftOpen(true); }
+        if (kCraftShot && !shotOpened && !pauseOpen_ && (kCraftShotMs <= 1000.0 || simMs_ >= kCraftShotMs)) { shotOpened = true; setCraftOpen(true); }
     }
     craftClock_ += dt;
     // A NEW ITEM ON THE TABLE, IN A RUNNING GAME (see kCraftCap): its showcase model made now, as loadCraftItems makes them
@@ -7694,10 +7697,14 @@ void ForestApp::tickCraft(float dt) {
     // WHERE A PLACE IN THE SHOWCASE STANDS: `fwd` out from the eye, `x` across, `y` up -- or, over a barrel, the same
     // offsets from the place over it (fwd - reach), scaled by menuK round it
     const float menuK = overBarrel ? barrelMenuK : 1.0f;
+    // (ROUND THE CAMERA IN THE CANOE -- user 2026-11-28: "when sitting in a canoe in first person, I need you to make the
+    //  inventory wheel centered on the persons screen": seated, the camera is the seat's eye (tickBoat: the canoe's middle,
+    //  0.97 m up), not where player_ stands -- the ring was laid out round player_ and sat off to one side of the view)
+    const Vec3 menuEye = (car_.on && carSpec_.name == "canoe") ? pos_ : player_.eyePosition();
     const auto menuAt = [&](float fwd, float x, float y) {
         const Vec3 off = craftRight_ * x + up * y;
         return overBarrel ? barrelMenu + (craftFlat_ * (fwd - reach) + off) * menuK
-                          : player_.eyePosition() + craftFlat_ * fwd + off;
+                          : menuEye + craftFlat_ * fwd + off;
     };
     constexpr float kCraftItemPitchM = 1.45f;   // across: the widest item (the rod, 1.1 m) turning clear of the next
     constexpr float kCraftRowPitchM = 1.6f;     // up: the tallest (1.1 m) and the main item's name over it
@@ -7864,8 +7871,8 @@ void ForestApp::tickCraft(float dt) {
             const CraftShow &fs = craftShow_[size_t(gCraftAbsorb.item)];
             const float u = float(fly), e = u * u;   // quickening
             const Vec3 to = gCraftAbsorb.toHand   // (the hand, low on the right -- or the chest)
-                                ? player_.eyePosition() + craftFlat_ * 0.9f + craftRight_ * 0.45f - up * 0.5f
-                                : player_.eyePosition() - up * 0.45f;
+                                ? menuEye + craftFlat_ * 0.9f + craftRight_ * 0.45f - up * 0.5f
+                                : menuEye - up * 0.45f;
             const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
             const float sa = a + 9.0f * e;            // and spinning up
             const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);

@@ -278,6 +278,16 @@
     // turns forward, line_out.wav (a fly reel's clicker running, Pixabay) while a cast pulls line off it. See SOURCES.txt.
     vb::Ambience reelIn_, reelOut_;
     static constexpr float kReelGain = 0.42f, kReelFadePerSec = 14.0f;
+    // THE PLAYER'S BREATHING (user 2026-11-28: "can you add breathing sounds to the player. I want high quality breathing
+    // sounds. I want a sound for when the player is standing still, and a sound for when the player is walking and a sound
+    // for when the player is running"): three loops -- sound/player/breath_idle, _walk, _run (VoiceBosch, CC BY-SA 4.0; see
+    // CREDITS.txt there, tools/audio/breath_loops.py) -- faded by gain as the footsteps' loop is, by what the body does:
+    // still, walking, running. breathHard_ is how winded you are: it climbs while you run (full in kBreathWindS) and falls
+    // after (kBreathRecoverS from full) -- you keep panting a while after a sprint, as long as you ran, up to that
+    vb::Ambience breathIdle_, breathWalk_, breathRun_;
+    float breathHard_ = 0.0f, breathLastX_ = 0.0f, breathLastZ_ = 0.0f;
+    static constexpr float kBreathIdleGain = 0.30f, kBreathWalkGain = 0.36f, kBreathRunGain = 0.45f, kBreathFadePerSec = 1.6f;
+    static constexpr float kBreathWindS = 4.0f, kBreathRecoverS = 8.0f;
     // ...or, where sound/nature/steps is there, a footfall per step from the
     // ground underfoot -- player/footsteps.h. stepPhase_ is how far into the
     // current stride you are; the two after it catch a landing.

@@ -58,6 +58,27 @@ float3 bulbTintOf(float w)
     const float3 tint = w < 200.0f ? kViolet : kCyan;
     return tint * (dot(gParams.bulbRadiance, kLuma) / dot(tint, kLuma));
 }
+// THE LONG SHADOWS' RECEIVER TEST (sampleSunSplit): is p within kLongRecvM of the ground under it (the clipmap's finest level
+// holding p, as groundUnderWater looks it up)? Off the ground's clipmap, or with no ground: yes, as before
+static const float kLongRecvM = 3.0f;
+bool longRecvNearGround(float3 p)
+{
+    if (!groundOn()) return true;
+    const int levels = int(gClip0.w);
+    int k = 0;
+    for (; k < levels - 1; ++k)
+    {
+        const float4 L = gClipLevel[k];
+        const float span = L.y * float(kClipN);
+        if (L.w > 0.5f && p.x >= L.x && p.z >= L.z && p.x < L.x + span && p.z < L.z + span) break;
+    }
+    const float4 L = gClipLevel[k];
+    const int2 col = (int2(floor((p.xz - L.xz) / L.y)) + int2(gClipOff[k].xy)) & (kClipN - 1);
+    const uint hv = gClipH.Load(int4(col, k, 0));
+    const float g = gClip0.x + float(hv & 0xFFFFu) * gClipLevel[0].y;
+    return p.y - g < kLongRecvM;
+}
+
 
 // A SPOTLIGHT (a slot's w 300 + its gain -- the vr showcase's, vr.bat, user 2026-11-06: "just have a spotlight above it
 // that the player cant see. similar to webgpu version"): pointing straight down, the page's three.js SpotLight's cone --
@@ -409,7 +430,11 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
         const float3 sunO = offsetRayHit(h, wWorld);   // (far ground lifted -- TraceSurface.slang)
         // (the long shadows' lowered ray rides with it over the ground's strands -- traceOccluded's second pass: until it
         //  has risen over the tallest strand, 0.8 m, 16 m at most)
-        const bool longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld);
+        // (...ONLY FOR WHAT LIES NEAR THE GROUND -- the optimisation pass, 2026-11-28: the lowered ray rises kLowShadowRiseM
+        //  (3 m), so from a point more than that over the ground it can meet nothing low -- only the next crown over. In the
+        //  near trees' cylinder that darkened the canopy itself, a ring round a flyer (user, v2_edit_003: "notice the shadow
+        //  appearing and dissapearing when flying"), and paid a second ray for every crown in view. longRecvNearGround)
+        const bool longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld) && longRecvNearGround(h.p);
         if (caveSealedFromSky(h, wWorld) ||
             traceOccluded(sunO, wWorld, INF, inWater, -1.0f, heldSkip(h), wShadow,
                           longOn ? min(16.0f, 0.8f / max(wShadow.y, 1e-3f)) : 0.0f))
@@ -807,7 +832,7 @@ void sampleSunSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, 
         {
             const float k = lerp(1.0f, 1.0f / longX, saturate((wWorld.y - 0.087f) / 0.087f));
             if (wWorld.y > 0.0f && k < 1.0f && groundMeshOn()) wShadow = normalize(float3(wWorld.x, wWorld.y * k, wWorld.z));
-            longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld);
+            longOn = depth == 0 && !inWater && gShadowCfg.x > 1.001f && any(wShadow != wWorld) && longRecvNearGround(h.p);   // (near the ground only -- sampleSunSplit's note)
             lowMax = longOn ? min(16.0f, 0.8f / max(wShadow.y, 1e-3f)) : 0.0f;
         }
         else

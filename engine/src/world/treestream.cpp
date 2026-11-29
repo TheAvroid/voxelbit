@@ -5844,7 +5844,9 @@ struct BedSpec { float r, cell, dMin, dMax; int cap; float patchCut, density; ui
 constexpr BedSpec kBed[6] = {
     // seaweed (to 30 m since 2026-10-14: "the deeper lake beds"; reach 40 -> 80 m, user 2026-10-14: "double the seaweed render
     // distance") -- the cap is in pool SLOTS since its near clumps came in bands (2026-10-17): 20000 -> 28000 for them
-    {80.0f, 0.5f, 0.6f, 30.0f, 28000, 0.50f, 0.33f, 11u},
+    // (...and 80 -> 160 m, the cap 4x with the area -- user 2026-11-28 night, a shot over a lake: "can you double the render
+    //  distance of underwater reefs"; past level 0's ~100 m the bed is read off the next level -- see the near pick)
+    {160.0f, 0.5f, 0.6f, 30.0f, 112000, 0.50f, 0.33f, 11u},
     {90.0f, 5.0f, 0.3f, 14.0f, 700, 0.55f, 0.40f, 31u},    // boulders: Tahoe's granite shallows
     {25.0f, 1.2f, 0.8f, 25.0f, 1400, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
     // reeds and cattails, standing out of the shallows -- half as many and a quarter nearer the bank (user 2026-10-14: "make
@@ -6334,7 +6336,12 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                         const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
                         if (patch < sp.patchCut) continue;
                         uint32_t v = 0;
-                        if (!gp->texel0(int64_t(std::floor(wx / c0n)), int64_t(std::floor(wz / c0n)), &v)) { out.holes = true; continue; }
+                        // (level 0 is 204.8 m across -- ~100 m round the eye; the seaweed's 160 m reaches past it, onto the next
+                        //  level's 20 cm columns, as the far reed beds read whichever level holds a point. A hole only where none does)
+                        if (!gp->texel0(int64_t(std::floor(wx / c0n)), int64_t(std::floor(wz / c0n)), &v) && !gp->texelAny(wx, wz, &v)) {
+                            out.holes = true;
+                            continue;
+                        }
                         if (!ClipGround::texelWet(v)) continue;
                         const float depth = float(ClipGround::texelWater(v)) * float(c0n);
                         const float foot = gp->datumY + float(v & 0xFFFFu) * float(c0n);
@@ -9366,6 +9373,10 @@ void TreeStream::hookWorld(World &world) {
     world.streamTrees.felled = [this, wp](int h) { fellStreamed(*wp, h); };
     world.streamTrees.toppleHive = [this, wp](int h, int bodySlot, float stumpTopM, Physics &ph, double nowMs) {
         toppleHive(*wp, ph, h, bodySlot, stumpTopM, nowMs);
+    };
+    world.streamTrees.speciesOfKind = [this](int kind) {
+        const int k = snowCodeKind(kind);
+        return (kind >= 0 && k >= 0 && k < int(kinds_.size())) ? kinds_[size_t(k)].species : -1;
     };
     // A FELLED TREE'S STUMP: its trunk collider stands only as tall as what is left
     world.streamTrees.isRockKind = [this](int kind) {

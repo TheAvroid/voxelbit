@@ -7,6 +7,9 @@
 // of them recompiles this file instead of the whole engine.
 // ---------------------------------------------------------------------------
 #include "world/world.h"
+#include "player/hingestress.h"
+#include "world/pinegen.h"   // (each species' green wood -- pgGreenDensity, physics.bat)   // (Blast's stress solver on the hinge -- V2_RAW_PHYSICS)
+#include "world/world_wind.h"   // (the fresh Jolt trees' wind on the crown -- see joltTreesOld)
 
 namespace v2 {
 
@@ -175,6 +178,19 @@ int World::retireMeatOlderThan(Physics &ph, double nowMs, double ageMs) {
 // ROADKILL SINKS AWAY (user 2026-11-12: "the meat from the roadkill is not dissapearing"): meat with a short life of its
 // own (meatLifeOverride -- a vehicle's kill) is handed to the corpse's sink two seconds before that life is up (the
 // general expiry would blink it out); a hunt's meat (kFelledLifeMs) is left alone
+// A RAW TREE'S LEAN (physics.bat, V2_RAW_PHYSICS -- user 2026-11-28: "2", the lean): each tree's own, fixed by where it
+// stands -- 3-8 degrees off true, toward a direction of its own. Its felled body carries its weight that far off its foot
+// (finishStreamFell -> Physics::leanMass), and its hinge's stress solve loads it there (the streamed-fell check)
+// ...FACING THE PLAYER (user 2026-11-28: "I want you to make the lean happen facing the player"): its way is back along
+// the swing (swing = the axe's direction, player to tree), toward whoever cut it; its own direction only with no swing
+static void rawLeanOf(float cx, float cz, const Vec3 &swing, float *angRad, float *dirRad) {
+    uint32_t hh = uint32_t(int32_t(std::floor(cx * 10.0f))) * 0x9E3779B1u ^ uint32_t(int32_t(std::floor(cz * 10.0f))) * 0x85EBCA77u;
+    hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+    const float u0 = float(hh & 0xFFFFu) / 65535.0f, u1 = float((hh >> 16) & 0xFFFFu) / 65535.0f;
+    *angRad = (3.0f + 5.0f * u0) * 0.017453293f, *dirRad = u1 * 6.2831853f;
+    if (swing.x * swing.x + swing.z * swing.z > 1e-8f) *dirRad = std::atan2(-swing.z, -swing.x);
+}
+
 int World::sinkExpiredMeat(Physics &ph, double nowMs) {
     int n = 0;
     for (int i = 0; i < kDebrisInstances; ++i) {
@@ -211,8 +227,11 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
     pumpStreamMeshes();      // a worked tree's mesh, made off the frame -- see StreamHurt::meshF
     pumpPendingFells(ph);    // ...and a fell's heavy half -- see computeStreamFell
     // (on Jolt: this frame's expiries, the highest first -- see gExpirePick)
+    // (...and on PhysX too where V2_EXPIRE_TOPDOWN=1 -- physics.bat's, user 2026-11-28: "when the tree chunks dissapear from
+    //  sitting for a minute... have them dissapear one at a time, from the top down. this was implemented on jolt already")
+    static const bool kTopDown = std::getenv("V2_EXPIRE_TOPDOWN") && std::atoi(std::getenv("V2_EXPIRE_TOPDOWN")) == 1;
     gExpirePickN = 0;
-    if (ph.onJolt()) {
+    if (ph.onJolt() || kTopDown) {
         float pickY[kExpirePerFrame];
         for (int i = 0; i < kDebrisInstances; ++i) {
             const Debris &d = debris_[i];
@@ -355,7 +374,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // (NOT ON JOLT -- user 2026-11-26, physics.bat: "nothing is scripted, everything is raw physics": a corpse
             //  piece lies where the solver puts it, not snapped onto the ground and frozen there)
             if (corpsePiece && !d.frozen && !d.unseen && d.phys >= 0 && (level_ || terrainAt) &&
-                nowMs - d.hurtT0 > 60.0 && !ph.onJolt()) {
+                nowMs - d.hurtT0 > 60.0 && !ph.onJolt() && !rawPhysics()) {
                 Vec3 bl{0, 0, 0}, bh{0, 0, 0};
                 if (ph.boundsOf(d.phys, &bl, &bh)) {
                     const auto groundAt = [&](float x, float z) {
@@ -434,8 +453,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     ++whyMoving_;
                 } else if (d.stillT0 < 0.0) {
                     d.stillT0 = nowMs;
-                } else if (ph.onJolt()) {
-                    // NO FREEZE ON JOLT (user 2026-11-26, physics.bat: "nothing is scripted, everything is raw physics" --
+                } else if (ph.onJolt() || rawPhysics()) {
+                    // NO FREEZE ON JOLT (nor under V2_RAW_PHYSICS -- PhysX sleeps it as Jolt does) (user 2026-11-26, physics.bat: "nothing is scripted, everything is raw physics" --
                     // and the physics watch caught it: every floating chunk was FROZEN, several "held by NOTHING"; the
                     // went-nowhere test froze a tree's pieces where the tree had stood while they waited to be let go).
                     // A resting body is left to the solver: Jolt puts it to sleep and wakes it when what holds it goes
@@ -463,7 +482,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             //  a window cut round it every few metres: the 11-26 piles that lost their ground, "NO GROUND" at y -10 km)
             // (NOT A PIECE STILL HIDDEN behind its tree -- `unseen` pieces are parked out of sight down there, and this took
             //  the next tree's pieces before they were ever shown: 20 "fell out of the world" at once, physics.bat 11-26)
-            if (ph.onJolt() && d.pos.y < -1000.0f && !d.absorbing && !d.unseen) {
+            if ((ph.onJolt() || rawPhysics()) && d.pos.y < -1000.0f && !d.absorbing && !d.unseen) {
                 static int told = 0;
                 if (told++ < 20) std::printf("  debris   slot %d fell out of the world (y %.0f) -- retired%c", int(i), double(d.pos.y), 10);
                 retireDebris(ph, i);
@@ -525,7 +544,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             //  user 2026-11-26, "nothing is scripted" -- and was the piece seen bobbing up and down: the backstop's loop)
             // (NOT ON JOLT AT ALL -- user 2026-11-26: "nothing is scripted": a teleport is a script. A piece that goes
             //  through the ground falls, and is retired a kilometre down)
-            if (!d.felled && !d.longBody && d.sinkT0 < -1e8 && (level_ || terrainAt) && !ph.onJolt()) {
+            if (!d.felled && !d.longBody && d.sinkT0 < -1e8 && (level_ || terrainAt) && !ph.onJolt() && !rawPhysics()) {
                 const float px = maxf(d.halfM[0], VOXEL_M * 2.0f);
                 const float pz = maxf(d.halfM[2], VOXEL_M * 2.0f);
                 // THE LOWEST FLOOR IT OVERLAPS, at its own corners -- the
@@ -609,6 +628,44 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // there gravity, the ground and whatever it hits do all of it. The wood TEARS -- the hinge goes -- when the
             // trunk has gone over far enough (57 degrees) or when something pulls on it harder than six times its weight (it lands,
             // it is caught in another crown). No assist, no kinematic tilt, no landing script.
+            // -- THE TREES ON JOLT, FROM SCRATCH (user 2026-11-28: "reset the integration" -> "only on physics.bat" ->
+            //    "Rewrite from scratch" -> "just worry about the trees") ------------------------------------------------
+            // Three rules and nothing else: (1) a cut tree is a body standing on its stump -- no hinge of wood, no push:
+            // gravity, its own lean and what it touches decide whether it goes; (2) the WIND on its crown, a drag force from
+            // the wind field (below) -- what takes a balanced tree over, as in a real felling; (3) it breaks when its fall is
+            // stopped hard (the impact watch further down, a measurement). Off: the 11-26 hinge, as before
+            // (OPT-IN until it fells a tree -- its first --fell-test, 11-28: a 200 t tree on a flat cut stood 25 s in a 5 m/s
+            //  wind; V2_JOLT_TREES_FRESH=1 turns it on)
+            static const bool kTreesOld = !(std::getenv("V2_JOLT_TREES_FRESH") && std::atoi(std::getenv("V2_JOLT_TREES_FRESH")) == 1);
+            if (ph.onJolt() && !kTreesOld && d.felled && d.tipArmed && d.topples) {
+                d.tipArmed = false;   // (no hinge, no push -- the hinge block below and the nudge after it never run)
+                if (fellWhy()) std::printf("  fellwhy  JOLT fresh: slot %d stands on its stump, %.0f kg -- gravity and the wind\n", int(i), double(ph.massOf(d.phys)));
+            }
+            if (ph.onJolt() && !kTreesOld && d.felled && d.topples && !d.breakNow && debrisDt_ > 0.0f) {
+                // THE WIND ON THE CROWN: F = 1/2 rho Cd A |v| v, v the wind less the crown's own motion, at three quarters of
+                // the tree's height; A its frontal area, half its height by its width. Only while it still stands mostly up
+                // (over 45 degrees down the wind no longer has a crown to catch)
+                const float uyW = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
+                Vec3 lo{0, 0, 0}, hi{0, 0, 0};
+                if (uyW > 0.7f && ph.boundsOf(d.phys, &lo, &hi)) {
+                    const float hgt = hi.y - lo.y, wid = maxf(hi.x - lo.x, hi.z - lo.z);
+                    const Vec3 at{0.5f * (lo.x + hi.x), lo.y + 0.75f * hgt, 0.5f * (lo.z + hi.z)};
+                    const Vec3 w = windField().sample(at.x, at.y, at.z);
+                    Vec3 lin{0, 0, 0}, ang{0, 0, 0};
+                    ph.velocityOf(d.phys, &lin, &ang);
+                    const float vx = w.x - lin.x, vz = w.z - lin.z, vm = std::sqrt(vx * vx + vz * vz);
+                    constexpr float kRho = 1.2f, kCd = 0.8f;
+                    const float k = 0.5f * kRho * kCd * (0.5f * hgt * wid) * vm * debrisDt_;   // (x v = the impulse this frame)
+                    ph.impulseAt(d.phys, Vec3{k * vx, 0.0f, k * vz}, at);
+                    static int said = 0;
+                    if (fellWhy() && said < 20)
+                        std::printf("  fellwhy  JOLT fresh: slot %d state %d (1 asleep 2 kinematic 4 no gravity, -1 none), uy %.3f%c", int(i),
+                                    ph.stateOf(d.phys), double(uyW), 10);
+                    if (fellWhy() && said++ < 20)
+                        std::printf("  fellwhy  JOLT fresh: slot %d wind %.1f m/s on a %.0f x %.0f m crown, %.0f N\n", int(i),
+                                    double(vm), double(hgt), double(wid), double(k * vm / debrisDt_));
+                }
+            }
             if (ph.onJolt() && d.felled && d.tipArmed && d.topples) {
                 Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
                 if (ph.centreOfMass(d.phys, &c) && ph.boundsOf(d.phys, &lo, &hi)) {
@@ -689,8 +746,9 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 if (ph.velocityOf(d.phys, &lin, &ang) && (atOnce || lin.y > -0.35f)) {
                     if (classicFell() && d.topples) {
                         startTilt(ph, d);   // THE CLASSIC TILT AND FALL -- see tiltTick
-                    } else {
+                    } else if (!fellRaw()) {
                         // ABOUT ITS FOOT -- see Physics::spinAbout
+                        // (not under V2_FELL_RAW -- physics.bat's, user 2026-11-28: "remove the scripted fall": no push)
                         ph.spinAbout(d.phys, d.tipAxis, kFellNudge, fellFoot(ph, d.phys, d.pos), false);
                     }
                     d.tipArmed = false;
@@ -719,7 +777,29 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             // DEFAULT axis when it had none of its own: a cut cactus could
             // not turn against its stump, read as stuck, and the branch
             // below lifted it 0.3 m every second -- the jitter.
-            if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell() && !ph.onJolt()) {   // (no assist on Jolt)
+            // (...nor under V2_FELL_RAW -- physics.bat, user 2026-11-28: "remove the scripted fall": gravity and contacts only)
+            if (rawPhysics() && fellWhy() && d.felled && d.topples) {
+                const double ageS = (nowMs - d.bornMs) / 1000.0;
+                const int sec = int(ageS);
+                if (sec < 15 && sec != d.tiltSaid) {
+                    d.tiltSaid = sec;
+                    const float uyT = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
+                    std::printf("  fellwhy  RAW tilt: slot %d at %d s -- %.1f degrees off upright%c", int(i), sec,
+                                double(std::acos(std::max(-1.0f, std::min(1.0f, uyT))) * 57.29578f), 10);
+                    if (sec == 2 || sec == 6) {   // (what holds it up)
+                        Vec3 cm{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0}, lv{0, 0, 0}, av{0, 0, 0};
+                        ph.centreOfMass(d.phys, &cm);
+                        ph.boundsOf(d.phys, &lo, &hi);
+                        ph.velocityOf(d.phys, &lv, &av);
+                        std::printf("  fellwhy  RAW hold: state %d (1 asleep 2 kinematic 4 no gravity), %.0f kg, com (%.2f %.2f %.2f), "
+                                    "bounds (%.2f %.2f %.2f)..(%.2f %.2f %.2f), v %.3f w %.3f%c", ph.stateOf(d.phys),
+                                    double(ph.massOf(d.phys)), double(cm.x), double(cm.y), double(cm.z), double(lo.x), double(lo.y),
+                                    double(lo.z), double(hi.x), double(hi.y), double(hi.z), double(length(lv)), double(length(av)), 10);
+                        ph.printTouching(d.phys, 0.05f, 12);
+                    }
+                }
+            }
+            if (d.felled && d.topples && debrisDt_ > 0.0f && !classicFell() && !ph.onJolt() && !fellRaw()) {   // (no assist on Jolt)
                 const float uyNow =
                     1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                 static const float leanAcc = [] {
@@ -892,10 +972,12 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                      bh.x > d.winHi.x || bh.y > d.winHi.y || bh.z > d.winHi.z)) {
                     d.winLo = Vec3{bl.x - kStaticPadM, bl.y - kStaticPadM, bl.z - kStaticPadM};
                     d.winHi = Vec3{bh.x + kStaticPadM, bh.y + kStaticPadM, bh.z + kStaticPadM};
+                    winCrownBody_ = (rawPhysics() && d.felled && d.topples) ? d.phys : -1;   // (appendCrownBoxes)
                     const int nw = buildSolidWindow(ph, d.winLo, d.winHi, d.felled,
                                                     /*reachGround=*/true, &d.winLo,
                                                     /*skipStumps=*/false, d.srcChunk,
                                                     d.topples ? d.srcSlot : -1);
+                    winCrownBody_ = -1;
                     dropWindow(ph, d.window);   // it may be shared
                     d.window = nw;
                     d.winNow = false;
@@ -1059,7 +1141,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     // parked there. A felled tree is scenery by then, and
                     // scenery that lies still beats scenery that tumbles
                     // through the world.
-                    if (hi.y < g - kUnderWorldM && !ph.onJolt()) {   // (not on Jolt: a teleport -- "nothing is scripted")
+                    if (hi.y < g - kUnderWorldM && !ph.onJolt() && !rawPhysics()) {   // (not on Jolt / V2_RAW_PHYSICS: a teleport -- "nothing is scripted")
                         ph.liftBy(d.phys, g - lo.y);
                         ph.makeKinematic(d.phys);
                         ph.poseOf(d.phys, &d.pos, d.quat);
@@ -1289,13 +1371,45 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 const float uy =
                     1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                 const float down = (got && lv.y < 0.0f) ? -lv.y : 0.0f;
-                if (uy > kFellTiltUp) {
+                // (V2_RAW_PHYSICS's felled trees -- physics.bat, the lean's first fall: it broke "on impact" at 24 degrees, mid-
+                //  fall -- its butt caught on the stump's edge as it went over, a check of 0.8 m/s. A raw tree starts over slowly
+                //  and pivots on its stump; only past 60 degrees, from 2 m/s, is a stop its landing. One that hangs up short
+                //  still breaks once it lies quiet -- byCalm)
+                const bool rawFell = rawPhysics() && d.felled;
+                const float tiltUp = rawFell ? 0.5f : kFellTiltUp, hitVy = rawFell ? 2.0f : kFellHitVy;
+                // ...AND ON ANYTHING ELSE IT HITS (user 2026-11-28: "make sure the felled trees hit other trees and break
+                // when hitting other object"): a tree going over only turns faster until something stops it -- the
+                // ground, a neighbour's trunk or crown, a boulder. Its turn falling under half its fastest (from a real
+                // fall, kRawHitW, past kRawHitTilt) for kFellHitMs is a hit, wherever it is; the butt catching on its
+                // stump checks its drop, not its turn
+                bool rawTurnHit = false;
+                if (rawFell && got) {
+                    constexpr float kRawHitW = 0.25f, kRawHitTilt = 0.985f;   // (rad/s; ~10 degrees)
+                    const float w = std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z);
+                    if (uy > kRawHitTilt) d.fellPeakW = 0.0f;
+                    else {
+                        d.fellPeakW = maxf(d.fellPeakW, w);
+                        rawTurnHit = d.fellPeakW > kRawHitW && w < 0.5f * d.fellPeakW;
+                    }
+                }
+                if (uy > tiltUp && !rawTurnHit) {
                     d.fellPeak = 0.0f;
                     d.hitT0 = -1e9;
+                } else if (rawTurnHit) {
+                    if (d.hitT0 < -1e8) d.hitT0 = nowMs;
                 } else {
                     if (down > d.fellPeak) d.fellPeak = down;
-                    const bool arrested = d.fellPeak > kFellHitVy &&
-                                          down < d.fellPeak * kFellHitFrac;
+                    bool arrested = d.fellPeak > hitVy &&
+                                    down < d.fellPeak * kFellHitFrac;
+                    // (...and ON THE GROUND -- user 2026-09-19: "the fellen tree should break upon impact with the terrain".
+                    //  The raw fall's second test broke at 62 degrees, still going over -- a neighbour's crown, or the butt
+                    //  kicking off its stump, checked it. Down is its centre of mass within kRawLandM of the ground under it:
+                    //  a tree lying on its side, crown and all)
+                    if (arrested && rawFell) {
+                        constexpr float kRawLandM = 4.0f;
+                        Vec3 cm{0, 0, 0};
+                        if (ph.centreOfMass(d.phys, &cm) && cm.y - terrainAt(cm.x, cm.z) > kRawLandM) arrested = false;
+                    }
                     if (!arrested) d.hitT0 = -1e9;
                     else if (d.hitT0 < -1e8) d.hitT0 = nowMs;
                 }
@@ -1376,7 +1490,9 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // ON JOLT A HINGED TREE BREAKS WHEN IT HITS, measured off its own fall (byHit: the drop arrested), or
                 // once it lies over and still (byCalm) -- not on a clock. (world_shatter's onTheClock holds its pieces
                 // until then; kFellBreakMs stays the backstop for one hung up for good.)
-                if (ph.onJolt() && d.felled && d.topples && (byHit || byCalm) && !d.breakNow) {
+                // (...AND ON PHYSX UNDER V2_RAW_PHYSICS -- physics.bat, user 2026-11-28: "the 5-second break clock is scripted ...
+                //  take care of this as well": a felled tree breaks when its fall is stopped hard, or lies over and still)
+                if ((ph.onJolt() || rawPhysics()) && d.felled && d.topples && (byHit || byCalm) && !d.breakNow) {
                     d.breakNow = true;
                     if (fellWhy())
                         std::printf("  fellwhy  JOLT break on %s at %.2f s, fall %.1f m/s\n", byHit ? "impact" : "rest",
@@ -1410,7 +1526,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // it just happens while nobody is waiting for it.
                 const bool byClock = falls
                                          ? (d.breakNow ||
-                                            age > kBreakAfterMs - kShatterLeadMs)
+                                            (!(rawPhysics() && d.felled) &&   // (raw: no clock for a felled tree -- above)
+                                             age > kBreakAfterMs - kShatterLeadMs))
                                          : (byHit || byCalm || byTime);
                 if (byClock) {
                     // WHAT THE TREE WAS DOING WHEN THE CLOCK RAN OUT.
@@ -1563,13 +1680,29 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         // waives that wait, so the real condition has to be said.
         if (!d.absorbing && !d.unseen && (inReach || toBot) && !d.felled && !d.scenery && carryable &&
             nowMs - d.bornMs > (d.absorbNow ? 0.0 : kAbsorbWaitMs)) {
-            // ON JOLT IT IS TAKEN, NOT FLOWN (user 2026-11-26: "nothing is scripted"): the flight to the hand below is a
-            // scripted curve -- so the piece goes straight into the kit where it lies, the same credit, no motion
+            // ON JOLT IT IS DRAWN IN BY A FORCE, NOT FLOWN ON A CURVE (user 2026-11-26: "nothing is scripted" -- the flight
+            // below is a scripted curve; taken where it lay instead, it VANISHED: 2026-11-28 "when I absorb items, they
+            // dissapear instead of smoothly levitating to the player" -> "I want a raw implementation again" -> v2_edit_004,
+            // "the chunks are still dissapearing"): the piece stays a dynamic body the solver moves, and only FORCES act on
+            // it -- a field round the chest (see the absorbing block below): a spring toward it, damping, and its weight held
+            // up. No pose, no velocity is ever set; it is credited when it arrives
             if (ph.onJolt()) {
                 thawAt(d.pos, maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2])));
                 if (d.frozen) { d.frozen = false; --frozenNow_; }
-                creditAbsorbed(i);
-                retireDebris(ph, i);
+                d.absorbing = true;
+                d.toBot = toBot;
+                d.absorbT0 = nowMs;
+                d.from = d.pos;
+                ph.setSimulated(d.phys, true);
+                ph.wake(d.phys);
+                {   // ([absorb] the first 40 pulls, said -- 2026-11-28 "the absorption mechanic is still absent")
+                    static int said = 0;
+                    if (said++ < 40)
+                        std::printf("[absorb] start slot %d: %.2f m off the eye, %.1f kg, state %d (1 asleep 2 kinematic 4 no gravity), felled %d\n",
+                                    int(i), double(std::sqrt((d.pos.x - eye.x) * (d.pos.x - eye.x) + (d.pos.y - eye.y) * (d.pos.y - eye.y) +
+                                                             (d.pos.z - eye.z) * (d.pos.z - eye.z))),
+                                    double(ph.massOf(d.phys)), ph.stateOf(d.phys), int(d.felled)), std::fflush(stdout);
+                }
                 continue;
             }
             d.absorbing = true;
@@ -1615,6 +1748,51 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             ph.setSimulated(d.phys, false);
         }
 
+        if (d.absorbing && ph.onJolt()) {   // (the field -- see where it began: forces only, the solver flies it)
+            ph.poseOf(d.phys, &d.pos, d.quat);
+            const Vec3 to = d.toBot ? Vec3{botCollectAt.x, botCollectAt.y - d.halfM[1], botCollectAt.z}
+                                    : Vec3{eye.x, eye.y + kAbsorbY - d.halfM[1], eye.z};
+            const float tx = to.x - d.pos.x, ty = to.y - d.pos.y, tz = to.z - d.pos.z;
+            const float dist = std::sqrt(tx * tx + ty * ty + tz * tz);
+            const double flownMs = nowMs - d.absorbT0;
+            // (at the chest after it has been SEEN to come -- a swing's chip is born ~1 m off it -- or held up 4 s: taken)
+            if ((flownMs > kAbsorbFlyMs * 0.7 && dist < 0.55f + maxf(d.halfM[0], maxf(d.halfM[1], d.halfM[2]))) || flownMs > 4000.0) {
+                {
+                    static int said = 0;
+                    if (said++ < 40)
+                        std::printf("[absorb] taken slot %d after %.0f ms, %.2f m off the chest (%s), from %.2f m\n", int(i), flownMs, dist,
+                                    flownMs > 4000.0 ? "TIMED OUT" : "arrived",
+                                    double(std::sqrt((d.from.x - to.x) * (d.from.x - to.x) + (d.from.y - to.y) * (d.from.y - to.y) +
+                                                     (d.from.z - to.z) * (d.from.z - to.z)))), std::fflush(stdout);
+                }
+                creditAbsorbed(i);
+                retireDebris(ph, i);
+                continue;
+            }
+            // A SPRING-DAMPER FIELD: a = k (chest - p) - c v + g up, its pull eased in over 300 ms (it lifts first, then
+            // comes), held to kFieldMaxA -- applied as this step's impulse m a dt at the body's centre
+            constexpr float kFieldK = 18.0f;        // (1/s^2: ~0.7 s to the chest from a few metres)
+            constexpr float kFieldC = 8.5f;         // (1/s: ~critical for k -- it arrives without swinging past)
+            constexpr float kFieldMaxA = 60.0f;     // (m/s^2)
+            const float ramp = minf(1.0f, float(flownMs / 300.0));
+            Vec3 lin{0.0f, 0.0f, 0.0f}, ang{0.0f, 0.0f, 0.0f};
+            ph.velocityOf(d.phys, &lin, &ang);
+            float ax = ramp * kFieldK * tx - kFieldC * lin.x;
+            float ay = ramp * kFieldK * ty - kFieldC * lin.y + kGravity;
+            float az = ramp * kFieldK * tz - kFieldC * lin.z;
+            const float am = std::sqrt(ax * ax + ay * ay + az * az);
+            if (am > kFieldMaxA) ax *= kFieldMaxA / am, ay *= kFieldMaxA / am, az *= kFieldMaxA / am;
+            const float mdt = ph.massOf(d.phys) * (debrisDt_ > 0.0f ? debrisDt_ : 1.0f / 60.0f);
+            ph.impulseAt(d.phys, Vec3{ax * mdt, ay * mdt, az * mdt}, d.pos);
+            // ...AND DRAWN WHERE IT IS (2026-11-28, "the absorption mechanic is still absent": the field flew every piece to
+            // the chest -- [absorb] arrived in 0.5-1.2 s -- but this `continue` skipped the instance update at the loop's end,
+            // so on screen it stood where it lay and blinked out on arrival)
+            {
+                const float wq[4] = {d.quat[0], d.quat[1], d.quat[2], d.quat[3]};
+                setDebrisInstance(i, d.pos, wq);
+            }
+            continue;
+        }
         if (d.absorbing) {
             const double kk = (nowMs - d.absorbT0) / kAbsorbFlyMs;
             const float k = kk >= 1.0 ? 1.0f : (kk <= 0.0 ? 0.0f : float(kk));
@@ -1739,7 +1917,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
             const bool lain = d.restT0 > -1e8 && nowMs - d.restT0 > 1500.0;
             // (ON JOLT IT IS NOT DRAWN DOWN -- a scripted sink, user 2026-11-26 "nothing is scripted": it lies as a rigid
             //  body and goes when its time is up, as every piece does)
-            if (ph.onJolt() && (lain || nowMs - d.hurtT0 > 3500.0)) {
+            if ((ph.onJolt() || rawPhysics()) && (lain || nowMs - d.hurtT0 > 3500.0)) {   // (raw: despawned, not sunk)
                 retireDebris(ph, i);
                 continue;
             }
@@ -1766,7 +1944,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                                  : ((d.felled || d.scenery) ? kFelledLifeMs
                                                             : kDebrisLifeMs))) {
             if (nowMs != gExpireFrameMs) gExpireFrameMs = nowMs, gExpireThisFrame = 0;
-            bool picked = !ph.onJolt();   // (on Jolt: only this frame's highest few -- gExpirePick)
+            bool picked = !ph.onJolt() && !kTopDown;   // (on Jolt or V2_EXPIRE_TOPDOWN: only this frame's highest few -- gExpirePick)
             for (int k = 0; k < gExpirePickN && !picked; ++k) picked = gExpirePick[k] == int(i);
             if (picked) {
                 ++gExpireThisFrame;
@@ -2088,7 +2266,9 @@ bool World::fellWhole(Physics &ph, const Solid &so, Chunk &c, const ModelTemplat
         if (ph.boundsOf(phys, &lo, &hi)) {
             d.winLo = Vec3{lo.x - kStaticPadM, lo.y - kStaticPadM, lo.z - kStaticPadM};
             d.winHi = Vec3{hi.x + kStaticPadM, hi.y + kStaticPadM, hi.z + kStaticPadM};
+            winCrownBody_ = (rawPhysics() && d.felled && d.topples) ? phys : -1;   // (appendCrownBoxes)
             d.window = buildSolidWindow(ph, d.winLo, d.winHi, d.felled, /*reachGround=*/true, &d.winLo);
+            winCrownBody_ = -1;
         }
     }
     if (!breakAtOnce && fellSounds_.size() < 32) {
@@ -2268,6 +2448,103 @@ World::StreamFellJob World::computeStreamFell(StreamFellIn in) {
             cell *= 1.5f;
         }
     }
+    // -- THE FRESH JOLT TREES' COLLIDER (user 2026-11-28: "Rewrite from scratch" ... "start" -- the trees on physics.bat
+    //    with no hinge and no push; their first --fell-test STOOD: 200 t on a flat cut). What a real tree falls by:
+    //    (1) THE NOTCH IS A REAL GAP -- the butt's lowest kExactRows rows voxel for voxel, where the 0.4 m cells filled
+    //        the wedge the axe took back in, so the trunk stood on a flat foot; (2) THE CROWN WEIGHS WHAT A CROWN WEIGHS --
+    //        its cells are their own boxes, at kCrownDensity (needles and twigs in their bulk), the wood at timber's: the
+    //        mass and its centre come out of the boxes (no setBodyMass), ~10-20 t and low, not 200 t over the crown
+    static const bool kFresh = (std::getenv("V2_JOLT_TREES_FRESH") && std::atoi(std::getenv("V2_JOLT_TREES_FRESH")) == 1) ||
+                               rawPhysics();   // (...and PhysX's trees under V2_RAW_PHYSICS: "do trees have weight?" -- 200 t)
+    if (kFresh && !boxes.empty() && boleDisc[2] > 0.0f) {
+        constexpr int kExactRows = 5;   // (0.5 m)
+        // THE TRUNK BY ITS SHAPE, NOT ITS COLOUR (the first fresh --fell-test: 0 of 102,820 voxels read as foliage -- a
+        // streamed tree's needles are in its own table, not the wood's palette, so the whole crown weighed as timber,
+        // 200-345 t): the bole's disc at its foot (boleDisc -- centre and radius^2, voxels), followed up the tree a row at
+        // a time -- each row's centre the mean of its voxels within that radius of the row below's, so a leaning trunk is
+        // followed. Wood = within the radius of its row's centre; the rest -- limbs, twigs, needles -- the crown
+        std::vector<std::vector<uint32_t>> rowIx(static_cast<size_t>(sy));
+        for (const uint32_t fi : j.fallIx) rowIx[size_t(fi / pl)].push_back(fi);
+        std::vector<float> rcx(size_t(sy), boleDisc[0]), rcz(size_t(sy), boleDisc[1]);
+        {
+            float ccx = boleDisc[0], ccz = boleDisc[1];
+            for (int y = 0; y < sy; ++y) {
+                double ax = 0.0, az = 0.0;
+                int an = 0;
+                for (const uint32_t fi : rowIx[size_t(y)]) {
+                    const int vr = int(fi - size_t(y) * pl), vz = vr / sx, vx = vr - vz * sx;
+                    const float dx = float(vx) + 0.5f - ccx, dz = float(vz) + 0.5f - ccz;
+                    if (dx * dx + dz * dz <= boleDisc[2]) ax += vx + 0.5, az += vz + 0.5, ++an;
+                }
+                if (an > 0) ccx = float(ax / an), ccz = float(az / an);
+                rcx[size_t(y)] = ccx, rcz[size_t(y)] = ccz;
+            }
+        }
+        auto isWood = [&](uint32_t fi) {
+            const int vy = int(fi / pl), vr = int(fi - size_t(vy) * pl), vz = vr / sx, vx = vr - vz * sx;
+            const float dx = float(vx) + 0.5f - rcx[size_t(vy)], dz = float(vz) + 0.5f - rcz[size_t(vy)];
+            return dx * dx + dz * dz <= boleDisc[2];
+        };
+        int yb = INT_MAX;
+        for (const uint32_t fi : j.fallIx)
+            if (isWood(fi)) yb = mini(yb, int(fi / pl));
+        for (const uint32_t fi : j.fallIx) j.trunkVox += isWood(fi) ? 1 : 0;
+        j.crownVox = long(j.fallIx.size()) - j.trunkVox;
+        if (fellWhy()) {
+            const long nWd = j.trunkVox;
+            std::printf("  fellwhy  JOLT fresh: trunk %ld voxels (radius %.1f), crown %ld, the trunk's rows from %d%c", nWd,
+                        double(std::sqrt(boleDisc[2])), long(j.fallIx.size()) - nWd, yb, 10);
+        }
+        if (yb != INT_MAX) {
+            const int yTop = mini(sy, yb + kExactRows);
+            std::vector<VoxBox> exact, wood, crown;
+            greedyBoxes(
+                sx, yTop - yb, sz, Vec3{0.0f, float(yb) * VOXEL_M, 0.0f}, VOXEL_M,
+                [&](int i, int jj, int k) {
+                    const size_t vi = size_t(i) + size_t(k) * size_t(sx) + size_t(yb + jj) * pl;
+                    return j.fallVol[vi] != mat::AIR && isWood(uint32_t(vi));
+                },
+                &exact, 4096);
+            const int q = maxi(1, int(kFellCellM / VOXEL_M + 0.5f));
+            const int cx = (sx + q - 1) / q, cy = (sy + q - 1) / q, cz = (sz + q - 1) / q;
+            const size_t ncell = size_t(cx) * size_t(cy) * size_t(cz);
+            std::vector<int> nW(ncell, 0), nA(ncell, 0);
+            for (const uint32_t fi : j.fallIx) {
+                const int vy = int(fi / pl), vr = int(fi - size_t(vy) * pl), vz = vr / sx, vx = vr - vz * sx;
+                if (vy < yTop) continue;   // (the exact base has them)
+                const size_t ci = size_t(vx / q) + size_t(vz / q) * size_t(cx) + size_t(vy / q) * size_t(cx) * size_t(cz);
+                ++nA[ci];
+                if (isWood(fi)) ++nW[ci];
+            }
+            const int needW = maxi(1, int(float(q * q * q) * kFellFillFrac));
+            const int needC = maxi(1, int(float(q * q * q) * 0.15f));
+            const float yCut = float(yTop) * VOXEL_M;
+            auto cellBoxes = [&](bool woodPass, std::vector<VoxBox> *out) {
+                greedyBoxes(
+                    cx, cy, cz, Vec3{0.0f, 0.0f, 0.0f}, float(q) * VOXEL_M,
+                    [&](int i, int jj, int k) {
+                        const size_t ci = size_t(i) + size_t(k) * size_t(cx) + size_t(jj) * size_t(cx) * size_t(cz);
+                        const bool w = nW[ci] >= needW || (nW[ci] > 0 && nW[ci] * 2 >= nA[ci]);
+                        return woodPass ? w : (!w && nA[ci] >= needC);
+                    },
+                    out, 8192);
+                for (VoxBox &b : *out) {   // (nothing of them under the exact base's top: the cell row it shares is cut)
+                    const float lo = b.cy - b.hy, hi = b.cy + b.hy;
+                    if (lo < yCut && hi > yCut) b.cy = 0.5f * (yCut + hi), b.hy = 0.5f * (hi - yCut);
+                }
+                out->erase(std::remove_if(out->begin(), out->end(), [&](const VoxBox &b) { return b.cy + b.hy <= yCut + 1e-4f; }),
+                           out->end());
+            };
+            cellBoxes(true, &wood);
+            cellBoxes(false, &crown);
+            if (!exact.empty() && !wood.empty()) {
+                boxes = exact;
+                boxes.insert(boxes.end(), wood.begin(), wood.end());
+                j.crownFrom = int(boxes.size());
+                boxes.insert(boxes.end(), crown.begin(), crown.end());
+            }
+        }
+    }
     const auto t3 = std::chrono::steady_clock::now();
     j.splitMs = std::chrono::duration<double, std::milli>(t1 - t0).count();
     j.meshMs = std::chrono::duration<double, std::milli>(t2 - t1).count();
@@ -2373,6 +2650,83 @@ bool World::fellStreamTree(Physics &ph, const Solid &so, const Vec3 &swingDir, d
     long habove = 0;
     hingeRow(vol, t.sx, t.sy, t.sz, &hr, &hc, &habove, &t.volume, &ho, six, /*bole=*/!so.standable);   // (a tree: its trunk's rows)
     bool hinged = hr >= 0 && habove >= kHingeAboveVox && hc <= maxi(1, int(float(ho) * kHingeFrac));
+    // -- UNDER V2_RAW_PHYSICS THE WOOD DECIDES, NOT A COUNT (user 2026-11-28, physics.bat: "implement the blasts stress
+    //    solver" -- player/hingestress.h): the trunk's narrowest row's wood is the hinge, each voxel a column of it bonded
+    //    to the stump; everything above it is the tree, at its centre of mass. NVIDIA Blast's StressProcessor loads that
+    //    with gravity, and the tree goes when the most-pulled column's tension passes kHingeTearPa -- a hinge of the same
+    //    size holds where it stands under the weight and tears where the weight hangs past it (the notch's side)
+    if (rawPhysics() && hr >= 0 && habove >= kHingeAboveVox) {
+        constexpr float kVoxArea = VOXEL_M * VOXEL_M;
+        // (BLAST'S FATAL LIMITS, as its ExtStressSolverSettings take them -- green softwood along the grain: it CRUSHES at ~20 MPa,
+        //  pulls apart at ~10, shears at ~5. A bond carries its moment as a bend added to its push or pull (calcSolverBondStresses),
+        //  so a thin hinge under a 60 t tree fails in compression -- the first test: 1 column left, 270 MPa)
+        constexpr float kCrushPa = 20.0e6f, kTearPa = 10.0e6f, kShearPa = 5.0e6f;
+        // (EACH TREE ITS OWN WEIGHT -- "make sure each tree has its own weight": its trunk's voxels at its species' green wood,
+        //  its crown's at kCrownSolidFrac of it; finishStreamFell weighs the body the same way)
+        const int spc = streamTrees.speciesOfKind ? streamTrees.speciesOfKind(int(so.modelIndex)) : -1;
+        const float kWoodKg = pinegen::pgGreenDensity(spc) * VOXEL_M * VOXEL_M * VOXEL_M, kCrownKg = kWoodKg * kCrownSolidFrac;
+        const size_t pl = size_t(t.sx) * size_t(t.sz);
+        // (THE TRUNK'S WOOD ONLY -- hingeRow's own bole: the original model's disc at row 7 within 1.5 m of its middle, its
+        //  radius + 2 voxels. The whole row took a fir's low skirt of limbs in too -- 705 "columns", a stance no tree has)
+        float bcx = 0.5f * float(t.sx), bcz = 0.5f * float(t.sz), br2 = 1.0e30f;
+        if (t.sy > 8) {
+            const int yb = mini(t.sy - 1, 7);
+            double bx = 0.0, bz = 0.0;
+            int bn = 0;
+            for (int z = 0; z < t.sz; ++z)
+                for (int x = 0; x < t.sx; ++x) {
+                    const float ddx = float(x) + 0.5f - 0.5f * float(t.sx), ddz = float(z) + 0.5f - 0.5f * float(t.sz);
+                    if (ddx * ddx + ddz * ddz > 225.0f || t.volume[size_t(x) + size_t(z) * size_t(t.sx) + size_t(yb) * pl] == mat::AIR) continue;
+                    bx += x + 0.5, bz += z + 0.5, ++bn;
+                }
+            if (bn > 0) {
+                bcx = float(bx / bn), bcz = float(bz / bn);
+                const float r = std::sqrt(float(bn) / 3.14159265f) + 2.0f;
+                br2 = r * r;
+            }
+        }
+        std::vector<HingeColumn> cols;
+        double ax = 0.0, ay = 0.0, az = 0.0, akg = 0.0;
+        long an = 0;
+        float ccx = bcx, ccz = bcz;   // (the bole's centre, followed up a row at a time -- a leaning trunk is followed)
+        for (int y = 0; y < t.sy; ++y) {
+            double rx = 0.0, rz = 0.0;
+            int rn = 0;
+            for (int z = 0; z < t.sz; ++z)
+                for (int x = 0; x < t.sx; ++x) {
+                    if (vol[size_t(x) + size_t(z) * size_t(t.sx) + size_t(y) * pl] == mat::AIR) continue;
+                    const float px = (float(x) + 0.5f) * VOXEL_M, py = (float(y) + 0.5f) * VOXEL_M, pz = (float(z) + 0.5f) * VOXEL_M;
+                    const float ddx = float(x) + 0.5f - ccx, ddz = float(z) + 0.5f - ccz;
+                    const bool wood = br2 < 1.0e29f && ddx * ddx + ddz * ddz <= br2;
+                    if (wood) rx += x + 0.5, rz += z + 0.5, ++rn;
+                    if (y == hr) {   // (the hinge's columns by hingeRow's own bole, unmoved -- as it counts them)
+                        const float hx = float(x) + 0.5f - bcx, hz = float(z) + 0.5f - bcz;
+                        if (hx * hx + hz * hz <= br2) cols.push_back(HingeColumn{Vec3{px, float(y + 1) * VOXEL_M, pz}, kVoxArea});
+                    } else if (y > hr) {
+                        const double kg = wood ? kWoodKg : kCrownKg;
+                        ax += px * kg, ay += py * kg, az += pz * kg, akg += kg, ++an;
+                    }
+                }
+            if (rn > 0) ccx = float(rx / rn), ccz = float(rz / rn);
+        }
+        if (!cols.empty() && an > 0 && akg > 0.0) {
+            Vec3 com{float(ax / akg), float(ay / akg), float(az / akg)};
+            {   // (its lean, as its felled body will carry it -- rawLeanOf: the weight that far off the cut, along its own way)
+                float ang = 0.0f, dir = 0.0f;
+                rawLeanOf(so.cx, so.cz, swingDir, &ang, &dir);
+                const float off = std::tan(ang) * std::max(0.0f, com.y - float(hr + 1) * VOXEL_M);
+                com.x += std::cos(dir) * off, com.z += std::sin(dir) * off;
+            }
+            const HingeStress hs = solveHinge(cols, com, float(akg));
+            const bool tears = hs.ok && (hs.maxCompressionPa > kCrushPa || hs.maxTensionPa > kTearPa || hs.maxShearPa > kShearPa);
+            if (fellWhy())
+                std::printf("  hinge    tree %d row %d: %zu columns of trunk wood (of %d, born %d), %.0f t above (centre %.2f %.2f %.2f m) -- tension %.2f MPa, "
+                            "compression %.2f, shear %.2f (%d iterations) -> %s%c", handle, hr, cols.size(), hc, ho, akg / 1000.0,
+                            double(com.x), double(com.y), double(com.z), double(hs.maxTensionPa) / 1e6, double(hs.maxCompressionPa) / 1e6,
+                            double(hs.maxShearPa) / 1e6, hs.iterations, tears ? "TEARS" : "holds", 10);
+            hinged = tears;
+        }
+    }
     // -- A SPRAY OF BITS IS NOT A FELL (user 2026-11-20: "sometimes when a tree falls.. instead of the entire tree
     //    falling... dozens of independent voxels fall" -> "bits fall, tree stands"): a blow that cut a few loose cells
     //    free without taking the trunk down to its quarter -- the car's three bites into a big fir, earth.log: "537 voxels
@@ -2582,13 +2936,58 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
                 double(j.toppleRatio), j.topples ? "it goes over" : "it stands, gravity only", 10);
     // THE ACTOR STANDS WHERE THE MODEL DOES, at its corner, wearing its quarter turn
     const float yawRad = float(bodyYaw) * 1.57079633f;
+    // (the fresh Jolt trees' crown at kCrownDensity -- see computeStreamFell's fresh collider)
+    // (4, not 30 -- user 2026-11-28: "is the weight of the tree accurate?": at 30 the test fir's crown boxes weighed 41 t on a
+    //  19 t trunk; a conifer's needles and branches are 15-25% of it, ~5 t -- ~4 kg/m^3 over the crown boxes' bulk, ~24 t in all)
+    constexpr float kCrownDensity = 4.0f;
     const int phys = ph.addCompoundBody(j.boxes.data(), int(j.boxes.size()), Vec3{bodyTx, so.baseY, bodyTz}, yawRad,
-                                        kTimberDensity);
+                                        kTimberDensity, nullptr, j.crownFrom, kCrownDensity);
     if (phys < 0) {
         retireLoose(std::move(fallBlas), TriPool::kInvalid, 0);
         return false;
     }
-    {
+    // (THE MASS OFF THE VOXELS, not the boxes' bulk -- 11-28: the 0.4 m wood cells swelled a 25 m^3 trunk to ~72, 54 t: the trunk's
+    //  own voxels at timber's density, and the crown a fifth of the whole, as a conifer's is. The boxes still place its centre)
+    // EACH TREE ITS OWN WEIGHT (user 2026-11-28, physics.bat: "make sure each tree has its own weight"): its own trunk's
+    // voxels at its species' green wood (pinegen::pgGreenDensity), its own crown's at kCrownSolidFrac of that (a crown's
+    // bulk is mostly air: limbs, twigs, needles -- ~20% of a conifer's weight on the test fir). A tall cedar, a squat oak, a
+    // bushy fir -- each what its wood weighs. (Off physics.bat: the trunk at timber's, x 1/0.8, as before)
+    if (j.crownFrom >= 0 && j.trunkVox > 0) {
+        constexpr double kVoxM3 = double(VOXEL_M) * VOXEL_M * VOXEL_M;
+        if (rawPhysics()) {
+            const int sp = streamTrees.speciesOfKind ? streamTrees.speciesOfKind(int(p.so.modelIndex)) : -1;
+            const double rho = double(pinegen::pgGreenDensity(sp));
+            const double kg = double(j.trunkVox) * kVoxM3 * rho + double(j.crownVox) * kVoxM3 * rho * double(kCrownSolidFrac);
+            ph.setBodyMass(phys, float(kg));
+            if (fellWhy())
+                std::printf("  fellwhy  WEIGHT: %s, %.0f kg/m^3 green -- trunk %ld voxels %.1f t, crown %ld voxels %.1f t, %.1f t in all%c",
+                            pinegen::pgKindName(sp), rho, j.trunkVox, double(j.trunkVox) * kVoxM3 * rho / 1000.0, j.crownVox,
+                            double(j.crownVox) * kVoxM3 * rho * double(kCrownSolidFrac) / 1000.0, kg / 1000.0, 10);
+        } else {
+            ph.setBodyMass(phys, float(double(j.trunkVox) * kVoxM3 * kTimberDensity / 0.8));
+        }
+    }
+    // ...AND ITS LEAN (V2_RAW_PHYSICS -- physics.bat, user 2026-11-28, how a raw tree should go over: "2", the lean): no tree
+    // stands dead true. Each tree's own, fixed by where it stands: 3-8 degrees, a direction of its own -- its weight carried
+    // that far off its stump (Physics::leanMass). Cut through on a flat cut it goes over that way, by gravity alone; a slight
+    // lean on a wide stump may stand, as in a wood
+    if (rawPhysics() && j.topples) {
+        float ang = 0.0f, dir = 0.0f;
+        rawLeanOf(so.cx, so.cz, p.swingDir, &ang, &dir);
+        const float off = ph.leanMass(phys, std::cos(dir), std::sin(dir), ang);
+        // ...AND THE SOLVER MAY NOT SLEEP IT BEFORE IT GOES (the first lean test: its weight 0.9 m past its support, and it
+        // stood -- ASLEEP at 2 s, state 1). A tree coming over starts slow: 0.4 s in, its kinetic energy is ~0.016 J/kg,
+        // under the body's 0.05 sleep line, so PhysX froze it mid-tip. A falling tree has no such line: near zero here
+        // (1e-4 J/kg -- a still body still sleeps), and kDebrisSleepThresh's once it has settled, as any felled body's
+        ph.allowSleep(phys, 1.0e-4f);
+        if (fellWhy())
+            std::printf("  fellwhy  RAW lean: %.1f degrees toward (%.2f, %.2f) -- its weight %.2f m off its foot%c",
+                        double(ang * 57.29578f), double(std::cos(dir)), double(std::sin(dir)), double(off), 10);
+    }
+    if (fellWhy() && j.crownFrom >= 0)
+        std::printf("  fellwhy  JOLT fresh collider: %d exact+wood boxes, %d crown boxes, %.0f kg\n", j.crownFrom,
+                    int(j.boxes.size()) - j.crownFrom, double(ph.massOf(phys)));
+    if (j.crownFrom < 0) {
         double logVol = 0.0;
         for (const VoxBox &b : j.boxes) logVol += 8.0 * double(b.hx) * b.hy * b.hz;
         ph.setBodyMass(phys, maxf(50.0f, float(logVol * kTimberDensity)));
@@ -2635,7 +3034,8 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     d.srcChunk = kStreamTreeOwner;
     d.srcSlot = handle;
     // (Jolt: it will hang on its hinge -- its own stump stays out of the windows until the wood tears; joltOwnStumpOff_)
-    if (ph.onJolt() && d.tipArmed && d.topples) joltOwnStumpOff_.push_back({handle, int(so.decorSlot)});
+    // (the fresh Jolt trees stand ON their stump -- no hinge holds them, so it stays solid under them: the 11-26 hinge only)
+    if (ph.onJolt() && d.tipArmed && d.topples && !(std::getenv("V2_JOLT_TREES_FRESH") && std::atoi(std::getenv("V2_JOLT_TREES_FRESH")) == 1)) joltOwnStumpOff_.push_back({handle, int(so.decorSlot)});
     sh.stumpSo = so;
     sh.stumpTop = j.stayN > 0 ? j.stumpTop : -1;
     d.halfM[0] = 0.5f * float(t.sx) * VOXEL_M;
@@ -2649,8 +3049,59 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     d.quat[3] = std::cos(yawRad * 0.5f);
     d.winCentre = d.pos;
 
+    // ---- V2_FELL_WHY: THE CUT, AS A MAP (2026-11-28, the raw felling: "the notch isn't decisive yet" -- what the bites
+    //      left): each column of the trunk's footprint, looked down on -- '#' the butt rests on the stump (gap <= 1 voxel),
+    //      'n' a gap over the stump (the notch), 'o' butt with no stump under it, 's' stump with nothing on it, '.' air;
+    //      'C' the falling part's centre of mass over it. Rows z, columns x, the model's own axes; the swing's way said
+    if (fellWhy()) {
+        const int sxm = t.sx, sym = t.sy, szm = t.sz;
+        const size_t plm = size_t(sxm) * size_t(szm);
+        double cmx = 0.0, cmz = 0.0, cmn = 0.0;
+        for (const uint32_t fi : *d.voxIx) {   // (the fall's voxels -- moved into the body above)
+            const int vy = int(fi / plm), vr = int(fi - size_t(vy) * plm), vz = vr / sxm, vx = vr - vz * sxm;
+            (void)vy;
+            cmx += vx + 0.5, cmz += vz + 0.5, cmn += 1.0;
+        }
+        const int ccx = cmn > 0 ? int(cmx / cmn) : -1, ccz = cmn > 0 ? int(cmz / cmn) : -1;
+        int x0 = sxm, x1 = -1, z0 = szm, z1 = -1;
+        std::vector<int> buttLo(plm, -1), stumpHi(plm, -1);
+        for (int z = 0; z < szm; ++z)
+            for (int x = 0; x < sxm; ++x) {
+                const size_t c = size_t(x) + size_t(z) * size_t(sxm);
+                for (int y = 0; y < mini(sym, j.stumpTop + 40); ++y)
+                    if (c + size_t(y) * plm < d.vox.size() && d.vox[c + size_t(y) * plm] != mat::AIR) { buttLo[c] = y; break; }
+                for (int y = mini(sym - 1, j.stumpTop + 2); y >= 0; --y)
+                    if (j.stumpVol[c + size_t(y) * plm] != mat::AIR) { stumpHi[c] = y; break; }
+                if ((buttLo[c] >= 0 && buttLo[c] <= j.stumpTop + 12) || (stumpHi[c] >= j.stumpTop - 12 && stumpHi[c] >= 0))
+                    x0 = mini(x0, x), x1 = maxi(x1, x), z0 = mini(z0, z), z1 = maxi(z1, z);
+            }
+        std::printf("  cut      stump top row %d, the fall's centre of mass at column (%d, %d); swing (%.2f, %.2f) world%c", j.stumpTop,
+                    ccx, ccz, double(p.swingDir.x), double(p.swingDir.z), 10);
+        for (int z = z0; z <= z1 && x1 >= x0; ++z) {
+            char line[256];
+            int n = 0;
+            for (int x = x0; x <= x1 && n < 250; ++x) {
+                const size_t c = size_t(x) + size_t(z) * size_t(sxm);
+                const bool b = buttLo[c] >= 0 && buttLo[c] <= j.stumpTop + 12, st = stumpHi[c] >= 0 && stumpHi[c] >= j.stumpTop - 12;
+                char ch = '.';
+                if (b && st) ch = (buttLo[c] - stumpHi[c] <= 2) ? '#' : 'n';
+                else if (b) ch = 'o';
+                else if (st) ch = 's';
+                if (x == ccx && z == ccz) ch = 'C';
+                line[n++] = ch;
+            }
+            line[n] = 0;
+            std::printf("  cut      %s%c", line, 10);
+        }
+    }
     // ---- the stump: the tree's own model with the top gone, its trunk collider cut down to it ------
     sh.a.a = std::move(j.stumpVol);
+    // ...AND EVERY OTHER BODY'S WINDOW OVER IT CUT AGAIN, as a felled rock's are (V2_RAW_PHYSICS -- physics.bat, user
+    // 2026-11-28: "theres instances of floating chunks": physwatch had them ASLEEP "held by a static", a window box 1.5-1.8 m
+    // up -- a window cut while the tree still stood keeps its trunk; the pieces landed on the ghost of it)
+    if (rawPhysics())
+        thawAt(Vec3{so.cx, so.baseY + 0.5f * float(t.sy) * VOXEL_M, so.cz}, 0.5f * float(maxi(t.sx, maxi(t.sy, t.sz))) * VOXEL_M,
+               /*world=*/true);
     // ...ITS BEEHIVE, if it hung above the cut, goes over with the top (TreeStream::toppleHive) -- before felled() hides it
     if (streamTrees.toppleHive)
         streamTrees.toppleHive(handle, slot, j.stayN > 0 ? float(j.stumpTop + 1) * VOXEL_M : 0.0f, ph, p.nowMs);
@@ -2683,7 +3134,9 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
         if (ph.boundsOf(phys, &lo, &hi)) {
             d.winLo = Vec3{lo.x - kStaticPadM, lo.y - kStaticPadM, lo.z - kStaticPadM};
             d.winHi = Vec3{hi.x + kStaticPadM, hi.y + kStaticPadM, hi.z + kStaticPadM};
+            winCrownBody_ = (rawPhysics() && d.felled && d.topples) ? phys : -1;   // (appendCrownBoxes)
             d.window = buildSolidWindow(ph, d.winLo, d.winHi, d.felled, /*reachGround=*/true, &d.winLo);
+            winCrownBody_ = -1;
         }
     }
     fwMark(2);   // the physics window

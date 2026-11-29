@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include <optional>
 #include "platform/app_unit.h"
 #include <ctime>   // (V2_HITCH_LIVE's clock)
 #include <chrono>
@@ -1045,7 +1046,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // reason, and it is what makes coming back one TLAS rebuild rather than
     // a re-stream of everything you were looking at a moment ago.
     lap(kLapPreHead);
-    tickClip(ctx);   // the streamed ground: re-base, stream, upload (world/clipground.h)
+    {   // (its own GPU scope since 2026-11-28, the optimisation pass: ~3.5 ms of the frame sat in no scope at all)
+        FALCOR_PROFILE(ctx, "clip");
+        tickClip(ctx);   // the streamed ground: re-base, stream, upload (world/clipground.h)
+    }
     lap(kLapPreTail);
     const Vec3 streamAt = (world_.levelOn() || world_.staged()) ? woodPos_ : pos_;
     segEnd(kSegPre);
@@ -1095,6 +1099,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - streamT0)
             .count();
     segEnd(kSegStream);
+    // (THE FRAME'S MIDDLE IN A GPU SCOPE -- 2026-11-28, the optimisation pass: from here to the "tlas" scope the sim, the
+    //  life and the publishing record uploads and refits no scope named; ~3.5 ms of every frame went unattributed)
+    std::optional<Falcor::ScopedProfilerEvent> simScope;
+    if (opt_.profile) simScope.emplace(ctx, "sim:input");
 
     // ---- AND THE SPAWN IS CHECKED ONCE THERE IS A WORLD TO CHECK IT
     // AGAINST ------------------------------------------------------------
@@ -1196,8 +1204,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             gFreeLook.on = true, gFreeLook.yaw = yaw_, gFreeLook.pitch = pitch_, gFreeLook.oy = float(std::atof(kOrbit)),
             gFreeLook.op = 0.0f;
     }
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:processInput");   // (the input stage's own part -- the 11-28 pass)
     if (processInput(dt)) tracer_.resetAccumulation();
     segEnd(kSegInput);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:hooks");   // (the frame's middle by its parts)
 
     // A SCRIPTED FLASH, on its named frame. It sets the flash DIRECTLY
     // rather than swinging: the kill path is covered by --kill-test, and
@@ -1612,6 +1622,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // it up, which is what stops Q being a way to lose your axe -- the JS
     // engine's autoPickup, at its own radius.
     segEnd(kSegHooks);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:drops");   // (the frame's middle by its parts)
     {
         // The night sky's clock -- see Tracer::skyTime. DayNight carries
         // whole days separately from the fraction, so this stays continuous
@@ -1994,6 +2005,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // pieces it is carrying. Before the arrows only because both want the
     // same frame's dt and this one also owns the clock they are timed on.
     segEnd(kSegDrops);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:physics");   // (the frame's middle by its parts)
     stepLoose(dt);
 
     // The shafts in the air. AFTER processInput, so one loosed this frame
@@ -2355,6 +2367,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // living, and the wood keeping living is what "put the 3 balls in
     // front of the player IN GAME" describes.
     segEnd(kSegPhysics);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:life");   // (the frame's middle by its parts)
     gLifeProf.begin();
     hStart();
     lapBegin();
@@ -3174,6 +3187,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     gLifeProf.done();   // (V2_LIFE_PROF)
     segEnd(kSegLife);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:ambience");   // (the frame's middle by its parts)
     const auto amb0 = std::chrono::steady_clock::now();   // (the ambience stage by its parts -- V2_HITCH_LIVE, below)
 
     // -- THE PENDANTS IN NUKETOWN'S ROOMS -------------------------------
@@ -3551,6 +3565,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         ms(amb2, amb3), ms(amb3, amb4), ms(amb4, amb5), 10);
     }
     segEnd(kSegAmbience);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:setup");   // (the frame's middle by its parts)
     sl_.markSimulationEnd();
 
 
@@ -3861,6 +3876,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // the per-frame systems, so anything hung off this tick is absent from
     // every --out image.
     segEnd(kSegSetup);
+    if (simScope) simScope.reset(), simScope.emplace(ctx, "sim:publish");   // (the frame's middle by its parts)
     lapBegin();   // ("publish + refit" by its parts -- kLapPubHand on)
     keepBareArmSlot(held_, world_.levelOn());
     reloadStoneTools();   // a stone_tools .vox saved since: read again into the hand (ui/app_room.cpp)
@@ -4018,6 +4034,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hPub_ += hStop();
         lap(kLapPubMovers);
         // the top level's device cost, rebuild or refit (2026-10-04 pass)
+        simScope.reset();   // (the frame's middle ends here -- see where it began)
         FALCOR_PROFILE(ctx, "tlas");
         if (++lastPosTick_ >= 600) lastPosTick_ = 0, saveLastPos(), saveWindowPlacement(), saveInventory();   // ~10 s: a crash keeps it too (the window's spot and the kit as well)
         if (++worldSaveTick_ >= 1800) worldSaveTick_ = 0, saveWorld();   // ~30 s: the world as it is (only if it changed)
@@ -4430,6 +4447,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         tracer_.resetAccumulation();
         {
             FALCOR_PROFILE(ctx, "trace");
+            world_.flushFlyerInstancesNow();   // (anything published since the refit -- see World::flushFlyerInstances)
             for (int i = 0; i < spf; ++i) tracer_.renderSample(ctx, gcam, cfg);
         }
         {
@@ -4442,6 +4460,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // frame noisy -- so doing it always is what makes the two identical.
         if (opt_.constantGrain) tracer_.resetAccumulation();
         FALCOR_PROFILE(ctx, "trace");
+        world_.flushFlyerInstancesNow();   // (anything published since the refit -- see World::flushFlyerInstances)
         for (int i = 0; i < spf; ++i) tracer_.renderSample(ctx, gcam, cfg);
     }
     {

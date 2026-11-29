@@ -102,7 +102,24 @@ set "V2_NO_REEDS=1"
 REM THE PHYSICS ON JOLT (user 2026-11-26: "go ahead with everything and put it exclusively on physics.bat"): every body and
 REM static in Jolt Physics instead of PhysX (engine\src\player\joltworld.cpp). Set V2_JOLT=0 before launching for PhysX,
 REM to compare the two on the same ground.
-if not defined V2_JOLT set "V2_JOLT=1"
+REM ...BACK ON PHYSX since 2026-11-28 (user: "I want you to replace jolt with the current physX implemntation" + "on
+REM physics.bat"): earth.bat's PhysX, the shipped one. The Jolt code stays in the engine, off -- set V2_JOLT=1 before
+REM launching to compare.
+if not defined V2_JOLT set "V2_JOLT=0"
+REM THE FALL SIMULATED TOO (user 2026-11-28: "does the tree turn into a rigid body at all?" -> "yes" to PhysX falling it):
+REM no classic kinematic tilt (World::classicFell) -- the cut tree is a PhysX body from the cut on, nudged about its foot
+REM and taken over by gravity. Unset V2_FELL_PHYSICS before launching for the tilt.
+if not defined V2_FELL_PHYSICS set "V2_FELL_PHYSICS=1"
+REM ...AND NOTHING SCRIPTED IN IT (user 2026-11-28: "remove the scripted fall"): no push off the stump, no lean assist --
+REM gravity and what it touches only (World::fellRaw)
+if not defined V2_FELL_RAW set "V2_FELL_RAW=1"
+REM ...AND RAW PHYSICS ACROSS THE BOARD (user 2026-11-28: "I want raw physics" -> "do everything but 1"): no freezing,
+REM no floor backstop or teleports, no corpse sink, no rise cap on timber, trees weighed trunk and crown apart
+REM (World::rawPhysics). The absorb keeps its flight.
+if not defined V2_RAW_PHYSICS set "V2_RAW_PHYSICS=1"
+REM ...AND THE CHUNKS GO ONE AT A TIME, FROM THE TOP DOWN, when their minute is up (user 2026-11-28 -- as Jolt had it:
+REM world_debris.cpp gExpirePick, 3 a frame, the highest first)
+if not defined V2_EXPIRE_TOPDOWN set "V2_EXPIRE_TOPDOWN=1"
 REM THE WATCH (user 2026-11-26: "setup the watcher for physics.bat and watch the game to observe everything going on"):
 REM every floating or jittering piece said in physics-game.log as it happens + a summary every 5 s
 REM (world\app_physwatch.cpp), and earth.bat's hitch line for every frame over 60 ms

@@ -336,6 +336,13 @@ bool ForestApp::openAudio() {
         reelIn_.setFade(kReelFadePerSec, /*square=*/false);
     if (reelOut_.open(audio_, opt_.soundDir + "/fishing/line_out.wav", kReelGain * opt_.sfx, /*palindrome=*/true))
         reelOut_.setFade(kReelFadePerSec, /*square=*/false);
+    // ...AND THE BREATHING'S THREE (silent until the body is still, walks or runs -- see the breathing block in app_capture)
+    if (breathIdle_.open(audio_, opt_.soundDir + "/player/breath_idle.wav", kBreathIdleGain * opt_.sfx))
+        breathIdle_.setFade(kBreathFadePerSec, /*square=*/false);
+    if (breathWalk_.open(audio_, opt_.soundDir + "/player/breath_walk.wav", kBreathWalkGain * opt_.sfx))
+        breathWalk_.setFade(kBreathFadePerSec, /*square=*/false);
+    if (breathRun_.open(audio_, opt_.soundDir + "/player/breath_run.wav", kBreathRunGain * opt_.sfx))
+        breathRun_.setFade(kBreathFadePerSec, /*square=*/false);
     return true;
 }
 

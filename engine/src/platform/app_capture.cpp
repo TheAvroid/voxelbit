@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include <optional>
 #include "platform/app_unit.h"
 
 namespace v2 {
@@ -491,6 +492,14 @@ static void slowCall(const char *what, std::chrono::steady_clock::time_point t0)
     if (ms > 50.0) std::printf("slow: %s %.0f ms\n", what, ms), std::fflush(stdout);
 }
 bool ForestApp::processInput(float dt) {
+    // (--profile: GPU scopes over its parts -- 2026-11-28, the optimisation pass found ~3.5 ms of GPU recorded in here)
+    std::optional<Falcor::ScopedProfilerEvent> piScope;
+    auto piMark = [&](const char *nm) {
+        if (!opt_.profile) return;
+        piScope.reset();
+        piScope.emplace(getRenderContext(), nm);
+    };
+    piMark("pi:look");
     const Falcor::InputState &in = getInputState();
     // BEFORE THE LOOK. applyMouseLook is what warps the cursor, so asking
     // afterwards would still spend one frame with the pointer in our fist.
@@ -606,6 +615,7 @@ bool ForestApp::processInput(float dt) {
     // they are dropped at the door. `move` survives untouched, which is
     // the whole of what was asked for.
     const bool dead = player_.dead || car_.on;   // (in the car: no sprint, jump or crouch either -- tickCar seats you)
+    piMark("pi:move");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     const Vec3 before = player_.eyePosition();
     // V2_WALK_LOOPS=1: a TEST knob -- walk in slow widening loops from where you stand, sprinting, for the sink watch
     // below to meet every slope round a spot (user 2026-10-13: "I just sank in the ground full body ... I was walking")
@@ -794,6 +804,7 @@ bool ForestApp::processInput(float dt) {
         static int mushFrame = 0;
         if (mushTest && ++mushFrame % 120 == 60) world_.bounceNearestMushroom(player_.eyePosition());
     }
+    piMark("pi:bounces");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); world_.tickBounces(); slowCall("world_.tickBounces", tq0_); }
     // V2_WALK_MPS=v with --shot-walk: a TEST knob -- the scripted walk as a
     // straight line at v m/s along the starting heading, on the ground and
@@ -863,23 +874,34 @@ bool ForestApp::processInput(float dt) {
     // ON A HORSE: the eye on the saddle as the horse stands, and gliding on or off it (rideViewShift)
     rideShift_ = rideViewShift(dt);
     pos_ = pos_ + rideShift_;
+    piMark("pi:car");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCar(dt); slowCall("tickCar", tq0_); }   // the car: driven, drawn, and its chase camera (player/app_car.cpp)
+    piMark("pi:aiveh");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickAiVehicles(dt); slowCall("tickAiVehicles", tq0_); }   // the AI's sailboat, car and plane (North Cascades -- app_car.cpp)
+    piMark("pi:editor");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickEditor(dt); slowCall("tickEditor", tq0_); }   // the map editor and its objects (player/app_mapedit.cpp)
     tickCraft(dt);   // the crafting grid follows the eye just placed -- see ForestApp::tickCraft
     tickDiscovery(dt);   // ...and a discovery's words and trophy (ui/app_hud.cpp)
+piMark("pi:3dui");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     tickConsole3d();     // ...and the T console's line in the world (ui/app_hud.cpp)
     tickChat3d();        // ...and the chat log over it (player/app_net.cpp)
+    piMark("pi:campfires");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCampfires(); slowCall("tickCampfires", tq0_); }     // ...and the placed campfires' flames (ui/app_room.cpp)
     tickPlacedTorches();   // ...and the placed torches' (ui/app_room.cpp)
     tickBarrels();         // ...and the placed barrels' (ui/app_room.cpp)
+    piMark("pi:houses");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHouses(); tickHouseAxes(); slowCall("tickHouses", tq0_); }        // ...and [B]'s placed cottages (player/app_actions.cpp)
+    piMark("pi:caves");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCaves(); slowCall("tickCaves", tq0_); }         // ...and the caves' slots (world/app_cave.cpp)
+    piMark("pi:tunnels");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickTunnels(); slowCall("tickTunnels", tq0_); }   // ...and the road tunnels (world/app_tunnel.cpp)
+    piMark("pi:crops");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickCrops(); slowCall("tickCrops", tq0_); }         // ...and the seeds grown into wheat (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickEggs(); slowCall("tickEggs", tq0_); }          // ...and the hens' eggs hatching (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickHearts(); slowCall("tickHearts", tq0_); }        // ...and a couple's hearts rising (ui/app_room.cpp)
+    piMark("pi:nighteyes");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickNightEyes(); slowCall("tickNightEyes", tq0_); }     // ...and the life's eyes after dark (ui/app_room.cpp)
+piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     tickCamPath();   // --cam-path owns the eye, after everything that moves the body
 
     // -- THE TWO BARS -------------------------------------------------
@@ -927,9 +949,11 @@ bool ForestApp::processInput(float dt) {
     } else {
         cactT_ = kCactusHurtSec;
     }
+    piMark("pi:vitals");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
     { const auto tq0_ = std::chrono::steady_clock::now(); drainVitals(); slowCall("drainVitals", tq0_); }
     { const auto tq0_ = std::chrono::steady_clock::now(); tickBootLoad(); slowCall("tickBootLoad", tq0_); }   // the boot's 3D finish (ui/app_room.cpp)
     { const auto tq0_ = std::chrono::steady_clock::now(); tickTravel(); slowCall("tickTravel", tq0_); }   // the compass's jump (ui/app_room.cpp)
+    piMark("pi:rest");   // (V2 --profile: processInput's GPU by its parts -- the 11-28 pass)
 
     // -- THE GRASS UNDERFOOT ------------------------------------------
     //
@@ -969,6 +993,35 @@ bool ForestApp::processInput(float dt) {
         // audio rather than of the rate.
         steps_.setRate(speed > player_.walk * 1.35f ? 2.0f : 1.0f);
         steps_.update(dt, (afoot && grass) ? 1.0f : 0.0f);
+    }
+
+    // -- THE BREATHING (user 2026-11-28 -- see breathIdle_): measured from the ground covered, as the footsteps are. Still
+    //    (or seated, or flying) the calm loop; on foot the walking one; past the sprint line the running one -- and after a
+    //    run the panting stays as long as you are winded (breathHard_). None under water: the breath is held
+    if (breathIdle_.active() || breathWalk_.active() || breathRun_.active()) {
+        const Vec3 at = player_.pos;
+        const float dx = at.x - breathLastX_, dz = at.z - breathLastZ_;
+        const float moved = std::sqrt(dx * dx + dz * dz);
+        breathLastX_ = at.x, breathLastZ_ = at.z;
+        const float speed = moved < kVitTeleportM ? moved / maxf(dt, 1e-4f) : 0.0f;
+        const bool afoot = !car_.on && !player_.fly && speed > kStepMoveMs;
+        const bool running = afoot && speed > player_.walk * 1.35f;
+        breathHard_ = running ? std::min(1.0f, breathHard_ + dt / kBreathWindS) : std::max(0.0f, breathHard_ - dt / kBreathRecoverS);
+        // (NOTHING STANDING STILL, NOTHING IN FLIGHT -- user 2026-11-29: "how about idle theres no breath" + "when flying theres
+        //  no breath": the still loop stays loaded but silent; flying silences all three -- a sprint's panting fades as it did)
+        const bool held = player_.submerged() || player_.fly;
+        // (NO PANTING ON AFTER THE RUN -- user 2026-11-29: "when going from running to walking, the sound still plays for far too
+        //  long": breathHard_ held it up to kBreathRecoverS (8 s) past the last running step; now it stops with the run, the
+        //  loop's own fade -- kBreathFadePerSec -- taking it out over ~0.6 s)
+        const float runT = held ? 0.0f : running ? 1.0f : 0.0f;
+        const float rest = held ? 0.0f : 1.0f - runT;
+        constexpr float kBreathLevel = 0.75f * 0.75f;   // (user 2026-11-29: "decrase the breathing volume by 25%", then "do another 25%")
+        breathRun_.update(dt, runT * kBreathLevel);
+        // (...AND NONE WALKING -- user 2026-11-29: "remove the breath from walking, just have it when running": the walk loop
+        //  stays loaded, silent; only the run's -- and a sprint's fading pant -- is heard)
+        (void)rest;
+        breathWalk_.update(dt, 0.0f);
+        breathIdle_.update(dt, 0.0f);
     }
 
     // -- THE FISHING REEL (user 2026-10-25): heard while its crank turns -- forward, reeling in (right button: tickRodLine
@@ -2406,6 +2459,7 @@ void ForestApp::checkDemodulation(Falcor::RenderContext *ctx) {
     RenderSettings r = opt_.r;
     r.spp = 1;
     r.samplesPerFrame = 1;
+    world_.flushFlyerInstancesNow();   // (see World::flushFlyerInstances)
     tracer_.renderSample(ctx, cam.gpu(tracer_.width(), tracer_.height()), r);
     tracer_.demodulate(ctx);
     tracer_.remodulatePassthrough(ctx);
