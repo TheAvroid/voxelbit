@@ -11,6 +11,7 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+bool benchHolds(const Vec3 &p);   // (player/app_mapedit.cpp: a point inside a /bench -- the swing's wood thump)
 
 // THE STREAMED GROUND'S SPOIL AND MATERIAL (app_actions.cpp) -- the swing reads them as the shaft does
 uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
@@ -485,6 +486,23 @@ bool ForestApp::loose(float draw) {
     }
     return true;
 }
+
+// THE HEART AT THE END (user 2026-11-29: "when the player is close to death, play a heartbeat sound, high quality"): a real
+// heart, sound/player/heartbeat.wav (Beeld en Geluid, CC BY-SA 3.0 -- tools/audio/heartbeat_loop.py), looping from the
+// first frame, heard while one health point is all that is left. A file static, not a member, so blink takes it live
+namespace {
+// (TEMPORARY -- 2026-11-29, the sand posts along water.bat's river: once after a live reload, a 24 x 24 m patch 10 m
+//  ahead of the eye, every 10 cm column's drawn texel, the walk's bare top, the DEM and the beach flag, to a file)
+bool gShoreDumpDone = false;
+vb::Ambience gHeartbeat;
+bool gHeartTried = false;
+// (...FROM THE SECOND-TO-LAST POINT, AND FASTER ON THE LAST -- user 2026-11-29: "have the heart beat start on the second to
+//  last step. but on the last step, have the heartbeat a little faster": heartbeat.wav (~77 bpm) at 2 points, crossfaded to
+//  heartbeat_fast.wav (~97 bpm, the same beats with the quiet between them shortened -- the pitch kept) at 1)
+vb::Ambience gHeartFast;
+bool gHeartFastTried = false;   // (its own: a live reload keeps gHeartTried set)
+constexpr float kHeartGain = 0.85f, kHeartFadePerSec = 2.5f;
+}   // namespace
 
 // A CALL OVER 50 ms IN THE INPUT TICK SAYS WHICH (2026-10-30, the flight's 0.5-2 s "input" stalls)
 static void slowCall(const char *what, std::chrono::steady_clock::time_point t0) {
@@ -1015,13 +1033,67 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
         //  loop's own fade -- kBreathFadePerSec -- taking it out over ~0.6 s)
         const float runT = held ? 0.0f : running ? 1.0f : 0.0f;
         const float rest = held ? 0.0f : 1.0f - runT;
-        constexpr float kBreathLevel = 0.75f * 0.75f;   // (user 2026-11-29: "decrase the breathing volume by 25%", then "do another 25%")
+        constexpr float kBreathLevel = 0.75f * 0.75f * 0.5f;   // (user 2026-11-29: "decrase the breathing volume by 25%", then "do another 25%", then "make the breathing sound 50% more silent")
         breathRun_.update(dt, runT * kBreathLevel);
         // (...AND NONE WALKING -- user 2026-11-29: "remove the breath from walking, just have it when running": the walk loop
         //  stays loaded, silent; only the run's -- and a sprint's fading pant -- is heard)
         (void)rest;
         breathWalk_.update(dt, 0.0f);
         breathIdle_.update(dt, 0.0f);
+    }
+
+    static const int kShoreDumpAt = std::getenv("V2_SHORE_DUMP") ? std::atoi(std::getenv("V2_SHORE_DUMP")) : 0;
+    static int shoreDumpFrame = 0;
+    if (!gShoreDumpDone && clip_.ok && kShoreDumpAt > 0 && ++shoreDumpFrame >= kShoreDumpAt) {
+        gShoreDumpDone = true;
+        const char *path = std::getenv("V2_SHORE_DUMP_FILE") ? std::getenv("V2_SHORE_DUMP_FILE") : "shore_dump.txt";
+        if (FILE *fp = std::fopen(path, "w")) {
+            const Vec3 fw = forward();
+            const float fl = std::sqrt(fw.x * fw.x + fw.z * fw.z);
+            const float cx = player_.pos.x + (fl > 1e-3f ? fw.x / fl : 0.0f) * 10.0f, cz = player_.pos.z + (fl > 1e-3f ? fw.z / fl : 0.0f) * 10.0f;
+            std::fprintf(fp, "# player %.2f %.2f %.2f centre %.2f %.2f datumY %.3f originX %.3f originZ %.3f datumAsl %.3f\n",
+                         double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(cx), double(cz), double(clip_.datumY),
+                         clip_.originX, clip_.originZ, double(clip_.demDatumAsl()));
+            std::fprintf(fp, "# i j fam top water bare demAsl beach\n");
+            const int i0 = int(std::floor(cx / VOXEL_M)) - 120, j0 = int(std::floor(cz / VOXEL_M)) - 120;
+            const int64_t oi = std::llround(clip_.originX / VOXEL_M), oj = std::llround(clip_.originZ / VOXEL_M);
+            for (int j = j0; j < j0 + 240; ++j)
+                for (int i = i0; i < i0 + 240; ++i) {
+                    uint32_t tv = 0;
+                    if (!clip_.texel0(oi + i, oj + j, &tv)) continue;
+                    const double wx = clip_.originX + (double(i) + 0.5) * VOXEL_M, wz = clip_.originZ + (double(j) + 0.5) * VOXEL_M;
+                    std::fprintf(fp, "%d %d %u %u %u %d %.2f %d\n", i, j, (tv >> 19) & 7u, tv & 0xFFFFu, ClipGround::texelWater(tv),
+                                 clip_.bareTopVox(i, j), double(clip_.demHeightM(wx, wz)), clip_.beachAt(wx, wz) ? 1 : 0);
+                }
+            std::fclose(fp);
+            std::printf("v2: shore dump -> %s\n", path), std::fflush(stdout);
+        }
+    }
+
+    // -- THE HEARTBEAT (see gHeartbeat): two points of health left (the fast one at one) and alive -- it fades in over ~0.5 s, and out the same on
+    //    eating or dying
+    if (!gHeartTried) {
+        gHeartTried = true;
+        if (gHeartbeat.open(audio_, opt_.soundDir + "/player/heartbeat.wav", kHeartGain))
+            gHeartbeat.setFade(kHeartFadePerSec, /*square=*/false);
+    }
+    if (!gHeartFastTried) {
+        gHeartFastTried = true;
+        if (gHeartFast.open(audio_, opt_.soundDir + "/player/heartbeat_fast.wav", kHeartGain))
+            gHeartFast.setFade(kHeartFadePerSec, /*square=*/false);
+    }
+    {
+        const float g = kHeartGain * opt_.sfx * clampf(opt_.volume, 0.0f, 1.0f);
+        const bool on = vitals_.alive() && !cinema_;
+        if (gHeartbeat.active()) {
+            gHeartbeat.setMasterGain(g);
+            // (...AND SOFTLY AT 3 -- user 2026-11-29: "can you make 3 a more silent heart beat": the same beat at 0.2, ~-14 dB -- "but faint")
+            gHeartbeat.update(dt, !on ? 0.0f : vitals_.hp == 2 ? 1.0f : vitals_.hp == 3 ? 0.2f : 0.0f);
+        }
+        if (gHeartFast.active()) {
+            gHeartFast.setMasterGain(g);
+            gHeartFast.update(dt, on && vitals_.hp <= 1 ? 1.0f : 0.0f);
+        }
     }
 
     // -- THE FISHING REEL (user 2026-10-25): heard while its crank turns -- forward, reeling in (right button: tickRodLine
@@ -1970,7 +2042,12 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
             //  the tool's rock or wood take: user 2026-10-27, "mushroom are not playing the right sound either")
             Swing mushSoft = lastSwing_;
             mushSoft.foliage = true;
-            Blow heard = hoeBlow || boing ? Blow::Silent
+            // A /BENCH SOUNDS LIKE WOOD (user 2026-11-29: "when hitting the bench... play the wooden sounds"): a blow that lands
+            // in a bench's box -- its voxels are the model's own ids, which no take knows as wood -- plays the wood takes, as a
+            // cabin's walls do (player/app_mapedit.cpp benchHolds)
+            const bool benchStruck = lastSwing_.hit && benchHolds(lastSwing_.point);
+            Blow heard = benchStruck     ? (toolSfx_.woodAt(1.0f), Blow::Wood)
+                       : hoeBlow || boing ? Blow::Silent
                        : mushHit         ? toolSfx_.blow(held_.takes(), mushSoft)
                                          : toolSfx_.blow(handBite ? handT : held_.takes(), lastSwing_);
             // -- ...AND FOUR SPARKS OFF IT ---------------------------

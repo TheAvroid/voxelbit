@@ -16,6 +16,7 @@
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
 
 namespace v2 {
+void benchLabels(V2Holo *holo, bool alone);   // (player/app_mapedit.cpp: /bench's voxel column's words)
 // WHAT THE SNOW COSTS A FRAME (2026-11-20: "can you optimize the snow... it runs terrible"): any of its jobs past 2 ms says so
 static void snowCostNote(const char *what, std::chrono::steady_clock::time_point t0) {
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -977,6 +978,15 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         const auto t0 = std::chrono::steady_clock::now();
         const int calls = lifeVoices_.reloadChanged(opt_.soundDir);
         const bool steps = feet_.open(audio_, opt_.soundDir);
+        // ...AND THE BREATHING'S THREE LOOPS (user 2026-11-29: "find me a new breathing sound. better. only when running" --
+        // the breath was only read at load, so a new take was not heard until a restart): opened again from their files,
+        // as app_load opens them (Ambience::open stops the old first)
+        if (breathIdle_.open(audio_, opt_.soundDir + "/player/breath_idle.wav", kBreathIdleGain * opt_.sfx))
+            breathIdle_.setFade(kBreathFadePerSec, /*square=*/false);
+        if (breathWalk_.open(audio_, opt_.soundDir + "/player/breath_walk.wav", kBreathWalkGain * opt_.sfx))
+            breathWalk_.setFade(kBreathFadePerSec, /*square=*/false);
+        if (breathRun_.open(audio_, opt_.soundDir + "/player/breath_run.wav", kBreathRunGain * opt_.sfx))
+            breathRun_.setFade(kBreathFadePerSec, /*square=*/false);
         if (steps) applyVolumes();   // (its gain: the sfx and footsteps sliders -- applyVolumes)
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         char line[160];
@@ -1608,7 +1618,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         const Tool &dtool = held_.tool(dsel);
         const int dmodel = held_.model();
         if (held_.dropSelected() >= 0) {
-            drops_.toss(dsel, dmodel, dtool.sx, dtool.sy, dtool.sz, dfrom, ddir);
+            drops_.toss(dsel, dmodel, dtool.sx, dtool.sy, dropPivotSz(dtool), dfrom, ddir);
             std::printf("v2: dropped %s  from (%.2f, %.2f, %.2f)\n", dtool.name, double(dfrom.x),
                         double(dfrom.y), double(dfrom.z));
             std::fflush(stdout);
@@ -3482,6 +3492,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         //  off, as the bird bed is (app_load); a bird you can see is heard with its own calls. V2_AMBIENT_CALLS=1: as before
         static const bool kAmbientCalls = std::getenv("V2_AMBIENT_CALLS") != nullptr;
         gLifeAmbientOff = deckCow() || !kAmbientCalls;
+        gLifeCallAmb = clampf(opt_.ambience / defaults::kAmbience, 0.0f, 2.0f);   // (the birds on the ambience slider, x1 at its default -- lifesound.h)
         lifeVoices_.tick(dt, pos_, gDayHour, lifeHeard_, woods * out * notCanyon, clampf(tt.swampMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * place,
                          clampf(tt.desertMix(pos_.x, pos_.z), 0.0f, 1.0f) * out * notCanyon * place, scapeAt_.water * out,
                          clampf(tt.tropicsMapAt(pos_.x, pos_.z), 0.0f, 1.0f) * out * place);
@@ -3908,6 +3919,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         setCineName(camPos, camDir, dt);   // Right Shift in cinema -- see ui/app_cinema.inl
         botLabel(camPos, camDir);          // "bot" over the bot's head -- see player/app_bot.cpp
         netLabels(camPos, camDir);         // the other players' names over theirs -- player/app_net.cpp
+        benchLabels(tracer_.holo, peers_.empty());   // /bench's voxels' names and counts, in those slots -- player/app_mapedit.cpp
         // V2_TEST_STACK: a TEST knob -- at frame 40 a stack of two steaks is
         // spilled three metres ahead, so a headless shot can see the x2.
         // --room ON A STREAMED MAP: the settle block's chunkAt never answers on the clip ground, so the panel opens

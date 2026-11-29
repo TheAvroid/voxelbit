@@ -79,6 +79,12 @@ REM  for every frame over 60 ms and 1.8x the recent -- "hitch:" -- text only. Re
 set "V2_HITCH_LIVE=60"
 REM (...and the top-level rebuilds over 5 ms by their stages -- the same hunt; remove with it)
 set "V2_TLAS_PROF=1"
+REM THE /BENCH'S 8-BIT SOUNDS (user 2026-11-29: "turn on the 8 bit sounds for the bench in earth.bat" -- water.bat's first):
+REM player/app_mapedit.cpp benchSfxOn -- game/sound/bench_*.wav
+set "V2_BENCH_SFX=1"
+REM WHERE YOU LEFT IT (user 2026-11-29: "remember my position on earth.bat"): the launch resumes this map's line of
+REM %LOCALAPPDATA%\voxelbit-lastpos-dev.txt (app_load.cpp V2_RESUME_POS) instead of starting at /home
+set "V2_RESUME_POS=1"
 set "LOGS=%ENGINE%\build\logs"
 if not exist "%LOGS%" mkdir "%LOGS%"
 if exist "%LOGS%\earth-5.log" del /q "%LOGS%\earth-5.log"

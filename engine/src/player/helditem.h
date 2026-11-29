@@ -952,6 +952,16 @@ struct HeldXform {
     Vec3 cam{0, 0, 0};
 };
 
+// A DROP TURNS ABOUT THE THING, NOT ITS BOX (user 2026-11-29: "when the bow is dropped on the ground... its rotating around
+// the wrong center point"): the depth Drops turns a dropped tool about is half the `sz` it is handed -- the box's middle.
+// The bow's box is the whole draw (3 x 9 x 18) with the bow itself up at one end (its riser at bowGrip, 14.5 of 18), so it
+// swung round a point 5 voxels off it. For a bow this hands back the depth that puts the turn on the resting bow's own
+// middle -- a voxel in from the riser, toward the string -- doubled; every other tool its box's own depth
+inline int dropPivotSz(const Tool &t) {
+    if (t.bowGrip < 0.0f) return t.sz;
+    return std::max(1, int(std::lround(2.0f * (t.bowGrip - t.bowFront * 1.0f))));
+}
+
 class HeldItem {
   public:
     // Whether there is anything in the hand at all. H puts it away.
@@ -1601,7 +1611,7 @@ class HeldItem {
         const Tool &t = tools_[size_t(tool)];
         if (t.food) return true;
         const std::string n(t.name ? t.name : "");
-        return n == "wheat" || n == "seeds";
+        return n == "wheat" || n == "seeds" || n == "stick" || n == "sapling";   // (the stick and sapling -- 2026-11-29)
     }
     void give(int tool);
     bool carrying() const { return ready() && tools_[size_t(sel_)].carried; }
@@ -1762,6 +1772,31 @@ class HeldItem {
         armSwap(was);
         cancelEat();   // see cycle
         cancelReload();
+    }
+    // ...STRAIGHT INTO THE HAND, NO DROP AND NO BOUNCE (user 2026-11-29, the /bench tool flown to the hand: "have it be a
+    // smooth hand off"): the flight already brought it to the hand's pose, so it is simply there
+    void selectNow(int i) {
+        if (i < 0 || i >= int(tools_.size())) return;
+        sel_ = i;
+        shown = true;
+        swapOut_ = -1;
+        swapT0_ = nowMs_ - double(kSwapSettleMs) - 1.0;   // (the bounce long over)
+        cancelEat();
+        cancelReload();
+    }
+    // ONE OFF A SLOT THAT MAY NOT BE IN THE HAND (user 2026-11-29: "let me press q to drop an item when its in the
+    // inventory"): consumeSelected's bookkeeping for slot `tool` -- the hand left where it is unless it held this one.
+    // Returns the slot, or -1 (not carried, or the empty hand)
+    int consume(int tool) {
+        if (tool < 0 || tool >= int(tools_.size()) || !tools_[size_t(tool)].carried || tools_[size_t(tool)].models.empty()) return -1;
+        if (tool == sel_) return consumeSelected();
+        if (tools_[size_t(tool)].stack > 1) {
+            --tools_[size_t(tool)].stack;
+            return tool;
+        }
+        tools_[size_t(tool)].stack = 0;
+        tools_[size_t(tool)].carried = false;
+        return tool;
     }
 
     // THE TOOL THAT IS LEAVING GOES OUT FIRST -- see kSwapOutMs. `was` is what

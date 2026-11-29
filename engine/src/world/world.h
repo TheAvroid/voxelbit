@@ -814,7 +814,7 @@ constexpr int kHouseDoorSlots = kHouseSlots;
 constexpr int kCarSlots = 5 + 48 + 4 + 4 + 1 + 4 + 1;   // (+1 since 2026-11-19: the DRIFT MARKS' one mesh, the last -- ForestApp::tickSkidMarks)   // the body, four wheels -- 48 jet TRACERS, 4 flying MISSILES, the 4 on its RAILS, its AFTERBURNER and 4 NVIDIA FLOW fires after them (player/app_car.cpp, 2026-11-14)
 // THE MAP EDITOR'S OBJECTS (fps.bat, user 2026-11-12: "select objects, and move them around the map and rotate them"):
 // one a placed object, in play as in the editor. After the car's, last of all. See ForestApp::tickEditor.
-constexpr int kEditSlots = 96;
+constexpr int kEditSlots = 450;   // (200 for the 0.9 m sapling; 450 since the spruce sapling, 370 voxels, 2026-11-29)   // (96 until 2026-11-29: the bench flies a whole sapling -- 104 voxels -- kPickVoxSlots)
 // THE CLIFFS' VINES (user 2026-11-12: "make the moss look like vines instead" + "make sure they sway in the wind" + "dont
 // render them in the distance"): swaying vine models hung on the cliffs near you, the nearest kCliffVineSlots. After the
 // editor's, last of all. See ForestApp::tickCliffVines.

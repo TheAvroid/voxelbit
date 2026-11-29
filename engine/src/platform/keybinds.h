@@ -103,13 +103,16 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindJump, "jump", false},
     {nullptr, kBindCrouch, "crouch", false},
     {nullptr, kBindRecord, "record", false},
-    {nullptr, kBindCraft, "craft", false},   // (user 2026-10-12: "add this to the players keybind list")
-    {nullptr, kBindInventory, "inventory", false},   // (user 2026-10-25: "add e = inventory in the keybinds list on the esc menu")
+    // (E IS THE CRAFTING NOW -- user 2026-11-29: "update the crafting keybind to e on the ui": E hands you the crafting bench to
+    //  set down (benchPlaceKey). The old X = craft line becomes "e"; the inventory's line is kept but hidden (dev: not shown),
+    //  E no longer opens it -- the list keeps its length, so a live reload takes it)
+    {"e", -1, "craft", false},   // (was {nullptr, kBindCraft, "craft"} -- user 2026-10-12: "add this to the players keybind list")
+    {nullptr, kBindInventory, "inventory", true},   // (user 2026-10-25: "add e = inventory in the keybinds list on the esc menu")
     {"f5", -1, "view", false},   // first / third person (user 2026-10-15: "add a keybind to the keybind list for f5")
     {"esc", -1, "settings", false},   // (a toggle since 2026-10-18: open, close -- see app_input; the [Y] panel since 2026-11-19)
     {nullptr, kBindFly, "fly", true},
     {"shift+wheel", -1, "fly speed", true},
-    {"x + wheel", -1, "day speed", true},
+    // {"x + wheel", -1, "day speed", true},   // (X off everywhere -- user 2026-11-29: "remove the x keybind from everything")
     {nullptr, kBindConsole, "console", true},
     {nullptr, kBindArcade, "arcade", true},
     // the minimap (user 2026-10-25: "add the m keybind to the keybind list ... so m = map"; then, as the dev lines are not

@@ -52,10 +52,64 @@ def unvoice(x):
     return out
 
 
-def load(name, filt='anull'):
+def load(name, filt='anull', unv=True):
     tmp = os.path.join(tempfile.gettempdir(), 'breath_src.wav')
     ff(['-i', os.path.join(SRC, name), '-af', filt + ',aresample=48000', '-ac', '2', '-c:a', 'pcm_f32le', tmp])
-    return unvoice(wavfile.read(tmp)[1].astype(np.float64))
+    x = wavfile.read(tmp)[1].astype(np.float64)
+    return unvoice(x) if unv else x
+
+
+def breathvoc(x, seed=5):
+    """THE RUN'S BREATH, NOT ROBOTIC (user 2026-11-29: "also the breathing sounds robotic? fix it"): the unvoice mask left
+    its own warble -- bins switching on and off frame to frame, the "musical noise" a spectral mask makes, which is what read
+    as robotic. Here NOTHING is masked: the recording (as it is, voice and all) only lends its SHAPE -- the loudness of five
+    octave bands, 250 Hz to 8 kHz, every 10 ms -- and fresh noise in those bands rides it. No pitch survives (a voice needs
+    its partials; noise has none), the breath keeps its own rhythm and its chest-to-hiss balance, and with five bands, not
+    two, it keeps a breath's colour instead of plain hiss"""
+    from scipy.signal import butter, sosfiltfilt
+    rng = np.random.default_rng(seed)
+    hop = SR // 100
+    m = x.mean(axis=1)
+    n = len(m)
+    y = np.zeros(n)
+    noise = rng.standard_normal(n + SR // 5)
+    for lo, hi in ((250, 500), (500, 1000), (1000, 2000), (2000, 4000), (4000, 8000)):
+        sos = butter(3, [lo, hi], btype='band', fs=SR, output='sos')
+        env = np.sqrt(np.convolve(sosfiltfilt(sos, m) ** 2, np.ones(hop) / hop, mode='same'))
+        nb = sosfiltfilt(sos, noise)[SR // 10:SR // 10 + n]
+        nb /= np.sqrt(np.mean(nb ** 2)) + 1e-12
+        y += nb * env
+    # (a whisper of stereo: the two sides' noise a touch apart, the same shape)
+    y2 = np.roll(y, int(0.0004 * SR))
+    return np.stack([y, 0.85 * y + 0.15 * y2], axis=1)
+
+
+def breathvoc2(x, seed=5):
+    """THE SAME BREATH, HIGHER QUALITY (user 2026-11-29: "I do like how the breathing sounds... but can you try to make it
+    higher quality"): breathvoc's idea -- the recording's band loudness riding fresh noise, nothing of its pitch -- at a
+    finer grain: 13 bands (octaves under 1 kHz, where a third-octave band would be narrow enough to hear a voice's partials;
+    third-octaves 1 - 12.7 kHz, where every band is wider than the voice's spacing), each band's loudness smoothed under
+    30 Hz with a zero-phase filter (the 10 ms box let the voice's 100-150 Hz ripple through -- the buzz a vocoder has), the
+    air up to 12.7 kHz (was 8), and true stereo: each side its own noise, 80% shared"""
+    from scipy.signal import butter, sosfiltfilt
+    rng = np.random.default_rng(seed)
+    m = x.mean(axis=1)
+    n = len(m)
+    pad = SR // 5
+    nA, nB = rng.standard_normal(n + 2 * pad), rng.standard_normal(n + 2 * pad)
+    edges = [(250.0, 500.0), (500.0, 1000.0)] + [(1000.0 * 2 ** (k / 3), 1000.0 * 2 ** ((k + 1) / 3)) for k in range(11)]
+    envlp = butter(2, 30.0, btype='low', fs=SR, output='sos')
+    yl, yr = np.zeros(n), np.zeros(n)
+    for lo, hi in edges:
+        sos = butter(4 if lo >= 1000.0 else 3, [lo, hi], btype='band', fs=SR, output='sos')
+        env = np.sqrt(np.maximum(sosfiltfilt(envlp, sosfiltfilt(sos, m) ** 2), 0.0))
+        a = sosfiltfilt(sos, nA)[pad:pad + n]
+        b = sosfiltfilt(sos, nB)[pad:pad + n]
+        a /= np.sqrt(np.mean(a ** 2)) + 1e-12
+        b /= np.sqrt(np.mean(b ** 2)) + 1e-12
+        yl += a * env
+        yr += (0.8 * a + 0.6 * b) * env
+    return np.stack([yl, yr], axis=1)
 
 
 def write(name, x, target):
@@ -134,8 +188,8 @@ def laid(segs, period, count, seed, jitter=0.12, level_db=1.5):
     return buf
 
 
-# run: 07 as recorded, cut at two quiet gaps and crossfaded (the old walk loop)
-x = load('07. Exertion Breathing.wav')
+# run: 07, cut at two quiet gaps and crossfaded (the old walk loop) -- its SHAPE only now, as airflow (breathvoc)
+x = load('07. Exertion Breathing.wav', 'highpass=f=150', unv=False)
 mono = x.mean(axis=1)
 hop = SR // 100
 env = np.sqrt(np.convolve(mono * mono, np.ones(hop * 4) / (hop * 4), mode='same'))[::hop]
@@ -148,7 +202,7 @@ seg = x[S:E + X]
 t = np.linspace(0, np.pi / 2, X)[:, None]
 run = seg[:E - S].copy()
 run[:X] = seg[:X] * np.sin(t) + seg[E - S:E - S + X] * np.cos(t)
-write('breath_run', run, -21.0)
+write('breath_run', breathvoc2(run), -21.0)   # (breathvoc: the 5-band first take)
 
 # walk + idle: 01's own breaths, spaced
 segs = breaths(load('01. Recovery Breathing (Moderate).wav'))

@@ -203,7 +203,7 @@ void ForestApp::drainVitals() {
                 continue;
             }
             const float bearing = 6.2831853f * float(spilled) / 8.0f;
-            drops_.spill(i, t.models[0], t.sx, t.sy, t.sz,
+            drops_.spill(i, t.models[0], t.sx, t.sy, dropPivotSz(t),
                          Vec3(player_.pos.x, player_.pos.y + 0.9f, player_.pos.z), bearing);
             held_.stowPile(i);
             ++spilled;

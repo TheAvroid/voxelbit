@@ -55,6 +55,12 @@ int Drops::update(float dt, const WalkWorld &w, const Vec3 &player, const Vec3 &
     for (Item &d : items_) {
         if (!d.live) continue;
         d.age += h;
+        // GONE AFTER A MINUTE (user 2026-11-29: "items dropped on the ground should dissapear after 60 seconds"): one lying
+        // there a minute after it left the hand is taken away -- not one already on its way back to you
+        if (!d.taken && d.age > 60.0f) {
+            d = Item{};
+            continue;
+        }
 
         // -- ...AND ONCE IT IS COMING TO YOU, NOTHING ELSE MOVES IT ------
         //

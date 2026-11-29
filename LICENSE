@@ -319,6 +319,14 @@ here.
    audio-pack), CC BY-SA 4.0 (https://creativecommons.org/licenses/by-sa/4.0/).
    The three files were cut, looped, slowed (the still breath) and levelled;
    they remain under CC BY-SA 4.0, credited in game/sound/player/CREDITS.txt.
+   The near-death heartbeat (game/sound/player/heartbeat.wav, heartbeat_fast.wav) is
+   adapted from
+   "70 hartslagen per minuut" by Beeld en Geluid (Netherlands Institute for
+   Sound and Vision, via Wikimedia Commons: https://commons.wikimedia.org/wiki/
+   File:70_hartslagen_per_minuut_-_SoundCloud_-_Beeld_en_Geluid.ogg), CC BY-SA
+   3.0 (https://creativecommons.org/licenses/by-sa/3.0/) -- band-limited, its
+   floor lowered between beats, cut to a 12-beat loop and levelled; it remains
+   under CC BY-SA 3.0.
 
    ── The Sonniss sounds (game/sound/nature, game/sound/vehicles, the rifle) ──
    The nature sounds and footsteps, the vehicles' engines and the jets, and

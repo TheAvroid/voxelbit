@@ -913,7 +913,85 @@ static const std::vector<std::string> &scanDfirFiles() {
     }();
     return files;
 }
+// ALL THE SAPLINGS ON ONE SCENE (user 2026-11-29: "on asset.bat can you put all the saplings on one scene"): deck slot
+// kSaplingSceneSlot is one model -- every sapling / seedling pinegen grows on earth.bat's map (the deck's own filter, picked
+// by deckTrees into gSaplingSlots) and the crafting bench's sapling (decoration/sapling.vox), stood in two rows on one
+// floor, the shorter in front, each a little apart; their colours put in one table (the first 255; past that the nearest)
+static constexpr int kSaplingSceneSlot = 9000;
+static std::vector<int> gSaplingSlots;
+static VoxModel saplingScene() {
+    std::vector<VoxModel> ms;
+    std::vector<std::string> names;   // (each one's name, for the log -- "which sapling is this")
+    for (int s : gSaplingSlots) {
+        VoxModel m = pinegen::pgTree(pinegen::pgHash(0x9A1E5EEDu * 31u + 0x5100u + uint32_t(s)), s);
+        if (m.sx > 0) ms.push_back(std::move(m)), names.push_back(std::string(pinegen::kPgSlotSpecs[size_t(s)].arch) + " (slot " + std::to_string(s) + ")");
+    }
+    {
+        VoxModel m;
+        std::string err;
+        if (voxLoad("C:/voxelbit/game/assets/decoration/sapling.vox", &m, &err) && m.sx > 0)
+            ms.push_back(std::move(m)), names.push_back("the crafting bench's sapling (decoration/sapling.vox)");
+    }
+    VoxModel out;
+    if (ms.empty()) return out;
+    {   // (shortest first -- the names with them)
+        std::vector<size_t> ord(ms.size());
+        for (size_t i = 0; i < ord.size(); ++i) ord[i] = i;
+        std::stable_sort(ord.begin(), ord.end(), [&](size_t a, size_t b) { return ms[a].sz < ms[b].sz; });
+        std::vector<VoxModel> m2;
+        std::vector<std::string> n2;
+        for (size_t i : ord) m2.push_back(std::move(ms[i])), n2.push_back(names[i]);
+        ms.swap(m2), names.swap(n2);
+    }
+    constexpr int kGap = 8;   // (80 cm between)
+    const size_t half = (ms.size() + 1) / 2;   // (the shorter half in front)
+    int rowW[2] = {0, 0}, rowD[2] = {0, 0}, H = 0;
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const int r = i < half ? 0 : 1;
+        rowW[r] += ms[i].sx + kGap, rowD[r] = std::max(rowD[r], ms[i].sy), H = std::max(H, ms[i].sz);
+    }
+    out.sx = std::max(rowW[0], rowW[1]), out.sy = rowD[0] + kGap + rowD[1], out.sz = H;
+    out.m.assign(size_t(out.sx) * size_t(out.sy) * size_t(out.sz), 0);
+    int used = 0;
+    auto colour = [&](const std::array<uint8_t, 4> &c) -> uint8_t {
+        int best = 0, bestD = 1 << 30;
+        for (int k = 0; k < used; ++k) {
+            const auto &q = out.pal[size_t(k)];
+            const int d = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]) + (q[2] - c[2]) * (q[2] - c[2]);
+            if (d == 0) return uint8_t(k + 1);
+            if (d < bestD) bestD = d, best = k;
+        }
+        if (used < 255) {
+            out.pal[size_t(used)] = c;
+            return uint8_t(++used);
+        }
+        return uint8_t(best + 1);
+    };
+    int cur[2] = {(out.sx - rowW[0]) / 2, (out.sx - rowW[1]) / 2};
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const VoxModel &m = ms[i];
+        const int r = i < half ? 0 : 1;
+        const int ox = cur[r] + kGap / 2, oy = r == 0 ? (rowD[0] - m.sy) / 2 : rowD[0] + kGap + (rowD[1] - m.sy) / 2;
+        cur[r] += m.sx + kGap;
+        std::printf("  sapling  %s row, #%zu from the -x end: %s, %.1f m\n", r == 0 ? "front" : "back ", r == 0 ? i + 1 : i + 1 - half,
+                    names[i].c_str(), double(m.sz) * 0.1);
+        uint8_t map[256] = {};
+        for (int z = 0; z < m.sz; ++z)
+            for (int y = 0; y < m.sy; ++y)
+                for (int x = 0; x < m.sx; ++x) {
+                    const uint8_t v = m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy)];
+                    if (!v) continue;
+                    if (!map[v]) map[v] = colour(m.pal[size_t(v - 1)]);
+                    out.m[size_t(ox + x) + size_t(oy + y) * size_t(out.sx) + size_t(z) * size_t(out.sx) * size_t(out.sy)] = map[v];
+                }
+    }
+    std::printf("v2: deck -- all the saplings: %zu on one scene (%d x %d x %d voxels, %d colours)\n", ms.size(), out.sx, out.sy, out.sz,
+                used);
+    std::fflush(stdout);
+    return out;
+}
 VoxModel TreeStream::deckVoxels(int slot) {
+    if (slot == kSaplingSceneSlot) return saplingScene();
     if (slot >= kScanSlot0) {
         VoxModel m;
         const auto &f = scanDfirFiles();
@@ -962,6 +1040,20 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 out.push_back(d);
             }
         };
+        {   // ALL THE SAPLINGS, ONE SCENE, FIRST ON THE DECK (see saplingScene)
+            static const bool everyS = std::getenv("V2_DECK_EVERY") && std::atoi(std::getenv("V2_DECK_EVERY")) != 0;
+            gSaplingSlots.clear();
+            for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
+                const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
+                if (kind == pinegen::kPgSierraJuniper || kind == pinegen::kPgSequoia || pinegen::pgIsRemovedSlot(i)) continue;
+                if (!everyS && !pgSlotOnMap(size_t(i), true, false, false, false, false, false, true)) continue;
+                const std::string a = pinegen::kPgSlotSpecs[size_t(i)].arch;
+                if (a.find("sapling") != std::string::npos || a.find("seedling") != std::string::npos) gSaplingSlots.push_back(i);
+            }
+            DeckTree d;
+            d.name = "all the saplings", d.slot = kSaplingSceneSlot, d.hM = 3.0f;
+            out.push_back(d);
+        }
         for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
             const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
             if (kind == pinegen::kPgSierraJuniper) continue;   // (gone from the game -- generatePines)
@@ -3242,8 +3334,12 @@ bool TreeStream::stepModels(World &world, double budgetMs) {
             Kind k;
             k.group = kShellGroup;
             k.species = s;
+            // EXACT COLOURS, NOT THE LIFE BAND'S SHARING (user 2026-11-29: "theres 2 shadows of the person" -- "I think its a
+            // seashell"): at kLifeMatch the purple shell took the nearest entry within the band's tolerance -- an EMITTER's
+            // -- and lay on the beach glowing, a lamp at your feet throwing a second shadow of you across the sand. At 0
+            // each colour is its own (the model's private table where the wood is full), never a light's; no leaf's either
             k.model = world.addFlyerModel(vm, "seashell " + std::to_string(s), &k.sx, &k.sy, &k.sz, /*keepVoxels=*/false,
-                                          World::kLifeMatch, /*avoidFoliage=*/false);
+                                          /*matchTol=*/0, /*avoidFoliage=*/true);
             if (k.model < 0) continue;
             k.hM = float(k.sy) * VOXEL_M;
             k.rM = 0.25f * float(k.sx + k.sz) * VOXEL_M;
@@ -9242,7 +9338,12 @@ void TreeStream::fellStreamed(World &world, int handle) {
     // (a tree is a kind with growth stages -- pinegen's and birchgen's; not the id's layer bits, which a region west or
     //  south of the origin already has set: its key is negative)
     const bool isTree = w.kind >= 0 && size_t(w.kind) < kinds_.size() && (kinds_[size_t(w.kind)].genKind == 0 || kinds_[size_t(w.kind)].genKind == 1);
-    if (isTree && slotHolds(w) && w.kind >= 0 && size_t(w.kind) < grow_.size() && !grow_[size_t(w.kind)].empty()) {
+    // NO SAPLING OF ITSELF ANY MORE (user 2026-11-29: "remove the sapling mechanic after a tree falls and then it grows. keep
+    // it in code though. in the future the player has to plant the sapling"): a felled tree leaves its ground bare. The
+    // growing -- growStages, plantS, growing_, the save's 'S' -- all stays, for a sapling the player plants;
+    // kFellSapling true brings the old regrowth back
+    constexpr bool kFellSapling = false;
+    if (kFellSapling && isTree && slotHolds(w) && w.kind >= 0 && size_t(w.kind) < grow_.size() && !grow_[size_t(w.kind)].empty()) {
         w.was = slots_[size_t(s)];
         w.was.model = w.snow && snowModelAt(w.kind, w.snowStage) >= 0 ? snowModelAt(w.kind, w.snowStage) : kinds_[size_t(w.kind)].model;
         w.trunkR = trunks_[size_t(s)].r;

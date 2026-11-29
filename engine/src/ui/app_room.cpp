@@ -2613,9 +2613,13 @@ void ForestApp::publishDeckVr() {
         vrCamAnchor_ = Vec3(c.x, c.y + 0.45f * deckCowH_, c.z);
         if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;
     } else if (vrTrees() && !deckTrees_.empty()) {
-        const float h = std::max(2.0f, deckTrees_[size_t(deckTree_)].hM);
+        const TreeStream::DeckTree &dt = deckTrees_[size_t(deckTree_)];
+        const float h = std::max(2.0f, dt.hM);
+        // (...AND AS WIDE AS IT IS -- user 2026-11-29, all the saplings on one scene: a row is wider than it is tall, so the
+        //  stand-off takes the footprint too; a tree, taller than wide, frames as it did)
+        const float span = float(std::max(dt.sx, dt.sz)) * VOXEL_M;
         vrCamAnchor_ = Vec3(c.x, c.y + 0.48f * h, c.z);
-        if (vrCineDone_) cineBaseDist_ = 0.72f * h + 2.0f;   // (the whole tree in the frame at the zoom it opens on, a 62 m redwood too)
+        if (vrCineDone_) cineBaseDist_ = 0.72f * std::max(h, 0.5f * span) + 2.0f;   // (the whole tree in the frame at the zoom it opens on, a 62 m redwood too)
     }
     tracer_.coveR = vrTrees() ? kVrTreeRoomR : kVrRoomR;   // (the sky's and the floor fade's scale -- Trace.cs.slang)
     // THE RINGS' CHASE (Trace.cs.slang ringChase): where each ring is, in the headset's authored frame, and the clock
@@ -3671,8 +3675,17 @@ void ForestApp::loadRod() {
         bool read = voxLoadRef(opt_.rod, &vm, &err);
         if (read) {
             mirrorRodY(vm);   // (the reel on the left -- see mirrorRodY)
-            int sx = 0, sy = 0, sz = 0;
-            world_.replaceHeldVox(held_.tool(rodTool_).models[0], vm, opt_.rod, &sx, &sy, &sz);
+            // (THE WHOLE ROD -- models[0], what a DROPPED rod is drawn with -- NO LONGER MIRRORED IN PLACE (user
+            //  2026-11-29: "when dropping the fishing rod on the ground, the string is yellow, fix the pallet"):
+            //  replaceHeldVox maps colours through the shared table only, and with it full the line's colour -- held in
+            //  the model's PRIVATE table by the load -- snapped to a yellow. The hand draws the split pole and line rows
+            //  below (their own tables, mirrored), so only the ground ever showed it; the loaded rod keeps its exact
+            //  colours, the reel on its file's side. kRodMirrorWhole brings the in-place mirror back)
+            constexpr bool kRodMirrorWhole = false;
+            if (kRodMirrorWhole) {
+                int sx = 0, sy = 0, sz = 0;
+                world_.replaceHeldVox(held_.tool(rodTool_).models[0], vm, opt_.rod, &sx, &sy, &sz);
+            }
         }
         if (read && splitRod(vm, &rs)) {
             int sx = 0, sy = 0, sz = 0;
@@ -6565,7 +6578,8 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // the bow: 1 kb of wood and 1 kb of string (user 2026-10-12) -> the string 500 bits, the wood kept at 1 kb (user
     // 2026-10-14); the guns are off the showcase ("remove the guns from the crafting menu from now")
     // the fishing rod at the bow's price (user 2026-10-24: "make the fishing rod cost as much as the bow")
-    {"fishing rod", "fishing rod", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}, -1},
+    // (...AND A STONE -- user 2026-11-29: "add the fishing rod to the crafting menu. wood and string" + "and stone": the tools' 250)
+    {"fishing rod", "fishing rod", {kVkWood, kVkString, kVkStone}, {25000u, 250u, 250u}, -1},
     {"bow", "bow", {kVkWood, kVkString, -1}, {25000u, 250u, 0u}, -1},   // 25 kb of wood (user 2026-10-21: every 50 kb of wood -> 25 kb; was 50 kb, user 2026-10-18); 250 string bits (user 2026-10-19: "make the string cost 250 string bits")
     {"steak", "steak", {kVkMeat, -1, -1}, {1000u, 0u, 0u}, 1},   // 1 kb of meat (user 2026-11-19: "have raw steak cost 1 kb not 500 mb"; was 500 bits, 2026-10-18)
     // BREAD, OF WHEAT VOXELS (user 2026-10-17: "wheat voxels can be turned into bread on the e menu") -- 500 of them (user
@@ -6576,7 +6590,13 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // bar shows the foliage voxel as it shows the wood's and the stone's
     // ...OF WHEAT VOXELS NOW (user 2026-10-17: "remove the foilage voxel to create seeds. wheat voxels will be used to
     // create more seeds") -- 100 of them (a plant crumbles into ~80-90); was 10 kb of foliage
-    {"seeds", "seeds", {kVkWheat, -1, -1}, {100u, 0u, 0u}, 1},
+    // ...OF FOLIAGE AGAIN (user 2026-11-29: "with the foilage voxels be able to craft the seeds") -- 1 kb of it, the first
+    // price ("make it cost 1 kb"); the bench's hammer column picks foliage for it
+    {"seeds", "seeds", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}, 1},
+    // THE STICK, OF WOOD; THE PINE SAPLING, OF FOLIAGE (user 2026-11-29 -- see app_load's held stick and sapling): 1 kb each
+    // (THE STICK OFF -- user 2026-11-29: "remove the stick from earth.bat and water.bat"; its held model stays loaded)
+    // {"stick", "stick", {kVkWood, -1, -1}, {1000u, 0u, 0u}, 1},
+    {"sapling", "sapling", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}, 1},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     // 250 kb (user 2026-10-19: "make the campfire costs 250kb of wood"; was 500 kb, user 2026-10-14)
@@ -6612,6 +6632,10 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     {"onion", "onion", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
     {"orange", "orange", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},
     {"cooked steak", "cooked steak", {-1, -1, -1}, {0u, 0u, 0u}, 1, true},   // (12 glyphs: over two slots, as the flint's)
+    // THE OAR IN THE INVENTORY (user 2026-11-29: "I dont see the ore in the inventory"): the canoe's paddle (the user's
+    // ore.vox, held as "oar" since 11-28) was carried but on no list, so the ring never showed it -- carried, never made,
+    // with the weapons under the tools
+    {"oar", "oar", {-1, -1, -1}, {0u, 0u, 0u}, -1, true},
 };
 static constexpr int craftCount() {
     int n = 0;
@@ -6620,6 +6644,16 @@ static constexpr int craftCount() {
 }
 static constexpr int kCraftableN = craftCount();
 static_assert(kCraftableN < kCraftCap, "kCraftables is full -- raise kCraftCap (a restart, once)");
+// WHAT A THING COSTS, BY ITS NAME (player/app_mapedit.cpp: /bench's tool shows its voxels beside it -- user 2026-11-29):
+// the voxel kinds (-1 none) and the bits of each, kCraftables' own; false: no such recipe
+bool craftCostOf(const std::string &tool, int kind[3], uint64_t bits[3]) {
+    for (int c = 0; c < kCraftableN; ++c)
+        if (tool == kCraftables[c].tool) {
+            for (int j = 0; j < 3; ++j) kind[j] = kCraftables[c].kind[j], bits[j] = kCraftables[c].bits[j];
+            return true;
+        }
+    return false;
+}
 
 // (the barrels' file names what they hold -- see saveBarrels)
 static std::string craftableKey(int c) {
@@ -7190,6 +7224,7 @@ static struct {
 } gCraftAbsorb;
 static bool gInvHandDone = false;   // the inventory's flight landed this frame: the hand takes it (end of tickCraft)
 static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was drawn last (tickCraft)
+Vec3 invShownItemAt() { return gCraftItemAt; }   // (the inventory's Q throws from there -- platform/app_input.cpp)
 
 // -- THE INVENTORY'S ROWS (see invMode_): every craftable the hand carries (a pile with something on it), three to a row
 //    in kCraftables order; the middle moved onto one it carries if the one it was on is gone -- filling up from empty as
@@ -7316,8 +7351,12 @@ void ForestApp::cycleHandInRow(int d) {
 // the other one put away. No feather loaded: the bare arm, as it was
 void ForestApp::showcaseHand() {
     if (!held_.ready()) return;
-    const int want = invMode_ ? invHandTool_ : featherTool_, other = invMode_ ? featherTool_ : invHandTool_;
+    // NO FEATHER OVER THE INVENTORY (user 2026-11-29: "remove the feather when in the inventory"): the empty hand there now
+    // (below) -- the feather's slot kept, stowed; kInvFeather brings it back
+    constexpr bool kInvFeather = false;
+    const int want = invMode_ ? (kInvFeather ? invHandTool_ : -1) : featherTool_, other = invMode_ ? featherTool_ : invHandTool_;
     if (other >= 0) held_.stow(other);
+    if (invMode_ && !kInvFeather && invHandTool_ >= 0) held_.stow(invHandTool_);
     if (want >= 0) {
         held_.give(want), held_.select(want);
         return;

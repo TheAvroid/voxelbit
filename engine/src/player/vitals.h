@@ -475,7 +475,11 @@ struct Vitals {
         // A full bar holds the clock at the wait, so a point lost some way other
         // than hurt() (a console set) comes back one step later, never all at once.
         static const bool kNoRegen = std::getenv("V2_NO_REGEN") != nullptr;
-        if (regen && !kNoRegen && !fly && !(hunger && food <= 0)) {
+        // NO SELF-HEAL ANY MORE (user 2026-11-29: "stop damage from auto healing. you have to eat to remove damage. one raw
+        // steak heals one level of health"): health comes back only by eating -- a raw steak, as every food, a point (eat);
+        // kSelfHeal true brings the call-of-duty heal back
+        constexpr bool kSelfHeal = false;
+        if (kSelfHeal && regen && !kNoRegen && !fly && !(hunger && food <= 0)) {
             regenT += dt;
             if (hp >= kVitHpMax) regenT = minf(regenT, kRegenDelaySecs);
             for (int guard = 0; hp < kVitHpMax && regenT >= kRegenDelaySecs && guard < kVitHpMax; ++guard) {

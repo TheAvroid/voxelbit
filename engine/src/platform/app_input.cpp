@@ -10,6 +10,16 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+// THE X KEY OFF (user 2026-11-29: "remove the x keybind from everything"): X no longer opens the crafting menu, and X +
+// the wheel no longer runs the day (the wood's) nor steps it (the decks') -- kXKeyOn brings all three back
+constexpr bool kXKeyOn = false;
+bool benchRightClick(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: /bench's pencil)
+bool benchWheel(const Vec3 &eye, const Vec3 &dir, int step);   // (player/app_mapedit.cpp: /bench's tools)
+bool benchLeftClick(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: /bench's tool into the kit)
+bool benchShiftGrab(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: Shift + left, a /bench carried)
+void benchPlaceKey();     // (player/app_mapedit.cpp: E -- a bench to set down, or that one away)
+bool benchPlaceClick();   // (...and the left click that sets it down)
+Vec3 invShownItemAt();   // (ui/app_room.cpp: where the inventory's front item floats -- its Q throws from there)
 bool v2HelpIsOpen();   // ui/app_hud.cpp: the /help list is up
 
 
@@ -189,7 +199,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // X: TAPPED, THE CRAFTING MENU (user 2026-10-25: "put the crafting key on x" -- kBindCraft's default); HELD with the
     // wheel turned, the developer's day speed as ever (xWheeled_, the wheel handler) -- so it opens on the RELEASE of a
     // press no wheel turned under. (The craft key rebound elsewhere is the press handler's, below.)
-    if (e.key == Input::Key::X && !consoleOpen_ && !quitting_) {
+    if (kXKeyOn && e.key == Input::Key::X && !consoleOpen_ && !quitting_) {
         if (e.type == KeyboardEvent::Type::KeyPressed) xWheeled_ = false;
         else if (e.type == KeyboardEvent::Type::KeyReleased && !xWheeled_ && bindHit(e.key, kBindCraft)) {
             if (pauseOpen_) {
@@ -248,7 +258,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         return true;
     }
 
-    if (e.key == Input::Key::X) return true;  // held modifier for the wheel
+    if (kXKeyOn && e.key == Input::Key::X) return true;  // held modifier for the wheel
     // CINEMA -- see ui/app_cinema.inl. Ctrl+C is the level's bulb export.
     // ...AND C ALWAYS GETS YOU OUT (user 2026-10-12: "the game got stuck in cinema mode, prevent from happening"):
     // a console or a menu left up under the cinema no longer swallows the C that leaves it
@@ -777,7 +787,34 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // it drops the pencil"): the hand holds the menu's pencil there, not a thing of yours to throw
     // ...NOR THE BARE ARM (user 2026-10-18: "I can press q to drop my arm, prevent that from happening"): the empty hand's
     // own arm is not an item -- a respawn hands it over as carried (app_actions), which let Q throw it like a tool
-    const bool armInHand = held_.ready() && held_.tool(held_.selected()).bare >= 0 && held_.tool(held_.selected()).models.empty();
+    // ...AND NEVER THE EMPTY HAND, HOWEVER IT IS DRAWN (user 2026-11-29: "when I press q on my hand, it drops the hand.
+    // prevent this from happening"): the bare arm's slot, by its index as well as by its look
+    const bool armInHand = held_.ready() && (held_.selected() == held_.bareTool() || held_.tool(held_.selected()).bare >= 0 ||
+                                             held_.tool(held_.selected()).models.empty() ||
+                                             std::string(held_.tool(held_.selected()).name ? held_.tool(held_.selected()).name : "") == "empty hand");
+    // Q OVER THE INVENTORY (user 2026-11-29: "let me press q to drop an item when its in the inventory"): the one in the
+    // ring's front is thrown from where it floats, one off its pile; the ring packs again. The empty place, the barrel's
+    // storage and the crafting menu throw nothing
+    if (e.key == Input::Key::Q && craftOpen_ && invMode_ && barrelOpen_ < 0 && held_.ready() && !consoleOpen_ && !menuOpen_) {
+        refreshInv();
+        if (craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) && carriedItem(craftItem_)) {
+            const int t = craftShow_[size_t(craftItem_)].tool;
+            const Tool &tt = held_.tool(t);
+            const int model = tt.models.empty() ? -1 : tt.models.front();
+            if (t >= 0 && t != held_.bareTool() && model >= 0 && held_.consume(t) >= 0) {
+                const Vec3 dir = forward();
+                drops_.toss(t, model, tt.sx, tt.sy, dropPivotSz(tt), invShownItemAt(), dir);
+                if (craftPrevTool_ == t && !held_.tool(t).carried) craftPrevTool_ = held_.bareTool();   // (the hand goes back empty)
+                std::printf("v2: inventory -- dropped %s\n", tt.name);
+                std::fflush(stdout);
+                refreshInv();
+                tracer_.resetAccumulation();
+            }
+        } else {
+            toolSfx_.craftDenied();
+        }
+        return true;
+    }
     if (e.key == Input::Key::Q && held_.ready() && held_.shown && held_.carrying() && !armInHand &&
         looking_ && !menuOpen_ && !cinema_ && !craftOpen_ && !car_.on && !editOn_) {   // (at the wheel Q turns the bus -- app_capture; the map editor turns its held one)
         const Vec3 dir = forward();
@@ -785,9 +822,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
                           dir * lastHeld_.cam.z;
         const int sel = held_.selected();
         const Tool &t = held_.tool(sel);
-        const int model = held_.model();
-        if (held_.dropSelected() >= 0) {
-            drops_.toss(sel, model, t.sx, t.sy, t.sz, from, dir);
+        // (ITS OWN MODEL, NOT THE ONE ON SCREEN -- user 2026-11-29: "your still throwing my hand": held_.model() is the DRAWN
+        //  tool's, and for the swap's first moments after the wheel that is still the last one -- the empty hand's bare arm.
+        //  Q right after picking the oar threw an oar that looked like the arm. Nothing of its own, nothing thrown)
+        const int model = t.models.empty() ? -1 : t.models.front();
+        if (model >= 0 && held_.dropSelected() >= 0) {
+            drops_.toss(sel, model, t.sx, t.sy, dropPivotSz(t), from, dir);
             std::printf("v2: dropped %s\n", t.name);
             std::fflush(stdout);
             tracer_.resetAccumulation();
@@ -1152,7 +1192,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // ENTER MADE THE ITEM ON SHOW (user 2026-10-12) -- LEFT CLICK does now (user 2026-10-17: "instead of pressing enter
     // to craft something, replace it with left click"; see the mouse handler). Enter is still swallowed while the
     // showcase is up, so the old habit does not start a recording (the record key is Enter too)
-    if (craftOpen_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) return true;
+    // (...BUT NOT OVER THE INVENTORY -- user 2026-11-29: "I cant record the screen when in the inventory. fix this": nothing
+    //  there was ever made with Enter, so the record key is the recorder's again; the crafting menu keeps the swallow)
+    if (craftOpen_ && !invMode_ && !consoleOpen_ && (e.key == Input::Key::Enter || e.key == Input::Key::KeypadEnter)) return true;
     // (NOT IN THE PLAYERS' BUILD -- user 2026-10-21: "double check that player.bat doesnt have any developer tooling":
     //  ctrl+R and F9 were already a developer's; Enter, the third record key, had been left open)
     // ...AND BACK IN IT, all three (user 2026-10-23: "add the recording/ video player into player.bat")
@@ -1241,6 +1283,16 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         }
         openShowcase(false);
     }
+    // E PLACES A BENCH, NOT THE INVENTORY (user 2026-11-29: "remove the ui on e. (keep in code). when the player presses e, have
+    // him have the crafting bench to place down. then left click to place" -- "put it on water and earth.bat"): E makes a
+    // bench and carries it until the left click sets it down; E again takes it away (player/app_mapedit.cpp benchPlaceKey).
+    // Not in a level, a vehicle or a menu. kEInventory brings the inventory back on E
+    constexpr bool kEInventory = false;
+    if (!kEInventory && bindHit(e.key, kBindInventory) && !consoleOpen_) {
+        if (e.type == KeyboardEvent::Type::KeyPressed && !pauseOpen_ && !quitting_ && !car_.on && !world_.levelOn() && !craftOpen_)
+            benchPlaceKey();
+        return true;
+    }
     if (bindHit(e.key, kBindInventory) && !consoleOpen_) {
         if (pauseOpen_) {
             setRoomOpen(false);
@@ -1298,7 +1350,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (e.type == MouseEvent::Type::Wheel) {
             // X + THE WHEEL RUNS THE DAY, as in the game (user 2026-11-06: "let me scroll the lighting with x + scroll
             // wheel just like in the actual game") -- the same clock_.nudgeSpeed the wood's X + wheel calls
-            if (getInputState().isKeyDown(Input::Key::X)) {
+            if (kXKeyOn && getInputState().isKeyDown(Input::Key::X)) {
                 // (THE CLOCK STANDS STILL here -- "keep the lighting still on vr.bat", 2026-11-06 -- so X + the wheel
                 //  STEPS the time, half an hour a notch, rather than speeding a clock that does not run)
                 clock_.scrubHours(e.wheelDelta.y > 0.0f ? 0.5f : -0.5f);   // (half an hour a notch: the sun visibly moves -- user: "well now x + scroll doesnt work")
@@ -1363,7 +1415,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // release would silently turn every later scroll into a time change.
         // The input state reports the key's state now, and a window without
         // focus reports it released.
-        if (getInputState().isKeyDown(Input::Key::X) && !opt_.playerBuild) {
+        if (kXKeyOn && getInputState().isKeyDown(Input::Key::X) && !opt_.playerBuild) {
             xWheeled_ = true;   // (not a tap: the crafting menu stays as it is -- see the X key)
             clock_.nudgeSpeed(e.wheelDelta.y > 0.0f);
             char lbl[24];
@@ -1473,6 +1525,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // (...EITHER AXIS, user 2026-11-26 -- "I cant use the scroll wheel on the inventory while sprinting": Shift held for
         //  the sprint turns the wheel sideways -- wheelDelta.x, y zero -- and "y > 0 ? 1 : -1" stepped every notch the
         //  same way. menuNotch reads either; a zero notch is no step)
+        // (A /bench's tool hanging over its blueprint, the crosshair on that bench: the wheel goes through the tools --
+        //  player/app_mapedit.cpp benchWheel; user 2026-11-29: "letr me scroll to the axe with the scroll wheel")
+        if (!menuOpen_ && !car_.on && !consoleOpen_ && menuNotch != 0.0f &&
+            benchWheel(player_.eyePosition(), forward(), menuNotch > 0.0f ? 1 : -1))
+            return true;
         if (held_.ready() && !menuOpen_ && !car_.on && menuNotch != 0.0f) {
             cycleHandInRow(menuNotch > 0.0f ? 1 : -1);   // (the held item's inventory row -- see cycleHandInRow)
             std::printf("v2: hand %s\n", held_.name());
@@ -1610,7 +1667,11 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (invMode_) invTake();
             else craftMake();
         } else if (!craftOpen_ && !menuOpen_ &&
-                   (clickBarrel() || pickUpHouseAxe() || toggleHouseDoor() || pickUpCampfire() || pickUpTorch())) {
+                   (   // (E's bench in hand: set down by the RIGHT click now -- benchRightClick)
+                    ((getInputState().isKeyDown(Input::Key::LeftShift) || getInputState().isKeyDown(Input::Key::RightShift)) &&
+                     benchShiftGrab(player_.eyePosition(), forward())) ||   // (Shift + the left button held: a /bench carried)
+                    benchLeftClick(player_.eyePosition(), forward()) ||   // (a /bench's built tool into the kit -- player/app_mapedit.cpp)
+                    clickBarrel() || pickUpHouseAxe() || toggleHouseDoor() || pickUpCampfire() || pickUpTorch())) {
             // (a BARREL first: it shakes and opens -- clickBarrel -- and the punch does not go through it into the cabin)
             swingArmed_ = false;   // a campfire (or a placed torch) under the crosshair comes back into the kit -- the click is
                                    // not a swing
@@ -1678,6 +1739,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             //  user 2026-11-02: "the player presses right click to open the storage"; the pick-up moved onto Shift)
             else if (!menuOpen_ && (getInputState().isKeyDown(Input::Key::LeftShift) ||
                                     getInputState().isKeyDown(Input::Key::RightShift)) && pickUpBarrel()) {
+            } else if (!menuOpen_ && !craftOpen_ && benchRightClick(player_.eyePosition(), forward())) {
+                // (a /bench's bench under the crosshair: its pencil levitates, or comes back down -- player/app_mapedit.cpp)
             } else if (!menuOpen_ && !craftOpen_ && openBarrel()) {
             } else if (!menuOpen_ && !craftOpen_ && putBackHouseAxe()) {   // (the stone axe back on the cabin's table)
             } else if (!pickFruit() && !pickCarrot() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it

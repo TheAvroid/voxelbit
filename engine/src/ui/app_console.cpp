@@ -21,6 +21,7 @@ FALCOR_API std::string vramLedger(double minMB);   // (Core/API/Buffer.cpp: ever
 }
 
 namespace v2 {
+extern int gBenchAsk;   // (/bench -- player/app_mapedit.cpp)
 
 // the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
 uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
@@ -1181,6 +1182,12 @@ std::string ForestApp::runCommand(std::string line) {
     // /canoe (user 2026-11-28: "can you find me a high quality canoe and voxelize it. I want a wooden canoe" + "put it in
     // water.bat" + "summon with /canoe"): the cedar canoe (tools/voxelize_vehicle.py canoe -> game/assets/vehicles/
     // canoe.vehicle) on the water in front of you, you in it -- a boat as /boat's, its keys and "out" the same
+    // /bench (user 2026-11-29: "let me spawn in the workbench with /bench"): the walnut workbench set down ahead of you,
+    // its vise side to you; /bench clear takes them all away (player/app_mapedit.cpp: gBenchAsk)
+    if (verb == "bench" && !world_.levelOn()) {
+        gBenchAsk = (arg == "clear" || arg == "off") ? 2 : 1;
+        return gBenchAsk == 2 ? std::string("bench: all taken away") : std::string("bench: set down ahead of you");
+    }
     if (verb == "canoe" && !world_.levelOn()) {
         const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqe-") == std::string::npos);
         if (arg == "out") {

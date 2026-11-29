@@ -75,6 +75,8 @@ struct GroundMesh {
     void invalidate(double x0, double z0, double x1, double z1);
     // the lowest dug top in a world rectangle, metres (ClipGround::editLowM; read on the worker)
     std::function<float(double, double, double, double)> editLow;
+    // ...and the shore's low (ClipGround::shoreLowM -- water.bat's sand eased under the lidar to its water): every ring
+    std::function<float(double, double, double, double)> shoreLow;
     // THE LAKES DRAINED ([L]'s WORLD box, water off, 2026-10-11): the DEM is hydro-flattened, so the
     // mesh lay on the old water's surface -- a lid over the dry bed, and every sun ray from the bed hit
     // it (the drained bay came out black). While set, a vertex over lake cover drops kLakeDropM, below

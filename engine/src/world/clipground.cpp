@@ -545,6 +545,23 @@ struct LakeReach {
     // or a neighbour's for a creek narrower than a 16 m cell (the lowest of them); -1 where none
     std::vector<int32_t> lab;
     std::vector<float> lvl;
+    std::vector<float> spanM;   // (how far its own water's samples rise over its lowest, metres -- a lake's little, a river's a lot)
+    // the body under (wx, wz), or a neighbour's (the lowest), as levelAt; -1 none
+    int bodyAt(double wx, double wz) const {
+        if (lab.empty()) return -1;
+        const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
+        int best = -1;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int x = ix + dx, z = iz + dz;
+                if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                const int32_t b = lab[size_t(z) * size_t(w) + size_t(x)];
+                if (b < 0) continue;
+                if (dx == 0 && dz == 0) return int(b);
+                if (best < 0 || lvl[size_t(b)] < lvl[size_t(best)]) best = int(b);
+            }
+        return best;
+    }
     float levelAt(double wx, double wz) const {
         if (lab.empty()) return -1.0f;
         const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
@@ -562,6 +579,35 @@ struct LakeReach {
     }
 };
 std::shared_ptr<const LakeReach> gLakeReach;
+// ...AND THE BODIES AT THE FINE LEVEL (user 2026-11-29, a shot of a raised slab of the river standing on the rest: a creek
+// narrower than 16 m reads as land in most of the 16 m cells, so long stretches had no body near and kept the old per-cell
+// levels -- a step of water, with straight edges along the 16 m cells). Built with LakeReach where the map is small enough
+// (1 m on water.bat's 1 km): every 4-connected stretch of water its own body, its level the lower of its water's low (3rd
+// percentile) and its low bank's -- so no water stands over its own sand, and all of one water is one level
+struct FineBodies {
+    int w = 0, h = 0;
+    double x0 = 0.0, z0 = 0.0, cell = 1.0;
+    std::vector<int32_t> lab;   // (-1 land)
+    std::vector<float> lvl;     // metres over the datum
+    float levelAt(double wx, double wz, double reachM) const {
+        const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
+        if (ix >= 0 && iz >= 0 && ix < w && iz < h) {
+            const int32_t b = lab[size_t(iz) * size_t(w) + size_t(ix)];
+            if (b >= 0) return lvl[size_t(b)];
+        }
+        const int r = std::max(1, int(std::ceil(reachM / cell)));
+        float best = -1.0f;
+        for (int dz = -r; dz <= r; ++dz)
+            for (int dx = -r; dx <= r; ++dx) {
+                const int x = ix + dx, z = iz + dz;
+                if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                const int32_t b = lab[size_t(z) * size_t(w) + size_t(x)];
+                if (b >= 0 && (best < 0.0f || lvl[size_t(b)] < best)) best = lvl[size_t(b)];
+            }
+        return best;
+    }
+};
+std::shared_ptr<const FineBodies> gFineBodies;
 // ...AND TWICE THAT (user 2026-10-14, later: "I want you to double the torqious water edges surface area"): every
 // lake's shelf twice as wide again, the same share of its size
 constexpr float kShelfWiden = 4.0f;   // (and twice again: "double the torqious water surface area again")
@@ -573,6 +619,54 @@ float shelfMulAt(double wx, double wz) {
     return std::clamp(kShelfRefM / std::min(r, kShelfMaxReachM), kShelfMinMul, 1.0f) / kShelfWiden;
 }
 bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
+// THE SAND EASES INTO THE WATER (user 2026-11-29: "keep pursuing the river fixes in water.bat ... there should be a smooth
+// transition between water and the sandy banks"): a beach column within kBeachRampM of water comes down to one voxel over
+// that water's level along a smoothstep of its distance -- no lip, no wall of sand at the waterline. Sand only (trees stand
+// on the lidar, and a bank under them is left as it is), and nothing that rises over 2 m there (a cliff keeps its face).
+// The 1 m view only (level 0 and the walk's window); `S` is ClipGround::Shore. false: no water near, h stands
+constexpr double kBeachRampM = 4.0;
+// ...AND A LOW BANK OF ANYTHING ELSE AT THE WATER'S EDGE, SHORTER (2026-11-29, the shots: a dirt or grass bank cell at the
+// waterline kept its lidar height while the sand and the made-dry cells round it came down -- a row of single columns
+// standing up): within kBankRampM, when it rises no more than kBankRampRiseM over the water
+constexpr double kBankRampM = 2.0;
+constexpr float kBankFloorM = 2.0f;   // (see beachRampM: no ground within this of a water under that water)
+constexpr float kBankRampRiseM = 1.0f;
+template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double x, double z, float h, float *out,
+                                   double rampM = kBeachRampM, float maxRiseM = 2.0f) {
+    // (WATER.BAT ONLY -- its V2_NEW_WATER; earth.bat's shores as they were)
+    static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
+    if (!kWaterBat || !sh.any || v.d != 0) return false;
+    const double s = 1.0;
+    const double gx = std::floor((x + 0.5 * double(v.w0)) / s), gz = std::floor((z + 0.5 * double(v.h0)) / s);
+    const int R = int(std::ceil(rampM / s)) + 1;
+    // (EASED TOWARD EVERY WATER CELL IN REACH, THE LOWEST KEPT -- the first take eased toward the NEAREST one, and sand
+    //  between two waters at different levels came down to the higher and stood as a wall over the lower)
+    float got = 1.0e9f, floorM = -1.0e9f;
+    for (int dz = -R; dz <= R; ++dz)
+        for (int dx = -R; dx <= R; ++dx) {
+            const double cx = (gx + double(dx) + 0.5) * s - 0.5 * double(v.w0), cz = (gz + double(dz) + 0.5) * s - 0.5 * double(v.h0);
+            // (the distance to the cell's nearest EDGE, not its middle: the ramp meets the water where the water starts)
+            const double ex = std::max(0.0, std::abs(cx - x) - 0.5 * s), ez = std::max(0.0, std::abs(cz - z) - 0.5 * s);
+            const float d = float(std::sqrt(ex * ex + ez * ez));
+            if (d > rampM) continue;
+            if (!isWater(v.cover(cx, cz)) || sh.dryAt(v, cx, cz)) continue;
+            const float l = sh.levelAt(v, cx, cz);
+            // (FLUSH WITH THE WATER, not a voxel over it -- the shots showed that voxel as a lip all along the edge)
+            // (...ONE VOXEL OVER IT after all: sand flush with the water's top is shaded as under it -- black in a shadow)
+            const float base = (l >= 0.0f ? l : v.heightM(cx, cz)) + ClipGround::kCell0;
+            // (NEVER UNDER A WATER BESIDE IT -- user 2026-11-29, a shot of a sandy bank in black steps: between two waters of
+            //  different levels the sand eased toward the lower one sat under the higher one's surface, and sand under a
+            //  water's surface is shaded as under it -- black. Within kBankFloorM of any water it stays over that water)
+            if (d <= kBankFloorM) floorM = std::max(floorM, base);
+            if (h - base > maxRiseM) continue;   // (a cliff over this water keeps its face)
+            float t = std::clamp(d / float(rampM), 0.0f, 1.0f);
+            t = t * t * (3.0f - 2.0f * t);
+            got = std::min(got, h <= base ? base : base + (h - base) * t);
+        }
+    if (got > 1.0e8f) return false;
+    *out = std::max(got, floorM);
+    return true;
+}
 // THE WATER'S LEVEL (shoreOf): a patch wholly in view whose banks span no more than this is a pond,
 // one level; a river's cell takes the lowest bank within kRiverReachM (both banks of a creek); a
 // window of water whose DEM spans no more than kFlatVox is hydro-flattened -- the DEM is its surface
@@ -589,7 +683,7 @@ constexpr int kFlatVox = 2;
 constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 20;   // (2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
+constexpr int kWaterRulesVer = 35;   // (32: a surveyed lake's bank cells to its level; 31: earth.bat's lakes one level each; 30: the waterline smoothed over a voxel or two of level, at the lowest; 29: earth.bat's unsurveyed shores in water.bat's steps; 28: no bank under a water beside it; 27: low banks at the edge eased too; 26: the sand a voxel over the water again; 25: the bodies at the fine level; 24: one level where water touches, the sand flush; 23: ...toward the lowest water near; 22: the sand eased into the water; 21: no body over its own low bank, 2026-11-29; 2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
 int gWaterRulesSeen20261012 = 0;
 std::atomic<bool> gPondTerraces{false};   // ClipGround::setPondTerraces -- read by waterDepthM on the strip workers
 std::atomic<bool> gTerraceRepaint{false};
@@ -689,7 +783,10 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     const float kDeepMul = sh.bed.any ? 2.0f : 1.0f;
     // (water.bat's own: 0.3 m drops on its unsurveyed water -- user 2026-11-28: "on water.bat. can you create smaller steps...
     //  some of the cascading steps are too flat"; earth.bat's new water keeps its 0.4)
-    const float kDropMul = sh.bed.any ? 0.875f : kNewWaterEnv ? 0.75f : 1.0f;   // (0.35 m drops -- "MAKE THE STEPS SMALLER"; was 0.5 m)
+    // (EARTH.BAT'S SHORES AS WATER.BAT'S -- user 2026-11-29: "make the shore water beds match water.bat": an unsurveyed lake's
+    //  steps under the new water switch too, not only water.bat's env -- the surveyed reservoirs keep theirs)
+    const bool kWaterBatSteps = kNewWaterEnv || gPondTerraces.load(std::memory_order_relaxed);
+    const float kDropMul = sh.bed.any ? 0.875f : kWaterBatSteps ? 0.75f : 1.0f;   // (0.35 m drops -- "MAKE THE STEPS SMALLER"; was 0.5 m)
     {   // (once: which way the pond's bed goes -- the user: "the beaches are still uneffected")
         static bool said = false;
         if (kTerraces && !said) {
@@ -712,7 +809,7 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         const float reachR = reach > 0.0f ? reach : 8.0f;
         // (the MAIN LAKE's half as wide -- user 2026-11-28, a shot of Diablo's shelf: "I only see 2 layers. I want to see atleast
         //  5-6": its 18 m treads and 0.8 m drops put the third layer under more water than the jade lets the bed through)
-        const float kTreadM = kTreadEnvM > 0.0f ? kTreadEnvM : std::clamp(2.0f + 0.12f * reachR, 3.0f, 18.0f) * (sh.bed.any ? 0.35f : kNewWaterEnv ? 0.4f : 1.0f);   // (water.bat: 0.4 -- "too flat")   // ("MAKE THE STEPS SMALLER": 0.35, was 0.5)
+        const float kTreadM = kTreadEnvM > 0.0f ? kTreadEnvM : std::clamp(2.0f + 0.12f * reachR, 3.0f, 18.0f) * (sh.bed.any ? 0.35f : kWaterBatSteps ? 0.4f : 1.0f);   // (water.bat: 0.4 -- "too flat")   // ("MAKE THE STEPS SMALLER": 0.35, was 0.5)
         static const float kStepM = std::getenv("V2_TERRACE_H") ? std::max(0.1f, float(std::atof(std::getenv("V2_TERRACE_H")))) : 0.4f;
         // CLEAN CASCADING STEPS (user 2026-11-28, a shot of Diablo's shelf: "can you clean up this water pattern?" -> "it should
         // be clean cascading steps"): no wander and no per-place drop any more -- they were the "organic" pass of the same
@@ -887,6 +984,15 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     if (wv == 0 && pondL < 0.0f && beachSmoothOn() && (beachAt(x, z) || madeDryL >= 0.0f))   // (the new water's smooth sand)
         hM = smoothBeachM([this](double px, double pz) { return nearHeightM(px, pz); }, x, z);
     if (madeDryL >= 0.0f) hM = std::max(hM, madeDryL + kCell0);   // (sand made of a water cell: just over the water, as texelAt)
+    if (wv == 0 && pondL < 0.0f && beachSmoothOn() && (beachAt(x, z) || madeDryL >= 0.0f) && w &&
+        std::abs(x - w->x) < kNearHalfM - 6.0 && std::abs(z - w->z) < kNearHalfM - 6.0) {   // (down to the water -- beachRampM)
+        float rm = 0.0f;
+        if (beachRampM(w->s, w->v, x, z, std::round(hM / kCell0) * kCell0, &rm)) hM = rm;
+    } else if (wv == 0 && pondL < 0.0f && beachSmoothOn() && !builtHere && w && std::abs(x - w->x) < kNearHalfM - 6.0 &&
+               std::abs(z - w->z) < kNearHalfM - 6.0) {   // (a low bank of anything else -- as texelAt)
+        float rm = 0.0f;
+        if (beachRampM(w->s, w->v, x, z, std::round(hM / kCell0) * kCell0, &rm, kBankRampM, kBankRampRiseM) && rm < hM) hM = rm, rock = 0;
+    }
     *top = int(std::lround(hM / kCell0)) + rock - wv;
     // THE PEAKS' SNOW, walked on (texelAt adds the same)
     if (wv == 0 && !desertAt(x, z) && !beachAt(x, z))   // (none in the desert, nor on a beach -- see texelAt)
@@ -1497,6 +1603,20 @@ void ClipGround::clearEdits() {
                    double((t.second + 1) << 8) * kCell0);
 }
 
+// THE MESH UNDER THE EASED SAND (user 2026-11-29, a shot of black slots in the sand a few metres from the lake): the ground
+// MESH the bounces and the sun's far shadows trace (groundmesh.h) sits a vertex 15 cm under the lowest LIDAR round it --
+// and beachRampM brings water.bat's sand down to a voxel over the water, up to 2 m under the lidar; the mesh stood over
+// that sand as a lid, every light ray from it started inside the mesh, and it drew black. Within the ramp's reach (+ the
+// rectangle's own half size) of a fine body of water, the vertex goes no higher than that water. water.bat only
+float ClipGround::shoreLowM(double x0, double z0, double x1, double z1) const {
+    static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
+    const FineBodies *fb = gFineBodies.get();
+    if (!kWaterBat || !fb) return 1.0e30f;
+    const double cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1), half = 0.5 * std::max(x1 - x0, z1 - z0);
+    const float L = fb->levelAt(cx, cz, kBeachRampM + 0.5 + half);
+    return L >= 0.0f ? L : 1.0e30f;
+}
+
 float ClipGround::editLowM(double x0, double z0, double x1, double z1) const {
     std::shared_ptr<const EditMap> m;
     {
@@ -1610,13 +1730,13 @@ void ClipGround::buildLakeReach() {
         q.assign(1, start), cells.clear();
         seen[size_t(start)] = 1;
         uint32_t most = 0;
-        uint16_t low = 0xFFFFu;   // (its lowest water sample, voxels over the datum)
+        uint16_t low = 0xFFFFu, high = 0u;   // (its lowest water sample, voxels over the datum -- and its highest)
         while (!q.empty()) {
             const int c = q.back();
             q.pop_back();
             cells.push_back(c);
             most = std::max(most, d[size_t(c)]);
-            if (hasHs) low = std::min(low, v.hs[size_t(c)]);
+            if (hasHs) low = std::min(low, v.hs[size_t(c)]), high = std::max(high, v.hs[size_t(c)]);
             const int x = c % w, y = c / w;
             const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
             for (const auto &nn : nb) {
@@ -1628,11 +1748,135 @@ void ClipGround::buildLakeReach() {
         const uint16_t r = uint16_t(std::clamp(double(most) / 3.0 * lr->cell, 1.0, 65535.0));
         for (int c : cells) lr->m[size_t(c)] = r, lr->lab[size_t(c)] = int32_t(lr->lvl.size());
         lr->lvl.push_back(low != 0xFFFFu ? float(low) * kCell0 : -1.0f);
+        lr->spanM.push_back(low != 0xFFFFu ? float(high - low) * kCell0 : 1.0e9f);
         ++lakes;
     }
+    // NEVER OVER ITS OWN BANK (user 2026-11-29, water.bat's river edged in posts of sand -- "the river is breaking" / "river
+    // is still not fixed"): the level above is the lowest 16 m sample, and a 16 m sample is coarse -- the river stood at
+    // 21.9 m beside a beach whose 1 m lidar is 21.2 m, water 0.7 m over the sand at its side, and every cell the smooth
+    // waterline turned dry (lifted just over the water) stood up as a post. Here every dry cell touching a body's water,
+    // on the finest level that keeps the map under ~4 M cells (1 m on water.bat's 1 km), is one of its banks, and the body
+    // stands no higher than its low bank -- the 3rd percentile of them, so one bad lidar pixel does not drain a lake
+    int banksCut = 0, banksJoined = 0, fineN = 0;
+    if (!lr->lvl.empty()) {
+        int dF = 0;
+        while (dF < kD && (double(tiles_.w0) / double(1 << dF)) * (double(tiles_.h0) / double(1 << dF)) > 4.0e6) ++dF;
+        const DemTiles::View f = dF < kD ? tiles_.view(dF, -0.5 * tiles_.w0, -0.5 * tiles_.h0, 0.5 * tiles_.w0, 0.5 * tiles_.h0)
+                                         : DemTiles::View{};
+        const size_t fn = size_t(std::max(0, f.w)) * size_t(std::max(0, f.h));
+        if (dF < kD && fn > 0 && f.cs.size() == fn && f.hs.size() == fn) {
+            const double fs = double(1 << dF);
+            std::vector<std::vector<uint16_t>> banks(lr->lvl.size());
+            const auto bodyAt = [&](double wx, double wz) {   // (as LakeReach::levelAt: the cell's body, else a neighbour's)
+                const int ix = int(std::floor((wx - lr->x0) / lr->cell)), iz = int(std::floor((wz - lr->z0) / lr->cell));
+                int best = -1;
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int x = ix + dx, z = iz + dz;
+                        if (x < 0 || z < 0 || x >= lr->w || z >= lr->h) continue;
+                        const int32_t b = lr->lab[size_t(z) * size_t(lr->w) + size_t(x)];
+                        if (b < 0) continue;
+                        if (dx == 0 && dz == 0) return int(b);
+                        if (best < 0 || lr->lvl[size_t(b)] < lr->lvl[size_t(best)]) best = int(b);
+                    }
+                return best;
+            };
+            // (ONE WATER, ONE LEVEL -- user 2026-11-29, a shot of a step in the river's own water, a wall of it: two bodies
+            //  apart at 16 m but one water at 1 m -- a creek's neck narrower than a cell -- each held its own level, and the
+            //  bank cap made the step taller. Bodies whose water touches here are one: the lowest level of them, and the
+            //  low bank of them all)
+            std::vector<int> root(lr->lvl.size());
+            for (size_t b = 0; b < root.size(); ++b) root[b] = int(b);
+            const std::function<int(int)> find = [&](int a) { while (root[size_t(a)] != a) a = root[size_t(a)] = root[size_t(root[size_t(a)])]; return a; };
+            const auto cellBody = [&](int x, int y) {
+                const double wx = (double(x + f.a0) + 0.5) * fs - 0.5 * double(f.w0), wz = (double(y + f.b0) + 0.5) * fs - 0.5 * double(f.h0);
+                return bodyAt(wx, wz);
+            };
+            int joined = 0;
+            for (int y = 0; y < f.h; ++y)
+                for (int x = 0; x < f.w; ++x) {
+                    if (!isWater(f.cs[size_t(y) * size_t(f.w) + size_t(x)])) continue;
+                    const int a = cellBody(x, y);
+                    if (a < 0) continue;
+                    const int nb[2][2] = {{x + 1, y}, {x, y + 1}};
+                    for (const auto &nn : nb) {
+                        if (nn[0] >= f.w || nn[1] >= f.h || !isWater(f.cs[size_t(nn[1]) * size_t(f.w) + size_t(nn[0])])) continue;
+                        const int b = cellBody(nn[0], nn[1]);
+                        if (b < 0) continue;
+                        const int ra = find(a), rb = find(b);
+                        if (ra != rb) root[size_t(std::max(ra, rb))] = std::min(ra, rb), ++joined;
+                    }
+                }
+            for (size_t b = 0; b < root.size(); ++b) {   // (each group's level: its lowest)
+                const int r = find(int(b));
+                if (lr->lvl[b] >= 0.0f && (lr->lvl[size_t(r)] < 0.0f || lr->lvl[b] < lr->lvl[size_t(r)])) lr->lvl[size_t(r)] = lr->lvl[b];
+            }
+            banksJoined = joined;
+            for (int y = 0; y < f.h; ++y)
+                for (int x = 0; x < f.w; ++x) {
+                    const size_t c = size_t(y) * size_t(f.w) + size_t(x);
+                    if (isWater(f.cs[c])) continue;
+                    const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+                    for (const auto &nn : nb) {
+                        if (nn[0] < 0 || nn[1] < 0 || nn[0] >= f.w || nn[1] >= f.h) continue;
+                        if (!isWater(f.cs[size_t(nn[1]) * size_t(f.w) + size_t(nn[0])])) continue;
+                        const double wx = (double(nn[0] + f.a0) + 0.5) * fs - 0.5 * double(f.w0);
+                        const double wz = (double(nn[1] + f.b0) + 0.5) * fs - 0.5 * double(f.h0);
+                        const int b = bodyAt(wx, wz);
+                        if (b >= 0) banks[size_t(find(b))].push_back(f.hs[c]);
+                        break;
+                    }
+                }
+            for (size_t b = 0; b < banks.size(); ++b) {
+                std::vector<uint16_t> &bk = banks[b];
+                if (bk.size() < 8 || lr->lvl[b] < 0.0f) continue;
+                const size_t k = bk.size() * 3 / 100;
+                std::nth_element(bk.begin(), bk.begin() + ptrdiff_t(k), bk.end());
+                const float bankM = float(bk[k]) * kCell0;
+                if (bankM < lr->lvl[b]) lr->lvl[b] = bankM, ++banksCut;
+            }
+            for (size_t b = 0; b < root.size(); ++b) lr->lvl[b] = lr->lvl[size_t(find(int(b)))];   // (every body its group's)
+            // THE FINE BODIES (see FineBodies)
+            auto fb = std::make_shared<FineBodies>();
+            fb->w = f.w, fb->h = f.h, fb->cell = fs;
+            fb->x0 = double(f.a0) * fs - 0.5 * double(f.w0), fb->z0 = double(f.b0) * fs - 0.5 * double(f.h0);
+            fb->lab.assign(fn, -1);
+            std::vector<int> stack;
+            std::vector<uint16_t> wat, bnk;
+            for (size_t c0 = 0; c0 < fn; ++c0) {
+                if (fb->lab[c0] >= 0 || !isWater(f.cs[c0])) continue;
+                const int32_t id = int32_t(fb->lvl.size());
+                stack.assign(1, int(c0)), wat.clear(), bnk.clear();
+                fb->lab[c0] = id;
+                while (!stack.empty()) {
+                    const int c = stack.back();
+                    stack.pop_back();
+                    wat.push_back(f.hs[size_t(c)]);
+                    const int x = c % f.w, y = c / f.w;
+                    const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+                    for (const auto &nn : nb) {
+                        if (nn[0] < 0 || nn[1] < 0 || nn[0] >= f.w || nn[1] >= f.h) continue;
+                        const size_t ni = size_t(nn[1]) * size_t(f.w) + size_t(nn[0]);
+                        if (!isWater(f.cs[ni])) bnk.push_back(f.hs[ni]);
+                        else if (fb->lab[ni] < 0) fb->lab[ni] = id, stack.push_back(int(ni));
+                    }
+                }
+                const auto pct = [](std::vector<uint16_t> &a) {
+                    const size_t k = a.size() * 3 / 100;
+                    std::nth_element(a.begin(), a.begin() + ptrdiff_t(k), a.end());
+                    return a[k];
+                };
+                uint16_t L = pct(wat);
+                if (bnk.size() >= 4) L = std::min(L, pct(bnk));
+                fb->lvl.push_back(float(L) * kCell0);
+            }
+            fineN = int(fb->lvl.size());
+            gFineBodies = fb;
+        }
+    }
     gLakeReach = lr;
-    std::printf("  lakes    %d water bodies measured for their shelves (%dx%d at %.0f m, %.0f ms)\n", lakes, w, h, lr->cell,
-                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    std::printf("  lakes    %d water bodies measured for their shelves (%dx%d at %.0f m, %.0f ms), %d held to their low bank, %d joined, %d fine bodies\n", lakes, w, h, lr->cell,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), banksCut, banksJoined, fineN);
 }
 
 ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
@@ -1862,9 +2106,89 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                 for (int x = 0; x < w; ++x) {
                     const size_t c = size_t(y) * w + x;
                     if (!isWater(v.cs[c]) || sh.level[c] == kDryLevel) continue;
-                    const float L = gLakeReach->levelAt((double(x + v.a0) + 0.5) * cellS - 0.5 * double(v.w0),
-                                                        (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0));
+                    const double wx = (double(x + v.a0) + 0.5) * cellS - 0.5 * double(v.w0);
+                    const double wz = (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0);
+                    const FineBodies *fbp = gFineBodies.get();   // (the fine bodies first -- see FineBodies)
+                    float L = fbp ? fbp->levelAt(wx, wz, std::max(2.0, cellS)) : -1.0f;
+                    if (L < 0.0f) L = gLakeReach->levelAt(wx, wz);
                     if (L >= 0.0f) sh.level[c] = L;
+                }
+        }
+        // ...AND EARTH.BAT'S LAKES, ONE LEVEL EACH (user 2026-11-29: "yes" -- the light stripes along earth.bat's lake banks, the
+        // water's own cells a few voxels apart in level): under the new water's switch (not water.bat's env), a body whose own
+        // water spans no more than kLakeSpanM is a lake -- its cells take its one level, the lowest of its water. A river (it
+        // falls further) keeps its steps; a cell more than kLakeSnapM off that level is left as it was; a view with a
+        // surveyed bed (Diablo, Ross, Gorge: their .levels) is not touched
+        else if (gPondTerraces.load(std::memory_order_relaxed) && gLakeReach && !sh.bed.any && !gLakeReach->spanM.empty()) {
+            constexpr float kLakeSpanM = 4.0f, kLakeSnapM = 1.5f;
+            const double cellS = double(1 << v.d);
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    const size_t c = size_t(y) * w + x;
+                    if (!isWater(v.cs[c]) || sh.level[c] == kDryLevel) continue;
+                    const double wx = (double(x + v.a0) + 0.5) * cellS - 0.5 * double(v.w0);
+                    const double wz = (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0);
+                    const int b = gLakeReach->bodyAt(wx, wz);
+                    if (b < 0 || gLakeReach->spanM[size_t(b)] > kLakeSpanM) continue;
+                    const float L = gLakeReach->lvl[size_t(b)];
+                    if (L < 0.0f) continue;
+                    const float now = sh.level[c] >= 0.0f ? sh.level[c] : float(v.hs[c]) * kCell0;
+                    if (std::abs(now - L) <= kLakeSnapM) sh.level[c] = L;
+                }
+        }
+        // ...AND A SURVEYED LAKE'S BANK CELLS DOWN TO ITS LEVEL (user 2026-11-29: the stripes on Ross Lake's rocky bank -- a dump
+        // there: 33 thousand cells at the lake's level and a thousand by the bank stepping up as far as 1.1 m, each held to its
+        // own lidar). In this view every 4-connected stretch of water takes its lowest level wherever it stands no more than
+        // kLakeSnapM over it: the survey's level stays as it was, the bank's cells come down to it; a river joining it that
+        // climbs further keeps its own
+        // (ANY VIEW, NOT ONLY ONE WITH THE SURVEY -- the first take asked sh.bed.any, and the bank's views had none: a stretch
+        //  whose cells stand MOSTLY at its lowest level -- a lake's flat -- is snapped; a river's, spread over its fall, is not)
+        if (gPondTerraces.load(std::memory_order_relaxed) && !kOneLevel) {
+            constexpr float kLakeSnapM = 1.5f;
+            std::vector<int32_t> comp(n, -1);
+            std::vector<float> compLow;
+            std::vector<int> compN, compFlat;
+            std::vector<int> stack;
+            auto levelOf = [&](size_t c) { return sh.level[c] >= 0.0f ? sh.level[c] : float(v.hs[c]) * kCell0; };
+            auto wetC = [&](size_t c) { return isWater(v.cs[c]) && sh.level[c] != kDryLevel; };
+            for (size_t c0 = 0; c0 < n; ++c0) {
+                if (comp[c0] >= 0 || !wetC(c0)) continue;
+                const int32_t id = int32_t(compLow.size());
+                float low = 1.0e30f;
+                stack.assign(1, int(c0));
+                comp[c0] = id;
+                while (!stack.empty()) {
+                    const int c = stack.back();
+                    stack.pop_back();
+                    low = std::min(low, levelOf(size_t(c)));
+                    const int x = c % w, y = c / w;
+                    const int nb[4][2] = {{x - 1, y}, {x + 1, y}, {x, y - 1}, {x, y + 1}};
+                    for (const auto &nn : nb) {
+                        if (nn[0] < 0 || nn[1] < 0 || nn[0] >= w || nn[1] >= h) continue;
+                        const size_t ni = size_t(nn[1]) * size_t(w) + size_t(nn[0]);
+                        if (comp[ni] < 0 && wetC(ni)) comp[ni] = id, stack.push_back(int(ni));
+                    }
+                }
+                compLow.push_back(low);
+                compN.push_back(0), compFlat.push_back(0);
+            }
+            // (THE COMMONEST LEVEL, NOT THE LOWEST -- a dump of Ross Lake: a few lidar cells a voxel or two under the lake's
+            //  flat made "the lowest" an outlier and no stretch read as flat. Each stretch's level is its MODE, on whole voxels)
+            {
+                std::vector<std::unordered_map<int, int>> hist(compLow.size());
+                for (size_t c = 0; c < n; ++c)
+                    if (comp[c] >= 0) ++compN[size_t(comp[c])], ++hist[size_t(comp[c])][int(std::lround(levelOf(c) / kCell0))];
+                for (size_t k = 0; k < hist.size(); ++k) {
+                    int bestV = 0, bestN = 0;
+                    for (const auto &kv : hist[k])
+                        if (kv.second > bestN) bestN = kv.second, bestV = kv.first;
+                    compLow[k] = float(bestV) * kCell0, compFlat[k] = bestN;
+                }
+            }
+            for (size_t c = 0; c < n; ++c)
+                if (comp[c] >= 0 && 10 * compFlat[size_t(comp[c])] >= 3 * compN[size_t(comp[c])]) {   // (30% at the mode: a lake)
+                    const float low = compLow[size_t(comp[c])], now = levelOf(c);
+                    if (now >= low - 0.05f && now - low <= kLakeSnapM && sh.level[c] != low) sh.level[c] = low;   // (EVERY cell of the flat EXPLICITLY at its level -- the bank's stripes came from level -1 cells: texelAt then takes the DEM's bilinear height at the 10 cm column, which climbs the bank)
                 }
         }
         // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)
@@ -1945,8 +2269,14 @@ bool ClipGround::smoothShoreAt(const Shore &sh, const DemTiles::View &v, double 
     // water. Where the water round the point is not one level (more than a voxel apart), the cover's own line stands
     // (ANY step, not only past one voxel -- user 2026-11-28, a shot of white lines across a creek: "the water is artifacting..
     //  must be an issue with water changing y levels": a single 10 cm step still lifted sand over the lower stretch)
-    if (L - Llo > 0.01f) return coverWet;
-    *levelM = L;
+    // (...BUT A VOXEL OR TWO APART SMOOTHS TOO, AT THE LOWEST -- user 2026-11-29, earth.bat's frayed lake edges: "yes" to letting
+    //  them smooth -- earth.bat's water levels differ a voxel or two from cell to cell, so the guard above kept nearly every
+    //  shore on the cover's pixels. Within kSmoothStepM the line is smoothed and its level is the LOWEST round it: a point
+    //  made wet does not stand over the lower stretch, a cell made dry is lifted over the lower water only. A real step,
+    //  further apart, keeps the cover's line)
+    constexpr float kSmoothStepM = 0.21f;
+    if (L - Llo > kSmoothStepM) return coverWet;
+    *levelM = Llo;
     return wet;
 }
 
@@ -2206,6 +2536,14 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // (the new water's smooth sand -- smoothBeachM; nearColumn walks the same)
     if ((cv >> 4) == 9 && beachSmoothOn()) top = std::lround(smoothBeachM([&v](double px, double pz) { return v.heightM(px, pz); }, wx, wz) / kCell0);
     if (madeDry) top = std::max(top, std::lround(edgeL / kCell0) + 1);   // (sand made of a water cell: just over the water)
+    if ((cv >> 4) == 9 && beachSmoothOn() && sh) {   // (...and down to the water's edge -- beachRampM; nearColumn the same)
+        float rm = 0.0f;
+        if (beachRampM(*sh, v, wx, wz, float(top) * kCell0, &rm)) top = std::lround(rm / kCell0);
+    } else if (!isWater(cv) && beachSmoothOn() && sh && !builtHere) {   // (a low bank of anything else: kBankRampM)
+        float rm = 0.0f;
+        if (beachRampM(*sh, v, wx, wz, float(top) * kCell0, &rm, kBankRampM, kBankRampRiseM) && rm < float(top) * kCell0)
+            top = std::lround(rm / kCell0), rock = 0;
+    }
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
     // too small to hold water -- or a pool on built land (builtWaterGone): ground

@@ -71,6 +71,67 @@ bool buildMarch(float3 o, float3 d, float tMax, out float tHit, out float3 nWorl
     return false;
 }
 
+// THE WIRE OUTLINE (user 2026-11-29: "make the white outline not voxels, but a thin line" -- "like make the outliens wire
+// outlines white"): the same march over the build volume -- here the hovered thing's OWN voxels -- and a hit counts only
+// on a face's rim where the cell across that rim is empty, i.e. on the shape's outer edges, a line about a pixel and a
+// half wide whatever the distance. tMax is the scene's hit plus a little: the volume IS the real thing's voxels, so
+// its faces are at the scene's own depth
+bool buildOutline(float3 o, float3 d, float tMax, out float tHit)
+{
+    tHit = 0.0f;
+    uint3 dims;
+    gBuildVol.GetDimensions(dims.x, dims.y, dims.z);   // (sx, sz, sy)
+    const float3 size = float3(float(dims.x), float(dims.z), float(dims.y));   // model x, y, z
+    const float3 r0 = gParams.buildRow0.xyz, r1 = gParams.buildRow1.xyz, r2 = gParams.buildRow2.xyz;
+    const float3 lo = float3(dot(r0, o) + gParams.buildRow0.w, dot(r1, o) + gParams.buildRow1.w,
+                             dot(r2, o) + gParams.buildRow2.w);
+    const float3 ld = float3(dot(r0, d), dot(r1, d), dot(r2, d));
+    const float3 inv = 1.0f / select(abs(ld) > 1e-8f, ld, float3(1e-8f));
+    const float3 ta = (0.0f - lo) * inv, tb = (size - lo) * inv;
+    const float t0 = max(max(max(min(ta.x, tb.x), min(ta.y, tb.y)), min(ta.z, tb.z)), 0.0f);
+    const float t1 = min(min(max(ta.x, tb.x), max(ta.y, tb.y)), max(ta.z, tb.z));
+    if (t1 <= t0 || t0 >= tMax) return false;
+    const float3 p0 = lo + ld * (t0 + 1e-4f);
+    int3 v = int3(clamp(floor(p0), float3(0.0f), size - 1.0f));
+    const int3 stp = int3(sign(ld));
+    const float3 next = (float3(v) + max(float3(stp), 0.0f) - lo) * inv;
+    float3 tNext = select(stp != 0, next, float3(1e30f));
+    const float3 tDelta = select(stp != 0, abs(inv), float3(1e30f));
+    int axis = (min(ta.x, tb.x) >= min(ta.y, tb.y) && min(ta.x, tb.x) >= min(ta.z, tb.z)) ? 0
+             : (min(ta.y, tb.y) >= min(ta.z, tb.z)) ? 1 : 2;
+    float t = t0;
+    const int maxSteps = int(size.x + size.y + size.z) + 3;
+    for (int s = 0; s < maxSteps; ++s)
+    {
+        if (any(v < 0) || any(v >= int3(size))) return false;
+        if (t >= tMax) return false;
+        if (gBuildVol.Load(int4(v.x, v.z, v.y, 0)) != 0u)
+        {
+            // (the face's rim: within `lw` of an edge whose neighbour across it is empty)
+            const float lw = clamp(t * 0.0024f / 0.1f, 0.02f, 0.35f);   // (~1.5 px, in voxels)
+            const float3 p = lo + ld * t;
+            bool edge = false;
+            [unroll] for (int a = 0; a < 3; ++a)
+            {
+                if (a == axis) continue;
+                const float f = p[a] - float(v[a]);
+                int3 e = int3(0, 0, 0);
+                e[a] = 1;
+                const int3 lo3 = v - e, hi3 = v + e;
+                const bool emptyLo = any(lo3 < 0) || gBuildVol.Load(int4(lo3.x, lo3.z, lo3.y, 0)) == 0u;
+                const bool emptyHi = any(hi3 >= int3(size)) || gBuildVol.Load(int4(hi3.x, hi3.z, hi3.y, 0)) == 0u;
+                if ((f < lw && emptyLo) || (f > 1.0f - lw && emptyHi)) edge = true;
+            }
+            tHit = t;
+            return edge;
+        }
+        if (tNext.x < tNext.y && tNext.x < tNext.z) { v.x += stp.x; t = tNext.x; tNext.x += tDelta.x; axis = 0; }
+        else if (tNext.y < tNext.z)                 { v.y += stp.y; t = tNext.y; tNext.y += tDelta.y; axis = 1; }
+        else                                        { v.z += stp.z; t = tNext.z; tNext.z += tDelta.z; axis = 2; }
+    }
+    return false;
+}
+
 // ---------------------------------------------------------------------------
 // PHASE B -- the demodulated channels.
 //

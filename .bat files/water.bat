@@ -135,6 +135,9 @@ REM ...OFF FOR NOW (user 2026-11-28 late: "keep the clouds reflections in code, 
 REM reflections"): the code stays (V2_WATER_CLOUDS=1 brings them back, on the [L] reflection row); the reflection row's
 REM mirror ray -- the trees and banks in the water -- is unchanged
 set "V2_WATER_CLOUDS=0"
+REM THE /BENCH'S 8-BIT SOUNDS (user 2026-11-29: "can you add sounds from the 8 bit file to the crafting bench.. only in
+REM water.bat for now") -- player/app_mapedit.cpp benchSfxOn: game/sound/bench_*.wav, here only
+set "V2_BENCH_SFX=1"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set GAMEARGS=--loading-window --load-trace --build-mode --start-kit --water smooth %WORLD% %ARGS%

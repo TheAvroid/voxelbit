@@ -474,6 +474,11 @@ class Drops {
     // turn and the bob stop together rather than one of them stopping first.
     static float settle(const Item &d) {
         if (d.flying) return 1.0f;
+        // ...NO MORE SETTLING (user 2026-11-29: "after some time. the items that were dropped, stop levitating and turn
+        // still. fix this"): a drop hovers and turns until it is taken or its minute is up (Drops::update); the 30 s
+        // settle is kept behind kDropsSettle
+        constexpr bool kDropsSettle = false;
+        if (!kDropsSettle) return 1.0f;
         const float over = d.rest - kDropRestSec;
         if (over <= 0.0f) return 1.0f;
         return maxf(0.0f, 1.0f - over / kDropEaseSec);

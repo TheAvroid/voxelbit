@@ -12,6 +12,9 @@
 #include <algorithm>
 
 namespace v2 {
+// THE BUILD HOLOGRAM AS A WIRE OUTLINE (user 2026-11-29 -- /bench's hovered hammer or blueprint, player/app_mapedit.cpp):
+// set, buildAlpha goes over negative and the shader draws the volume's outer edges as thin white lines (buildOutline)
+bool gBuildOutline = false;
 
 void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool coopVec,
               bool voxelKey, bool nrcVoxelFeatures) {
@@ -633,7 +636,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.buildRow2 = float4(buildRows_[8], buildRows_[9], buildRows_[10], buildRows_[11]);
     p.buildOn = buildOn_ ? 1u : 0u;
     p.buildMatBase = buildMatBase_;
-    p.buildAlpha = 0.5f;   // (user: "make the hologram voxel 50% opacity")
+    p.buildAlpha = gBuildOutline ? -0.95f : 0.5f;   // (user: "make the hologram voxel 50% opacity"; negative: the wire outline)
     p.glassOn = glassItems ? 1u : 0u;
     {   // THE GLASS ITEMS' TARGET, ONLY WHILE THEY ARE UP (resize's note at itemGlass_)
         const bool full = itemGlass_ && itemGlass_->getWidth() == uint32_t(ow_) && itemGlass_->getHeight() == uint32_t(oh_);

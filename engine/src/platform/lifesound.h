@@ -56,6 +56,11 @@ namespace v2 {
 // the cardinal" -- the ambient raven, which is everywhere by day, and the goshawk, owls and geese with it): the asset editor
 // sets this, and only the shown animal is heard. A global, not a member, so blink patches it in without a layout change
 inline bool gLifeAmbientOff = false;
+// THE BIRDS ON THE AMBIENCE SLIDER (user 2026-11-29: "the embient slider should control the bird sounds"): the life's own
+// calls -- the songbirds and the rest singing from where they are, and the calls off in the trees -- times this, the
+// ambience slider over its default (1 there, 0 at the bottom, at most 2; app_frame sets it every frame); a roar, a tree's
+// crack, a splash stay on the effects alone
+inline float gLifeCallAmb = 1.0f;
 
 class LifeVoices {
   public:
@@ -539,7 +544,7 @@ class LifeVoices {
             (void)pickD;   // the level is Sfx's now, from the distance every frame
             // FROM THE ANIMAL THAT MADE IT, and with it -- see Sfx::playAt, follow_
             const float at[3] = {pick->p.x, pick->p.y, pick->p.z};
-            const int id = sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], 1.0f, at, v.rangeM);
+            const int id = sfx_.playAt(v.cue[int(u() * float(v.takes)) % v.takes], gLifeCallAmb, at, v.rangeM);
             if (id) follow_.push_back({id, &v, pick->p});
             v.quietUntil = t_ + v.gap * (0.7f + 0.6f * u());
         }
@@ -561,7 +566,7 @@ class LifeVoices {
             // ...AND AS LOUD AS THAT IS FAR (it was a random 0.35-0.8): the
             // place stays put, so walking toward it brings it up. Over
             // kAmbientRangeM, 30-70 m comes out 0.64-0.28 of `kAmbientG`.
-            sfx_.playAt(a.cue[int(u() * float(a.takes)) % a.takes], kAmbientG * (0.85f + 0.3f * u()), at,
+            sfx_.playAt(a.cue[int(u() * float(a.takes)) % a.takes], kAmbientG * gLifeCallAmb * (0.85f + 0.3f * u()), at,
                         kAmbientRangeM);
             a.quietUntil = t_ + 8.0f;
         }

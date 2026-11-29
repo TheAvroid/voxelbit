@@ -773,7 +773,15 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 // after resumes where the last one left off, as before
                 // (the crash-loop guard first: a launch that died in its first seconds is not sent back there -- above)
                 const bool diedEarly = opt_.playerSaves && earlyCrashArm(opt_.background);
-                if (!opt_.playerSaves && pickHomeSpawn()) {
+                // (...EARTH.BAT RESUMES WHERE YOU LEFT IT -- user 2026-11-29: "remember my position on earth.bat": with
+                //  V2_RESUME_POS=1 a developer's launch takes its map's line of voxelbit-lastpos-dev.txt, as the players'
+                //  build does; /home only with no line. Every other launcher keeps 10-31's "every dev spawn = /home")
+                const bool resumeDev = [] {
+                    const char *e = std::getenv("V2_RESUME_POS");
+                    return e && std::atoi(e) != 0;
+                }();
+                if (!opt_.playerSaves && resumeDev && resumeLastPos()) {
+                } else if (!opt_.playerSaves && pickHomeSpawn()) {
                 } else if (diedEarly) {
                     pickForestSpawn();
                 } else if (opt_.playerSaves && firstCabinStart(place().name, opt_.background) && pickHomeSpawn()) {
@@ -893,6 +901,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
             };
             clip_.onEdit = [this](double x0, double z0, double x1, double z1) { gmesh_.invalidate(x0, z0, x1, z1); };
             gmesh_.editLow = [this](double x0, double z0, double x1, double z1) { return clip_.editLowM(x0, z0, x1, z1); };
+            gmesh_.shoreLow = [this](double x0, double z0, double x1, double z1) { return clip_.shoreLowM(x0, z0, x1, z1); };
             // THE DOME: the data's middle (world 0, 0), at its lowest ground
             if (opt_.domeRadius > 0.0f) {
                 domeWX_ = 0.0;
@@ -1027,6 +1036,23 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     trees_.beginModels(world_, std::move(gen));
                     bootLoading_ = true;
                 } else {
+                    // THE CAVES' GLOWS MINTED FIRST (user 2026-11-29: "theres 2 shadows of the person" -- "I think its a
+                    // seashell"): the shader lights a hit by its MATERIAL ID alone, and a model's private table reuses the
+                    // shared ids that are not lights (privateModelEntry skips setNoShare's). The amethyst's violet and the
+                    // diamonds' cyan were minted when the caves first set up -- AFTER the wood's models had their private
+                    // ids -- so the purple seashell's private id became the amethyst's light: it glowed on the beach and
+                    // threw a second shadow of you. Minted here, before any model, they are lights every table steps round
+                    if (!caveAmethystMtl_) {
+                        const uint8_t aid = world_.palette.forModelColor(
+                            {cave::kAmethystGlowRgb[0], cave::kAmethystGlowRgb[1], cave::kAmethystGlowRgb[2], 255}, false, true);
+                        if (aid != mat::AIR && tracer_.addEmitter(aid, Vec3(1.6f, 0.75f, 3.2f))) {
+                            world_.noteHeldMtl(aid);
+                            world_.palette.setNoShare(aid);
+                            world_.uploadMaterials();
+                            caveAmethystMtl_ = aid;
+                        }
+                    }
+                    diamondGlowMtl();
                     trees_.loadModels(world_, std::move(gen));
                     trees_.reserveSnowRoom(world_);   // (the snow's copies' triangles, kept now -- no growth when it snows)
                     v2::loadMark("  tree models + kits");
@@ -2530,6 +2556,16 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (!held_.add(world_, "seeds", opt_.seeds,
                        HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}))
             seedsTool_ = -1;
+        // THE STICK AND THE PINE SAPLING (user 2026-11-29: "add a stick to the crafting recipe.. only when the wood voxel is
+        // selected. a stick from our vox files. has a leaf on it" + "create me a sapling vox file. an existing sapling that
+        // you make for the pine trees. have it be craftable with foilage voxels"): decoration/stick_2.vox (a twig with its
+        // leaf) and decoration/sapling.vox (tools/make_sapling.py: TreeStream::growStages' first stage of a pine); both pile
+        // up (HeldItem::stacks). Poses: the seeds' and the wheat's, a start for a bake
+        held_.add(world_, "stick", asset("game/assets/decoration/stick_1.vox"),   // (the one-leaf stick -- user 2026-11-29)
+                 
+                  HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f});
+        held_.add(world_, "sapling", asset("game/assets/decoration/sapling.vox"),
+                  HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f});
         // ...AND THE STEAK, on the same terms as the other two: a thing
         // you hold, stowed until a kill puts one in your hands. Its pose is
         // the seeds' -- a slab held out in front -- rather than the wheat's

@@ -5222,6 +5222,20 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f);
                 invalidate();
             }
+            // FREEZE TIME (user 2026-11-29: "have a button in settings that allows the player to freeze time" -- "I guess under
+            // the time of day slider"): the day clock's own pause (DayNight::paused -- vr.bat's still light) -- the sun, the
+            // shadows and the clouds hold where they are; the slider above still sets the hour while it is frozen
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "freeze time", false);
+                const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+                if (switchAt("freezetime", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), clock_.paused)) {
+                    std::printf("v2: time %s (settings)\n", clock_.paused ? "frozen" : "running again");
+                    std::fflush(stdout);
+                }
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::Dummy(ImVec2(W, 0.0f));
+            }
             // THE MINIMAP ON AND OFF (user 2026-11-19: "I also want you to add a minimap toggle to the settings"): minimapOn_,
             // as M toggles it -- a developer's (the minimap is not in the players' build)
             {
@@ -5323,6 +5337,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             for (const KeyLine &l : kKeyList) {
                 if (opt_.playerBuild && (l.dev || l.devBuild)) continue;
                 if (l.act == kBindArcade) continue;   // ("remove the arcade from the keybinds list", 2026-11-19 -- the key still works)
+                if (l.act == kBindInventory) continue;   // (user 2026-11-29: "remove inventory from the keybinds list" -- E is the crafting bench)
                 const std::string key = l.fixedKey ? std::string(l.fixedKey)
                                         : rebindAct_ == l.act ? std::string("press a key") : keyName(bindKey(l.act));
                 binds.push_back({key, std::string(l.action), l.fixedKey ? -1 : l.act});

@@ -317,6 +317,9 @@ struct ClipGround {
     bool tilledAt(float x, float z) const;
     // the lowest dug top in a WORLD rectangle (metres above the datum), +inf for none
     float editLowM(double x0, double z0, double x1, double z1) const;
+    // THE SHORE'S LOW (water.bat's eased sand -- clipground.cpp beachRampM): the lowest water level within reach of the
+    // rectangle, metres over the datum, 1e30 none -- the ground mesh's vertices there no higher (GroundMesh::shoreLow)
+    float shoreLowM(double x0, double z0, double x1, double z1) const;
     std::function<void(double, double, double, double)> onEdit;   // a dug WORLD rectangle (m): the ground mesh redoes its tiles
     size_t editColumns() const { return editsMain_ ? editsMain_->size() : 0; }
     // -- ...KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left behind") ---------------

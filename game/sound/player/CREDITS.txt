@@ -5,7 +5,16 @@ https://voicebosch.itch.io/breathing-sounds-audio-pack -- licensed CC BY-SA 4.0
 These three files are ADAPTATIONS of that pack and are released under the same licence, CC BY-SA 4.0
 (2026-11-29, tools/audio/breath_loops.py, 48 kHz stereo, levelled with ffmpeg ebur128):
 
-breath_run.wav    "07. Exertion Breathing", cut between two quiet gaps and looped with a 0.25 s crossfade
+breath_run.wav    "07. Exertion Breathing", cut between two quiet gaps and looped with a 0.25 s crossfade -- its loudness in five
+                  octave bands (250 Hz - 8 kHz) re-voiced as airflow noise (no voice left)
 breath_walk.wav   the single breaths of "01. Recovery Breathing (Moderate)" -- each one's loudness and brightness over time,
                   re-voiced as airflow noise (no voice left) -- one every ~1.5 s
 breath_idle.wav   the same breaths low-passed at 4.5 kHz, one every ~2.4 s (loaded but silent in the game since 2026-11-29)
+
+heartbeat.wav     (2026-11-29, tools/audio/heartbeat_loop.py) "70 hartslagen per minuut" by Beeld en Geluid (Netherlands
+                  Institute for Sound and Vision), https://commons.wikimedia.org/wiki/File:70_hartslagen_per_minuut_-_
+                  SoundCloud_-_Beeld_en_Geluid.ogg -- licensed CC BY-SA 3.0 (https://creativecommons.org/licenses/by-sa/3.0/).
+                  A real heart, 96 kHz. Band-limited 22-900 Hz, the room between beats lowered (up to 10 dB), twelve whole
+                  beats (~77 bpm) cut at the quiet before a lub and looped, levelled to -21 LUFS. An adaptation, under CC BY-SA 3.0.
+heartbeat_fast.wav  the same twelve beats, each held 0.62 s (the quiet after the dub shortened, not resampled) -- ~97 bpm;
+                  levelled to -21 LUFS. An adaptation, under CC BY-SA 3.0.

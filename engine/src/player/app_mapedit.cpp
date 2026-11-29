@@ -9,12 +9,19 @@
 // drawn as the car's body is, `into` = -forward.
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
+#include "ui/holotext.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <utility>
+#include <array>
+#include <unordered_map>
+#include <filesystem>
+#include <system_error>
+#include <climits>
+#include <cstring>
 
 namespace v2 {
 
@@ -60,6 +67,891 @@ float rayBox(const Vec3 &o, const Vec3 &d, const Vec3 &c, const Vec3 ax[3], cons
     return t0;
 }
 }   // namespace
+
+// THE BENCH (/bench, user 2026-11-29: "let me spawn in the workbench with /bench"): game/assets/decoration/bench.vox
+// (tools/make_benches.py roubo10 -- the walnut Roubo at 10 cm, the blueprint and workbench.vox's hammer, red pliers and
+// wrench on its top at their own size) set down 1 m ahead of you on the lowest ground under its footprint, a quarter turn
+// at a time, its vise side to you. Off a level only: drawn in the map editor's top slots (free off a level) and stood on /
+// walked into through the editor's own hitbox (editBuildCollider, editSolids). Kept for the session, not saved; the
+// oldest goes past kBenchMax. File statics, so a blink reload takes it (the class is untouched)
+int gBenchAsk = 0;   // (ui/app_console.cpp's /bench: 1 set one down, 2 take every one away)
+namespace {
+constexpr int kBenchMax = 8;
+struct BenchSpot {
+    double wx = 0.0, wz = 0.0;   // the floor under its middle, WORLD metres across (an origin re-base moves nothing)
+    float y = 0.0f;              // ...and its height (local, as the barrels')
+    float yaw = 0.0f;
+    bool on = false;
+};
+BenchSpot gBenchSpots[kBenchMax];
+int gBenchNext = 0;
+}   // namespace
+extern bool gBuildOutline;   // (render/tracer.cpp: the build hologram as a wire outline)
+bool craftCostOf(const std::string &tool, int kind[3], uint64_t bits[3]);   // (ui/app_room.cpp: kCraftables' recipe)
+namespace {
+int gBenchShown = kBenchMax;   // (every slot hidden on the first draw: a blink reload resets these statics, not the drawn slots)
+int gBenchModel = -1, gBenchSx = 0, gBenchSy = 0, gBenchSz = 0;
+bool gBenchTried = false, gBenchDirty = false;
+std::filesystem::file_time_type gBenchStamp{};   // (bench.vox's write time when it was loaded -- an edit reloads it)
+double gBenchCheckMs = -1e12;
+// THE SETTLE (user 2026-11-29, v2_edit_006: "the object is noisy" -- "this noise has been an issue in the past with the
+// cabin and was fixed"): an instance's motion is `at - wasAt` taken ONLY when it is published, so a prop published once
+// reads as having jumped there for ever and Ray Reconstruction throws its history away every frame -- the cabin's
+// 10-30 shimmer. Published once more the frame after every change (and after an origin re-base), its motion reads 0
+int gBenchSettle = 0;
+double gBenchOx = 1e300, gBenchOz = 1e300;
+// THE PENCIL (user 2026-11-29: "when right clicking on the work bench, make the pencil levitate"): bench.vox's pencil drawn
+// as its own prop on every bench (the slots under the benches'), a right click on a bench lifts it (benchRightClick) --
+// it rises half a metre over 0.9 s and hangs there, bobbing and turning a little; a second right click sets it back down
+int gPencilModel = -1, gPencilSx = 0, gPencilSy = 0, gPencilSz = 0;
+int gPencilAt[3] = {0, 0, 0};   // (its corner in the bench's grid, FILE axes: x across, y along, z up)
+// ...ITS LEAD DOWN AS IT RISES (user 2026-11-29: "have the pencil rotate with the led facing down when the player clicks on
+// it"): which way its lead points at rest, FILE axes -- the darkest voxel's end of its long axis (found at load)
+int gPencilLead[3] = {1, 0, 0};
+float gPencilLift[kBenchMax] = {};
+bool gPencilUp[kBenchMax] = {};
+bool gPencilShown[kBenchMax] = {};
+int gPencilSettle = 0;
+double gPencilT = 0.0;
+// (the pencil's levitation OFF -- user 2026-11-29: "remove the pencil levitating mechanic (keep it in code though)"; true
+//  brings the right click's lift back. The pencil is still drawn as its own piece, at rest)
+constexpr bool kPencilLevitates = false;
+// THE STONE PICKAXE OVER THE BLUEPRINT (user 2026-11-29: "when right clicking have the stone pickaxe appear above the blue
+// print"): stone_tools/stone_pick.vox at its own size, upright, its face to the bench's front -- a right click on a bench
+// brings it up out of the blueprint to hang over it, bobbing and swaying a little; a second right click takes it back down
+// into the print and away. Drawn in the slots under the pencils'
+int gPickModel = -1, gPickSx = 0, gPickSy = 0, gPickSz = 0;
+bool gPickTried = false;
+float gPrintAt[3] = {-1.0f, -1.0f, -1.0f};   // (the blueprint's middle across and along, and its top -- bench grid, FILE axes)
+float gPickLift[kBenchMax] = {};
+bool gPickUp[kBenchMax] = {};
+bool gPickShown[kBenchMax] = {};
+int gPickSettle = 0;
+// ...BUILT VOXEL BY VOXEL (user 2026-11-29: "instead of having the pickaxe rise from the bottom. have it have an assemble
+// animation voxel by voxel"): each of its voxels a 1-voxel model of its colour, flown one after another up off the
+// blueprint to its place in the hanging pickaxe -- the handle first, the head last -- and once all are home the whole
+// model takes over and starts its bob and sway. The second right click is the same played backwards: it comes apart
+// head first, each voxel flown back down into the print. gPickTau: the bench's place in that, 0 (in the print) .. the
+// build's length + kPickEase (built, swaying in full). One bench at a time is built: the voxel slots are shared
+struct PickVox {
+    int x = 0, y = 0, z = 0;   // its place in stone_pick.vox (FILE axes)
+    int model = -1;            // its colour's 1-voxel model
+};
+std::vector<PickVox> gPickVox;
+float gPickTau[kBenchMax] = {};
+float gPickSpin[kBenchMax] = {};   // (its turn about the vertical, radians)
+int gPickVoxShown = 0;        // (voxel slots drawn last frame)
+double gPickT = 0.0;          // (the pickaxes' own running clock: the bob and the sway)
+constexpr float kPickStep = 0.06f, kPickFly = 0.38f, kPickEase = 0.5f;
+constexpr int kPickVoxSlots = 400;   // (140 -> 400: the bench's sapling is pinegen slot 268, the sapling Engelmann spruce -- 370 voxels)   // (40 until 2026-11-29, user: "the sapling builds half way then then stop, where it builds the other half instantly": every voxel of a tool its own slot in flight -- the sapling has 104) -- (the voxel slots: under the pickaxes', kEditSlots has the room off a level)
+// THE WHEEL GOES THROUGH THE TOOLS (user 2026-11-29: "letr me scroll to the axe with the scroll wheel"): with a tool hanging
+// over a bench, the wheel on that bench takes it apart and builds the next (benchWheel) -- the stone pickaxe, the stone
+// axe, round. Each its own file at its own size, its voxels as the pickaxe's (gPickVox is item 0's, kept for the old reads)
+// ...EVERY STONE TOOL AND THE BOW (user 2026-11-29: "add in the rest of the stone tools + the bow"): the bow is its file's
+// "base" piece -- the bow at rest, an arrow nocked (voxLoadRef's "#name"). A tool authored with its face along y (the
+// shovel, the knife, the bow) is turned a quarter at load so every one shows its face to the bench's front
+constexpr int kBenchTools = 10;   // (+ the fishing rod, tenth -- user 2026-11-29: "add the fishing rod to the crafting menu. wood and string" + "and stone")
+// (was 9:   // (the stick tenth and the spruce sapling eleventh came off -- user 2026-11-29: "remove the sapling from the crafting bench", "remove the stick from earth.bat and water.bat")
+// (the steak eighth -- user 2026-11-29: "... so it can craft the steak"; the seeds ninth -- "with the foilage voxels be able to craft the seeds")
+const char *const kBenchToolFileX[kBenchTools] = {
+    "game/assets/stone_tools/stone_pick.vox",  "game/assets/stone_tools/stone_axe.vox",   "game/assets/stone_tools/stone_hoe.vox",
+    "game/assets/stone_tools/stone_shovel.vox", "game/assets/stone_tools/stone_knife.vox", "game/assets/stone_tools/stone_spear.vox",
+    "game/assets/stone_tools/bow_arrow/bow/base.vox#base", "game/assets/food/meat/steak/base.vox#raw", "game/assets/decoration/seeds.vox",
+    "game/assets/stone_tools/fishing_rod.vox"};   // (stick_1.vox, sapling.vox off since 2026-11-29)   // (+ "game/assets/decoration/sapling.vox" until 2026-11-29)   // (stick_1: the one leaf -- user 2026-11-29)
+const char *const kBenchToolNameX[kBenchTools] = {"stone pickaxe", "stone axe", "stone hoe", "stone shovel", "stone knife", "stone spear", "bow",
+                                                  "steak", "seeds", "fishing rod"};
+int gToolModelX[kBenchTools] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1}, gToolSxX[kBenchTools] = {}, gToolSyX[kBenchTools] = {}, gToolSzX[kBenchTools] = {};
+std::vector<PickVox> gToolVoxX[kBenchTools];
+// ITS TURN ABOUT ITS OWN WEIGHT (user 2026-11-29: "I need you to center the objects better. the hoe and bow dont look
+// centered when rotating"): each tool's voxels' middle across and along (FILE axes, voxels from its corner) -- the spin's
+// axis, over the print's middle; the box's middle was off for a hoe's blade to one side, a bow's nocked arrow
+float gToolCxX[kBenchTools] = {}, gToolCyX[kBenchTools] = {};
+bool gToolTurnedX[kBenchTools] = {};
+// THE HAMMER AND THE BLUEPRINT, FOUND (user 2026-11-29: "when hovering the mouse over the blueprint or hammer, have a white
+// outline around the object" + "when clicking on the hammer, can you display all of the main voxels in the world"):
+// their voxels in the bench's grid (FILE axes, from its corner) -- the hammer the piece on the top with grey AND brown in
+// it, the print its blue voxels -- and the ring round each (gRingVol, the flyer's layout), drawn by the build hologram
+// (see-through, after the denoiser) while the crosshair is on it
+struct BenchPart {
+    std::vector<int> vox;        // x | y << 8 | z << 16 (each 0..255)
+    int lo[3] = {0, 0, 0}, hi[3] = {-1, -1, -1};
+};
+BenchPart gHammerPart, gPrintPart;
+std::vector<uint8_t> gRingVol[2];   // (0 the hammer's ring, 1 the print's -- ids in the bench's table, flyer layout)
+int gBenchTopZ = 0;                 // (the bench top's row, FILE z)
+int gHoverBench = -1, gHoverPart = -1;
+// THE FLOATING TOOL'S POSE, kept for its wire (user 2026-11-29: "install the white wire frame around the item the cursor is
+// pointing at"): each bench's whole tool as last published -- its box's middle and turned axes; gToolWireOn while shown
+Vec3 gToolWireMid[kBenchMax], gToolWireR[kBenchMax], gToolWireIn[kBenchMax];
+bool gToolWireOn[kBenchMax] = {};   // (what the crosshair is on: a bench and 0 the hammer / 1 the print)
+int gRingSent = -1;                 // (which ring the hologram holds)
+// ...AND THE VOXELS OF THE WORLD OVER THE BENCH (the hammer's left click): wood, stone, string, dirt, sand and foliage,
+// a 2 x 2 x 2 cube each in kVoxKindRgb's colour, risen in a row over the bench, bobbing and turning; the click again
+// puts them away
+// (...AND MEAT, SEVENTH -- user 2026-11-29: "can you add meat bits to the line up so it can craft the steak")
+constexpr int kKindN = 7;
+constexpr int kKindShowM[kKindN] = {kVkWood, kVkStone, kVkString, kVkDirt, kVkSand, kVkLeaves, kVkMeat};
+// ...10 cm EACH (user 2026-11-29: "make sure the voxels are 10cm"), IN A COLUMN ON THE LEFT WITH THEIR NAMES AND HOW MUCH
+// YOU HAVE ("make them aligned to the left with their names and how much you have"): one voxel a kind, the six stacked,
+// each with "<name> <bits>" to its right -- the words written after the other players' tags clear their slots
+// (benchLabels, from app_frame), in those slots, while no other player is about
+int gKindCubeM[kKindN] = {-1, -1, -1, -1, -1, -1, -1};
+// ...BUT NOT DIRT OR SAND ON THE HAMMER'S COLUMN (user 2026-11-29: "remove dirt, and sand from the voxel list"): their cubes
+// stay made (a price can still show one), the column skips them -- not drawn, not clicked, not picked -- and closes up
+constexpr bool kKindInColumn[kKindN] = {true, true, true, false, false, true, true};
+constexpr int kKindColumnN = 5;
+static_assert(3 * kBenchMax + kPickVoxSlots + 1 + kKindN + 2 * kBenchMax <= kEditSlots, "the bench's slots: under kEditSlots");
+struct BenchLabel {
+    std::string text;
+    Vec3 left{0.0f, 0.0f, 0.0f}, right{1.0f, 0.0f, 0.0f}, up{0.0f, 1.0f, 0.0f};
+};
+std::vector<BenchLabel> gBenchLabels;
+std::vector<bool> gBenchLabelSel;   // (each row's voxel picked -- index for index with gBenchLabels)
+// THE TOOL'S PRICE BESIDE IT (user 2026-11-29: "have the voxel requirement to the left of the tool. if the player doesnt
+// have enough voxels, the tool will blink red"): the crafting menu's own recipe (craftCostOf, kCraftables) -- a 10 cm
+// voxel of each kind it costs, the bits beside it (Jost, drawEditorHud; red where you hold too few), the block on the
+// left of the tool as you look at it; short of any of it, the tool flashes the struck red twice a second
+struct ReqLabel {
+    std::string text;
+    Vec3 left{0.0f, 0.0f, 0.0f};
+    bool red = false;
+};
+std::vector<ReqLabel> gReqLabels;
+std::vector<float> gReqAlpha;   // (each label's fade, 0..1 -- index for index with gReqLabels)
+std::vector<size_t> gReqChars;  // (...and how many of its letters are typed so far)
+// (...and the way its line runs -- FIXED IN SPACE, user 2026-11-29: "when I move this text adjusts to my screen... keep it
+//  fixed in space": the bench's own front-facing right, not the camera's; index for index with gReqLabels)
+std::vector<Vec3> gReqPr;
+// (...ON YOUR RIGHT, WHICHEVER SIDE YOU STAND -- user 2026-11-29, the words over each other from the bench's back: "its supposed
+//  to be on the right side": the bench's axis, flipped to the side that is the player's right; flips only past +-0.25 so it
+//  holds still side-on. 1 / -1 a bench)
+float gReqSideM[kBenchMax] = {1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f};
+// (can the kit pay for bench tool `it` -- its recipe against the voxels held; `pay`: and take them. A tool with no recipe
+//  costs nothing)
+// (a bench tool's recipe by its kit name: the crafting menu's -- and the KNIFE, which has none there, at the stone tools'
+//  price, the pick's (user 2026-11-29: "the knife doesnt display any voxels on the left. fix it"))
+bool benchCost(const char *held, int kind[3], uint64_t bits[3]) {
+    if (craftCostOf(held, kind, bits)) {
+        // (THE BENCH'S BOW CARRIES ITS ARROW, AND THE ARROW A STONE HEAD -- user 2026-11-29: "if I select stone, string, and
+        //  wood, then only the bow and arrow should appear": the bench's bow (bow/base.vox#base, an arrow nocked) costs the
+        //  tools' 250 bits of stone besides its wood and string; the crafting menu's bow is as it was)
+        if (std::string(held) == "bow")
+            for (int j = 0; j < 3; ++j)
+                if (kind[j] < 0) {
+                    kind[j] = kVkStone, bits[j] = 250u;
+                    break;
+                }
+        return true;
+    }
+    return std::string(held) == "stone knife" && craftCostOf("stone pick", kind, bits);
+}
+bool benchCanPay(World &world, const char *held, bool pay) {
+    int kind[3] = {-1, -1, -1};
+    uint64_t bits[3] = {0u, 0u, 0u};
+    if (!benchCost(held, kind, bits)) return true;
+    for (int j = 0; j < 3; ++j)
+        if (kind[j] >= 0 && world.voxMem(kind[j]) < bits[j]) return false;
+    if (pay)
+        for (int j = 0; j < 3; ++j)
+            if (kind[j] >= 0) world.takeVox(kind[j], bits[j]);
+    return true;
+}
+int gReqCubesShown = 0;
+std::string benchBits(uint64_t n) {   // (the crafting menu's bitsLabel, no space: "12.3kb")
+    static const char *kUnit[7] = {"b", "kb", "mb", "gb", "tb", "pb", "eb"};
+    if (n < 1000u) return std::to_string(n) + "b";
+    double v = double(n);
+    int u = 0;
+    while (v >= 1000.0 && u < 6) v /= 1000.0, ++u;
+    char buf[24];
+    // (ONE PLACE PAST THE POINT AT MOST -- user 2026-11-29: "remove the third decimal ... it should only go one past the
+    //  decimal": "7.50kb" -> "7.5kb")
+    std::snprintf(buf, sizeof buf, v < 100.0 ? "%.1f%s" : "%.0f%s", v, kUnit[u]);
+    // (...AND NONE WHEN IT IS NOUGHT -- user 2026-11-29: "if its 0 remove the decimal": "25.0kb" -> "25kb")
+    if (v < 100.0 && std::lround(v * 10.0) % 10 == 0) std::snprintf(buf, sizeof buf, "%.0f%s", std::round(v), kUnit[u]);
+    return buf;
+}
+int gKindModel[6] = {-1, -1, -1, -1, -1, -1};
+int gKindsBench = -1;               // (the bench showing them)
+bool gKindsUp = false, gKindsShown = false;
+float gKindsTau = 0.0f;
+   // (turned a quarter at load: its x the file's y, its depth the file's -x)
+int gTakeHeld = -1;                   // (the kit's slot the tool in flight becomes as it lands)
+// LEFT CLICK TAKES IT (user 2026-11-29: "when the player does left click, it gets the item from the bench into the
+// inventory"): a built tool under the crosshair -- benchLeftClick asks, tickEditor gives it (held_.give, the crafting
+// menu's way) and flies it from the bench to you over kTakeMs, in its own slot; the bench is bare again
+const char *const kBenchToolHeldX[kBenchTools] = {"stone pick", "stone axe", "stone hoe", "stone shovel", "stone knife", "stone spear", "bow",
+                                                  "steak", "seeds", "fishing rod"};
+int gTakeAsk = -1;              // (the bench a left click asked to take from)
+int gTakeTool = -1;             // (the tool on its way to you, -1 none)
+double gTakeT0 = -1e12;
+Vec3 gTakeFrom{0.0f, 0.0f, 0.0f}, gTakeR{1.0f, 0.0f, 0.0f}, gTakeIn{0.0f, 0.0f, 1.0f};
+bool gTakeShown = false;
+constexpr double kTakeMs = 450.0;
+int gPickItem[kBenchMax] = {};   // (the tool a bench shows, or is building / taking apart)
+int gPickNext[kBenchMax] = {};   // (the tool the wheel asked for: the one shown comes apart, then this one is built)
+float pickBuildLen(int item) {
+    return float(std::max(0, int(gToolVoxX[std::clamp(item, 0, kBenchTools - 1)].size()) - 1)) * kPickStep + kPickFly;
+}
+
+// A .vox WITH ITS ROTATIONS (user 2026-11-29: the edited bench.vox stands the pliers up with MagicaVoxel's rotate, and
+// voxLoad honours only translations -- the pliers lay flat on the ground in front of the bench): voxLoad for the palette
+// and the plain file, then, when any nTRN carries "_r", the pieces composed again here, each voxel turned by its node's
+// 3x3 (the _r byte: bits 0-1 row 0's column, 2-3 row 1's, bits 4/5/6 the rows' signs) about its model's middle (size/2,
+// the integer half voxLoad's translations use) and moved by the summed "_t"
+// ...AND THE PENCIL LIFTED OUT (user 2026-11-29: "when right clicking on the work bench, make the pencil levitate"): the
+// piece wearing the pencil's pink eraser is left out of the bench and handed back alone in `pencil` (sx 0: none), with
+// its corner's place in the bench's grid (file axes) in `pencilAt`
+// ...and THE BLUEPRINT found: `printAt` its blue voxels' middle across and along and the top of them (all -1: none)
+bool benchLoadVox(const std::string &path, VoxModel *out, std::string *err, VoxModel *pencil, int pencilAt[3], float printAt[3],
+                  BenchPart *hammer, BenchPart *print, int *topZ) {
+    *hammer = BenchPart{}, *print = BenchPart{};
+    *topZ = 0;
+    printAt[0] = printAt[1] = printAt[2] = -1.0f;
+    pencil->sx = pencil->sy = pencil->sz = 0;
+    pencil->m.clear();
+    if (!voxLoad(path, out, err)) return false;
+    std::vector<uint8_t> raw;
+    if (!voxReadFile(path, &raw, err) || raw.size() < 8) return true;
+    struct Mdl { int sx = 0, sy = 0, sz = 0; const uint8_t *v = nullptr; size_t n = 0; };
+    struct Node {
+        int kind = 0;   // 0 nTRN, 1 nGRP, 2 nSHP
+        std::vector<int> kids;
+        int r[3][3] = {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        int t[3] = {0, 0, 0};
+    };
+    std::vector<Mdl> mdls;
+    std::vector<std::pair<int, Node>> nodes;
+    bool rotated = false;
+    const size_t N = raw.size();
+    // (a DICT: its pairs, or false when it runs off the chunk)
+    const auto dict = [&](size_t &o, size_t end, std::string *t, std::string *r) -> bool {
+        if (o + 4 > end) return false;
+        const int n = i32le(raw.data(), o);
+        o += 4;
+        for (int i = 0; i < n; ++i) {
+            std::string kv[2];
+            for (int h = 0; h < 2; ++h) {
+                if (o + 4 > end) return false;
+                const int len = i32le(raw.data(), o);
+                o += 4;
+                if (len < 0 || o + size_t(len) > end) return false;
+                kv[h].assign(reinterpret_cast<const char *>(raw.data()) + o, size_t(len));
+                o += size_t(len);
+            }
+            if (t && kv[0] == "_t") *t = kv[1];
+            if (r && kv[0] == "_r") *r = kv[1];
+        }
+        return true;
+    };
+    int sx = 0, sy = 0, sz = 0;
+    size_t o = 8;
+    while (o + 12 <= N) {
+        const uint8_t *id = raw.data() + o;
+        const size_t content = size_t(std::max(0, i32le(raw.data(), o + 4)));
+        const size_t children = size_t(std::max(0, i32le(raw.data(), o + 8)));
+        const size_t body = o + 12, end = body + content;
+        if (end > N) break;
+        if (std::memcmp(id, "MAIN", 4) == 0) {
+            o = end;
+            continue;
+        }
+        if (std::memcmp(id, "SIZE", 4) == 0 && content >= 12) {
+            sx = i32le(raw.data(), body), sy = i32le(raw.data(), body + 4), sz = i32le(raw.data(), body + 8);
+        } else if (std::memcmp(id, "XYZI", 4) == 0 && content >= 4) {
+            Mdl m;
+            m.sx = sx, m.sy = sy, m.sz = sz;
+            m.n = size_t(std::max(0, i32le(raw.data(), body)));
+            m.v = raw.data() + body + 4;
+            if (4 + m.n * 4 <= content) mdls.push_back(m);
+        } else if (std::memcmp(id, "nTRN", 4) == 0 || std::memcmp(id, "nGRP", 4) == 0 || std::memcmp(id, "nSHP", 4) == 0) {
+            Node nd;
+            size_t q = body;
+            const int nid = q + 4 <= end ? i32le(raw.data(), q) : -1;
+            q += 4;
+            bool ok = nid >= 0 && dict(q, end, nullptr, nullptr);
+            if (ok && id[1] == 'T') {
+                nd.kind = 0;
+                if (q + 16 > end) ok = false;
+                if (ok) {
+                    nd.kids.push_back(i32le(raw.data(), q));
+                    const int frames = i32le(raw.data(), q + 12);
+                    q += 16;
+                    std::string t, r;
+                    if (frames > 0) ok = dict(q, end, &t, &r);   // (frame 0's)
+                    int v[3];
+                    if (ok && std::sscanf(t.c_str(), "%d %d %d", &v[0], &v[1], &v[2]) == 3) nd.t[0] = v[0], nd.t[1] = v[1], nd.t[2] = v[2];
+                    if (ok && !r.empty()) {
+                        const int b = std::atoi(r.c_str());
+                        const int c0 = b & 3, c1 = (b >> 2) & 3, c2 = 3 - c0 - c1;
+                        if (c0 != c1 && c0 < 3 && c1 < 3 && c2 >= 0 && c2 < 3) {
+                            const int col[3] = {c0, c1, c2};
+                            for (int i = 0; i < 3; ++i)
+                                for (int j = 0; j < 3; ++j) nd.r[i][j] = j == col[i] ? ((b >> (4 + i)) & 1 ? -1 : 1) : 0;
+                            if (b != 4) rotated = true;   // (4: the identity's byte)
+                        }
+                    }
+                }
+            } else if (ok && id[1] == 'G') {
+                nd.kind = 1;
+                const int n = q + 4 <= end ? i32le(raw.data(), q) : 0;
+                q += 4;
+                for (int i = 0; i < n && q + 4 <= end; ++i, q += 4) nd.kids.push_back(i32le(raw.data(), q));
+            } else if (ok) {
+                nd.kind = 2;
+                const int n = q + 4 <= end ? i32le(raw.data(), q) : 0;
+                q += 4;
+                for (int i = 0; i < n && ok && q + 4 <= end; ++i) {
+                    nd.kids.push_back(i32le(raw.data(), q));
+                    q += 4;
+                    ok = dict(q, end, nullptr, nullptr);
+                }
+            }
+            if (ok) nodes.push_back({nid, nd});
+        }
+        o = end + children;
+    }
+    (void)rotated;   // (composed here whatever its turns: the pencil is a piece of its own)
+    if (mdls.size() < 2) return true;   // (voxLoad's own reading is the whole answer)
+    // (the eraser: a pink -- red high, blue high, green well under red)
+    const auto pinkEntry = [&](uint8_t c) {
+        if (!c) return false;
+        const auto &q = out->pal[size_t(c) - 1];
+        return q[0] > 200 && q[2] > 160 && int(q[0]) - int(q[1]) > 40;
+    };
+    struct Vx { int x, y, z; uint8_t c; bool pen; };
+    std::vector<Vx> vx;
+    struct Frame { int id; int r[3][3]; int t[3]; };
+    std::vector<Frame> stack;
+    stack.push_back({0, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}, {0, 0, 0}});
+    int guard = 0;
+    while (!stack.empty() && ++guard < 4096) {
+        const Frame f = stack.back();
+        stack.pop_back();
+        const Node *nd = nullptr;
+        for (const auto &p : nodes)
+            if (p.first == f.id) nd = &p.second;
+        if (!nd) continue;
+        if (nd->kind == 0) {   // R' = R * Rn, T' = R * tn + T
+            Frame g{nd->kids.empty() ? -1 : nd->kids[0], {}, {}};
+            for (int i = 0; i < 3; ++i) {
+                g.t[i] = f.t[i];
+                for (int j = 0; j < 3; ++j) {
+                    g.r[i][j] = 0;
+                    for (int k = 0; k < 3; ++k) g.r[i][j] += f.r[i][k] * nd->r[k][j];
+                    g.t[i] += f.r[i][j] * nd->t[j];
+                }
+            }
+            stack.push_back(g);
+        } else if (nd->kind == 1) {
+            for (int k : nd->kids) {
+                Frame g = f;
+                g.id = k;
+                stack.push_back(g);
+            }
+        } else {
+            for (int m : nd->kids) {
+                if (m < 0 || m >= int(mdls.size())) continue;
+                const Mdl &md = mdls[size_t(m)];
+                const int h[3] = {md.sx / 2, md.sy / 2, md.sz / 2};
+                bool pen = false;   // (a small piece with the eraser on it)
+                for (size_t q = 0; q < md.n && md.n <= 12; ++q) pen = pen || pinkEntry(md.v[q * 4 + 3]);
+                for (size_t q = 0; q < md.n; ++q) {
+                    const uint8_t *p = md.v + q * 4;
+                    const int rel[3] = {int(p[0]) - h[0], int(p[1]) - h[1], int(p[2]) - h[2]};
+                    int w[3];
+                    for (int i = 0; i < 3; ++i) w[i] = f.t[i] + f.r[i][0] * rel[0] + f.r[i][1] * rel[1] + f.r[i][2] * rel[2];
+                    vx.push_back({w[0], w[1], w[2], p[3], pen});
+                }
+            }
+        }
+    }
+    if (vx.empty()) return true;
+    int lo[3] = {INT_MAX, INT_MAX, INT_MAX}, hi[3] = {INT_MIN, INT_MIN, INT_MIN};
+    for (const Vx &v : vx) {
+        lo[0] = std::min(lo[0], v.x), lo[1] = std::min(lo[1], v.y), lo[2] = std::min(lo[2], v.z);
+        hi[0] = std::max(hi[0], v.x), hi[1] = std::max(hi[1], v.y), hi[2] = std::max(hi[2], v.z);
+    }
+    out->sx = hi[0] - lo[0] + 1, out->sy = hi[1] - lo[1] + 1, out->sz = hi[2] - lo[2] + 1;
+    out->m.assign(size_t(out->sx) * size_t(out->sy) * size_t(out->sz), 0);
+    int plo[3] = {INT_MAX, INT_MAX, INT_MAX}, phi[3] = {INT_MIN, INT_MIN, INT_MIN};
+    for (const Vx &v : vx) {
+        if (v.pen) {
+            plo[0] = std::min(plo[0], v.x), plo[1] = std::min(plo[1], v.y), plo[2] = std::min(plo[2], v.z);
+            phi[0] = std::max(phi[0], v.x), phi[1] = std::max(phi[1], v.y), phi[2] = std::max(phi[2], v.z);
+            continue;   // (not in the bench: drawn on its own)
+        }
+        out->m[size_t(v.x - lo[0]) + size_t(v.y - lo[1]) * size_t(out->sx) + size_t(v.z - lo[2]) * size_t(out->sx) * size_t(out->sy)] = v.c;
+    }
+    {   // (THE HAMMER AND THE PRINT -- see BenchPart: the top's row the fullest; the pieces over it, 8-connected)
+        const auto key = [&](int x, int y, int z) { return (x - lo[0]) | ((y - lo[1]) << 8) | ((z - lo[2]) << 16); };
+        std::vector<int> rowN(size_t(out->sz), 0);
+        for (const Vx &v : vx) ++rowN[size_t(v.z - lo[2])];
+        int top = 0;
+        for (int z = 0; z < out->sz; ++z)
+            if (rowN[size_t(z)] > rowN[size_t(top)]) top = z;
+        *topZ = top;
+        const auto colourOf = [&](uint8_t c) { return out->pal[size_t(c) - 1]; };
+        const auto isBlue = [&](uint8_t c) { const auto q = colourOf(c); return int(q[2]) > int(q[0]) + 60 && q[2] > 120; };
+        const auto isGrey = [&](uint8_t c) {
+            const auto q = colourOf(c);
+            return std::abs(int(q[0]) - int(q[1])) < 14 && std::abs(int(q[1]) - int(q[2])) < 14 && q[0] > 60;
+        };
+        const auto isBrown = [&](uint8_t c) {
+            const auto q = colourOf(c);
+            return int(q[0]) > int(q[1]) && int(q[1]) > int(q[2]) && int(q[0]) - int(q[2]) >= 35;
+        };
+        std::unordered_map<int, uint8_t> above;
+        for (const Vx &v : vx)
+            if (!v.pen && v.z - lo[2] > top) above[key(v.x, v.y, v.z)] = v.c;
+        std::unordered_map<int, bool> seen;
+        size_t bestN = 0;
+        for (const auto &kv : above) {
+            if (seen.count(kv.first)) continue;
+            std::vector<int> comp, st{kv.first};
+            seen[kv.first] = true;
+            bool grey = false, brown = false, blue = false;
+            while (!st.empty()) {
+                const int k = st.back();
+                st.pop_back();
+                comp.push_back(k);
+                const uint8_t c = above[k];
+                grey = grey || isGrey(c), brown = brown || isBrown(c), blue = blue || isBlue(c);
+                const int x = k & 255, y = (k >> 8) & 255, z = k >> 16;
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dy = -1; dy <= 1; ++dy)
+                        for (int dx = -1; dx <= 1; ++dx) {
+                            if ((dx | dy | dz) == 0 || x + dx < 0 || y + dy < 0) continue;
+                            const int q = (x + dx) | ((y + dy) << 8) | ((z + dz) << 16);
+                            if (above.count(q) && !seen.count(q)) seen[q] = true, st.push_back(q);
+                        }
+            }
+            if (grey && brown && !blue && comp.size() > bestN) {
+                bestN = comp.size();
+                hammer->vox = comp;
+            }
+        }
+        // (THE WHOLE SHEET, ITS INK TOO -- user 2026-11-29: "remove the outline box within the blue print": the white ink
+        //  voxels were holes in a blue-only part, and the wire framed each one; now every voxel inside the blue's box)
+        int qlo[3] = {INT_MAX, INT_MAX, INT_MAX}, qhi[3] = {INT_MIN, INT_MIN, INT_MIN};
+        for (const Vx &v : vx)
+            if (!v.pen && isBlue(v.c)) {
+                const int c3[3] = {v.x, v.y, v.z};
+                for (int i = 0; i < 3; ++i) qlo[i] = std::min(qlo[i], c3[i]), qhi[i] = std::max(qhi[i], c3[i]);
+            }
+        if (qlo[0] != INT_MAX)
+            for (const Vx &v : vx)
+                if (!v.pen && v.x >= qlo[0] && v.x <= qhi[0] && v.y >= qlo[1] && v.y <= qhi[1] && v.z >= qlo[2] && v.z <= qhi[2])
+                    print->vox.push_back(key(v.x, v.y, v.z));
+        for (BenchPart *bp : {hammer, print})
+            for (int k : bp->vox) {
+                const int c[3] = {k & 255, (k >> 8) & 255, k >> 16};
+                for (int i = 0; i < 3; ++i) {
+                    if (bp->hi[i] < bp->lo[i]) bp->lo[i] = bp->hi[i] = c[i];
+                    bp->lo[i] = std::min(bp->lo[i], c[i]), bp->hi[i] = std::max(bp->hi[i], c[i]);
+                }
+            }
+        std::printf("v2: bench -- the top at row %d; the hammer %zu voxels, the blueprint %zu\n", top, hammer->vox.size(),
+                    print->vox.size()), std::fflush(stdout);
+    }
+    {   // (the blueprint: the blue voxels -- blue well over red, and bright)
+        int blo[3] = {INT_MAX, INT_MAX, INT_MAX}, bhi[3] = {INT_MIN, INT_MIN, INT_MIN};
+        for (const Vx &v : vx) {
+            if (v.pen || !v.c) continue;
+            const auto &q = out->pal[size_t(v.c) - 1];
+            if (!(int(q[2]) > int(q[0]) + 60 && q[2] > 120)) continue;
+            blo[0] = std::min(blo[0], v.x), blo[1] = std::min(blo[1], v.y), blo[2] = std::min(blo[2], v.z);
+            bhi[0] = std::max(bhi[0], v.x), bhi[1] = std::max(bhi[1], v.y), bhi[2] = std::max(bhi[2], v.z);
+        }
+        if (blo[0] != INT_MAX) {
+            printAt[0] = 0.5f * float(blo[0] + bhi[0] + 1) - float(lo[0]);
+            printAt[1] = 0.5f * float(blo[1] + bhi[1] + 1) - float(lo[1]);
+            printAt[2] = float(bhi[2] + 1 - lo[2]);
+        }
+    }
+    if (plo[0] != INT_MAX) {
+        pencil->sx = phi[0] - plo[0] + 1, pencil->sy = phi[1] - plo[1] + 1, pencil->sz = phi[2] - plo[2] + 1;
+        pencil->pal = out->pal;
+        pencil->m.assign(size_t(pencil->sx) * size_t(pencil->sy) * size_t(pencil->sz), 0);
+        for (const Vx &v : vx)
+            if (v.pen)
+                pencil->m[size_t(v.x - plo[0]) + size_t(v.y - plo[1]) * size_t(pencil->sx) +
+                          size_t(v.z - plo[2]) * size_t(pencil->sx) * size_t(pencil->sy)] = v.c;
+        for (int i = 0; i < 3; ++i) pencilAt[i] = plo[i] - lo[i];
+        std::printf("v2: bench -- the pencil is its own piece: %d x %d x %d at (%d, %d, %d) in the bench\n", pencil->sx, pencil->sy,
+                    pencil->sz, pencilAt[0], pencilAt[1], pencilAt[2]), std::fflush(stdout);
+    }
+    std::printf("v2: bench -- %s composed (its rotations honoured): %d x %d x %d, %zu voxels\n", path.c_str(), out->sx, out->sy, out->sz,
+                vx.size()), std::fflush(stdout);
+    return true;
+}
+// (the hitboxes: one a bench, never moved in memory -- a Solid handed out this frame points into its voxels)
+template <class C> C *benchCols() {
+    static C cols[kBenchMax];
+    return cols;
+}
+}   // namespace
+
+// THE HAMMER PICKS THE VOXELS, THE BLUEPRINT SHOWS WHAT THEY MAKE (user 2026-11-29: "from the hammer, the player can
+// select which voxels they want... the bench remembers, then when they go to select the blue print.... any tools that can
+// be crafted using those materials will show"): a left click on a voxel of the hammer's column (or its words) picks it
+// or lets it go -- gKindSelM, a bench each, kept; the blueprint's right click then builds only a tool whose whole recipe
+// is among the picked kinds (benchToolFits), the wheel steps only through those; none: a word to say so
+namespace {
+bool gKindSelM[kBenchMax][kKindN] = {};
+Vec3 gKindRowAtM[kKindN];                 // (where each row's voxel hangs this frame -- the tick writes it)
+Vec3 gKindRowPr{1.0f, 0.0f, 0.0f};  // (...and the page's right, level)
+Vec3 gKindCubeR{1.0f, 0.0f, 0.0f}, gKindCubeIn{0.0f, 0.0f, 1.0f};   // (the voxels' own axes -- square to the bench)
+bool gKindRowsLive = false;         // (the column is up and still: its rows can be clicked)
+std::string gBenchSay;              // (a word for the parrot -- the tick says it: these clicks have no app to hand)
+// THE BENCH'S 8-BIT SOUNDS (user 2026-11-29: "can you add sounds from the 8 bit file to the crafting bench.. only in
+// water.bat for now"): source/audio/8bit's Retro UI cues as game/sound/bench_*.wav, each at -34 LUFS (kBenchCueBase) --
+// the column opening / closing, a voxel picked / let go, a tool building / coming apart, the wheel's switch, a tool into
+// the hand, a refusal. Asked for by the clicks (gBenchSfx, a bit each), played by the tick; only where V2_BENCH_SFX is set
+// (water.bat), elsewhere the bench keeps the sounds it had
+enum : unsigned { kSfxOpen = 1u, kSfxClose = 2u, kSfxPick = 4u, kSfxUnpick = 8u, kSfxBuild = 16u, kSfxApart = 32u,
+                  kSfxSwitch = 64u, kSfxTake = 128u, kSfxDeny = 256u };
+unsigned gBenchSfx = 0u;
+int gBenchCue[9] = {-2, -2, -2, -2, -2, -2, -2, -2, -2};
+const char *const kBenchCueFile[9] = {"bench_open", "bench_close", "bench_pick", "bench_unpick", "bench_build",
+                                      "bench_apart", "bench_switch", "bench_take", "bench_deny"};
+const float kBenchCueBase[9] = {0.385f, 0.359f, 0.32f, 0.309f, 0.26f, 0.302f, 0.32f, 0.251f, 0.55f};
+bool benchSfxOn() {
+    static const bool on = std::getenv("V2_BENCH_SFX") != nullptr;
+    return on;
+}
+bool benchToolFits(int bench, int it) {
+    int kind[3] = {-1, -1, -1};
+    uint64_t bits[3] = {0u, 0u, 0u};
+    if (bench < 0 || !benchCost(kBenchToolHeldX[it], kind, bits)) return false;
+    bool any = false;
+    bool uses[kKindN] = {};
+    for (int j = 0; j < 3; ++j) {
+        if (kind[j] < 0) continue;
+        int ci = -1;
+        for (int q = 0; q < kKindN; ++q)
+            if (kKindShowM[q] == kind[j]) ci = q;
+        if (ci < 0 || !gKindSelM[bench][ci]) return false;
+        uses[ci] = true;
+        any = true;
+    }
+    // ...AND EVERY PICKED VOXEL USED (user 2026-11-29: "only shows items that have only those voxels. for example. if I
+    // select stone, string, and wood, then only the bow and arrow should appear, since a stone pickaxe does not have
+    // string"): the recipe's kinds are exactly the picked ones -- none it lacks, none left over
+    for (int q = 0; q < kKindN; ++q)
+        if (gKindSelM[bench][q] && !uses[q]) return false;
+    return any;
+}
+// (the next tool from `from` that fits, `step` a way round; -1 none)
+int benchNextFit(int bench, int from, int step) {
+    for (int k = 0; k < kBenchTools; ++k) {
+        const int it = ((from + step * k) % kBenchTools + kBenchTools) % kBenchTools;
+        if (benchToolFits(bench, it)) return it;
+    }
+    return -1;
+}
+}   // namespace
+
+// SHIFT + LEFT CLICK HELD CARRIES A BENCH (user 2026-11-29: "let me move the bench by holding shift and hold left click"):
+// the bench under the crosshair is taken (benchShiftGrab, the left button's press with Shift); while the button stays down
+// it slides over the ground the grab's distance ahead of you, standing on the lowest ground under it, its tool and words
+// going with it; let go, it is set down there -- on a 10 cm line, its hitbox built again
+namespace {
+int gBenchGrab = -1;          // (the bench carried, -1 none)
+bool gBenchGrabFresh = false; // (the grab's first frame: its distance is measured then)
+float gBenchGrabDist = 2.0f;  // (how far ahead it rides, level metres)
+// E HANDS YOU A BENCH TO PUT DOWN (user 2026-11-29: "remove the ui on e. (keep in code). when the player presses e, have him
+// have the crafting bench to place down. then left click to place, just like how it already does when shifting and
+// dragging the bench" -- "put it on water and earth.bat"): E (benchPlaceKey) makes a bench and carries it as the Shift
+// drag does -- turned its back to you, following the crosshair over the ground -- until a left click (benchPlaceClick)
+// sets it down; E again takes it away
+bool gBenchPlacing = false;   // (the carried bench is E's, not yet put down)
+bool gBenchPlaceClick = false;
+}   // namespace
+void benchPlaceKey() {
+    gBenchAsk = gBenchPlacing ? 4 : 3;   // (3: make one and carry it; 4: the one being placed, away)
+}
+bool benchPlaceClick() {
+    if (!gBenchPlacing) return false;
+    gBenchPlaceClick = true;
+    return true;
+}
+// (is world point `p` -- local metres -- inside a standing bench's box, a few cm round it? the swing's wood thump asks)
+bool benchHolds(const Vec3 &p) {
+    if (gBenchModel < 0 || gBenchOx > 1e299) return false;
+    const Vec3 up(0.0f, 1.0f, 0.0f);
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!b.on) continue;
+        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        const Vec3 c(float(b.wx - gBenchOx), b.y + 0.5f * float(gBenchSy) * VOXEL_M, float(b.wz - gBenchOz));
+        const Vec3 d = p - c;
+        if (std::fabs(dot(d, right)) <= 0.5f * float(gBenchSx) * VOXEL_M + 0.06f && std::fabs(d.y) <= 0.5f * float(gBenchSy) * VOXEL_M + 0.06f &&
+            std::fabs(dot(d, into)) <= 0.5f * float(gBenchSz) * VOXEL_M + 0.06f)
+            return true;
+    }
+    return false;
+}
+bool benchShiftGrab(const Vec3 &eye, const Vec3 &dir) {
+    if (gBenchModel < 0 || gBenchOx > 1e299) return false;
+    const Vec3 up(0.0f, 1.0f, 0.0f);
+    int best = -1;
+    float bestT = 5.0f;
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!b.on) continue;
+        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        const Vec3 c(float(b.wx - gBenchOx), b.y + 0.5f * float(gBenchSy) * VOXEL_M, float(b.wz - gBenchOz));
+        const Vec3 ax[3] = {right, up, into};
+        const float half[3] = {0.5f * float(gBenchSx) * VOXEL_M, 0.5f * float(gBenchSy) * VOXEL_M, 0.5f * float(gBenchSz) * VOXEL_M};
+        const float t = rayBox(eye, dir, c, ax, half, bestT);
+        if (t >= 0.0f && t < bestT) bestT = t, best = i;
+    }
+    if (best < 0) return false;
+    gBenchGrab = best, gBenchGrabFresh = true;
+    std::printf("v2: bench -- shift + left click: bench %d taken up\n", best), std::fflush(stdout);
+    return true;
+}
+
+// A CLICK OFF THE BENCH PUTS ITS THINGS AWAY (user 2026-11-29: "implement where if the user clicks off the bench, it closes
+// the bench ui's"): a left or right click whose ray meets no bench -- its tool comes apart into the print, its voxels'
+// column sinks; the click goes on to the hand as it would
+void benchCloseUis() {
+    for (int i = 0; i < kBenchMax; ++i)
+        if (gPickUp[i]) {
+            gPickUp[i] = false;
+            gPickTau[i] = std::min(gPickTau[i], pickBuildLen(gPickItem[i]));
+            gBenchSfx |= kSfxApart;
+        }
+    if (gKindsUp) gKindsUp = false, gBenchSfx |= kSfxClose;
+}
+
+// THE RIGHT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): the bench under the crosshair within 4 m
+// lifts its pencil, or sets it back down -- true: the click was the bench's
+bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
+    // (E'S BENCH IN HAND: THE RIGHT CLICK SETS IT DOWN -- user 2026-11-29: "after pressing e on the bench... to place it. have
+    //  the user press right click to place it in"; it was the left's)
+    if (benchPlaceClick()) return true;
+    // (A ROW OF THE HAMMER'S COLUMN, ON THE RIGHT BUTTON -- user 2026-11-29: "select the voxels with right click"; it was the
+    //  left's: its voxel picked, or let go)
+    if (gKindRowsLive && gKindsBench >= 0) {   // (A ROW OF THE HAMMER'S COLUMN: its voxel picked, or let go)
+        const Vec3 up(0.0f, 1.0f, 0.0f), pin = cross(gKindRowPr, up);
+        int hit = -1;
+        float bestT = 5.0f;
+        for (int k = 0; k < kKindN; ++k) {
+            if (!kKindInColumn[k]) continue;   // (dirt, sand: not on the column)
+            const Vec3 c = gKindRowAtM[k];   // (the voxel and its words -- the name on its left, the number on its right)
+            const Vec3 ax[3] = {gKindRowPr, up, pin};
+            const float half[3] = {0.4f, 0.07f, 0.1f};
+            const float t = rayBox(eye, dir, c, ax, half, bestT);
+            if (t >= 0.0f && t < bestT) bestT = t, hit = k;
+        }
+        if (hit >= 0) {
+            gKindSelM[gKindsBench][hit] = !gKindSelM[gKindsBench][hit];
+            gBenchSfx |= gKindSelM[gKindsBench][hit] ? kSfxPick : kSfxUnpick;
+            std::printf("v2: bench -- the hammer: %s %s\n", voxKindName(kKindShowM[hit]), gKindSelM[gKindsBench][hit] ? "picked" : "let go"),
+                std::fflush(stdout);
+            // THE MIDDLE FOLLOWS THE PICK (user 2026-11-29: "when I select voxels on the left side, it automatically updates
+            // the objects in the middle that can be crafted"): the tool up keeps its place while the picked voxels still make
+            // it; else the next that they make builds at once (raised if none was up, as the wheel's switch); nothing they make
+            // -- the tool comes apart
+            {
+                const int bb = gKindsBench;
+                const int cur = std::clamp(gPickNext[bb], 0, kBenchTools - 1);
+                const int fit = benchToolFits(bb, cur) ? cur : benchNextFit(bb, cur, 1);
+                if (fit >= 0 && (!gPickUp[bb] || fit != gPickItem[bb])) {
+                    gBenchSfx |= gPickUp[bb] ? kSfxSwitch : kSfxBuild;
+                    gPickNext[bb] = gPickItem[bb] = fit;
+                    gPickTau[bb] = 0.0f;
+                    gPickUp[bb] = true;
+                    for (int i = 0; i < kBenchMax; ++i)   // (another bench mid-build: done at once -- the voxel slots are one bench's)
+                        if (i != bb) {
+                            gPickItem[i] = gPickNext[i];
+                            gPickTau[i] = gPickUp[i] && gBenchSpots[i].on ? pickBuildLen(gPickItem[i]) + kPickEase : 0.0f;
+                        }
+                    std::printf("v2: bench -- the pick makes the %s\n", kBenchToolNameX[fit]), std::fflush(stdout);
+                } else if (fit < 0 && gPickUp[bb]) {
+                    gPickUp[bb] = false;
+                    gPickTau[bb] = std::min(gPickTau[bb], pickBuildLen(gPickItem[bb]));
+                    gBenchSfx |= kSfxApart;
+                    std::printf("v2: bench -- the pick makes nothing: the tool comes apart\n"), std::fflush(stdout);
+                }
+            }
+            return true;
+        }
+    }
+    // THE HAMMER, ON THE RIGHT BUTTON (user 2026-11-29: "put it on right click" -- it was the left's): the world's voxels up
+    // over its bench, or put away -- see kKindShowM; before the tool's own right click
+    if (gHoverPart == 0 && gHoverBench >= 0) {
+        if (gKindsBench != gHoverBench) gKindsBench = gHoverBench, gKindsUp = true, gKindsTau = 0.0f;
+        else gKindsUp = !gKindsUp;
+        gBenchSfx |= gKindsUp ? kSfxOpen : kSfxClose;
+        std::printf("v2: bench -- the hammer: the world's voxels %s\n", gKindsUp ? "shown" : "put away"), std::fflush(stdout);
+        return true;
+    }
+    // THE TOOL ITSELF, ON THE RIGHT BUTTON (user 2026-11-29: "let me right click the item to get it. not left click" + "on the
+    // bench"): the crosshair on a built tool's box (its wire -- gToolWireOn) takes it, as the left click did; anywhere else on
+    // the bench the right click still raises or puts away the tool
+    {
+        const Vec3 up(0.0f, 1.0f, 0.0f);
+        int hit = -1;
+        float bestT = 4.0f;
+        for (int i = 0; i < kBenchMax; ++i) {
+            if (!gToolWireOn[i] || !gBenchSpots[i].on || !gPickUp[i] || gPickItem[i] != gPickNext[i] ||
+                gPickTau[i] < pickBuildLen(gPickItem[i]))
+                continue;
+            const int it = std::clamp(gPickItem[i], 0, kBenchTools - 1);
+            const Vec3 ax[3] = {gToolWireR[i], up, gToolWireIn[i]};
+            const float half[3] = {0.5f * float(gToolSxX[it]) * VOXEL_M + 0.02f, 0.5f * float(gToolSyX[it]) * VOXEL_M + 0.02f,
+                                   0.5f * float(gToolSzX[it]) * VOXEL_M + 0.02f};
+            const float t = rayBox(eye, dir, gToolWireMid[i], ax, half, bestT);
+            if (t >= 0.0f && t < bestT) bestT = t, hit = i;
+        }
+        if (hit >= 0) {
+            gTakeAsk = hit;
+            return true;
+        }
+    }
+    if (gBenchModel < 0 || gBenchOx > 1e299) return false;
+    if (kPencilLevitates ? gPencilModel < 0 : (gPickModel < 0 || gPrintAt[2] < 0.0f)) return false;
+    const Vec3 up(0.0f, 1.0f, 0.0f);
+    int best = -1;
+    float bestT = 4.0f;
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!b.on) continue;
+        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        const Vec3 c(float(b.wx - gBenchOx), b.y + 0.5f * float(gBenchSy) * VOXEL_M, float(b.wz - gBenchOz));
+        const Vec3 ax[3] = {right, up, into};
+        const float half[3] = {0.5f * float(gBenchSx) * VOXEL_M, 0.5f * float(gBenchSy) * VOXEL_M + 0.5f, 0.5f * float(gBenchSz) * VOXEL_M};
+        const float t = rayBox(eye, dir, c, ax, half, bestT);
+        if (t >= 0.0f && t < bestT) bestT = t, best = i;
+    }
+    if (best < 0) {   // (a click OFF the bench: its things put away -- benchCloseUis)
+        benchCloseUis();
+        return false;
+    }
+    if (kPencilLevitates) {
+        gPencilUp[best] = !gPencilUp[best];
+        std::printf("v2: bench -- right click: the pencil %s\n", gPencilUp[best] ? "levitates" : "comes back down"), std::fflush(stdout);
+        return true;
+    }
+    if (!gPickUp[best]) {   // (going up: the first tool the picked voxels make -- none, a word instead)
+        const int fit = benchNextFit(best, gPickNext[best], 1);
+        if (fit < 0) {
+            gBenchSay = "pick the voxels with the hammer first -- nothing here is made of those";
+            return true;
+        }
+        gPickNext[best] = gPickItem[best] = fit;
+        gPickTau[best] = 0.0f;
+    }
+    gPickUp[best] = !gPickUp[best];
+    gBenchSfx |= gPickUp[best] ? kSfxBuild : kSfxApart;
+    // (PUT AWAY AT ONCE -- user 2026-11-29: "when right clicking the bench again to remove the item from floating... have it
+    //  instant, theres a small delay": its clock sat kPickEase past the build and ran that half second down before a voxel
+    //  left; it starts coming apart this frame now)
+    if (!gPickUp[best]) gPickTau[best] = std::min(gPickTau[best], pickBuildLen(gPickItem[best]));
+    for (int i = 0; i < kBenchMax; ++i)   // (another bench's pickaxe mid-build: done at once -- the voxel slots are one bench's)
+        if (i != best) {
+            gPickItem[i] = gPickNext[i];
+            gPickTau[i] = gPickUp[i] && gBenchSpots[i].on ? pickBuildLen(gPickItem[i]) + kPickEase : 0.0f;
+        }
+    std::printf("v2: bench -- right click: the stone pickaxe %s\n", gPickUp[best] ? "builds itself over the blueprint" : "comes apart"),
+        std::fflush(stdout);
+    return true;
+}
+
+// THE WHEEL ON A BENCH (platform/app_input.cpp, before the hand's): over a bench whose tool hangs over its print, within
+// 4 m, a notch takes that tool apart and builds the next (kBenchToolFileX, round) -- true: the notch was the bench's
+bool benchWheel(const Vec3 &eye, const Vec3 &dir, int step) {
+    if (gBenchModel < 0 || gPickModel < 0 || gBenchOx > 1e299 || step == 0) return false;
+    const Vec3 up(0.0f, 1.0f, 0.0f);
+    int best = -1;
+    float bestT = 4.0f;
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!b.on || !gPickUp[i]) continue;
+        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        const Vec3 c(float(b.wx - gBenchOx), b.y + 0.5f * float(gBenchSy) * VOXEL_M, float(b.wz - gBenchOz));
+        const Vec3 ax[3] = {right, up, into};
+        const float half[3] = {0.5f * float(gBenchSx) * VOXEL_M, 0.5f * float(gBenchSy) * VOXEL_M + 1.2f, 0.5f * float(gBenchSz) * VOXEL_M};
+        const float t = rayBox(eye, dir, c, ax, half, bestT);
+        if (t >= 0.0f && t < bestT) bestT = t, best = i;
+    }
+    if (best < 0) return false;
+    {   // (only the tools the picked voxels make -- see benchToolFits)
+        const int fit = benchNextFit(best, gPickNext[best] + (step > 0 ? 1 : -1), step > 0 ? 1 : -1);
+        if (fit < 0 || fit == gPickNext[best]) return true;   // (nothing else fits: the notch does nothing)
+        gPickNext[best] = fit;
+        gBenchSfx |= kSfxSwitch;
+    }
+    // AT ONCE (user 2026-11-29: "when scrolling, it takes a second before the tool goes through the animation. have the
+    // scrolling effect happen immediatly"): the shown tool is gone the moment the wheel turns and the next one's build
+    // starts that frame -- it used to come apart first, ~2 s
+    gPickItem[best] = gPickNext[best];
+    gPickTau[best] = 0.0f;
+    for (int i = 0; i < kBenchMax; ++i)   // (another bench mid-build: done at once -- the voxel slots are one bench's)
+        if (i != best) {
+            gPickItem[i] = gPickNext[i];
+            gPickTau[i] = gPickUp[i] && gBenchSpots[i].on ? pickBuildLen(gPickItem[i]) + kPickEase : 0.0f;
+        }
+    std::printf("v2: bench -- the wheel: the %s next\n", kBenchToolNameX[gPickNext[best]]), std::fflush(stdout);
+    return true;
+}
+
+// THE LEFT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): a bench within 4 m whose tool hangs built over
+// its print -- that tool is asked for (gTakeAsk); true: the click was the bench's (no swing through it)
+bool benchLeftClick(const Vec3 &eye, const Vec3 &dir) {
+    // (a row of the hammer's column is picked with the RIGHT button now -- benchRightClick)
+    // (the hammer's click is the RIGHT button's now -- benchRightClick)
+    if (gBenchModel < 0 || gPickModel < 0 || gBenchOx > 1e299) return false;
+    const Vec3 up(0.0f, 1.0f, 0.0f);
+    int best = -1;
+    float bestT = 4.0f;
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!b.on) continue;
+        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        const Vec3 c(float(b.wx - gBenchOx), b.y + 0.5f * float(gBenchSy) * VOXEL_M, float(b.wz - gBenchOz));
+        const Vec3 ax[3] = {right, up, into};
+        const float half[3] = {0.5f * float(gBenchSx) * VOXEL_M, 0.5f * float(gBenchSy) * VOXEL_M + 1.2f, 0.5f * float(gBenchSz) * VOXEL_M};
+        const float t = rayBox(eye, dir, c, ax, half, bestT);
+        if (t >= 0.0f && t < bestT) bestT = t, best = i;
+    }
+    if (best < 0) {   // (a click OFF the bench: its things put away -- benchCloseUis)
+        benchCloseUis();
+        return false;
+    }
+    // (THE TAKE IS THE RIGHT BUTTON'S NOW -- user 2026-11-29: "let me right click the item to get it. not left click" + "on the
+    //  bench": benchRightClick; kTakeOnLeft brings the left's back)
+    constexpr bool kTakeOnLeft = false;
+    if (!kTakeOnLeft) return false;
+    if (best < 0 || !gPickUp[best] || gPickItem[best] != gPickNext[best] || gPickTau[best] < pickBuildLen(gPickItem[best]))
+        return false;   // (no tool built over it: the click is the hand's)
+    gTakeAsk = best;
+    return true;
+}
+
+// THE COLUMN'S WORDS (see BenchLabel), into the other players' tag slots -- after netLabels has cleared them; not while
+// another player is about (their tags are those slots). Each a line: up to two slots, left-aligned at `left`
+void benchLabels(V2Holo *holo, bool alone) {
+    // (THE PIXEL WORDS OFF -- user 2026-11-29: "make sure that the text is using the modern text": drawEditorHud draws
+    //  them in Jost now, over the frame; kBenchHoloWords brings these back)
+    constexpr bool kBenchHoloWords = false;
+    if (!kBenchHoloWords || !alone || gBenchLabels.empty()) return;
+    const float cellM = 0.0075f;   // (a letter ~4.5 cm tall)
+    const float3 tint(4.0f, 4.0f, 4.0f);
+    int slot = kHoloPeer0;
+    for (const BenchLabel &lb : gBenchLabels) {
+        if (slot + 1 >= kHoloPeer0 + kHoloPeers) break;
+        const std::string &w = lb.text;
+        const float all = float(int(w.size()) * kHoloAdvance - (kHoloAdvance - kHoloCols));
+        const Vec3 mid = lb.left + lb.right * (0.5f * all * cellM);
+        holoSetWord2(holo[slot], holo[slot + 1], w, float3(mid.x, mid.y, mid.z), float3(lb.right.x, lb.right.y, lb.right.z),
+                     float3(lb.up.x, lb.up.y, lb.up.z), cellM, tint);
+        slot += 2;
+    }
+}
 
 std::string ForestApp::editLevelBase() const {
     const char *env = std::getenv("V2_LEVEL_VOX");
@@ -546,7 +1438,6 @@ void ForestApp::editRefreshColliders() {
 
 
 void ForestApp::editSolids(std::vector<Solid> *out, float reachM, const Vec3 &at, bool withCar) const {
-    if (!world_.levelOn()) return;
     auto add = [&](const EditCollider &c) {
         if (!c.ok) return;
         const float hx = float(c.sx) * VOXEL_M * 0.5f, hz = float(c.sz) * VOXEL_M * 0.5f;
@@ -569,6 +1460,12 @@ void ForestApp::editSolids(std::vector<Solid> *out, float reachM, const Vec3 &at
         s.baseY = c.baseY;
         out->push_back(s);
     };
+    if (!world_.levelOn()) {   // (off a level: only /bench's benches -- see gBenchAsk)
+        const EditCollider *bc = benchCols<EditCollider>();
+        for (int i = 0; i < kBenchMax; ++i)
+            if (gBenchSpots[i].on) add(bc[i]);
+        return;
+    }
     for (const EditCollider &c : editCol_) add(c);
     if (withCar) add(carCol_);
 }
@@ -597,6 +1494,885 @@ void ForestApp::tickEditor(float dt) {
             world_.publishProp(kEditSlot0 + i, false, 0, 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
         if (editShownN_ > 0) world_.flushFlyerInstances();
         editShownN_ = 0;
+        // A RELOAD'S SWEEP (user 2026-11-29: "can you reload the crafting bench, its frozen"): a live reload that resets these
+        // statics forgets the benches while their last pieces stay drawn -- frozen. Once after every reload (a new static,
+        // false again then) every slot the benches use is put out, and everything still known is drawn again next frame
+        {
+            static bool benchSweepDone = false;
+            if (!benchSweepDone) {
+                benchSweepDone = true;
+                const Vec3 o(0.0f, -1000.0f, 0.0f);
+                const int top = kEditSlot0 + kEditSlots - 1;
+                const int n = 3 * kBenchMax + kPickVoxSlots + 1 + kKindN + 2 * kBenchMax;   // (benches, pencils, tools, voxels,
+                for (int k = 0; k < n; ++k)                                           //  the flight, the kinds, the prices)
+                    world_.publishProp(top - k, false, 0, 1, 1, 1, o, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+                world_.flushFlyerInstances();
+                gBenchDirty = true, gBenchShown = kBenchMax;
+                for (int i = 0; i < kBenchMax; ++i) gPencilShown[i] = false, gPickShown[i] = false;
+                gPickVoxShown = 0, gReqCubesShown = 0, gKindsShown = false, gTakeShown = false;
+                gPencilSettle = 3, gPickSettle = 3;
+                std::printf("v2: bench -- after the reload: every piece put out, %s\n",
+                            gBenchModel >= 0 ? "the benches drawn again" : "the benches FORGOTTEN -- /bench to set one down again"),
+                    std::fflush(stdout);
+            }
+        }
+        // THE BENCHES (/bench -- see gBenchAsk)
+        if (gBenchAsk == 2) {
+            gBenchAsk = 0;
+            for (int i = 0; i < kBenchMax; ++i) gBenchSpots[i].on = false, benchCols<EditCollider>()[i].ok = false;
+            gBenchDirty = true;
+            std::printf("v2: bench -- all taken away\n"), std::fflush(stdout);
+        }
+        // ITS FILE WATCHED (user 2026-11-29: "I edited the vox file... reload it in the game"): bench.vox's write time, looked
+        // at once a second once it has been loaded -- an edited one is loaded again, and every bench standing is redrawn and
+        // given its hitbox from it
+        const std::string benchFile = asset("game/assets/decoration/bench.vox");
+        const auto loadBench = [&]() {
+            std::error_code ec;
+            gBenchStamp = std::filesystem::last_write_time(benchFile, ec);
+            VoxModel mo, pen;
+            int penAt[3] = {0, 0, 0};
+            float printAt[3] = {-1.0f, -1.0f, -1.0f};
+            std::string err;
+            BenchPart hammerPart, printPart;
+            int topZ = 0;
+            if (benchLoadVox(benchFile, &mo, &err, &pen, penAt, printAt, &hammerPart, &printPart, &topZ)) {
+                gHammerPart = hammerPart, gPrintPart = printPart, gBenchTopZ = topZ, gRingSent = -1;
+                for (int i = 0; i < 3; ++i) gPrintAt[i] = printAt[i];
+                // ITS OWN COLOURS, EXACT (user 2026-11-29: "the color pallet is off" -- twice): NOTHING FORCED. Forcing each
+                // colour onto the nearest the world's table holds (the barrels' / the car's way) put the walnut on a tan and
+                // the blueprint on a green -- the table is full in water.bat and its nearest are other things' materials.
+                // Unforced, at tolerance 0, a colour the table has exactly takes that entry and the rest go in the model's
+                // OWN private table (World::privateModelEntry) -- exact, as the held hammer and pliers ("worst colour shift
+                // 0/255") and the trophy are
+                // ...AND ITS TABLE HANDED OUT (user 2026-11-29: "now its worse" -- green all over): the private tables are
+                // given out at load, so a model added after it read its private ids out of the wood's table. The caves'
+                // trap and the reloaded life's (app_frame.cpp): assignModelTables tops them up
+                int sx = 0, sy = 0, sz = 0;
+                world_.beginFlyerBatch();
+                const int m = world_.addFlyerModel(mo, "bench", &sx, &sy, &sz, /*keepVoxels=*/true, 0, /*avoidFoliage=*/true);   // (never a leaf's entry: the cabin roof's see-through checkerboard)
+                int px = 0, py = 0, pz = 0;
+                const int pm = pen.sx > 0 ? world_.addFlyerModel(pen, "bench pencil", &px, &py, &pz, /*keepVoxels=*/false, 0, true) : -1;
+                if (!gPickTried) {   // (the tools over the print, once -- see kBenchToolFileX)
+                    gPickTried = true;
+                    for (int it = 0; it < kBenchTools; ++it) {
+                        VoxModel pk;
+                        std::string perr;
+                        gToolModelX[it] = -1;
+                        gToolVoxX[it].clear();
+                        // (a "#piece" stays on the end of the path: voxLoadRef reads that piece alone)
+                        const std::string ref = kBenchToolFileX[it];
+                        const size_t hash = ref.find('#');
+                        const std::string full = hash == std::string::npos ? asset(ref) : asset(ref.substr(0, hash)) + ref.substr(hash);
+                        bool ok = voxLoadRef(full, &pk, &perr);
+                        gToolTurnedX[it] = false;
+                        if (ok && pk.sy > pk.sx) {   // (its face along y: turned a quarter, y across)
+                            VoxModel t;
+                            t.sx = pk.sy, t.sy = pk.sx, t.sz = pk.sz;
+                            t.pal = pk.pal;
+                            t.m.assign(size_t(t.sx) * size_t(t.sy) * size_t(t.sz), 0);
+                            for (int z = 0; z < pk.sz; ++z)
+                                for (int y = 0; y < pk.sy; ++y)
+                                    for (int x = 0; x < pk.sx; ++x)
+                                        t.m[size_t(y) + size_t(pk.sx - 1 - x) * size_t(t.sx) + size_t(z) * size_t(t.sx) * size_t(t.sy)] =
+                                            pk.at(x, y, z);   // (a quarter TURN -- x' = y, y' = sx-1-x -- not a mirror)
+                            pk = std::move(t);
+                            gToolTurnedX[it] = true;
+                        }
+                        if (ok) {
+                            {   // (its weight's middle, across and along -- see gToolCxX)
+                                double cx = 0.0, cy = 0.0;
+                                int nv = 0;
+                                for (int z = 0; z < pk.sz; ++z)
+                                    for (int y = 0; y < pk.sy; ++y)
+                                        for (int x = 0; x < pk.sx; ++x)
+                                            if (pk.at(x, y, z)) cx += x + 0.5, cy += y + 0.5, ++nv;
+                                gToolCxX[it] = nv ? float(cx / nv) : 0.5f * float(pk.sx);
+                                gToolCyX[it] = nv ? float(cy / nv) : 0.5f * float(pk.sy);
+                            }
+                            gToolModelX[it] = world_.addFlyerModel(pk, std::string("bench ") + kBenchToolNameX[it], &gToolSxX[it], &gToolSyX[it],
+                                                                  &gToolSzX[it], /*keepVoxels=*/false, 0, true);
+                            // (its voxels, the handle's bottom first and the head last -- each colour one 1-voxel model)
+                            int colourModel[256];
+                            for (int &c : colourModel) c = -2;
+                            for (int z = 0; z < pk.sz; ++z)
+                                for (int x = 0; x < pk.sx; ++x)
+                                    for (int y = 0; y < pk.sy; ++y) {
+                                        const uint8_t c = pk.at(x, y, z);
+                                        if (!c) continue;
+                                        if (colourModel[c] == -2) {
+                                            VoxModel one;
+                                            one.sx = one.sy = one.sz = 1;
+                                            one.m.assign(1, uint8_t(1));
+                                            one.pal[0] = pk.pal[size_t(c) - 1];
+                                            int a = 0, bb = 0, cc = 0;
+                                            colourModel[c] = world_.addFlyerModel(one, "bench tool voxel", &a, &bb, &cc, false, 0, true);
+                                        }
+                                        PickVox v;
+                                        v.x = x, v.y = y, v.z = z, v.model = colourModel[c];
+                                        if (v.model >= 0) gToolVoxX[it].push_back(v);
+                                    }
+                        }
+                        std::printf("v2: bench -- %s %s (%d x %d x %d, %zu voxels)%s%s\n", kBenchToolFileX[it],
+                                    gToolModelX[it] >= 0 ? "loaded" : "did NOT load", gToolSxX[it], gToolSyX[it], gToolSzX[it], gToolVoxX[it].size(),
+                                    perr.empty() ? "" : ": ", perr.c_str()), std::fflush(stdout);
+                    }
+                    gPickModel = gToolModelX[0], gPickSx = gToolSxX[0], gPickSy = gToolSyX[0], gPickSz = gToolSzX[0];
+                    gPickVox = gToolVoxX[0];
+                }
+                world_.endFlyerBatch();
+                gPencilModel = pm, gPencilSx = px, gPencilSy = py, gPencilSz = pz;
+                for (int i = 0; i < 3; ++i) gPencilAt[i] = penAt[i];
+                if (pen.sx > 0) {   // (the lead: the darkest voxel, at which end of the long axis)
+                    const int dims[3] = {pen.sx, pen.sy, pen.sz};
+                    const int ax = dims[0] >= dims[1] && dims[0] >= dims[2] ? 0 : dims[1] >= dims[2] ? 1 : 2;
+                    int dark = INT_MAX, at = 0;
+                    for (int z = 0; z < pen.sz; ++z)
+                        for (int y = 0; y < pen.sy; ++y)
+                            for (int x = 0; x < pen.sx; ++x) {
+                                const uint8_t c = pen.at(x, y, z);
+                                if (!c) continue;
+                                const auto &q = pen.pal[size_t(c) - 1];
+                                const int lum = int(q[0]) + int(q[1]) + int(q[2]);
+                                if (lum < dark) dark = lum, at = ax == 0 ? x : ax == 1 ? y : z;
+                            }
+                    for (int i = 0; i < 3; ++i) gPencilLead[i] = 0;
+                    gPencilLead[ax] = 2 * at + 1 > dims[ax] ? 1 : -1;
+                }
+                if (m >= 0) world_.assignModelTables();
+                if (m >= 0) gBenchModel = m, gBenchSx = sx, gBenchSy = sy, gBenchSz = sz;
+                if (m >= 0) {   // THE RINGS (see BenchPart): round each part's footprint, row by row, in the air beside it
+                    int white = 0, bestL = -1;
+                    bool used[256] = {};
+                    for (uint8_t v : mo.m) used[v] = true;
+                    for (int e2 = 1; e2 <= 255; ++e2) {
+                        if (!used[e2]) continue;
+                        const auto &q = mo.pal[size_t(e2) - 1];
+                        const int l = int(q[0]) + int(q[1]) + int(q[2]) - 2 * (std::max({q[0], q[1], q[2]}) - std::min({q[0], q[1], q[2]}));
+                        if (l > bestL) bestL = l, white = e2;
+                    }
+                    const uint8_t wid = white ? world_.flyerId(m, white) : uint8_t(0);
+                    // (the flyer's layout: x across, y up -- the file's z -- and z along -- the file's y)
+                    const auto solid = [&](int x, int y, int z) { return mo.at(x, y, z) != 0 || pen.sx > 0 &&
+                        x - penAt[0] >= 0 && y - penAt[1] >= 0 && z - penAt[2] >= 0 && pen.at(x - penAt[0], y - penAt[1], z - penAt[2]) != 0; };
+                    for (int r = 0; r < 2; ++r) {
+                        const BenchPart &bp = r == 0 ? gHammerPart : gPrintPart;
+                        std::vector<uint8_t> &vol = gRingVol[r];
+                        vol.assign(size_t(sx) * size_t(sy) * size_t(sz), 0);
+                        std::unordered_map<int, bool> in;
+                        for (int k : bp.vox) in[k] = true;
+                        // (THE THING ITSELF for the wire outline -- the shader finds its outer edges; the ring of
+                        //  voxels round it is gone, user 2026-11-29: "make the white outline not voxels, but a thin line")
+                        (void)solid;
+                        for (int k : bp.vox) {
+                            const int x = k & 255, y = (k >> 8) & 255, z = k >> 16;
+                            if (x >= sx || y >= sz || z >= sy) continue;
+                            vol[size_t(x) + size_t(y) * size_t(sx) + size_t(z) * size_t(sx) * size_t(sz)] = wid ? wid : uint8_t(1);
+                        }
+                    }
+                    if (gKindCubeM[0] < 0) {   // THE KINDS' VOXELS, once (see kKindShowM) -- one 10 cm voxel each
+                        world_.beginFlyerBatch();
+                        for (int k = 0; k < kKindN; ++k) {
+                            VoxModel cube;
+                            cube.sx = cube.sy = cube.sz = 1;
+                            cube.m.assign(1, uint8_t(1));
+                            const int vk = kKindShowM[k];
+                            cube.pal[0] = {kVoxKindRgb[vk][0], kVoxKindRgb[vk][1], kVoxKindRgb[vk][2], 255};
+                            int a = 0, bb = 0, cc = 0;
+                            gKindCubeM[k] = world_.addFlyerModel(cube, std::string("bench ") + voxKindName(vk) + " voxel", &a, &bb, &cc, false, 0, true);
+                        }
+                        world_.endFlyerBatch();
+                        world_.assignModelTables();
+                    }
+                }
+            }
+            std::printf("v2: bench -- %s %s (%d x %d x %d)%s%s\n", benchFile.c_str(), gBenchModel >= 0 ? "loaded" : "did NOT load",
+                        gBenchSx, gBenchSy, gBenchSz, err.empty() ? "" : ": ", err.c_str()), std::fflush(stdout);
+        };
+        // (a code change to how it loads: loaded again once, as an edit to the file would -- a new static, so 0 after a reload)
+        static int benchLoaderVer = 0;
+        for (int i = 0; i < kBenchMax; ++i)   // (a tool past the list -- the sapling taken off it, 2026-11-29: the first)
+            if (gPickItem[i] >= kBenchTools || gPickNext[i] >= kBenchTools) gPickItem[i] = gPickNext[i] = 0, gPickUp[i] = false, gPickTau[i] = 0.0f;
+        if (gTakeTool >= kBenchTools) gTakeTool = -1;
+        if (benchLoaderVer != 24) {   // (19: the smaller sapling; 20: the spruce sapling, slot 268 -- tools/export_one_tree)
+            benchLoaderVer = 24;   // (21: the user's edited spruce sapling, the one-leaf stick)
+            if (gBenchTried) gBenchStamp = std::filesystem::file_time_type{}, gBenchCheckMs = -1e12;
+            gPickTried = false;   // (and the pickaxe, its voxels with it)
+        }
+        if (gBenchTried && simMs_ - gBenchCheckMs > 1000.0) {
+            gBenchCheckMs = simMs_;
+            std::error_code ec;
+            const auto t = std::filesystem::last_write_time(benchFile, ec);
+            if (!ec && t != gBenchStamp) {
+                loadBench();
+                if (gBenchModel >= 0) gBenchOx = 1e300;   // (every hitbox again, from the new voxels -- below)
+            }
+        }
+        // (the local frame each bench is drawn and stood on in: rebuilt when the origin moves, or the model changed)
+        const double box = clip_.ok ? clip_.originX : 0.0, boz = clip_.ok ? clip_.originZ : 0.0;
+        const auto benchLocal = [&](const BenchSpot &b) { return Vec3(float(b.wx - box), b.y, float(b.wz - boz)); };
+        if (gBenchModel >= 0 && (box != gBenchOx || boz != gBenchOz)) {
+            gBenchOx = box, gBenchOz = boz;
+            for (int i = 0; i < kBenchMax; ++i)
+                if (gBenchSpots[i].on)
+                    editBuildCollider(&benchCols<EditCollider>()[i], gBenchModel, gBenchSx, gBenchSy, gBenchSz, benchLocal(gBenchSpots[i]),
+                                      gBenchSpots[i].yaw, gBenchSpots[i].y);
+            gBenchDirty = true;
+        }
+        if (gBenchAsk == 4) {   // (E again: the bench being placed, away)
+            gBenchAsk = 0;
+            if (gBenchPlacing && gBenchGrab >= 0) gBenchSpots[gBenchGrab].on = false, gBenchDirty = true;
+            gBenchPlacing = false, gBenchPlaceClick = false, gBenchGrab = -1;
+            std::printf("v2: bench -- E: put away\n"), std::fflush(stdout);
+        }
+        if (gBenchAsk == 1 || gBenchAsk == 3) {
+            const bool placing = gBenchAsk == 3;
+            gBenchAsk = 0;
+            if (!gBenchTried) {
+                gBenchTried = true;
+                gBenchCheckMs = simMs_;
+                loadBench();
+            }
+            if (gBenchModel >= 0) {
+                Vec3 f = forward();
+                f.y = 0.0f;
+                const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+                f = fl > 1e-3f ? f * (1.0f / fl) : Vec3(0.0f, 0.0f, 1.0f);
+                // a quarter turn, its front (the vise, the nose) the one nearest to facing you
+                const int q = int(std::lround(std::atan2(-f.x, -f.z) / 1.5707963f)) & 3;
+                BenchSpot b;
+                // (TURNED HALF ROUND -- user 2026-11-29: "when typing in /bench rotate the bench 180 degrees": its back to you
+                //  now; the same footprint, so the corner snap and the ground under it are unchanged)
+                b.yaw = float((q + 2) & 3) * 1.5707963f;
+                b.on = true;
+                const float ex = float(q & 1 ? gBenchSz : gBenchSx) * VOXEL_M, ez = float(q & 1 ? gBenchSx : gBenchSz) * VOXEL_M;
+                Vec3 p = player_.pos + f * (0.5f * float(gBenchSz) * VOXEL_M + 1.0f);
+                p.x = std::floor((p.x - 0.5f * ex) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ex;   // (its corner on a 10 cm line)
+                p.z = std::floor((p.z - 0.5f * ez) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ez;
+                // ON THE LOWEST GROUND UNDER IT (nothing floats: the uphill legs sink in)
+                const WalkWorld w = walkWorld();
+                float y = 1e30f;
+                for (int a = -1; a <= 1; ++a)
+                    for (int c = -1; c <= 1; ++c)
+                        y = std::min(y, walkGroundM(w, p.x + float(a) * (0.5f * ex - 0.05f), p.z + float(c) * (0.5f * ez - 0.05f)));
+                p.y = std::round(y / VOXEL_M) * VOXEL_M;
+                b.wx = box + double(p.x), b.wz = boz + double(p.z), b.y = p.y;
+                // ONE BENCH AT A TIME (user 2026-11-29: "you can only have one at a time"): a new one -- E's or /bench's --
+                // takes the one standing away, its tool, its pencil and its voxels' column with it
+                for (int j = 0; j < kBenchMax; ++j) {
+                    if (!gBenchSpots[j].on) continue;
+                    gBenchSpots[j].on = false;
+                    benchCols<EditCollider>()[j].ok = false;
+                    gPickUp[j] = false, gPickTau[j] = 0.0f, gPickSpin[j] = 0.0f;
+                    gPencilUp[j] = false, gPencilLift[j] = 0.0f;
+                    if (gKindsBench == j) gKindsUp = false, gKindsTau = 0.0f;
+                    if (gBenchGrab == j) gBenchGrab = -1, gBenchPlacing = false, gBenchPlaceClick = false;
+                }
+                const int i = gBenchNext;
+                gBenchNext = (gBenchNext + 1) % kBenchMax;
+                gBenchSpots[i] = b;
+                gBenchDirty = true;
+                if (placing) {   // (E's: carried, no hitbox, until the left click puts it down -- see gBenchPlacing)
+                    benchCols<EditCollider>()[i].ok = false;
+                    gBenchGrab = i, gBenchGrabFresh = false, gBenchGrabDist = 2.2f;
+                    gBenchPlacing = true, gBenchPlaceClick = false;
+                    std::printf("v2: bench -- E: a bench in hand, left click to set it down\n"), std::fflush(stdout);
+                } else {
+                    editBuildCollider(&benchCols<EditCollider>()[i], gBenchModel, gBenchSx, gBenchSy, gBenchSz, p, b.yaw, b.y);
+                    std::printf("v2: bench -- set down at local (%.1f, %.1f, %.1f), turn %d\n", double(p.x), double(p.y), double(p.z), q),
+                        std::fflush(stdout);
+                }
+            }
+        }
+        bool benchRedrawn = false;
+        if (gBenchSettle > 0 && --gBenchSettle == 0) gBenchDirty = true, gBenchSettle = -1;   // (the settle's own publish)
+        if (gBenchDirty && gBenchModel >= 0) {
+            gBenchDirty = false;
+            gBenchSettle = gBenchSettle == -1 ? 0 : 2;   // (a change: published again 2 frames on, as tickHouses' settle)
+            const Vec3 up(0.0f, 1.0f, 0.0f);
+            for (int i = 0; i < kBenchMax; ++i) {
+                const BenchSpot &b = gBenchSpots[i];
+                const int slot = kEditSlot0 + kEditSlots - 1 - i;   // (from the top of the editor's slots down)
+                if (!b.on) {
+                    if (i < gBenchShown)
+                        world_.publishProp(slot, false, gBenchModel, gBenchSx, gBenchSy, gBenchSz, pos_, Vec3(1, 0, 0), up,
+                                           Vec3(0, 0, 1), false);
+                    continue;
+                }
+                const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                world_.publishProp(slot, true, gBenchModel, gBenchSx, gBenchSy, gBenchSz,
+                                   benchLocal(b) + up * (float(gBenchSy) * VOXEL_M * 0.5f), right, up, into, false);
+            }
+            world_.flushFlyerInstances();
+            gBenchShown = kBenchMax;
+            benchRedrawn = true;
+        }
+        // THE PENCIL ON EACH BENCH (see gPencilModel): drawn every frame while one is lifted or moving (its motion read
+        // frame to frame), then a few frames more -- the settle -- and after any redraw of the benches
+        if (gPencilModel >= 0 && gBenchModel >= 0) {
+            const float pdt = std::clamp(dt, 0.0f, 0.05f);
+            gPencilT += double(pdt);
+            bool moving = false;
+            for (int i = 0; i < kBenchMax; ++i) {
+                float &l = gPencilLift[i];
+                const float want = (kPencilLevitates && gBenchSpots[i].on && gPencilUp[i]) ? 1.0f : 0.0f;
+                l = want > l ? std::min(want, l + pdt / 0.9f) : std::max(want, l - pdt / 0.9f);
+                if (l > 0.0f) moving = true;
+            }
+            if (moving) gPencilSettle = 3;
+            const bool draw = moving || gPencilSettle > 0 || benchRedrawn;
+            if (!moving && gPencilSettle > 0) --gPencilSettle;
+            if (draw) {
+                const Vec3 up(0.0f, 1.0f, 0.0f);
+                for (int i = 0; i < kBenchMax; ++i) {
+                    const BenchSpot &b = gBenchSpots[i];
+                    const int slot = kEditSlot0 + kEditSlots - 1 - kBenchMax - i;   // (under the benches' own)
+                    if (!b.on) {
+                        if (gPencilShown[i])
+                            world_.publishProp(slot, false, gPencilModel, gPencilSx, gPencilSy, gPencilSz, pos_, Vec3(1, 0, 0), up,
+                                               Vec3(0, 0, 1), false);
+                        gPencilShown[i] = false;
+                        continue;
+                    }
+                    const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                    const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                    // (its middle at rest: the file's x across, z up, y along -- the flyer's x, y, z)
+                    const Vec3 rest = corner + right * ((float(gPencilAt[0]) + 0.5f * float(gPencilSx)) * VOXEL_M) +
+                                      up * ((float(gPencilAt[2]) + 0.5f * float(gPencilSy)) * VOXEL_M) +
+                                      into * ((float(gPencilAt[1]) + 0.5f * float(gPencilSz)) * VOXEL_M);
+                    const float l = gPencilLift[i], s = l * l * (3.0f - 2.0f * l);
+                    const float ph = float(gPencilT) + 1.7f * float(i);
+                    // (0.45 -> 0.35 m, user 2026-11-29: "move the pencil down a voxel when levitating")
+                    const float h = 0.35f * s + 0.05f * s * std::sin(2.4f * ph);
+                    // STOOD ON ITS LEAD: its frame turned about the level axis across its lead's way, a quarter turn at the top
+                    // (Rodrigues), the lead's end swung down to the bench -- then turned slowly about the vertical as it hangs
+                    const Vec3 lead = right * float(gPencilLead[0]) + into * float(gPencilLead[1]) + up * float(gPencilLead[2]);
+                    Vec3 fr[3] = {right, up, into};
+                    const Vec3 down(0.0f, -1.0f, 0.0f);
+                    Vec3 axis = cross(lead, down);
+                    const float al = std::sqrt(dot(axis, axis));
+                    if (al > 1e-3f) {
+                        axis = axis * (1.0f / al);
+                        const float th = 1.5707963f * s, ct = std::cos(th), st = std::sin(th);
+                        for (Vec3 &v : fr) v = v * ct + cross(axis, v) * st + axis * (dot(axis, v) * (1.0f - ct));
+                    }
+                    const float a = 0.3f * s * std::sin(1.1f * ph);   // (a slow sway about the vertical as it hangs)
+                    const float ca = std::cos(a), sa = std::sin(a);
+                    for (Vec3 &v : fr) v = Vec3(v.x * ca + v.z * sa, v.y, -v.x * sa + v.z * ca);
+                    world_.publishProp(slot, true, gPencilModel, gPencilSx, gPencilSy, gPencilSz, rest + up * h, fr[0], fr[1], fr[2], false);
+                    gPencilShown[i] = true;
+                }
+                world_.flushFlyerInstances();
+            }
+        }
+        // WHAT THE CROSSHAIR IS ON (see BenchPart): the hammer or the print of the nearest bench within 4 m -- their boxes
+        // a voxel taller, so the thin things are easy to find
+        gHoverBench = -1, gHoverPart = -1;
+        // (THE OUTLINE AND THE HAMMER'S VOXELS OFF -- user 2026-11-29: "remove the outline and remove the hammer feature":
+        //  nothing is hovered, so no wire is drawn and the hammer's click is never the hammer's; the column put away.
+        //  kBenchHover brings both back)
+        // (...THE HAMMER BACK -- user 2026-11-29: "bring back the hammer mechanic": the crosshair finds the hammer again and
+        //  its click raises the voxels' column; the WIRE OUTLINE stays off -- kBenchOutline)
+        constexpr bool kBenchHover = true;
+        // (BACK -- user 2026-11-29: "bring back the white wire outlines" -- then "its a little blurry": the shader's wire is
+        //  traced at the render's size and upscaled; drawEditorHud draws it now, at the screen's own -- kBenchOutline the old)
+        constexpr bool kBenchOutline = false;
+        if (!kBenchHover) gKindsUp = false;
+        if (kBenchHover && gBenchModel >= 0 && !buildMode_ && !craftOpen_ && !menuOpen_ && !consoleOpen_) {
+            const Vec3 up(0.0f, 1.0f, 0.0f), eye = player_.eyePosition(), dir = forward();
+            float bestT = 4.0f;
+            for (int i = 0; i < kBenchMax; ++i) {
+                const BenchSpot &b = gBenchSpots[i];
+                if (!b.on) continue;
+                const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                for (int part = 0; part < 2; ++part) {
+                    const BenchPart &bp = part == 0 ? gHammerPart : gPrintPart;
+                    if (bp.vox.empty()) continue;
+                    const Vec3 c = corner + right * (0.5f * float(bp.lo[0] + bp.hi[0] + 1) * VOXEL_M) +
+                                   into * (0.5f * float(bp.lo[1] + bp.hi[1] + 1) * VOXEL_M) +
+                                   up * (0.5f * float(bp.lo[2] + bp.hi[2] + 2) * VOXEL_M);
+                    const Vec3 ax[3] = {right, up, into};
+                    const float half[3] = {0.5f * float(bp.hi[0] - bp.lo[0] + 1) * VOXEL_M, 0.5f * float(bp.hi[2] - bp.lo[2] + 2) * VOXEL_M,
+                                           0.5f * float(bp.hi[1] - bp.lo[1] + 1) * VOXEL_M};
+                    const float t = rayBox(eye, dir, c, ax, half, bestT);
+                    if (t >= 0.0f && t < bestT) bestT = t, gHoverBench = i, gHoverPart = part;
+                }
+            }
+        }
+        // THE WHITE OUTLINE (user 2026-11-29: "when hovering the mouse over the blueprint or hammer, have a white outline
+        // around the object"): its ring of white voxels, see-through, by the build hologram -- never while [B] uses it
+        if (!buildMode_) {
+            if (kBenchOutline && gHoverPart >= 0 && !gRingVol[gHoverPart].empty()) {
+                if (gRingSent != gHoverPart) {
+                    tracer_.setBuildModel(gBenchSx, gBenchSy, gBenchSz, gRingVol[gHoverPart], world_.flyerMatBase(gBenchModel));
+                    gRingSent = gHoverPart;
+                    buildModelSent_ = false, buildBarrelSent_ = -1;   // (the house's / the barrel's voxels are not on the GPU now)
+                }
+                const BenchSpot &b = gBenchSpots[gHoverBench];
+                const Vec3 up(0.0f, 1.0f, 0.0f), into = editFwd(b.yaw) * -1.0f, r = cross(up, into);
+                const Vec3 c = benchLocal(b) - r * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                const float sc = 1.0f / VOXEL_M;
+                const float rows[12] = {r.x * sc, 0.0f, r.z * sc, -(c.x * r.x + c.z * r.z) * sc,
+                                        0.0f, sc, 0.0f, -c.y * sc,
+                                        into.x * sc, 0.0f, into.z * sc, -(c.x * into.x + c.z * into.z) * sc};
+                tracer_.setBuildHolo(true, rows);
+                gBuildOutline = true;
+            } else if (gRingSent >= 0 || gBuildOutline) {
+                tracer_.setBuildHolo(false, nullptr);
+                gBuildOutline = false;
+            }
+        } else {
+            gBuildOutline = false;   // ([B]'s own hologram, as it was)
+        }
+        // THE VOXELS OF THE WORLD (see kKindShowM): up 0.4 s, hung in a row over the bench, put away the same way
+        {
+            const float pdt = std::clamp(dt, 0.0f, 0.05f);
+            const float want = gKindsUp && gKindsBench >= 0 && gBenchSpots[gKindsBench].on ? 1.0f : 0.0f;
+            const bool moved = gKindsTau != want;
+            gKindsTau = want > gKindsTau ? std::min(want, gKindsTau + pdt / 0.4f) : std::max(want, gKindsTau - pdt / 0.4f);
+            const int base = kEditSlot0 + kEditSlots - 1 - 3 * kBenchMax - kPickVoxSlots - 1;
+            const Vec3 up(0.0f, 1.0f, 0.0f);
+            gBenchLabels.clear();
+            gBenchLabelSel.clear();
+            gKindRowsLive = false;
+            if (gKindsTau > 0.0f && gKindCubeM[0] >= 0 && gKindsBench >= 0) {
+                const BenchSpot &b = gBenchSpots[gKindsBench];
+                const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                const float s = gKindsTau * gKindsTau * (3.0f - 2.0f * gKindsTau);
+                // (the column faces you -- the page's right is the view's, level -- on the bench's left, the words to the
+                //  right of each voxel; it rises out of the top as it comes up)
+                Vec3 pr = cross(forward(), up);
+                const float prl = std::sqrt(dot(pr, pr));
+                pr = prl > 1e-3f ? pr * (1.0f / prl) : right;
+                // (OVER THE HAMMER, CENTRED -- user 2026-11-29: "center the voxels on the hammer above it": the column's
+                //  voxels stand over the hammer's middle, from its top up)
+                const Vec3 bcorner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                const BenchPart &hp = gHammerPart;
+                const Vec3 col = hp.vox.empty()
+                                     ? benchLocal(b) + up * (float(gBenchTopZ + 1) * VOXEL_M)
+                                     : bcorner + right * (0.5f * float(hp.lo[0] + hp.hi[0] + 1) * VOXEL_M) +
+                                           into * (0.5f * float(hp.lo[1] + hp.hi[1] + 1) * VOXEL_M) + up * (float(hp.hi[2] + 1) * VOXEL_M);
+                int row = 0;
+                for (int k = 0; k < kKindN; ++k) {
+                    if (!kKindInColumn[k]) {   // (dirt and sand: off the column -- kKindInColumn)
+                        gKindSelM[gKindsBench][k] = false;
+                        gKindRowAtM[k] = Vec3(0.0f, -1.0e6f, 0.0f);
+                        if (gKindCubeM[k] >= 0)
+                            world_.publishProp(base - k, false, gKindCubeM[k], 1, 1, 1, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1), false);
+                        continue;
+                    }
+                    // STILL (user 2026-11-29: "keep the voxels when clicking on the hammer to stay put when floating and stop
+                    // it from rotating"): no bob, no turn -- square to the bench, where the rise leaves them
+                    const Vec3 r2 = right, in2 = into;
+                    const Vec3 at = col + up * (0.25f + (0.15f * float(kKindColumnN - 1 - row) + 0.3f) * s);
+                    ++row;
+                    gKindRowAtM[k] = at, gKindRowPr = pr;
+                    gKindCubeR = right, gKindCubeIn = into;   // (r2 / in2 below: the wire is drawn on these)
+                    gKindRowsLive = gKindsUp && gKindsTau >= 1.0f;
+                    world_.publishProp(base - k, true, gKindCubeM[k], 1, 1, 1, at, r2, up, in2, false);
+                    if (s > 0.6f) {
+                        BenchLabel lb;
+                        lb.text = std::string(voxKindName(kKindShowM[k])) + " " + benchBits(world_.voxMem(kKindShowM[k]));
+                        // (THE WORDS ON THE VOXEL'S LEFT -- user 2026-11-29: "the left column, put the words on the left side":
+                        //  `left` is where the line ENDS now, right-aligned by drawEditorHud)
+                        lb.left = at - pr * 0.1f, lb.right = pr, lb.up = up;
+                        gBenchLabels.push_back(lb);
+                        gBenchLabelSel.push_back(gKindSelM[gKindsBench][k]);
+                    }
+                }
+                gKindsShown = true;
+                world_.flushFlyerInstances();
+            } else if (gKindsShown || moved) {
+                for (int k = 0; k < kKindN; ++k)
+                    if (gKindCubeM[k] >= 0)
+                        world_.publishProp(base - k, false, gKindCubeM[k], 1, 1, 1, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1), false);
+                for (int k = 0; k < 6; ++k)   // (the old 2 x 2 x 2 cubes too, from before the reload)
+                    if (gKindModel[k] >= 0)
+                        world_.publishProp(base - k, false, gKindModel[k], 2, 2, 2, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1), false);
+                gKindsShown = false;
+                world_.flushFlyerInstances();
+            }
+        }
+        const auto benchCue = [&](int k) {   // (see gBenchSfx)
+            if (gBenchCue[k] == -2) gBenchCue[k] = toolSfx_.loadCue(opt_.soundDir + "/" + kBenchCueFile[k] + ".wav", kBenchCueBase[k], 2);
+            toolSfx_.playCue(gBenchCue[k]);
+        };
+        const auto benchDeny = [&]() {
+            if (benchSfxOn()) benchCue(8);
+            else toolSfx_.craftDenied();
+        };
+        if (!gBenchSay.empty()) {   // (the clicks' word -- see gBenchSay)
+            parrotNote_ = gBenchSay;
+            parrotNoteAtMs_ = simMs_;
+            benchDeny();
+            gBenchSay.clear();
+        }
+        if (gBenchSfx) {
+            if (benchSfxOn())
+                for (int k = 0; k < 9; ++k)
+                    if (gBenchSfx & (1u << k)) benchCue(k);
+            gBenchSfx = 0u;
+        }
+        // LEFT CLICK TAKES THE TOOL (see gTakeAsk): into the kit, flown to you; refused if you carry one already
+        if (gTakeAsk >= 0) {
+            const int i = gTakeAsk;
+            gTakeAsk = -1;
+            const int it = gPickItem[i];
+            int t = -1;
+            for (int k = 0; k < held_.count(); ++k)
+                if (held_.tool(k).name && std::string(held_.tool(k).name) == kBenchToolHeldX[it]) t = k;
+            if (t < 0) {
+                parrotNote_ = std::string("there is no ") + kBenchToolNameX[it] + " to carry yet";
+                parrotNoteAtMs_ = simMs_;
+                benchDeny();
+            } else if (held_.tool(t).carried && !held_.stacks(t)) {
+                parrotNote_ = std::string("you already have the ") + kBenchToolNameX[it];
+                parrotNoteAtMs_ = simMs_;
+                benchDeny();
+            } else if (!benchCanPay(world_, kBenchToolHeldX[it], false)) {
+                // SHORT OF ITS VOXELS, IT STAYS ON THE BENCH (user 2026-11-29: "if the player doesnt have enough voxels,
+                // they cant left c lick on the item to get it"): its recipe (craftCostOf) against what you hold
+                parrotNote_ = std::string("you need more voxels for the ") + kBenchToolNameX[it];
+                parrotNoteAtMs_ = simMs_;
+                benchDeny();
+            } else if (gTakeTool < 0) {
+                // ...AND TAKEN, IT IS PAID FOR (as the crafting menu's make is: its voxels out of what you hold)
+                benchCanPay(world_, kBenchToolHeldX[it], true);
+                // (given AS IT LANDS -- below -- so it is in the kit and in the hand at the same moment it reaches it)
+                gTakeHeld = t;
+                toolSfx_.uiHover();
+                // (from where it hangs, as it hangs: the bench is bare at once, the tool in flight in its own slot)
+                const BenchSpot &b = gBenchSpots[i];
+                const Vec3 up(0.0f, 1.0f, 0.0f), into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                const float ca = std::cos(gPickSpin[i]), sa = std::sin(gPickSpin[i]);
+                gTakeR = right * ca + into * sa, gTakeIn = into * ca - right * sa;
+                gTakeFrom = corner + right * (gPrintAt[0] * VOXEL_M) + into * (gPrintAt[1] * VOXEL_M) +
+                            up * (float(gPrintAt[2]) * VOXEL_M + 0.35f + 0.5f * float(gToolSyX[it]) * VOXEL_M) -
+                            gTakeR * ((gToolCxX[it] - 0.5f * float(gToolSxX[it])) * VOXEL_M) -
+                            gTakeIn * ((gToolCyX[it] - 0.5f * float(gToolSzX[it])) * VOXEL_M);
+                gTakeTool = it, gTakeT0 = simMs_;
+                gPickUp[i] = false, gPickTau[i] = 0.0f, gPickSpin[i] = 0.0f;
+                std::printf("v2: bench -- left click: the %s on its way to the hand\n", kBenchToolNameX[it]), std::fflush(stdout);
+            }
+        }
+        // A SMOOTH HAND-OFF (user 2026-11-29: "when the item transitions form the bench to the players hand, have it be a
+        // smooth hand off, currently it just goes into the players inventory then appears in hand"): it flies to where the
+        // hand holds THAT tool -- the held pose's anchor and its three axes, HeldItem::xform's at rest (no swing, no bob) --
+        // turning into the hand's frame on the way; as it lands it is given, put straight in the hand (selectNow: no drop,
+        // no bounce) and the flying copy goes in the same frame
+        if (gTakeTool >= 0 || gTakeShown) {
+            const int slot = kEditSlot0 + kEditSlots - 1 - 3 * kBenchMax - kPickVoxSlots;
+            const float u = float((simMs_ - gTakeT0) / kTakeMs);
+            const int it = gTakeTool;
+            if (it >= 0 && u < 1.0f && gToolModelX[it] >= 0 && gTakeHeld >= 0) {
+                // (the hand's frame for that tool -- see HeldItem::xform: R = Rx(pitch) Ry(yaw) Rz(roll), in camera space;
+                //  the model's width the pose's x, its height the pose's z, its depth the pose's y)
+                const Tool &ht = held_.tool(gTakeHeld);
+                const HeldPose &ps = ht.pose;
+                const float cy = std::cos(ps.yaw), sy = std::sin(ps.yaw), cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
+                const float cr = std::cos(ps.roll), sr = std::sin(ps.roll);
+                const Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+                const Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+                const Vec3 az(sy, -cy * sp, cy * cp);
+                const Vec3 cu = camRight(), cv = camUp(), cw = forward();
+                const auto toWorld = [&](const Vec3 &v) { return cu * v.x + cv * v.y + cw * v.z; };
+                const Vec3 hx = toWorld(ax), hy = toWorld(az), hz = toWorld(ay);   // width, height, depth
+                const float vox = ps.scale * VOXEL_M;
+                const Vec3 anchorW = pos_ + toWorld(Vec3(ps.x, ps.y, ps.z) * VOXEL_M);
+                const float a0 = ht.anchor[0] >= 0.0f ? ht.anchor[0] : 0.5f * float(ht.sx);
+                const float a1 = ht.anchor[1] >= 0.0f ? ht.anchor[1] : 0.5f * float(ht.sy);
+                const float a2 = ht.anchor[2] >= 0.0f ? ht.anchor[2] : 0.5f * float(ht.sz);
+                const Vec3 cornerH = anchorW - (hx * a0 + hy * a1 + hz * a2) * vox;
+                const Vec3 handMid = cornerH + (hx * (0.5f * float(ht.sx)) + hy * (0.5f * float(ht.sy)) + hz * (0.5f * float(ht.sz))) * vox;
+                // (this copy's own axes in that frame: a turned one's width runs along the file's y, its depth back along x)
+                const Vec3 toR = gToolTurnedX[it] ? hz : hx, toU = hy, toI = gToolTurnedX[it] ? hx * -1.0f : hz;
+                const float e = u * u * (3.0f - 2.0f * u);
+                const Vec3 at = gTakeFrom * (1.0f - e) + handMid * e + Vec3(0.0f, 0.12f * std::sin(3.1415927f * e), 0.0f);
+                // (the axes blended and squared up again -- both frames are right-handed, so nothing flips on the way)
+                const auto unit = [](const Vec3 &v) {
+                    const float l = std::sqrt(dot(v, v));
+                    return l > 1e-6f ? v * (1.0f / l) : Vec3(1.0f, 0.0f, 0.0f);
+                };
+                const Vec3 r = unit(gTakeR * (1.0f - e) + toR * e);
+                const Vec3 up = unit(Vec3(0.0f, 1.0f, 0.0f) * (1.0f - e) + toU * e - r * dot(r, Vec3(0.0f, 1.0f, 0.0f) * (1.0f - e) + toU * e));
+                const Vec3 in = cross(r, up);
+                world_.publishProp(slot, true, gToolModelX[it], gToolSxX[it], gToolSyX[it], gToolSzX[it], at, r, up, in, false);
+                gTakeShown = true;
+            } else {
+                if (it >= 0 && gTakeHeld >= 0 && u >= 1.0f) {   // ITS LANDING: in the kit and in the hand
+                    held_.give(gTakeHeld);
+                    held_.selectNow(gTakeHeld);
+                    if (benchSfxOn()) benchCue(7);   // (the 8-bit pick-up, as it reaches the hand)
+                    else toolSfx_.pickedUp();
+                    std::printf("v2: bench -- the %s into the hand\n", kBenchToolNameX[it]), std::fflush(stdout);
+                }
+                if (gTakeShown && gPickModel >= 0)
+                    world_.publishProp(slot, false, gPickModel, 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+                gTakeShown = false, gTakeTool = -1, gTakeHeld = -1;
+            }
+            world_.flushFlyerInstances();
+        }
+        // THE BENCH CARRIED (see gBenchGrab): while the left button is held it rides the grab's distance ahead, on the lowest
+        // ground under its footprint (its own hitbox off meanwhile -- the ground found must not be its own top); let go,
+        // it is set down on a 10 cm line and its hitbox built again
+        if (gBenchGrab >= 0 && gBenchModel >= 0) {
+            BenchSpot &b = gBenchSpots[gBenchGrab];
+            const bool held = gBenchPlacing ? b.on && !gBenchPlaceClick
+                                            : b.on && getInputState().isMouseButtonDown(Falcor::Input::MouseButton::Left) && !menuOpen_ && !craftOpen_;
+            if (gBenchPlacing) {   // (E's bench keeps its back to you, a quarter turn at a time, as /bench sets one)
+                Vec3 fv = forward();
+                const int qv = int(std::lround(std::atan2(-fv.x, -fv.z) / 1.5707963f)) & 3;
+                b.yaw = float((qv + 2) & 3) * 1.5707963f;
+            }
+            const int q = int(std::lround(b.yaw / 1.5707963f)) & 3;
+            const float ex = float(q & 1 ? gBenchSz : gBenchSx) * VOXEL_M, ez = float(q & 1 ? gBenchSx : gBenchSz) * VOXEL_M;
+            if (gBenchGrabFresh) {
+                gBenchGrabFresh = false;
+                const Vec3 d = benchLocal(b) - player_.pos;
+                gBenchGrabDist = std::clamp(std::sqrt(d.x * d.x + d.z * d.z), 1.2f, 4.0f);
+                benchCols<EditCollider>()[gBenchGrab].ok = false;
+            }
+            Vec3 f = forward();
+            f.y = 0.0f;
+            const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+            f = fl > 1e-3f ? f * (1.0f / fl) : Vec3(0.0f, 0.0f, 1.0f);
+            Vec3 p = player_.pos + f * gBenchGrabDist;
+            if (!held) {   // (set down: its corner on a 10 cm line)
+                p.x = std::floor((p.x - 0.5f * ex) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ex;
+                p.z = std::floor((p.z - 0.5f * ez) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ez;
+            }
+            const WalkWorld w = walkWorld();
+            float y = 1e30f;
+            for (int a = -1; a <= 1; ++a)
+                for (int c = -1; c <= 1; ++c)
+                    y = std::min(y, walkGroundM(w, p.x + float(a) * (0.5f * ex - 0.05f), p.z + float(c) * (0.5f * ez - 0.05f)));
+            p.y = std::round(y / VOXEL_M) * VOXEL_M;
+            b.wx = box + double(p.x), b.wz = boz + double(p.z), b.y = p.y;
+            gBenchDirty = true;
+            if (!held) {
+                editBuildCollider(&benchCols<EditCollider>()[gBenchGrab], gBenchModel, gBenchSx, gBenchSy, gBenchSz, p, b.yaw, b.y);
+                std::printf("v2: bench -- set down at local (%.1f, %.1f, %.1f)\n", double(p.x), double(p.y), double(p.z)), std::fflush(stdout);
+                gBenchGrab = -1;
+                gBenchPlacing = false, gBenchPlaceClick = false;
+            }
+        }
+        // OUT OF ITS RANGE, A BENCH PUTS ITS THINGS AWAY (user 2026-11-29: "if the player gets out of range with the crafting
+        // table, the ui dissapears (smoothly)"): past kBenchRangeM from a bench, its tool comes apart into the print and its
+        // voxels' column sinks -- their own animations, the words going with them
+        {
+            constexpr float kBenchRangeM = 6.0f;
+            for (int i = 0; i < kBenchMax; ++i) {
+                const BenchSpot &b = gBenchSpots[i];
+                if (!b.on) continue;
+                const Vec3 d = benchLocal(b) - player_.pos;
+                if (d.x * d.x + d.z * d.z <= kBenchRangeM * kBenchRangeM) continue;
+                if (gPickUp[i]) {
+                    gPickUp[i] = false;
+                    gPickTau[i] = std::min(gPickTau[i], pickBuildLen(gPickItem[i]));
+                    gBenchSfx |= kSfxApart;
+                }
+                if (gKindsBench == i && gKindsUp) gKindsUp = false, gBenchSfx |= kSfxClose;
+            }
+        }
+        // THE STONE PICKAXE OVER THE BLUEPRINT (see gPickModel, gPickVox): built voxel by voxel over the print, then whole;
+        // drawn every frame while it shows or moves, then the settle's few frames
+        if (gPickModel >= 0 && gBenchModel >= 0 && gPrintAt[2] >= 0.0f) {
+            const float pdt = std::clamp(dt, 0.0f, 0.05f);
+            gPickT += double(pdt);
+            bool moving = false, any = false;
+            int building = -1;
+            for (int i = 0; i < kBenchMax; ++i) {
+                float &tau = gPickTau[i];
+                // (the wheel asked for another tool: this one comes apart, and once it is all back in the print the next
+                //  one is the bench's)
+                if (tau <= 0.0f && gPickItem[i] != gPickNext[i]) gPickItem[i] = gPickNext[i];
+                const float T = pickBuildLen(gPickItem[i]), top = T + kPickEase;
+                const bool keep = gBenchSpots[i].on && gPickUp[i] && gPickItem[i] == gPickNext[i] && gToolModelX[gPickItem[i]] >= 0;
+                const float want = keep ? top : 0.0f;
+                tau = want > tau ? std::min(want, tau + pdt) : std::max(want, tau - pdt);
+                if (tau > 0.0f) any = true;
+                if (tau != want || gPickItem[i] != gPickNext[i]) moving = true;
+                if (tau > 0.0f && tau < T && building < 0) building = i;
+                // THE TURN (user 2026-11-29: "have the pixk rotate 360 degrees"), through the build and the taking apart too
+                // ("keep the levitating going"); from 0 each time one is built
+                if (tau <= 0.0f) gPickSpin[i] = 0.0f;
+                // (a turn every 8 s -- was 4, user 2026-11-29: "make the item rotate 50% slower")
+                else gPickSpin[i] = std::fmod(gPickSpin[i] + pdt * 0.7853982f, 6.2831853f);
+            }
+            if (any || moving) gPickSettle = 3;
+            const bool draw = any || moving || gPickSettle > 0 || benchRedrawn || gPickVoxShown > 0;
+            if (!any && !moving && gPickSettle > 0) --gPickSettle;
+            if (draw) {
+                const Vec3 up(0.0f, 1.0f, 0.0f);
+                // (a bench's frame: its tool's middle hanging over the print -- its foot 35 cm over it, bobbing 3 cm
+                //  always -- and its axes, turned by the spin)
+                const auto pickPose = [&](int i, Vec3 *mid, Vec3 *r, Vec3 *in) {
+                    const BenchSpot &b = gBenchSpots[i];
+                    const int it = gPickItem[i];
+                    const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                    const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                    const float ph = float(gPickT) + 1.3f * float(i);
+                    const float foot = float(gPrintAt[2]) * VOXEL_M + 0.35f + 0.03f * std::sin(2.2f * ph);
+                    const float a = gPickSpin[i];
+                    const float ca = std::cos(a), sa = std::sin(a);
+                    *r = right * ca + into * sa, *in = into * ca - right * sa;
+                    // (its weight's middle over the print's; the box's middle off it by that much, turned with it -- gToolSxX is
+                    //  the file's x, gToolSzX its y)
+                    const Vec3 pivot = corner + right * (gPrintAt[0] * VOXEL_M) + into * (gPrintAt[1] * VOXEL_M) +
+                                       up * (foot + 0.5f * float(gToolSyX[it]) * VOXEL_M);
+                    *mid = pivot - *r * ((gToolCxX[it] - 0.5f * float(gToolSxX[it])) * VOXEL_M) -
+                           *in * ((gToolCyX[it] - 0.5f * float(gToolSzX[it])) * VOXEL_M);
+                };
+                for (int i = 0; i < kBenchMax; ++i) {   // THE WHOLE TOOL, once every voxel is home
+                    const BenchSpot &b = gBenchSpots[i];
+                    const int slot = kEditSlot0 + kEditSlots - 1 - 2 * kBenchMax - i;   // (under the pencils')
+                    const int it = gPickItem[i];
+                    const float tau = gPickTau[i];
+                    if (!b.on || tau < pickBuildLen(it) || gToolModelX[it] < 0) {
+                        gToolWireOn[i] = false;
+                        if (gPickShown[i])
+                            world_.publishProp(slot, false, gPickModel, gPickSx, gPickSy, gPickSz, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1),
+                                               false);
+                        gPickShown[i] = false;
+                        continue;
+                    }
+                    Vec3 mid, r, in;
+                    pickPose(i, &mid, &r, &in);
+                    world_.publishProp(slot, true, gToolModelX[it], gToolSxX[it], gToolSyX[it], gToolSzX[it], mid, r, up, in, false);
+                    gPickShown[i] = true;
+                    gToolWireMid[i] = mid, gToolWireR[i] = r, gToolWireIn[i] = in, gToolWireOn[i] = true;
+                }
+                // THE VOXELS IN FLIGHT (the bench being built or taken apart): voxel k leaves at k * kPickStep and is home
+                // kPickFly later -- off the print's top (scattered over it) to its place, eased, on a little arc
+                int n = 0;
+                if (building >= 0) {
+                    const int it = gPickItem[building];
+                    Vec3 mid, r, in;
+                    pickPose(building, &mid, &r, &in);
+                    const BenchSpot &b = gBenchSpots[building];
+                    const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                    const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                    const Vec3 print = corner + right * (gPrintAt[0] * VOXEL_M) + into * (gPrintAt[1] * VOXEL_M) +
+                                       up * (float(gPrintAt[2]) * VOXEL_M + 0.5f * VOXEL_M);
+                    const float tau = gPickTau[building];
+                    const std::vector<PickVox> &vox = gToolVoxX[it];
+                    for (size_t k = 0; k < vox.size() && n < kPickVoxSlots; ++k) {
+                        const float e0 = std::clamp((tau - float(k) * kPickStep) / kPickFly, 0.0f, 1.0f);
+                        if (e0 <= 0.0f) continue;
+                        const PickVox &v = vox[k];
+                        // (its place: x across, z up, y along -- the flyer's right, up, into -- about the model's middle)
+                        const Vec3 home = mid + r * ((float(v.x) + 0.5f - 0.5f * float(gToolSxX[it])) * VOXEL_M) +
+                                          up * ((float(v.z) + 0.5f - 0.5f * float(gToolSyX[it])) * VOXEL_M) +
+                                          in * ((float(v.y) + 0.5f - 0.5f * float(gToolSzX[it])) * VOXEL_M);
+                        const float hx = std::sin(float(k) * 12.9898f + 1.0f) * 43758.5453f, hz = std::sin(float(k) * 78.233f + 2.0f) * 12345.6789f;
+                        const float ox = (hx - std::floor(hx) - 0.5f) * 0.4f, oz = (hz - std::floor(hz) - 0.5f) * 0.3f;
+                        const Vec3 from = print + right * ox + into * oz;
+                        const float e = 1.0f - (1.0f - e0) * (1.0f - e0) * (1.0f - e0);   // (ease out)
+                        const Vec3 at = from * (1.0f - e) + home * e + up * (0.12f * std::sin(3.1415927f * e));
+                        world_.publishProp(kEditSlot0 + kEditSlots - 1 - 3 * kBenchMax - n, true, v.model, 1, 1, 1, at, r, up, in, false);
+                        ++n;
+                    }
+                }
+                for (int j = n; j < gPickVoxShown; ++j)
+                    world_.publishProp(kEditSlot0 + kEditSlots - 1 - 3 * kBenchMax - j, false, gPickModel, 1, 1, 1, pos_, Vec3(1, 0, 0), up,
+                                       Vec3(0, 0, 1), false);
+                gPickVoxShown = n;
+                world_.flushFlyerInstances();
+            }
+        }
+        // THE TOOL'S PRICE (see ReqLabel): its voxels and bits on the left of each bench's tool, every frame while one is up
+        gReqLabels.clear();
+        gReqAlpha.clear();
+        gReqChars.clear();
+        gReqPr.clear();
+        if (gBenchModel >= 0 && gKindCubeM[0] >= 0 && gPrintAt[2] >= 0.0f) {
+            const Vec3 up(0.0f, 1.0f, 0.0f);
+            // (THE PRICE FIXED IN SPACE -- user 2026-11-29: "when I move this text adjusts to my screen... keep it fixed in
+            //  space": its voxels and words ran along the CAMERA's right (cross(forward, up)), so they swung round the tool as
+            //  you walked; now along each bench's own right as seen from its front -- see pr below)
+            const int base = kEditSlot0 + kEditSlots - 1 - 3 * kBenchMax - kPickVoxSlots - 1 - kKindN;   // (under the kinds' column)
+            int nCube = 0;
+            for (int i = 0; i < kBenchMax; ++i) {
+                const BenchSpot &b = gBenchSpots[i];
+                const int it = gPickItem[i];
+                const int toolSlot = kEditSlot0 + kEditSlots - 1 - 2 * kBenchMax - i;
+                int kind[3] = {-1, -1, -1};
+                uint64_t bits[3] = {0u, 0u, 0u};
+                const bool show = b.on && gPickTau[i] > 0.0f && gToolModelX[it] >= 0 && benchCost(kBenchToolHeldX[it], kind, bits);
+                bool afford = true;
+                if (show) {
+                    const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                    Vec3 pr = cross(into, up);   // (the page's right for one at the bench's front...)
+                    {
+                        const float d = dot(pr, cross(forward(), up));
+                        if (d < -0.25f) gReqSideM[i] = -1.0f;
+                        else if (d > 0.25f) gReqSideM[i] = 1.0f;
+                    }
+                    pr = pr * gReqSideM[i];   // (...or its back's -- gReqSideM)
+                    const Vec3 pin = cross(pr, up);
+                    const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                    const Vec3 mid = corner + right * (gPrintAt[0] * VOXEL_M) + into * (gPrintAt[1] * VOXEL_M) +
+                                     up * (float(gPrintAt[2]) * VOXEL_M + 0.35f + 0.5f * float(gToolSyX[it]) * VOXEL_M);
+                    const float halfW = 0.5f * float(std::max(gToolSxX[it], gToolSzX[it])) * VOXEL_M;   // (it turns: its widest)
+                    int row = 0;
+                    for (int j = 0; j < 3; ++j) {
+                        if (kind[j] < 0) continue;
+                        const bool enough = world_.voxMem(kind[j]) >= bits[j];
+                        afford = afford && enough;
+                        int ci = -1;
+                        for (int q = 0; q < kKindN; ++q)
+                            if (kKindShowM[q] == kind[j]) ci = q;
+                        // (a voxel further out -- 0.55 -> 0.65 m, user 2026-11-29: "move the voxels on the left over one voxel")
+                        // (ON THE TOOL'S RIGHT now -- user 2026-11-29: "actually list the bits on the right of the tool (the bits that come with the
+                        //  tool, not the hammer bits)": the same block, mirrored to the far side)
+                        // (...ONE VOXEL FURTHER RIGHT -- user 2026-11-29: "bring the voxels ... over one voxel to the right" -- "the other one")
+                        // (...and back one to the left -- user 2026-11-29: "now move the right column over to the left one voxel")
+                        const Vec3 home = mid + pr * (halfW + 0.65f) + up * (0.08f - 0.16f * float(row));
+                        // BUILT, NOT POPPED IN (user 2026-11-29: "have the voxels have a build animation instead of instantly
+                        // appearing on the left side"): on the tool's own clock (gPickTau) each flies up off the print to its
+                        // place as the tool's voxels do -- the first at once, the next a little after -- eased, on an arc;
+                        // taken apart, back down into it. Its bits show once it is home
+                        const float e0 = std::clamp((gPickTau[i] - 0.15f * float(row)) / kPickFly, 0.0f, 1.0f);
+                        const Vec3 print = corner + right * (gPrintAt[0] * VOXEL_M) + into * (gPrintAt[1] * VOXEL_M) +
+                                           up * (float(gPrintAt[2]) * VOXEL_M + 0.5f * VOXEL_M) + pr * (0.12f + 0.1f * float(row));
+                        const float e = 1.0f - (1.0f - e0) * (1.0f - e0) * (1.0f - e0);
+                        const Vec3 at = print * (1.0f - e) + home * e + up * (0.15f * std::sin(3.1415927f * e));
+                        if (e0 > 0.0f && ci >= 0 && gKindCubeM[ci] >= 0 && nCube < 2 * kBenchMax)
+                            world_.publishProp(base - nCube, true, gKindCubeM[ci], 1, 1, 1, at, pr, up, pin, false), ++nCube;
+                        // ...ITS WORDS TYPED IN, NOT POPPED (user 2026-11-29: "now make the text have an animation too instead
+                        // of instantly appearing"): from the moment it lands, a letter every 35 ms, fading up over the first
+                        // quarter second -- on the same clock, so taking the tool apart rubs them out backwards
+                        const float since = gPickTau[i] - (0.15f * float(row) + kPickFly);
+                        if (since > 0.0f) {
+                            ReqLabel lb;
+                            // (its NAME too -- user 2026-11-29: "have the voxels names next to the voxel": "stone 250b")
+                            const std::string full = std::string(voxKindName(kind[j])) + " " + benchBits(bits[j]);
+                            const size_t n = std::min(full.size(), size_t(since / 0.035f) + 1);
+                            // (ON THE VOXEL'S LEFT -- user 2026-11-29: "put the words on the left side of voxel": `left` is
+                            //  where the line ENDS, by the voxel; the whole line is kept and the typed part drawn in place)
+                            lb.text = full;
+                            gReqChars.push_back(n);
+                            lb.left = home - pr * 0.09f;
+                            lb.red = !enough;
+                            gReqLabels.push_back(lb);
+                            gReqPr.push_back(pr);
+                            gReqAlpha.push_back(std::clamp(since / 0.25f, 0.0f, 1.0f));
+                        }
+                        ++row;
+                    }
+                }
+                // (RED, AND IT STAYS RED -- user 2026-11-29: "dont have it blink red. have it stay red": the struck red, the
+                //  crafting menu's own 0.02, held for as long as you are short)
+                const bool on = show && !afford;
+                world_.setFlyerHurt(toolSlot, on ? 0.02f : 0.0f);
+            }
+            for (int j = nCube; j < gReqCubesShown; ++j)
+                world_.publishProp(base - j, false, gKindCubeM[0], 1, 1, 1, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1), false);
+            if (nCube > 0 || gReqCubesShown > 0) world_.flushFlyerInstances();
+            gReqCubesShown = nCube;
+        }
         return;
     }
     if (!editTried_) loadEditor();
@@ -650,6 +2426,205 @@ void ForestApp::tickEditor(float dt) {
 // THE EDITOR'S WORDS: its name at the top, the keys along the bottom, the catalog over them, what the crosshair is on
 // under it, and the last thing done
 void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
+    // /BENCH'S VOXEL COLUMN, ITS WORDS IN THE MODERN FACE (user 2026-11-29: "make sure that the text is using the modern
+    // text"): each "<name> <bits>" in Jost (yFont_, the settings panel's and the T box's), white with a soft shadow,
+    // its left end on the point beside its voxel carried onto the screen (the camera's own basis and fov), its size the
+    // world height it stands for -- a letter ~4.5 cm -- so it shrinks as you step back
+    if (pGui && yFont_ && !gBenchLabels.empty() && !menuOpen_ && !craftOpen_) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const Vec3 f = forward(), r = camRight(), u = camUp();
+        const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);
+        for (size_t bi = 0; bi < gBenchLabels.size(); ++bi) {
+            const BenchLabel &lb = gBenchLabels[bi];
+            const bool picked = bi < gBenchLabelSel.size() && gBenchLabelSel[bi];
+            const Vec3 v = lb.left - pos_;
+            const float depth = dot(v, f);
+            if (depth < 0.2f) continue;
+            const float sx = 0.5f * cw * (1.0f + dot(v, r) / (depth * halfW));
+            const float sy = 0.5f * ch * (1.0f - dot(v, u) / (depth * halfH));
+            // (25% BIGGER -- user 2026-11-29: "make the text 25% bigger": 0.055 -> 0.069, its ceiling 56 -> 70 px)
+            const float px = clampf(0.06875f / (depth * halfH) * 0.5f * ch, 14.0f, 70.0f);
+            // THE NAME ON THE VOXEL'S LEFT, THE NUMBER ON ITS RIGHT (user 2026-11-29: "the left column, put the words on the left
+            // side" -- "but put the numbers on the right side of the voxel"): the name right-aligned to end at `left`, the bits
+            // from as far past the voxel on its other side (left + the page's right x 0.2)
+            const size_t sp = lb.text.rfind(' ');
+            const std::string name = lb.text.substr(0, sp), bits = sp == std::string::npos ? std::string() : lb.text.substr(sp + 1);
+            const ImVec2 at(sx - yFont_->CalcTextSizeA(px, 1e9f, 0.0f, name.c_str()).x, sy - 0.5f * px);
+            const ImU32 ink = picked ? IM_COL32(255, 206, 84, 250) : IM_COL32(255, 255, 255, 150);   // (PICKED GOLD -- gKindSelM)
+            dl->AddText(yFont_, px, ImVec2(at.x + 1.5f, at.y + 1.5f), IM_COL32(0, 0, 0, 150), name.c_str());
+            dl->AddText(yFont_, px, at, ink, name.c_str());
+            if (!bits.empty()) {
+                const Vec3 vb = lb.left + lb.right * 0.2f - pos_;
+                const float db = std::max(0.2f, dot(vb, f));
+                const ImVec2 ab(0.5f * cw * (1.0f + dot(vb, r) / (db * halfW)), 0.5f * ch * (1.0f - dot(vb, u) / (db * halfH)) - 0.5f * px);
+                dl->AddText(yFont_, px, ImVec2(ab.x + 1.5f, ab.y + 1.5f), IM_COL32(0, 0, 0, 150), bits.c_str());
+                dl->AddText(yFont_, px, ab, ink, bits.c_str());
+            }
+        }
+    }
+    // THE WHITE WIRE, SHARP (user 2026-11-29: "can you refine the wire outlines further... its a little blurry" + "give the
+    // voxels also a white wire outlines that are selected"): drawn here, at the screen's own size and antialiased, not
+    // traced at the render's and upscaled. A voxel shape's OUTER edges -- an edge with one or three of the four cells round
+    // it filled, or two across a diagonal -- each only if a face it bounds is open and turned to you (so the far side's
+    // edges are not drawn through it). The hovered hammer or blueprint, and every voxel picked on the hammer's column
+    if (pGui && !menuOpen_ && !craftOpen_ && gBenchModel >= 0) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const Vec3 f = forward(), r = camRight(), u = camUp();
+        const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);
+        const auto proj = [&](const Vec3 &p, ImVec2 *o) {
+            const Vec3 v = p - pos_;
+            const float d = dot(v, f);
+            if (d < 0.05f) return false;
+            *o = ImVec2(0.5f * cw * (1.0f + dot(v, r) / (d * halfW)), 0.5f * ch * (1.0f - dot(v, u) / (d * halfH)));
+            return true;
+        };
+        const ImU32 wire = IM_COL32(255, 255, 255, 235);
+        const float thick = 1.6f;
+        // (cells: integer voxel coords on three axes; `org` the world corner of cell (0,0,0), `ax` its three unit axes)
+        const auto drawWire = [&](const std::vector<std::array<int, 3>> &cells, const Vec3 &org, const Vec3 ax[3], float vs) {
+            std::unordered_map<long long, bool> occ, done;
+            const auto key = [](int x, int y, int z) { return (long long)(x + 512) | ((long long)(y + 512) << 20) | ((long long)(z + 512) << 40); };
+            for (const auto &c : cells) occ[key(c[0], c[1], c[2])] = true;
+            const auto has = [&](int x, int y, int z) { return occ.count(key(x, y, z)) != 0; };
+            for (const auto &c : cells)
+                for (int a = 0; a < 3; ++a) {
+                    const int b = (a + 1) % 3, cc = (a + 2) % 3;
+                    for (int db = 0; db <= 1; ++db)
+                        for (int dc = 0; dc <= 1; ++dc) {
+                            int line[3] = {c[0], c[1], c[2]};
+                            line[b] += db, line[cc] += dc;   // (the edge: along a, from line to line + 1 on a)
+                            const long long ek = key(line[0], line[1], line[2]) * 3 + a;
+                            if (done.count(ek)) continue;
+                            done[ek] = true;
+                            // the four cells round it
+                            bool in[2][2];
+                            int n = 0;
+                            for (int ib = 0; ib < 2; ++ib)
+                                for (int ic = 0; ic < 2; ++ic) {
+                                    int q[3] = {line[0], line[1], line[2]};
+                                    q[b] += ib - 1, q[cc] += ic - 1;
+                                    in[ib][ic] = has(q[0], q[1], q[2]);
+                                    n += in[ib][ic] ? 1 : 0;
+                                }
+                            const bool diag = n == 2 && in[0][0] == in[1][1];
+                            if (!(n == 1 || n == 3 || diag)) continue;
+                            // its ends in the world, and is a face it bounds open and turned to you?
+                            Vec3 p0 = org, p1;
+                            for (int k = 0; k < 3; ++k) p0 = p0 + ax[k] * (float(line[k]) * vs);
+                            p1 = p0 + ax[a] * vs;
+                            const Vec3 mid = (p0 + p1) * 0.5f, toEye = pos_ - mid;
+                            bool seen = false;
+                            for (int ib = 0; ib < 2 && !seen; ++ib)
+                                for (int ic = 0; ic < 2 && !seen; ++ic) {
+                                    if (!in[ib][ic]) continue;
+                                    // (this cell's faces on the edge: toward the line along b, and along c -- open if the
+                                    //  cell across is empty)
+                                    const float sb = ib == 0 ? 1.0f : -1.0f, sc = ic == 0 ? 1.0f : -1.0f;
+                                    if (!in[1 - ib][ic] && dot(ax[b] * sb, toEye) > 0.0f) seen = true;
+                                    if (!in[ib][1 - ic] && dot(ax[cc] * sc, toEye) > 0.0f) seen = true;
+                                }
+                            if (!seen) continue;
+                            ImVec2 s0, s1;
+                            if (proj(p0, &s0) && proj(p1, &s1)) dl->AddLine(s0, s1, wire, thick);
+                        }
+                }
+        };
+        // the hovered hammer or blueprint
+        if (gHoverPart >= 0 && gHoverBench >= 0 && gBenchSpots[gHoverBench].on) {
+            const BenchSpot &b = gBenchSpots[gHoverBench];
+            const Vec3 up(0.0f, 1.0f, 0.0f), into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+            const Vec3 local(float(b.wx - gBenchOx), b.y, float(b.wz - gBenchOz));
+            const Vec3 corner = local - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+            const BenchPart &bp = gHoverPart == 0 ? gHammerPart : gPrintPart;
+            std::vector<std::array<int, 3>> cells;
+            for (int k : bp.vox) cells.push_back({k & 255, (k >> 8) & 255, k >> 16});
+            const Vec3 ax[3] = {right, into, up};   // (the file's x across, y along, z up)
+            drawWire(cells, corner, ax, VOXEL_M);
+        }
+        // THE FLOATING TOOL THE CROSSHAIR IS ON (user 2026-11-29: "install the white wire frame around the item the cursor is
+        // pointing at"): its box hit within 4 m, the nearest; framed on its own voxels, turning with it
+        if (!buildMode_ && !consoleOpen_) {
+            const Vec3 up(0.0f, 1.0f, 0.0f), eye = player_.eyePosition(), dir = forward();
+            int hit = -1;
+            float bestT = 4.0f;
+            for (int i = 0; i < kBenchMax; ++i) {
+                if (!gToolWireOn[i] || !gBenchSpots[i].on) continue;
+                const int it = std::clamp(gPickItem[i], 0, kBenchTools - 1);
+                const Vec3 ax[3] = {gToolWireR[i], up, gToolWireIn[i]};
+                const float half[3] = {0.5f * float(gToolSxX[it]) * VOXEL_M + 0.02f, 0.5f * float(gToolSyX[it]) * VOXEL_M + 0.02f,
+                                       0.5f * float(gToolSzX[it]) * VOXEL_M + 0.02f};
+                const float t = rayBox(eye, dir, gToolWireMid[i], ax, half, bestT);
+                if (t >= 0.0f && t < bestT) bestT = t, hit = i;
+            }
+            if (hit >= 0) {
+                const int it = std::clamp(gPickItem[hit], 0, kBenchTools - 1);
+                const Vec3 tr = gToolWireR[hit], tin = gToolWireIn[hit];
+                // (file x across = tr, file y along = tin, file z up -- as the voxels fly home, see pickPose)
+                const Vec3 org = gToolWireMid[hit] - tr * (0.5f * float(gToolSxX[it]) * VOXEL_M) - up * (0.5f * float(gToolSyX[it]) * VOXEL_M) -
+                                 tin * (0.5f * float(gToolSzX[it]) * VOXEL_M);
+                std::vector<std::array<int, 3>> cells;
+                cells.reserve(gToolVoxX[it].size());
+                for (const PickVox &v : gToolVoxX[it]) cells.push_back({v.x, v.y, v.z});
+                const Vec3 ax[3] = {tr, tin, up};
+                drawWire(cells, org, ax, VOXEL_M);
+            }
+        }
+        // every voxel picked on the hammer's column
+        if (gKindsShown && gKindsBench >= 0 && gKindsTau > 0.0f) {
+            // (ON THE VOXEL'S OWN AXES -- user 2026-11-29: "the wire frame is not on the individual voxels correctly": it
+            //  was squared to the view while the voxels stand square to the bench)
+            const Vec3 up(0.0f, 1.0f, 0.0f);
+            const Vec3 ax[3] = {gKindCubeR, up, gKindCubeIn};
+            const std::vector<std::array<int, 3>> one{{0, 0, 0}};
+            for (int k = 0; k < kKindN; ++k)
+                if (kKindInColumn[k] && gKindSelM[gKindsBench][k])
+                    drawWire(one, gKindRowAtM[k] - (gKindCubeR + up + gKindCubeIn) * (0.5f * VOXEL_M), ax, VOXEL_M);
+        }
+    }
+    // ...AND THE TOOL'S PRICE (see ReqLabel): the bits beside each voxel, red where you hold too few
+    if (pGui && yFont_ && !gReqLabels.empty() && !menuOpen_ && !craftOpen_) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const Vec3 f = forward(), r = camRight(), u = camUp();
+        const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);
+        for (size_t li = 0; li < gReqLabels.size(); ++li) {
+            const ReqLabel &lb = gReqLabels[li];
+            const float fa = li < gReqAlpha.size() ? gReqAlpha[li] : 1.0f;
+            const Vec3 v = lb.left - pos_;
+            const float depth = dot(v, f);
+            if (depth < 0.2f) continue;
+            const float sx = 0.5f * cw * (1.0f + dot(v, r) / (depth * halfW));
+            const float sy = 0.5f * ch * (1.0f - dot(v, u) / (depth * halfH));
+            // (THE SAME SIZE AS THE HAMMER'S COLUMN -- user 2026-11-29: "the text on the right side is smaller then the left side
+            //  text. increase the size": 0.06 -> 0.06875, 11..60 -> 14..70 px)
+            const float px = clampf(0.06875f / (depth * halfH) * 0.5f * ch, 14.0f, 70.0f);
+            // THE NAME ON THE VOXEL'S LEFT, THE AMOUNT ON ITS RIGHT (user 2026-11-29: "put the words on the left side of voxel"
+            // -- "but put the amounts on the righjt"): the name right-aligned to end at `left`, the bits from the point as far
+            // past the voxel on its other side; typed in that order (gReqChars counts over "name bits")
+            const size_t typedN = li < gReqChars.size() ? gReqChars[li] : lb.text.size();
+            const size_t sp = lb.text.find(' ');
+            const std::string nameFull = lb.text.substr(0, sp), bitsFull = sp == std::string::npos ? std::string() : lb.text.substr(sp + 1);
+            const std::string name = nameFull.substr(0, std::min(typedN, nameFull.size()));
+            const std::string bits = typedN > nameFull.size() + 1 ? bitsFull.substr(0, typedN - nameFull.size() - 1) : std::string();
+            const float nameW = yFont_->CalcTextSizeA(px, 1e9f, 0.0f, nameFull.c_str()).x;
+            const ImVec2 atName(sx - nameW, sy - 0.5f * px);
+            // (the voxel's right side: `left` is 9 cm left of the voxel's middle, so 18 cm on along the page's right -- the
+            //  bench's, fixed in space: gReqPr)
+            Vec3 pr = cross(f, Vec3(0.0f, 1.0f, 0.0f));
+            const float prl = std::sqrt(dot(pr, pr));
+            pr = li < gReqPr.size() ? gReqPr[li] : prl > 1e-3f ? pr * (1.0f / prl) : r;
+            const Vec3 vb = lb.left + pr * 0.18f - pos_;
+            const float db = std::max(0.2f, dot(vb, f));
+            const ImVec2 atBits(0.5f * cw * (1.0f + dot(vb, r) / (db * halfW)), 0.5f * ch * (1.0f - dot(vb, u) / (db * halfH)) - 0.5f * px);
+            const ImU32 shade = IM_COL32(0, 0, 0, int(150.0f * fa));
+            dl->AddText(yFont_, px, ImVec2(atName.x + 1.5f, atName.y + 1.5f), shade, name.c_str());
+            dl->AddText(yFont_, px, atName, IM_COL32(255, 255, 255, int(240.0f * fa)), name.c_str());   // (the name white)
+            if (!bits.empty()) {
+                dl->AddText(yFont_, px, ImVec2(atBits.x + 1.5f, atBits.y + 1.5f), shade, bits.c_str());
+                dl->AddText(yFont_, px, atBits, lb.red ? IM_COL32(255, 70, 60, int(245.0f * fa)) : IM_COL32(255, 255, 255, int(240.0f * fa)),
+                            bits.c_str());   // (red when short)
+            }
+        }
+    }
     if (!editOn_ || !pGui) return;
     const ImVec4 gold(1.0f, 0.82f, 0.32f, 1.0f), white(1.0f, 1.0f, 1.0f, 1.0f), grey(0.85f, 0.85f, 0.85f, 1.0f);
     // DARK GLASS UNDER THE WORDS: the platform is white, and white words on it were not there at all (the first look)

@@ -1174,7 +1174,32 @@ void traceMain(uint3 tid)
         // THE BUILD HOLOGRAM, for the camera ray only: what the model would
         // look like standing there, lit by the sun but casting nothing. Its own
         // image, not this path's radiance -- see gHolo.
-        if (depth == 0 && gParams.buildOn != 0u)
+        // (A NEGATIVE ALPHA IS THE WIRE OUTLINE -- /bench's hovered hammer or blueprint, buildOutline -- white at -alpha)
+        // ...NOT JITTERED, AND FOUR POINTS OF THE PIXEL AVERAGED (user 2026-11-29: "the wire outlines are very noisy fix
+        // it"): gHolo goes over the picture after the denoiser, so nothing takes the frame's Halton offset back out of it
+        // -- a one-pixel line traced down the jittered ray shook a fraction of a pixel every frame and flickered on and
+        // off. The glass items' lesson (above): a fixed rotated grid, the same every frame, its average a soft edge
+        if (depth == 0 && gParams.buildOn != 0u && gParams.buildAlpha < 0.0f)
+        {
+            const float2 kWireTap[4] = {float2(-0.125f, -0.375f), float2(0.375f, -0.125f), float2(0.125f, 0.375f),
+                                        float2(-0.375f, 0.125f)};
+            const V6Camera wc = gParams.cam;
+            float cover = 0.0f;
+            [unroll] for (int k = 0; k < 4; ++k)
+            {
+                const float wx = (2.0f * (float(pix.x) + 0.5f + kWireTap[k].x) / float(gParams.dim.x) - 1.0f) * wc.halfW;
+                const float wy = (1.0f - 2.0f * (float(pix.y) + 0.5f + kWireTap[k].y) / float(gParams.dim.y)) * wc.halfH;
+                const float3 wd = normalize(wc.w + wc.u * wx + wc.v * wy);
+                float tw;
+                if (buildOutline(wc.pos, wd, h.hit ? h.t + 0.08f : 1e30f, tw)) cover += 0.25f;
+            }
+            if (cover > 0.0f)
+            {
+                const float a = -gParams.buildAlpha * cover;
+                gHolo[pix] = float4(a, a, a, a);   // premultiplied white
+            }
+        }
+        else if (depth == 0 && gParams.buildOn != 0u)
         {
             float tb;
             float3 nb;

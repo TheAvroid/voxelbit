@@ -139,6 +139,8 @@ void GroundMesh::gather(Job &j) {
                     lo = std::min(lo, v.heightM(wx + p * step, wz + q * step));
             // ...AND WHAT WAS DUG round it, on the fine rings (a pit must not get a lid)
             if (r <= 1 && editLow) lo = std::min(lo, editLow(wx - cell, wz - cell, wx + cell, wz + cell));
+            // ...AND THE EASED SAND BY THE WATER (water.bat -- see ClipGround::shoreLowM): no lid over it
+            if (shoreLow) lo = std::min(lo, shoreLow(wx - cell, wz - cell, wx + cell, wz + cell));
             // ...AND A DRAINED LAKE'S, under its bed (see dropLakes): as deep as the columns dig it
             // (drainedDepth), the deepest of the vertex's neighbourhood; 600 m only with no such function
             if (dropLakes && lakeDepth) {
