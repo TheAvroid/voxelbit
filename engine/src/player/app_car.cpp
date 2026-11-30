@@ -871,7 +871,10 @@ bool ForestApp::carClick() {
     //  button is the rod's reel there, as on foot)
     // (...THE CANOE LEFT BY IT AGAIN unless the rod is in hand -- user 2026-11-28: "also let me open the inventory while on the
     //  boat by pressing e": E is the inventory there now, so the right button is the way out; with the rod drawn it reels)
-    if (car_.on && carSpec_.name == "canoe" && rodTool_ >= 0 && held_.ready() && held_.selected() == rodTool_) return false;
+    // (...ONLY WHILE ITS LINE IS OUT -- user 2026-11-29: "i CANT EXIT THE CANOE on earth.bat" + "its suppoed to be right click to
+    //  get in and leave": with the rod merely in hand the right button reeled nothing and you could not get out. It reels
+    //  while the line is cast (rodCast_ 1 drawn back, 2 out); with the line hanging it gets you out, as anywhere)
+    if (car_.on && carSpec_.name == "canoe" && rodTool_ >= 0 && held_.ready() && held_.selected() == rodTool_ && rodCast_ != 0) return false;
     if (car_.on) {
         carExit();
         return true;

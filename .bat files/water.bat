@@ -69,15 +69,18 @@ if errorlevel 1 pause
 exit /b 0
 
 :main
-echo water: %date% %time% -- Big Beaver pond, under blink
+echo water: %date% %time% -- earth.bat's lake (1 km), under blink
 if not exist "%BLINK%" (
   echo live: blink not found at %BLINK%
   echo     Build it with C:\Users\mrwbh\blink-hotreload\build_blink.bat, or set BLINK.
   exit /b 1
 )
-set "MAPDEM=%ROOT%\source\places\pond\bake\pond1.vbdem"
+REM (THE MAP: 1 km of earth.bats lake at local (-1973, -182) = world (6219, 16202) -- user 2026-11-29: "can you put a 1kmx1km
+REM  section of [that] on water.bat... replace the current map". The pond stays in source\places\pond\bake\pond1.* -- set
+REM  MAPDEM back to it to return)
+set "MAPDEM=%ROOT%\source\places\lake\bake\lake1.vbdem"
 if not exist "%MAPDEM%" (
-  echo water: no pond map at %MAPDEM% -- cut it with engine\tools\bakecrop.py ^(see source\places\pond\bake\pond1.vbplace^)
+  echo water: no map at %MAPDEM% -- cut it with engine\tools\bakecrop.py ^(see source\places\lake\bake\lake1.vbplace^)
   exit /b 1
 )
 

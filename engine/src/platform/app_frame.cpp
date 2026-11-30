@@ -111,6 +111,10 @@ extern bool gHeldFistOn;
 static constexpr float kFistTilt = 0.6f;   // radians
 static constexpr float kFistGrip = 0.3f;   // of the box's height, from its foot
 static constexpr float kFistToolUp = 0.52f;   // a tool's haft over the forward, radians (30 degrees)
+// THE OAR TURNED BLADE DOWN WHILE IT PADDLES (user 2026-11-29, the paddling): it is held as the spear is, blade up; through a
+// stroke (app_frame's clock, 0..1 eased) it is turned over in the fist -- the blade down and forward into the water, the grip
+// up by the top hand. File scope: set each frame by the stroke's clock, read by toolInFist
+static float gPaddleFlip = 0.0f;
 // ...A GUN DOWN ITS SIGHTS POINTS WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
 // it doesnt aim right"): turned with the forearm it pointed wherever the aiming clip left the hand; aiming, the frame
 // is the LOOK's (`look`, the camera's forward) at the same fist, and no tilt
@@ -181,6 +185,7 @@ bool toolInFist(const PlayerBody &body, const Tool &t, bool aiming, HeldXform *o
         pose.roll = gxc < 0.5f * float(t.sx) ? -1.5708f : 1.5708f;
     } else {
         pose.pitch += kFistTilt;
+        if (gPaddleFlip > 0.0f && std::string(t.name) == "oar") pose.pitch += gPaddleFlip * (3.14159265f - 2.0f * kFistTilt);
     }
     // the pose's three axes in the hand's frame -- HeldItem::xform's, word for word
     const float cy = cosf(pose.yaw), sy = sinf(pose.yaw);
@@ -2747,6 +2752,61 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // (in the canoe in FIRST PERSON too, his shadow alone -- the eye is in his head there: user 2026-11-28, "when I go in
         //  first person on the boat. let he keep holding whatevers in my hand in first person" -- tickBoat's seat camera)
         world_.playerBodyShadowOnly = view_ == 0 && !cineRig_ && !(player_.dead && playerBody_.ragdollOn());
+        // THE OAR'S STROKE (user 2026-11-29: "create a canoing animation in third person and first person when the user
+        // presses w"): W (or S) in the canoe with the oar in hand strokes it, a stroke every kStrokeS, round and round; let
+        // go, it eases out over kPaddleOutS (and in over kPaddleInS). Third person: PlayerBody::posePaddle on this clock.
+        // First person: the oar in the hand on the same stroke (HeldItem's nudge) -- reached forward and dipped at the
+        // catch, pulled back along the hull, lifted out and carried forward again
+        {
+            constexpr float kStrokeS = 1.15f, kPaddleInS = 0.25f, kPaddleOutS = 0.35f;
+            static float paddlePh = 0.0f, paddleW = 0.0f;
+            int oarT = -1;
+            if (held_.ready() && held_.carrying()) {
+                const int t = held_.drawnTool();
+                if (t >= 0 && std::string(held_.tool(t).name) == "oar") oarT = t;
+            }
+            const bool stroking = inCanoe && oarT >= 0 && (car_.w || car_.s) && !player_.dead;
+            paddleW = stroking ? std::min(1.0f, paddleW + float(dt) / kPaddleInS) : std::max(0.0f, paddleW - float(dt) / kPaddleOutS);
+            if (oarT < 0 || !inCanoe) paddleW = 0.0f;
+            if (paddleW > 0.0f) {
+                paddlePh += float(dt) / kStrokeS;
+                paddlePh -= std::floor(paddlePh);
+            } else {
+                paddlePh = 0.0f;
+            }
+            {   // (a TEST knob: V2_PADDLE_LOG -- what the stroke's clock sees, every 60 frames)
+                static const bool kLog = std::getenv("V2_PADDLE_LOG") != nullptr;
+                static int n = 0;
+                if (kLog && ++n % 60 == 0)
+                    std::printf("paddle: canoe %d oar %d w %d s %d -> weight %.2f phase %.2f (drawn %s)\n", int(inCanoe), oarT, int(car_.w),
+                                int(car_.s), double(paddleW), double(paddlePh),
+                                held_.ready() && held_.drawnTool() >= 0 ? held_.tool(held_.drawnTool()).name : "-"),
+                        std::fflush(stdout);
+            }
+            bs.paddle = paddleW > 0.0f ? paddlePh : -1.0f;
+            gPaddleFlip = paddleW * paddleW * (3.0f - 2.0f * paddleW);
+            bs.paddleW = paddleW;
+            if (paddleW > 0.0f) {
+                // (the hand's pose units -- the spear's lift is 4.2: forward z, up y, the head tipped forward by pitch)
+                constexpr float kPull = 0.6f, kPi = 3.14159265f;   // (PlayerBody::kPaddlePull)
+                float z, y, pitch;
+                if (paddlePh < kPull) {
+                    const float s0 = paddlePh / kPull, s = s0 * s0 * (3.0f - 2.0f * s0);
+                    z = 3.0f - 5.0f * s, y = -1.8f, pitch = 0.35f - 0.6f * s;
+                } else {
+                    const float r0 = (paddlePh - kPull) / (1.0f - kPull), r = r0 * r0 * (3.0f - 2.0f * r0);
+                    z = -2.0f + 5.0f * r, y = -1.8f + 2.4f * std::sin(r * kPi), pitch = -0.25f + 0.6f * r;
+                }
+                const float e = paddleW * paddleW * (3.0f - 2.0f * paddleW);
+                held_.nudgeTool = oarT;
+                // (...TURNED BLADE DOWN, as in his fist: kOarOver more pitch tips the blade over forward and down into the
+                //  water, the grip end up toward the eye -- gPaddleFlip's first-person half)
+                constexpr float kOarOver = 2.3f;
+                held_.nudgeX = 0.0f, held_.nudgeY = y * e, held_.nudgeZ = z * e, held_.nudgePitch = (pitch + kOarOver) * e;
+            } else if (oarT >= 0 && held_.nudgeTool == oarT) {
+                held_.nudgeTool = -1;
+            }
+        }
         // ON A HORSE (tickRide): seated on its saddle, facing the way it goes
         tickRide(dt);
         bs.riding = bunnies_.ridden() >= 0;

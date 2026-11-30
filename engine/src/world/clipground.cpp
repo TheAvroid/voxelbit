@@ -546,6 +546,10 @@ struct LakeReach {
     std::vector<int32_t> lab;
     std::vector<float> lvl;
     std::vector<float> spanM;   // (how far its own water's samples rise over its lowest, metres -- a lake's little, a river's a lot)
+    // ...AND ITS COMMONEST LEVEL, and the share of its cells there (earth.bat's one level a lake -- user 2026-11-29: "make the
+    // water flat.. different lakes can be at different y levels... its just that one body of water is one y level"): a lake's
+    // flat is most of its cells; a river's water is spread over its fall
+    std::vector<float> modeM, modeShare;
     // the body under (wx, wz), or a neighbour's (the lowest), as levelAt; -1 none
     int bodyAt(double wx, double wz) const {
         if (lab.empty()) return -1;
@@ -633,22 +637,27 @@ constexpr float kBankFloorM = 2.0f;   // (see beachRampM: no ground within this 
 constexpr float kBankRampRiseM = 1.0f;
 template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double x, double z, float h, float *out,
                                    double rampM = kBeachRampM, float maxRiseM = 2.0f) {
-    // (WATER.BAT ONLY -- its V2_NEW_WATER; earth.bat's shores as they were)
+    // (WATER.BAT'S, AND EARTH.BAT'S SAND -- user 2026-11-29: "apply those smoothed sand edges patches to earth.bat": under the
+    //  new water's switch too; the low banks of anything else (rampM == kBankRampM) stay water.bat's -- earth.bat's forests
+    //  come down to the water, and a bank lowered under a tree on the lidar would leave it floating)
     static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
-    if (!kWaterBat || !sh.any || v.d != 0) return false;
+    const bool on = kWaterBat || (gPondTerraces.load(std::memory_order_relaxed) && rampM > kBankRampM + 0.01);
+    if (!on || !sh.any || v.d != 0) return false;
     const double s = 1.0;
     const double gx = std::floor((x + 0.5 * double(v.w0)) / s), gz = std::floor((z + 0.5 * double(v.h0)) / s);
-    const int R = int(std::ceil(rampM / s)) + 1;
+    // (LAND UNDER A LAKE'S LEVEL eases back down over kBermM -- see below -- so the search reaches that far)
+    constexpr double kBermM = 8.0;
+    const int R = int(std::ceil(std::max(rampM, kBermM) / s)) + 1;
     // (EASED TOWARD EVERY WATER CELL IN REACH, THE LOWEST KEPT -- the first take eased toward the NEAREST one, and sand
     //  between two waters at different levels came down to the higher and stood as a wall over the lower)
-    float got = 1.0e9f, floorM = -1.0e9f;
+    float got = 1.0e9f, floorM = -1.0e9f, bermM = -1.0e9f;
     for (int dz = -R; dz <= R; ++dz)
         for (int dx = -R; dx <= R; ++dx) {
             const double cx = (gx + double(dx) + 0.5) * s - 0.5 * double(v.w0), cz = (gz + double(dz) + 0.5) * s - 0.5 * double(v.h0);
             // (the distance to the cell's nearest EDGE, not its middle: the ramp meets the water where the water starts)
             const double ex = std::max(0.0, std::abs(cx - x) - 0.5 * s), ez = std::max(0.0, std::abs(cz - z) - 0.5 * s);
             const float d = float(std::sqrt(ex * ex + ez * ez));
-            if (d > rampM) continue;
+            if (d > std::max(rampM, kBermM)) continue;
             if (!isWater(v.cover(cx, cz)) || sh.dryAt(v, cx, cz)) continue;
             const float l = sh.levelAt(v, cx, cz);
             // (FLUSH WITH THE WATER, not a voxel over it -- the shots showed that voxel as a lip all along the edge)
@@ -661,10 +670,21 @@ template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double 
             if (h - base > maxRiseM) continue;   // (a cliff over this water keeps its face)
             float t = std::clamp(d / float(rampM), 0.0f, 1.0f);
             t = t * t * (3.0f - 2.0f * t);
-            got = std::min(got, h <= base ? base : base + (h - base) * t);
+            // (LAND UNDER THE WATER'S LEVEL SLOPES BACK DOWN TO ITSELF -- user 2026-11-29, earth.bat, a beach with a wall a metre
+            //  high along it: "its still severely broken" / "the banks are carved odd". The lidar's sand behind a lake stood
+            //  lower than the lake (628.7 m over 627.1-627.8), and every such cell in reach was raised flat to the water's
+            //  level and then dropped back to the lidar where the reach ended -- the wall. Now it is held over the water only
+            //  within kBankFloorM, then eases back down to the lidar by the reach's end: a berm, not a step)
+            if (h < base) {
+                float u = std::clamp((d - kBankFloorM) / (float(kBermM) - kBankFloorM), 0.0f, 1.0f);
+                u = u * u * (3.0f - 2.0f * u);
+                bermM = std::max(bermM, base + (h - base) * u);   // (the NEAREST water holds it up: the highest, not the lowest)
+            } else if (d <= rampM) {
+                got = std::min(got, base + (h - base) * t);
+            }
         }
-    if (got > 1.0e8f) return false;
-    *out = std::max(got, floorM);
+    if (got > 1.0e8f && bermM < -1.0e8f) return false;
+    *out = std::max(got > 1.0e8f ? bermM : std::max(got, bermM), floorM);
     return true;
 }
 // THE WATER'S LEVEL (shoreOf): a patch wholly in view whose banks span no more than this is a pond,
@@ -683,7 +703,7 @@ constexpr int kFlatVox = 2;
 constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 35;   // (32: a surveyed lake's bank cells to its level; 31: earth.bat's lakes one level each; 30: the waterline smoothed over a voxel or two of level, at the lowest; 29: earth.bat's unsurveyed shores in water.bat's steps; 28: no bank under a water beside it; 27: low banks at the edge eased too; 26: the sand a voxel over the water again; 25: the bodies at the fine level; 24: one level where water touches, the sand flush; 23: ...toward the lowest water near; 22: the sand eased into the water; 21: no body over its own low bank, 2026-11-29; 2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
+constexpr int kWaterRulesVer = 42;   // (39: land under a lake's level a berm, the lake's edge at its level; 38: earth.bat under V2_NEW_WATER keeps its own lake levels, 0.3 m snap; 37: earth.bat's lakes one level each, the map agreeing)   // (36: earth.bat's sand eased into the water)   // (32: a surveyed lake's bank cells to its level; 31: earth.bat's lakes one level each; 30: the waterline smoothed over a voxel or two of level, at the lowest; 29: earth.bat's unsurveyed shores in water.bat's steps; 28: no bank under a water beside it; 27: low banks at the edge eased too; 26: the sand a voxel over the water again; 25: the bodies at the fine level; 24: one level where water touches, the sand flush; 23: ...toward the lowest water near; 22: the sand eased into the water; 21: no body over its own low bank, 2026-11-29; 2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
 int gWaterRulesSeen20261012 = 0;
 std::atomic<bool> gPondTerraces{false};   // ClipGround::setPondTerraces -- read by waterDepthM on the strip workers
 std::atomic<bool> gTerraceRepaint{false};
@@ -1611,6 +1631,42 @@ void ClipGround::clearEdits() {
 float ClipGround::shoreLowM(double x0, double z0, double x1, double z1) const {
     static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
     const FineBodies *fb = gFineBodies.get();
+    // (EARTH.BAT -- its sand eased too, under the new water's switch, and no fine bodies on a 100 km map: the lowest WATER
+    //  sample of the DEM round the rectangle, within the ramp's reach)
+    // (EVERY RING, NOT ONLY THE 1 m ONE -- user 2026-11-29, earth.bat from the air: "getting black sandbanks": the eased sand
+    //  runs as far as the 1 m DEM's columns do, but only rectangles up to 6 m were lowered -- the mesh's 4 m ring and out
+    //  kept their lid over the sand and the sandbars just under the water, black bands along every shore seen from up high.
+    //  A bigger rectangle reads a coarser level of the DEM, a handful of samples a side, its step added to the reach)
+    // (...AND EARTH.BAT UNDER WATER.BAT'S RULES -- user 2026-11-29: "I want you to apply water.bat across earth.bats map":
+    //  V2_NEW_WATER=1 there too, but a 100 km map has no fine bodies -- without this the mesh stood over all its eased sand)
+    if ((!kWaterBat || !fb) && gPondTerraces.load(std::memory_order_relaxed)) {
+        const double span = std::max(x1 - x0, z1 - z0);
+        const int d = span <= 10.0 ? 0 : (span <= 40.0 ? 2 : 4);
+        const double r = kBeachRampM + 0.5 + double(1 << d);
+        // (NO WATER NEAR, NO READ -- user 2026-11-29, "at a distance, the terrain is missing": every vertex of every ring now
+        //  came here, and each made a DEM view -- millions of them, on the tiles' lock the far ground streams through. The
+        //  whole map's 16 m bodies (LakeReach) say first whether any water is within reach; most of the map has none)
+        if (const LakeReach *lr = gLakeReach.get(); lr && !lr->lab.empty()) {
+            const double m = r + lr->cell;
+            const int ia = std::max(0, int(std::floor((x0 - m - lr->x0) / lr->cell))), ib = std::min(lr->w - 1, int(std::floor((x1 + m - lr->x0) / lr->cell)));
+            const int ja = std::max(0, int(std::floor((z0 - m - lr->z0) / lr->cell))), jb = std::min(lr->h - 1, int(std::floor((z1 + m - lr->z0) / lr->cell)));
+            bool any = false;
+            for (int j = ja; j <= jb && !any; ++j)
+                for (int i = ia; i <= ib; ++i)
+                    if (lr->lab[size_t(j) * size_t(lr->w) + size_t(i)] >= 0) { any = true; break; }
+            if (!any) return 1.0e30f;
+        }
+        const DemTiles::View v = const_cast<DemTiles &>(tiles_).view(d, x0 - r, z0 - r, x1 + r, z1 + r);
+        if (v.cs.size() != size_t(v.w) * size_t(v.h) || v.hs.size() != v.cs.size()) return 1.0e30f;
+        uint16_t lo = 0xFFFFu;
+        for (size_t c = 0; c < v.cs.size(); ++c)
+            if (isWater(v.cs[c])) lo = std::min(lo, v.hs[c]);
+        // (...AND kSnapMarginM UNDER IT -- user 2026-11-29, black still, at (-1935, -114): a lake's one level (shoreOf) stands
+        //  up to 1.5 m UNDER its lidar water, the sand eased down to that level, and the mesh held at the lidar's water was
+        //  still a lid over it)
+        constexpr float kSnapMarginM = 1.6f;
+        return lo != 0xFFFFu ? float(lo) * kCell0 - kSnapMarginM : 1.0e30f;
+    }
     if (!kWaterBat || !fb) return 1.0e30f;
     const double cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1), half = 0.5 * std::max(x1 - x0, z1 - z0);
     const float L = fb->levelAt(cx, cz, kBeachRampM + 0.5 + half);
@@ -1749,6 +1805,19 @@ void ClipGround::buildLakeReach() {
         for (int c : cells) lr->m[size_t(c)] = r, lr->lab[size_t(c)] = int32_t(lr->lvl.size());
         lr->lvl.push_back(low != 0xFFFFu ? float(low) * kCell0 : -1.0f);
         lr->spanM.push_back(low != 0xFFFFu ? float(high - low) * kCell0 : 1.0e9f);
+        {
+            float mode = -1.0f, share = 0.0f;
+            if (hasHs && !cells.empty()) {
+                std::unordered_map<uint16_t, int> hist;
+                for (int c : cells) ++hist[v.hs[size_t(c)]];
+                int bestN = 0;
+                uint16_t bestV = 0;
+                for (const auto &kv : hist)
+                    if (kv.second > bestN || (kv.second == bestN && kv.first < bestV)) bestN = kv.second, bestV = kv.first;
+                mode = float(bestV) * kCell0, share = float(bestN) / float(cells.size());
+            }
+            lr->modeM.push_back(mode), lr->modeShare.push_back(share);
+        }
         ++lakes;
     }
     // NEVER OVER ITS OWN BANK (user 2026-11-29, water.bat's river edged in posts of sand -- "the river is breaking" / "river
@@ -2100,7 +2169,11 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
         // rather than stepping down them. NOT earth.bat: its rivers join the big lakes for kilometres -- one level there
         // would cut canyons
         static const bool kOneLevel = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
-        if (kOneLevel && gLakeReach) {
+        // (...WITH ITS FINE BODIES ONLY -- user 2026-11-29, earth.bat under water.bat's V2_NEW_WATER: a 100 km map has none, and
+        //  the 16 m bodies' LOWEST water took a lake down to where its water ran out far downstream -- a lake several metres
+        //  under its own sand, a cliff all round it. Without fine bodies, earth.bat's own lake rule below)
+        const bool kFineLevels = kOneLevel && gFineBodies != nullptr;
+        if (kFineLevels && gLakeReach) {
             const double cellS = double(1 << v.d);
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
@@ -2119,8 +2192,20 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
         // water spans no more than kLakeSpanM is a lake -- its cells take its one level, the lowest of its water. A river (it
         // falls further) keeps its steps; a cell more than kLakeSnapM off that level is left as it was; a view with a
         // surveyed bed (Diablo, Ross, Gorge: their .levels) is not touched
-        else if (gPondTerraces.load(std::memory_order_relaxed) && gLakeReach && !sh.bed.any && !gLakeReach->spanM.empty()) {
-            constexpr float kLakeSpanM = 4.0f, kLakeSnapM = 1.5f;
+        // (...ONE LEVEL A LAKE, THE WHOLE MAP AGREEING -- user 2026-11-29: "just like it is in water.bat. make the water flat..
+        //  different lakes can be at different y levels for example. its just that one body of water is one y level": the
+        //  lakes kLakeSpanM held were only the small ones; a lake a river runs into was left to each view's own stretch (the
+        //  snap below), and views that saw different parts of it disagreed. Now a body whose commonest level holds kLakeShare
+        //  of its 16 m cells (buildLakeReach -- the whole map at once, so every view and level agrees) is a lake: its water
+        //  within kLakeUnderM under and kLakeSnapM over that level IS that level. A river's own fall, further from it, keeps
+        //  its steps: one level over kilometres of river would cut canyons. A surveyed bed's view is still not touched)
+        else if (gPondTerraces.load(std::memory_order_relaxed) && gLakeReach && !sh.bed.any && !gLakeReach->modeM.empty()) {
+            // (kLakeSnapM 0.3, not 1.5 -- user 2026-11-29, a wall a metre high along a beach: a body's water up to 1.5 m over
+            //  its commonest level -- a river's last reach into the lake -- came down to it and left its sand standing. The
+            //  per-view snap below still brings a flat's bank cells down)
+            // (kLakeUnderM 1.0 -- user 2026-11-29, "the water is still not on the same y level": the waterline's smoothing
+            //  held a lake's edge cells under the low sand behind them, up to 0.9 m under the lake -- they are the lake's)
+            constexpr float kLakeShare = 0.08f, kLakeUnderM = 1.0f, kLakeSnapM = 0.3f;   // (share 0.08, not 0.3 -- a lake a river runs through: 11% of its 16 m cells at the lake's level (local -1930, -148), a river's spread over its fall far thinner)
             const double cellS = double(1 << v.d);
             for (int y = 0; y < h; ++y)
                 for (int x = 0; x < w; ++x) {
@@ -2129,11 +2214,11 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                     const double wx = (double(x + v.a0) + 0.5) * cellS - 0.5 * double(v.w0);
                     const double wz = (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0);
                     const int b = gLakeReach->bodyAt(wx, wz);
-                    if (b < 0 || gLakeReach->spanM[size_t(b)] > kLakeSpanM) continue;
-                    const float L = gLakeReach->lvl[size_t(b)];
+                    if (b < 0 || gLakeReach->modeShare[size_t(b)] < kLakeShare) continue;
+                    const float L = gLakeReach->modeM[size_t(b)];
                     if (L < 0.0f) continue;
                     const float now = sh.level[c] >= 0.0f ? sh.level[c] : float(v.hs[c]) * kCell0;
-                    if (std::abs(now - L) <= kLakeSnapM) sh.level[c] = L;
+                    if (now >= L - kLakeUnderM && now - L <= kLakeSnapM) sh.level[c] = L;
                 }
         }
         // ...AND A SURVEYED LAKE'S BANK CELLS DOWN TO ITS LEVEL (user 2026-11-29: the stripes on Ross Lake's rocky bank -- a dump
@@ -2143,7 +2228,7 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
         // climbs further keeps its own
         // (ANY VIEW, NOT ONLY ONE WITH THE SURVEY -- the first take asked sh.bed.any, and the bank's views had none: a stretch
         //  whose cells stand MOSTLY at its lowest level -- a lake's flat -- is snapped; a river's, spread over its fall, is not)
-        if (gPondTerraces.load(std::memory_order_relaxed) && !kOneLevel) {
+        if (gPondTerraces.load(std::memory_order_relaxed) && !kFineLevels) {
             constexpr float kLakeSnapM = 1.5f;
             std::vector<int32_t> comp(n, -1);
             std::vector<float> compLow;
@@ -2188,7 +2273,11 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
             for (size_t c = 0; c < n; ++c)
                 if (comp[c] >= 0 && 10 * compFlat[size_t(comp[c])] >= 3 * compN[size_t(comp[c])]) {   // (30% at the mode: a lake)
                     const float low = compLow[size_t(comp[c])], now = levelOf(c);
-                    if (now >= low - 0.05f && now - low <= kLakeSnapM && sh.level[c] != low) sh.level[c] = low;   // (EVERY cell of the flat EXPLICITLY at its level -- the bank's stripes came from level -1 cells: texelAt then takes the DEM's bilinear height at the 10 cm column, which climbs the bank)
+                    // (...AND UP FROM kLakeRaiseM UNDER IT -- user 2026-11-29, "the water is still not on the same y level": a lake's
+                    //  edge was held under the low sand behind it, up to 0.9 m under the lake. The lake is one level; the sand
+                    //  is a berm over it -- beachRampM)
+                    constexpr float kLakeRaiseM = 1.0f;
+                    if (now >= low - kLakeRaiseM && now - low <= kLakeSnapM && sh.level[c] != low) sh.level[c] = low;   // (EVERY cell of the flat EXPLICITLY at its level -- the bank's stripes came from level -1 cells: texelAt then takes the DEM's bilinear height at the 10 cm column, which climbs the bank)
                 }
         }
         // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)

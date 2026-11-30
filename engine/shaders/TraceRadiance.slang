@@ -314,7 +314,7 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
     // there is drawn as the water itself, as every other miss under water is.
     {
         float wTopCam;
-        if (mask == MASK_WORLD && groundOn() && groundUnderWater(o, wTopCam)) ray.TMax = kUnderwaterViewM;
+        if (mask == MASK_WORLD && groundOn() && (eyeRayFrom(o) ? gEyeUnder : groundUnderWater(o, wTopCam))) ray.TMax = kUnderwaterViewM;
     }
 
     // FORCE_OPAQUE IS A PROMISE, NOT A CHANGE. Every geometry in this scene is

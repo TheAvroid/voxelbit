@@ -3047,7 +3047,11 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // source/wip/technology/ore.vox is a canoe paddle -- an 18-voxel shaft with a 3-wide blade at one end, light wood
         // -- held as the spear is (a long haft up its z; in F5 in the body's fist), and kept: kitTool hands it over at the
         // start and on every respawn (by name -- no member of its own, so a live reload keeps ForestApp's layout)
-        held_.add(world_, "oar", asset("source/wip/technology/ore.vox"),
+        // (...IN THE CANOE'S CEDAR -- user 2026-11-29: "can you retexture my ore to match the color and texture of the canoe":
+        //  game/assets/vehicles/oar_cedar.vox, the same 28 voxels in the hull's own shades (canoe_body.vox's, by how often
+        //  the hull uses each), its grain running along the shaft like the hull's planks, the blade's edges the gunwale's
+        //  dark. The user's ore.vox is left as it was)
+        held_.add(world_, "oar", asset("game/assets/vehicles/oar_cedar.vox"),
                   HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing);
         // THE ESC MENU'S THINGS, TO CARRY (user 2026-10-25: "put the feather, pencil, hammer, clippers, and compass in
         // the inventory"): the feather's own .vox, the workbench's pencil, hammer and pliers (the menu's buttons), and
@@ -3221,7 +3225,9 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    with a rod and nothing else" + "make sure all of this works on developer.bat as well"): the rod in the
         //    hand, the spear beside it (asked for in the same breath) -- unless a test named its own --tool
         if (rodKit() && !toolNamed) giveRodKit();
-        if (!freshEachLaunch()) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
+        // (...OR ON A FRESH DEVELOPER'S LAUNCH WITH V2_RESUME_KIT=1 -- earth.bat, user 2026-11-29: "remember whats in my inventory")
+        static const bool kResumeKit = std::getenv("V2_RESUME_KIT") && std::atoi(std::getenv("V2_RESUME_KIT")) != 0;
+        if (!freshEachLaunch() || kResumeKit) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
         else if (!toolNamed && rodKit()) resumeHeldTool();   // ...or, on a fresh kit, the tool you left holding (not with
                                                              //  nothing to start with -- user 2026-10-31: "spawn me with nothing")
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --

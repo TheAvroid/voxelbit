@@ -187,8 +187,12 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // (...AND NOW E OPENS THE INVENTORY IN THE CANOE, not out of it -- user 2026-11-28: "also let me open the inventory while
     //  on the boat by pressing e": the press goes on to the inventory below (openShowcase lets the canoe's through); the
     //  right button gets you out again -- carClick, unless the rod is in hand, whose reel it is. Other boats: E out, as asked)
+    // (...AND E GETS YOU OUT OF THE CANOE TOO -- user 2026-11-29: "i CANT EXIT THE CANOE on earth.bat": E opens no inventory
+    //  any more (kEInventory, below -- the bench is E's now), so in the canoe it did nothing at all, and with the rod in hand
+    //  the right button is the reel's: no way out. kECanoeOut false: the canoe's E as it was)
+    constexpr bool kECanoeOut = false;   // (off -- user: "its suppoed to be right click to get in and leave")
     if (bindHit(e.key, kBindInventory) && !consoleOpen_ && !pauseOpen_ && !quitting_ && car_.on && carSpec_.boat() &&
-        carSpec_.name != "canoe") {
+        (kECanoeOut || carSpec_.name != "canoe")) {
         if (e.type == KeyboardEvent::Type::KeyPressed) carExit();
         return true;
     }

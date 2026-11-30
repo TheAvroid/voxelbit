@@ -864,7 +864,7 @@ void traceMain(uint3 tid)
     // air" -- no absorption, no blue, the bed bright white sand. Asked of the column itself.
     {
         float wTopCam;
-        if (!inWater && groundUnderWater(c.pos, wTopCam))
+        if (!inWater && groundEyeUnderWater(c.pos, wTopCam))   // (the waves at the eye, not the still line -- gEyeUnder)
         {
             inWater = true;
             waterEntryY = wTopCam;

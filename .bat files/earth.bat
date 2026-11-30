@@ -85,6 +85,12 @@ set "V2_BENCH_SFX=1"
 REM WHERE YOU LEFT IT (user 2026-11-29: "remember my position on earth.bat"): the launch resumes this map's line of
 REM %LOCALAPPDATA%\voxelbit-lastpos-dev.txt (app_load.cpp V2_RESUME_POS) instead of starting at /home
 set "V2_RESUME_POS=1"
+REM ...AND THE KIT YOU HAD (user 2026-11-29: "when I spawn into earth.bat make sure to remember whats in my inventory"):
+REM    loaded and saved in voxelbit-inventory-dev.txt -- the rest of a developer launch still starts fresh
+set "V2_RESUME_KIT=1"
+REM WATER.BAT'S WATER ACROSS THE WHOLE MAP (user 2026-11-29: "I want you to apply water.bat across earth.bats map"): the
+REM new water held on as water.bat holds it -- one level a body, every bank eased into it, its beds, colour, breeze and ripples
+set "V2_NEW_WATER=1"
 set "LOGS=%ENGINE%\build\logs"
 if not exist "%LOGS%" mkdir "%LOGS%"
 if exist "%LOGS%\earth-5.log" del /q "%LOGS%\earth-5.log"

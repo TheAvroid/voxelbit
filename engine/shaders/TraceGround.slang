@@ -291,6 +291,17 @@ static bool gCaveDone = false;
 // camera's smooth-wave branch, met the waves again from inside and was taken for a ray leaving the water: the bare bed,
 // bright speckles over the wave disc. Only the camera's ray meets the waves; every other ignores the sheet near its start.
 static bool gWalkCamRay = false;
+// THE EYE AGAINST THE WAVES, NOT THE STILL LINE (user 2026-11-29, earth.bat, a shot from the waterline: "when my camera passes
+// from air to underwater, it glitches out"): "is the eye under water" asked the lake's STILL line, the surface drawn is
+// that line with the waves, the surf, the wake and the ripples on it -- an eye between the two was taken for the wrong side:
+// in air under a crest (the near water a flat sheet, the weeds standing in it as if dry) or under water over a trough (the
+// waves round it drawn as the surface's underside). groundEyeUnderWater asks the same height the camera's ray meets
+// (smoothF), at the eye; the walk takes the eye's answer for the camera's own ray (gEyeSet: set for this path)
+static bool gEyeSet = false;
+static float3 gEyeP = float3(0.0f, -1.0e9f, 0.0f);
+static bool gEyeUnder = false;     // under the waves' surface there
+static bool gEyeInWaves = false;   // inside the waves' slab over a wet column
+bool eyeRayFrom(float3 o) { return gEyeSet && all(o == gEyeP); }
 // THE WATER'S SMOOTH NORMAL, for the clouds in it (water.bat, V2_WATER_CLOUDS -- user 2026-11-28: "remove the pixelated
 // reflection from the clouds"): the camera's water normal read at the hit point itself, not at its 10 cm cell's middle (the
 // glare's voxel facets -- "make the sun glare on the water pixelated" -- stay on h.ns). Trace.cs reflects the clouds by it
@@ -912,6 +923,8 @@ bool smoothWaterHit(float3 o, float3 d, float Sw, float shoal, float depthM, flo
     {
         if (fa >= 0.0f) { tw = t1; return true; }
         if (fromTop) { tw = t0; return true; }
+        // (THE EYE ITSELF UNDER A CREST, over the still line -- see gEyeUnder: its ray down is in the water from the start)
+        if (eyeRayFrom(o) && gEyeUnder) return false;
         // ...AND A RAY FROM ABOVE THE WATER THAT A LEVEL'S EDGE HANDED OVER INSIDE THE WAVES (user 2026-10-14: "square
         // artifacts in the water ... look for the square white edge"): the walk went on to the next, coarser level from
         // the old one's edge, and this level's march began under a crest (fa < 0, not fromTop) -- it found no crossing
@@ -1102,6 +1115,9 @@ bool walkClipLevel(int k, float3 o, float3 d, float tA, float tB, float cone, bo
         // the surface leaves it -- no crossing)
         const bool wet = S > H;
         bool crossS = wet && sheets && ((yIn > S && yOut <= S) || (yIn < S && yOut >= S));
+        // (...AND THE EYE'S OWN BLOCK WHEN THE EYE IS IN THE WAVES -- see gEyeUnder: an eye in air over a trough, under the
+        //  still line, looking down never crossed that line and saw the bed through no water; the waves' march answers it)
+        if (!crossS && wet && sheets && gWalkCamRay && gEyeInWaves && eyeRayFrom(o) && t * L.y < 2.0f) crossS = true;
         bool yInSurf = false;
         // A LEVEL'S EDGE HANDS OVER A RAY A HAIR UNDER THE SURFACE (user 2026-10-17: "finding these straight line
         // artifacts in the water" -- long white lines with square corners across a lake, far out): each level keeps the
@@ -1514,6 +1530,58 @@ bool groundUnderWater(float3 p, out float top, bool waves = false)
     if (waves && gClip9.x > 0.5f) return p.y < top + 2.0f * gClip9.y + 0.05f;
 #endif
     return p.y < top + 0.02f;
+}
+
+// THE EYE UNDER THE WATER'S SURFACE AS DRAWN -- see gEyeUnder. Sets the eye's statics for this path; top: the still line
+bool groundEyeUnderWater(float3 p, out float top)
+{
+    const bool still = groundUnderWater(p, top);
+    gEyeSet = true;
+    gEyeP = p;
+    gEyeUnder = still;
+    gEyeInWaves = false;
+#if V2_SMOOTH_WATER
+    if (top < -1.0e8f || gClip9.x <= 0.5f) return still;
+    // (the column's water depth, as groundUnderWater reads it)
+    const int levels = int(gClip0.w);
+    int k = 0;
+    for (; k < levels - 1; ++k)
+    {
+        const float4 Lk = gClipLevel[k];
+        const float span = Lk.y * float(kClipN);
+        if (Lk.w > 0.5f && p.x >= Lk.x && p.z >= Lk.z && p.x < Lk.x + span && p.z < Lk.z + span) break;
+    }
+    const float4 L = gClipLevel[k];
+    const int2 col = (int2(floor((p.xz - L.xz) / L.y)) + int2(gClipOff[k].xy)) & (kClipN - 1);
+    const uint hv = gClipH.Load(int4(col, k, 0));
+    const float depthM = float(gTexWater(hv)) * gClipLevel[0].y;
+    // the walk's smooth branch, at the eye (smoothF at t = 0): the lake's waves (none on a river), the surf, wake, ripples
+    float shoal = smoothShoal(depthM);
+    const float4 rv = riverFlow(p.xz + gClip10.xy);
+    const float river = dot(rv.xy, rv.xy) > 0.0025f ? saturate(0.35f + 3.0f * rv.z) : 0.0f;
+    shoal *= 1.0f - river;
+    gSurfLin.on = 0.0f;
+    if (river < 0.01f && gClip37.x > 0.5f && depthM < surfReachM())
+    {
+        float dd;
+        float2 gr;
+        if (surfField(p.xz, dd, gr))
+        {
+            gSurfLin.on = 1.0f;
+            gSurfLin.d0 = dd;
+            gSurfLin.p0 = p.xz;
+            gSurfLin.grad = gr;
+        }
+    }
+    const float A = 2.0f * gClip9.y * shoal + 0.01f + surfExtraReach(depthM);
+    const float h = max(shoal * smoothHeight(p.xz, 0.0f) + surfExtraHeight(p.xz), 0.05f - depthM);
+    gSurfLin.on = 0.0f;
+    gEyeInWaves = abs(p.y - top) < A + 0.05f;
+    gEyeUnder = gEyeInWaves ? p.y < top + h : still;
+    return gEyeUnder;
+#else
+    return still;
+#endif
 }
 
 // A COLUMN'S AIR RUNS (gCaveVoid, gClip19.x of them a column, each lo | hi << 16 voxels over the datum, 0 the end): the

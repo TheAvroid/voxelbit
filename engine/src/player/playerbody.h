@@ -82,6 +82,8 @@ class PlayerBody {
         bool zombie = false;       // a zombie's shamble: leaning in, head lolled, both arms out in front (poseZombie)...
         float claw = -1.0f;        // ...and a swipe at you, 0..1 through it, < 0 or >= 1 none
         float rise = -1.0f;        // ...and climbing out of the ground, 0..1 through it, < 0 or >= 1 none (arms clawing up)
+        float paddle = -1.0f;      // the oar's stroke in the canoe, 0..1 round it, < 0 none (posePaddle)...
+        float paddleW = 0.0f;      // ...and how far into it he has eased, 0..1
     };
 
     // A ONE-SHOT laid over whatever he is doing: a punch, a swing, the shot, a flinch. `upper`: the arms, head and
@@ -734,6 +736,7 @@ class PlayerBody {
         if (st.riding && !st.dead) poseRide();
         spearHold_ = 0.0f;
         if (bowOn_) poseBow(fwd, st.draw);
+        else if (st.paddle >= 0.0f && st.paddleW > 0.0f && !st.dead && !st.swimming) posePaddle(st.paddle, st.paddleW);
         // (THE ROD'S CAST rides the same two clocks on its own angles -- gBodyRodCast, set by app_frame.cpp: the spear's
         //  wind-up takes the arm back and up, which swings a rod held forward DOWN; a cast lifts it UP and back first --
         //  user 2026-11-28: "your moving the rod downwards, it should be moving upwards")
@@ -1828,6 +1831,73 @@ class PlayerBody {
         const Vec3 s = placed(ul, limbEnd(ul, true));
         turnAbout(ul, M, s);
         turnAbout(fl, M, s);
+    }
+
+    // -- THE PADDLE (user 2026-11-29: "create a canoing animation in third person and first person when the user presses
+    //    w"): the oar's stroke, round and round while W (or S) is held in the canoe (app_frame.cpp's clock), poseSpear's way
+    //    -- the tool arm whole about its shoulder in the twisted body's frame. THE CATCH: the lower (tool) arm reaching
+    //    forward and down (kPaddleCatch), the tool shoulder turned forward; THE PULL (the stroke's first kPaddlePull) back
+    //    along the hull to past his hip (kPaddleFinish), the body unwinding with it; THE RECOVERY lifts it out and away to
+    //    his side (kPaddleOut) and carries it forward to the catch again. The other (top) hand stays up in front of his
+    //    chest over the shaft (kPaddleTop), pushing forward a little on the pull. `w` eases all of it in and out
+    static constexpr float kPaddlePull = 0.6f, kPaddleCatch = -1.05f, kPaddleFinish = 0.30f, kPaddleOut = 0.35f;
+    static constexpr float kPaddleTwistCatch = -0.28f, kPaddleTwistFinish = 0.22f, kPaddleTop = -1.45f, kPaddleTopPush = -0.30f;
+    void posePaddle(float ph, float w) {
+        const int ul = partIndex("upperarm_l"), fl = partIndex("lowerarm_l"), ch = partIndex("chest");
+        const int ur = partIndex("upperarm_r"), fr = partIndex("lowerarm_r");
+        if (ul < 0 || fl < 0) return;
+        const float pi = 3.14159265f;
+        float angle, twist, out = 0.0f, push;
+        if (ph < kPaddlePull) {
+            const float s = smooth(ph / kPaddlePull);
+            angle = kPaddleCatch + (kPaddleFinish - kPaddleCatch) * s;
+            twist = kPaddleTwistCatch + (kPaddleTwistFinish - kPaddleTwistCatch) * s;
+            push = kPaddleTopPush * std::sin(s * pi);
+        } else {
+            const float r = smooth((ph - kPaddlePull) / (1.0f - kPaddlePull));
+            angle = kPaddleFinish + (kPaddleCatch - kPaddleFinish) * r;
+            twist = kPaddleTwistFinish + (kPaddleTwistCatch - kPaddleTwistFinish) * r;
+            out = kPaddleOut * std::sin(r * pi);
+            push = 0.0f;
+        }
+        angle *= w, twist *= w, out *= w;
+        // THE BODY'S TURN, about the up axis through the chest's foot: + takes his right shoulder BACK (+y)
+        const float ct = std::cos(twist), st = std::sin(twist);
+        const float Mz[9] = {ct, -st, 0.0f, st, ct, 0.0f, 0.0f, 0.0f, 1.0f};
+        if (ch >= 0) {
+            const float *md = parts_[size_t(ch)].mid;
+            const float vs = voxM_ / VOXEL_M;
+            const Vec3 waist = placed(ch, Vec3(md[0] * vs, md[1] * vs, 0.0f));
+            for (size_t p = 0; p < parts_.size(); ++p)
+                if (upper(p)) turnAbout(int(p), Mz, waist);
+        }
+        const float MzT[9] = {ct, st, 0.0f, -st, ct, 0.0f, 0.0f, 0.0f, 1.0f};
+        // THE TOOL ARM: forward/back about +x (- forward), out to his side about +y (- takes the right arm's -z to +x)
+        {
+            const float ca = std::cos(angle), sa = std::sin(angle);
+            const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, ca, -sa, 0.0f, sa, ca};
+            const float co = std::cos(-out), so = std::sin(-out);
+            const float My[9] = {co, 0.0f, so, 0.0f, 1.0f, 0.0f, -so, 0.0f, co};
+            float A[9], B[9], M[9];
+            mul3(My, Mx, A);
+            mul3(Mz, A, B);
+            mul3(B, MzT, M);
+            const Vec3 s = placed(ul, limbEnd(ul, true));
+            turnAbout(ul, M, s);
+            turnAbout(fl, M, s);
+        }
+        // THE TOP HAND: up in front of his chest, over the shaft
+        if (ur >= 0 && fr >= 0) {
+            const float a2 = (kPaddleTop + push) * w;
+            const float ca = std::cos(a2), sa = std::sin(a2);
+            const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, ca, -sa, 0.0f, sa, ca};
+            float A[9], M[9];
+            mul3(Mz, Mx, A);
+            mul3(A, MzT, M);
+            const Vec3 s = placed(ur, limbEnd(ur, true));
+            turnAbout(ur, M, s);
+            turnAbout(fr, M, s);
+        }
     }
 
     // -- THE ZOMBIE'S SHAMBLE (user 2026-11-13: "give it the same behaviors as a zombie"): the library has no zombie

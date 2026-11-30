@@ -1725,6 +1725,102 @@ void ForestApp::tickEditor(float dt) {
             gBenchPlacing = false, gBenchPlaceClick = false, gBenchGrab = -1;
             std::printf("v2: bench -- E: put away\n"), std::fflush(stdout);
         }
+        // THE BENCHES KEPT BETWEEN LAUNCHES (user 2026-11-29: "remember the location of my bench when I log out and come
+        // back"): %LOCALAPPDATA%\voxelbit-benches.txt, a line a bench -- "<map> <world x> <world z> <y> <yaw>" -- read once
+        // (and again after a live reload, which forgets them -- the sweep above) for this map, and written whenever this
+        // map's benches change, the other maps' lines kept. Never in a headless run
+        {
+            static bool benchFileRead = false;   // (a new static: a reload reads it again)
+            static double benchFileCheckMs = -1e12;
+            static std::string benchFileWas;
+            const char *base = std::getenv("LOCALAPPDATA");
+            const bool fileOk = base && *base && !opt_.background && opt_.shotPath.empty() && clip_.ok;
+            std::string mapKey = opt_.clipDem;
+            if (const size_t sl = mapKey.find_last_of("/\\"); sl != std::string::npos) mapKey = mapKey.substr(sl + 1);
+            const std::string benchesTxt = fileOk ? std::string(base) + "\\voxelbit-benches.txt" : std::string();
+            auto readAll = [&]() {
+                std::string t;
+                if (FILE *fp = std::fopen(benchesTxt.c_str(), "rb")) {
+                    char buf[4096];
+                    size_t n;
+                    while ((n = std::fread(buf, 1, sizeof buf, fp)) > 0) t.append(buf, n);
+                    std::fclose(fp);
+                }
+                return t;
+            };
+            if (fileOk && !benchFileRead && !mapKey.empty()) {
+                benchFileRead = true;
+                benchFileCheckMs = simMs_;
+                const std::string t = readAll();
+                int got = 0;
+                size_t at = 0;
+                while (at < t.size()) {
+                    size_t e = t.find('\n', at);
+                    if (e == std::string::npos) e = t.size();
+                    char m[512] = {};
+                    double x = 0.0, z = 0.0;
+                    float y = 0.0f, yaw = 0.0f;
+                    if (std::sscanf(t.substr(at, e - at).c_str(), "%511s %lf %lf %f %f", m, &x, &z, &y, &yaw) == 5 && mapKey == m &&
+                        got < kBenchMax) {
+                        BenchSpot &b = gBenchSpots[got++];
+                        b.wx = x, b.wz = z, b.y = y, b.yaw = yaw, b.on = true;
+                    }
+                    at = e + 1;
+                }
+                if (got > 0) {
+                    for (int i = got; i < kBenchMax; ++i) gBenchSpots[i].on = false;
+                    gBenchNext = got % kBenchMax;
+                    if (!gBenchTried) gBenchTried = true, gBenchCheckMs = simMs_, loadBench();
+                    gBenchOx = 1e300;   // (their hitboxes built again -- below)
+                    gBenchDirty = true;
+                    std::printf("v2: bench -- %d bench%s back where you left %s (%s)\n", got, got == 1 ? "" : "es", got == 1 ? "it" : "them",
+                                benchesTxt.c_str()),
+                        std::fflush(stdout);
+                }
+                // (what the file says for this map now, so an unchanged map writes nothing)
+                std::string mine;
+                for (int i = 0; i < kBenchMax; ++i)
+                    if (gBenchSpots[i].on) {
+                        char ln[600];
+                        std::snprintf(ln, sizeof ln, "%s %.3f %.3f %.3f %.4f\n", mapKey.c_str(), gBenchSpots[i].wx, gBenchSpots[i].wz,
+                                      double(gBenchSpots[i].y), double(gBenchSpots[i].yaw));
+                        mine += ln;
+                    }
+                benchFileWas = mine;
+            } else if (fileOk && benchFileRead && simMs_ - benchFileCheckMs > 1000.0) {
+                benchFileCheckMs = simMs_;
+                std::string mine;
+                for (int i = 0; i < kBenchMax; ++i)
+                    if (gBenchSpots[i].on && !(gBenchPlacing && i == gBenchGrab)) {   // (one in hand is not set down yet)
+                        char ln[600];
+                        std::snprintf(ln, sizeof ln, "%s %.3f %.3f %.3f %.4f\n", mapKey.c_str(), gBenchSpots[i].wx, gBenchSpots[i].wz,
+                                      double(gBenchSpots[i].y), double(gBenchSpots[i].yaw));
+                        mine += ln;
+                    }
+                if (mine != benchFileWas) {
+                    std::string keep;   // (the other maps' lines)
+                    const std::string t = readAll();
+                    size_t at = 0;
+                    while (at < t.size()) {
+                        size_t e = t.find('\n', at);
+                        if (e == std::string::npos) e = t.size();
+                        const std::string ln = t.substr(at, e - at);
+                        if (!ln.empty() && ln.rfind(mapKey + " ", 0) != 0) keep += ln + "\n";
+                        at = e + 1;
+                    }
+                    const std::string tmp = benchesTxt + ".tmp";
+                    if (FILE *fp = std::fopen(tmp.c_str(), "wb")) {
+                        const std::string all = keep + mine;
+                        std::fwrite(all.data(), 1, all.size(), fp);
+                        std::fclose(fp);
+                        std::error_code ec;
+                        std::filesystem::rename(tmp, benchesTxt, ec);
+                        if (ec) std::filesystem::remove(benchesTxt, ec), std::filesystem::rename(tmp, benchesTxt, ec);
+                        benchFileWas = mine;
+                    }
+                }
+            }
+        }
         if (gBenchAsk == 1 || gBenchAsk == 3) {
             const bool placing = gBenchAsk == 3;
             gBenchAsk = 0;

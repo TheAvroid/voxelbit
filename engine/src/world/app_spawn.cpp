@@ -765,8 +765,17 @@ void ForestApp::loadWorld() {
                 cols, works, fires, crops_.size(), path.c_str());
 }
 
+// THE KIT KEPT ON A DEVELOPER'S LAUNCH (user 2026-11-29: "when I spawn into earth.bat make sure to remember whats in my
+// inventory"): V2_RESUME_KIT=1 (earth.bat) -- a fresh launch (freshEachLaunch: no world, no voxel memory) still loads and
+// saves the kit, in a file of its own (voxelbit-inventory-dev.txt) so it never meets the players' build's
+static bool resumeKitDev() {
+    static const bool on = std::getenv("V2_RESUME_KIT") && std::atoi(std::getenv("V2_RESUME_KIT")) != 0;
+    return on;
+}
+static const char *inventoryLeaf(bool fresh) { return fresh && resumeKitDev() ? "voxelbit-inventory-dev.txt" : "voxelbit-inventory.txt"; }
+
 void ForestApp::saveInventory() {
-    if (!held_.ready() || opt_.background || !opt_.shotPath.empty() || freshEachLaunch()) return;
+    if (!held_.ready() || opt_.background || !opt_.shotPath.empty() || (freshEachLaunch() && !resumeKitDev())) return;
     std::string t = "voxelbit-inventory 1\n";
     int sel = held_.selected();
     if (menuHandTool(sel)) sel = craftPrevTool_;   // (the E menu's pencil is the menu's, not yours)
@@ -778,13 +787,13 @@ void ForestApp::saveInventory() {
              held_.tool(i).name + "\n";
     }
     if (t == invSaved_) return;
-    writeWhole(saveFile("voxelbit-inventory.txt"), t);
+    writeWhole(saveFile(inventoryLeaf(freshEachLaunch())), t);
     invSaved_ = std::move(t);
 }
 
 void ForestApp::loadInventory() {
     if (!held_.ready() || !savesWanted(opt_)) return;
-    const std::string text = readWhole(saveFile("voxelbit-inventory.txt"));
+    const std::string text = readWhole(saveFile(inventoryLeaf(freshEachLaunch())));
     if (text.rfind("voxelbit-inventory 1", 0) != 0) return;
     auto kit = held_.snapshotKit();
     std::vector<bool> used(kit.size(), false);
