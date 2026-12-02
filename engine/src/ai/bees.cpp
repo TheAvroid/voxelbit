@@ -23,7 +23,7 @@ bool Bees::load(World &world, const std::string &lifeDir) {
     }
     for (int f = 0; f < kBeeFrames; ++f) {
         int sx = 0, sy = 0, sz = 0;
-        const int m = world.addFlyerModel(mo[size_t(f)], "bee", &sx, &sy, &sz, true);
+        const int m = world.addFlyerModel(mo[size_t(f)], "bee", &sx, &sy, &sz, true, 1);   // (exact colours -- the life's own, user 2026-11-30)
         if (m < 0) { model_.clear(); return false; }
         model_.push_back(m);
         hx_ = 0.5f * float(sx) * VOXEL_M;

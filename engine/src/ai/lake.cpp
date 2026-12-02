@@ -7,6 +7,7 @@
 // ---------------------------------------------------------------------------
 #include "ai/lake.h"
 
+#include <atomic>
 #include <chrono>
 #include "world/plantgen.h"   // the lily pads -- see load
 
@@ -179,7 +180,7 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
                 continue;
             }
             int sx = 0, sy = 0, sz = 0;
-            const int m = world.addFlyerModel(mo, i ? "duckling" : "duck", &sx, &sy, &sz, true);
+            const int m = world.addFlyerModel(mo, i ? "duckling" : "duck", &sx, &sy, &sz, true, 1);
             if (m < 0) continue;
             (i ? duckB_ : duckM_).push_back(m);
             if (i) {
@@ -367,6 +368,10 @@ void LakeLife::farPadTick(const Vec3 &player) {
     }
 }
 
+// (a remeasure asked for since the last worker build began -- see remeasure / update)
+static std::atomic<bool> gLakeRemeasureAsk{false};
+void LakeLife::remeasure() { gLakeRemeasureAsk = true; }
+
 void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
                 const Vec3 &look) {
     if (!ready_) return;
@@ -390,19 +395,19 @@ void LakeLife::update(float dt, const VoxelTerrain &terrain, const Vec3 &player,
         WaterField f = fieldNext_.get();
         if (field_.built()) field_ = std::move(f);   // (an invalidate since it started: its answer is stale -- dropped)
     }
+    // ON THE FRAME ONLY THE FIRST TIME (user 2026-11-30, "whats causing the hitching?" -- the lake life's field, measured
+    // on the frame: 200-250 ms a hitch while flying, five seconds of them a session). A remeasure, a stale field and a
+    // field going stale all go to the worker; the old field serves until the new one is swapped in above
     if (!field_.built()) {
         if (fieldNext_.valid()) fieldNext_.get();   // (begun before the invalidate)
         field_.rebuild(terrain, player);
-        if (kLakeProf) std::printf("[lakeprof] field built on the frame (first / remeasure)%c", 10);
-    } else if (field_.stale(player)) {
-        if (fieldNext_.valid()) field_ = fieldNext_.get();   // the eye outran the worker: wait for it
-        if (field_.stale(player)) {
-            if (kLakeProf) std::printf("[lakeprof] stale at %.1f %.1f, field centre %.1f %.1f%c", double(player.x), double(player.z),
-                                       double(field_.centreX()), double(field_.centreZ()), 10);
-            field_.rebuild(terrain, player);
-            if (kLakeProf) std::printf("[lakeprof] field built on the frame (stale)%c", 10);
-        }
-    } else if (field_.soon(player) && !fieldNext_.valid()) {
+        gLakeRemeasureAsk = false;
+        if (kLakeProf) std::printf("[lakeprof] field built on the frame (first)%c", 10);
+    } else if ((gLakeRemeasureAsk.load() || field_.soon(player)) && !fieldNext_.valid()) {
+        gLakeRemeasureAsk = false;
+        if (kLakeProf && field_.stale(player))
+            std::printf("[lakeprof] stale at %.1f %.1f, field centre %.1f %.1f -- the worker builds it%c", double(player.x),
+                        double(player.z), double(field_.centreX()), double(field_.centreZ()), 10);
         const VoxelTerrain *tp = &terrain;
         const Vec3 at = player;
         fieldNext_ = std::async(std::launch::async, [tp, at]() {
@@ -2256,6 +2261,8 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
     // ...BUT ONLY THREE OF THEM (user 2026-11-20: "remove all of the tropical fish from the water.... I just want to see
     // salmon, cod, and bass"): on the real-world maps' lakes the salmon (0), the bass (1) and the cod (7) and no other
     // ...AND THE CATFISH (4) -- "also add the catfish to the waters... he travels alone" (its row: no school, alone)
+    // (the shallows' minnows and blue gill were let in here 2026-12-01 and taken out again the same evening -- user: "take
+    //  the minnows and blue gill out of the game")
     if (openWater && species != 0 && species != 1 && species != 4 && species != 7) return;
     // OPEN WATER (the real-world map): no band, no salt -- every fish in any lake (see openWater)
     if (openWater) woods = 0, notIn = 0;
@@ -2266,7 +2273,9 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
     // ...AND INTO THE SHALLOWS (user 2026-11-19: "can you spawn fish in shallow water... they dont seem to spawn at all"):
     // 1.2 m, not 3 -- the shelf is that deep ~4 m out from its bank, so the shallows hold fish and a puddle still does not
     constexpr float kOpenFishMinDepthM = 1.2f;
-    const float minD = openWater ? maxf(fishMinDepthM(species), kOpenFishMinDepthM) : fishMinDepthM(species);
+    // (...NOT FOR THE SHALLOWS' FISH -- user 2026-12-01: "put fish in shallow water globally": minnows and blue gill born in
+    //  their own depth, the rivers and the lakes' edges, on the streamed maps too)
+    const float minD = openWater && !fishShallow(species) ? maxf(fishMinDepthM(species), kOpenFishMinDepthM) : fishMinDepthM(species);
     // A BAND THIS WORLD DOES NOT HAVE IS NOT AN EMPTY POPULATION, it is a
     // sweep of the site lattice every frame for nothing. Asked once here
     // rather than per candidate.
@@ -2332,8 +2341,39 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
             stockNow_ = false;
             gathered = true;
         }
+        // THE WATER'S RICHNESS (user 2026-12-01: "adjust fish counts based on bodies of water... the largest lakes should
+        // have the most amount of fish while rivers, or more shallow bodies of water has less"): on the real-world maps a
+        // site is kept for a school or a lone fish only by a fixed draw against how big and deep its water is -- its own
+        // depth, and how much water stands round it (8 ways at 25, 50 and 90 m, each by its depth). A big deep lake keeps
+        // ~every site; a shallow lake ~a third; a river or a pond under a tenth. Fixed per site and species, so a refused
+        // site stays refused and the shallows never fill up by re-rolling
+        auto poor = [&](int cx, int cz) {
+            if (!openWater || sites_.empty()) return false;
+            const Site &s = sites_.front();
+            const auto ss = [](float a, float b, float v) {
+                const float t = clampf((v - a) / (b - a), 0.0f, 1.0f);
+                return t * t * (3.0f - 2.0f * t);
+            };
+            const float depthF = ss(1.2f, 15.0f, s.top - s.bed);
+            static constexpr float kRingM[3] = {25.0f, 50.0f, 90.0f};
+            float open = 0.0f;
+            for (float rM : kRingM)
+                for (int k = 0; k < 8; ++k) {
+                    const float a = float(k) * 0.7853982f;
+                    float t = 0.0f, b = 0.0f;
+                    if (field_.at(s.x + rM * cosf(a), s.z + rM * sinf(a), &t, &b)) open += ss(0.0f, 4.0f, t - b);
+                }
+            const float m = 0.35f * depthF + 0.65f * (open / 24.0f);
+            float rich = 0.06f + 0.94f * m * m;
+            // (THE SHALLOWS' FISH THE OTHER WAY ROUND -- user 2026-12-01: "put fish in shallow water globally, but use my
+            //  current position as to measure a shallow position that needs more fish" -- a 0.1..0.7 m river: minnows and
+            //  blue gill keep nearly every site under ~1.5 m, fewer as it deepens, a few in the deep)
+            // (...the salmon and cod since: the lakes' own fish, so the shallows AS WELL -- the better of the two)
+            if (fishShallow(species)) rich = std::max(rich, 0.15f + 0.8f * (1.0f - ss(1.5f, 6.0f, s.top - s.bed)));
+            return hashUnit(0xF15E0u + uint32_t(species) * 0x9E37u, uint32_t(cx) * 73856093u ^ uint32_t(cz) * 19349663u) > rich;
+        };
         const Site *st = freeSite([&](int cx, int cz) {
-            return claimed(fish_, cx, cz, [](const Fish &e) { return e.owns; });
+            return claimed(fish_, cx, cz, [](const Fish &e) { return e.owns; }) || poor(cx, cz);
         }, woods, &fishHold_, int(lo), int(hi), notIn);
         if (!st) break;
         bornFish(&f, *st, species, fh);
@@ -2940,7 +2980,7 @@ bool LakeLife::loadSceneFish(World &world, const std::string &path, std::vector<
         for (const Placed &w : v)
             m.m[size_t(w.x - lo[0]) + size_t(w.y - lo[1]) * size_t(SX) + size_t(w.z - lo[2]) * size_t(SX) * size_t(SY)] = w.c;
         int sx = 0, sy = 0, sz = 0;
-        const int mi = world.addFlyerModel(m, what, &sx, &sy, &sz, true);
+        const int mi = world.addFlyerModel(m, what, &sx, &sy, &sz, true, 1);   // (the fish in their own colours -- user 2026-11-30: "I think the catfish is wrong too")
         if (mi < 0) { out->clear(); return false; }
         out->push_back(frameOf(mi, sx, sy, sz));
     }
@@ -2960,7 +3000,7 @@ void LakeLife::loadStrip(World &world, const std::string &dir, int frames,
     // The choppiness was the blank 13th frame.)
     for (int f = 0; f < frames; ++f) {
         int sx = 0, sy = 0, sz = 0;
-        const int m = world.addFlyerModel(mo[size_t(f)], what, &sx, &sy, &sz, true);
+        const int m = world.addFlyerModel(mo[size_t(f)], what, &sx, &sy, &sz, true, 1);   // (exact colours, as above)
         if (m < 0) { out->clear(); return; }
         out->push_back(frameOf(m, sx, sy, sz));
     }

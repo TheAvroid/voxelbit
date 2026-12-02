@@ -3132,6 +3132,34 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
             L.translucency = 0.0f;
         }
     }
+    // THE UNDERWATER SAND, TEXTURED (user 2026-12-01: "I want you to give the underwater sand more texture"): the wet bed
+    // was one flat tone per column; now each 10 cm voxel takes its own grain (+-5%), 40 cm mottling under it (+-4%), the
+    // shallows' sand ripples -- bands ~60 cm apart on a slowly bending heading, read at each voxel's middle and stepped in
+    // three levels so they stay blocky, fading out by ~8 m -- and a dark pebble in about one voxel of forty. Before the
+    // deep mud below, which covers it as the bed goes down
+    if (gTexWet(hv0))
+    {
+        const float depS = float(gTexWater(hv0)) * gClipLevel[0].y;
+        const float2 cv = floor(h.p.xz / 0.1f);
+        const float grain = frac(sin(dot(cv, float2(127.1f, 311.7f))) * 43758.5453f);
+        const float mott = frac(sin(dot(floor(h.p.xz / 0.4f), float2(269.5f, 183.3f))) * 43758.5453f);
+        const float2 cc = (cv + 0.5f) * 0.1f;
+        const float ang = 0.6f + 0.35f * sin(cc.x * 0.031f) + 0.25f * cos(cc.y * 0.027f);
+        const float rip = sin(dot(cc, float2(cos(ang), sin(ang))) * (6.2832f / 0.6f) + 1.7f * sin(dot(cc, float2(0.21f, 0.17f))));
+        const float ripW = 1.0f - smoothstep(1.0f, 8.0f, depS);
+        float k = 1.0f + 0.10f * (grain - 0.5f) + 0.08f * (mott - 0.5f) + 0.10f * ripW * (floor(rip * 1.5f + 0.5f) / 1.5f);
+        if (grain > 0.975f) k *= 0.55f;   // (a pebble)
+        L.albedo *= k;
+    }
+    // THE DEEP BED'S MUD (kWFDeepMud -- user 2026-12-01's underwater pass, #4): a lake's bed was one sand to its middle; past
+    // ~4 m it turns to the fine dark silt a flooded valley's floor really is, all of it by ~22 m, in 40 cm patches of shade
+    if (gTexWet(hv0) && (gParams.waterFlags & kWFDeepMud) != 0u)
+    {
+        const float depM = float(gTexWater(hv0)) * gClipLevel[0].y;
+        const float kMud = smoothstep(4.0f, 22.0f, depM);
+        const float vMud = frac(sin(dot(floor(h.p.xz / 0.4f), float2(12.9898f, 78.233f))) * 43758.5453f);
+        L.albedo = lerp(L.albedo, float3(0.085f, 0.075f, 0.06f) * (0.85f + 0.3f * vMud), 0.85f * kMud);
+    }
     h.mtl = shade;
     h.privateColour = false;
     h.noEmit = true;

@@ -176,6 +176,15 @@ struct ClipGround {
     // ...and a lake's surface over it: the top WATER voxel, kNoLake where it is dry
     static constexpr int kNoLake = -1000000000;
     int lakeTopVox(int i, int j) const;
+    // THE GROUND AS CUT BY THE BANK CURVE, for what stands on it (water.bat's V2_BANK_CONE -- beachRampM): a bank cut down to
+    // the water's curve under a tree planted on the lidar left it floating. The walk's column top there, metres over the
+    // datum (the DEM's frame, x and z as DemTiles); 1e30 where nothing is cut (the switch off, no water near on the 16 m
+    // bodies, outside the walk's window). Any thread
+    static float easedGroundM(double x, double z);
+    // WHEN THE WATER RULES LAST CHANGED IN THE RUNNING GAME (a blink swap, the live watcher): a stamp set once the walk's
+    // window built on the new rules is in, 0 before any -- the frame then places the trees, shrubs and boulders again and
+    // gathers the ground mesh again (app_frame tickClip)
+    static long long waterRulesStamp();
     // THE ORGANIC LAYERED BEDS ON EVERY UNSURVEYED LAKE (the new water, [L] -> water -- Options::newWater; V2_POND_TERRACES=1
     // holds them on): repaint = the running game's levels and the walk's window rebuilt with them (false before a load)
     static void setPondTerraces(bool on, bool repaint);
@@ -320,6 +329,8 @@ struct ClipGround {
     // THE SHORE'S LOW (water.bat's eased sand -- clipground.cpp beachRampM): the lowest water level within reach of the
     // rectangle, metres over the datum, 1e30 none -- the ground mesh's vertices there no higher (GroundMesh::shoreLow)
     float shoreLowM(double x0, double z0, double x1, double z1) const;
+    float drawnLowM(double x0, double z0, double x1, double z1) const;
+    float shoreCapM(double x0, double z0, double x1, double z1) const;   // (shoreLowM's water rules, before the drawn ground's cap)   // (shoreLowM's: the drawn ground's lowest top, less a step)
     std::function<void(double, double, double, double)> onEdit;   // a dug WORLD rectangle (m): the ground mesh redoes its tiles
     size_t editColumns() const { return editsMain_ ? editsMain_->size() : 0; }
     // -- ...KEPT BETWEEN LAUNCHES (user 2026-10-13: "have the world remember the world we left behind") ---------------
@@ -547,6 +558,29 @@ struct ClipGround {
     void canopyOf(int k, int64_t i0, int64_t j0, int64_t i1, int64_t j1, std::vector<uint8_t> *out) const;
     static uint32_t withCanopy(uint32_t v, uint8_t c);
   public:
+    // LEVEL 0's TEXEL ANYWHERE, THE LAKES IN IT (TreeStream's lakebed stones, shells, pebbles and seaweed -- user 2026-12-01:
+    // "the rocks and seashells ARE STILL popping in instantly"): groundTexel's texel is made with NO SHORE, so every lake
+    // past level 0 read as dry ground and nothing was placed there until level 0 came near. A probe is the DEM's view over
+    // a world rectangle, its shore (the lakes' levels and depths) and the surveyed bed -- made once (a shore pass: any
+    // thread, the views are copies) and read for many columns. texelAt reads only
+    struct BedProbe {
+        DemTiles::View v;
+        Shore s;
+        bool ok = false;
+    };
+    BedProbe bedProbe(double x0, double z0, double x1, double z1) {
+        BedProbe p;
+        p.v = viewWorld(x0, z0, x1, z1);
+        if (p.v.w <= 0) return p;
+        p.s = shoreOf(p.v);
+        if (p.s.any && bed_.ok()) {
+            constexpr double m = 4.0 + 2.0 * BedTiles::View::kFillCells;
+            p.s.bed = bed_.view(x0 - m, z0 - m, x1 + m, z1 + m);
+        }
+        p.ok = true;
+        return p;
+    }
+    uint32_t bedTexel(int64_t ci, int64_t cj, const BedProbe &p) const { return texelAt(0, ci, cj, p.v, nullptr, &p.s, false); }
     // A DRAINED LAKE'S DEPTH over a DEM view (world rectangle x0..x1, z0..z1 inside it): the very depth the
     // levels dig it to with the water off (waterDepthM: the surveyed bed where there is one, the shore rule
     // elsewhere), as a function of a world point -- for the ground mesh (GroundMesh::drainedDepth), any thread
@@ -638,6 +672,23 @@ struct ClipGround {
     // level 0 and picked again when this moves (user 2026-10-30: "the grass strands are not loading in properly over the
     // grass terrain": it was picked again only every 1.5 m walked, so a strip that came in after a pick stayed bare)
     uint32_t level0Gen = 0;
+    // UNDER WATER ON EVERY LEVEL (TreeStream's lakebed stones, shells and pebbles -- user 2026-12-01, debug video
+    // v2_edit_011: "look at how the pebbles glitch through the water"): true when each level that holds the WORLD point
+    // (wx, wz) has water there whose surface stands at least at topY. A stone sits on level 0's own bed, but the camera
+    // sees a far lake through a coarser level's columns, which can hold a shoal's column dry or its water lower -- a
+    // stone there stood out of that water, bright and dry, until the finer level came near and drowned it
+    bool wetOverAllLevels(double wx, double wz, float topY) const {
+        for (int k = 0; k < kLevels; ++k) {
+            if (!built[k] || mirror_[k].empty()) continue;
+            const double s = double(cellM(k));
+            const int64_t ci = int64_t(std::floor(wx / s)), cj = int64_t(std::floor(wz / s));
+            if (ci < cornerI[k] || cj < cornerJ[k] || ci >= cornerI[k] + kN || cj >= cornerJ[k] + kN) continue;
+            const uint32_t v = mirror_[k][size_t(wrapN(cj)) * kN + size_t(wrapN(ci))];
+            if (!texelWet(v)) return false;
+            if (datumY + float((v & 0xFFFFu) + texelWater(v)) * float(kCell0) < topY) return false;
+        }
+        return true;
+    }
     bool texel0(int64_t ci, int64_t cj, uint32_t *v) const {
         if (!built[0] || mirror_[0].empty() || ci < cornerI[0] || cj < cornerJ[0] || ci >= cornerI[0] + kN ||
             cj >= cornerJ[0] + kN)

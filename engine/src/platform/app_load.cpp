@@ -3609,6 +3609,10 @@ bool ForestApp::vramNow(float *use, float *budget) {
 }
 
 double ForestApp::vramGB(bool budget) {
+    // THE CACHED ADAPTER FIRST (user 2026-12-01's live hitch watch: "ambience, crumbs" 60-136 ms frames, all of it the
+    // bridges' "built ones" with nothing added -- tickBridges asks vramUsedGB + vramBudgetGB every 20 frames, and each made
+    // a DXGI factory and found the adapter again, which can stall for a frame and more). vramNow keeps the adapter
+    if (float use = 0.0f, bud = 0.0f; vramNow(&use, &bud)) return double(budget ? bud : use);
     LUID luid{};
     IDXGIFactory4 *fac = nullptr;
     double gb = -1.0;

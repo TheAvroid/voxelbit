@@ -42,7 +42,11 @@ static bool gSharpUnderwater = true;
 // drawn as the water's own colour, LIGHTER, so every lake wore a pale band along the depth contour where the cap fell and
 // a pale middle inside it. It measured no gain either. The view's ray into a lake looks 60 m again, as before it.
 static bool gViewWaterRay = false;
-static const float kUnderwaterViewM = 60.0f;   // (see traceRadiance; Trace.cs thickens the view to fade by it)
+// (150 m since 2026-12-01 -- user, from over Ross Lake with the lakes made twice as deep: "there is still a pattern in the
+//  middle of the lake that is noticable": its middle 45-53 m deep, a view ray in from above crossed ~90 m of water and the
+//  60 m cap ended it short of the bed -- the pale band again, round the deepest strip. 150 m is where the clearest water's
+//  blue is under 1%: past it nothing is seen anyway, so the bed fades into the water instead of being cut off)
+static const float kUnderwaterViewM = 150.0f;   // (see traceRadiance; Trace.cs thickens the view to fade by it)
 // -- A TREE'S SNOW, ONE VOXEL AT A TIME (user 2026-10-19: "it needs to be one snow voxel at a time accumulatively") ----
 // The tree band's dressed copies (TreeStream::addSnowStages) carry their snow as voxels of mat::SNOW_0..2 -- the row
 // over the surface it lies on, 0 lowest -- and nothing else in a model can be those ids. A voxel of it is there only

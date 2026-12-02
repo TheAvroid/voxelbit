@@ -2002,7 +2002,31 @@ inline VoxModel plSeaweed(PlRng &r, int H) {
     const uint8_t g1 = c.add(PlRole::Green, {64, 112, 46}, &r, 6);    // greener toward the light
     const uint8_t g2 = c.add(PlRole::Green, {78, 126, 52}, &r, 6);
     const uint8_t tp = c.add(PlRole::Green, {110, 150, 70}, &r, 6);   // the tip
-    c.set(2, 2, 0, o1);
+    (void)o1, (void)o2, (void)g1, (void)g2, (void)tp;
+    // THE SAME GREENS, BLENDED (user 2026-12-01: "retexture the seaweed... keep the same color, but blend the colors better. more textured"):
+    // nine tones from the olive foot to the tip, the old five at their places along it -- each voxel takes the tone its
+    // height asks for, dithered a tone or so either way by its own hash (so the bands melt into each other instead of
+    // switching), a faint band every other voxel up the frond, and the leaflets a shade under their stem. The draws on
+    // `r` are the old ones, in the old order: every frond keeps the shape it had
+    uint8_t ramp[9];
+    {
+        static const PlRgb kKey[5] = {{66, 84, 34}, {58, 92, 40}, {64, 112, 46}, {78, 126, 52}, {110, 150, 70}};
+        for (int i = 0; i < 9; ++i) {
+            const float t = float(i) * 0.5f;
+            const int k = std::min(3, int(t));
+            const float f = t - float(k);
+            ramp[i] = c.add(PlRole::Green, {int(std::lround(kKey[k].r + (kKey[k + 1].r - kKey[k].r) * f)),
+                                            int(std::lround(kKey[k].g + (kKey[k + 1].g - kKey[k].g) * f)),
+                                            int(std::lround(kKey[k].b + (kKey[k + 1].b - kKey[k].b) * f))});
+        }
+    }
+    auto tone = [&](float up, int x, int y, int z, int f, float bias) {
+        const float n = float(plMix(uint32_t(x * 7 + y * 31 + f * 131), uint32_t(z), 0x5EAu) & 1023u) / 1023.0f;   // 0..1
+        const float band = (z & 1) ? 0.0f : -0.45f;
+        const int i = int(std::lround(up * 7.0f + (n - 0.5f) * 2.2f + band + bias));
+        return ramp[std::clamp(i, 0, 7)];
+    };
+    c.set(2, 2, 0, ramp[0]);
     const int fronds = r.irange(2, 4);
     for (int f = 0; f < fronds; ++f) {
         const int top = f == 0 ? H - 1 : r.irange(std::max(3, H / 2), H - 1);
@@ -2018,11 +2042,12 @@ inline VoxModel plSeaweed(PlRng &r, int H) {
             ny = std::clamp(ny, py - 1, py + 1);
             px = nx, py = ny;
             const float up = float(z) / float(std::max(top, 1));
-            const uint8_t e = z == top ? tp : up < 0.35f ? (r.chance(0.5f) ? o1 : o2) : (r.chance(0.5f) ? g1 : g2);
+            if (z != top) (void)r.chance(0.5f);   // (the old shade's draw, kept so the shapes do not move)
+            const uint8_t e = z == top ? ramp[8] : z == top - 1 ? ramp[7] : tone(up, px, py, z, f, 0.0f);
             c.set(px, py, z, e);
             if (z > 1 && z < top && (z & 1) == (f & 1) && r.chance(0.55f)) {   // a leaflet, alternate sides
                 const int q = (k + 1 + 2 * (z & 2 ? 1 : 0)) & 3;
-                c.set(px + kCard[q][0], py + kCard[q][1], z, up < 0.35f ? o2 : g1);
+                c.set(px + kCard[q][0], py + kCard[q][1], z, tone(up, px + kCard[q][0], py + kCard[q][1], z, f + 7, -0.8f));
             }
         }
     }

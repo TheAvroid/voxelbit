@@ -2406,6 +2406,38 @@ void ForestApp::drawMinimap() {
                 std::fclose(mf);
             }
         }
+        // ...AND FREEZE TIME, ITS HOUR, THE SNOW (user 2026-12-01 -- saveSettings): once the world is up, so nothing in the
+        // load sets the clock after it. A frozen clock comes back frozen at the hour it was frozen at
+        static bool worldRead = false;
+        if (!worldRead && !bootLoading_ && !opt_.settingsSkipped) {
+            worldRead = true;
+            const std::string sf = settingsFile();
+            if (FILE *mf = sf.empty() ? nullptr : std::fopen(sf.c_str(), "rb")) {
+                char k[64], v[64];
+                int frz = -1, snw = -1;
+                float tod = -1.0f;
+                while (std::fscanf(mf, " %63s %63s", k, v) == 2) {
+                    const std::string ks(k);
+                    if (ks == "freeze_time") frz = std::atoi(v);
+                    else if (ks == "time_of_day") tod = float(std::atof(v));
+                    else if (ks == "snow") snw = std::atoi(v);
+                }
+                std::fclose(mf);
+                if (frz == 1) {
+                    clock_.paused = true;
+                    if (tod >= 0.0f && tod < 1.0f) clock_.tday = tod;
+                    invalidate();
+                }
+                if (snw >= 0 && (snw != 0) != snowOn_) {
+                    snowOn_ = snw != 0;
+                    if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;
+                }
+                if (frz == 1 || snw >= 0)
+                    std::printf("v2: settings: time %s%s, snow %s\n", frz == 1 ? "frozen at " : "running",
+                                frz == 1 ? std::to_string(clock_.tday * 24.0f).substr(0, 5).c_str() : "", snowOn_ ? "on" : "off"),
+                        std::fflush(stdout);
+            }
+        }
     }
     if (!minimapOn_ || opt_.playerBuild || cinema_ || bootLoading_ || world_.levelOn() || deathAtMs_ >= 0.0 || quitting_)   // (quitting: the interface goes first -- beginQuit)
         return;

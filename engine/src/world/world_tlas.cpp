@@ -2341,6 +2341,27 @@ bool World::putTreeRangeLive(size_t a, size_t b) {
     return true;
 }
 
+void World::setTreeMotion(const std::vector<std::pair<int, float3>> &moves, const std::vector<int> &stop) {
+    const size_t n = treeInfos_.size();
+    std::vector<int> touched;
+    touched.reserve(moves.size() + stop.size());
+    for (int s : stop)
+        if (s >= 0 && size_t(s) < n) treeInfos_[size_t(s)].prevOffset = float3(0.0f, 0.0f, 0.0f), touched.push_back(s);
+    for (const auto &m : moves)
+        if (m.first >= 0 && size_t(m.first) < n) treeInfos_[size_t(m.first)].prevOffset = m.second, touched.push_back(m.first);
+    if (touched.empty()) return;
+    std::sort(touched.begin(), touched.end());
+    size_t a = size_t(touched[0]), b = a + 1;
+    for (size_t k = 1; k <= touched.size(); ++k) {
+        if (k < touched.size() && size_t(touched[k]) <= b) {
+            b = std::max(b, size_t(touched[k]) + 1);
+            continue;
+        }
+        if (!putTreeRangeLive(a, b)) return;   // (no live band: the next whole write carries them -- standing still)
+        if (k < touched.size()) a = size_t(touched[k]), b = a + 1;
+    }
+}
+
 void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<std::pair<int, int>> &dirty, bool all,
                         bool soft) {
     // THE FEW-SLOT CHANGE (2026-10-11, user: "the game hitches when a tree falls down"): one worked
@@ -2474,11 +2495,30 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
             }
         }
     } else {
-        for (const auto &r : dirty) {
-            const size_t a = std::min(size_t(std::max(r.first, 0)), high), b = std::min(size_t(std::max(r.second, 0)), high);
-            for (size_t s = a; s < b; ++s) writeTreeSlot(s, softOk);
-            if (b > a) treeDirty_.push_back({int(a), int(b)});
-        }
+        // ...ON EVERY CORE WHEN IT IS MANY (hitch watch 2026-12-01, flying at 40-400 m/s: "band: 31-55 ms -- 30-37 k dirty"
+        // -- each slot written one by one on the frame's thread, ~1 us apiece, the biggest part of the flight's 85-110 ms
+        // frames). 4096+ dirty slots go through writeTreeSlots (its threads; keepPlace is only ever set by the soft refit,
+        // off by default -- kept on the old one-by-one path). V2_BAND_WRITE_OLD=1 = the old way
+        static const bool kWriteOld = std::getenv("V2_BAND_WRITE_OLD") != nullptr;
+        size_t nDirty = 0;
+        for (const auto &r : dirty) nDirty += size_t(std::max(0, std::min(r.second, int(high)) - std::max(r.first, 0)));
+        if (!kWriteOld && !softOk && nDirty >= 4096) {
+            std::vector<uint32_t> which;
+            which.reserve(nDirty);
+            for (const auto &r : dirty) {
+                const size_t a = std::min(size_t(std::max(r.first, 0)), high), b = std::min(size_t(std::max(r.second, 0)), high);
+                for (size_t s = a; s < b; ++s) which.push_back(uint32_t(s));
+                if (b > a) treeDirty_.push_back({int(a), int(b)});
+            }
+            std::sort(which.begin(), which.end());
+            which.erase(std::unique(which.begin(), which.end()), which.end());   // (ranges may overlap: one writer a slot)
+            writeTreeSlots(which);
+        } else
+            for (const auto &r : dirty) {
+                const size_t a = std::min(size_t(std::max(r.first, 0)), high), b = std::min(size_t(std::max(r.second, 0)), high);
+                for (size_t s = a; s < b; ++s) writeTreeSlot(s, softOk);
+                if (b > a) treeDirty_.push_back({int(a), int(b)});
+            }
         if (high > had) {   // the band grew: its new tail
             for (size_t s = had; s < high; ++s) writeTreeSlot(s);
             treeDirty_.push_back({int(had), int(high)});

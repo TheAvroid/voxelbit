@@ -1262,7 +1262,7 @@ void Bunnies::loadGenClip(World &world, mammalgen::Species sp, int clip, std::ve
         const VoxModel mo = grow[size_t(f)].get();
         int sx = 0, sy = 0, sz = 0;
         const int m = world.addFlyerModel(mo, what, &sx, &sy, &sz, true,
-                                          matchTol > 0 ? matchTol : Palette::kModelMatch,
+                                          1 /*exact colours -- user 2026-11-30 "double check the color pallete on life"; was matchTol or kModelMatch*/,
                                           /*avoidFoliage=*/true);
         if (m < 0) { out->clear(); return; }
         Frame fr;
@@ -1475,6 +1475,18 @@ void Bunnies::behave(March *s, uint32_t i, float dt, float px, float pz) {
             s->hurry = d > (chick ? 2.2f : baby ? 6.0f : pup ? 8.0f : mate ? 9.0f : troop ? 14.0f : 9.0f);
             if (s->follow) s->restT = 0.0f;
         }
+    }
+    // ...AND THE FLOCK TO YOUR SEEDS (seedLured): you are what it follows -- walking in past 1.3 m, hurrying past 5 m --
+    // and nothing about you frightens it; no stare, no going off to water instead
+    if (seedLured(s->kind, px * px + pz * pz)) {
+        const float d = std::sqrt(px * px + pz * pz);
+        s->fx = s->x - px, s->fz = s->z - pz;   // (you: px, pz are it less you)
+        s->follow = d > 1.3f;
+        s->hurry = d > 5.0f;
+        s->flee = s->spooked = false;
+        s->seek = false;
+        s->alertT = 0.0f;
+        if (s->follow) s->restT = 0.0f;
     }
     if (s->alertT > 0.0f) {
         s->alertT -= dt;
@@ -1917,7 +1929,7 @@ void Bunnies::loadStrip(World &world, const std::string &dir, int frames, std::v
         // a trunk from a canopy -- and skipping those ids costs nothing at
         // the house tolerance, where almost nothing was matching them.
         const int m = world.addFlyerModel(mo[size_t(f)], what, &sx, &sy, &sz, true,
-                                          matchTol > 0 ? matchTol : Palette::kModelMatch,
+                                          1 /*exact colours -- user 2026-11-30 "double check the color pallete on life"; was matchTol or kModelMatch*/,
                                           /*avoidFoliage=*/true);
         if (m < 0) { out->clear(); return; }
         addCoats(world, mo[size_t(f)], m, what, matchTol > 0 ? matchTol : Palette::kModelMatch);

@@ -11,7 +11,12 @@
 
 #include <algorithm>
 
+// TEMP (2026-12-01, the canyon's black sand: is it the secondary rays' ground mesh?) -- 1: every ray on the columns; the live
+// watcher's `meshoff 1|0` (app_sun.cpp) sets it
+int gV2MeshOffDbg = 0;
 namespace v2 {
+extern uint32_t gWaterExtraBits;   // (ui/app_gui.cpp -- the underwater pass's [L] switches)
+constexpr uint32_t gWaterExtraMask = 0x1FE000u;   // (bits 13..20)
 // THE BUILD HOLOGRAM AS A WIRE OUTLINE (user 2026-11-29 -- /bench's hovered hammer or blueprint, player/app_mapedit.cpp):
 // set, buildAlpha goes over negative and the shader draws the volume's outer edges as thin white lines (buildOutline)
 bool gBuildOutline = false;
@@ -536,7 +541,13 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.snowInfo = float4(snowInfo[0], snowInfo[1], snowInfo[2], snowInfo[3]);
     p.snowOffset = float4(snowOffset[0], snowOffset[1], snowOffset[2], snowOffset[3]);
     p.snowVel = float4(snowVel[0], snowVel[1], snowVel[2], snowVel[3]);
-    p.waterFlags = waterFlags;
+    // (...AND THE UNDERWATER PASS'S SWITCHES -- user 2026-12-01: bits 13..17, gWaterExtraBits (ui/app_gui.cpp's [L] rows, all on
+    //  by default): kept apart from waterFlags, which the panel writes only while it is open, so they hold from the first frame)
+    {   // (#1 of the pass, the caustics on the bed, switched ON once as it went in -- the [L] row turns it back off)
+        static bool causticsOnce = false;
+        if (!causticsOnce) causticsOnce = true, waterFlags |= (1u << 1);
+    }
+    p.waterFlags = (waterFlags & ~gWaterExtraMask) | gWaterExtraBits;
     // On the very first frame there is no previous camera; using this one
     // makes every motion vector zero, which is exactly right -- there is no
     // history for them to point into yet.
@@ -1693,7 +1704,7 @@ void Tracer::bindGround(const Falcor::ShaderVar &var, float pixelCone) {
     //  blade's shadow reaches only this far along the sun's ray before the mesh, which has no grass, answers; 0.5 m was
     //  the Kebler gate's cut from 2)
     static const float kSunSoft = std::getenv("V2_GROUND_SUNSOFT") ? float(std::atof(std::getenv("V2_GROUND_SUNSOFT"))) : 1.0f;
-    const bool meshOn = groundMeshVerts != nullptr;
+    const bool meshOn = groundMeshVerts != nullptr && gV2MeshOffDbg == 0;   // (TEMP: the watcher's meshoff -- app_sun.cpp)
     var["gClipCB"]["gClip3"] = Falcor::float4(kSteps, kStats ? 1.0f : 0.0f, meshOn ? 1.0f : 0.0f, kSunSoft);
     if (!groundStats_) groundStats_ = device_->createBuffer(36);   // 3 kinds x (rays, steps, levels), uint
     var["gGroundStats"] = groundStats_;

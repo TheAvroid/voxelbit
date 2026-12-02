@@ -3518,6 +3518,30 @@ class Bunnies {
                     //  a chipmunk lives on a 50-degree slope; everything else keeps the old limit)
                     const bool climber = s.kind == kMarchSquirrel || s.kind == kMarchMouse || s.kind == kMarchChipmunk;
                     if (sl > (climber ? 1.2f : kBunnyStepM)) { ++nWhy[1]; continue; }
+                    // ...AND ROOM TO WALK AWAY FROM IT (user 2026-12-01: "elk are stuck on a cliff... prevent elk and other
+                    // animals from spawning in those types of zones. they cant move in space"): a flat ledge on a cliff passes
+                    // the 1 m slope above and is a cage. From the site, 8 ways out in 2 m steps: a way is OPEN when every step
+                    // keeps the walk's slope (the same limit -- a 2 m step rises at most twice it) and stays dry, for
+                    // kRoamBigM (a big body) or kRoamM; 3 open ways or more, or no birth. The water's own kinds are let be
+                    if (s.kind != kMarchBeaver && s.kind != kMarchTurtle && s.kind != kMarchCottonmouth && s.kind != kMarchAlligator &&
+                        s.kind != kMarchWalrus && s.kind != kMarchCrab) {
+                        constexpr float kRoamM = 8.0f, kRoamBigM = 15.0f, kRoamStepM = 2.0f;
+                        const float roamM = bigKind ? kRoamBigM : kRoamM, rise = (climber ? 1.2f : kBunnyStepM) * kRoamStepM;
+                        int open = 0;
+                        for (int q = 0; q < 8 && open < 3; ++q) {
+                            const float ux = std::cos(float(q) * 0.7853982f), uz = std::sin(float(q) * 0.7853982f);
+                            float hPrev = g0;
+                            bool ok = true;
+                            for (float dM = kRoamStepM; dM <= roamM + 0.01f && ok; dM += kRoamStepM) {
+                                const float px = sx + ux * dM, pz = sz + uz * dM;
+                                const float h = ground(px, pz);
+                                if (std::fabs(h - hPrev) > rise || (wet_ && wet_(px, pz))) ok = false;
+                                hPrev = h;
+                            }
+                            open += ok ? 1 : 0;
+                        }
+                        if (open < 3) { ++nWhy[1]; continue; }
+                    }
                     if (blocked(sx, sz, g0, marchHX_[s.kind], marchHZ_[s.kind])) { ++nWhy[2]; continue; }   // water included
                     // ...AND NOT ON A SPECK OF LAND IN THE LAKE (user 2026-10-29, a deer grazing a few square metres of
                     // islet in Trinity Lake's shallows: "dont spawn life on these little patches of land in the water"):
@@ -4158,7 +4182,7 @@ class Bunnies {
         // run can watch the alert and the flight without walking up to anything.
         static const float kFleeMul = std::getenv("V2_MARCH_FLEE_MUL") ? float(std::atof(std::getenv("V2_MARCH_FLEE_MUL"))) : 1.0f;
         const float rr = (s->spooked ? sp.fleeOutM : sp.fleeInM) * kFleeMul;
-        s->spooked = !gLifeIgnoresPlayer && d2 < rr * rr;   // (cinema: unseen -- see gLifeIgnoresPlayer)
+        s->spooked = !gLifeIgnoresPlayer && d2 < rr * rr && !seedLured(s->kind, px * px + pz * pz);   // (cinema: unseen -- see gLifeIgnoresPlayer; seeds: see seedLured)
         // ...OR IT HAS JUST BEEN HIT, from however far off (user 2026-09-28:
         // "if a deer is shot by an arrow, have it run away"). Spooked, not only
         // fleeing, so the herd's alarm goes with it.
@@ -5602,6 +5626,13 @@ class Bunnies {
     }
 
     void behave(March *s, uint32_t i, float dt, float px, float pz);
+    // THE SEEDS' PULL (user 2026-12-01: "implement a mechanic where if the player i..."): a chicken, a rooster or a chick within
+    // kSeedLureM of you while you hold seeds (gSeedLure) is not startled by you and walks to you -- see behave()
+    static constexpr float kSeedLureM = 18.0f;
+    static bool seedLured(int kind, float dxz2) {
+        return gSeedLure && !gLifeIgnoresPlayer && (kind == kMarchChicken || kind == kMarchRooster || kind == kMarchChick) &&
+               dxz2 < kSeedLureM * kSeedLureM;
+    }
 
     // THIRST. After a minute or two without a drink it looks for water within
     // ~35 m and walks there; at the bank it stops, turns to the water and

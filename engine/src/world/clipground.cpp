@@ -252,8 +252,28 @@ ClipGround::~ClipGround() {
     if (worker_.joinable()) worker_.join();
 }
 
+static const ClipGround *gClipActive = nullptr;   // (the ground easedGroundM asks -- the one loaded last)
+// THE MAP'S .vbdry (see "THE WATERS TAKEN OUT"): beside the .vbdem named on the command line (--clip-dem), which a code
+// swap does not forget as it does this file's statics. Empty with none
+extern "C" __declspec(dllimport) char *__stdcall GetCommandLineA(void);
+static std::string dryListPath() {
+    const char *cl = GetCommandLineA();
+    if (!cl) return std::string();
+    const std::string s(cl);
+    const size_t e = s.find(".vbdem");
+    if (e == std::string::npos) return std::string();
+    size_t b = s.rfind(' ', e);
+    b = b == std::string::npos ? 0 : b + 1;
+    if (b < s.size() && s[b] == '"') ++b;
+    return s.substr(b, e - b) + ".vbdry";
+}
+// (the water rules changed in a running game: stamped when the walk's window built on the new rules is in -- waterRulesStamp)
+static std::atomic<long long> gWaterStamp{0};
+static std::atomic<bool> gWaterStampPending{false};
+long long ClipGround::waterRulesStamp() { return gWaterStamp.load(std::memory_order_acquire); }
 bool ClipGround::load(const std::string &demPath, const std::string &covPath, std::string *err) {
     ok = false;
+    gClipActive = this;
     // THE TILES: baked beside the .vbdem the first time (or when the .vbdem is
     // newer), then only ever read a tile at a time
     std::string tp = demPath;
@@ -458,6 +478,12 @@ void ClipGround::installNear(std::shared_ptr<NearWin> w) {
     if (nearOwn_) nearRetired_.push_back({nearOwn_, frame_});
     nearOwn_ = std::move(w);
     nearRaw_.store(nearOwn_.get(), std::memory_order_release);
+    // (...AND EVERY NEW WINDOW WITH THE BANK CURVE ON -- user 2026-11-30, a fresh launch: "there are still floating plants and
+    //  stick" and a boulder a metre over the cut: what was placed before the window was in, or out past its reach, stood on
+    //  the lidar (easedGroundM answers only inside the window) -- placed again once the window is there)
+    static const bool coneOn = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    if (gWaterStampPending.exchange(false) || coneOn)
+        gWaterStamp.store(std::chrono::steady_clock::now().time_since_epoch().count(), std::memory_order_release);
     nearRetired_.erase(std::remove_if(nearRetired_.begin(), nearRetired_.end(),
                                       [&](const auto &r) { return frame_ > r.second + kNearRetireFrames; }),
                        nearRetired_.end());
@@ -526,9 +552,7 @@ struct LakeReach {
         const float b = at(ix, iz + 1) + (at(ix + 1, iz + 1) - at(ix, iz + 1)) * tx;
         return a + (b - a) * tz;
     }
-    float at(double wx, double wz) const {
-        if (m.empty()) return 0.0f;
-        const int ix = int(std::floor((wx - x0) / cell)), iz = int(std::floor((wz - z0) / cell));
+    float cellAt(int ix, int iz) const {
         uint16_t r = 0;   // (the cell itself, or a 16 m cell's neighbours: water on its edge, a creek narrower than a cell)
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx) {
@@ -538,6 +562,19 @@ struct LakeReach {
                 if (dx == 0 && dz == 0 && r) return float(r);
             }
         return float(r);
+    }
+    // BILINEAR between the cells' middles (user 2026-11-30, water.bat from above: "theres some shading issues in the water"
+    // -- a lighter square in a pond, its corner on the 16 m grid): the underwater layers' tread is 2 m + 12% of the reach,
+    // and read off one cell the reach jumped at a cell's edge -- every layer jumped with it, along the cell's straight side.
+    // Now it eases across the cells, the layers bend instead of breaking
+    float at(double wx, double wz) const {
+        if (m.empty()) return 0.0f;
+        const double fx = (wx - x0) / cell - 0.5, fz = (wz - z0) / cell - 0.5;
+        const int ix = int(std::floor(fx)), iz = int(std::floor(fz));
+        const float tx = float(fx - ix), tz = float(fz - iz);
+        const float a = cellAt(ix, iz) + (cellAt(ix + 1, iz) - cellAt(ix, iz)) * tx;
+        const float b = cellAt(ix, iz + 1) + (cellAt(ix + 1, iz + 1) - cellAt(ix, iz + 1)) * tx;
+        return a + (b - a) * tz;
     }
     // ...AND EACH BODY'S ONE LEVEL (water.bat -- user 2026-11-28: "I want you to level out the water. just make it one y
     // level" -> "well one body of water is at one y level"): lab = the cell's body (-1 land), lvl = that body's lowest
@@ -606,7 +643,7 @@ struct FineBodies {
                 const int x = ix + dx, z = iz + dz;
                 if (x < 0 || z < 0 || x >= w || z >= h) continue;
                 const int32_t b = lab[size_t(z) * size_t(w) + size_t(x)];
-                if (b >= 0 && (best < 0.0f || lvl[size_t(b)] < best)) best = lvl[size_t(b)];
+                if (b >= 0 && lvl[size_t(b)] >= 0.0f && (best < 0.0f || lvl[size_t(b)] < best)) best = lvl[size_t(b)];
             }
         return best;
     }
@@ -623,6 +660,10 @@ float shelfMulAt(double wx, double wz) {
     return std::clamp(kShelfRefM / std::min(r, kShelfMaxReachM), kShelfMinMul, 1.0f) / kShelfWiden;
 }
 bool isWater(uint8_t cover) { return (cover >> 4) == 5; }
+static bool bankConeOn() {   // (water.bat's bank curve -- beachRampM)
+    static const bool on = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    return on;
+}
 // THE SAND EASES INTO THE WATER (user 2026-11-29: "keep pursuing the river fixes in water.bat ... there should be a smooth
 // transition between water and the sandy banks"): a beach column within kBeachRampM of water comes down to one voxel over
 // that water's level along a smoothstep of its distance -- no lip, no wall of sand at the waterline. Sand only (trees stand
@@ -635,6 +676,12 @@ constexpr double kBeachRampM = 4.0;
 constexpr double kBankRampM = 2.0;
 constexpr float kBankFloorM = 2.0f;   // (see beachRampM: no ground within this of a water under that water)
 constexpr float kBankRampRiseM = 1.0f;
+// THE ROADS THE BANK CURVE LEAVES ALONE (user 2026-12-01, earth.bat: "bridge isnt connected" with the curve on, then walls on a
+// lake's banks with it off -> "do 2": the curve back, but not under the roads): the map's road grid, set when it is loaded
+// (loadRoads); beachRampM's cut fades out toward any road -- none on it or within kConeRoadKeepM of its edge, the whole cut
+// from kConeRoadFullM out -- so a road and its embankment, and a bridge's ends, keep the lidar's ground
+static const ClipGround *gRoadGround = nullptr;   // (...and taken again by waterDepthM after a blink reload resets it)
+constexpr double kConeRoadKeepM = 4.0, kConeRoadFullM = 12.0;
 template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double x, double z, float h, float *out,
                                    double rampM = kBeachRampM, float maxRiseM = 2.0f) {
     // (WATER.BAT'S, AND EARTH.BAT'S SAND -- user 2026-11-29: "apply those smoothed sand edges patches to earth.bat": under the
@@ -642,15 +689,41 @@ template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double 
     //  come down to the water, and a bank lowered under a tree on the lidar would leave it floating)
     static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
     const bool on = kWaterBat || (gPondTerraces.load(std::memory_order_relaxed) && rampM > kBankRampM + 0.01);
-    if (!on || !sh.any || v.d != 0) return false;
-    const double s = 1.0;
+    if (!on || !sh.any || (v.d != 0 && !bankConeOn())) return false;   // (the curve: every ring -- see s below)
+    // THE BANK AS ONE SMOOTH CURVE UP FROM THE WATER (water.bat's V2_BANK_CONE -- user 2026-11-30: "now can you smooth the banks
+    // that go up against water. there are straight walls here" -> "figure out the math involved on making the banks do a
+    // smooth transition from water to bank"). The old rule eased a bank toward the water along a smoothstep only when it rose
+    // under 1 m (sand 2 m) -- anything taller kept the lidar's face: a wall of dirt out of the water. Now every bank is cut
+    // down to a curve rising from the water, whatever its height:
+    //     c(d) = L + v + f(d),   f(d) = m d^2 / (2a)        d < a   (flat at the water, bending up)
+    //                                  = m (d - a/2)         d >= a  (then a steady slope m)
+    //     m = max(m0, (h - L - v) / (Rc - a/2 - 1))           (steep enough to meet the bank a metre before the reach Rc
+    //                                                        ends -- the cut never stops in a wall at its edge)
+    // L the water's level, v a voxel, d the distance to that water's edge; the lowest curve of every water in reach, and the
+    // ground the smooth minimum of it and the lidar (polynomial, k = kConeSoftM) -- no crease where the cut meets the land.
+    // Land under the curve is untouched; only a cliff more than kConeCliffM over the water keeps its face. Sand lies at
+    // m 0.35 (a beach), anything else at 0.7 (a bank of earth, ~35 degrees). Trees stand on the cut (easedGroundM)
+    static const bool kCone = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    const bool coneSand = rampM > kBankRampM + 0.01;
+    // (ONE CURVE FOR EVERY GROUND -- the live watcher's shot: sand cut at 0.35 beside earth cut at 0.7 stood a metre apart
+    //  along the line where the cover changed, a wall of earth and rock over the beach. coneSand kept for the old rule)
+    (void)coneSand;
+    const float coneM = 0.3f, coneA = 3.0f;   // ("smooth out the beach more": 0.45 / 2 m before)
+    constexpr float kConeReachM = 10.0f, kConeCliffM = 14.0f, kConeSoftM = 0.4f;   // (cliff 14, not 8 -- a river drawn at its foot stands its banks 7-8 m over it: "theres a cylinder wall and another wall behind it")
+    if (kCone) maxRiseM = kConeCliffM;
+    // (EVERY RING, NOT ONLY THE 1 m ONE, with the curve -- user 2026-11-30: "be sure to apply these changes everywhere to this
+    //  water.bat map": the coarser rings round you read the DEM's coarser levels and drew their banks uncut, the cut coming
+    //  in as you walked up. They search the same metres a sample of theirs at a time)
+    const double s = kCone ? double(1 << v.d) : 1.0;
     const double gx = std::floor((x + 0.5 * double(v.w0)) / s), gz = std::floor((z + 0.5 * double(v.h0)) / s);
     // (LAND UNDER A LAKE'S LEVEL eases back down over kBermM -- see below -- so the search reaches that far)
     constexpr double kBermM = 8.0;
+    if (kCone) rampM = kConeReachM;
     const int R = int(std::ceil(std::max(rampM, kBermM) / s)) + 1;
     // (EASED TOWARD EVERY WATER CELL IN REACH, THE LOWEST KEPT -- the first take eased toward the NEAREST one, and sand
     //  between two waters at different levels came down to the higher and stood as a wall over the lower)
     float got = 1.0e9f, floorM = -1.0e9f, bermM = -1.0e9f;
+    float gotBase = 0.0f, gotD = 0.0f, floorBase = 0.0f, floorD = 0.0f;   // (which water each came from -- see kCone's end)
     for (int dz = -R; dz <= R; ++dz)
         for (int dx = -R; dx <= R; ++dx) {
             const double cx = (gx + double(dx) + 0.5) * s - 0.5 * double(v.w0), cz = (gz + double(dz) + 0.5) * s - 0.5 * double(v.h0);
@@ -666,7 +739,13 @@ template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double 
             // (NEVER UNDER A WATER BESIDE IT -- user 2026-11-29, a shot of a sandy bank in black steps: between two waters of
             //  different levels the sand eased toward the lower one sat under the higher one's surface, and sand under a
             //  water's surface is shaded as under it -- black. Within kBankFloorM of any water it stays over that water)
-            if (d <= kBankFloorM) floorM = std::max(floorM, base);
+            // (...THE CURVE'S FLOOR SLOPES AWAY TOO -- V2_BANK_CONE, a strip of land between a pond and the river a metre
+            //  under it: held at the pond's level for 2 m and then cut to the river's curve, a step of a metre. Now it may
+            //  fall from a water's level at the curve's own slope past the first metre -- both sides one smooth bank)
+            if (kCone) {
+                const float fl = base - coneM * std::max(0.0f, d - 1.0f);
+                if (fl > floorM) floorM = fl, floorBase = base, floorD = d;
+            } else if (d <= kBankFloorM) floorM = std::max(floorM, base);
             if (h - base > maxRiseM) continue;   // (a cliff over this water keeps its face)
             float t = std::clamp(d / float(rampM), 0.0f, 1.0f);
             t = t * t * (3.0f - 2.0f * t);
@@ -679,11 +758,55 @@ template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double 
                 float u = std::clamp((d - kBankFloorM) / (float(kBermM) - kBankFloorM), 0.0f, 1.0f);
                 u = u * u * (3.0f - 2.0f * u);
                 bermM = std::max(bermM, base + (h - base) * u);   // (the NEAREST water holds it up: the highest, not the lowest)
+            } else if (kCone && d <= rampM) {   // (the curve -- see kCone above)
+                // (...ITS SLOPE ENOUGH TO MEET THE LAND IN REACH -- user 2026-11-30, the live watcher's shot of a beach cut into a
+                //  bowl with a dark wall at its back: the last 3 m's steep rise was a cliff wherever the bank stood taller than
+                //  the slope could climb. Now the slope is the larger of m and what reaches the bank's height a metre before
+                //  the reach ends -- a low bank gets its beach, a tall one a steeper even slope, and none ends in a wall)
+                const float mEff = std::max(coneM, (h - base) / (float(kConeReachM) - 0.5f * coneA - 1.0f));
+                const float f = d < coneA ? mEff * d * d / (2.0f * coneA) : mEff * (d - 0.5f * coneA);
+                if (base + f < got) got = base + f, gotBase = base, gotD = d;
             } else if (d <= rampM) {
                 got = std::min(got, base + (h - base) * t);
             }
         }
     if (got > 1.0e8f && bermM < -1.0e8f) return false;
+    if (kCone && got < 1.0e8f) {   // (the smooth minimum of the curve and the lidar: no crease at the top of the cut)
+        const float k = kConeSoftM, q = std::max(k - std::abs(h - got), 0.0f) / k;
+        got = std::min(h, got) - q * q * k * 0.25f;
+        // (...NEVER UNDER ITS WATER'S VOXEL -- user 2026-12-01, earth.bat, a camera shot of Ross Lake's beach: black blobs on the
+        //  sand a few metres up from the waterline. The smooth minimum takes up to k/4 = 10 cm off where the curve and the lidar
+        //  meet, and near the water that put the sand flush with the lake's top -- shaded as under it, black. gotBase is that
+        //  water's level plus a voxel: the floor the curve itself never goes under)
+        got = std::max(got, gotBase);
+    }
+    if (kCone) {   // (the cut, held up by the sloped floor of every water in reach -- which is the berm too: land under a
+                   //  water's level beside it rises to it and falls away at the curve's slope. The old berm eased back to the
+                   //  lidar by 8 m, and that lidar held a bank uncut beside a small water a few metres over it)
+        const float cut = got > 1.0e8f ? h : got;
+        float res = std::max(cut, floorM);
+        // (...BUT LAND BETWEEN A WATER AND A LOWER ONE RAMPS FROM THE ONE TO THE OTHER -- the live watcher's shot: a strip of
+        //  sand between the lake and a pond over it was held at the pond's floor all across and met the lake as a wall.
+        //  Where the higher water's floor would hold the land over the lower water's cut, the land goes from the lower's
+        //  level at its edge to the higher's at its own, in the share of the distances to the two)
+        if (floorM > cut && got < 1.0e8f && floorBase > gotBase + 0.5f * ClipGround::kCell0) {
+            const float share = gotD / std::max(gotD + floorD, 1.0e-3f);
+            res = std::max(cut, std::min(floorM, gotBase + (floorBase - gotBase) * share));
+        }
+        // (...NOT UNDER A ROAD -- see gRoadGround: weighed by the nearest pad a road answers to, in 2 m steps)
+        if (res != h && gRoadGround && gRoadGround->onRoad(x, z, kConeRoadFullM)) {
+            // (within kConeRoadFullM of a road's edge: the tightest pad that still finds it is how near -- 0 at kConeRoadKeepM
+            //  and under, the whole cut at kConeRoadFullM)
+            float w = 1.0f;
+            for (double pad = kConeRoadFullM - 2.0; pad >= kConeRoadKeepM - 1e-6; pad -= 2.0) {
+                if (!gRoadGround->onRoad(x, z, pad)) break;
+                w = float((pad - kConeRoadKeepM) / (kConeRoadFullM - kConeRoadKeepM));
+            }
+            res = h + (res - h) * w;
+        }
+        *out = res;
+        return true;
+    }
     *out = std::max(got > 1.0e8f ? bermM : std::max(got, bermM), floorM);
     return true;
 }
@@ -703,7 +826,7 @@ constexpr int kFlatVox = 2;
 constexpr int kLevelUpVox = 6, kLevelDownVox = 10;
 // THE LEVEL RULES' VERSION: a code swap (blink) that brings a new one repaints every level and
 // re-pins the walk's window once (ClipGround::update), so the running game shows the new water
-constexpr int kWaterRulesVer = 42;   // (39: land under a lake's level a berm, the lake's edge at its level; 38: earth.bat under V2_NEW_WATER keeps its own lake levels, 0.3 m snap; 37: earth.bat's lakes one level each, the map agreeing)   // (36: earth.bat's sand eased into the water)   // (32: a surveyed lake's bank cells to its level; 31: earth.bat's lakes one level each; 30: the waterline smoothed over a voxel or two of level, at the lowest; 29: earth.bat's unsurveyed shores in water.bat's steps; 28: no bank under a water beside it; 27: low banks at the edge eased too; 26: the sand a voxel over the water again; 25: the bodies at the fine level; 24: one level where water touches, the sand flush; 23: ...toward the lowest water near; 22: the sand eased into the water; 21: no body over its own low bank, 2026-11-29; 2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
+constexpr int kWaterRulesVer = 72;   // (72: what stands on a cut bank finds the cut outside the fine box and by rivers no body holds -- floating saplings and shells; 71: the mesh never over the drawn ground anywhere, water near or not; 70: ...and by any water the map knows, not only a fine body; 69: ...in the fine bodies' box too, to 20 m from a water; 68: the secondary rays' mesh never over the ground as drawn near water -- the canyon river's black square in the sand; 67: the beds eased under 45 m (tanh) -- the pale middle; 66: 65: the deep past the banks' first 10 steps one smooth bowl, no flat tread down a long lake's middle; 64: 63: one step rule for surveyed and unsurveyed lakes under the new water -- the rectangle on Ross Lake; 62: the secondary rays' ground mesh lowered under the bank curve outside the fine bodies' box too -- the black blobs; 61: the seaweed picked again on the new beds; 60: a lake held under its own water by its low bank no more than kHoldMaxM -- Ross Lake's black sand and walls; 58: lakes twice as deep past the banks' first 3 layers, the curve kept off roads, its sand never under its water's voxel; 57: the underwater layers' tread eased across the 16 m reach grid, no square seams; 56: water.bat's water at its own map height -- rivers follow the land; 55: water.bat's sand never stone on a grade; 54: the curve cuts banks to 14 m; trees placed again in place; 53: the coarser rings read the cover through the patch warp too; 52: litter on the cut at its corners, nothing standing on the curve's water, webs on trunks; 51: puddles cut with the banks; what stands placed again on every window; 50: waters taken out (.vbdry); the curve gentler, 0.3 over a 3 m foot; 49: land between two waters ramps from one to the other; the curve on every ring; 48: one bank curve for sand and earth alike; 47: no lidar rock standing within the bank curve's reach; litter, hives and webs on the cut; 46: the same, set off again for the running game; 45: the mesh under the whole bank curve, boulders on the cut, what stands placed again; 44: the bank curve steepens to meet the land in reach, no wall at its end; 43: one level a connected water again, the banks cut to the curve (V2_BANK_CONE); 42: 39: land under a lake's level a berm, the lake's edge at its level; 38: earth.bat under V2_NEW_WATER keeps its own lake levels, 0.3 m snap; 37: earth.bat's lakes one level each, the map agreeing)   // (36: earth.bat's sand eased into the water)   // (32: a surveyed lake's bank cells to its level; 31: earth.bat's lakes one level each; 30: the waterline smoothed over a voxel or two of level, at the lowest; 29: earth.bat's unsurveyed shores in water.bat's steps; 28: no bank under a water beside it; 27: low banks at the edge eased too; 26: the sand a voxel over the water again; 25: the bodies at the fine level; 24: one level where water touches, the sand flush; 23: ...toward the lowest water near; 22: the sand eased into the water; 21: no body over its own low bank, 2026-11-29; 2: the levels held to the water's own height, 2026-11-17; 3: the organic pond bed, 11-28; 4: smooth sand; 5: smooth waterline; 6: the bed unjittered; 7: 5 m treads; 8: treads by the water's size; 9: no smooth waterline on rivers; 10: earth.bat's new water, the beds over the survey; 11: the main lake 2x deep; 12: clean bands; 13: clean even steps; 14: the main lake's 5-6 layers; 15: smaller steps; 16: water.bat's smaller steps; 17: no smooth waterline at any level step; 18: river levels in bands; 19: one level a body of water)
 int gWaterRulesSeen20261012 = 0;
 std::atomic<bool> gPondTerraces{false};   // ClipGround::setPondTerraces -- read by waterDepthM on the strip workers
 std::atomic<bool> gTerraceRepaint{false};
@@ -752,6 +875,7 @@ float bedNoise(double x, double z, double cell, uint32_t salt) {
 }  // namespace
 
 float ClipGround::waterDepthHere(const Shore &sh, const DemTiles::View &v, double wx, double wz) const {
+    if (!gRoadGround && !roads.empty()) gRoadGround = this;   // (a blink reload starts the file's statics over -- see gRoadGround)
     constexpr float kSeaDeepM = 40.0f;
     if (place().hasSea && std::fabs(v.heightM(wx, wz) - (place().seaAsl - tiles_.datum)) < 0.3f) {
         if (std::fabs(wx) > 0.5 * double(tiles_.w0) - 1.0 || std::fabs(wz) > 0.5 * double(tiles_.h0) - 1.0) return kSeaDeepM;
@@ -806,7 +930,11 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     // (EARTH.BAT'S SHORES AS WATER.BAT'S -- user 2026-11-29: "make the shore water beds match water.bat": an unsurveyed lake's
     //  steps under the new water switch too, not only water.bat's env -- the surveyed reservoirs keep theirs)
     const bool kWaterBatSteps = kNewWaterEnv || gPondTerraces.load(std::memory_order_relaxed);
-    const float kDropMul = sh.bed.any ? 0.875f : kWaterBatSteps ? 0.75f : 1.0f;   // (0.35 m drops -- "MAKE THE STEPS SMALLER"; was 0.5 m)
+    // (ONE RULE UNDER THE NEW WATER, SURVEYED OR NOT -- user 2026-12-01, from over Ross Lake: "notice this patterin in the middle
+    //  of the lake ... smooth this out/remove it": sh.bed.any is the VIEW's -- whether a ground tile's window touches the bed
+    //  survey -- so tiles over the reservoir took the surveyed lakes' narrower treads and deeper drops and their neighbours
+    //  did not: a pale rectangle with straight sides down the lake. Under the new water every lake now steps alike)
+    const float kDropMul = kWaterBatSteps ? 0.75f : sh.bed.any ? 0.875f : 1.0f;   // (0.35 m drops -- "MAKE THE STEPS SMALLER"; was 0.5 m)
     {   // (once: which way the pond's bed goes -- the user: "the beaches are still uneffected")
         static bool said = false;
         if (kTerraces && !said) {
@@ -829,7 +957,7 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         const float reachR = reach > 0.0f ? reach : 8.0f;
         // (the MAIN LAKE's half as wide -- user 2026-11-28, a shot of Diablo's shelf: "I only see 2 layers. I want to see atleast
         //  5-6": its 18 m treads and 0.8 m drops put the third layer under more water than the jade lets the bed through)
-        const float kTreadM = kTreadEnvM > 0.0f ? kTreadEnvM : std::clamp(2.0f + 0.12f * reachR, 3.0f, 18.0f) * (sh.bed.any ? 0.35f : kWaterBatSteps ? 0.4f : 1.0f);   // (water.bat: 0.4 -- "too flat")   // ("MAKE THE STEPS SMALLER": 0.35, was 0.5)
+        const float kTreadM = kTreadEnvM > 0.0f ? kTreadEnvM : std::clamp(2.0f + 0.12f * reachR, 3.0f, 18.0f) * (kWaterBatSteps ? 0.4f : sh.bed.any ? 0.35f : 1.0f);   // (water.bat: 0.4 -- "too flat")   // ("MAKE THE STEPS SMALLER": 0.35, was 0.5)
         static const float kStepM = std::getenv("V2_TERRACE_H") ? std::max(0.1f, float(std::atof(std::getenv("V2_TERRACE_H")))) : 0.4f;
         // CLEAN CASCADING STEPS (user 2026-11-28, a shot of Diablo's shelf: "can you clean up this water pattern?" -> "it should
         // be clean cascading steps"): no wander and no per-place drop any more -- they were the "organic" pass of the same
@@ -862,7 +990,33 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
         }
         const float k = std::floor(dd / kTreadM), f = dd / kTreadM - k;   // (which layer; how far across it, 0..1)
         const float u = std::clamp((f - 0.6f) / 0.4f, 0.0f, 1.0f);        // (the drop: the last 40% of the tread)
-        terraceM = 0.15f + stepM * (k + u * u * (3.0f - 2.0f * u));
+        // TWICE AS DEEP, THE BANKS' STEPS AS THEY WERE (user 2026-12-01, earth.bat: "can you also make the lakes twice as deep
+        // while keeping the banks the same stepping pattern. the lakes floor is very flat"): the first kDeepFrom layers off the
+        // shore drop stepM each, as before; past them each drop grows, to kDeepMax x stepM by kDeepFrom + kDeepOver layers, and
+        // stays there -- the same treads, the middle ~twice as deep, falling all the way in. V2_LAKE_DEEPEN (default 2; 1: as before)
+        static const float kDeepMax = std::getenv("V2_LAKE_DEEPEN") ? std::max(1.0f, float(std::atof(std::getenv("V2_LAKE_DEEPEN")))) : 2.0f;
+        constexpr float kDeepFrom = 3.0f, kDeepOver = 6.0f;
+        const auto dropAt = [&](float i) { return 1.0f + (kDeepMax - 1.0f) * std::clamp((i - kDeepFrom) / kDeepOver, 0.0f, 1.0f); };
+        const auto dropsBefore = [&](float kk) {   // (the sum of the drops of layers 0 .. kk-1, closed form)
+            const float a = std::min(kk, kDeepFrom);
+            const float n = std::clamp(kk - kDeepFrom, 0.0f, kDeepOver);   // (layers on the ramp: drop 1 + (m-1) j / over, j = 0..n-1)
+            const float b = n + (kDeepMax - 1.0f) * (n * (n - 1.0f) * 0.5f) / kDeepOver;
+            const float c = std::max(0.0f, kk - kDeepFrom - kDeepOver) * kDeepMax;
+            return a + b + c;
+        };
+        terraceM = 0.15f + stepM * (dropsBefore(k) + dropAt(k) * u * u * (3.0f - 2.0f * u));
+        // ...AND PAST kSmoothFrom LAYERS ONE SMOOTH BOWL (user 2026-12-01, from over Ross Lake: "there is still a pattern in the
+        // middle of the lake that is noticable"): a long lake's middle line is nearly one distance from its shores for
+        // kilometres, so its last tread was one huge flat -- seen from above, a pale shape edged by the drops round it. Past
+        // the banks' steps the bed now falls on as a continuous slope (the same drops, spread across each tread), meeting the
+        // stepped bed exactly at kSmoothFrom: no treads, no edges, out in the deep
+        constexpr float kSmoothFrom = 10.0f;
+        if (const float kk = dd / kTreadM; kk > kSmoothFrom) terraceM = 0.15f + stepM * dropsBefore(kk);
+        // ...EASED UNDER kSoftMaxM, NEVER CUT (the same hour: a bed past ~47 m drew pale from the air -- Ross Lake's deepest
+        // strip, and a flat 48 m cap's floor alike, edged on that contour): depth = M tanh(depth / M) -- a 10 m shelf keeps
+        // 9.8, a 30 m one ~26, and the deepest middle runs on toward M in a smooth bowl, under the pale band's depth
+        constexpr float kSoftMaxM = 45.0f;
+        terraceM = kSoftMaxM * std::tanh(terraceM / kSoftMaxM);
     }
     auto ruleRaw = [&](float d) {
         // (the shelf NO WIDER THAN 45% OF THE WAY TO THE MIDDLE, 2026-10-25: widened to 96 m it was the whole of a 200 m
@@ -893,7 +1047,10 @@ float ClipGround::waterDepthM(const Shore &sh, const DemTiles::View &v, double w
     //  growing -- under a 90 m backstop; V2_LAKE_MAX_DEPTH, where a launcher sets it, still caps them)
     if (terraceM >= 0.0f) {
         (void)kDeepMul;
-        constexpr float kStepsBackstopM = 90.0f;
+        // (48 m, not 90, since 2026-12-01 -- user, from over Ross Lake after the lakes were made twice as deep: "there is still a
+        //  pattern in the middle of the lake that is noticable": the strip past ~51 m deep down its middle drew pale, edged on
+        //  that depth's contour. The steps stop at 48 m -- still twice the old middle -- and nothing is that deep)
+        constexpr float kStepsBackstopM = 90.0f;   // (48 for an hour -- a flat floor of its own; the bowl past kSmoothFrom instead)
         return std::min(terraceM, kMaxDepthEnvM > 0.0f ? kMaxDepthEnvM : kStepsBackstopM);
     }
     auto held = [&](float d) { return shelfDepthM(d, kShoreSlope, mul); };             // the survey's shore slope
@@ -1011,7 +1168,7 @@ void ClipGround::nearColumn(int i, int j, int *top, int *water, bool bodies) con
     } else if (wv == 0 && pondL < 0.0f && beachSmoothOn() && !builtHere && w && std::abs(x - w->x) < kNearHalfM - 6.0 &&
                std::abs(z - w->z) < kNearHalfM - 6.0) {   // (a low bank of anything else -- as texelAt)
         float rm = 0.0f;
-        if (beachRampM(w->s, w->v, x, z, std::round(hM / kCell0) * kCell0, &rm, kBankRampM, kBankRampRiseM) && rm < hM) hM = rm, rock = 0;
+        if (beachRampM(w->s, w->v, x, z, std::round(hM / kCell0) * kCell0, &rm, kBankRampM, kBankRampRiseM) && (rm < hM || bankConeOn())) hM = std::min(hM, rm), rock = 0;   // (the curve on: no rock standing on it either -- "smooth the rocks out")
     }
     *top = int(std::lround(hM / kCell0)) + rock - wv;
     // THE PEAKS' SNOW, walked on (texelAt adds the same)
@@ -1200,6 +1357,7 @@ bool ClipGround::loadRoads(const std::string &path) {
     }
     if (roadIdx.empty()) roadIdx.push_back(0u);
     ++roadVer;
+    gRoadGround = this;   // (the bank curve keeps off them -- beachRampM)
     return true;
 }
 
@@ -1628,7 +1786,32 @@ void ClipGround::clearEdits() {
 // and beachRampM brings water.bat's sand down to a voxel over the water, up to 2 m under the lidar; the mesh stood over
 // that sand as a lid, every light ray from it started inside the mesh, and it drew black. Within the ramp's reach (+ the
 // rectangle's own half size) of a fine body of water, the vertex goes no higher than that water. water.bat only
+// THE GROUND AS DRAWN, ITS LOWEST TOP OVER A RECTANGLE, less a step (shoreLowM -- the canyon river's black notch, user
+// 2026-12-01: "theres the black artifact again in the sand"): a 5 x 5 read of the levels' columns (texelAny: what the GPU
+// draws, whatever rule cut it -- the bank curve took the sand 2..13 m under the DEM there), metres over the datum as the
+// DEM's heights are; 1e30 where no level holds it yet. Any thread (the levels' mirror, read only)
+float ClipGround::drawnLowM(double x0, double z0, double x1, double z1) const {
+    const double pad = 0.5;
+    const double ax = x0 - pad, az = z0 - pad, bx = x1 + pad, bz = z1 + pad;
+    float lowTop = 1.0e30f;
+    for (int j = 0; j < 5; ++j)
+        for (int i = 0; i < 5; ++i) {
+            uint32_t tv = 0;
+            if (texelAny(ax + (bx - ax) * double(i) / 4.0, az + (bz - az) * double(j) / 4.0, &tv))
+                lowTop = std::min(lowTop, float(tv & 0xFFFFu) * kCell0);
+        }
+    return lowTop < 1.0e29f ? lowTop - 0.15f : 1.0e30f;
+}
+
+// THE SHORE'S CAP, THEN NEVER OVER THE GROUND AS DRAWN, ANYWHERE (user 2026-12-01, the canyon river's black square --
+// measured with the watcher's meshvx: ring 0's vertex stood 0.65..0.8 m OVER the drawn sand, no shore cap at all: neither the
+// fine bodies nor the map's 16 m bodies held that river, so every "near water" test said none): the drawn ground's own
+// lowest top caps every vertex, water or not -- a 5 x 5 read of the levels, no DEM view
 float ClipGround::shoreLowM(double x0, double z0, double x1, double z1) const {
+    return std::min(shoreCapM(x0, z0, x1, z1), drawnLowM(x0, z0, x1, z1));
+}
+
+float ClipGround::shoreCapM(double x0, double z0, double x1, double z1) const {
     static const bool kWaterBat = std::getenv("V2_NEW_WATER") && std::atoi(std::getenv("V2_NEW_WATER")) != 0;
     const FineBodies *fb = gFineBodies.get();
     // (EARTH.BAT -- its sand eased too, under the new water's switch, and no fine bodies on a 100 km map: the lowest WATER
@@ -1639,10 +1822,18 @@ float ClipGround::shoreLowM(double x0, double z0, double x1, double z1) const {
     //  A bigger rectangle reads a coarser level of the DEM, a handful of samples a side, its step added to the reach)
     // (...AND EARTH.BAT UNDER WATER.BAT'S RULES -- user 2026-11-29: "I want you to apply water.bat across earth.bats map":
     //  V2_NEW_WATER=1 there too, but a 100 km map has no fine bodies -- without this the mesh stood over all its eased sand)
-    if ((!kWaterBat || !fb) && gPondTerraces.load(std::memory_order_relaxed)) {
+    // (...AND OUTSIDE THE FINE BODIES' BOX -- user 2026-12-01, earth.bat's Ross Lake, black blobs on its beach that "KEEP COMING
+    //  BACK": since V2_FINE_BOX gave earth.bat fine bodies over one lake, every rectangle on the map took the fine-bodies path
+    //  below, found no body outside the box and lowered nothing -- the mesh a lid over the bank curve's cut everywhere else,
+    //  black where the cut went over ~1 m. A rectangle the box does not wholly hold takes this, the map-wide path; and its
+    //  reach is the curve's 10.5 m when the curve is on, not the old ramp's 4.5 -- the cut runs that far)
+    static const bool kConeMapWide = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    const bool fbHolds = fb && x0 >= fb->x0 && z0 >= fb->z0 && x1 <= fb->x0 + double(fb->w) * fb->cell &&
+                         z1 <= fb->z0 + double(fb->h) * fb->cell;
+    if ((!kWaterBat || !fbHolds) && (gPondTerraces.load(std::memory_order_relaxed) || kWaterBat)) {
         const double span = std::max(x1 - x0, z1 - z0);
         const int d = span <= 10.0 ? 0 : (span <= 40.0 ? 2 : 4);
-        const double r = kBeachRampM + 0.5 + double(1 << d);
+        const double r = (kConeMapWide ? 10.5 : kBeachRampM + 0.5) + double(1 << d);
         // (NO WATER NEAR, NO READ -- user 2026-11-29, "at a distance, the terrain is missing": every vertex of every ring now
         //  came here, and each made a DEM view -- millions of them, on the tiles' lock the far ground streams through. The
         //  whole map's 16 m bodies (LakeReach) say first whether any water is within reach; most of the map has none)
@@ -1665,10 +1856,62 @@ float ClipGround::shoreLowM(double x0, double z0, double x1, double z1) const {
         //  up to 1.5 m UNDER its lidar water, the sand eased down to that level, and the mesh held at the lidar's water was
         //  still a lid over it)
         constexpr float kSnapMarginM = 1.6f;
-        return lo != 0xFFFFu ? float(lo) * kCell0 - kSnapMarginM : 1.0e30f;
+        float cap = lo != 0xFFFFu ? float(lo) * kCell0 - kSnapMarginM : 1.0e30f;
+        // (...AND NEVER OVER THE GROUND AS DRAWN -- user 2026-12-01, earth.bat over a canyon river at (-2098, -65): "theres
+        //  the black artifact again in the sand": a river's level is its lowest bank within kRiverReachM, metres under the
+        //  DEM's own water beside it, and the bank curve cut the sand down to that -- colgrid read cuts of 2..12 m -- while the
+        //  mesh stood at the lidar's water less 1.6 m: a lid over the cut, a square black patch. So the vertex goes no higher
+        //  than the lowest column top the levels hold over its rectangle (texelAny: what the GPU draws, whatever cut it),
+        //  less a step -- a 5 x 5 read, near water only. A rectangle no level holds yet keeps the water's cap)
+        if (cap < 1.0e29f || lo != 0xFFFFu) cap = std::min(cap, drawnLowM(x0, z0, x1, z1));
+        return cap;
     }
     if (!kWaterBat || !fb) return 1.0e30f;
     const double cx = 0.5 * (x0 + x1), cz = 0.5 * (z0 + z1), half = 0.5 * std::max(x1 - x0, z1 - z0);
+    // (...UNDER THE WHOLE BANK CURVE -- V2_BANK_CONE, user 2026-11-30: "black is still there ... on the right side": the
+    //  curve cuts banks down as far as 10 m from the water, the mesh was lowered only within the old ramp's 4.5 m -- a lid
+    //  over the rest of the cut, its shadow black on it. Under the curve's gentlest slope from every water in reach, so it
+    //  never stands over the columns; a big rectangle -- the far rings -- the lowest water in the whole reach)
+    static const bool kCone = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    if (kCone) {
+        constexpr double kReach = 10.5;
+        if (2.0 * half > 40.0) {
+            const float L = fb->levelAt(cx, cz, kReach + half);
+            return L >= 0.0f ? L : 1.0e30f;
+        }
+        // (...and every water within kNearM -- the curve cuts past kReach (14 m since rules 54) -- takes the drawn ground's cap
+        //  too: drawnLowM. The canyon river's black notch, user 2026-12-01: cut 13 m under the DEM at the wall's foot)
+        constexpr double kNearM = 20.0;
+        const int ia = std::max(0, int(std::floor((x0 - kNearM - fb->x0) / fb->cell))), ib = std::min(fb->w - 1, int(std::floor((x1 + kNearM - fb->x0) / fb->cell)));
+        const int ja = std::max(0, int(std::floor((z0 - kNearM - fb->z0) / fb->cell))), jb = std::min(fb->h - 1, int(std::floor((z1 + kNearM - fb->z0) / fb->cell)));
+        float cap = 1.0e30f;
+        bool nearW = false;   // (not `near`: a Windows macro)
+        for (int j = ja; j <= jb; ++j)
+            for (int i = ia; i <= ib; ++i) {
+                const int32_t b = fb->lab[size_t(j) * size_t(fb->w) + size_t(i)];
+                if (b < 0 || fb->lvl[size_t(b)] < 0.0f) continue;   // (land, or a water taken out)
+                const double wx = fb->x0 + (double(i) + 0.5) * fb->cell, wz = fb->z0 + (double(j) + 0.5) * fb->cell;
+                const double ex = std::max({0.0, x0 - wx, wx - x1}), ez = std::max({0.0, z0 - wz, wz - z1});
+                const double dd = std::sqrt(ex * ex + ez * ez) - 0.5 * fb->cell;
+                if (dd > kNearM) continue;
+                nearW = true;
+                if (dd > kReach) continue;
+                cap = std::min(cap, fb->lvl[size_t(b)] + float(kCell0) + 0.35f * float(std::max(0.0, dd - 1.5)));
+            }
+        // (...OR ANY WATER the whole map's 16 m bodies know within kNearM -- a river the fine pass took out or never held still
+        //  has its banks cut by the curve: the canyon river at (-2095, -68), a 2..4 m bowl under a mesh with no fine body near)
+        if (!nearW)
+            if (const LakeReach *lr = gLakeReach.get(); lr && !lr->lab.empty()) {
+                const double mm = kNearM + lr->cell;
+                const int la = std::max(0, int(std::floor((x0 - mm - lr->x0) / lr->cell))), lb = std::min(lr->w - 1, int(std::floor((x1 + mm - lr->x0) / lr->cell)));
+                const int ka = std::max(0, int(std::floor((z0 - mm - lr->z0) / lr->cell))), kb = std::min(lr->h - 1, int(std::floor((z1 + mm - lr->z0) / lr->cell)));
+                for (int j = ka; j <= kb && !nearW; ++j)
+                    for (int i = la; i <= lb; ++i)
+                        if (lr->lab[size_t(j) * size_t(lr->w) + size_t(i)] >= 0) { nearW = true; break; }
+            }
+        if (nearW) cap = std::min(cap, drawnLowM(x0, z0, x1, z1));
+        return cap;
+    }
     const float L = fb->levelAt(cx, cz, kBeachRampM + 0.5 + half);
     return L >= 0.0f ? L : 1.0e30f;
 }
@@ -1715,6 +1958,55 @@ int ClipGround::bareTopVox(int i, int j) const {
     int top = 0, water = 0;
     nearColumn(i, j, &top, &water, /*bodies=*/false);
     return top - 1;
+}
+
+float ClipGround::easedGroundM(double x, double z) {
+    static const bool kCone = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+    const ClipGround *g = gClipActive;
+    if (!kCone || !g || !g->ok || !beachSmoothOn()) return 1.0e30f;
+    // (WATER NEAR: the 1 m bodies where there are -- user 2026-11-30, a fresh launch: plants and a boulder still stood on the
+    //  lidar over the cut by a strip of water narrower than the 16 m bodies see, so this said "no water near" and kept the lidar)
+    // (...EACH TEST IN TURN, NOT ONE OR THE OTHER -- user 2026-12-01, earth.bat: "im seeing floating sapling and floating
+    //  seashells": with V2_FINE_BOX the fine bodies EXIST, so every point on the map took their branch -- outside the box it
+    //  found nothing and said "no water", the 16 m bodies never asked: everything on a cut bank outside the box stood on the
+    //  lidar, floating. Now: the fine bodies where their box holds the point; then the map's 16 m bodies; then the water the
+    //  levels DRAW within kReach (a river neither holds -- the canyon river at (-2095, -68))
+    constexpr double kReach = 11.0;
+    bool any = false;
+    if (const FineBodies *fb = gFineBodies.get();
+        fb && x >= fb->x0 && z >= fb->z0 && x < fb->x0 + double(fb->w) * fb->cell && z < fb->z0 + double(fb->h) * fb->cell) {
+        const int ia = std::max(0, int(std::floor((x - kReach - fb->x0) / fb->cell))), ib = std::min(fb->w - 1, int(std::floor((x + kReach - fb->x0) / fb->cell)));
+        const int ja = std::max(0, int(std::floor((z - kReach - fb->z0) / fb->cell))), jb = std::min(fb->h - 1, int(std::floor((z + kReach - fb->z0) / fb->cell)));
+        for (int j = ja; j <= jb && !any; ++j)
+            for (int i = ia; i <= ib; ++i) {
+                const int32_t b = fb->lab[size_t(j) * size_t(fb->w) + size_t(i)];
+                if (b >= 0 && fb->lvl[size_t(b)] >= 0.0f) { any = true; break; }
+            }
+    }
+    if (!any)
+        if (const LakeReach *lr = gLakeReach.get(); lr && !lr->lab.empty()) {
+            const int ix = int(std::floor((x - lr->x0) / lr->cell)), iz = int(std::floor((z - lr->z0) / lr->cell));
+            for (int dz = -1; dz <= 1 && !any; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int qx = ix + dx, qz = iz + dz;
+                    if (qx >= 0 && qz >= 0 && qx < lr->w && qz < lr->h && lr->lab[size_t(qz) * size_t(lr->w) + size_t(qx)] >= 0) {
+                        any = true;
+                        break;
+                    }
+                }
+        }
+    if (!any)
+        for (int j = -2; j <= 2 && !any; ++j)
+            for (int i = -2; i <= 2; ++i) {
+                uint32_t tv = 0;
+                if (g->texelAny(x + 0.5 * kReach * i, z + 0.5 * kReach * j, &tv) && texelWet(tv)) { any = true; break; }
+            }
+    if (!any) return 1.0e30f;   // (no water within reach: the lidar is the ground)
+    const NearWin *w = g->nearRaw_.load(std::memory_order_acquire);
+    if (!w || std::abs(x - w->x) > kNearHalfM - 12.0 || std::abs(z - w->z) > kNearHalfM - 12.0) return 1.0e30f;
+    int top = 0, water = 0;
+    g->nearColumn(int(std::floor((x - g->originX) / kCell0)), int(std::floor((z - g->originZ) / kCell0)), &top, &water, false);
+    return water > 0 ? 1.0e30f : float(top) * kCell0;
 }
 
 int ClipGround::lakeTopVox(int i, int j) const {
@@ -1830,8 +2122,26 @@ void ClipGround::buildLakeReach() {
     if (!lr->lvl.empty()) {
         int dF = 0;
         while (dF < kD && (double(tiles_.w0) / double(1 << dF)) * (double(tiles_.h0) / double(1 << dF)) > 4.0e6) ++dF;
-        const DemTiles::View f = dF < kD ? tiles_.view(dF, -0.5 * tiles_.w0, -0.5 * tiles_.h0, 0.5 * tiles_.w0, 0.5 * tiles_.h0)
-                                         : DemTiles::View{};
+        // (V2_EARTH_WATER=1 -- water.bat on its 1 km cut, user 2026-11-30: "why does water.bat not look exactly like our 1km area on
+        //  earth.bat?" -> "yes" to earth.bat's rules there: a small map takes no fine pass either, as earth.bat's 100 km cannot --
+        //  its bodies, levels and banks then come from the 16 m bodies alone, the very path earth.bat's water takes)
+        if (const char *ew = std::getenv("V2_EARTH_WATER"); ew && std::atoi(ew) != 0) dF = kD;
+        // ...OR IN A BOX OF A BIG MAP (V2_FINE_BOX="x0 z0 x1 z1", world metres in the DEM's frame -- user 2026-12-01, earth.bat's
+        // main lake: "did you make earth.bat have water.bat same settings? the wall issue is still occuring"): earth.bat's
+        // 100 km takes no fine pass (the 4 M-cell cap puts it past the 16 m bodies), so its lakes stand in per-cell steps
+        // along the 16 m cells -- water.bat's walls. In the box the pass runs as water.bat's does, at the finest level that
+        // keeps the box under 16 M cells; outside it nothing changes (FineBodies::levelAt finds no body there)
+        double fx0 = -0.5 * tiles_.w0, fz0 = -0.5 * tiles_.h0, fx1 = 0.5 * tiles_.w0, fz1 = 0.5 * tiles_.h0;
+        if (const char *fbx = std::getenv("V2_FINE_BOX"); fbx && dF >= kD) {
+            double b[4];
+            if (std::sscanf(fbx, "%lf %lf %lf %lf", &b[0], &b[1], &b[2], &b[3]) == 4 && b[2] > b[0] && b[3] > b[1]) {
+                fx0 = std::max(fx0, b[0]), fz0 = std::max(fz0, b[1]), fx1 = std::min(fx1, b[2]), fz1 = std::min(fz1, b[3]);
+                dF = 0;
+                while (dF < kD && ((fx1 - fx0) / double(1 << dF)) * ((fz1 - fz0) / double(1 << dF)) > 16.0e6) ++dF;
+                std::printf("  water    the fine bodies in the box %.0f %.0f .. %.0f %.0f at %d m (V2_FINE_BOX)\n", fx0, fz0, fx1, fz1, 1 << dF);
+            }
+        }
+        const DemTiles::View f = dF < kD ? tiles_.view(dF, fx0, fz0, fx1, fz1) : DemTiles::View{};
         const size_t fn = size_t(std::max(0, f.w)) * size_t(std::max(0, f.h));
         if (dF < kD && fn > 0 && f.cs.size() == fn && f.hs.size() == fn) {
             const double fs = double(1 << dF);
@@ -1902,7 +2212,13 @@ void ClipGround::buildLakeReach() {
                 const size_t k = bk.size() * 3 / 100;
                 std::nth_element(bk.begin(), bk.begin() + ptrdiff_t(k), bk.end());
                 const float bankM = float(bk[k]) * kCell0;
-                if (bankM < lr->lvl[b]) lr->lvl[b] = bankM, ++banksCut;
+                // (...BY NO MORE THAN kHoldMaxM -- user 2026-12-01, earth.bat's Ross Lake: black sand on its beach with the bank curve
+                //  on, walls round it with the curve off. Its 3rd-percentile bank is the dam's face and the road cells at its edge,
+                //  under its full pool: the whole lake was held below its own 488.4 m, the curve cut the beach under the real water
+                //  (shaded as under it, black), and with no curve the banks stood over the lowered water. A real low bank is a few
+                //  decimetres: past that, the lake keeps its water)
+                constexpr float kHoldMaxM = 0.3f;
+                if (bankM < lr->lvl[b]) lr->lvl[b] = std::max(bankM, lr->lvl[b] - kHoldMaxM), ++banksCut;
             }
             for (size_t b = 0; b < root.size(); ++b) lr->lvl[b] = lr->lvl[size_t(find(int(b)))];   // (every body its group's)
             // THE FINE BODIES (see FineBodies)
@@ -1912,6 +2228,16 @@ void ClipGround::buildLakeReach() {
             fb->lab.assign(fn, -1);
             std::vector<int> stack;
             std::vector<uint16_t> wat, bnk;
+            const auto pct = [](std::vector<uint16_t> &a) {
+                const size_t k = a.size() * 3 / 100;
+                std::nth_element(a.begin(), a.begin() + ptrdiff_t(k), a.end());
+                return a[k];
+            };
+            // ONE BODY OF WATER, ONE LEVEL (user 2026-11-30, after a pass that split water at different lidar heights into
+            // bodies of their own and left walls of water across open water where they met: "the water still has walls" /
+            // "adjust the sandy banks/terrain to correct one body of water being flat"): every 4-connected stretch of water is
+            // one body at its low end (3rd percentile, never over its own low bank). The ground round it comes down to it --
+            // beachRampM's curve (V2_BANK_CONE), and what stands on it with it (easedGroundM)
             for (size_t c0 = 0; c0 < fn; ++c0) {
                 if (fb->lab[c0] >= 0 || !isWater(f.cs[c0])) continue;
                 const int32_t id = int32_t(fb->lvl.size());
@@ -1930,19 +2256,35 @@ void ClipGround::buildLakeReach() {
                         else if (fb->lab[ni] < 0) fb->lab[ni] = id, stack.push_back(int(ni));
                     }
                 }
-                const auto pct = [](std::vector<uint16_t> &a) {
-                    const size_t k = a.size() * 3 / 100;
-                    std::nth_element(a.begin(), a.begin() + ptrdiff_t(k), a.end());
-                    return a[k];
-                };
                 uint16_t L = pct(wat);
-                if (bnk.size() >= 4) L = std::min(L, pct(bnk));
+                if (bnk.size() >= 4) L = std::max(std::min(L, pct(bnk)), uint16_t(L > 3 ? L - 3 : 0));   // (held by its low bank at most 0.3 m -- kHoldMaxM above)
                 fb->lvl.push_back(float(L) * kCell0);
             }
             fineN = int(fb->lvl.size());
+            // THE WATERS TAKEN OUT (user 2026-11-30, a pond circled from the air: "remove this body of water"): <map>.vbdry
+            // beside the map's .vbdem, a line a water -- "x z", world metres in the DEM's frame, of a point in it (# a
+            // comment). That whole body is dry ground: its cells draw and walk as the land, and the banks round it are
+            // no longer cut to it. Read whenever the bodies are made (a load, or new water rules in a running game)
+            if (const std::string dryPath = dryListPath(); !dryPath.empty())
+                if (FILE *fp = std::fopen(dryPath.c_str(), "rb")) {
+                    char ln[256];
+                    int nDry = 0;
+                    while (std::fgets(ln, sizeof ln, fp)) {
+                        double px = 0.0, pz = 0.0;
+                        if (ln[0] == '#' || std::sscanf(ln, "%lf %lf", &px, &pz) != 2) continue;
+                        const int ix = int(std::floor((px - fb->x0) / fb->cell)), iz = int(std::floor((pz - fb->z0) / fb->cell));
+                        if (ix < 0 || iz < 0 || ix >= fb->w || iz >= fb->h) continue;
+                        const int32_t b = fb->lab[size_t(iz) * size_t(fb->w) + size_t(ix)];
+                        if (b >= 0) fb->lvl[size_t(b)] = kDryLevel, ++nDry;
+                    }
+                    std::fclose(fp);
+                    std::printf("  water    %d bod%s taken out (%s)\n", nDry, nDry == 1 ? "y" : "ies", dryPath.c_str());
+                }
+            { static std::vector<std::shared_ptr<const FineBodies>> retired; if (gFineBodies) retired.push_back(gFineBodies); }   // (kept: a worker may still read the old)
             gFineBodies = fb;
         }
     }
+    { static std::vector<std::shared_ptr<const LakeReach>> retired; if (gLakeReach) retired.push_back(gLakeReach); }   // (kept: a worker may still read the old)
     gLakeReach = lr;
     std::printf("  lakes    %d water bodies measured for their shelves (%dx%d at %.0f m, %.0f ms), %d held to their low bank, %d joined, %d fine bodies\n", lakes, w, h, lr->cell,
                 std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), banksCut, banksJoined, fineN);
@@ -2183,8 +2525,8 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                     const double wz = (double(y + v.b0) + 0.5) * cellS - 0.5 * double(v.h0);
                     const FineBodies *fbp = gFineBodies.get();   // (the fine bodies first -- see FineBodies)
                     float L = fbp ? fbp->levelAt(wx, wz, std::max(2.0, cellS)) : -1.0f;
-                    if (L < 0.0f) L = gLakeReach->levelAt(wx, wz);
-                    if (L >= 0.0f) sh.level[c] = L;
+                    if (L < 0.0f && L != kDryLevel) L = gLakeReach->levelAt(wx, wz);
+                    if (L >= 0.0f || L == kDryLevel) sh.level[c] = L;   // (a water taken out -- .vbdry -- is dry ground)
                 }
         }
         // ...AND EARTH.BAT'S LAKES, ONE LEVEL EACH (user 2026-11-29: "yes" -- the light stripes along earth.bat's lake banks, the
@@ -2280,6 +2622,13 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
                     if (now >= low - kLakeRaiseM && now - low <= kLakeSnapM && sh.level[c] != low) sh.level[c] = low;   // (EVERY cell of the flat EXPLICITLY at its level -- the bank's stripes came from level -1 cells: texelAt then takes the DEM's bilinear height at the 10 cm column, which climbs the bank)
                 }
         }
+        // WATER.BAT: EVERY WATER AT ITS OWN MAP HEIGHT (V2_BANK_CONE -- user 2026-11-30: "Lakes flat, rivers follow land"):
+        // the map's water (tools/smoothshore.py) is already each water's smoothed lidar surface -- a lake level, a river a
+        // smooth fall -- so a water column is drawn at the DEM's own height there, not at one level a connected body (which
+        // held a falling river flat at its foot and cut trenches into the land beside it)
+        if (bankConeOn())
+            for (size_t c = 0; c < n; ++c)
+                if (isWater(v.cs[c]) && sh.level[c] != kDryLevel) sh.level[c] = float(v.hs[c]) * kCell0;
         // V2_WATER_PROBE: how far each view's levels stand over the DEM under them (the walls' fix)
         if (!oldS.empty()) {
             size_t nLocal = 0, nPond = 0, up1 = 0, up3 = 0, dn1 = 0, was1 = 0, was3 = 0;
@@ -2603,6 +2952,16 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     if (k == 0) {
         fx = (double(ci) + 0.5 + warpOf(int(ci), int(cj), 0)) * kCell0;
         fz = (double(cj) + 0.5 + warpOf(int(ci), int(cj), 1)) * kCell0;
+    } else if (beachSmoothOn()) {
+        // ...AND THE RINGS FURTHER OUT TOO (user 2026-11-30, water.bat from afar: "notice the distance dirt patches ... it
+        // must be the terrain LODs.. smooth this out"): a coarser column read the 1 m cover at its own middle, so dirt,
+        // stone and sand stood in the cover's metre squares round every shore out there -- and changed shape as the ring
+        // came in. It reads it through the same warp as the 10 cm column under its middle (so its edges are the near
+        // ground's), the warp's reach grown with the DEM's own sample past the 1 m one
+        const int64_t c0i = int64_t(std::floor(wx / kCell0)), c0j = int64_t(std::floor(wz / kCell0));
+        const double grow = double(1 << v.d);
+        fx = wx + warpOf(int(c0i), int(c0j), 0) * kCell0 * grow;
+        fz = wz + warpOf(int(c0i), int(c0j), 1) * kCell0 * grow;
     }
     uint8_t cv = v.cover(fx, fz);
     // THE NEW WATER'S SMOOTH WATERLINE (smoothShoreAt -- nearColumn decides the same): wet or dry off the cover's water
@@ -2628,10 +2987,13 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     if ((cv >> 4) == 9 && beachSmoothOn() && sh) {   // (...and down to the water's edge -- beachRampM; nearColumn the same)
         float rm = 0.0f;
         if (beachRampM(*sh, v, wx, wz, float(top) * kCell0, &rm)) top = std::lround(rm / kCell0);
-    } else if (!isWater(cv) && beachSmoothOn() && sh && !builtHere) {   // (a low bank of anything else: kBankRampM)
+    } else if ((!isWater(cv) || (bankConeOn() && sh && sh->any && sh->dryAt(v, fx, fz))) && beachSmoothOn() && sh && !builtHere) {
+        // (a low bank of anything else: kBankRampM -- and with the curve, a PUDDLE too, a water cell too small to hold water:
+        //  drawn as ground, it was left at its lidar with its rock on it while the land round it came down -- a pillar of
+        //  sand a metre over the cut, user 2026-11-30: "notice this out of place wall". nearColumn's branch takes it already)
         float rm = 0.0f;
-        if (beachRampM(*sh, v, wx, wz, float(top) * kCell0, &rm, kBankRampM, kBankRampRiseM) && rm < float(top) * kCell0)
-            top = std::lround(rm / kCell0), rock = 0;
+        if (beachRampM(*sh, v, wx, wz, float(top) * kCell0, &rm, kBankRampM, kBankRampRiseM) && (rm < float(top) * kCell0 || bankConeOn()))
+            top = std::min(top, std::lround(rm / kCell0)), rock = 0;   // (the curve on: no rock standing on it either)
     }
     // A LAKE: the DEM's flat is the surface; the bed lies a shore-distance depth under it
     uint32_t water = 0, dryBed = 0;
@@ -2850,7 +3212,7 @@ uint32_t ClipGround::texelAt(int k, int64_t ci, int64_t cj, const DemTiles::View
     // degree meadow is still grass, and was drawn as cream "rock" (2026-10-10)
     const bool leafy = cls == 1 || cls == 2 || cls == 7 || cls == 8;
     const float steep = leafy ? 1.19f : 0.84f;
-    if (sx * sx + sz * sz > steep * steep && cls != 12) fam = Rock;   // (a paved road stays the road on a grade)
+    if (sx * sx + sz * sz > steep * steep && cls != 12 && !(cls == 9 && bankConeOn())) fam = Rock;   // (a paved road stays the road on a grade; water.bat's beaches stay sand -- user 2026-11-30: "theres a odd rock texture in the sand")
     if (rock > 0) fam = Rock;   // a boulder: granite, no grass on it
 
     // THE FLOOR BY ITS PLACE IN THE LAND (user 2026-11-17: "we need better terrain then just simply green and brown
@@ -4048,10 +4410,69 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
     // THE WHOLE-MAP LAKES, AGAIN AFTER A CODE SWAP (2026-11-28): gLakeReach is this file's static, and a blink reload brings a
     // fresh, empty one -- every reach, tread and one-level rule then fell back to its default until the next launch. Made
     // again here the frame it is missing (a few ms, once); the repaint below follows the new rules' version as before
-    if (!gLakeReach && ok) buildLakeReach();
+    gClipActive = this;   // (easedGroundM's ground -- a code swap brings a fresh, empty file static)
+    bool lakesNew = false;
+    if (!gLakeReach && ok) buildLakeReach(), lakesNew = true;
+    // THE MAP ITSELF, LIVE (user 2026-11-30: "cant you figure out how we can compile changes to map data live in blink"):
+    // with V2_MAP_WATCH (or the live watcher's V2_SHOT_WATCH) the .vbdem and .vbcov named on the command line are looked
+    // at once a second; changed, and the same a second later (done being written), they are baked on a worker to a NEW
+    // tile file (.vbtile.live1 / .live2 in turn -- the one in use is open), which then takes the old one's place
+    // (DemTiles::reopenLocal) and everything is made again from it as for new water rules below: the bodies, every level,
+    // the walk's window, the ground mesh, what stands on the ground. A changed size or datum is refused (a relaunch).
+    // The next launch bakes the .vbtile itself again (the .vbdem is newer), as ever
+    bool mapNew = false;
+    {
+        static const bool kMapWatch = std::getenv("V2_MAP_WATCH") || std::getenv("V2_SHOT_WATCH");
+        static std::string base;
+        static std::filesystem::file_time_type seen{}, pending{};
+        static bool init = false;
+        static int tick = 0, gen = 0;
+        static std::future<std::string> job;
+        if (kMapWatch && ok && !tiles_.remote()) {
+            if (base.empty()) {
+                const std::string dry = dryListPath();
+                if (dry.size() > 6) base = dry.substr(0, dry.size() - 6);
+            }
+            if (!base.empty() && !job.valid() && ++tick >= 60) {
+                tick = 0;
+                std::error_code e1, e2;
+                const auto td = std::filesystem::last_write_time(base + ".vbdem", e1), tc = std::filesystem::last_write_time(base + ".vbcov", e2);
+                const auto t = e2 ? td : std::max(td, tc);
+                if (!e1) {
+                    if (!init) seen = pending = t, init = true;
+                    else if (t != seen && t == pending) {
+                        seen = t;
+                        const std::string dem = base + ".vbdem", cov = base + ".vbcov", out = base + ((++gen & 1) ? ".vbtile.live1" : ".vbtile.live2");
+                        std::printf("  map      %s changed -- baking it again (live)\n", dem.c_str());
+                        std::fflush(stdout);
+                        job = std::async(std::launch::async, [dem, cov, out] {
+                            std::string e;
+                            return DemTiles::bake(dem, cov, out, kFloorM, &e) ? out : std::string("!") + e;
+                        });
+                    } else pending = t;
+                }
+            }
+            if (job.valid() && job.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+                const std::string out = job.get();
+                std::string e;
+                if (!out.empty() && out[0] == '!') std::printf("  map      the live bake failed: %s\n", out.c_str() + 1);
+                else if (!tiles_.reopenLocal(out, &e)) std::printf("  map      not taken live: %s\n", e.c_str());
+                else {
+                    buildLakeReach();
+                    lakesNew = mapNew = true;
+                    std::printf("  map      %s taken live -- the ground, the water and what stands on it made again\n", out.c_str());
+                }
+                std::fflush(stdout);
+            }
+        }
+    }
     // (...or the new water's beds switched mid-game -- setPondTerraces)
-    if (gWaterRulesSeen20261012 != kWaterRulesVer || gTerraceRepaint.exchange(false)) {   // new water rules swapped in: repaint, re-pin
+    if (gWaterRulesSeen20261012 != kWaterRulesVer || gTerraceRepaint.exchange(false) || mapNew) {   // new water rules swapped in: repaint, re-pin
         gWaterRulesSeen20261012 = kWaterRulesVer;
+        // (...THE BODIES AND THEIR LEVELS MADE AGAIN TOO -- the live watcher, user 2026-11-30: a change to how water is
+        //  grouped or levelled shows in the running game, not only at the next launch)
+        if (ok && !lakesNew && frame_ > 2) buildLakeReach();
+        if (frame_ > 2) gWaterStampPending = true;   // (see waterRulesStamp)
         if (frame_ > 2) {
             refreshMask_ |= (1u << kLevels) - 1u;
             const double ex = originX + eye.x, ez = originZ + eye.z;

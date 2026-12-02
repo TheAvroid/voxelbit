@@ -174,10 +174,13 @@ bool ForestApp::tunnelLoad(int idx) {
                 ++nLow;   // (the hill is lower than the road here: nothing to dig)
             }
         }
+    const auto tClass = std::chrono::steady_clock::now();   // (TEMP stage timing -- the 204 ms dig, hitch watch 2026-12-01)
     // THE CUT, THE WALK, THE HOLLOW -- as a cave goes live (ForestApp::caveLoad's stage 5)
     for (auto &g : cut) clip_.carveColumns(g.second, g.first, L.i0, L.j0, L.i0 + L.w, L.j0 + L.d, &L.undo);
     if (nCut) trees_.addNoPlace(L.i0, L.j0, L.w, L.d, std::move(cutMask));   // (nothing streamed stands in the cut)
+    const auto tCarve = std::chrono::steady_clock::now();
     for (auto &g : bore) clip_.setWalkCut(g.second, g.first);
+    const auto tWalk = std::chrono::steady_clock::now();
     clip_.walkCutOn = false;   // (on only while you are in the bore -- tickTunnels)
     // the spans' coarse air map (caveSpanAir's rule: per 8 x 8 / 64 x 64 block, the air band every column of it shares)
     auto blockAir = [&](int bx, int bz, int bs) -> uint32_t {
@@ -199,7 +202,14 @@ bool ForestApp::tunnelLoad(int idx) {
     };
     build(8, &clip_.hollowAir8, &clip_.hollowAir8W, &clip_.hollowAir8D);
     build(64, &clip_.hollowAir64, &clip_.hollowAir64W, &clip_.hollowAir64D);
+    const auto tAir = std::chrono::steady_clock::now();
     clip_.setHollow(L.i0, L.j0, L.w, L.d, std::move(runs), K);
+    {
+        const auto tH = std::chrono::steady_clock::now();
+        auto ms = [](auto a, auto b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        std::printf("tunnel stages: classify %.0f ms, carve %.0f, walk cut %.0f, air maps %.0f, hollow %.0f\n", ms(t0, tClass),
+                    ms(tClass, tCarve), ms(tCarve, tWalk), ms(tWalk, tAir), ms(tAir, tH));
+    }
     L.floor0V = v0, L.floor1V = v1, L.crownM = crown, L.halfM = half;
     tunnel_ = std::move(L);
     // ITS ROAD, PAINTED (TraceGround tunnelPaint): the centreline (up to 8 points -- longer lines keep their first 8) and

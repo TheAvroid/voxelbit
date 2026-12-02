@@ -309,6 +309,11 @@ void ForestApp::saveSettings() {
         // THE MINIMAP SWITCH (2026-11-20: "make sure ... the game remembers the settings"): read back by drawMinimap
         // (ui/app_hud.cpp gMinimapRead) -- a member of the game's, not an Option
         std::fprintf(f, "minimap %d\n", minimapOn_ ? 1 : 0);
+        // FREEZE TIME, ITS HOUR, AND THE SNOW (user 2026-12-01: "on earth.bat I need you to remember the settings ... you are not
+        // saving the freeze time setting"): the settings panel's three rows that were never written -- read back once the
+        // world is up (ui/app_hud.cpp, beside the minimap's). The hour only counts while time is frozen: a running clock
+        // starts where a launch starts it, as before
+        std::fprintf(f, "freeze_time %d\ntime_of_day %.5f\nsnow %d\n", clock_.paused ? 1 : 0, double(clock_.tday), snowOn_ ? 1 : 0);
         // THE PLAYER'S KEYS, only the ones moved off their default -- see keybinds.h
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));

@@ -880,6 +880,16 @@ void traceMain(uint3 tid)
     // ...and, for the same reader, how far the thing under this pixel moved
     // since the last frame. Zero unless the primary ray landed on a flyer.
     float3 primaryMoved = float3(0.0f);
+    // THE THING SEEN THROUGH THE WATER (user 2026-12-01: "when moving, the crabs, and seashells/pebbles are glitching out",
+    // "THE FISH ARE GLITCHING NOW TOO"): a pixel whose primary is the water's surface handed DLSS / frame generation the
+    // SURFACE's motion -- but what the eye reads there is the bed and its life, 0.5-2 m deeper, which moves across the
+    // screen with its own parallax. Ray reconstruction blended it with the wrong history and the generated frames (5 of
+    // 6 at earth.bat's 16 rendered/s) put every pebble, shell, crab and fish in the wrong place while the camera moved.
+    // The water is clear and its mirror capped (kWaterReflect), so the first hit past a refracting primary IS what is
+    // seen: its point and its own motion go to the guide instead (refraction's small bend left out)
+    bool waterRefracted = false;   // (the primary was the water's surface, and the path went on under it)
+    bool seenThroughWater = false;
+    float3 seenP = float3(0.0f), seenMoved = float3(0.0f);
 
     // Beer-Lambert extinction under water, from the per-metre transmittance the
     // material carries. Hoisted out of the loop: it is three logs of constants.
@@ -1542,6 +1552,20 @@ void traceMain(uint3 tid)
             // it) through this, not through the tint (user 2026-10-14: "I cant even see the seaweed underwater": lit
             // through the thickened water and then seen through it, seaweed 5 m down kept ~2% of its colour)
             const float3 sunSigma = waterSigma;
+            // THE WATER'S COLOUR BY DEPTH (kWFDepthTint -- user 2026-12-01's underwater pass, #3): one teal haze at every depth
+            // before; now the segment's middle depth under its surface tints what it scatters back -- greener and brighter in the
+            // top metres where the sun is full, bluer and darker past ~15 m where the red and green are spent. The sun's own
+            // path to the bed (sunSigma, above) is left as it was
+            if (waterOn(kWFDepthTint))
+            {
+                const float midY = o.y + d.y * 0.5f * (h.hit ? min(h.t, 60.0f) : 30.0f);
+                const float dep = max(0.0f, waterEntryY - midY);
+                const float tD = smoothstep(1.5f, 18.0f, dep);
+                // (the deep end lighter -- user 2026-12-01: "the underwater is too dark ... the shallow areas are fine, but the
+                //  deeper areas are too dark": was (0.55, 0.72, 1.05) scattered back and 1.15x absorbed -- a gentle blue now)
+                waterScat *= lerp(float3(0.95f, 1.18f, 1.02f), float3(0.88f, 0.98f, 1.12f), tD);
+                waterSigma *= lerp(float3(1.0f, 0.92f, 1.0f), float3(1.03f, 0.98f, 0.95f), tD);
+            }
             // A DIVER'S VIEW ENDS WITHIN THE CAMERA'S REACH (user 2026-10-14: "the underwater is still very laggy"): the
             // camera's own segment under a lake is thickened so it fades to the water's colour inside kUnderwaterViewM
             // (traceRadiance's cut) -- the clearest blue under 1% by ~55 m, Tahoe's real sight is ~25-30 m -- so the cut
@@ -1644,7 +1668,9 @@ void traceMain(uint3 tid)
                 // the horizon would otherwise divide the downward path to
                 // infinity and black the whole column out in one frame.
                 const float sinEl = max(gParams.sky.sunDir.y, 0.08f);
-                const bool shafts = waterOn(kWFCaustic) && gParams.sky.sunDir.y > 0.0f;
+                // (their own switch since 2026-12-01; and ONLY WHILE THE CAMERA IS UNDER -- user the same day: "can you turn the light
+                //  shafts off from above the water. but keep them while underwater")
+                const bool shafts = waterOn(kWFShafts) && camUnder && gParams.sky.sunDir.y > 0.0f;
                 // ...THE EYE'S OWN SEGMENTS ONLY (the 10-14 perf pass: 0.5 ms of the shore's trace): a segment after a
                 // diffuse bounce is indirect light, where no shaft can be told apart -- it takes the web's MEAN weight
                 // (0.45 + 1.75 * E[waterCaustic] = 0.72, measured over the noise), the same exposure without 8 noises
@@ -1787,7 +1813,8 @@ void traceMain(uint3 tid)
                     // level for 1/8 s, pixel-art animation: long enough for the history to settle ON the block
                     const float web = waterCaustic(cauP, cauClock(), 1.11f / featureSizeM(h.t, 1.11f));
                     const float webQ = floor(saturate(web) * 3.0f + 0.5f) / 3.0f;
-                    h.mat.albedo *= 1.0f + 1.6f * sun * webQ;
+                    // (HALF AS STRONG, user 2026-12-01: "make the caustics on the shore 50% more transparent" -- was 1.6)
+                    h.mat.albedo *= 1.0f + 0.8f * sun * webQ;
                 }
             }
         }
@@ -1805,6 +1832,12 @@ void traceMain(uint3 tid)
             // merely cut short cannot.
             NrcUpdateOnMiss(nrcSdkPath);
 #endif
+            // NOT THE SKY FROM UNDER THE WATER (user 2026-12-01, earth.bat under the lake: "notice the water artifacting at a
+            // distance... it seems to be transparent"): a ray still IN the water that hits nothing went out past the drawn
+            // surface's reach -- a white band of sky along the horizon. From below, a shallow ray at the surface is turned
+            // back (total internal reflection) and the far water is only more water: the medium's in-scatter above has
+            // already given this segment its colour, and nothing past it is seen
+            if (inWater) break;
             // Escaped: the sky. The dome is never light-sampled, so it always
             // arrives at full weight; the disk may have been, so it is weighted
             // against the cone pdf that could have found it.
@@ -1935,6 +1968,12 @@ void traceMain(uint3 tid)
         headsetTexture(h);   // (the vr showcase's headset only -- see headsetTexture; nothing anywhere else)
         lensMatte(h);        // (...and its eye lenses matte: the video, no reflections over it)
         floorFade(h);        // (...and its floor into the sky -- see floorFadeW)
+        if (depth == 1 && waterRefracted && !seenThroughWater)   // (what the water shows -- see seenThroughWater)
+        {
+            seenThroughWater = true;
+            seenP = h.p;
+            seenMoved = h.moved;
+        }
         if (depth == 0)
         {
             primaryDist = h.t;
@@ -2290,6 +2329,13 @@ void traceMain(uint3 tid)
             // camera's own ray under the surface is in the water, so its surface hit is the way OUT: past the critical
             // angle that is total internal reflection, the water's own colour (selfR), as a real view from under a lake
             const bool entering = dot(d, h.ng) < 0.0f && !(depth == 0 && camUnder);
+            // A STEP'S SIDE, FROM INSIDE, IS NOT A WAY OUT (user 2026-11-30, under water.bat's water: "the water is artifacting
+            // at the surface and I can see through it" -- bands of sky and cloud across the underside): where one column's
+            // water stands a voxel over the next, the higher one's side face is the only thing between its top 10 cm and the
+            // air over the lower one. A diver's ray met it nearly head-on -- far inside the critical angle -- refracted out
+            // level and drew the horizon in a strip along every step. Real water has no such wall: leaving through a near-
+            // vertical water face is total internal reflection, the water's own colour, the ray turned back down
+            const bool riserOut = !entering && abs(h.ng.y) < 0.5f;
             float3 wn = entering ? h.ns : -h.ns;
             {
                 const float fc = dot(-d, wn);
@@ -2341,6 +2387,7 @@ void traceMain(uint3 tid)
                         Fr = 0.5f * (rs * rs + rp * rp);
                     }
                     if (entering) Fr *= kWaterReflect;   // v1's 0.45 cap
+                    if (riserOut) Fr = 1.0f;             // (a step's side from inside: all reflected -- see riserOut)
                 }
                 const float3 rdir = reflect(d, nF);
                 // LIFTED TO THE HORIZON RATHER THAN DROPPED.
@@ -2512,12 +2559,15 @@ void traceMain(uint3 tid)
                 // Refract deterministically; total internal reflection keeps
                 // the ray inside, which is the one case that must still bend.
                 const float eta = entering ? (1.0f / h.mat.ior) : h.mat.ior;
-                float3 wi = refract(d, nF, eta);
+                float3 wi = riserOut ? float3(0.0f, 0.0f, 0.0f) : refract(d, nF, eta);
                 if (dot(wi, wi) < 1e-6f) {   // TIR: follow the mirror -- DOWN, from below (a wave's tilt tipped it up and out)
                     wi = rdir;
                     if (!entering && wi.y > -0.02f) wi = normalize(float3(wi.x, -max(abs(wi.y), 0.02f), wi.z));
                 }
-                else inWater = entering;
+                else {
+                    inWater = entering;
+                    if (depth == 0 && entering) waterRefracted = true;   // (see seenThroughWater)
+                }
 
                 // ---------------------------------------------------------
                 // A CREST IS NOT IN THE ACCELERATION STRUCTURE, SO THE RAY
@@ -3164,6 +3214,15 @@ void traceMain(uint3 tid)
         // honest answer.
         const bool noHistory = heldPrimary && gParams.heldPrevValid == 0;
         gGuideMotion[pix] = (noHistory || !ok) ? float2(0.0f, 0.0f) : (prevPix - curPix);
+        // ...UNDER CLEAR WATER, THE MOTION OF WHAT IS SEEN THROUGH IT (see seenThroughWater): the point's own move across
+        // the screen, both ends projected (its unjittered place now -> where it was), so the bed and its life carry
+        // their parallax and the fish / crabs their swim
+        if (seenThroughWater)
+        {
+            float2 sNow, sPrev;
+            if (projectToPixel(c, seenP, gParams.dim, sNow) && projectToPixel(gParams.prevCam, seenP - seenMoved, gParams.dim, sPrev))
+                gGuideMotion[pix] = sPrev - sNow;
+        }
 
         gGuideAlbedo[pix] = float4(gAlbedo, 0.0f);
         gGuideSpecular[pix] = float4(gSpecular, 0.0f);

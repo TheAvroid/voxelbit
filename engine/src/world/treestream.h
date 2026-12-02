@@ -547,6 +547,10 @@ struct TreeStream {
     // webs, mushrooms -- and every region dropped, so update streams them all in again as the data has them, nearest
     // first, as at boot. The hoe's bare columns grow grass again, cut reeds stand, pulled vegetables are back.
     void forgetWork();
+    // EVERY REGION OUT AND STREAMED IN AGAIN, ON THE GROUND AS IT IS NOW (the live watcher, user 2026-11-30: "theres floating
+    // items in the current shot. fix" -- water rules changed in a running game cut the banks, and what stood on them stayed
+    // at the old ground): as walking away and back does -- the worked state (felled, carved, kit) is kept
+    void restreamAll();
     size_t workedCount() const { return workedOf_.size(); }   // (the things worked this session, standing or not)
     int handleForSlot(int slot);         // the tree drawn in this slot, a handle made if it has none
     int findHandle(int slot) const;      // ...or -1, making nothing
@@ -601,6 +605,7 @@ struct TreeStream {
         uint8_t sp = 255;   // a conifer's SPECIES (pinegen's PgKind), from the same map (speciesAt); 255: any
                             // (a ROCK's: its long side's heading, 0..255 over a half turn)
         uint8_t aux = 0;    // a ROCK's short side over its long, 0..255 (the record's spare byte)
+        uint8_t dense = 0;  // 1: left out where the wood is too thick (V2_DENSE_CAP -- load; the padding byte, Rec stays 20 B)
     };
     // THE SPECIES (the Kebler prototype, 2026-10-10): LANDFIRE's existing
     // vegetation type at each lidar crown picks the model set -- the aspen stands
@@ -931,7 +936,14 @@ struct TreeStream {
     static constexpr int kGrassSlots = 40960;
     // THE SEAWEED POOL (weedUpdate): [kWeedBase, kWeedBase + kWeedSlots), after the grass
     // (+84,000 since 2026-11-28 night: the seaweed to 160 m -- "double the render distance of underwater reefs" -- 4x its area)
-    static constexpr int kWeedSlots = 81920 + 84000;   // (the far reed beds, the reeds' pieces, the seaweed to 160 m)
+    // (+12,000 since 2026-12-01: the lakebed rocks' own -- the caps above filled the pool to ~220 spare, so the stones got the
+    //  leftovers and came in whenever a seaweed went out; user 2026-12-01: "the lakebed rocks are still popping in... ...")
+    // (...+32,000 for them since the same evening -- user 2026-12-01: "I want you to triple the amount of small rocks on the lake bed": three times the stones)
+    // (...+24,000 for the pebble beds, the same evening -- user 2026-12-01: "can you also create piles of pebbles like this" (a p...")
+    // (...+276,000 for the pebbles and +57,000 for the seashells, the same evening -- user 2026-12-01: "make it the same as the
+    //  lillypads" / "make sure the seashells also render the same as the pebbles": both to 384 m; kPebbleCap 24000 -> 300000,
+    //  kBed[kBedClam].cap 3000 -> 60000)
+    static constexpr int kWeedSlots = 81920 + 84000 + 32000 + 24000 + 276000 + 57000;   // (the far reed beds, the reeds' pieces, the seaweed to 160 m, the stones, the pebbles, their 384 m, the shells' 384 m)
     static constexpr int kWeedBase = kPieceSlots + kGrassSlots;
     static constexpr int kFrontSlots = kPieceSlots + kGrassSlots + kWeedSlots;
     static constexpr float kGrassR = 15.0f;        // the swaying disc's radius
@@ -1014,6 +1026,19 @@ struct TreeStream {
     // and the near disc's hole in them is a cheap pass over their slots
     struct NearPick { std::vector<BedCand> cands; bool holes = false; double cx = 1e30, cz = 1e30; };   // (cx, cz: where it was picked)
     std::future<NearPick> nearFuture_;
+    // THE LAKEBED PICK'S CACHE (user 2026-12-01: "the performance is awful on the water now. can you pursue water
+    // optimizations.. namely on the new pebbles, seaweed, rocks": the reach x3 made each pick 9x the cells, every one read
+    // through the bed probe, and the whole disc was picked again every 0.5-2 s). The WORKER'S ALONE -- one pick in flight
+    // at a time: each kind's candidates by WORLD block (fixed blocks, so a pick after a few metres only fills the new rim),
+    // dropped once out of reach; and the bed probe they are read from (a ClipGround::BedProbe -- held as void, this header
+    // has no clipground.h), made again when the eye is kBedProbeMoveM off its middle
+    struct BedCached { uint64_t key = 0; Weed w; int16_t hk = -1, sd = -1; };   // (hk/sd: a seaweed's height and seed, its bands near)
+    std::unordered_map<uint64_t, std::vector<BedCached>> bedBlocks_;
+    std::shared_ptr<void> bedProbe_;
+    double bedProbeX_ = 1e30, bedProbeZ_ = 1e30;
+    uint32_t bedBits_ = 0xFFFFFFFFu;
+    bool bedFlush_ = false;          // (the main thread's ask: the water's rules changed -- see weedUpdate)
+    float bedFlushT_ = -1e9f;
     std::unordered_map<uint64_t, int> farAt_;      // a far bed's tile -> its slot
     double visX_ = 1e30, visZ_ = 1e30;             // where the far beds' hole was last cut
     double nearCx_ = 1e30, nearCz_ = 1e30;         // ...the middle of the near beds ON SHOW (their pick's eye)

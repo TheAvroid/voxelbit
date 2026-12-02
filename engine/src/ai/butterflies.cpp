@@ -49,7 +49,7 @@ bool Butterflies::init(World &world, const std::string &dir) {
         for (int f = 0; f < kFlyFrames; ++f) {
             int sx = 0, sy = 0, sz = 0;
             const std::string what = dir + "/" + kColours[folder] + (c == kYellow ? "@y" : c == kWhite ? "@w" : "");
-            const int m = world.addFlyerModel(frames[size_t(f)], what, &sx, &sy, &sz, true);
+            const int m = world.addFlyerModel(frames[size_t(f)], what, &sx, &sy, &sz, true, 1);   // (exact colours, user 2026-11-30)
             if (m < 0) break;
             // THE FRAMES SHARE A BOX or the body walks sideways as the
             // wings beat. They are authored that way -- every frame of

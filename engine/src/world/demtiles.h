@@ -53,6 +53,11 @@ struct DemTiles {
     static bool bake(const std::string &dem, const std::string &cov, const std::string &out, float floorM,
                      std::string *err);
     bool open(const std::string &path, std::string *err);
+    // THE MAP CHANGED UNDER A RUNNING GAME (user 2026-11-30: "cant you figure out how we can compile changes to map data
+    // live"): a .vbtile baked again from the edited .vbdem / .vbcov to a NEW file (the old one is open) takes this one's
+    // place -- the same size and datum or nothing happens; the cache emptied, every tile read again from the new file.
+    // A map on disk only (not a streamed one)
+    bool reopenLocal(const std::string &path, std::string *err);
     ~DemTiles();
 
     int w0 = 0, h0 = 0;          // level 0's samples (1 m), the DEM centred on world 0

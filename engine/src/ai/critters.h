@@ -1361,7 +1361,7 @@ class Critters {
     // animal and takes the folding default.
     void loadStrip(World &world, const std::string &dir, int frames, const char *what,
                    std::vector<Frame> *out, const uint8_t *repaint = nullptr,
-                   int matchTol = World::kLifeMatch);
+                   int matchTol = 1);   // (exact colours -- user 2026-11-30: "double check the color pallete on life and fix"; was World::kLifeMatch)
 
     // ONE FILE, EVERY MODEL IN IT -- the koi's reader. ladybug.vox is keyframed
     // onto a single shape node, so its six frames are the file's own models.
@@ -1416,7 +1416,7 @@ class Critters {
                    std::vector<Frame> *out);
 
     void adopt(World &world, const std::vector<VoxModel> &mo, const char *what,
-               std::vector<Frame> *out, int matchTol = World::kLifeMatch);
+               std::vector<Frame> *out, int matchTol = 1);   // (exact colours -- user 2026-11-30: "double check the color pallete on life and fix"; was World::kLifeMatch)
 
     // ---- state ----------------------------------------------------------
     std::vector<Frame> ffly_, ant_, fly_, lbug_, frogHop_, frogRib_, frogTon_;

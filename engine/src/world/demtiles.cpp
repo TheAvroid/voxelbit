@@ -312,6 +312,10 @@ bool DemTiles::bake(const std::string &demPath, const std::string &covPath, cons
     if (!got) return fail("short .vbdem");
     float lowest = 1e30f;
     for (float v : dem) lowest = std::min(lowest, v);
+    // (...OR THE HEADER'S OWN MINIMUM WHERE THAT IS LOWER -- the map edited in place (tools/smoothshore.py keeps the
+    //  original's there): the datum stays where it was, so the running game can take the edit live (reopenLocal refuses a
+    //  moved datum). A header with no minimum (0 or past the data) changes nothing)
+    if (dh.minM > 0.0f && dh.minM < lowest) lowest = dh.minM;
     const float datum = lowest - floorM;
 
     std::vector<uint8_t> cov;
@@ -444,6 +448,48 @@ bool DemTiles::open(const std::string &path, std::string *err) {
             f_ = nullptr;
             return false;
         }
+    }
+    return true;
+}
+
+bool DemTiles::reopenLocal(const std::string &path, std::string *err) {
+    if (remote_) {
+        if (err) *err = "a streamed map";
+        return false;
+    }
+    FILE *nf = std::fopen(path.c_str(), "rb");
+    if (!nf) {
+        if (err) *err = "cannot open " + path;
+        return false;
+    }
+    TileHeader th{};
+    const bool read = std::fread(&th, 1, sizeof th, nf) == sizeof th;
+    if (!read || std::memcmp(th.magic, "VBTILE1", 7) != 0 || th.levels != kLevels || th.tile != kTile || th.w0 != w0 || th.h0 != h0) {
+        std::fclose(nf);
+        if (err) *err = "not the same map's layout (size changed?)";
+        return false;
+    }
+    if (std::fabs(th.datum - datum) > 1e-3f) {   // (everything reads heights over this datum -- a moved one needs a relaunch)
+        std::fclose(nf);
+        if (err) *err = "its datum moved (the lowest ground changed) -- restart to take it";
+        return false;
+    }
+    {
+        std::lock_guard<std::mutex> fl(fileMu_);   // (the order readAt and tile keep: never mu_ across a read)
+        std::lock_guard<std::mutex> l(mu_);
+        if (f_) std::fclose(f_);
+        f_ = nf;
+        packed_ = false;
+        packOff_.clear();
+        cache_.clear();
+        lru_.clear();
+        cachedBytes = 0;
+        rampCount = th.rampCount;
+        std::memcpy(ramp, th.ramp, sizeof ramp);
+    }
+    {
+        std::lock_guard<std::mutex> l(warmMu_);
+        warmKnown_.clear();
     }
     return true;
 }

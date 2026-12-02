@@ -65,7 +65,9 @@ inline constexpr int kLilyModels = 4;   // the fourth is the large pad in PINK f
 // Small, and deliberately: these are things you come across on one lake, not a
 // population. The flyer band is a fixed reservation (see kFlyerInstances), so
 // every slot here costs a TLAS entry whether or not anything is in it.
-inline constexpr int kSalmonCount = 10;
+// (MORE FISH, user 2026-12-01: "just increase the amount of fish, but keep the models" -- the real-world maps' lakes
+//  had at most 32 fish in reach; these four are the only ones they spawn, see fillFish's richness gate)
+inline constexpr int kSalmonCount = 72;   // was 10
 // -- AND THE BASS, WHICH IS A SALMON THAT DOES NOT SCHOOL -------------------
 //
 // Same twelve-frame strip, same steering, same leap, same everything -- "make
@@ -78,7 +80,9 @@ inline constexpr int kSalmonCount = 10;
 // because the flyer band's slot layout has to be fixed per population -- a
 // bass taking a salmon's slot mid-swim is a motion vector between two
 // unrelated objects, which is the one thing that band exists to get right.
-inline constexpr int kBassCount = 6;
+// (MORE FISH, user 2026-12-01: "just increase the amount of fish, but keep the models" -- the real-world maps' lakes
+//  had at most 32 fish in reach; these four are the only ones they spawn, see fillFish's richness gate)
+inline constexpr int kBassCount = 36;   // was 6
 // ---------------------------------------------------------------------------
 // ONE FRAME OF ONE STRIP: the model, and HALF ITS OWN BOX.
 //
@@ -131,7 +135,7 @@ inline constexpr int kKoiCount = 6;
 // gives it a `want` -- see shortSchool, where `want > 0` is the whole test.
 // There are more of them than of anything else because a minnow is 30 cm and a
 // dozen of them is one modest shoal.
-inline constexpr int kMinnowCount = 12;
+inline constexpr int kMinnowCount = 48;   // (12 -> 48 -- user 2026-12-01: "put fish in shallow water globally" -- fishShallow)
 // -- THE CATFISH, WHICH IS ANOTHER BASS ------------------------------------
 //
 // Species 4, solitary, twelve frames. v1's world-fish list is salmon, minnow,
@@ -141,7 +145,9 @@ inline constexpr int kMinnowCount = 12;
 // being LAST"). So against v1 the water here is still short one fish after this
 // one: the BLUE_GILL. Its art is in assets/life/blue_gill and adding it is a
 // count, a cell size, a salt and one line in fill -- see fillFish.
-inline constexpr int kCatfishCount = 6;
+// (MORE FISH, user 2026-12-01: "just increase the amount of fish, but keep the models" -- the real-world maps' lakes
+//  had at most 32 fish in reach; these four are the only ones they spawn, see fillFish's richness gate)
+inline constexpr int kCatfishCount = 24;   // was 6
 // -- THE BLUE GILL, WHICH COMPLETES v1'S WATER ------------------------------
 //
 // Species 5 and solitary. With this one v2 holds every fish v1 puts in ordinary
@@ -149,7 +155,7 @@ inline constexpr int kCatfishCount = 6;
 // name left on v1's list and it is not a world fish THERE either -- its picker
 // is `wk % (FISHES.length - 1)`, which that engine's own note calls "an
 // exclusion that names the betta only by it being LAST".
-inline constexpr int kBluegillCount = 6;
+inline constexpr int kBluegillCount = 24;   // (6 -> 24, the shallows' fish too -- 2026-12-01)
 // -- THE BETTA, AND IT IS THE CHERRY WOOD'S OWN FISH ------------------------
 //
 // (user 2026-09-21: "import the pink betta fish into the cherry forest
@@ -177,7 +183,9 @@ inline constexpr int kBettaCount = 10;
 // so they take the salmon's school spacing. The lake's site gate refuses the
 // arctic's water to every population that does not name kWoodArctic (see
 // gatherSites), and this is the one that does.
-inline constexpr int kCodCount = 10;
+// (MORE FISH, user 2026-12-01: "just increase the amount of fish, but keep the models" -- the real-world maps' lakes
+//  had at most 32 fish in reach; these four are the only ones they spawn, see fillFish's richness gate)
+inline constexpr int kCodCount = 60;   // was 10
 // -- THE GOLDFISH, IN EVERY WOOD'S WATER (user 2026-09-29: "add the goldfish to
 //    the water. the goldfish travels in a school ... let the schools be between
 //    1-4 goldfish") -------------------------------------------------------------
@@ -246,6 +254,8 @@ inline float fishMinDepthM(int s) {
         case 21: return 1.8f;                     // dolphin
         case 22: return 3.0f;                     // stingray -- further out than the beach's shallows (user 2026-10-05; was 0.7)
         case 23: return 0.8f;                     // octopus
+        case 0: case 7: return 0.35f;             // salmon, cod -- THE SHALLOWS' FISH since 2026-12-01 ("replace the minnows and bluegill
+                                                  //  [with] salmon and cod"; the minnows and blue gill out of the game)
         default: return 0.45f;                    // kFishShallowM
     }
 }
@@ -291,7 +301,9 @@ inline float fishAnimMul(int s) {
 }
 // ...AND HOW FAR OFF THE BED it sits: the octopus's arms hang 0.36 m under its
 // box's middle, so that is where its middle rides
-inline float fishBedClearM(int s) { return s == 23 ? 0.36f : s == 22 ? 0.22f : 0.25f; }
+// (the shallows' small fish a hand over the bed -- 25 cm and 14 cm under the top left no room in 0.4 m of water)
+inline bool fishShallow(int s) { return s == 0 || s == 7; }   // (salmon, cod -- see fishMinDepthM; minnow and blue gill until the same evening)
+inline float fishBedClearM(int s) { return s == 23 ? 0.36f : s == 22 ? 0.22f : fishShallow(s) ? 0.05f : 0.25f; }
 // ...AND WHO LEAPS: every fish here did, every 9-31 s. In the sea only the
 // spinner dolphin -- it is named for its leaps.
 inline bool fishLeaps(int s) { return !seaSpecies(s) || s == 21; }
@@ -1152,7 +1164,7 @@ class WaterField {
     // MEASURED AGAIN next tick, where the player is (the WORLD box's water came back, 2026-10-11)
     void invalidate() { built_ = false; }
     // ...AND WHEN THE NEXT ONE SHOULD START (LakeLife::update builds it on a worker, 2026-10-14): kSoonM short of stale
-    static constexpr float kSoonM = 10.0f;
+    static constexpr float kSoonM = 20.0f;   // (20, not 10 -- 2026-11-30: at 25 m/s the worker did not finish in the last 10 m)
     bool soon(const Vec3 &p) const {
         if (!built_) return true;
         return fabsf(p.x - cx_) > kSafeM - kSoonM || fabsf(p.z - cz_) > kSafeM - kSoonM;
@@ -1567,7 +1579,10 @@ class LakeLife {
     float stockX = 0.0f, stockZ = 0.0f, stockR = 0.0f;
     // THE WATER WAS PAINTED AGAIN (the WORLD box's water on, its repaint finished): the field is cut
     // fresh next tick -- it only re-measures as the player moves, and was cut dry
-    void remeasure() { field_.invalidate(); }
+    // (MEASURED AGAIN OFF THE FRAME -- user 2026-11-30, "theres hitching really bad": every ground repaint threw the field
+    //  away and the next frame measured it again on the frame, 200 ms a time while flying. Now it is asked for, built on
+    //  the worker, and swapped in when done -- the old field serves until then; see LakeLife::update)
+    void remeasure();
 
     // THE LOON -- see kLoonCount. `diveAt` >= 0 while the dive clip plays;
     // `under` while it is gone below.
@@ -2868,7 +2883,7 @@ class LakeLife {
         }
         for (const VoxModel &m : mo) {
             int sx = 0, sy = 0, sz = 0;
-            const int id = world.addFlyerModel(m, what, &sx, &sy, &sz, true);
+            const int id = world.addFlyerModel(m, what, &sx, &sy, &sz, true, 1);   // (exact colours, user 2026-11-30)
             if (id < 0) { out->clear(); return; }
             out->push_back(frameOf(id, sx, sy, sz));
         }

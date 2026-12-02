@@ -78,7 +78,10 @@ if not exist "%BLINK%" (
 REM (THE MAP: 1 km of earth.bats lake at local (-1973, -182) = world (6219, 16202) -- user 2026-11-29: "can you put a 1kmx1km
 REM  section of [that] on water.bat... replace the current map". The pond stays in source\places\pond\bake\pond1.* -- set
 REM  MAPDEM back to it to return)
-set "MAPDEM=%ROOT%\source\places\lake\bake\lake1.vbdem"
+REM THE 2 km MAP (user 2026-11-30: "expand our map in water.bat by 2kmx2km" / "but expand it north" / "switch map to the 2km
+REM version"): lake3, cut from dia100 at (6219, 15702) -- lake1's south edge, a kilometre further north, 500 m wider each
+REM side; its puddles filled, islands grown and shores smoothed (engine\tools\smoothshore.py). lake1 (1 km) is kept
+set "MAPDEM=%ROOT%\source\places\lake\bake\lake3.vbdem"
 if not exist "%MAPDEM%" (
   echo water: no map at %MAPDEM% -- cut it with engine\tools\bakecrop.py ^(see source\places\lake\bake\lake1.vbplace^)
   exit /b 1
@@ -132,6 +135,16 @@ REM a 7.5 m/s breeze over 800 m, nothing under 0.8 m; the glacial jade-cyan; the
 REM the small ripple normal off); the beds in organic layers cascading to 10 m and the smooth sand (clipground.cpp); the
 REM ripples you and the fish make
 set "V2_NEW_WATER=1"
+REM THE WATER FLAT AGAIN, ONE LEVEL A BODY (user 2026-11-30: "I want you to make the water flat again on water.bat" / "as per
+REM body of water"): no V2_EARTH_WATER here -- water.bat's own 1 m bodies, each connected stretch of water one level
+REM THE BANKS ONE SMOOTH CURVE UP FROM THE WATER ("figure out the math involved on making the banks do a smooth transition from
+REM water to bank"): every bank cut down to a curve rising from the water -- flat at the edge, then a steady slope (sand
+REM 0.35, earth 0.7) -- and blended into the land; trees stand on the cut (clipground.cpp beachRampM, V2_BANK_CONE)
+set "V2_BANK_CONE=1"
+REM THE LIVE WATCHER (user 2026-11-30: "have a watcher looking at the scene ... and make changes in real time"): a request
+REM file C:\voxelbit\live-watch\shot.req makes the game write that frame to live-watch\live.png and where it was taken to
+REM live.txt -- quietly, no message (world\app_sun.cpp tickScreenshot). Code changes come in through blink as always
+set "V2_SHOT_WATCH=C:\voxelbit\live-watch"
 REM THE CLOUDS IN THE WATER (user 2026-11-28: "yes restore the cloud reflections on water.bat only"): the cumulus marched along
 REM the water's reflected ray and laid over the reflected sky by its Fresnel (Trace.cs gCloudRefl, CumulusComposite)
 REM ...OFF FOR NOW (user 2026-11-28 late: "keep the clouds reflections in code, but have them toggled off, but keep the tree

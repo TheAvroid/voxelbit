@@ -208,6 +208,9 @@
     struct SetHome { bool on = false; double x = 0.0, z = 0.0; float yaw = 0.0f; bool hasY = false; float y = 0.0f; };   // (y: the feet, local -- a home up in a cabin)
     SetHome setHome() const;               // this map's, read from the file (on false: none set)
     std::string saveSetHome();             // /sethome: here, now -- the console's reply
+    // MORE THAN ONE HOME (user 2026-11-30): /sethome N (set) and /home N (go) -- %LOCALAPPDATA%\voxelbit-homes-dev.txt
+    std::string numberedHome(bool set, const std::string &arg);
+    bool hasNumberedHome(const std::string &arg) const;
     // THE SPAWN IS /home (user 2026-10-31: "when the player spawns in, make the exact spawn point the same as when the
     // player types /home" -> "Always /home"): ONE answer to where /home goes -- the newest cabin's spot, else the home
     // you set, else the map's own, else home -- and every developer spawn goes exactly there: each launch (no longer

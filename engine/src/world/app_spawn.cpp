@@ -10,6 +10,7 @@
 #include "platform/app_unit.h"
 #include <filesystem>   // the saves' swap
 #include <fstream>
+#include <cctype>   // (homeKeyOf)
 #include "world/mapstream.h"
 
 namespace v2 {
@@ -450,6 +451,134 @@ std::string ForestApp::saveSetHome() {
     char reply[160];
     std::snprintf(reply, sizeof reply, "home set: %.0f %.0f %.0f facing %.0f -- your spawn on %s from now on",
                   double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(yaw_), place().name.c_str());
+    return reply;
+}
+
+// MORE THAN ONE HOME (user 2026-11-30: "can you let me set multiple homes. for example I could say /home 2. I set the home
+// with /sethome 2"): a line a home in %LOCALAPPDATA%\voxelbit-homes-dev.txt -- "<map> <n> <world x> <world z> <yaw> <feet y>".
+// /sethome N keeps this map's home N (here, the way you face); /home N goes there. /sethome and /home alone are as they were
+static std::string homesFile() {
+    const char *base = std::getenv("LOCALAPPDATA");
+    return base && *base ? std::string(base) + "\\voxelbit-homes-dev.txt" : std::string();
+}
+// ...BY NAME TOO (user 2026-12-01: "let me type /sethome canoe for example, not just a number"): a home's key is a word --
+// "2", "canoe", "big lake" (spaces become _) -- letters, digits, _ and -, at most 40; a number is a name like any other, so
+// every home already in the file still answers to its number. "" is no key
+static std::string homeKeyOf(std::string a) {
+    while (!a.empty() && a.front() == ' ') a.erase(a.begin());
+    while (!a.empty() && a.back() == ' ') a.pop_back();
+    for (char &c : a) c = c == ' ' ? '_' : char(std::tolower((unsigned char)c));
+    if (a.empty() || a.size() > 40 || a.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_-") != std::string::npos) return {};
+    if (a.find_first_not_of("0123456789") == std::string::npos) a = std::to_string(std::atoi(a.c_str()));   // ("02" is home 2)
+    return a == "0" ? std::string() : a;
+}
+// a line of the file: its map and its home's key (false: not a home line)
+static bool homeLine(const char *hl, std::string *map, std::string *key) {
+    char m[128] = {}, k[64] = {};
+    if (std::sscanf(hl, "%127s %63s", m, k) != 2) return false;
+    *map = m, *key = k;
+    return true;
+}
+
+// /delhome N (user 2026-12-01: "create a command called /delhome. this deletes a home. for example /delhome home 2"):
+// this map's home N off the homes file -- "2", "home 2" and "home2" all mean home 2; a named one by its name ("/delhome
+// canoe"). Every other line (other maps, other homes) is kept. A free function, not a ForestApp member: no class layout
+// change, so blink can link it live
+std::string deleteNumberedHome(const std::string &map, std::string arg) {
+    if (arg.rfind("home ", 0) == 0) arg.erase(0, 5);
+    else if (arg.size() > 4 && arg.rfind("home", 0) == 0 && arg.find_first_not_of("0123456789", 4) == std::string::npos) arg.erase(0, 4);
+    const std::string key = homeKeyOf(arg);
+    if (key.empty()) return "delhome: /delhome <name or number> -- e.g. /delhome 2 or /delhome canoe";
+    if (map.empty()) return "delhome: only out in the world";
+    const std::string path = homesFile();
+    if (path.empty()) return "delhome: no LOCALAPPDATA";
+    std::string keep;
+    bool found = false;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {
+        char hl[256];
+        while (std::fgets(hl, sizeof hl, f)) {
+            std::string m, k;
+            if (homeLine(hl, &m, &k) && m == map && k == key) {
+                found = true;
+                continue;
+            }
+            keep += hl;
+        }
+        std::fclose(f);
+    }
+    if (!found) return "delhome: no home " + key + " on this map";
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fputs(keep.c_str(), f);
+        std::fclose(f);
+    } else {
+        return "delhome: could not write " + path;
+    }
+    return "home " + key + " deleted";
+}
+static bool readNumberedHome(const std::string &map, const std::string &key, double *x, double *z, float *yaw, float *y) {
+    bool found = false;
+    if (FILE *f = std::fopen(homesFile().c_str(), "rb")) {
+        char hl[256];
+        while (std::fgets(hl, sizeof hl, f)) {
+            char m[128] = {}, k[64] = {};
+            double hx = 0.0, hz = 0.0;
+            float hyaw = 0.0f, hy = 0.0f;
+            if (std::sscanf(hl, "%127s %63s %lf %lf %f %f", m, k, &hx, &hz, &hyaw, &hy) == 6 && map == m && key == k)
+                *x = hx, *z = hz, *yaw = hyaw, *y = hy, found = true;
+        }
+        std::fclose(f);
+    }
+    return found;
+}
+
+bool ForestApp::hasNumberedHome(const std::string &arg) const {
+    const std::string key = homeKeyOf(arg);
+    double x, z;
+    float yaw, y;
+    return !key.empty() && clip_.ok && readNumberedHome(place().name, key, &x, &z, &yaw, &y);
+}
+
+std::string ForestApp::numberedHome(bool set, const std::string &arg) {
+    const std::string key = homeKeyOf(arg);
+    const char *verb = set ? "sethome" : "home";
+    if (key.empty()) return std::string(verb) + ": /" + verb + " or /" + verb + " <name or number> -- letters, digits, _ and -";
+    if (!clip_.ok || world_.staged() || world_.levelOn()) return std::string(verb) + ": only out in the world";
+    if (!set) {
+        double x = 0.0, z = 0.0;
+        float yaw = 0.0f, y = 0.0f;
+        if (!readNumberedHome(place().name, key, &x, &z, &yaw, &y))
+            return "home: no home " + key + " on this map -- /sethome " + key + " sets it";
+        char tp[96];
+        std::snprintf(tp, sizeof tp, "tp %.2f %.2f %.2f", x - clip_.originX, double(y + player_.eyeHeight() + 0.05f), z - clip_.originZ);
+        const std::string at = runCommand(tp);
+        yaw_ = yaw;
+        pitch_ = 0.0f;
+        return at + " -- home " + key;
+    }
+    const std::string path = homesFile();
+    if (path.empty()) return "sethome: no LOCALAPPDATA to save it in";
+    std::string keep;
+    if (FILE *f = std::fopen(path.c_str(), "rb")) {   // (every other line: other maps, other homes)
+        char hl[256];
+        while (std::fgets(hl, sizeof hl, f)) {
+            std::string m, k;
+            if (homeLine(hl, &m, &k) && m == place().name && k == key) continue;
+            keep += hl;
+        }
+        std::fclose(f);
+    }
+    char mine[192];
+    std::snprintf(mine, sizeof mine, "%s %s %.2f %.2f %.1f %.2f\n", place().name.c_str(), key.c_str(), double(player_.pos.x) + clip_.originX,
+                  double(player_.pos.z) + clip_.originZ, double(yaw_), double(player_.pos.y));
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fputs((keep + mine).c_str(), f);
+        std::fclose(f);
+    } else {
+        return "sethome: could not write " + path;
+    }
+    char reply[200];
+    std::snprintf(reply, sizeof reply, "home %s set: %.0f %.0f %.0f facing %.0f -- /home %s brings you back", key.c_str(),
+                  double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(yaw_), key.c_str());
     return reply;
 }
 

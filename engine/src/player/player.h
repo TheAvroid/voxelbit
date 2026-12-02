@@ -240,6 +240,9 @@ class Player {
     // notch feels like the same change. It survives landing: the next take-off
     // is at the speed you chose.
     float flySpeedMul = 1.0f;
+    // THE CINEMA'S CLIMB (user 2026-12-01: "implement a new mechanic on cinema mode. t..."): -1..1 of the flight speed up or down, set each frame by
+    // the cinema's steering (W flies along the look, its rise included) -- 0 everywhere else
+    float flyClimb = 0.0f;
     // DOWN TO A STOP (user 2026-09-30: "let me scroll down the flight speed
     // untill it stops. then I can scroll up again"): the notches run down to
     // kFlySpeedMin and the next one is ZERO -- hovering, not moving -- and the
@@ -780,7 +783,7 @@ class Player {
             // Space and Control used to switch the vertical between 0 and a full
             // 30 m/s in one frame, both ways -- the only unsmoothed velocity in
             // the game, and the one a camera feels most. Same 10/s ease as above.
-            const float vt = (jump ? spd : 0.0f) - (down ? spd : 0.0f);
+            const float vt = (jump ? spd : 0.0f) - (down ? spd : 0.0f) + flyClimb * spd;
             flyVy_ += (vt - flyVy_) * k;   // ...and what leaveFlight carries on
             // -- A HILL LIFTS A FLIGHT INSTEAD OF WALLING IT (same report) ---
             // Low over rising ground the only way up was moveAxis's step: 0.62 m
@@ -792,7 +795,10 @@ class Player {
             // the slope enters the window, and the ease above lets it go again
             // past the crest.
             if (hvx_ * hvx_ + hvz_ * hvz_ > 1.0f) {
-                float lift = 0.0f;
+                // (...NOT A FLOOR UNDER THE CINEMA'S DIVE -- user 2026-12-01: "when the camera is pointing down, its not pulling dowards on the y position, but x/horizontal. fix this":
+                //  starting at 0, any flight with way on could never sink -- the dive along the look went flat. Diving
+                //  (flyClimb < 0) the lift is only what keeps the ground ahead from being flown into)
+                float lift = flyClimb < 0.0f ? -1e30f : 0.0f;
                 for (int i = 1; i <= 3; ++i) {
                     const float t = kFlyLookS * float(i) / 3.0f;
                     // Reach = what this climb could gain in time, so a boulder

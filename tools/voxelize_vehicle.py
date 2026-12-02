@@ -190,7 +190,7 @@ VEHICLES = {
                '    https://sketchfab.com/3d-models/3c602bc5cce54338a78495cf18c6baf6',
         draft_m=0.15,
         wood=((92, 52, 28), (214, 158, 98)),   # (cedar: a dark heartwood to a honey sapwood -- see wood above)
-        drive=(0.9, 2.4, 1.5, 0.6, 1.2), steer=(0.7, 3.0, 3.0), cam=(6.0, 2.0), reach=4.0),
+        drive=(1.57, 3.5, 1.5, 0.6, 1.2), steer=(0.7, 3.0, 3.0), cam=(6.0, 2.0), reach=4.0),   # (drive 0.9 2.4 -> 1.57 3.5, 2026-12-01: "have the canoe go a top speed of 5 mph" -- the water's drag (tickBoat) holds it at 2.235 m/s)
 }
 
 

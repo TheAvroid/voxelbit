@@ -93,7 +93,7 @@ bool BirdFlock::load(World &world, const std::string &lifeDir) {
         Strip st;
         for (int f = 0; f < kFlightFrames; ++f) {
             int sx = 0, sy = 0, sz = 0;
-            const int m = world.addFlyerModel(mo[size_t(f)], kNames[s], &sx, &sy, &sz, true);
+            const int m = world.addFlyerModel(mo[size_t(f)], kNames[s], &sx, &sy, &sz, true, /*matchTol=*/1);   // (exact colours -- see birds.cpp kBirdMatch)
             if (m < 0) { st.model.clear(); break; }
             st.model.push_back(m);
         }
@@ -101,7 +101,7 @@ bool BirdFlock::load(World &world, const std::string &lifeDir) {
             for (int q = 0; q < songgen::kGridYaws; ++q)
                 for (int f = 0; f < kFlightFrames; ++f) {
                     int sx = 0, sy = 0, sz = 0;
-                    const int m = world.addFlyerModel(yaw[size_t(q * kFlightFrames + f)], kNames[s], &sx, &sy, &sz, true);
+                    const int m = world.addFlyerModel(yaw[size_t(q * kFlightFrames + f)], kNames[s], &sx, &sy, &sz, true, /*matchTol=*/1);
                     if (m < 0) { st.yawModel.clear(); q = songgen::kGridYaws; break; }
                     st.yawModel.push_back(m);
                     st.bx[q] = sx, st.by[q] = sy, st.bz[q] = sz;

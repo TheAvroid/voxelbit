@@ -22,6 +22,7 @@ FALCOR_API std::string vramLedger(double minMB);   // (Core/API/Buffer.cpp: ever
 
 namespace v2 {
 extern int gBenchAsk;   // (/bench -- player/app_mapedit.cpp)
+std::string deleteNumberedHome(const std::string &map, std::string arg);   // (/delhome -- world/app_spawn.cpp)
 
 // the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
 uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint8_t> *vol, int *n, Vec3 *at,
@@ -348,7 +349,11 @@ std::string ForestApp::runCommand(std::string line) {
     // ...and /home 2, the second spot (kHome2WorldX)
     // /sethome (user 2026-10-30: "let me type /sethome in the game on run.bat. dont let the player do this on
     // player.bat. then remember that for the spawn point"): here and the way you face -- saveSetHome, app_spawn.cpp
-    if (verb == "sethome" && !opt_.playerBuild) return saveSetHome();
+    // (/sethome N: a numbered home -- numberedHome, app_spawn.cpp; user 2026-11-30, "let me set multiple homes")
+    if (verb == "sethome" && !opt_.playerBuild) return arg.empty() ? saveSetHome() : numberedHome(true, arg);
+    // /delhome N (user 2026-12-01: "/delhome home 2"): a numbered home off this map -- deleteNumberedHome, app_spawn.cpp.
+    // Not in the players' build, like /sethome. Deliberately NOT added to the command list (app_hud.cpp) -- unasked
+    if (verb == "delhome" && !opt_.playerBuild) return deleteNumberedHome(clip_.ok ? place().name : std::string(), arg);
     // /fishing (user 2026-11-20: "save these coords: 121 718 -135 / let me type /fishing to go there"): a spot on North
     // Cascades -- the coordinates were read with the local origin re-based to world (4096, -4096), so it is kept as the
     // WORLD point (4217, -4231) and the eye 718 m over the datum, and holds wherever the origin has moved since
@@ -437,7 +442,8 @@ std::string ForestApp::runCommand(std::string line) {
     }
     // (THE PLAYERS' BUILD TOO since 2026-11-01, user: "let the player type /home" -- the shipped cabin, see homeSpot)
     if (verb == "home") {
-        if (!arg.empty() && arg != "1" && arg != "2") return "home: /home or /home 2";
+        // (/home N: a numbered home -- numberedHome; /home 1 and 2 as they were unless one is set)
+        if (!opt_.playerBuild && ((!arg.empty() && arg != "1" && arg != "2") || hasNumberedHome(arg))) return numberedHome(false, arg);
         const bool two = arg == "2";
         // ...THE CABIN FIRST (user 2026-10-30: "let me type /home to go to the cabin spawn"): the newest one placed here,
         // on its floor, looking out of its window (findHouseSpot); then the home you set (/sethome), the map's, home --
@@ -2010,17 +2016,49 @@ std::string ForestApp::runCommand(std::string line) {
         return buf;
     }
     // /give <tool> (user 2026-10-27: "can you put the torch in my inventory"): a tool by its name ("torch", "stone pick",
-    // "flint and steel" ...) into the wheel and into the hand -- run.bat and developer.bat only, never the players' build
-    if (verb == "give") {
-        if (!opt_.background) return std::string("unknown command: give");   // (user 2026-11-24: gone from earth.bat and the players' game alike -- an automated test only, opt_.background)
-        if (arg.empty()) return std::string("give: a tool's name -- torch, stone pick, stone axe, flint and steel ...");
-        for (int i = 0; i < held_.count(); ++i)
-            if (!menuHandTool(i) && held_.tool(i).name && arg == held_.tool(i).name) {
-                if (!held_.tool(i).carried) held_.give(i);
-                held_.select(i);
-                return std::string("give: ") + arg + " -- in your hand";
-            }
-        return std::string("give: no tool called '") + arg + "'";
+    // "flint and steel" ...) into the wheel and into the hand
+    // ...BACK FOR THE DEVELOPER, BY A SHORT NAME TOO (user 2026-12-01: "implment a command that works like /give (item). so
+    // /give rod, for example"): on in the developer's game (it had gone to the automated tests only, 11-24) -- still never in
+    // the players' build; a name, a short one (rod, pick, axe, flint ...), or any unique part of one. /take <tool> (also
+    // /remove) puts one out of the kit again (user, the same hour: "remove the fishing rod from my inventory")
+    if (verb == "give" || verb == "take" || verb == "remove") {
+        if (opt_.playerBuild && !opt_.background) return std::string("unknown command: ") + verb;
+        const bool giving = verb == "give";
+        if (arg.empty())
+            return giving ? std::string("give: a tool's name -- rod, torch, pick, axe, flint ... (/take <name> puts one away)")
+                          : std::string("take: a tool's name -- /take rod");
+        static const std::pair<const char *, const char *> kShort[] = {
+            {"rod", "fishing rod"}, {"pick", "stone pick"}, {"pickaxe", "stone pick"}, {"axe", "stone axe"},
+            {"shovel", "stone shovel"}, {"hoe", "stone hoe"}, {"spear", "stone spear"}, {"flint", "flint and steel"},
+            {"rifle", "hunting rifle"}, {"gun", "pistol"}, {"bulb", "lightbulb"}, {"light", "lightbulb"}, {"fire", "campfire"},
+            {"seed", "seeds"}, {"hand", "empty hand"}};
+        std::string want = arg;
+        for (const auto &sh : kShort)
+            if (want == sh.first) want = sh.second;
+        int found = -1, partial = -1, partials = 0;
+        for (int i = 0; i < held_.count(); ++i) {
+            if (menuHandTool(i) || !held_.tool(i).name) continue;
+            const std::string nm = held_.tool(i).name;
+            if (nm == want) { found = i; break; }
+            if (nm.find(want) != std::string::npos) partial = i, ++partials;
+        }
+        if (found < 0 && partials == 1) found = partial;
+        if (found < 0)
+            return partials > 1 ? std::string(giving ? "give" : "take") + ": '" + arg + "' could be more than one tool -- say more"
+                                : std::string(giving ? "give" : "take") + ": no tool called '" + arg + "'";
+        const std::string nm = held_.tool(found).name;
+        if (giving) {
+            if (!held_.tool(found).carried) held_.give(found);
+            held_.select(found);
+            return std::string("give: ") + nm + " -- in your hand";
+        }
+        if (nm == "empty hand") return std::string("take: the empty hand stays");
+        if (!held_.tool(found).carried) return std::string("take: no ") + nm + " in your inventory";
+        if (held_.selected() == found)   // (out of the hand first: to the empty hand)
+            for (int i = 0; i < held_.count(); ++i)
+                if (held_.tool(i).name && std::string(held_.tool(i).name) == "empty hand") { held_.select(i); break; }
+        held_.stow(found);
+        return std::string("take: ") + nm + " -- out of your inventory";
     }
     if (verb == "die") {
         vitals_.hp = 0;

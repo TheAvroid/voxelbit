@@ -114,7 +114,7 @@ static constexpr float kFistToolUp = 0.52f;   // a tool's haft over the forward,
 // THE OAR TURNED BLADE DOWN WHILE IT PADDLES (user 2026-11-29, the paddling): it is held as the spear is, blade up; through a
 // stroke (app_frame's clock, 0..1 eased) it is turned over in the fist -- the blade down and forward into the water, the grip
 // up by the top hand. File scope: set each frame by the stroke's clock, read by toolInFist
-static float gPaddleFlip = 0.0f;
+float gPaddleFlip = 0.0f; void canoeOarAuto(HeldItem &held, bool inCanoe); void oarFlip(HeldPose &pose, float f); extern int gCanoeOarWas; bool oarAimed(const Tool &t, const float F[3], HeldXform *out);   // (the oar in the canoe -- the file's end)
 // ...A GUN DOWN ITS SIGHTS POINTS WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
 // it doesnt aim right"): turned with the forearm it pointed wherever the aiming clip left the hand; aiming, the frame
 // is the LOOK's (`look`, the camera's forward) at the same fist, and no tilt
@@ -185,7 +185,7 @@ bool toolInFist(const PlayerBody &body, const Tool &t, bool aiming, HeldXform *o
         pose.roll = gxc < 0.5f * float(t.sx) ? -1.5708f : 1.5708f;
     } else {
         pose.pitch += kFistTilt;
-        if (gPaddleFlip > 0.0f && std::string(t.name) == "oar") pose.pitch += gPaddleFlip * (3.14159265f - 2.0f * kFistTilt);
+        if (std::string(t.name) == "oar" && oarAimed(t, F, out)) return true; else if (std::string(t.name) == "oar" && (gPaddleFlip > 0.0f || gCanoeOarWas != -2)) oarFlip(pose, gCanoeOarWas != -2 ? 1.0f : gPaddleFlip);   // (in the water -- oarAimed)
     }
     // the pose's three axes in the hand's frame -- HeldItem::xform's, word for word
     const float cy = cosf(pose.yaw), sy = sinf(pose.yaw);
@@ -2476,6 +2476,8 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     }
     // IN CINEMA, NOTHING SEES YOU (user 2026-09-29) -- see gLifeIgnoresPlayer
     gLifeIgnoresPlayer = cinema_;
+    // (SEEDS IN THE HAND -- the flock comes to them: see gSeedLure)
+    gSeedLure = !cinema_ && held_.ready() && std::strcmp(held_.name(), "seeds") == 0;
     gDayHour = clock_.tday * 24.0f;   // the life's schedule -- see ai/lifeclock.h
     {   // ...and the eye, for the life kept while seen (ai/lifeclock.h lifeKeepSeen)
         const Vec3 fw = forward();
@@ -2747,7 +2749,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // JACK IN THE CANOE (user 2026-11-28: "put jack in third person in the canoe"): seated in its middle, facing its bow,
         // the riding pose (PlayerBody: `feet` is the seat, his hips' underside on it) -- the whole of him, whatever the view
         // (a vehicle's camera is always the chase camera behind it). Every other vehicle still hides him (below)
-        const bool inCanoe = car_.on && car_.shown && carSpec_.name == "canoe";
+        const bool inCanoe = car_.on && car_.shown && carSpec_.name == "canoe"; gBodyCanoe = inCanoe;   // (his legs in the hull -- PlayerBody::poseRide)
         constexpr float kCanoeSeatM = 0.25f;   // (the seat over the waterline car_.pos stands on: the keel 15 cm under it)
         // (in the canoe in FIRST PERSON too, his shadow alone -- the eye is in his head there: user 2026-11-28, "when I go in
         //  first person on the boat. let he keep holding whatevers in my hand in first person" -- tickBoat's seat camera)
@@ -2758,7 +2760,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // First person: the oar in the hand on the same stroke (HeldItem's nudge) -- reached forward and dipped at the
         // catch, pulled back along the hull, lifted out and carried forward again
         {
-            constexpr float kStrokeS = 1.15f, kPaddleInS = 0.25f, kPaddleOutS = 0.35f;
+            constexpr float kStrokeS = 1.15f, kPaddleInS = 0.25f, kPaddleOutS = 0.35f; canoeOarAuto(held_, inCanoe);   // (the oar in the hand by itself -- canoeOarAuto)
             static float paddlePh = 0.0f, paddleW = 0.0f;
             int oarT = -1;
             if (held_.ready() && held_.carrying()) {
@@ -4392,6 +4394,20 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             const int lt = clip_.lakeTopVox(int(std::floor(x / ClipGround::kCell0)), int(std::floor(z / ClipGround::kCell0)));
             return lt == ClipGround::kNoLake ? std::nanf("") : clip_.datumY + float(lt + 1) * ClipGround::kCell0;
         };
+        // A FISH'S LEAP, OUT AND BACK IN (user 2026-12-01: "can you make the fish cause ripples in the water whne they jump
+        // out and back in?" -> "an actual ripple in the water, something like the canoe does. but make the ripple
+        // circular"): each surface the lake's fish broke this tick (LakeLife::splashesThisTick -- leaving it and landing
+        // again, the same points the spray and the splash sound take) drops a round dent into the ripple sim, so a ring runs
+        // out from it, fades and crosses the others. First in the frame, so the swimmers' wakes below never crowd them out
+        // (push takes kMaxDrops a frame). Inside the sim's window only (51 m round you)
+        {
+            const float reachM = 0.5f * RippleSim::kCell * float(RippleSim::kN) - 1.0f;
+            for (const Vec3 &sp : lake_.splashesThisTick()) {
+                const float dx = sp.x - pos_.x, dz = sp.z - pos_.z;
+                if (std::fabs(dx) > reachM || std::fabs(dz) > reachM) continue;
+                ripple_.push(float(clip_.originX + double(sp.x)), float(clip_.originZ + double(sp.z)), 0.35f, -0.045f);
+            }
+        }
         static Vec3 lastRip = pos_;
         const float sdt = std::max(1e-3f, dt);
         const float vx = (pos_.x - lastRip.x) / sdt, vz = (pos_.z - lastRip.z) / sdt;
@@ -5592,6 +5608,10 @@ void ForestApp::tickClip(Falcor::RenderContext *ctx) {
     ClipGround::setPondTerraces(opt_.newWater, true);
     clip_.update(ctx, pos_);
     }
+    // (THE WATER RULES CHANGED IN THE RUNNING GAME -- ClipGround::waterRulesStamp, the live watcher: the trees, shrubs and
+    //  boulders placed again on the ground as it is now, and the ground mesh gathered again -- "theres floating items")
+    static long long waterSeen = 0;   // (0: the first window with the bank curve on places them again too -- see installNear)
+    if (const long long ws = ClipGround::waterRulesStamp(); ws != waterSeen) waterSeen = ws, trees_.restreamAll(), gmesh_.regatherAll();
     const auto cp1 = std::chrono::steady_clock::now();
     {
         FrameBudget::Scope job(gFrameBudget, kJobGroundMesh, /*counts=*/false);
@@ -5815,6 +5835,97 @@ void ForestApp::tickChunkSplashes() {
         splashDone_[k] = 1;
         ++made;
     });
+}
+
+
+// THE OAR TAKEN UP IN THE CANOE, BY ITSELF (user 2026-12-01: "when the player is in the canoe, have the oar play
+// automatically" -- "the player doesnt need to craft [the oar]"): getting in puts the oar in the hand -- lent for the trip
+// when it is not carried -- so W and S stroke it (the paddle's clock, frameBody); getting out gives the hand back what it
+// held, and a lent oar goes back too. Here at the file's end, called from one existing line: a line added above frameBody's
+// local struct renames it, and blink refuses the reload ("frameBody::cracking changed type")
+int gCanoeOarWas = -2;          // (the slot drawn before getting in; -2 not in a canoe -- external: a reload keeps the game's own)
+bool gCanoeOarLent = false;     // (the oar only lent for the trip)
+void canoeOarAuto(HeldItem &held, bool inCanoe) {
+    if (!held.ready()) return;
+    int oarIx = -1;
+    for (int t = 0; t < held.count(); ++t)
+        if (held.tool(t).name && std::string(held.tool(t).name) == "oar") { oarIx = t; break; }
+    if (inCanoe && oarIx >= 0 && gCanoeOarWas == -2) {
+        gCanoeOarWas = held.drawnTool();
+        gCanoeOarLent = !held.tool(oarIx).carried;
+        if (gCanoeOarLent) held.give(oarIx);
+        held.select(oarIx);
+    } else if (!inCanoe && gCanoeOarWas != -2) {
+        if (gCanoeOarLent && oarIx >= 0) held.consume(oarIx);
+        if (gCanoeOarWas >= 0 && gCanoeOarWas != oarIx) held.select(gCanoeOarWas);
+        gCanoeOarWas = -2, gCanoeOarLent = false;
+    }
+}
+
+
+// THE OAR TURNED BLADE DOWN (user 2026-12-01, a shot of him paddling: "the ore is still facing upwards"): the pitch the
+// stroke added turned it about the fist's x -- which, with its 1.58 roll, is the oar's own length (a held .vox stands its
+// height along the pose's y): it spun on itself and stayed up. In the canoe it is held blade down all the time, through
+// the stroke too. gOarFlipMode (the live watcher's `oarflip N`): 0 the old pitch, 1 a half turn of yaw, 2 of roll
+}  // namespace v2 (the mode is global -- the watcher, app_sun.cpp, names it from outside v2)
+int gOarFlipMode = 1;
+// THE OAR IN THE WATER (user 2026-12-01: "push the ore outwards to the right, instead of left" / "the ore should be in the
+// water"): in the canoe the oar is laid along a line from the fist to a point kOarOutM to his right and kOarDeepM under the
+// water -- the blade out past the gunwale and in it, following the fist fore and aft through the stroke. The canoe's right
+// (x, z) and its waterline (y), [3] 1 while in one: set each frame by the watcher's tick (app_sun.cpp, a member that sees
+// the canoe and reloads live). gOarBladeLow 1: the blade is the model's low end along its length
+float gOarAim[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+// (...AND IN FIRST PERSON THE SAME OAR -- user 2026-12-01: "have the ore in first person also reflect the ore in third
+//  person": oarAimed leaves its world pose here, a new gOarWorldSeq each time; World::setHeldInstance draws the first
+//  person's oar with it, in the world, instead of the camera's pose)
+float gOarWorldM[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+float gOarWorldT[3] = {0, 0, 0};
+unsigned gOarWorldSeq = 0;
+// (THE BODY IN FIRST PERSON -- user 2026-12-01: "also let me see my body in first person": its slots drawn, but for the
+//  parts marked here -- the head the camera is inside, and the arms the first person's own hand stands for -- which stay a
+//  shadow (World::setFlyerInstance). Marked each frame by the watcher's tick (app_sun.cpp); gBodyFPShow 0: all a shadow)
+unsigned char gBodyFPHide[16] = {};
+int gBodyFPShow = 1;
+float gOarOutM = 0.55f, gOarDeepM = 0.3f, gOarGripAt = 0.25f;
+int gOarBladeLow = 0;
+float gOarOut = 0.0f;   // (radians the oar is leaned out of the fist after its turn -- user 2026-12-01: "push the ore outwards to the right"; the watcher's `oarout R`)
+namespace v2 {
+bool oarAimed(const Tool &t, const float F[3], HeldXform *out) {
+    if (::gOarAim[3] < 0.5f) return false;
+    const int dims[3] = {t.sx, t.sy, t.sz};
+    int a = 0;
+    for (int k = 1; k < 3; ++k) if (dims[k] > dims[a]) a = k;
+    const int b = (a + 1) % 3, c = (a + 2) % 3;
+    const float len = float(dims[a]);
+    if (len < 2.0f) return false;
+    const Vec3 fist(F[0], F[1], F[2]);
+    const Vec3 blade(F[0] + ::gOarAim[0] * ::gOarOutM, ::gOarAim[2] - ::gOarDeepM, F[2] + ::gOarAim[1] * ::gOarOutM);
+    Vec3 D = blade - fist;
+    if (lengthSq(D) < 1e-6f) return false;
+    D = normalize(D);   // (from the fist toward the blade)
+    if (::gOarBladeLow) D = D * -1.0f;   // (the model's +length is then away from the blade)
+    Vec3 e1 = cross(D, Vec3(::gOarAim[0], 0.0f, ::gOarAim[1]));   // (the blade's flat across the canoe's length)
+    e1 = lengthSq(e1) > 1e-6f ? normalize(e1) : Vec3(0.0f, 1.0f, 0.0f);
+    const Vec3 e2 = cross(D, e1);
+    Vec3 col[3];
+    col[a] = D * VOXEL_M, col[b] = e1 * VOXEL_M, col[c] = e2 * VOXEL_M;
+    for (int r = 0; r < 3; ++r) out->m[r * 3 + 0] = (&col[0].x)[r], out->m[r * 3 + 1] = (&col[1].x)[r], out->m[r * 3 + 2] = (&col[2].x)[r];
+    // (the fist a quarter of the way along from the grip end -- the end away from the blade)
+    const float along = ::gOarBladeLow ? (1.0f - ::gOarGripAt) * len : ::gOarGripAt * len;
+    const Vec3 grip = col[a] * along + col[b] * (0.5f * float(dims[b])) + col[c] * (0.5f * float(dims[c]));
+    out->tx = F[0] - grip.x, out->ty = F[1] - grip.y, out->tz = F[2] - grip.z;
+    out->show = true;
+    for (int k = 0; k < 9; ++k) ::gOarWorldM[k] = out->m[k];
+    ::gOarWorldT[0] = out->tx, ::gOarWorldT[1] = out->ty, ::gOarWorldT[2] = out->tz;
+    ++::gOarWorldSeq;
+    return true;
+}
+void oarFlip(HeldPose &pose, float f) {
+    constexpr float kPi = 3.14159265f;
+    if (::gOarFlipMode == 0) pose.pitch += f * (kPi - 2.0f * kFistTilt);
+    else if (::gOarFlipMode == 1) pose.yaw += f * kPi;
+    else pose.roll += f * kPi;
+    pose.pitch += f * ::gOarOut;
 }
 
 }  // namespace v2

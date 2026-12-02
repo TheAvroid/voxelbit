@@ -140,6 +140,17 @@
         // was left every 0.7 s and each full rebuild was 15-23 ms of the frame): flying 30 m and more over the ground with
         // nothing loose anywhere, nothing can fall on it -- it is sampled again the moment you come down or something drops
         gpSay.sigMs = gpMs(gp0);
+        // ...NOR ANY MOVE AT ALL WITH NOTHING LOOSE (user 2026-12-01's live hitch watch: "can you fix that hitch" -- "phys:
+        // ground patch" 35-270 ms on every teleport and every fast run): the patch is the solver's floor and nothing else --
+        // the player's ground is the voxel columns -- so with no body in the solver (a chip, a felled trunk, a dropped one:
+        // liveBodies, resting ones counted) no one stands on it. Left where it was; the first body made is stepped AFTER
+        // this runs again (stepLoose: here, then physics_.step), so it is sampled round you before that body's first step.
+        // V2_GROUND_PATCH_ALWAYS=1: as before
+        static const bool kPatchAlways = std::getenv("V2_GROUND_PATCH_ALWAYS") && std::atoi(std::getenv("V2_GROUND_PATCH_ALWAYS")) != 0;
+        if (!kPatchAlways && clip_.ok && physics_.liveBodies() == 0 && !world_.groundDirty()) {
+            gpSay.path = 1;
+            return;
+        }
         const auto gp1 = std::chrono::steady_clock::now();
         const bool flyingHigh = player_.fly && clip_.ok && physics_.liveBodies() == 0 &&
                                 player_.pos.y - lifeGroundM(player_.pos.x, player_.pos.z) > 30.0f && !world_.groundDirty();

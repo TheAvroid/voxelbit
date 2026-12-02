@@ -138,6 +138,10 @@
 #include "world/palplate.h"
 
 namespace v2 {
+// THE CINEMA'S LENS (user 2026-12-01: "when in cinema mode, let me adjust the speed of the camera with shift + scroll wheel. just scroll wheel should trigger zoom in and out"): the free
+// flight's zoom, x0.5 (wider) to x8 -- gCineLensGoal set by the bare wheel, gCineLens eased to it each frame (processInput);
+// viewFov narrows by it. 1 out of the cinema
+extern float gCineLens, gCineLensGoal;
 
 using Falcor::Fbo;
 using Falcor::Gui;

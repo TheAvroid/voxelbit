@@ -97,6 +97,11 @@ const NetGlyphLines *netGlyphLines(const std::string &ttfPath, int cp) {
 }   // namespace
 
 namespace v2 {
+// THE UNDERWATER PASS'S SWITCHES (user 2026-12-01: "implement 1,3, 4, 5, and 6. put them all on, then put them on the water menu
+// with their own toggles" + "when implementing these new features, toggle them on"): the water flags' bits 13..17 -- light
+// shafts, the water's colour by depth, the deep bed's mud (the shader's) and the lakebed rocks, the seaweed's variety (the
+// trees' -- TreeStream reads this too). Merged every frame by Tracer (render/tracer.cpp); all on to start
+uint32_t gWaterExtraBits = 0xFE000u;   // (bit 18 the seashells -- the same day; bit 19 the crabs, later the same day; 20 was the sea pickles, removed)
 extern char gDeckCallSaid[96];   // (asset.bat's caption of the call just played -- ui/app_room.cpp)
 extern double gDeckCallAt;
 static constexpr double kDeckCallShowS = 6.0;
@@ -3956,7 +3961,12 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     const float fr = fs;
     (void)nameW;
     const float sLabelW = floorf(sNameW * (fr / fs) + uu * 1.0f), sValW = floorf(textW("0.32 deg", fr) + uu * 0.8f);
-    const float cw = W + 2.0f * pad, ch = 13.0f * rowH + 2.0f * pad;   // (13 rows: the water's page -- 11, the wave height, all on)
+    // THE CARD AS TALL AS ITS PAGE, MEASURED (user 2026-12-01: "make the ui expand with the setting toggles: in this case make
+    // it shrink to the settings" + "if I add more settings for example, make the ui box expand with it"): each page says where
+    // its last row ended (lPageRows, set after its rows are drawn) and the card eases to that -- chPage below; a page's
+    // first frame uses these starting counts. ch, the window's room, is the tallest page's
+    static float lPageRows[3] = {7.0f, 10.0f, 11.0f};
+    const float cw = W + 2.0f * pad, ch = maxf(lPageRows[0], maxf(lPageRows[1], lPageRows[2])) * rowH + 2.0f * pad;
     const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.6f);
     const float blockH = tabH + tabGap + ch;
     const float slide = -(1.0f - lEase) * uu * (lWant ? 2.5f : 5.0f);   // (above its place when closed -- see lOpen)
@@ -4046,7 +4056,8 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     // sliders) -- the pills stay where the tallest put them, as [Y]'s do (yCardMaxH2), and the card eases to each
     // (world 10 since 2026-11-22 -- the tree distance -- and 11 while a change to it waits for the next load: its note)
     const bool treeDistWaits = gTreeDistAtLoad >= 0 && opt_.treeDist != gTreeDistAtLoad;
-    const float pageRows = page == 0 ? 13.0f : page == 1 ? (treeDistWaits ? 11.0f : 10.0f) : 11.0f;
+    (void)treeDistWaits;
+    const float pageRows = lPageRows[std::clamp(page, 0, 2)];   // (measured -- see lPageRows)
     const float chPage = minf(ch, pageRows * rowH + 2.0f * pad);
     lShownH += (chPage - lShownH) * (1.0f - expf(-lDt / 0.10f));
     if (fabsf(chPage - lShownH) < 0.5f) lShownH = chPage;
@@ -4119,36 +4130,38 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         // -- WATER: its terms (live bits of tracer_.waterFlags -- the voxel ocean's stays off the panel), the wave height,
         //    and "all on" -- under THE NEW WATER's switch (user 2026-11-28: "can you put this new water on a toggle on
         //    earth.bat... under the l panel. toggle the new and old water"; Options::newWater, applyNewWater)
-        if (switchRow("newwater", "new water", cell(0), colW, opt_.newWater)) {
-            applyNewWater(true);
-            saveSettings();
-        }
-        for (int b = 0; b < 11; ++b) {
+        // (THE PANEL TRIMMED -- user 2026-12-01: "on the water panel, I want you to remove, the new water toggle, (keep the new
+        //  water as default). remove voxel well. remove ripple. remove shore foam. remove waves from wind": those rows off the
+        //  card -- their terms keep whatever they are (the new water stays as the settings and earth.bat's V2_NEW_WATER have it);
+        //  kWaterShown is what is drawn, in order)
+        static const int kWaterShown[] = {0, 1, 2, 3, 4, 5, 9};   // (sun sparkle, caustics, reflection, absorption, in-scatter, sunlight, sun glare)
+        constexpr int kWaterShownN = int(sizeof(kWaterShown) / sizeof(kWaterShown[0]));
+        for (int q = 0; q < kWaterShownN; ++q) {
+            const int b = kWaterShown[q];
             char id[16];
             std::snprintf(id, sizeof id, "w%d", b);
-            switchRow(id, kWaterRows[b], cell(b + 1), colW, waterTerm_[b]);
+            switchRow(id, kWaterRows[b], cell(q), colW, waterTerm_[b]);
         }
-        y += 12.0f * rowH;
+        y += float(kWaterShownN) * rowH;
+        // (...AND THE UNDERWATER PASS'S -- gWaterExtraBits; the caustics, its #1, switched on once as it went in)
+        {
+            static bool causticsOnce = false;
+            if (!causticsOnce) causticsOnce = true, waterTerm_[1] = true;
+            static const char *kExtraRows[7] = {"light shafts", "depth colour", "deep mud", "lakebed rocks", "seaweed variety", "seashells",
+                                                "crabs"};
+            for (int q = 0; q < 7; ++q) {
+                bool on = (gWaterExtraBits >> (13 + q)) & 1u;
+                char id[16];
+                std::snprintf(id, sizeof id, "wx%d", q);
+                if (switchRow(id, kExtraRows[q], ImVec2(x, y + float(q) * rowH), colW, on))
+                    gWaterExtraBits = on ? (gWaterExtraBits | (1u << (13 + q))) : (gWaterExtraBits & ~(1u << (13 + q)));
+            }
+            y += 7.0f * rowH;
+        }
+        lPageRows[0] = maxf(1.0f, (y - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
         // (no "wave height" slider since 2026-11-28 -- user: "remove wave hiehght slider from the panel, doesnt work": it
         //  scaled tracer_.waterWaveGain, which the smooth water and WaveWorks never read)
-        {
-            const char *t = "all on";
-            const float chipH = floorf(uu * 1.4f), chipW = textW(t, fr) + uu * 2.4f;
-            const ImVec2 at(x + W - chipW, floorf(y + 0.5f * (rowH - chipH)));
-            ImGui::SetCursorScreenPos(at);
-            const bool hit = ImGui::InvisibleButton("##allon", ImVec2(chipW, chipH));
-            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##allon"));
-            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
-            const float dy = yHoverLift(ImGui::GetID("##allonlift"), hov && !act, uu);
-            dl->AddRectFilled(ImVec2(at.x, at.y + dy), ImVec2(at.x + chipW, at.y + chipH + dy),
-                              act ? IM_COL32(255, 255, 255, 40) : hov ? IM_COL32(255, 255, 255, 30) : IM_COL32(255, 255, 255, 16), 0.5f * chipH);
-            dl->AddText(font, fr, ImVec2(floorf(at.x + 0.5f * (chipW - textW(t, fr))), floorf(at.y + dy + 0.5f * (chipH - fr))),
-                        hov ? IM_COL32(255, 255, 255, 255) : cText, t);
-            if (hit) {
-                for (int b = 0; b < 12; ++b) waterTerm_[b] = true;
-                yPanelSound(toolSfx_, opt_.soundDir, 3);
-            }
-        }
+        // (no "all on" chip since 2026-12-01 -- user: "also remove the all on button")
     } else if (page == 1) {
         // -- WORLD: the wood's layers, then wind and life under them (no line between -- user 2026-11-22: "you are still
         //    seperating wind and life within the box with a line. remove that border")
@@ -4176,6 +4189,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
             const char *note = "the new distance comes in when the map loads";
             dl->AddText(font, fr * 0.8f, ImVec2(x, floorf(y + 0.5f * (rowH - fr * 0.8f))), IM_COL32(255, 255, 255, 120), note);
         }
+        lPageRows[1] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
         if (chg) saveSettings();
     } else {
         // -- SHADOWS: every one there is
@@ -4208,6 +4222,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         std::snprintf(vb, sizeof vb, "%d", std::clamp(opt_.r.shadowRays, 1, 4));
         save |= sliderRow("sunrays", "sun samples", ImVec2(x, y), W, rays, 1.0f, 4.0f, 4, vb);
         opt_.r.shadowRays = std::clamp(int(rays + 0.5f), 1, 4);
+        lPageRows[2] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
         if (save) saveSettings();
     }
     {   // the water's flags, whichever page is up (its switches are live)
@@ -5232,6 +5247,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 if (switchAt("freezetime", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), clock_.paused)) {
                     std::printf("v2: time %s (settings)\n", clock_.paused ? "frozen" : "running again");
                     std::fflush(stdout);
+                    saveSettings();   // (kept -- "freeze_time", 2026-12-01)
                 }
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
                 ImGui::Dummy(ImVec2(W, 0.0f));
@@ -5257,6 +5273,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                     if (snowOn_) snowFallClock_ = snowLayClock_ = 0.0f;
                     std::printf("v2: snow %s (settings)\n", snowOn_ ? "falling" : "off");
                     std::fflush(stdout);
+                    saveSettings();   // (kept -- "snow", 2026-12-01)
                 }
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
                 ImGui::Dummy(ImVec2(W, 0.0f));

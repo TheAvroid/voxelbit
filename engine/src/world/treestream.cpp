@@ -18,6 +18,8 @@
 #include <map>   // (the species census)
 #include "world/islandgen.h"     // ...its broadleaves: kukui, hau, monkeypod, ironwood, 'ohi'a
 #include "world/basaltgen.h"     // ...and its lava rock
+#include "world/shellscan.h"     // ...and the seashells' scanned shapes (shellModel)
+#include "ai/mammalgen.h"       // ...and the beach's ghost crab, on the lake bed too (walkFrameFor "gen_crab")
 
 #include <algorithm>
 #include <array>
@@ -35,6 +37,56 @@
 #include <mutex>
 
 namespace v2 {
+extern uint32_t gWaterExtraBits;   // (ui/app_gui.cpp -- the underwater pass's [L] switches: 16 lakebed rocks, 17 seaweed variety)
+// THE LAKE BED'S CRABS' WALK -- the beach crab's 16 frames (see crayModel_'s load) and frame 0's box, voxels (x, up, z)
+// (EXTERNAL, NOT `static` -- user 2026-12-01: "why didnt it compile under blink" / "do it": a blink reload of this file
+//  gave each `static` its own fresh copy -- and a std::unordered_set's comes back unconstructed, so the first count()
+//  crashed and blink undid every treestream reload. An external global is bound to the running game's own, which is
+//  built and full; the gTs prefix keeps the names this file's own)
+std::vector<int> gTsCrabWalk;
+int gTsCrabSX = 7, gTsCrabSY = 2, gTsCrabSZ = 5;
+// THE PEBBLE BEDS (user 2026-12-01: "can you also create piles of pebbles like this" (a photo: a clear lake bed packed with smooth round pebbles -- white, grey, slate, tan-gold, green)): 28 smooth
+// round pebbles -- four sizes x seven colours -- packed on a 0.4 m lattice wherever a slow noise says this is a pebble
+// bed, to 60 m round the eye; they ride the lakebed rocks' switch. Their keys are kind 7 (kPebbleKey), a stone's own rules
+// (THE LILY PADS' REACH -- user 2026-12-01: "triple the render distance of the pebbles" -> "make it the same as the
+//  lillypads": 60 -> 384 m, LakeLife::padReachM on earth.bat (--view 15 x 25.6 m). Nearest first to kPebbleCap, so the
+//  pool's share decides how far a lake full of beds reaches)
+std::vector<int> gTsPebbleModel;
+std::vector<std::array<int, 3>> gTsPebbleSize;   // (x, up, z voxels)
+constexpr uint64_t kPebbleKey = 7;
+// V2_BED_LOG: each lakebed pick's cost -- the probe, the new blocks, the candidates (TreeStream::weedUpdate's worker).
+// TEMP ON BY DEFAULT (2026-12-01, the water's performance pass: measured in the user's next launch); V2_BED_LOG=0 off
+// (asked each time, not a static: blink does not run a reloaded file's static initialisers -- it read false after a reload)
+#define gTsBedLog (!(std::getenv("V2_BED_LOG") && std::getenv("V2_BED_LOG")[0] == '0'))
+// THE LAKEBED PICK SENDS A DIFF (weedUpdate): the worker's own record of the keys its last pick sent (a pointer -- no
+// constructor to run, so a live reload can add it), and the main thread's ask for a whole list next time (1: the pool was
+// emptied or ran full, or a pick was integrated whole for another reason)
+std::unordered_set<uint64_t> *gTsBedPrev = nullptr;
+std::atomic<int> gTsBedFull{1};
+// THE POOL'S MOVERS, BY SLOT (user 2026-12-01: "the performance is awful on the water now", measured: the crabs' walk and the
+// sway each went through EVERY slot of the pool every frame -- ~450 k since the reach x3, for 66 crabs and the seaweed): the
+// crabs' slots and the swaying kinds' slots (seaweed, reeds), kept from each pick's changes (weedUpdate); and each pick,
+// the swaying ones within kWeedSwayM of its eye, in slot order -- the frame walks those. (Pointers: a live reload can add them)
+std::unordered_set<int> *gTsCrabSet = nullptr, *gTsSwaySet = nullptr;
+std::vector<int> *gTsSwayNear = nullptr, *gTsCrabList = nullptr;
+std::vector<int> gTsCrabMovedWas;   // (the crab slots that walked last frame -- their motion zeroed when they stop: World::setTreeMotion)
+constexpr double kWeedSwayM = 200.0;   // (past it a seaweed stands still: under the water at that range its lean is not seen)
+// THE CRABS STEP 10 TIMES A SECOND, NOT EVERY FRAME (user 2026-12-01: "optimize the water. the performance is poor near
+// water", measured headless at the lake: each frame a crab moved re-sent the band, and the near structure -- with the whole
+// lakebed pool in it, ~595 k instances -- was rebuilt on 1445 of 1450 frames (975 with the pool off), 2.95 ms of GPU
+// "nearbuild" each and the upload on the main thread). A 0.4 m/s crab moves 4 cm a step -- unseen under the water
+float gTsCrabAcc = 0.0f;
+constexpr float kCrabStepS = 0.1f;
+// (...AND x3, 384 -> 1152 m, the same evening -- "triple the render distance of the seaweed, pebbles, and rocks")
+constexpr double kPebbleCellM = 0.7, kPebbleReachM = 1152.0;   // (0.4 -> 0.7 m with the pebbles twice the size)
+// (the 90 m "under every level's water" rule (ClipGround::wetOverAllLevels) went the same evening -- user: "the rocks and
+//  pebbles are still appearing right in front of me": it held them out past 90 m wherever a coarse level disagreed, so
+//  they came in at 90 m. One rule at every distance now)
+// (24000 -> 300000 with the 384 m: ~a third of the disc's cells, the pool +276,000)
+// (...300000 -> 100000 -- user 2026-12-01: "cut the pebble cap as well", the water's performance pass: 300 k of the pool's
+//  ~440 k instances were pebbles, at their cap, riding every near rebuild and ~70 MB of VRAM over budget; nearest first, so
+//  the near beds are unchanged and the far edge comes in)
+constexpr int kPebbleCap = 100000;
 static VoxModel snowDress(const VoxModel &m, uint32_t seed, int cap);   // (addSnowStages, below)
 // THE FALLING SNOW'S OWN COLOURS, one per row over the surface it lies on: forced to mat::SNOW_0..2 (addSnowStages),
 // which no other model colour can reach, so the tracer knows a voxel of it and its row (treeSnowHidden)
@@ -456,38 +508,16 @@ static VoxModel shellModel(int shape, int colour) {
     VoxModel m;
     for (int c = 0; c < 3; ++c) m.pal[size_t(c)] = {kCol[colour][c][0], kCol[colour][c][1], kCol[colour][c][2], 255};
     m.pal[3] = {244, 230, 208, 255};   // a cream lip
-    const uint8_t base = 1, light = 2, dark = 3, lip = 4;
-    auto put = [&](int x, int y, int z, uint8_t v) { m.m[size_t(x) + size_t(y) * m.sx + size_t(z) * m.sx * m.sy] = v; };
-    if (shape == 0) {   // the scallop: the fan's three ribs, the middle one light; its hinge a dark ear each side
-        m.sx = 3, m.sy = 3, m.sz = 2;
-        m.m.assign(size_t(m.sx * m.sy * m.sz), 0);
-        for (int y = 0; y < 3; ++y)
-            for (int x = 0; x < 3; ++x) {
-                if (y == 0 && x != 1) {   // the ears, low
-                    put(x, y, 0, dark);
-                    continue;
-                }
-                put(x, y, 0, base);
-                put(x, y, 1, y == 0 ? dark : x == 1 ? light : base);
-            }
-    } else if (shape == 1) {   // the clam: a 2 x 2 shell, one dark growth ring, its middle domed light
-        m.sx = 2, m.sy = 2, m.sz = 2;
-        m.m.assign(size_t(m.sx * m.sy * m.sz), 0);
-        for (int y = 0; y < 2; ++y)
-            for (int x = 0; x < 2; ++x) {
-                put(x, y, 0, base);
-                put(x, y, 1, (x + y) == 1 ? light : (x == 0 ? dark : base));
-            }
-    } else {   // the conch on its side: the body (2 wide, 2 high), then a narrower whorl, then the spire's point
-        m.sx = 3, m.sy = 2, m.sz = 3;
-        m.m.assign(size_t(m.sx * m.sy * m.sz), 0);
-        for (int y = 0; y < 2; ++y) {
-            put(0, y, 0, base), put(0, y, 1, lip);   // the opening's lip
-            put(1, y, 0, base), put(1, y, 1, y == 0 ? light : base);
-        }
-        put(0, 0, 2, light), put(1, 0, 2, dark);   // the body's top whorl
-        put(2, 0, 0, base), put(2, 0, 1, dark);    // the spire
-    }
+    // ...FROM REAL SCANS, TWICE THE SIZE (user 2026-12-01: "revoxelize the seashells to be twice as big. find a high quality
+    // seashell model somewhere that free and open, then voxelize it for the different colors we have"): world/shellscan.h --
+    // three CC0 Smithsonian scans voxelised (6x5, 4x3, 6x3 where they were 3x3, 2x2, 3x2 -- doubled again for an hour, then
+    // back, user 2026-12-01: "restore the size of the previous seashells"), each voxel's tone from the
+    // scan's own light and dark (1 base, 2 light, 3 dark -- this palette's order); z 0 the row the sand takes. The
+    // hand-drawn three are gone; the cream lip's entry stays in the palette, unused
+    const ShellScan &sc = kShellScan[std::clamp(shape, 0, 2)];
+    m.sx = sc.sx, m.sy = sc.sy, m.sz = sc.sz;
+    m.m.assign(size_t(m.sx * m.sy * m.sz), 0);
+    for (size_t i = 0; i < m.m.size() && sc.tone[i]; ++i) m.m[i] = uint8_t(sc.tone[i] - '0');
     return m;
 }
 
@@ -885,7 +915,7 @@ void exportTree(const VoxModel &m, const std::string &species) {
 
 // THE MAP'S OWN LIDAR STONES (tools/rock2boulders --shapes: <name>.vbbshapes beside its .vbboulders, user 2026-10-29) --
 // set by loadRocks before generateModels runs; none: the grown library
-static std::vector<stonegen::LidarShape> gRockShapes;
+std::vector<stonegen::LidarShape> gTsRockShapes;   // (external -- see gTsCrabWalk's note)
 
 // A DECK TREE'S VOXELS, grown again (V2_DECK_ALL's species the map has no model for): slot < 1000 a pinegen slot, as
 // generatePines grows it; 1000 + i the birchgen aspen slot i, as generateModels does
@@ -913,16 +943,32 @@ static const std::vector<std::string> &scanDfirFiles() {
     }();
     return files;
 }
+// THE SCANNED FERNS (user 2026-12-01: "find me some high quality ferns and voxelize them on asset.bat"): tools/fern_scan.py's
+// four ferns of Poly Haven's "Fern 02" (Rob Tuytel's scan, CC0), voxelized at 10 cm -- at their real size and grown 2.5x
+// (more 10 cm voxels, a mature sword fern's size) -- C:/voxelbit/library/ferns/*.vox. ASSET.BAT'S DECK ONLY, right after
+// the saplings; nothing in the wood draws them. Deck slot kFernSlot0 + i is file i (sorted by name)
+static constexpr int kFernSlot0 = 3500;
+static const std::vector<std::string> &scanFernFiles() {
+    static std::vector<std::string> files = [] {
+        std::vector<std::string> v;
+        std::error_code ec;
+        for (const auto &e : std::filesystem::directory_iterator("C:/voxelbit/library/ferns", ec))
+            if (e.path().extension() == ".vox") v.push_back(e.path().string());
+        std::sort(v.begin(), v.end());
+        return v;
+    }();
+    return files;
+}
 // ALL THE SAPLINGS ON ONE SCENE (user 2026-11-29: "on asset.bat can you put all the saplings on one scene"): deck slot
 // kSaplingSceneSlot is one model -- every sapling / seedling pinegen grows on earth.bat's map (the deck's own filter, picked
-// by deckTrees into gSaplingSlots) and the crafting bench's sapling (decoration/sapling.vox), stood in two rows on one
+// by deckTrees into gTsSaplingSlots) and the crafting bench's sapling (decoration/sapling.vox), stood in two rows on one
 // floor, the shorter in front, each a little apart; their colours put in one table (the first 255; past that the nearest)
 static constexpr int kSaplingSceneSlot = 9000;
-static std::vector<int> gSaplingSlots;
+std::vector<int> gTsSaplingSlots;   // (external -- see gTsCrabWalk's note)
 static VoxModel saplingScene() {
     std::vector<VoxModel> ms;
     std::vector<std::string> names;   // (each one's name, for the log -- "which sapling is this")
-    for (int s : gSaplingSlots) {
+    for (int s : gTsSaplingSlots) {
         VoxModel m = pinegen::pgTree(pinegen::pgHash(0x9A1E5EEDu * 31u + 0x5100u + uint32_t(s)), s);
         if (m.sx > 0) ms.push_back(std::move(m)), names.push_back(std::string(pinegen::kPgSlotSpecs[size_t(s)].arch) + " (slot " + std::to_string(s) + ")");
     }
@@ -992,6 +1038,14 @@ static VoxModel saplingScene() {
 }
 VoxModel TreeStream::deckVoxels(int slot) {
     if (slot == kSaplingSceneSlot) return saplingScene();
+    if (slot >= kFernSlot0 && slot < kFernSlot0 + 500) {   // (the scanned ferns -- scanFernFiles)
+        VoxModel m;
+        const auto &f = scanFernFiles();
+        std::string err;
+        if (size_t(slot - kFernSlot0) < f.size() && !voxLoad(f[size_t(slot - kFernSlot0)], &m, &err))
+            std::printf("v2: deck fern %s: %s\n", f[size_t(slot - kFernSlot0)].c_str(), err.c_str());
+        return m;
+    }
     if (slot >= kScanSlot0) {
         VoxModel m;
         const auto &f = scanDfirFiles();
@@ -1042,17 +1096,33 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
         };
         {   // ALL THE SAPLINGS, ONE SCENE, FIRST ON THE DECK (see saplingScene)
             static const bool everyS = std::getenv("V2_DECK_EVERY") && std::atoi(std::getenv("V2_DECK_EVERY")) != 0;
-            gSaplingSlots.clear();
+            gTsSaplingSlots.clear();
             for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
                 const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
                 if (kind == pinegen::kPgSierraJuniper || kind == pinegen::kPgSequoia || pinegen::pgIsRemovedSlot(i)) continue;
                 if (!everyS && !pgSlotOnMap(size_t(i), true, false, false, false, false, false, true)) continue;
                 const std::string a = pinegen::kPgSlotSpecs[size_t(i)].arch;
-                if (a.find("sapling") != std::string::npos || a.find("seedling") != std::string::npos) gSaplingSlots.push_back(i);
+                if (a.find("sapling") != std::string::npos || a.find("seedling") != std::string::npos) gTsSaplingSlots.push_back(i);
             }
             DeckTree d;
             d.name = "all the saplings", d.slot = kSaplingSceneSlot, d.hM = 3.0f;
             out.push_back(d);
+        }
+        {   // THE SCANNED FERNS, NEXT (see scanFernFiles) -- fern_scan_<a..d>[_x2.5]_<w>m.vox
+            static std::vector<std::string> fernNames;   // (not "names": a live reload matches statics by name)
+            const auto &f = scanFernFiles();
+            fernNames.resize(f.size());
+            for (size_t k = 0; k < f.size(); ++k) {
+                const std::string stem = std::filesystem::path(f[k]).stem().string();   // fern_scan_b_x2.5_2.5m
+                const std::string id = stem.size() > 10 ? stem.substr(10, 1) : "?";
+                const bool big = stem.find("_x") != std::string::npos;
+                const size_t us = stem.rfind('_');
+                const float wM = us != std::string::npos ? float(std::atof(stem.substr(us + 1).c_str())) : 1.0f;
+                fernNames[k] = "fern (scan " + id + (big ? ", grown 2.5x)" : ", real size)");
+                DeckTree d;
+                d.name = fernNames[k].c_str(), d.slot = kFernSlot0 + int(k), d.hM = wM * 0.45f;
+                out.push_back(d);
+            }
         }
         for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
             const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
@@ -1148,7 +1218,7 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
             DeckTree d;
             d.model = k.model, d.sx = k.sx, d.sy = k.sy, d.sz = k.sz, d.hM = k.hM, d.groundVox = k.groundVox;
             d.sways = false;
-            d.name = gRockShapes.empty() ? "granite boulder" : "granite boulder (lidar shape)";
+            d.name = gTsRockShapes.empty() ? "granite boulder" : "granite boulder (lidar shape)";
             out.push_back(d);
             continue;
         }
@@ -2064,6 +2134,48 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         }
     });
     std::vector<float>().swap(rec);
+    // THE THICKEST WOOD THINNED, THE REST LEFT ALONE (user 2026-12-01, a shot from the air over earth.bat: "could you thin the
+    // very dense areas, and leave the other areas alone"): the crowns counted in 16 m cells (a region is 16 of them a side);
+    // in a cell holding more than V2_DENSE_CAP trees a hectare, each crown stays by a fixed hash of where it stands with
+    // the chance cap / that cell's density -- so the cell comes down to about the cap and a cell under it keeps every tree.
+    // Measured on dia100 (20 m cells): half the forest under 125 a hectare, the thickest 5% over 475; 400 leaves ~6-7% of
+    // the crowns out, all in the packed stands. A left-out crown keeps its RECORD, as forestThinned's do (its index is its
+    // TreeId): fill gives it an empty slot. V2_DENSE_CAP=0: every crown, as before
+    {
+        static const double kDenseCap = std::getenv("V2_DENSE_CAP") ? std::atof(std::getenv("V2_DENSE_CAP")) : 400.0;
+        if (kDenseCap > 0.0 && n > 0) {
+            constexpr double kCellM = 16.0;
+            float x0 = 1e30f, x1 = -1e30f, z0 = 1e30f, z1 = -1e30f;
+            for (const Rec &r : recs) x0 = std::min(x0, r.x), x1 = std::max(x1, r.x), z0 = std::min(z0, r.z), z1 = std::max(z1, r.z);
+            const double gx0 = std::floor(double(x0) / kCellM) * kCellM, gz0 = std::floor(double(z0) / kCellM) * kCellM;
+            const int64_t gw = int64_t((double(x1) - gx0) / kCellM) + 1, gh = int64_t((double(z1) - gz0) / kCellM) + 1;
+            if (gw > 0 && gh > 0 && gw * gh <= (int64_t(1) << 29)) {
+                std::vector<uint16_t> cnt(size_t(gw * gh), 0);
+                auto cellOf = [&](const Rec &r) {
+                    return size_t(int64_t((double(r.z) - gz0) / kCellM) * gw + int64_t((double(r.x) - gx0) / kCellM));
+                };
+                for (const Rec &r : recs) {
+                    uint16_t &c = cnt[cellOf(r)];
+                    if (c < 65535) ++c;
+                }
+                const double keepN = kDenseCap * kCellM * kCellM / 10000.0;   // (the cap, as trees in one cell)
+                std::atomic<int64_t> out{0};
+                parallelRange(int(n), [&](int i0, int i1) {
+                    int64_t k = 0;
+                    for (int i = i0; i < i1; ++i) {
+                        Rec &r = recs[size_t(i)];
+                        const double c = double(cnt[cellOf(r)]);
+                        if (c <= keepN) continue;
+                        const uint32_t hsh = flHash(int(std::lround(r.x * 10.0f)), int(std::lround(r.z * 10.0f)), 0xDE45u) % 1000u;
+                        if (double(hsh) >= 1000.0 * keepN / c) r.dense = 1, ++k;
+                    }
+                    out += k;
+                });
+                std::printf("  trees    the thickest wood thinned: %lld of %d crowns left out (cells over %.0f a hectare, V2_DENSE_CAP)%c",
+                            (long long)out.load(), int(n), kDenseCap, 10);
+            }
+        }
+    }
     int overPlots = 0, conifers = 0;
     for (const Rec &r : recs) {   // (the counts, as the one loop kept them)
         if (r.group == kConifer) ++conifers, overPlots += !tmGrid_.empty() && tmPlotAt(r.x, r.z) > 0;
@@ -2091,7 +2203,7 @@ bool TreeStream::load(const std::string &path, double offX, double offZ, std::st
         if (w > 0 && hgt > 0 && w <= 4096 && hgt <= 4096) {
             std::vector<float> area(size_t(w) * size_t(hgt), 0.0f);
             for (const Rec &r : recs) {
-                if (forestThinned(r.x, r.z) || r.aux == 1) continue;   // (a thinned crown, a sapling under the canopy: no tint)
+                if (forestThinned(r.x, r.z) || r.dense || r.aux == 1) continue;   // (a thinned crown, a sapling under the canopy: no tint)
                 const int i = int((double(r.x) - coverX0_) / kCoverCellM), j = int((double(r.z) - coverZ0_) / kCoverCellM);
                 const float cr = std::clamp(r.r, 1.0f, 8.0f);
                 area[size_t(j) * size_t(w) + size_t(i)] += 3.14159265f * cr * cr;
@@ -2700,8 +2812,8 @@ TreeStream::ModelGen TreeStream::generateModels() const {
     }
     // (the map's OWN lidar stones when it ships them -- <name>.vbbshapes, loadRocks; else the grown library)
     if (lay_[kRockL].on)
-        for (stonegen::Boulder &b : gRockShapes.empty() ? stonegen::generateBoulderLibrary(0xB01D5EEDu)
-                                                        : stonegen::boulderLibraryFromLidar(gRockShapes, 0xB01D5EEDu)) {
+        for (stonegen::Boulder &b : gTsRockShapes.empty() ? stonegen::generateBoulderLibrary(0xB01D5EEDu)
+                                                        : stonegen::boulderLibraryFromLidar(gTsRockShapes, 0xB01D5EEDu)) {
             GenBoulder gb;
             gb.model = std::move(b.model);
             // RED-BED STONES ON A RED-BED MAP (user 2026-10-29, the Maroon Bells: "what about the rocks" -- grey granite
@@ -3657,7 +3769,7 @@ bool TreeStream::noPlaceAt(double wx, double wz, float rM) const {
 }
 
 static double gFillViewMs[5] = {};   // (V2_FILL_PROF: what of a fill was making its ground view -- update's report)
-static std::mutex gFillViewMu;       // (...summed from update's parallel fills)
+std::mutex gTsFillViewMu;   // (external -- see gTsCrabWalk's note)       // (...summed from update's parallel fills)
 
 // A TREE OR SHRUB REGION THAT FILLS ON ITS OWN (the 10-30 optimisation pass): none of its trees worked or saved, so its
 // fill writes only its own block's slots (and hands its trunks back) -- the rest (fillSaved, a worked one's handle) stay
@@ -3705,7 +3817,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                                        : ground.viewWorld(x0 - pad, z0 - pad, x1 + pad, z1 + pad);
     {
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tv0).count();
-        std::lock_guard<std::mutex> l(gFillViewMu);
+        std::lock_guard<std::mutex> l(gTsFillViewMu);
         gFillViewMs[layer] += ms;   // (V2_FILL_PROF)
     }
     static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
@@ -3738,7 +3850,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         // THINNED OUT (V2_FOREST_THIN -- see forestThinned): nothing in its slot, the record kept
         // ...and THE UNDERSTOREY'S SAPLINGS (Rec::aux 1 -- see load) only near: a far region drawn every step-th tree
         // would spend its few slots on 3 m saplings standing under a canopy no one sees into from there
-        if (layer == kTreeL && (forestThinned(r.x, r.z) || (r.aux == 1 && stepA > 1))) {
+        if (layer == kTreeL && (forestThinned(r.x, r.z) || r.dense || (r.aux == 1 && stepA > 1))) {
             slots_[size_t(a.start + j)] = World::TreeSlot{};
             continue;
         }
@@ -3867,6 +3979,13 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                 const float a2 = 0.75f * len * std::cos(ang), b2 = 0.75f * wid * std::sin(ang);
                 y = std::min(y, float(v.heightM(r.x + ux * a2 - uz * b2, r.z + uz * a2 + ux * b2)));
             }
+            // (...AND ON A BANK CUT DOWN TO THE WATER'S CURVE -- ClipGround::easedGroundM, water.bat's V2_BANK_CONE; user
+            //  2026-11-30: "you smoothed the sand but not rocks" -- a boulder stood on the lidar over the cut)
+            // (at the footprint's five points, as the lidar above -- its middle on a wet column, say, answers nothing)
+            for (int c4 = 0; c4 < 5; ++c4) {
+                const float a2 = c4 == 4 ? 0.0f : ((c4 & 1) ? 0.4f : -0.4f) * len, b2 = c4 == 4 ? 0.0f : ((c4 & 2) ? 0.4f : -0.4f) * wid;
+                y = std::min(y, ClipGround::easedGroundM(r.x + ux * a2 - uz * b2, r.z + uz * a2 + ux * b2));
+            }
             y = std::floor(y / ClipGround::kCell0) * ClipGround::kCell0 - float(kd.groundVox) * ClipGround::kCell0;
             const float hx = 0.5f * float(kd.sx) * VOXEL_M, hz = 0.5f * float(kd.sz) * VOXEL_M;
             const float c = kC[t.turn], s = kS[t.turn];
@@ -3918,6 +4037,13 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
             const float oz = s < 4 ? ((s & 2) ? sampleR : -sampleR) : (s == 6 ? sampleR : s == 7 ? -sampleR : 0.0f);
             y = std::min(y, std::round(v.heightM(r.x + ox, r.z + oz) / ClipGround::kCell0) * ClipGround::kCell0);
         }
+        // (...AND ON A BANK CUT DOWN TO THE WATER'S CURVE -- ClipGround::easedGroundM, water.bat's V2_BANK_CONE: a tree there
+        //  stood on the lidar over the cut, floating. The lower of the two -- at its middle, and for all but a tree at the
+        //  four corners of its square too: a stick or a log by the water has its middle on a wet column, which answers nothing)
+        y = std::min(y, ClipGround::easedGroundM(r.x, r.z));
+        if (layer != kTreeL)
+            for (int s = 0; s < 4; ++s)
+                y = std::min(y, ClipGround::easedGroundM(r.x + ((s & 1) ? sampleR : -sampleR), r.z + ((s & 2) ? sampleR : -sampleR)));
         const float groundY = y;
         static constexpr int kPlantVox = 5;
         if (layer == kTreeL) y -= float(kPlantVox) * VOXEL_M;
@@ -3936,7 +4062,8 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         if (r.group == kUnderGroup) {
             const int pl = understorygen::plantOf(int(r.sp));
             if (pl == understorygen::kApples || pl == understorygen::kCones || pl == understorygen::kSticks)
-                y = std::round(v.heightM(r.x, r.z) / ClipGround::kCell0) * ClipGround::kCell0;
+                y = std::round(std::min(float(v.heightM(r.x, r.z)), ClipGround::easedGroundM(r.x, r.z)) / ClipGround::kCell0) *
+                    ClipGround::kCell0;   // (...on the bank curve's cut too -- user 2026-11-30, "notice the floating branches")
         }
         // A BEEHIVE hangs on its tree's trunk (genMushrooms) -- and is not there while its tree is not:
         // the trees switched off, or that one felled (fellStreamed hides it as it falls)
@@ -3971,6 +4098,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                     const float oz = s8 < 4 ? ((s8 & 2) ? tR : -tR) : (s8 == 6 ? tR : s8 == 7 ? -tR : 0.0f);
                     tg = std::min(tg, std::round(v.heightM(tre.x + ox, tre.z + oz) / ClipGround::kCell0) * ClipGround::kCell0);
                 }
+                tg = std::min(tg, ClipGround::easedGroundM(tre.x, tre.z));   // (its plant on the bank curve's cut, as the plant's layer)
                 const float foot = tg - 5.0f * VOXEL_M;   // (kPlantVox: the tree is planted 5 voxels deep)
                 const float hy = tg + r.h;                // the hive's bottom
                 const int row0 = int(std::floor((hy - foot) / VOXEL_M)), row1 = row0 + std::max(1, hk.sy) - 1;
@@ -4042,15 +4170,20 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                     const float oz = s8 < 4 ? ((s8 & 2) ? tR : -tR) : (s8 == 6 ? tR : s8 == 7 ? -tR : 0.0f);
                     tg = std::min(tg, std::round(v.heightM(tre.x + ox, tre.z + oz) / ClipGround::kCell0) * ClipGround::kCell0);
                 }
+                tg = std::min(tg, ClipGround::easedGroundM(tre.x, tre.z));   // (its plant on the bank curve's cut, as the plant's layer)
                 const float foot = tg - 5.0f * VOXEL_M;   // (the plant is planted 5 voxels deep: row 5 is its ground)
                 const int half = kd.sy / 2;               // the orb's middle row, over its bottom
                 // IN THE FOLIAGE, NOT ON THE TRUNK (user 2026-10-21: "avoid having the spider webs on the trunks of trees. I
                 // want them more in the leaves/foilage of the trees"): a tree's web hangs off the end of a BOUGH -- a row
                 // whose wood reaches kWebLeafMinM..kWebLeafMaxM out (a bare trunk reads under kWebBarkMaxM), from 2 m up
                 // to 70% of the tree (9 m at most) -- its ring's edge a voxel into the needles there
-                const int rowLo = onBush ? 5 + 3 + half : 5 + int(2.0f / VOXEL_M);
+                // (...ON THE MAIN TRUNK AFTER ALL -- user 2026-11-30, a web hung off a thin limb beside a birch: "the cobweb is
+                //  attached to a limb when it should be attached to the main trunk of the tree": a tree's web now goes on the
+                //  bare trunk -- a row whose wood reaches kWebBarkMinM..kWebBarkMaxM out -- from 1 m to 3 m up, its ring's edge a
+                //  voxel into the bark, as a beehive's)
+                const int rowLo = onBush ? 5 + 3 + half : 5 + int(1.0f / VOXEL_M) + half;
                 const int rowHi = onBush ? int(tk.bark.size()) - 2
-                                         : std::min(int(tk.bark.size()) - 2, 5 + int(std::min(0.7f * tk.hM, 9.0f) / VOXEL_M));
+                                         : std::min(int(tk.bark.size()) - 2, 5 + int(3.0f / VOXEL_M));
                 // EVERY (row, side) IN RANGE THAT IS A BOUGH, and the web's own hash picks one of them (picking rows at
                 // random missed: a conifer's boughs come in whorls, and most rows between them read bare trunk)
                 std::vector<std::pair<int, int>> fits;
@@ -4060,7 +4193,7 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
                         if (size_t(row) >= tk.bark.size()) continue;
                         const float reach = tk.bark[size_t(row)][side];
                         if (reach < -1e8f) continue;   // (no wood at the middle there)
-                        if (onBush ? (reach < 0.0f || reach > 2.5f) : (reach < kWebLeafMinM || reach > kWebLeafMaxM)) continue;
+                        if (onBush ? (reach < 0.0f || reach > 2.5f) : (reach < kWebBarkMinM || reach > kWebBarkMaxM)) continue;
                         fits.push_back({row, side});
                     }
                 if (!fits.empty()) {
@@ -4112,6 +4245,25 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         // buoy, spray) planted a tree on the lake's surface. Where the cover is water, the slot
         // stays empty -- trees, shrubs and flowers alike, and no trunk is kept.
         if ((v.cover(r.x, r.z) >> 4) == 5) {
+            slots_[size_t(a.start + j)] = World::TreeSlot{};
+            continue;
+        }
+        // ...NOR ON WATER THE BANK CURVE BROUGHT IN (V2_BANK_CONE -- user 2026-11-30, a stick floating off a shore: the water's
+        //  smoothed edge is wet where the cover was land; what stands there, its middle in the water now, is not drawn)
+        static const bool kConeOn = std::getenv("V2_BANK_CONE") && std::atoi(std::getenv("V2_BANK_CONE")) != 0;
+        // (...ONLY A NEAR, WHOLE REGION'S, AND ONLY WITH WATER IN REACH IN ITS OWN VIEW -- user 2026-12-01's hitch watch: with
+        //  the curve on, every crown of every region, 30 km off too, asked lakeTopVox, which reads the 1 m ground off the
+        //  packed map where no near window holds it -- 50-635 ms a far region of 1-40 kept trees. The curve's water reaches
+        //  ~10 m past the cover's: no water within 12 m in the view, no question)
+        const auto coneWaterNear = [&]() {
+            for (int dz = -12; dz <= 12; dz += 4)
+                for (int dx = -12; dx <= 12; dx += 4)
+                    if ((v.cover(r.x + double(dx), r.z + double(dz)) >> 4) == 5) return true;
+            return false;
+        };
+        if (kConeOn && layer != kRockL && stepA <= 1 && coneWaterNear() &&
+            ground.lakeTopVox(int(std::floor((double(r.x) - ground.originX) / ClipGround::kCell0)),
+                              int(std::floor((double(r.z) - ground.originZ) / ClipGround::kCell0))) != ClipGround::kNoLake) {
             slots_[size_t(a.start + j)] = World::TreeSlot{};
             continue;
         }
@@ -5905,7 +6057,60 @@ void TreeStream::loadWeedModels(World &world) {
     }
     {
         plantgen::PlRng r(plantgen::plMix(0xC4A7u, 0u, 0u));
-        crayModel_ = world.addFlyerModel(plantgen::plCrayfish(r), "crayfish", &sx, &sy, &sz, false, World::kLifeMatch, false);
+        // (THE BEACH'S GHOST CRAB in the crayfish's slot -- user 2026-12-01: "you're using a different crab model then from the one on the beaches" / "use the same one": the
+        //  very strip the beach walks (Bunnies' "gen_crab": mammalgen::walkFrameFor), all 16 frames, its exact colours as
+        //  the beach loads them -- stepped by the walkers below as it goes; plCrayfish kept, unused)
+        (void)r;
+        gTsCrabWalk.clear();
+        for (int f = 0; f < 16; ++f) {
+            VoxModel mo;
+            if (!mammalgen::walkFrameFor("gen_crab", f, &mo)) break;
+            int fx = 0, fy = 0, fz = 0;
+            const int m = world.addFlyerModel(mo, "crab", &fx, &fy, &fz, false, 1, true);
+            if (m < 0) break;
+            if (gTsCrabWalk.empty()) gTsCrabSX = fx, gTsCrabSY = fy, gTsCrabSZ = fz;
+            gTsCrabWalk.push_back(m);
+        }
+        crayModel_ = gTsCrabWalk.empty() ? -1 : gTsCrabWalk[0];
+    }
+    // (the sea pickles' models: gone with them -- user 2026-12-01: "remove the seapickles")
+    {   // THE PEBBLES (see gTsPebbleModel): each a rounded lozenge -- an ellipsoid over its box, its bottom row in the sand
+        // -- its top lit a shade lighter, a speck of darker grain here and there
+        // (TWICE THE SIZE, ROUND AND OVAL -- user 2026-12-01: "double the size of the pebbles. make the round" / "or ovalish":
+        //  a disc or an oval from above, domed -- each column as tall as an ellipsoid is there -- over the buried row)
+        static const int kSz[4][3] = {{4, 4, 3}, {6, 4, 3}, {5, 5, 3}, {8, 6, 4}};   // x, y, z (z up; the bottom row buried)
+        struct PebRgb { uint8_t r, g, b; };
+        static const PebRgb kCol[7] = {{214, 210, 200}, {150, 154, 158}, {92, 98, 108}, {120, 140, 156},
+                                          {178, 148, 86}, {98, 138, 102}, {184, 156, 146}};   // white, grey, slate, blue-grey, gold, green, pink
+        gTsPebbleModel.clear(), gTsPebbleSize.clear();
+        for (int c = 0; c < 7; ++c)
+            for (int z = 0; z < 4; ++z) {
+                VoxModel mo;
+                mo.sx = kSz[z][0], mo.sy = kSz[z][1], mo.sz = kSz[z][2];
+                const auto sh = [](int v, float f) { return uint8_t(std::clamp(int(float(v) * f), 0, 255)); };
+                mo.pal[0] = {kCol[c].r, kCol[c].g, kCol[c].b, 255};
+                mo.pal[1] = {sh(kCol[c].r, 1.12f), sh(kCol[c].g, 1.12f), sh(kCol[c].b, 1.12f), 255};   // its lit top
+                mo.pal[2] = {sh(kCol[c].r, 0.82f), sh(kCol[c].g, 0.82f), sh(kCol[c].b, 0.82f), 255};   // a darker grain
+                mo.m.assign(size_t(mo.sx * mo.sy * mo.sz), 0);
+                const float rx = 0.5f * float(mo.sx), ry = 0.5f * float(mo.sy), hv = float(mo.sz - 1);
+                for (int k = 0; k < mo.sz; ++k)
+                    for (int j = 0; j < mo.sy; ++j)
+                        for (int i = 0; i < mo.sx; ++i) {
+                            const float dx = (float(i) + 0.5f - rx) / rx, dy = (float(j) + 0.5f - ry) / ry;
+                            const float r2 = dx * dx + dy * dy;
+                            if (r2 > 1.0f) continue;   // (round or oval from above)
+                            const int colH = std::max(1, int(std::lround(hv * std::sqrt(1.0f - r2) + 0.25f)));   // (the dome)
+                            if (k > colH) continue;
+                            const uint32_t gh = uint32_t(i * 73 + j * 31 + k * 17 + c * 7 + z * 3) * 2654435761u;
+                            mo.m[size_t(i + j * mo.sx + k * mo.sx * mo.sy)] =
+                                uint8_t(((gh >> 13) % 7u) == 0u ? 3 : (k == colH ? 2 : 1));
+                        }
+                int fx = 0, fy = 0, fz = 0;
+                const int m = world.addFlyerModel(mo, "pebble", &fx, &fy, &fz, false, 1, true);
+                if (m < 0) continue;
+                gTsPebbleModel.push_back(m);
+                gTsPebbleSize.push_back({fx, fy, fz});
+            }
     }
     world.endFlyerBatch();
     world.assignModelTables();   // (see loadGrassModels: a model added after the load reads the wood's table otherwise)
@@ -5935,6 +6140,20 @@ float weedNoise(double x, double z, double cell, uint32_t salt) {
     const float b = h(ix, iz + 1) + (h(ix + 1, iz + 1) - h(ix, iz + 1)) * sx;
     return a + (b - a) * sz;
 }
+// THE MOST weedNoise CAN BE anywhere in (x0, z0)-(x1, z1): the largest of its lattice corners there (a blend of corners
+// never passes the largest) -- a block the bed's noise cannot reach is skipped whole (the pebble beds' pick)
+float weedNoiseMax(double x0, double z0, double x1, double z1, double cell, uint32_t salt) {
+    const int i0 = int(std::floor(x0 / cell)), i1 = int(std::floor(x1 / cell)) + 1;
+    const int j0 = int(std::floor(z0 / cell)), j1 = int(std::floor(z1 / cell)) + 1;
+    float m = 0.0f;
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i) {
+            uint32_t v = uint32_t(i) * 73856093u ^ uint32_t(j) * 19349663u ^ salt * 83492791u;
+            v ^= v >> 13, v *= 0x5bd1e995u, v ^= v >> 15;
+            m = std::max(m, float(v & 0xFFFFu) / 65535.0f);
+        }
+    return m;
+}
 // THE BED'S KINDS: reach (m), lattice (m), depth band (m), the pool's share, the patch noise's cut, the density in it
 struct BedSpec { float r, cell, dMin, dMax; int cap; float patchCut, density; uint32_t salt; };
 constexpr BedSpec kBed[6] = {
@@ -5942,9 +6161,20 @@ constexpr BedSpec kBed[6] = {
     // distance") -- the cap is in pool SLOTS since its near clumps came in bands (2026-10-17): 20000 -> 28000 for them
     // (...and 80 -> 160 m, the cap 4x with the area -- user 2026-11-28 night, a shot over a lake: "can you double the render
     //  distance of underwater reefs"; past level 0's ~100 m the bed is read off the next level -- see the near pick)
-    {160.0f, 0.5f, 0.6f, 30.0f, 112000, 0.50f, 0.33f, 11u},
-    {90.0f, 5.0f, 0.3f, 14.0f, 700, 0.55f, 0.40f, 31u},    // boulders: Tahoe's granite shallows
-    {25.0f, 1.2f, 0.8f, 25.0f, 1400, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
+    // (...AND x3 AGAIN, 160 -> 480 m -- user 2026-12-01: "triple the render distance of the seaweed, pebbles, and rocks. make
+    //  them all on one lod": every kind on level 0's own texel at any distance, exactTexel)
+    {480.0f, 0.5f, 0.6f, 30.0f, 112000, 0.50f, 0.33f, 11u},
+    // (boulders: 90 -> 400 m, cap 700 -> 10000 -- user 2026-12-01: "the lakebed rocks are still popping in... it might be the LOD you set up for it, remove that LOD... make it render like the trees do": placed
+    //  far out, past the water's own 150 m view, and held there as the trees are, never reloaded round you)
+    // (...THREE TIMES AS MANY -- user 2026-12-01: "I want you to triple the amount of small rocks on the lake bed": the cell 5 -> 2.887 m (a third the
+    //  area), the cap 10000 -> 30000)
+    // (...AND HALF THAT -- user 2026-12-01: "decrease the amount of underwater rocks in half": the cell 2.887 -> 4.083 m)
+    // (...AND HALF AGAIN -- user 2026-12-01, on their screen, "the pebbles is still too much": density 0.40 -> 0.20)
+    // (...THE REACH x3, 400 -> 1200 m, the same evening -- "triple the render distance of the seaweed, pebbles, and rocks")
+    {1200.0f, 4.083f, 0.3f, 14.0f, 30000, 0.55f, 0.20f, 31u},    // boulders: Tahoe's granite shallows
+    // (THE PEBBLES' REACH -- user 2026-12-01: "make sure the seashells also render the same as the pebbles": 25 -> 384 m, the
+    //  cap 1400 -> 3000 -- the pool's spare -- then 60000 with the pool +57,000 once the game was closed; nearest first)
+    {384.0f, 1.2f, 0.8f, 25.0f, 60000, 0.30f, 0.20f, 41u},   // clams, strewn on the sand
     // reeds and cattails, standing out of the shallows -- half as many and a quarter nearer the bank (user 2026-10-14: "make
     // the reeds 50% thinner across the board", "bring them closer to the shore by 25%": 0.8 -> 0.6 m of water); the cap
     // is in pool slots, three a reed (its bands)
@@ -5952,7 +6182,8 @@ constexpr BedSpec kBed[6] = {
     // with them (plReedBed's densities below); and ANOTHER quarter the same hour ("reduce the reeds map wide by another
     // 25%"): 0.244 -> 0.183
     {55.0f, 0.4f, 0.05f, 0.6f, 12300, 0.45f, 0.183f, 51u},
-    {30.0f, 7.0f, 0.6f, 20.0f, 60, 0.30f, 0.35f, 61u},     // crayfish, on the rocks and the sand
+    // (CRABS since 2026-12-01 -- user 2026-12-01: "can you add crabs to the lake bed": 30 -> 60 m, cap 60 -> 240, 0.4 m of water up)
+    {60.0f, 6.0f, 0.4f, 20.0f, 240, 0.30f, 0.35f, 61u},     // crabs, on the rocks and the sand
     {2400.0f, 2.0f, 0.0f, 0.6f, 40000, 0.45f, 1.0f, 51u},   // the far reed BEDS (to the trees' radius_), 2 x 2 m tiles -- the near reeds' 0.6 m
 };
 constexpr float kReedNearM = 55.0f;   // kBed[kBedReed].r: the far ring starts here
@@ -6009,6 +6240,20 @@ void TreeStream::placeWeed(int i, double originX, double originZ) {
     const float hx = 0.5f * float(odd ? w.sz : w.sx) * VOXEL_M, hz = 0.5f * float(odd ? w.sx : w.sz) * VOXEL_M;
     t.x = float(w.wx - originX) - hx;
     t.z = float(w.wz - originZ) - hz;
+    // A CRAB TURNS ABOUT ITS MIDDLE (user 2026-12-01: "the crabs are teleporting underwater" / "fix"): a tree slot turns
+    // about its CORNER (World::writeTreeSlotOn's kTurn -- turn 1 lays the model's x along -z, 2 along -x, 3 along +z), so
+    // the corner above, right for turn 0 only, threw a crab its own length (~0.9 m) every time it changed direction. Its
+    // corner is put where each turn's box lands round (wx, wz). (The still kinds keep theirs: they never turn after placing)
+    if (w.kind == kBedCray) {
+        const float ax = 0.5f * float(w.sx) * VOXEL_M, az = 0.5f * float(w.sz) * VOXEL_M;
+        const float cx = float(w.wx - originX), cz = float(w.wz - originZ);
+        switch (t.turn & 3u) {
+            case 0: t.x = cx - ax, t.z = cz - az; break;
+            case 1: t.x = cx - az, t.z = cz + ax; break;
+            case 2: t.x = cx + ax, t.z = cz + az; break;
+            default: t.x = cx + az, t.z = cz - ax; break;
+        }
+    }
     t.y = w.y;
 }
 
@@ -6235,12 +6480,29 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
     dt = std::clamp(dt, 0.0f, 0.1f);
     weedSlots_.clear(), weedLx_.clear(), weedLz_.clear(), weedOx_.clear(), weedOz_.clear();
     static const bool kNoBed = std::getenv("V2_NO_BED") != nullptr;   // a MEASURING switch: the whole lake-bed pool off
+    // ...AND PICKED AGAIN WHEN THE WATER RULES CHANGE (user 2026-12-01, the lakes made twice as deep in a running earth.bat:
+    // "now theres floating seaweed in the water"): its clumps stood on the beds they were picked on -- the old, shallower
+    // ones. A new ClipGround::waterRulesStamp (the trees' restreamAll's cue) empties the pool; the next frame picks again
+    static long long weedWaterSeen = ClipGround::waterRulesStamp();
+    const long long weedWs = ClipGround::waterRulesStamp();
+    const bool weedRulesNew = weedWs != weedWaterSeen;
+    weedWaterSeen = weedWs;
+    // ...NOT EMPTIED ANY MORE (user 2026-12-01: "the lakebed rocks are still popping in... it might b..."): with the bank curve on (V2_BANK_CONE) the stamp
+    // moves with EVERY new near window, so the pool went out and came back each time -- every stone, shell and seaweed popping.
+    // Now a stamp only asks for a fresh pick, and the pick moves what stands on a changed bed in place (integrate)
+    static bool weedRepick = false;
+    if (weedRulesNew) weedRepick = true;
+    // (NOT the lakebed pick's cache: it reads its own bed probe, never the near windows -- and with the bank curve on this stamp
+    //  moves with each near window, so flying flushed it every 10 s: a 1.6 s pick and a 147 ms whole re-diff on the frame,
+    //  measured 2026-12-01. Its cache goes with the [L] lakebed switches instead -- gWaterExtraBits, in the pick)
     if (!on || !ok || !ground.ok || kNoBed) {
         if (weedLive_) {
             for (int s = kWeedBase; s < kWeedBase + kWeedSlots; ++s) slots_[size_t(s)] = World::TreeSlot{};
             world.setTreeBand(slots_, {{kWeedBase, kWeedBase + int(weeds_.size())}}, false);
             if (nearFuture_.valid()) nearFuture_.get();   // (a pick in flight: let it finish, then drop it)
             weeds_.clear(), weedAt_.clear(), farAt_.clear(), weedFree_.clear();
+            gTsBedFull.store(1);   // (the pool emptied: the next pick sends the whole list)
+            if (gTsCrabSet) gTsCrabSet->clear(), gTsSwaySet->clear(), gTsSwayNear->clear(), gTsCrabList->clear();
             visX_ = 1e30;
             nearCx_ = nearCz_ = 1e30, holeDirty_ = true;
             weedLive_ = false;
@@ -6308,12 +6570,28 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
     }
     // -- THE POOL, KEPT UP TO DATE: a list in, the slots that changed out ------------------------------------------------
     std::vector<int> changed;
+    const auto tIntegrate = std::chrono::steady_clock::now();
     auto integrate = [&](std::vector<BedCand> &&list, std::unordered_map<uint64_t, int> &at, bool isFar) {
         std::unordered_map<uint64_t, int> next;
         next.reserve(list.size() * 2 + 16);
         std::vector<size_t> fresh;
         std::unordered_map<int, char> kept;
         kept.reserve(at.size() * 2 + 16);
+        // (THE PEBBLES' EDGE: with the lily pads' reach their share (kPebbleCap) runs out before 384 m in a lake of beds, so
+        //  a pebble the pick cut is held only inside the farthest one it kept -- or the held ones pile up past the share)
+        //  (...the seashells the same, at the pebbles' reach since the same day)
+        double pebEdge2 = kPebbleReachM * kPebbleReachM, shellEdge2 = double(kBed[kBedClam].r) * double(kBed[kBedClam].r);
+        if (!isFar) {
+            int pebN = 0, shellN = 0;
+            float pebMax = 0.0f, shellMax = 0.0f;
+            for (const BedCand &c : list) {
+                const uint64_t ck = c.key >> 56;
+                if (ck == kPebbleKey) ++pebN, pebMax = std::max(pebMax, c.d2);
+                else if (ck == kBedClam) ++shellN, shellMax = std::max(shellMax, c.d2);
+            }
+            if (pebN >= kPebbleCap) pebEdge2 = double(pebMax);
+            if (shellN >= kBed[kBedClam].cap) shellEdge2 = double(shellMax);
+        }
         for (size_t q = 0; q < list.size(); ++q) {
             // A CUT BED STAYS CUT (cutReed): its tile is left out of every list, near and far
             if (!reedCut_.empty()) {
@@ -6321,11 +6599,52 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                 if ((kd == kBedReed || kd == kBedReedFar) && reedCut_.count(list[q].key & kReedTileMask)) continue;
             }
             const auto it = at.find(list[q].key);
-            if (it != at.end()) next.emplace(list[q].key, it->second), kept.emplace(it->second, 1);
-            else fresh.push_back(q);
+            if (it != at.end()) {
+                next.emplace(list[q].key, it->second), kept.emplace(it->second, 1);
+                // ...AND ONE STILL STANDING FOLLOWS ITS BED (the floating seaweed's fix, without emptying the pool): a
+                // seaweed, stone or shell whose bed was repainted under it takes the new pick's foot and model in place
+                const uint64_t kd = list[q].key >> 56;
+                if (!isFar && (kd == kBedWeed || kd == kBedBoulder || kd == kBedClam || kd == kPebbleKey)) {
+                    Weed &cw = weeds_[size_t(it->second)];
+                    const Weed &nw = list[q].w;
+                    if (cw.model != nw.model || std::fabs(cw.y - nw.y) > 0.02f) {
+                        cw = nw;
+                        placeWeed(it->second, ground.originX, ground.originZ);
+                        changed.push_back(it->second);
+                    }
+                }
+            } else {
+                fresh.push_back(q);
+            }
         }
         for (const auto &kv : at)
             if (!kept.count(kv.second)) {
+                // A STONE OR A SHELL STAYS PUT (user 2026-12-01: "rocks that are in the water keep dissapering then reappearing"):
+                // a pick leaves one out where its column was not in yet (out at the levels' edge) or its depth read a hair over
+                // the band's edge on another level -- and the next pick put it back. Placed once, it stays until the eye is past
+                // 95% of its kind's reach, or its switch goes off
+                if (!isFar) {
+                    const uint64_t kd = kv.first >> 56;
+                    const bool on = ((kd == kBedBoulder || kd == kPebbleKey) && ((gWaterExtraBits >> 16) & 1u)) ||
+                                    (kd == kBedClam && ((gWaterExtraBits >> 18) & 1u)) || (kd == kBedCray && ((gWaterExtraBits >> 19) & 1u));
+                    // (...NOT THE STONES, SHELLS OR PEBBLES ANY MORE -- user 2026-12-01: "the pebble render glitch is still
+                    //  happening through the water. fix": they read level 0's own texel at any distance now (exactTexel), so a
+                    //  pick is final -- and holding kept the ones placed on the levels' old reading, metres over the bed near
+                    //  the surface, until the eye was 365 m off. The crabs still walk the levels' reading and keep it)
+                    const bool exactKind = kd == kBedBoulder || kd == kBedClam || kd == kPebbleKey;
+                    if (on && !exactKind && kd < 6) {
+                        const Weed &ow = weeds_[size_t(kv.second)];
+                        const double ddx = ow.wx - ewx, ddz = ow.wz - ewz, rr = 0.95 * (kd == kPebbleKey ? kPebbleReachM : double(kBed[kd].r));
+                        // (...ONLY PAST LEVEL 0 -- user 2026-12-01, the piles made of small stones: "look at my screen, still big
+                        //  rocks": held to 95% of the reach, a stone the rules no longer place stayed for 380 m. The flicker
+                        //  was the coarser levels' reading, past ~100 m; nearer, the pick is exact and its word is final)
+                        const double hd2 = ddx * ddx + ddz * ddz;
+                        if (ow.h > 0.0f && hd2 < rr * rr && hd2 > 100.0 * 100.0 && (kd != kPebbleKey || hd2 < pebEdge2) && (kd != kBedClam || hd2 < shellEdge2)) {
+                            next.emplace(kv.first, kv.second);
+                            continue;
+                        }
+                    }
+                }
                 slots_[size_t(kWeedBase + kv.second)] = World::TreeSlot{};
                 weeds_[size_t(kv.second)].h = 0.0f;
                 weedFree_.push_back(kv.second);
@@ -6335,7 +6654,10 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             int i;
             if (!weedFree_.empty()) i = weedFree_.back(), weedFree_.pop_back();
             else if (int(weeds_.size()) < kWeedSlots) i = int(weeds_.size()), weeds_.push_back(Weed{});
-            else continue;
+            else {
+                if (!isFar) gTsBedFull.store(1);   // (a near one left out: the next pick sends the whole list -- gTsBedPrev)
+                continue;
+            }
             weeds_[size_t(i)] = list[q].w;
             if (!reedEdits_.empty()) {   // A BED WITH REEDS TAKEN OUT is drawn with its own models (cutReed)
                 const uint64_t kd = list[q].key >> 56;
@@ -6353,8 +6675,51 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
     if (nearFuture_.valid() && nearFuture_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         NearPick np = nearFuture_.get();
         weedHoles_ = np.holes;
-        integrate(std::move(np.cands), weedAt_, false);
+        const size_t nIn = np.cands.size();
+        // A DIFF FROM THE WORKER (gTsBedPrev -- user 2026-12-01: "the performance is awful on the water now", measured: the
+        // whole ~440 k list re-diffed here, 140-170 ms ON THE FRAME every pick, a hitch every 2 s standing still): the last
+        // entry d2 -2 marks one -- the gone (d2 -1) let go first, then the new placed. A whole list otherwise, as before
+        const bool diff = !np.cands.empty() && np.cands.back().d2 == -2.0f;
+        if (diff) {
+            np.cands.pop_back();
+            for (const BedCand &c : np.cands) {
+                if (c.d2 != -1.0f) continue;
+                const auto it = weedAt_.find(c.key);
+                if (it == weedAt_.end()) continue;
+                const int i = it->second;
+                slots_[size_t(kWeedBase + i)] = World::TreeSlot{};
+                weeds_[size_t(i)].h = 0.0f;
+                weedFree_.push_back(i);
+                changed.push_back(i);
+                weedAt_.erase(it);
+            }
+            for (const BedCand &c : np.cands) {
+                if (c.d2 < 0.0f) continue;
+                const uint64_t kd = c.key >> 56;
+                if (!reedCut_.empty() && (kd == kBedReed || kd == kBedReedFar) && reedCut_.count(c.key & kReedTileMask)) continue;
+                if (weedAt_.count(c.key)) continue;
+                int i;
+                if (!weedFree_.empty()) i = weedFree_.back(), weedFree_.pop_back();
+                else if (int(weeds_.size()) < kWeedSlots) i = int(weeds_.size()), weeds_.push_back(Weed{});
+                else { gTsBedFull.store(1); continue; }   // (the pool full: the next pick sends the whole list)
+                weeds_[size_t(i)] = c.w;
+                if (!reedEdits_.empty() && (kd == kBedReed || kd == kBedReedFar))
+                    if (const auto e = reedEdits_.find(c.key & kReedTileMask); e != reedEdits_.end())
+                        weeds_[size_t(i)].model = kd == kBedReed ? e->second.band[(c.key >> 52) & 15u] : e->second.whole;
+                placeWeed(i, ground.originX, ground.originZ);
+                weedAt_.emplace(c.key, i);
+                changed.push_back(i);
+            }
+        } else {
+            integrate(std::move(np.cands), weedAt_, false);
+        }
+        if (gTsBedLog)   // (the MAIN THREAD's share of a pick: the diff into the pool)
+            std::printf("bedpick: integrate %.1f ms on the frame (%zu in, %zu standing, %zu changed)\n",
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tIntegrate).count(), nIn,
+                        weedAt_.size(), changed.size()),
+                std::fflush(stdout);
         weedLive_ = true;
+        // (THE SEA PICKLES WERE PLACED HERE -- removed, user 2026-12-01: "remove the seapickles")
         nearCx_ = np.cx, nearCz_ = np.cz, holeDirty_ = true;   // (the hole goes where these near beds stand)
     }
     static const bool kNoFarReeds = std::getenv("V2_NO_FAR_REEDS") != nullptr;   // a MEASURING switch
@@ -6397,59 +6762,208 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
         for (auto &r : runs) r.first += kWeedBase, r.second += kWeedBase;
         world.setTreeBand(slots_, runs, false, /*soft=*/true);
     }
+    // THE MOVERS' LISTS (see gTsCrabSet), kept from this frame's changes -- from the whole pool only the first time
+    {
+        bool crabsMoved = false, swayMoved = false;
+        auto classify = [&](size_t i) {
+            const bool live = i < weeds_.size() && weeds_[i].h > 0.0f;
+            const uint8_t kind = live ? weeds_[i].kind : uint8_t(255);
+            if (live && kind == kBedCray) crabsMoved |= gTsCrabSet->insert(int(i)).second;
+            else crabsMoved |= gTsCrabSet->erase(int(i)) > 0;
+            if (live && (kind == kBedWeed || kind == kBedReed || kind == kBedReedFar)) swayMoved |= gTsSwaySet->insert(int(i)).second;
+            else swayMoved |= gTsSwaySet->erase(int(i)) > 0;
+        };
+        if (!gTsCrabSet) {
+            gTsCrabSet = new std::unordered_set<int>(), gTsSwaySet = new std::unordered_set<int>();
+            gTsSwayNear = new std::vector<int>(), gTsCrabList = new std::vector<int>();
+            for (size_t i = 0; i < weeds_.size(); ++i) classify(i);
+            crabsMoved = swayMoved = true;
+        } else {
+            for (int i : changed)
+                if (size_t(i) < weeds_.size()) classify(size_t(i));
+        }
+        if (crabsMoved) {
+            gTsCrabList->assign(gTsCrabSet->begin(), gTsCrabSet->end());
+            std::sort(gTsCrabList->begin(), gTsCrabList->end());
+        }
+        // (the swaying ones near the eye, again when the set changed or the eye has gone 25 m)
+        static double swayCx = 1e30, swayCz = 1e30;
+        if (swayMoved || (ewx - swayCx) * (ewx - swayCx) + (ewz - swayCz) * (ewz - swayCz) > 25.0 * 25.0) {
+            swayCx = ewx, swayCz = ewz;
+            const double rr = std::max(kWeedSwayM, 250.0) + 30.0;
+            gTsSwayNear->clear();
+            for (int i : *gTsSwaySet) {
+                const Weed &w = weeds_[size_t(i)];
+                if ((w.wx - ewx) * (w.wx - ewx) + (w.wz - ewz) * (w.wz - ewz) <= rr * rr) gTsSwayNear->push_back(i);
+            }
+            std::sort(gTsSwayNear->begin(), gTsSwayNear->end());
+        }
+    }
     // -- THE NEXT NEAR PICK: on a worker, when the eye has gone 4 m, every 2 s, or the ground had holes ------------------
     const double mx = ewx - weedCx_, mz = ewz - weedCz_;
     if (!nearFuture_.valid() &&
-        (!weedLive_ || weedClock_ < weedPickT_ || ((mx * mx + mz * mz > 4.0 * 4.0 || weedHoles_) && weedClock_ - weedPickT_ > 0.5f) ||
+        (!weedLive_ || weedRepick || weedClock_ < weedPickT_ || ((mx * mx + mz * mz > 4.0 * 4.0 || weedHoles_) && weedClock_ - weedPickT_ > 0.5f) ||
          weedClock_ - weedPickT_ > 2.0f)) {   // (and every 2 s: the ground under it can change -- water turned on, a repaint)
         weedPickT_ = weedClock_;
+        weedRepick = false;
         weedCx_ = ewx, weedCz_ = ewz;
         const ClipGround *gp = &ground;
-        nearFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz]() {
+        const bool flush = bedFlush_;   // (the water's rules changed: the cache and the probe are picked again -- bedBlocks_)
+        bedFlush_ = false;
+        // (a WHOLE list, not a diff, after a flush, with the pool not yet live, or when the main thread asked -- gTsBedFull)
+        const bool wholePick = flush || !weedLive_ || gTsBedFull.exchange(0) != 0;
+        nearFuture_ = std::async(std::launch::async, [this, gp, ewx, ewz, flush, wholePick]() {
             NearPick out;
             out.cx = ewx, out.cz = ewz;
             const double c0n = double(ClipGround::kCell0);
             using Cand = BedCand;
-            for (int kind = 0; kind < kBedKinds; ++kind) {
-                if (kind == kBedReedFar || kind == kBedReed) continue;   // (the beds' -- below: one placement near and far)
-                // (user 2026-10-14: "remove the rocks from the water ... remove clams and crayfish" -- their rows stay in the
-                // table and their models in plantgen, unused)
-                if (kind == kBedBoulder || kind == kBedClam || kind == kBedCray) continue;
-                const BedSpec &sp = kBed[kind];
+            // (the STONES AND SHELLS FIRST, then the seaweed: a full pool turns away the last in the list -- 2026-12-01)
+            static constexpr int kPickOrder[kBedKinds] = {kBedBoulder, kBedClam, kBedWeed, kBedReed, kBedCray, kBedReedFar};
+            // THE BED'S OWN HEIGHT, AT ANY DISTANCE, ONE RULE (user 2026-12-01: v2_edit_011 "look at how the pebbles glitch
+            // through the water", then "make them all on one lod", "the rocks and seashells ARE STILL popping in instantly"):
+            // every stone, shell, pebble, crab and seaweed reads level 0's own texel off the BED PROBE (ClipGround::bedProbe --
+            // the DEM, its shore and the surveyed bed over the whole reach), near or far, so where one stands never depends on
+            // where the eye is -- and a block, once picked, is kept (bedBlocks_). (The levels' columns gave a stone its height
+            // from a point metres off, past level 0; groundTexel's texel had no shore at all -- every far lake read dry)
+            constexpr double kBedProbePadM = 250.0, kBedProbeMoveM = 200.0;
+            const double maxReach = std::max({kPebbleReachM, double(kBed[kBedBoulder].r), double(kBed[kBedWeed].r), double(kBed[kBedClam].r)});
+            // (the [L] lakebed switches, and THE PICK'S OWN RULES' VERSION in the top bits -- a rule changed in a live reload
+            //  empties the cache, or the blocks picked before it kept their old stones: bump kBedRulesVer with any change below)
+            constexpr uint32_t kBedRulesVer = 1;   // (1: no pebbles on the shore steps, 12-01)
+            const uint32_t bits = gWaterExtraBits ^ (kBedRulesVer << 26);
+            if (flush || bits != bedBits_) bedBlocks_.clear(), bedBits_ = bits;
+            if (flush || !bedProbe_ || std::fabs(ewx - bedProbeX_) > kBedProbeMoveM || std::fabs(ewz - bedProbeZ_) > kBedProbeMoveM) {
+                const double m = maxReach + kBedProbePadM;
+                const auto t0 = std::chrono::steady_clock::now();
+                auto p = std::make_shared<ClipGround::BedProbe>(const_cast<ClipGround *>(gp)->bedProbe(ewx - m, ewz - m, ewx + m, ewz + m));
+                if (gTsBedLog)
+                    std::printf("bedpick: probe %.0f ms (%d x %d, lakes %d)\n",
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), p->v.w, p->v.h,
+                                int(p->s.any)),
+                        std::fflush(stdout);
+                if (p->ok) bedProbe_ = p, bedProbeX_ = ewx, bedProbeZ_ = ewz;
+            }
+            const ClipGround::BedProbe *probe = static_cast<const ClipGround::BedProbe *>(bedProbe_.get());
+            const auto tPick = std::chrono::steady_clock::now();
+            int filled = 0;
+            auto exactTexel = [&](double wx, double wz, uint32_t *v) -> bool {
+                if (!probe || !probe->ok) return gp->texelAny(wx, wz, v);
+                *v = gp->bedTexel(int64_t(std::floor(wx / c0n)), int64_t(std::floor(wz / c0n)), *probe);
+                return true;
+            };
+            // IS THERE WATER IN OR NEAR A BLOCK (x0, z0)-(x1, z1)? -- the probe's own cover on a 5 x 5 grid over it and 8 m round
+            // (a block with no lake near it costs 25 reads, not a lattice). The probe's, not the levels': the answer is kept
+            auto bedBlockWet = [&](double x0, double z0, double x1, double z1) -> bool {
+                if (!probe || !probe->ok) return true;
+                constexpr double kPad = 8.0;
+                x0 -= kPad, z0 -= kPad, x1 += kPad, z1 += kPad;
+                for (int j = 0; j < 5; ++j)
+                    for (int i = 0; i < 5; ++i) {
+                        const double x = x0 + (x1 - x0) * double(i) / 4.0, z = z0 + (z1 - z0) * double(j) / 4.0;
+                        if ((probe->v.cover(x, z) >> 4) == 5) return true;   // (ClipGround's isWater)
+                    }
+                return false;
+            };
+            const bool bedRocks = (gWaterExtraBits >> 16) & 1u, weedVary = (gWaterExtraBits >> 17) & 1u;
+            // (bit 18: the seashells; bit 19: the crabs -- the [L] water rows)
+            const bool bedShells = (gWaterExtraBits >> 18) & 1u, bedCrabs = (gWaterExtraBits >> 19) & 1u;
+            // (THE BEACHES' COLOURED SHELLS ON THE BED TOO -- user 2026-12-01: "I want you to add the colorful seashells to the lake
+            //  beds as well": the scallop, clam and conch in orange, purple and cyan (kShellGroup -- shellModel))
+            std::vector<int> colShells;
+            for (size_t k = 0; k < kinds_.size(); ++k)
+                if (kinds_[k].group == kShellGroup && kinds_[k].model >= 0) colShells.push_back(int(k));
+            // ONE KIND'S BLOCK (bx, bz) -- nb x nb lattice cells from (bx * nb, bz * nb) -- into dst, whatever the eye
+            auto fillBlock = [&](int kind, const BedSpec &sp, int64_t bx, int64_t bz, int64_t nb, std::vector<BedCached> &dst) {
                 const double cm = double(sp.cell);
-                const int64_t g0 = int64_t(std::floor((ewx - sp.r) / cm)), g1 = int64_t(std::floor((ewx + sp.r) / cm));
-                const int64_t h0 = int64_t(std::floor((ewz - sp.r) / cm)), h1 = int64_t(std::floor((ewz + sp.r) / cm));
-                std::vector<Cand> cand;
-                for (int64_t gj = h0; gj <= h1; ++gj)
-                    for (int64_t gi = g0; gi <= g1; ++gi) {
+                const int64_t i0 = bx * nb, j0 = bz * nb;
+                if (!bedBlockWet(double(i0) * cm, double(j0) * cm, double(i0 + nb) * cm, double(j0 + nb) * cm)) return;
+                for (int64_t gj = j0; gj < j0 + nb; ++gj)
+                    for (int64_t gi = i0; gi < i0 + nb; ++gi) {
                         uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ (0x7EEDu + sp.salt * 7919u);
                         hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
                         const double wx = (double(gi) + 0.2 + 0.6 * double(hh & 255u) / 255.0) * cm;
                         const double wz = (double(gj) + 0.2 + 0.6 * double((hh >> 8) & 255u) / 255.0) * cm;
-                        const double dx = wx - ewx, dz = wz - ewz;
-                        const float d2 = float(dx * dx + dz * dz);
-                        if (d2 >= sp.r * sp.r) continue;
                         const float patch = 0.65f * weedNoise(wx, wz, 7.0, sp.salt) + 0.35f * weedNoise(wx, wz, 2.5, sp.salt + 6u);
-                        if (patch < sp.patchCut) continue;
-                        uint32_t v = 0;
-                        // (level 0 is 204.8 m across -- ~100 m round the eye; the seaweed's 160 m reaches past it, onto the next
-                        //  level's 20 cm columns, as the far reed beds read whichever level holds a point. A hole only where none does)
-                        if (!gp->texel0(int64_t(std::floor(wx / c0n)), int64_t(std::floor(wz / c0n)), &v) && !gp->texelAny(wx, wz, &v)) {
-                            out.holes = true;
-                            continue;
+                        // THE ROCK PILES (user 2026-12-01: "I want you to create areas where theres piles of rock underwater"): where a slow
+                        // 35 m noise runs high, every cell holds a stone whatever the patches say, and a heap of small stones on it
+                        float pileT = 0.0f;
+                        if (kind == kBedBoulder) {
+                            const float pn = weedNoise(wx, wz, 35.0, sp.salt + 23u);
+                            if (pn > 0.70f) pileT = std::min(1.0f, (pn - 0.70f) / 0.22f);
                         }
-                        if (!ClipGround::texelWet(v)) continue;
+                        if (patch < sp.patchCut && pileT <= 0.0f) continue;
+                        // (HALF THE PILES' CELLS -- user 2026-12-01, on their screen: "the pebbles is still too much")
+                        if (kind == kBedBoulder && pileT > 0.0f && (((hh * 0x9E3779B1u) ^ (hh >> 11)) & 0x10000u)) continue;
+                        // (the dice first, at the most the depth could allow -- the texel below costs more)
+                        if (pileT <= 0.0f && float((hh >> 16) & 1023u) / 1023.0f >= std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * sp.density)
+                            continue;
+                        uint32_t v = 0;
+                        if (!exactTexel(wx, wz, &v) || !ClipGround::texelWet(v)) continue;
                         const float depth = float(ClipGround::texelWater(v)) * float(c0n);
                         const float foot = gp->datumY + float(v & 0xFFFFu) * float(c0n);
                         if (depth < sp.dMin || depth > sp.dMax) continue;
                         const float edge = std::min(std::clamp((depth - sp.dMin) / 0.6f, 0.0f, 1.0f), std::clamp((sp.dMax - depth) / 2.0f, 0.0f, 1.0f));
-                        const float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
-                        if (float((hh >> 16) & 1023u) / 1023.0f >= p) continue;
+                        float p = std::clamp((patch - sp.patchCut) * 4.0f, 0.0f, 1.0f) * edge * sp.density;
+                        // THE SEAWEED VARIED (bit 17): bare sand between the beds, and thinner the deeper, to a quarter by ~30 m
+                        if (weedVary && kind == kBedWeed) {
+                            if (weedNoise(wx, wz, 25.0, sp.salt + 17u) < 0.38f) continue;
+                            p *= std::clamp(1.0f - (depth - 6.0f) / 32.0f, 0.25f, 1.0f);
+                        }
+                        if (float((hh >> 16) & 1023u) / 1023.0f >= p && pileT <= 0.0f) continue;
                         Weed w;
                         w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;
-                        // (seaweed, the one near kind left here) a height the water has room for: taller the deeper, to 6 m,
-                        // the tip 0.3 m under
-                        const float room = std::min(6.0f, depth - 0.3f), lo = 0.4f * room;
+                        const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                             (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                        if (kind == kBedCray) {   // (a crab: walks the bed from here -- see the walkers below)
+                            w.model = crayModel_, w.sx = gTsCrabSX, w.sz = gTsCrabSZ, w.h = float(gTsCrabSY) * VOXEL_M;
+                            w.homeX = wx, w.homeZ = wz, w.dir = uint8_t((hh >> 5) & 3u), w.timer = 0.3f * float((hh >> 12) & 7u);
+                            dst.push_back({key, w});
+                            continue;
+                        }
+                        if (kind == kBedClam) {   // (a shell, flat on the sand: the beaches' coloured ones, else a plClam shape)
+                            w.model = clamModel_[(hh >> 9) % 3u], w.sx = w.sz = 3, w.h = 0.1f;
+                            if (!colShells.empty()) {
+                                const Kind &sk = kinds_[size_t(colShells[(hh >> 14) % uint32_t(colShells.size())])];
+                                w.model = sk.model, w.sx = sk.sx, w.sz = sk.sz, w.h = float(sk.sy) * VOXEL_M;
+                                w.y = foot - VOXEL_M;
+                            }
+                            if (w.model >= 0) dst.push_back({key, w});
+                            continue;
+                        }
+                        if (kind == kBedBoulder) {   // (a stone of the library, half its ground line into the bed; it does not sway)
+                            const Kind &bk = kinds_[size_t(bedBoulders_[(hh >> 7) % uint32_t(bedBoulders_.size())])];
+                            w.model = bk.model, w.sx = bk.sx, w.sz = bk.sz, w.h = float(bk.sy) * VOXEL_M;
+                            w.y = foot - float(bk.groundVox) * VOXEL_M;
+                            if (w.model < 0) continue;
+                            // THE PILES ARE SMALL STONES (user 2026-12-01: "make the rocks much smaller when pilled up"): a mound of the
+                            // pebbles' smallest sizes, 2 to 7 to the cell (halved -- "the pebbles is still too much"), heaped toward the
+                            // cell's middle and the pile's (up to ~0.7 m); its keys the cell's plus 1..7
+                            if (pileT > 0.0f && !gTsPebbleModel.empty()) {
+                                const int n = std::min(7, 2 + int(pileT * 5.0f));
+                                for (int L = 1; L <= n; ++L) {
+                                    uint32_t lh = hh ^ (0x9E3779B9u * uint32_t(L));
+                                    lh ^= lh >> 15, lh *= 0x2C1B3C6Du, lh ^= lh >> 12;
+                                    const double ang = double(lh & 1023u) / 1023.0 * 6.2831853, rr = 1.3 * std::sqrt(double((lh >> 10) & 1023u) / 1023.0);
+                                    const size_t mi = std::min(gTsPebbleModel.size() - 1, size_t((((lh >> 20) % 5u) * 4u) + ((lh >> 24) & 1u)));
+                                    Weed c = w;
+                                    c.hash = lh;
+                                    c.model = gTsPebbleModel[mi];
+                                    c.sx = gTsPebbleSize[mi][0], c.sz = gTsPebbleSize[mi][2], c.h = float(gTsPebbleSize[mi][1]) * VOXEL_M;
+                                    c.wx = wx + rr * std::cos(ang), c.wz = wz + rr * std::sin(ang);
+                                    const float lift = 0.7f * pileT * float(1.0 - rr / 1.3) * float((lh >> 26) & 7u) / 7.0f;
+                                    c.y = foot - VOXEL_M + std::floor(lift / VOXEL_M) * VOXEL_M;
+                                    if (c.y + c.h > foot + depth - 0.3f) continue;   // (never out of the water)
+                                    dst.push_back({key | (uint64_t(L) << 52), c});
+                                }
+                                continue;
+                            }
+                            dst.push_back({key, w});
+                            continue;
+                        }
+                        // (seaweed) a height the water has room for: taller the deeper, to 6 m, the tip 0.3 m under
+                        // (varied -- bit 17: from an eighth of the room up, not 0.4 of it: short tufts among the tall)
+                        const float room = std::min(6.0f, depth - 0.3f),
+                                    lo = (weedVary ? 0.12f + 0.3f * float((hh >> 20) & 255u) / 255.0f : 0.4f) * room;
                         int ks[kWeedHeights], n = 0;
                         for (int k = 0; k < kWeedHeights; ++k) {
                             const float hm = float(kWeedH[k]) * float(c0n);
@@ -6462,23 +6976,106 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                         w.model = weedModel_[hk][sd];
                         w.sx = w.sz = 5, w.h = float(kWeedH[hk]) * float(c0n);
                         if (w.model < 0) continue;
-                        const uint64_t key = (uint64_t(kind) << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
-                                             (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
-                        // NEAR, IN ITS BANDS (2026-10-17): each its own slot, stacked on the one under it, so the sway bends
-                        // it (the reeds' way); past kWeedNearM the whole clump. A band's key carries its index + 1, the
-                        // whole clump's 0, so a clump crossing the line swaps cleanly
-                        const int np = weedPieces_[hk];
-                        if (d2 < kWeedNearM * kWeedNearM && np > 1 && weedPiece_[hk][sd][0] >= 0) {
-                            for (int pc = 0; pc < np; ++pc) {
-                                Weed b = w;
-                                b.model = weedPiece_[hk][sd][pc], b.piece = uint8_t(pc), b.pieces = uint8_t(np);
-                                b.pz0 = float(weedPieceZ0_[hk][sd][pc]) * float(c0n);
-                                b.ph = float(weedPieceH_[hk][sd][pc]) * float(c0n);
-                                b.y = foot + b.pz0;
-                                if (b.model >= 0) cand.push_back({d2, key | (uint64_t(pc + 1) << 52), b});
+                        dst.push_back({key, w, int16_t(hk), int16_t(sd)});
+                    }
+            };
+            // THE PEBBLE BEDS' BLOCK (see gTsPebbleModel): a 0.7 m lattice; a bed where a 22 m noise runs high, packed full in
+            // its middle and thinning to its rim; 0.2..40 m of water, a quarter of them in the bank's shallows (under 3 m)
+            auto fillPebbles = [&](int64_t bx, int64_t bz, int64_t nb, std::vector<BedCached> &dst) {
+                const int64_t i0 = bx * nb, j0 = bz * nb;
+                const double bx0 = double(i0) * kPebbleCellM, bz0 = double(j0) * kPebbleCellM;
+                const double bx1 = double(i0 + nb) * kPebbleCellM, bz1 = double(j0 + nb) * kPebbleCellM;
+                // (where the 22 m noise cannot reach a bed's 0.6 -- its corners all under 0.5 -- or no water is near: none)
+                if (weedNoiseMax(bx0, bz0, bx1, bz1, 22.0, 0x9EBu) < 0.5f || !bedBlockWet(bx0, bz0, bx1, bz1)) return;
+                for (int64_t gj = j0; gj < j0 + nb; ++gj)
+                    for (int64_t gi = i0; gi < i0 + nb; ++gi) {
+                        uint32_t hh = uint32_t(gi) * 2654435761u ^ uint32_t(gj) * 40503u ^ 0x9EBB1Eu;
+                        hh ^= hh >> 15, hh *= 0x2C1B3C6Du, hh ^= hh >> 12;
+                        const double wx = (double(gi) + 0.25 + 0.5 * double(hh & 255u) / 255.0) * kPebbleCellM;
+                        const double wz = (double(gj) + 0.25 + 0.5 * double((hh >> 8) & 255u) / 255.0) * kPebbleCellM;
+                        const float bed = weedNoise(wx, wz, 22.0, 0x9EBu) * 0.8f + weedNoise(wx, wz, 5.0, 0x9ECu) * 0.2f;
+                        if (bed < 0.6f) continue;
+                        if (float((hh >> 16) & 1023u) / 1023.0f >= std::clamp((bed - 0.6f) / 0.12f, 0.0f, 1.0f) * 0.95f) continue;
+                        uint32_t v = 0;
+                        if (!exactTexel(wx, wz, &v) || !ClipGround::texelWet(v)) continue;
+                        const float depth = float(ClipGround::texelWater(v)) * float(c0n);
+                        if (depth < 0.2f || depth > 40.0f) continue;
+                        // (A QUARTER ON THE BANKS -- user 2026-12-01: "thin out the pebbles in half on the banks", "reduce the pebbles in
+                        //  half again": under 3 m of water three in four go -- the hash mixed again, so not one colour or size)
+                        // (...AND NONE ON THE SHORE STEPS -- user 2026-12-01: "keep the pebbles off the shore steps" ("keep seaweed",
+                        //  "keep rocks": the pebble beds alone): the new water's bed steps down in kSmoothFrom 10 layers off the shore
+                        //  (ClipGround waterDepthHere's terraces) and is one smooth bowl past them; the 10th layer stands at
+                        //  0.15 + 0.75 x 0.4 m x 13.5 drops = 4.2 m, so a pebble bed starts under kShoreStepsM of water)
+                        constexpr float kShoreStepsM = 4.3f;
+                        if (depth < kShoreStepsM) continue;
+                        if (depth < 3.0f && (((hh * 0x9E3779B1u) ^ (hh >> 13)) & 0xC000u)) continue;
+                        // (more small than big: the sizes 0..3 by 40/30/20/10 %; the colours even)
+                        const uint32_t sz = ((hh >> 20) % 10u) < 4u ? 0u : ((hh >> 20) % 10u) < 7u ? 1u : ((hh >> 20) % 10u) < 9u ? 2u : 3u;
+                        const size_t mi = std::min(gTsPebbleModel.size() - 1, size_t(((hh >> 24) % 7u) * 4u + sz));
+                        Weed w;
+                        w.wx = wx, w.wz = wz, w.hash = hh, w.kind = kBedBoulder;
+                        w.model = gTsPebbleModel[mi];
+                        w.sx = gTsPebbleSize[mi][0], w.sz = gTsPebbleSize[mi][2], w.h = float(gTsPebbleSize[mi][1]) * VOXEL_M;
+                        w.y = gp->datumY + float(v & 0xFFFFu) * float(c0n) - VOXEL_M;
+                        const uint64_t pkey = (kPebbleKey << 56) | ((uint64_t(uint32_t(int32_t(gi))) & 0x3FFFFFFull) << 26) |
+                                              (uint64_t(uint32_t(int32_t(gj))) & 0x3FFFFFFull);
+                        dst.push_back({pkey, w});
+                    }
+            };
+            // EACH KIND, BLOCK BY BLOCK: a block in the cache is taken as it is; a new one filled and kept. Then the disc's own
+            // (d2 < r^2), nearest first to the kind's share of the pool. A seaweed near the eye goes in its bands (the sway)
+            auto blockKey = [](int kind, int64_t bx, int64_t bz) {
+                return (uint64_t(kind) << 56) | ((uint64_t(bx) & 0xFFFFFFFull) << 28) | (uint64_t(bz) & 0xFFFFFFFull);
+            };
+            for (int ko = 0; ko < kBedKinds + 1; ++ko) {
+                const bool pebbles = ko == kBedKinds;   // (the pebble beds last: kind kPebbleKey)
+                const int kind = pebbles ? int(kPebbleKey) : kPickOrder[ko];
+                if (kind == kBedReedFar || kind == kBedReed) continue;   // (the beds' -- below: one placement near and far)
+                if (((kind == kBedBoulder || pebbles) && (!bedRocks || bedBoulders_.empty())) || (kind == kBedClam && !bedShells) ||
+                    (kind == kBedCray && (!bedCrabs || crayModel_ < 0)) || (pebbles && gTsPebbleModel.empty()))
+                    continue;
+                BedSpec sp = pebbles ? kBed[kBedBoulder] : kBed[kind];
+                if (kind == kBedBoulder) sp.dMax = 40.0f;
+                if (pebbles) sp.r = float(kPebbleReachM), sp.cell = float(kPebbleCellM), sp.cap = kPebbleCap;
+                const double cm = double(sp.cell);
+                const int64_t nb = std::max<int64_t>(1, int64_t(16.0 / cm));
+                const double bm = double(nb) * cm, r2 = double(sp.r) * double(sp.r);
+                const int64_t bx0 = int64_t(std::floor((ewx - sp.r) / bm)), bx1 = int64_t(std::floor((ewx + sp.r) / bm));
+                const int64_t bz0 = int64_t(std::floor((ewz - sp.r) / bm)), bz1 = int64_t(std::floor((ewz + sp.r) / bm));
+                std::vector<Cand> cand;
+                for (int64_t bz = bz0; bz <= bz1; ++bz)
+                    for (int64_t bx = bx0; bx <= bx1; ++bx) {
+                        const double nx = std::clamp(ewx, double(bx) * bm, double(bx + 1) * bm) - ewx;
+                        const double nz = std::clamp(ewz, double(bz) * bm, double(bz + 1) * bm) - ewz;
+                        if (nx * nx + nz * nz >= r2) continue;
+                        const uint64_t bk = blockKey(kind, bx, bz);
+                        auto it = bedBlocks_.find(bk);
+                        if (it == bedBlocks_.end()) {
+                            std::vector<BedCached> fresh;
+                            if (pebbles) fillPebbles(bx, bz, nb, fresh);
+                            else fillBlock(kind, sp, bx, bz, nb, fresh);
+                            it = bedBlocks_.emplace(bk, std::move(fresh)).first;
+                            ++filled;
+                        }
+                        for (const BedCached &e : it->second) {
+                            const double dx = e.w.wx - ewx, dz = e.w.wz - ewz;
+                            const float d2 = float(dx * dx + dz * dz);
+                            if (double(d2) >= r2) continue;
+                            // NEAR, IN ITS BANDS (2026-10-17): each its own slot, stacked on the one under it, so the sway bends it
+                            // (the reeds' way); past kWeedNearM the whole clump. A band's key carries its index + 1
+                            if (e.hk >= 0 && d2 < kWeedNearM * kWeedNearM && weedPieces_[e.hk] > 1 && weedPiece_[e.hk][e.sd][0] >= 0) {
+                                const int np = weedPieces_[e.hk];
+                                for (int pc = 0; pc < np; ++pc) {
+                                    Weed b = e.w;
+                                    b.model = weedPiece_[e.hk][e.sd][pc], b.piece = uint8_t(pc), b.pieces = uint8_t(np);
+                                    b.pz0 = float(weedPieceZ0_[e.hk][e.sd][pc]) * float(c0n);
+                                    b.ph = float(weedPieceH_[e.hk][e.sd][pc]) * float(c0n);
+                                    b.y = e.w.y + b.pz0;
+                                    if (b.model >= 0) cand.push_back({d2, e.key | (uint64_t(pc + 1) << 52), b});
+                                }
+                            } else {
+                                cand.push_back({d2, e.key, e.w});
                             }
-                        } else {
-                            cand.push_back({d2, key, w});
                         }
                     }
                 if (int(cand.size()) > sp.cap) {   // nearest first, each kind its own share of the pool
@@ -6486,6 +7083,28 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                     cand.resize(size_t(sp.cap));
                 }
                 out.cands.insert(out.cands.end(), cand.begin(), cand.end());
+            }
+            // (blocks well out of every kind's reach go -- the cache holds the disc and a rim, not the whole trip)
+            {
+                const double keep = maxReach + 300.0;
+                for (auto it = bedBlocks_.begin(); it != bedBlocks_.end();) {
+                    const int kind = int(it->first >> 56);
+                    const double cm = kind == int(kPebbleKey) ? kPebbleCellM : double(kBed[std::min(kind, 5)].cell);
+                    const double bm = double(std::max<int64_t>(1, int64_t(16.0 / cm))) * cm;
+                    const int64_t bx = int64_t(int32_t(uint32_t(((it->first >> 28) & 0xFFFFFFFull) << 4)) >> 4);
+                    const int64_t bz = int64_t(int32_t(uint32_t((it->first & 0xFFFFFFFull) << 4)) >> 4);
+                    const double dx = (double(bx) + 0.5) * bm - ewx, dz = (double(bz) + 0.5) * bm - ewz;
+                    if (dx * dx + dz * dz > keep * keep) it = bedBlocks_.erase(it);
+                    else ++it;
+                }
+            }
+            if (gTsBedLog) {
+                size_t nk[8] = {};
+                for (const BedCand &c : out.cands) ++nk[std::min<uint64_t>(7, c.key >> 56)];
+                std::printf("bedpick: %.0f ms, %d new blocks, %zu kept, %zu candidates (weed %zu rock %zu shell %zu crab %zu pebble %zu)\n",
+                            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tPick).count(), filled,
+                            bedBlocks_.size(), out.cands.size(), nk[kBedWeed], nk[kBedBoulder], nk[kBedClam], nk[kBedCray], nk[7]),
+                    std::fflush(stdout);
             }
             // THE NEAR BEDS: the far worker's tiles (reedTileAt -- the same rule, the same tiles) inside kReedNearM, each cut
             // in its bands so it bends in the wind; past kReedNearM the far worker's whole tiles. Walking only moves where a
@@ -6513,6 +7132,31 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                         if (w.model >= 0) out.cands.push_back({d2, base | (uint64_t(pc) << 52), w});
                     }
                 }
+            // THE DIFF (see gTsBedPrev): against the keys the last pick sent -- the new ones as they are, the gone with d2 -1,
+            // and a last entry d2 -2 marking it a diff. The main thread then touches only what changed
+            {
+                const auto tDiff = std::chrono::steady_clock::now();
+                std::unordered_set<uint64_t> now;
+                now.reserve(out.cands.size() * 2 + 16);
+                for (const BedCand &c : out.cands) now.insert(c.key);
+                size_t added = 0, gone = 0;
+                if (!wholePick && gTsBedPrev) {
+                    std::vector<BedCand> delta;
+                    for (const BedCand &c : out.cands)
+                        if (!gTsBedPrev->count(c.key)) delta.push_back(c), ++added;
+                    for (uint64_t k : *gTsBedPrev)
+                        if (!now.count(k)) delta.push_back({-1.0f, k, Weed{}}), ++gone;
+                    delta.push_back({-2.0f, ~0ull, Weed{}});
+                    out.cands.swap(delta);
+                }
+                if (!gTsBedPrev) gTsBedPrev = new std::unordered_set<uint64_t>();
+                gTsBedPrev->swap(now);
+                if (gTsBedLog)
+                    std::printf("bedpick: diff %.0f ms on the worker (%s: +%zu -%zu)\n",
+                                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tDiff).count(),
+                                wholePick ? "whole" : "diff", added, gone),
+                        std::fflush(stdout);
+            }
             return out;
         });
     }
@@ -6521,10 +7165,20 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
     // wet bed it likes (0.4..25 m) nor more than 4 m from where it was found; their slots go up every frame
     {
         std::vector<std::pair<int, int>> runs;
-        for (size_t i = 0; i < weeds_.size(); ++i) {
+        // (only the crabs' own slots -- gTsCrabList, in slot order; was every slot of the pool, every frame)
+        // (...and a step each kCrabStepS, with the time since the last -- see gTsCrabAcc)
+        static const std::vector<int> kNone;
+        gTsCrabAcc += dt;
+        const float cdt = gTsCrabAcc;
+        const bool crabStep = cdt >= kCrabStepS;
+        if (crabStep) gTsCrabAcc = 0.0f;
+        std::vector<std::pair<int, float3>> crabMoves;   // (each step's travel, for its motion vector -- World::setTreeMotion)
+        for (const int ci : (crabStep && gTsCrabList) ? *gTsCrabList : kNone) {
+            const size_t i = size_t(ci);
+            if (i >= weeds_.size()) continue;
             Weed &w = weeds_[i];
             if (w.h <= 0.0f || w.kind != kBedCray) continue;
-            w.timer -= dt;
+            w.timer -= cdt;
             w.hash = w.hash * 1664525u + 1013904223u;
             if (w.timer <= 0.0f) {
                 w.walking = !w.walking;
@@ -6532,7 +7186,8 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                 if (!w.walking && ((w.hash >> 16) & 3u) == 0u) w.dir = uint8_t((w.dir + (((w.hash >> 18) & 1u) ? 1u : 3u)) & 3u);
             }
             if (!w.walking) continue;
-            const double nx = w.wx + double(kBedC[w.dir]) * 0.25 * double(dt), nz = w.wz - double(kBedS[w.dir]) * 0.25 * double(dt);
+            // (a crab's scuttle, 0.4 m/s -- 2026-12-01; the crayfish crawled at 0.25)
+            const double nx = w.wx + double(kBedC[w.dir]) * 0.4 * double(cdt), nz = w.wz - double(kBedS[w.dir]) * 0.4 * double(cdt);
             float foot = 0.0f, depth = 0.0f;
             const bool ok2 = bedAt(nx, nz, &foot, &depth, nullptr) && depth > 0.4f && depth < 25.0f &&
                              (nx - w.homeX) * (nx - w.homeX) + (nz - w.homeZ) * (nz - w.homeZ) < 16.0;
@@ -6540,13 +7195,28 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                 w.dir = uint8_t((w.dir + 2u) & 3u), w.walking = false, w.timer = 1.0f;
                 continue;
             }
+            const float3 step(float(nx - w.wx), foot - w.y, float(nz - w.wz));
             w.wx = nx, w.wz = nz, w.y = foot;
+            crabMoves.push_back({kWeedBase + int(i), step});
+            // (its legs go as it goes: the beach crab's walk, one 16-frame cycle each 0.24 m -- pz0 is a crab's odometer)
+            if (!gTsCrabWalk.empty()) {
+                w.pz0 = std::fmod(w.pz0 + 0.4f * cdt, 0.24f);
+                w.model = gTsCrabWalk[size_t(int(w.pz0 / 0.24f * float(gTsCrabWalk.size()))) % gTsCrabWalk.size()];
+            }
             placeWeed(int(i), ground.originX, ground.originZ);
             const int s = kWeedBase + int(i);
             if (!runs.empty() && runs.back().second == s) runs.back().second = s + 1;
             else runs.push_back({s, s + 1});
         }
         if (!runs.empty()) world.setTreeBand(slots_, runs, false, /*soft=*/true);
+        // ...AND THE STEP IN ITS MOTION VECTOR (user 2026-12-01: "the crabs ... are glitching out"): setTreeBand writes a
+        // slot as standing still, so each 10 Hz step was a 4 cm jump the denoiser and frame generation were told did not
+        // happen. The step's travel goes in on the frame it is taken; last frame's walkers are zeroed when they stop
+        if (!crabMoves.empty() || !gTsCrabMovedWas.empty()) {
+            world.setTreeMotion(crabMoves, gTsCrabMovedWas);
+            gTsCrabMovedWas.clear();
+            for (const auto &m : crabMoves) gTsCrabMovedWas.push_back(m.first);
+        }
     }
     static const bool kWeedLog = std::getenv("V2_WEED_LOG") != nullptr;   // a MEASURING switch
     static float weedLogT = 0.0f;
@@ -6578,10 +7248,16 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
     // as a flower does. Metres a metre from the foot. Boulders, clams and crayfish do not sway.
     const float ux = grassHx_, uz = grassHz_;
     const float wind = std::clamp(std::max(gSp_, 1.0f) / 6.0f, 0.2f, 1.5f);
-    for (size_t i = 0; i < weeds_.size(); ++i) {
+    // (only the swaying kinds near the eye -- gTsSwayNear, in slot order; was every slot of the pool, every frame. A seaweed
+    //  past kWeedSwayM stands still: since the reach x3 it went out to 480 m, ~88 k clumps leaned each frame unseen)
+    static const std::vector<int> kNoSway;
+    for (const int si : gTsSwayNear ? *gTsSwayNear : kNoSway) {
+        const size_t i = size_t(si);
+        if (i >= weeds_.size()) continue;
         const Weed &w = weeds_[i];
         if (w.h <= 0.0f || (w.kind != kBedWeed && w.kind != kBedReed && w.kind != kBedReedFar)) continue;
         if (w.kind == kBedReedFar && (w.wx - ewx) * (w.wx - ewx) + (w.wz - ewz) * (w.wz - ewz) > 250.0 * 250.0) continue;
+        if (w.kind == kBedWeed && (w.wx - ewx) * (w.wx - ewx) + (w.wz - ewz) * (w.wz - ewz) > kWeedSwayM * kWeedSwayM) continue;
         const float g = gustAt(w.wx, w.wz);
         const float hf = float(w.hash & 1023u) / 1023.0f;
         const float ph = 6.2831853f * float((w.hash >> 10) & 1023u) / 1023.0f;
@@ -7462,6 +8138,7 @@ bool TreeStream::trunkAt(double wx, double wz, float bodyM) const {
 }
 
 static double gFillMs[5] = {}, gRockNearMs = 0.0, gPublishMs = 0.0;   // (the hitch trace, below)
+static double gRecMs[5] = {}, gRegMs[5] = {};   // (...and a REGION's share of a pooled batch's time -- 2026-12-01: 384 far regions of 2-50 trees, 88 ms)   // (a layer's pooled fill, ms a record -- the batch cap in update, user 2026-12-01)
 static int gFillN[5] = {};
 // THE TREE LAYER'S FLAT INDEX (wideIx_, treestream.h), made from its two maps: the square that holds every region with
 // crowns and every one drawn, a byte and a step each. Not made (valid stays false) for a square past 4096 x 4096 regions.
@@ -7542,6 +8219,8 @@ void TreeStream::filledMap(double wx, double wz, std::vector<uint32_t> *out, int
     *filledR = float(best);
 }
 
+std::unordered_set<int64_t> gTsRefreshKeys[8];   // (external -- see gTsCrabWalk's note: THIS was the crash)   // (restreamAll: regions to fill again in place, by layer)
+static double gTsEyeX = 0.0, gTsEyeZ = 0.0;          // (the eye, world metres -- update)
 bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     {   // V2_SAMPLE_PROF=1 (MEASURING, the 11-23 tree-LOD pass: "update 16.6 ms" with 0.6 ms of fills -- where is the rest?):
         // this, the frame's thread, sampled; --profile prints the report at exit
@@ -7582,6 +8261,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     if (!ok || kinds_.empty() || !ground.ok) return false;
     const auto t0 = std::chrono::steady_clock::now();
     const double ex = ground.originX + eye.x, ez = ground.originZ + eye.z;
+    gTsEyeX = ex, gTsEyeZ = ez;   // (restreamAll's middle)
     {   // HOW FAST THE EYE IS GOING over the ground (world metres a second of the clock) -- fastEye_, for the flowers' and
         // mushrooms' regions below: on past kPlantFastMs, off under kPlantSlowMs. A hop's one frame of "speed" (G, /tp, a
         // respawn) holds a single update's plant fills back, no more
@@ -7973,7 +8653,9 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             if (ac != L.active.end()) {
                 // (THINNED: one whose step is to change goes in the list too -- filled again into a new block, the old one
                 //  drawn until then and let go as the new one goes in, so nothing blinks)
-                if (!thin || treeStepAt(std::sqrt(mx * mx + mz * mz), ac->second.step) == ac->second.step) continue;
+                // (...AND ONE MARKED TO BE PLACED AGAIN -- restreamAll: the same way, drawn until its new fill goes in)
+                if (!gTsRefreshKeys[li].count(kv.first) &&
+                    (!thin || treeStepAt(std::sqrt(mx * mx + mz * mz), ac->second.step) == ac->second.step)) continue;
             }
             in.push_back({mx * mx + mz * mz, kv.first});
         }
@@ -8121,13 +8803,14 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
         static const double kRecsX = std::getenv("V2_FILL_RECS_X") ? std::atof(std::getenv("V2_FILL_RECS_X")) : 1.0;   // (a MEASURING knob)
         const int kFillRecs = bootRush ? 4000 : int(4000.0 * kRecsX * std::clamp(gFrameBudget.budgetMs / 4.0, 1.0, 6.0));
         int recs = 0;
+        double srcRecs = 0.0;   // (the picks' SOURCE records -- the region's whole list, which a thinned fill walks: the batch cap)
         int recsNet = 0;   // (this update's picks' net change in the layer's trees -- the far room's guard below)
         // ...ON EVERY CORE (the 10-30 optimisation pass: "optimize terrain generation"): the regions are picked and their
         // blocks taken here in the same order as ever; a tree or shrub region with no worked or saved tree in it
         // (fillsAlone) then fills on the pool, its trunks handed back and put in trunkGrid_ in the old order after --
         // the same slots and grid as one at a time. The rest fill here, after. V2_FILL_SERIAL=1: all here, as before.
         static const bool kFillSerial = std::getenv("V2_FILL_SERIAL") != nullptr;
-        struct Job { int64_t k; Active a; bool par, done; std::vector<std::pair<int64_t, int>> trunks; };
+        struct Job { int64_t k; Active a; bool par, done; std::vector<std::pair<int64_t, int>> trunks; float ms = 0.0f; };
         std::vector<Job> jobs;
         const bool pool = !kFillSerial && (li == kTreeL || li == kShrubL);   // (the rest fill as they are picked, as ever)
         // THE FLOWERS' REGIONS GROWN ON EVERY CORE FIRST (2026-11-12, earth.bat's hitches: genFlowers walks a region's
@@ -8212,7 +8895,11 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                 if (thin) {
                     const auto ac = L.active.find(q.second);
                     const int st = treeStepAt(std::sqrt(q.first), ac != L.active.end() ? ac->second.step : 0);
-                    while ((2 << vd) <= st && vd < 3) ++vd;
+                    // (BY ITS THINNING FACTOR, as fill picks its view -- user 2026-12-01's hitch watch: 1-region fills of 51-987
+                    //  trees taking 60-180 ms. This compared the step's CODE (kThinCode0 + level, ~1003) with 2 << vd, so every
+                    //  thinned region was asked ready at level 3 while fill read level 0 -- the 1 m ground over 300 m, never
+                    //  warmed, read off the packed map on the fill's own thread)
+                    while (double(2 << vd) <= thinFactor(st) && vd < 3) ++vd;
                 }
                 if (!ground.viewReadyAt(vd, rx * kRegionM - pad, rz * kRegionM - pad, (rx + 1) * kRegionM + pad, (rz + 1) * kRegionM + pad)) {
                     // (...and not the whole list asked, every frame: a load's thousands of regions not in yet were each
@@ -8274,6 +8961,20 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                     recsNet += grow;
                 }
             }
+            // THE BATCH BY ITS MEASURED COST A TREE (user 2026-12-01, flying earth.bat: "you cant patch that?" -- hitches of
+            // 100-260 ms, "pre: trees update" all of it, at 45-470 m/s): the picks above are bounded by an AVERAGE region's
+            // time and by records x up to 8 while near detail waits -- dense regions (the North Cascades' lidar forest) make
+            // one pooled batch run far past both. Now each layer keeps what its pooled batches cost a record (gRecMs, below),
+            // and past the first region no more go in once the batch would cost over kBatchMs (or the frame's slice, if more).
+            // Near detail comes in over a few more frames instead of in one long one. V2_FILL_BATCH_MS=0: as before
+            static const double kBatchMs = std::getenv("V2_FILL_BATCH_MS") ? std::atof(std::getenv("V2_FILL_BATCH_MS")) : 12.0;
+            if (!bootRush && fills > 0 && kBatchMs > 0.0 && gRecMs[li] > 0.0 &&
+                std::max((srcRecs + double(L.regions[q.second].size())) * gRecMs[li], double(fills + 1) * gRegMs[li]) >
+                    std::max(kBatchMs, sliceLeft)) {
+                if (isTree) ++waitSlice_;
+                break;
+            }
+            srcRecs += double(L.regions[q.second].size());
             a.start = allocBlock(L, a.n);
             if (a.start < 0) {   // the band is full: this region waits
                 if (isTree) ++waitBand_;
@@ -8322,15 +9023,44 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
                         if (j.par) fill(ground, li, j.k, j.a, &j.trunks);
                 } else {
                     std::for_each(std::execution::par, jobs.begin(), jobs.end(), [&](Job &j) {
-                        if (j.par) fill(ground, li, j.k, j.a, &j.trunks);
+                        if (!j.par) return;
+                        const auto tj = std::chrono::steady_clock::now();
+                        fill(ground, li, j.k, j.a, &j.trunks);
+                        j.ms = float(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tj).count());
                     });
+                }
+                {   // (what a record cost this batch, wall time on this thread -- the batch cap above reads it)
+                    // (...A SOURCE RECORD, not a kept one -- 2026-12-01's log: 34 far regions at step 1010 kept 4,016 trees and took
+                    //  167 ms, a thinned fill walking each region's whole list: kept records made that batch look free)
+                    double recsP = 0.0;
+                    for (const Job &j : jobs)
+                        if (j.par) recsP += double(L.regions.count(j.k) ? L.regions[j.k].size() : size_t(j.a.n));
+                    if (recsP >= 256.0) {
+                        const double per = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count() / recsP;
+                        gRecMs[li] = gRecMs[li] > 0.0 ? 0.8 * gRecMs[li] + 0.2 * per : per;
+                        int nPj = 0;
+                        for (const Job &j : jobs) nPj += j.par ? 1 : 0;
+                        const double perReg = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count() / double(std::max(1, nPj));
+                        gRegMs[li] = gRegMs[li] > 0.0 ? 0.8 * gRegMs[li] + 0.2 * perReg : perReg;
+                    }
                 }
                 if (static const bool kSlowFill = std::getenv("V2_SLOW_FILL") != nullptr; kSlowFill) {
                     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tf0).count();
                     int recsN = 0, maxStep = 0;
                     for (const Job &j : jobs) recsN += j.par ? j.a.n : 0, maxStep = std::max(maxStep, j.a.step);
-                    if (ms > 10.0)
+                    if (ms > 10.0) {
                         std::printf("slow fill (pool): layer %d -- %d regions, %d recs, max step %d, %.1f ms%c", li, nPar, recsN, maxStep, ms, 10);
+                        // (THE SLOWEST REGION OF IT, 2026-12-01: 14 regions, 7,205 trees, 165 ms -- one region is the hitch; which,
+                        //  and what it holds)
+                        const Job *w = nullptr;
+                        for (const Job &j : jobs)
+                            if (j.par && (!w || j.ms > w->ms)) w = &j;
+                        if (w)
+                            std::printf("slow fill (slowest): layer %d region %d,%d -- %.1f ms, %zu in its list, %d kept, step %d, refill %d%c", li,
+                                        int(w->k >> 32), int(int32_t(uint32_t(w->k))), double(w->ms),
+                                        L.regions.count(w->k) ? L.regions[w->k].size() : size_t(0), w->a.n, w->a.step,
+                                        int(L.active.count(w->k)), 10);
+                    }
                 }
             }
             // (V2_FILL_CHECK=1: each pooled region filled again here, one at a time, and every slot and trunk compared)
@@ -8373,6 +9103,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             for (Job &j : jobs) {
                 // (a thinned region filled again at its new step: its old block and trunks out first)
                 const auto c0 = cNow();
+                if (gTsRefreshKeys[li].erase(j.k) && li == kRockL) rockNearDirty_ = true;   // (placed again -- restreamAll)
                 if (const auto ac = L.active.find(j.k); ac != L.active.end()) {
                     if (isTree && (ac->second.step <= 1 || farTrunksInGrid())) {   // (a thinned one has none in it -- see fill)
                         const int rx = int(j.k >> 32), rz = int(int32_t(uint32_t(j.k)));
@@ -8734,9 +9465,9 @@ bool TreeStream::loadRocks(const std::string &path, std::string *err) {
         std::string sp = path;
         if (sp.size() > 11 && sp.compare(sp.size() - 11, 11, ".vbboulders") == 0) sp.replace(sp.size() - 11, 11, ".vbbshapes");
         if (const char *e = std::getenv("V2_ROCK_SHAPES")) sp = e;   // (a test's: another map's lidar stones)
-        gRockShapes.clear();
-        if (sp != path && std::filesystem::exists(sp) && !stonegen::loadLidarShapes(sp, &gRockShapes)) gRockShapes.clear();
-        if (!gRockShapes.empty()) std::printf("  rocks    %zu stones from the map's own lidar boulders (%s)\n", gRockShapes.size(), sp.c_str());
+        gTsRockShapes.clear();
+        if (sp != path && std::filesystem::exists(sp) && !stonegen::loadLidarShapes(sp, &gTsRockShapes)) gTsRockShapes.clear();
+        if (!gTsRockShapes.empty()) std::printf("  rocks    %zu stones from the map's own lidar boulders (%s)\n", gTsRockShapes.size(), sp.c_str());
     }
     Layer &L = lay_[kRockL];
     for (const B &b : bs) {
@@ -9088,6 +9819,25 @@ void TreeStream::forgetWork() {
     activeRegions = activeTrees = activeShrubs = activeFlowers = activeRocks = activeMushrooms = 0;
     pendAll_ = true;
     rockNearDirty_ = true;
+}
+
+void TreeStream::restreamAll() {
+    // IN PLACE, AND ONLY ROUND THE EYE (user 2026-11-30: "the trees keep unloading and loading themselves ... when moving"):
+    // every region was let go and streamed in again -- the whole wood blinked each time the walk's window moved. Now the
+    // regions within kRefreshM of the eye (all the cut ground reaches: ClipGround::easedGroundM answers inside the window
+    // alone) are marked, and each is filled again while the old one is still drawn, swapped in as it lands (update's
+    // commit, the thinned regions' own way) -- nothing blinks
+    constexpr double kRefreshM = 420.0;
+    int n = 0;
+    for (int li = 0; li < kLayers; ++li)
+        for (const auto &kv : lay_[li].active) {
+            const int rx = int(kv.first >> 32), rz = int(int32_t(uint32_t(kv.first)));
+            const double dx = std::max({0.0, double(rx) * kRegionM - gTsEyeX, gTsEyeX - double(rx + 1) * kRegionM});
+            const double dz = std::max({0.0, double(rz) * kRegionM - gTsEyeZ, gTsEyeZ - double(rz + 1) * kRegionM});
+            if (dx * dx + dz * dz <= kRefreshM * kRefreshM) gTsRefreshKeys[li].insert(kv.first), ++n;
+        }
+    std::printf("  trees    %d regions round you placed again, in place -- the ground under them changed\n", n);
+    std::fflush(stdout);
 }
 
 void TreeStream::growTick(World &world) {

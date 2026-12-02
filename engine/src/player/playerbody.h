@@ -56,6 +56,9 @@ inline constexpr float kThirdPersonM = 4.0f;
 // the rod's angles (kRodBack...). A global rather than a State field or a member -- neither the body nor the app changes
 // its layout, so a running game takes it on a code swap (blink)
 inline bool gBodyRodCast = false;
+// IN A CANOE (user 2026-12-01, a shot from under the water: "feet appear through the boat"): the riding pose let his legs
+// down either side of a horse -- through the hull's floor, 15 cm under the water. Set by app_frame.cpp; see poseRide
+inline bool gBodyCanoe = false;
 
 class PlayerBody {
   public:
@@ -113,6 +116,8 @@ class PlayerBody {
     // with the forearm, so it is the body's own frame while the arm hangs as in idle. False when he is not drawn.
     // ...AND HOW FAR THE SPEAR IS IN ITS THROW'S HOLD, 0..1 (poseSpear): the fist points it where he looks at 1
     float spearHold() const { return spearHold_; }
+    // (a part's index by name, for the app -- first person's body, which parts stay a shadow: app_sun.cpp)
+    int partOf(const char *nm) const { return partIndex(nm); }
     bool hand(float basis[9], float fist[3]) const {
         if (!handOk_) return false;
         for (int i = 0; i < 9; ++i) basis[i] = handB_[i];
@@ -1707,10 +1712,14 @@ class PlayerBody {
     //    vertical (the knee out to his side: either side of the horse) and let down kRideDrop (the leg hangs round the
     //    barrel instead of lying along its back)
     static constexpr float kRideSplay = 0.50f, kRideDrop = 0.60f;
+    // (...IN A CANOE, SAT LOW WITH HIS KNEES UP -- gBodyCanoe: the legs lifted kCanoeLift about the hips instead of let down,
+    //  the knees a little apart -- the feet on the hull's floor in front of him, inside it)
+    static constexpr float kCanoeLift = -0.85f, kCanoeSplay = 0.15f;
     void poseRide() {
         const float vs = voxM_ / VOXEL_M;
         // down: a forward (-y) thigh toward -z is +drop about +x
-        const float cb = std::cos(kRideDrop), sb = std::sin(kRideDrop);
+        const float drop = gBodyCanoe ? kCanoeLift : kRideDrop, splay = gBodyCanoe ? kCanoeSplay : kRideSplay;
+        const float cb = std::cos(drop), sb = std::sin(drop);
         const float Mx[9] = {1.0f, 0.0f, 0.0f, 0.0f, cb, -sb, 0.0f, sb, cb};
         for (int side = 0; side < 2; ++side) {
             const int th = partIndex(side ? "thigh_r" : "thigh_l"), ca = partIndex(side ? "calf_r" : "calf_l"),
@@ -1720,7 +1729,7 @@ class PlayerBody {
             const Vec3 hip = placed(th, Vec3(md[0] * vs, md[1] * vs, 2.0f * md[2] * vs));   // the top of the thigh
             // out: the bake's +x is his right on screen; a forward (-y) thigh turns toward +x by +splay about +z (_l),
             // toward -x by -splay (_r)
-            const float a = side ? -kRideSplay : kRideSplay, c = std::cos(a), sn = std::sin(a);
+            const float a = side ? -splay : splay, c = std::cos(a), sn = std::sin(a);
             const float Mz[9] = {c, -sn, 0.0f, sn, c, 0.0f, 0.0f, 0.0f, 1.0f};
             float M[9];
             mul3(Mz, Mx, M);

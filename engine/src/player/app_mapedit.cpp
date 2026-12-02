@@ -1699,6 +1699,18 @@ void ForestApp::tickEditor(float dt) {
             if (gBenchTried) gBenchStamp = std::filesystem::file_time_type{}, gBenchCheckMs = -1e12;
             gPickTried = false;   // (and the pickaxe, its voxels with it)
         }
+        // THE BENCH'S MODEL MADE BEHIND THE LOADING SCREEN (user 2026-12-01: "when pressing e for the crafting bench, theres
+        // hitch" -- the first E of a session read bench.vox and built its model in that frame: "input 194 ms" twice in the
+        // live hitch log). The same loadBench the first ask would run, while nobody sees the frames; asked later, it is there
+        // (...ON THE FIRST FRAME THIS RUNS, not "while bootLoading_": the boot's frames never reach tickEditor -- the first
+        //  try did nothing, the 09:27 E press still loaded it, 177 ms. The arrival's frame carries it, beside the band's fill)
+        static bool benchPreloaded = false;
+        if (!gBenchTried && !benchPreloaded) {
+            benchPreloaded = true;
+            gBenchTried = true;
+            gBenchCheckMs = simMs_;
+            loadBench();
+        }
         if (gBenchTried && simMs_ - gBenchCheckMs > 1000.0) {
             gBenchCheckMs = simMs_;
             std::error_code ec;
@@ -1721,7 +1733,7 @@ void ForestApp::tickEditor(float dt) {
         }
         if (gBenchAsk == 4) {   // (E again: the bench being placed, away)
             gBenchAsk = 0;
-            if (gBenchPlacing && gBenchGrab >= 0) gBenchSpots[gBenchGrab].on = false, gBenchDirty = true;
+            if (gBenchPlacing && gBenchGrab >= 0) gBenchSpots[gBenchGrab].on = false, gBenchDirty = true, world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - gBenchGrab, 0.0f), world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - kBenchMax - gBenchGrab, 0.0f);   // (its red off with it, the pencil's too)
             gBenchPlacing = false, gBenchPlaceClick = false, gBenchGrab = -1;
             std::printf("v2: bench -- E: put away\n"), std::fflush(stdout);
         }
@@ -2235,7 +2247,55 @@ void ForestApp::tickEditor(float dt) {
             const float fl = std::sqrt(f.x * f.x + f.z * f.z);
             f = fl > 1e-3f ? f * (1.0f / fl) : Vec3(0.0f, 0.0f, 1.0f);
             Vec3 p = player_.pos + f * gBenchGrabDist;
-            if (!held) {   // (set down: its corner on a 10 cm line)
+            // WHERE E'S BENCH CAN GO (user 2026-12-01: "when in the sky and pressing e, the bench spawns way below on the
+            // ground.. have the bench spawn in front of the player, but if it cant be placed have it display as a red hologram
+            // like the tools that cant be crafted" + "or if something is obstructing it like a tree, have it turn red"): it
+            // stands on the ground in front of you only when that ground is within reach of your feet (kBenchDropM below,
+            // kBenchRiseM above), level enough under its footprint (kBenchUnevenM), and clear -- no trunk, rock or other
+            // standing thing over the ground there (the solids round it, as the walk sees them). Otherwise it hangs in front
+            // of you at your feet's height, red (the craft grid's red -- World::setFlyerHurt), and the left click will not set
+            // it down (the craft's "no" sound)
+            constexpr float kBenchDropM = 2.5f, kBenchRiseM = 1.5f, kBenchUnevenM = 0.9f;
+            bool benchOk = true;
+            float yLo = 1e30f, yHi = -1e30f;
+            {
+                const WalkWorld gw = groundWorld();
+                for (int a = -1; a <= 1; ++a)
+                    for (int c = -1; c <= 1; ++c) {
+                        const float g = walkGroundM(gw, p.x + float(a) * (0.5f * ex - 0.05f), p.z + float(c) * (0.5f * ez - 0.05f));
+                        yLo = std::min(yLo, g), yHi = std::max(yHi, g);
+                    }
+            }
+            if (gBenchPlacing) {
+                const float feet = player_.pos.y;
+                if (yLo < feet - kBenchDropM || yLo > feet + kBenchRiseM || yHi - yLo > kBenchUnevenM) benchOk = false;
+                if (benchOk) {
+                    static std::vector<Solid> benchNear;   // ("near" is a Windows macro)
+                    walkWorldRound(Vec3(p.x, yLo, p.z), 0.5f * std::max(ex, ez) + 2.0f, &benchNear);
+                    for (const Solid &s : benchNear) {
+                        if (s.toolOnly || s.top <= yLo + 0.25f) continue;   // (flat things, low rocks: it stands over them)
+                        if (std::fabs(s.cx - p.x) < 0.5f * ex + s.hx && std::fabs(s.cz - p.z) < 0.5f * ez + s.hz) {
+                            benchOk = false;
+                            break;
+                        }
+                    }
+                }
+                if (gBenchPlaceClick && !benchOk) {   // (refused: it stays in hand)
+                    gBenchPlaceClick = false;
+                    toolSfx_.craftDenied();
+                    std::printf("v2: bench -- can't be set down here (%s)\n",
+                                yLo < feet - kBenchDropM ? "no ground in reach" : yLo > feet + kBenchRiseM ? "the ground is over you"
+                                                         : yHi - yLo > kBenchUnevenM ? "too steep" : "something is in the way"),
+                        std::fflush(stdout);
+                }
+            }
+            const bool heldNow = gBenchPlacing ? b.on && !gBenchPlaceClick : held;
+            {   // (the bench, and its PENCIL with it -- user 2026-12-01: "the pencil is still uneffected? make the pencil red as well")
+                const float red = gBenchPlacing && heldNow && !benchOk ? 1.0f : 0.0f;
+                world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - gBenchGrab, red);
+                world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - kBenchMax - gBenchGrab, red);
+            }
+            if (!heldNow) {   // (set down: its corner on a 10 cm line)
                 p.x = std::floor((p.x - 0.5f * ex) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ex;
                 p.z = std::floor((p.z - 0.5f * ez) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ez;
             }
@@ -2245,9 +2305,10 @@ void ForestApp::tickEditor(float dt) {
                 for (int c = -1; c <= 1; ++c)
                     y = std::min(y, walkGroundM(w, p.x + float(a) * (0.5f * ex - 0.05f), p.z + float(c) * (0.5f * ez - 0.05f)));
             p.y = std::round(y / VOXEL_M) * VOXEL_M;
+            if (gBenchPlacing && !benchOk) p.y = std::round(player_.pos.y / VOXEL_M) * VOXEL_M;   // (in front of you, at your feet)
             b.wx = box + double(p.x), b.wz = boz + double(p.z), b.y = p.y;
             gBenchDirty = true;
-            if (!held) {
+            if (!heldNow) {
                 editBuildCollider(&benchCols<EditCollider>()[gBenchGrab], gBenchModel, gBenchSx, gBenchSy, gBenchSz, p, b.yaw, b.y);
                 std::printf("v2: bench -- set down at local (%.1f, %.1f, %.1f)\n", double(p.x), double(p.y), double(p.z)), std::fflush(stdout);
                 gBenchGrab = -1;
@@ -2563,7 +2624,9 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
     // traced at the render's and upscaled. A voxel shape's OUTER edges -- an edge with one or three of the four cells round
     // it filled, or two across a diagonal -- each only if a face it bounds is open and turned to you (so the far side's
     // edges are not drawn through it). The hovered hammer or blueprint, and every voxel picked on the hammer's column
-    if (pGui && !menuOpen_ && !craftOpen_ && gBenchModel >= 0) {
+    // (...NOT WHILE A BENCH IS CARRIED -- user 2026-12-01: "when moving the crafting bench, turn off the wire frames": E's bench in
+    //  hand or one taken up with Shift, gBenchGrab, draws no outline till it is set down)
+    if (pGui && !menuOpen_ && !craftOpen_ && gBenchModel >= 0 && gBenchGrab < 0) {
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         const Vec3 f = forward(), r = camRight(), u = camUp();
         const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);

@@ -438,7 +438,9 @@ constexpr int kBirdSlots = 96;
 // 144: +54 for the lily pads, which reach the chunk ring now and needed the
 // count to follow the area -- see kLilyCount. lake.h static_asserts the exact
 // sum, so this number and that one move together or nothing builds.
-constexpr int kLakeSlots = 542;   // + 44, the user's reef fish: blue tang 8, butterflyfish 8, clownfish 8,
+constexpr int kLakeSlots = 756;   // + 54, THE SHALLOWS' FISH (user 2026-12-01): minnow 12->48, blue gill 6->24
+// was: constexpr int kLakeSlots = 702;   // + 160, MORE FISH (user 2026-12-01): salmon 10->72, bass 6->36, catfish 6->24, cod 10->60
+// was: constexpr int kLakeSlots = 542;   // + 44, the user's reef fish: blue tang 8, butterflyfish 8, clownfish 8,
                                   //   red snapper 6, royal gramma 8, angelfish 6 (2026-10-05)
 // was: constexpr int kLakeSlots = 498;   // + 57, the tropics' sea: tang 14, idol 6, parrotfish 8, humuhumu 5, shark 3,
 //                                        //   turtle 5, dolphin 8, stingray 4, octopus 4 (2026-10-02)
@@ -896,6 +898,9 @@ constexpr int kVolBarVox = 10;
 // leaving its branch, no fish darting off. Each place an animal asks "is the
 // player close" asks this first.
 inline bool gLifeIgnoresPlayer = false;
+// SEEDS IN YOUR HAND (user 2026-12-01: "implement a mechanic where if the player is holding seeds in hand, the chicken, rooster, and chicks gravitate towards the player"): set by the app each
+// frame; the chickens, the rooster and the chicks within kSeedLureM come to you unafraid -- Bunnies::seedLured
+inline bool gSeedLure = false;
 
 // ---------------------------------------------------------------------------
 // RE-MESHING A DAMAGED MODEL, OFF THE FRAME THAT DAMAGED IT.
@@ -10213,6 +10218,11 @@ class World {
     }
     // the tree band's slots [a, b) copied into the LIVE instance buffers (false: no live band)
     bool putTreeRangeLive(size_t a, size_t b);
+    // A TREE-BAND SLOT THAT WALKED (the lake bed's crabs, user 2026-12-01: "the crabs ... are glitching out"): its
+    // travel since the last frame -- moves[i] = (slot, metres) -- into its instance's prevOffset, so its motion vector
+    // carries the step (setTreeBand writes every slot it is given as standing still). Slots in `stop` are zeroed --
+    // the ones that moved last frame and not this one. Sent live, run by run
+    void setTreeMotion(const std::vector<std::pair<int, float3>> &moves, const std::vector<int> &stop);
     // THE TREES SWAY (Lake Tahoe, 2026-10-10, user: "can you also port v1.6 wind from nvidia
     // flow"): slot slots[i] leans (lx[i], lz[i]) metres for every metre up -- a shear from its
     // base, smooth (the rule: wind sway is smooth), its motion since the last call sent as the

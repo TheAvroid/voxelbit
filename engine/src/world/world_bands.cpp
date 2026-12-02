@@ -9,6 +9,10 @@
 #include "world/world.h"
 #include "platform/gpumark.h"   // (a name on each structure build for the crash report)
 
+extern float gOarWorldM[9], gOarWorldT[3];   // (app_frame.cpp -- the first person's oar)
+extern unsigned gOarWorldSeq;
+extern unsigned char gBodyFPHide[16];   // (app_frame.cpp -- the first person's body)
+extern int gBodyFPShow;
 namespace v2 {
 
 void World::setDropInstance(int slot, int model, const float *m, float tx, float ty, float tz,
@@ -67,7 +71,8 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
     // can you make it where that the 3D menus show at all times? that the environments cant block it?"): their pieces
     // -- see uiSlot -- carry the held tool's mask, so the camera's held trace (Trace.cs.slang, depth 0) finds them and
     // wins the pixel whatever stands nearer, exactly as the axe does inside a trunk. Every bounce still sees them.
-    const uint8_t fm = (playerBodyShadowOnly && slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots)
+    const uint8_t fm = (playerBodyShadowOnly && slot >= kPlayerBodySlot0 && slot < kPlayerBodySlot0 + kPlayerBodySlots &&
+                        (!::gBodyFPShow || ::gBodyFPHide[slot - kPlayerBodySlot0]))   // (first person: the head and arms -- app_frame.cpp gBodyFPHide)
                            ? kMaskShadow   // (first person: the body's shadow only -- kMaskShadow)
                            : uiSlot(slot) ? kMaskHeld
                            : slot == backdropSlot ? kMaskBackdrop   // (the vr showcase's studio)
@@ -1678,6 +1683,14 @@ static bool gHeldFistWas = false;
 
 void World::setHeldInstance(int model, const float *m, float tx, float ty, float tz, bool show, bool inWorld) {
     if (held_.empty() || !tlas_ || instanceDescs_.empty()) return;
+    // (FIRST PERSON'S OAR IN THE CANOE, as the body's fist holds it -- app_frame.cpp oarAimed, gOarWorldSeq: a pose made
+    //  this frame, drawn in the world in place of the camera's)
+    static unsigned oarSeen = 0;
+    if (!inWorld && show && ::gOarWorldSeq != oarSeen) {
+        oarSeen = ::gOarWorldSeq;
+        m = ::gOarWorldM, tx = ::gOarWorldT[0], ty = ::gOarWorldT[1], tz = ::gOarWorldT[2];
+        inWorld = true;
+    }
     if (model < 0 || model >= int(held_.size())) show = false;
     {
         const bool on = gHeldFistOn && show && !inWorld;

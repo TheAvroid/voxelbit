@@ -678,7 +678,7 @@ class Birds {
     // `matchTol` 1 keeps the art's colours EXACT (the user's toucan: at the
     // default 28 its black eye snapped onto the plumage's dark grey 23,23,23).
     static bool loadBakedBird(World &world, const std::string &base, const char *name, Species *out,
-                              int matchTol = World::kLifeMatch);
+                              int matchTol = 1);   // (exact colours, user 2026-11-30)
     const VoxelTerrain *terrain_ = nullptr;   // see init -- which wood a perch is in
     double nowMs_ = 0.0;
     int landed_ = 0;   // see V2_BIRD_STATS

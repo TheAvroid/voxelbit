@@ -8,6 +8,11 @@
 #include "ai/birds.h"
 
 namespace v2 {
+// THE BIRDS IN THEIR OWN COLOURS (user 2026-11-30: "the birds colors are wrong"): grown at World::kLifeMatch (28) a
+// bird's colours snapped to whatever the full palette already held within 28 -- its blues and reds a shade of something
+// else. 1, as the user's own birds have always been: their colours exact, in the model's own table where the shared one
+// is full (World::privateModelEntry)
+static constexpr int kBirdMatch = 1;
 
 bool Birds::init(World &world, const std::string &dir) {
     static const char *kNames[kBirdSpecies] = {"blue_bird", "robin", "cardinal", "pink_bird", "toucan",
@@ -94,7 +99,7 @@ bool Birds::init(World &world, const std::string &dir) {
         for (int f = 0; f < nf; ++f) {
             int sx = 0, sy = 0, sz = 0;
             const int m = world.addFlyerModel(frames[size_t(f)], std::string(kNames[s]), &sx,
-                                              &sy, &sz, true);
+                                              &sy, &sz, true, kBirdMatch);
             if (m < 0) { sp.model[0] = -1; break; }
             sp.model[f] = m;
             // -- THE FRAMES DO NOT SHARE A BOX, AND CANNOT ----------------
@@ -143,7 +148,7 @@ bool Birds::init(World &world, const std::string &dir) {
                 std::string err;
                 int ax = 0, ay = 0, az = 0;
                 if (!voxLoad(dir + path, &mo, &err) ||
-                    (fm[f] = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true)) < 0) {
+                    (fm[f] = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true, kBirdMatch)) < 0) {
                     okAir = false;
                     break;
                 }
@@ -167,7 +172,7 @@ bool Birds::init(World &world, const std::string &dir) {
                     VoxModel mo = jobs[size_t(q * songgen::kAirFrames + f)].get();
                     if (!okAir) continue;
                     int ax = 0, ay = 0, az = 0;
-                    const int am = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true);
+                    const int am = world.addFlyerModel(mo, std::string(kNames[s]), &ax, &ay, &az, true, kBirdMatch);
                     if (am < 0) { okAir = false; continue; }
                     sp.air[q][f] = am;
                     sp.abx[q] = ax, sp.aby[q] = ay, sp.abz[q] = az;

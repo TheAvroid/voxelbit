@@ -305,9 +305,9 @@
     static constexpr float kAdsZoom = 1.25f;
     float adsZoom() const { return heldGun() >= 0 ? 1.0f + (kAdsZoom - 1.0f) * held_.adsAmount() : 1.0f; }
     float viewFov() const {
-        const float z = adsZoom();
-        if (z <= 1.0f) return fov_;
-        return 2.0f * std::atan(std::tan(fov_ * 0.5f * PI / 180.0f) / z) * 180.0f / PI;
+        const float z = adsZoom() * ((cinema_ && !cineRig_) ? gCineLens : 1.0f);   // (the cinema's lens -- gCineLens)
+        if (z == 1.0f) return fov_;
+        return minf(150.0f, 2.0f * std::atan(std::tan(fov_ * 0.5f * PI / 180.0f) / z) * 180.0f / PI);
     }
 
     // `chipVox` is the bite's radius in voxels. It is a PARAMETER and not

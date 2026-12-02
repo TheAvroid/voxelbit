@@ -801,17 +801,38 @@ void ForestApp::tickCinemaTest(Falcor::RenderContext *ctx) {
     std::fflush(stdout);
 }
 
+extern float gCineSteerX, gCineSteerY;
+extern bool gCineSteerOn, gCineBoost;
+
 void ForestApp::drawCinemaLabel(Gui *pGui, float fbW, float fbH) {
+    // THE STEERING CURSOR (user 2026-12-01 -- see gCineSteerX in platform/app_capture.cpp): a faint ring round the still
+    // middle and a dot where the camera is turning to; off with the label in a clean recording
+    if (gCineSteerOn) {
+        ImDrawList *dl = ImGui::GetForegroundDrawList();
+        const ImVec2 mid(floorf(fbW * 0.5f), floorf(fbH * 0.5f));
+        const float rad = maxf(40.0f, 0.3f * fbH);
+        const ImVec2 at(floorf(mid.x + gCineSteerX * rad), floorf(mid.y - gCineSteerY * rad));
+        const float dotR = maxf(3.0f, floorf(fbH * 0.005f));
+        // (the ring lights while it is held -- the harder turn, gCineBoost)
+        dl->AddCircle(mid, maxf(6.0f, 0.07f * rad), gCineBoost ? IM_COL32(255, 210, 80, 200) : IM_COL32(255, 255, 255, 60), 32,
+                      gCineBoost ? 2.5f : 1.5f);
+        dl->AddCircleFilled(ImVec2(at.x + 1.0f, at.y + 1.0f), dotR, IM_COL32(0, 0, 0, 150), 20);
+        dl->AddCircleFilled(at, dotR, IM_COL32(255, 255, 255, 220), 20);
+    }
     if (!px3_) return;
     styleV2 style(pGui, px3_, 0.0f, fbH);   // no panel behind it
     Gui::Window w(pGui, "v2cinema", {0, 0}, {0, 0},
                   Gui::WindowFlags::AutoResize | Gui::WindowFlags::NoResize);
-    px3Font face(px3_);
+    // THE MODERN FACE, ALL CAPITALS (user 2026-12-01: "also change the cinema text to the modern text. all caps"): [Y]'s Jost
+    // Medium -- capitals, tracked (yFont_; its a..z point at A..Z, so "cinema" draws CINEMA) -- at the panels' own size; the
+    // pixel face where Jost did not load
+    px3Font face(yFont_ ? yFont_ : px3_);
     // A QUARTER SMALLER and CLOSER TO THE EDGE (user 2026-09-23: "make the
     // cinema text 25% smaller. and move it up higher on the screen") -- 2.0 to
     // 1.5 of the interface scale, the same lever the watermark's quarter took,
     // and its top 1.2% of the way down rather than 3%.
-    ImGui::SetWindowFontScale(style.scale * 1.5f);
+    // (...25% BIGGER in the modern face -- user 2026-12-01: "make the cinema text 25% bigger")
+    ImGui::SetWindowFontScale(style.scale * (yFont_ ? 1.25f : 1.5f));
     const char *text = "cinema";
     const ImVec2 sz = ImGui::CalcTextSize(text);
     const ImVec2 pad = ImGui::GetStyle().WindowPadding;

@@ -11,6 +11,21 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+// THE CINEMA STEERS BY THE CURSOR (user 2026-12-01: "implement a new mechanic on cinema mode. that the camera moves where the cursor is. all I have to do is go forward with w key, and move directions with the mouse"):
+// in the cinema's free flight the mouse moves a CURSOR, not the view -- gCineSteerX/Y, -1..1 across a disc of 0.3 of the
+// window's height round its middle (+x right, +y up) -- and the camera turns toward it, the further out the faster
+// (squared past a small dead middle, eased); W flies along the look, climbing and diving with it (Player::flyClimb).
+// The cursor is drawn by drawCinemaLabel (so a clean recording has none). V2_CINE_STEER=0: the plain mouse look
+float gCineSteerX = 0.0f, gCineSteerY = 0.0f;
+float gCineLens = 1.0f, gCineLensGoal = 1.0f;   // (the cinema's zoom -- see app.h)
+bool gCineSteerOn = false;
+// HELD, IT TURNS HARDER (user 2026-12-01: "let me be able to click the circle in the middle, when I hold it down it makes the camera turns harder/more sensitive, let go for the currentl lower sensivitiy"):
+// the left button down in the steering flight -- x2.5 the turn while held (a quick click still picks life to follow)
+bool gCineBoost = false;
+static bool cineSteerWanted() {
+    static const bool on = !(std::getenv("V2_CINE_STEER") && std::atoi(std::getenv("V2_CINE_STEER")) == 0);
+    return on;
+}
 bool benchHolds(const Vec3 &p);   // (player/app_mapedit.cpp: a point inside a /bench -- the swing's wood thump)
 
 // THE STREAMED GROUND'S SPOIL AND MATERIAL (app_actions.cpp) -- the swing reads them as the shaft does
@@ -411,12 +426,26 @@ bool ForestApp::applyMouseLook() {
     // head you are not looking through would only change where the camera
     // comes back to.
     if (cinemaHoldsPlayer()) return false;
+    // (the cinema's free flight: the mouse moves the steering cursor -- see gCineSteerX; the turn is processInput's)
+    // (...BUT THE LEFT BUTTON HELD IS THE GAME'S OWN LOOK -- user 2026-12-01: "have it where when I left click on the circle,
+    //  the camera moves with the mouse, just like in game": the cursor back in the middle and still, the view turned by the
+    //  mouse at the game's sensitivity (slower through the cinema's zoom); let go and the steering takes over from there)
+    const bool cineHeldLook = cinema_ && cineSteerWanted() && getInputState().isMouseButtonDown(Input::MouseButton::Left);
+    if (cineHeldLook) gCineSteerX = gCineSteerY = 0.0f;
+    if (cinema_ && cineSteerWanted() && !cineHeldLook) {
+        const float rad = maxf(40.0f, 0.3f * float(rc.bottom - rc.top));
+        float sx = gCineSteerX + rx / rad, sy = gCineSteerY + ry / rad;
+        const float m = sqrtf(sx * sx + sy * sy);
+        if (m > 1.0f) sx /= m, sy /= m;
+        gCineSteerX = sx, gCineSteerY = sy;
+        return false;
+    }
 
     // Wrapped rather than left to grow: a long session spinning one way
     // otherwise walks yaw into the thousands, where a float's steps get
     // coarse enough to make the turn visibly notchy.
     // (slower by the sights' zoom -- the same mouse move crosses the same part of the screen)
-    const float sens = opt_.sensitivity / adsZoom();
+    const float sens = opt_.sensitivity / adsZoom() / (cineHeldLook ? maxf(1.0f, gCineLens) : 1.0f);
     yaw_ = fmodf(yaw_ + rx * sens, 360.0f);
     if (yaw_ < 0.0f) yaw_ += 360.0f;
     // ...UPSIDE DOWN FACING YOURSELF (user 2026-10-21: "WHEN LOOKING up and down in third person when riding the horse,
@@ -524,6 +553,38 @@ bool ForestApp::processInput(float dt) {
     releaseMouseOffFocus();
     updateMenuCursor();   // the cross over the [G] and settings menus
     bool turned = applyMouseLook();
+    // THE CINEMA TURNS TOWARD ITS CURSOR (see gCineSteerX): a fresh flight starts with the cursor in the middle
+    const bool cineSteer = cinema_ && looking_ && !cinemaHoldsPlayer() && cineSteerWanted();
+    {
+        static float yawRate = 0.0f, pitchRate = 0.0f;
+        if (cineSteer && !gCineSteerOn) gCineSteerX = gCineSteerY = 0.0f, yawRate = pitchRate = 0.0f;
+        gCineSteerOn = cineSteer;
+        // (the lens eases to the wheel's zoom -- 1 again out of the cinema's free flight)
+        if (!cinema_) gCineLensGoal = 1.0f, gCineLens = 1.0f;
+        else gCineLens *= powf(gCineLensGoal / gCineLens, 1.0f - expf(-8.0f * dt));
+        if (cineSteer) {
+            constexpr float kDead = 0.07f, kYawMax = 85.0f, kPitchMax = 55.0f;   // (deg/s at the disc's rim)
+            const float m = sqrtf(gCineSteerX * gCineSteerX + gCineSteerY * gCineSteerY);
+            const float t = m <= kDead ? 0.0f : (m - kDead) / (1.0f - kDead);
+            const float g = m > 1e-4f ? t * t / m : 0.0f;
+            const float k = 1.0f - expf(-5.0f * dt);
+            // (slower through a long lens: the same push crosses the same share of the picture)
+            // (the left button held: the mouse turns the view itself -- applyMouseLook -- and the steering's turn stops at once;
+            //  was x2.5 the steering's turn, the same day)
+            gCineBoost = in.isMouseButtonDown(Input::MouseButton::Left);
+            const float lens = maxf(1.0f, gCineLens);
+            if (gCineBoost) yawRate = pitchRate = 0.0f;
+            yawRate += (gCineSteerX * g * kYawMax / lens - yawRate) * k;
+            pitchRate += (gCineSteerY * g * kPitchMax / lens - pitchRate) * k;
+            if (fabsf(yawRate) > 1e-3f || fabsf(pitchRate) > 1e-3f) {
+                yaw_ = fmodf(yaw_ + yawRate * dt, 360.0f);
+                if (yaw_ < 0.0f) yaw_ += 360.0f;
+                pitch_ = clampf(pitch_ + pitchRate * dt, -89.0f, 89.0f);
+                moving_ = true;
+                turned = true;
+            }
+        }
+    }
 
     // THE ARROWS NO LONGER SCRUB THE CLOCK (user 2026-10-13: "my fn key + wasds seem to adjust the sun? remove this" --
     // Fn + WASD is the arrows on their keyboard). They held Left/Right 1.5 h a second, Up/Down six times that.
@@ -593,6 +654,20 @@ bool ForestApp::processInput(float dt) {
         if (in.isKeyDown(Input::Key::D)) move += r;
     }
     if (lengthSq(move) > 1e-6f) move = normalize(move);
+    // (the cinema's flight goes WHERE IT LOOKS: W along the whole look, its rise as the climb -- see gCineSteerX)
+    player_.flyClimb = 0.0f;
+    if (cineSteer && player_.fly && !typing && !videoEdit_.isOpen() && !mapHolds) {
+        Vec3 v(0.0f, 0.0f, 0.0f);
+        if (in.isKeyDown(Input::Key::W)) v += f;
+        if (in.isKeyDown(Input::Key::S)) v -= f;
+        if (in.isKeyDown(Input::Key::A)) v -= r;
+        if (in.isKeyDown(Input::Key::D)) v += r;
+        if (lengthSq(v) > 1e-6f) {
+            v = normalize(v);
+            move = Vec3(v.x, 0.0f, v.z);
+            player_.flyClimb = v.y;
+        }
+    }
     // ON A HORSE THE KEYS ARE THE REINS (user 2026-10-20: "the w and s button are backwards") -- see rideMove
     if (bunnies_.ridden() >= 0 && !typing && !videoEdit_.isOpen() && !cinemaHoldsPlayer() && !mapHolds)
         move = rideMove(in.isKeyDown(Input::Key::W), in.isKeyDown(Input::Key::S), in.isKeyDown(Input::Key::A),
@@ -1055,10 +1130,14 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                          double(player_.pos.x), double(player_.pos.y), double(player_.pos.z), double(cx), double(cz), double(clip_.datumY),
                          clip_.originX, clip_.originZ, double(clip_.demDatumAsl()));
             std::fprintf(fp, "# i j fam top water bare demAsl beach\n");
-            const int i0 = int(std::floor(cx / VOXEL_M)) - 120, j0 = int(std::floor(cz / VOXEL_M)) - 120;
+            // (V2_SHORE_DUMP_HALF=n: n voxels each side, round the player itself -- a test's wider look; default 120 round a point
+            //  10 m ahead)
+            static const int kHalf = std::getenv("V2_SHORE_DUMP_HALF") ? std::max(20, std::atoi(std::getenv("V2_SHORE_DUMP_HALF"))) : 120;
+            const float ccx = kHalf != 120 ? player_.pos.x : cx, ccz = kHalf != 120 ? player_.pos.z : cz;
+            const int i0 = int(std::floor(ccx / VOXEL_M)) - kHalf, j0 = int(std::floor(ccz / VOXEL_M)) - kHalf;
             const int64_t oi = std::llround(clip_.originX / VOXEL_M), oj = std::llround(clip_.originZ / VOXEL_M);
-            for (int j = j0; j < j0 + 240; ++j)
-                for (int i = i0; i < i0 + 240; ++i) {
+            for (int j = j0; j < j0 + 2 * kHalf; ++j)
+                for (int i = i0; i < i0 + 2 * kHalf; ++i) {
                     uint32_t tv = 0;
                     if (!clip_.texel0(oi + i, oj + j, &tv)) continue;
                     const double wx = clip_.originX + (double(i) + 0.5) * VOXEL_M, wz = clip_.originZ + (double(j) + 0.5) * VOXEL_M;

@@ -10,6 +10,8 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+extern bool gCineSteerOn;   // (the cinema's steering flight -- platform/app_capture.cpp)
+static double gCineClickS = -1.0;   // (when the left button went down in it -- a quick click still picks)
 // THE X KEY OFF (user 2026-11-29: "remove the x keybind from everything"): X no longer opens the crafting menu, and X +
 // the wheel no longer runs the day (the wood's) nor steps it (the decks') -- kXKeyOn brings all three back
 constexpr bool kXKeyOn = false;
@@ -1383,8 +1385,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         if (roomDrag && vrDrag_ && e.type == MouseEvent::Type::Move) {
             const float dx = e.pos.x - vrDragX_, dy = e.pos.y - vrDragY_;
             vrDragX_ = e.pos.x, vrDragY_ = e.pos.y;
-            cineAzUser_ -= dx * 6.2832f;   // (drag right: the model turns right under the hand)
-            cineElevGoal_ = clampf(cineElevGoal_ + dy * 2.5f, kVrElevMin, kVrElevMax);   // (drag down: over its top)
+            // (TWICE AS SENSITIVE -- user 2026-12-01: "make the click and drag twice as sensitive in cinema mode": half a width
+            //  is a full turn, was a whole width; the up and down x2 with it)
+            cineAzUser_ -= dx * 12.5664f;   // (drag right: the model turns right under the hand)
+            cineElevGoal_ = clampf(cineElevGoal_ + dy * 5.0f, kVrElevMin, kVrElevMax);   // (drag down: over its top)
             cineSteered_ = true;
             return true;
         }
@@ -1472,9 +1476,18 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // IN A VEHICLE: the wheel is the chase camera's distance (user 2026-11-17: "let me zoom out of the vehicle with the
         // scroll wheel. the cinema is setup in a similar way") -- out 15% a notch down, in up; kept between rides
+        // (...ON SHIFT + THE WHEEL NOW, THE BARE WHEEL THE HAND -- user 2026-12-01: "have the scroll wheel change the hand held
+        //  items. have the zoom in and out be shift + scroll wheel": in the canoe, where the hand is out, the bare wheel goes
+        //  through it; in the other vehicles it does nothing. Either axis -- Windows may turn Shift + the wheel sideways)
         if (car_.on && !menuOpen_ && !consoleOpen_) {
-            const float notch = e.wheelDelta.y > 0.0f ? -1.0f : e.wheelDelta.y < 0.0f ? 1.0f : 0.0f;
-            carZoom_ = std::clamp(carZoom_ * std::pow(1.15f, notch), kCarZoomMin, kCarZoomMax);
+            const bool zShift = getInputState().isKeyDown(Input::Key::LeftShift) || getInputState().isKeyDown(Input::Key::RightShift);
+            const float zNotch = e.wheelDelta.y != 0.0f ? e.wheelDelta.y : e.wheelDelta.x;
+            if (zShift) {
+                const float notch = zNotch > 0.0f ? -1.0f : zNotch < 0.0f ? 1.0f : 0.0f;
+                carZoom_ = std::clamp(carZoom_ * std::pow(1.15f, notch), kCarZoomMin, kCarZoomMax);
+            } else if (carSpec_.name == "canoe" && held_.ready() && zNotch != 0.0f) {
+                cycleHandInRow(zNotch > 0.0f ? 1 : -1);
+            }
             return true;
         }
         // FLYING: SHIFT + the wheel is the flight speed -- see
@@ -1503,8 +1516,21 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (menuNotch != 0.0f && !invMode_) cycleCraftRow(menuNotch > 0.0f ? 1 : -1, true);
             return true;
         }
-        if (player_.fly && (cinema_ || (shiftHeld && !menuOpen_ && !craftOpen_))) {   // (the inventory's wheel first)
-            player_.nudgeFlySpeed(e.wheelDelta.y > 0.0f ? 1.0f : e.wheelDelta.y < 0.0f ? -1.0f : 0.0f);
+        // THE CINEMA'S FREE FLIGHT: THE BARE WHEEL ZOOMS, SHIFT + IT IS THE SPEED (user 2026-12-01: "when in cinema mode, let me adjust the speed of the camera wit...") --
+        // the lens (gCineLensGoal), a seventh a notch, up in, down out
+        if (cinema_ && player_.fly && !shiftHeld) {
+            if (e.wheelDelta.y != 0.0f) {
+                gCineLensGoal = clampf(gCineLensGoal * (e.wheelDelta.y > 0.0f ? 1.15f : 1.0f / 1.15f), 0.5f, 8.0f);
+                if (fabsf(gCineLensGoal - 1.0f) < 0.03f) gCineLensGoal = 1.0f;   // (the plain lens is reachable again)
+            }
+            return true;
+        }
+        // (...IN F5 SHIFT + THE WHEEL IS THE CAMERA'S DISTANCE now -- user 2026-12-01, see below -- so the flight's speed there is
+        //  CTRL + the wheel; in first person Shift + the wheel as before)
+        const bool ctrlFly = getInputState().isKeyDown(Input::Key::LeftControl) || getInputState().isKeyDown(Input::Key::RightControl);
+        if (player_.fly && (cinema_ || (((shiftHeld && view_ == 0) || (ctrlFly && view_ != 0)) && !menuOpen_ && !craftOpen_))) {   // (the inventory's wheel first)
+            // (either axis: Windows may turn Shift + the wheel sideways -- see menuNotch)
+            player_.nudgeFlySpeed(menuNotch > 0.0f ? 1.0f : menuNotch < 0.0f ? -1.0f : 0.0f);
             std::printf("v2: flight speed x%.2f\n", player_.flySpeedMul);
             std::fflush(stdout);
             return true;
@@ -1519,9 +1545,12 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // the tool there (there are no number keys for it)
         const bool ctrlHeld = getInputState().isKeyDown(Input::Key::LeftControl) ||
                               getInputState().isKeyDown(Input::Key::RightControl);
-        if (view_ != 0 && !mapView_ && !cinema_ && !menuOpen_ && !ctrlHeld) {
-            if (e.wheelDelta.y != 0.0f)
-                thirdDistM_ = clampf(thirdDistM_ * (e.wheelDelta.y > 0.0f ? 1.0f / 1.15f : 1.15f), kThirdMinM, kThirdMaxM);
+        // (...ON SHIFT + THE WHEEL NOW -- user 2026-12-01: "have the scroll wheel change the hand held items. have the zoom in
+        //  and out be shift + scroll wheel": the bare wheel goes on to the hand below, as in first person. Either axis)
+        (void)ctrlHeld;
+        if (view_ != 0 && !mapView_ && !cinema_ && !menuOpen_ && shiftHeld) {
+            if (menuNotch != 0.0f)
+                thirdDistM_ = clampf(thirdDistM_ * (menuNotch > 0.0f ? 1.0f / 1.15f : 1.15f), kThirdMinM, kThirdMaxM);
             return true;
         }
         // (...NOT IN A VEHICLE: the kit is only to hand once you are out -- user 2026-11-14, "spawn an axe and a hunting
@@ -1633,8 +1662,17 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             swingArmed_ = false;
             return true;
         }
-        if (e.button == Input::MouseButton::Left) cinemaPick();
+        // (in the steering flight the left button HELD is the game's own mouse look -- applyMouseLook; a quick click, let go within a
+        //  quarter second, still picks the life under the middle -- on its release, below)
+        if (e.button == Input::MouseButton::Left && gCineSteerOn) gCineClickS = nowSeconds();
+        else if (e.button == Input::MouseButton::Left) cinemaPick();
         if (e.button == Input::MouseButton::Right) cinemaRelease();
+        return true;
+    }
+    if (cinema_ && !pauseOpen_ && looking_ && e.type == MouseEvent::Type::ButtonUp && e.button == Input::MouseButton::Left &&
+        gCineClickS > 0.0) {
+        if (nowSeconds() - gCineClickS < 0.25) cinemaPick();
+        gCineClickS = -1.0;
         return true;
     }
     if (world_.staged() && !deckCow() && looking_ && e.button == Input::MouseButton::Left) {

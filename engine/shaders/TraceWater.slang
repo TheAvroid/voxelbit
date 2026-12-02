@@ -781,8 +781,11 @@ float4 waterParticleVoxel(float3 o, float3 d, float segM, float t)
         const float h0 = wHash2(c.xz + c.y * float2(17.31f, 5.77f));
         if (h0 > 0.2f) continue;
         const float h1 = wHash2(c.xz * 1.37f + c.y * float2(3.1f, 11.9f)), h2 = wHash2(c.zx * 0.71f + c.y * 7.3f);
-        const float3 drift = 0.15f * float3(sin(t * 0.21f + h1 * 6.28f), sin(t * 0.17f + h2 * 6.28f), cos(t * 0.19f + h0 * 31.4f));
-        const float3 mid = (c + float3(h0 * 5.0f, h1, h2) * 0.8f + 0.1f) * kCell + drift;
+        // (TWICE THE SWAY, THE SAME PACE -- user 2026-12-01: "double the motion sway of the underwater particles. dont increase
+        //  the speed, just distance": 0.15 -> 0.30 m at the same rates; the rest spot drawn to the cell's middle (0.35..1.15 m
+        //  of its 1.5) so the wider loop stays inside the cell the march reads it from)
+        const float3 drift = 0.30f * float3(sin(t * 0.21f + h1 * 6.28f), sin(t * 0.17f + h2 * 6.28f), cos(t * 0.19f + h0 * 31.4f));
+        const float3 mid = (c + float3(h0 * 5.0f, h1, h2) * 0.533f + 0.233f) * kCell + drift;
         // the cube [mid - 5 cm, mid + 5 cm], slabs
         const float3 t0 = (mid - kHalf - o) * inv, t1 = (mid + kHalf - o) * inv;
         const float3 tn = min(t0, t1), tf = max(t0, t1);

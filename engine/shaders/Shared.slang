@@ -1442,6 +1442,12 @@ static const uint kWFOcean = 1u << 11;
 // AN A/B BIT, SET TO TURN OFF (2026-10-11, the water's deep debugging): the view's tint floor and the
 // creeks' probes (Trace.cs, viewWaterSeg) -- off by default, so 0x3BB keeps them
 static const uint kWFNoTint = 1u << 12;
+// THE UNDERWATER PASS (user 2026-12-01: "implement 1,3, 4, 5, and 6. put them all on, then put them on the water menu with
+// their own toggles"): each its own [L] water switch -- 13 the light shafts (were the caustics' switch's), 14 the water's
+// colour by depth, 15 the deep bed's mud; 16 the lakebed rocks and 17 the seaweed's variety are the CPU's (TreeStream)
+static const uint kWFShafts    = 1u << 13;
+static const uint kWFDepthTint = 1u << 14;
+static const uint kWFDeepMud   = 1u << 15;
 static const uint kWFAll     = 0xFFFu;
 
 // The wave spectrum's two tiles (render/waterwaves.h): side in metres, texels
