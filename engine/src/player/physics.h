@@ -933,6 +933,23 @@ class Physics {
         return k;
     }
 
+    // ANY BODY WITHIN r (on the ground plane) OF `at` -- the ground patch's question (hitch watch 2026-12-01: the patch was
+    // re-sampled round a flying player because a resting chip lay somewhere in the world). Jolt: any body at all (no walk)
+    bool anyBodyWithin(const Vec3 &at, float r) const {
+        if (jolt_) return jolt_->liveBodies() > 0;
+#if V2_HAS_PHYSX
+        for (auto *b : bodies_) {
+            if (!b) continue;
+            const physx::PxVec3 p = b->getGlobalPose().p;
+            const float dx = p.x - at.x, dz = p.z - at.z;
+            if (dx * dx + dz * dz <= r * r) return true;
+        }
+#else
+        (void)at, (void)r;
+#endif
+        return false;
+    }
+
     int liveBodies() const {
         if (jolt_) return jolt_->liveBodies();   // (V2_JOLT: player/joltworld.h)
         int k = 0;

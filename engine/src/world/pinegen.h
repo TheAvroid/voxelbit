@@ -1245,9 +1245,14 @@ struct PgSlotSpec {
 //  2026-10-29, 122..126; Yosemite's own twelve, 2026-10-29, 127..138; Big Sur's coast redwood, coast live oak and bay laurel, 2026-11-04,
 //  139..150; New York's street and park trees, 2026-11-04, 151..162; the Great Smoky Mountains', 2026-11-13, 163..204;
 //  Yosemite's foothills and Valley understorey, 2026-11-17, 205..222; the North Cascades' own, 2026-11-27, 223..243)
-inline constexpr int kPgLiveCount = 276;   // (244 until 2026-11-27 night: + the growing ones, 244..275 -- kPgYouth0)
+inline constexpr int kPgLiveCount = 316;   // (244 until 2026-11-27 night: + the growing ones, 244..275 -- kPgYouth0; 276 until 2026-12-02: + 276..315 -- kPgYouthB0)
 inline constexpr int kPgYouth0 = 244, kPgYouthN = 32;   // (the young of the North Cascades' conifers -- kindFor's youth roll)
-inline bool pgIsYouthSlot(int i) { return i >= kPgYouth0 && i < kPgYouth0 + kPgYouthN; }
+// (...AND EVERY OTHER TREE OF THE MAP'S -- user 2026-12-02: "I want all trees to be 25% non adults, anywhere from sapling to
+//  teenagers": the ten more kinds the North Cascades draw -- red alder, bigleaf maple, interior Douglas-fir, whitebark and
+//  western white pine, subalpine and western larch, ponderosa, black cottonwood, Pacific dogwood -- each a sapling, a young
+//  tree, a pole and an adolescent, 276..315)
+inline constexpr int kPgYouthB0 = 276, kPgYouthBN = 40;
+inline bool pgIsYouthSlot(int i) { return (i >= kPgYouth0 && i < kPgYouth0 + kPgYouthN) || (i >= kPgYouthB0 && i < kPgYouthB0 + kPgYouthBN); }
 inline constexpr int kPgPnw0 = 223, kPgPnwN = 21;   // (the North Cascades' own slots -- generatePines pnw)
 inline constexpr int kPgSmokies0 = 163, kPgSmokiesN = 42;
 inline constexpr int kPgYosemite0 = 127, kPgYosemiteN = 12;   // (Yosemite's own slots -- generatePines yosemite)
@@ -1643,6 +1648,49 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     {kPgLodgepole, 4.5f, 0.45f, 0.95f, kPgFull, 0, "young lodgepole pine, still growing"},
     {kPgLodgepole, 8.0f, 0.36f, 0.95f, kPgSpire, 0, "pole lodgepole pine, still growing"},
     {kPgLodgepole, 13.0f, 0.32f, 0.95f, kPgSpire, 0, "adolescent lodgepole pine, still growing"},
+    //   ...AND THE REST OF THE NORTH CASCADES' TREES 276..315 (user 2026-12-02: "I want all trees to be 25% non adults, anywhere
+    //   from sapling to teenagers") -- each its adults' own crown, the sizes by the species' grown height (the treeline
+    //   whitebark and subalpine larch and the understorey dogwood stay small)
+    {kPgRedAlder, 2.5f, 0.50f, 0.9f, kPgOpen, 0, "sapling red alder, still growing"},
+    {kPgRedAlder, 5.0f, 0.48f, 0.9f, kPgOpen, 0, "young red alder, still growing"},
+    {kPgRedAlder, 9.0f, 0.46f, 0.9f, kPgOpen, 0, "pole red alder, still growing"},
+    {kPgRedAlder, 14.0f, 0.48f, 0.9f, kPgOpen, 0, "adolescent red alder, still growing"},
+    {kPgBigleafMaple, 2.0f, 0.70f, 0.9f, kPgOpen, 0, "sapling bigleaf maple, still growing"},
+    {kPgBigleafMaple, 4.5f, 0.70f, 0.9f, kPgOpen, 0, "young bigleaf maple, still growing"},
+    {kPgBigleafMaple, 8.0f, 0.75f, 0.9f, kPgOpen, 0, "pole bigleaf maple, still growing"},
+    {kPgBigleafMaple, 12.0f, 0.80f, 0.9f, kPgOpen, 0, "adolescent bigleaf maple, still growing"},
+    {kPgDougFir, 2.5f, 0.50f, 0.95f, kPgFull, kPgDense, "sapling interior Douglas-fir, still growing"},
+    {kPgDougFir, 5.0f, 0.45f, 0.95f, kPgFull, kPgDense, "young interior Douglas-fir, still growing"},
+    {kPgDougFir, 9.0f, 0.36f, 0.95f, kPgSpire, kPgDense, "pole interior Douglas-fir, still growing"},
+    {kPgDougFir, 15.0f, 0.34f, 0.95f, kPgSpire, 0, "adolescent interior Douglas-fir, still growing"},
+    {kPgWhitebark, 1.5f, 0.60f, 0.95f, kPgFull, 0, "sapling whitebark pine, still growing"},
+    {kPgWhitebark, 3.5f, 0.55f, 0.95f, kPgFull, 0, "young whitebark pine, still growing"},
+    {kPgWhitebark, 6.0f, 0.55f, 0.95f, kPgOpen, 0, "pole whitebark pine, still growing"},
+    {kPgWhitebark, 10.0f, 0.55f, 0.95f, kPgOpen, kPgCones, "adolescent whitebark pine, still growing"},
+    {kPgWhitePine, 2.0f, 0.50f, 0.95f, kPgFull, 0, "sapling western white pine, still growing"},
+    {kPgWhitePine, 4.5f, 0.45f, 0.95f, kPgFull, 0, "young western white pine, still growing"},
+    {kPgWhitePine, 8.0f, 0.36f, 0.95f, kPgSpire, 0, "pole western white pine, still growing"},
+    {kPgWhitePine, 13.0f, 0.34f, 0.95f, kPgSpire, 0, "adolescent western white pine, still growing"},
+    {kPgSubLarch, 1.5f, 0.55f, 0.95f, kPgOpen, 0, "sapling subalpine larch, still growing"},
+    {kPgSubLarch, 3.5f, 0.55f, 0.95f, kPgOpen, 0, "young subalpine larch, still growing"},
+    {kPgSubLarch, 6.0f, 0.52f, 0.95f, kPgOpen, 0, "pole subalpine larch, still growing"},
+    {kPgSubLarch, 9.0f, 0.50f, 0.95f, kPgOpen, kPgTwist, "adolescent subalpine larch, still growing"},
+    {kPgWLarch, 2.5f, 0.45f, 0.95f, kPgSpire, 0, "sapling western larch, still growing"},
+    {kPgWLarch, 5.0f, 0.38f, 0.95f, kPgSpire, 0, "young western larch, still growing"},
+    {kPgWLarch, 9.0f, 0.32f, 0.95f, kPgSpire, 0, "pole western larch, still growing"},
+    {kPgWLarch, 15.0f, 0.30f, 0.95f, kPgSpire, 0, "adolescent western larch, still growing"},
+    {kPgPonderosa, 2.0f, 0.50f, 0.95f, kPgFull, 0, "sapling ponderosa pine, still growing"},
+    {kPgPonderosa, 4.5f, 0.48f, 0.95f, kPgFull, 0, "young ponderosa pine, still growing"},
+    {kPgPonderosa, 8.0f, 0.40f, 0.95f, kPgSpire, kPgDense, "pole ponderosa pine, still growing"},
+    {kPgPonderosa, 13.0f, 0.40f, 0.95f, kPgFull, kPgDense, "adolescent ponderosa pine, still growing"},
+    {kPgCottonwood, 2.5f, 0.40f, 0.9f, kPgOpen, kPgThin, "sapling black cottonwood, still growing"},
+    {kPgCottonwood, 5.0f, 0.40f, 0.9f, kPgOpen, kPgThin, "young black cottonwood, still growing"},
+    {kPgCottonwood, 9.0f, 0.40f, 0.9f, kPgOpen, kPgThin, "pole black cottonwood, still growing"},
+    {kPgCottonwood, 15.0f, 0.42f, 0.9f, kPgOpen, kPgThin, "adolescent black cottonwood, still growing"},
+    {kPgPacDogwood, 1.5f, 0.70f, 0.9f, kPgOpen, 0, "sapling Pacific dogwood, still growing"},
+    {kPgPacDogwood, 3.0f, 0.75f, 0.9f, kPgOpen, 0, "young Pacific dogwood, still growing"},
+    {kPgPacDogwood, 5.0f, 0.80f, 0.9f, kPgOpen, 0, "pole Pacific dogwood, still growing"},
+    {kPgPacDogwood, 8.0f, 0.85f, 0.9f, kPgOpen, 0, "adolescent Pacific dogwood, still growing"},
     // -- SNAGS: 57..64 ------------------------------------------------------------------
     // What the 2012-16 drought and its bark beetles left standing: Jeffrey
     // (Jeffrey pine beetle), lodgepole (mountain pine beetle), red and white fir

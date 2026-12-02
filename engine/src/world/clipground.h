@@ -503,6 +503,18 @@ struct ClipGround {
         // ground. (A patch on a slope took its rim's lowest sample as its surface and was dug under that:
         // a pit walled by the uphill bank, too shallow to swim out of.)
         bool dryAt(const DemTiles::View &v, double wx, double wz) const { return levelAt(v, wx, wz) == kDryLevel; }
+        // THE WATER CELLS' SUMMED-AREA TABLE ((w+1) x (h+1), shoreOf -- 2026-12-02, "the fps drops hard when near water": the
+        // animals by a lake asked beachRampM's ~380-cell search for every step, most of them with no water in reach). Any
+        // water among the view's samples [a0, a1] x [b0, b1] (inclusive, the view's own indices, clamped as cover() clamps)
+        std::vector<uint32_t> wsat;
+        bool waterIn(const DemTiles::View &v, int a0, int a1, int b0, int b1) const {
+            if (wsat.empty() || v.w <= 0 || v.h <= 0) return true;   // (no table: say yes -- the full search decides)
+            a0 = std::clamp(a0, 0, v.w - 1), a1 = std::clamp(a1, 0, v.w - 1), b0 = std::clamp(b0, 0, v.h - 1), b1 = std::clamp(b1, 0, v.h - 1);
+            const size_t W1 = size_t(v.w) + 1;
+            const uint32_t n = wsat[size_t(b1 + 1) * W1 + size_t(a1 + 1)] - wsat[size_t(b0) * W1 + size_t(a1 + 1)] -
+                               wsat[size_t(b1 + 1) * W1 + size_t(a0)] + wsat[size_t(b0) * W1 + size_t(a0)];
+            return n != 0u;
+        }
     };
     static constexpr float kDryLevel = -2.0f;
     static constexpr float kPuddleM2 = 16.0f;      // a water patch smaller than this is a puddle: ground
@@ -600,6 +612,10 @@ struct ClipGround {
     // THE MAP'S HEIGHT 0 ABOVE SEA LEVEL (the tiles store heights above it -- DemTiles::datum, 20 m under the lowest
     // ground): a .vbdem's own metres are sea level's (tools/osm_bridges.py's deck heights) -- subtract this
     float demDatumAsl() const { return tiles_.datum; }
+    // THE MAP'S SIZE, m (level 0's samples), and a view of its tiles (2026-12-02: /tp n .. nw -- the map's parts, their dry ground)
+    double mapWidthM() const { return double(tiles_.w0); }
+    double mapDepthM() const { return double(tiles_.h0); }
+    DemTiles::View mapView(int d, double x0, double z0, double x1, double z1) { return tiles_.view(d, x0, z0, x1, z1); }
     // THE MAP'S HIGHEST GROUND, m ASL (2026-11-14: the Smokies built a peak-snow copy of every tree -- 44 M triangles -- with
     // no ground within 1,400 m of its snow line): the coarsest level's samples (32 m), so a needle peak reads a little low
     float mapMaxAsl() {

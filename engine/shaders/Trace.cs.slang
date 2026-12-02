@@ -2510,7 +2510,11 @@ void traceMain(uint3 tid)
                 if (V2_REFL_TRACE != 0 && waterOn(kWFReflect) && depth == 0 && entering && rdir.y > 0.01f)
                 {
                     gReflectTrace = true;   // (no smoke in the mirror -- MASK_CAMONLY)
-                    const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, MASK_WORLD);
+                    // (V2_REFL_TRACE 2, the default since 2026-12-02 -- user: "the fps drops hard when near water": traced as a
+                    //  BOUNCE is -- the ground mesh, no camera-grade terrain march, no surf grid, not the hand -- measured, the
+                    //  camera-grade mirror ray was ~10 of the camera pass's 24.6 ms at Gorge Lake. 1: the old camera-grade ray)
+                    const uint reflMask = V2_REFL_TRACE == 2 ? (0xFFu & ~MASK_SHADOW & ~MASK_HELD) : MASK_WORLD;
+                    const Hit rh = traceRadiance(offsetRay(h.p, nF, rdir), rdir, reflMask, V2_REFL_TRACE != 2);
                     gReflectTrace = false;
                     if (rh.hit && rh.p.y > h.p.y + 0.05f)
                     {

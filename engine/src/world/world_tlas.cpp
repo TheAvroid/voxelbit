@@ -974,10 +974,17 @@ void World::writeTreeSlots(const std::vector<uint32_t> &which) {
     std::vector<long long> delta(nt, 0);
     std::vector<std::vector<uint32_t>> unc(nt), nearAdd(nt);
     std::vector<std::thread> ts;
+    // (EACH THREAD ITS OWN COUNT AND LISTS, handed over once at its end -- 2026-12-02, the lossless pass: the per-slot
+    //  += on delta[t] and push_back on unc[t] / nearAdd[t] wrote neighbouring longs and vector headers from every core,
+    //  one cache line fought over per slot -- FALSE SHARING, the likely reason the threaded write measured slower than
+    //  one thread on 12-01. Same slots, same order of the merge below: the same result)
     for (unsigned t = 0; t < nt; ++t)
         ts.emplace_back([&, t] {
             const size_t a = size_t(t) * per, b = std::min(which.size(), a + per);
-            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &delta[t], &unc[t], &nearAdd[t]);
+            long long dl = 0;
+            std::vector<uint32_t> ul, nl;
+            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &dl, &ul, &nl);
+            delta[t] = dl, unc[t] = std::move(ul), nearAdd[t] = std::move(nl);
         });
     for (auto &t : ts) t.join();
     for (unsigned t = 0; t < nt; ++t) {
@@ -2502,7 +2509,10 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
         static const bool kWriteOld = std::getenv("V2_BAND_WRITE_OLD") != nullptr;
         size_t nDirty = 0;
         for (const auto &r : dirty) nDirty += size_t(std::max(0, std::min(r.second, int(high)) - std::max(r.first, 0)));
-        if (!kWriteOld && !softOk && nDirty >= 4096) {
+        // (MEASURED WORSE LIVE 2026-12-01 19:00: ~8 k dirty took 31-36 ms threaded against ~15 ms one by one -- the threads
+        //  contend inside writeTreeSlotOn. OFF until that is found: V2_BAND_WRITE_MT=1 tries it)
+        static const bool kWriteMt = std::getenv("V2_BAND_WRITE_MT") != nullptr;
+        if (kWriteMt && !kWriteOld && !softOk && nDirty >= 4096) {
             std::vector<uint32_t> which;
             which.reserve(nDirty);
             for (const auto &r : dirty) {

@@ -3699,20 +3699,33 @@ int TreeStream::kindFor(const Rec &r, int layer) const {
     // (25 again 2026-11-28 -- off for an hour by mistake; the user meant asset.bat's deck only: "I only meant remove the baby
     //  trees from the asset.bat not earth.bat" -- deckTrees leaves the young off the deck)
     static const int kYoungPct = std::getenv("V2_YOUNG_PCT") ? std::clamp(std::atoi(std::getenv("V2_YOUNG_PCT")), 0, 100) : 25;
-    if (kYoungPct > 0 && layer == kTreeL && r.group == kConifer && r.sp != 255 && speciesHas) {
+    // (...EVERY TREE, NOT ONLY THE CONIFERS WITH YOUNG MODELS -- user 2026-12-02: "I want all trees to be 25% non adults,
+    //  anywhere from sapling to teenagers": every species of the map has its young now (pinegen kPgYouthB0..); a tree of a
+    //  group or species with none -- the aspens -- takes its own group's / species' model nearest the young height)
+    if (kYoungPct > 0 && layer == kTreeL) {
         const uint32_t hh = flHash(int(std::lround(r.x * 10.0f)), int(std::lround(r.z * 10.0f)), 0x9047u);
         if (hh % 100u < uint32_t(kYoungPct)) {
             const float f = 0.05f + 0.45f * float((hh >> 8) & 1023u) / 1023.0f;
             const float want = std::clamp(r.h * f, 1.5f, 17.0f);
             int yb = -1;
             float ye = 1e30f;
-            for (int q = 0; q < int(kinds_.size()); ++q) {
-                const Kind &kk = kinds_[size_t(q)];
-                if (!youth(kk) || kk.species != int(r.sp) || kk.model < 0) continue;
-                const float e = std::fabs(kk.hM - want);
-                if (e < ye) ye = e, yb = q;
-            }
-            if (yb >= 0) return yb;
+            if (r.group == kConifer && r.sp != 255 && speciesHas)
+                for (int q = 0; q < int(kinds_.size()); ++q) {
+                    const Kind &kk = kinds_[size_t(q)];
+                    if (!youth(kk) || kk.species != int(r.sp) || kk.model < 0) continue;
+                    const float e = std::fabs(kk.hM - want);
+                    if (e < ye) ye = e, yb = q;
+                }
+            if (yb < 0)   // (no young model of its own: the nearest-sized grown one of its species, else its group)
+                for (int q = 0; q < int(kinds_.size()); ++q) {
+                    const Kind &kk = kinds_[size_t(q)];
+                    if (youth(kk) || kk.model < 0 || layerOfGroup(kk.group) != layer) continue;
+                    if (groupHas && kk.group != r.group) continue;
+                    if (speciesHas && kk.species != int(r.sp)) continue;
+                    const float e = std::fabs(kk.hM - want);
+                    if (e < ye) ye = e, yb = q;
+                }
+            if (yb >= 0 && kinds_[size_t(yb)].hM < r.h) return yb;   // (never a "young" one taller than the tree it stands for)
         }
     }
     for (int q = 0; q < int(kinds_.size()); ++q) {

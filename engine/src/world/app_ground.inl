@@ -147,12 +147,17 @@
         // this runs again (stepLoose: here, then physics_.step), so it is sampled round you before that body's first step.
         // V2_GROUND_PATCH_ALWAYS=1: as before
         static const bool kPatchAlways = std::getenv("V2_GROUND_PATCH_ALWAYS") && std::atoi(std::getenv("V2_GROUND_PATCH_ALWAYS")) != 0;
-        if (!kPatchAlways && clip_.ok && physics_.liveBodies() == 0 && !world_.groundDirty()) {
+        // ...AND NO BODY NEAR YOU (hitch watch 2026-12-01: 14-55 ms "phys: ground patch" every frame of a flight, path 2 --
+        // re-sampled round you because a resting chip or trunk lay SOMEWHERE in the world). The patch is a floor round you
+        // (kGroundPatchCols x kGroundPatchStep, 64 m): a body past kPatchBodyM cannot be on it, so it stays where it was --
+        // under the bodies it last held. A body made near you (or one you come up to) brings it round you again
+        constexpr float kPatchBodyM = 80.0f;
+        if (!kPatchAlways && clip_.ok && !physics_.anyBodyWithin(player_.pos, kPatchBodyM) && !world_.groundDirty()) {
             gpSay.path = 1;
             return;
         }
         const auto gp1 = std::chrono::steady_clock::now();
-        const bool flyingHigh = player_.fly && clip_.ok && physics_.liveBodies() == 0 &&
+        const bool flyingHigh = player_.fly && clip_.ok && !physics_.anyBodyWithin(player_.pos, kPatchBodyM) &&
                                 player_.pos.y - lifeGroundM(player_.pos.x, player_.pos.z) > 30.0f && !world_.groundDirty();
         gpSay.groundMs = gpMs(gp1);
         if (flyingHigh) {

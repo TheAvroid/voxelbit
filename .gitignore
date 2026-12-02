@@ -221,3 +221,6 @@ source/treemap/
 game/sound/gun/rifle_*.mp3
 # PLAYERS' crash reports fetched from the VPS (tools/crash_fetch.py, 2026-11-25) -- other people's machines, never pushed
 /crashes/
+
+# BitClient (separate Minecraft client project: MultiMC, its Java, the Meteor-based source, personal footage) -- never part of the voxelbit repo
+bitclient/

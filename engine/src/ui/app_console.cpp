@@ -50,6 +50,9 @@ std::vector<std::string> ForestApp::completions(const std::string &line) const {
         for (char &c : verb) c = char(tolower((unsigned char)c));
         if (verb != "tp") return {};
         pool.push_back("water");
+        for (const char *d : {"n", "ne", "e", "se", "s", "sw", "w", "nw", "north", "northeast", "east", "southeast", "south",
+                              "southwest", "west", "northwest"})
+            pool.push_back(d);
         // FIRST, matching the order runCommand resolves them in -- a
         // completion list that ranks names differently from the parser is
         // how you end up Tab-completing to something you cannot reach.
@@ -494,6 +497,41 @@ std::string ForestApp::runCommand(std::string line) {
     }
     if (verb == "tp") {
         if (arg.empty()) return locateMenu("tp where?  x z  |  x y z  |  a name:");
+        // /tp n, ne, e, se, s, sw, w, nw (and north, northeast ...) -- user 2026-12-02: "add /tp n, /tp nw, /tp s, etc, etc.
+        // spawn me in the correct quadrant": the middle of that part of the map -- a side's half way from the map's middle to
+        // that edge, a corner the middle of its quarter -- on the nearest dry ground within 2 km (a lake's middle is no
+        // landing), facing out that way. North is -z (yaw 0), east +x (yaw 90). Tahoe keeps its own /tp east (below)
+        {
+            static const struct { const char *a, *b; int dx, dz; } kDirs[] = {
+                {"n", "north", 0, -1}, {"ne", "northeast", 1, -1}, {"e", "east", 1, 0}, {"se", "southeast", 1, 1},
+                {"s", "south", 0, 1},  {"sw", "southwest", -1, 1}, {"w", "west", -1, 0}, {"nw", "northwest", -1, -1}};
+            for (const auto &dr : kDirs) {
+                if (arg != dr.a && arg != dr.b) continue;
+                if (!clip_.ok) break;
+                if (place().name == "tahoe" && dr.dx == 1 && dr.dz == 0) break;   // (Tahoe's /tp east: the ocean coast)
+                const double hw = 0.5 * clip_.mapWidthM(), hh = 0.5 * clip_.mapDepthM();
+                const double tx = 0.5 * hw * double(dr.dx), tz = 0.5 * hh * double(dr.dz);
+                // the nearest dry ground: rings of 16 m out to 2 km on the 8 m level
+                constexpr double kReachM = 2000.0, kStepM = 16.0;
+                DemTiles::View v = clip_.mapView(3, tx - kReachM, tz - kReachM, tx + kReachM, tz + kReachM);
+                double lx = tx, lz = tz;
+                bool found = v.cs.empty();   // (no tiles to ask: land where it is)
+                for (double r = 0.0; r <= kReachM && !found; r += kStepM) {
+                    const int n = r < 1.0 ? 1 : int(std::ceil(6.2831853 * r / kStepM));
+                    for (int k = 0; k < n && !found; ++k) {
+                        const double a = 6.2831853 * double(k) / double(n);
+                        const double x = tx + r * std::cos(a), z = tz + r * std::sin(a);
+                        if ((v.cover(x, z) >> 4) != 5) lx = x, lz = z, found = true;
+                    }
+                }
+                char cmd[96];
+                std::snprintf(cmd, sizeof cmd, "tp world %.1f %.1f", lx, lz);
+                const std::string at = runCommand(cmd);
+                yaw_ = float(std::atan2(double(dr.dx), double(-dr.dz)) * 57.29578);
+                pitch_ = 0.0f;
+                return at + " -- the map's " + dr.b + (found ? "" : " (all water round it)");
+            }
+        }
         // /tp east (user 2026-10-24: "give me a /tp east command"): the east ocean's coast (tools/tahoe_ocean.py), on land
         // 40 m from the water level with the lake's middle, facing out to sea
         if (arg == "east") {

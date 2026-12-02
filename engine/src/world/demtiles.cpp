@@ -464,7 +464,12 @@ bool DemTiles::reopenLocal(const std::string &path, std::string *err) {
     }
     TileHeader th{};
     const bool read = std::fread(&th, 1, sizeof th, nf) == sizeof th;
-    if (!read || std::memcmp(th.magic, "VBTILE1", 7) != 0 || th.levels != kLevels || th.tile != kTile || th.w0 != w0 || th.h0 != h0) {
+    // (...OR A PACKED ONE -- user 2026-12-02, earth.bat's 100 km: "dont do the whole 100km, just do my current area":
+    //  tools/vbtpatch makes one square of the packed .vbtile again into <map>.vbtile.patch, the rest copied; its record
+    //  table read here as open() reads it)
+    const bool lzms = read && std::memcmp(th.magic, "VBTILE3", 7) == 0;
+    const bool packed = lzms || (read && std::memcmp(th.magic, "VBTILE2", 7) == 0);
+    if (!read || (!packed && std::memcmp(th.magic, "VBTILE1", 7) != 0) || th.levels != kLevels || th.tile != kTile || th.w0 != w0 || th.h0 != h0) {
         std::fclose(nf);
         if (err) *err = "not the same map's layout (size changed?)";
         return false;
@@ -474,13 +479,28 @@ bool DemTiles::reopenLocal(const std::string &path, std::string *err) {
         if (err) *err = "its datum moved (the lowest ground changed) -- restart to take it";
         return false;
     }
+    std::vector<uint64_t> table;
+    if (packed) {
+        uint64_t n = 0, rec = 0;
+        for (int d = 0; d < kLevels; ++d) rec += uint64_t(tilesX(d)) * uint64_t(tilesY(d));
+        if (_fseeki64(nf, int64_t(sizeof th), SEEK_SET) == 0 && std::fread(&n, 8, 1, nf) == 1 && n == rec) {
+            table.resize(size_t(n) + 1);
+            if (std::fread(table.data(), 8, table.size(), nf) != table.size()) table.clear();
+        }
+        if (table.empty()) {
+            std::fclose(nf);
+            if (err) *err = "a packed .vbtile with a bad record table";
+            return false;
+        }
+    }
     {
         std::lock_guard<std::mutex> fl(fileMu_);   // (the order readAt and tile keep: never mu_ across a read)
         std::lock_guard<std::mutex> l(mu_);
         if (f_) std::fclose(f_);
         f_ = nf;
-        packed_ = false;
-        packOff_.clear();
+        packed_ = packed;
+        codec_ = lzms ? kTpLzms : kTpXpress;
+        packOff_.swap(table);
         cache_.clear();
         lru_.clear();
         cachedBytes = 0;

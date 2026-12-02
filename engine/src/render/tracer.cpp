@@ -76,8 +76,11 @@ void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool 
     // V2_REFL_TRACE=0 (a MEASURING switch, the 2026-11-28 optimisation pass): the water's mirror ray compiled out of the
     // camera pass -- what its inlined trace costs every pixel, water or not
     {
+        // ...2, THE DEFAULT SINCE 2026-12-02 (user: "the fps drops hard when near water"): the mirror ray traced as a BOUNCE
+        // (the ground mesh, not the camera's terrain march) -- measured at Gorge Lake it was ~10 of the 24.6 ms camera pass.
+        // 1 = the old camera-grade mirror ray
         const char *e = std::getenv("V2_REFL_TRACE");
-        defs.add("V2_REFL_TRACE", e && std::atoi(e) == 0 ? "0" : "1");
+        defs.add("V2_REFL_TRACE", e ? (std::atoi(e) == 0 ? "0" : std::atoi(e) == 1 ? "1" : "2") : "2");
     }
     oceanCompiled_ = false;
     // ...NOR ReSTIR's RECORD OR THE DEMODULATED SPLIT (2026-10-11): both opt-in, both
@@ -548,6 +551,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
         if (!causticsOnce) causticsOnce = true, waterFlags |= (1u << 1);
     }
     p.waterFlags = (waterFlags & ~gWaterExtraMask) | gWaterExtraBits;
+    // (V2_WATER_FLAGS_OFF=<hex mask>: those water bits cleared -- the 2026-12-02 water cost A/B, headless; no effect unset)
+    static const uint32_t kWaterOff = std::getenv("V2_WATER_FLAGS_OFF") ? uint32_t(std::strtoul(std::getenv("V2_WATER_FLAGS_OFF"), nullptr, 16)) : 0u;
+    p.waterFlags &= ~kWaterOff;
     // On the very first frame there is no previous camera; using this one
     // makes every motion vector zero, which is exactly right -- there is no
     // history for them to point into yet.

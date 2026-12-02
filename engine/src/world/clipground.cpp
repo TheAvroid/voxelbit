@@ -720,6 +720,11 @@ template <class S> bool beachRampM(const S &sh, const DemTiles::View &v, double 
     constexpr double kBermM = 8.0;
     if (kCone) rampM = kConeReachM;
     const int R = int(std::ceil(std::max(rampM, kBermM) / s)) + 1;
+    // NO WATER IN REACH, NOTHING TO DO (2026-12-02, "the fps drops hard when near water": the sampler at Gorge Lake put the
+    // animals' ground questions in this search -- ~380 cover reads each, nearly all with no water in reach). The same
+    // samples the loop below reads (cover() clamps to the view; so does waterIn): none water -> got and bermM stay unset ->
+    // false, exactly as the loop would end
+    if (!sh.waterIn(v, int(gx) - R - v.a0, int(gx) + R - v.a0, int(gz) - R - v.b0, int(gz) + R - v.b0)) return false;
     // (EASED TOWARD EVERY WATER CELL IN REACH, THE LOWEST KEPT -- the first take eased toward the NEAREST one, and sand
     //  between two waters at different levels came down to the higher and stood as a wall over the lower)
     float got = 1.0e9f, floorM = -1.0e9f, bermM = -1.0e9f;
@@ -2327,6 +2332,17 @@ ClipGround::Shore ClipGround::shoreOf(const DemTiles::View &v) {
     for (float &c : d) c = std::min(c * s, kShoreM);   // a view with no shore in it: as deep as it goes
     sh.m = std::move(d);
     sh.any = true;
+    {   // the water cells' summed-area table (Shore::waterIn -- beachRampM's "no water in reach" in four reads)
+        const size_t W1 = size_t(w) + 1;
+        sh.wsat.assign(W1 * (size_t(h) + 1), 0u);
+        for (int y = 0; y < h; ++y) {
+            uint32_t row = 0;
+            for (int x = 0; x < w; ++x) {
+                row += isWater(v.cs[size_t(y) * w + x]) ? 1u : 0u;
+                sh.wsat[size_t(y + 1) * W1 + size_t(x + 1)] = sh.wsat[size_t(y) * W1 + size_t(x + 1)] + row;
+            }
+        }
+    }
     // -- ONE LEVEL PER POND (see Shore::level): each 4-connected water patch, flooded once; one
     //    that never reaches the view's border and whose banks stand level takes its LOWEST BANK
     // -- A RIVER IS NOT A POND (user 2026-10-12: "you have walls next to rivers ... the water should
@@ -4429,15 +4445,29 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
         static int tick = 0, gen = 0;
         static std::future<std::string> job;
         if (kMapWatch && ok && !tiles_.remote()) {
-            if (base.empty()) {
-                const std::string dry = dryListPath();
-                if (dry.size() > 6) base = dry.substr(0, dry.size() - 6);
+            // (THE MAP --clip-dem NAMES -- 2026-12-02: dryListPath takes the command line's FIRST ".vbdem", and earth.bat's
+            //  --places "north cascades=C:\...\dia100.vbdem" comes first: "cascades=C:\..." -- the watch never saw a change)
+            if (base.empty() || base.find('=') != std::string::npos) {
+                const char *cl = GetCommandLineA();
+                const std::string s = cl ? cl : "";
+                const size_t k = s.find("--clip-dem ");
+                if (k != std::string::npos) {
+                    size_t b = k + 11;
+                    while (b < s.size() && (s[b] == ' ' || s[b] == '"')) ++b;
+                    const size_t e = s.find(".vbdem", b);
+                    if (e != std::string::npos) base = s.substr(b, e - b);
+                } else {
+                    const std::string dry = dryListPath();
+                    if (dry.size() > 6) base = dry.substr(0, dry.size() - 6);
+                }
             }
             if (!base.empty() && !job.valid() && ++tick >= 60) {
                 tick = 0;
                 std::error_code e1, e2;
                 const auto td = std::filesystem::last_write_time(base + ".vbdem", e1), tc = std::filesystem::last_write_time(base + ".vbcov", e2);
-                const auto t = e2 ? td : std::max(td, tc);
+                std::error_code e3;   // (...and <map>.vbtile.patch, tools/vbtpatch's one square made again: it is taken as it is)
+                const auto tp = std::filesystem::last_write_time(base + ".vbtile.patch", e3);
+                const auto t = std::max(e2 ? td : std::max(td, tc), e3 ? td : tp);
                 if (!e1) {
                     if (!init) seen = pending = t, init = true;
                     else if (t != seen && t == pending) {
@@ -4445,7 +4475,13 @@ void ClipGround::update(Falcor::RenderContext *ctx, const Vec3 &eye) {
                         const std::string dem = base + ".vbdem", cov = base + ".vbcov", out = base + ((++gen & 1) ? ".vbtile.live1" : ".vbtile.live2");
                         std::printf("  map      %s changed -- baking it again (live)\n", dem.c_str());
                         std::fflush(stdout);
-                        job = std::async(std::launch::async, [dem, cov, out] {
+                        const std::string patch = base + ".vbtile.patch";
+                        job = std::async(std::launch::async, [dem, cov, out, patch] {
+                            std::error_code pe;
+                            if (std::filesystem::exists(patch, pe)) return patch;   // (made by tools/vbtpatch: no bake)
+                            // (NEVER THE WHOLE 100 km HERE -- DemTiles::bake holds the map in RAM twice over, ~80 GB: past
+                            //  ~4 GB of .vbdem the change goes in through tools/vbtpatch, one square)
+                            if (std::filesystem::file_size(dem, pe) > (4ull << 30)) return std::string("!too big to bake live -- use tools/vbtpatch (one square)");
                             std::string e;
                             return DemTiles::bake(dem, cov, out, kFloorM, &e) ? out : std::string("!") + e;
                         });

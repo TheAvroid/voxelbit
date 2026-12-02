@@ -82,8 +82,28 @@ void ForestApp::tickTunnels() {
         if (d > kTunnelFarM) tunnelUnload();
         return;
     }
+    // ...AND ONLY ONCE ITS WHOLE BOX IS WELL INSIDE THE GROUND'S NEAR WINDOW (hitch watch 2026-12-01: the dig's column test
+    // was 14 ms for a tunnel inside the 384 m near window and 199-840 ms for one reached at speed with part of its box past
+    // it -- every such column read through the locked DEM tiles). The window is a square round about you (ClipGround
+    // kNearHalfM, private there -- mirrored), lagging a little at speed: so the box, padded by the bore's width, must sit
+    // within kTunnelWinM of you on both axes. V2_TUNNEL_ANYWHERE=1: as before
+    static const bool kTunnelAnywhere = std::getenv("V2_TUNNEL_ANYWHERE") != nullptr;
+    auto boxInWindow = [&](int k) {
+        constexpr double kTunnelWinM = 384.0 - 64.0;
+        const ClipGround::TunnelLine &tl = clip_.tunnels[size_t(k)];
+        const double pad = 0.5 * double(tl.width) + 1.0;
+        double x0 = 1e30, x1 = -1e30, z0 = 1e30, z1 = -1e30;
+        for (size_t q = 0; q + 1 < tl.xz.size(); q += 2)
+            x0 = std::min(x0, double(tl.xz[q])), x1 = std::max(x1, double(tl.xz[q])), z0 = std::min(z0, double(tl.xz[q + 1])),
+            z1 = std::max(z1, double(tl.xz[q + 1]));
+        if (x1 - x0 + 2.0 * pad > 2.0 * kTunnelWinM || z1 - z0 + 2.0 * pad > 2.0 * kTunnelWinM) return true;   // (never fits: as before)
+        for (size_t q = 0; q + 1 < tl.xz.size(); q += 2)
+            if (std::abs(double(tl.xz[q]) - wx) + pad > kTunnelWinM || std::abs(double(tl.xz[q + 1]) - wz) + pad > kTunnelWinM)
+                return false;
+        return true;
+    };
     // (one hollow at a time: a live cave keeps it)
-    if (best >= 0 && bestD < kTunnelNearM && caves_.empty()) tunnelLoad(best);
+    if (best >= 0 && bestD < kTunnelNearM && caves_.empty() && (kTunnelAnywhere || boxInWindow(best))) tunnelLoad(best);
 }
 
 bool ForestApp::tunnelLoad(int idx) {

@@ -253,12 +253,14 @@ html.vb-cursor .vb-ring { opacity: 1; }
 @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
 
 .js .hero > *, .js .top, .js .hero-foot { animation: heroin 1.4s cubic-bezier(.2,.7,.2,1) both; }
-.js .hero-mark { animation-delay: 4.75s; }
-.js .hero-serif { animation-delay: 5.0s; }
+/* (NO BLACK INTRO -- user 2026-11-30: "remove the black screen from the website": the .seq card is gone, so the hero comes in
+   over the footage from the start; these delays were 4.75 / 5.0 / 5.2 / 5.4 / 5.6 s, timed to follow the black) */
+.js .hero-mark { animation-delay: 0.6s; }
+.js .hero-serif { animation-delay: 0.85s; }
 .hero-serif .spark { display: inline-block; width: 0.8em; height: 0.8em; vertical-align: -0.02em; margin-left: 0.14em; filter: drop-shadow(0 2px 12px rgba(0,0,0,0.3)); }
-.js .hero-mono { animation-delay: 5.2s; }
-.js .top { animation-delay: 5.4s; }
-.js .hero-foot { animation-delay: 5.6s; }
+.js .hero-mono { animation-delay: 1.05s; }
+.js .top { animation-delay: 1.25s; }
+.js .hero-foot { animation-delay: 1.45s; }
 @keyframes heroin { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
 
 /* the opening sequence: black, "voxelbit presents", then the footage fades up */
@@ -467,18 +469,20 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   <!-- (the 11-28 trailer -- user 2026-11-28: "take the voxelbit_trailer_2026-11-28 video and make it live on voxelbit.net. cut out the apple ending as per usual": trailer/voxelbit_trailer_2026-11-28.mp4 (1920x1080 60 fps, 39.0 s) cut 6.55 -> 29.58 s: after its "voxelbit presents" black, before the dissolve into the apple room at 29.60; native 1920 wide; was timeline8) -->
   <!-- (the 11-28 trailer's revision -- user 2026-11-29: "use voxelbit_trailer_2026-11-28 and upload it to website": now with
        v2_edit_005 as its last world clip, 43.1 s; cut 6.55 -> 34.48 s, before the apple's dissolve at 34.50 (v=2: the canoe back to its full 5.7 s; v=3: the canoe from its take's start, the music level held even); was timeline9) -->
-  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline10.jpg?v=1" aria-hidden="true">
-    <source src="timeline10.mp4?v=3" type="video/mp4">
-    <source src="timeline10.webm?v=3" type="video/webm">
+  <!-- (the 11-30 trailer, NO BLACK INTRO -- user 2026-11-30: "remove the black screen from the website and update the landing page
+       trailer" + "only for the website, I want you to remove the voxelbit presents text from the first clip": trailer/trailer.mp4
+       (1920x990 60 fps, 44.8 s, v2_edit_005 first) cut 0 -> 35.38 s, before the apple's dissolve at 35.42; its first 4.4 s
+       (the "voxelbit PRESENTS" card) replaced by the same clip without the card. The page's own black .seq card + Skip intro
+       button are gone; the film plays from the first frame. Was timeline10) -->
+  <!-- (the 12-01 trailer -- user 2026-12-02: "upload trailer.mp4 to the website... again make sure to not include the voxelbit
+       presents text or the apple at the end": trailer/trailer.mp4 (1920x990 60 fps, 44.8 s: 005, 009, canoe 012, west in snow,
+       010 underwater, 013 gorge flight) cut 0 -> 35.38 s, before the apple's dissolve at 35.42; its first 4.4 s swapped for the
+       card-free clip as on 11-30. Was timeline11) -->
+  <video class="hero-video" autoplay muted loop playsinline preload="auto" disablepictureinpicture poster="timeline12.jpg?v=1" aria-hidden="true">
+    <source src="timeline12.mp4?v=1" type="video/mp4">
+    <source src="timeline12.webm?v=1" type="video/webm">
   </video>
   <div class="hero-shade" aria-hidden="true"></div>
-  <div class="seq" aria-hidden="true">
-    <!-- THE WORDMARK, NOT TYPE (user 2026-11-17: "make the voxelbit on the voxelbit presents page using the same font on the landing page"): the hero's pixel logo, red voxel + lime bit, in the line -->
-    <!-- ...LETTER BY LETTER ("make sure the voxelbit word expands like the presents word" + "the same size as the presents word"): each pixel letter is its own crop of #vb-logo (viewBox = that letter's columns, --w = how many), so the gaps between them can open as the caps' tracking does. NO whitespace between the svgs. -->
-    <p class="tracked"><span class="seq-vb"><svg viewBox="0 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="200 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="400 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="600 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="800 0 40 200" style="--w:1"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="880 0 160 200" style="--w:4"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="1080 0 40 200" style="--w:1"><use href="#vb-logo" width="1280" height="200"/></svg><svg viewBox="1160 0 120 200" style="--w:3"><use href="#vb-logo" width="1280" height="200"/></svg></span> presents</p>
-    <p class="tracked">a voxel world <br class="seq-br">path traced in real time</p>
-  </div>
-  <button class="skip" type="button" id="skip">Skip intro</button>
 
   <header class="top">
     <span aria-hidden="true"></span>
@@ -519,25 +523,14 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   var root = document.documentElement;
   var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-  // THE FILM WAITS FOR THE INTRO (user 2026-11-27: "it seems it doesnt start on the first clip on the website?" ... "I mean
-  // the first world clip"): the .seq black covers the hero for 4.3 s and fades by 6.5 s, and the video used to autoplay
-  // under it -- the v1.9 loop's first shot (the Diablo Lake overlook, ~4 s) was over before it showed. Now it holds on its
-  // first frame and starts as the black begins to fade (seqout's start), or at once on a skip; with reduced motion (no
-  // intro) it just plays.
+  // (11-27..11-29 the film held on its first frame until the .seq black began to fade, so the first clip was not missed.
+  //  NO INTRO since 2026-11-30: the film autoplays from its first frame; the hold-until-the-black-fades is gone with the black)
   var film = document.querySelector('.hero-video');
-  var seq = document.querySelector('.seq');
   function roll() { if (film && film.paused) { var p = film.play(); if (p && p.catch) p.catch(function () {}); } }
-  if (film && seq && !reduce) {
-    film.removeAttribute('autoplay');
-    film.pause();
-    film.currentTime = 0;
-    seq.addEventListener('animationstart', function (e) { if (e.animationName === 'seqout') roll(); });
-    setTimeout(roll, 4300);   // (the same moment, should the event not come)
-  } else roll();
+  roll();
 
-  // skip the opening sequence (button, a key, or any scroll)
+  // a key or any scroll shows the hero at once (no waiting on its fade-in)
   function skip() { root.classList.add('skipped'); roll(); }
-  document.getElementById('skip').addEventListener('click', skip);
   window.addEventListener('keydown', skip, { once: true });
   window.addEventListener('scroll', function () { if (window.scrollY > 20) skip(); }, { passive: true });
 
