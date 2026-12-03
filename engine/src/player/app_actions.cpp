@@ -270,7 +270,11 @@ void ForestApp::drainVitals() {
         // (...AND IN THE PLAYERS' GAME TOO -- user 2026-11-24: "when they die they respawn with the starter kit (stone
         //  pickaxe, fishing rod, hunting rifle)": the shipped launch has no --start-kit, so a death there gave nothing back;
         //  what was carried stays carried either way)
-        if ((opt_.startKit || opt_.playerBuild) && !world_.levelOn())
+        // (...AND NOW NOTHING, ANYWHERE -- user 2026-12-02: "have the player now spawn with nothing" + "clear everyones
+        //  inventory": a respawn hands back no kit, in the players' game or on earth.bat (its --start-kit is gone too); what
+        //  was carried stays carried. kNothingOnRespawn false brings 11-24's starter kit back)
+        constexpr bool kNothingOnRespawn = true;
+        if (!kNothingOnRespawn && (opt_.startKit || opt_.playerBuild) && !world_.levelOn())
             for (int i = 0; i < held_.count(); ++i)
                 if (kitTool(i)) held_.give(i);
         if (respawnPicked_) {   // where it was loaded (see respawnPicked_)

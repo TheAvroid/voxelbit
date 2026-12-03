@@ -151,6 +151,19 @@ for pl in range(P):
 land2, n2 = ndimage.label(~new)
 new = fill_puddles(dem, cov, new, 'slivers the smoothing cut off')
 
+# (NO WATER LEFT, NO BANKS -- 2026-12-02: on a square whose every pool was a puddle the steps above filled, the nearest-water
+#  lookup below has nothing to find: distance_transform_edt hands back index -1, which wraps to the far edge, and the
+#  "lips" raised a corner 170 m to that edge's height -- a pyramid in the map. Nothing to lay back: write and stop)
+if not new.any():
+    print('  no water left -- banks, sand and slopes untouched')
+    with open(path, 'r+b') as f:
+        f.seek(DEMH.size); f.write(dem.astype('<f4').tobytes())
+        hh0 = list(h); hh0[9], hh0[10] = min(float(dem.min()), h0min), float(dem.max()); f.seek(0); f.write(DEMH.pack(*hh0))
+    with open(cpath, 'r+b') as f:
+        f.seek(COVH.size); f.write(cov.tobytes())
+    print('  written')
+    sys.exit(0)
+
 # 3. THE BANKS LAID BACK (user 2026-11-30: "can you make the banks more flatter? its very steep" / "smooth out the steep
 #    banks"): a river drawn at its body's foot stands its land metres over it, and the game's own curve (beachRampM, 10 m
 #    of reach) could only climb that steeply. Every land cell is held under a curve from its nearest water's DRAWN level
@@ -184,10 +197,15 @@ smin = hh - BANK_MAX_CUT_M * np.tanh((hh - smin) / BANK_MAX_CUT_M)
 #  a one-cell slot between them, its 5 m sides drawn as rock. Land under its water is raised only to a floor that starts a
 #  voxel over the water and falls DEP_SLOPE a metre: an island or hollow by its own water still a low shelf, land under a
 #  perched water a short even ramp down to its own lidar -- the raise ends where the floor meets the ground, no edge)
-DEP_SLOPE = 0.25
+# (...AT MOST A SHELF, NOT A PLATEAU -- 2026-12-02: beside a perched reservoir (water 221 m over a hillside falling 1.2 m a
+#  metre to 126 m) the floor, falling only DEP_SLOPE, never met the ground: the hillside was raised flat out to BANK_REACH_M
+#  and ended in a 35 m cliff -- 23 squares had such raises ending in > 5 m steps. The raise is now a soft cap of
+#  DEP_MAX_RISE_M, fading out with the banks' own fade (wfade): a shelf by the water, never a wall where it ends)
+DEP_SLOPE, DEP_MAX_RISE_M = 0.25, 2.0
 floor_d = base - DEP_SLOPE * np.maximum(0.0, dd - 1.5)
 dep = landm & (dd < BANK_REACH_M) & (hh < floor_d)
-smin[dep] = np.maximum(smin[dep], floor_d[dep])
+rise = DEP_MAX_RISE_M * np.tanh(np.clip(floor_d - hh, 0.0, None) / DEP_MAX_RISE_M) * wfade
+smin[dep] = np.maximum(smin[dep], (hh + rise)[dep])
 # (and the first 1.5 m beside any water raised to it where the lidar stood lower -- a lake perched over its valley kept
 #  its own level, a lip at its edge, not drawn at the foot of the drop)
 lip = landm & (dd <= 1.5)
@@ -203,9 +221,10 @@ dem[cut] = smin[cut]
 #  blended toward a Gaussian of itself (BANK_SMOOTH_SIGMA_M, the land alone), fading out over BANK_SMOOTH_FADE_M: a short
 #  steep face becomes a long even slope; the water untouched, and the land beside it still never under it)
 BANK_SMOOTH_M, BANK_SMOOTH_FADE_M, BANK_SMOOTH_SIGMA_M = 20.0, 15.0, 4.0
-lnum = ndimage.gaussian_filter(np.where(landm, dem, 0.0), BANK_SMOOTH_SIGMA_M)
-lden = ndimage.gaussian_filter(landm.astype(np.float64), BANK_SMOOTH_SIGMA_M)
-lsm = np.where(lden > 1e-6, lnum / np.maximum(lden, 1e-6), dem)
+# (WATER COUNTS, at its own level -- user 2026-12-02, a 15 m sand wall at earth.bat x 5883 z -2087: averaged over the land
+#  alone, a cell at the water's edge took the high ground behind it and went UP, six passes of steep sand below built a
+#  shelf over the water with a cliff into it. With the water in the average the edge is drawn DOWN toward it)
+lsm = ndimage.gaussian_filter(dem, BANK_SMOOTH_SIGMA_M)
 wsm = np.clip((BANK_SMOOTH_M + BANK_SMOOTH_FADE_M - dd) / BANK_SMOOTH_FADE_M, 0.0, 1.0)
 wsm = wsm * wsm * (3.0 - 2.0 * wsm)
 sm_ok = landm & (wsm > 0.0)
@@ -242,15 +261,30 @@ for _ in range(SAND_PASSES):
     sl = np.hypot(gx, gy)
     ws = np.clip((sl - SAND_SLOPE_MIN) / (SAND_SLOPE_FULL - SAND_SLOPE_MIN), 0.0, 1.0)
     ws = ndimage.maximum_filter(ws, size=5)                  # (the face and its foot and top together)
-    lnum = ndimage.gaussian_filter(np.where(landm, dem, 0.0), SAND_SIGMA_M)
-    lden = ndimage.gaussian_filter(landm.astype(np.float64), SAND_SIGMA_M)
-    lsm = np.where(lden > 1e-6, lnum / np.maximum(lden, 1e-6), dem)
+    lsm = ndimage.gaussian_filter(dem, SAND_SIGMA_M)          # (water counts, at its own level)
     go = sand_zone & (ws > 0.0)
     nsm = max(nsm, int(go.sum()))
     dem[go] = (dem + (lsm - dem) * ws)[go]
+# 6. NO SAND WALL AT THE WATER (user 2026-12-02 on earth.bat, x 5883 z -2087: "theres a wall in the sand bank. smooth this
+#    out"): sand within CONE_REACH_M of the water is held under an even slope from it -- BANK_EDGE_M over the water at the
+#    edge, rising CONE_SLOPE a metre -- the sand over that brought down to it (a soft cap, at most CONE_MAX_CUT_M), fading
+#    out over the last CONE_FADE_M: the lidar's drop into the hydro-flattened water becomes a bank you can walk down
+#    (...AND NOT A STEP WHERE THE SAND ENDS -- the first take cut the sand alone, and the forest strip beside it kept its
+#    height: an 8 m wall 14 m up the same bank. The cut carries on into the land next to the sand, fading out over
+#    CONE_SAND_FADE_M from the sand's edge)
+CONE_SLOPE, CONE_REACH_M, CONE_FADE_M, CONE_MAX_CUT_M, CONE_SAND_FADE_M = 0.6, 40.0, 15.0, 8.0, 15.0
+sandl = landm & ((cov[0] >> 4) == 9)
+cone = base + CONE_SLOPE * np.maximum(0.0, dd - 1.0)
+over = np.clip(dem - cone, 0.0, None)
+cut = CONE_MAX_CUT_M * np.tanh(over / CONE_MAX_CUT_M)
+cf = np.clip((CONE_REACH_M - dd) / CONE_FADE_M, 0.0, 1.0); cf = cf * cf * (3.0 - 2.0 * cf)
+sw = np.clip(1.0 - ndimage.distance_transform_edt(~sandl) / CONE_SAND_FADE_M, 0.0, 1.0); sw = sw * sw * (3.0 - 2.0 * sw)
+cz = landm & (dd < CONE_REACH_M) & (over > 0) & (sw > 0)
+dem[cz] = (dem - cut * cf * sw)[cz]
 lipm = landm & (dd <= 1.5)
 dem[lipm] = np.maximum(dem[lipm], base[lipm])
 print(f'  steep sand: {nsm} cells laid back ({SAND_PASSES} passes)')
+print(f'  sand by the water: {int(cz.sum())} cells under a {CONE_SLOPE} slope from it (up to {float((cut * cf * sw)[cz].max()) if cz.any() else 0:.1f} m)')
 with open(path, 'r+b') as f:
     f.seek(DEMH.size); f.write(dem.astype('<f4').tobytes())
     hh = list(h); hh[9], hh[10] = min(float(dem.min()), h0min), float(dem.max()); f.seek(0); f.write(DEMH.pack(*hh))   # (the original's minimum kept: the game's datum stays, the edit goes in live)

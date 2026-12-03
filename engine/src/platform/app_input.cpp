@@ -16,6 +16,7 @@ static double gCineClickS = -1.0;   // (when the left button went down in it -- 
 // the wheel no longer runs the day (the wood's) nor steps it (the decks') -- kXKeyOn brings all three back
 constexpr bool kXKeyOn = false;
 bool benchRightClick(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: /bench's pencil)
+bool iconRoomWheel(float notch, bool shift);   // (ui/app_room.cpp: icon.bat's wheel -- false elsewhere)
 bool benchWheel(const Vec3 &eye, const Vec3 &dir, int step);   // (player/app_mapedit.cpp: /bench's tools)
 bool benchLeftClick(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: /bench's tool into the kit)
 bool benchShiftGrab(const Vec3 &eye, const Vec3 &dir);   // (player/app_mapedit.cpp: Shift + left, a /bench carried)
@@ -923,8 +924,11 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // implement a mechanics where the item selected can be moved to a blank square or swapped with another object"): the
     // first press lifts the item in the middle, the second puts it down on the place in the middle then -- an empty one,
     // or swapped with what is there (craftMoveKey). The crouch key, so caps unless rebound; no crouch while a menu is up
+    // ...OFF (user 2026-12-02: "remove the caps lock mechanic when hovering on a item in the ui. it seems to zoom it towards
+    // the player. remove it"): caps over a menu does nothing now -- kept in code behind `if (false)` (craftMoveKey, the console's
+    // own call too); the key is still the menu's, so no crouch while it is up
     if (bindHit(e.key, kBindCrouch) && craftOpen_ && !consoleOpen_ && !menuOpen_ && !cinema_) {
-        craftMoveKey();
+        if (false) craftMoveKey();
         return true;
     }
     if (bindHit(e.key, kBindCrouch) && bunnies_.ridden() >= 0 && !consoleOpen_ && !menuOpen_ && !cinema_) {
@@ -1362,6 +1366,12 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
                 clock_.scrubHours(e.wheelDelta.y > 0.0f ? 0.5f : -0.5f);   // (half an hour a notch: the sun visibly moves -- user: "well now x + scroll doesnt work")
                 return true;
             }
+            // ICON.BAT'S ROOM: the wheel zooms, shift + the wheel steps the take (ui/app_room.cpp iconRoomWheel). Either
+            // axis -- Windows may turn Shift + the wheel sideways
+            {
+                const bool iShift = getInputState().isKeyDown(Input::Key::LeftShift) || getInputState().isKeyDown(Input::Key::RightShift);
+                if (iconRoomWheel(e.wheelDelta.y != 0.0f ? e.wheelDelta.y : e.wheelDelta.x, iShift)) return true;
+            }
             // THE WHEEL ZOOMS (user 2026-11-06: "make the zooming in and out using the scroll wheel on the mouse") --
             // over the [L] slider's range; no drag (W/S up and over, A/D round it -- tickCinema)
             cinemaZoom(e.wheelDelta.y);
@@ -1701,7 +1711,10 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             // A BARREL'S SCREEN (up, or coming up after its shake): the left click takes the item in the middle out into
             // the hand (barrelTake -- user 2026-11-02: "where the player can take it out by selecting"); over an empty
             // place, nothing (the right click puts it away now)
-            if (!barrelTake()) toolSfx_.craftDenied();
+            // ...THE LEFT CLICK STORES NOW (user 2026-12-02: "instead of left click, make it right click on the item itself to
+            // drag into inventory" + "left click the barrel to put an item in it"): on the barrel, what the hand held goes in
+            // (clickBarrel -- craftPrevTool_ with the storage up); the right click on the item takes it out (barrelTake, below)
+            clickBarrel();
             swingArmed_ = false;
         } else if (craftOpen_ && !consoleOpen_ && !menuOpen_) {
             // LEFT CLICK MAKES THE ITEM ON SHOW (user 2026-10-17; was Enter) -- it flies into you (gCraftAbsorb); over the
@@ -1737,7 +1750,17 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
                 // A BARREL'S STORAGE (up, or coming up): the right click that opened it puts it away (user 2026-11-02:
                 // "the player presses right click to open the storage. left click is only for storing items")
-                closeBarrel();
+                // ...ITS THINGS LOWERED BACK IN FIRST (user 2026-12-02: "when the barrel closes, the object in the barrel
+                // dissapears, when it should lower back into the barrel animation"): with the storage up, the close is
+                // ASKED for (barrelOpenAtMs_ -2e9 -- ui/app_room.cpp kBarrelCloseAsk) and tickCraft sinks the things into
+                // the barrel and closes it as they land; still shaking open (no screen yet), it closes at once
+                // (...BUT ON THE ITEM ITSELF IT TAKES IT -- user 2026-12-02: "make it right click on the item itself to drag
+                //  into inventory": barrelTake answers false off the item, and the click puts the storage away as before)
+                if (craftOpen_) {
+                    if (barrelOpenAtMs_ > -1.5e9 && !barrelTake()) barrelOpenAtMs_ = -2e9;   // (asked once: a second click changes nothing)
+                } else {
+                    closeBarrel();
+                }
                 return true;
             } else if (craftOpen_) {
                 // RIGHT CLICK GOES TO THE OTHER ROW (user 2026-10-25: a second row over the first -- the wheel goes

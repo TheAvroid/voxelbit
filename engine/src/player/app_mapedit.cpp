@@ -85,6 +85,20 @@ struct BenchSpot {
 };
 BenchSpot gBenchSpots[kBenchMax];
 int gBenchNext = 0;
+// THE CABIN'S OWN BENCH (user 2026-12-02: "make the bench with the axe inside the cabin, the crafting bench instead"): a
+// spot flagged here is a fire lookout's -- set where its table stood (tickEditor, from houses_), never saved, never taken
+// away by a new /bench or E bench, never carried off. (A flag of its own, not a BenchSpot field: blink refuses a file-static
+// struct that changes size)
+bool gCabinBenchM[kBenchMax] = {};
+double gCabinBenchCheckMs = -1e12;
+// where it stands in the lookout's voxels (cabin.vox, the engine's order: x, y UP, z): the table's place against the north
+// wall -- x 49..64, z 23..30 -- the bench (21 x 8 today) centred along it, its back where the table's was (z 23), its corner
+// on the 10 cm grid and kept inside the room (x 23..68), on the floor (its top voxel 210). Turned as /bench turns one for a
+// player standing in the room (+z)
+// (...ONE VOXEL OUT FROM THE WALL -- user 2026-12-02, a picture from the room facing the balcony door: "move the crafting
+//  table to the right one voxel": its back 24, not the table's 23)
+constexpr int kCabinTableMidX2 = 49 + 65, kCabinTableBackZ = 24, kCabinRoomX0 = 23, kCabinRoomX1 = 69;
+constexpr float kCabinBenchY = 211.0f;
 }   // namespace
 extern bool gBuildOutline;   // (render/tracer.cpp: the build hologram as a wire outline)
 bool craftCostOf(const std::string &tool, int kind[3], uint64_t bits[3]);   // (ui/app_room.cpp: kCraftables' recipe)
@@ -177,6 +191,43 @@ struct BenchPart {
     int lo[3] = {0, 0, 0}, hi[3] = {-1, -1, -1};
 };
 BenchPart gHammerPart, gPrintPart;
+// THE HAMMER AND THE BLUEPRINT HOP WHEN YOU LOOK AT THEM (user 2026-12-02: "do the same bounce animation for the hammer and blue
+// print. the bounce animation you just gave to the barrel"): each a piece of its own now -- the bench drawn without them
+// (gBenchBodyModel; its collider keeps the whole bench, gBenchModel), each part its own model (gPartModel, its box gPartDim,
+// file x / y along / z up) in the slots under the prices'. The crosshair coming onto one (gHoverBench / gHoverPart) starts the
+// barrel's hop -- up kPartHopM and back over kPartHopMs, stretched going up, squat landing (ui/app_room.cpp gBarrelHop)
+int gBenchBodyModel = -1, gPartModel[2] = {-1, -1}, gPartDim[2][3] = {};
+constexpr double kPartHopMs = 320.0;
+constexpr float kPartHopM = 0.08f;
+int gPartHoverWas = -1;                  // (bench * 2 + part under the crosshair last frame, -1 none)
+int gPartHop = -1;                       // (bench * 2 + part hopping)
+double gPartHopT0 = -1e9;
+int gPartSettle = 0;                     // (frames of drawing left after a hop or a redraw)
+bool gPartShown[16] = {};                // (bench * 2 + part drawn last -- kBenchMax <= 8)
+float gHoverDistM = 1e9f;                // (how far the hovered part is -- the hop's reach, kHopReachM)
+// THE PENCIL HOPS WITH THE PRINT, ON ITS OWN (user 2026-12-02: "when the player hovers over the blueprint and it bounces, make the
+// pencil bounce with it" + "but have it bounce seperate from the blue print"): the print's hop starts the pencil's, a beat later,
+// a little higher and quicker -- its own hop, drawn in its own slot (gPencilModel)
+// (REFINED -- user 2026-12-02: "the pencil clips through the blueprint, prevent that, and refine the animation, but its really
+//  close": its foot is never under the print's top as the print rises and stretches (it rides it up, then is tossed on
+//  higher); a thrown thing's arc (a parabola, was a sine); a small turn about the upright while it is in the air; and a
+//  little second bounce as it lands, kPencilSettleMs -- the pencil block's hop)
+constexpr double kPencilHopDelayMs = 60.0, kPencilHopMs = 300.0, kPencilSettleMs = 120.0;
+constexpr float kPencilHopM = 0.11f, kPencilSettleM = 0.016f, kPencilTwist = 0.17f;
+int gPencilHop = -1;                     // (the bench whose pencil hops)
+double gPencilHopT0 = -1e9;
+// ONCE PER LOOK (as the barrel's, ui/app_room.cpp kBarrelRehopMs -- user 2026-12-02 "the barrel was very glitchy and noisy"):
+// the crosshair flicking off and on a part hops it again only after it has been off it this long; the reach lets go a
+// little further out than it takes hold
+// (450 -> 120 ms -- user 2026-12-02: "if I hover on the barrel too soon, it wont play the bounce animation"; one still in the air
+//  is not started over)
+constexpr double kPartRehopMs = 120.0;
+constexpr float kHopReachOffM = 3.4f;
+int gPartLatch = -1;
+double gPartLatchMs = -1e9;
+// ...ONLY WITHIN REACH (user 2026-12-02: "only have the players reach only so far.... when triggering the barrel bounce among the
+// hammer and blurprint. there should be a limit in the reach"): 3 m from the eye -- the barrels' hop too (ui/app_room.cpp)
+constexpr float kHopReachM = 3.0f;
 std::vector<uint8_t> gRingVol[2];   // (0 the hammer's ring, 1 the print's -- ids in the bench's table, flyer layout)
 int gBenchTopZ = 0;                 // (the bench top's row, FILE z)
 int gHoverBench = -1, gHoverPart = -1;
@@ -708,6 +759,7 @@ bool benchShiftGrab(const Vec3 &eye, const Vec3 &dir) {
         if (t >= 0.0f && t < bestT) bestT = t, best = i;
     }
     if (best < 0) return false;
+    if (gCabinBenchM[best]) return false;   // (the cabin's bench stays where it is -- see gCabinBenchM)
     gBenchGrab = best, gBenchGrabFresh = true;
     std::printf("v2: bench -- shift + left click: bench %d taken up\n", best), std::fflush(stdout);
     return true;
@@ -716,14 +768,20 @@ bool benchShiftGrab(const Vec3 &eye, const Vec3 &dir) {
 // A CLICK OFF THE BENCH PUTS ITS THINGS AWAY (user 2026-11-29: "implement where if the user clicks off the bench, it closes
 // the bench ui's"): a left or right click whose ray meets no bench -- its tool comes apart into the print, its voxels'
 // column sinks; the click goes on to the hand as it would
-void benchCloseUis() {
+// ...NOT WHEN IT PUT SOMETHING AWAY (user 2026-12-02: "when Im in the ui's and I hit outside the ui, dont make the player
+// hit"): true when anything was up -- that click is spent closing it (no swing, no right click's own thing); a click with
+// nothing up goes on to the hand as before
+bool benchCloseUis() {
+    bool closed = false;
     for (int i = 0; i < kBenchMax; ++i)
         if (gPickUp[i]) {
             gPickUp[i] = false;
             gPickTau[i] = std::min(gPickTau[i], pickBuildLen(gPickItem[i]));
             gBenchSfx |= kSfxApart;
+            closed = true;
         }
-    if (gKindsUp) gKindsUp = false, gBenchSfx |= kSfxClose;
+    if (gKindsUp) gKindsUp = false, gBenchSfx |= kSfxClose, closed = true;
+    return closed;
 }
 
 // THE RIGHT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): the bench under the crosshair within 4 m
@@ -827,10 +885,7 @@ bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
         const float t = rayBox(eye, dir, c, ax, half, bestT);
         if (t >= 0.0f && t < bestT) bestT = t, best = i;
     }
-    if (best < 0) {   // (a click OFF the bench: its things put away -- benchCloseUis)
-        benchCloseUis();
-        return false;
-    }
+    if (best < 0) return benchCloseUis();   // (a click OFF the bench: its things put away -- and spent so, if any were up)
     if (kPencilLevitates) {
         gPencilUp[best] = !gPencilUp[best];
         std::printf("v2: bench -- right click: the pencil %s\n", gPencilUp[best] ? "levitates" : "comes back down"), std::fflush(stdout);
@@ -918,14 +973,13 @@ bool benchLeftClick(const Vec3 &eye, const Vec3 &dir) {
         const float t = rayBox(eye, dir, c, ax, half, bestT);
         if (t >= 0.0f && t < bestT) bestT = t, best = i;
     }
-    if (best < 0) {   // (a click OFF the bench: its things put away -- benchCloseUis)
-        benchCloseUis();
-        return false;
-    }
+    if (best < 0) return benchCloseUis();   // (a click OFF the bench: its things put away -- and spent so, if any were up)
     // (THE TAKE IS THE RIGHT BUTTON'S NOW -- user 2026-11-29: "let me right click the item to get it. not left click" + "on the
     //  bench": benchRightClick; kTakeOnLeft brings the left's back)
     constexpr bool kTakeOnLeft = false;
-    if (!kTakeOnLeft) return false;
+    // (...BUT WITH ITS THINGS UP, THE LEFT CLICK ON IT IS NOT A SWING -- user 2026-12-02: "when in the UI's and clicking leftclick,
+    //  the player is still hitting": the tool over the print or the hammer's column up on this bench, the click is spent here)
+    if (!kTakeOnLeft) return gPickUp[best] || (gKindsUp && gKindsBench == best);
     if (best < 0 || !gPickUp[best] || gPickItem[best] != gPickNext[best] || gPickTau[best] < pickBuildLen(gPickItem[best]))
         return false;   // (no tool built over it: the click is the hand's)
     gTakeAsk = best;
@@ -1503,8 +1557,8 @@ void ForestApp::tickEditor(float dt) {
                 benchSweepDone = true;
                 const Vec3 o(0.0f, -1000.0f, 0.0f);
                 const int top = kEditSlot0 + kEditSlots - 1;
-                const int n = 3 * kBenchMax + kPickVoxSlots + 1 + kKindN + 2 * kBenchMax;   // (benches, pencils, tools, voxels,
-                for (int k = 0; k < n; ++k)                                           //  the flight, the kinds, the prices)
+                const int n = 3 * kBenchMax + kPickVoxSlots + 1 + kKindN + 2 * kBenchMax + 2 * kBenchMax;   // (benches, pencils, tools,
+                for (int k = 0; k < n; ++k)                       //  voxels, the flight, the kinds, the prices, the hammers and prints)
                     world_.publishProp(top - k, false, 0, 1, 1, 1, o, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
                 world_.flushFlyerInstances();
                 gBenchDirty = true, gBenchShown = kBenchMax;
@@ -1551,6 +1605,37 @@ void ForestApp::tickEditor(float dt) {
                 int sx = 0, sy = 0, sz = 0;
                 world_.beginFlyerBatch();
                 const int m = world_.addFlyerModel(mo, "bench", &sx, &sy, &sz, /*keepVoxels=*/true, 0, /*avoidFoliage=*/true);   // (never a leaf's entry: the cabin roof's see-through checkerboard)
+                // (THE HAMMER AND THE PRINT AS PIECES OF THEIR OWN -- see gPartModel: the bench drawn without them, each its own)
+                gBenchBodyModel = -1, gPartModel[0] = gPartModel[1] = -1;
+                if (m >= 0 && !hammerPart.vox.empty() && !printPart.vox.empty()) {
+                    VoxModel body = mo;
+                    int made[2] = {-1, -1};
+                    for (int r = 0; r < 2; ++r) {
+                        const BenchPart &bp = r == 0 ? hammerPart : printPart;
+                        VoxModel pt;
+                        pt.sx = bp.hi[0] - bp.lo[0] + 1, pt.sy = bp.hi[1] - bp.lo[1] + 1, pt.sz = bp.hi[2] - bp.lo[2] + 1;
+                        pt.pal = mo.pal;
+                        pt.m.assign(size_t(pt.sx) * size_t(pt.sy) * size_t(pt.sz), 0);
+                        for (int k : bp.vox) {
+                            const int x = k & 255, y = (k >> 8) & 255, z = k >> 16;   // (file x, y along, z up)
+                            if (x >= mo.sx || y >= mo.sy || z >= mo.sz) continue;
+                            const size_t at = size_t(x) + size_t(y) * size_t(mo.sx) + size_t(z) * size_t(mo.sx) * size_t(mo.sy);
+                            pt.m[size_t(x - bp.lo[0]) + size_t(y - bp.lo[1]) * size_t(pt.sx) + size_t(z - bp.lo[2]) * size_t(pt.sx) * size_t(pt.sy)] = mo.m[at];
+                            body.m[at] = 0;
+                        }
+                        int a = 0, bb = 0, cc = 0;
+                        made[r] = world_.addFlyerModel(pt, r == 0 ? "bench hammer" : "bench print", &a, &bb, &cc, false, 0, true);
+                        gPartDim[r][0] = a, gPartDim[r][1] = bb, gPartDim[r][2] = cc;   // (flyer x, up, along)
+                    }
+                    int bx = 0, by = 0, bz = 0;
+                    const int bm = world_.addFlyerModel(body, "bench body", &bx, &by, &bz, false, 0, true);
+                    // (only all three or none: a body without its parts would leave holes; and the body's box must be the bench's)
+                    if (bm >= 0 && made[0] >= 0 && made[1] >= 0 && bx == sx && by == sy && bz == sz)
+                        gBenchBodyModel = bm, gPartModel[0] = made[0], gPartModel[1] = made[1];
+                    std::printf("v2: bench -- hammer %d (%dx%dx%d) and print %d (%dx%dx%d) as pieces, body %d (%dx%dx%d)\n", made[0],
+                                gPartDim[0][0], gPartDim[0][1], gPartDim[0][2], made[1], gPartDim[1][0], gPartDim[1][1], gPartDim[1][2], bm, bx, by, bz),
+                        std::fflush(stdout);
+                }
                 int px = 0, py = 0, pz = 0;
                 const int pm = pen.sx > 0 ? world_.addFlyerModel(pen, "bench pencil", &px, &py, &pz, /*keepVoxels=*/false, 0, true) : -1;
                 if (!gPickTried) {   // (the tools over the print, once -- see kBenchToolFileX)
@@ -1774,13 +1859,14 @@ void ForestApp::tickEditor(float dt) {
                     float y = 0.0f, yaw = 0.0f;
                     if (std::sscanf(t.substr(at, e - at).c_str(), "%511s %lf %lf %f %f", m, &x, &z, &y, &yaw) == 5 && mapKey == m &&
                         got < kBenchMax) {
+                        gCabinBenchM[got] = false;   // (the player's: the cabin's is set again within the second)
                         BenchSpot &b = gBenchSpots[got++];
                         b.wx = x, b.wz = z, b.y = y, b.yaw = yaw, b.on = true;
                     }
                     at = e + 1;
                 }
                 if (got > 0) {
-                    for (int i = got; i < kBenchMax; ++i) gBenchSpots[i].on = false;
+                    for (int i = got; i < kBenchMax; ++i) gBenchSpots[i].on = false, gCabinBenchM[i] = false;
                     gBenchNext = got % kBenchMax;
                     if (!gBenchTried) gBenchTried = true, gBenchCheckMs = simMs_, loadBench();
                     gBenchOx = 1e300;   // (their hitboxes built again -- below)
@@ -1792,7 +1878,7 @@ void ForestApp::tickEditor(float dt) {
                 // (what the file says for this map now, so an unchanged map writes nothing)
                 std::string mine;
                 for (int i = 0; i < kBenchMax; ++i)
-                    if (gBenchSpots[i].on) {
+                    if (gBenchSpots[i].on && !gCabinBenchM[i]) {
                         char ln[600];
                         std::snprintf(ln, sizeof ln, "%s %.3f %.3f %.3f %.4f\n", mapKey.c_str(), gBenchSpots[i].wx, gBenchSpots[i].wz,
                                       double(gBenchSpots[i].y), double(gBenchSpots[i].yaw));
@@ -1803,7 +1889,7 @@ void ForestApp::tickEditor(float dt) {
                 benchFileCheckMs = simMs_;
                 std::string mine;
                 for (int i = 0; i < kBenchMax; ++i)
-                    if (gBenchSpots[i].on && !(gBenchPlacing && i == gBenchGrab)) {   // (one in hand is not set down yet)
+                    if (gBenchSpots[i].on && !gCabinBenchM[i] && !(gBenchPlacing && i == gBenchGrab)) {   // (one in hand is not set down yet; the cabin's never)
                         char ln[600];
                         std::snprintf(ln, sizeof ln, "%s %.3f %.3f %.3f %.4f\n", mapKey.c_str(), gBenchSpots[i].wx, gBenchSpots[i].wz,
                                       double(gBenchSpots[i].y), double(gBenchSpots[i].yaw));
@@ -1830,6 +1916,57 @@ void ForestApp::tickEditor(float dt) {
                         if (ec) std::filesystem::remove(benchesTxt, ec), std::filesystem::rename(tmp, benchesTxt, ec);
                         benchFileWas = mine;
                     }
+                }
+            }
+        }
+        // THE CABIN'S BENCH (see gCabinBenchM): once a second, every fire lookout (House::kind 0) has one where its table
+        // stood -- set when missing (a launch, a blink reload, /bench clear), and one whose lookout is gone taken away
+        if (simMs_ - gCabinBenchCheckMs > 1000.0) {
+            gCabinBenchCheckMs = simMs_;
+            if (!gBenchTried) gBenchTried = true, gBenchCheckMs = simMs_, loadBench();
+            bool keep[kBenchMax] = {};
+            int added = 0;
+            if (gBenchModel >= 0)
+                for (const House &h : houses_) {
+                    if (h.kind != 0) continue;
+                    const int cx0 = std::clamp((kCabinTableMidX2 - gBenchSx) / 2, kCabinRoomX0, kCabinRoomX1 - gBenchSx);
+                    const double wx = h.wx + (double(cx0) + 0.5 * double(gBenchSx)) * double(VOXEL_M);
+                    const double wz = h.wz + (double(kCabinTableBackZ) + 0.5 * double(gBenchSz)) * double(VOXEL_M);
+                    const float y = h.baseY + kCabinBenchY * VOXEL_M;
+                    int at = -1;
+                    for (int i = 0; i < kBenchMax && at < 0; ++i)
+                        if (gCabinBenchM[i] && gBenchSpots[i].on && std::fabs(gBenchSpots[i].wx - wx) < 0.01 &&
+                            std::fabs(gBenchSpots[i].wz - wz) < 0.01 && std::fabs(gBenchSpots[i].y - y) < 0.01f)
+                            at = i;
+                    if (at < 0)
+                        for (int i = 0; i < kBenchMax && at < 0; ++i)
+                            if (!gBenchSpots[i].on && !keep[i]) at = i;
+                    if (at < 0) break;   // (every slot a bench already)
+                    keep[at] = true;
+                    if (gCabinBenchM[at] && gBenchSpots[at].on) continue;   // (standing already)
+                    BenchSpot b;
+                    b.wx = wx, b.wz = wz, b.y = y, b.yaw = 3.14159265f, b.on = true;
+                    gBenchSpots[at] = b, gCabinBenchM[at] = true;
+                    gPickUp[at] = false, gPickTau[at] = 0.0f, gPickSpin[at] = 0.0f, gPencilUp[at] = false, gPencilLift[at] = 0.0f;
+                    ++added;
+                }
+            for (int i = 0; i < kBenchMax; ++i)
+                if (gCabinBenchM[i] && !keep[i]) {   // (its lookout gone)
+                    gCabinBenchM[i] = false, gBenchSpots[i].on = false, benchCols<EditCollider>()[i].ok = false;
+                    if (gKindsBench == i) gKindsUp = false, gKindsTau = 0.0f;
+                    gBenchDirty = true;
+                }
+            if (added > 0) {
+                gBenchOx = 1e300;   // (their hitboxes -- the rebuild above, next frame)
+                gBenchDirty = true;
+                std::printf("v2: bench -- %d in the cabin%s, where the table stood\n", added, added == 1 ? "" : "s"), std::fflush(stdout);
+                // ...AND THE TABLE'S AXE AWAY WITH THE TABLE (cabin_axe.txt commented out: from the next launch there is none):
+                //  hidden now in a running game -- an axe on a table that is not there any more
+                if (houseAxeModel_ >= 0 && houseAxeFly_.house < 0) {
+                    for (int i = 0; i < kHouseAxeSlots; ++i)
+                        world_.publishProp(kHouseAxeSlot0 + i, false, houseAxeModel_, houseAxeSx_, houseAxeSy_, houseAxeSz_, pos_,
+                                           Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1));
+                    houseAxeModel_ = -1;
                 }
             }
         }
@@ -1868,7 +2005,7 @@ void ForestApp::tickEditor(float dt) {
                 // ONE BENCH AT A TIME (user 2026-11-29: "you can only have one at a time"): a new one -- E's or /bench's --
                 // takes the one standing away, its tool, its pencil and its voxels' column with it
                 for (int j = 0; j < kBenchMax; ++j) {
-                    if (!gBenchSpots[j].on) continue;
+                    if (!gBenchSpots[j].on || gCabinBenchM[j]) continue;   // (the cabin's stays -- gCabinBenchM)
                     gBenchSpots[j].on = false;
                     benchCols<EditCollider>()[j].ok = false;
                     gPickUp[j] = false, gPickTau[j] = 0.0f, gPickSpin[j] = 0.0f;
@@ -1876,8 +2013,9 @@ void ForestApp::tickEditor(float dt) {
                     if (gKindsBench == j) gKindsUp = false, gKindsTau = 0.0f;
                     if (gBenchGrab == j) gBenchGrab = -1, gBenchPlacing = false, gBenchPlaceClick = false;
                 }
-                const int i = gBenchNext;
-                gBenchNext = (gBenchNext + 1) % kBenchMax;
+                int i = gBenchNext;
+                for (int k = 0; k < kBenchMax && gCabinBenchM[i]; ++k) i = (i + 1) % kBenchMax;   // (never the cabin's slot)
+                gBenchNext = (i + 1) % kBenchMax;
                 gBenchSpots[i] = b;
                 gBenchDirty = true;
                 if (placing) {   // (E's: carried, no hitbox, until the left click puts it down -- see gBenchPlacing)
@@ -1908,7 +2046,8 @@ void ForestApp::tickEditor(float dt) {
                     continue;
                 }
                 const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
-                world_.publishProp(slot, true, gBenchModel, gBenchSx, gBenchSy, gBenchSz,
+                // (without its hammer and print when they are pieces of their own -- gBenchBodyModel; same box)
+                world_.publishProp(slot, true, gBenchBodyModel >= 0 ? gBenchBodyModel : gBenchModel, gBenchSx, gBenchSy, gBenchSz,
                                    benchLocal(b) + up * (float(gBenchSy) * VOXEL_M * 0.5f), right, up, into, false);
             }
             world_.flushFlyerInstances();
@@ -1927,6 +2066,8 @@ void ForestApp::tickEditor(float dt) {
                 l = want > l ? std::min(want, l + pdt / 0.9f) : std::max(want, l - pdt / 0.9f);
                 if (l > 0.0f) moving = true;
             }
+            if (gPencilHop >= 0 && simMs_ - gPencilHopT0 < kPencilHopMs + kPencilSettleMs + 40.0) moving = true;   // (its hop -- gPencilHop)
+            if (gPartHop >= 0 && gPartHop % 2 == 1 && simMs_ - gPartHopT0 < kPartHopMs + 40.0) moving = true;   // (...and its print's: kept on top of it)
             if (moving) gPencilSettle = 3;
             const bool draw = moving || gPencilSettle > 0 || benchRedrawn;
             if (!moving && gPencilSettle > 0) --gPencilSettle;
@@ -1967,7 +2108,45 @@ void ForestApp::tickEditor(float dt) {
                     const float a = 0.3f * s * std::sin(1.1f * ph);   // (a slow sway about the vertical as it hangs)
                     const float ca = std::cos(a), sa = std::sin(a);
                     for (Vec3 &v : fr) v = Vec3(v.x * ca + v.z * sa, v.y, -v.x * sa + v.z * ca);
-                    world_.publishProp(slot, true, gPencilModel, gPencilSx, gPencilSy, gPencilSz, rest + up * h, fr[0], fr[1], fr[2], false);
+                    // (ITS OWN HOP -- gPencilHop: tossed up on a parabola, stretched going up, squat landing, its foot kept, a
+                    //  small turn about the upright in the air, then a little second bounce -- and NEVER UNDER THE PRINT: the
+                    //  print's top under it, risen with its own hop and stretch, is a floor its foot rides on)
+                    float ph2 = 0.0f;
+                    {
+                        float printTop = 0.0f;   // (how far the print's top has risen, m -- the part block's hop, the same sums)
+                        if (gPartHop == i * 2 + 1 && gPartModel[1] >= 0) {
+                            const float uP = float((simMs_ - gPartHopT0) / kPartHopMs);
+                            if (uP >= 0.0f && uP < 1.0f) {
+                                const float s1 = std::sin(3.1415927f * uP);
+                                const float syP = 1.0f + 0.07f * std::cos(3.1415927f * uP) * (1.0f - uP) - 0.05f * (1.0f - s1) * uP;
+                                printTop = kPartHopM * s1 + float(gPartDim[1][1]) * VOXEL_M * (syP - 1.0f);
+                            }
+                        }
+                        // (its foot's height over the print's top at rest -- 0 when it lies on it)
+                        const float gap = gPrintPart.vox.empty() ? 1e9f : float(gPencilAt[2] - (gPrintPart.lo[2] + gPartDim[1][1])) * VOXEL_M;
+                        float lift = 0.0f, sy = 1.0f, twist = 0.0f;
+                        if (i == gPencilHop) {
+                            const float tms = float(simMs_ - gPencilHopT0);
+                            const float u = tms / float(kPencilHopMs);
+                            if (u >= 0.0f && u < 1.0f) {
+                                const float s1 = std::sin(3.1415927f * u);
+                                lift = kPencilHopM * 4.0f * u * (1.0f - u);
+                                sy = 1.0f + 0.08f * std::cos(3.1415927f * u) * (1.0f - u) - 0.06f * (1.0f - s1) * u;
+                                twist = kPencilTwist * s1 * (1.0f - 0.4f * u);
+                            } else if (u >= 1.0f && tms < float(kPencilHopMs + kPencilSettleMs)) {
+                                const float u2 = (tms - float(kPencilHopMs)) / float(kPencilSettleMs);
+                                lift = kPencilSettleM * 4.0f * u2 * (1.0f - u2);
+                            }
+                        }
+                        lift = std::max(lift, printTop - gap);
+                        const float sxz = 1.0f / std::sqrt(sy), ct = std::cos(twist), st = std::sin(twist);
+                        for (Vec3 &v : fr) {
+                            v = Vec3(v.x * sxz, v.y * sy, v.z * sxz);
+                            v = Vec3(v.x * ct + v.z * st, v.y, -v.x * st + v.z * ct);
+                        }
+                        ph2 = lift + 0.5f * float(gPencilSy) * VOXEL_M * (sy - 1.0f);
+                    }
+                    world_.publishProp(slot, true, gPencilModel, gPencilSx, gPencilSy, gPencilSz, rest + up * (h + ph2), fr[0], fr[1], fr[2], false);
                     gPencilShown[i] = true;
                 }
                 world_.flushFlyerInstances();
@@ -1975,7 +2154,7 @@ void ForestApp::tickEditor(float dt) {
         }
         // WHAT THE CROSSHAIR IS ON (see BenchPart): the hammer or the print of the nearest bench within 4 m -- their boxes
         // a voxel taller, so the thin things are easy to find
-        gHoverBench = -1, gHoverPart = -1;
+        gHoverBench = -1, gHoverPart = -1, gHoverDistM = 1e9f;
         // (THE OUTLINE AND THE HAMMER'S VOXELS OFF -- user 2026-11-29: "remove the outline and remove the hammer feature":
         //  nothing is hovered, so no wire is drawn and the hammer's click is never the hammer's; the column put away.
         //  kBenchHover brings both back)
@@ -2004,8 +2183,78 @@ void ForestApp::tickEditor(float dt) {
                     const float half[3] = {0.5f * float(bp.hi[0] - bp.lo[0] + 1) * VOXEL_M, 0.5f * float(bp.hi[2] - bp.lo[2] + 2) * VOXEL_M,
                                            0.5f * float(bp.hi[1] - bp.lo[1] + 1) * VOXEL_M};
                     const float t = rayBox(eye, dir, c, ax, half, bestT);
-                    if (t >= 0.0f && t < bestT) bestT = t, gHoverBench = i, gHoverPart = part;
+                    if (t >= 0.0f && t < bestT) bestT = t, gHoverBench = i, gHoverPart = part, gHoverDistM = t;
                 }
+                // (THE PENCIL IS THE PRINT'S -- user 2026-12-02: "make the blueprint and pencil one object persay, but the
+                //  animatino seperates the 2": the crosshair on the pencil, lying on the bench, is on the print; each still hops
+                //  on its own, gPencilHop)
+                if (gPencilModel >= 0 && !gPrintPart.vox.empty() && gPencilLift[i] <= 0.0f) {
+                    const Vec3 c = corner + right * ((float(gPencilAt[0]) + 0.5f * float(gPencilSx)) * VOXEL_M) +
+                                   into * ((float(gPencilAt[1]) + 0.5f * float(gPencilSz)) * VOXEL_M) +
+                                   up * ((float(gPencilAt[2]) + 0.5f * float(gPencilSy + 1)) * VOXEL_M);
+                    const Vec3 ax[3] = {right, up, into};
+                    const float half[3] = {0.5f * float(gPencilSx) * VOXEL_M, 0.5f * float(gPencilSy + 1) * VOXEL_M,
+                                           0.5f * float(gPencilSz) * VOXEL_M};
+                    const float t = rayBox(eye, dir, c, ax, half, bestT);
+                    if (t >= 0.0f && t < bestT) bestT = t, gHoverBench = i, gHoverPart = 1, gHoverDistM = t;
+                }
+            }
+        }
+        // THE HAMMER AND THE PRINT, DRAWN AS PIECES (see gPartModel) -- AND THEIR HOP: the crosshair coming onto one within
+        // kHopReachM starts it; drawn while it hops, a few frames after, and whenever the benches are redrawn
+        {
+            const float reach = gPartHoverWas >= 0 ? kHopReachOffM : kHopReachM;
+            const int hov = gHoverBench >= 0 && gHoverPart >= 0 && gHoverDistM <= reach ? gHoverBench * 2 + gHoverPart : -1;
+            const bool fresh = (hov != gPartLatch || simMs_ - gPartLatchMs > kPartRehopMs) &&
+                               !(hov == gPartHop && simMs_ - gPartHopT0 < kPartHopMs);   // (still in the air: it finishes this one)
+            if (hov >= 0) gPartLatch = hov, gPartLatchMs = simMs_;
+            if (hov >= 0 && hov != gPartHoverWas && fresh) {
+                gPartHop = hov, gPartHopT0 = simMs_;
+                if (hov % 2 == 1) gPencilHop = hov / 2, gPencilHopT0 = simMs_ + kPencilHopDelayMs;   // (the print: its pencil too)
+            }
+            gPartHoverWas = hov;
+            const bool hopping = gPartHop >= 0 && simMs_ - gPartHopT0 < kPartHopMs + 40.0;
+            if (hopping) gPartSettle = 3;
+            const bool draw = hopping || gPartSettle > 0 || benchRedrawn;
+            if (!hopping && gPartSettle > 0) --gPartSettle;
+            if (draw && gBenchModel >= 0) {
+                const Vec3 up(0.0f, 1.0f, 0.0f);
+                // (under the prices': benches, pencils, tools, the tool's voxels, the flight, the kinds, the prices -- then these)
+                const int base = kEditSlot0 + kEditSlots - 1 - (5 * kBenchMax + kPickVoxSlots + 1 + kKindN);
+                for (int i = 0; i < kBenchMax; ++i)
+                    for (int r = 0; r < 2; ++r) {
+                        const int id = i * 2 + r, slot = base - id;
+                        const BenchSpot &b = gBenchSpots[i];
+                        const BenchPart &bp = r == 0 ? gHammerPart : gPrintPart;
+                        if (!b.on || gPartModel[r] < 0 || gBenchBodyModel < 0) {
+                            if (gPartShown[id])
+                                world_.publishProp(slot, false, gBenchModel, 1, 1, 1, pos_, Vec3(1, 0, 0), up, Vec3(0, 0, 1), false);
+                            gPartShown[id] = false;
+                            continue;
+                        }
+                        const Vec3 into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+                        const Vec3 corner = benchLocal(b) - right * (0.5f * float(gBenchSx) * VOXEL_M) - into * (0.5f * float(gBenchSz) * VOXEL_M);
+                        // (the barrel's hop: up and down on a sine, a little taller going up, a little squat at each end)
+                        float hop = 0.0f, sy = 1.0f;
+                        if (gPartHop == id) {
+                            const float u = float((simMs_ - gPartHopT0) / kPartHopMs);
+                            if (u >= 0.0f && u < 1.0f) {
+                                const float s1 = std::sin(3.1415927f * u);
+                                hop = kPartHopM * s1;
+                                sy = 1.0f + 0.07f * std::cos(3.1415927f * u) * (1.0f - u) - 0.05f * (1.0f - s1) * u;
+                            }
+                        }
+                        const float sxz = 1.0f / std::sqrt(sy);
+                        // (its foot where it sits on the bench -- file x across, y along, z up; the flyer's x, z, y)
+                        const Vec3 foot = corner + right * ((float(bp.lo[0]) + 0.5f * float(gPartDim[r][0])) * VOXEL_M) +
+                                          into * ((float(bp.lo[1]) + 0.5f * float(gPartDim[r][2])) * VOXEL_M) +
+                                          up * (float(bp.lo[2]) * VOXEL_M + hop);
+                        const Vec3 mid = foot + up * (0.5f * float(gPartDim[r][1]) * VOXEL_M * sy);
+                        world_.publishProp(slot, true, gPartModel[r], gPartDim[r][0], gPartDim[r][1], gPartDim[r][2], mid, right * sxz, up * sy,
+                                           into * sxz, false);
+                        gPartShown[id] = true;
+                    }
+                world_.flushFlyerInstances();
             }
         }
         // THE WHITE OUTLINE (user 2026-11-29: "when hovering the mouse over the blueprint or hammer, have a white outline
@@ -2582,7 +2831,99 @@ void ForestApp::tickEditor(float dt) {
 
 // THE EDITOR'S WORDS: its name at the top, the keys along the bottom, the catalog over them, what the crosshair is on
 // under it, and the last thing done
+// THE HAND IN FRONT OF THE WORDS (user 2026-12-02, a picture of the price column's "WOOD 25KB / STRING 250B / STONE 250B"
+// drawn over the stone axe in the hand: "the text is clipping through the axe. fix this"): the bench's words and wire are
+// drawn flat over the frame (ImGui), so nothing in the world hides them -- not even the tool held up close. Each frame the
+// tool in the hand (its voxels, where lastHeld_ put them) is laid on the screen as a coarse mask, and a letter or a wire
+// edge on it is not drawn: the hand reads as in front of them, as it is
+namespace {
+struct HandMaskM {
+    std::vector<uint8_t> c;
+    int w = 0, h = 0;
+    float cell = 6.0f;
+    bool on = false;
+};
+HandMaskM gHandMaskM;
+bool handMaskHits(float x0, float y0, float x1, float y1) {
+    const HandMaskM &m = gHandMaskM;
+    if (!m.on) return false;
+    const int i0 = std::max(0, int(std::floor(x0 / m.cell))), i1 = std::min(m.w - 1, int(std::floor(x1 / m.cell)));
+    const int j0 = std::max(0, int(std::floor(y0 / m.cell))), j1 = std::min(m.h - 1, int(std::floor(y1 / m.cell)));
+    for (int j = j0; j <= j1; ++j)
+        for (int i = i0; i <= i1; ++i)
+            if (m.c[size_t(i) + size_t(j) * size_t(m.w)]) return true;
+    return false;
+}
+// a line of text, letter by letter where any of it meets the hand (ImGui lays a line out glyph after glyph, no kerning --
+// so the letters stand where the whole line would have put them)
+void handMaskText(ImDrawList *dl, ImFont *font, float px, ImVec2 at, ImU32 col, const std::string &s) {
+    if (s.empty()) return;
+    const float wAll = font->CalcTextSizeA(px, 1e9f, 0.0f, s.c_str()).x;
+    if (!handMaskHits(at.x, at.y + 0.15f * px, at.x + wAll, at.y + 0.85f * px)) {
+        dl->AddText(font, px, at, col, s.c_str());
+        return;
+    }
+    float x = at.x;
+    for (size_t k = 0; k < s.size(); ++k) {
+        const char one[2] = {s[k], 0};
+        const float w = font->CalcTextSizeA(px, 1e9f, 0.0f, one).x;
+        if (!handMaskHits(x, at.y + 0.15f * px, x + w, at.y + 0.85f * px)) dl->AddText(font, px, ImVec2(x, at.y), col, one);
+        x += w;
+    }
+}
+bool handMaskLine(const ImVec2 &a, const ImVec2 &b) {
+    if (!gHandMaskM.on) return false;
+    for (int k = 0; k <= 4; ++k) {
+        const float t = float(k) * 0.25f, x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+        if (handMaskHits(x, y, x, y)) return true;
+    }
+    return false;
+}
+}   // namespace
+
 void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
+    // (THE HAND'S MASK, this frame -- see HandMaskM)
+    gHandMaskM.on = false;
+    if (pGui && lastHeld_.show && held_.ready() && cw > 1.0f && ch > 1.0f &&
+        (!gBenchLabels.empty() || !gReqLabels.empty() || gBenchModel >= 0)) {
+        const Tool &t = held_.tool(held_.drawnTool());
+        const int sx = t.sx, sy = t.sy, sz = t.sz;
+        if (sx > 0 && sy > 0 && sz > 0 && size_t(sx) * size_t(sy) * size_t(sz) <= 200000u) {
+            const Vec3 colX(lastHeld_.m[0], lastHeld_.m[3], lastHeld_.m[6]), colY(lastHeld_.m[1], lastHeld_.m[4], lastHeld_.m[7]),
+                colZ(lastHeld_.m[2], lastHeld_.m[5], lastHeld_.m[8]);
+            const Vec3 base(lastHeld_.tx, lastHeld_.ty, lastHeld_.tz);
+            const std::vector<uint8_t> *vox = nullptr;   // (its voxels, when the model kept them; else its whole box)
+            if (const int hm = held_.model(); hm >= 0) {
+                const std::vector<uint8_t> &v = world_.flyerVoxels(hm);
+                if (v.size() == size_t(sx) * size_t(sy) * size_t(sz)) vox = &v;
+            }
+            HandMaskM &m = gHandMaskM;
+            m.w = int(cw / m.cell) + 1, m.h = int(ch / m.cell) + 1;
+            m.c.assign(size_t(m.w) * size_t(m.h), 0);
+            const Vec3 f = forward(), r = camRight(), u = camUp();
+            const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);
+            const float vs = std::sqrt(dot(colX, colX));
+            for (int y = 0; y < sy; ++y)
+                for (int z = 0; z < sz; ++z)
+                    for (int x = 0; x < sx; ++x) {
+                        if (vox && !(*vox)[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)]) continue;
+                        const Vec3 v = base + colX * (float(x) + 0.5f) + colY * (float(y) + 0.5f) + colZ * (float(z) + 0.5f) - pos_;
+                        const float d = dot(v, f);
+                        if (d < 0.02f) continue;
+                        const float qx = 0.5f * cw * (1.0f + dot(v, r) / (d * halfW)), qy = 0.5f * ch * (1.0f - dot(v, u) / (d * halfH));
+                        const float rad = 0.8f * vs / (d * halfH) * 0.5f * ch;   // (a voxel's half diagonal, near enough)
+                        const int i0 = std::max(0, int((qx - rad) / m.cell)), i1 = std::min(m.w - 1, int((qx + rad) / m.cell));
+                        const int j0 = std::max(0, int((qy - rad) / m.cell)), j1 = std::min(m.h - 1, int((qy + rad) / m.cell));
+                        for (int j = j0; j <= j1; ++j)
+                            for (int i = i0; i <= i1; ++i) {
+                                const float ex = (float(i) + 0.5f) * m.cell - qx, ey = (float(j) + 0.5f) * m.cell - qy;
+                                if (ex * ex + ey * ey <= (rad + 0.5f * m.cell) * (rad + 0.5f * m.cell))
+                                    m.c[size_t(i) + size_t(j) * size_t(m.w)] = 1;
+                            }
+                    }
+            m.on = true;
+        }
+    }
     // /BENCH'S VOXEL COLUMN, ITS WORDS IN THE MODERN FACE (user 2026-11-29: "make sure that the text is using the modern
     // text"): each "<name> <bits>" in Jost (yFont_, the settings panel's and the T box's), white with a soft shadow,
     // its left end on the point beside its voxel carried onto the screen (the camera's own basis and fov), its size the
@@ -2608,14 +2949,14 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
             const std::string name = lb.text.substr(0, sp), bits = sp == std::string::npos ? std::string() : lb.text.substr(sp + 1);
             const ImVec2 at(sx - yFont_->CalcTextSizeA(px, 1e9f, 0.0f, name.c_str()).x, sy - 0.5f * px);
             const ImU32 ink = picked ? IM_COL32(255, 206, 84, 250) : IM_COL32(255, 255, 255, 150);   // (PICKED GOLD -- gKindSelM)
-            dl->AddText(yFont_, px, ImVec2(at.x + 1.5f, at.y + 1.5f), IM_COL32(0, 0, 0, 150), name.c_str());
-            dl->AddText(yFont_, px, at, ink, name.c_str());
+            handMaskText(dl, yFont_, px, ImVec2(at.x + 1.5f, at.y + 1.5f), IM_COL32(0, 0, 0, 150), name);
+            handMaskText(dl, yFont_, px, at, ink, name);
             if (!bits.empty()) {
                 const Vec3 vb = lb.left + lb.right * 0.2f - pos_;
                 const float db = std::max(0.2f, dot(vb, f));
                 const ImVec2 ab(0.5f * cw * (1.0f + dot(vb, r) / (db * halfW)), 0.5f * ch * (1.0f - dot(vb, u) / (db * halfH)) - 0.5f * px);
-                dl->AddText(yFont_, px, ImVec2(ab.x + 1.5f, ab.y + 1.5f), IM_COL32(0, 0, 0, 150), bits.c_str());
-                dl->AddText(yFont_, px, ab, ink, bits.c_str());
+                handMaskText(dl, yFont_, px, ImVec2(ab.x + 1.5f, ab.y + 1.5f), IM_COL32(0, 0, 0, 150), bits);
+                handMaskText(dl, yFont_, px, ab, ink, bits);
             }
         }
     }
@@ -2626,7 +2967,8 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
     // edges are not drawn through it). The hovered hammer or blueprint, and every voxel picked on the hammer's column
     // (...NOT WHILE A BENCH IS CARRIED -- user 2026-12-01: "when moving the crafting bench, turn off the wire frames": E's bench in
     //  hand or one taken up with Shift, gBenchGrab, draws no outline till it is set down)
-    if (pGui && !menuOpen_ && !craftOpen_ && gBenchModel >= 0 && gBenchGrab < 0) {
+    // (...AND A PLACED BARREL'S since -- see below: drawn with no bench loaded too)
+    if (pGui && !menuOpen_ && !craftOpen_ && (gBenchModel >= 0 || !barrels_.empty()) && gBenchGrab < 0) {
         ImDrawList *dl = ImGui::GetForegroundDrawList();
         const Vec3 f = forward(), r = camRight(), u = camUp();
         const float halfH = std::tan(0.5f * viewFov() * 3.14159265f / 180.0f), halfW = halfH * cw / std::max(1.0f, ch);
@@ -2641,10 +2983,47 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
         const float thick = 1.6f;
         // (cells: integer voxel coords on three axes; `org` the world corner of cell (0,0,0), `ax` its three unit axes)
         const auto drawWire = [&](const std::vector<std::array<int, 3>> &cells, const Vec3 &org, const Vec3 ax[3], float vs) {
-            std::unordered_map<long long, bool> occ, done;
+            if (cells.empty()) return;
+            std::unordered_map<long long, bool> done;
             const auto key = [](int x, int y, int z) { return (long long)(x + 512) | ((long long)(y + 512) << 20) | ((long long)(z + 512) << 40); };
-            for (const auto &c : cells) occ[key(c[0], c[1], c[2])] = true;
-            const auto has = [&](int x, int y, int z) { return occ.count(key(x, y, z)) != 0; };
+            // (the shape on a dense grid over its bounds -- has() and the sight test below, every frame)
+            int lo[3] = {cells[0][0], cells[0][1], cells[0][2]}, hi[3] = {lo[0], lo[1], lo[2]};
+            for (const auto &c : cells)
+                for (int k = 0; k < 3; ++k) lo[k] = std::min(lo[k], c[k]), hi[k] = std::max(hi[k], c[k]);
+            const int dim[3] = {hi[0] - lo[0] + 1, hi[1] - lo[1] + 1, hi[2] - lo[2] + 1};
+            std::vector<uint8_t> grid(size_t(dim[0]) * size_t(dim[1]) * size_t(dim[2]), 0);
+            for (const auto &c : cells)
+                grid[size_t(c[0] - lo[0]) + size_t(dim[0]) * (size_t(c[1] - lo[1]) + size_t(dim[1]) * size_t(c[2] - lo[2]))] = 1;
+            const auto has = [&](int x, int y, int z) {
+                x -= lo[0], y -= lo[1], z -= lo[2];
+                return x >= 0 && y >= 0 && z >= 0 && x < dim[0] && y < dim[1] && z < dim[2] &&
+                       grid[size_t(x) + size_t(dim[0]) * (size_t(y) + size_t(dim[1]) * size_t(z))] != 0;
+            };
+            // NOT THROUGH ITSELF (user 2026-12-02: "on the wireframes, dont show the wireframe through the item"): an edge on
+            // a face turned to you can still be behind another part of the same shape (a stepped side's far corners, a
+            // tool's head over its handle) -- from the edge's middle toward the eye, in the shape's own cells, a filled
+            // one met on the way hides it
+            Vec3 eyeG;   // (the eye in grid cells -- the axes are unit and square)
+            {
+                const Vec3 v = pos_ - org;
+                eyeG = Vec3(dot(v, ax[0]) / vs, dot(v, ax[1]) / vs, dot(v, ax[2]) / vs);
+            }
+            const auto hidden = [&](const float m[3]) {
+                const float d[3] = {eyeG.x - m[0], eyeG.y - m[1], eyeG.z - m[2]};
+                const float L = std::sqrt(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+                if (L < 1e-4f) return false;
+                for (float t = 0.03f; t < L; t += 0.2f) {
+                    int q[3];
+                    bool inside = true;
+                    for (int k = 0; k < 3; ++k) {
+                        q[k] = int(std::floor(m[k] + d[k] / L * t));
+                        if (q[k] < lo[k] - 1 || q[k] > hi[k] + 1) inside = false;
+                    }
+                    if (!inside) return false;   // (out of its bounds: nothing more of it to pass)
+                    if (has(q[0], q[1], q[2])) return true;
+                }
+                return false;
+            };
             for (const auto &c : cells)
                 for (int a = 0; a < 3; ++a) {
                     const int b = (a + 1) % 3, cc = (a + 2) % 3;
@@ -2683,13 +3062,21 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
                                     if (!in[ib][1 - ic] && dot(ax[cc] * sc, toEye) > 0.0f) seen = true;
                                 }
                             if (!seen) continue;
+                            {
+                                float m[3] = {float(line[0]), float(line[1]), float(line[2])};
+                                m[a] += 0.5f;
+                                if (hidden(m)) continue;
+                            }
                             ImVec2 s0, s1;
-                            if (proj(p0, &s0) && proj(p1, &s1)) dl->AddLine(s0, s1, wire, thick);
+                            if (proj(p0, &s0) && proj(p1, &s1) && !handMaskLine(s0, s1)) dl->AddLine(s0, s1, wire, thick);
                         }
                 }
         };
         // the hovered hammer or blueprint
-        if (gHoverPart >= 0 && gHoverBench >= 0 && gBenchSpots[gHoverBench].on) {
+        // (...OFF -- user 2026-12-02: "do the same bounce animation for the hammer and blue print" -- as the barrel's: they hop
+        //  instead, gPartHop; kPartWire brings the outline back)
+        constexpr bool kPartWire = false;
+        if (kPartWire && gHoverPart >= 0 && gHoverBench >= 0 && gBenchSpots[gHoverBench].on) {
             const BenchSpot &b = gBenchSpots[gHoverBench];
             const Vec3 up(0.0f, 1.0f, 0.0f), into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
             const Vec3 local(float(b.wx - gBenchOx), b.y, float(b.wz - gBenchOz));
@@ -2699,6 +3086,36 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
             for (int k : bp.vox) cells.push_back({k & 255, (k >> 8) & 255, k >> 16});
             const Vec3 ax[3] = {right, into, up};   // (the file's x across, y along, z up)
             drawWire(cells, corner, ax, VOXEL_M);
+        }
+        // THE BARREL THE CROSSHAIR IS ON (user 2026-12-02: "put the wire outline over the barrel, when the cursor is hovering
+        // over it like the hammer and blue print"): within the right click's reach (openBarrel's 8 m), on its own voxels in
+        // the frame tickBarrels draws it in -- its OUTSIDE: each column filled from its lowest voxel to its highest, so the
+        // hollow's inner walls (barrel_1.vox is hollow since the same day) are not wired through it
+        // (...OFF -- user 2026-12-02: "instead of the wire outline, have the object "bounce" in place": the barrel hops when
+        //  the crosshair comes onto it -- tickBarrels, gBarrelHop; kBarrelWire brings the outline back)
+        constexpr bool kBarrelWire = false;
+        if (const int bi = consoleOpen_ || !kBarrelWire ? -1 : barrelUnderCrosshair(8.0f); bi >= 0) {
+            const PlacedBarrel &b = barrels_[size_t(bi)];
+            const int k = b.kind, sx = barrelSx_[k], sy = barrelSy_[k], sz = barrelSz_[k];
+            const std::vector<uint8_t> &vol = world_.flyerVoxels(barrelModel_[k]);   // (empty for -1)
+            if (sx > 0 && sy > 0 && sz > 0 && vol.size() == size_t(sx) * size_t(sy) * size_t(sz)) {
+                std::vector<std::array<int, 3>> cells;
+                for (int z = 0; z < sz; ++z)
+                    for (int x = 0; x < sx; ++x) {
+                        int lo = -1, hi = -1;
+                        for (int y = 0; y < sy; ++y)
+                            if (vol[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)]) hi = y, lo = lo < 0 ? y : lo;
+                        // (from its SECOND layer up: the first is sunk a voxel into the floor it stands on -- tickBarrels' foot --
+                        //  and the wire is drawn over everything, so it was outlined through the floor)
+                        for (int y = std::max(lo, 1); y >= 0 && y <= hi; ++y) cells.push_back({x, y, z});
+                    }
+                const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+                const Vec3 br(std::sin(b.yaw), 0.0f, std::cos(b.yaw)), bin(-br.z, 0.0f, br.x), up(0.0f, 1.0f, 0.0f);   // (barrelAxes)
+                const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(sy) * VOXEL_M - VOXEL_M, float(b.wz - oz));
+                const Vec3 org = mid - br * (0.5f * float(sx) * VOXEL_M) - up * (0.5f * float(sy) * VOXEL_M) - bin * (0.5f * float(sz) * VOXEL_M);
+                const Vec3 ax[3] = {br, up, bin};   // (flyer x, y up, z)
+                drawWire(cells, org, ax, VOXEL_M);
+            }
         }
         // THE FLOATING TOOL THE CROSSHAIR IS ON (user 2026-11-29: "install the white wire frame around the item the cursor is
         // pointing at"): its box hit within 4 m, the nearest; framed on its own voxels, turning with it
@@ -2775,12 +3192,12 @@ void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
             const float db = std::max(0.2f, dot(vb, f));
             const ImVec2 atBits(0.5f * cw * (1.0f + dot(vb, r) / (db * halfW)), 0.5f * ch * (1.0f - dot(vb, u) / (db * halfH)) - 0.5f * px);
             const ImU32 shade = IM_COL32(0, 0, 0, int(150.0f * fa));
-            dl->AddText(yFont_, px, ImVec2(atName.x + 1.5f, atName.y + 1.5f), shade, name.c_str());
-            dl->AddText(yFont_, px, atName, IM_COL32(255, 255, 255, int(240.0f * fa)), name.c_str());   // (the name white)
+            handMaskText(dl, yFont_, px, ImVec2(atName.x + 1.5f, atName.y + 1.5f), shade, name);
+            handMaskText(dl, yFont_, px, atName, IM_COL32(255, 255, 255, int(240.0f * fa)), name);   // (the name white)
             if (!bits.empty()) {
-                dl->AddText(yFont_, px, ImVec2(atBits.x + 1.5f, atBits.y + 1.5f), shade, bits.c_str());
-                dl->AddText(yFont_, px, atBits, lb.red ? IM_COL32(255, 70, 60, int(245.0f * fa)) : IM_COL32(255, 255, 255, int(240.0f * fa)),
-                            bits.c_str());   // (red when short)
+                handMaskText(dl, yFont_, px, ImVec2(atBits.x + 1.5f, atBits.y + 1.5f), shade, bits);
+                handMaskText(dl, yFont_, px, atBits, lb.red ? IM_COL32(255, 70, 60, int(245.0f * fa)) : IM_COL32(255, 255, 255, int(240.0f * fa)),
+                             bits);   // (red when short)
             }
         }
     }

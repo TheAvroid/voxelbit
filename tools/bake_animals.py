@@ -226,7 +226,7 @@ ANIMALS = {
     # swim, the owl stands (fish_swim --still). Credits: source/animals/<dir>/SOURCE.txt and game/assets/life/CREDITS.txt
     # A CHANNEL CATFISH (user 2026-11-18: "find me a high quality catfish and voxelize it and replace our current catfish"):
     # faerbogdan99's scan (CC BY, the bass's author), unrigged -- glb_static + fish_swim --amp 0.16; 1.0 m, as the bass
-    'catfish_hq': ('fish_catfish/catfish', 'fish_catfish.spec.json', ('length', 1.00), [], 1.0),
+    'catfish_hq': ('fish_catfish/catfish', 'fish_catfish.spec.json', ('length', 1.50), [], 1.0),   # (1.0 -> 1.5 m, user 2026-12-02: "refine the catfish more, its too blocky" -- a big flathead's length, ~3x the voxels; then tools/fish_refine.py catfish_hq)
     'bass_hq':   ('fish_bass/bass', 'fish_bass.spec.json', ('length', 1.00), [], 1.0),   # (0.6 -> 1.0 m: "make the bass a little bigger for more detail", 2026-11-18; swim --amp 0.16)   # (REAL SIZE -- user 2026-11-18: "the bass is too big... it should match real size": a big adult largemouth; 3.6 m was 1240 vox, this ~25)   # (1.6 -> 2.4 m: "refine the bass model more", 190 -> ~480 voxels)
     'owl_hq':    ('owl_horton/owl', 'owl_hq.spec.json', ('length', 0.65), [], 1.0),   # (~0.7 m tall: 1.10 stood ~1.9 m -- "it should be much smaller")
     # A HIGH QUALITY TURKEY (user 2026-11-18): Sketchfab "Turkey (Rigged)" by Dreaming In Alternation 27 (CC-BY), a tom, two

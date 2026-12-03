@@ -207,7 +207,7 @@ REM (THE SMOKIES REMOVED 2026-11-30 -- user: "delete the smokies folder" (45 GB 
 set "PLACES=north cascades=%MAPDEM%"
 REM --build-mode: [B] places the cabin; --water smooth: as water.bat (2026-12-01 -- WaveWorks seams from under the lake; put
 REM  waveworks back here to undo; [\] still steps the waters)
-set GAMEARGS=--loading-window --load-trace --build-mode --start-kit --water smooth --places "%PLACES%" %WORLD% %ARGS%
+set GAMEARGS=--loading-window --load-trace --build-mode             --water smooth --places "%PLACES%" %WORLD% %ARGS%
 
 REM What blink runs when a file under engine\src changes: the compile of the object file(s) that file went into, with the
 REM build's own flags (engine\tools\live-compile.ps1 -> build-live\live-objects.txt). It never links -- the running exe is

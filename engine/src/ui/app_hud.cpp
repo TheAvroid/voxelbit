@@ -1363,8 +1363,11 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     const bool driving = car_.on && !carSpec_.plane();
     // ...AND NONE WHILE A WEB PAGE HAS THE POINTER (user 2026-11-19: "theres a cross hair stuck on the internet... as Im moving
     // my own cursor")
-    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || craftOpen_ || consoleOpen_ || quitting_ || mapView_ ||
-        driving || gCapPanelOpen || (webOpen_ && webFocus_))
+    // ...BUT OVER A BARREL'S STORAGE IT STAYS (user 2026-12-02: "when I right click on the barrel.... let me keep my cursor on
+    // screen" -> "I should never lose the cursor that I have ingame"): the look goes on there, so the crosshair does too
+    const bool barrelStorage = craftOpen_ && barrelOpen_ >= 0;
+    if (!crosshair_ || !opt_.crosshair || (menuOpen_ && !settings3d_) || (craftOpen_ && !barrelStorage) || consoleOpen_ || quitting_ ||
+        mapView_ || driving || gCapPanelOpen || (webOpen_ && webFocus_))
         return;
 
     const float w = float(target->getWidth()), h = float(target->getHeight());

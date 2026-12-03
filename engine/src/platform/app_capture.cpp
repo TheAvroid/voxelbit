@@ -1354,9 +1354,19 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                           //  here every frame all the same; the settings panel's clicks are its own too)
                           // (...and none while a page is up at all -- "the hand keeps hitting repeatedly when opening up the
                           //  internet": the click that took the page was read as a held swing here)
+                          // (...NOR WITH THE ESC PANEL UP -- user 2026-12-02: "fix the esc ui from letting the player hit
+                          //  when clicking outiside of it": pauseOpen_ keeps the mouse captured, so a click off its buttons
+                          //  was read as a held swing here)
+                          !pauseOpen_ &&
                           !webOpen_ && !(consoleOpen_ && v2HelpIsOpen()) && !gCapPanelOpen && !gSrvPanelOpen &&
                           in.isMouseButtonDown(Input::MouseButton::Left));
-        if (!lmb) swingArmed_ = true;
+        // (RE-ARMED ONLY ON THE BUTTON'S REAL RELEASE -- user 2026-12-02: "when Im in the ui's and I hit outside the ui, dont
+        //  make the player hit": `lmb` reads false all the while a menu is up, so the swing re-armed under it and the click
+        //  that put the menu away swung the moment it was gone, the button still down)
+        if (!in.isMouseButtonDown(Input::MouseButton::Left)) swingArmed_ = true;
+        // (...AND A PRESS UNDER A MENU DISARMS IT -- user 2026-12-02, the ESC panel: a click off it put it away with the button
+        //  still down, and the swing, armed from before, struck the frame the panel was gone)
+        else if (!lmb) swingArmed_ = false;
         // -- A GUN DOES NOT SWING -------------------------------------
         //
         // (user 2026-09-17: "currently the gun hits when left clicking.

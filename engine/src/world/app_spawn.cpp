@@ -903,7 +903,50 @@ static bool resumeKitDev() {
 }
 static const char *inventoryLeaf(bool fresh) { return fresh && resumeKitDev() ? "voxelbit-inventory-dev.txt" : "voxelbit-inventory.txt"; }
 
+// THE ONE-TIME RESET (user 2026-12-02: "clear everyones inventory and spawn them in the cabin"): every game -- each player's,
+// and the developer's -- once: the kit emptied (the bare hand alone) and /home (the cabin). kSpawnResetGen is the reset's
+// number; %LOCALAPPDATA%\voxelbit-reset.txt (-dev.txt for a developer's launch) the last one this machine had. A launch
+// with one owed starts in the cabin with nothing (app_load); a game already running when the reset came in (a blink reload)
+// has it done here, on saveInventory's ~10 s tick. Raise kSpawnResetGen for another one
+constexpr int kSpawnResetGen = 1;
+static std::string spawnResetFile(bool dev) {
+    const char *base = std::getenv("LOCALAPPDATA");
+    if (!base || !*base) return std::string();
+    return std::string(base) + (dev ? "\\voxelbit-reset-dev.txt" : "\\voxelbit-reset.txt");
+}
+bool spawnResetPending(bool dev) {
+    if (v2::gLicenseNewCustomer) return false;   // (a new customer's test writes nothing -- and starts with nothing anyway)
+    const std::string f = spawnResetFile(dev);
+    if (f.empty()) return false;
+    int had = 0;
+    if (FILE *fp = std::fopen(f.c_str(), "r")) {
+        if (std::fscanf(fp, "%d", &had) != 1) had = 0;
+        std::fclose(fp);
+    }
+    return had < kSpawnResetGen;
+}
+void spawnResetDone(bool dev) {
+    const std::string f = spawnResetFile(dev);
+    if (f.empty()) return;
+    if (FILE *fp = std::fopen(f.c_str(), "w")) {
+        std::fprintf(fp, "%d\n", kSpawnResetGen);
+        std::fclose(fp);
+    }
+    std::printf("  reset    %d done: the kit emptied, in the cabin (%s)\n", kSpawnResetGen, f.c_str()), std::fflush(stdout);
+}
+
 void ForestApp::saveInventory() {
+    // (THE ONE-TIME RESET, in a game that was already running when it came in -- see kSpawnResetGen: once the cabin is up)
+    if (held_.ready() && savesWanted(opt_) && clip_.ok && lookoutHouse() && spawnResetPending(!opt_.playerSaves)) {
+        int bare = -1;
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).bare >= 0) bare = i;
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).bare < 0 && !menuHandTool(i)) held_.stow(i);
+        if (bare >= 0) held_.select(bare);
+        std::printf("v2: reset -- %s\n", runCommand("home").c_str());
+        spawnResetDone(!opt_.playerSaves);
+    }
     if (!held_.ready() || opt_.background || !opt_.shotPath.empty() || (freshEachLaunch() && !resumeKitDev())) return;
     std::string t = "voxelbit-inventory 1\n";
     int sel = held_.selected();

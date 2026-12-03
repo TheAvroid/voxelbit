@@ -306,6 +306,9 @@ std::string ForestApp::runCommand(std::string line) {
 
     // /mushregrow -- the mushrooms regrown from the grower on the next frame, as a live reload of a new grower does
     // (TreeStream::update, kMushGenRev): the test that the regrown ones keep their colours (2026-10-12)
+    // /bandbench [slots] (2026-12-02, the lossless pass): the tree band's threaded write against one thread -- World::benchBandWrite
+    if (verb == "bandbench") return world_.benchBandWrite(arg.empty() ? 15000 : std::max(64, std::atoi(arg.c_str())));
+
     if (verb == "mushregrow") {
         _putenv_s("V2_MUSH_BUILT_REV", "0");
         return "mushregrow: the mushrooms regrow on the next frame";

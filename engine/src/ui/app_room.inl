@@ -186,9 +186,16 @@
     bool vrTrees() const { return opt_.deckVrTrees; }
     // (asseteditor.bat: the animals -- publishDeckCow; ...or the trees, [L]'s two buttons since 2026-11-28: deckLifeNow_ -1 =
     //  as launched (--deck-cow), else what the button picked -- setDeckLife)
-    bool deckCow() const { return deckLifeNow_ >= 0 ? deckLifeNow_ != 0 : opt_.deckCow; }
+    // (...THREE SHELVES since 2026-12-02 -- user: "do life assets, tree assets, and decor assets ... just, life, tree, decor. put
+    //  the ferns in the decor": deckLifeNow_ 0 tree, 1 life, 2 decor -- the decor shelf is the tree path with its own list,
+    //  deckShelfTrees)
+    bool deckCow() const { return deckLifeNow_ >= 0 ? deckLifeNow_ == 1 : opt_.deckCow; }
+    bool deckDecor() const { return deckLifeNow_ == 2; }
     int deckLifeNow_ = -1;
     void setDeckLife(bool life);
+    void setDeckShelf(int shelf);   // 0 tree, 1 life, 2 decor
+    std::vector<TreeStream::DeckTree> deckShelfTrees() const;   // the shown shelf's part of TreeStream::deckTrees, A-Z
+    void orderDeckAnimals();        // the life shelf A-Z, one entry a name (user 2026-12-02)
     // [L]'s scanned Douglas-firs switch (asset.bat -- TreeStream::deckScans): the list taken again, the shown tree regrown
     void setDeckScans(bool on);
     // APPLE.BAT'S END CARD (--deck-apple): the logo's letters and the apple, built once after the load (buildDeckApple),

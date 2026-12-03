@@ -816,7 +816,7 @@ constexpr int kHouseDoorSlots = kHouseSlots;
 constexpr int kCarSlots = 5 + 48 + 4 + 4 + 1 + 4 + 1;   // (+1 since 2026-11-19: the DRIFT MARKS' one mesh, the last -- ForestApp::tickSkidMarks)   // the body, four wheels -- 48 jet TRACERS, 4 flying MISSILES, the 4 on its RAILS, its AFTERBURNER and 4 NVIDIA FLOW fires after them (player/app_car.cpp, 2026-11-14)
 // THE MAP EDITOR'S OBJECTS (fps.bat, user 2026-11-12: "select objects, and move them around the map and rotate them"):
 // one a placed object, in play as in the editor. After the car's, last of all. See ForestApp::tickEditor.
-constexpr int kEditSlots = 450;   // (200 for the 0.9 m sapling; 450 since the spruce sapling, 370 voxels, 2026-11-29)   // (96 until 2026-11-29: the bench flies a whole sapling -- 104 voxels -- kPickVoxSlots)
+constexpr int kEditSlots = 470;   // (470 since 2026-12-02: each bench's hammer and blueprint drawn as pieces of their own, to hop -- 2 x kBenchMax more)   // (200 for the 0.9 m sapling; 450 since the spruce sapling, 370 voxels, 2026-11-29)   // (96 until 2026-11-29: the bench flies a whole sapling -- 104 voxels -- kPickVoxSlots)
 // THE CLIFFS' VINES (user 2026-11-12: "make the moss look like vines instead" + "make sure they sway in the wind" + "dont
 // render them in the distance"): swaying vine models hung on the cliffs near you, the nearest kCliffVineSlots. After the
 // editor's, last of all. See ForestApp::tickCliffVines.
@@ -10518,6 +10518,7 @@ class World {
     uint64_t farAsyncBuilds_ = 0, farAsyncSync_ = 0;          // (counted for the profile line)
   public:
     uint64_t farBuildsDone() const { return farAsyncBuilds_ + farAsyncSync_ + uint64_t(prof_.tlasFarBuilds); }   // (V2_HITCH_LIVE)
+    std::string benchBandWrite(int k);   // /bandbench -- the threaded write against one thread, same slots, and the same result?
   private:
     double farAsyncWaitMs_ = 0.0;
     bool farAsyncTried_ = false;
@@ -10590,7 +10591,20 @@ class World {
     void writeTreeSlot(size_t s, bool keepPlace = false);   // keepPlace: an emptied slot stays where it was (a refit)
     // ...ON A WORKER (writeTreeSlots): the live count's change and the slots newly drawn kept by the caller, not in the
     // shared members -- many threads write their own slots at once
-    void writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered, std::vector<uint32_t> *nearAdd);
+    // THE THREADED WRITE'S JOURNAL (2026-12-02, the lossless pass -- "restructure how the per-slot write tracks distant trees, so
+    // it can run on several cores"): what writeTreeSlotOn changes in the far trees' SHARED bookkeeping (farStale_, the
+    // ghosts, the touched list, the counters) is kept per thread instead of under farStaleMx_ / on shared atomics, and
+    // applied once after the threads join (applySlotJournal), in slot order. Null: changed at once, as ever
+    struct SlotJournal {
+        std::vector<std::pair<uint32_t, RtInstanceDesc>> touched, staleAdd;
+        std::vector<uint32_t> ghosts, staleErase;
+        uint32_t ghostMade = 0, ghostEarly = 0, farChanged = 0, refillN = 0, waitN = 0;
+        int staleN = 0, forcedN = 0;
+        bool farSoft = false, farLazy = false;
+    };
+    void applySlotJournal(SlotJournal &j);
+    void writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered, std::vector<uint32_t> *nearAdd,
+                         SlotJournal *jr = nullptr);
     void writeTreeSlots(const std::vector<uint32_t> &which);   // these slots on every core
     std::vector<float> treeLeanX_, treeLeanZ_;   // see swayTrees: each slot's lean, metres a metre
     std::vector<float> treeOffX_, treeOffZ_;     // ...and its shift, metres (a crown piece)

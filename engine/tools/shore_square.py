@@ -24,6 +24,9 @@ W = 100000
 FADE_M = 50
 STEP_MIN_M, LONG_SIGMA_M = 0.3, 40.0
 FLOOR_EDGE_M, FLOOR_SLOPE, FLOOR_REACH_M = 0.15, 0.25, 40.0
+FLOOR_MAX_RISE_M, FLOOR_FADE_M = 2.0, 12.0   # (2026-12-02: beside PERCHED water (a reservoir 20 m over a falling hillside) the floor
+#  never met the ground: raised flat out to FLOOR_REACH_M, ending in a 20 m cliff in 19 squares -- the rise is now a soft cap,
+#  faded out over the reach's last FLOOR_FADE_M, as smoothshore's DEP_MAX_RISE_M)
 BAKE = 'C:/voxelbit/source/places/diablo/bake/dia100'
 SQ = 'C:/voxelbit/source/places/diablo/bake/squares'
 DEMH = struct.Struct('<8s2i6d2f8i')
@@ -184,7 +187,11 @@ def one_body_no_step(dem, cov):
     floor = base - FLOOR_SLOPE * np.maximum(0.0, dd - 1.5)
     near_rose = ndimage.binary_dilation(rose, iterations=int(FLOOR_REACH_M))
     up = ~water & near_rose & (dd < FLOOR_REACH_M) & (dem < floor)
-    dem[up] = floor[up]
+    fade = np.clip((FLOOR_REACH_M - dd) / FLOOR_FADE_M, 0.0, 1.0); fade = fade * fade * (3.0 - 2.0 * fade)
+    rise = FLOOR_MAX_RISE_M * np.tanh(np.clip(floor - dem, 0.0, None) / FLOOR_MAX_RISE_M) * fade
+    lipc = dd <= 1.5   # (the cells touching the water still a voxel over it -- never under its level)
+    rise = np.where(lipc, np.clip(floor - dem, 0.0, None), rise)
+    dem[up] = (dem + rise)[up]
     return nw, int(up.sum())
 
 

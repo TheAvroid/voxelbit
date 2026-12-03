@@ -22,6 +22,10 @@ namespace v2 {
 // cabin ... whether they are new or old ... but only on their first log in. after that remember there position"):
 // %LOCALAPPDATA%\voxelbit-cabin-start.txt, a place's name a line. True when `place` is not in it yet -- and it is written
 // in now (a test run -- `dryRun`, --background -- reads it and never writes), so every launch after resumes as before
+bool spawnResetPending(bool dev);   // (world/app_spawn.cpp: the one-time reset -- kSpawnResetGen)
+void spawnResetDone(bool dev);
+// (a launch the reset is owed to -- never a headless one: the tests' scratch LOCALAPPDATA has no reset file)
+static bool resetOwedAt(const Options &o) { return !o.background && o.shotPath.empty() && spawnResetPending(!o.playerSaves); }
 static bool firstCabinStart(const std::string &place, bool dryRun) {
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base || place.empty()) return false;
@@ -780,7 +784,12 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     const char *e = std::getenv("V2_RESUME_POS");
                     return e && std::atoi(e) != 0;
                 }();
-                if (!opt_.playerSaves && resumeDev && resumeLastPos()) {
+                // (...THE ONE-TIME RESET FIRST -- user 2026-12-02: "clear everyones inventory and spawn them in the cabin":
+                //  a launch that has not had kSpawnResetGen yet starts at /home, the cabin, whatever it saved; its kit is
+                //  emptied below. Never a headless run's)
+                if (resetOwedAt(opt_)) {
+                    if (!pickHomeSpawn()) pickForestSpawn();
+                } else if (!opt_.playerSaves && resumeDev && resumeLastPos()) {
                 } else if (!opt_.playerSaves && pickHomeSpawn()) {
                 } else if (diedEarly) {
                     pickForestSpawn();
@@ -3200,7 +3209,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         //    (kitTool's two -- what a respawn hands back anyway) in the wheel, the bare hand still in front. You spawn in
         //    the plane (--spawn-plane), where nothing comes to hand and X / E open nothing (openShowcase) -- out of it,
         //    they are there
-        if (opt_.startKit && !toolNamed)
+        if (opt_.startKit && !toolNamed && !resetOwedAt(opt_))   // (the reset's launch: nothing -- kSpawnResetGen)
             for (int i = 0; i < held_.count(); ++i)
                 if (kitTool(i)) held_.give(i);
         // (--kit NAMES -- physics.bat: the kit said in the log, and its FIRST tool in the hand -- a sandbox opens ready to
@@ -3227,7 +3236,13 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         if (rodKit() && !toolNamed) giveRodKit();
         // (...OR ON A FRESH DEVELOPER'S LAUNCH WITH V2_RESUME_KIT=1 -- earth.bat, user 2026-11-29: "remember whats in my inventory")
         static const bool kResumeKit = std::getenv("V2_RESUME_KIT") && std::atoi(std::getenv("V2_RESUME_KIT")) != 0;
-        if (!freshEachLaunch() || kResumeKit) loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
+        if (resetOwedAt(opt_)) {
+            // (THE ONE-TIME RESET: the saved kit NOT loaded -- the bare hand alone, as above -- and saved so on the next
+            //  ~10 s tick; this machine has had it from here on)
+            spawnResetDone(!opt_.playerSaves);
+        } else if (!freshEachLaunch() || kResumeKit) {
+            loadInventory();   // ...and the kit as you left it (world/app_spawn.cpp), over the wood's opening kit
+        }
         else if (!toolNamed && rodKit()) resumeHeldTool();   // ...or, on a fresh kit, the tool you left holding (not with
                                                              //  nothing to start with -- user 2026-10-31: "spawn me with nothing")
         // -- AND *NOW* EVERY MODEL HAS A TABLE. THE EARLIER CALL DOES NOT. --

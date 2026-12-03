@@ -1228,13 +1228,76 @@ void ForestApp::standOnDeck() {
 // the animals (publishDeckCow, , and . step them) or the world's trees one at a time (deckTrees, , and . step them). The room
 // is staged again for the new shelf (stageSubject: the list made, the slots cleared and filled) and its camera placed again
 // (vrCineDone_: the animals are walked round, the trees are filmed -- publishDeckVr). Only in the asset room (--deck-vr-trees).
-void ForestApp::setDeckLife(bool life) {
-    if (!deckVr() || !vrTrees() || deckApple() || deck1cm() || life == deckCow()) return;
-    deckLifeNow_ = life ? 1 : 0;
+void ForestApp::setDeckLife(bool life) { setDeckShelf(life ? 1 : 0); }
+
+// ...AND A THIRD, THE DECOR (user 2026-12-02: "do life assets, tree assets, and decor assets. but remove assets from the title.
+// so just, life, tree, decor. put the ferns in the decor"): 0 the trees, 1 the life, 2 the decor -- the scanned ferns
+void ForestApp::setDeckShelf(int shelf) {
+    const int now = deckCow() ? 1 : deckDecor() ? 2 : 0;
+    if (!deckVr() || !vrTrees() || deckApple() || deck1cm() || shelf == now || shelf < 0 || shelf > 2) return;
+    deckLifeNow_ = shelf;
     deckAnimalShown_ = -1;
+    if (shelf != 1 && now != 1) deckTree_ = 0;   // (trees <-> decor: another list, from its first)
     vrCineDone_ = false, vrFrames_ = 0;
     stageSubject();
-    std::printf("v2: asset room -- %s\n", life ? "the life assets (, and . to step)" : "the tree assets (, and . to step)");
+    std::printf("v2: asset room -- the %s (, and . to step)\n", shelf == 1 ? "life" : shelf == 2 ? "decor" : "trees");
+}
+
+// THE NAME AS SHOWN (user 2026-12-02: "remove the _HQ at the end of names"): a life folder's "bass_hq" is "bass" on the shelf --
+// the folder's own name still loads it
+static std::string deckShownName(const std::string &n) {
+    std::string s = n;
+    if (s.size() > 3) {
+        const std::string t = s.substr(s.size() - 3);
+        if ((t[0] == '_' || t[0] == ' ') && (t[1] == 'h' || t[1] == 'H') && (t[2] == 'q' || t[2] == 'Q')) s.resize(s.size() - 3);
+    }
+    return s;
+}
+static std::string deckSortKey(const std::string &n) {   // (A-Z, case not counted)
+    std::string s = deckShownName(n);
+    for (char &c : s) c = char(std::tolower(uint8_t(c)));
+    return s;
+}
+
+// THE SHOWN SHELF'S TREES, A-Z (user 2026-12-02: "alphabtatize them" / "a-z"): the decor shelf the scanned ferns (TreeStream's
+// kFernSlot0 = 3500 .. +500, scanFernFiles), the tree shelf everything else
+std::vector<TreeStream::DeckTree> ForestApp::deckShelfTrees() const {
+    constexpr int kDecorSlot0 = 3500, kDecorSlotN = 500;   // (treestream.cpp kFernSlot0 -- the deck's decor slots)
+    std::vector<TreeStream::DeckTree> all = trees_.deckTrees(), out;
+    const bool decor = deckDecor();
+    for (auto &d : all)
+        if ((d.slot >= kDecorSlot0 && d.slot < kDecorSlot0 + kDecorSlotN) == decor) out.push_back(d);
+    std::stable_sort(out.begin(), out.end(), [](const TreeStream::DeckTree &a, const TreeStream::DeckTree &b) {
+        return deckSortKey(a.name) < deckSortKey(b.name);
+    });
+    return out;
+}
+
+// THE LIFE SHELF A-Z, ONE ENTRY A NAME (user 2026-12-02: "alphabtatize them" / "you have 2 wren on 5 and 6, just have one"): two
+// entries of one name keep the one the wood draws (a marcher kind, >= 0), else the first. The one shown stays shown
+void ForestApp::orderDeckAnimals() {
+    if (deckAnimals_.empty() || deckKinds_.size() != deckAnimals_.size()) return;
+    const std::string cur = deckAnimal_ >= 0 && deckAnimal_ < int(deckAnimals_.size()) ? deckAnimals_[size_t(deckAnimal_)] : std::string();
+    const bool shownIsCur = deckAnimalShown_ == deckAnimal_;
+    std::vector<size_t> ix(deckAnimals_.size());
+    for (size_t i = 0; i < ix.size(); ++i) ix[i] = i;
+    std::stable_sort(ix.begin(), ix.end(), [&](size_t a, size_t b) { return deckSortKey(deckAnimals_[a]) < deckSortKey(deckAnimals_[b]); });
+    std::vector<std::string> na;
+    std::vector<int> nk;
+    for (size_t i : ix) {
+        if (!na.empty() && deckSortKey(na.back()) == deckSortKey(deckAnimals_[i])) {
+            if (nk.back() < 0 && deckKinds_[i] >= 0) na.back() = deckAnimals_[i], nk.back() = deckKinds_[i];   // (the wood's own)
+            continue;
+        }
+        na.push_back(deckAnimals_[i]), nk.push_back(deckKinds_[i]);
+    }
+    deckAnimals_ = std::move(na), deckKinds_ = std::move(nk);
+    int at = 0;
+    for (size_t i = 0; i < deckAnimals_.size(); ++i)
+        if (deckSortKey(deckAnimals_[i]) == deckSortKey(cur)) { at = int(i); break; }
+    deckAnimal_ = at;
+    if (shownIsCur && deckAnimals_[size_t(at)] == cur) deckAnimalShown_ = at;   // (the same one: not staged again)
+    else deckAnimalShown_ = -1;
 }
 
 void ForestApp::setDeckScans(bool on) {
@@ -1244,7 +1307,7 @@ void ForestApp::setDeckScans(bool on) {
     // (kept on the same tree where it can be: the shown one's name, or else the first Douglas-fir of the other kind)
     const std::string was = deckTrees_[size_t(deckTree_)].name;
     releaseDeckGrown();
-    deckTrees_ = trees_.deckTrees();
+    deckTrees_ = deckShelfTrees();
     int pick = -1, firstDf = -1;
     for (int i = 0; i < int(deckTrees_.size()); ++i) {
         if (was == deckTrees_[size_t(i)].name && pick < 0) pick = i;
@@ -1290,7 +1353,7 @@ void ForestApp::stageSubject() {
         return;
     }
     releaseDeckGrown();
-    deckTrees_ = trees_.modelsLoading() || deck1cm() ? std::vector<TreeStream::DeckTree>{} : trees_.deckTrees();   // (the deck's own list instead: building.bat)
+    deckTrees_ = trees_.modelsLoading() || deck1cm() ? std::vector<TreeStream::DeckTree>{} : deckShelfTrees();   // (the deck's own list instead: building.bat)
     if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
     // V2_DECK_TREE=n: open on tree n (1-based) -- a headless look at one model without fifty presses of [.]
     if (const char *e = std::getenv("V2_DECK_TREE"); e && !deckTrees_.empty())
@@ -1355,7 +1418,7 @@ void ForestApp::publishDeckTree() {
     static const float kI[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
     // (the deck can open before the boot's tree models are in -- --stage, or [I] in the first seconds: take them then)
     if (deckTrees_.empty() && !trees_.modelsLoading()) {
-        deckTrees_ = trees_.deckTrees();
+        deckTrees_ = deckShelfTrees();
         if (deckTree_ >= int(deckTrees_.size())) deckTree_ = 0;
         if (std::getenv("V2_DECK_LIST"))   // (see stageSubject's)
             for (size_t i = 0; i < deckTrees_.size(); ++i)
@@ -1369,7 +1432,7 @@ void ForestApp::publishDeckTree() {
         listFresh = true;
         releaseDeckGrown();
         const int cur = deckTree_;
-        deckTrees_ = trees_.deckTrees();
+        deckTrees_ = deckShelfTrees();
         deckTree_ = deckTrees_.empty() ? 0 : std::clamp(cur, 0, int(deckTrees_.size()) - 1);
         std::printf("v2: asset room -- %zu trees on the deck\n", deckTrees_.size());
     }
@@ -5143,6 +5206,56 @@ void ForestApp::publishPlacedTorchLights() {
 }
 
 // THE BARRELS (see barrels_): the Desktop barrel.vox's "1" and "2", each its own file
+// THE BARREL'S SHADES ON SOLID ENTRIES ONLY (user 2026-12-02, after its texture: "the barrel was very glitchy and noisy"
+// + "the barrel still has alot of ghosting when I start and load in the game"): nearestModelColor skips the foliage and
+// the lights, not an entry that is SEE-THROUGH (Palette::setAlpha -- a STOCHASTIC pass-through, noise the denoiser
+// smears into ghosts), a dielectric (setDielectric) or a translucent one -- and the texture's dark iron and inside shades
+// were new colours to snap. Those are moved to the nearest solid entry: grey to a grey, a hue within twice
+// kModelHueDeg, else the nearest solid at all
+static int gBarrelShadesMoved = 0;
+static uint8_t barrelSolidColour(const Palette &pal, const std::array<uint8_t, 4> &c) {
+    const auto solid = [&](int e) {
+        const MaterialLook &m = pal[uint8_t(e)];
+        return m.alpha >= 1.0f && m.ior == 0.0f && m.translucency <= 0.0f && !pal.isFoliage(uint8_t(e)) && !pal.noShare(uint8_t(e));
+    };
+    const uint8_t id = pal.nearestModelColor(c, 64, /*avoidFoliage=*/true);
+    if (!id || solid(id)) return id;
+    ++gBarrelShadesMoved;
+    const auto toByte = [](float lin) {
+        const float s = lin <= 0.0031308f ? lin * 12.92f : 1.055f * powf(lin, 1.0f / 2.4f) - 0.055f;
+        return std::clamp(int(s * 255.0f + 0.5f), 0, 255);
+    };
+    const auto hue = [](int r, int g, int b) {
+        const int mx = std::max(r, std::max(g, b)), mn = std::min(r, std::min(g, b));
+        if (mx == mn) return 0.0f;
+        const float d = float(mx - mn);
+        float h = mx == r ? 60.0f * std::fmod(float(g - b) / d, 6.0f) : mx == g ? 60.0f * (float(b - r) / d + 2.0f)
+                                                                                  : 60.0f * (float(r - g) / d + 4.0f);
+        return h < 0.0f ? h + 360.0f : h;
+    };
+    const int cr = c[0], cg = c[1], cb = c[2];
+    const bool cGrey = std::max(cr, std::max(cg, cb)) - std::min(cr, std::min(cg, cb)) < kModelGreyDelta;
+    const float cH = hue(cr, cg, cb);
+    int best = INT_MAX, bestAny = INT_MAX;
+    uint8_t hit = 0, hitAny = 0;
+    for (int e = mat::TREE_BASE; e < pal.used(); ++e) {
+        if (!solid(e)) continue;
+        const Vec3 a = pal[uint8_t(e)].albedo;
+        const int r = toByte(a.x), g = toByte(a.y), b = toByte(a.z);
+        const int d = (r - cr) * (r - cr) + (g - cg) * (g - cg) + (b - cb) * (b - cb);
+        if (d < bestAny) bestAny = d, hitAny = uint8_t(e);
+        const bool grey = std::max(r, std::max(g, b)) - std::min(r, std::min(g, b)) < kModelGreyDelta;
+        if (grey != cGrey) continue;
+        if (!cGrey) {
+            float dh = std::fabs(hue(r, g, b) - cH);
+            if (dh > 180.0f) dh = 360.0f - dh;
+            if (dh > 2.0f * kModelHueDeg) continue;
+        }
+        if (d < best) best = d, hit = uint8_t(e);
+    }
+    return hit ? hit : hitAny;
+}
+
 void ForestApp::loadBarrels() {
     // (THE PLAYERS' BUILD TOO since 2026-11-02 -- user: "update player.bat to have all the newest changes": [B] places them,
     //  left click stores, right click opens the storage; only the [1] / [2] quick keys stay the developer's)
@@ -5174,7 +5287,7 @@ void ForestApp::loadBarrels() {
             for (int e = 1; e <= 255; ++e) {
                 if (!used[e]) continue;
                 const auto &c = mo.pal[size_t(e) - 1];
-                if (const uint8_t id = world_.palette.nearestModelColor(c, 64, /*avoidFoliage=*/true))
+                if (const uint8_t id = barrelSolidColour(world_.palette, c))   // (solid entries only -- barrelSolidColour)
                     world_.forceModelColour(c[0], c[1], c[2], id);
             }
         }
@@ -5183,6 +5296,7 @@ void ForestApp::loadBarrels() {
         world_.forcedColour_.resize(forcedWas);
         std::printf("  barrels: barrel %d on [%d], %d x %d x %d%c", k + 1, k + 1, barrelSx_[k], barrelSy_[k], barrelSz_[k], 10);
     }
+    std::printf("  barrels: %d shade(s) kept off see-through entries (barrelSolidColour)%c", gBarrelShadesMoved, 10);
     loadPlacedBarrels();   // (and the ones you set down last time -- saveBarrels)
 }
 
@@ -5430,27 +5544,116 @@ bool ForestApp::clickBarrel() {
     // WHAT THE HAND HOLDS GOES IN (see PlacedBarrel::items) -- a showcase item (craftShow_: the inventory's own things),
     // the whole pile; it flies there from the hand and the barrel shakes as it lands -- the storage does NOT open (user
     // 2026-11-02: "if an item is being transported dont open up the storage window")
-    const int t = held_.ready() ? held_.selected() : -1;
+    // (...WITH ITS STORAGE UP TOO -- user 2026-12-02: "left click the barrel to put an item in it": the hand shows the
+    //  menu's hand then, so what it held before is craftPrevTool_ -- setCraftOpen gives that back as the storage goes)
+    const bool storageUp = craftOpen_ && barrelOpen_ >= 0;
+    const int t = storageUp ? craftPrevTool_ : held_.ready() ? held_.selected() : -1;
     int c = -1;
     if (t >= 0 && held_.tool(t).carried && held_.tool(t).bare < 0 && !menuHandTool(t))
         for (int k = 0; k < int(craftShow_.size()); ++k)
             if (craftShow_[size_t(k)].tool == t && craftShow_[size_t(k)].model >= 0) c = k;
     if (c < 0) return true;   // (nothing to store: the click is spent on the barrel all the same)
+    // TEN AT MOST IN A BARREL (user 2026-12-02: "have the barrel max count be 10"): everything in it together; a pile that
+    // will not all fit puts in what does and the rest stays in the hand; a full one refuses
+    constexpr int kBarrelMax = 10;
+    int inIt = 0;
+    for (const auto &it : barrels_[size_t(i)].items) inIt += std::max(0, it.second);
+    const int room = kBarrelMax - inIt;
+    if (room <= 0) {
+        toolSfx_.craftDenied();
+        std::printf("v2: barrel %d is full (%d)%c", barrels_[size_t(i)].kind + 1, kBarrelMax, 10);
+        std::fflush(stdout);
+        return true;
+    }
+    const int pile = held_.stacks(t) ? std::max(1, held_.tool(t).stack) : 1;
     barrelFlyItem_ = c, barrelFlyTo_ = i, barrelFlyT0_ = simMs_;
-    barrelFlyCount_ = held_.stacks(t) ? std::max(1, held_.tool(t).stack) : 1;
+    barrelFlyCount_ = std::min(pile, room);
     barrelFlyFrom_ = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;   // (the hand)
-    held_.stow(t);
-    for (int b = 0; b < held_.count(); ++b)   // (the bare hand in its place)
-        if (held_.tool(b).bare >= 0) {
-            held_.give(b);
-            held_.select(b);
-            break;
-        }
+    if (barrelFlyCount_ < pile) {
+        for (int q = 0; q < barrelFlyCount_; ++q) held_.consume(t);   // (part of the pile: the rest stays in the hand)
+    } else {
+        held_.stow(t);
+        for (int b = 0; b < held_.count(); ++b)   // (the bare hand in its place)
+            if (held_.tool(b).bare >= 0) {
+                held_.give(b);
+                if (storageUp) craftPrevTool_ = b;   // (the menu's hand stays up; the bare one comes back as it goes)
+                else held_.select(b);
+                break;
+            }
+    }
     toolSfx_.uiHover();
     std::printf("v2: %d x %s into barrel %d%c", barrelFlyCount_, held_.tool(t).name, barrels_[size_t(i)].kind + 1, 10);
     std::fflush(stdout);
     return true;
 }
+
+// (the barrel's storage let the mouse go -- tickBarrels; plain, not guarded: a live reload starts it over at false)
+static bool gBarrelFreedCursor = false;
+
+// THE BARREL'S MOTION, 2026-12-02 (user: "when right clicking to close the barrel, have the voxel do the animation downwards"
+// + "create a barel opening animation at the top of the barrel" + "change the animation of the barrel. have it do a squash
+// and stretch animation... when opening and clsoing"). File statics, not members: the game takes them live.
+//   - THE CLOSE: app_input's right click over the storage asks for it by setting barrelOpenAtMs_ to -2e9 (kBarrelCloseAsk:
+//     below -1.5e9, where "up" is -1e9 -- a sentinel in the member there is, no new one); tickCraft then runs the things back
+//     down into the barrel over kBarrelCloseMs (gBarrelCloseT0) and only then closes it, the barrel squashing as they land
+//   - THE LID: the barrel's top layer of voxels lifts off its far edge (from the player) and swings open while the storage is
+//     up, and shuts as the things go back in (gLid*; the barrel drawn without its top meanwhile -- gLidBodyModel)
+//   - THE SQUASH AND STRETCH: in place of the shake, on opening and on closing (and as a stored thing lands in it):
+//     squashed flat and wide, then stretched up, a sprung wobble dying away over kBarrelSquashMs, its foot on the ground
+constexpr double kBarrelCloseAsk = -2e9;
+constexpr double kBarrelCloseMs = 320.0;
+constexpr double kBarrelSquashMs = 460.0;
+static double gBarrelCloseT0 = -1.0;   // (the things going back down since; -1: not closing)
+// THE BLUEPRINT'S BUILD OVER A BARREL (user 2026-12-02: "when the player open and closess the barrel, instead of the current
+// animation, play the blue print animations for the items, one voxel at a time building it"): the bench's build
+// (app_mapedit.cpp, gToolVoxX / kPickStep / kPickFly) -- each voxel of the item a 1-voxel model of its colour, flown one
+// after another up out of the barrel's mouth to its place, the bottom first, eased, on a little arc; all home, the whole
+// item takes over. The close is the same played backwards, a little quicker, and the barrel shuts once the last is in.
+// gBarrelBuildTau: seconds into the build. The flying voxels borrow the bench's 400 flight slots from their BOTTOM end
+// (the bench counts down from the top, and no bench tool has more than 29 voxels)
+struct BarrelVox {
+    int x = 0, y = 0, z = 0;   // (FILE axes: z up)
+    int model = -1;
+};
+static std::vector<std::vector<BarrelVox>> gBarrelVox;   // (each craftable's, made the first time it shows over a barrel)
+static std::vector<char> gBarrelVoxTried;
+static float gBarrelBuildTau = 1e3f;
+static int gBarrelVoxShown = 0;
+static double gBarrelCloseMs = kBarrelCloseMs;   // (this close's length: as long as the taking apart takes)
+constexpr int kBarrelVoxSlot0 = kEditSlot0 + kEditSlots - 3 * 8 - 400;   // (app_mapedit's 3 x kBenchMax, kPickVoxSlots)
+constexpr int kBarrelVoxMax = 360;
+constexpr float kBarrelVoxFly = 0.38f, kBarrelTakeK = 1.5f;
+static float barrelVoxStep(size_t n) { return std::min(0.06f, n > 1 ? 1.1f / float(n - 1) : 0.06f); }   // (the bench's, or quicker: ~1.5 s at most)
+static float barrelBuildLen(size_t n) { return float(n > 0 ? n - 1 : 0) * barrelVoxStep(n) + kBarrelVoxFly; }
+static int gLidBarrel = -1;            // (the barrel whose lid is off, or on its way)
+static float gLidT = 0.0f;             // (0 shut .. 1 open)
+static int gLidShownSlot = -1;         // (the prop slot the lid was drawn in last)
+static int gLidModel[2] = {-2, -2}, gLidBodyModel[2] = {-2, -2};   // (-2: not built yet, -1: could not be)
+static int gLidDim[2][3] = {}, gLidBodyDim[2][3] = {};             // (flyer x, up, z)
+// THE HINGE TURNS ROUND SMOOTHLY (user 2026-12-02: "when the barrel lid swivels when the player moves, have it do it smoothly,
+// not instantly"): the side it hinges on is still the one furthest from you, but its direction (an angle about up) eases to
+// that side -- ~0.15 s -- instead of jumping a quarter turn as you walk past a corner. From that side when a lid comes off
+static float gLidHingeAng = 0.0f;
+static int gLidHingeFor = -1;   // (the barrel the angle is for; -1: take the side as it is)
+// THE BARREL HOPS WHEN YOU LOOK AT IT (user 2026-12-02: "instead of the wire outline, have the object "bounce" in place"):
+// the crosshair coming onto a barrel (the right click's 8 m) starts one hop -- up kBarrelHopM and back over kBarrelHopMs,
+// stretched a little on the way up, squashed a little as it lands; looking off and on again hops it again
+constexpr double kBarrelHopMs = 320.0;
+constexpr float kBarrelHopM = 0.08f;
+static int gBarrelHover = -1;          // (the barrel under the crosshair last frame)
+static int gBarrelHop = -1;            // (the barrel hopping)
+static double gBarrelHopT0 = -1e9;
+// ...ONCE PER LOOK (user 2026-12-02: "when I first loaded in the world, the barrel was very glitchy and noisy"): the breath's
+// sway and the 3 m edge flicked the crosshair off and on it frame to frame, every flick a new hop -- the barrel jittering and
+// redrawn every frame (the noise). Now it hops again only after the crosshair has been off it kBarrelRehopMs, and its reach
+// lets go a little further out than it takes hold (kBarrelReachOn / Off)
+// (450 -> 120 ms -- user 2026-12-02: "theres seems to be a time delay, where if I hover on the barrel too soon, it wont play the
+//  bounce animation": a frame or two of flicker is still ignored, a look away and back hops it; one still in the air is not
+//  started over -- tickBarrels)
+constexpr double kBarrelRehopMs = 120.0;
+constexpr float kBarrelReachOn = 3.0f, kBarrelReachOff = 3.4f;
+static int gBarrelLatch = -1;          // (the barrel last under the crosshair...)
+static double gBarrelLatchMs = -1e9;   // (...and when it last was)
 
 // RIGHT CLICK ON A PLACED BARREL: IT SHAKES, AND ITS STORAGE COMES UP (see barrelOpen_) -- not while something is on its
 // way into it
@@ -5458,6 +5661,15 @@ bool ForestApp::openBarrel() {
     const int i = barrelUnderCrosshair(8.0f);
     if (i < 0) return false;
     if (barrelFlyItem_ >= 0) return true;
+    // ...UNLESS THE HAND HOLDS SOMETHING IT CAN TAKE: THAT GOES IN (user 2026-12-02: "make it where when I right click on the
+    // barrel with the items im holding, have it go to the barrel and be stored"): clickBarrel's store -- the pile flies from
+    // the hand into it; an empty hand (or a tool it does not take) still opens it
+    {
+        const int t = held_.ready() ? held_.selected() : -1;
+        if (t >= 0 && held_.tool(t).carried && held_.tool(t).bare < 0 && !menuHandTool(t))
+            for (int k = 0; k < int(craftShow_.size()); ++k)
+                if (craftShow_[size_t(k)].tool == t && craftShow_[size_t(k)].model >= 0) return clickBarrel();
+    }
     barrels_[size_t(i)].shakeMs = simMs_;
     barrelOpen_ = i;
     barrelOpenAtMs_ = simMs_ + kBarrelShakeMs;
@@ -5472,6 +5684,7 @@ void ForestApp::closeBarrel() {
     const bool was = barrelOpen_ >= 0;
     barrelOpen_ = -1;
     barrelOpenAtMs_ = -1e9;
+    gBarrelCloseT0 = -1.0;   // (no close under way -- tickCraft's)
     if (was && craftOpen_) setCraftOpen(false);
 }
 
@@ -5537,8 +5750,21 @@ void ForestApp::tickBarrels() {
     // THE SHAKE, THEN ITS SCREEN (clickBarrel): drawn every frame it wobbles; the showcase up as it ends -- the
     // inventory's, over the barrel's contents (refreshInv)
     bool shaking = false;
-    for (const PlacedBarrel &b : barrels_) shaking |= simMs_ - b.shakeMs < kBarrelShakeMs + 40.0;
+    for (const PlacedBarrel &b : barrels_) shaking |= simMs_ - b.shakeMs < kBarrelSquashMs + 40.0;   // (its squash -- below)
     if (shaking) barrelDirty_ = true;
+    // (THE HOP -- see gBarrelHop: a new barrel under the crosshair, no menu up, it hops)
+    {
+        // (WITHIN 3 m -- user 2026-12-02: "only have the players reach only so far.... there should be a limit in the reach"; the
+        //  bench's hammer and print the same, app_mapedit kHopReachM; the clicks keep their own reach)
+        const int hov = craftOpen_ || menuOpen_ || consoleOpen_ ? -1 : barrelUnderCrosshair(gBarrelHover >= 0 ? kBarrelReachOff : kBarrelReachOn);
+        if (hov >= 0 && hov != gBarrelHover && (hov != gBarrelLatch || simMs_ - gBarrelLatchMs > kBarrelRehopMs) &&
+            !(hov == gBarrelHop && simMs_ - gBarrelHopT0 < kBarrelHopMs))   // (still in the air: it finishes this one)
+            gBarrelHop = hov, gBarrelHopT0 = simMs_;
+        if (hov >= 0) gBarrelLatch = hov, gBarrelLatchMs = simMs_;
+        gBarrelHover = hov;
+        if (gBarrelHop >= n) gBarrelHop = -1;
+        if (gBarrelHop >= 0 && simMs_ - gBarrelHopT0 < kBarrelHopMs + 40.0) barrelDirty_ = true;
+    }
     // THE HAND'S ITEM ON ITS WAY IN (clickBarrel): up out of the hand in an arc to over the barrel's top, then down into it
     // and smaller, gone -- and as it goes the barrel counts it in, shakes, and its storage comes up (barrelOpenAtMs_)
     static bool flyShown = false;
@@ -5559,6 +5785,7 @@ void ForestApp::tickBarrels() {
             toolSfx_.knock();
             saveBarrels();
             barrelFlyItem_ = -1;
+            if (craftOpen_ && barrelOpen_ == barrelFlyTo_) refreshInv();   // (its storage up: shown there now -- clickBarrel)
         } else {
             const PlacedBarrel &b = barrels_[size_t(barrelFlyTo_)];
             const int k = b.kind;
@@ -5589,37 +5816,174 @@ void ForestApp::tickBarrels() {
         else barrelOpen_ = -1;
     }
     if (barrelOpen_ >= 0 && barrelOpenAtMs_ < -1e8 && !craftOpen_) barrelOpen_ = -1;   // (put away some other way: E, Esc)
+    // (THE MOUSE STAYS THE GAME'S over a barrel's storage -- user 2026-12-02: "I should never lose the cursor that I have
+    //  ingame" + "make the camera move with it": a freed Windows pointer was tried and taken out the same evening; if a
+    //  live reload left one freed, it is taken back here)
+    if (gBarrelFreedCursor) {
+        gBarrelFreedCursor = false;
+        if (!looking_ && !menuOpen_ && !consoleOpen_) setCapture(true);
+    }
+    // THE LID (see gLidT): off while the barrel is open or opening, shut again as its things go back in
+    {
+        const bool closingNow = barrelOpenAtMs_ < -1.5e9;
+        const bool want = barrelOpen_ >= 0 && barrelOpen_ < n &&
+                          (!closingNow || gBarrelCloseT0 < 0.0 ||
+                           simMs_ - gBarrelCloseT0 < std::max(0.55 * kBarrelCloseMs, gBarrelCloseMs - 200.0));   // (shut as the last voxels go in)
+        if (want && gLidBarrel != barrelOpen_) gLidBarrel = barrelOpen_, gLidT = 0.0f;
+        if (gLidBarrel >= n) gLidBarrel = -1, gLidT = 0.0f;
+        const float was = gLidT;
+        if (gLidBarrel >= 0) gLidT = want ? std::min(1.0f, gLidT + dt / 0.28f) : std::max(0.0f, gLidT - dt / 0.20f);
+        if (gLidT != was) barrelDirty_ = true;
+        if (gLidBarrel >= 0 && gLidT <= 0.0f && !want) gLidBarrel = -1, barrelDirty_ = true;
+        if (gLidBarrel < 0) gLidHingeFor = -1;   // (the next lid off starts from its own side -- gLidHingeAng)
+        // ITS TWO PIECES, made the first time a lid comes off: the barrel without its top layer, and that layer alone --
+        // loadBarrels' file, its shades merged and forced the same way (so the pieces wear the barrel's own colours)
+        if (gLidBarrel >= 0 && gLidModel[0] == -2) {
+            world_.beginFlyerBatch();
+            for (int k = 0; k < 2; ++k) {
+                gLidModel[k] = gLidBodyModel[k] = -1;
+                VoxModel mo;
+                std::string err;
+                if (!voxLoad(v2::asset("game/assets/decoration/barrel_" + std::to_string(k + 1) + ".vox"), &mo, &err) || mo.sz < 2) continue;
+                for (auto &c : mo.pal)
+                    for (int ch = 0; ch < 3; ++ch) c[size_t(ch)] = uint8_t(std::min(255, (int(c[size_t(ch)]) + 3) / 6 * 6));
+                VoxModel body = mo, lid;
+                lid.sx = mo.sx, lid.sy = mo.sy, lid.sz = 1, lid.pal = mo.pal;
+                lid.m.assign(size_t(mo.sx) * size_t(mo.sy), 0);
+                const int zt = mo.sz - 1;   // (.vox z is up: the top layer)
+                for (int y = 0; y < mo.sy; ++y)
+                    for (int x = 0; x < mo.sx; ++x) {
+                        const size_t at = size_t(x) + size_t(y) * size_t(mo.sx) + size_t(zt) * size_t(mo.sx) * size_t(mo.sy);
+                        lid.m[size_t(x) + size_t(y) * size_t(mo.sx)] = mo.m[at];
+                        body.m[at] = 0;
+                    }
+                const size_t forcedWas = world_.forcedColour_.size();
+                {
+                    bool used[256] = {};
+                    for (uint8_t v : mo.m) used[v] = true;
+                    for (int e = 1; e <= 255; ++e) {
+                        if (!used[e]) continue;
+                        const auto &c = mo.pal[size_t(e) - 1];
+                        if (const uint8_t id = barrelSolidColour(world_.palette, c))   // (solid only, as loadBarrels)
+                            world_.forceModelColour(c[0], c[1], c[2], id);
+                    }
+                }
+                gLidBodyModel[k] = world_.addFlyerModel(body, "barrel body " + std::to_string(k + 1), &gLidBodyDim[k][0],
+                                                        &gLidBodyDim[k][1], &gLidBodyDim[k][2], /*keepVoxels=*/false, 0);
+                gLidModel[k] = world_.addFlyerModel(lid, "barrel lid " + std::to_string(k + 1), &gLidDim[k][0], &gLidDim[k][1],
+                                                    &gLidDim[k][2], /*keepVoxels=*/false, 0);
+                world_.forcedColour_.resize(forcedWas);
+            }
+            world_.endFlyerBatch();
+            world_.assignModelTables();
+            world_.uploadMaterials();
+            std::printf("v2: barrel lids -- bodies %d %d, lids %d %d%c", gLidBodyModel[0], gLidBodyModel[1], gLidModel[0], gLidModel[1], 10);
+            std::fflush(stdout);
+            barrelDirty_ = true;
+        }
+        if (gLidBarrel >= 0 && gLidT > 0.0f) barrelDirty_ = true;
+    }
     if (!barrelDirty_ && barrelSettle_ == 0 && n == barrelShown_) return;
-    barrelSettle_ = barrelDirty_ ? 1 : 0;
+    // TWO SETTLE FRAMES, NOT ONE (user 2026-12-02: "the barrel is STILL ghosting" on login -- a once-a-second log of its
+    // motion vector read (0, -0.023, 0) for 20 s on a barrel standing still): the last dirty frame of a hop can come just
+    // before it lands (login's slow frames: the hop's +40 ms tail is one frame or none), so ONE settle frame was the one
+    // that moved it the last 2.3 cm down -- and, nothing publishing it again, World::place's prevOffset kept saying so
+    // every frame after, Ray Reconstruction smearing it down its own height. The second, at rest on rest, says 0
+    barrelSettle_ = barrelDirty_ ? 2 : std::max(0, barrelSettle_ - 1);
     barrelDirty_ = false;
     for (int i = 0; i < kBarrelSlots - 1; ++i) {   // (the last slot: the item on its way in)
         if (i < n) {
             const PlacedBarrel &b = barrels_[size_t(i)];
             const int k = b.kind;
             Vec3 r, in;
-            // (a shake: three quick turns back and forth, dying away -- on the grid again as it ends)
-            // ...TWICE AS VIOLENT, AND ROCKING (user 2026-11-02: "make the barrel shake twice as violent. I need more
-            // motion"): the twist 0.12 -> 0.24 rad, and a side-to-side rock about its own `in` axis, out of step with it
-            const float st = float((simMs_ - b.shakeMs) / kBarrelShakeMs);
-            const bool shake = st >= 0.0f && st < 1.0f;
-            const float wob = shake ? 0.24f * std::sin(st * 18.849556f) * (1.0f - st) : 0.0f;
-            const float rock = shake ? 0.16f * std::sin(st * 18.849556f + 1.5708f) * (1.0f - st) : 0.0f;
-            barrelAxes(b.yaw + wob, &r, &in);
-            Vec3 up(0.0f, 1.0f, 0.0f);
-            if (rock != 0.0f) {
-                const float c = std::cos(rock), s = std::sin(rock);
-                const Vec3 r0 = r;
-                r = r0 * c + up * s;
-                up = up * c - r0 * s;
+            // (THE SHAKE IS GONE -- user 2026-12-02: "have it do a squash and stretch animation... when opening and
+            //  clsoing": see kBarrelSquashMs. It was a twist and a rock, 11-02)
+            // SQUASH AND STRETCH: squashed first (k < 0, flat and wide), then stretched up, twice round, dying away; the
+            // volume kept (the width 1 / sqrt of the height), the foot on the ground
+            const float sq = float((simMs_ - b.shakeMs) / kBarrelSquashMs);
+            float sy = 1.0f, sxz = 1.0f;
+            if (sq >= 0.0f && sq < 1.0f) {
+                const float kk = -0.26f * std::sin(sq * 12.566371f) * std::exp(-3.5f * sq);
+                sy = 1.0f + kk;
+                sxz = 1.0f / std::sqrt(sy);
             }
-            const Vec3 mid(float(b.wx - ox), b.y + 0.5f * float(barrelSy_[k]) * VOXEL_M - VOXEL_M, float(b.wz - oz));
-            world_.publishProp(kBarrelSlot0 + i, true, barrelModel_[k], barrelSx_[k], barrelSy_[k], barrelSz_[k], mid, r,
-                               up, in, false);
+            barrelAxes(b.yaw, &r, &in);
+            const Vec3 upU(0.0f, 1.0f, 0.0f);
+            // (THE HOP -- gBarrelHop: up and down on a sine, a little taller going up, a little squat at each end)
+            float hop = 0.0f;
+            if (i == gBarrelHop) {
+                const float u = float((simMs_ - gBarrelHopT0) / kBarrelHopMs);
+                if (u >= 0.0f && u < 1.0f) {
+                    const float s1 = std::sin(3.1415927f * u);
+                    hop = kBarrelHopM * s1;
+                    sy *= 1.0f + 0.07f * std::cos(3.1415927f * u) * (1.0f - u) - 0.05f * (1.0f - s1) * u;
+                    sxz = 1.0f / std::sqrt(sy);
+                }
+            }
+            const Vec3 base = Vec3(float(b.wx - ox), b.y - VOXEL_M, float(b.wz - oz)) + upU * hop;   // (its foot)
+            const bool lidHere = i == gLidBarrel && gLidT > 0.0f && n < kBarrelSlots - 1 && gLidModel[k] >= 0 && gLidBodyModel[k] >= 0;
+            if (!lidHere) {
+                const Vec3 mid = base + upU * (0.5f * float(barrelSy_[k]) * VOXEL_M * sy);
+                world_.publishProp(kBarrelSlot0 + i, true, barrelModel_[k], barrelSx_[k], barrelSy_[k], barrelSz_[k], mid,
+                                   r * sxz, upU * sy, in * sxz, false);
+            } else {
+                // THE BODY without its top, and THE LID swung up off the far edge (from you) -- the squash's frame on both
+                const int bh = gLidBodyDim[k][1];
+                const Vec3 bmid = base + upU * (0.5f * float(bh) * VOXEL_M * sy);
+                world_.publishProp(kBarrelSlot0 + i, true, gLidBodyModel[k], gLidBodyDim[k][0], gLidBodyDim[k][1], gLidBodyDim[k][2],
+                                   bmid, r * sxz, upU * sy, in * sxz, false);
+                const Vec3 lidC0 = base + upU * ((float(bh) + 0.5f) * VOXEL_M * sy);   // (where it sits, shut)
+                Vec3 toYou = player_.eyePosition() - base;
+                toYou.y = 0.0f;
+                const float tl = std::sqrt(toYou.x * toYou.x + toYou.z * toYou.z);
+                toYou = tl > 1e-4f ? toYou * (1.0f / tl) : Vec3(0.0f, 0.0f, 1.0f);
+                // (its hinge: the side of it furthest from you, along one of its own axes)
+                const Vec3 cand[4] = {r, r * -1.0f, in, in * -1.0f};
+                int best = 0;
+                for (int c = 1; c < 4; ++c)
+                    if (dot(cand[c], toYou) < dot(cand[best], toYou)) best = c;
+                // (...eased round to it -- see gLidHingeAng)
+                const float want = std::atan2(cand[best].z, cand[best].x);
+                if (gLidHingeFor != i) gLidHingeFor = i, gLidHingeAng = want;
+                float dAng = want - gLidHingeAng;
+                dAng -= 6.2831853f * std::floor((dAng + 3.1415927f) / 6.2831853f);   // (the short way round)
+                gLidHingeAng += dAng * (1.0f - std::exp(-14.0f * dt));
+                // NO ROLL AS IT SWINGS ROUND (user 2026-12-02: "when you are swiveling the barrel, your also rotating it on its
+                // side, dont rotate it that way. it should still rotate AROUND the barrel though"): hinged about an axis that
+                // turned with the angle while the lid kept the barrel's frame, it was tipped about a diagonal part way round.
+                // Now it opens on ONE side of its own frame (+r) and the whole opened lid is turned about the barrel's
+                // upright axis to the eased angle -- a yaw only, round the barrel
+                const float e = gLidT * gLidT * (3.0f - 2.0f * gLidT);
+                const float th = 1.9f * e;   // (open: ~110 degrees, back over the far side)
+                const float halfA = 0.5f * float(gLidDim[k][0]) * VOXEL_M * sxz;
+                const Vec3 hinge = lidC0 + r * halfA + upU * (0.5f * VOXEL_M * sy);
+                const Vec3 ax = cross(upU, r);   // (turning about it lifts the near edge)
+                const float c = std::cos(th), s = std::sin(th);
+                const auto rot = [&](const Vec3 &v) { return v * c + cross(ax, v) * s + ax * (dot(ax, v) * (1.0f - c)); };
+                const float yawD = gLidHingeAng - std::atan2(r.z, r.x);   // (+r to the eased side, about up)
+                const float cy = std::cos(yawD), sy2 = std::sin(yawD);
+                const auto yaw = [&](const Vec3 &v) { return Vec3(v.x * cy - v.z * sy2, v.y, v.x * sy2 + v.z * cy); };
+                const Vec3 lmid = lidC0 + yaw(hinge + rot(lidC0 - hinge) - lidC0);
+                const int slot = kBarrelSlot0 + n;   // (the first slot past the barrels -- see n < kBarrelSlots - 1 above)
+                world_.publishProp(slot, true, gLidModel[k], gLidDim[k][0], gLidDim[k][1], gLidDim[k][2], lmid, yaw(rot(r * sxz)),
+                                   yaw(rot(upU * sy)), yaw(rot(in * sxz)), false);
+                gLidShownSlot = slot;
+            }
         } else if (i < barrelShown_) {
             const int m = barrelModel_[0] >= 0 ? barrelModel_[0] : barrelModel_[1];
             world_.publishProp(kBarrelSlot0 + i, false, m, barrelSx_[0], barrelSy_[0], barrelSz_[0], pos_, Vec3(1, 0, 0),
                                Vec3(0, 1, 0), Vec3(0, 0, 1), false);
         }
+    }
+    // (the lid put away: its slot hidden again, unless a barrel stands in it now)
+    if (gLidShownSlot >= 0 && !(gLidBarrel >= 0 && gLidT > 0.0f && n < kBarrelSlots - 1 && gLidBarrel < n)) {
+        if (gLidShownSlot - kBarrelSlot0 >= n) {
+            const int m = barrelModel_[0] >= 0 ? barrelModel_[0] : barrelModel_[1];
+            if (m >= 0)
+                world_.publishProp(gLidShownSlot, false, m, barrelSx_[0], barrelSy_[0], barrelSz_[0], pos_, Vec3(1, 0, 0),
+                                   Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+        }
+        gLidShownSlot = -1;
     }
     if (flyOn || flyShown) {   // (the item on its way in -- the barrels' last slot)
         const int c = flyOn ? barrelFlyItem_ : -1;
@@ -6887,6 +7251,45 @@ static void craftFrameModels(World &world, const std::vector<Show> &show) {
     gCraftFramesMade = true;
 }
 
+// AN ITEM'S VOXELS FOR A BARREL'S BUILD (see gBarrelBuildTau): each a 1-voxel model of its colour, the bottom first. Made
+// for every item at the load (loadCraftItems -- user 2026-12-02: "when cycling through items, it hitches the game": made
+// the first time each one showed, every new item read its file and made its colours mid-frame); a running game, live
+template <class Show>   // (ForestApp::CraftShow, private -- deduced)
+static void barrelVoxBuild(World &world, const Show &s, int item, const std::string &path) {
+    if (item < 0 || item >= kCraftableN) return;
+    if (gBarrelVox.size() < size_t(kCraftableN)) gBarrelVox.resize(size_t(kCraftableN)), gBarrelVoxTried.resize(size_t(kCraftableN), 0);
+    if (gBarrelVoxTried[size_t(item)]) return;
+    gBarrelVoxTried[size_t(item)] = 1;
+    std::vector<BarrelVox> &out = gBarrelVox[size_t(item)];
+    out.clear();
+    VoxModel vm;
+    std::string err;
+    if (s.tool < 0 || s.model < 0 || !craftShowVox(kCraftables[item], path, &vm, &err)) return;
+    if (vm.sx != s.sx || vm.sz != s.sy || vm.sy != s.sz) {   // (the shown model's box is not the file's: shown whole)
+        std::printf("v2: barrel build -- %s: %dx%dx%d is not the shown %dx%dx%d, shown whole\n", kCraftables[item].tool, vm.sx,
+                    vm.sz, vm.sy, s.sx, s.sy, s.sz);
+        return;
+    }
+    int colourModel[256];
+    for (int &c : colourModel) c = -2;
+    for (int z = 0; z < vm.sz; ++z)   // (the bottom first, as the bench's handle)
+        for (int x = 0; x < vm.sx; ++x)
+            for (int y = 0; y < vm.sy; ++y) {
+                const uint8_t c = vm.at(x, y, z);
+                if (!c) continue;
+                if (colourModel[c] == -2) {
+                    VoxModel one;
+                    one.sx = one.sy = one.sz = 1;
+                    one.m.assign(1, uint8_t(1));
+                    one.pal[0] = vm.pal[size_t(c) - 1];
+                    int a = 0, bb = 0, cc = 0;
+                    colourModel[c] = world.addFlyerModel(one, "barrel item voxel", &a, &bb, &cc, false, 0);
+                }
+                if (colourModel[c] >= 0) out.push_back(BarrelVox{x, y, z, colourModel[c]});
+            }
+    if (out.size() > size_t(kBarrelVoxMax)) out.clear();   // (more than the slots: shown whole)
+}
+
 void ForestApp::loadCraftItems() {
     craftShow_.assign(size_t(kCraftableN), CraftShow{});
     int n = 0;
@@ -6908,7 +7311,13 @@ void ForestApp::loadCraftItems() {
     gCraftBowIsBase = true;
     craftFrameModels(world_, craftShow_);   // (the compass's needles and the torch's flames)
     slotSquareModel(world_);   // (the empty slot's square -- see gSlotModel)
-    std::printf("  craft    %d of %d items on show\n", n, kCraftableN);
+    size_t barrelVoxN = 0;
+    for (int c = 0; c < kCraftableN; ++c) {   // (every item's voxels for a barrel's build -- see barrelVoxBuild)
+        const CraftShow &s = craftShow_[size_t(c)];
+        barrelVoxBuild(world_, s, c, s.tool >= 0 ? held_.tool(s.tool).path : std::string());
+        barrelVoxN += gBarrelVox[size_t(c)].size();
+    }
+    std::printf("  craft    %d of %d items on show (%zu voxels for the barrels' builds)\n", n, kCraftableN, barrelVoxN);
 }
 
 // ...AND INTO A RUNNING GAME, once: the bow's composed model is swapped for the base piece (the old one's GPU memory
@@ -6991,6 +7400,9 @@ static constexpr int kCraftRowLo = -2, kCraftRowHi = 2;
 // ...THREE ROWS (user 2026-10-28: "only have there be 3 rows, not 5"): the 3 x 5 on screen is the whole grid -- the
 // middle first, then over, then under; what does not fit in fifteen places is not shown
 static constexpr int kInvPerRow = 5, kInvRowsMax = 3;
+// (a barrel's storage: three across -- see tickCraft, user 2026-12-02 -- then ONE AT A TIME, the same day: "actually just
+//  have one object at a time. not 3. but keep the animation": the middle place alone; the wheel slides the next one in)
+static constexpr float kBarrelHalfShown = 0.5f;
 static constexpr int kInvShown = 5;   // ...and a row shows all five, round the middle one (see tickCraft)
 // ...THE INVENTORY'S RING EIGHT (user 2026-11-20: "make it 8 slots"): its rows are kInvRing wide -- rowW() -- while the
 // crafting's grid and a barrel's storage keep kInvPerRow (eight across a grid would run off the screen). kRowMax sizes
@@ -7122,6 +7534,11 @@ static int slotItem(const std::vector<Show> &show, int row, int col) {
 // back with the item it had in the middle.
 void ForestApp::cycleCraftRow(int dir, bool wrap) {
     if (craftShow_.empty() || dir == 0 || gSelRow == kNoRow) return;
+    // (a barrel's screen: Shift + the wheel goes through what it holds as the wheel does -- cycleCraftItem; never an empty row)
+    if (barrelOpen_ >= 0 && invMode_) {
+        cycleCraftItem(dir);
+        return;
+    }
     // ...EVERY ROW NOW, THE EMPTY ONES TOO (user 2026-10-28): it went only to rows with items, so with one row of them
     // Shift + the wheel did nothing over the glass rows round it -- now one row a notch, round all of them
     const int lo = rowLo(), span = rowHi() - lo + 1;
@@ -7192,6 +7609,36 @@ std::string ForestApp::craftWhere() const {
 
 void ForestApp::cycleCraftItem(int dir) {
     if (craftShow_.empty() || dir == 0 || gSelRow == kNoRow) return;
+    // A BARREL WITH THINGS IN IT: THE WHEEL GOES FROM ONE TO THE NEXT, never onto an empty place (user 2026-12-02: "if there
+    // are items in the barrel, dont show the empty voxel at all") -- through all it holds, row after row (kPackRow order);
+    // one thing alone: nothing to step to
+    if (barrelOpen_ >= 0 && invMode_) {
+        struct At { int row, slot; };
+        std::vector<At> all;
+        for (int r : kPackRow)
+            for (int s = 0; s < rowW(); ++s)
+                if (slotItem(craftShow_, r, s) >= 0) all.push_back({r, s});
+        if (!all.empty()) {
+            int cur = -1;
+            for (int k = 0; k < int(all.size()); ++k)
+                if (all[size_t(k)].row == gSelRow && all[size_t(k)].slot == rowCol(gSelRow)) cur = k;
+            const int nAll = int(all.size());
+            const int next = cur < 0 ? 0 : ((cur + dir) % nAll + nAll) % nAll;
+            if (next == cur) return;
+            const At to = all[size_t(next)];
+            // (ALWAYS ONE PLACE THE WAY THE WHEEL WENT -- user 2026-12-02: "when scrolling in the barrel, keep the scroll going
+            //  in the same direction repeatedly, dont reverse the scroll direction": the slide was the places between the two,
+            //  so wrapping from the last back to the first came in from the other side, and a row change slid it across;
+            //  one place by `dir`, whatever the jump -- the next comes in from the same side every notch)
+            craftItemSlide_ = std::clamp(craftItemSlide_ + float(dir), -2.0f, 2.0f);
+            gCraftRowSlide = 0.0f;
+            gSelRow = to.row, rowCol(to.row) = to.slot;
+            craftItem_ = slotItem(craftShow_, gSelRow, to.slot);
+            toolSfx_.uiHover();
+            craftDenyMs_ = -1e9;
+            return;
+        }
+    }
     // (ROUND ITS OWN ROW, as it always was -- right click / Shift + the wheel change the row, cycleCraftRow)
     // ...EVERY SLOT OF IT, THE EMPTY ONES TOO (2026-10-28 -- see rowCol): one a notch, round all kInvShown -- this row only
     int &col = rowCol(gSelRow);
@@ -7223,6 +7670,7 @@ static struct {
     int tool = -1;
 } gCraftAbsorb;
 static bool gInvHandDone = false;   // the inventory's flight landed this frame: the hand takes it (end of tickCraft)
+static bool gAbsorbBarrel = false;  // the flight on its way is OUT OF A BARREL (barrelTake): eased to the hand -- drawFlight
 static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was drawn last (tickCraft)
 Vec3 invShownItemAt() { return gCraftItemAt; }   // (the inventory's Q throws from there -- platform/app_input.cpp)
 
@@ -7235,6 +7683,31 @@ void ForestApp::refreshInv() {
     // ...A BARREL'S SCREEN IS THIS ONE OVER WHAT THE BARREL HOLDS (see barrelOpen_, PlacedBarrel::items)
     if (barrelOpen_ >= 0 && invMode_) packRows([&](int c) { return barrelHolds(barrelOpen_, c) > 0; }, gInvRow, gInvSlot, nullptr);
     else packRows([&](int c) { return carriedItem(c); }, gInvRow, gInvSlot, gInvPlace);
+    // A BARREL'S SCREEN OPENS ON WHAT IT HOLDS (user 2026-12-02: "so the item went to the barrel, but it doesnt show in the
+    // inventory of the barrel"): it showed the place the inventory's ring was left on -- with one place shown (kBarrelHalfShown)
+    // that was an empty one beside the stored apple. Each time a barrel's screen comes up: its first row with anything, at
+    // the first place in it that holds something
+    {
+        static int barrelSelFor = -1;
+        if (barrelOpen_ >= 0 && invMode_) {
+            // (...and again whenever the place shown is empty while it holds something -- the last of one taken out: user
+            //  2026-12-02, "if there are items in the barrel, dont show the empty voxel at all")
+            if (barrelSelFor != barrelOpen_ || gSelRow == kNoRow || slotItem(craftShow_, gSelRow, rowCol(gSelRow)) < 0) {
+                barrelSelFor = barrelOpen_;
+                for (int r : kPackRow) {
+                    int bestS = 1 << 30;
+                    for (int c = 0; c < kCraftableN; ++c)
+                        if (gInvRow[c] == r && gInvSlot[c] >= 0) bestS = std::min(bestS, gInvSlot[c]);
+                    if (bestS < (1 << 30)) {
+                        gSelRow = r, rowCol(r) = bestS;
+                        break;
+                    }
+                }
+            }
+        } else {
+            barrelSelFor = -1;
+        }
+    }
     static const bool kInvLog = std::getenv("V2_INV_LOG") != nullptr;   // (a TEST: where each carried thing went)
     if (kInvLog && invMode_) {
         static int logged = 0;
@@ -7455,6 +7928,7 @@ void ForestApp::invTake() {
     // as it arrives the hand takes it and the menu goes (tickCraft, gInvHandDone)
     gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
     gCraftAbsorb.toHand = true, gCraftAbsorb.tool = t;
+    gAbsorbBarrel = false;
     std::printf("v2: inventory -- %s on its way to the hand%c", kCraftables[craftItem_].tool, 10);
     std::fflush(stdout);
 }
@@ -7469,6 +7943,16 @@ bool ForestApp::barrelTake() {
     const int t = craftShow_[size_t(craftItem_)].tool;
     if (t < 0) return false;
     if (simMs_ - gCraftAbsorb.t0 < kCraftAbsorbMs + 60.0) return true;   // (one already on its way)
+    // ...THE RIGHT CLICK ON THE ITEM ITSELF (user 2026-12-02: "instead of left click, make it right click on the item itself to
+    // drag into inventory"): the crosshair's ray through the item's ball -- half its longest side, and a hand's width
+    // more; off it, false (app_input: the right click puts the storage away)
+    {
+        const CraftShow &s = craftShow_[size_t(craftItem_)];
+        const float rad = 0.5f * float(std::max(s.sx, std::max(s.sy, s.sz))) * VOXEL_M + 0.1f;
+        const Vec3 eye = player_.eyePosition(), dir = forward(), to = gCraftItemAt - eye;
+        const float along = dot(to, dir);
+        if (along <= 0.0f || dot(to, to) - along * along > rad * rad) return false;
+    }
     auto &items = barrels_[size_t(barrelOpen_)].items;
     const auto it = std::find_if(items.begin(), items.end(), [&](const std::pair<int, int> &p) { return p.first == craftItem_; });
     if (it == items.end() || it->second <= 0) return false;
@@ -7480,6 +7964,7 @@ bool ForestApp::barrelTake() {
     saveBarrels();
     gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
     gCraftAbsorb.toHand = true, gCraftAbsorb.tool = t;
+    gAbsorbBarrel = true;   // (eased to the hand -- drawFlight)
     std::printf("v2: %d x %s out of the barrel, on its way to the hand%c", n, kCraftables[craftItem_].tool, 10);
     std::fflush(stdout);
     return true;
@@ -7522,6 +8007,7 @@ bool ForestApp::craftMake() {
     // (to the chest: made, not taken -- but A TOOL INTO THE HAND, user 2026-11-01: "the hammer doesnt go smoothly to the hand
     //  when crafted": one that does not stack lands in the hand as the inventory's take does, the menu closing on it)
     gCraftAbsorb.toHand = !held_.stacks(s.tool);
+    gAbsorbBarrel = false;
     gCraftAbsorb.tool = gCraftAbsorb.toHand ? s.tool : -1;
     std::printf("v2: crafted a %s\n", c.tool);
     std::fflush(stdout);
@@ -7632,6 +8118,12 @@ void ForestApp::tickCraft(float dt) {
     static float barrelMenuK = 1.0f;
     bool overBarrel = false;
     Vec3 barrelMenu{0.0f, 0.0f, 0.0f};
+    float barrelMouthY = 0.0f;   // (the barrel's top, world y -- where its things come out of, below)
+    // THE THINGS SHOOT OUT OF THE BARREL (user 2026-12-02: "when the user right clicks on the barrel, the items shoot out of
+    // the barrel, similar to the hammer animation shooting out the materials"): as the bench's hammer column does
+    // (app_mapedit.cpp, gKindsTau: 0.4 s, smoothstep), each place starts in the barrel's mouth, small, and rises to where it
+    // stands -- the further ones further, so the column fans up out of it. From 0 each time a barrel's screen comes up
+    static float barrelEmergeTau = 1.0f;
     if (craftOpen_ && invMode_ && barrelOpen_ >= 0 && barrelOpen_ < int(barrels_.size())) {
         // the row over the barrel's top -- ONE row (user 2026-11-02: "only have the barrel open up one row"), clear of the lid
         constexpr float kBarrelMenuLiftM = 1.0f;
@@ -7644,8 +8136,15 @@ void ForestApp::tickCraft(float dt) {
             const Vec3 at(float(b.wx - ox), top + kBarrelMenuLiftM, float(b.wz - oz));
             barrelMenuK = std::clamp(length(at - eye) / 3.75f, 0.3f, 1.0f);
             barrelMenuFor = barrelOpen_;
+            barrelEmergeTau = 0.0f;   // (its things come out of it again -- see barrelEmergeTau)
+            gBarrelBuildTau = 0.0f;   // (...built voxel by voxel since -- see gBarrelBuildTau)
         }
-        barrelMenu = Vec3(float(b.wx - ox), top + 0.15f + (kBarrelMenuLiftM - 0.15f) * barrelMenuK, float(b.wz - oz));
+        // (a column since -- user 2026-12-02: "have the items align vertically" -- of ONE shown: kBarrelHalfShown; it
+        //  stands where the row did)
+        // (...THREE VOXELS LOWER -- user 2026-12-02, a picture of the white place over the open barrel: "move the barrel
+        //  object down 3 voxels")
+        barrelMenu = Vec3(float(b.wx - ox), top + 0.15f + (kBarrelMenuLiftM - 0.15f) * barrelMenuK - 3.0f * VOXEL_M, float(b.wz - oz));
+        barrelMouthY = top + 0.05f;
         const float dx = barrelMenu.x - eye.x, dz = barrelMenu.z - eye.z, l = sqrtf(dx * dx + dz * dz);
         if (l > kBarrelMenuAwayM) {
             setCraftOpen(false);   // (tickBarrels lets barrelOpen_ go with it)
@@ -7654,7 +8153,70 @@ void ForestApp::tickCraft(float dt) {
             if (l > 0.2f) craftFlat_ = Vec3{dx / l, 0.0f, dz / l}, craftRight_ = Vec3{-craftFlat_.z, 0.0f, craftFlat_.x};
         }
     }
+    // ...AND BACK DOWN INTO IT AS IT CLOSES (user 2026-12-02: "when the barrel closes, the object in the barrel dissapears,
+    // when it should lower back into the barrel animation"): asked for by the right click (kBarrelCloseAsk), the rise run
+    // backwards over kBarrelCloseMs -- each thing down to the mouth and small -- then the storage closes, the barrel
+    // squashing as they land (shakeMs -- tickBarrels); the lid shuts with it (gBarrelCloseT0 -- tickBarrels)
+    // (...TAKEN APART VOXEL BY VOXEL since -- see gBarrelBuildTau: an item's voxels, made the first time it shows here)
+    const auto barrelVoxOf = [&](int item) -> const std::vector<BarrelVox> * {
+        if (item < 0 || item >= kCraftableN || item >= int(craftShow_.size())) return nullptr;
+        if (gBarrelVox.size() < size_t(kCraftableN) || !gBarrelVoxTried[size_t(item)]) {
+            // (a live reload forgot the load's: every item's made again at once, not one per new item -- barrelVoxBuild)
+            const auto t0 = std::chrono::steady_clock::now();
+            for (int c = 0; c < kCraftableN && c < int(craftShow_.size()); ++c) {
+                const CraftShow &s = craftShow_[size_t(c)];
+                barrelVoxBuild(world_, s, c, s.tool >= 0 ? held_.tool(s.tool).path : std::string());
+            }
+            world_.assignModelTables();   // (the new colours' table)
+            std::printf("live: the barrels' builds made for every item (%.1f ms)%c",
+                        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(), 10);
+            std::fflush(stdout);
+        }
+        const std::vector<BarrelVox> &out = gBarrelVox[size_t(item)];
+        return out.empty() ? nullptr : &out;
+    };
+    const int barrelItem = craftItem_ >= 0 && craftItem_ < int(craftShow_.size()) && craftShow_[size_t(craftItem_)].model >= 0 &&
+                                   itemRow(craftItem_) > -1000
+                               ? craftItem_
+                               : -1;
+    const std::vector<BarrelVox> *barrelVox = overBarrel ? barrelVoxOf(barrelItem) : nullptr;
+    const float barrelLen = barrelVox ? barrelBuildLen(barrelVox->size()) : kBarrelVoxFly;
+    // A NEW ITEM BUILDS ITSELF TOO (user 2026-12-02: "everytime I scroll to a new item, have a new item build iteself. the
+    // blueprint does this already"): the wheel's next item over a barrel starts its build from nothing, in its place (no
+    // slide across -- it is made where it stands)
+    static int barrelBuiltItem = -2;
+    if (overBarrel) {
+        craftItemSlide_ = 0.0f;
+        if (barrelItem != barrelBuiltItem && barrelOpenAtMs_ > -1.5e9 && barrelBuiltItem != -2) gBarrelBuildTau = 0.0f;
+        barrelBuiltItem = barrelItem;
+    } else {
+        barrelBuiltItem = -2;
+    }
+    int barrelVoxN = 0;   // (flight slots drawn this frame -- the rest put out below)
+    bool barrelClosing = false;
+    if (overBarrel && barrelOpenAtMs_ < -1.5e9) {
+        if (gBarrelCloseT0 < 0.0) {
+            gBarrelCloseT0 = simMs_;
+            gBarrelBuildTau = std::min(gBarrelBuildTau, barrelLen);   // (apart from where it stands -- even part built)
+            gBarrelCloseMs = std::max(kBarrelCloseMs, 1000.0 * double(gBarrelBuildTau) / double(kBarrelTakeK));
+        }
+        gBarrelBuildTau = std::max(0.0f, gBarrelBuildTau - kBarrelTakeK * std::clamp(dt, 0.0f, 0.05f));
+        const float u = std::clamp(float((simMs_ - gBarrelCloseT0) / gBarrelCloseMs), 0.0f, 1.0f);
+        barrelClosing = true;
+        barrelEmergeTau = std::min(barrelEmergeTau, 1.0f - u);   // (down from where it stands -- even part way up)
+        if (u >= 1.0f || gBarrelBuildTau <= 0.0f) {
+            if (barrelOpen_ < int(barrels_.size())) barrels_[size_t(barrelOpen_)].shakeMs = simMs_;
+            toolSfx_.knock();
+            barrelDirty_ = true;
+            closeBarrel();
+            overBarrel = false, barrelClosing = false;
+        }
+    }
     if (!overBarrel) barrelMenuFor = -1;
+    if (!barrelClosing) barrelEmergeTau = std::min(1.0f, barrelEmergeTau + std::clamp(dt, 0.0f, 0.05f) / 0.4f);
+    if (!barrelClosing) gBarrelBuildTau = std::min(1e3f, gBarrelBuildTau + std::clamp(dt, 0.0f, 0.05f));
+    // (the places themselves no longer rise -- the voxels fly there instead: gBarrelBuildTau)
+    const float emS = 1.0f;
     // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- always: NO SHIFT pin (user 2026-10-13:
     // "remove the shift mechanic from the e menu")
     if (craftOpen_ && !overBarrel) {
@@ -7759,6 +8321,22 @@ void ForestApp::tickCraft(float dt) {
         *x = kRingR * sinf(t);
         *y = kRingR * cosf(t) + gCraftRowSlide * 0.6f;
     };
+    // A BARREL'S PLACES IN A COLUMN (user 2026-12-02: "have the items align vertically, not horizontally"): the row's
+    // across (`o` and the wheel's slide) is down the column -- the next one under, a row's pitch apart -- and the row
+    // change's slide across. Then out of the barrel (emS -- see barrelEmergeTau): from its mouth to the place
+    const float mouthY = overBarrel ? (barrelMouthY - barrelMenu.y) / std::max(0.05f, menuK) : 0.0f;
+    // (FULL SIZE ALL THE WAY -- user 2026-12-02: "dont have the voxel start tiny and grow. keep the voxel size consistent. for
+    //  the barrel ui": they still rise out of the mouth, emS, but never shrunk; was 0.15 + 0.85 emS)
+    const float emK = 1.0f;
+    // (THE ITEMS AT THE WORLD'S OWN 10 cm -- user 2026-12-02: "make sure the barrel items are using 10cm voxels, they look a
+    //  little smaller": menuK shrank them with the panel -- 0.72 at 2.7 m. The places still close in by menuK, the items
+    //  and the white voxel never: a voxel over a barrel is a voxel of the world)
+    const float itemK = emK;
+    const auto barrelPlace = [&](float *x, float *y) {
+        const float along = *x / kCraftItemPitchM;
+        *x = *y * emS;
+        *y = mouthY + (-along * kCraftRowPitchM - mouthY) * emS;
+    };
     // ...SOLID SINCE (user 2026-10-25: "make all the items fully solid and not transparent at all in all the menus")
     constexpr float kCraftSideFade = 0.0f;      // (was 0.25: "25% transparent")
     static int cellItem[kCraftSlots];   // what each cell drew last frame (-1 hidden, -2 an empty slot's square)
@@ -7818,10 +8396,14 @@ void ForestApp::tickCraft(float dt) {
                 const int s = itemSlot(it);
                 if (s < 0 || s >= W || nv >= kCraftSlots || it == gMoveItem) continue;   // (lifted: its place is empty)
                 const int o = ((s - rowCol(row) + W / 2) % W + W) % W - W / 2;
+                // (A BARREL'S STORAGE THREE ACROSS -- user 2026-12-02: "have it 3 wide instead of 5": its row still holds and
+                //  turns through all five, only the middle three show -- one past a place and a half from the middle is not drawn)
+                if (overBarrel && fabsf(float(o) + (row == selRow ? craftItemSlide_ : 0.0f)) > kBarrelHalfShown) continue;
                 slotFull[dr + 1][o + W / 2] = true;
                 float x = (float(o) + (row == selRow ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM;   // (the inventory too -- user 2026-10-25: "have the inventory spacing match the same spacing as the crafting menu")
                 float y = (float(dr) + gCraftRowSlide) * kCraftRowPitchM;
                 if (ring) ringPlace(float(o) + craftItemSlide_, &x, &y);
+                if (overBarrel) barrelPlace(&x, &y);   // (a column, out of the barrel)
                 if (gGlideArm[it]) {   // (swapped: from where it was drawn last -- see gGlideArm)
                     gGlideArm[it] = false;
                     if (gDrawn[it]) gGlideX[it] = gDrawnX[it] - x, gGlideY[it] = gDrawnY[it] - y;
@@ -7837,13 +8419,20 @@ void ForestApp::tickCraft(float dt) {
         // the empty slot doesnt get replaced by the object like it should"): the middle place a lifted item hovers over
         // is that item's, not an empty one's -- the 2 x 2 square hid behind it, the 4 x 4 ring (empty.vox) does not
         const bool liftedShown = nv > 0 && vis[nv - 1].lifted;
-        for (int rr = drLo + 1; rr <= drHi + 1 && gSlotModel >= 0; ++rr)
+        // (A BARREL THAT HOLDS ANYTHING: NO EMPTY PLACES DRAWN -- user 2026-12-02: "if there are items in the barrel, dont show
+        //  the empty voxel at all"; the wheel only stops on its things -- cycleCraftItem. An empty one keeps its white voxel)
+        bool barrelHasAny = false;
+        if (overBarrel)
+            for (const auto &it : barrels_[size_t(barrelOpen_)].items) barrelHasAny |= it.second > 0;
+        for (int rr = drLo + 1; rr <= drHi + 1 && gSlotModel >= 0 && !barrelHasAny; ++rr)
             for (int o = 0; o < (ring ? kInvRing : kInvShown); ++o) {
                 const int half = (ring ? kInvRing : kInvShown) / 2;
+                if (overBarrel && fabsf(float(o - half) + (rr == 1 ? craftItemSlide_ : 0.0f)) > kBarrelHalfShown) continue;   // (three across)
                 if (!slotFull[rr][o] && !(liftedShown && rr == 1 && o == half)) {
                     slotX[nSlot] = (float(o - half) + (rr == 1 ? craftItemSlide_ : 0.0f)) * kCraftItemPitchM;
                     slotY[nSlot] = (float(rr - 1) + gCraftRowSlide) * kCraftRowPitchM;
                     if (ring) ringPlace(float(o - half) + craftItemSlide_, &slotX[nSlot], &slotY[nSlot]);
+                    if (overBarrel) barrelPlace(&slotX[nSlot], &slotY[nSlot]);   // (a column, out of the barrel)
                     slotCell[nSlot++] = -1;
                 }
             }
@@ -7912,6 +8501,26 @@ void ForestApp::tickCraft(float dt) {
             const Vec3 to = gCraftAbsorb.toHand   // (the hand, low on the right -- or the chest)
                                 ? menuEye + craftFlat_ * 0.9f + craftRight_ * 0.45f - up * 0.5f
                                 : menuEye - up * 0.45f;
+            if (gAbsorbBarrel && gCraftAbsorb.toHand) {
+                // OUT OF A BARREL, SMOOTHLY INTO THE HAND (user 2026-12-02: "have the hand off from the barrel and to the hand be
+                // smooth"): eased in and out (not quickening), a little arc up, the spin settling and the item turning to the
+                // view's own frame as it shrinks a little -- and to where the hand IS now (the camera moves over a barrel's
+                // storage: craftFlat_'s heading is the one it opened with)
+                const float s = u * u * (3.0f - 2.0f * u);
+                const Vec3 hand = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;
+                const Vec3 at = gCraftAbsorb.from + (hand - gCraftAbsorb.from) * s + up * (0.25f * sinf(3.1415927f * u));
+                const Vec3 r0 = craftRight_ * cosf(a) + craftFlat_ * sinf(a), i0 = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
+                const auto mix = [&](const Vec3 &p, const Vec3 &q) {
+                    const Vec3 m = p * (1.0f - s) + q * s;
+                    const float l = length(m);
+                    return l > 1e-4f ? m * (1.0f / l) : q;
+                };
+                const float k = 1.0f - 0.35f * s;
+                world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, at, mix(r0, camRight()) * k, mix(up, camUp()) * k,
+                                        mix(i0, forward()) * k, cell, 0.0f);
+                flightDrawn = true;
+                return;
+            }
             const Vec3 flyAt = gCraftAbsorb.from + (to - gCraftAbsorb.from) * e;
             const float sa = a + 9.0f * e;            // and spinning up
             const Vec3 fr = craftRight_ * cosf(sa) + craftFlat_ * sinf(sa), fi = craftFlat_ * cosf(sa) - craftRight_ * sinf(sa);
@@ -7926,7 +8535,11 @@ void ForestApp::tickCraft(float dt) {
             const Craftable &ci = kCraftables[vis[v].item];
             // (the item being moved, or just put down, nearer by kMoveNearM x gNearK)
             const float itemReach = reach - (vis[v].item == gNearItem ? kMoveNearM * gNearK : 0.0f);
-            const Vec3 c = menuAt(itemReach, vis[v].x, vis[v].y + 0.04f * reach * sinf(1.6f * craftClock_));
+            // (over a barrel, lifted by what its full size added under it -- user 2026-12-02: "the items in the barrel are
+            //  clipping through the barrel": itemK keeps the item at 10 cm voxels while the places close in by menuK, so its
+            //  foot came down into the barrel's top by half its height x (1 - menuK))
+            const float footLift = overBarrel ? 0.5f * float(std::max(s.sy, s.sz)) * VOXEL_M * (itemK - menuK) : 0.0f;
+            const Vec3 c = menuAt(itemReach, vis[v].x, vis[v].y + 0.04f * reach * sinf(1.6f * craftClock_)) + up * footLift;
             Vec3 r = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
             Vec3 in = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
             Vec3 iu = up;
@@ -7964,13 +8577,37 @@ void ForestApp::tickCraft(float dt) {
                 const int m = gCraftTorchModels[size_t(int(std::fmod(simMs_ / kTorchFrameMs, double(gCraftTorchModels.size()))))];
                 if (m >= 0) shown = m;
             }
+            // BUILT VOXEL BY VOXEL OUT OF THE BARREL (see gBarrelBuildTau): voxel k leaves the mouth at k x the step and is
+            // home kBarrelVoxFly later -- its place in the item as it will stand (c, r, iu, in); till the last is home the
+            // item itself is not drawn
+            if (overBarrel && vis[v].main && barrelVox && vis[v].item == barrelItem && gBarrelBuildTau < barrelLen) {
+                const float step = barrelVoxStep(barrelVox->size());
+                const Vec3 mouth(barrelMenu.x, barrelMouthY - 0.05f, barrelMenu.z);
+                for (size_t k = 0; k < barrelVox->size() && barrelVoxN < kBarrelVoxMax; ++k) {
+                    const float e0 = std::clamp((gBarrelBuildTau - float(k) * step) / kBarrelVoxFly, 0.0f, 1.0f);
+                    if (e0 <= 0.0f) continue;
+                    const BarrelVox &bv = (*barrelVox)[k];
+                    const Vec3 home = c + r * ((float(bv.x) + 0.5f - 0.5f * float(s.sx)) * VOXEL_M * itemK) +
+                                      iu * ((float(bv.z) + 0.5f - 0.5f * float(s.sy)) * VOXEL_M * itemK) +
+                                      in * ((float(bv.y) + 0.5f - 0.5f * float(s.sz)) * VOXEL_M * itemK);
+                    const float hx = std::sin(float(k) * 12.9898f + 1.0f) * 43758.5453f, hz = std::sin(float(k) * 78.233f + 2.0f) * 12345.6789f;
+                    const float ox = (hx - std::floor(hx) - 0.5f) * 0.3f, oz = (hz - std::floor(hz) - 0.5f) * 0.3f;
+                    const Vec3 from = mouth + craftRight_ * ox + craftFlat_ * oz;   // (scattered over the mouth)
+                    const float e = 1.0f - (1.0f - e0) * (1.0f - e0) * (1.0f - e0);   // (ease out)
+                    const Vec3 vat = from * (1.0f - e) + home * e + up * (0.12f * std::sin(3.1415927f * e));
+                    world_.publishProp(kBarrelVoxSlot0 + barrelVoxN, true, bv.model, 1, 1, 1, vat, r * itemK, iu * itemK, in * itemK, false);
+                    ++barrelVoxN;
+                }
+                world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F, cell);   // (the whole one, not yet)
+                continue;
+            }
             static bool campSaid = false;   // (once: whether it burns there, or why not)
             if (!campSaid && std::string(ci.tool) == "campfire") {
                 campSaid = true;
                 std::printf("v2: campfire on the showcase: %s (%zu frames, %dx%dx%d vs %dx%dx%d)%c",
                             shown != s.model ? "burning" : "STILL", campfireModels_.size(), campSx_, campSy_, campSz_, s.sx, s.sy, s.sz, 10);
             }
-            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r * menuK, iu * menuK, in * menuK, cell,
+            world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r * itemK, iu * itemK, in * itemK, cell,
                                     vis[v].main ? 0.0f : kCraftSideFade);
         }
         if (flying && !flightDrawn) {   // (no middle one to stand in for: a cell of its own)
@@ -8021,7 +8658,15 @@ void ForestApp::tickCraft(float dt) {
     for (int j = 0; j < nSlot; ++j) {
         const int k = slotCell[j];
         if (k < 0) continue;
-        const Vec3 c = menuAt(reach, slotX[j], slotY[j] + 0.04f * reach * sinf(1.6f * craftClock_));
+        Vec3 c = menuAt(reach, slotX[j], slotY[j] + 0.04f * reach * sinf(1.6f * craftClock_)) +
+                 up * (overBarrel && gRingWhite >= 0 ? 0.5f * float(gRingWhiteS[1]) * VOXEL_M * (itemK - menuK) : 0.0f);   // (as the items' footLift)
+        if (overBarrel) {   // (an empty place's one voxel: out of the mouth as an item's first -- see gBarrelBuildTau)
+            const float e0 = std::clamp(gBarrelBuildTau / kBarrelVoxFly, 0.0f, 1.0f);
+            const float e = 1.0f - (1.0f - e0) * (1.0f - e0) * (1.0f - e0);
+            const Vec3 mouth(barrelMenu.x, barrelMouthY - 0.05f, barrelMenu.z);
+            if (e0 <= 0.0f) continue;   // (in the barrel still: hidden -- nowItem stays -1)
+            c = mouth * (1.0f - e) + c * e + up * (0.12f * std::sin(3.1415927f * e));
+        }
         // ...TURNING SLOWLY ABOUT THE VIEW'S UP, AS THE ITEMS DO (user 2026-10-28: "have the empty squares spin like the
         // other items in the ui")
         const float sa = kCraftSpinRad * craftClock_;
@@ -8034,11 +8679,13 @@ void ForestApp::tickCraft(float dt) {
         // ...25% TRANSPARENT since 2026-11-07 (user: "make the empty slots 25% transparent"): the glass pass lays a face
         // at (1 - fade) of its colour over the world -- 0.25 lets a quarter of what is behind it through
         constexpr float kSquareGlass = 0.25f;
-        if (ring && gRingWhite >= 0) {   // (the inventory's ring: one white voxel, solid -- 0.001 keeps it on the glass pass)
+        // (...AND A BARREL'S STORAGE -- user 2026-12-02: "update the slots to single voxels": its empty places the ring's one
+        //  white voxel too, not empty.vox's ring -- the crafting keeps that)
+        if ((ring || overBarrel) && gRingWhite >= 0) {   // (the inventory's ring: one white voxel, solid -- 0.001 keeps it on the glass pass)
             const float ws = kRingSpinRad * craftClock_;   // (turning, as the items -- kRingSpinRad)
             world_.publishCraftItem(true, gRingWhite, gRingWhiteS[0], gRingWhiteS[1], gRingWhiteS[2], c,
-                                    (craftRight_ * cosf(ws) + craftFlat_ * sinf(ws)) * menuK, up * menuK,
-                                    (craftFlat_ * cosf(ws) - craftRight_ * sinf(ws)) * menuK, k, 0.001f);
+                                    (craftRight_ * cosf(ws) + craftFlat_ * sinf(ws)) * itemK, up * itemK,
+                                    (craftFlat_ * cosf(ws) - craftRight_ * sinf(ws)) * itemK, k, 0.001f);
             nowItem[k] = -2;
             continue;
         }
@@ -8049,6 +8696,11 @@ void ForestApp::tickCraft(float dt) {
     }
     for (int k = 0; k < kCraftSlots; ++k)   // every cell nothing is drawn in, hidden
         if (nowItem[k] == -1) world_.publishCraftItem(false, -1, 0, 0, 0, pos_, R, U, F, k);
+    // (a barrel build's flight slots not drawn this frame, put out -- see gBarrelBuildTau)
+    for (int j = barrelVoxN; j < gBarrelVoxShown; ++j)
+        world_.publishProp(kBarrelVoxSlot0 + j, false, 0, 1, 1, 1, pos_, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    if (barrelVoxN > 0 || gBarrelVoxShown > 0) world_.flushFlyerInstances();
+    gBarrelVoxShown = barrelVoxN;
     // (the glass pass -- MASK_GLASS: the empty squares and the sliders' glass, 2026-10-28)
     tracer_.glassItems = craftOpen_ || volShown_;
     for (int k = 0; k < kCraftSlots; ++k) cellItem[k] = nowItem[k];
@@ -8128,6 +8780,11 @@ void ForestApp::tickCraft(float dt) {
             std::snprintf(gRingName, sizeof gRingName, "%s", w.c_str());
             nm = V2Holo{};
             tracer_.holo[kHoloMenu0 + 9] = V2Holo{};
+        } else if (cr && invMode_ && barrelOpen_ >= 0) {
+            // (NO NAME OVER A BARREL'S ITEM -- user 2026-12-02, "stone pick" over it: "remove the text"; the item says it.
+            //  The inventory's and the crafting's keep theirs)
+            nm = V2Holo{};
+            tracer_.holo[kHoloMenu0 + 9] = V2Holo{};
         } else if (cr && invMode_) {   // THE INVENTORY: the name, and how many on a pile ("steak x3")
             const int t = craftShow_[size_t(craftItem_)].tool;
             std::string w = cr->label;
@@ -8153,7 +8810,10 @@ void ForestApp::tickCraft(float dt) {
             float ex = craftItemSlide_ * kCraftItemPitchM, ey = gCraftRowSlide * kCraftRowPitchM;
             if (ring) ex = 0.0f, ey = gCraftRowSlide * 0.6f - 0.1f - (VOXEL_M + 0.18f);   // (the ring's middle, as a name)
             const Vec3 sqTop = menuAt(reach, ex, ey + 0.04f * reach * sinf(1.6f * craftClock_) + VOXEL_M + 0.18f);
-            holoSetWord(nm, "empty", float3(sqTop.x, sqTop.y, sqTop.z), r3, u3, kVoxBarCellM * 1.6f * menuK, pale);
+            // (...BUT NONE OVER A BARREL'S STORAGE -- user 2026-12-02, its picture open: "remove the empty text"; the white
+            //  voxel says it. The inventory and the crafting keep theirs)
+            if (barrelOpen_ >= 0 && invMode_) nm = V2Holo{};
+            else holoSetWord(nm, "empty", float3(sqTop.x, sqTop.y, sqTop.z), r3, u3, kVoxBarCellM * 1.6f * menuK, pale);
         }
         // THE MENU'S NAME, TOP MIDDLE (user 2026-10-25: "have inventory in 3x text sizr at the top middle of the ui. have
         // crafting text over on the crafting menu"): three times the item's name, at the items' distance, near the top
@@ -8173,7 +8833,8 @@ void ForestApp::tickCraft(float dt) {
             //  say storage"; see barrelOpen_)
             // (NO TITLE OVER THE INVENTORY -- user 2026-11-20: "remove the inventory text at the top"; the crafting's and a
             //  barrel's storage keep theirs)
-            if (ring) tracer_.holo[kHoloMenu0 + 13] = V2Holo{};
+            // (...AND NONE OVER A BARREL NOW -- user 2026-12-02: "remove the storage text")
+            if (ring || (barrelOpen_ >= 0 && invMode_)) tracer_.holo[kHoloMenu0 + 13] = V2Holo{};
             else
                 holoSetWord(tracer_.holo[kHoloMenu0 + 13], barrelOpen_ >= 0 && invMode_ ? "storage" : invMode_ ? "inventory" : "crafting",
                             float3(tAt.x, tAt.y, tAt.z), r3,
@@ -8792,6 +9453,7 @@ void ForestApp::publishDeckCow() {
         deckAnimals_.clear();
         deckKinds_.clear();
         for (const auto &a : all) deckAnimals_.push_back(a.first), deckKinds_.push_back(a.second);
+        orderDeckAnimals();   // (A-Z, one entry a name -- user 2026-12-02)
         if (const char *e = std::getenv("V2_DECK_ANIMAL"))   // (a headless look at one: its name, or its path under life/)
             for (size_t i = 0; i < deckAnimals_.size(); ++i)
                 if (deckAnimals_[i] == e) deckAnimal_ = int(i);
@@ -9401,14 +10063,121 @@ void appleSquash(float since, float touch, float *sy, float *sxz) {
     else if (touch >= 0.0f) a = 0.24f * std::exp(-2.2f * since) * std::exp(-9.0f * touch) * std::cos(20.0f * touch);
     *sy = 1.0f - a, *sxz = 1.0f + 0.5f * a;
 }
+// ANOTHER FRUIT IN THE APPLE'S PLACE (user 2026-12-02, the mango icon: "use the apple bouncing scene... do 1" + "also give me
+// a full bouncing take with the mango"): V2_APPLE_VOX=<a .vox> -- that model drops, bounces, squashes and spins exactly as
+// the apple does, at the apple's own voxel size (so the two read alike side by side), but with no bites, no crumbs and no
+// leaf (those are apple.vox's own frames). Unset (apple.bat, the loading screen, the Discord gif): the apple, as ever
+const char *appleVoxOverride() {
+    static const char *p = [] { const char *e = std::getenv("V2_APPLE_VOX"); return e && *e ? e : nullptr; }();
+    return p;
+}
+bool sAppleIsOther = false;     // (the override loaded: buildDeckApple)
+float sAppleRefWideVox = 0.0f;  // (the apple's own width, voxels -- the other fruit's scale)
+// ICON.BAT'S ROOM (user 2026-12-02: "stop the animation. I want to be able to drag the screen with left click and holding"
+// + "remove the voxelbit.net text"): V2_ICON_ROOM=1, set by .bat files\icon.bat only -- the take held still at
+// kIconHoldAt (V2_APPLE_AT still wins), the camera dragged round the model with the left button (the room's own drag,
+// mouseBody, taken into the take's camera), no "voxelbit.net" under it (app_gui). apple.bat and the loading take: as ever
+bool iconRoom() {
+    static const bool on = std::getenv("V2_ICON_ROOM") != nullptr;
+    return on;
+}
+constexpr float kIconHoldAt = 8.85f;   // (settled, turned three quarters -- the mango's leaf on the right)
+// (...THE WHEEL ZOOMS IT, SHIFT + THE WHEEL STEPS THE TAKE -- user 2026-12-02: "let me use the scroll wheel to zoom in and
+//  out of it. also let me do shift + scroll wheel to cycle through the apples animation": sIconZoom scales the camera's
+//  distance (in 12% a notch up, out down), sIconScrubS moves the held moment kIconStepS a notch, round the loop -- iconRoomWheel)
+float sIconZoom = 1.0f, sIconScrubS = 0.0f;
+constexpr float kIconZoomStep = 1.12f, kIconZoomMin = 0.25f, kIconZoomMax = 4.0f, kIconStepS = 0.1f;
+// (the left drag's turn and tilt round the take's framing, radians -- the camera block; and the moment held, seconds --
+//  what "save view" writes)
+float sIconAz = 0.0f, sIconEl = 0.0f, sIconHeldS = kIconHoldAt;
+// ICON.BAT'S SAVED VIEW (user 2026-12-02: "can you capture my current screen capture the settings so we can resuse the
+// settings and angles"): V2_ICON_VIEW=<file> (icon.bat: source\wip\icon\icon-view.txt) -- the card's "save view" writes
+// the camera's turn, tilt and zoom, the moment held, the time of day, the sun's direction and the apple's turn into it
+// (iconViewSave); every launch reads it back (iconViewLoad) -- the headless shots too, with the same file
+const char *iconViewPath() {
+    static const char *p = [] { const char *e = std::getenv("V2_ICON_VIEW"); return e && *e ? e : nullptr; }();
+    return p;
+}
+float sIconViewTday = -1.0f, sIconViewSunDir = -1e9f;   // (read from the file, put on the clock by publishDeckApple once)
 }   // namespace
+
+// ICON.BAT'S "APPLE TURN" SLIDER (user 2026-12-02: "give me another slider for rotating the apple on the scene, not the
+// camera"): degrees added to the model's own turn -- the camera stays where it is (ui/app_gui.cpp drawVrLPanel)
+float gIconAppleTurnDeg = 0.0f;
+// (platform/app_input.cpp's room wheel: false = not icon.bat's room, the wheel is the room's own as ever)
+bool iconRoomWheel(float notch, bool shift) {
+    if (!iconRoom()) return false;
+    if (notch == 0.0f) return true;
+    if (shift) sIconScrubS += notch > 0.0f ? kIconStepS : -kIconStepS;
+    else sIconZoom = std::clamp(notch > 0.0f ? sIconZoom / kIconZoomStep : sIconZoom * kIconZoomStep, kIconZoomMin, kIconZoomMax);
+    return true;
+}
+// (once a run: the saved view into the statics above -- the clock's part waits in sIconViewTday / sIconViewSunDir)
+static void iconViewLoad() {
+    static bool done = false;
+    if (done) return;
+    done = true;
+    const char *path = iconViewPath();
+    FILE *f = path ? std::fopen(path, "r") : nullptr;
+    if (!f) return;
+    char key[64];
+    double v = 0.0;
+    float at = -1.0f;
+    constexpr float kRad = 3.14159265f / 180.0f;
+    while (std::fscanf(f, " %63s", key) == 1) {
+        if (key[0] == '#') {   // (a comment: the rest of the line)
+            int c;
+            while ((c = std::fgetc(f)) != EOF && c != '\n') {}
+            continue;
+        }
+        if (std::fscanf(f, " %lf", &v) != 1) break;
+        const std::string k = key;
+        if (k == "camera_turn_deg") sIconAz = float(v) * kRad;
+        else if (k == "camera_tilt_deg") sIconEl = float(v) * kRad;
+        else if (k == "zoom") sIconZoom = std::clamp(float(v), kIconZoomMin, kIconZoomMax);
+        else if (k == "moment_s") at = float(v);
+        else if (k == "time_of_day_h") sIconViewTday = std::clamp(float(v) / 24.0f, 0.0f, 0.99999f);
+        else if (k == "sun_direction_deg") sIconViewSunDir = float(v);
+        else if (k == "apple_turn_deg") gIconAppleTurnDeg = std::clamp(float(v), -180.0f, 180.0f);
+    }
+    std::fclose(f);
+    if (at >= 0.0f) sIconScrubS = at - kIconHoldAt;
+    std::printf("icon: the saved view read -- %s\n", path);
+    std::fflush(stdout);
+}
+// (ui/app_gui.cpp's "save view" button: true when written)
+bool iconViewSave(float tday, float sunDirDeg) {
+    const char *path = iconViewPath();
+    if (!path) return false;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(path).parent_path(), ec);
+    FILE *f = std::fopen(path, "w");
+    if (!f) return false;
+    constexpr float kDeg = 180.0f / 3.14159265f;
+    std::fprintf(f, "# icon.bat's view -- written by the card's \"save view\"; read at every icon.bat launch\n");
+    std::fprintf(f, "camera_turn_deg %.3f\ncamera_tilt_deg %.3f\nzoom %.4f\nmoment_s %.3f\n", double(sIconAz * kDeg),
+                 double(sIconEl * kDeg), double(sIconZoom), double(sIconHeldS));
+    std::fprintf(f, "time_of_day_h %.4f\nsun_direction_deg %.3f\napple_turn_deg %.3f\n", double(tday * 24.0f), double(sunDirDeg),
+                 double(gIconAppleTurnDeg));
+    std::fclose(f);
+    std::printf("icon: the view saved -- %s\n", path);
+    std::fflush(stdout);
+    return true;
+}
 
 void ForestApp::buildDeckApple() {
     appleTried_ = true;
     appleLetters_.clear();
     if (!kAppleWord) {   // (just the apple -- no letters)
         world_.beginFlyerBatch();
-        appleModel_ = world_.addFlyerModel(uservox::get(uservox::kApple), "end card apple", &appleSx_, &appleSy_, &appleSz_,
+        const VoxModel &ref = uservox::get(uservox::kApple);
+        sAppleRefWideVox = float(std::max(ref.sx, ref.sy));   // (.vox x, y across; z up)
+        VoxModel other;
+        std::string err;
+        const char *ov = appleVoxOverride();
+        sAppleIsOther = ov && voxLoad(ov, &other, &err) && !other.m.empty();
+        if (ov && !sAppleIsOther) std::printf("v2: apple -- V2_APPLE_VOX %s did not load (%s): the apple instead%c", ov, err.c_str(), 10);
+        appleModel_ = world_.addFlyerModel(sAppleIsOther ? other : ref, "end card apple", &appleSx_, &appleSy_, &appleSz_,
                                            /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
         world_.endFlyerBatch();
         world_.assignModelTables();
@@ -9522,10 +10291,16 @@ void ForestApp::publishDeckApple() {
     }();
     // THE TAKE'S CLOCK: from a moment after the camera is set (the denoiser settled on the empty room), round every loopS
     // (V2_APPLE_AT=s: a still of the take at s -- a test's)
-    static const float stillAt = std::getenv("V2_APPLE_AT") ? float(std::atof(std::getenv("V2_APPLE_AT"))) : -1.0f;
+    static const float stillAt = std::getenv("V2_APPLE_AT") ? float(std::atof(std::getenv("V2_APPLE_AT")))
+                                 : iconRoom()               ? kIconHoldAt   // (icon.bat: held still -- see iconRoom)
+                                                            : -1.0f;
     if (appleT0Ms_ < 0.0 && vrCineDone_) appleT0Ms_ = simMs_ + 800.0;
     const float tAll = appleT0Ms_ < 0.0 ? -1.0f : float((simMs_ - appleT0Ms_) * 0.001);
-    const float t = stillAt >= 0.0f && tAll >= 0.0f ? stillAt : tAll < 0.0f ? -1.0f : std::fmod(tAll, loopS);
+    static const bool iconScrub = iconRoom() && !std::getenv("V2_APPLE_AT");   // (icon.bat: shift + the wheel moves the held moment)
+    if (iconRoom()) iconViewLoad();   // (its saved view, once -- iconViewLoad)
+    const float held = iconScrub ? std::fmod(std::fmod(stillAt + sIconScrubS, loopS) + loopS, loopS) : stillAt;
+    sIconHeldS = held;
+    const float t = stillAt >= 0.0f && tAll >= 0.0f ? held : tAll < 0.0f ? -1.0f : std::fmod(tAll, loopS);
     const float tWas = (appleLastT_ >= 0.0 && t >= float(appleLastT_)) ? float(appleLastT_) : -1.0f;
     appleLastT_ = t;
     // JUST THE APPLE, AS A CINEMATIC TAKE (kAppleWord off; user 2026-11-21: "can you add some kind of cinematic animation to
@@ -9559,7 +10334,8 @@ void ForestApp::publishDeckApple() {
             }
             opt_.r.exposure *= 1.0f + (kAppleFlashGain - 1.0f) * w;
         }
-        const float sA = kAppleSoloWideM / std::max(0.05f, float(std::max(appleSx_, appleSz_)) * VOXEL_M);
+        const float sA = kAppleSoloWideM / std::max(0.05f, (sAppleIsOther && sAppleRefWideVox > 0.0f ? sAppleRefWideVox
+                                                                                                    : float(std::max(appleSx_, appleSz_))) * VOXEL_M);
         const float hM = float(appleSy_) * VOXEL_M * sA;
         const Vec3 foot(c.x, c.y + 0.012f, c.z);
         // THE APPLE: dropped from kAppleSoloDropM to land at kAppleSoloLand -- before the take, at its rest under the white
@@ -9606,7 +10382,7 @@ void ForestApp::publishDeckApple() {
             return s < 0.0f ? 0.0f
                             : kTau * (kAppleSoloTurn * s + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * s)));
         };
-        const float spin = t < 0.0f ? 0.0f : spinAt(t);
+        const float spin = (t < 0.0f ? 0.0f : spinAt(t)) + (iconRoom() ? gIconAppleTurnDeg * (kTau / 360.0f) : 0.0f);   // (+ icon.bat's slider)
         // (NO HOVER -- user 2026-11-21: "keep the apple on the ground. dont let it levitate off the ground": it stays where it
         //  lands)
         // ...ITS DUST: a ring of white puffs round its foot the frame it lands
@@ -9623,6 +10399,9 @@ void ForestApp::publishDeckApple() {
         // at each frame's low corner, whatever the leaf does)
         static int sEatBody[3] = {-2, -2, -2}, sEatLeaf = -2;
         static float sLeafMin[3] = {}, sLeafSize[3] = {};   // (the leaf's low corner on the body, and its size -- local voxels: x, up, z)
+        if (sEatBody[0] == -2 && sAppleIsOther) {   // (V2_APPLE_VOX: no eating -- its own model all take, see appleVoxOverride)
+            sEatBody[0] = sEatBody[1] = sEatBody[2] = -1, sEatLeaf = -1;
+        }
         if (sEatBody[0] == -2) {
             world_.beginFlyerBatch();
             auto isLeaf = [](const std::array<uint8_t, 4> &c) {   // (apple.vox's three greens -- the leaf's alone)
@@ -9690,12 +10469,43 @@ void ForestApp::publishDeckApple() {
                 chomp = 0.13f * std::exp(-11.0f * tau) * std::cos(28.0f * tau);
             }
             // ...ITS CRUMBS: a few white puffs off the side toward the camera, the frame it bites
-            if (tWas >= 0.0f && tWas < at && t >= at)
+            if (tWas >= 0.0f && tWas < at && t >= at && sEatBody[f] >= 0)
                 particles_.groundDust(foot + Vec3(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw)) * (0.35f * kAppleSoloWideM) +
                                           Vec3(0.0f, y + 0.55f * hM, 0.0f),
                                       simMs_, 5, 0.12f);
         }
-        const Vec3 pivot(1.5f * VOXEL_M, 0.0f, 1.5f * VOXEL_M);   // (the body's middle, at its foot -- see above)
+        // (ANOTHER FRUIT SPINS ON ITS BODY'S MIDDLE -- user 2026-12-02: "the mango is not spinning on center. center the spin": it
+        //  turned on its whole box's middle, and the mango's leaf reaches a voxel past its body, so the body swung round half a
+        //  voxel off the axis. Now the middle of its body: the box of its widest layers -- each layer with at least 60% of the
+        //  fullest one's voxels -- across its .vox x and y (the flyer's x and z). Read once from the file)
+        static float sBodyMid[2] = {-1.0f, -1.0f};
+        if (sAppleIsOther && sBodyMid[0] < 0.0f) {
+            sBodyMid[0] = 0.5f * float(appleSx_), sBodyMid[1] = 0.5f * float(appleSz_);
+            VoxModel bv;
+            std::string berr;
+            if (appleVoxOverride() && voxLoad(appleVoxOverride(), &bv, &berr) && bv.sx > 0 && bv.sy > 0 && bv.sz > 0) {
+                std::vector<int> per(size_t(bv.sz), 0);
+                for (int z = 0; z < bv.sz; ++z)
+                    for (int yy = 0; yy < bv.sy; ++yy)
+                        for (int x = 0; x < bv.sx; ++x)
+                            per[size_t(z)] += bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)] != 0;
+                const int most = *std::max_element(per.begin(), per.end());
+                int x0 = bv.sx, x1 = -1, y0 = bv.sy, y1 = -1;
+                for (int z = 0; z < bv.sz; ++z) {
+                    if (most <= 0 || float(per[size_t(z)]) < 0.6f * float(most)) continue;
+                    for (int yy = 0; yy < bv.sy; ++yy)
+                        for (int x = 0; x < bv.sx; ++x)
+                            if (bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)])
+                                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, yy), y1 = std::max(y1, yy);
+                }
+                if (x1 >= x0 && y1 >= y0) sBodyMid[0] = 0.5f * float(x0 + x1 + 1), sBodyMid[1] = 0.5f * float(y0 + y1 + 1);
+            }
+            std::printf("v2: apple -- the other fruit spins on its body's middle, %.1f %.1f voxels (its box's %.1f %.1f)%c",
+                        double(sBodyMid[0]), double(sBodyMid[1]), 0.5 * double(appleSx_), 0.5 * double(appleSz_), 10);
+            std::fflush(stdout);
+        }
+        const Vec3 pivot = sAppleIsOther ? Vec3(sBodyMid[0] * VOXEL_M, 0.0f, sBodyMid[1] * VOXEL_M)   // (its body's middle)
+                                         : Vec3(1.5f * VOXEL_M, 0.0f, 1.5f * VOXEL_M);   // (the body's middle, at its foot -- see above)
         float m[9];
         {
             float r[9];
@@ -9742,7 +10552,7 @@ void ForestApp::publishDeckApple() {
                 curve(std::max(0.0f, u - 0.07f), &oxa, &oya);
                 curve(std::min(1.0f, u + 0.07f), &ox2, &oy2);
                 // ITS TURN IS THE APPLE'S AS IT LET GO (no longer spinning with it), drifting a little on its own
-                const float letGo = spinAt(bite2);
+                const float letGo = spinAt(bite2) + (iconRoom() ? gIconAppleTurnDeg * (kTau / 360.0f) : 0.0f);   // (+ icon.bat's slider)
                 // (ITS FLOAT AWAY after the apple's, kAppleSoloLeafLag behind: a slow turn and a flutter coming in)
                 const float tauLeaf = kNoFlash ? t - riseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
                 const float upLeaf = tauLeaf > 0.0f ? 0.5f * kAppleSoloRiseA * tauLeaf * tauLeaf : 0.0f;
@@ -9793,7 +10603,28 @@ void ForestApp::publishDeckApple() {
             const float dist = kAppleSoloCam0Dist + (kAppleSoloDistM - kAppleSoloCam0Dist) * u;
             const float rise = kAppleSoloCam0Rise + (kAppleSoloRise - kAppleSoloCam0Rise) * u;
             const Vec3 look = foot + Vec3(0.0f, (0.32f + 0.18f * u) * hM, 0.0f);
-            appleCamPos_ = look + Vec3(std::sin(az), 0.0f, std::cos(az)) * dist + Vec3(0.0f, dist * rise, 0.0f);
+            if (!iconRoom()) {
+                appleCamPos_ = look + Vec3(std::sin(az), 0.0f, std::cos(az)) * dist + Vec3(0.0f, dist * rise, 0.0f);
+            } else {
+                // ICON.BAT: THE LEFT DRAG TURNS THE CAMERA ROUND IT -- the room's own drag (mouseBody moves cineAzUser_ and
+                // cineElevGoal_ while vrDrag_) taken as offsets from the take's framing; let go, it stays where you left it
+                // (the turn and tilt kept in sIconAz / sIconEl -- "save view" writes them, a launch reads them back)
+                static float sLastAz = 0.0f, sLastEl = 0.0f;
+                static bool sInit = false;
+                if (!sInit) {
+                    sInit = true, sLastAz = cineAzUser_, sLastEl = cineElevGoal_;
+                    // (THE SAVED VIEW'S SUN onto the clock, once the load's own --time is in -- iconViewLoad)
+                    if (sIconViewTday >= 0.0f) clock_.tday = sIconViewTday;
+                    if (sIconViewSunDir > -1e8f) clock_.azimuthBase = sIconViewSunDir;
+                    if (sIconViewTday >= 0.0f || sIconViewSunDir > -1e8f) applySun(true), invalidate();
+                }
+                if (vrDrag_) sIconAz += cineAzUser_ - sLastAz, sIconEl += cineElevGoal_ - sLastEl;
+                sLastAz = cineAzUser_, sLastEl = cineElevGoal_;
+                sIconEl = std::clamp(sIconEl, 0.02f - std::atan(rise), 1.45f - std::atan(rise));   // (no tilt banked past the stops)
+                const float el = std::clamp(std::atan(rise) + sIconEl, 0.02f, 1.45f), az2 = az + sIconAz;
+                const float R = dist * std::sqrt(1.0f + rise * rise) * sIconZoom;   // (the wheel's zoom -- iconRoomWheel)
+                appleCamPos_ = look + Vec3(std::sin(az2) * std::cos(el), std::sin(el), std::cos(az2) * std::cos(el)) * R;
+            }
             appleCamDir_ = normalize(look - appleCamPos_);
             appleCamOn_ = vrCineDone_;
         }

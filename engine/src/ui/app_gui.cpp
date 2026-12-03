@@ -111,6 +111,8 @@ extern int gConsoleCaret;   // the T box's caret, for the line in the world (ui/
 void v2HelpOpen(bool on);   // ui/app_hud.cpp: the /help list under the T box (Enter on "/help")
 bool v2HelpIsOpen();
 void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase);   // (below drawYPanel's helpers; the T box too)
+extern float gIconAppleTurnDeg;   // (ui/app_room.cpp: icon.bat's apple turn -- drawVrLPanel's slider)
+bool iconViewSave(float tday, float sunDirDeg);   // (ui/app_room.cpp: icon.bat's "save view" -- drawVrLPanel's button)
 void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, float phase);   // (below: the LED along any closed outline)
 
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
@@ -294,7 +296,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
         // "underneath the apple display the word voxelbit.net in the modern text"): the website's own type -- Jost Medium,
         // capitals, tracked (yBigFont_, the zombie banner's) -- in a soft charcoal, centred under the apple's foot as the
         // camera sees it, coming up once it has landed and going with the take's white at the end
-        if (deckApple()) {
+        // (NOT IN ICON.BAT'S ROOM -- user 2026-12-02: "remove the voxelbit.net text"; V2_ICON_ROOM, see app_room.cpp iconRoom)
+        static const bool kIconRoom = std::getenv("V2_ICON_ROOM") != nullptr;
+        if (deckApple() && !kIconRoom) {
             ImFont *face = yBigFont_ ? yBigFont_ : yFont_;
             if (face && appleCamOn_ && appleT0Ms_ >= 0.0 && fbW > 0 && fbH > 0) {
                 static const float loopS = [] {
@@ -644,6 +648,11 @@ void ForestApp::onGuiRender(Gui *pGui) {
                 if (px3_) ImGui::PopFont();
             }
             drawYPanel(pGui, fbW, fbH);   // (every frame: it slides out as it closes -- see drawYPanel's yOpen)
+            // (ICON.BAT: the card is up from the start -- its sun and apple sliders, drawVrLPanel; [L] still hides it)
+            {
+                static bool iconCardOnce = false;
+                if (kIconRoom && deckApple() && !iconCardOnce) iconCardOnce = true, vrLPanel_ = true;
+            }
             if (vrLPanel_) drawVrLPanel(pGui, fbW, fbH);   // ([L] -- see drawVrLPanel)
             return;
         }
@@ -5411,7 +5420,12 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
     kbW = 0.0f, kbH = 0.0f;
     if (gCapPanelOpen && yDrop == 0 && ImGui::IsMouseClicked(0) &&
         !ImGui::IsWindowHovered(ImGuiHoveredFlags_AnyWindow | ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) && !ImGui::IsAnyItemHovered())
+    {
         setCapPanelOpen(false);   // (clicked off it: back into the game -- see above)
+        // (...AND THAT CLICK IS NOT A SWING -- user 2026-12-02: "fix the esc ui from letting the player hit when clicking
+        //  outiside of it": the button is still down as the panel goes; app_capture re-arms on its release)
+        swingArmed_ = false;
+    }
     // ---------------------------------------------------------------- THE TABS: SETTINGS, TELEPORT, KEYBINDS
     // Their own pills in a row over the card, centred on it (user 2026-11-19: "settings, teleport, and keybind text should
     // be in their own pills above the card"): each a pill of the card's dark glass, the page shown filled gold with dark
@@ -5624,6 +5638,20 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
     const auto textW = [&](const char *t, float size) { return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x; };
     const bool shelves = vrTrees() && !deckApple() && !deck1cm();
     const bool life = deckCow();
+    const bool decor = deckDecor();
+    // (THE LIFE SHELF A-Z, once a load of this file -- user 2026-12-02: "alphabtatize them": the list made at the load is
+    //  ordered there too; this takes a running one, a live reload resetting the flag)
+    {
+        static bool lifeOrdered = false;
+        if (!lifeOrdered && shelves && !deckAnimals_.empty()) lifeOrdered = true, orderDeckAnimals();
+    }
+    // (the name as shown -- "bass_hq" is "bass": user 2026-12-02, "remove the _HQ at the end of names")
+    const auto shownName = [](const char *n) {
+        std::string s = n ? n : "";
+        if (s.size() > 3 && (s[s.size() - 3] == '_' || s[s.size() - 3] == ' ') && (s[s.size() - 2] | 32) == 'h' && (s[s.size() - 1] | 32) == 'q')
+            s.resize(s.size() - 3);
+        return s;
+    };
     // THE LINE-UP: the shelf shown -- the trees (deckTrees_) or the animals (deckAnimals_)
     const int n = !shelves ? 0 : life ? int(deckAnimals_.size()) : int(deckTrees_.size());
     const int cur = n > 0 ? (((life ? deckAnimal_ : deckTree_) % n) + n) % n : -1;
@@ -5635,8 +5663,13 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
     //  button"; vr.bat's showcase, no shelves, keeps the switch)
     // (...and the tree shelf's SCANNED DOUGLAS-FIRS switch above it -- user 2026-11-28: "I dont see a toggle to toggle the
     //  new with the old": TreeStream::deckScans)
-    const bool scanRow = shelves && !life;
-    const float rowsAbove = scanRow ? 2.0f : 1.0f;
+    const bool scanRow = shelves && !life && !decor;
+    // ICON.BAT'S CARD (user 2026-12-02: "give me a simple ui that use our voxelbit design language that let me adjust the suns
+    // position" + "give me another slider for rotating the apple on the scene, not the camera"): three of [Y]'s sliders --
+    // the time of day (the sun's height and its arc), the sun's direction (the arc turned round the compass), the apple's
+    // turn (gIconAppleTurnDeg, the model's own) -- in place of the podium switch
+    static const bool iconSun = deckApple() && std::getenv("V2_ICON_ROOM") != nullptr;
+    const float rowsAbove = iconSun ? 4.2f : scanRow ? 2.0f : 1.0f;   // (icon.bat: three sliders and "save view")
     const float ch = (rowsAbove + (shelves ? float(kVisible) : 0.0f)) * rowH + 2.0f * pad;
     const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.5f);
     const float blockH = (shelves ? tabH + tabGap : 0.0f) + ch;
@@ -5657,13 +5690,15 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
     dl->PushClipRectFullScreen();
     // -- THE TITLE PILLS: the two shelves ---------------------------------------------------------------------------------
     if (shelves) {
-        static const char *kShelf[2] = {"life assets", "tree assets"};
+        // (three since 2026-12-02 -- user: "just, life, tree, decor. put the ferns in the decor": t 0 life, 1 tree, 2 decor)
+        static const char *kShelf[3] = {"life", "tree", "decor"};
         static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
-        float tw[2], all = tabSep;
-        for (int t = 0; t < 2; ++t) tw[t] = floorf(textW(kShelf[t], fs) + uu * 2.2f), all += tw[t];
+        float tw[3], all = 2.0f * tabSep;
+        for (int t = 0; t < 3; ++t) tw[t] = floorf(textW(kShelf[t], fs) + uu * 2.2f), all += tw[t];
         float x = floorf(ca.x + 0.5f * (cw - all));
         const float y = ca.y - tabGap - tabH;
-        for (int t = 0; t < 2; ++t) {
+        const int shelfNow = life ? 0 : decor ? 2 : 1;
+        for (int t = 0; t < 3; ++t) {
             ImGui::SetCursorScreenPos(ImVec2(x, y));
             ImGui::PushID(t + 300);
             const bool hit = ImGui::InvisibleButton("##shelf", ImVec2(tw[t], tabH));
@@ -5671,8 +5706,8 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
             const bool hov = ImGui::IsItemHovered();
             const float dy = yHoverLift(ImGui::GetID("##lift"), hov, uu);
             ImGui::PopID();
-            const bool on = (t == 0) == life;
-            if (hit && !on) setDeckLife(t == 0), yPanelSound(toolSfx_, opt_.soundDir, 2);
+            const bool on = t == shelfNow;
+            if (hit && !on) setDeckShelf(t == 0 ? 1 : t == 1 ? 0 : 2), yPanelSound(toolSfx_, opt_.soundDir, 2);
             const ImVec2 a(x, y + dy), b(x + tw[t], y + tabH + dy);
             const float rr = 0.5f * tabH;
             for (int i = 0; i < 6; ++i) {
@@ -5756,8 +5791,77 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
         return hit;
     };
     // -- THE TURN ON THE PODIUM (vr.bat's showcase only) -------------------------------------------------------------------
-    if (!shelves && pillRow("vrspin", "turn on the podium", nullptr, vrSpinOn_))
+    if (!shelves && !iconSun && pillRow("vrspin", "turn on the podium", nullptr, vrSpinOn_))
         vrSpinOn_ = !vrSpinOn_, yPanelSound(toolSfx_, opt_.soundDir, vrSpinOn_ ? 3 : 1);
+    // -- ICON.BAT: THE SUN AND THE APPLE (see iconSun) -- [Y]'s slider: the name, the track lit with the LED's colours up to
+    //    the knob, the value on the right; live while dragged ------------------------------------------------------------
+    if (iconSun) {
+        const float labelW = floorf(uu * 8.6f), valW = floorf(uu * 5.2f);
+        const auto slider = [&](const char *id, const char *name, float &v, float lo, float hi, const char *shown) -> bool {
+            const float tx0 = x + labelW, tx1 = x + W - valW;
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            ImGui::PushID(id);
+            ImGui::InvisibleButton("##s", ImVec2(W, rowH));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##s"));
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            ImGui::PopID();
+            bool moved = false;
+            if (act) {
+                const float nv = lo + clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f) * (hi - lo);
+                moved = nv != v, v = nv;
+            }
+            dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), hov || act ? IM_COL32(255, 255, 255, 255) : cText, name);
+            const float cy = floorf(y + rowH * 0.5f), th = maxf(3.0f, floorf(uu * 0.26f));
+            const float kx = tx0 + clampf((v - lo) / maxf(1e-6f, hi - lo), 0.0f, 1.0f) * (tx1 - tx0);
+            dl->AddRectFilled(ImVec2(tx0, cy - th), ImVec2(tx1, cy + th), IM_COL32(255, 255, 255, 40), th);
+            if (kx > tx0 + 1.0f) yLedFill(dl, ImVec2(tx0, cy - th), ImVec2(kx, cy + th), 0.0f, 1.0f);
+            yKnob(dl, ImVec2(kx, cy), uu * (hov || act ? 0.66f : 0.56f), 32);
+            dl->AddText(font, fs, ImVec2(x + W - textW(shown, fs), floorf(y + 0.5f * (rowH - fs))), cText, shown);
+            y += rowH;
+            return moved;
+        };
+        char vb[32];
+        // the time of day, 12-hour
+        float hours = clock_.tday * 24.0f;
+        {
+            const int mins = int(hours * 60.0f + 0.5f) % (24 * 60), h24 = mins / 60, h12 = h24 % 12 == 0 ? 12 : h24 % 12;
+            std::snprintf(vb, sizeof vb, "%d:%02d %s", h12, mins % 60, h24 < 12 ? "am" : "pm");
+        }
+        if (slider("icontime", "time of day", hours, 0.0f, 24.0f, vb)) clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f), invalidate();
+        // the sun's direction, round the compass
+        float dir = std::fmod(std::fmod(clock_.azimuthBase, 360.0f) + 360.0f, 360.0f);
+        std::snprintf(vb, sizeof vb, "%.0f deg", double(dir));
+        if (slider("icondir", "sun direction", dir, 0.0f, 360.0f, vb)) clock_.azimuthBase = dir, invalidate();
+        // the apple's own turn
+        std::snprintf(vb, sizeof vb, "%+.0f deg", double(gIconAppleTurnDeg));
+        if (slider("iconturn", "apple turn", gIconAppleTurnDeg, -180.0f, 180.0f, vb)) invalidate();
+        // SAVE VIEW (user 2026-12-02: "capture the settings so we can resuse the settings and angles"): a glass pill with the
+        // LED round it, the card's width -- the camera, the moment, the sun and the apple into V2_ICON_VIEW's file, read back
+        // at every launch (app_room.cpp iconViewSave / iconViewLoad); "saved" for two seconds after
+        {
+            static double savedAt = -10.0;
+            static bool savedOk = false;
+            y += floorf(rowH * 0.2f);
+            const float bh = floorf(rowH * 0.95f);
+            ImGui::SetCursorScreenPos(ImVec2(x, y));
+            const bool hit = ImGui::InvisibleButton("##iconsave", ImVec2(W, bh));
+            yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##iconsave"));
+            const bool hov = ImGui::IsItemHovered();
+            const float dy = yHoverLift(ImGui::GetID("##iconsavelift"), hov, uu);
+            if (hit) {
+                savedOk = iconViewSave(clock_.tday, clock_.azimuthBase), savedAt = ImGui::GetTime();
+                yPanelSound(toolSfx_, opt_.soundDir, savedOk ? 3 : 1);
+            }
+            const ImVec2 a(x, y + dy), b(x + W, y + bh + dy);
+            yGlassBody(dl, a, b, 0.5f * bh, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)), bh * 0.6f);
+            yLed(dl, a, b, 0.5f * bh, uu, 1.0f, 0.33f);
+            const bool fresh = ImGui::GetTime() - savedAt < 2.0;
+            const char *word = fresh ? (savedOk ? "saved" : "could not save") : "save view";
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (W - textW(word, fs))), floorf(a.y + 0.5f * (bh - fs))),
+                        fresh ? cGold : IM_COL32(255, 255, 255, 255), word);
+            y += bh;
+        }
+    }
     // -- THE SCANNED DOUGLAS-FIRS (asset.bat's trees): the real trees in the line-up, or the game's grown ones ----------------
     if (scanRow) {
         const bool on = TreeStream::deckScans();
@@ -5767,7 +5871,7 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
     // -- THE LINE-UP --------------------------------------------------------------------------------------------------------
     if (shelves) {
         char head[64];
-        std::snprintf(head, sizeof head, "%s  %d / %d", life ? "animals" : "trees", cur + 1, n);
+        std::snprintf(head, sizeof head, "%s  %d / %d", life ? "animals" : decor ? "decor" : "trees", cur + 1, n);
         dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cGold, head);
         y += rowH;
         static float scroll = 0.0f;
@@ -5801,7 +5905,8 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
             if (hit && !sel) stepDeckTree(i - cur), yPanelSound(toolSfx_, opt_.soundDir, 2);
             char num[16], hgt[24];
             std::snprintf(num, sizeof num, "%d", i + 1);
-            const char *name = life ? deckAnimals_[size_t(i)].c_str() : deckTrees_[size_t(i)].name;
+            const std::string nameS = shownName(life ? deckAnimals_[size_t(i)].c_str() : deckTrees_[size_t(i)].name);
+            const char *name = nameS.c_str();
             const ImU32 tc = sel || hov ? IM_COL32(255, 255, 255, 255) : cText;
             const float numW = textW("000", fs) + uu * 0.8f;
             dl->AddText(font, fs, ImVec2(x + numW - uu * 0.8f - textW(num, fs), floorf(ry + 0.5f * (rowH - fs))), sel ? cGold : cDim, num);

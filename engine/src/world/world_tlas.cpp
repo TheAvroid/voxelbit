@@ -969,33 +969,119 @@ void World::writeTreeSlots(const std::vector<uint32_t> &which) {
     if (nearMask_.size() < treeDescs_.size())
         nearMask_.resize(treeDescs_.size(), 0u), nearIn_.resize(treeDescs_.size(), 0u), farStaleMark_.resize(treeDescs_.size(), 0u),
             nearPos_.resize(treeDescs_.size(), -1), farGhost_.resize(treeDescs_.size(), 0u);
+    // A COUNT THAT COULD CROSS ITS LINE IN THIS PASS (kStaleNow / kForceBuild -> farNow_, which changes how the slots after it
+    // are marked): one thread, in slot order, as the plain path does -- so the threaded one below only ever runs where no
+    // slot's handling can depend on another's, and its journals give exactly what one thread would
+    if (size_t(std::max(0, staleN_.load())) + which.size() >= size_t(kStaleNow) ||
+        size_t(std::max(0, forcedN_.load())) + which.size() >= size_t(kForceBuild)) {
+        long long dl = 0;
+        for (uint32_t s : which) writeTreeSlotOn(s, false, &dl, &treeUncovered_, &nearList_);
+        treeLiveN_ = size_t((long long)treeLiveN_ + dl);
+        return;
+    }
     const unsigned nt = std::max(1u, std::min(16u, std::thread::hardware_concurrency()));
     const size_t per = (which.size() + nt - 1) / nt;
     std::vector<long long> delta(nt, 0);
     std::vector<std::vector<uint32_t>> unc(nt), nearAdd(nt);
+    std::vector<SlotJournal> jrs(nt);
     std::vector<std::thread> ts;
-    // (EACH THREAD ITS OWN COUNT AND LISTS, handed over once at its end -- 2026-12-02, the lossless pass: the per-slot
-    //  += on delta[t] and push_back on unc[t] / nearAdd[t] wrote neighbouring longs and vector headers from every core,
-    //  one cache line fought over per slot -- FALSE SHARING, the likely reason the threaded write measured slower than
-    //  one thread on 12-01. Same slots, same order of the merge below: the same result)
+    // (EACH THREAD ITS OWN COUNT, LISTS AND JOURNAL, handed over once at its end -- 2026-12-02, the lossless pass: per-slot
+    //  writes to neighbouring longs / vector headers from every core fought over cache lines (false sharing), and the far
+    //  bookkeeping took farStaleMx_ and shared atomics per slot -- why the threaded write measured slower than one thread.
+    //  Same slots, merged in slot order: the same result)
     for (unsigned t = 0; t < nt; ++t)
         ts.emplace_back([&, t] {
             const size_t a = size_t(t) * per, b = std::min(which.size(), a + per);
             long long dl = 0;
             std::vector<uint32_t> ul, nl;
-            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &dl, &ul, &nl);
-            delta[t] = dl, unc[t] = std::move(ul), nearAdd[t] = std::move(nl);
+            SlotJournal jl;
+            for (size_t i = a; i < b; ++i) writeTreeSlotOn(which[i], false, &dl, &ul, &nl, &jl);
+            delta[t] = dl, unc[t] = std::move(ul), nearAdd[t] = std::move(nl), jrs[t] = std::move(jl);
         });
     for (auto &t : ts) t.join();
     for (unsigned t = 0; t < nt; ++t) {
         treeLiveN_ = size_t((long long)treeLiveN_ + delta[t]);
         treeUncovered_.insert(treeUncovered_.end(), unc[t].begin(), unc[t].end());
         nearList_.insert(nearList_.end(), nearAdd[t].begin(), nearAdd[t].end());
+        applySlotJournal(jrs[t]);
     }
 }
 
+// /bandbench [k] (2026-12-02, the lossless pass's measure -- a jet flight is too uneven to compare two runs): k live far slots,
+// each pass moved 10 cm (stale) or back (clean) so the far bookkeeping runs for real, written by one thread (A) and by
+// writeTreeSlots (B) in turn, A A B B A A B B; the time of each, and a fingerprint of the bookkeeping after each pass -- A's
+// and B's after the same move must match. Leaves the slots where they were (an even number of moves)
+std::string World::benchBandWrite(int k) {
+    std::vector<uint32_t> which;
+    for (size_t s = 0; s < treeSlots_.size() && int(which.size()) < k; s += 3)
+        if (s < treeLive_.size() && treeLive_[s] && isFarSlot(s)) which.push_back(uint32_t(s));
+    if (which.size() < 64) return "bandbench: too few live far slots yet";
+    auto print = [&]() {
+        uint64_t h = 1469598103934665603ull;
+        auto mix = [&](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
+        for (uint32_t s : which) {
+            mix(s < farStaleMark_.size() ? farStaleMark_[s] : 255);
+            mix(s < nearMask_.size() ? nearMask_[s] : 255);
+            mix(s < farGhost_.size() ? farGhost_[s] : 255);
+            const auto it = farStale_.find(s);
+            mix(it == farStale_.end() ? 0 : uint64_t(std::lround(it->second.transform[0][3] * 1000.0f)));
+            uint32_t bits;
+            std::memcpy(&bits, &treeDescs_[s].transform[0][3], 4), mix(bits);
+            mix(treeInfos_[s].treeFlags);
+        }
+        mix(farStale_.size()), mix(uint64_t(staleN_.load())), mix(uint64_t(forcedN_.load())), mix(treeLiveN_);
+        return h;
+    };
+    double ms[2] = {0.0, 0.0};
+    uint64_t fp[8] = {};
+    for (int r = 0; r < 8; ++r) {
+        const float dx = (r % 2 == 0) ? 0.1f : -0.1f;
+        for (uint32_t s : which) treeSlots_[s].x += dx;
+        staleN_ = 0, forcedN_ = 0;   // (the bench only: no pass may cross a line -- see writeTreeSlots)
+        const int m = (r / 2) % 2;
+        const auto t0 = std::chrono::steady_clock::now();
+        if (m == 0) {
+            long long dl = 0;
+            for (uint32_t s : which) writeTreeSlotOn(s, false, &dl, &treeUncovered_, &nearList_);
+            treeLiveN_ = size_t((long long)treeLiveN_ + dl);
+        } else {
+            writeTreeSlots(which);
+        }
+        ms[m] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        fp[r] = print();
+    }
+    const bool same = fp[0] == fp[2] && fp[1] == fp[3] && fp[4] == fp[6] && fp[5] == fp[7];
+    char out[256];
+    std::snprintf(out, sizeof out, "bandbench: %zu slots -- one thread %.2f ms a pass (%.2f us a slot), threaded %.2f ms (%.2f us), x%.1f, result %s",
+                  which.size(), ms[0] / 4.0, 1000.0 * ms[0] / 4.0 / double(which.size()), ms[1] / 4.0,
+                  1000.0 * ms[1] / 4.0 / double(which.size()), ms[0] / std::max(ms[1], 1e-6), same ? "IDENTICAL" : "DIFFERENT");
+    std::printf("%s\n", out);
+    std::fflush(stdout);
+    return out;
+}
+
+// THE JOURNAL APPLIED (see World::SlotJournal): what writeTreeSlotOn would have done to the shared far bookkeeping, at once
+void World::applySlotJournal(SlotJournal &j) {
+    if (!j.touched.empty() || !j.ghosts.empty() || !j.staleAdd.empty() || !j.staleErase.empty()) {
+        std::lock_guard<std::mutex> lk(farStaleMx_);
+        for (const auto &t : j.touched) farTouchedList_.push_back(t.first), farReqDesc_.emplace(t.first, t.second);
+        for (uint32_t g : j.ghosts) farGhosts_.push_back(g);
+        for (const auto &a : j.staleAdd) farStale_.emplace(a.first, a.second);
+        for (uint32_t e : j.staleErase) farStale_.erase(e);
+    }
+    if (j.ghostMade) gGhostMade.fetch_add(j.ghostMade, std::memory_order_relaxed);
+    if (j.ghostEarly) gGhostEarly.fetch_add(j.ghostEarly, std::memory_order_relaxed);
+    if (j.farChanged) gFarChanged.fetch_add(j.farChanged, std::memory_order_relaxed);
+    if (j.refillN) farRefillN_.fetch_add(j.refillN, std::memory_order_relaxed);
+    if (j.waitN) farWaitN_.fetch_add(j.waitN, std::memory_order_relaxed);
+    if (j.staleN && staleN_.fetch_add(j.staleN) + j.staleN >= kStaleNow) farNow_ = true;
+    if (j.forcedN && forcedN_.fetch_add(j.forcedN) + j.forcedN >= kForceBuild) farNow_ = true;
+    if (j.farSoft) farSoft_ = true;
+    if (j.farLazy) farLazy_ = true;
+}
+
 void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std::vector<uint32_t> *uncovered,
-                            std::vector<uint32_t> *nearAdd) {
+                            std::vector<uint32_t> *nearAdd, SlotJournal *jr) {
     static const float kTurn[4][9] = {{1, 0, 0, 0, 1, 0, 0, 0, 1},
                                       {0, 0, 1, 0, 1, 0, -1, 0, 0},
                                       {-1, 0, 0, 0, 1, 0, 0, 0, -1},
@@ -1065,11 +1151,15 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
     // (THE FAR BUILD IN THE BACKGROUND, in flight: a far slot whose desc changes is remembered with the desc that build
     //  took -- its marks are taken again against it at the swap; see World::farAsyncSwap)
     if (farInFlight_ && isFarSlot(s) && s < farTouched_.size() && !sameFarDesc(treeDescs_[s], d)) {
-        std::lock_guard<std::mutex> lk(farStaleMx_);
-        if (!farTouched_[s]) {
-            farTouched_[s] = 1;
-            farTouchedList_.push_back(uint32_t(s));
-            farReqDesc_.emplace(uint32_t(s), treeDescs_[s]);
+        if (jr) {   // (the threaded write: this slot is this thread's alone -- the list and the map later, applySlotJournal)
+            if (!farTouched_[s]) farTouched_[s] = 1, jr->touched.push_back({uint32_t(s), treeDescs_[s]});
+        } else {
+            std::lock_guard<std::mutex> lk(farStaleMx_);
+            if (!farTouched_[s]) {
+                farTouched_[s] = 1;
+                farTouchedList_.push_back(uint32_t(s));
+                farReqDesc_.emplace(uint32_t(s), treeDescs_[s]);
+            }
         }
     }
     // A TREE-LAYER SLOT is in the far structure whenever it is drawn, and has a COPY in the near one while it stands
@@ -1091,15 +1181,24 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
             if (farGhost_[s]) {
                 if (!live) return;
                 farGhost_[s] = 0;
-                gGhostEarly.fetch_add(1u, std::memory_order_relaxed);
+                if (jr) ++jr->ghostEarly;
+                else gGhostEarly.fetch_add(1u, std::memory_order_relaxed);
             } else if (mk == 0 && !live && o.instanceMask != 0 && !farDueNow()) {
                 const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
                 if (wx * wx + wz * wz >= kFarSoftM * kFarSoftM) {
+                    static const bool kRefillUrgent = std::getenv("V2_FAR_REFILL_URGENT") != nullptr;   // (once, not every slot)
+                    farGhost_[s] = 1;
+                    if (jr) {
+                        jr->ghosts.push_back(uint32_t(s));
+                        ++jr->ghostMade;
+                        ++(kRefillUrgent ? jr->waitN : jr->refillN);
+                        jr->farSoft = true;
+                        return;
+                    }
                     std::lock_guard<std::mutex> lk(farStaleMx_);
                     farGhosts_.push_back(uint32_t(s));
-                    farGhost_[s] = 1;
                     gGhostMade.fetch_add(1u, std::memory_order_relaxed);
-                    (std::getenv("V2_FAR_REFILL_URGENT") ? farWaitN_ : farRefillN_).fetch_add(1u, std::memory_order_relaxed);   // (still drawn: not urgent)
+                    (kRefillUrgent ? farWaitN_ : farRefillN_).fetch_add(1u, std::memory_order_relaxed);   // (still drawn: not urgent)
                     farSoft_ = true;
                     return;
                 }
@@ -1109,7 +1208,13 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
             // (a build already due this frame takes it as it is -- nothing to mark. A MASS change -- a re-base moves every
             //  tree -- builds at once: millions of stale instances would each cost a ray a retrace, the 11-13 crash)
             if (!sameFarDesc(o, d) && !farDueNow()) {
-                if (o.instanceMask != 0) {
+                if (o.instanceMask != 0 && jr) {   // (the threaded write: the map and the counts at the join)
+                    jr->staleAdd.push_back({uint32_t(s), o});
+                    mk = 2;
+                    const float wx = o.transform[0][3] - anchorX_, wz = o.transform[2][3] - anchorZ_;
+                    if (wx * wx + wz * wz >= kFarSoftM * kFarSoftM) ++jr->farChanged;
+                    ++jr->staleN;
+                } else if (o.instanceMask != 0) {
                     std::lock_guard<std::mutex> lk(farStaleMx_);
                     farStale_.emplace(uint32_t(s), o);
                     mk = 2;
@@ -1124,6 +1229,12 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
             }
         } else if (mk == 1) {
             if (!live) mk = 0;
+        } else if (jr) {   // (the threaded write: nobody writes the map during it -- read freely, the erase at the join)
+            const auto it = farStale_.find(uint32_t(s));
+            if (it == farStale_.end() || sameFarDesc(it->second, d)) {
+                if (it != farStale_.end()) jr->staleErase.push_back(uint32_t(s));
+                mk = 0;
+            }
         } else {
             std::lock_guard<std::mutex> lk(farStaleMx_);
             const auto it = farStale_.find(uint32_t(s));
@@ -1141,7 +1252,13 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
                 // every frame of a load (2.5 ms -- user 2026-11-13: "why is the game running so poorly now")
                 if (mk == 2 || nearPos_[s] >= 0 || ex * ex + ez * ez < kFarSoftM * kFarSoftM) {
                     forced = true;
-                    if (nearPos_[s] < 0 && forcedN_.fetch_add(1) + 1 >= kForceBuild) farNow_ = true;
+                    if (nearPos_[s] < 0) {
+                        if (jr) ++jr->forcedN;
+                        else if (forcedN_.fetch_add(1) + 1 >= kForceBuild) farNow_ = true;
+                    }
+                } else if (jr) {
+                    jr->farSoft = true;
+                    ++((s < farRefill_.size() && farRefill_[s]) ? jr->refillN : jr->waitN);
                 } else {
                     farSoft_ = true;
                     // (a region already drawn, filled in finer: not urgent -- markFarRefill; a new one is)
@@ -1159,7 +1276,10 @@ void World::writeTreeSlotOn(size_t s, bool keepPlace, long long *liveDelta, std:
             } else if (!live) {
                 inHole = true;   // (gone before this write: asked for then)
             }
-            if (!inHole) farLazy_ = true;
+            if (!inHole) {
+                if (jr) jr->farLazy = true;
+                else farLazy_ = true;
+            }
             if (mk == 2) info.treeFlags |= kTreeFarStale;
         }
         nearMask_[s] = (isNear || forced) ? uint8_t(d.instanceMask) : uint8_t(0);
@@ -2511,7 +2631,10 @@ void World::setTreeBand(const std::vector<TreeSlot> &slots, const std::vector<st
         for (const auto &r : dirty) nDirty += size_t(std::max(0, std::min(r.second, int(high)) - std::max(r.first, 0)));
         // (MEASURED WORSE LIVE 2026-12-01 19:00: ~8 k dirty took 31-36 ms threaded against ~15 ms one by one -- the threads
         //  contend inside writeTreeSlotOn. OFF until that is found: V2_BAND_WRITE_MT=1 tries it)
-        static const bool kWriteMt = std::getenv("V2_BAND_WRITE_MT") != nullptr;
+        // (2026-12-02, the lossless pass: each thread's far bookkeeping now in its own journal, applied at the join in slot order
+        //  (World::SlotJournal) -- /bandbench: the result IDENTICAL to one thread, but a slot's write is only ~0.07 us, so the 16
+        //  threads' start costs more than they save (15 k slots 2.6 vs 1.0 ms, 40 k 3.7 vs 2.9). Still OFF; V2_BAND_WRITE_MT=1 tries it)
+        static const bool kWriteMt = std::getenv("V2_BAND_WRITE_MT") && std::atoi(std::getenv("V2_BAND_WRITE_MT")) == 1;
         if (kWriteMt && !kWriteOld && !softOk && nDirty >= 4096) {
             std::vector<uint32_t> which;
             which.reserve(nDirty);
