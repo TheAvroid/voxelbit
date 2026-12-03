@@ -233,6 +233,12 @@ struct TreeStream {
     bool plantAlong(const Vec3 &eye, const Vec3 &dir, float reachM, Solid *so, float *dist) const;
     // ...and the nearest one of a kind standing, local (the /tp)
     bool nearestVeg(int veg, const Vec3 &from, Vec3 *at) const;
+    // THE FOREST FLOOR'S STICKS CATCH (user 2026-12-03: "theres a 10% chance the spark catches the thing on fire. have it
+    // only work on sticks for now"): the understory stick (plantOf == kSticks) whose middle is nearest a LOCAL point within
+    // r m across -- where it lies (local, its middle at the ground) and its record's world x / z, its key; false none
+    bool stickNear(const Vec3 &p, float r, Vec3 *mid, float *wx, float *wz) const;
+    // ...and that stick burned away, for the session (gCarrotPicked, as a pulled carrot) -- false if it is no longer out
+    bool burnStick(World &world, float wx, float wz);
     void hivesNear(double wx, double wz, float radiusM, double originX, double originZ, std::vector<Vec3> *out) const;
     // -- SPIDER WEBS ON THE LIDAR TREES (user 2026-10-13: "add spider webs to the world. with one spider in each of
     //    them. find my spider in my vox files" -- the way to get STRING) ------------------------------------------

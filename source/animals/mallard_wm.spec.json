@@ -1,0 +1,135 @@
+{
+ "exclude": [],
+ "clips": {
+  "idle": {
+   "action": "Goose|Goose|SwimSteady_1",
+   "frames": 20
+  },
+  "swim": {
+   "action": "Goose|Goose|SwimMove",
+   "frames": 16
+  },
+  "dabble": {
+   "action": "Goose|Goose|SwimSteady_6",
+   "frames": 32,
+   "loop": false
+  },
+  "preen": {
+   "action": "Goose|Goose|SwimSteady_5",
+   "frames": 32,
+   "loop": false
+  },
+  "look": {
+   "action": "Goose|Goose|SwimSteady_4",
+   "frames": 24,
+   "loop": false
+  }
+ },
+ "legCoverage": 0.04,
+ "marks": {
+  "head": [
+   "Head",
+   "Jaw",
+   "EyeR",
+   "EyeL"
+  ],
+  "bill": [
+   "Jaw"
+  ],
+  "neck": [
+   "Neck1",
+   "Neck2",
+   "Neck3"
+  ],
+  "neck1": [
+   "Neck1"
+  ],
+  "neck2": [
+   "Neck2"
+  ],
+  "neck3": [
+   "Neck3"
+  ],
+  "chest": [
+   "Chest",
+   "ChestFix"
+  ],
+  "spine": [
+   "Spine"
+  ],
+  "pelvis": [
+   "Pelvis"
+  ],
+  "tail": [
+   "TailM1",
+   "TailL1",
+   "TailR1"
+  ],
+  "arms": [
+   "ArmR1",
+   "ArmR2",
+   "ArmR3",
+   "ArmL1",
+   "ArmL2",
+   "ArmL3"
+  ],
+  "wingf": [
+   "WingR_G1",
+   "WingR_G2",
+   "WingR_F1",
+   "WingR_C1",
+   "WingR_C2",
+   "WingR_E1",
+   "WingR_E2",
+   "WingR_D1",
+   "WingR_D2",
+   "WingR_A1",
+   "WingR_A2",
+   "WingR_B1",
+   "WingR_B2",
+   "WingL_G1",
+   "WingL_G2",
+   "WingL_F1",
+   "WingL_E1",
+   "WingL_E2",
+   "WingL_C1",
+   "WingL_C2",
+   "WingL_D2",
+   "WingL_D3",
+   "WingL_B1",
+   "WingL_B2",
+   "WingL_A1",
+   "WingL_A2"
+  ],
+  "legs": [
+   "LegR1",
+   "LegR2",
+   "LegR3",
+   "LegRAnkle",
+   "LegRDigit11",
+   "LegRDigit12",
+   "LegRDigit21",
+   "LegRDigit22",
+   "LegRDigit31",
+   "LegRDigit32",
+   "LegRDigit41",
+   "LegL1",
+   "LegL2",
+   "LegL3",
+   "LegLAnkle",
+   "LegLDigit11",
+   "LegLDigit12",
+   "LegLDigit21",
+   "LegLDigit22",
+   "LegLDigit31",
+   "LegLDigit32",
+   "LegLDigit41"
+  ],
+  "eyeL": [
+   "EyeL"
+  ],
+  "eyeR": [
+   "EyeR"
+  ]
+ }
+}

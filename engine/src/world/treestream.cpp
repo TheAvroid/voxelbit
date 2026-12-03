@@ -261,7 +261,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
     auto growUnder = [&](int gx, int gz, std::vector<Rec> &mine) {
         const uint32_t h = flHash(gx, gz, 0x0DE57u);
         const float u = float(h & 4095u) / 4095.0f;
-        if (u > 0.45f) return;   // (the most any spot asks for, a cheap early out)
+        if (u > 0.85f) return;   // (the most any spot asks for, a cheap early out -- 0.45 until the ferns' 12-03 raise)
         const double x = gx + 0.1 + 0.8 * float((h >> 12) & 255u) / 255.0f, z = gz + 0.1 + 0.8 * float((h >> 20) & 255u) / 255.0f;
         const int cls = v.cover(x, z) >> 4;
         if (cls != 1 && cls != 2 && cls != 6 && cls != 7 && cls != 8) return;
@@ -284,8 +284,10 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
         // ...AND AGAIN (user 2026-11-23 evening: "make the apple 2x as rare"): ~0.375 in 1000 square metres (was 0.00075)
         if (underCrown(x, z) || c > 0.12f) pr[understorygen::kApples] = 0.0001875f;   // (half again -- user 2026-11-24: "make the apples twice as rare again"; was 0.000375)
         if (c > 0.4f) {   // under the crowns
-            if (wet > 0.3f) pF = 0.12f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
-            else if (wet > -0.3f) pH = 0.05f, pF = 0.03f, pB = 0.006f;
+            // THE FERNS 2.5x (user 2026-12-03, ours ~15% ground cover in the damp shade against the real ~40% of a
+            // hemlock / sword fern forest -- NPS Mount Rainier: "do this"): 0.12 -> 0.30 damp, 0.03 -> 0.08 between
+            if (wet > 0.3f) pF = 0.30f, pS = wet > 0.75f ? 0.03f : 0.0f, pH = 0.02f;
+            else if (wet > -0.3f) pH = 0.05f, pF = 0.08f, pB = 0.006f;
             else pK = 0.03f, pB = 0.025f, pH = 0.015f;
         } else if (c > 0.12f) {   // the woods' edge, open woods
             pH = 0.05f, pB = wet < 0.2f ? 0.03f : 0.008f;
@@ -797,6 +799,59 @@ bool TreeStream::nearestVeg(int veg, const Vec3 &from, Vec3 *at) const {
     return bd < 1e29f;
 }
 
+// THE STICK A SPARK LANDED BY (see the header) -- takeVeg's walk over the flower layer's records, the understory's sticks
+bool TreeStream::stickNear(const Vec3 &p, float r, Vec3 *mid, float *wx, float *wz) const {
+    const Layer &L = lay_[kFlowerL];
+    if (!L.on) return false;
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    float bd = r * r;
+    bool got = false;
+    for (const auto &kv : L.active) {
+        const auto rit = L.regions.find(kv.first);
+        if (rit == L.regions.end()) continue;
+        const std::vector<Rec> &rs = rit->second;
+        for (int i = 0; kv.second.step == 1 && i < kv.second.n && i < int(rs.size()); ++i) {
+            const Rec &rc = rs[size_t(i)];
+            if (rc.group != kUnderGroup || understorygen::plantOf(int(rc.sp)) != understorygen::kSticks) continue;
+            const int s = kv.second.start + i;
+            if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+            const World::TreeSlot &sl = slots_[size_t(s)];
+            const auto km = kindOfModel_.find(sl.model);
+            if (km == kindOfModel_.end()) continue;
+            const Kind &k = kinds_[size_t(km->second)];
+            const float hx = 0.5f * float(k.sx) * VOXEL_M, hz = 0.5f * float(k.sz) * VOXEL_M;
+            const float c = kC[sl.turn & 3u], sn = kS[sl.turn & 3u];
+            const Vec3 m(sl.x + (c * hx + sn * hz), sl.y, sl.z + (-sn * hx + c * hz));
+            // (across the whole stick, not its middle alone: the box's half width as slack -- a spark on either end counts)
+            const float slack = std::max(hx, hz);
+            const float dx = m.x - p.x, dz = m.z - p.z, d = std::max(0.0f, std::sqrt(dx * dx + dz * dz) - slack);
+            if (std::fabs(p.y - sl.y) > 0.6f || d * d > bd) continue;
+            bd = d * d, got = true, *mid = m, *wx = rc.x, *wz = rc.z;
+        }
+    }
+    return got;
+}
+
+bool TreeStream::burnStick(World &world, float wx, float wz) {
+    const Layer &L = lay_[kFlowerL];
+    for (const auto &kv : L.active) {
+        const auto rit = L.regions.find(kv.first);
+        if (rit == L.regions.end()) continue;
+        const std::vector<Rec> &rs = rit->second;
+        for (int i = 0; kv.second.step == 1 && i < kv.second.n && i < int(rs.size()); ++i) {
+            const Rec &rc = rs[size_t(i)];
+            if (rc.x != wx || rc.z != wz || rc.group != kUnderGroup) continue;
+            const int s = kv.second.start + i;
+            if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) return false;
+            gCarrotPicked.insert(carrotKey(rc.x, rc.z));
+            slots_[size_t(s)] = World::TreeSlot{};
+            world.setTreeBand(slots_, {{s, s + 1}}, false);
+            return true;
+        }
+    }
+    return false;
+}
+
 namespace {
 std::string gSpiderPath;   // enableWebs: the user's spider.vox
 
@@ -1303,10 +1358,14 @@ void TreeStream::genMushrooms(ClipGround &ground, int64_t k) {
         const DemTiles::View sv = ground.viewWorld(bx0, bz0, bx0 + kRegionM, bz0 + kRegionM);
         if (sv.w > 0) {
             const int n = int(kRegionM / kShellCellM);
+            // (HALF AS MANY ON water.bat -- user 2026-12-03: "reduce the seashells in half on water.bat": V2_SHELL_P, the share
+            //  of cells that hold one, there 0.15; read per region, no static -- blink-safe)
+            const char *shellEnv = std::getenv("V2_SHELL_P");
+            const float shellP = shellEnv ? std::clamp(float(std::atof(shellEnv)), 0.0f, 1.0f) : kShellP;
             for (int cj = 0; cj < n; ++cj)
                 for (int ci = 0; ci < n; ++ci) {
                     const uint32_t h = flHash(rx * n + ci, rz * n + cj, 0x5E11u);
-                    if (float(h & 4095u) / 4095.0f >= kShellP) continue;
+                    if (float(h & 4095u) / 4095.0f >= shellP) continue;
                     const double x = bx0 + (double(ci) + 0.15 + 0.7 * double((h >> 12) & 255u) / 255.0) * kShellCellM;
                     const double z = bz0 + (double(cj) + 0.15 + 0.7 * double((h >> 20) & 255u) / 255.0) * kShellCellM;
                     if ((sv.cover(x, z) >> 4) != 9) continue;
@@ -6882,6 +6941,10 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
             const bool bedShells = (gWaterExtraBits >> 18) & 1u, bedCrabs = (gWaterExtraBits >> 19) & 1u;
             // (THE BEACHES' COLOURED SHELLS ON THE BED TOO -- user 2026-12-01: "I want you to add the colorful seashells to the lake
             //  beds as well": the scallop, clam and conch in orange, purple and cyan (kShellGroup -- shellModel))
+            // (THE BED'S SHELLS HALVED ON water.bat TOO -- user 2026-12-03: "reduce the seashells in half on water.bat": V2_SHELL_P
+            //  over the beaches' kShellP scales a bed shell's chance the same, 0.15 / 0.30 there)
+            const char *bedShellEnv = std::getenv("V2_SHELL_P");
+            const float bedShellK = bedShellEnv ? std::clamp(float(std::atof(bedShellEnv)), 0.0f, 1.0f) / kShellP : 1.0f;
             std::vector<int> colShells;
             for (size_t k = 0; k < kinds_.size(); ++k)
                 if (kinds_[k].group == kShellGroup && kinds_[k].model >= 0) colShells.push_back(int(k));
@@ -6922,6 +6985,7 @@ void TreeStream::weedUpdate(ClipGround &ground, const Vec3 &eye, World &world, f
                             if (weedNoise(wx, wz, 25.0, sp.salt + 17u) < 0.38f) continue;
                             p *= std::clamp(1.0f - (depth - 6.0f) / 32.0f, 0.25f, 1.0f);
                         }
+                        if (kind == kBedClam) p *= bedShellK;
                         if (float((hh >> 16) & 1023u) / 1023.0f >= p && pileT <= 0.0f) continue;
                         Weed w;
                         w.wx = wx, w.wz = wz, w.hash = hh, w.kind = uint8_t(kind), w.y = foot;

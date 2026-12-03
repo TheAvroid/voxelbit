@@ -750,7 +750,12 @@ inline constexpr uint8_t kCarTailLightRgb[3] = {230, 24, 20};
 // reserved as a SHARED id, lit as any surface -- loaded after the wood had filled the palette, the drop's colour went to its
 // model's own table, and the tracer's emitter test reads the raw id, so the drop wore whatever light that id was
 inline constexpr uint8_t kBloodRgb[3] = {128, 14, 16};
-inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};   // its reserved colour (behaviourMtl(4) -- an emitter)
+inline constexpr uint8_t kAfterburnerBlueRgb[3] = {60, 120, 255};
+// THE CAMPFIRE FLAME'S MIDDLE AND TOP (user 2026-12-03: "3 layers in the fire: the current yellow on the bottom, orange in
+// the middle, and dark orange at the top. make the orange and dark orange the same matieral properties as the yellow flame
+// voxel"): reserved as the spark's gold is (behaviourMtl(10) / (11)), each an emitter -- ForestApp::tickCampfires
+inline constexpr uint8_t kFlameOrangeRgb[3] = {255, 124, 26};
+inline constexpr uint8_t kFlameDarkOrangeRgb[3] = {200, 66, 12};   // its reserved colour (behaviourMtl(4) -- an emitter)
 // THE SPIDERS ON THEIR WEBS (user 2026-10-13: "the spider has an animation. play the animtaion. have the spider move
 // around the web"): the nearest kSpiderMax webs' spiders, two parts each (body, leg) -- ForestApp::tickSpiders. Last of
 // all, after the night eyes, so nothing before them moves.
@@ -11761,9 +11766,9 @@ class World {
     ref<Buffer> tlasUpdateScratch_;
     // HOW MANY PER-MODEL TABLES gMaterials CARRIES past the wood's and the
     // arcade's. 0 until assignModelTables has run. See uploadMaterials.
-    static constexpr int kBehaviourMax = 10;  // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass,
+    static constexpr int kBehaviourMax = 12;  // spark, ember, smoke, glow, the night eyes' green, the jet's afterburner blue, car glass,
                                               // the car's front and tail lights (2026-11-18), the blood (2026-11-21, not a light)
-    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    uint8_t behaviourMtl_[kBehaviourMax] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
     int behaviourN_ = 0;
     // How many oaks were placed and how many took the dark variant --
     // reported at start-up, because "I dont see any darker oak trees" and

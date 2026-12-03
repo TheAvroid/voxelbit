@@ -500,6 +500,14 @@ Hit traceRadianceCore(float3 o, float3 d, uint mask, bool waterGrid, out GroundP
             gp = groundPickColumns(tg, ng, cg, lg);
             return h;
         }
+        // ...BUT NOT FOR A SHARP RAY (user 2026-12-03, water.bat under the lake looking up: "the underwater is artifacting" -- a
+        // ceiling of straight-edged rectangles with bright seams): the surface's mirror from below (total internal reflection)
+        // goes down at a graze and in the deeper water meets no bed within its 60 m walk -- and the lid was drawn: the ground
+        // mesh's flat tiles AT the water's surface, seen in the mirror. Every other miss under water is drawn as the water
+        // itself (kUnderwaterViewM; Trace.cs ends a path still in the water that misses), and so is this one now. A diffuse
+        // bounce's 20 m walk keeps the lid, as before
+        if (lidHit && !sh.hit && wetSharp)
+            return h;
         if (lidHit && !sh.hit)
         {
             gp = groundPickMesh(lidT, lidTri, lidPrim);

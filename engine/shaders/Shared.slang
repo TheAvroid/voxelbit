@@ -719,7 +719,10 @@ struct V6DdgiConsts
 // emissive particle being a fourth copy of the firefly's two fields.
 // EIGHT since 2026-10-27 (user: "yes make the crystal tips glow" -- the caves' amethyst): the four were spark, red
 // spark, smoke and the tear, and the night eyes' green already asked for a fifth that addEmitter refused.
-static const int kEmitSlots = 8;
+// TWELVE since 2026-12-03 (user: the campfire's flame in three layers, "make the orange and dark orange the same matieral
+// properties as the yellow flame voxel"): the eight were all in use on water.bat, so the flame's orange and dark orange
+// had no room to glow.
+static const int kEmitSlots = 12;
 
 // -- ...AND HOW MANY PENDANTS A PLACE MAY HANG ---------------------------
 //

@@ -104,6 +104,13 @@ float bulbWeight(float w)
 
 // A LAMP WITH NO SHADOW RAY (set round addOneBulb by sampleBulbSplit): the cliff vines' berries, 700+ -- see there
 static bool gBulbNoShadow = false;
+// A FIRE IS NOT A POINT (user 2026-12-03, a campfire: "theres a small circle of light above it... remove it" -- "theres a
+// circle light without the steak too"): the light falls off as 1 / d^2 floored only at the 5 cm bulb, so whatever stood
+// within a few cm of it -- the flame's own see-through voxels at its tip, a steak's top -- burned a bright disc, up to
+// 400x what it gets at a metre. A lamp in the wood (bulbMtl none: the campfires, the torches, a stick burning) is floored
+// at kFireNearM, a fire's own size (16x at most); the sparks and a room's pendants keep the bulb's. Set by sampleBulbSplit
+static const float kFireNearM = 0.25f;
+static float gBulbNearM = 0.0f;
 
 void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 bulbE, inout float3 sumDiff,
                 inout float3 sumSpec)
@@ -155,7 +162,7 @@ void addOneBulb(Hit h, Frame fr, float3 wo, bool inWater, float3 bulbAt, float3 
     if (!gBulbNoShadow && gShadowCfg2.y > 0.5f && tmax > 0.0f && traceOccluded(offsetRay(h.p, h.ng, wWorld), wWorld, tmax, inWater, -1.0f, heldSkip(h)))
         return;
 
-    const float r = gParams.bulbRadius;
+    const float r = max(gParams.bulbRadius, gBulbNearM);   // (a fire's size, not the bulb's -- gBulbNearM)
     const float3 E = bulbE * (abs(wi.z) / max(d2, r * r));
     sumDiff += fD * E;
     sumSpec += fS * E;
@@ -311,10 +318,12 @@ void sampleBulbSplit(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater, ou
     [loop] for (int li = lampOn ? 0 : 1; li < (emberGain > 0.0f ? 2 : 1); ++li)
     {
         gBulbNoShadow = li == 0 && haveLamp && lampW >= 700.0f;
+        gBulbNearM = (li == 0 && haveLamp && gParams.bulbMtl == kNoBulb) ? kFireNearM : 0.0f;
         addOneBulb(h, fr, wo, inWater, li == 0 ? lampAt : emberAt, li == 0 ? lampE : gParams.bulbRadiance * emberGain,
                    sumDiff, sumSpec);
     }
     gBulbNoShadow = false;
+    gBulbNearM = 0.0f;
 }
 
 float3 sampleBulb(Hit h, Frame fr, float3 wo, inout Rng rng, bool inWater)
@@ -451,7 +460,10 @@ void sampleSunSplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, int
             lr.TMin = 1e-5f;
             lr.TMax = min(30.0f * longX, 3.0f / max(wShadow.y, 1e-3f));   // (kLowShadowRiseM 3: low things only -- see above; 120 m
                                                                    //  since the shadows doubled again, 2026-11-22)
-            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
+            // ...NOT THE FIRST PERSON'S SHADOW-ONLY BODY (MASK_SHADOW -- user 2026-12-03: "still getting 2 shadows on screen"): it
+            // has no shoes or calves, so its long shadow never met its true one at the feet -- a second whole body lay out
+            // on the sand past the first. Its true shadow stays (the sun's ray above); in F5 the body is MASK_WORLD and long
+            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~MASK_SHADOW & ~heldSkip(h);
             // ...BUT NOT THE SWAYING GRASS'S BLADES (user 2026-11-22: "there still seems to be a shadow growing near the
             // player... looks like its coming from grass"): the blades are instances only in the 15 m disc round the eye
             // (TreeStream::kGrassR) -- past it the grass is the ground's own, which this ray never meets -- so the disc's
@@ -851,7 +863,10 @@ void sampleSunSkySplit(Hit h, Frame fr, float3 wo, inout Rng rng, BlueNoise bn, 
             lr.Direction = wShadow;
             lr.TMin = 1e-5f;
             lr.TMax = min(30.0f * longX, 3.0f / max(wShadow.y, 1e-3f));
-            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~heldSkip(h);
+            // ...NOT THE FIRST PERSON'S SHADOW-ONLY BODY (MASK_SHADOW -- user 2026-12-03: "still getting 2 shadows on screen"): it
+            // has no shoes or calves, so its long shadow never met its true one at the feet -- a second whole body lay out
+            // on the sand past the first. Its true shadow stays (the sun's ray above); in F5 the body is MASK_WORLD and long
+            const uint lm = 0xFFu & ~MASK_HELD & ~MASK_BACKDROP & ~MASK_CAMONLY & ~MASK_GROUND & ~MASK_SHADOW & ~heldSkip(h);
             lr.TMax = min(lr.TMax, lowGroundT);
             if (lr.TMax > lr.TMin && occludedIn(gScene, lr, lm))
                 continue;

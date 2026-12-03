@@ -114,6 +114,9 @@ target_sources(v1 PRIVATE
     # THE WIND (2026-10-05) -- NVIDIA Flow on its own thread; see world_wind.h
     src/world/world_wind.h
     src/world/world_wind.cpp
+    # THE CAMPFIRES' FLAME (2026-12-03) -- NVIDIA Flow on a thread and a device of its own; see world_campflame.h
+    src/world/world_campflame.h
+    src/world/world_campflame.cpp
 
     # THE OTHER BIG CLASSES' METHOD BODIES (2026-10-04) -- one .cpp per header,
     # beside it, so a class's own helpers still inline into each other. Each

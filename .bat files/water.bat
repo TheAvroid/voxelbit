@@ -154,9 +154,13 @@ set "V2_WATER_CLOUDS=0"
 REM THE /BENCH'S 8-BIT SOUNDS (user 2026-11-29: "can you add sounds from the 8 bit file to the crafting bench.. only in
 REM water.bat for now") -- player/app_mapedit.cpp benchSfxOn: game/sound/bench_*.wav, here only
 set "V2_BENCH_SFX=1"
+REM (half the seashells -- user 2026-12-03: "reduce the seashells in half on water.bat"; 0.30 elsewhere)
+set "V2_SHELL_P=0.15"
+REM ([K]'s hand card in the main UI's look -- user 2026-12-03: "adjust the ui on water.bat")
+set "V2_HAND_UI=1"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
-set GAMEARGS=--loading-window --load-trace --build-mode --start-kit --water smooth %WORLD% %ARGS%
+set GAMEARGS=--loading-window --load-trace --build-mode --kit flint_and_steel --water smooth %WORLD% %ARGS%
 
 REM What blink runs when a file under engine\src changes: the compile of the object file(s) that file went into, with the
 REM build's own flags (engine\tools\live-compile.ps1 -> build-live\live-objects.txt). It never links -- the running exe is

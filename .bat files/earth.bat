@@ -152,6 +152,13 @@ REM THE RIPPLES (user 2026-12-01: "make the fish cause ripples in the water when
 REM ripple ... make the ripple circular"): water.bat's ripple sim (engine\src\render\ripplesim.h) -- wading, swimming and every
 REM fish leap (out and back in) drop round rings that run out, fade and cross, 51 m round you
 set "V2_RIPPLES=1"
+REM WATER.BAT'S 12-03 SETTINGS HERE TOO (user 2026-12-03: "can you port all of the things today implemented or fixed inside of
+REM water.bat into earth.bat") -- the day's code (the campfire's Flow flame, embers, burn and shatter, the mallards, the birdsong
+REM a quarter quieter, the hand in front of the bench's words, the shadows) is the one build both run; these were water.bat's own:
+REM (half the seashells -- "reduce the seashells in half on water.bat"; 0.30 without it)
+set "V2_SHELL_P=0.15"
+REM ([K]'s hand card in the main UI's look -- "adjust the ui on water.bat")
+set "V2_HAND_UI=1"
 REM (WATER SMOOTH, as water.bat -- user 2026-12-01, a shot from under the lake: "the water is artifacting ... I thought we fixed this on water.bat": the launch line's --water waveworks -> --water smooth; put waveworks back there to undo)
 REM (THE MAP NOT BAKED YET: the place's chain log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (

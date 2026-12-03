@@ -1,0 +1,38 @@
+{
+ "idle": {
+  "frames": 20,
+  "fps": 2.4,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "swim": {
+  "frames": 16,
+  "fps": 4.8,
+  "loopFrom": 0,
+  "speed": 0.0
+ },
+ "dabble": {
+  "frames": 32,
+  "fps": 3.84,
+  "loopFrom": 16,
+  "speed": 0.0
+ },
+ "preen": {
+  "frames": 32,
+  "fps": 3.84,
+  "loopFrom": 16,
+  "speed": 0.0
+ },
+ "look": {
+  "frames": 24,
+  "fps": 5.76,
+  "loopFrom": 12,
+  "speed": 0.0
+ },
+ "body": {
+  "hx": 0.211,
+  "hz": 0.6,
+  "withers": 1.2,
+  "scale": 2.4968
+ }
+}

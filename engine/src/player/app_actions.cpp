@@ -990,8 +990,18 @@ void ForestApp::publishSparkLights() {
 
     // The nearest few, by distance from the eye -- a spark across the wood
     // lights nothing anybody is looking at, and the slots are scarce.
+    // ROOM FOR THE EMBERS LYING ON THE GROUND TOO (user 2026-12-03: "when the flint and steel create more sparks, the
+    // emmisveness dissapears from the ground and resets"): three slots, the nearest first, and every strike's new embers --
+    // in the air at the hand, nearer than those already down -- took all three, so the ground went dark the moment the
+    // next strike threw. Ten of the twelve now (kBulbSlots; the flint's own spark and a spare after them), so every ember
+    // alive keeps its light until it goes out (kParticleEmbers is twelve, ~6-12 down at a time while striking)
+    constexpr int kSparkSlots = 10;
+    static_assert(kSparkSlots >= kSparkLightSlots, "more ember lights, never fewer");
     struct Near { float d2; Vec3 p; };
-    Near best[kSparkLightSlots];
+    Near best[kSparkSlots];
+    // (...in the wood only -- where the list is all fire. Under a roof's lamps (bulbMtl set) the old three, so a room keeps
+    //  its pendants)
+    const int cap = tracer_.bulbMtl == 0xFFFFFFFFu ? kSparkSlots : kSparkLightSlots;
     int have = 0;
     const Vec3 eye = pos_;
     auto offer = [&](const Vec3 &p) {
@@ -1001,9 +1011,9 @@ void ForestApp::publishSparkLights() {
         // does at arm's length, and the fog march rejects it anyway.
         if (d2 > 576.0f) return;
         int at = have;
-        if (have < kSparkLightSlots) ++have;
-        else if (d2 >= best[kSparkLightSlots - 1].d2) return;
-        else at = kSparkLightSlots - 1;
+        if (have < cap) ++have;
+        else if (d2 >= best[cap - 1].d2) return;
+        else at = cap - 1;
         while (at > 0 && best[at - 1].d2 > d2) { best[at] = best[at - 1]; --at; }
         best[at] = Near{d2, p};
     };

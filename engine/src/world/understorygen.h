@@ -25,7 +25,10 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <vector>
+#include <filesystem>
+#include <string>
 
 #include "voxel/vox.h"
 #include "world/uservox.h"   // (the user's pinecone.vox and sticks -- 2026-11-20)
@@ -36,8 +39,11 @@ namespace understorygen {
 enum Plant : int { kFern = 0, kHuckle = 1, kBeargrass = 2, kKinnik = 3, kSedge = 4, kCones = 5, kHeather = 6, kLupine = 7,
                    kPaintbrush = 8, kSticks = 9, kApples = 10, kPlants = 11 };
 // the models, in order: a plant's variants together (species index = the model's index)
-inline constexpr int kVariants[kPlants] = {3, 3, 3, 2, 2, 3, 3, 3, 3, 4, 3};   // (the meadows' three after the cones: every older model keeps its index)
-inline constexpr int kCount = 3 + 3 + 3 + 2 + 2 + 3 + 3 + 3 + 3 + 4 + 3;   // (the sticks, then the apples, last: every older model keeps its index)
+// (THE FERNS ARE THE EIGHT SCANS -- user 2026-12-03: "I want you to replace the current ferns with the 8 ferns in the asset
+//  editor. keep the bushes and other plants": kFern 3 -> 8 variants, Poly Haven's Fern 02 a..d at real size and grown 2.5x --
+//  scanFern. The later plants' indices move up by 5; nothing keeps them -- the floor's rows are made again at each load)
+inline constexpr int kVariants[kPlants] = {8, 3, 3, 2, 2, 3, 3, 3, 3, 4, 3};   // (the meadows' three after the cones)
+inline constexpr int kCount = 8 + 3 + 3 + 2 + 2 + 3 + 3 + 3 + 3 + 4 + 3;   // (the sticks, then the apples, last)
 inline int firstOf(int plant) {
     int f = 0;
     for (int p = 0; p < plant; ++p) f += kVariants[p];
@@ -395,12 +401,28 @@ inline VoxModel paintbrush(int v) {
 }
 }  // namespace detail
 
+// THE SCANNED FERN v (0..7): C:/voxelbit/library/ferns/*.vox sorted by name (tools/fern_scan.py -- fern_scan_<a..d>_<w>m and
+// fern_scan_<a..d>_x2.5_<w>m, the deck's eight, TreeStream::scanFernFiles); the old grown sword fern if one will not read
+inline VoxModel scanFern(int v) {
+    std::vector<std::string> f;
+    std::error_code ec;
+    for (const auto &e : std::filesystem::directory_iterator("C:/voxelbit/library/ferns", ec))
+        if (e.path().extension() == ".vox") f.push_back(e.path().string());
+    std::sort(f.begin(), f.end());
+    VoxModel m;
+    std::string err;
+    if (v >= 0 && size_t(v) < f.size() && voxLoad(f[size_t(v)], &m, &err) && m.sx > 0) return m;
+    std::printf("v2: understory -- scanned fern %d did not read (%zu files%s%s): the grown one in its place%c", v, f.size(),
+                err.empty() ? "" : ", ", err.c_str(), 10);
+    return detail::fern(v % 3);
+}
+
 // model i (0..kCount-1): the plant's own grower and its variant
 inline VoxModel model(int i) {
     int p = 0, v = i;
     while (p < kPlants - 1 && v >= kVariants[p]) v -= kVariants[p], ++p;
     switch (p) {
-    case kFern: return detail::fern(v);
+    case kFern: return scanFern(v);
     case kHuckle: return detail::huckle(v);
     case kBeargrass: return detail::beargrass(v);
     case kKinnik: return detail::kinnik(v);

@@ -220,6 +220,18 @@ ANIMALS = {
     # (Gen_StandUp) and all -- at a polar bear's 3.8 m, in paint_polar's white. (The brown Bear's fur cards came out mottled;
     # its spec stays as polarbear_wm.spec.json, unused.)
     'polarbear': ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 3.80), [], 2.0),
+    # THE MALLARDS (user 2026-12-03: "find high quality mallard ducks and replace our ingame ones" -> "Repaint the WildMesh
+    # duck as a mallard drake and hen, and bake it through our animal pipeline"): WildMesh's Realistic "Duck" (a scaup-like
+    # grey duck on a goose rig -- SwimMove, SwimSteady_1..7 on the water) repainted in code (paint_mallard): the drake's
+    # green head, white collar, chestnut breast, grey flanks, black rump and white tail; the hen's mottled browns; both
+    # with the blue speculum and orange feet. ~2x a real mallard (58 cm), as the chicken is. To life/mallard_drake and
+    # life/mallard_hen: idle, swim, dabble (tipped up), preen (the wing stretch), look -- the lake's clips (ai/lake.cpp)
+    'mallard_drake': ('wildmesh100/WildMesh3D/Realistic Animals/Duck/SK_Duck.fbx', 'mallard_wm.spec.json', ('length', 1.20), [], 1.0),
+    'mallard_hen':   ('wildmesh100/WildMesh3D/Realistic Animals/Duck/SK_Duck.fbx', 'mallard_wm.spec.json', ('length', 1.10), [], 1.0),
+    # ...AND THEIR DUCKLINGS (user 2026-12-03: "I want you to create ducklings for the adult ducks on asset.bat"): the same duck,
+    # ~2x a real two-week duckling (~22 cm) as the adults are 2x theirs, in the down's colours (paint_mallard, duckling=True):
+    # the dark olive-brown crown, back and tail, the yellow face, throat and belly, the dark stripe through the eye, a grey bill
+    'mallard_duckling': ('wildmesh100/WildMesh3D/Realistic Animals/Duck/SK_Duck.fbx', 'mallard_wm.spec.json', ('length', 0.65), [], 1.0),
     # POLAR BEAR CUBS (user 2026-11-18: "also create polar bear cubs"): the same bear at a cub's 1.65 m, as bear_cub is
     'polarbear_cub': ('wildmesh100/WildMesh3D/Realistic Animals/BlackBear/SK_BlackBear.fbx', 'blackbear_wm.spec.json', ('length', 1.65), [], 1.0),
     # A HIGH QUALITY BASS AND OWL (user 2026-11-18): Sketchfab CC-BY scans, unrigged -- tools/fish_swim.py makes the bass's
@@ -599,6 +611,101 @@ IGUANA_BELLY = [_hex(h) for h in ('#9a7a4c', '#b39160', '#c8a874', '#d9bd8a', '#
 HEN_WHITE = [_hex(h) for h in ('#cfccc4', '#e2dfd8', '#efede8', '#f8f7f3', '#fdfdfb')]
 HEN_RED = [_hex(h) for h in ('#a8161a', '#c8202a', '#de3a34')]
 HEN_YELLOW = [_hex(h) for h in ('#d98a28', '#eba43a', '#f4bd4e')]
+
+
+# THE MALLARDS' COLOURS (paint_mallard), each deep shade to highlight
+MAL_GREEN = [_hex(h) for h in ('#0c3519', '#124a25', '#196232', '#237a40', '#2f8f4e')]
+MAL_COLLAR = [_hex(h) for h in ('#e4e4de', '#f4f4ee')]
+MAL_CHEST = [_hex(h) for h in ('#47231a', '#5a2d1f', '#6d3826', '#7f4530')]
+MAL_FLANK = [_hex(h) for h in ('#9e9e98', '#b4b4ad', '#c6c6bf', '#d6d6d0')]
+MAL_BACK = [_hex(h) for h in ('#564b40', '#685c4f', '#7b6e5e', '#8e806d')]
+MAL_WING = [_hex(h) for h in ('#5e5853', '#716a64', '#847d76', '#978f88')]
+MAL_SPECULUM = [_hex(h) for h in ('#262c86', '#3542ab', '#4558c6')]
+MAL_RUMP = [_hex(h) for h in ('#101012', '#19191c', '#232327')]
+MAL_TAILW = [_hex(h) for h in ('#d4d4ce', '#e8e8e2')]
+MAL_DBILL = [_hex(h) for h in ('#b09c34', '#c8b542', '#dccb54')]
+MAL_FEET = [_hex(h) for h in ('#c9601a', '#df7424', '#ec8a32')]
+MAL_HBODY = [_hex(h) for h in ('#3b2818', '#563b24', '#755232', '#936b44', '#b08658', '#c69e6e')]
+MAL_HHEAD = [_hex(h) for h in ('#6a4f34', '#876848', '#a3835c', '#bb9b70')]
+MAL_HCROWN = [_hex(h) for h in ('#33251a', '#463424')]
+MAL_HBILL = [_hex(h) for h in ('#bd6424', '#d27a2c', '#e08e3c')]
+MAL_HSADDLE = [_hex(h) for h in ('#3e3024', '#4c3c2c')]
+MAL_HTAIL = [_hex(h) for h in ('#a2845f', '#bea17a', '#d4bf9c')]
+# (the duckling's down)
+MAL_KDOWN = [_hex(h) for h in ('#2f2718', '#3f3420', '#51432a', '#625235')]
+MAL_KYELLOW = [_hex(h) for h in ('#b89a2c', '#cfb03c', '#e0c452', '#eed66c')]
+MAL_KBILL = [_hex(h) for h in ('#36322c', '#47423a')]
+MAL_KFEET = [_hex(h) for h in ('#5e5a3c', '#746e4a')]
+
+
+def paint_mallard(Pm, F, Frgb, d, drake=True, duckling=False):
+    """WildMesh's grey duck as a MALLARD, on the rest-pose TRIANGLES (they ride every clip): the parts found by where
+    they sit in the placed rest pose (facing -y, z up) -- the bone marks are too thinly weighted to carve with, all but
+    the head's and the legs' -- the bill the front 14% of the length, the head above 77% of the height in the front third,
+    the neck under it (the drake's white collar its lowest band), the breast the rest of the front third, the wings the
+    wing bones' triangles (the speculum a patch on their outer, lower, middle-back part), the rump and tail the back 23%
+    (white at the very tip on the drake), the flanks and back the rest; the feet the leg bones' under the belly. Each part
+    keeps the texture's own light and dark by rank (_ramp)."""
+    def has(key, n=1):
+        if ('mark_' + key) not in d or not len(d['mark_' + key]):
+            return np.zeros(len(F), bool)
+        return np.isin(F, d['mark_' + key]).sum(1) >= n
+    C = Pm[F].mean(1)
+    lo, hi = C.min(0), C.max(0)
+    yn = (C[:, 1] - lo[1]) / max(1e-6, hi[1] - lo[1])   # 0 the bill's tip .. 1 the tail's
+    zn = (C[:, 2] - lo[2]) / max(1e-6, hi[2] - lo[2])   # 0 the feet .. 1 the crown
+    xn = np.abs(C[:, 0] - C[:, 0].mean()) / max(1e-6, 0.5 * (hi[0] - lo[0]))
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    legs = has('legs') & (zn < 0.22)
+    front = yn < 0.33
+    bill = front & (yn < 0.14) & (zn > 0.60) & ~legs
+    head = front & (zn >= 0.77) & ~bill
+    neck = front & (zn >= 0.63) & (zn < 0.77) & ~bill
+    collar = neck & (zn < 0.69)
+    chest = front & (zn < 0.63) & ~legs
+    wing = (has('arms', 2) | has('wingf', 2)) & (zn > 0.30) & ~front & ~legs
+    spec = wing & (yn > 0.54) & (yn < 0.70) & (zn < 0.50) & (xn > 0.55)
+    tail = (yn > 0.77) & ~legs & ~wing
+    tip = tail & (yn > 0.92)
+    rest = ~(legs | bill | head | neck | chest | wing | tail)
+    back = rest & (zn > 0.60)
+    flank = rest & ~back
+    if duckling:   # (the down: no speculum, no collar -- dark above, yellow below and on the face, a dark eye stripe)
+        crown = head & (zn > 0.90)
+        stripe = head & (zn > 0.82) & (zn <= 0.90) & (yn > 0.08)
+        _ramp(Frgb, legs, MAL_KFEET, lum)
+        _ramp(Frgb, bill, MAL_KBILL, lum)
+        _ramp(Frgb, (head & ~crown & ~stripe) | neck | chest | flank, MAL_KYELLOW, lum)
+        _ramp(Frgb, crown | stripe | back | wing | tail, MAL_KDOWN, lum)
+        print('           mallard duckling: %d tris -- bill %d, head %d (crown %d, stripe %d), neck %d, breast %d, wing %d, tail %d, '
+              'back %d, flank %d, feet %d' % (len(F), int(bill.sum()), int(head.sum()), int(crown.sum()), int(stripe.sum()), int(neck.sum()),
+              int(chest.sum()), int(wing.sum()), int(tail.sum()), int(back.sum()), int(flank.sum()), int(legs.sum())))
+        return
+    _ramp(Frgb, legs, MAL_FEET, lum)
+    _ramp(Frgb, spec, MAL_SPECULUM, lum)
+    if drake:
+        _ramp(Frgb, bill, MAL_DBILL, lum)
+        _ramp(Frgb, head | (neck & ~collar), MAL_GREEN, lum)
+        _ramp(Frgb, collar, MAL_COLLAR, lum)
+        _ramp(Frgb, chest, MAL_CHEST, lum)
+        _ramp(Frgb, wing & ~spec, MAL_WING, lum)
+        _ramp(Frgb, back, MAL_BACK, lum)
+        _ramp(Frgb, flank, MAL_FLANK, lum)
+        _ramp(Frgb, tail & ~tip, MAL_RUMP, lum)
+        _ramp(Frgb, tip, MAL_TAILW, lum)
+    else:
+        crown = head & (zn > 0.92)
+        saddle = bill & (zn > 0.82)
+        _ramp(Frgb, bill & ~saddle, MAL_HBILL, lum)
+        _ramp(Frgb, saddle, MAL_HSADDLE, lum)
+        _ramp(Frgb, (head & ~crown) | neck, MAL_HHEAD, lum)
+        _ramp(Frgb, crown, MAL_HCROWN, lum)
+        _ramp(Frgb, chest | back | flank | (wing & ~spec) | (tail & ~tip), MAL_HBODY, lum)
+        _ramp(Frgb, tip, MAL_HTAIL, lum)
+    print('           mallard %s: %d tris -- bill %d, head %d, neck %d (collar %d), breast %d, wing %d (speculum %d), '
+          'tail %d (tip %d), back %d, flank %d, feet %d' % ('drake' if drake else 'hen', len(F), int(bill.sum()), int(head.sum()),
+          int(neck.sum()), int(collar.sum()), int(chest.sum()), int(wing.sum()), int(spec.sum()), int(tail.sum()), int(tip.sum()),
+          int(back.sum()), int(flank.sum()), int(legs.sum())))
 
 
 def _ramp(Frgb, sel, cols, lum):
@@ -1174,6 +1281,8 @@ def bake(name, only_clip=None, meta_only=False):
     # ...AND THE ROOSTER'S comb, wattles, beak and legs, on his own plumage
     if name == 'rooster':
         paint_chicken(place(ref), F, Frgb, d, white_body=False)
+    if name in ('mallard_drake', 'mallard_hen', 'mallard_duckling'):
+        paint_mallard(place(ref), F, Frgb, d, drake=name == 'mallard_drake', duckling=name == 'mallard_duckling')
     # -- EYES FOUND ON THE HEAD, for a rig with no eye bones (the chicken) ----
     # spec "eyesFromHead": [back, up] -- the eye stands `back` of the head's
     # length behind its front (the beak's tip) and `up` of its height up; each

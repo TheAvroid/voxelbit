@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include "world/world_campflame.h"   // campFlameStop at shutdown
 #include "platform/app_unit.h"
 #include "world/world_wind.h"
 #include "platform/args.h"   // settingsFile
@@ -380,6 +381,7 @@ void ForestApp::onShutdown() {
     saveWindowPlacement();
     saveSettings();
     windField().stop();   // its thread and its Vulkan device
+    campFlameStop();      // ...and the campfires' flame's (world/world_campflame.h)
 
     // -- AND THEN LEAVE, RATHER THAN UNWIND -----------------------------
     //

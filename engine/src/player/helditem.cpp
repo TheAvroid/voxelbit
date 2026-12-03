@@ -9,6 +9,12 @@
 
 namespace v2 {
 
+// THE MENU'S HAND STEPPING ASIDE (see xform): which slot, and how far down, 0..1 of the swap's drop. Written by
+// ForestApp::tickCraft each frame of a flight to the hand. Plain values: a live reload starting them over only lets
+// the arm back up.
+int gHeldRetractTool = -1;
+float gHeldRetractK = 0.0f;
+
 bool HeldItem::add(World &world, const char *name, const std::string &voxPath, const HeldPose &pose,
              Takes takes, int selfMergeTol,
              const HeldPose *adsPose) {
@@ -1044,7 +1050,13 @@ auto HeldItem::xform(const V6Camera &cam, float bobPhase, float bobAmp) const ->
     // and is moving fastest as it goes off the bottom, where nothing can
     // see it stop.
     const float outK = swapOutK();
-    if (outK >= 0.0f) hy -= kSwapOutVox * outK * outK;
+    float outDrop = outK >= 0.0f ? outK * outK : 0.0f;
+    // ...OR THE MENU'S HAND STEPPING ASIDE FOR WHAT FLIES INTO IT (user 2026-12-03: "when the player picks up an item and
+    // the hand held item smoothly goes to the hand (like from the barrel for example) have the hand smoothly retract from
+    // the screen instead of instantly dissapearing"): tickCraft lowers the empty arm (or the hammer) over the item's
+    // flight, so it is already off the bottom when the item lands -- and stays there through the swap's own drop
+    if (gHeldRetractTool >= 0 && drawnTool() == gHeldRetractTool) outDrop = maxf(outDrop, gHeldRetractK);
+    hy -= kSwapOutVox * outDrop;
     // The forward part does NOT overshoot -- only the lift does. A tool that
     // also swung toward the camera and back read as being shoved rather than
     // bounced, and the ask was for one of those. maxf clips the spring's

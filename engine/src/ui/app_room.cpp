@@ -15,6 +15,9 @@
 #include "ui/vrheadset.h"     // vr.bat's headset -- buildDeckVr
 #include "ai/songgen.h"       // vr.bat's songbirds: the game's own, grown as Birds grows them
 #include "world/uservox.h"    // apple.bat's apple: the game's own apple.vox (publishDeckApple)
+#include "core/noise.h"
+#include "world/world_campflame.h"   // the campfires' NVIDIA Flow flame (tickCampfires)
+#include "world/world_wind.h"        // ...leaned by the wind
 #include <filesystem>         // reloadStoneTools: the .vox files' times
 #include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
 #include <sstream>
@@ -22,6 +25,52 @@
 #include <thread>          // (the editor's read-ahead of the life folder)          // the asset editor's roaming (publishDeckCow)
 
 namespace v2 {
+
+// THE STRIKE AT HALF SPEED (user 2026-12-03: "can you slow down the flint and steel animation in half"): 24 -> 12 fps --
+// each frame held twice kFlintFrameMs, the sparks timed to the same clock (heldDrawModel, the ember step)
+static constexpr double kFlintSlow = 2.0;
+// THE WHITE PIECE, SLID -- NOT STEPPED (user 2026-12-03: "the animation of the flint steel seems to be on the grid ... make
+// the white part operate smoothly when animating"): the file keys the white striker a whole voxel a frame, so it jumped.
+// Now the hand draws frame 0 WITHOUT it (gFlintSmoothBase), and the white piece is a held model of its own
+// (gFlintSmoothWhite, frame 0's place, the same box) drawn in the rod line's last slot, moved each frame by where its
+// middle is BETWEEN the two keys either side of now (gFlintWhiteAt, x / height / depth in voxels). Both are two of the
+// strike's own frame models, read again (replaceHeldVox -- recorded, not a blocking build, as the stone tools' live
+// reload). Made once, at reloadStoneTools (before the hand is drawn); plain values, so a blink reload only makes them again
+static int gFlintSmoothBase = -1, gFlintSmoothWhite = -1, gFlintWhiteN = 0;   // (made again after a reload: the hand mask reads them -- world_held gHeldVolReg)
+static float gFlintWhiteAt[16][3] = {};
+static bool gFlintSmoothTried = false, gFlintWhiteShown = false;
+static constexpr int kFlintWhiteSlot = kLinePieceInstances - 1;   // (the rod's line never reaches it while the flint is out)
+// THE STRIKE'S SOUND (user 2026-12-03: "find a high quality sound when striking the flint and steel"): a real flint wheel
+// on steel -- George Karagioules' "Lighter.wav" (The Source Collection, Sonniss GDC 2016; royalty free, so it lives in the
+// gitignored sound/nature), three of its strikes cut to 0.2 s at -3 dBFS peak -- one a strike, never the same twice
+// running, as the white piece reaches the end of its stroke (where the embers leave). Loaded on the first strike
+static int gFlintCue[3] = {-2, -2, -2};
+static int gFlintCueLast = -1;
+static constexpr float kFlintCueBase = 0.10f;   // (the pick-up's 0.063 at -10 LUFS; a 0.2 s transient reads quieter)
+bool flintSteelFrames(std::vector<VoxModel> *out, bool turned, std::vector<std::array<float, 14>> *parts);   // (below)
+// ...THE USER'S OWN STRIKE NOW (user 2026-12-03: "take the sound from this clip: 2026-12-03 09-34-24 then make this sound the
+// flint and steel striking sound"): recordings/2026-12-03 09-34-24.mp4, 0.86-1.16 s, mono 48 kHz at -3 dBFS peak --
+// sound/flint_strike.wav, one take every strike (gFlintCue[0]; the three Sonniss takes in sound/nature are not played)
+// THE SPARK CATCHES A STICK, ONE IN TEN (the same message: "make this the sound when the spark catches the thing on fire..
+// theres a 10% chance the spark catches the thing on fire. have it only work on sticks for now"): every ember a strike
+// throws is noted with where and when it comes down (Particles::fallingEmber's own sum, gEmberLand); one that comes down
+// on a forest-floor stick (TreeStream::stickNear) catches it one time in ten -- the user's 2026-12-03 09-35-55.mp4
+// (1.58-3.98 s, sound/stick_catch.wav) -- and the stick burns kStickBurnMs: a flickering light at it, embers jumping off
+// it and a thread of smoke, then it is burned away (TreeStream::burnStick). Plain arrays: a blink reload keeps them
+struct EmberLand { bool live; double atMs; float p[3]; };
+static EmberLand gEmberLand[24] = {};
+struct StickFire { bool live; double startMs, nextEmberMs, nextSmokeMs; float p[3]; float wx, wz; };
+static StickFire gStickFire[4] = {};
+static int gCatchCue = -2;
+static constexpr float kCatchCueBase = 0.70f;   // (the clip is quiet: -32 LUFS at full -- ~-35 heard, the strike's level)
+static constexpr double kStickBurnMs = 14000.0;
+static constexpr int kStickCatchOneIn = 10;
+// THE RAW STEAK SIZZLES ON THE FIRE (user 2026-12-03: "add a high quality sizzling sound when the raw steak cooks"): a frying
+// pan's sizzle -- Soundopolis "Foley Plus", Sizzle_Frying Pan_Fienup_001 (Sonniss GDC; royalty free, so the gitignored
+// sound/nature; source in source/audio/sonniss/sizzle) -- its first 10.5 s, the cook's kSteakCookMs: the burst as it
+// lands, the steady sizzle, a fade as it is done. 120 Hz high-pass, -3 dBFS peak, -18.8 LUFS -> base 0.14 (~-36 heard)
+static int gSizzleCue = -2;
+static constexpr float kSizzleCueBase = 0.14f;
 
 auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
     static const std::vector<StackBake> t = {
@@ -459,6 +508,7 @@ static Vec3 gDragLook0, gDragSet0, gDragPanel0;
 static float gDragPitch0 = 0.0f, gDragLift0 = 0.0f;
 static float gMenuLift = 0.0f;   // metres, the whole menu up (+) or down
 extern int gButtonOnly;   // (world_arcade.cpp: >= 0, only that button -- the Esc compass alone)
+extern bool gBarrelColsOff;   // (player/app_mapedit.cpp: the barrels' hitboxes left out of walkWorld while true)
 static Vec3 turnY(const Vec3 &v, float c, float sn) { return Vec3(v.x * c + v.z * sn, v.y, v.z * c - v.x * sn); }
 
 void ForestApp::tickVolume3d() {
@@ -3845,8 +3895,9 @@ int ForestApp::heldDrawModel(const float *xf) const {
     }
     // THE FLINT AND STEEL (see flintFrames_): at rest its first frame; the right button held, the strike round and round
     if (flintTool_ >= 0 && !flintFrames_.empty() && held_.ready() && held_.drawnTool() == flintTool_ && m >= 0) {
-        const int f = !flintStriking_ ? 0 : int(std::max(0.0, simMs_ - flintStrikeAtMs_) / kFlintFrameMs) % int(flintFrames_.size());
+        const int f = !flintStriking_ ? 0 : int(std::max(0.0, simMs_ - flintStrikeAtMs_) / (kFlintFrameMs * kFlintSlow)) % int(flintFrames_.size());
         flintShown_ = f;
+        if (gFlintSmoothBase >= 0) return gFlintSmoothBase;   // (the white piece drawn apart, slid -- publishHeldFlintLight)
         return flintFrames_[size_t(f)];
     }
     return m;
@@ -4478,12 +4529,70 @@ bool ForestApp::throwSpear(float windup) {
 // rebuilt in place (World::replaceHeldVox, as the pencil's swap does) -- the rod's pole and line rows with it. The
 // first look records the times and reads nothing.
 void ForestApp::reloadStoneTools() {
+    // (THE FLINT'S WHITE PIECE ON ITS OWN, once -- see gFlintSmoothBase)
+    // (...made once more in a game that made it before world_held kept each held model's voxels, 2026-12-03 -- the hand
+    //  mask reads the drawn base's; a zero-initialised flag, so a live reload takes it)
+    static bool sFlintVolRedone;
+    if (!sFlintVolRedone) sFlintVolRedone = true, gFlintSmoothTried = false;
+    if (!gFlintSmoothTried &&flintTool_ >= 0 && flintFrames_.size() >= 3 && held_.ready()) {
+        gFlintSmoothTried = true;
+        std::vector<VoxModel> ff;
+        const auto isWhite = [](const VoxModel &m, uint8_t v) {
+            const auto &c = m.pal[size_t(v) - 1];
+            return c[0] > 240 && c[1] > 240 && c[2] > 240;
+        };
+        bool ok = flintSteelFrames(&ff, true, nullptr) && ff.size() == flintFrames_.size() && ff.size() <= 16;
+        VoxModel base, white;
+        int nw = 0;
+        if (ok) {
+            base = ff[0], white = ff[0];
+            for (size_t i = 0; i < base.m.size(); ++i) {
+                const uint8_t v = base.m[i];
+                if (!v) continue;
+                if (isWhite(base, v)) base.m[i] = 0, ++nw;
+                else white.m[i] = 0;
+            }
+            ok = nw > 0;
+        }
+        for (size_t f = 0; ok && f < ff.size(); ++f) {   // (its middle on every frame -- whole on each, or no slide)
+            const VoxModel &m = ff[f];
+            double ax = 0.0, ay = 0.0, az = 0.0;
+            int n = 0;
+            for (int z = 0; z < m.sz; ++z)
+                for (int y = 0; y < m.sy; ++y)
+                    for (int x = 0; x < m.sx; ++x) {
+                        const uint8_t v = m.at(x, y, z);
+                        if (v && isWhite(m, v)) ax += x + 0.5, ay += z + 0.5, az += y + 0.5, ++n;
+                    }
+            if (n != nw) ok = false;
+            else gFlintWhiteAt[f][0] = float(ax / n), gFlintWhiteAt[f][1] = float(ay / n), gFlintWhiteAt[f][2] = float(az / n);
+        }
+        const Tool &ft = held_.tool(flintTool_);
+        int sx = 0, sy = 0, sz = 0;
+        ok = ok && world_.replaceHeldVox(flintFrames_[1], base, "flint and steel (still)", &sx, &sy, &sz) && sx == ft.sx &&
+             sy == ft.sy && sz == ft.sz;
+        ok = ok && world_.replaceHeldVox(flintFrames_[2], white, "flint and steel (white piece)", &sx, &sy, &sz) &&
+             sx == ft.sx && sy == ft.sy && sz == ft.sz;
+        if (ok) {
+            gFlintSmoothBase = flintFrames_[1], gFlintSmoothWhite = flintFrames_[2], gFlintWhiteN = int(ff.size());
+            flintParts_.clear();   // (the white piece moves as its own instance now -- no stepped part for the motion vectors)
+            std::printf("v2: flint and steel -- the white piece slides (%d voxels, %d keys)%c", nw, gFlintWhiteN, 10);
+        } else {
+            gFlintSmoothBase = gFlintSmoothWhite = -1;
+            std::printf("v2: flint and steel -- the white piece stays stepped (not whole on every frame)%c", 10);
+        }
+        std::fflush(stdout);
+    }
     if (simMs_ - stoneVoxCheckMs_ < 1000.0) return;
     stoneVoxCheckMs_ = simMs_;
     if (stoneVoxStamp_.size() < size_t(held_.count())) stoneVoxStamp_.resize(size_t(held_.count()), -1);
     for (int i = 0; i < held_.count(); ++i) {
         const Tool &t = held_.tool(i);
-        if (t.models.empty() || t.bow || t.food || t.path.find("stone_tools/") == std::string::npos ||
+        // ...AND THE DECORATION'S HELD THINGS TOO (user 2026-12-03: "ok I updated stick_1. upload it or reload it in the
+        // game"): the stick, the seeds, the sapling -- read again the first time they are looked at (they were never
+        // watched, so the edit already made has no older stamp to differ from), then on every save as the stone tools
+        const bool decor = t.path.find("decoration/") != std::string::npos;
+        if (t.models.empty() || t.bow || t.food || (t.path.find("stone_tools/") == std::string::npos && !decor) ||
             t.path.size() < 4 || t.path.compare(t.path.size() - 4, 4, ".vox") != 0)
             continue;
         std::error_code ec;
@@ -4494,7 +4603,7 @@ void ForestApp::reloadStoneTools() {
         if (was == stamp) continue;
         const bool first = was == -1;
         was = stamp;
-        if (first) continue;
+        if (first && !decor) continue;
         VoxModel vm;
         std::string err;
         int sx = 0, sy = 0, sz = 0;
@@ -4608,7 +4717,6 @@ static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint3
             flame[e] = true;
             if (!flameId) flameId = uint8_t(e);
         }
-    if (!flameId) return false;
     int zLog = -1;   // the top of the logs
     for (int z = 0; z < sz; ++z)
         for (int y = 0; y < sy; ++y)
@@ -4616,8 +4724,10 @@ static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint3
                 const uint8_t v = at(x, y, z);
                 if (v && !flame[v]) zLog = std::max(zLog, z);
             }
-    const int zS = std::min(zLog + 2, sz - 3);
-    if (zS < 1 || steak.sx > sx || steak.sy > sy) return false;
+    // (NO FLAME IN THE FILE -- user 2026-12-03, campfire.vox's orange taken out, the flame Flow's: the steak rests a voxel
+    //  over the logs, the box made tall enough by loadCampfires, and no drawn flame round it -- Flow's goes round it)
+    const int zS = flameId ? std::min(zLog + 2, sz - 3) : zLog + 2;
+    if (zS < 1 || steak.sx > sx || steak.sy > sy || (!flameId && zS + steak.sz > sz)) return false;
     // the steak's colours into free entries
     uint8_t map[256] = {};
     int freeE = 1;
@@ -4651,9 +4761,10 @@ static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint3
             const size_t i = size_t(x + y * sx);
             if (meat[i]) {
                 at(x, y, zS) = meat[i];
-                if (!at(x, y, zS - 1)) at(x, y, zS - 1) = flameId;   // the sheet under it
+                if (flameId && !at(x, y, zS - 1)) at(x, y, zS - 1) = flameId;   // the sheet under it
                 continue;
             }
+            if (!flameId) continue;
             bool rim = false;   // next to the meat, side on
             const int nx[4] = {x - 1, x + 1, x, x}, ny[4] = {y, y, y - 1, y + 1};
             for (int k = 0; k < 4; ++k)
@@ -4918,14 +5029,81 @@ void ForestApp::tickNightEyes() {
     nightEyesShown_ = true;
 }
 
+// -- THE FLAME, NVIDIA FLOW'S (user 2026-12-03: "now there is no orange voxels in the vox file. I want you to create your
+// own flame within the middle of the campfire. Use nvidia's libraries like flow, blast, and physx") ---------------------
+// world/world_campflame.h burns each placed fire in its own Flow grid; here each readback becomes voxels: every fire its
+// OWN flyer model -- its logs (and the steak, when one is on) and the flame Flow holds over them, one mesh, made again at
+// each readback (15 a second) and drawn in the campfire's own slot. The model is made from the cooking frame (logs +
+// steak) so its colour table holds both; the flame wears the sparks' glowing materials: the hottest the white-hot spark,
+// the body the campfire's old flame orange, the cooling tips the red ember. Plain globals (a live reload keeps them)
+VoxModel gCampPlainVox, gCampCookVox;          // (loadCampfires: frame 0, plain and with a steak)
+int gCampFlameModel[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
+bool gCampFlameShown[8] = {};
+uint64_t gCampFlameStep = 0;
+int gCampFlameBox[8][3] = {};                  // (each fire's mesh box, voxels: across, up, along)
+float gCampFlameMid[8][4] = {};                // (its burning cells' middle over the box's bottom, m: x, y, z across/up/along; [3] cells)
+long long gCampFlameVoxStamp = -1;             // (the frames the models were made from -- remade when campfire.vox is)
+// ...AND THE EMBERS IT SPITS, PHYSX'S: a pocket of sap pops and throws a coal out -- a small box in the physics scene, thrown
+// up and out, falling, bouncing and rolling on whatever PhysX knows there (held above the ground the player walks); drawn on
+// the fire's own 10 cm lattice in its model (a voxel where the body is, while it is in the fire's box), white-hot, then
+// orange, then the red of a cooling coal, then out. A few a fire, now and then
+struct CampEmber { bool live = false; int h = -1; int fire = 0; double bornMs = 0.0; double lifeMs = 0.0; float p[3] = {}; };
+CampEmber gCampEmber[32];
+double gCampEmberNextMs[8] = {};
+uint32_t gCampEmberRng = 0x2545F491u;
+// (each fire's model PER FRAME IT WAS MADE FROM -- [0] the plain logs, [1] with the steak: the voxels' colour entries are
+//  that frame's, so the logs drawn from the plain frame into the steak's model came out in the wrong colours -- user
+//  2026-12-03, purple, yellow and green logs)
+int gCampFlameModelBy[8][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
+long long gCampFlameByStamp = -1;
+bool gCampTablesSet = false;
+double gCampHurtAtMs = -1e9;
+double gCampFlameLogMs[8] = {};   // (the last heart the fire took -- see tickCampfires' burn)
+// THE BENCH'S CAMPFIRE BURNS TOO (user 2026-12-03: "put the fire into the campfire in the crafting bench"): while the bench
+// shows a campfire it asks for its flame each frame (benchCampFlame); tickCampfires adds one more fire to Flow's -- no
+// wind, no steak, no embers -- and meshes its logs and flame into a model of its own, which the bench draws in the plain
+// one's place
+double gBenchCampAskMs = -1e9;
+int gBenchCampModel = -1;
+int gBenchCampBox[3] = {};
+bool gBenchCampShown = false;
+long long gBenchCampStamp = -1;
+int benchCampFlame(double nowMs, int *sx, int *sy, int *sz) {
+    gBenchCampAskMs = nowMs;
+    if (!gBenchCampShown || gBenchCampModel < 0) return -1;
+    *sx = gBenchCampBox[0], *sy = gBenchCampBox[1], *sz = gBenchCampBox[2];
+    return gBenchCampModel;
+}
+
 void ForestApp::loadCampfires() {
     std::vector<VoxModel> fr;
     if (!campfireFrames(&fr)) return;
+    // A FIRE WITH NO FLAME DRAWN (Flow's flame since 2026-12-03): every frame made tall enough for a steak laid a voxel over
+    // the logs -- the plain fire and the one cooking are one box, so they swap in place
+    {
+        bool orange = false;
+        for (const VoxModel &f : fr)
+            for (uint8_t v : f.m)
+                if (v && size_t(v) <= f.pal.size() && campfireOrange(f.pal[size_t(v) - 1])) orange = true;
+        VoxModel steak;
+        std::string err;
+        if (!orange && !fr.empty() && voxLoadRef(opt_.steak + "#raw", &steak, &err)) {
+            int zLog = -1;
+            const VoxModel &f0 = fr[0];
+            for (int z = 0; z < f0.sz; ++z)
+                for (int i = 0; i < f0.sx * f0.sy; ++i)
+                    if (f0.m[size_t(i + z * f0.sx * f0.sy)]) zLog = std::max(zLog, z);
+            const int want = zLog + 2 + steak.sz;
+            for (VoxModel &f : fr)
+                if (f.sz < want) f.m.resize(size_t(f.sx) * size_t(f.sy) * size_t(want), 0), f.sz = want;
+        }
+    }
     const size_t forcedWas = world_.forcedColour_.size();
     for (size_t f = 0; f < fr.size(); ++f) {
         campfireFlameIsSpark(world_, fr[f]);   // (each frame's flame: one may wear an orange another does not)
         const int m = world_.addFlyerModel(fr[f], "campfire frame " + std::to_string(f), &campSx_, &campSy_, &campSz_, false, 0);
         if (m >= 0) campfireModels_.push_back(m);
+        if (f == 0) gCampPlainVox = fr[f];   // (the flame's logs -- see gCampFlameModel)
     }
     // ...and each frame again with a raw steak on it (the same box, so it swaps in place)
     {
@@ -4943,6 +5121,7 @@ void ForestApp::loadCampfires() {
                 const int m = world_.addFlyerModel(ck, "campfire + steak " + std::to_string(f), &csx, &csy, &csz, false, 0);
                 if (m < 0 || csx != campSx_ || csy != campSy_ || csz != campSz_) break;
                 campfireCookModels_.push_back(m);
+                if (f == 0) gCampCookVox = ck;   // (...and with a steak on)
             }
         if (campfireCookModels_.size() != campfireModels_.size()) campfireCookModels_.clear();
     }
@@ -5179,6 +5358,72 @@ void ForestApp::tickPlacedTorches() {
 
 // ...AND EACH A LIGHT, as the placed campfires are (publishCampfireLights): the flame's middle, three voxels down its tip
 void ForestApp::publishPlacedTorchLights() {
+    // THE STICKS ON FIRE (see EmberLand): the embers that have come down asked after a stick, then each burning one's light,
+    // its jumping embers and its smoke -- here, every frame, after the embers' own lights
+    {
+        float rf = 0.0f;
+        for (EmberLand &el : gEmberLand) {
+            if (!el.live || simMs_ < el.atMs) continue;
+            el.live = false;
+            Vec3 mid{0, 0, 0};
+            float wx = 0.0f, wz = 0.0f;
+            if (!trees_.stickNear(Vec3(el.p[0], el.p[1], el.p[2]), 0.12f, &mid, &wx, &wz)) continue;
+            bool burning = false;
+            for (const StickFire &sf : gStickFire) burning = burning || (sf.live && sf.wx == wx && sf.wz == wz);
+            if (burning) continue;
+            const bool caught = std::rand() % kStickCatchOneIn == 0;
+            std::printf("v2: a spark came down on a stick -- %s%c", caught ? "IT CAUGHT" : "no catch (1 in 10)", 10);
+            std::fflush(stdout);
+            if (!caught) continue;
+            StickFire *slot = &gStickFire[0];
+            for (StickFire &sf : gStickFire)
+                if (!sf.live) { slot = &sf; break; }
+                else if (sf.startMs < slot->startMs) slot = &sf;   // (all four burning: the oldest goes out)
+            *slot = StickFire{true, simMs_, simMs_, simMs_ + 400.0, {mid.x, mid.y, mid.z}, wx, wz};
+            if (gCatchCue == -2) gCatchCue = toolSfx_.loadCue(opt_.soundDir + "/stick_catch.wav", kCatchCueBase, 2);
+            if (gCatchCue >= 0) toolSfx_.playCue(gCatchCue);
+        }
+        const WalkWorld g = groundWorld();
+        const auto rnd = [] { return float(std::rand()) / float(RAND_MAX); };
+        for (StickFire &sf : gStickFire) {
+            if (!sf.live) continue;
+            const double age = simMs_ - sf.startMs;
+            if (age >= kStickBurnMs) {   // (burned away)
+                sf.live = false;
+                const bool gone = trees_.burnStick(world_, sf.wx, sf.wz);
+                std::printf("v2: the stick burned out%s%c", gone ? " -- gone" : "", 10);
+                std::fflush(stdout);
+                continue;
+            }
+            // up over ~1 s, steady, then dying over the last third
+            const float u = float(age / kStickBurnMs);
+            const float lv = std::min(1.0f, float(age) / 1000.0f) * (u < 0.66f ? 1.0f : std::max(0.0f, (1.0f - u) / 0.34f));
+            const Vec3 at(sf.p[0], sf.p[1] + 0.08f, sf.p[2]);
+            if (simMs_ >= sf.nextEmberMs && lv > 0.15f) {   // (an ember jumps off it -- up, and back down beside it)
+                sf.nextEmberMs = simMs_ + 90.0 + 160.0 * double(rnd()) / double(std::max(0.3f, lv));
+                const Vec3 o(0.12f * (rnd() - 0.5f), 0.0f, 0.12f * (rnd() - 0.5f));
+                const Vec3 v(0.5f * (rnd() - 0.5f), 0.5f + 1.1f * rnd() * lv, 0.5f * (rnd() - 0.5f));
+                particles_.fallingEmber(at + o, v, [&](float x, float z) { return walkGroundM(g, x, z); }, simMs_);
+            }
+            if (simMs_ >= sf.nextSmokeMs) {   // (a thread of smoke)
+                sf.nextSmokeMs = simMs_ + 220.0 + 200.0 * double(rnd());
+                const Vec3 s0 = at + Vec3(0.0f, 0.15f, 0.0f);
+                particles_.trail(s0, s0 + Vec3(0.0f, 0.05f, 0.0f), 1, simMs_, 0.25f);
+            }
+            // its light, flickering
+            rf += 1.0f;
+            const float fl = 0.80f + 0.12f * std::sin(float(simMs_) * 0.013f + rf) + 0.08f * std::sin(float(simMs_) * 0.031f + 2.0f * rf);
+            if (tracer_.bulbs.size() >= size_t(kBulbSlots)) tracer_.bulbs.resize(size_t(kBulbSlots) - 1);
+            tracer_.bulbGain.resize(tracer_.bulbs.size(), 1.0f);
+            tracer_.bulbs.push_back(at + Vec3(0.0f, 0.12f, 0.0f));
+            tracer_.bulbGain.push_back(kTorchLightGain * lv * fl);
+            if (tracer_.bulbMtl == 0xFFFFFFFFu) {   // (all fire: the ember's colour, as the torches')
+                tracer_.bulbRadiance = Vec3(kSparkEmit[0], kSparkEmit[1], kSparkEmit[2]);
+                tracer_.bulbRadius = 0.05f;
+                tracer_.bulbPos = tracer_.bulbs.front();
+            }
+        }
+    }
     if (torches_.empty() || torchPropModels_.empty()) return;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     struct Near { float d2; Vec3 p; };
@@ -5537,6 +5782,10 @@ int ForestApp::barrelUnderCrosshair(float reachM) const {
 // LEFT CLICK ON A PLACED BARREL STORES WHAT THE HAND HOLDS, and only that (user 2026-11-02: "left click is only for
 // storing items" -- its storage is the right click's, openBarrel). True: the click was the barrel's (no swing goes
 // through it into whatever stands behind), an empty hand too
+// (the barrel a thing from the hand is going into, its lid off for it -- tickBarrels' lid; held off till gBarrelStoreLidMs
+//  after it lands)
+static int gBarrelStoreTo = -1;
+static double gBarrelStoreLidMs = -1e9;
 bool ForestApp::clickBarrel() {
     const int i = barrelUnderCrosshair(8.0f);   // (placeBarrel's reach)
     if (i < 0) return false;
@@ -5565,10 +5814,25 @@ bool ForestApp::clickBarrel() {
         std::fflush(stdout);
         return true;
     }
+    // ONE OF A KIND STAYS ONE (user 2026-12-03: "dont let flint and steel be able to be stackable"): a barrel's items merge
+    // by kind (the landing adds the count), so a second flint and steel -- made again after the first went in -- became
+    // "2" there, and taking them out gave one back (give() holds a tool to one) and lost the other. A tool that does not
+    // stack (HeldItem::stacks: everything but food, wheat, seeds, sticks and saplings) is refused by a barrel that has one
+    if (!held_.stacks(t))
+        for (const auto &it : barrels_[size_t(i)].items)
+            if (it.first == c && it.second > 0) {
+                toolSfx_.craftDenied();
+                std::printf("v2: barrel %d already holds a %s -- one of a kind%c", barrels_[size_t(i)].kind + 1, held_.tool(t).name, 10);
+                std::fflush(stdout);
+                return true;
+            }
     const int pile = held_.stacks(t) ? std::max(1, held_.tool(t).stack) : 1;
     barrelFlyItem_ = c, barrelFlyTo_ = i, barrelFlyT0_ = simMs_;
     barrelFlyCount_ = std::min(pile, room);
     barrelFlyFrom_ = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;   // (the hand)
+    // (THE BARREL OPENS FOR IT -- its lid off and its squash, as the storage's opening: see tickBarrels' lid)
+    gBarrelStoreTo = i, gBarrelStoreLidMs = -1e9;
+    if (!(storageUp && barrelOpen_ == i)) barrels_[size_t(i)].shakeMs = simMs_, barrelDirty_ = true;
     if (barrelFlyCount_ < pile) {
         for (int q = 0; q < barrelFlyCount_; ++q) held_.consume(t);   // (part of the pile: the rest stays in the hand)
     } else {
@@ -5661,15 +5925,9 @@ bool ForestApp::openBarrel() {
     const int i = barrelUnderCrosshair(8.0f);
     if (i < 0) return false;
     if (barrelFlyItem_ >= 0) return true;
-    // ...UNLESS THE HAND HOLDS SOMETHING IT CAN TAKE: THAT GOES IN (user 2026-12-02: "make it where when I right click on the
-    // barrel with the items im holding, have it go to the barrel and be stored"): clickBarrel's store -- the pile flies from
-    // the hand into it; an empty hand (or a tool it does not take) still opens it
-    {
-        const int t = held_.ready() ? held_.selected() : -1;
-        if (t >= 0 && held_.tool(t).carried && held_.tool(t).bare < 0 && !menuHandTool(t))
-            for (int k = 0; k < int(craftShow_.size()); ++k)
-                if (craftShow_[size_t(k)].tool == t && craftShow_[size_t(k)].model >= 0) return clickBarrel();
-    }
+    // (WHATEVER THE HAND HOLDS -- user 2026-12-02: "when I left click on the barrel, the item goes in, this is correct. when I
+    //  right click on the barrel, it opens up, no matter if I have an item in hand or not": the right click with a storable
+    //  thing in hand stored it, from earlier the same day; storing is the left click's alone now -- clickBarrel)
     barrels_[size_t(i)].shakeMs = simMs_;
     barrelOpen_ = i;
     barrelOpenAtMs_ = simMs_ + kBarrelShakeMs;
@@ -5727,7 +5985,9 @@ void ForestApp::tickBarrels() {
         static int every = 0;
         const bool look = ++every % 10 == 0 || std::any_of(barrels_.begin(), barrels_.end(), [](const PlacedBarrel &b) { return b.falling; });
         if (look) {
+            gBarrelColsOff = true;   // (the barrels' own hitboxes left out: a barrel must not stand on itself -- app_mapedit barrelCols)
             const WalkWorld w = walkWorld();
+            gBarrelColsOff = false;
             bool landed = false;
             for (PlacedBarrel &b : barrels_) {
                 const float x = float(b.wx - ox), z = float(b.wz - oz);
@@ -5785,23 +6045,25 @@ void ForestApp::tickBarrels() {
             toolSfx_.knock();
             saveBarrels();
             barrelFlyItem_ = -1;
+            gBarrelStoreLidMs = simMs_ + 180.0;   // (the lid shuts a moment after it lands -- see storeIn)
             if (craftOpen_ && barrelOpen_ == barrelFlyTo_) refreshInv();   // (its storage up: shown there now -- clickBarrel)
         } else {
             const PlacedBarrel &b = barrels_[size_t(barrelFlyTo_)];
             const int k = b.kind;
             const Vec3 base(float(b.wx - ox), b.y - VOXEL_M, float(b.wz - oz));
             const Vec3 top = base + Vec3(0.0f, float(barrelSy_[k]) * VOXEL_M + 0.25f, 0.0f);
-            const Vec3 inside = base + Vec3(0.0f, 0.5f * float(barrelSy_[k]) * VOXEL_M, 0.0f);
             const CraftShow &fs = craftShow_[size_t(barrelFlyItem_)];
-            float size = 0.45f / (float(std::max(fs.sx, std::max(fs.sy, fs.sz))) * VOXEL_M);   // (hand size: ~45 cm long)
-            size = std::min(size, 1.0f);
+            // (AT ITS OWN SIZE ALL THE WAY -- user 2026-12-02: "when the hand held items go into the barrel, dont shrink it, keep
+            //  it to size": the world's 10 cm voxels, as the storage shows it; was capped to ~45 cm and shrunk to nothing as it
+            //  went in. It sinks to the barrel's floor instead, and is gone as it lands)
+            const float size = 1.0f;
+            const Vec3 inside = base + Vec3(0.0f, 0.5f * float(fs.sy) * VOXEL_M + VOXEL_M, 0.0f);
             if (u < 0.75f) {   // the arc to over the top
                 const float a = u / 0.75f, e = a * a * (3.0f - 2.0f * a);
                 flyAt = barrelFlyFrom_ + (top - barrelFlyFrom_) * e + Vec3(0.0f, 0.35f * std::sin(3.1415927f * e), 0.0f);
-            } else {   // ...and down into it, shrinking away
+            } else {   // ...and down into it
                 const float a = (u - 0.75f) / 0.25f;
-                flyAt = top + (inside - top) * a;
-                size *= 1.0f - a;
+                flyAt = top + (inside - top) * (a * a);   // (falling: quickening)
             }
             const float spin = 7.0f * u;
             flyR = Vec3(std::cos(spin), 0.0f, std::sin(spin)) * size;
@@ -5826,10 +6088,16 @@ void ForestApp::tickBarrels() {
     // THE LID (see gLidT): off while the barrel is open or opening, shut again as its things go back in
     {
         const bool closingNow = barrelOpenAtMs_ < -1.5e9;
-        const bool want = barrelOpen_ >= 0 && barrelOpen_ < n &&
-                          (!closingNow || gBarrelCloseT0 < 0.0 ||
-                           simMs_ - gBarrelCloseT0 < std::max(0.55 * kBarrelCloseMs, gBarrelCloseMs - 200.0));   // (shut as the last voxels go in)
-        if (want && gLidBarrel != barrelOpen_) gLidBarrel = barrelOpen_, gLidT = 0.0f;
+        // (...AND FOR A THING GOING IN -- user 2026-12-02: "when the item goes into the barrel, open the lid... play the whole
+        //  barrel opening animation": off as it leaves the hand, the barrel squashing as it opens -- clickBarrel -- and shut
+        //  again a moment after it lands in it, with no storage up)
+        const bool storeIn = barrelOpen_ < 0 && gBarrelStoreTo >= 0 && gBarrelStoreTo < n &&
+                             (barrelFlyItem_ >= 0 || simMs_ < gBarrelStoreLidMs);
+        const int lidFor = storeIn ? gBarrelStoreTo : barrelOpen_;
+        const bool want = storeIn || (barrelOpen_ >= 0 && barrelOpen_ < n &&
+                                      (!closingNow || gBarrelCloseT0 < 0.0 ||
+                                       simMs_ - gBarrelCloseT0 < std::max(0.55 * kBarrelCloseMs, gBarrelCloseMs - 200.0)));   // (shut as the last voxels go in)
+        if (want && gLidBarrel != lidFor) gLidBarrel = lidFor, gLidT = 0.0f;
         if (gLidBarrel >= n) gLidBarrel = -1, gLidT = 0.0f;
         const float was = gLidT;
         if (gLidBarrel >= 0) gLidT = want ? std::min(1.0f, gLidT + dt / 0.28f) : std::max(0.0f, gLidT - dt / 0.20f);
@@ -5999,7 +6267,50 @@ void ForestApp::tickBarrels() {
     barrelShown_ = n;
 }
 
+// CAMPFIRE.VOX READ AGAIN WHEN IT IS SAVED (user 2026-12-03: "reload the campfire in, now there is no orange voxels in the
+// vox file" / "reload the campfire in aGAIN, I edited the vox file slighly"): checked once a second -- the placed fires'
+// models made again from it (and with a steak on), the held one's frames re-meshed in place. The bench reads it with its
+// tools (player/app_mapedit.cpp). Plain globals: a live reload keeps them
+long long gCampVoxStamp = 0;
+double gCampVoxCheckMs = -1e9;
+
 void ForestApp::tickCampfires() {
+    // (in here, not a member: a new member is a restart -- this reloads live)
+    [&]() {
+        // (the flame's logs not held -- the fire was read by code from before the flame: read campfire.vox again now)
+        if (gCampPlainVox.sx == 0 && !campfireModels_.empty() && gCampVoxStamp != 0) gCampVoxStamp = 0, gCampVoxCheckMs = -1e9;
+        if (simMs_ - gCampVoxCheckMs < 1000.0) return;
+        gCampVoxCheckMs = simMs_;
+        std::error_code ec;
+        const auto ft = std::filesystem::last_write_time(std::filesystem::path(v2::asset("game/assets/decoration/campfire.vox")), ec);
+        if (ec) return;
+        const long long st = (long long)ft.time_since_epoch().count();
+        if (gCampVoxStamp == st) return;
+        gCampVoxStamp = st;   // (the first look reads it too: the edit was made before this was watching)
+        // THE PLACED FIRES: new models (the old ones are left unused -- a few hundred voxels each)
+        const std::vector<int> oldModels = campfireModels_;
+        campfireModels_.clear();
+        campfireCookModels_.clear();
+        gCampCookTopVox = -1;
+        loadCampfires();
+        if (campfireModels_.empty()) campfireModels_ = oldModels;   // (it did not read: keep what was there)
+        campFrame_ = -1, campShown_ = 0;
+        // THE HELD ONE: each of its loop's models re-meshed from the frame it shows (the first, when the file has fewer)
+        std::vector<VoxModel> cf;
+        if (campfireFrames(&cf) && !cf.empty())
+            for (int i = 0; i < held_.count(); ++i) {
+                const Tool &t = held_.tool(i);
+                if (!t.name || std::string(t.name) != "campfire" || t.models.empty()) continue;
+                int sx = 0, sy = 0, sz = 0;
+                bool ok = true;
+                for (size_t f = 0; f < t.models.size() && ok; ++f)
+                    ok = world_.replaceHeldVox(t.models[f], cf[std::min(f, cf.size() - 1)], "campfire (decoration/campfire.vox)", &sx, &sy, &sz);
+                if (ok) held_.reshape(i, t.name, sx, sy, sz);
+            }
+        std::printf("v2: campfire.vox read again -- %zu frame(s), %d x %d x %d%c", campfireModels_.size(), campSx_, campSy_, campSz_, 10);
+        std::fflush(stdout);
+
+    }();
     if (campfireModels_.empty()) return;
     // A STEAK DONE (user 2026-10-15: "after the raw steak has been on the fire for 10 seconds, have it turn into the
     // cooked steak. have the cooked steak levitate over the fire just like a dropped item ... the player obsorbs it just
@@ -6021,16 +6332,310 @@ void ForestApp::tickCampfires() {
         std::fflush(stdout);
     }
     const int n = int(campfires_.size());
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    // -- THE FLAME (see gCampFlameModel): the fires asked of Flow, every frame; a new readback made into each fire's voxels
+    const VoxAsset campPlainA = toWorldWhole(gCampPlainVox), campCookA = toWorldWhole(gCampCookVox);
+    const int fireN = std::min(n, kCampFlameMax);
+    const bool flameOk = campPlainA.sx > 0 && !std::getenv("V2_NO_CAMP_FLOW");
+    const int fnx = campPlainA.sx + 4, fnz = campPlainA.sz + 4, fny = std::max(campPlainA.sy, 18);
+    int logRows = 0;   // (the logs' top row + 1)
+    for (int y = 0; y < campPlainA.sy; ++y)
+        for (int i = 0; i < campPlainA.sx * campPlainA.sz; ++i)
+            if (campPlainA.a[size_t(i + y * campPlainA.sx * campPlainA.sz)]) logRows = y + 1;
+    const float logTop = float(logRows) * VOXEL_M;
+    // THE STEAK'S FOOTPRINT: what the cooking frame has that the plain one does not, across and deep (the flame comes up
+    // round it -- CampFlameAsk::steakHalfX)
+    float steakHX = 0.25f, steakHZ = 0.3f;
+    if (campCookA.sx == campPlainA.sx && campCookA.sz == campPlainA.sz) {
+        int lo[2] = {1 << 20, 1 << 20}, hi[2] = {-1, -1};
+        for (int y = 0; y < campCookA.sy; ++y)
+            for (int z = 0; z < campCookA.sz; ++z)
+                for (int x = 0; x < campCookA.sx; ++x)
+                    if (campCookA.at(x, y, z) && (y >= campPlainA.sy || !campPlainA.at(x, y, z)))
+                        lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x), lo[1] = std::min(lo[1], z), hi[1] = std::max(hi[1], z);
+        if (hi[0] >= 0) steakHX = 0.5f * float(hi[0] - lo[0] + 1) * VOXEL_M, steakHZ = 0.5f * float(hi[1] - lo[1] + 1) * VOXEL_M;
+    }
+    // THE FIRE BURNS YOU (user 2026-12-03: "when the player is standing over the fire, have it cause damage. implement it the
+    // same way as when the person is drowning"): feet within the logs' square (and the body's half width) and between the
+    // ground under the fire and the flame's top -- one heart at once, then one every kDrownEverySec while you stay, no
+    // exhaustion (Vitals::hurt's bypass, as drowning's); flying is spared there, as for all damage
+    {
+        const float hw = player_.halfWidth, half = 0.5f * float(std::max(campPlainA.sx, campPlainA.sz)) * VOXEL_M;
+        bool over = false;
+        for (const Campfire &c : campfires_) {
+            const float dx = player_.pos.x - float(c.wx - ox), dz = player_.pos.z - float(c.wz - oz);
+            if (std::fabs(dx) < half + hw && std::fabs(dz) < half + hw && player_.pos.y > c.y - 0.3f && player_.pos.y < c.y + 1.6f) over = true;
+        }
+        if (over && simMs_ - gCampHurtAtMs >= double(kDrownEverySec) * 1000.0) {
+            gCampHurtAtMs = simMs_;
+            vitals_.hurt(1, "you burned in the campfire", /*bypass=*/true);
+            std::printf("v2: the campfire burned you (-1 heart)%c", 10);
+            std::fflush(stdout);
+        }
+    }
+    if (gCampFlameVoxStamp != gCampVoxStamp) {   // (campfire.vox read again: the fires' models made again from it)
+        gCampFlameVoxStamp = gCampVoxStamp;
+        for (int k = 0; k < 8; ++k) gCampFlameModel[k] = -1, gCampFlameShown[k] = false;
+    }
+    if (gCampFlameByStamp != gCampVoxStamp) {
+        gCampFlameByStamp = gCampVoxStamp;
+        for (int k = 0; k < 8; ++k) gCampFlameModelBy[k][0] = gCampFlameModelBy[k][1] = -1;
+    }
+    if (gBenchCampStamp != gCampVoxStamp) gBenchCampStamp = gCampVoxStamp, gBenchCampModel = -1, gBenchCampShown = false;
+    // (the bench's fire, one more after the placed ones, while the bench has asked lately -- see gBenchCampAskMs)
+    const bool benchFire = flameOk && fireN < kCampFlameMax && simMs_ - gBenchCampAskMs < 600.0;
+    if (!benchFire) gBenchCampShown = false;
+    const int askN = fireN + (benchFire ? 1 : 0);
+    if (flameOk && askN > 0) {
+        std::vector<CampFlameAsk> ask(static_cast<size_t>(askN));
+        if (benchFire) {
+            CampFlameAsk &a = ask[size_t(fireN)];
+            a.halfX = 0.5f * float(campPlainA.sx) * VOXEL_M, a.halfZ = 0.5f * float(campPlainA.sz) * VOXEL_M;
+            a.logTop = logTop;
+            a.nx = fnx, a.ny = fny, a.nz = fnz;
+        }
+        for (int i = 0; i < fireN; ++i) {
+            const Campfire &c = campfires_[size_t(i)];
+            CampFlameAsk &a = ask[size_t(i)];
+            a.halfX = 0.5f * float(campPlainA.sx) * VOXEL_M, a.halfZ = 0.5f * float(campPlainA.sz) * VOXEL_M;
+            a.logTop = logTop;
+            a.steakY = c.steak && campCookA.sx > 0 ? logTop + VOXEL_M : -1.0f;   // (laid a voxel over the logs -- campfireCookFrame)
+            a.steakHalfX = steakHX, a.steakHalfZ = steakHZ;
+            a.nx = fnx, a.ny = fny, a.nz = fnz;
+            // THE WIND LEANS IT: the air at the flame, in the fire's own frame (its right and its depth)
+            const Vec3 w = windField().sample(float(c.wx - ox), c.y + 0.6f, float(c.wz - oz));
+            a.leanX = w.x * kC[c.turn] + w.z * kS[c.turn];
+            a.leanZ = -w.x * kS[c.turn] + w.z * kC[c.turn];
+        }
+        campFlameAsk(ask);
+        // THE EMBERS (see CampEmber): thrown while the flame burns, each body read back every frame, given back when out
+        if (physics_.available()) {
+            auto rnd = [&]() {   // (0..1)
+                gCampEmberRng ^= gCampEmberRng << 13, gCampEmberRng ^= gCampEmberRng >> 17, gCampEmberRng ^= gCampEmberRng << 5;
+                return float(gCampEmberRng >> 8) * (1.0f / 16777216.0f);
+            };
+            for (int i = 0; i < fireN; ++i) {
+                if (!gCampFlameShown[i] || simMs_ < gCampEmberNextMs[i]) continue;
+                gCampEmberNextMs[i] = simMs_ + 500.0 + 2500.0 * double(rnd());   // (one every ~0.5-3 s)
+                if (gCampEmberNextMs[i] - simMs_ > 2900.0) continue;           // (...and now and then a while with none)
+                int e = -1;
+                for (int k = 0; k < 32 && e < 0; ++k)
+                    if (!gCampEmber[k].live) e = k;
+                if (e < 0) break;
+                const Campfire &c = campfires_[size_t(i)];
+                const float ang = 6.2831853f * rnd(), out = 0.6f + 1.4f * rnd();
+                const Vec3 at(float(c.wx - ox) + 0.12f * std::cos(ang), c.y + logTop + 0.05f, float(c.wz - oz) + 0.12f * std::sin(ang));
+                const Vec3 vel(out * std::cos(ang), 1.8f + 2.2f * rnd(), out * std::sin(ang));
+                const Vec3 spin(6.0f * rnd() - 3.0f, 6.0f * rnd() - 3.0f, 6.0f * rnd() - 3.0f);
+                const int h = physics_.addBox(at, Vec3(0.025f, 0.025f, 0.025f), vel, spin, 400.0f);
+                if (h < 0) continue;
+                CampEmber &em = gCampEmber[e];
+                em.live = true, em.h = h, em.fire = i, em.bornMs = simMs_, em.lifeMs = 1800.0 + 2200.0 * double(rnd());
+                em.p[0] = at.x, em.p[1] = at.y, em.p[2] = at.z;
+            }
+            for (CampEmber &em : gCampEmber) {
+                if (!em.live) continue;
+                const bool gone = em.fire >= fireN || simMs_ - em.bornMs > em.lifeMs;
+                if (gone) {
+                    physics_.releaseBody(em.h);
+                    em.live = false, em.h = -1;
+                    continue;
+                }
+                physics_.clampAbove(em.h, campfires_[size_t(em.fire)].y + 0.025f);   // (never through the ground the fire is on)
+                Vec3 p;
+                float q[4];
+                if (physics_.poseOf(em.h, &p, q)) em.p[0] = p.x, em.p[1] = p.y, em.p[2] = p.z;
+            }
+        }
+        const std::shared_ptr<const CampFlames> fl = campFlames();
+        if (fl && fl->step != gCampFlameStep && world_.flyersLoaded()) {
+            gCampFlameStep = fl->step;
+            // THE FLAME'S COLOURS (user 2026-12-03: "blend the fire better. lets have a nice blend of red and orange voxels"
+            // ... "and yellow"): the sparks' gold, the car's front-light orange and the sparks' red -- all three emitters
+            // -- no white core; each cell's pick its heat nudged by a hash of the cell (and the moment, a little), so the
+            // three run into each other instead of lying in bands
+            uint8_t mCore = world_.behaviourMtl(0), mBody = world_.behaviourMtl(10), mTip = world_.behaviourMtl(11);
+            if (!mCore) mCore = particles_.sparkMtl();
+            // (...THE RED AND THE ORANGE GONE -- user 2026-12-03: "just remove the red and orange voxels that look solid":
+            //  the orange (the car's front-light amber) only glows on the car, so it came out a dark brown block, and the red
+            //  read as solid)
+            // THREE LAYERS (user 2026-12-03, a photo of a campfire: "the current yellow on the bottom, orange in the middle,
+            // and dark orange at the top. make the orange and dark orange the same matieral properties as the yellow"): the
+            // gold below, then kFlameOrangeRgb, then kFlameDarkOrangeRgb -- reserved as the gold is, each an emitter, its
+            // light the gold's carried to its hue (a restart: the reservation is at load; without it, all gold)
+            if (!mBody) mBody = mCore;
+            if (!mTip) mTip = mBody;
+            // (user 2026-12-03 tried deeper ones, (4.6, 0.9, 0.08) / (2.6, 0.34, 0.03), then: "actually restore the gradient
+            //  to before")
+            if (mBody != mCore) tracer_.addEmitter(mBody, Vec3(5.0f, 1.45f, 0.2f));   // (in place each time -- see addEmitter)
+            if (mTip != mBody) tracer_.addEmitter(mTip, Vec3(3.4f, 0.62f, 0.07f));
+            // ...AND NOT A SOLID BLOCK (user 2026-12-03: "the red and orange look too solid"): a cooler cell is drawn only
+            // now and then -- the likelier the hotter (fireKeep), so the core stays whole and the body, the edges and the
+            // tip break into licks and gaps -- and the colours are mixed harder; both picks roll again ~7 times a second
+            const uint32_t flick = uint32_t(fl->step / 4);
+            // (the layer by HEIGHT in the flame as it stands this moment -- the logs' top to its highest cell -- in thirds, the
+            //  borders nudged a little a cell so they mesh instead of lying ruled)
+            int flameLo = logRows, flameHi = logRows;
+            // (user 2026-12-03 tried EVEN THIRDS BY COUNT -- "make the campfire gradient even across 3 colors" -- then:
+            //  "actually restore the gradient to before": thirds of the flame's HEIGHT again)
+            const auto fireMtl = [&](size_t q, int y) {
+                const float f = float(y - flameLo) / float(std::max(1, flameHi - flameLo + 1)) +
+                                0.22f * (hashUnit(uint32_t(q) * 2654435761u, flick) - 0.5f);
+                return f < 0.34f ? mCore : f < 0.67f ? mBody : mTip;
+            };
+            const auto fireKeep = [&](float T, size_t q) {
+                return (T - 0.28f) / 0.62f > hashUnit(uint32_t(q) * 40503u + 0x9E37u, flick * 7u + 3u);
+            };
+            std::vector<uint8_t> idn(256);
+            for (int k = 0; k < 256; ++k) idn[size_t(k)] = uint8_t(k);   // (the box is written in materials already)
+            for (int i = 0; i < fireN && i < int(fl->fire.size()); ++i) {
+                const CampFlameCells &fc = fl->fire[size_t(i)];
+                if (fc.nx != fnx || fc.ny != fny || fc.nz != fnz || fc.temp.size() != size_t(fnx) * size_t(fny) * size_t(fnz)) continue;
+                const Campfire &c = campfires_[size_t(i)];
+                const int kind = c.steak && campCookA.sx > 0 && gCampCookVox.sx > 0 ? 1 : 0;
+                int &mdl = gCampFlameModelBy[i][kind];
+                if (mdl < 0) {
+                    int a = 0, b = 0, d = 0;
+                    mdl = world_.addFlyerModel(kind ? gCampCookVox : gCampPlainVox, "campfire flame " + std::to_string(i), &a, &b, &d, false, 0);
+                    if (mdl < 0) continue;
+                    // ...ITS OWN COLOUR TABLE NOW (the logs' browns are PRIVATE -- the palette is full): a model made in play
+                    // has none until this, and its private ids were read in the wood's table (user 2026-12-03: "the
+                    // campfire color is wrong" -- green, yellow and purple logs). As the bridges' and caves' tiles do
+                    world_.assignModelTables();
+                }
+                gCampFlameModel[i] = mdl;
+                if (!gCampTablesSet) gCampTablesSet = true, world_.assignModelTables();   // (models made before that fix, once)
+                const std::vector<uint8_t> *ids = world_.flyerEntryIds(mdl);
+                if (!ids || ids->size() < 256) continue;
+                const VoxAsset &src = kind ? campCookA : campPlainA;
+                VoxAsset A;
+                A.sx = fnx, A.sy = fny, A.sz = fnz;
+                A.a.assign(size_t(fnx) * size_t(fny) * size_t(fnz), 0);
+                const int offX = (fnx - src.sx) / 2, offZ = (fnz - src.sz) / 2;
+                for (int y = 0; y < src.sy && y < fny; ++y)
+                    for (int z = 0; z < src.sz; ++z)
+                        for (int x = 0; x < src.sx; ++x)
+                            if (const uint8_t v = src.at(x, y, z))
+                                A.a[size_t(x + offX) + size_t(z + offZ) * size_t(fnx) + size_t(y) * size_t(fnx) * size_t(fnz)] = (*ids)[v];
+                double mx = 0.0, my = 0.0, mz = 0.0;
+                int hot = 0;
+                flameLo = logRows, flameHi = logRows;
+                for (size_t q = 0; q < A.a.size(); ++q)
+                    if (fc.temp[q] > 0.3f) flameHi = std::max(flameHi, int(q / (size_t(fnx) * size_t(fnz))));
+                for (size_t q = 0; q < A.a.size(); ++q) {
+                    if (A.a[q]) continue;   // (the logs and the steak win: the flame goes round them)
+                    const float T = fc.temp[q];
+                    if (T <= 0.3f || !fireKeep(T, q)) continue;
+                    const int x = int(q % size_t(fnx)), z = int((q / size_t(fnx)) % size_t(fnz)), y = int(q / (size_t(fnx) * size_t(fnz)));
+                    A.a[q] = fireMtl(q, y);
+                    if (T > 0.45f) mx += x, my += y, mz += z, ++hot;
+                }
+                // ...ITS EMBERS, on the lattice: where each body is, if inside this fire's box -- hot, then cooling
+                for (const CampEmber &em : gCampEmber) {
+                    if (!em.live || em.fire != i) continue;
+                    const float dx = em.p[0] - float(c.wx - ox), dz = em.p[2] - float(c.wz - oz);
+                    const float lx = dx * kC[c.turn] + dz * kS[c.turn], lz = -dx * kS[c.turn] + dz * kC[c.turn];
+                    const int x = int(std::floor(lx / VOXEL_M + 0.5f * float(fnx))), z = int(std::floor(lz / VOXEL_M + 0.5f * float(fnz)));
+                    const int y = int(std::floor((em.p[1] - (c.y - VOXEL_M)) / VOXEL_M));
+                    if (x < 0 || y < 0 || z < 0 || x >= fnx || y >= fny || z >= fnz) continue;
+                    const size_t q = size_t(x) + size_t(z) * size_t(fnx) + size_t(y) * size_t(fnx) * size_t(fnz);
+                    if (A.a[q]) continue;
+                    const double age = simMs_ - em.bornMs;
+                    A.a[q] = age < 350.0 ? mCore : age < 0.45 * em.lifeMs ? mBody : mTip;
+                }
+                {   // TEMP (2026-12-03, "when I first put down the campfire there seems to be a different animation thats bigger"):
+                    // each fire's flame every 2 s -- its top over the logs and the voxels drawn -- remove when found
+                    int kept = 0;
+                    for (size_t q = 0; q < A.a.size(); ++q)
+                        if (A.a[q] == mCore || A.a[q] == mBody || A.a[q] == mTip) ++kept;
+                    if (simMs_ - gCampFlameLogMs[i] > 2000.0) {
+                        gCampFlameLogMs[i] = simMs_;
+                        std::printf("campflamelog: fire %d of %d at (%.0f, %.0f) top %.1f m over the logs, %d flame voxels, wind %.1f %.1f%c", i, fireN,
+                                    c.wx, c.wz, double(flameHi - logRows + 1) * 0.1, kept, double(ask[size_t(i)].leanX), double(ask[size_t(i)].leanZ), 10);
+                        std::fflush(stdout);
+                    }
+                }
+                gCampFlameMid[i][3] = float(hot);
+                if (hot > 0)
+                    gCampFlameMid[i][0] = (float(mx / hot) + 0.5f - 0.5f * float(fnx)) * VOXEL_M, gCampFlameMid[i][1] = (float(my / hot) + 0.5f) * VOXEL_M,
+                    gCampFlameMid[i][2] = (float(mz / hot) + 0.5f - 0.5f * float(fnz)) * VOXEL_M;
+                const VoxMesh mesh = meshAsset(A, idn, VOXEL_M);
+                if (mesh.triCount() == 0) continue;
+                world_.replaceFlyerMesh(gCampFlameModel[i], mesh);
+                gCampFlameBox[i][0] = fnx, gCampFlameBox[i][1] = fny, gCampFlameBox[i][2] = fnz;
+                gCampFlameShown[i] = true;
+            }
+            // THE BENCH'S FIRE (see gBenchCampAskMs): its logs and its flame, as a placed one's, in its own model
+            if (benchFire && fireN < int(fl->fire.size())) {
+                const CampFlameCells &fc = fl->fire[size_t(fireN)];
+                if (fc.nx == fnx && fc.ny == fny && fc.nz == fnz && fc.temp.size() == size_t(fnx) * size_t(fny) * size_t(fnz)) {
+                    if (gBenchCampModel < 0) {
+                        int a = 0, b = 0, d = 0;
+                        gBenchCampModel = world_.addFlyerModel(gCampPlainVox, "bench campfire flame", &a, &b, &d, false, 0);
+                        if (gBenchCampModel >= 0) world_.assignModelTables();
+                    }
+                    const std::vector<uint8_t> *ids = gBenchCampModel >= 0 ? world_.flyerEntryIds(gBenchCampModel) : nullptr;
+                    if (ids && ids->size() >= 256) {
+                        VoxAsset A;
+                        A.sx = fnx, A.sy = fny, A.sz = fnz;
+                        A.a.assign(size_t(fnx) * size_t(fny) * size_t(fnz), 0);
+                        const int offX = (fnx - campPlainA.sx) / 2, offZ = (fnz - campPlainA.sz) / 2;
+                        for (int y = 0; y < campPlainA.sy && y < fny; ++y)
+                            for (int z = 0; z < campPlainA.sz; ++z)
+                                for (int x = 0; x < campPlainA.sx; ++x)
+                                    if (const uint8_t v = campPlainA.at(x, y, z))
+                                        A.a[size_t(x + offX) + size_t(z + offZ) * size_t(fnx) + size_t(y) * size_t(fnx) * size_t(fnz)] = (*ids)[v];
+                        flameLo = logRows, flameHi = logRows;
+                        for (size_t q = 0; q < A.a.size(); ++q)
+                            if (fc.temp[q] > 0.3f) flameHi = std::max(flameHi, int(q / (size_t(fnx) * size_t(fnz))));
+                        for (size_t q = 0; q < A.a.size(); ++q) {
+                            if (A.a[q]) continue;
+                            const float T = fc.temp[q];
+                            if (T <= 0.3f || !fireKeep(T, q)) continue;
+                            A.a[q] = fireMtl(q, int(q / (size_t(fnx) * size_t(fnz))));
+                        }
+                        const VoxMesh mesh = meshAsset(A, idn, VOXEL_M);
+                        if (mesh.triCount() > 0) {
+                            world_.replaceFlyerMesh(gBenchCampModel, mesh);
+                            gBenchCampBox[0] = fnx, gBenchCampBox[1] = fny, gBenchCampBox[2] = fnz;
+                            gBenchCampShown = true;
+                        }
+                    }
+                }
+            }
+            campFrame_ = -1;   // (the slots point at the new meshes this frame)
+            static bool told = false;
+            if (!told) {
+                told = true;
+                char d[160];
+                campFlameDescribe(d, int(sizeof d));
+                std::printf("v2: campfire -- NVIDIA Flow's flame on the fire (%d x %d x %d box, materials %u %u %u) -- %s%c", fnx, fny, fnz,
+                            unsigned(mCore), unsigned(mBody), unsigned(mTip), d, 10);
+                std::fflush(stdout);
+            }
+        }
+    } else {
+        campFlameAsk({});
+        for (CampEmber &em : gCampEmber)   // (no fire: its embers go with it)
+            if (em.live) physics_.releaseBody(em.h), em.live = false, em.h = -1;
+    }
+    for (int k = fireN; k < 8; ++k) gCampFlameShown[k] = false;
     const int f = int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size())));
     const int fc = int(std::fmod(simMs_ / kCampCookFrameMs, double(campfireModels_.size())));   // (a steak on it)
     if (f + 1000 * fc == campFrame_ && n == campShown_) return;   // (nothing new to draw: a flush a slot is a frame's cost)
     campFrame_ = f + 1000 * fc;
-    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
-    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    bool flameDrawn = false;
     for (int i = 0; i < kCampfireSlots; ++i) {
         if (i < n) {
             const Campfire &c = campfires_[size_t(i)];
             const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
+            if (i < 8 && gCampFlameShown[i] && gCampFlameModel[i] >= 0) {   // (the fire with Flow's flame in it -- its own model)
+                const Vec3 fmid(float(c.wx - ox), c.y - VOXEL_M + 0.5f * float(gCampFlameBox[i][1]) * VOXEL_M, float(c.wz - oz));
+                world_.publishProp(kCampfireSlot0 + i, true, gCampFlameModel[i], gCampFlameBox[i][0], gCampFlameBox[i][1], gCampFlameBox[i][2], fmid, r, u, in);
+                flameDrawn = true;
+                continue;
+            }
             // its bottom row ONE VOXEL into the ground, so no rounding shows daylight under the logs
             const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
             const int model = c.steak && !campfireCookModels_.empty() ? campfireCookModels_[size_t(fc)] : campfireModels_[size_t(f)];
@@ -6041,6 +6646,7 @@ void ForestApp::tickCampfires() {
         }
     }
     campShown_ = n;
+    if (flameDrawn) world_.flushFlyerInstances();
 }
 
 // WHICH PLACED CAMPFIRE THE CROSSHAIR IS ON: the eye's ray against each one's box (it is drawn square, turned in
@@ -6748,33 +7354,45 @@ bool ForestApp::placeSteakOnFire() {
     campfires_[size_t(i)].steak = true;
     campfires_[size_t(i)].steakAtMs = simMs_;
     campFrame_ = -1;
-    toolSfx_.uiHover();
+    if (gSizzleCue == -2) gSizzleCue = toolSfx_.loadCue(opt_.soundDir + "/nature/steak_sizzle.wav", kSizzleCueBase, 2);   // (gSizzleCue)
+    if (gSizzleCue >= 0) toolSfx_.playCue(gSizzleCue);
+    else toolSfx_.uiHover();
     std::printf("v2: steak on campfire %d%c", i, 10);
     std::fflush(stdout);
     return true;
 }
 
-// LMB ON A CAMPFIRE: it comes back into the kit -- and the steak on it, if any (user 2026-10-15: "when I left click
-// the campfire, I can pick it back up"). A campfire is one of a kind in the kit, so with one already carried it stays.
+// LMB ON A CAMPFIRE: IT BREAKS (user 2026-12-03: "when I left click the campfire, have it break into chunks like the trees for
+// example, then gets absorbed by the player. the voxels that were use to make the campfire, return to the players
+// inventory/crafting bench") -- was: it came back into the kit whole (user 2026-10-15). The slot shows its plain logs
+// (no flame, no steak) and World::shatterFlyer breaks them into wood pieces that fall, then fly to the player and are taken
+// (creditAbsorbed: a wood voxel each); the rest of the 100 kb of wood its recipe took (kCraftables' "campfire") goes
+// straight back to the memory, so the whole of it returns. A steak on it goes back into the kit
 bool ForestApp::pickUpCampfire() {
     const int i = campfireUnderCrosshair(4.0f);
     if (i < 0) return false;
-    int t = -1;
-    for (int k = 0; k < held_.count(); ++k)
-        if (std::string(held_.tool(k).name) == "campfire") t = k;
-    if (t < 0) return false;
-    if (held_.tool(t).carried) {
-        parrotNote_ = "you already carry a campfire";
-        parrotNoteAtMs_ = simMs_;
-        return true;
-    }
-    const bool steak = campfires_[size_t(i)].steak;
+    constexpr uint64_t kCampfireWood = 100000u;   // (= kCraftables' campfire row, {kVkWood} {100000u})
+    const Campfire c = campfires_[size_t(i)];
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+    const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
+    const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
+    world_.publishProp(kCampfireSlot0 + i, true, campfireModels_[0], campSx_, campSy_, campSz_, mid, r, u, in);   // (the logs alone)
+    const int pieces = world_.shatterFlyer(physics_, kCampfireSlot0 + i, pos_, simMs_, kDebrisWood);
+    uint64_t logVox = 0;
+    for (uint8_t v : gCampPlainVox.m)
+        if (v) ++logVox;
+    if (pieces <= 0) logVox = 0;   // (nothing broke off: all of it straight back)
+    world_.giveVox(kVkWood, kCampfireWood > logVox ? kCampfireWood - logVox : 0u);
+    if (c.steak && steakTool_ >= 0) held_.give(steakTool_);
     campfires_.erase(campfires_.begin() + i);
-    held_.give(t);
-    if (steak && steakTool_ >= 0) held_.give(steakTool_);
-    campFrame_ = -1;   // (tickCampfires hides the slot it leaves)
-    toolSfx_.uiHover();
-    std::printf("v2: campfire picked up%s -- %zu burning%c", steak ? " (and its steak)" : "", campfires_.size(), 10);
+    if (i < 8)
+        for (int k = i; k < 7; ++k) gCampFlameShown[k] = gCampFlameShown[k + 1];
+    campFrame_ = -1;   // (tickCampfires draws the rest in their slots again, and hides the last)
+    toolSfx_.pickedUp();
+    std::printf("v2: campfire broken -- %d wood pieces (%llu voxels) to the player, %llu wood straight back%s; %zu burning%c", pieces,
+                (unsigned long long)logVox, (unsigned long long)(kCampfireWood - logVox), c.steak ? ", the steak to the kit" : "",
+                campfires_.size(), 10);
     std::fflush(stdout);
     return true;
 }
@@ -6818,6 +7436,28 @@ void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
 // the spark's own voxel on each strike frame it is out (flintSparkAt_), the torch's strength
 void ForestApp::publishHeldFlintLight(const HeldXform &hx, bool drawn) {
     const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
+    // THE WHITE PIECE, WHERE IT IS BETWEEN ITS KEYS (see gFlintSmoothBase): the strike's clock as heldDrawModel's, but the
+    // fraction kept -- at a whole step it is exactly the key's place, so the sparks still leave from the end of its stroke
+    {
+        const bool show = drawn && gFlintSmoothWhite >= 0 && gFlintWhiteN >= 2 && held_.ready() && held_.drawnTool() == flintTool_;
+        if (show) {
+            const double u = flintStriking_ ? std::max(0.0, simMs_ - flintStrikeAtMs_) / (kFlintFrameMs * kFlintSlow) : 0.0;
+            const int f0 = int(std::fmod(std::floor(u), double(gFlintWhiteN))), f1 = (f0 + 1) % gFlintWhiteN;
+            const float t = float(u - std::floor(u));
+            float d[3];
+            for (int k = 0; k < 3; ++k)
+                d[k] = gFlintWhiteAt[f0][k] + (gFlintWhiteAt[f1][k] - gFlintWhiteAt[f0][k]) * t - gFlintWhiteAt[0][k];
+            const Vec3 w = col[0] * d[0] + col[1] * d[1] + col[2] * d[2];
+            world_.setLinePieceInstance(kFlintWhiteSlot, gFlintSmoothWhite, hx.m, hx.tx + w.x, hx.ty + w.y, hx.tz + w.z, true,
+                                        /*inWorld*/ view_ != 0);
+            world_.flushLinePieces(kLinePieceInstances);
+            gFlintWhiteShown = true;
+        } else if (gFlintWhiteShown) {
+            world_.setLinePieceInstance(kFlintWhiteSlot, -1, nullptr, 0.0f, 0.0f, 0.0f, false, false);
+            world_.flushLinePieces(kLinePieceInstances);
+            gFlintWhiteShown = false;
+        }
+    }
     auto sparkPoint = [&](int f) {
         const std::array<float, 4> &sp = flintSparkAt_[size_t(f)];
         return Vec3(hx.tx, hx.ty, hx.tz) + col[0] * sp[0] + col[1] * sp[1] + col[2] * sp[2];
@@ -6836,10 +7476,15 @@ void ForestApp::publishHeldFlintLight(const HeldXform &hx, bool drawn) {
     for (int f = 0; f < nf && f < int(flintSparkAt_.size()) && sparkF < 0; ++f)
         if (flintSparkAt_[size_t(f)][3] >= 0.5f) sparkF = f;
     if (drawn && flintStriking_ && nf > 0 && sparkF >= 0) {
-        const long long step = static_cast<long long>(std::max(0.0, simMs_ - flintStrikeAtMs_) / kFlintFrameMs);
+        // (the sparks on the same, slowed clock as the frames -- kFlintSlow)
+        const long long step = static_cast<long long>(std::max(0.0, simMs_ - flintStrikeAtMs_) / (kFlintFrameMs * kFlintSlow));
         const int cycle = int(step / nf), inCycle = int(step % nf);
         if (inCycle >= sparkF && cycle != flintEmberFrame_) {
             flintEmberFrame_ = cycle;
+            {   // (the strike heard -- the user's own, sound/flint_strike.wav: see EmberLand's note)
+                if (gFlintCue[0] == -2) gFlintCue[0] = toolSfx_.loadCue(opt_.soundDir + "/flint_strike.wav", kFlintCueBase, 2);
+                if (gFlintCue[0] >= 0) toolSfx_.playCue(gFlintCue[0]);
+            }
             const Vec3 at = sparkPoint(sparkF);
             const Vec3 f = forward();
             const float fl = std::sqrt(f.x * f.x + f.z * f.z);
@@ -6851,6 +7496,21 @@ void ForestApp::publishHeldFlintLight(const HeldXform &hx, bool drawn) {
                 const float r0 = float(std::rand()) / float(RAND_MAX) - 0.5f, r1 = float(std::rand()) / float(RAND_MAX);
                 const Vec3 v = fw * (0.5f + 0.9f * r1) + side * (0.8f * r0) + Vec3(0.0f, -0.4f - 0.6f * r1, 0.0f);
                 particles_.fallingEmber(at, v, [&](float x, float z) { return walkGroundM(g, x, z); }, simMs_);
+                // ...AND WHERE IT COMES DOWN, for the sticks (gEmberLand): fallingEmber's sum, asked twice over the slope
+                const float ha = 0.5f * kSparkG;
+                float t = 0.0f, gx = at.x, gz = at.z, gy = walkGroundM(g, at.x, at.z);
+                for (int it = 0; it < 3; ++it) {
+                    gy = walkGroundM(g, gx, gz);
+                    const float drop = at.y - (gy + 0.5f * VOXEL_M);
+                    if (drop <= 0.0f) { t = 0.0f; break; }
+                    t = (v.y + std::sqrt(v.y * v.y + 4.0f * ha * drop)) / (2.0f * ha);
+                    gx = at.x + v.x * t, gz = at.z + v.z * t;
+                }
+                for (EmberLand &el : gEmberLand)
+                    if (!el.live) {
+                        el = EmberLand{true, simMs_ + double(t) * 1000.0, {gx, gy, gz}};
+                        break;
+                    }
             }
         }
     } else if (!flintStriking_) {
@@ -6878,10 +7538,18 @@ void ForestApp::publishCampfireLights() {
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     struct Near { float d2; Vec3 p; };
     std::vector<Near> fires;
-    for (const Campfire &c : campfires_) {
+    for (size_t ci = 0; ci < campfires_.size(); ++ci) {
+        const Campfire &c = campfires_[ci];
         // (a steak on it: just over its licking rim, not up where the flame's tip was)
         const int top = c.steak && gCampCookTopVox >= 0 ? gCampCookTopVox + 1 : campSy_;
-        const Vec3 p(float(c.wx - ox), c.y + float(top) * VOXEL_M - VOXEL_M + 0.05f, float(c.wz - oz));
+        Vec3 p(float(c.wx - ox), c.y + float(top) * VOXEL_M - VOXEL_M + 0.05f, float(c.wz - oz));
+        // (FLOW'S FLAME: the light in the middle of its burning cells, where it is this moment -- it moves as the flame does)
+        if (ci < 8 && gCampFlameShown[ci] && gCampFlameMid[ci][3] > 0.0f) {
+            static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+            const float mx = gCampFlameMid[ci][0], mz = gCampFlameMid[ci][2];
+            p = Vec3(float(c.wx - ox) + mx * kC[c.turn] - mz * kS[c.turn], c.y - VOXEL_M + gCampFlameMid[ci][1],
+                     float(c.wz - oz) + mx * kS[c.turn] + mz * kC[c.turn]);
+        }
         const float dx = p.x - pos_.x, dy = p.y - pos_.y, dz = p.z - pos_.z;
         const float d2 = dx * dx + dy * dy + dz * dz;
         if (d2 <= kCampLightReachM * kCampLightReachM) fires.push_back(Near{d2, p});
@@ -6956,15 +7624,17 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // create more seeds") -- 100 of them (a plant crumbles into ~80-90); was 10 kb of foliage
     // ...OF FOLIAGE AGAIN (user 2026-11-29: "with the foilage voxels be able to craft the seeds") -- 1 kb of it, the first
     // price ("make it cost 1 kb"); the bench's hammer column picks foliage for it
-    {"seeds", "seeds", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}, 1},
+    // (10 KB NOW -- user 2026-12-03: "make the seeds cost 10kb"; was 1 kb)
+    {"seeds", "seeds", {kVkLeaves, -1, -1}, {10000u, 0u, 0u}, 1},
     // THE STICK, OF WOOD; THE PINE SAPLING, OF FOLIAGE (user 2026-11-29 -- see app_load's held stick and sapling): 1 kb each
     // (THE STICK OFF -- user 2026-11-29: "remove the stick from earth.bat and water.bat"; its held model stays loaded)
-    // {"stick", "stick", {kVkWood, -1, -1}, {1000u, 0u, 0u}, 1},
+    // (...BACK ON THE BENCH 2026-12-03 -- at the end of the table, below, so the barrels' indices hold)
     {"sapling", "sapling", {kVkLeaves, -1, -1}, {1000u, 0u, 0u}, 1},
     // THE CAMPFIRE (user 2026-10-13: "put the campfire in the e menu. make it cost 1 mb of wood voxels") -- the user's
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     // 250 kb (user 2026-10-19: "make the campfire costs 250kb of wood"; was 500 kb, user 2026-10-14)
-    {"campfire", "campfire", {kVkWood, -1, -1}, {250000u, 0u, 0u}, 1},
+    // (100 KB NOW -- user 2026-12-03: "make the campfire cost 100kb wood"; was 250 kb)
+    {"campfire", "campfire", {kVkWood, -1, -1}, {100000u, 0u, 0u}, 1},
     // THE ESC MENU'S THINGS (invOnly -- see Craftable): the inventory shows them, the crafting does not
     {"feather", "feather", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"pencil", "pencil", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
@@ -7000,6 +7670,12 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // ore.vox, held as "oar" since 11-28) was carried but on no list, so the ring never showed it -- carried, never made,
     // with the weapons under the tools
     {"oar", "oar", {-1, -1, -1}, {0u, 0u, 0u}, -1, true},
+    // THE STICK ON THE BENCH AGAIN (user 2026-12-03: "HAVE the stick be crafted in the crfting bench"): 1 kb of wood, its
+    // 11-29 price, in the wood's column, with the food and the fire (row 1). LAST, as the carrot's note says: every
+    // older entry keeps its index (the barrels hold them by it)
+    // (25 KB -- user 2026-12-03: "have it cost 25KB"; was 1 kb)
+    // (OFF THE RECIPES -- user 2026-12-03: "remove the hand held sticks from the game and also in the crafting recipes. replacing
+    //  it with this campfire": the campfire's own entry above makes it; the stick was LAST, so no older index moves)
 };
 static constexpr int craftCount() {
     int n = 0;
@@ -7671,6 +8347,8 @@ static struct {
 } gCraftAbsorb;
 static bool gInvHandDone = false;   // the inventory's flight landed this frame: the hand takes it (end of tickCraft)
 static bool gAbsorbBarrel = false;  // the flight on its way is OUT OF A BARREL (barrelTake): eased to the hand -- drawFlight
+extern int gHeldRetractTool;        // the menu's hand lowered out of frame as an item flies into it (helditem.cpp, xform)
+extern float gHeldRetractK;
 static Vec3 gCraftItemAt{0.0f, 0.0f, 0.0f};   // where the showcase's item was drawn last (tickCraft)
 Vec3 invShownItemAt() { return gCraftItemAt; }   // (the inventory's Q throws from there -- platform/app_input.cpp)
 
@@ -7960,7 +8638,13 @@ bool ForestApp::barrelTake() {
     items.erase(it);
     if (held_.pendingStack_.size() < size_t(held_.count())) held_.pendingStack_.resize(size_t(held_.count()), 0);
     held_.pendingStack_[size_t(t)] = n;   // (give() restores the pile)
+    // (NOT IN THE HAND YET -- user 2026-12-02: "the apple for example, appears insteantly in my hand, while the apple from
+    //  the barrel comes to the hand": give() puts a new thing straight into an empty hand. The hand keeps what it had till
+    //  the flight lands -- tickCraft's gInvHandDone, selectNow there)
+    const int selWas = held_.ready() ? held_.selected() : -1;
+    const bool shownWas = held_.shown;
     held_.give(t);
+    if (selWas >= 0 && held_.selected() != selWas) held_.selectNow(selWas), held_.shown = shownWas;
     saveBarrels();
     gCraftAbsorb.t0 = simMs_, gCraftAbsorb.item = craftItem_, gCraftAbsorb.from = gCraftItemAt, gCraftAbsorb.landed = false;
     gCraftAbsorb.toHand = true, gCraftAbsorb.tool = t;
@@ -8057,6 +8741,26 @@ void ForestApp::saveVoxMem() const {
 }
 
 void ForestApp::tickCraft(float dt) {
+    // THE HAND STEPS ASIDE FOR WHAT FLIES INTO IT (user 2026-12-03: "have the hand smoothly retract from the screen instead
+    // of instatnly dissapearing"): while an item is on its way to the hand, the menu's own hand (the empty arm over the
+    // inventory and a barrel, the hammer over the crafting) sinks out of frame on the flight's own smoothstep, gone by the
+    // time the item lands -- and held down through the swap's drop after it (xform), let go once it is no longer drawn
+    if (craftOpen_ && gCraftAbsorb.toHand && !gCraftAbsorb.landed && held_.ready()) {
+        const int sel = held_.selected();
+        if (gHeldRetractTool < 0 && (menuHandTool(sel) || held_.tool(sel).bare >= 0)) gHeldRetractTool = sel;
+        if (gHeldRetractTool >= 0) {
+            const float u = std::clamp(float((simMs_ - gCraftAbsorb.t0) / kCraftAbsorbMs), 0.0f, 1.0f);
+            gHeldRetractK = u * u * (3.0f - 2.0f * u);
+        }
+    } else if (gHeldRetractTool >= 0) {
+        if (!held_.ready() || held_.drawnTool() != gHeldRetractTool) {
+            gHeldRetractTool = -1, gHeldRetractK = 0.0f;
+        } else if (held_.selected() == gHeldRetractTool) {
+            // (no item took its place -- the menu shut mid-flight on the hand it opened with: it comes back up, smoothly)
+            gHeldRetractK = std::max(0.0f, gHeldRetractK - dt / 0.25f);
+            if (gHeldRetractK <= 0.0f) gHeldRetractTool = -1;
+        }
+    }
     craftBowBaseLive(world_, held_, craftShow_);
     if (!gCraftBowTabled) {   // the running game's bow, swapped in before its table was given (see craftBowBaseLive)
         gCraftBowTabled = true;
@@ -8507,17 +9211,46 @@ void ForestApp::tickCraft(float dt) {
                 // view's own frame as it shrinks a little -- and to where the hand IS now (the camera moves over a barrel's
                 // storage: craftFlat_'s heading is the one it opened with)
                 const float s = u * u * (3.0f - 2.0f * u);
-                const Vec3 hand = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;
+                // ...TO WHERE THE HAND HOLDS THAT VERY THING (user 2026-12-02, again: "make the hand off clean from the barrel
+                // to the hand"): the held pose's anchor, its three axes and its size -- HeldItem::xform at rest, as the bench's
+                // /bench take (app_mapedit gTake*) -- so the copy that lands IS the one the hand then holds, no jump
+                Vec3 hand = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;
+                Vec3 toR = camRight(), toU = camUp(), toI = forward();
+                float toK = 0.65f;
+                if (gCraftAbsorb.tool >= 0 && gCraftAbsorb.tool < held_.count()) {
+                    const auto &ht = held_.tool(gCraftAbsorb.tool);
+                    const auto &ps = ht.pose;
+                    const float cy = std::cos(ps.yaw), sy = std::sin(ps.yaw), cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
+                    const float cr = std::cos(ps.roll), sr = std::sin(ps.roll);
+                    const Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+                    const Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+                    const Vec3 az(sy, -cy * sp, cy * cp);
+                    const Vec3 cu = camRight(), cv = camUp(), cw = forward();
+                    const auto toWorld = [&](const Vec3 &v) { return cu * v.x + cv * v.y + cw * v.z; };
+                    const Vec3 hx = toWorld(ax), hy = toWorld(az), hz = toWorld(ay);   // (width, height, depth)
+                    const float vox = ps.scale * VOXEL_M;
+                    const Vec3 anchorW = pos_ + toWorld(Vec3(ps.x, ps.y, ps.z) * VOXEL_M);
+                    const float a0 = ht.anchor[0] >= 0.0f ? ht.anchor[0] : 0.5f * float(ht.sx);
+                    const float a1 = ht.anchor[1] >= 0.0f ? ht.anchor[1] : 0.5f * float(ht.sy);
+                    const float a2 = ht.anchor[2] >= 0.0f ? ht.anchor[2] : 0.5f * float(ht.sz);
+                    const Vec3 cornerH = anchorW - (hx * a0 + hy * a1 + hz * a2) * vox;
+                    hand = cornerH + (hx * (0.5f * float(ht.sx)) + hy * (0.5f * float(ht.sy)) + hz * (0.5f * float(ht.sz))) * vox;
+                    toR = hx, toU = hy, toI = hz, toK = ps.scale;
+                }
                 const Vec3 at = gCraftAbsorb.from + (hand - gCraftAbsorb.from) * s + up * (0.25f * sinf(3.1415927f * u));
-                const Vec3 r0 = craftRight_ * cosf(a) + craftFlat_ * sinf(a), i0 = craftFlat_ * cosf(a) - craftRight_ * sinf(a);
-                const auto mix = [&](const Vec3 &p, const Vec3 &q) {
-                    const Vec3 m = p * (1.0f - s) + q * s;
-                    const float l = length(m);
-                    return l > 1e-4f ? m * (1.0f / l) : q;
+                const Vec3 r0 = craftRight_ * cosf(a) + craftFlat_ * sinf(a);
+                const auto unit = [](const Vec3 &v) {
+                    const float l = length(v);
+                    return l > 1e-6f ? v * (1.0f / l) : Vec3(1.0f, 0.0f, 0.0f);
                 };
-                const float k = 1.0f - 0.35f * s;
-                world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, at, mix(r0, camRight()) * k, mix(up, camUp()) * k,
-                                        mix(i0, forward()) * k, cell, 0.0f);
+                // (the axes blended and squared up again -- both frames right-handed, nothing flips on the way)
+                const Vec3 rr = unit(r0 * (1.0f - s) + toR * s);
+                const Vec3 uw = up * (1.0f - s) + toU * s;
+                const Vec3 uu = unit(uw - rr * dot(rr, uw));
+                const Vec3 ii = cross(rr, uu);
+                const float k = 1.0f + (toK - 1.0f) * s;
+                (void)toI;
+                world_.publishCraftItem(true, fs.model, fs.sx, fs.sy, fs.sz, at, rr * k, uu * k, ii * k, cell, 0.0f);
                 flightDrawn = true;
                 return;
             }
@@ -8853,6 +9586,9 @@ void ForestApp::tickCraft(float dt) {
         gCraftAbsorb.toHand = false;
         if (craftOpen_ && gCraftAbsorb.tool >= 0) {
             craftPrevTool_ = gCraftAbsorb.tool;
+            // (out of a barrel: the flight ended at the hand, so it is simply there -- no drop and bounce of a swap, as the
+            //  bench's /bench tool -- HeldItem::selectNow; setCraftOpen's select() then finds it already in the hand)
+            if (gAbsorbBarrel && held_.ready()) held_.selectNow(gCraftAbsorb.tool);
             std::printf("v2: inventory -- %s into the hand%c", held_.tool(gCraftAbsorb.tool).name, 10);
             std::fflush(stdout);
             setCraftOpen(false);
@@ -9147,6 +9883,9 @@ static const DeckFamily kDeckFamilies[] = {
     {"jaguar and cubs", {{"jaguar", 0.0f, 0.0f}, {"file:jaguar_cub", -1.4f, 2.4f}, {"file:jaguar_cub", 1.3f, 2.7f}}},
     {"black panther and cubs", {{"panther", 0.0f, 0.0f}, {"file:panther_cub", -1.4f, 2.4f}, {"file:panther_cub", 1.3f, 2.7f}}},
     {"camel and calf", {{"camel", 0.0f, 0.0f}, {"file:camel_calf", 0.8f, 3.0f}}},
+    // (user 2026-12-03: "make sure the new duck is in the asset.bat") -- the baked mallards, the drake and the hen together
+    {"mallards", {{"file:mallard_drake", 0.0f, 0.0f}, {"file:mallard_hen", 1.4f, 0.4f},   // ...and their ducklings (12-03)
+                  {"file:mallard_duckling", 0.3f, 1.7f}, {"file:mallard_duckling", 0.9f, 2.1f}, {"file:mallard_duckling", 1.5f, 1.8f}}},
     // (THE PARROTS TAKEN OFF -- user 2026-11-19: "remove the parrots from the asset editor"; they were one slot, user
     //  2026-11-18 "put the parrots on one slot": {"parrots", bird:5 6 7 8} -- the field's macaws and cockatoo, still in the game)
     // THE THREE HORSES (user 2026-11-18: "put the black horse and the white horse on the same level as the horse. put the

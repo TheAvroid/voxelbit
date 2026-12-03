@@ -287,11 +287,13 @@ void ForestApp::updateMenuCursor() {
     // (...AND OVER ASSET.BAT'S [L] PANEL -- user 2026-11-28: "when on the l panel, make sure you give me the circle cursor":
     //  vrLPanel_, the room's line-up card; its buttons the square, as earth.bat's [L])
     const bool roomPanel = deckVr() && vrLPanel_;
+    // (...AND OVER [K]'S CARDS -- user 2026-12-03: "when on the k menu, have the circle cursor still": stackPanelOpen_, the hand
+    //  item and stack count cards; the square over their rows and pills, as [L]'s)
     const bool want = !hide && !looking_ &&
                       (biomeMenu_ || menuOpen_ || mapView_ || gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || helpUp || (webOpen_ && webFocus_) ||
-                       videoEdit_.isOpen() || roomPanel);   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
+                       videoEdit_.isOpen() || roomPanel || stackPanelOpen_);   // (...AND IN THE VIDEO EDITOR -- user 2026-11-24: "give me the circle cursor as well")
     // (the square over the panel's buttons -- gPanelHover, ui/app_gui.cpp: set at once, not on the next mouse move)
-    const bool square = want && (gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || roomPanel) && gPanelHover;
+    const bool square = want && (gCapPanelOpen || waterPanelOpen_ || gSrvPanelOpen || roomPanel || stackPanelOpen_) && gPanelHover;
     if (square != gMenuSquare.load()) {
         gMenuSquare = square;
         if (want && want == gMenuCross.load()) ::SetCursor(menuRingCursor(square));
@@ -1108,7 +1110,7 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
         //  loop's own fade -- kBreathFadePerSec -- taking it out over ~0.6 s)
         const float runT = held ? 0.0f : running ? 1.0f : 0.0f;
         const float rest = held ? 0.0f : 1.0f - runT;
-        constexpr float kBreathLevel = 0.75f * 0.75f * 0.5f;   // (user 2026-11-29: "decrase the breathing volume by 25%", then "do another 25%", then "make the breathing sound 50% more silent")
+        constexpr float kBreathLevel = 0.75f * 0.75f * 0.5f * 0.75f;   // (user 2026-11-29: "decrase the breathing volume by 25%", then "do another 25%", then "make the breathing sound 50% more silent"; 2026-12-03: "make the breath sounds reduced in volume by 25%")
         breathRun_.update(dt, runT * kBreathLevel);
         // (...AND NONE WALKING -- user 2026-11-29: "remove the breath from walking, just have it when running": the walk loop
         //  stays loaded, silent; only the run's -- and a sprint's fading pant -- is heard)
@@ -1703,7 +1705,9 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
             // A COOKED STEAK FILLS TWO HUNGER (user 2026-10-15: "make the cooked steak heal 2 hunger points vs the
             // raws one"); health one, as every food
             const bool cooked = eatingTool >= 0 && eatingTool == cookedSteakTool_;
-            const bool used = vitals_.eat(1, cooked ? 2 : 1);
+            // ...AND TWO HEARTS NOW (user 2026-12-03: "make the cooked steak heal 2 hearts instead of 1 that the raw steak
+            // heals"; kVitHpMax 5: a heart a point)
+            const bool used = vitals_.eat(cooked ? 2 : 1, cooked ? 2 : 1);
             if (used && cooked) vitals_.wellFed(2);   // ...and those two last twice as long (Vitals::slowFood)
             std::printf("v2: ate one -- hp %d/%d, food %d/%d%s\n", vitals_.hp, kVitHpMax,
                         vitals_.food, kVitFoodMax, used ? "" : "  (nothing to gain)");

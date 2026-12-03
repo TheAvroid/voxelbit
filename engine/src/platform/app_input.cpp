@@ -7,6 +7,7 @@
 // move, 2026-10-04). Declarations, comments and default arguments stayed in
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
+#include <cstring>
 #include "platform/app_unit.h"
 
 namespace v2 {
@@ -1705,6 +1706,14 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         // once before it will swing. Swinging at the wood the instant a
         // window is clicked into focus is not what that click means.
         if (!looking_) {
+            // [K] CLOSES ON A CLICK OFF IT (user 2026-12-03: "when I click off the in hand ui settings, it adjust the slider. it
+            // should click off the ui"): a click ImGui passed on missed the card, so the panel goes -- the capture below warps
+            // the pointer to the middle of the screen, which is where the card's sliders sit
+            if (stackPanelOpen_) {
+                stackPanelOpen_ = false;
+                held_.adsHold = false;
+                std::printf("v2: stack badge panel closed (clicked off)%c", 10);
+            }
             setCapture(true);
             swingArmed_ = false;
         } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
@@ -1761,6 +1770,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
                 } else {
                     closeBarrel();
                 }
+                rmbUsed_ = true;   // (the barrel's click: no bite or bow draw riding on it)
                 return true;
             } else if (craftOpen_) {
                 // RIGHT CLICK GOES TO THE OTHER ROW (user 2026-10-25: a second row over the first -- the wheel goes
@@ -1807,6 +1817,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             } else if (!menuOpen_ && !craftOpen_ && benchRightClick(player_.eyePosition(), forward())) {
                 // (a /bench's bench under the crosshair: its pencil levitates, or comes back down -- player/app_mapedit.cpp)
             } else if (!menuOpen_ && !craftOpen_ && openBarrel()) {
+                // (whatever is in the hand -- user 2026-12-02 -- and the click is the barrel's: no bite, no bow drawn with it)
+                rmbUsed_ = true;
             } else if (!menuOpen_ && !craftOpen_ && putBackHouseAxe()) {   // (the stone axe back on the cabin's table)
             } else if (!pickFruit() && !pickCarrot() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
                                                                                   //  -- pickCarrot: a carrot, an onion or a

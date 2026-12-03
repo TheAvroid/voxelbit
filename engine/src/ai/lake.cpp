@@ -11,7 +11,88 @@
 #include <chrono>
 #include "world/plantgen.h"   // the lily pads -- see load
 
+#include <cstdlib>
+#include <fstream>
+#include <sstream>
+
 namespace v2 {
+
+// THE BAKED MALLARDS (user 2026-12-03: "Repaint the WildMesh duck as a mallard drake and hen, and bake it through our animal
+// pipeline"): life/mallard_hen and life/mallard_drake, tools/bake_animals.py's strips of WildMesh's duck -- idle, swim,
+// dabble (tipped up), preen (the wing stretch), look -- each clip at the fps its clips.json says. The hens are the mothers
+// (her ducklings stay the hand-made baby.vox); every second adult is a DRAKE, who has no brood. Each grid's floor is the
+// rest pose's feet, so a duck floats with the water kMallardWaterlineM up it (a third of the body under, as a real one
+// rides). V2_OLD_DUCKS=1: the hand-made pair as before. Here, not LakeLife members: a new member is a restart's worth
+namespace {
+constexpr int kMallardClips = 5;   // idle, swim, dabble, preen, look
+const char *const kMallardClip[kMallardClips] = {"idle", "swim", "dabble", "preen", "look"};
+struct MallardStrip {
+    std::vector<int> model;            // every clip's frames, in kMallardClip order
+    int first[kMallardClips] = {}, count[kMallardClips] = {};
+    float fps[kMallardClips] = {};
+    float hx = 0.0f, hy = 0.0f, hz = 0.0f, waterline = 0.0f;
+};
+MallardStrip gMallard[3];   // [0] the hen, [1] the drake, [2] the duckling (2026-12-03: "create ducklings for both ducks")
+bool gMallardsBaked = false, gDucklingBaked = false;
+const float kMallardWaterlineM[2] = {0.27f, 0.29f};
+
+bool loadMallard(World &world, const std::string &dir, const char *what, MallardStrip *out) {
+    *out = MallardStrip{};
+    std::string js;
+    {
+        std::ifstream f(dir + "/clips.json");
+        if (!f) return false;
+        std::stringstream ss;
+        ss << f.rdbuf();
+        js = ss.str();
+    }
+    for (int c = 0; c < kMallardClips; ++c) {
+        out->first[c] = int(out->model.size());
+        const size_t at = js.find(std::string("\"") + kMallardClip[c] + "\"");
+        const size_t fp = at == std::string::npos ? at : js.find("\"fps\":", at);
+        out->fps[c] = fp == std::string::npos ? 4.0f : float(std::atof(js.c_str() + fp + 6));
+        for (int f = 0; f < 99; ++f) {
+            char nm[16];
+            std::snprintf(nm, sizeof nm, "/%02d.vox", f);
+            VoxModel mo;
+            std::string err;
+            if (!voxLoad(dir + "/" + kMallardClip[c] + nm, &mo, &err)) break;
+            int sx = 0, sy = 0, sz = 0;
+            const int m = world.addFlyerModel(mo, what, &sx, &sy, &sz, true, 1);
+            if (m < 0) return false;
+            if (out->model.empty()) out->hx = 0.5f * float(sx) * VOXEL_M, out->hy = 0.5f * float(sy) * VOXEL_M, out->hz = 0.5f * float(sz) * VOXEL_M;
+            out->model.push_back(m);
+        }
+        out->count[c] = int(out->model.size()) - out->first[c];
+        if (out->count[c] == 0) return false;
+    }
+    std::printf("  lake     %s: %zu baked frames (%s)%c", what, out->model.size(), dir.c_str(), 10);
+    return true;
+}
+
+// WHICH FRAME A BAKED MALLARD SHOWS: LakeLife::duckFrame's spells -- every seven seconds, offset per duck, it is hashed
+// whether this one is spent paddling, dabbling, preening or looking round; the chosen clip plays once, then it paddles
+// (the swim clip while it moves, the idle bob while it sits)
+// (every second adult slot a drake -- only with the baked pair; the grown and hand-made ducks are all hens)
+bool mallardIsDrake(int duckIndex) { return gMallardsBaked && duckIndex < kDuckCount && (duckIndex & 1) != 0; }
+// (the brood swims at the baked duckling's own waterline: the hen's, scaled by its height)
+float ducklingRideY() { return gMallard[2].hy - gMallard[2].waterline; }
+
+int mallardFrame(const MallardStrip &st, float clock, int slot, float speed) {
+    constexpr float kSpell = 7.0f;
+    const float tt = clock + hashUnit(0xD0C0u, uint32_t(slot)) * kSpell;
+    const int w = int(tt / kSpell);
+    const float tw = tt - float(w) * kSpell;
+    const float r = hashUnit(0xD0C1u, hashU32(uint32_t(slot) * 2654435761u, uint32_t(w)));
+    int clip = speed > 0.08f ? 1 : 0;
+    if (r >= 0.45f) {
+        const int act = r < 0.70f ? 2 : r < 0.86f ? 3 : 4;
+        if (tw < float(st.count[act]) / std::max(0.1f, st.fps[act])) clip = act;
+    }
+    const float ct = clip <= 1 ? tt : tw;
+    return st.model[size_t(st.first[clip] + int(ct * st.fps[clip]) % st.count[clip])];
+}
+}  // namespace
 
 bool LakeLife::load(World &world, const std::string &lifeDir, const std::string &decorDir) {
     // -- THE FISH ARE GROWN NOW (user 2026-09-29: "replace the fish with
@@ -148,6 +229,19 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     //    ai/duckgen.h. Every clip of a species goes into its model list in
     //    order (swim, dabble, preen, look), all on one grid, and putDuck picks
     //    the frame. The hand-made pair below is the default again; V2_DUCK_GEN=1 grows these.
+    gMallardsBaked = false;
+    if (oldDucks() && !std::getenv("V2_OLD_DUCKS") && loadMallard(world, lifeDir + "/mallard_hen", "mallard hen", &gMallard[0]) &&
+        loadMallard(world, lifeDir + "/mallard_drake", "mallard drake", &gMallard[1])) {
+        for (int s = 0; s < 2; ++s) gMallard[s].waterline = kMallardWaterlineM[s];
+        gMallardsBaked = true;
+        // THE DUCKLING, BAKED TOO (life/mallard_duckling, tools/bake_animals.py's 0.65 m duckling: dark crown, eye stripe
+        // and back over yellow down) -- the brood of the hen AND the drake. Without it, the hand-made baby.vox as before.
+        gDucklingBaked = loadMallard(world, lifeDir + "/mallard_duckling", "mallard duckling", &gMallard[2]);
+        if (gDucklingBaked) gMallard[2].waterline = kMallardWaterlineM[0] * gMallard[2].hy / std::max(0.01f, gMallard[0].hy);
+        duckM_ = gMallard[0].model;
+        duckHX_ = gMallard[0].hx, duckHY_ = gMallard[0].hy, duckHZ_ = gMallard[0].hz;
+        duckR_ = 0.5f;   // (the body's disc: the grid is as wide as the preen's spread wings)
+    }
     if (!oldDucks()) {
         for (int i = 0; i < 2; ++i) {
             const duckgen::Species sp = i ? duckgen::kDuckling : duckgen::kHen;
@@ -180,6 +274,7 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
                 continue;
             }
             int sx = 0, sy = 0, sz = 0;
+            if (!i && gMallardsBaked) continue;   // (the baked hen is the mother)
             const int m = world.addFlyerModel(mo, i ? "duckling" : "duck", &sx, &sy, &sz, true, 1);
             if (m < 0) continue;
             (i ? duckB_ : duckM_).push_back(m);
@@ -200,6 +295,13 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
             (i ? babyR_ : duckR_) = maxf(0.5f * float(sx) * VOXEL_M,
                                          0.5f * float(sz) * VOXEL_M);
         }
+    }
+    if (gDucklingBaked) {
+        babyHX_ = gMallard[2].hx, babyHY_ = gMallard[2].hy, babyHZ_ = gMallard[2].hz;
+        babyR_ = maxf(gMallard[2].hx, gMallard[2].hz);
+        VoxModel eyes;
+        std::string err;
+        if (voxLoad(lifeDir + "/mallard_duckling/idle/00.vox", &eyes, &err)) scanBabyEyes(eyes);
     }
     ducks_.assign(size_t(kDuckCount + kBabyCount), Duck{});
     loons_.assign(size_t(kLoonCount), Loon{});
@@ -1500,7 +1602,7 @@ void LakeLife::cryTick() {
         // about: the translation there is (x - ox, y - oy + hy*0.45 + ride,
         // z - oz) and the centre is that plus m*(hx,hy,hz), so the ox/oy/oz
         // cancel and what is left is this.
-        const float cyw = d.y + babyHY_ * 0.45f + kDuckRideM;
+        const float cyw = gDucklingBaked ? d.y + ducklingRideY() : d.y + babyHY_ * 0.45f + kDuckRideM;
         tears_.push_back(Vec3(d.x + m[0] * ex + m[1] * e.y + m[2] * e.z,
                               cyw + m[3] * ex + m[4] * e.y + m[5] * e.z,
                               d.z + m[6] * ex + m[7] * e.y + m[8] * e.z));
@@ -1508,26 +1610,54 @@ void LakeLife::cryTick() {
 }
 
 void LakeLife::stepDuckling(Duck *d, uint32_t i, float dt) {
-    size_t li = size_t(d->mom);
-    for (int s = d->sib - 1; s >= 0; --s) {
-        const size_t cand = size_t(babyIndex(d->mom, s));
-        if (cand < ducks_.size() && ducks_[cand].live) {
-            li = cand;
-            break;
-        }
+    // -- A LOOSE BROOD, NOT A LINE (user 2026-12-03: "before the duckling would follow in a single file line, but now
+    //    have them follow in looser positionings. like in real life") ---------------------------------------------------
+    //
+    // It used to heel the sibling AHEAD of it, 0.9 m back: a rigid file. Real ducklings keep to the PARENT in a loose
+    // knot: mostly behind and to either side, each its own place in the knot that wanders slowly, now and then one
+    // dawdling a metre or two back (then the scramble to catch up), and bunched round her when she sits still. So:
+    // every duckling follows the parent, never a sibling, toward a place in the parent's frame that drifts with the
+    // clock and this duckling's own phase, kept a body apart from its siblings.
+    const size_t mi = size_t(d->mom);
+    if (mi >= ducks_.size() || !ducks_[mi].live) return;
+    const Duck &lead = ducks_[mi];
+    const float fx = sinf(lead.th), fz = cosf(lead.th);   // the parent's forward
+    const float rx = fz, rz = -fx;                         // ...and its right
+    const float ph = hashUnit(0xB0D1u, i) * 6.2831853f, ph2 = hashUnit(0xB0D2u, i) * 6.2831853f;
+    const float side0 = (float(d->sib) - 1.0f) * 0.55f;   // left, middle, right of the knot to start with
+    // moving: behind her, 0.7 .. 1.9 m back, a metre either side; still: round her, a metre or so off, ahead as well
+    const float moving = clampf(lead.v / 0.25f, 0.0f, 1.0f);
+    float back = 1.15f + 0.25f * float(d->sib) + 0.40f * sinf(clock_ * 0.11f + ph) + 0.20f * sinf(clock_ * 0.29f + ph2);
+    float side = side0 + 0.55f * sinf(clock_ * 0.083f + ph2) + 0.15f * sinf(clock_ * 0.23f + ph);
+    // a DAWDLE: in some 9-second spells one falls behind for a few seconds, then scrambles back
+    {
+        constexpr float kSpell = 9.0f;
+        const float tt = clock_ + hashUnit(0xB0D3u, i) * kSpell;
+        const int w = int(tt / kSpell);
+        const float tw = tt - float(w) * kSpell;
+        if (hashUnit(0xB0D4u, hashU32(i * 2654435761u, uint32_t(w))) < 0.22f && tw < 4.0f) back += 1.4f * sinf(tw / 4.0f * 3.14159265f);
     }
-    if (li >= ducks_.size() || !ducks_[li].live) return;
-    const Duck &lead = ducks_[li];
-    const float tx = lead.x - sinf(lead.th) * kDuckHeelM;
-    const float tz = lead.z - cosf(lead.th) * kDuckHeelM;
+    const float ang = ph + 0.07f * clock_;                  // when she sits: its bearing round her drifts
+    const float ring = 0.9f + 0.35f * sinf(clock_ * 0.17f + ph2);
+    const float lx = moving * side + (1.0f - moving) * ring * sinf(ang);      // (in her frame: right, forward)
+    const float lf = moving * -back + (1.0f - moving) * ring * cosf(ang);
+    float tx = lead.x + rx * lx + fx * lf;
+    float tz = lead.z + rz * lx + fz * lf;
+    // A BODY APART: its place is pushed off any sibling's
+    for (int s = 0; s < kBabyPerDuck; ++s) {
+        if (s == d->sib) continue;
+        const size_t si = size_t(babyIndex(d->mom, s));
+        if (si >= ducks_.size() || !ducks_[si].live || ducks_[si].orphan) continue;
+        const float qx = tx - ducks_[si].x, qz = tz - ducks_[si].z;
+        const float q = sqrtf(qx * qx + qz * qz);
+        if (q < 0.55f && q > 1e-4f) tx += qx / q * (0.55f - q), tz += qz / q * (0.55f - q);
+    }
     const float ex = tx - d->x, ez = tz - d->z;
     const float e = sqrtf(ex * ex + ez * ez);
 
-    // STRANDED: put it back in the line rather than letting it swim across
-    // the lake to rejoin. v1 recycles at the same distance and for the same
-    // reason -- a duckling crossing open water alone is not a duckling.
-    const float mx = d->x - ducks_[size_t(d->mom)].x;
-    const float mz = d->z - ducks_[size_t(d->mom)].z;
+    // STRANDED: put it back by her rather than letting it swim across the lake to rejoin. v1 recycles at the same
+    // distance and for the same reason -- a duckling crossing open water alone is not a duckling.
+    const float mx = d->x - lead.x, mz = d->z - lead.z;
     if (mx * mx + mz * mz > kBabyLostM * kBabyLostM) {
         d->x = tx;
         d->z = tz;
@@ -1536,36 +1666,24 @@ void LakeLife::stepDuckling(Duck *d, uint32_t i, float dt) {
         return;
     }
 
-    // -- FOLLOWING WITHOUT CHASING A POINT (user 2026-09-30: "the baby ducks
-    //    are glitching out when following the mom") -----------------------
-    //
-    // It steered AT the heel spot and swam at one of three speeds by how
-    // far that spot was: 1.0, 0.7, or 0.15 m/s past 0.9 / 0.35 m. So it
-    // overshot, idled, was left, scrambled -- stop, go, stop -- and the
-    // moment it passed the spot the bearing to it swung round BEHIND it:
-    // the duckling wheeled about to face the wrong way, then back. That
-    // is the glitch.
-    //
-    // NOW: far from its place it heads for it; close, it takes its
-    // leader's heading, bent gently back toward the line -- blended
-    // between the two by distance, so there is no edge to flicker on --
-    // and its speed is the leader's own, plus or minus a correction for
-    // the gap ALONG the line (a spot just behind it slows it, it never
-    // turns round for it).
-    const float fx = sinf(lead.th), fz = cosf(lead.th);
+    // -- FOLLOWING WITHOUT CHASING A POINT (user 2026-09-30: "the baby ducks are glitching out when following the
+    //    mom") -- far from its place it heads for it; close, it takes her heading bent gently toward its place,
+    //    blended by distance so there is no edge to flicker on; its speed is hers plus a correction for the gap along
+    //    her line (a place just behind slows it, it never turns round for it). When she sits it noses about slowly.
     const float along = ex * fx + ez * fz;     // + : its place is still ahead of it
-    const float lateral = ex * fz - ez * fx;   // + : its place is to the right of the line
-    const float inLine = lead.th + clampf(lateral * 1.5f, -0.6f, 0.6f);
+    const float lateral = ex * fz - ez * fx;   // + : its place is to the right of her line
+    const float inLine = lead.th + clampf(lateral * 1.2f, -0.6f, 0.6f);
     const float chase = atan2f(ex, ez);
-    const float wFar = clampf((e - 0.30f) / 0.60f, 0.0f, 1.0f);   // 0 in its place .. 1 well out of it
+    const float wFar = clampf((e - 0.35f) / 0.75f, 0.0f, 1.0f);   // 0 in its place .. 1 well out of it
     float blend = chase - inLine;
     blend = atan2f(sinf(blend), cosf(blend));
-    const float want = inLine + blend * wFar * wFar;
+    const float want = inLine + blend * maxf(wFar * wFar, 1.0f - moving);
     float dth = want - d->th;
     dth = atan2f(sinf(dth), cosf(dth));
     d->omT = clampf(dth * kDuckFollowGain, -kDuckYaw, kDuckYaw);
-    const float spd = e > kBabyFarM ? kBabyFast : clampf(lead.v + 1.2f * along, 0.0f, kBabyFast);
-    stepDuckBody(d, dt, spd);
+    const float spdMove = e > 1.3f ? kBabyFast : clampf(lead.v + 1.0f * along, 0.0f, kBabyFast);
+    const float spdSit = e > 0.35f ? clampf(0.25f * e, 0.0f, 0.6f) : 0.0f;
+    stepDuckBody(d, dt, moving * spdMove + (1.0f - moving) * spdSit);
 }
 
 void LakeLife::stepDuckBody(Duck *d, float dt, float spdWant) {
@@ -2604,7 +2722,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
             m.th = hashUnit(0xD21u, h) * 6.2831853f;
             // ...and her brood, in line order right behind her. v1:
             // "ducklings hatch right behind their mother, in line order".
-            for (int b = 0; b < kBabyPerDuck; ++b) {
+            for (int b = 0; b < kBabyPerDuck; ++b) {   // (the drake has his brood too since 2026-12-03: "create ducklings for both ducks")
                 Duck &k = ducks_[size_t(kDuckCount) + i * kBabyPerDuck + size_t(b)];
                 // AN ORPHAN KEEPS ITS SLOT. The brood layout is fixed --
                 // three slots per mother index -- so a fresh mother placed
@@ -2621,8 +2739,9 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
                 k.mom = int(i);
                 k.sib = b;
                 k.th = m.th;
-                k.x = m.x - sinf(m.th) * kDuckHeelM * float(b + 1);
-                k.z = m.z - cosf(m.th) * kDuckHeelM * float(b + 1);
+                // (hatched in a loose knot behind her, not a file -- see stepDuckling)
+                k.x = m.x - sinf(m.th) * (1.0f + 0.25f * float(b)) + cosf(m.th) * (float(b) - 1.0f) * 0.55f;
+                k.z = m.z - cosf(m.th) * (1.0f + 0.25f * float(b)) - sinf(m.th) * (float(b) - 1.0f) * 0.55f;
                 k.y = m.y;
             }
         }
@@ -2908,6 +3027,29 @@ void LakeLife::putDuck(World &world, int slot, const Duck &d) const {
     yawMat(d.th, m);
     const float k = fadeOf(d.age, d.dying);
     for (int i = 0; i < 9; ++i) m[i] *= k;
+    // THE BAKED MALLARD (see gMallard): the hen, or -- every second adult -- the drake, at its clip's frame, its
+    // waterline on the surface
+    if (gMallardsBaked && d.mom < 0) {
+        const MallardStrip &st = gMallard[mallardIsDrake(int(&d - ducks_.data())) ? 1 : 0];
+        const float ox = m[0] * st.hx + m[1] * st.hy + m[2] * st.hz;
+        const float oy = m[3] * st.hx + m[4] * st.hy + m[5] * st.hz;
+        const float oz = m[6] * st.hx + m[7] * st.hy + m[8] * st.hz;
+        const float anchor[3] = {d.x, d.y, d.z};
+        world.setFlyerInstance(slot, mallardFrame(st, clock_, slot, d.v), m, d.x - ox, d.y - oy + k * (st.hy - st.waterline), d.z - oz,
+                               nullptr, true, nullptr, anchor);
+        return;
+    }
+    // ...AND THE BAKED DUCKLING, the same way, its own clips (it dabbles and preens as its parents do)
+    if (gDucklingBaked && d.mom >= 0) {
+        const MallardStrip &st = gMallard[2];
+        const float ox = m[0] * st.hx + m[1] * st.hy + m[2] * st.hz;
+        const float oy = m[3] * st.hx + m[4] * st.hy + m[5] * st.hz;
+        const float oz = m[6] * st.hx + m[7] * st.hy + m[8] * st.hz;
+        const float anchor[3] = {d.x, d.y, d.z};
+        world.setFlyerInstance(slot, mallardFrame(st, clock_, slot, d.v), m, d.x - ox, d.y - oy + k * ducklingRideY(), d.z - oz,
+                               nullptr, true, nullptr, anchor);
+        return;
+    }
     // The corner, not the centre -- see putPad for the whole argument. The
     // Y half is taken off too: a duck's waterline is its middle, not its
     // keel, so it sits IN the surface rather than on top of it.

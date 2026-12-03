@@ -114,6 +114,13 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
 extern float gIconAppleTurnDeg;   // (ui/app_room.cpp: icon.bat's apple turn -- drawVrLPanel's slider)
 bool iconViewSave(float tday, float sunDirDeg);   // (ui/app_room.cpp: icon.bat's "save view" -- drawVrLPanel's button)
 void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, float phase);   // (below: the LED along any closed outline)
+// (the modern look's pieces, for [K]'s hand card on water.bat -- all below, with drawYPanel's)
+void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float clearH);
+static float yHoverLift(ImGuiID key, bool hov, float u);
+static void yHoverMark(bool hov, ImGuiID id);
+void yPanelSound(ToolSounds &t, const std::string &dir, int k);
+static void yLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float phase, float alpha);
+static void yKnob(ImDrawList *dl, ImVec2 c, float r, int segments);
 
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
 // onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
@@ -802,7 +809,357 @@ void ForestApp::onGuiRender(Gui *pGui) {
         const float stackGap = 8.0f;
 
         // ---- 1. THE HAND ITEM'S POSE ---------------------------------
-        if (held_.ready()) {
+        // ...IN THE MAIN UI'S CLOTHES ON water.bat (user 2026-12-03: "I believe we already have a modern ui for the hand item
+        // positionings. adjust the ui on water.bat"): the same rows -- in hand, the six numbers and the size, flip x / y / z,
+        // the bow's arrow, copy pose -- on [L]'s dark glass with the LED flowing round it, Jost, [Y]'s LED sliders and pill
+        // switch. A slider is dragged as [L]'s, and the WHEEL over one nudges it (shift: a tenth as far) for the last
+        // hundredth. V2_HAND_UI=1 (water.bat); V2_WATER_CLOUDS is water.bat's alone too, so the game already running from it
+        // shows it without a relaunch. Elsewhere the old card below
+        const bool modernHand = std::getenv("V2_HAND_UI") != nullptr || std::getenv("V2_WATER_CLOUDS") != nullptr;
+        if (modernHand) {
+            // ONE CARD, TWO PILLS OVER IT (user 2026-12-03: "put the stack count and hand item under one panel, with 2 pills
+            // above it like the main ui.. condesning like we did on the esc menu"): [L]'s layout -- the title pills centred over
+            // one glass card in the middle of the screen, the page shown filled with the LED's colours, the other glass with its
+            // LED round it -- and the card AS TALL AS ITS PAGE, easing to it, folding up and dropping down to the new page's
+            // height as one is picked (the ESC card's condensing). HAND ITEM: in hand, the six numbers and the size, flip x / y /
+            // z, the bow's arrow, copy pose. STACK COUNT (AMMO COUNT on a gun): show a count, its five numbers, defaults, bake.
+            // A slider drags as [L]'s and the WHEEL over one nudges it (shift: a tenth as far)
+            static int kPage = 0, kShownPage = -1, kLastFrame = -100;
+            static float kOpen = 0.0f, kShownH = 0.0f;
+            static float kPageH[2] = {0.0f, 0.0f};
+            styleV2 style(pGui, px3_, 1.0f, fbH);
+            px3Font face(yFont_ ? yFont_ : px3_);
+            const float uu = floorf(ImGui::GetTextLineHeight() * style.scale + 0.5f);
+            ImFont *font = ImGui::GetFont();
+            const float fs = ImGui::GetFontSize() * style.scale, fsS = floorf(fs * 0.8f);
+            const ImU32 cText = IM_COL32(255, 255, 255, 215), cDim = IM_COL32(255, 255, 255, 135);
+            const auto textW = [&](const char *t, float size) { return font->CalcTextSizeA(size, 1e9f, 0.0f, t).x; };
+            const float lDt = ImGui::GetIO().DeltaTime;
+            // IN AS [L] DROPS IN: down from 2.5 lines over and faded in (0.07 s) -- drawn only while [K] is up
+            if (ImGui::GetFrameCount() - kLastFrame > 2) kOpen = 0.0f, kShownH = 0.0f, kShownPage = -1;
+            kLastFrame = ImGui::GetFrameCount();
+            kOpen += (1.0f - kOpen) * (1.0f - expf(-lDt / 0.07f));
+            if (kOpen > 0.995f) kOpen = 1.0f;
+            const float kEase = kOpen * kOpen * (3.0f - 2.0f * kOpen);
+            // (AS WIDE AS THE ESC MENU -- user 2026-12-03: "have this menu be as wide as the esc menu": [Y]'s card is 24 lines of
+            //  rows and 1.4 of padding a side, as [L]'s is)
+            const float pad = floorf(uu * 1.4f), rowH = floorf(uu * 1.75f), W = floorf(uu * 24.0f);
+            const float labelW = floorf(textW("forward", fs) + uu * 1.2f), valW = floorf(textW("-0.000 rad", fs) + uu * 0.8f);
+            const int sel = held_.ready() ? held_.selected() : -1;
+            const char *kPages[2] = {"hand item", isGun(sel) ? "ammo count" : "stack count"};
+            if (!held_.ready()) kPage = 1;
+            const float cw = W + 2.0f * pad;
+            const float chMax = maxf(maxf(kPageH[0], kPageH[1]), uu * 8.0f);   // (the window's room: the taller page)
+            const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.6f);
+            const float blockH = tabH + tabGap + chMax;
+            const float slide = -(1.0f - kEase) * uu * 2.5f;
+            const ImVec2 ca(floorf(0.5f * (fbW - cw)), floorf(0.5f * (fbH - blockH) + slide) + tabH + tabGap);
+            ImGui::SetNextWindowPos(ImVec2(ca.x, ca.y - tabH - tabGap - uu), ImGuiCond_Always);
+            ImGui::SetNextWindowSize(ImVec2(cw, blockH + 2.0f * uu), ImGuiCond_Always);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0.0f, 0.0f));
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 0.0f);
+            ImGui::Begin("##v2kpanel", nullptr,
+                         ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
+                             ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground |
+                             ImGuiWindowFlags_NoFocusOnAppearing |
+                             // (NO MOUSE WHILE IT IS THE GAME'S: a captured pointer rests in the middle of the screen, on a slider)
+                             (looking_ ? ImGuiWindowFlags_NoInputs : 0));
+            ImDrawList *dl = ImGui::GetWindowDrawList();
+            ImDrawList *bg = ImGui::GetBackgroundDrawList();
+            const int dlV0 = dl->VtxBuffer.Size, bgV0 = bg->VtxBuffer.Size;
+            dl->PushClipRectFullScreen();
+            // -- THE TWO PILLS, centred over the card ([L]'s, to the line) ------------------------------------------------
+            {
+                float tw[2], all = 0.0f;
+                for (int t = 0; t < 2; ++t) tw[t] = floorf(textW(kPages[t], fs) + uu * 2.4f), all += tw[t];
+                all += tabSep;
+                float tx = floorf(ca.x + 0.5f * (cw - all));
+                const float ty = ca.y - tabGap - tabH;
+                static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+                for (int t = 0; t < 2; ++t) {
+                    ImGui::SetCursorScreenPos(ImVec2(tx, ty));
+                    ImGui::PushID(t + 300);
+                    const bool hit = ImGui::InvisibleButton("##ktab", ImVec2(tw[t], tabH));
+                    yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##ktab"));
+                    const bool hov = ImGui::IsItemHovered();
+                    const float dy = yHoverLift(ImGui::GetID("##klift"), hov, uu);
+                    ImGui::PopID();
+                    if (hit && kPage != t && (t == 1 || held_.ready())) kPage = t, yPanelSound(toolSfx_, opt_.soundDir, 2);
+                    const bool on = kPage == t;
+                    const ImVec2 a(tx, ty + dy), b(tx + tw[t], ty + tabH + dy);
+                    const float rr = 0.5f * tabH;
+                    for (int i = 0; i < 6; ++i) {
+                        const float st = uu * 0.07f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 6.0f;
+                        dl->AddRect(ImVec2(a.x - g, a.y - g), ImVec2(b.x + g, b.y + g), IM_COL32(0, 0, 0, int(34.0f * f * f)), rr + g, 0,
+                                    st + 0.5f);
+                    }
+                    if (on) {   // (filled with the LED's colours, cycling -- [L]'s shown page)
+                        const float cyc = float(ImGui::GetTime()) * 0.25f;
+                        const auto tabCol = [&](float f) {
+                            f = f * 0.6f - cyc + 0.33f * float(t);
+                            f = (f - floorf(f)) * 4.0f;
+                            const int k = std::min(3, int(f));
+                            const float m = f - float(k);
+                            const ImVec4 c0 = ui::rgb(kTab[k][0], kTab[k][1], kTab[k][2]), c1 = ui::rgb(kTab[k + 1][0], kTab[k + 1][1], kTab[k + 1][2]);
+                            return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                        };
+                        constexpr int kCols = 48;
+                        const float cyy = 0.5f * (a.y + b.y);
+                        const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+                        dl->PrimReserve(kCols * 6, (kCols + 1) * 2);
+                        const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+                        for (int i = 0; i <= kCols; ++i) {
+                            const float fx = float(i) / float(kCols), xx = a.x + (b.x - a.x) * fx;
+                            const float dxe = xx < a.x + rr ? (a.x + rr - xx) : xx > b.x - rr ? (xx - (b.x - rr)) : 0.0f;
+                            const float half = sqrtf(maxf(0.0f, rr * rr - dxe * dxe));
+                            const ImU32 c = tabCol(fx);
+                            dl->PrimWriteVtx(ImVec2(xx, cyy - half), white, c);
+                            dl->PrimWriteVtx(ImVec2(xx, cyy + half), white, c);
+                        }
+                        for (int i = 0; i < kCols; ++i) {
+                            const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+                            dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 2)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+                            dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 1));
+                        }
+                    } else {
+                        yGlassBody(dl, a, b, rr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, hov ? 0.90f : 0.80f)), tabH * 0.6f);
+                        yLed(dl, a, b, rr, uu, 1.0f, 0.33f * float(t));
+                    }
+                    dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kPages[t], fs))), floorf(a.y + 0.5f * (tabH - fs))),
+                                IM_COL32(255, 255, 255, 255), kPages[t]);
+                    tx += tw[t] + tabSep;
+                }
+            }
+            // -- THE CARD, AS FAR DOWN AS IT HAS DROPPED: a new page folds it to 4 lines and it eases to that page's height ----
+            if (kShownPage != kPage) {
+                if (kShownPage >= 0) kShownH = minf(kShownH, uu * 4.0f);
+                kShownPage = kPage;
+            }
+            const float chPage = kPageH[kPage] > 0.0f ? kPageH[kPage] : uu * 12.0f;
+            if (kShownH <= 0.0f) kShownH = uu * 4.0f;
+            kShownH += (chPage - kShownH) * (1.0f - expf(-lDt / 0.10f));
+            if (fabsf(chPage - kShownH) < 0.5f) kShownH = chPage;
+            const ImVec2 cbs(ca.x + cw, ca.y + kShownH);
+            const float cr = minf(uu * 2.6f, 0.5f * kShownH);
+            {
+                for (int i = 0; i < 10; ++i) {
+                    const float st = uu * 0.09f, g = st * (float(i) + 0.5f), f = 1.0f - float(i) / 10.0f;
+                    bg->AddRect(ImVec2(ca.x - g, ca.y - g), ImVec2(cbs.x + g, cbs.y + g), IM_COL32(0, 0, 0, int(30.0f * f * f)), cr + g, 0,
+                                st + 0.5f);
+                }
+                yGlassBody(bg, ca, cbs, cr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.86f)), minf(kShownH * 0.55f, uu * 15.0f));
+                yLed(bg, ca, cbs, cr, uu, 1.0f, 0.0f);
+            }
+            dl->PushClipRect(ca, cbs, true);   // (the page revealed as the card drops)
+            const float x = ca.x + pad;
+            float y = ca.y + pad;
+            // THE ROWS ([L]'s): a switch, a slider (drag, or the wheel), a pill button
+            const auto switchRow = [&](const char *id, const char *name, bool &v) {
+                const float pw = floorf(uu * 2.3f), ph = floorf(uu * 1.25f);
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                ImGui::PushID(id);
+                const bool hit = ImGui::InvisibleButton("##row", ImVec2(W, rowH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##row"));
+                const bool hov = ImGui::IsItemHovered();
+                const float liftY = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+                float &k = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID("##k"), v ? 1.0f : 0.0f);
+                ImGui::PopID();
+                if (hit) v = !v, yPanelSound(toolSfx_, opt_.soundDir, v ? 3 : 1);
+                k += ((v ? 1.0f : 0.0f) - k) * (1.0f - expf(-lDt / 0.06f));
+                const float e = k * k * (3.0f - 2.0f * k);
+                dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), hov ? IM_COL32(255, 255, 255, 255) : cText, name);
+                ImVec4 off = ui::rgb(255, 64, 64), on = ui::rgb(129, 229, 107);
+                off.w = on.w = hov ? 1.0f : 0.88f;
+                const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w);
+                const ImVec2 sa(x + W - pw, floorf(y + 0.5f * (rowH - ph)) + liftY);
+                dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
+                const float r = ph * 0.5f - maxf(2.0f, uu * 0.14f);
+                const float kx0 = sa.x + ph * 0.5f, kx1 = sa.x + pw - ph * 0.5f;
+                yKnob(dl, ImVec2(kx0 + (kx1 - kx0) * e, sa.y + ph * 0.5f), r, 20);
+                y += rowH;
+            };
+            const auto sliderRow = [&](const char *id, const char *name, float &v, float lo, float hi, float step, const char *shown) {
+                const float tx0 = x + labelW, tx1 = x + W - valW;
+                ImGui::SetCursorScreenPos(ImVec2(x, y));
+                ImGui::PushID(id);
+                ImGui::InvisibleButton("##s", ImVec2(W, rowH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##s"));
+                const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive(), activated = ImGui::IsItemActivated();
+                ImGui::PopID();
+                bool moved = false;
+                if (act && (activated || ImGui::GetIO().MouseDelta.x != 0.0f)) {
+                    v = lo + clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f) * (hi - lo);
+                    moved = true;
+                }
+                if (hov && ImGui::GetIO().MouseWheel != 0.0f) {
+                    v = clampf(v + ImGui::GetIO().MouseWheel * step * (ImGui::GetIO().KeyShift ? 0.1f : 1.0f), lo, hi);
+                    moved = true;
+                }
+                dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), hov || act ? IM_COL32(255, 255, 255, 255) : cText, name);
+                const float cy = floorf(y + rowH * 0.5f), th = maxf(3.0f, floorf(uu * 0.24f));
+                const float kx = tx0 + clampf((v - lo) / maxf(1e-6f, hi - lo), 0.0f, 1.0f) * (tx1 - tx0);
+                dl->AddRectFilled(ImVec2(tx0, cy - th), ImVec2(tx1, cy + th), IM_COL32(255, 255, 255, 40), th);
+                if (kx > tx0 + 1.0f) yLedFill(dl, ImVec2(tx0, cy - th), ImVec2(kx, cy + th), 0.0f, 1.0f);
+                yKnob(dl, ImVec2(kx, cy), uu * (hov || act ? 0.62f : 0.52f), 32);
+                dl->AddText(font, fs, ImVec2(x + W - textW(shown, fs), floorf(y + 0.5f * (rowH - fs))), cText, shown);
+                y += rowH;
+                return moved;
+            };
+            const float pillH = floorf(uu * 1.55f);
+            const auto pill = [&](const char *id, const char *label, float px, float pw, int k) {
+                ImGui::SetCursorScreenPos(ImVec2(px, y));
+                ImGui::PushID(id);
+                const bool hit = ImGui::InvisibleButton("##p", ImVec2(pw, pillH));
+                yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##p"));
+                const bool hov = ImGui::IsItemHovered();
+                const float dy = yHoverLift(ImGui::GetID("##lift"), hov, uu);
+                ImGui::PopID();
+                const ImVec2 a(px, y + dy), b(px + pw, y + pillH + dy);
+                const float rr = 0.5f * pillH;
+                if (hov) yLedFill(dl, a, b, 0.33f * float(k), 0.9f);
+                else yGlassBody(dl, a, b, rr, ImGui::GetColorU32(ImVec4(0.004f, 0.005f, 0.008f, 0.80f)), pillH * 0.6f);
+                yLed(dl, a, b, rr, uu, 1.0f, 0.33f * float(k));
+                dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (pw - textW(label, fs))), floorf(a.y + 0.5f * (pillH - fs))),
+                            IM_COL32(255, 255, 255, 255), label);
+                if (hit) yPanelSound(toolSfx_, opt_.soundDir, 2);
+                return hit;
+            };
+            const auto note = [&](const std::string &t) {   // (small, dim, wrapped to the card)
+                const ImVec2 ns = font->CalcTextSizeA(fsS, 1e9f, W, t.c_str());
+                dl->AddText(font, fsS, ImVec2(x, y), cDim, t.c_str(), nullptr, W);
+                y += ns.y;
+            };
+            // what the page is bound to: the hand's tool, its name over the rows, "n of m" on the right
+            dl->AddText(font, fs, ImVec2(x, y), IM_COL32(255, 255, 255, 255), sel >= 0 ? held_.tool(sel).name : "nothing in hand");
+            if (held_.ready() && held_.count() > 1) {
+                const std::string of = fmt("%d of %d", sel + 1, held_.count());
+                dl->AddText(font, fsS, ImVec2(x + W - textW(of.c_str(), fsS), y + floorf(0.5f * (fs - fsS))), cDim, of.c_str());
+            }
+            y += floorf(fs * 1.6f);
+            char vb[32];
+            if (kPage == 0 && held_.ready()) {
+                // -- HAND ITEM ----------------------------------------------------------------------------------------------
+                switchRow("inhand", "in hand", held_.shown);
+                HeldPose &ps = held_.pose();
+                std::snprintf(vb, sizeof vb, "%.3f", ps.x);
+                sliderRow("px", "right", ps.x, -30.0f, 30.0f, 0.05f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.y);
+                sliderRow("py", "up", ps.y, -30.0f, 30.0f, 0.05f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.z);
+                sliderRow("pz", "forward", ps.z, 1.0f, 40.0f, 0.05f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.yaw);
+                sliderRow("yaw", "yaw", ps.yaw, -PI, PI, 0.01f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.pitch);
+                sliderRow("pitch", "pitch", ps.pitch, -PI, PI, 0.01f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.roll);
+                sliderRow("roll", "roll", ps.roll, -PI, PI, 0.01f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f", ps.scale);
+                sliderRow("size", "size", ps.scale, 0.25f, 2.0f, 0.01f, vb);
+                y += floorf(uu * 0.4f);
+                {   // FLIP X / Y / Z -- the old card's half turns about the file's own axes (see its note)
+                    const auto flip = [&](int axis) {
+                        HeldPose &p = held_.pose();
+                        const float cy = cosf(p.yaw), sy = sinf(p.yaw), cp = cosf(p.pitch), sp = sinf(p.pitch);
+                        const float cr2 = cosf(p.roll), sr = sinf(p.roll);
+                        Vec3 ax(cr2 * cy, sr * cp + cr2 * sy * sp, sr * sp - cr2 * sy * cp);
+                        Vec3 ay(-sr * cy, cr2 * cp - sr * sy * sp, cr2 * sp + sr * sy * cp);
+                        Vec3 az(sy, -cy * sp, cy * cp);
+                        if (axis != 0) ax = ax * -1.0f;
+                        if (axis != 1) ay = ay * -1.0f;
+                        if (axis != 2) az = az * -1.0f;
+                        p.yaw = asinf(std::max(-1.0f, std::min(1.0f, az.x)));
+                        p.pitch = atan2f(-az.y, az.z);
+                        p.roll = atan2f(-ay.x, ax.x);
+                    };
+                    const float gap = floorf(uu * 0.6f), pw = floorf((W - 2.0f * gap) / 3.0f);
+                    static const char *kFlip[3] = {"flip x", "flip y", "flip z"};
+                    for (int k = 0; k < 3; ++k)
+                        if (pill(kFlip[k], kFlip[k], x + float(k) * (pw + gap), pw, k)) flip(k);
+                    y += pillH + floorf(uu * 0.7f);
+                }
+                if (held_.holdingBow()) {   // (the arrow on the string, whole voxels and quarter turns -- a WANT, as the old card's)
+                    bool moved = false;
+                    const auto intRow = [&](const char *id, const char *name, int &v, int lo, int hi) {
+                        float f = float(v);
+                        char b[16];
+                        std::snprintf(b, sizeof b, "%d", v);
+                        if (sliderRow(id, name, f, float(lo), float(hi), 1.0f, b)) {
+                            const int n = std::clamp(int(std::lround(f)), lo, hi);
+                            if (n != v) v = n, moved = true;
+                        }
+                    };
+                    intRow("aa", "across", arrowWant_.across, -12, 12);
+                    intRow("al", "along", arrowWant_.along, -12, 12);
+                    intRow("au", "arrow up", arrowWant_.up, -12, 12);
+                    intRow("at", "tilt", arrowWant_.turn[0], 0, 3);
+                    intRow("ar", "roll", arrowWant_.turn[1], 0, 3);
+                    intRow("as", "spin", arrowWant_.turn[2], 0, 3);
+                    if (moved) arrowDirty_ = true;
+                    y += floorf(uu * 0.4f);
+                }
+                if (pill("copy", "copy pose", x, W, 3)) {   // COPY, NOT SAVE -- see the old card's note
+                    poseCopied_ = fmt("{ %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff, %.3ff }", ps.x, ps.y, ps.z, ps.yaw, ps.pitch, ps.roll,
+                                      ps.scale);
+                    poseCopied_ = std::string(held_.name()) + "  " + poseCopied_;
+                    if (held_.holdingBow())
+                        poseCopied_ += fmt("   arrow +{ %d, %d, %d } voxels on every frame, turned +{ %d, %d, %d } quarters",
+                                           held_.arrow().across, held_.arrow().along, held_.arrow().up, held_.arrow().turn[0],
+                                           held_.arrow().turn[1], held_.arrow().turn[2]);
+                    std::printf("v2: held pose %s\n", poseCopied_.c_str());
+                    std::fflush(stdout);
+                    ImGui::SetClipboardText(poseCopied_.c_str());
+                }
+                y += pillH + floorf(uu * 0.5f);
+                const size_t brace = poseCopied_.find('{');
+                note(poseCopied_.empty() ? std::string("drag or scroll, then copy")
+                                         : "copied  " + (brace != std::string::npos ? poseCopied_.substr(brace) : poseCopied_));
+            } else {
+                // -- STACK COUNT (the badge's numbers, bound to the hand's tool -- see the old card) ------------------------
+                switchRow("sforce", "show a count", stackPanelForce_);
+                StackCfg &cfg = stackFor(sel >= 0 ? sel : 0);
+                std::snprintf(vb, sizeof vb, "%.4f m", double(cfg.cell));
+                sliderRow("scell", "size", cfg.cell, 0.003f, 0.05f, 0.0005f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f m", double(cfg.across));
+                sliderRow("sacross", "across", cfg.across, -0.4f, 0.6f, 0.005f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f m", double(cfg.up));
+                sliderRow("sup", "up", cfg.up, -0.3f, 0.4f, 0.005f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f rad", double(cfg.tilt));
+                sliderRow("stilt", "tilt", cfg.tilt, -1.6f, 1.6f, 0.01f, vb);
+                std::snprintf(vb, sizeof vb, "%.3f m", double(cfg.along));
+                sliderRow("salong", "along", cfg.along, -0.8f, 0.8f, 0.005f, vb);
+                y += floorf(uu * 0.4f);
+                {
+                    const float gap = floorf(uu * 0.6f), pw = floorf((W - gap) * 0.5f);
+                    if (pill("sdef", "defaults", x, pw, 0)) cfg = StackCfg{};
+                    if (pill("sbake", "bake", x + pw + gap, pw, 2)) {   // THE BAKE -- see the old card's note: the line, to paste
+                        stackBaked_ = fmt("        { \"%s\", { %.4ff, %.3ff, %.3ff, %.3ff, %.3ff } },",
+                                          sel >= 0 ? held_.tool(sel).name : "?", double(cfg.cell), double(cfg.across), double(cfg.up),
+                                          double(cfg.tilt), double(cfg.along));
+                        std::printf("v2: stack badge bake -- paste into kStackBakes:\n%s\n", stackBaked_.c_str());
+                        std::fflush(stdout);
+                        ImGui::SetClipboardText(stackBaked_.c_str());
+                    }
+                    y += pillH + floorf(uu * 0.5f);
+                }
+                note(fmt("%s\n%.4f  %.3f  %.3f  %.3f  %.3f", stackBaked_.empty() ? "drag or scroll, then bake" : "copied -- paste into app.h",
+                         double(cfg.cell), double(cfg.across), double(cfg.up), double(cfg.tilt), double(cfg.along)));
+            }
+            kPageH[kPage] = floorf(y + pad - ca.y);   // (this page's height, measured -- the card eases to it next frame)
+            dl->PopClipRect();
+            dl->PopClipRect();
+            if (kEase < 0.999f) {   // (the fade in: every vertex drawn since the start, its alpha x the open amount)
+                for (ImDrawList *d : {dl, bg}) {
+                    const int v0 = d == dl ? dlV0 : bgV0;
+                    for (int i = v0; i < d->VtxBuffer.Size; ++i) {
+                        ImU32 &c = d->VtxBuffer[i].col;
+                        const uint32_t al = uint32_t(float((c >> IM_COL32_A_SHIFT) & 0xFFu) * kEase + 0.5f);
+                        c = (c & ~IM_COL32_A_MASK) | (al << IM_COL32_A_SHIFT);
+                    }
+                }
+            }
+            ImGui::End();
+            ImGui::PopStyleVar(2);
+        } else if (held_.ready()) {
             styleV2 style(pGui, px3_, 1.0f, fbH);
             ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
             Gui::Window hw(pGui, "hand##v2", {0, 0}, {0, 0}, kBare);
@@ -959,7 +1316,12 @@ void ForestApp::onGuiRender(Gui *pGui) {
         }
 
         // ---- 3. THE STACK BADGE'S FOUR NUMBERS -----------------------
-        {
+        // ...IN THE SAME CLOTHES ON water.bat (user 2026-12-03: "do the same thing for stack count ui" / "same designs"): the
+        // hand card's glass, LED, Jost, sliders, switch and pills (see modernHand) -- beside the hand card, to its left, so
+        // the two stand side by side instead of running off the bottom. The same rows and the same bake as the old card
+        if (modernHand) {
+            // (on the one [K] panel above -- see modernHand)
+        } else {
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
         Gui::Window sw(pGui, "stack##v2", {0, 0}, {0, 0}, kBare);

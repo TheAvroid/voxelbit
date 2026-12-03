@@ -963,8 +963,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
                     {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
                 {v2::kBloodRgb[0], v2::kBloodRgb[1], v2::kBloodRgb[2], 255},                           // the blood (no light)
+                {v2::kFlameOrangeRgb[0], v2::kFlameOrangeRgb[1], v2::kFlameOrangeRgb[2], 255},             // the campfire flame's orange
+                {v2::kFlameDarkOrangeRgb[0], v2::kFlameDarkOrangeRgb[1], v2::kFlameDarkOrangeRgb[2], 255},     // ...and its dark orange top
                 };
-                world_.reserveBehaviourMaterials(behEarly, 10);
+                world_.reserveBehaviourMaterials(behEarly, 12);
                 std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  (exact minting, before the streamed models)\n",
                             unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
                             unsigned(world_.behaviourMtl(2)), unsigned(world_.behaviourMtl(3)));
@@ -1625,8 +1627,10 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 {v2::kCarFrontLightRgb[0], v2::kCarFrontLightRgb[1], v2::kCarFrontLightRgb[2], 255},   // the car's front lights
                 {v2::kCarTailLightRgb[0], v2::kCarTailLightRgb[1], v2::kCarTailLightRgb[2], 255},      // ...and its tail lights
                 {v2::kBloodRgb[0], v2::kBloodRgb[1], v2::kBloodRgb[2], 255},                           // the blood (no light)
+                {v2::kFlameOrangeRgb[0], v2::kFlameOrangeRgb[1], v2::kFlameOrangeRgb[2], 255},             // the campfire flame's orange
+                {v2::kFlameDarkOrangeRgb[0], v2::kFlameDarkOrangeRgb[1], v2::kFlameDarkOrangeRgb[2], 255},     // ...and its dark orange top
             };
-            world_.reserveBehaviourMaterials(beh, 10);
+            world_.reserveBehaviourMaterials(beh, 12);
             std::printf("  reserve  spark %u  ember %u  smoke %u  glow %u  "
                         "(exact minting)\n",
                         unsigned(world_.behaviourMtl(0)), unsigned(world_.behaviourMtl(1)),
@@ -2570,9 +2574,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
         // you make for the pine trees. have it be craftable with foilage voxels"): decoration/stick_2.vox (a twig with its
         // leaf) and decoration/sapling.vox (tools/make_sapling.py: TreeStream::growStages' first stage of a pine); both pile
         // up (HeldItem::stacks). Poses: the seeds' and the wheat's, a start for a bake
-        held_.add(world_, "stick", asset("game/assets/decoration/stick_1.vox"),   // (the one-leaf stick -- user 2026-11-29)
-                 
-                  HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f});
+        // (THE HELD STICK GONE -- user 2026-12-03: "remove the hand held sticks from the game"; its pose was
+        //  HeldPose{9.592f, -1.633f, 9.092f, -2.736f, 0.727f, 1.859f, 1.000f}, decoration/stick_1.vox)
         held_.add(world_, "sapling", asset("game/assets/decoration/sapling.vox"),
                   HeldPose{11.570f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f});
         // ...AND THE STEAK, on the same terms as the other two: a thing
@@ -3120,8 +3123,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 const size_t forcedWas = world_.forcedColour_.size();
                 for (const VoxModel &f : ff) campfireFlameIsSpark(world_, f);
                 flintTool_ = held_.count();
-                // (the user's bake, 2026-10-26)
-                const HeldPose flintPose{7.058f, -3.511f, 9.454f, -0.195f, 1.790f, 1.936f, 1.000f};
+                // (the user's bake, 2026-10-26; moved right 7.058 -> 8.916, the user's again 2026-12-03)
+                const HeldPose flintPose{8.916f, -3.511f, 9.454f, -0.128f, 1.667f, 1.936f, 1.000f};   // (yaw/pitch the user's again, 12-03 late)
                 if (!held_.addVox(world_, "flint and steel", ff[0], "flint and steel (technology/flint_steel.vox)", flintPose, Takes::Nothing))
                     flintTool_ = -1;
                 for (size_t k = 0; flintTool_ >= 0 && k < ff.size(); ++k) {
@@ -3130,6 +3133,18 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                     const Tool &ft = held_.tool(flintTool_);
                     if (md < 0 || sx != ft.sx || sy != ft.sy || sz != ft.sz) break;
                     flintFrames_.push_back(md);
+                }
+                // ...AND ON THE GROUND THE RIGHT WAY UP (user 2026-12-03: "when dropping the flint and steel on the ground, its
+                // upside down"): the hand's frames are TURNED (flintSteelFrames: x and the file's z run backward, for the
+                // hand's bake), and a drop floated that model -- so every drop of it floats the unturned rest frame, the
+                // showcase's (Drops::setDropModel, as the bread's lying loaf)
+                if (flintTool_ >= 0) {
+                    std::vector<VoxModel> uf;
+                    if (flintSteelFrames(&uf, false) && !uf.empty()) {
+                        int dsx = 0, dsy = 0, dsz = 0;
+                        const int dm = world_.addHeldVox(uf[0], "flint and steel (lying)", &dsx, &dsy, &dsz, 0);
+                        if (dm >= 0) drops_.setDropModel(flintTool_, dm, dsx, dsy, dsz);
+                    }
                 }
                 world_.forcedColour_.resize(forcedWas);
                 // THE STRIKE, BY THE WHITE PIECE (user 2026-10-26: "time the sparks correctly to the timing of the white

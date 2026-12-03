@@ -42,6 +42,30 @@ void World::reportVolumes() const {
     std::fflush(stdout);
 }
 
+// EACH HELD MODEL'S VOXELS, AS MESHED (user 2026-12-03, "the text is still dissapering"): the bench's words are cut where
+// the tool in the hand covers them (app_mapedit's hand mask), and that needs the shape the hand actually DRAWS -- a held
+// model keeps no grid (HeldModel::vol is the flyers'), and its file is not always it (the flint and steel is drawn from a
+// union box of its pieces, its white piece apart). Kept here, beside the mesh, by index; on the heap, so a reload of
+// this file does not run a destructor over another module's vector. Models made before this code was in hold none
+struct HeldVolRec { int sx = 0, sy = 0, sz = 0; std::vector<uint8_t> a; };
+std::vector<HeldVolRec> *gHeldVolReg = nullptr;   // (made on first use: a blink reload runs no new global's initialiser)
+void heldVolKeep(int index, const VoxAsset &a) {
+    if (index < 0) return;
+    if (!gHeldVolReg) gHeldVolReg = new std::vector<HeldVolRec>();
+    if (size_t(index) >= gHeldVolReg->size()) gHeldVolReg->resize(size_t(index) + 1);
+    HeldVolRec &r = (*gHeldVolReg)[size_t(index)];
+    r.sx = a.sx, r.sy = a.sy, r.sz = a.sz;
+    r.a.resize(a.a.size());
+    for (size_t q = 0; q < a.a.size(); ++q) r.a[q] = a.a[q] ? 1 : 0;
+}
+// a held model's voxels (1 = solid, x + z sx + y sx sz) and its box; null when it was made before this kept them
+const std::vector<uint8_t> *heldModelVoxels(int index, int *sx, int *sy, int *sz) {
+    if (index < 0 || !gHeldVolReg || size_t(index) >= gHeldVolReg->size() || (*gHeldVolReg)[size_t(index)].a.empty()) return nullptr;
+    const HeldVolRec &r = (*gHeldVolReg)[size_t(index)];
+    *sx = r.sx, *sy = r.sy, *sz = r.sz;
+    return &r.a;
+}
+
 int World::addHeldVox(const VoxModel &mo, const std::string &path, int *sx, int *sy, int *sz,
                    int selfMergeTol) {
     // WHOLE, NOT TRIMMED. A held model's pose is measured from the middle
@@ -418,6 +442,7 @@ int World::addHeldVox(const VoxModel &mo, const std::string &path, int *sx, int 
     // already has.
     heldTris_.push_back(mesh.tri.size());
     heldGen_.push_back(0);
+    heldVolKeep(int(held_.size()) - 1, a);   // (see gHeldVolReg)
 
     if (sx) *sx = a.sx;
     if (sy) *sy = a.sy;
@@ -478,16 +503,47 @@ bool World::replaceHeldVox(int index, const VoxModel &mo, const std::string &wha
     // The comment below was always right about what SHOULD happen. It is
     // true now.
     // -------------------------------------------------------------------
+    bool entryRefused[256] = {};
     for (int e = 1; e <= 255; ++e)
         if (used[size_t(e)])
-            idOfEntry[size_t(e)] =
-                palette.forModelColor(mo.pal[size_t(e) - 1], true, /*exact=*/true);
+            idOfEntry[size_t(e)] = palette.forModelColor(mo.pal[size_t(e) - 1], /*conifer=*/false, /*exact=*/true, 0,
+                                                         false, &entryRefused[size_t(e)]);
+    // -- A COLOUR THE FULL WOOD REFUSED GOES IN THIS MODEL'S OWN TABLE --
+    //
+    // (user 2026-12-03: "the sticks color pallete is off" -- stick_1.vox
+    //  re-painted while the game ran.) The palette is full by the load, so
+    // a NEW colour arriving here was snapped to the nearest shade the wood
+    // owns. addHeldVox has always caught those in a private entry; this
+    // path never did. Same second pass, same reason it is second.
+    bool privChanged = false;
+    if (held_[size_t(index)].matBase != 0u) {
+        std::vector<std::pair<uint8_t, MaterialLook>> priv;
+        std::vector<uint8_t> mine(256, 0);
+        for (int e = 1; e <= 255; ++e)
+            if (used[size_t(e)]) mine[size_t(idOfEntry[size_t(e)])] = 1;
+        for (int e = 1; e <= 255; ++e) {
+            if (!used[size_t(e)] || !entryRefused[size_t(e)]) continue;
+            const uint8_t pid = privateModelEntry(mo.pal[size_t(e) - 1], /*conifer=*/false,
+                                                  /*exact=*/true, mine, &priv);
+            if (pid == mat::AIR) continue;
+            idOfEntry[size_t(e)] = pid;
+            mine[size_t(pid)] = 1;
+        }
+        const auto &was = held_[size_t(index)].priv;
+        privChanged = priv.size() != was.size();
+        for (size_t i = 0; !privChanged && i < priv.size(); ++i)
+            privChanged = priv[i].first != was[i].first ||
+                          !(priv[i].second.albedo.x == was[i].second.albedo.x &&
+                            priv[i].second.albedo.y == was[i].second.albedo.y &&
+                            priv[i].second.albedo.z == was[i].second.albedo.z);
+        if (privChanged) held_[size_t(index)].priv = std::move(priv);
+    }
     // ONLY IF THE MODEL ACTUALLY BROUGHT A COLOUR. A rebuild is the same
     // file it was first read from, so every entry is already in the table
     // and forModelColor hands back the id it minted at load. Re-uploading
     // anyway would create a fresh materials buffer for every frame of the
     // strip, on every nudge, to say what the table already said.
-    if (palette.minted() != before) uploadMaterials();
+    if (palette.minted() != before || privChanged) uploadMaterials();
     // AND IF ANYTHING STILL CAME BACK AIR, SAY SO. Silence is how this bug
     // shipped: a held colour served AIR is skipped by the shift report in
     // addHeldVox, so the start-up line read "worst colour shift 0/255"
@@ -527,6 +583,7 @@ bool World::replaceHeldVox(int index, const VoxModel &mo, const std::string &wha
     hm.sz = a.sz;
     if (oldTri != TriPool::kInvalid) pool_.release(oldTri, heldTris_[size_t(index)]);
     heldTris_[size_t(index)] = mesh.tri.size();
+    heldVolKeep(index, a);   // (see gHeldVolReg)
 
     // THE SLOT IS CACHING THE OLD OFFSET. setHeldInstance only re-uploads
     // an instance's record when the MODEL INDEX changes, which it has not
