@@ -514,9 +514,54 @@ public final class BuildPlacer {
      * remove the selected area") -- Litematica's current selection loses its boxes, and the next stick right click
      * starts a new box at corner 1. Only the selection goes; no blocks are touched (Delete does that).
      */
+    /**
+     * #thisway (= #forward) <distance> WALKS (user 2026-12-03: "remove the path function and just have it do #thisway
+     * (distance)"): Baritone's own command only sets the goal and waits for #path. Its registry entry is swapped, once,
+     * for a stand-in (a java.lang.reflect.Proxy -- no new class, so it goes into a running game) that runs the original
+     * -- same goal, same "Goal: ..." line, same errors -- and then starts the path. #stop still cancels.
+     */
+    private static boolean thisWayHooked;
+
+    private static void thisWayWalks() {
+        if (thisWayHooked || mc.player == null) return;
+        thisWayHooked = true; // (once a session, success or not)
+        try {
+            baritone.api.IBaritone b = baritone.api.BaritoneAPI.getProvider().getPrimaryBaritone();
+            var reg = b.getCommandManager().getRegistry();
+            baritone.api.command.ICommand orig = b.getCommandManager().getCommand("thisway");
+            if (orig == null || java.lang.reflect.Proxy.isProxyClass(orig.getClass())) return;
+            baritone.api.command.ICommand walks = (baritone.api.command.ICommand) java.lang.reflect.Proxy.newProxyInstance(
+                baritone.api.command.ICommand.class.getClassLoader(), new Class<?>[] {baritone.api.command.ICommand.class},
+                (proxy, m, a) -> {
+                    if (m.getDeclaringClass() == Object.class) {
+                        return switch (m.getName()) {
+                            case "equals" -> proxy == a[0];
+                            case "hashCode" -> System.identityHashCode(proxy);
+                            default -> "BitClient thisway (walks)";
+                        };
+                    }
+                    Object r;
+                    try {
+                        r = m.invoke(orig, a);
+                    } catch (java.lang.reflect.InvocationTargetException e) {
+                        throw e.getCause();
+                    }
+                    if (m.getName().equals("execute")) b.getCustomGoalProcess().path();
+                    return r;
+                });
+            reg.unregister(orig);
+            reg.register(walks);
+            meteordevelopment.meteorclient.MeteorClient.LOG.info("BitClient: #thisway / #forward now walk (path started with the goal)");
+        } catch (Throwable t) {
+            meteordevelopment.meteorclient.MeteorClient.LOG.warn("BitClient: #thisway hook failed", t);
+        }
+    }
+
     public static void stickTick() {
         hideLitematicaToolHud();
         liveCommands();
+        thisWayWalks();
+        baritoneSlashLive();
         boolean holding = mc.player != null && mc.player.getMainHandItem().is(net.minecraft.world.item.Items.STICK);
         if (heldStick && !holding) {
             stickCorner2 = false;
@@ -666,6 +711,19 @@ public final class BuildPlacer {
      * on the end is taken that way -- grass -> grass_block, slime -> slime_block. Fills via fillSelection (Ctrl+Z).
      */
     public static void registerSetCommand(com.mojang.brigadier.CommandDispatcher<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> dispatcher) {
+        // /craft pickaxe -- see CraftBot (before Baritone's, so the name is ours)
+        dispatcher.register(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("craft")
+            .executes(ctx -> {
+                CraftBot.command("");
+                return 1;
+            })
+            .then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument("what", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                .suggests((ctx, builder) -> net.minecraft.commands.SharedSuggestionProvider.suggest(CraftBot.what(), builder))
+                .executes(ctx -> {
+                    CraftBot.command(com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "what"));
+                    return 1;
+                })));
+        registerBaritoneSlash(dispatcher);
         // /ground clear -- see groundClear()
         dispatcher.register(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("ground")
             .then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal("clear").executes(ctx -> {
@@ -680,6 +738,185 @@ public final class BuildPlacer {
                     setCommand(com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "block"));
                     return 1;
                 })));
+    }
+
+    /**
+     * BARITONE ON "/" (user 2026-12-03: "instead of using # can you use /"): every Baritone command -- /thisway 100,
+     * /goto, /mine, /stop, /follow ... -- registered as a client command that hands the line to Baritone (its command
+     * manager, not the chat, so nothing reaches the server). "#" still works. Left to the game / the server where a name
+     * is already taken: our /set and /ground, the vanilla /help, and /home (servers' own). Arguments tab-complete from
+     * Baritone.
+     */
+    private static final java.util.Set<String> BARITONE_SLASH_SKIP = java.util.Set.of("set", "ground", "help", "home");
+
+    private static void registerBaritoneSlash(com.mojang.brigadier.CommandDispatcher<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource> dispatcher) {
+        try {
+            var mgr = baritone.api.BaritoneAPI.getProvider().getPrimaryBaritone().getCommandManager();
+            java.lang.reflect.Method exec = baritone.api.command.manager.ICommandManager.class.getMethod("execute", String.class);
+            java.lang.reflect.Method tab = baritone.api.command.manager.ICommandManager.class.getMethod("tabComplete", String.class);
+            java.util.Set<String> skip = BARITONE_SLASH_SKIP != null ? BARITONE_SLASH_SKIP : java.util.Set.of("set", "ground", "help", "home"); // (a live swap leaves a new static null)
+            int n = 0;
+            for (baritone.api.command.ICommand c : mgr.getRegistry().entries) {
+                for (String name : c.getNames()) {
+                    String nm = name.toLowerCase(java.util.Locale.ROOT);
+                    if (skip.contains(nm) || dispatcher.getRoot().getChild(nm) != null) continue;
+                    dispatcher.register(net.fabricmc.fabric.api.client.command.v2.ClientCommands.literal(nm)
+                        .executes(ctx -> {
+                            if (nm.equals("stop") || nm.equals("cancel") || nm.equals("forcecancel")) CraftBot.stop("Stopped.");
+                            baritoneRun(exec, mgr, nm);
+                            return 1;
+                        })
+                        .then(net.fabricmc.fabric.api.client.command.v2.ClientCommands.argument("args", com.mojang.brigadier.arguments.StringArgumentType.greedyString())
+                            .suggests((ctx, b) -> {
+                                String rem = b.getRemaining();
+                                var off = b.createOffset(b.getStart() + rem.lastIndexOf(' ') + 1);
+                                try {
+                                    @SuppressWarnings("unchecked")
+                                    java.util.stream.Stream<String> st = (java.util.stream.Stream<String>) tab.invoke(mgr, nm + " " + rem);
+                                    st.forEach(off::suggest);
+                                } catch (Throwable ignored) {
+                                }
+                                return off.buildFuture();
+                            })
+                            .executes(ctx -> {
+                                String rest = com.mojang.brigadier.arguments.StringArgumentType.getString(ctx, "args");
+                                if (nm.equals("find") && !rest.isBlank()) findGrouped(rest.trim()); // (grouped -- see findGrouped)
+                                else if (nm.equals("mine")) baritoneRun(exec, mgr, "mine " + mineArgs(rest)); // (count anywhere -- see mineArgs)
+                                else baritoneRun(exec, mgr, nm + " " + rest);
+                                return 1;
+                            })));
+                    n++;
+                }
+            }
+            meteordevelopment.meteorclient.MeteorClient.LOG.info("BitClient: {} Baritone commands on /", n);
+        } catch (Throwable t) {
+            meteordevelopment.meteorclient.MeteorClient.LOG.warn("BitClient: Baritone on / failed", t);
+        }
+    }
+
+    /**
+     * /mine cobblestone 10 (user 2026-12-03: "is there a way to mine a specific amount of something? like /mine
+     * cobblestone 10"): Baritone takes the count FIRST (mine 10 cobblestone) and stops once that many are in the bag;
+     * here it may come anywhere -- moved to the front. Cobblestone is mostly got by mining STONE (which drops it), so
+     * asking for cobblestone mines stone too (Baritone counts the cobblestone either way).
+     */
+    private static String mineArgs(String rest) {
+        List<String> words = new ArrayList<>(java.util.Arrays.asList(rest.trim().split("\\s+")));
+        words.removeIf(String::isEmpty);
+        String count = null;
+        for (int i = 0; i < words.size(); i++) {
+            if (words.get(i).matches("\\d+")) {
+                count = words.remove(i);
+                break;
+            }
+        }
+        boolean cobble = words.stream().anyMatch(w -> w.replace("minecraft:", "").equals("cobblestone"));
+        boolean stone = words.stream().anyMatch(w -> w.replace("minecraft:", "").equals("stone"));
+        if (cobble && !stone) words.add("stone");
+        if (count != null) words.add(0, count);
+        return String.join(" ", words);
+    }
+
+    private static void baritoneRun(java.lang.reflect.Method exec, Object mgr, String line) {
+        try {
+            exec.invoke(mgr, line);
+        } catch (Throwable t) {
+            meteordevelopment.meteorclient.MeteorClient.LOG.warn("BitClient: Baritone /{} failed", line, t);
+        }
+    }
+
+    /**
+     * /find <block> GOES TO THE NEAREST (user 2026-12-03: "why is /find nether_portal not working" -- Baritone's own find
+     * printed every block it knows, 1,401 lines of portal blocks at once -- then "you shouldnt have to list them out, just
+     * go to the nearest one"): the blocks Baritone has cached in this dimension (as its find), touching blocks joined into
+     * one thing (a portal, a double chest), and Baritone sent to the nearest -- one line in chat says where. "#find" is
+     * still Baritone's own list.
+     */
+    private static void findGrouped(String arg) {
+        try {
+            baritone.api.IBaritone b = baritone.api.BaritoneAPI.getProvider().getPrimaryBaritone();
+            String name = arg.split("\\s+")[0];
+            net.minecraft.world.level.block.Block block = baritone.api.utils.BlockUtils.stringToBlockNullable(name);
+            if (block == null) {
+                baritone.api.utils.Helper.HELPER.logDirect("No block called \"" + name + "\"");
+                return;
+            }
+            String id = baritone.api.utils.BlockUtils.blockToString(block);
+            var feet = b.getPlayerContext().playerFeet();
+            var world = b.getWorldProvider().getCurrentWorld();
+            java.util.List<BlockPos> found = world == null ? java.util.List.of()
+                : world.getCachedWorld().getLocationsOf(id, Integer.MAX_VALUE, feet.x, feet.z, 4);
+            if (found.isEmpty()) {
+                baritone.api.utils.Helper.HELPER.logDirect("No " + id + " known yet -- only blocks in chunks you have loaded are cached");
+                return;
+            }
+            // join touching blocks into groups
+            java.util.Set<Long> left = new java.util.HashSet<>();
+            for (BlockPos p : found) left.add(p.asLong());
+            record Group(BlockPos near, double dist, int count) {}
+            java.util.List<Group> groups = new ArrayList<>();
+            java.util.ArrayDeque<Long> queue = new java.util.ArrayDeque<>();
+            for (BlockPos start : found) {
+                if (!left.remove(start.asLong())) continue;
+                queue.add(start.asLong());
+                BlockPos best = start;
+                double bd = Double.MAX_VALUE;
+                int count = 0;
+                while (!queue.isEmpty()) {
+                    BlockPos p = BlockPos.of(queue.poll());
+                    count++;
+                    double d = p.distSqr(new BlockPos(feet.x, feet.y, feet.z));
+                    if (d < bd) {
+                        bd = d;
+                        best = p;
+                    }
+                    for (int dx = -1; dx <= 1; dx++)
+                        for (int dy = -1; dy <= 1; dy++)
+                            for (int dz = -1; dz <= 1; dz++) {
+                                long q = p.offset(dx, dy, dz).asLong();
+                                if (left.remove(q)) queue.add(q);
+                            }
+                }
+                groups.add(new Group(best, Math.sqrt(bd), count));
+            }
+            groups.sort(java.util.Comparator.comparingDouble(Group::dist));
+            // GO TO THE NEAREST (user 2026-12-03: "you shouldnt have to list them out, just go to the nearest one"): a
+            // portal is walked INTO (its bottom block, feet in it -- through it you go); anything else, to stand beside
+            Group g = groups.get(0);
+            BlockPos p = g.near();
+            boolean walkIn = block == net.minecraft.world.level.block.Blocks.NETHER_PORTAL;
+            if (walkIn) {
+                java.util.Set<Long> all = new java.util.HashSet<>();
+                for (BlockPos q : found) all.add(q.asLong());
+                while (all.contains(p.below().asLong())) p = p.below();
+            }
+            b.getCustomGoalProcess().setGoalAndPath(walkIn ? new baritone.api.pathing.goals.GoalBlock(p)
+                : new baritone.api.pathing.goals.GoalGetToBlock(p));
+            double ang = Math.toDegrees(Math.atan2(p.getX() - feet.x, -(p.getZ() - feet.z))); // 0 = north (-Z), 90 = east
+            String[] dirs = {"N", "NE", "E", "SE", "S", "SW", "W", "NW"};
+            String dir = dirs[(int) Math.round(((ang % 360) + 360) % 360 / 45.0) % 8];
+            String what = id.replace("minecraft:", "").replace('_', ' ');
+            baritone.api.utils.Helper.HELPER.logDirect(String.format("Going to the nearest %s: %d %d %d, %,d blocks %s (/stop to cancel)",
+                what, p.getX(), p.getY(), p.getZ(), Math.round(g.dist()), dir));
+        } catch (Throwable t) {
+            meteordevelopment.meteorclient.MeteorClient.LOG.warn("BitClient: /find failed", t);
+        }
+    }
+
+    private static boolean baritoneSlashDone;
+
+    private static void baritoneSlashLive() {
+        if (baritoneSlashDone || mc.player == null) return;
+        baritoneSlashDone = true;
+        try {
+            Class<?> internals = Class.forName("net.fabricmc.fabric.impl.command.client.ClientCommandInternals");
+            @SuppressWarnings("unchecked")
+            var dispatcher = (com.mojang.brigadier.CommandDispatcher<net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource>)
+                internals.getMethod("getActiveDispatcher").invoke(null);
+            if (dispatcher != null && dispatcher.getRoot().getChild("thisway") == null) registerBaritoneSlash(dispatcher);
+        } catch (Throwable t) {
+            // the next join registers them anyway
+        }
     }
 
     /**

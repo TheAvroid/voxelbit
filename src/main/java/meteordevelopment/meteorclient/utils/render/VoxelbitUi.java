@@ -331,6 +331,24 @@ public final class VoxelbitUi {
         jost(g, text, x + pad, y, bw - 2 * pad, bh, size, ARGB.color((int) Math.round(255 * a), 255, 255, 255));
     }
 
+    /**
+     * A STATUS PILL at (cx, y) -- the message pill's look (dark glass, soft shadow, the LED comet running round it: "busy"),
+     * fitted to `text` in Jost capitals, at `alpha`. The Baritone status line (BaritoneBits).
+     */
+    public static void statusPill(GuiGraphicsExtractor g, String text, double cx, double y, double alpha) {
+        if (alpha <= 0.01 || text.isEmpty()) return;
+        double bh = 16, size = 0.62, pad = bh * 0.75;
+        double bw = jostWidth(text) * size + 2 * pad;
+        double x = cx - bw / 2, r = bh / 2;
+        Mesh m = mesh(g);
+        VoxelbitGlass.shadow(m, x, y, bw, bh, r, 8, 0.45, (int) (34 * alpha));
+        tmp.set(1, 1, 2, (int) Math.round(255 * alpha * 0.80));
+        VoxelbitGlass.glass(m, x, y, bw, bh, r, tmp, 0.45, bh * 0.6);
+        VoxelbitGlass.led(m, x, y, bw, bh, r, LED_W, 3.0, 0);
+        m.submit(g);
+        jost(g, text, x + pad, y, bw - 2 * pad, bh, size, ARGB.color((int) Math.round(255 * alpha), 255, 255, 255));
+    }
+
     /** A SLIDER: a glass track, the LED fill up to the value, voxelbit's white knob (white -> light grey, top to bottom). */
     public static void slider(GuiGraphicsExtractor g, AbstractWidget w, double value) {
         double x = w.getX(), y = w.getY(), bw = w.getWidth(), bh = w.getHeight();

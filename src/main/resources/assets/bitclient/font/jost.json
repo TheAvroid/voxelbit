@@ -4,7 +4,7 @@
       "type": "ttf",
       "file": "bitclient:jost.ttf",
       "size": 9.0,
-      "oversample": 6.0,
+      "oversample": 3.0,
       "shift": [0.0, 0.5]
     }
   ]

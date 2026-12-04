@@ -75,13 +75,15 @@ public class Sprint extends Module {
      */
     @EventHandler(priority = EventPriority.HIGH)
     private void onTickStart(TickEvent.Pre event) {
-        if (mc.player == null || (unsprintInWater.get() && mc.player.isInWater())) return;
+        if (mc.player == null || rageDryOnly()) return;
+        if (baritoneDriving()) return;
         if (!mc.player.isSprinting() && shouldSprint()) mc.player.setSprinting(true);
     }
 
     @EventHandler(priority = EventPriority.HIGH)
     private void onTickMovement(TickEvent.Post event) {
-        if (unsprintInWater.get() && mc.player.isInWater()) return;
+        if (mc.player == null || rageDryOnly()) return;
+        if (baritoneDriving()) return;
 
         boolean want = shouldSprint();
 
@@ -105,6 +107,30 @@ public class Sprint extends Module {
 
     private boolean lastSet;
     private long lastLog;
+
+    /**
+     * BitClient: AUTO SPRINT SWIMS TOO (user 2026-12-03: "auto sprint doesnt seem to effect sprinting in water. swimming
+     * in water. fix this"). The "unsprint-in-water" option -- on by default, and shown only in Rage mode -- was obeyed in
+     * Strict mode as well, so the module let go the moment you touched water. It now applies to Rage only (where it is
+     * shown); in Strict the sprint in water follows vanilla's own swim rules (see shouldSprint).
+     */
+    private boolean rageDryOnly() {
+        return mode.get() == Mode.Rage && unsprintInWater.get() && mc.player.isInWater();
+    }
+
+    /**
+     * BitClient: HANDS OFF WHILE BARITONE WALKS (user 2026-12-03: "the baritone bot just fell into lava"). Baritone
+     * sprints or walks per step -- it walks the careful ones (a drop, a ledge, by lava) -- and this module set the
+     * sprint back on every tick, at both ends of it, so the bot ran past its path ("FAR AWAY FROM PATH ... 3.77", then
+     * the lava). While a path runs the sprint is Baritone's alone.
+     */
+    private static boolean baritoneDriving() {
+        try {
+            return meteordevelopment.meteorclient.pathing.PathManagers.get().isPathing();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
 
     @EventHandler(priority = EventPriority.HIGH)
     private void onPacketSend(PacketEvent.Send event) {
@@ -146,8 +172,10 @@ public class Sprint extends Module {
             && (mc.player.isPassenger()
                 ? (mc.player.getVehicle().canSprint() && mc.player.getVehicle().isLocalInstanceAuthoritative())
                 : (mc.player.getFoodData().hasEnoughFood() || mc.player.getAbilities().mayfly))
-            && (mc.player.getAbilities().flying || !mc.player.isInShallowWater());
-        boolean strictSprint = possible && (!mc.player.horizontalCollision || mc.player.minorHorizontalCollision);
+            // (BitClient, swimming: vanilla keeps a swim going at the surface -- shouldStopSwimSprinting passes "allowed in
+            // shallow water" -- and only STARTS one under the surface, where updateSwimming turns the sprint into a swim.)
+            && (mc.player.getAbilities().flying || mc.player.isSwimming() || !mc.player.isInShallowWater());
+        boolean strictSprint = possible && (mc.player.isSwimming() || !mc.player.horizontalCollision || mc.player.minorHorizontalCollision);
 
         return isActive() && (mode.get() == Mode.Rage || strictSprint);
     }

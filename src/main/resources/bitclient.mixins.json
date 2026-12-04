@@ -213,6 +213,7 @@
     "VoxelbitOptionsListMixin",
     "VoxelbitOptionsEntryMixin",
     "VoxelbitFontMixin",
+    "VoxelbitFontTextureMixin",
     "VoxelbitScreenTextMixin",
     "VoxelbitTextStateMixin",
     "VoxelbitServerEntryMixin",

@@ -317,9 +317,20 @@ public class AutoEat extends Module {
 
     private boolean isEdible(ItemStack stack) {
         if (!Utils.isFood(stack) || blacklist.get().contains(stack.getItem())) return false;
+        if (!cooked(stack)) return false;
 
         FoodProperties food = stack.get(DataComponents.FOOD);
         return food != null && (mc.player.getFoodData().needsFood() || food.canAlwaysEat());
+    }
+
+    /**
+     * BitClient: COOKED FOOD ONLY (user 2026-12-03: "can you make the autoeat only eat cooked food"): the cooked meats and
+     * fish (cooked_beef, cooked_porkchop, cooked_chicken, cooked_mutton, cooked_rabbit, cooked_cod, cooked_salmon) and the
+     * baked potato. Nothing raw, no bread or stews, no golden apples -- eat those by hand.
+     */
+    private static boolean cooked(ItemStack stack) {
+        String id = net.minecraft.core.registries.BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath();
+        return id.startsWith("cooked_") || id.equals("baked_potato");
     }
 
     public enum ThresholdMode {

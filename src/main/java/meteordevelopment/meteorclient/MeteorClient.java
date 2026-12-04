@@ -154,6 +154,8 @@ public class MeteorClient implements ClientModInitializer {
         meteordevelopment.meteorclient.utils.render.VoxelbitCursor.applyOnce();
         meteordevelopment.meteorclient.systems.modules.render.Minimap.sync();
         bitclientRemote();
+        if (mc.player != null) meteordevelopment.meteorclient.voxel.BaritoneBits.tick();   // Baritone: safer defaults once, speed for the ETA
+        meteordevelopment.meteorclient.voxel.CraftBot.tick();                                // /craft pickaxe -- the bot makes it from scratch
         if (mc.player != null) meteordevelopment.meteorclient.voxel.BuildPlacer.stickTick();   // Litematica tool HUD off; stick put away -> selection cleared
 
         if (mc.gui.screen() == null && mc.gui.overlay() == null && KeyBinds.OPEN_COMMANDS.consumeClick()) {
@@ -467,6 +469,12 @@ public class MeteorClient implements ClientModInitializer {
     @EventHandler
     private void onRender3D(meteordevelopment.meteorclient.events.render.Render3DEvent event) {
         meteordevelopment.meteorclient.voxel.BuildPlacer.render(event);
+    }
+
+    // BitClient: Baritone's status line while it walks -- goal, distance, time left (BaritoneBits)
+    @EventHandler
+    private void onRender2D(meteordevelopment.meteorclient.events.render.Render2DEvent event) {
+        meteordevelopment.meteorclient.voxel.BaritoneBits.render(event.graphics, event.screenWidth, event.screenHeight);
     }
 
     @EventHandler

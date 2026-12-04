@@ -143,6 +143,7 @@ public class Freecam extends Module {
 
     private CameraType perspective;
     private double speedValue;
+    private boolean capsFast; // BitClient: Caps Lock toggled on -- twice the speed
 
     public float yaw, pitch;
     public float lastYaw, lastPitch;
@@ -171,6 +172,7 @@ public class Freecam extends Module {
 
         perspective = mc.options.getCameraType();
         speedValue = speed.get();
+        capsFast = false;
 
         Utils.set(pos, mc.gameRenderer.mainCamera().position());
         Utils.set(prevPos, mc.gameRenderer.mainCamera().position());
@@ -262,6 +264,7 @@ public class Freecam extends Module {
 
         double s = 0.5;
         if (Input.isPressed(mc.options.keySprint)) s = 1;
+        if (capsFast) s *= 2; // BitClient: Caps Lock doubles the speed (user 2026-12-03)
 
         boolean a = false;
         if (this.forward) {
@@ -308,6 +311,13 @@ public class Freecam extends Module {
     public void onKey(KeyInputEvent event) {
         if (Input.isKeyPressed(KEY_F3)) return;
         if (checkGuiMove()) return;
+
+        // BitClient: CAPS LOCK = DOUBLE SPEED, a toggle like the key itself (user 2026-12-03: "LET ME PRESS CAPS TO DOUBLE
+        // SPEED in free cam"). Starts off each time Freecam is turned on.
+        if (event.key() == 280 /* GLFW_KEY_CAPS_LOCK */ && event.action == KeyAction.Press) {
+            capsFast = !capsFast;
+            return;
+        }
 
         if (onInput(event.key(), event.action)) event.cancel();
     }
