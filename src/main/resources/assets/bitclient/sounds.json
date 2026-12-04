@@ -1,0 +1,42 @@
+{
+  "ui.open": {
+    "sounds": [
+      "bitclient:ui/open"
+    ]
+  },
+  "ui.close": {
+    "sounds": [
+      "bitclient:ui/close"
+    ]
+  },
+  "ui.back": {
+    "sounds": [
+      "bitclient:ui/back"
+    ]
+  },
+  "ui.hide": {
+    "sounds": [
+      "bitclient:ui/hide"
+    ]
+  },
+  "ui.select": {
+    "sounds": [
+      "bitclient:ui/select"
+    ]
+  },
+  "ui.accept": {
+    "sounds": [
+      "bitclient:ui/accept"
+    ]
+  },
+  "ui.exit": {
+    "sounds": [
+      "bitclient:ui/exit"
+    ]
+  },
+  "ui.menu_open": {
+    "sounds": [
+      "bitclient:ui/menu_open"
+    ]
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "bitclient:font/pixel.png",
+      "height": 5,
+      "ascent": 5,
+      "chars": ["BITclient"]
+    }
+  ]
+}

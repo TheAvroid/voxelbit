@@ -24,7 +24,9 @@ import java.util.List;
 import static meteordevelopment.meteorclient.MeteorClient.mc;
 
 public class Fonts {
-    public static final String[] BUILTIN_FONTS = {"JetBrains Mono", "Comfortaa", "Tw Cen MT", "Pixelation"};
+    /** BitClient's font: voxelbit's "modern text", Jost Medium (SIL OFL 1.1, assets/bitclient/fonts/OFL-Jost.txt). */
+    public static final String BITCLIENT_FONT = "Jost Medium";
+    public static final String[] BUILTIN_FONTS = {"JetBrains Mono", "Comfortaa", "Tw Cen MT", "Pixelation", BITCLIENT_FONT};
 
     public static String DEFAULT_FONT_FAMILY;
     public static FontFace DEFAULT_FONT;
@@ -51,7 +53,8 @@ public class Fonts {
 
         MeteorClient.LOG.info("Found {} font families.", FONT_FAMILIES.size());
 
-        DEFAULT_FONT_FAMILY = FontUtils.getBuiltinFontInfo(BUILTIN_FONTS[1]).family();
+        FontInfo bitclientFont = FontUtils.getBuiltinFontInfo(BITCLIENT_FONT);
+        DEFAULT_FONT_FAMILY = (bitclientFont != null ? bitclientFont : FontUtils.getBuiltinFontInfo(BUILTIN_FONTS[1])).family();
         DEFAULT_FONT = getFamily(DEFAULT_FONT_FAMILY).get(FontInfo.Type.Regular);
 
         Config config = Config.get();

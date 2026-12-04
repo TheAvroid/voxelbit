@@ -25,4 +25,11 @@ public abstract class WCheckbox extends WPressable {
     protected void onPressed(int button) {
         checked = !checked;
     }
+
+    /** BitClient: voxelbit's switch cues -- on: accept, off: close at 0.75. */
+    @Override
+    protected void pressSound(int button) {
+        if (checked) meteordevelopment.meteorclient.utils.render.VoxelbitSounds.play(meteordevelopment.meteorclient.utils.render.VoxelbitSounds.Cue.ACCEPT);
+        else meteordevelopment.meteorclient.utils.render.VoxelbitSounds.play(meteordevelopment.meteorclient.utils.render.VoxelbitSounds.Cue.CLOSE, 0.75f);
+    }
 }

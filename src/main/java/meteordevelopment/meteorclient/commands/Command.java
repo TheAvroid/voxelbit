@@ -23,7 +23,10 @@ import net.minecraft.network.chat.Component;
 import java.util.List;
 
 public abstract class Command {
-    protected static CommandBuildContext REGISTRY_ACCESS = Commands.createValidationContext(VanillaRegistries.createWorldLookup());
+    // BitClient (2026-12-02, the loading screen's 1.5 s freeze): NOT built at startup -- VanillaRegistries.createWorldLookup()
+    // bootstraps every worldgen registry (~0.5 s on the render thread) and the value was never used: commands are only
+    // registered on GameJoinedEvent, which sets the server's own context first. registerTo builds it only if it is still null.
+    protected static CommandBuildContext REGISTRY_ACCESS = null;
     protected static final int SINGLE_SUCCESS = com.mojang.brigadier.Command.SINGLE_SUCCESS;
     protected static final Minecraft mc = MeteorClient.mc;
 
@@ -49,6 +52,7 @@ public abstract class Command {
     }
 
     public final void registerTo(CommandDispatcher<ClientSuggestionProvider> dispatcher) {
+        if (REGISTRY_ACCESS == null) REGISTRY_ACCESS = Commands.createValidationContext(VanillaRegistries.createWorldLookup());
         register(dispatcher, name);
         for (String alias : aliases) register(dispatcher, alias);
     }

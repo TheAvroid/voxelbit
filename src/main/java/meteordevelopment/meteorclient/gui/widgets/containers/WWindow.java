@@ -41,6 +41,11 @@ public abstract class WWindow extends WVerticalList {
 
     private boolean propagateEventsExpanded;
 
+    // BitClient: windows SNAP while dragged -- the mouse moves a raw position; the window glides (eased) to the nearest
+    // alignment within reach: flush beside / under another window, level with its edges, the screen's middle or sides.
+    protected double dragRawX, dragRawY, snapTargetX, snapTargetY;
+    protected boolean snapping;
+
     public WWindow(WWidget icon, String title) {
         this.icon = icon;
         this.title = title;
@@ -52,12 +57,14 @@ public abstract class WWindow extends WVerticalList {
         header.theme = theme;
         super.add(header).expandWidgetX().widget();
 
-        view = super.add(theme.view()).expandX().pad(padding).widget();
+        // BitClient: windows without padding (the module panels) still get room above the first row and below the last,
+        // so the top pill doesn't crowd the title pill.
+        view = super.add(theme.view()).expandX().pad(padding).padVertical(Math.max(padding, 6)).widget();
 
-        if (id != null) {
-            expanded = theme.getWindowConfig(id).expanded;
-            animProgress = expanded ? 1 : 0;
-        }
+        // BitClient: windows are always open (no collapse -- a click on the title only drags it).
+        expanded = true;
+        animProgress = 1;
+        if (id != null) theme.getWindowConfig(id).expanded = true;
     }
 
     protected abstract WHeader header(WWidget icon);
@@ -114,6 +121,27 @@ public abstract class WWindow extends WVerticalList {
     public boolean render(GuiRenderer renderer, double mouseX, double mouseY, double delta) {
         if (!visible) return true;
 
+        if (snapping) {
+            double f = 1 - Math.exp(-delta * 24);
+            double nx = x + (snapTargetX - x) * f, ny = y + (snapTargetY - y) * f;
+            boolean there = Math.abs(snapTargetX - nx) < 0.25 && Math.abs(snapTargetY - ny) < 0.25;
+            if (there) {
+                nx = snapTargetX;
+                ny = snapTargetY;
+            }
+            move(nx - x, ny - y);
+
+            moved = true;
+            movedX = x;
+            movedY = y;
+            if (id != null) {
+                WindowConfig config = theme.getWindowConfig(id);
+                config.x = x;
+                config.y = y;
+            }
+            if (there && !dragging) snapping = false;
+        }
+
         boolean scissor = (animProgress != 0 && animProgress != 1) || (expanded && animProgress != 1);
         if (scissor) renderer.scissorStart(x, y, width, (height - header.height) * animProgress + header.height);
         boolean toReturn = super.render(renderer, mouseX, mouseY, delta);
@@ -134,6 +162,80 @@ public abstract class WWindow extends WVerticalList {
     @Override
     protected boolean propagateEvents(WWidget widget) {
         return widget instanceof WHeader || propagateEventsExpanded;
+    }
+
+    /**
+     * The SLOT for a window whose raw (mouse-dragged) top-left is rx, ry. A window is only ever in a slot, never in
+     * between: columns = flush beside another window or level with its sides, the screen's middle and sides; rows =
+     * level with another window's top or flush under it, the top of the screen. The nearest slot that does not
+     * overlap another window wins.
+     */
+    protected double[] snapPosition(double rx, double ry) {
+        double gap = theme.scale(4);
+        double sw = getWindowWidth(), sh = getWindowHeight();
+        double myH = header.height + (height - header.height) * animProgress; // what is shown of this one
+
+        int n = parent instanceof WContainer container ? container.cells.size() : 0;
+        double[] xs = new double[3 + 4 * n], ys = new double[1 + 2 * n];
+        double[][] others = new double[n][];
+        int nx = 0, ny = 0, no = 0;
+
+        xs[nx++] = (sw - width) / 2;
+        xs[nx++] = gap;
+        xs[nx++] = sw - width - gap;
+        // The top row = the default layout's top line (the window list's own top), so a dragged window lines up flush.
+        ys[ny++] = parent != null ? parent.y : gap;
+
+        if (parent instanceof WContainer container) {
+            for (Cell<?> cell : container.cells) {
+                if (!(cell.widget() instanceof WWindow o) || o == this || !o.visible) continue;
+                double oh = o.header.height + (o.height - o.header.height) * o.animProgress; // what is shown of it
+                others[no++] = new double[] {o.x, o.y, o.width, oh};
+                xs[nx++] = o.x;
+                xs[nx++] = o.x + o.width + gap;
+                xs[nx++] = o.x - width - gap;
+                xs[nx++] = o.x + o.width - width;
+                ys[ny++] = o.y;
+                ys[ny++] = o.y + oh + gap;
+            }
+        }
+
+        double bestX = Math.max(0, Math.min(rx, sw - width)), bestY = Math.max(0, Math.min(ry, sh - header.height));
+        double bestD = Double.MAX_VALUE;
+        for (int i = 0; i < nx; i++) {
+            double cx = Math.max(0, Math.min(xs[i], sw - width));
+            for (int j = 0; j < ny; j++) {
+                double cy = Math.max(0, Math.min(ys[j], sh - header.height));
+
+                boolean overlaps = false;
+                for (int k = 0; k < no && !overlaps; k++) {
+                    double[] r = others[k];
+                    overlaps = cx < r[0] + r[2] - 0.5 && cx + width > r[0] + 0.5 && cy < r[1] + r[3] - 0.5 && cy + myH > r[1] + 0.5;
+                }
+                if (overlaps) continue;
+
+                double d = (cx - rx) * (cx - rx) + (cy - ry) * (cy - ry);
+                if (d < bestD) {
+                    bestD = d;
+                    bestX = cx;
+                    bestY = cy;
+                }
+            }
+        }
+        return new double[] {bestX, bestY};
+    }
+
+    /** BitClient: put the window at nx, ny and keep it there (saved like a drag). */
+    public void placeAt(double nx, double ny) {
+        move(nx - x, ny - y);
+        moved = true;
+        movedX = x;
+        movedY = y;
+        if (id != null) {
+            WindowConfig config = theme.getWindowConfig(id);
+            config.x = x;
+            config.y = y;
+        }
     }
 
     protected abstract class WHeader extends WContainer {
@@ -158,9 +260,7 @@ public abstract class WWindow extends WVerticalList {
             }
 
             add(theme.label(title, true)).expandCellX().center().pad(4);
-
-            triangle = add(theme.triangle()).pad(4).right().centerY().widget();
-            triangle.action = () -> setExpanded(!expanded);
+            // BitClient: no collapse triangle -- clicking the title still opens / closes the window.
         }
 
         private void createList() {
@@ -191,10 +291,11 @@ public abstract class WWindow extends WVerticalList {
         @Override
         public boolean onMouseClicked(MouseButtonEvent click, boolean doubled) {
             if (mouseOver && !doubled) {
-                if (click.button() == MOUSE_BUTTON_RIGHT) setExpanded(!expanded);
-                else {
+                if (click.button() != MOUSE_BUTTON_RIGHT) { // (BitClient: right click no longer folds it)
                     dragging = true;
                     dragged = false;
+                    dragRawX = WWindow.this.x;
+                    dragRawY = WWindow.this.y;
                 }
 
                 return true;
@@ -208,7 +309,7 @@ public abstract class WWindow extends WVerticalList {
             if (dragging) {
                 dragging = false;
 
-                if (!dragged) setExpanded(!expanded);
+                // (BitClient: a click without a drag no longer folds the window away)
             }
 
             return false;
@@ -217,18 +318,13 @@ public abstract class WWindow extends WVerticalList {
         @Override
         public void onMouseMoved(double mouseX, double mouseY, double lastMouseX, double lastMouseY) {
             if (dragging) {
-                WWindow.this.move(mouseX - lastMouseX, mouseY - lastMouseY);
+                dragRawX += mouseX - lastMouseX;
+                dragRawY += mouseY - lastMouseY;
 
-                moved = true;
-                movedX = x;
-                movedY = y;
-
-                if (id != null) {
-                    WindowConfig config = theme.getWindowConfig(id);
-
-                    config.x = x;
-                    config.y = y;
-                }
+                double[] snapped = snapPosition(dragRawX, dragRawY);
+                snapTargetX = snapped[0];
+                snapTargetY = snapped[1];
+                snapping = true; // WWindow.render glides it there
 
                 dragged = true;
             }
@@ -239,7 +335,7 @@ public abstract class WWindow extends WVerticalList {
             animProgress += (expanded ? 1 : -1) * delta * 14;
             animProgress = Mth.clamp(animProgress, 0, 1);
 
-            triangle.rotation = (1 - animProgress) * -90;
+            if (triangle != null) triangle.rotation = (1 - animProgress) * -90;
 
             return super.render(renderer, mouseX, mouseY, delta);
         }

@@ -90,6 +90,21 @@ public abstract class MeteorRenderPipelines {
 
     // UI
 
+    /** BitClient: the build hologram's textured block faces -- depth-tested, no depth write, blended (BuildPlacer). */
+    public static final RenderPipeline WORLD_TEXTURED_DEPTH = add(new ExtendedRenderPipelineBuilder(MESH_UNIFORMS)
+        .withLocation(MeteorClient.identifier("pipeline/world_textured_depth"))
+        .withVertexBinding(0, DefaultVertexFormat.POSITION_TEX_COLOR).withPrimitiveTopology(PrimitiveTopology.TRIANGLES)
+        .withVertexShader(MeteorClient.identifier("shaders/world_tex_color.vsh"))
+        .withFragmentShader(MeteorClient.identifier("shaders/world_tex_color.fsh"))
+        .withBindGroupLayout(BindGroupLayout.builder()
+            .withUniform("u_Texture", UniformType.COMBINED_IMAGE_SAMPLER)
+            .build())
+        .withDepthStencilState(new DepthStencilState(DepthStencilState.DEFAULT.depthTest(), false))
+        .withColorTargetState(new ColorTargetState(BlendFunction.TRANSLUCENT))
+        .withCull(true)
+        .build()
+    );
+
     public static final RenderPipeline UI_COLORED = add(new ExtendedRenderPipelineBuilder(MESH_UNIFORMS)
         .withLocation(MeteorClient.identifier("pipeline/ui_colored"))
         .withVertexBinding(0, MeteorVertexFormats.POS2_COLOR).withPrimitiveTopology(PrimitiveTopology.TRIANGLES)

@@ -1,48 +1,50 @@
 {
   "schemaVersion": 1,
-  "name": "Meteor Client",
-  "id": "meteor-client",
+  "name": "BitClient",
+  "id": "bitclient",
   "version": "${version}",
-  "description": "Based utility mod.",
+  "provides": [
+    "meteor-client"
+  ],
+  "description": "BitClient - a utility mod based on Meteor Client (GPL-3.0).",
   "authors": [
     "MineGame159",
     "squidoodly",
     "seasnail"
   ],
   "contact": {
-    "homepage": "https://meteorclient.com",
-    "issues": "https://github.com/MeteorDevelopment/meteor-client/issues",
-    "sources": "https://github.com/MeteorDevelopment/meteor-client",
-    "discord": "https://meteorclient.com/discord"
+    "sources": "https://github.com/MeteorDevelopment/meteor-client"
   },
   "license": "GPL-3.0",
-  "icon": "assets/meteor-client/icon.png",
+  "icon": "assets/bitclient/icon.png",
   "environment": "client",
   "entrypoints": {
+    "preLaunch": [
+      "meteordevelopment.meteorclient.BitClientPreLaunch"
+    ],
     "client": [
-      "meteordevelopment.meteorclient.MeteorClient"
+      "meteordevelopment.meteorclient.MeteorClient",
+      "meteordevelopment.meteorclient.voxel.BitClientMobsClient"
     ],
     "modmenu": [
       "meteordevelopment.meteorclient.modintegration.ModMenuIntegration"
     ]
   },
   "mixins": [
-    "meteor-client.mixins.json",
-    "meteor-client-baritone.mixins.json",
-    "meteor-client-indigo.mixins.json",
-    "meteor-client-sodium.mixins.json",
-    "meteor-client-lithium.mixins.json",
-    "meteor-client-metallum.mixins.json"
+    "bitclient.mixins.json",
+    "bitclient-baritone.mixins.json",
+    "bitclient-indigo.mixins.json",
+    "bitclient-sodium.mixins.json",
+    "bitclient-lithium.mixins.json",
+    "bitclient-metallum.mixins.json"
   ],
-  "accessWidener": "meteor-client.classtweaker",
+  "accessWidener": "bitclient.classtweaker",
   "custom": {
-    "meteor-client:build_number": "${build_number}",
-    "meteor-client:color": "145,61,226",
-    "meteor-client:commit": "${commit}",
+    "bitclient:build_number": "${build_number}",
+    "bitclient:color": "70,150,255",
+    "bitclient:commit": "${commit}",
     "modmenu": {
-      "links": {
-        "modmenu.discord": "https://meteorclient.com/discord"
-      }
+      "links": {}
     },
     "badoptimizations:cache_hooks": {
       "lightmap": "meteordevelopment.meteorclient.modintegration.BadOptimizationsHook"
@@ -51,7 +53,8 @@
   "depends": {
     "java": ">=${jdk_version}",
     "minecraft": "${minecraft_version}",
-    "fabricloader": ">=${loader_version}"
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*"
   },
   "breaks": {
     "optifabric": "*",

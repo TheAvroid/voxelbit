@@ -28,6 +28,7 @@ public abstract class WPressable extends WWidget {
         if (pressed) {
             onPressed(click.button());
             if (action != null) action.run();
+            pressSound(click.button());
 
             pressed = false;
         }
@@ -36,5 +37,10 @@ public abstract class WPressable extends WWidget {
     }
 
     protected void onPressed(int button) {
+    }
+
+    /** BitClient: voxelbit's UI cue for this press (after it took effect) -- select; switches override it. */
+    protected void pressSound(int button) {
+        meteordevelopment.meteorclient.utils.render.VoxelbitSounds.play(meteordevelopment.meteorclient.utils.render.VoxelbitSounds.Cue.SELECT);
     }
 }

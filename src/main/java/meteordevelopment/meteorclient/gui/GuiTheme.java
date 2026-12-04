@@ -319,8 +319,12 @@ public abstract class GuiTheme implements ISerializable<GuiTheme> {
 
     public abstract boolean hideHUD();
 
+    /** BitClient: GUI words are drawn 25% smaller than the line they sit in (heights -- rows, pills -- unchanged). */
+    public static final double TEXT_DRAW_SCALE = 0.75;
+
     public double textWidth(String text, int length, boolean title) {
-        return scale(textRenderer().getWidth(text, length, false) * (title ? TITLE_TEXT_SCALE : 1));
+        // (titles are drawn the same size as other text now; their LINE stays taller -- textHeight -- so pills keep size)
+        return scale(textRenderer().getWidth(text, length, false)) * TEXT_DRAW_SCALE;
     }
 
     public double textWidth(String text) {

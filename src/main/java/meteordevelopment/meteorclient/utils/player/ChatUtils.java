@@ -33,10 +33,21 @@ public class ChatUtils {
 
     @PostInit
     public static void init() {
+        // BitClient: the name as the MAIN MENU's wordmark (user 2026-12-03: "make this text match our bitclient title on
+        // the main menu"; was "BitClient" in the LED's blue -> violet -> pink): "bitclient" lower case in voxelbit's pixel
+        // font (assets/bitclient/font/pixel.json, a bitmap of the letters VoxelbitTitleScreen draws cell
+        // by cell), "bit" the mango's green, "client" its orange -- the title's EXACT per-cell colours are baked into the font
+        // (tools/pixel_font.py), so the text colour is white; "bit" is typed "BIT" because the font's capitals are the GREEN
+        // b i t glyphs and its lower case the orange c l i e n t ("t" is in both words).
+        var pixel = new FontDescription.Resource(MeteorClient.identifier("pixel"));
+        var word = Component.empty()
+            .append(Component.literal("BIT").setStyle(Style.EMPTY.withFont(pixel).withColor(TextColor.fromRgb(0xFFFFFF))))
+            .append(Component.literal("client").setStyle(Style.EMPTY.withFont(pixel).withColor(TextColor.fromRgb(0xFFFFFF))));
+
         PREFIX = Component.empty()
             .setStyle(Style.EMPTY.applyFormats(ChatFormatting.GRAY))
             .append("[")
-            .append(Component.literal("Meteor").setStyle(Style.EMPTY.withColor(TextColor.fromRgb(MeteorClient.ADDON.color.getPacked()))))
+            .append(word)
             .append("] ");
     }
 

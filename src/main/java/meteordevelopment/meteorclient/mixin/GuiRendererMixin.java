@@ -12,6 +12,10 @@ import meteordevelopment.meteorclient.gui.WidgetScreen;
 import meteordevelopment.meteorclient.systems.hud.screens.HudEditorScreen;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.render.MeteorMcGuiRenderer;
+import meteordevelopment.meteorclient.utils.render.VoxelbitTitleScreen;
+import meteordevelopment.meteorclient.utils.render.VoxelbitCursor;
+import meteordevelopment.meteorclient.utils.render.VoxelbitSounds;
+import net.minecraft.client.gui.screens.TitleScreen;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.render.GuiRenderer;
@@ -61,13 +65,25 @@ public abstract class GuiRendererMixin {
     private void render$postGui(CallbackInfo ci) {
         if ((GuiRenderer) (Object) this instanceof MeteorMcGuiRenderer) return;
         var mc = Minecraft.getInstance();
+        VoxelbitCursor.tick(); // BitClient: the pointer's click ring (every frame, menus and in game)
+        meteordevelopment.meteorclient.utils.render.VoxelbitUi.frame(); // BitClient: the menus' hover/lift clock
+        meteordevelopment.meteorclient.utils.render.VoxelbitTitleShot.onWorldFrame(); // (dev capture, world mode only)
+        meteordevelopment.meteorclient.utils.render.VoxelbitWindowZone.tick(); // BitClient: into the FancyZones middle zone once
+        meteordevelopment.meteorclient.utils.render.VoxelbitJoinGate.frame(); // BitClient: frame times for the join gate
+        VoxelbitSounds.tick(); // BitClient: voxelbit's open / hide cues as menus come and go over the game
 
         RenderSystem.getDevice().createCommandEncoder().clearDepthTexture(mc.gameRenderer.mainRenderTarget().getDepthTexture(), 1.0);
 
         if (mc.gui.screen() == null || mc.gui.screen() instanceof WidgetScreen) {
             meteor$render2D(mc);
+        } else if (mc.gui.screen() instanceof TitleScreen title) {
+            // BitClient: the title screen's voxelbit pills + wordmark, over the vanilla panorama.
+            var graphics = new GuiGraphicsExtractor(mc, renderState, (int) mc.mouseHandler.getScaledXPos(mc.getWindow()), (int) mc.mouseHandler.getScaledYPos(mc.getWindow()));
+            VoxelbitTitleScreen.render(title, graphics, (int) mc.mouseHandler.getScaledXPos(mc.getWindow()), (int) mc.mouseHandler.getScaledYPos(mc.getWindow()));
+            guiRenderer.render();
         }
 
+        meteordevelopment.meteorclient.utils.render.VoxelbitTitleShot.afterGui(); // (dev capture: a shot taken after Meteor's own GUI)
         guiRenderer.endFrame();
     }
 

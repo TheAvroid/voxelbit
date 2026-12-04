@@ -1,0 +1,8 @@
+{
+ "walk": {"frames": 16, "fps": 10.000, "loopFrom": 0, "speed": 0.0},
+ "run": {"frames": 12, "fps": 15.000, "loopFrom": 0, "speed": 0.0},
+ "idle": {"frames": 16, "fps": 3.000, "loopFrom": 0, "speed": 0.0},
+ "graze": {"frames": 12, "fps": 5.000, "loopFrom": 0, "speed": 0.0},
+ "drink": {"frames": 12, "fps": 4.000, "loopFrom": 0, "speed": 0.0},
+ "alert": {"frames": 12, "fps": 6.000, "loopFrom": 6, "speed": 0.0}
+}

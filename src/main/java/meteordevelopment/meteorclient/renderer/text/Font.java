@@ -100,14 +100,17 @@ public class Font {
     }
 
     public double getWidth(String string, int length) {
+        // BitClient: voxelbit's text -- UPPERCASE, tracked 0.26 em between letters (website .btn / [Y] panel).
+        double track = 0.26 * height;
         double width = 0;
 
         for (int i = 0; i < length; i++) {
-            int cp = string.charAt(i);
+            int cp = Character.toUpperCase(string.charAt(i));
             CharData c = charMap.get(cp);
             if (c == null) c = charMap.get(32);
 
             width += c.xAdvance;
+            if (i < length - 1) width += track;
         }
 
         return width;
@@ -122,9 +125,10 @@ public class Font {
 
         int length = string.length();
         mesh.ensureCapacity(length * 4, length * 6);
+        double track = 0.26 * height; // BitClient: tracked caps, as getWidth
 
         for (int i = 0; i < length; i++) {
-            int cp = string.charAt(i);
+            int cp = Character.toUpperCase(string.charAt(i));
             CharData c = charMap.get(cp);
             if (c == null) c = charMap.get(32);
 
@@ -136,6 +140,7 @@ public class Font {
             );
 
             x += c.xAdvance * scale;
+            if (i < length - 1) x += track * scale;
         }
 
         return x;

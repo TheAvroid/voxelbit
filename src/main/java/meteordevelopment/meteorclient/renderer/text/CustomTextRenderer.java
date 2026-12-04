@@ -94,10 +94,18 @@ public class CustomTextRenderer implements TextRenderer {
 
         double width;
         if (shadow) {
+            // A SOFT drop shadow (user 12-03 "make the drop shadow softer on all of the modern text"): not one hard copy
+            // but nine faint ones -- the offset point and eight round it, a radius of 0.9 of the offset -- adding up to
+            // ~0.50 where they all overlap and fading out at the rim, so the shadow is a blur rather than a second letter.
             int preShadowA = SHADOW_COLOR.a;
-            SHADOW_COLOR.a = (int) (color.a / 255.0 * preShadowA);
-
-            width = font.render(mesh, text, x + fontScale * scale / 1.5, y + fontScale * scale / 1.5, SHADOW_COLOR, scale / 1.5);
+            double o = fontScale * scale / 1.5, rad = o * 0.9;
+            double target = 0.50 * color.a / 255.0;
+            SHADOW_COLOR.a = (int) Math.round(255 * (1 - Math.pow(1 - target, 1.0 / 9)));
+            width = font.render(mesh, text, x + o, y + o, SHADOW_COLOR, scale / 1.5);
+            for (int k = 0; k < 8; k++) {
+                double ang = Math.PI * 2 * k / 8;
+                font.render(mesh, text, x + o + Math.cos(ang) * rad, y + o + Math.sin(ang) * rad, SHADOW_COLOR, scale / 1.5);
+            }
             font.render(mesh, text, x, y, color, scale / 1.5);
 
             SHADOW_COLOR.a = preShadowA;

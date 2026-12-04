@@ -81,6 +81,10 @@ dependencies {
 
     // Compat fixes
     compileOnly(fabricApi.module("fabric-renderer-indigo", fapiVersion))
+    // BitClient's animals (voxel/): their renderers in place of Minecraft's
+    compileOnly(fabricApi.module("fabric-rendering-v1", fapiVersion))
+    // BitClient's /survival and /creative (voxel/GamemodeShortcuts)
+    compileOnly(fabricApi.module("fabric-command-api-v2", fapiVersion))
     compileOnly(libs.sodium) { isTransitive = false }
     compileOnly(libs.lithium) { isTransitive = false }
     compileOnly(libs.iris) { isTransitive = false }
@@ -140,7 +144,7 @@ listOf("api", "implementation", "include").forEach { configName ->
 }
 
 loom {
-    accessWidenerPath = file("src/main/resources/meteor-client.classtweaker")
+    accessWidenerPath = file("src/main/resources/bitclient.classtweaker")
 }
 
 fun toMinecraftCompat(version: String): String {
@@ -251,7 +255,7 @@ publishing {
     publications {
         create<MavenPublication>("mavenJava") {
             from(components["java"])
-            artifactId = "meteor-client"
+            artifactId = "bitclient"
 
             version = "${libs.versions.minecraft.get()}-SNAPSHOT"
         }

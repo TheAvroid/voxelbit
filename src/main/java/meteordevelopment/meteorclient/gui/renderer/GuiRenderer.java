@@ -120,15 +120,15 @@ public class GuiRenderer {
         r.render();
         rTex.render("u_Texture", TEXTURE.getTextureView(), TEXTURE.getSampler());
 
-        // Normal text
-        theme.textRenderer().begin(graphics, theme.scale(1));
+        // Normal text (BitClient: drawn at GuiTheme.TEXT_DRAW_SCALE -- smaller words, rows/pills keep their size)
+        theme.textRenderer().begin(graphics, theme.scale(1 * GuiTheme.TEXT_DRAW_SCALE));
         for (TextOperation text : texts) {
             if (!text.title) text.run(textPool);
         }
         theme.textRenderer().end();
 
         // Title text
-        theme.textRenderer().begin(graphics, theme.scale(1.25));
+        theme.textRenderer().begin(graphics, theme.scale(1 * GuiTheme.TEXT_DRAW_SCALE)); // (titles the same size as other text)
         for (TextOperation text : texts) {
             if (text.title) text.run(textPool);
         }
@@ -254,8 +254,15 @@ public class GuiRenderer {
         r.triangle(x1, y1, x2, y2, x3, y3, color);
     }
 
+    /** BitClient: the colour mesh itself, for VoxelbitGlass's rounded glass, shadows and LED. */
+    public meteordevelopment.meteorclient.renderer.MeshBuilder colorMesh() {
+        return r.triangles;
+    }
+
     public void text(String text, double x, double y, Color color, boolean title) {
-        texts.add(getOp(textPool, x, y, color).set(text, theme.textRenderer(), title));
+        // BitClient: the smaller words sit centred in the full-height line they were laid out for.
+        double drop = (theme.textHeight(title) - theme.textHeight(false) * GuiTheme.TEXT_DRAW_SCALE) / 2;
+        texts.add(getOp(textPool, x, y + drop, color).set(text, theme.textRenderer(), title));
     }
 
     public void texture(double x, double y, double width, double height, double rotation, Texture texture) {

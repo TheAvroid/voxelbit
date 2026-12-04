@@ -185,7 +185,10 @@ public class MeshBuilder {
         }
 
         if (vertices == null || indices == null) {
-            allocateBuffers(256 * 4, 512 * indexType.bytes);
+            // BitClient: big enough for THIS request too -- Meteor returned here with a fixed 1024 vertices / 512 indices,
+            // so a first call asking for more (the title wordmark's shadow grid, once the pills no longer went in first,
+            // 2026-12-03) wrote past the buffer and took the JVM down (EXCEPTION_ACCESS_VIOLATION in putIndex).
+            allocateBuffers(Math.max(256 * 4, vertexCount + 1), Math.max(512 * indexType.bytes, indexCount + 6));
             return;
         }
 

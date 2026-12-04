@@ -32,8 +32,9 @@ public class WMeteorSlider extends WSlider implements MeteorWidget {
         double x = this.x + handleSize / 2;
         double y = this.y + height / 2 - s / 2;
 
-        renderer.quad(x, y, valueWidth, s, theme.sliderLeft.get());
-        renderer.quad(x + valueWidth, y, width - valueWidth - handleSize, s, theme.sliderRight.get());
+        // BitClient: voxelbit's slider -- the filled part in the LED's colours, the rest a dark track, both rounded.
+        meteordevelopment.meteorclient.gui.renderer.VoxelbitGlass.glass(renderer, x, y, width - handleSize, s, s / 2, theme.sliderRight.get(), 1, 0);
+        meteordevelopment.meteorclient.gui.renderer.VoxelbitGlass.ledFill(renderer, x, y, valueWidth + s / 2, s, s / 2, 1, 0.5, 0);
     }
 
     private void renderHandle(GuiRenderer renderer, double valueWidth) {

@@ -184,7 +184,8 @@ public class WaypointsModule extends Module {
         }
 
         // Create waypoint
-        if (maxDeathPositions.get() > 0) {
+        // (BitClient: the death screen's DEATH WAYPOINT box -- off, no death waypoint; the chat line stays)
+        if (maxDeathPositions.get() > 0 && meteordevelopment.meteorclient.voxel.DeathWaypoint.enabled()) {
             Waypoint waypoint = new Waypoint.Builder()
                 .name("Death " + time)
                 .icon("skull")

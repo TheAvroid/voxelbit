@@ -523,12 +523,14 @@ public class Modules extends System<Modules> {
         add(new FreeLook());
         add(new Fullbright());
         add(new HandView());
+        add(new Coordinates());
         add(new HoleESP());
         add(new ItemPhysics());
         add(new ItemHighlight());
         add(new LightOverlay());
         add(new LogoutSpots());
         add(new Marker());
+        add(new Minimap());
         add(new Nametags());
         add(new NoRender());
         add(new PopChams());
