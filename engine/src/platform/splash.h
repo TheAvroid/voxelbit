@@ -972,8 +972,61 @@ class Splash {
                     }
                 }
                 // (4) THE LED round the rim: where on the outline this pixel is (clockwise from the top's left end)
+                // ...AS BITCLIENT'S since 2026-12-04 (user: "adjust the style of the LEDs in the UI's to match bitclient";
+                //  app_gui.cpp yLedBitclient, bitclient VoxelbitGlass.led): a band W wide just INSIDE the rim, both edges
+                //  feathered over 1 px, a soft halo out past the rim (0.30 -> 0 over 2.5 W) and a little in (0.14), the
+                //  comet's smoothstep tail + soft lead-in, a hot head, the hues lifted 25%; no dark line under it
+                constexpr bool kOldLed = false;
                 const float ad = std::fabs(d);
-                if (ad < 2.4f * cw + 1.0f) {
+                if (!kOldLed) {
+                    const float W = std::max(1.5f, h * 0.11f), hw = 0.5f * W, fe = 1.0f, halo = W * 2.5f + 2.0f * fe;
+                    const float e = d + hw;   // (from the band's middle, outward)
+                    float share = 0.0f;
+                    if (e >= -hw && e <= hw) share = 1.0f;
+                    else if (e > hw && e <= hw + fe) share = 1.0f - 0.70f * (e - hw) / fe;
+                    else if (e > hw + fe && e < hw + fe + halo) share = 0.30f * (1.0f - (e - hw - fe) / halo);
+                    else if (e < -hw && e >= -hw - fe) share = 0.14f + 0.86f * (1.0f - (-hw - e) / fe);
+                    else if (e < -hw - fe && e > -hw - fe - 0.4f * halo) share = 0.14f * (1.0f - (-hw - fe - e) / (0.4f * halo));
+                    if (share > 0.0f) {
+                        float s;
+                        if (pxf >= x0 + r && pxf <= x1 - r) {
+                            s = py < cy ? pxf - (x0 + r) : sw + 3.14159265f * r + (x1 - r - pxf);
+                        } else if (pxf > x1 - r) {
+                            s = sw + (std::atan2(py - cy, pxf - (x1 - r)) + 1.5707963f) * r;
+                        } else {
+                            float a = std::atan2(py - cy, pxf - (x0 + r));
+                            if (a < 0.0f) a += 6.2831853f;
+                            s = 2.0f * sw + 3.14159265f * r + (a - 1.5707963f) * r;
+                        }
+                        const float f = s / L;
+                        float behind = head - f;
+                        behind -= std::floor(behind);
+                        const float lead = std::min(0.05f, 6.0f * (W / 1.1f) / std::max(1.0f, L));
+                        float lit = 0.0f;
+                        if (behind > 1.0f - lead) {
+                            const float q = (behind - (1.0f - lead)) / lead;
+                            lit = q * q * (3.0f - 2.0f * q);
+                        } else if (behind < 0.4f) {
+                            const float q = 1.0f - behind / 0.4f;
+                            lit = q * q * (3.0f - 2.0f * q);
+                        }
+                        if (lit > 0.0f) {
+                            float p = f + flow;
+                            p = (p - std::floor(p)) * 4.0f;
+                            const int k0 = std::min(3, int(p)), k1 = (k0 + 1) & 3;
+                            float mm = p - float(k0);
+                            mm = mm * mm * (3.0f - 2.0f * mm);
+                            C3 col{(kStops[k0][0] + (kStops[k1][0] - kStops[k0][0]) * mm) / 255.0f,
+                                   (kStops[k0][1] + (kStops[k1][1] - kStops[k0][1]) * mm) / 255.0f,
+                                   (kStops[k0][2] + (kStops[k1][2] - kStops[k0][2]) * mm) / 255.0f};
+                            const float hot = behind < 0.06f ? 0.55f * (1.0f - behind / 0.06f)
+                                              : behind > 0.97f ? 0.55f * (behind - 0.97f) / 0.03f : 0.0f;
+                            const float lift = 1.0f - (1.0f - 0.25f) * (1.0f - hot);   // (25% toward white, then the hot head)
+                            col.r += (1.0f - col.r) * lift, col.g += (1.0f - col.g) * lift, col.b += (1.0f - col.b) * lift;
+                            over(col, lit * share);
+                        }
+                    }
+                } else if (ad < 2.4f * cw + 1.0f) {
                     float s;
                     if (pxf >= x0 + r && pxf <= x1 - r) {
                         s = py < cy ? pxf - (x0 + r) : sw + 3.14159265f * r + (x1 - r - pxf);

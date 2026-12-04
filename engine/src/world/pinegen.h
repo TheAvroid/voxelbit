@@ -1334,7 +1334,7 @@ inline constexpr std::array<PgSlotSpec, kPgPineCount> kPgSlotSpecs{{
     // -- whitebark pine: 37..40 ------------------------------------------------------
     {kPgWhitebark, 9.0f, 0.86f, 0.9f, kPgDome, kPgMulti | kPgCones, "five-stemmed clump"},
     {kPgWhitebark, 6.0f, 1.0f, 0.95f, kPgDome, kPgMulti, "treeline whitebark mat (balanced 2026-10-29)"},
-    {kPgWhitebark, 14.0f, 0.56f, 0.9f, kPgOpen, kPgCandelabra | kPgLichen | kPgCones, "single stem, several upswept leaders"},
+    {kPgWhitebark, 14.0f, 0.56f, 0.9f, kPgSpire, kPgLichen | kPgCones, "single stem, one leader to a point"},   // (kPgCandelabra off -- user 2026-12-03, deck tree 94: "remove the sprigs at the top. and make the top come to a point")
     {kPgWhitebark, 11.0f, 0.72f, 0.85f, kPgDome, kPgMulti | kPgDeadStem | kPgLichen, "clump with silver dead stems"},
     // -- red fir: 41..46 ----------------------------------------------------------------
     {kPgRedFir, 40.0f, 0.3f, 0.95f, kPgSpire, kPgCones, "symmetric spire"},

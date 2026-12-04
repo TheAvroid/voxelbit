@@ -46,6 +46,11 @@ void World::setDropInstance(int slot, int model, const float *m, float tx, float
     dropsDirty_ = true;
 }
 
+// THE BITES IN FLIGHT ARE DRAWN AS THE HAND IS (user 2026-12-03: "when the voxels animate to the players mouth, they seem to
+// change color"): flyer slots in [gHeldMaskSlot0, + gHeldMaskSlots) carry kMaskHeld while ui/app_room.cpp's tickBiteFlights
+// has bites up -- the camera's held trace finds them and they are lit as the food they came off is, not as the world under
+// the eye (the body's shadow). 0 slots when none fly (the bench's and the barrel's flights share those slots)
+int gHeldMaskSlot0 = -1, gHeldMaskSlots = 0;
 void World::setFlyerInstance(int slot, int model, const float *m, float tx, float ty, float tz,
                           const float *flap, bool show, const float *spin,
                           const float *anchor, bool zSweep) {
@@ -75,6 +80,7 @@ void World::setFlyerInstance(int slot, int model, const float *m, float tx, floa
                         (!::gBodyFPShow || ::gBodyFPHide[slot - kPlayerBodySlot0]))   // (first person: the head and arms -- app_frame.cpp gBodyFPHide)
                            ? kMaskShadow   // (first person: the body's shadow only -- kMaskShadow)
                            : uiSlot(slot) ? kMaskHeld
+                           : (slot >= gHeldMaskSlot0 && slot < gHeldMaskSlot0 + gHeldMaskSlots) ? kMaskHeld   // (the bites -- above)
                            : slot == backdropSlot ? kMaskBackdrop   // (the vr showcase's studio)
                            // THE SMOKE TRAIL CASTS NO SHADOW (user 2026-11-17, v2_edit_009: "THERES BLACK GHosting voxels"):
                            // each white puff behind the jet threw a hard black square on the lake, and racing over still

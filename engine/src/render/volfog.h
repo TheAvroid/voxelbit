@@ -92,6 +92,10 @@ class VolFog {
     //   L1  4.00 m cells -> 512 x 192 x 512 m
     float cell0 = 0.75f;
     float cell1 = 4.00f;
+    // THE CASCADES PINNED (2026-12-03, the apple room's sunbeams): centred on `pin` instead of the camera -- a still
+    // camera's scene, where the fine cells are wanted round the subject rather than round the eye.
+    bool pinned = false;
+    float3 pin = float3(0.0f, 0.0f, 0.0f);
 
     // Forward scattering. Water droplets and dust really are strongly forward,
     // and that is what puts a glow in the air near the sun instead of lifting
@@ -212,9 +216,11 @@ class VolFog {
 
             // The snap. Centre the volume on the camera, then quantise the min
             // corner to a whole number of cells.
-            const int32_t ox = snapCell(cam.pos.x, cell) - int32_t(VolFogGrid::kX) / 2;
-            const int32_t oy = snapCell(cam.pos.y, cell) - int32_t(VolFogGrid::kY) / 2;
-            const int32_t oz = snapCell(cam.pos.z, cell) - int32_t(VolFogGrid::kZ) / 2;
+            // (...or on `pin`, when a scene pins it -- the apple room's sunbeams, its camera held still)
+            const float3 at = pinned ? pin : float3(cam.pos.x, cam.pos.y, cam.pos.z);
+            const int32_t ox = snapCell(at.x, cell) - int32_t(VolFogGrid::kX) / 2;
+            const int32_t oy = snapCell(at.y, cell) - int32_t(VolFogGrid::kY) / 2;
+            const int32_t oz = snapCell(at.z, cell) - int32_t(VolFogGrid::kZ) / 2;
 
             // This frame's cell c holds world cell (origin + c); last frame it
             // sat at (origin + c) - prevOrigin. One integer add in the shader.

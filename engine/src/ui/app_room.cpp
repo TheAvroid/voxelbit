@@ -22,6 +22,7 @@
 #include <fstream>            // the 1 cm trees' tree.txt (loadDeck1cmList)
 #include <sstream>
 #include <random>
+#include <unordered_map>
 #include <thread>          // (the editor's read-ahead of the life folder)          // the asset editor's roaming (publishDeckCow)
 
 namespace v2 {
@@ -1369,6 +1370,8 @@ void ForestApp::setDeckScans(bool on) {
 }
 
 void ForestApp::stageSubject() {
+    // V2_DECK_SHELF=n: open on shelf n (0 trees, 1 life, 2 decor) -- a headless look at the decor (2026-12-03, the mushrooms)
+    if (deckLifeNow_ < 0 && std::getenv("V2_DECK_SHELF")) deckLifeNow_ = std::clamp(std::atoi(std::getenv("V2_DECK_SHELF")), 0, 2);
     const Vec3 c = World::stageCentre();
     bunnies_.despawnAll();
     bunnies_.publish(world_, kBunnySlot0);        // every slot, written empty
@@ -1839,6 +1842,38 @@ constexpr bool kVrStudioWhite = true;   // (red / lime tried again 2026-11-06, t
 // --time 11) comes in through the cove (which no shadow ray meets) and its white walls bounce it back as the fill; the
 // studio's lamps and the podium's spotlight off. kVrSunExposure: the exposure for it (set every frame -- live-tunable)
 constexpr bool kVrSunlight = true;   // (back on -- the red / lime room was tried and taken back, user 2026-11-06: "go back")
+// THE APPLE ROOM'S SUNBEAMS (user 2026-12-03, after the website got painted-on rays: "can you build the sunrays in the
+// actual scene?" + "put the sun rays on the right side, not left"; V2_APPLE_RAYS=1, apple.bat's room only): real shafts --
+// the sun from the camera's RIGHT, a little behind the apple, cut into beams by a big SHADOW-ONLY window between it and
+// the room (no camera or bounce ray meets it -- World::shadowOnlySlot -- but the sun's shadow rays and the fog's do), and
+// the fog volume marched indoors in fine steps (Tracer::roomFog) with its cells pinned round the apple. Every knob reads
+// an env var once so a still can be retuned without a build: V2_RAYS_EL (sun height, deg), V2_RAYS_BACK (deg past the
+// apple, away from the camera), V2_RAYS_TWIST (deg the slits turn off edge-on), V2_RAYS_FOG (sigma, 1/m),
+// V2_RAYS_GAIN (the sun's share in the air), V2_RAYS_AMB (the dome's), V2_RAYS_DIST (window from the apple, m).
+struct AppleRays {
+    bool on = false;
+    float elDeg = 34.0f, backDeg = 14.0f, twistDeg = 0.0f, fog = 0.02f, gain = 40.0f, amb = 0.05f, dist = 11.0f;
+};
+static const AppleRays &appleRays() {
+    static const AppleRays r = [] {
+        AppleRays a;
+        const char *on = std::getenv("V2_APPLE_RAYS");
+        a.on = on && *on && std::atoi(on) != 0;
+        auto f = [](const char *k, float &v) { if (const char *e = std::getenv(k)) if (*e) v = float(std::atof(e)); };
+        f("V2_RAYS_EL", a.elDeg), f("V2_RAYS_BACK", a.backDeg), f("V2_RAYS_TWIST", a.twistDeg), f("V2_RAYS_FOG", a.fog);
+        f("V2_RAYS_GAIN", a.gain), f("V2_RAYS_AMB", a.amb), f("V2_RAYS_DIST", a.dist);
+        return a;
+    }();
+    return r;
+}
+// toward the sun: the camera's right (cos yaw, 0, -sin yaw -- the room's camRight), turned backDeg away from the camera,
+// up elDeg (the apple take's camera looks along -toward, kVrCamYaw)
+static Vec3 appleRaysSun(float camYaw) {
+    const AppleRays &r = appleRays();
+    const float el = r.elDeg * (3.14159265f / 180.0f), bk = r.backDeg * (3.14159265f / 180.0f);
+    const Vec3 right(std::cos(camYaw), 0.0f, -std::sin(camYaw)), toward(std::sin(camYaw), 0.0f, std::cos(camYaw));
+    return normalize(right * (std::cos(el) * std::cos(bk)) - toward * (std::cos(el) * std::sin(bk)) + Vec3(0.0f, std::sin(el), 0.0f));
+}
 constexpr float kVrStudioExposure = 0.3f;   // the studio's exposure (the red / lime room was tuned at 0.3)
 // (0.28 read dark -- user 2026-11-06: "make it lighter"; 0.45: "brighter still"; 0.7: "way too much exposer"; 0.5 still
 //  blown -- the white room's bounce was the cause: the room is an off-white now (vrheadset.h kDome), and 0.4)
@@ -2084,6 +2119,67 @@ void ForestApp::buildDeckVr() {
         p.backdrop = true;   // (kMaskBackdrop: it hides the sky and the clouds without putting out the sun)
         if (p.model >= 0) vrPieces_.push_back(p);
         std::printf("v2: vr showcase -- the cove: %zu smooth triangles, %.0f m across\n", st.realTris, double(vrTrees() ? 2.0f * (kVrTreeRoomR + kVrTreeFillet) : 2.0f * (kVrRoomR + 8.0f)));
+    }
+    // THE SUNBEAMS' WINDOW (appleRays, V2_APPLE_RAYS): a plane square to the sun, dist m from the apple toward it, 80 m on a
+    // side, SHADOW-ONLY, with slits cut in it -- each slit long along the camera's line of sight (turned twistDeg off it),
+    // so the sheet of sun through it is seen near edge-on: a bright blade in the air. The middle slit lights the apple.
+    if (deckApple() && appleRays().on) {
+        const AppleRays &r = appleRays();
+        const Vec3 S = appleRaysSun(kVrCamYaw);
+        const Vec3 fwd(-std::sin(kVrCamYaw), 0.0f, -std::cos(kVrCamYaw));   // (the camera's look, level)
+        Vec3 L0 = fwd - S * dot(fwd, S);
+        L0 = normalize(L0);
+        const float tw = r.twistDeg * (3.14159265f / 180.0f);
+        const Vec3 L = normalize(L0 * std::cos(tw) + cross(S, L0) * std::sin(tw));
+        const Vec3 W = normalize(cross(S, L));
+        constexpr float kE = 40.0f;      // the plane's half-size
+        // a slit's half-length, along L (V2_RAYS_SLIT) -- short of the camera, 9.5 m off: beams that pass by the lens are
+        // huge soft bars across the frame
+        // ...AND MOSTLY BEHIND THE APPLE: V2_RAYS_FRONT m toward the camera (L is the camera's look, so -l is toward it),
+        // V2_RAYS_BACKL m away -- the beams fall round and behind the apple, not past the lens
+        static const float kFront = [] { const char *e = std::getenv("V2_RAYS_FRONT"); return e && *e ? float(std::atof(e)) : 1.5f; }();
+        static const float kBackL = [] { const char *e = std::getenv("V2_RAYS_BACKL"); return e && *e ? float(std::atof(e)) : 7.0f; }();
+        // the slits across W: middle (m), half-width (m) -- uneven, as light through a slatted barn wall is
+        static const float kSlit[][2] = {{-6.2f, 0.32f}, {-3.9f, 0.50f}, {-1.9f, 0.28f}, {0.0f, 0.60f},
+                                         {2.0f, 0.34f},  {4.0f, 0.55f},  {6.3f, 0.30f}};
+        vr::detail::Part part;
+        auto quad = [&](float w0, float w1, float l0, float l1) {
+            const uint32_t b = uint32_t(part.p.size());
+            part.p.push_back(W * w0 + L * l0), part.p.push_back(W * w1 + L * l0);
+            part.p.push_back(W * w1 + L * l1), part.p.push_back(W * w0 + L * l1);
+            part.idx.insert(part.idx.end(), {b, b + 1, b + 2, b, b + 2, b + 3, b, b + 2, b + 1, b, b + 3, b + 2});   // (both faces)
+        };
+        // ...CUT INTO PANES (V2_RAYS_PANE m long, V2_RAYS_BAR m of bar between, a pane centred on the apple; PANE 0 = the
+        // whole slit): a long slit throws a SHEET of sun along the line of sight, and the sheets fanned out from the camera
+        // in the first still; a pane throws a bar along the sun, and the bars stream in from the right
+        static const float kPane = [] { const char *e = std::getenv("V2_RAYS_PANE"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+        static const float kBar = [] { const char *e = std::getenv("V2_RAYS_BAR"); return e && *e ? float(std::atof(e)) : 0.9f; }();
+        float w = -kE;
+        for (const auto &sl : kSlit) {
+            const float a = sl[0] - sl[1], z = sl[0] + sl[1];
+            quad(w, a, -kE, kE);                                   // the solid run before the slit
+            quad(a, z, -kE, -kFront), quad(a, z, kBackL, kE);      // the slit's ends
+            if (kPane > 0.0f) {                                    // its bars
+                const float per = kPane + kBar;
+                for (int k = -int(kFront / per) - 1; k <= int(kBackL / per) + 1; ++k) {
+                    const float b0 = std::max(-kFront, k * per + 0.5f * kPane), b1 = std::min(kBackL, k * per + 0.5f * kPane + kBar);
+                    if (b1 > b0) quad(a, z, b0, b1);
+                }
+            }
+            w = z;
+        }
+        quad(w, kE, -kE, kE);
+        std::vector<vr::detail::Part> parts{part};
+        const vr::Built wb = vr::bake(parts, 1.0f, ids);
+        const Vec3 A(c.x, c.y + 0.35f, c.z);   // (the apple's middle, near enough)
+        const Vec3 Q = A + S * r.dist;
+        VrPiece p;
+        p.model = world_.cloneFlyerMesh(vrBase_, wb.mesh, wb.sx, wb.sy, wb.sz);
+        p.tx = Q.x - wb.origin.x, p.ty = Q.y - wb.origin.y, p.tz = Q.z - wb.origin.z;
+        p.shadowOnly = true;
+        if (p.model >= 0) vrPieces_.push_back(p);
+        std::printf("v2: apple room -- sunbeam window: %zu triangles, sun (%.2f %.2f %.2f), %zu slits\n", wb.realTris,
+                    double(S.x), double(S.y), double(S.z), sizeof(kSlit) / sizeof(kSlit[0]));
     }
     vrRingPts_[0] = b.ringPts[0], vrRingPts_[1] = b.ringPts[1];
     for (int s = 0; s < 2; ++s) vrRingC_[s] = b.ringC[s], vrRingEx_[s] = b.ringEx[s], vrRingEy_[s] = b.ringEy[s];
@@ -11024,6 +11120,40 @@ void ForestApp::publishDeckApple() {
     if (appleModel_ < 0) return;
     const Vec3 c = World::stageCentre();
     const Vec3 camRight(std::cos(kVrCamYaw), 0.0f, -std::sin(kVrCamYaw));
+    // THE SUNBEAMS (appleRays, V2_APPLE_RAYS -- the window is buildDeckVr's): every frame the clock is put where the sun is
+    // the window's sun (the hour for its height, the compass for its bearing -- DayNight::elevationAt / azimuthAt, Sky::setSun's
+    // axes), and the fog is marched in the room with its cells pinned round the apple
+    if (appleRays().on) {
+        const AppleRays &r = appleRays();
+        const Vec3 S = appleRaysSun(kVrCamYaw);
+        const float elDeg = std::asin(std::clamp(S.y, -1.0f, 1.0f)) * (180.0f / 3.14159265f);
+        const float azDeg = std::atan2(S.z, S.x) * (180.0f / 3.14159265f);
+        const float peak = std::max(1.0f, clock_.peakElevation);
+        clock_.tday = 0.25f + std::asin(std::clamp(elDeg / peak, -1.0f, 1.0f)) / 6.2831853f;
+        clock_.azimuthBase = azDeg - (clock_.tday - 0.5f) * 180.0f;
+        applySun(false);
+        tracer_.roomFog = 2;
+        tracer_.roomFogSunGain = r.gain;
+        opt_.r.fogDensity = r.fog;
+        opt_.r.fogHeight = 1000.0f;   // (even through the room's height)
+        volfog_.anisotropy = 0.0f;
+        volfog_.ambient = r.amb;
+        // (how far the march goes, V2_RAYS_FAR m: the air past the window's shade is all sunlit and glares)
+        static const float kFar = [] { const char *e = std::getenv("V2_RAYS_FAR"); return e && *e ? float(std::atof(e)) : 18.0f; }();
+        volfog_.farD = kFar;
+        static bool pinnedOnce = false;
+        if (!pinnedOnce) {
+            pinnedOnce = true;
+            // 0.16 m cells round the apple (20 x 7.7 x 20 m, its floor just under the floor), 0.5 m out to 64 x 24 x 64
+            volfog_.cell0 = 0.16f, volfog_.cell1 = 0.5f;
+            volfog_.pinned = true;
+            // (3 m past the apple: the beams fall behind it -- the fine cells from the camera's side of it to 13 m beyond)
+            volfog_.pin = Falcor::float3(c.x - std::sin(kVrCamYaw) * 3.0f, c.y + 3.6f, c.z - std::cos(kVrCamYaw) * 3.0f);
+            volfog_.invalidate();
+            std::printf("v2: apple room -- sunbeams on: sun el %.1f az %.1f, fog %.3f/m, gain %.1f, dome %.2f\n", double(elDeg),
+                        double(azDeg), double(r.fog), double(r.gain), double(r.amb));
+        }
+    }
     static const float loopS = [] {
         const char *e = std::getenv("V2_APPLE_LOOP");
         return e ? std::max(5.0f, float(std::atof(e))) : kAppleLoopS;
@@ -11446,6 +11576,199 @@ void ForestApp::publishDeckApple() {
             c + camRight * dotX + Vec3(0.0f, restY - c.y + y, 0.0f));
     }
     world_.flushFlyerInstances();
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// THE BITES FLY TO THE MOUTH (user 2026-12-03: "ON THE EATING animations, can you have the voxels fly to the players mouth,
+// in the same why the voxels fly when creating an object on the crafting bench"): a food's bite strip (HeldItem::biteFrame,
+// kEatFrames frames, each a few voxels fewer) used to just lose them; now each voxel a frame takes off is flown, the
+// bench's way -- a 1-voxel model of its colour, eased, on a little arc -- from where it sat on the food to just under the
+// eye, shrinking as it goes, and gone into the mouth. The crumb the last frame keeps goes with the swallow.
+// Its flights ride the camera (kept in the eye's own frame), so walking while eating does not leave them behind. In the
+// bench's and the barrel's shared voxel slots, the middle of them (the barrel builds from the bottom, the bench from the
+// top). Every food's strip is worked out once, from its own file (Tool::path), on its first bite.
+// (globals made on first use: a blink reload runs no new global's initialiser)
+extern Vec3 gViewPos, gViewDir;   // the camera as last drawn (platform/app_frame.cpp)
+struct BiteVox { int x = 0, y = 0, z = 0, model = -1; };
+struct BiteFood { int sx = 0, sy = 0, sz = 0; std::vector<std::vector<BiteVox>> gone; };   // gone[f]: what frame f takes off; [kEatFrames]: the crumb
+struct BiteFlight { Vec3 a, r, u, f; int model = -1; double t0 = 0.0; float dur = 0.3f, lift = 0.0f; };   // (the first cut's: unused)
+struct BiteFlightS { Vec3 a, r, u, f; int model = -1; double t0 = 0.0; float dur = 0.3f, lift = 0.0f; int slot = -1; };   // (+ its kept slot)
+extern int gHeldMaskSlot0, gHeldMaskSlots;   // world/world_bands.cpp -- the bites drawn as the hand is
+// ONE SLOT A BITE, ITS WHOLE FLIGHT (user 2026-12-03: "they seem to change color"): the flights were packed into the first n
+// slots each frame, so as one landed every later one moved down a slot -- a slot jumping to another voxel of another colour,
+// and the upscaler's history carrying the old colour onto the new one. Now each takes a free slot at launch, round the
+// band (gBiteNext), and keeps it until it is home
+uint8_t gBiteSlotUsed[160] = {};
+int gBiteNext = 0;
+std::unordered_map<std::string, BiteFood> *gBiteFoods = nullptr;
+std::vector<BiteFlight> *gBiteFlights = nullptr;   // (the first cut's: unused)
+std::vector<BiteFlightS> *gBiteFlightsS = nullptr;
+std::unordered_map<uint32_t, int> *gBiteColour = nullptr;
+int gBiteShown = 0, gBiteTool = -2, gBiteLastF = 0;
+bool gBiteWasEating = false;
+constexpr int kBiteSlots = 160;
+constexpr int kBiteSlot0 = kBarrelVoxSlot0 + 120;   // (the middle of the 400 -- see above)
+
+static const BiteFood *biteFoodOf(World &world, const Tool &t) {
+    if (!gBiteFoods) gBiteFoods = new std::unordered_map<std::string, BiteFood>();
+    if (!gBiteColour) gBiteColour = new std::unordered_map<uint32_t, int>();
+    auto it = gBiteFoods->find(t.path);
+    if (it != gBiteFoods->end()) return it->second.gone.empty() ? nullptr : &it->second;
+    BiteFood bf;
+    VoxModel m;
+    std::string err;
+    if (voxLoadRef(t.path, &m, &err)) {
+        std::vector<VoxAsset> fr;
+        for (int f = 0; f < kEatFrames; ++f) fr.push_back(toWorldWhole(HeldItem::biteFrame(m, f)));
+        bool same = true;
+        for (const VoxAsset &A : fr) same = same && A.sx == fr[0].sx && A.sy == fr[0].sy && A.sz == fr[0].sz && A.a.size() == fr[0].a.size();
+        if (same && fr[0].sx > 0) {
+            bf.sx = fr[0].sx, bf.sy = fr[0].sy, bf.sz = fr[0].sz;
+            bf.gone.assign(size_t(kEatFrames) + 1, {});
+            auto colourOf = [&](uint8_t e) {
+                const std::array<uint8_t, 4> &c = m.pal[size_t(e) - 1];
+                const uint32_t key = uint32_t(c[0]) | uint32_t(c[1]) << 8 | uint32_t(c[2]) << 16;
+                auto ci = gBiteColour->find(key);
+                if (ci != gBiteColour->end()) return ci->second;
+                VoxModel one;
+                one.sx = one.sy = one.sz = 1;
+                one.m.assign(1, uint8_t(1));
+                one.pal[0] = c;
+                int a = 0, b = 0, cc = 0;
+                const int id = world.addFlyerModel(one, "bite voxel", &a, &b, &cc, false, 0, true);
+                gBiteColour->emplace(key, id);
+                return id;
+            };
+            const int sx = bf.sx, sz = bf.sz;
+            auto push = [&](std::vector<BiteVox> &to, size_t q, uint8_t e) {
+                BiteVox v;
+                v.x = int(q % size_t(sx)), v.z = int((q / size_t(sx)) % size_t(sz)), v.y = int(q / (size_t(sx) * size_t(sz)));
+                v.model = colourOf(e);
+                if (v.model >= 0) to.push_back(v);
+            };
+            for (int f = 1; f < kEatFrames; ++f)
+                for (size_t q = 0; q < fr[size_t(f)].a.size(); ++q)
+                    if (fr[size_t(f) - 1].a[q] && !fr[size_t(f)].a[q]) push(bf.gone[size_t(f)], q, fr[size_t(f) - 1].a[q]);
+            const VoxAsset &last = fr[size_t(kEatFrames) - 1];
+            for (size_t q = 0; q < last.a.size(); ++q)
+                if (last.a[q]) push(bf.gone[size_t(kEatFrames)], q, last.a[q]);
+            // ...AND THEIR COLOUR TABLES (user 2026-12-03: "the steak voxels are still turning a different color then the
+            // steak"): the palette is full, so each bite colour is a PRIVATE id in its model's own table -- and a model made
+            // in play has none until assignModelTables hands it one: the steak's reds and pinks all read id 251 out of the
+            // wood's table, a brown (117,64,48), measured with --pal-probe bite. The bench does the same after its models
+            world.assignModelTables();
+        }
+    }
+    std::printf("v2: bites of %s: %s%c", t.path.c_str(), bf.gone.empty() ? ("not flown -- " + err).c_str() : "flown to the mouth", 10);
+    auto ins = gBiteFoods->emplace(t.path, std::move(bf)).first;
+    return ins->second.gone.empty() ? nullptr : &ins->second;
+}
+
+void tickBiteFlights(World &world, const HeldItem &held, const HeldXform &hx, double nowMs) {
+    if (!gBiteFlightsS) gBiteFlightsS = new std::vector<BiteFlightS>();
+    // TEST (V2_TEST_EAT=N, headless only -- nothing without it): from this tick's N-th call the raw steak is put in the hand
+    // and eaten, bite after bite, with no input -- so a --shot can catch the bites in flight
+    static int sTestFrames = 0;
+    static const int kTestEat = std::getenv("V2_TEST_EAT") ? std::atoi(std::getenv("V2_TEST_EAT")) : 0;
+    if (kTestEat > 0 && ++sTestFrames >= kTestEat) {
+        HeldItem &h = const_cast<HeldItem &>(held);
+        for (int i = 0; i < h.count(); ++i)
+            if (h.tool(i).name && std::string(h.tool(i).name) == "steak") {
+                if (!h.tool(i).carried) h.give(i);
+                if (h.selected() != i) h.select(i);
+                if (h.drawnTool() == i) h.wantEat(true, nowMs);
+                break;
+            }
+    }
+    // THE EYE'S OWN FRAME (gViewPos / gViewDir: the camera as drawn this frame)
+    const Vec3 vf = gViewDir;
+    Vec3 vr = cross(vf, Vec3(0.0f, 1.0f, 0.0f));
+    vr = vr * (1.0f / std::max(1e-4f, std::sqrt(dot(vr, vr))));
+    const Vec3 vu = cross(vr, vf);
+    const Vec3 eye = gViewPos;
+    auto toEye = [&](const Vec3 &w) { return Vec3(dot(w, vr), dot(w, vu), dot(w, vf)); };
+    auto fromEye = [&](const Vec3 &l) { return vr * l.x + vu * l.y + vf * l.z; };
+
+    const int ti = held.ready() ? held.drawnTool() : -1;
+    const Tool *t = ti >= 0 ? &held.tool(ti) : nullptr;
+    const bool eating = t && t->food && held.eating() && hx.show;
+    int F = 0;
+    if (eating) F = std::min(kEatFrames - 1, int(held.eatProgress() * float(kEatFrames - 1) + 0.5f));
+    auto launch = [&](const BiteFood &bf, const std::vector<BiteVox> &vox) {
+        const Vec3 colX(hx.m[0], hx.m[3], hx.m[6]), colY(hx.m[1], hx.m[4], hx.m[7]), colZ(hx.m[2], hx.m[5], hx.m[8]);
+        const Vec3 base(hx.tx, hx.ty, hx.tz);
+        const size_t room = size_t(std::max(0, kBiteSlots - int(gBiteFlightsS->size())));
+        const size_t step = vox.size() > room && room > 0 ? (vox.size() + room - 1) / room : 1;   // (too many: an even share)
+        for (size_t k = 0; k < vox.size() && room > 0; k += step) {
+            const BiteVox &v = vox[k];
+            BiteFlightS fl;
+            fl.a = toEye(base + colX * (float(v.x) + 0.5f) + colY * (float(v.y) + 0.5f) + colZ * (float(v.z) + 0.5f) - eye);
+            fl.r = toEye(colX), fl.u = toEye(colY), fl.f = toEye(colZ);   // (the food's own axes, a held voxel long)
+            fl.model = v.model;
+            const float h = std::sin(float(k) * 12.9898f + float(v.x * 7 + v.y * 3 + v.z) * 0.37f) * 43758.5453f;
+            const float j = h - std::floor(h);
+            fl.t0 = nowMs, fl.dur = 0.26f + 0.12f * j, fl.lift = 0.015f + 0.03f * j;
+            for (int c = 0; c < kBiteSlots && fl.slot < 0; ++c) {
+                const int sl = (gBiteNext + c) % kBiteSlots;
+                if (!gBiteSlotUsed[sl]) fl.slot = sl, gBiteSlotUsed[sl] = 1, gBiteNext = (sl + 1) % kBiteSlots;
+            }
+            if (fl.slot >= 0) gBiteFlightsS->push_back(fl);
+        }
+        (void)bf;
+    };
+    if (eating) {
+        const BiteFood *bf = biteFoodOf(world, *t);
+        if (bf && bf->sx == t->sx && bf->sy == t->sy && bf->sz == t->sz) {
+            if (!gBiteWasEating || gBiteTool != ti || F < gBiteLastF) gBiteLastF = 0;   // (a fresh bite)
+            for (int f = gBiteLastF + 1; f <= F; ++f) launch(*bf, bf->gone[size_t(f)]);
+        }
+        gBiteLastF = F, gBiteTool = ti;
+    } else if (gBiteWasEating && gBiteLastF >= kEatFrames - 1 && gBiteTool >= 0 && gBiteTool < held.count()) {
+        // ...THE SWALLOW: the crumb the last frame kept goes too (lastHeld_ still holds where it was)
+        const Tool &was = held.tool(gBiteTool);
+        if (const BiteFood *bf = was.food ? biteFoodOf(world, was) : nullptr) launch(*bf, bf->gone[size_t(kEatFrames)]);
+        gBiteLastF = 0;
+    }
+    gBiteWasEating = eating;
+
+    // THE FLIGHTS: eased in (drawn in, quicker as it goes), a little arc, shrinking to a third -- to the mouth, a hand under
+    // the eye and just in front of it (off the bottom of the screen: it goes in where you cannot see)
+    // (THE HAND IS DRAWN AT THE WORLD'S SCALE, a metre out -- a held voxel is a 10 cm one: flown to a real mouth 9 cm off
+    //  the eye they filled the screen, "how big are these red pixels". So the mouth is off the bottom of the screen at the
+    //  hand's own distance)
+    const Vec3 mouth(0.0f, -0.42f, 0.36f);
+    int n = 0;
+    if (gBarrelVoxShown != 0) gBiteFlightsS->clear();   // (the barrel is building in these slots)
+    gHeldMaskSlot0 = kBiteSlot0, gHeldMaskSlots = kBiteSlots;   // (drawn as the hand is -- see gHeldMaskSlot0)
+    size_t keep = 0;
+    for (size_t i = 0; i < gBiteFlightsS->size(); ++i) {
+        const BiteFlightS &fl = (*gBiteFlightsS)[i];
+        const float e0 = float((nowMs - fl.t0) * 0.001) / fl.dur;
+        if (e0 >= 1.0f || fl.model < 0 || fl.slot < 0) {   // home: its slot out, and free
+            if (fl.slot >= 0) {
+                world.publishProp(kBiteSlot0 + fl.slot, false, 0, 1, 1, 1, eye, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+                gBiteSlotUsed[fl.slot] = 0;
+                ++n;
+            }
+            continue;
+        }
+        (*gBiteFlightsS)[keep++] = fl;
+        const float e = std::clamp(e0, 0.0f, 1.0f);
+        const float ee = e * e * (3.0f - 2.0f * e);   // (smooth)
+        const Vec3 l = fl.a * (1.0f - ee) + mouth * ee + Vec3(0.0f, fl.lift * std::sin(3.1415927f * e), 0.0f);
+        const float k = 1.0f / VOXEL_M;   // (the food's own size the whole way -- user 2026-12-03: "dont shrink the eaten food voxels"; shrank to a fifth before)   // (publishProp's voxel is VOXEL_M: the food's own size, shrinking)
+        world.publishProp(kBiteSlot0 + fl.slot, true, fl.model, 1, 1, 1, eye + fromEye(l), fromEye(fl.r) * k, fromEye(fl.u) * k,
+                          fromEye(fl.f) * k, false);
+        ++n;
+    }
+    gBiteFlightsS->resize(keep);
+    // (from before the slots were kept: any left drawn by the packed way, out once)
+    if (gBiteShown > 0 && n == 0)
+        for (int j = 0; j < kBiteSlots; ++j)
+            if (!gBiteSlotUsed[j]) world.publishProp(kBiteSlot0 + j, false, 0, 1, 1, 1, eye, Vec3(1, 0, 0), Vec3(0, 1, 0), Vec3(0, 0, 1), false);
+    if (gBiteFlightsS->empty()) gHeldMaskSlots = 0;   // (none up: the bench's and barrel's flights there are the world's again)
+    if (n > 0 || gBiteShown > 0) world.flushFlyerInstances();
+    gBiteShown = gBiteFlightsS->empty() ? 0 : n;
 }
 
 }  // namespace v2

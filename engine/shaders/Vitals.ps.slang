@@ -61,7 +61,9 @@ float ih3(int x, int y, int z)
 
 // The block grid: the resolution v1's DOM canvas was painted at, kept so the
 // blocks are the same size they have always been.
-static const float2 kGrid = float2(64.0f, 36.0f);
+// ...HALF AS MANY, TWICE THE SIZE (user 2026-12-03: "I want you to double the size of the damage pixels"): 64 x 36 -> 32 x 18,
+// ~120 x 110 px on the 3820 x 1990 window
+static const float2 kGrid = float2(32.0f, 18.0f);
 
 float4 main(float2 texC: TEXCOORD, float4 posH: SV_POSITION) : SV_TARGET
 {

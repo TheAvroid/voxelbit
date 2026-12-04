@@ -45,6 +45,14 @@ extern uint32_t gWaterExtraBits;   // (ui/app_gui.cpp -- the underwater pass's [
 //  built and full; the gTs prefix keeps the names this file's own)
 std::vector<int> gTsCrabWalk;
 int gTsCrabSX = 7, gTsCrabSY = 2, gTsCrabSZ = 5;
+// THE STICK OFF THE TERRAIN (user 2026-12-04: "remove the stick from earth.bat terrain. the stick thats 5 voxels in
+// length"): stick_1.vox (5 x 3 x 1) -- the understory sticks' variants 0 (alone), 2 (turned) and 3 (crossed with stick_2)
+// are not laid; variant 1, stick_2 alone, stays as it was. The held / crafted stick_1 is untouched
+inline bool stickOneOnFloor(int sp) {
+    if (understorygen::plantOf(sp) != understorygen::kSticks) return false;
+    return sp - understorygen::firstOf(understorygen::kSticks) != 1;
+}
+bool gTsStickOneSwept = false;   // (TreeStream::update: the one sweep of the regions already out -- external, as above)
 // THE PEBBLE BEDS (user 2026-12-01: "can you also create piles of pebbles like this" (a photo: a clear lake bed packed with smooth round pebbles -- white, grey, slate, tan-gold, green)): 28 smooth
 // round pebbles -- four sizes x seven colours -- packed on a 0.4 m lattice wherever a slow noise says this is a pebble
 // bed, to 60 m round the eye; they ride the lakebed rocks' switch. Their keys are kind 7 (kPebbleKey), a stone's own rules
@@ -321,6 +329,7 @@ void TreeStream::genFlowers(ClipGround &ground, int64_t k, std::vector<Rec> &out
             r.x = float(x), r.z = float(z), r.h = 0.0f, r.r = 0.0f;
             r.group = kUnderGroup;
             r.sp = uint8_t(understorygen::firstOf(p) + int((h >> 28) % uint32_t(understorygen::kVariants[p])));
+            if (stickOneOnFloor(int(r.sp))) return;   // (stick_1 off the terrain -- user 2026-12-04, see stickOneOnFloor)
             mine.push_back(r);
             return;
         }
@@ -1091,8 +1100,111 @@ static VoxModel saplingScene() {
     std::fflush(stdout);
     return out;
 }
+// A LINE-UP ON ONE MODEL (the decor shelf's entries -- the mushrooms, the ferns): the models smallest to biggest (height,
+// then footprint), perRow to a row, gap voxels apart, the SMALL ROWS NEAREST THE DECK'S EYE (the corner it looks from is
+// the model's high y -- the first cut had the tall row in front, hiding the rest); their colours in one table
+// (saplingScene's: the first 255, the nearest past that)
+static VoxModel lineUpScene(std::vector<VoxModel> ms, int perRow, int gap) {
+    VoxModel out;
+    if (ms.empty()) return out;
+    std::stable_sort(ms.begin(), ms.end(), [](const VoxModel &a, const VoxModel &b) {
+        return a.sz != b.sz ? a.sz < b.sz : a.sx * a.sy < b.sx * b.sy;
+    });
+    const int rows = int((ms.size() + size_t(perRow) - 1) / size_t(perRow));
+    std::vector<int> rowW(size_t(rows), 0), rowD(size_t(rows), 0);
+    int H = 0;
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const size_t r = i / size_t(perRow);
+        rowW[r] += ms[i].sx + gap, rowD[r] = std::max(rowD[r], ms[i].sy), H = std::max(H, ms[i].sz);
+    }
+    out.sx = *std::max_element(rowW.begin(), rowW.end());
+    out.sy = 0;
+    for (int r = 0; r < rows; ++r) out.sy += rowD[size_t(r)] + (r ? gap : 0);
+    out.sz = H;
+    out.m.assign(size_t(out.sx) * size_t(out.sy) * size_t(out.sz), 0);
+    int used = 0;
+    auto colour = [&](const std::array<uint8_t, 4> &c) -> uint8_t {
+        int best = 0, bestD = 1 << 30;
+        for (int k = 0; k < used; ++k) {
+            const auto &q = out.pal[size_t(k)];
+            const int d = (q[0] - c[0]) * (q[0] - c[0]) + (q[1] - c[1]) * (q[1] - c[1]) + (q[2] - c[2]) * (q[2] - c[2]);
+            if (d == 0) return uint8_t(k + 1);
+            if (d < bestD) bestD = d, best = k;
+        }
+        if (used < 255) {
+            out.pal[size_t(used)] = c;
+            return uint8_t(++used);
+        }
+        return uint8_t(best + 1);
+    };
+    int rowY = 0, curX = 0;
+    for (size_t i = 0; i < ms.size(); ++i) {
+        const VoxModel &m = ms[i];
+        const size_t r = i / size_t(perRow);
+        if (i % size_t(perRow) == 0) {
+            if (r) rowY += rowD[r - 1] + gap;
+            curX = (out.sx - rowW[r]) / 2;
+        }
+        const int ox = curX + gap / 2, oy = out.sy - (rowY + (rowD[r] - m.sy) / 2) - m.sy;   // (row 0, the smallest, at high y)
+        curX += m.sx + gap;
+        uint8_t map[256] = {};
+        for (int z = 0; z < m.sz; ++z)
+            for (int y = 0; y < m.sy; ++y)
+                for (int x = 0; x < m.sx; ++x) {
+                    const uint8_t v = m.m[size_t(x) + size_t(y) * size_t(m.sx) + size_t(z) * size_t(m.sx) * size_t(m.sy)];
+                    if (!v) continue;
+                    if (!map[v]) map[v] = colour(m.pal[size_t(v - 1)]);
+                    out.m[size_t(ox + x) + size_t(oy + y) * size_t(out.sx) + size_t(z) * size_t(out.sx) * size_t(out.sy)] = map[v];
+                }
+    }
+    std::printf("v2: deck -- a line-up of %zu, %.1f to %.1f m tall (%d x %d x %d voxels, %d colours)\n", ms.size(),
+                double(std::min_element(ms.begin(), ms.end(), [](const VoxModel &a, const VoxModel &b) { return a.sz < b.sz; })->sz) * 0.1,
+                double(H) * 0.1, out.sx, out.sy, out.sz, used);
+    std::fflush(stdout);
+    return out;
+}
+// THE GAME'S MUSHROOMS ON THE DECOR SHELF (user 2026-12-03: "put the games mushrooms in decor"): one deck entry a species --
+// every variant the wood grows of it (mushModel, the wood's own seeds: plantgen's four, 58 models), lined up (lineUpScene).
+// Deck slot kMushDeckSlot0 + species, inside the decor shelf's range (kFernSlot0 .. +500 -- ForestApp::deckShelfTrees),
+// so deckVoxels takes it before the ferns' check
+static constexpr int kMushDeckSlot0 = 3900;
+static VoxModel mushScene(int sp) {
+    if (sp < 0 || sp >= plantgen::kShKinds) return VoxModel{};
+    std::vector<VoxModel> ms;
+    for (int i = 0; i < plantgen::kShVariants[sp]; ++i) {
+        VoxModel m = mushModel(sp, i);
+        if (m.sx > 0) ms.push_back(std::move(m));
+    }
+    std::printf("v2: deck -- the %s\n", plantgen::plShroomName(sp));
+    return lineUpScene(std::move(ms), 6, 3);   // (six to a row, 30 cm between)
+}
+// ...AND THE SCANNED FERNS IN ONE SLOT THE SAME WAY (user 2026-12-03: "put the ferns in one slot like the other ones" / "in
+// decor"): every scanFernFiles file, real size and grown 2.5x, on one model -- deck slot kFernSlot0
+static VoxModel fernScene() {
+    std::vector<VoxModel> ms;
+    for (const std::string &f : scanFernFiles()) {
+        VoxModel m;
+        std::string err;
+        if (voxLoad(f, &m, &err) && m.sx > 0) ms.push_back(std::move(m));
+        else std::printf("v2: deck fern %s: %s\n", f.c_str(), err.c_str());
+    }
+    std::printf("v2: deck -- the ferns\n");
+    return lineUpScene(std::move(ms), 4, 4);   // (four to a row, 40 cm between)
+}
+static void addDeckMushrooms(std::vector<TreeStream::DeckTree> &out) {
+    static const char *const kNames[plantgen::kShKinds] = {"mushrooms: fly agaric", "mushrooms: spring king",
+                                                           "mushrooms: slippery jack", "mushrooms: honey tuft"};
+    static const float kTallM[plantgen::kShKinds] = {2.2f, 1.7f, 0.9f, 1.4f};   // (the tallest of each, 12-03 -- the grow sets the true one)
+    for (int sp = 0; sp < plantgen::kShKinds; ++sp) {
+        TreeStream::DeckTree d;
+        d.name = kNames[sp], d.slot = kMushDeckSlot0 + sp, d.hM = kTallM[sp], d.sways = false;
+        out.push_back(d);
+    }
+}
 VoxModel TreeStream::deckVoxels(int slot) {
     if (slot == kSaplingSceneSlot) return saplingScene();
+    if (slot >= kMushDeckSlot0 && slot < kMushDeckSlot0 + plantgen::kShKinds) return mushScene(slot - kMushDeckSlot0);
+    if (slot == kFernSlot0) return fernScene();   // (all the ferns, one slot -- fernScene)
     if (slot >= kFernSlot0 && slot < kFernSlot0 + 500) {   // (the scanned ferns -- scanFernFiles)
         VoxModel m;
         const auto &f = scanFernFiles();
@@ -1175,10 +1287,11 @@ std::vector<TreeStream::DeckTree> TreeStream::deckTrees() const {
                 const float wM = us != std::string::npos ? float(std::atof(stem.substr(us + 1).c_str())) : 1.0f;
                 fernNames[k] = "fern (scan " + id + (big ? ", grown 2.5x)" : ", real size)");
                 DeckTree d;
-                d.name = fernNames[k].c_str(), d.slot = kFernSlot0 + int(k), d.hM = wM * 0.45f;
-                out.push_back(d);
+                d.name = "ferns: every scan", d.slot = kFernSlot0, d.hM = std::max(1.1f, wM * 0.45f), d.sways = false;
+                if (k == 0) out.push_back(d);   // (ONE slot, every fern on it -- fernScene, 2026-12-03)
             }
         }
+        addDeckMushrooms(out);   // (the game's mushrooms, the decor shelf's too -- see mushScene)
         for (int i = 0; i < pinegen::kPgLiveCount; ++i) {
             const int kind = pinegen::kPgSlotSpecs[size_t(i)].kind;
             if (kind == pinegen::kPgSierraJuniper) continue;   // (gone from the game -- generatePines)
@@ -4131,6 +4244,10 @@ void TreeStream::fill(ClipGround &ground, int layer, int64_t k, const Active &a,
         // THE APPLES, CONES AND STICKS SIT ON THE GROUND AT THEIR MIDDLE (user 2026-11-21: "the apples ... are too far into
         // the ground"): the lowest of eight samples 30 cm round -- right for a shrub's spread -- buried a 30 cm apple on
         // any slope; these are small and solid, so the ground under their own middle
+        if (r.group == kUnderGroup && stickOneOnFloor(int(r.sp))) {   // (stick_1 off the terrain -- user 2026-12-04)
+            slots_[size_t(a.start + j)] = World::TreeSlot{};
+            continue;
+        }
         if (r.group == kUnderGroup) {
             const int pl = understorygen::plantOf(int(r.sp));
             if (pl == understorygen::kApples || pl == understorygen::kCones || pl == understorygen::kSticks)
@@ -8299,6 +8416,29 @@ void TreeStream::filledMap(double wx, double wz, std::vector<uint32_t> *out, int
 std::unordered_set<int64_t> gTsRefreshKeys[8];   // (external -- see gTsCrabWalk's note: THIS was the crash)   // (restreamAll: regions to fill again in place, by layer)
 static double gTsEyeX = 0.0, gTsEyeZ = 0.0;          // (the eye, world metres -- update)
 bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
+    // STICK_1 OFF THE TERRAIN, IN A GAME ALREADY RUNNING (user 2026-12-04): new regions never grow it (growUnder) and a
+    // region placed again drops it (the slot fill), but the ones already out keep theirs -- so once, every understory
+    // stick_1 in the flower layer's live regions is emptied, as burnStick empties one (no gCarrotPicked: nothing to save)
+    if (!gTsStickOneSwept) {
+        gTsStickOneSwept = true;
+        const Layer &L = lay_[kFlowerL];
+        std::vector<std::pair<int, int>> gone;
+        for (const auto &kv : L.active) {
+            const auto rit = L.regions.find(kv.first);
+            if (rit == L.regions.end()) continue;
+            const std::vector<Rec> &rs = rit->second;
+            for (int i = 0; kv.second.step == 1 && i < kv.second.n && i < int(rs.size()); ++i) {
+                const Rec &rc = rs[size_t(i)];
+                if (rc.group != kUnderGroup || !stickOneOnFloor(int(rc.sp))) continue;
+                const int s = kv.second.start + i;
+                if (s < 0 || size_t(s) >= slots_.size() || slots_[size_t(s)].model < 0) continue;
+                slots_[size_t(s)] = World::TreeSlot{};
+                gone.push_back({s, s + 1});
+            }
+        }
+        if (!gone.empty()) world.setTreeBand(slots_, gone, false);
+        std::fprintf(stderr, "v2: stick_1 taken off the terrain -- %d in the live regions\n", int(gone.size()));
+    }
     {   // V2_SAMPLE_PROF=1 (MEASURING, the 11-23 tree-LOD pass: "update 16.6 ms" with 0.6 ms of fills -- where is the rest?):
         // this, the frame's thread, sampled; --profile prints the report at exit
         static const bool kReg = (sampleprof::registerThisThread(), true);

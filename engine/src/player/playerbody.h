@@ -59,6 +59,11 @@ inline bool gBodyRodCast = false;
 // IN A CANOE (user 2026-12-01, a shot from under the water: "feet appear through the boat"): the riding pose let his legs
 // down either side of a horse -- through the hull's floor, 15 cm under the water. Set by app_frame.cpp; see poseRide
 inline bool gBodyCanoe = false;
+// WALK AND RUN: THE CLIPS OR SWUNG (user 2026-12-03: the swing, "keep them behind a switch" -- then "restore my character
+// person": the clips are the default again): -1 not read yet, 1 (or 0) the baked walk / run / sprint clips, 2 the swing
+// (PlayerBody::poseStride). V2_WALK_SWING=1 at launch, or /stride clips | swing.
+// (constant-initialised: blink can take it into a running game)
+inline int gBodyWalkClips = -1;
 
 class PlayerBody {
   public:
@@ -713,6 +718,12 @@ class PlayerBody {
             if (blend_ < 1.0f && from_.size() == np) q = mix(from_[p], q, smooth(blend_));
             shown_[p] = q;
         }
+        // -- THE STRIDE, SWUNG (user 2026-12-03: port "the players movement animations" from BitClient -- "just do
+        //    walking and running", the clips kept "behind a switch"): walk, jog and sprint are not played off the
+        //    clips any more but SWUNG -- see poseStride. /stride clips puts the baked clips back (gBodyWalkClips)
+        if (walkSwung() && (c == kWalk || c == kRun || c == sprint) && !airborne && !st.swimming && !st.riding && !st.dead &&
+            st.crouch <= 0.5f && emote_ < 0)
+            poseStride(phase_);
         // -- THE GUN, HELD AND AIMED WHERE HE LOOKS (user 2026-10-13: "fix the third person model when aiming the gun,
         //    it doesnt aim right"): the pistol clips on his arms, head and chest whatever the legs are doing -- they
         //    were the standing clip only, so walking dropped the aim -- and, down the sights, neutral blended toward
@@ -1973,6 +1984,70 @@ class PlayerBody {
             shown_[size_t(up)] = limbPose(up, s, d1);
             shown_[size_t(lo)] = limbPose(lo, elbow, d2);
         }
+    }
+
+    // -- THE STRIDE, SWUNG (see publish; user 2026-12-03 "just do walking and running"): the way a blocky game walks its
+    //    man, written fresh for ours -- no clip, each limb turned WHOLE about its joint, fore and aft, on one sine:
+    //      the LEGS   +-A sin(2 pi u)  (thigh, calf and foot as one, about the top of the thigh -- knees straight)
+    //      the ARMS   the other way, kStrideArm of the legs' swing (upper and forearm as one, about the shoulder)
+    //    everything else -- head, chest, hips -- stands as idle's first frame has it. u is the clip's own phase, so the
+    //    beat still follows the ground speed (paced) and walk -> jog -> sprint keep their place in the stride; A grows
+    //    with the speed, a stroll's small swing to a sprint's wide one. Swung rigid, both feet rise off the ground as the
+    //    legs open (L (1 - cos a)), so the whole of him is let down by that much -- the planted foot stays ON the ground
+    //    (nothing floats) and he dips at each long step, rises as the legs pass. Cross-fades from what was on screen.
+    static constexpr float kStrideA0 = 0.22f;     // radians of leg swing at a standstill...
+    static constexpr float kStrideAPer = 0.065f;  // ...and more per m/s of ground speed (walk 5 -> 0.55, sprint 9 -> 0.81)
+    static constexpr float kStrideAMax = 0.85f;
+    static constexpr float kStrideArm = 0.75f;    // the arms' swing, of the legs'
+    void poseStride(float u) {
+        const int th[2] = {partIndex("thigh_l"), partIndex("thigh_r")}, ca[2] = {partIndex("calf_l"), partIndex("calf_r")},
+                  ft[2] = {partIndex("foot_l"), partIndex("foot_r")};
+        const int ua[2] = {partIndex("upperarm_l"), partIndex("upperarm_r")},
+                  la[2] = {partIndex("lowerarm_l"), partIndex("lowerarm_r")}, ha[2] = {partIndex("hand_l"), partIndex("hand_r")};
+        if (th[0] < 0 || th[1] < 0 || clips_[kIdle].frames <= 0) return;
+        const size_t np = parts_.size();
+        const float vs = voxM_ / VOXEL_M, pi = 3.14159265f;
+        // stood as idle stands
+        for (size_t p = 0; p < np; ++p) shown_[p] = take(clips_[kIdle], 0.0f, p);
+        const float A = std::fmin(kStrideAMax, kStrideA0 + kStrideAPer * speed_);
+        const float s = std::sin(u * 2.0f * pi);
+        // the hip's height over the floor, before the swing: the legs' length
+        const float *tmd = parts_[size_t(th[0])].mid;
+        const float legL = std::fmax(0.1f, placed(th[0], Vec3(tmd[0] * vs, tmd[1] * vs, 2.0f * tmd[2] * vs)).z);
+        // (the bake's space: +x his right on screen, -y forward, +z up; + about +x takes a hanging limb BACK, +y)
+        const auto turnX = [&](float a, float *M) {
+            const float c = std::cos(a), sn = std::sin(a);
+            const float R[9] = {1.0f, 0.0f, 0.0f, 0.0f, c, -sn, 0.0f, sn, c};
+            std::memcpy(M, R, sizeof R);
+        };
+        for (int side = 0; side < 2; ++side) {
+            const float sg = side ? -1.0f : 1.0f;
+            // the leg, about the top of its thigh
+            const float *md = parts_[size_t(th[side])].mid;
+            const Vec3 hip = placed(th[side], Vec3(md[0] * vs, md[1] * vs, 2.0f * md[2] * vs));
+            float M[9];
+            turnX(sg * A * s, M);
+            for (int q : {th[side], ca[side], ft[side]})
+                if (q >= 0) turnAbout(q, M, hip);
+            // the arm, about its shoulder, against its own side's leg
+            if (ua[side] < 0) continue;
+            const Vec3 sh = placed(ua[side], limbEnd(ua[side], true));
+            turnX(-sg * A * kStrideArm * s, M);
+            for (int q : {ua[side], la[side], ha[side]})
+                if (q >= 0) turnAbout(q, M, sh);
+        }
+        // let down onto the planted foot
+        const float drop = legL * (1.0f - std::cos(A * s));
+        for (size_t p = 0; p < np; ++p) shown_[p].t[2] -= drop;
+        // ...cross-faded from what was on screen when the clip changed
+        if (blend_ < 1.0f && from_.size() == np)
+            for (size_t p = 0; p < np; ++p) shown_[p] = mix(from_[p], shown_[p], smooth(blend_));
+    }
+    // the switch: the baked clips (DEFAULT again -- user 2026-12-03 "restore my character person in voxelbit"), or the
+    // swing -- /stride swing, or V2_WALK_SWING=1 at launch. (2 = swung: a running game had already read 0 for "swung")
+    static bool walkSwung() {
+        if (gBodyWalkClips < 0) gBodyWalkClips = std::getenv("V2_WALK_SWING") != nullptr ? 2 : 1;
+        return gBodyWalkClips == 2;
     }
 
     // the upper body, for an act() that leaves the legs to the clip under it

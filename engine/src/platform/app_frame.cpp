@@ -84,6 +84,7 @@ float rideHeading();   // ...and which way the ridden one faces
 // THE CAMERA AS LAST DRAWN -- where it stood and looked, F5's outside views and the free look included. File scope:
 // tickConsole3d (ui/app_hud.cpp) lays the T console's words on the view the player actually sees.
 Vec3 gViewPos{0.0f, 0.0f, 0.0f}, gViewDir{0.0f, 0.0f, -1.0f};
+void tickBiteFlights(World &world, const HeldItem &held, const HeldXform &hx, double nowMs);   // ui/app_room.cpp
 
 static void bodyActs(PlayerBody &body, const HeldItem &held, int hp) {
     const float st = held.ready() ? held.swingT() : 9.0f;
@@ -3969,6 +3970,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // own prevCam. A frame of lag on a launch point that moves with the
         // bob is not something an eye can see.
         lastHeld_ = hx;
+        tickBiteFlights(world_, held_, hx, simMs_);   // the bites fly to the mouth, the bench's way -- ui/app_room.cpp (user 2026-12-03)
         // AFTER THE POSE, because it reads it. The badge is rewritten every
         // frame rather than on a change: the hand bobs and sways, so the
         // point it hangs off moves whether or not the COUNT does.

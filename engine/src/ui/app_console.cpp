@@ -244,6 +244,32 @@ std::string ForestApp::heliToggle() {
     return "helicopter: you're in it -- space up, shift down, wasd, the mouse turns; right click to get out; /helicopter again to send it away";
 }
 
+
+// /give <name> <n> (user 2026-12-03: "let me type /give steak 2, to give me 2 steak.. have this apply for anything that is
+// stackable"): a whole number last in the name is how many -- taken off `want`, 0 when there is none
+static int giveCountOff(std::string *want) {
+    const size_t sp = want->find_last_of(' ');
+    if (sp == std::string::npos || sp + 1 >= want->size() || want->find_first_not_of("0123456789", sp + 1) != std::string::npos) return 0;
+    const int n = std::atoi(want->c_str() + sp + 1);
+    *want = want->substr(0, want->find_last_not_of(' ', sp) + 1);
+    return n;
+}
+// ...and that many of it, piled onto what you carry up to the stack's cap -- a tool that does not stack comes one
+static std::string giveMany(HeldItem &held, int found, int many) {
+    const std::string nm = held.tool(found).name;
+    if (!held.stacks(found)) {
+        if (!held.tool(found).carried) held.give(found);
+        held.select(found);
+        return std::string("give: ") + nm + " -- in your hand (it does not stack: one)";
+    }
+    const int had = held.tool(found).carried ? held.tool(found).stack : 0;
+    for (int k = 0; k < many && held.tool(found).stack < HeldItem::kStackMax; ++k) held.give(found);
+    held.select(found);
+    const int now = held.tool(found).stack;
+    return std::string("give: ") + std::to_string(now - had) + " " + nm + " -- " + std::to_string(now) + " in your hand" +
+           (now - had < many ? " (a stack holds " + std::to_string(HeldItem::kStackMax) + ")" : "");
+}
+
 std::string ForestApp::runCommand(std::string line) {
     while (!line.empty() && (line.front() == ' ' || line.front() == '/')) line.erase(line.begin());
     while (!line.empty() && line.back() == ' ') line.pop_back();
@@ -1313,6 +1339,14 @@ std::string ForestApp::runCommand(std::string line) {
         if (!playerBody_.emote(arg.c_str())) return "anim: no clip \"" + arg + "\" -- /anim lists them";
         return arg == "stop" ? std::string("anim: stopped") : "anim: " + arg + (view_ == 0 ? " (F5 to see it)" : "");
     }
+    // /stride -- the walk and run: "swing" (each limb swung whole, PlayerBody::poseStride -- user 2026-12-03) or "clips" (the
+    // baked walk / run / sprint); bare: which is on, and flips it. Seen in F5.
+    if (verb == "stride") {
+        if (gBodyWalkClips < 0) gBodyWalkClips = std::getenv("V2_WALK_SWING") != nullptr ? 2 : 1;
+        const bool clips = arg == "clips" ? true : arg == "swing" ? false : gBodyWalkClips == 2;
+        gBodyWalkClips = clips ? 1 : 2;
+        return clips ? std::string("stride: the baked clips") : std::string("stride: swung (each limb whole)");
+    }
     // /ride -- onto the nearest horse within 30 m, or off the one you are on (a TEST door to rideClick's mount: a
     // headless run has no mouse to aim and press with)
     // /pull (2026-10-21, a test's hand): the left click on a carrot or an onion -- the one under the crosshair, lifted out
@@ -2066,14 +2100,19 @@ std::string ForestApp::runCommand(std::string line) {
         if (opt_.playerBuild && !opt_.background) return std::string("unknown command: ") + verb;
         const bool giving = verb == "give";
         if (arg.empty())
-            return giving ? std::string("give: a tool's name -- rod, torch, pick, axe, flint ... (/take <name> puts one away)")
+            return giving ? std::string("give: a tool's name, and how many if it stacks -- /give rod, /give steak 2 (/take <name> puts one away)")
                           : std::string("take: a tool's name -- /take rod");
         static const std::pair<const char *, const char *> kShort[] = {
             {"rod", "fishing rod"}, {"pick", "stone pick"}, {"pickaxe", "stone pick"}, {"axe", "stone axe"},
             {"shovel", "stone shovel"}, {"hoe", "stone hoe"}, {"spear", "stone spear"}, {"flint", "flint and steel"},
             {"rifle", "hunting rifle"}, {"gun", "pistol"}, {"bulb", "lightbulb"}, {"light", "lightbulb"}, {"fire", "campfire"},
             {"seed", "seeds"}, {"hand", "empty hand"}};
+        // ...AND A COUNT (user 2026-12-03: "let me type /give steak 2, to give me 2 steak.. have this apply for anything that
+        // is stackable"): a whole number last is how many -- piled onto what you carry, up to the stack's cap; a tool that
+        // does not stack still comes one
+        // (in helpers, not here: a new block in runCommand renumbers its local structs, and blink refuses the reload)
         std::string want = arg;
+        const int many = giveCountOff(&want);
         for (const auto &sh : kShort)
             if (want == sh.first) want = sh.second;
         int found = -1, partial = -1, partials = 0;
@@ -2086,12 +2125,12 @@ std::string ForestApp::runCommand(std::string line) {
         if (found < 0 && partials == 1) found = partial;
         if (found < 0)
             return partials > 1 ? std::string(giving ? "give" : "take") + ": '" + arg + "' could be more than one tool -- say more"
-                                : std::string(giving ? "give" : "take") + ": no tool called '" + arg + "'";
+                                : std::string(giving ? "give" : "take") + ": no tool called '" + want + "'";
         const std::string nm = held_.tool(found).name;
-        if (giving) {
-            if (!held_.tool(found).carried) held_.give(found);
+        if (giving) {   // (no new if or block here -- see above: the count rides the old ones)
+            if (!held_.tool(found).carried && many <= 0) held_.give(found);
             held_.select(found);
-            return std::string("give: ") + nm + " -- in your hand";
+            return many > 0 ? giveMany(held_, found, many) : std::string("give: ") + nm + " -- in your hand";
         }
         if (nm == "empty hand") return std::string("take: the empty hand stays");
         if (!held_.tool(found).carried) return std::string("take: no ") + nm + " in your inventory";

@@ -457,6 +457,10 @@ class Tracer {
     // -- and a campfire in the wood must not switch the sky off. This says the
     // one thing it means: the camera is somewhere with a roof on it.
     bool indoors = false;
+    // THE APPLE ROOM'S SUNBEAMS (2026-12-03, V2_APPLE_RAYS -- publishDeckApple): 2 marches the fog volume INDOORS all the
+    // same, in fine even steps (TraceFog.slang fineRoom), with the sun's share in the air times roomFogSunGain. 0: off.
+    int roomFog = 0;
+    float roomFogSunGain = 1.0f;
     // THE VR SHOWCASE'S FRONT PANEL (vr.bat; Trace.cs.slang panelGlow, gClip20/21): the atlas of the gameplay's frames
     // as LEDs (loaded once, when it is named), and per frame where the headset stands and which frame shows.
     // panelA: xyz the headset's authored origin (world m), w metres a unit (0: off); panelB: x the glass's material, y the

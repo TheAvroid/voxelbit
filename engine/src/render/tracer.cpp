@@ -621,7 +621,9 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     p.snowStep = snowStep;
     p.clampIndirect = cfg.clampIndirect;
     p.fogDensity = cfg.fogDensity;
-    p.fogHeight = cfg.fogHeight;
+    // (the apple room's sunbeams: fogHeight carries the sun's gain to the march -- no trace shader reads the height;
+    //  the volume's pass is handed its own, renderVolFog -- see roomFog)
+    p.fogHeight = roomFog >= 2 ? roomFogSunGain : cfg.fogHeight;
     // The film is real whenever more than one sample will land in it: the
     // accumulating renderer, a capped window, or several samples a frame.
     // Reconstruction at one sample a frame is the case that has no film.
@@ -717,6 +719,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // The froxel grid, and the limits the tracer must map depth through.
     // ...AND NO WEATHER INDOORS. See Tracer::indoors.
     p.volFog = (volfog_ && volfog_->active() && !indoors) ? 1 : 0;
+    if (roomFog > 0 && volfog_ && volfog_->active()) p.volFog = roomFog;   // (the apple room's sunbeams, indoors -- roomFog)
     p.fogFar = volfog_ ? volfog_->farD : 400.0f;
     // The phase lobe and the dome moved into the tracer with the radiance:
     // the volume stores only what each cell can SEE. See VolFog.slang.

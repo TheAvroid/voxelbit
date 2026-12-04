@@ -3848,6 +3848,74 @@ extern bool gCapPanelQuiet;   // (app_capture.cpp: the next close makes no sound
 // by its cinema branch too (user 2026-11-06: "let me bring up the y menu to adjust the dlss settings")
 // THE LED (see drawYPanel, where it was a lambda): moved out to a function of its own so the T box's pill can wear the same
 // light (user 2026-11-19: "when pressing t... have the led go around the pill") -- unchanged
+// THE LED AS BITCLIENT DRAWS IT (user 2026-12-04: "adjust the style of the LEDs in the UI's to match bitclient" --
+// bitclient's VoxelbitGlass.led, its 12-03 "upgrade the quality of our led"): along the outline's points P (clockwise on
+// the screen, Nm their outward normals, Sf their place round the loop 0..1, L its length in px) --
+//   - a band W wide lying just INSIDE the outline, on the glass (centred W/2 in);
+//   - ANTI-ALIASED: both its edges fade over 1 px;
+//   - a soft HALO: light bleeding out past the edge, 2.5x the band, from 0.30 to nothing (and 0.4 of that inwards, 0.14);
+//   - the comet: a head round the edge every 3 s, a smooth (smoothstep) tail 40% of the way, a short soft lead-in ahead,
+//     and a HOT HEAD -- the colour pushed toward white over the first 6% behind it;
+//   - the four hues (blue, violet, pink, amber) smoothstepped between and lifted 25% toward white, flowing at 0.25 rev/s.
+// No dark line under it (bitclient has none: the band sits on the dark glass, which reads by day)
+static void yLedBitclient(ImDrawList *dl, const ImVec2 *P, const ImVec2 *Nm, const float *Sf, int kN, float L, float W, float phase) {
+    if (kN < 3 || L <= 1.0f) return;
+    static const int kStops[4][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}};
+    const double now = ImGui::GetTime();
+    const float head = float(fmod(now / 3.0 + double(phase), 1.0));
+    const float flow = float(fmod(now * 0.25, 1.0));
+    const float unit = W / 1.1f;   // (bitclient's GUI unit: its LED is 1.1 of them)
+    const float lead = minf(0.05f, 6.0f * unit / L);
+    const auto frac = [](float v) { return v - floorf(v); };
+    const auto comet = [&](float behind) {
+        if (behind > 1.0f - lead) {
+            const float f = (behind - (1.0f - lead)) / lead;
+            return f * f * (3.0f - 2.0f * f);
+        }
+        if (behind >= 0.4f) return 0.0f;
+        const float g = 1.0f - behind / 0.4f;
+        return g * g * (3.0f - 2.0f * g);
+    };
+    constexpr float kFeather = 1.0f;
+    const float hw = 0.5f * W, halo = W * 2.5f + kFeather * 2.0f;
+    // offsets from the band's middle along the outward normal, outside -> inside, and each one's share of the lit alpha
+    const float off[6] = {hw + kFeather + halo, hw + kFeather, hw, -hw, -hw - kFeather, -hw - kFeather - halo * 0.4f};
+    constexpr float kShare[6] = {0.0f, 0.30f, 1.0f, 1.0f, 0.14f, 0.0f};
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(kN * 30, kN * 6);
+    const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+    for (int i = 0; i < kN; ++i) {
+        const float t = Sf[i], behind = frac(head - t), lit = comet(behind);
+        // the colour: the four stops round the loop, smoothstepped, lifted a quarter toward white
+        const float p = frac(t + flow) * 4.0f;
+        const int k0 = std::min(3, int(p)), k1 = (k0 + 1) & 3;
+        float m = p - float(k0);
+        m = m * m * (3.0f - 2.0f * m);
+        float c[3];
+        for (int j = 0; j < 3; ++j) {
+            const float v = (float(kStops[k0][j]) + float(kStops[k1][j] - kStops[k0][j]) * m) / 255.0f;
+            c[j] = v + (1.0f - v) * 0.25f;
+        }
+        // the hot head
+        const float hot = behind < 0.06f ? 0.55f * (1.0f - behind / 0.06f) : behind > 0.97f ? 0.55f * (behind - 0.97f) / 0.03f : 0.0f;
+        for (int j = 0; j < 3; ++j) c[j] += (1.0f - c[j]) * hot;
+        const ImVec2 mid(P[i].x - Nm[i].x * hw, P[i].y - Nm[i].y * hw);   // (the band's middle, W/2 inside the outline)
+        for (int j = 0; j < 6; ++j)
+            dl->PrimWriteVtx(ImVec2(mid.x + Nm[i].x * off[j], mid.y + Nm[i].y * off[j]), white,
+                             ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], clampf(lit * kShare[j], 0.0f, 1.0f))));
+    }
+    for (int i = 0; i < kN; ++i) {
+        const ImDrawIdx v = ImDrawIdx(base + 6 * i), w = ImDrawIdx(base + 6 * ((i + 1) % kN));
+        for (int j = 0; j < 5; ++j) {
+            dl->PrimWriteIdx(ImDrawIdx(v + j)), dl->PrimWriteIdx(ImDrawIdx(v + j + 1)), dl->PrimWriteIdx(ImDrawIdx(w + j + 1));
+            dl->PrimWriteIdx(ImDrawIdx(v + j)), dl->PrimWriteIdx(ImDrawIdx(w + j + 1)), dl->PrimWriteIdx(ImDrawIdx(w + j));
+        }
+    }
+}
+// bitclient's ONE LED WIDTH (VoxelbitUi.LED_W, 1.1 GUI units against Minecraft's 9-unit text line) in this UI's unit u
+// (its text line): every LED the same, whatever `size` a caller asks
+static float yLedWidth(float u) { return maxf(1.5f, u * (1.1f / 9.0f)); }
+
 void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase) {
         // SEEN BY DAY (user 2026-11-19: "the led looks good at night but in the day time I cant see it well" / "how can we make
         // the leds more noticable during the day time?"): (1) it runs just INSIDE the edge, on the dark glass, never over
@@ -3913,7 +3981,8 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
             for (int q = 0; q < 8; ++q) {
                 const float len = pieces[q];
                 const bool curve = (q & 1) != 0;
-                const int n = len <= 0.0f ? 0 : curve ? std::clamp(int(len / 3.0f), 10, 96) : std::clamp(int(len / 10.0f), 1, 400);
+                // (straights cut every ~4 px since 12-04, as bitclient's: a smooth glow along the edge)
+                const int n = len <= 0.0f ? 0 : curve ? std::clamp(int(len / 3.0f), 10, 96) : std::clamp(int(len / 4.0f), 1, 600);
                 for (int j = 0; j < n; ++j) sAt.push_back(s0 + len * float(j) / float(n));
                 s0 += len;
             }
@@ -3964,17 +4033,20 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
             }
         };
         dl->PushClipRectFullScreen();
-        // (NO GLOW -- user 2026-11-19: "reduce the glow in half", then "actually remove the glow entirely": the core alone)
-        // (50% THICKER -- user 2026-11-19: "make the led line 50% thicker": 0.07 -> 0.105 of a line, at least 1.5 px)
-        const float cw = maxf(1.5f, u * 0.105f * size);
-        band(cw * 2.4f, cw * 2.4f, 0.60f, true);           // (the dark line under it -- read by day)
-        (void)breathe;
-        // (BRIGHTER, NOT DULL -- user 2026-11-19: "can you make the led brighter? it looks dull": the colour laid twice, so
-        //  it stays solid out to most of its width instead of fading from the middle, and a thin HOT line down its middle
-        //  -- the colour two-thirds to white, as a lit LED strip's -- still no glow)
-        band(cw * 1.15f, cw * 1.15f, 1.0f, false);
-        band(cw * 1.15f, cw * 1.15f, 1.0f, false);
-        band(cw * 0.45f, cw * 0.45f, 0.95f, false, 0.65f);   // (the hot middle)
+        // BITCLIENT'S LED since 2026-12-04 (yLedBitclient: inside the edge, anti-aliased, a soft halo, the hot head, one
+        // width). The 11-19 look -- centred on the edge, the dark line under it, laid twice + a hot middle -- is `band`
+        // above, kept behind kOldLed
+        constexpr bool kOldLed = false;
+        if (kOldLed) {
+            const float cw = maxf(1.5f, u * 0.105f * size);
+            band(cw * 2.4f, cw * 2.4f, 0.60f, true);           // (the dark line under it -- read by day)
+            band(cw * 1.15f, cw * 1.15f, 1.0f, false);
+            band(cw * 1.15f, cw * 1.15f, 1.0f, false);
+            band(cw * 0.45f, cw * 0.45f, 0.95f, false, 0.65f);   // (the hot middle)
+        } else {
+            yLedBitclient(dl, P.data(), Nm.data(), Sf.data(), kN, L, yLedWidth(u), phase);
+        }
+        (void)breathe, (void)size;
         dl->PopClipRect();
 }
 
@@ -4089,20 +4161,30 @@ void yLedPoly(ImDrawList *dl, const ImVec2 *pts, int n, float u, float size, flo
     float area = 0.0f;   // (its winding: the outward normal's side)
     for (int i = 0; i < n; ++i) area += pts[i].x * pts[(i + 1) % n].y - pts[(i + 1) % n].x * pts[i].y;
     const float side = area > 0.0f ? -1.0f : 1.0f;
-    constexpr int kN = 320;
-    ImVec2 P[kN], Nm[kN];
+    // (a point every ~3 px round since 12-04 -- bitclient's smooth glow; was 320 whatever the length)
+    const int kN = std::clamp(int(L / 3.0f), 64, 2000);
+    std::vector<ImVec2> P(static_cast<size_t>(kN)), Nm(static_cast<size_t>(kN));
+    std::vector<float> Sf(static_cast<size_t>(kN));
     int seg = 0;
     for (int k = 0; k < kN; ++k) {
         const float sAt = L * float(k) / float(kN);
         while (seg < n - 1 && cum[size_t(seg) + 1] < sAt) ++seg;
         const ImVec2 p = pts[seg], q = pts[(seg + 1) % n];
         const float sl = maxf(1e-4f, cum[size_t(seg) + 1] - cum[size_t(seg)]), t = (sAt - cum[size_t(seg)]) / sl;
-        P[k] = ImVec2(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+        P[size_t(k)] = ImVec2(p.x + (q.x - p.x) * t, p.y + (q.y - p.y) * t);
+        Sf[size_t(k)] = float(k) / float(kN);
     }
     for (int k = 0; k < kN; ++k) {
-        const ImVec2 t(P[(k + 1) % kN].x - P[(k + kN - 1) % kN].x, P[(k + 1) % kN].y - P[(k + kN - 1) % kN].y);
+        const ImVec2 t(P[size_t((k + 1) % kN)].x - P[size_t((k + kN - 1) % kN)].x, P[size_t((k + 1) % kN)].y - P[size_t((k + kN - 1) % kN)].y);
         const float tl = maxf(1e-4f, sqrtf(t.x * t.x + t.y * t.y));
-        Nm[k] = ImVec2(side * t.y / tl, -side * t.x / tl);
+        Nm[size_t(k)] = ImVec2(side * t.y / tl, -side * t.x / tl);
+    }
+    // BITCLIENT'S LED since 2026-12-04 (yLedBitclient, as yLed); the 11-19 bands below behind kOldLed
+    constexpr bool kOldLed = false;
+    if (!kOldLed) {
+        yLedBitclient(dl, P.data(), Nm.data(), Sf.data(), kN, L, yLedWidth(u), phase);
+        (void)size;
+        return;
     }
     static const int kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
     const auto colourAt = [&](float t, float alpha, float lift) {
@@ -6251,7 +6333,9 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
         const int first = int(scroll);
         dl->PushClipRect(la, lb, true);
         if (n == 0) dl->AddText(font, fs, ImVec2(x, floorf(y + 0.5f * (rowH - fs))), cDim, life ? "no animals found" : "the trees are still loading");
-        for (int i = first; i < std::min(n, first + kVisible); ++i) {
+        // (bounded by the list AS IT IS NOW, not n: a shelf pill above -- setDeckShelf, setDeckScans -- swaps deckTrees_
+        //  this same frame, trees' 94 -> decor's 8, and rows past the new end read freed names: the 12-03 2:22 pm crash)
+        for (int i = first; i < std::min(std::min(n, first + kVisible), life ? int(deckAnimals_.size()) : int(deckTrees_.size())); ++i) {
             const float ry = y + float(i - first) * rowH;
             ImGui::SetCursorScreenPos(ImVec2(x, ry));
             ImGui::PushID(i + 1000);

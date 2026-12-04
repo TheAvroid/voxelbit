@@ -161,8 +161,13 @@ void volumeFogTerms(float2 pixelUv, float3 dir, float dist, out float T, out flo
     // wo points back toward the camera, which is the convention fogPhase is
     // written for; handing it the inward vector flips the lobe silently.
     const float3 wo = -dir;
+    // THE APPLE ROOM'S SUNBEAMS (volFog 2 -- Tracer::roomFog, user 2026-12-03: "can you build the sunrays in the actual
+    // scene?"): a short room, marched in EVEN steps fine enough to cross a shaft a few decimetres wide (the 40 geometric
+    // steps are ~2 m apart ten metres out), and the sun's share scaled by fogHeight -- which no trace shader reads
+    // otherwise; Tracer::roomFogSunGain rides in it -- so the shafts carry without the room's air going opaque.
+    const bool fineRoom = gParams.volFog >= 2;
     const float3 sunTerm = keyRadiance(gParams.sky) * keySolidAngle(gParams.sky) *
-                           fogPhase(wo, keyDir(gParams.sky), gParams.fogAniso);
+                           fogPhase(wo, keyDir(gParams.sky), gParams.fogAniso) * (fineRoom ? gParams.fogHeight : 1.0f);
     const float3 skyTerm = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.fogAmbient;
 
     // A SPATIAL DITHER, AND DELIBERATELY NOT A TEMPORAL ONE.
@@ -201,8 +206,10 @@ void volumeFogTerms(float2 pixelUv, float3 dir, float dist, out float T, out flo
     float trans = 1.0f;
     float tPrev = 0.0f;
 
-    for (int i = 1; i <= kFogSteps; ++i) {
-        const float t = tNear * pow(ratio, float(i) / float(kFogSteps));
+    const int nSteps = fineRoom ? 224 : kFogSteps;
+    for (int i = 1; i <= nSteps; ++i) {
+        const float t = fineRoom ? tNear + (tFar - tNear) * (float(i) / float(nSteps))
+                                 : tNear * pow(ratio, float(i) / float(kFogSteps));
         const float ds = t - tPrev;
         const float3 p = gParams.cam.pos + dir * (tPrev + ds * jitter);
         tPrev = t;
