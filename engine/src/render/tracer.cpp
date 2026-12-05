@@ -719,6 +719,10 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
     // The froxel grid, and the limits the tracer must map depth through.
     // ...AND NO WEATHER INDOORS. See Tracer::indoors.
     p.volFog = (volfog_ && volfog_->active() && !indoors) ? 1 : 0;
+    if (forestRays && p.volFog == 1) {   // (the forest sunbeams outdoors -- forestRays)
+        p.volFog = 3;
+        p.fogHeight = forestRaysNearM;   // (no trace shader reads the height -- as roomFogSunGain rides in it, the fine reach does)
+    }
     if (roomFog > 0 && volfog_ && volfog_->active()) p.volFog = roomFog;   // (the apple room's sunbeams, indoors -- roomFog)
     p.fogFar = volfog_ ? volfog_->farD : 400.0f;
     // The phase lobe and the dome moved into the tracer with the radiance:

@@ -96,6 +96,11 @@ class VolFog {
     // camera's scene, where the fine cells are wanted round the subject rather than round the eye.
     bool pinned = false;
     float3 pin = float3(0.0f, 0.0f, 0.0f);
+    // THE FOREST SUNBEAMS (V2_FOREST_RAYS, 2026-12-04 -- water.bat; set at load, app_load.cpp): the forest air's density
+    // per metre in the NEAR cascade (VolFogInject raysExtra; 0 = off), and how far that cascade's middle is lifted above
+    // the eye -- its cells are fine (cell0 0.35 m there), so it is only ~17 m tall, and the shafts come down from above
+    float raysDensity = 0.0f;
+    float raysLift = 0.0f;
 
     // Forward scattering. Water droplets and dust really are strongly forward,
     // and that is what puts a glow in the air near the sun instead of lifting
@@ -217,7 +222,7 @@ class VolFog {
             // The snap. Centre the volume on the camera, then quantise the min
             // corner to a whole number of cells.
             // (...or on `pin`, when a scene pins it -- the apple room's sunbeams, its camera held still)
-            const float3 at = pinned ? pin : float3(cam.pos.x, cam.pos.y, cam.pos.z);
+            const float3 at = pinned ? pin : float3(cam.pos.x, cam.pos.y + (c == 0 ? raysLift : 0.0f), cam.pos.z);
             const int32_t ox = snapCell(at.x, cell) - int32_t(VolFogGrid::kX) / 2;
             const int32_t oy = snapCell(at.y, cell) - int32_t(VolFogGrid::kY) / 2;
             const int32_t oz = snapCell(at.z, cell) - int32_t(VolFogGrid::kZ) / 2;
@@ -271,6 +276,7 @@ class VolFog {
             // in the same number of frames; what changes is a moving shadow's edge, half as fresh.
             static const bool kHalf = std::getenv("V2_FOG_HALF") && std::atoi(std::getenv("V2_FOG_HALF")) != 0;
             var["VolFogCB"]["gHalf"] = kHalf ? 1u : 0u;
+            var["VolFogCB"]["gRaysDensity"] = c == 0 ? raysDensity : 0.0f;   // (the forest air: near cascade only)
             var["VolFogCB"]["gAlpha"] = (moving ? settleMoving : settleStill) * (kHalf ? 2.0f : 1.0f);
             inject_->execute(ctx, VolFogGrid::kX, VolFogGrid::kY, VolFogGrid::kZ);
 

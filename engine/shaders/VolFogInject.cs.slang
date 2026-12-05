@@ -57,7 +57,35 @@ cbuffer VolFogCB {
     // none. Anchoring the hash to the world is what actually removes it.
     int3 gOriginCell;
     uint gHalf;         // 1: half the cells a frame, a checkerboard -- see main (was gPad2)
+    float gRaysDensity; // THE FOREST AIR (V2_FOREST_RAYS, VolFog::raysDensity): per metre, under a canopy; 0 = off
 };
+
+// THE FOREST AIR FOR THE SUNBEAMS (V2_FOREST_RAYS, user 2026-12-04: "how can we get these kind of sun rays in
+// voxelbit?" -> water.bat). The world's haze is a datum at y = 0 (fogDensityAt), so on a map 400-800 m up it is next to
+// nothing and no shaft has air to show in. This is a second medium, in the NEAR cascade only, measured from where the
+// player is rather than from sea level:
+//   - UNDER A CANOPY only. B (spare until now) holds how covered the cell is: one ray a frame up a random direction in a
+//     50-degree cone round straight up, 40 m, its hit blended over frames like everything else here -- a hemisphere
+//     average for one ray. A gap in the leaves is still mostly covered round it, so the shaft keeps its air; the open
+//     lake shore is not, so it stays clear.
+//   - FADED OUT toward the cascade's sides and top, so the fine box never shows as an edge against the coarse one.
+float raysExtra(int3 c, float cover)
+{
+    if (gRaysDensity <= 0.0f) return 0.0f;
+    const float3 q = (float3(c) + 0.5f) / float3(kFogCellsX, kFogCellsY, kFogCellsZ) * 2.0f - 1.0f;   // -1..1 across the box
+    const float side = 1.0f - smoothstep(0.55f, 0.95f, max(abs(q.x), abs(q.z)));
+    const float top = 1.0f - smoothstep(0.50f, 0.95f, q.y);
+    return gRaysDensity * smoothstep(0.30f, 0.75f, cover) * side * top;
+}
+float3 raysConeDir(int3 c, uint frame)   // a random direction within 50 degrees of straight up, new each frame
+{
+    uint h = uint(c.x) * 2654435761u ^ uint(c.y) * 2246822519u ^ uint(c.z) * 3266489917u ^ (frame * 668265263u);
+    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;
+    const float u1 = float(h & 0xFFFFu) / 65536.0f, u2 = float(h >> 16) / 65536.0f;
+    const float cosMax = 0.6428f;   // cos 50
+    const float ct = 1.0f - u1 * (1.0f - cosMax), st = sqrt(max(0.0f, 1.0f - ct * ct)), ph = 6.2831853f * u2;
+    return float3(st * cos(ph), ct, st * sin(ph));
+}
 
 // A cheap per-cell hash, moved every frame.
 //
@@ -161,7 +189,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         const float w = saturate((gMistX + 200.0f - p.x) / 400.0f);
         density += w * kMist * exp(-max(0.0f, p.y - gMistY) / kMistH);
     }
-    if (density <= 0.0f) {
+    if (density <= 0.0f && gRaysDensity <= 0.0f) {
         gFogVol[c] = float4(0.0f, 0.0f, 0.0f, 0.0f);
         return;
     }
@@ -179,7 +207,7 @@ void main(uint3 tid: SV_DispatchThreadID)
         if (((w.x + w.y + w.z + int(gFrame)) & 1) != 0)
         {
             const float4 hv = gFogHistory[hc];
-            gFogVol[c] = float4(hv.r, hv.g, hv.b, density);
+            gFogVol[c] = float4(hv.r, hv.g, hv.b, density + raysExtra(c, hv.b));
             return;
         }
     }
@@ -193,7 +221,9 @@ void main(uint3 tid: SV_DispatchThreadID)
     // reaches shadowed air by paths this one ray never tested.
     const float skyVis = fogOccluded(p, float3(0.0f, 1.0f, 0.0f), 60.0f) ? gSkyShadow : 1.0f;
 
-    float4 result = float4(sunVis, skyVis, 0.0f, density);
+    // (the canopy's cover, B -- only asked when the forest air is on: one ray, see raysExtra)
+    const float covered = gRaysDensity > 0.0f && fogOccluded(p, raysConeDir(gOriginCell + c, gFrame), 40.0f) ? 1.0f : 0.0f;
+    float4 result = float4(sunVis, skyVis, covered, density);
 
     // -- temporal blend, by whole cells --------------------------------------
     //
@@ -210,6 +240,8 @@ void main(uint3 tid: SV_DispatchThreadID)
             result = lerp(gFogHistory[h], result, gAlpha);
         }
     }
+    // (with the forest air on, the density is this frame's from the blended cover -- off, A is blended as it always was)
+    if (gRaysDensity > 0.0f) result.a = density + raysExtra(c, result.b);
 
     gFogVol[c] = result;
 }

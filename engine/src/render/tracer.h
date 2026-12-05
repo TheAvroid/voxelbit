@@ -460,6 +460,10 @@ class Tracer {
     // THE APPLE ROOM'S SUNBEAMS (2026-12-03, V2_APPLE_RAYS -- publishDeckApple): 2 marches the fog volume INDOORS all the
     // same, in fine even steps (TraceFog.slang fineRoom), with the sun's share in the air times roomFogSunGain. 0: off.
     int roomFog = 0;
+    // THE FOREST SUNBEAMS (V2_FOREST_RAYS, 2026-12-04 -- water.bat): the outdoor fog marched as volFog 3 -- fine even
+    // steps over the first forestRaysNearM metres (where the near cascade's fine cells are), the usual geometric ones past
+    bool forestRays = false;
+    float forestRaysNearM = 22.0f;
     float roomFogSunGain = 1.0f;
     // THE VR SHOWCASE'S FRONT PANEL (vr.bat; Trace.cs.slang panelGlow, gClip20/21): the atlas of the gameplay's frames
     // as LEDs (loaded once, when it is named), and per frame where the headset stands and which frame shows.

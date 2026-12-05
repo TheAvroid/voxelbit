@@ -1356,6 +1356,30 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
     if (opt_.expMaxGiven) tracer_.post().expMax = opt_.expMax;
     if (volfog_.init(getDevice())) {
         tracer_.setVolFog(&volfog_);
+        // THE FOREST SUNBEAMS (V2_FOREST_RAYS=1 -- water.bat, user 2026-12-04, bitclient's sun rays: "how can we get these
+        // kind of sun rays in voxelbit?" -> "apply those 4 bulletpoints to water.bat"). Off, nothing here changes:
+        //   1. the march: fine even steps over the first V2_RAYS_NEAR (22) m, the usual geometric ones past (volFog 3);
+        //   2. the air: V2_RAYS_FOG (0.010 /m) of forest air in the near cascade, measured from the player -- the world's
+        //      haze is a datum at sea level, nothing on a map 400 m up -- under a canopy only, faded out at the box's sides;
+        //   3. finer near cells: cell0 V2_RAYS_CELL (0.35 m, was 0.75) -- 45 x 17 x 45 m -- its middle V2_RAYS_LIFT (4) m
+        //      above the eye, so the shafts are caught on their way down;
+        //   (4. no screen-space rays: the shadow ray per cell IS the shaft.) The phase lobe V2_RAYS_ANISO (0.45, forward:
+        //      the beams brighten toward the sun -- the slider's own value wins when --fog-aniso is given).
+        if (const char *e = std::getenv("V2_FOREST_RAYS"); e && std::atoi(e) != 0) {
+            const auto envF = [](const char *n, float d) {
+                const char *v = std::getenv(n);
+                return v && *v ? float(std::atof(v)) : d;
+            };
+            tracer_.forestRays = true;
+            tracer_.forestRaysNearM = std::clamp(envF("V2_RAYS_NEAR", 22.0f), 2.0f, 60.0f);
+            volfog_.raysDensity = std::max(0.0f, envF("V2_RAYS_FOG", 0.010f));
+            volfog_.cell0 = std::clamp(envF("V2_RAYS_CELL", 0.35f), 0.1f, 0.75f);
+            volfog_.raysLift = envF("V2_RAYS_LIFT", 4.0f);
+            if (!opt_.fogAnisoGiven) volfog_.anisotropy = std::clamp(envF("V2_RAYS_ANISO", 0.45f), 0.0f, 0.9f);
+            std::printf("  fog      forest sunbeams ON: march fine to %.0f m, air %.4f/m under canopy, near cells %.2f m, "
+                        "lift %.1f m, aniso %.2f\n", double(tracer_.forestRaysNearM), double(volfog_.raysDensity),
+                        double(volfog_.cell0), double(volfog_.raysLift), double(volfog_.anisotropy));
+        }
         std::printf("  fog      volumetric, %s\n", volfog_.status().c_str());
         // THE SWAMP'S GROUND MIST, lying on its floodplain: the 30th
         // percentile of the block's ground on a 50 m grid is the low flats,

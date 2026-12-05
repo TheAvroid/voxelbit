@@ -1407,6 +1407,7 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hv["gHitCB"]["gAlpha"] = float(1.0 - hitAge / kHitMarkMs);
         hv["gHitCB"]["gRed"] = hitMarkKill_ ? 1.0f : 0.0f;
         hv["gHitCB"]["gGreen"] = 0.0f;
+        hv["gHitCB"]["gTurn"] = 0.0f;
         hv["gHitCB"]["gIn"] = 15.0f * scale;    // (the red ring: 15..18 px -- 3 px out from the crosshair's 12 px ring, 2026-11-19)
         hv["gHitCB"]["gOut"] = 18.0f * scale;
         hv["gHitCB"]["gHalf"] = 1.5f * scale;
@@ -1428,10 +1429,13 @@ void ForestApp::drawCrosshair(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         hv["gHitCB"]["gAlpha"] = 1.0f;
         hv["gHitCB"]["gRed"] = 0.0f;
         hv["gHitCB"]["gGreen"] = 1.0f;
+        // (THE WEBSITE'S LED since 12-04 -- Hitmarker.ps.slang: flowing round at 0.25 turns a second, on the wall clock so
+        //  it keeps turning whatever the sim does; its halo reaches 26 px)
+        hv["gHitCB"]["gTurn"] = float(std::fmod(std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(), 4.0) / 4.0);
         hv["gHitCB"]["gIn"] = 15.0f * scale;
         hv["gHitCB"]["gOut"] = 18.0f * scale;
         hv["gHitCB"]["gHalf"] = 1.5f * scale;
-        const float reach = 20.0f * scale + 3.0f;
+        const float reach = 27.0f * scale + 3.0f;
         auto hs = hitMarker_->getState();
         hs->setFbo(target, false);
         hs->setViewport(0, Falcor::GraphicsState::Viewport(maxf(0.0f, floorf(cx - reach)), maxf(0.0f, floorf(cy - reach)),

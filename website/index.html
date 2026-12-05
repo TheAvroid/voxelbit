@@ -175,8 +175,11 @@ body::after {
 .tagline.glow .gl { --g: 0; color: rgba(255,255,255, calc(0.88 + 0.12 * var(--g)));
   text-shadow: 0 1px 2px rgba(0,0,0,0.35), 0 0 0.35em rgba(255,255,255, calc(0.95 * var(--g))), 0 0 0.9em rgba(255,255,255, calc(0.7 * var(--g))),
     0 0 1.8em rgba(255,255,255, calc(0.4 * var(--g))); }
-.under { position: absolute; z-index: 3; left: 0; right: 0; top: calc(50% + 217.2 * var(--k)); display: flex; justify-content: center; align-items: flex-start; gap: calc(30 * var(--k)); }
-.circ { --d: calc(68.6 * var(--k)); position: relative; display: block; width: var(--d); height: var(--d); text-decoration: none; }
+.under { position: absolute; z-index: 3; left: 0; right: 0; top: calc(50% + 217.2 * var(--k)); display: flex; justify-content: center; align-items: flex-start; gap: calc(30 * var(--cs, 1) * var(--k)); }
+/* PHONES: the circles 25% bigger, all of them in step -- disc, icon, LED, gap, hover name (user 2026-12-04: "make the website
+   buttons 25% larger porportionally" + "only in mobile, leave desktop alone"); --cs is 1 everywhere else */
+@media (hover: none) and (pointer: coarse) { .under { --cs: 1.25; } }
+.circ { --d: calc(68.6 * var(--cs, 1) * var(--k)); position: relative; display: block; width: var(--d); height: var(--d); text-decoration: none; }
 .circ-disc { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; color: rgba(255,255,255,0.92);
   background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%, rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
   box-shadow: 0 0 calc(var(--d) * 0.2) 0 rgba(0,0,0,0.28); transition: translate 0.15s ease, color 0.15s ease; }
@@ -188,8 +191,8 @@ body::after {
 .circ:hover .circ-disc::before, .circ:focus-visible .circ-disc::before { opacity: 1; }
 .circ:active .circ-disc { translate: 0 0; }
 .circ:focus-visible { outline: none; }
-.circ-name { position: absolute; left: 50%; top: calc(304.5 * var(--k) - 217.2 * var(--k) - 0.1475em); transform: translateX(-50%);
-  font-family: 'Jost', var(--title), sans-serif; font-weight: 500; text-transform: uppercase; letter-spacing: 0.427em; font-size: calc(15 * var(--k));
+.circ-name { position: absolute; left: 50%; top: calc((304.5 - 217.2) * var(--cs, 1) * var(--k) - 0.1475em); transform: translateX(-50%);
+  font-family: 'Jost', var(--title), sans-serif; font-weight: 500; text-transform: uppercase; letter-spacing: 0.427em; font-size: calc(15 * var(--cs, 1) * var(--k));
   line-height: 1; color: rgba(255,255,255,0.92); text-shadow: 0 1px 2px rgba(0,0,0,0.35); white-space: nowrap; opacity: 0; transition: opacity 0.18s ease; pointer-events: none; }
 .circ:hover .circ-name, .circ:focus-visible .circ-name { opacity: 1; }
 /* - the FOOTER (bitclient page): Jost caps 9 x 0.62 GUI = 15.3 take px type, the same tracking, grey 200,205,215 at 0.75, 6 GUI
@@ -665,6 +668,18 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     var intro = panel.querySelector('.take.intro'), loop = panel.querySelector('.take.loop');
     panel.vbHold = function () { loop.classList.remove('on'); loop.pause(); intro.pause(); seek0(intro); };
   });
+  // WARM THE OTHER PAGE (user 2026-12-04, mobile: "when I first join the website, and then switch to the mango page, there is
+  // a clear seam when switching, then later the seam smooths out"): phones ignore preload, so on the first switch the mango
+  // side was still its poster JPG beside the apple's decoded video -- a phone tints video and images a little differently,
+  // so the edge between them showed. Starting each hidden intro once (muted, allowed on phones) and stopping it on its first
+  // frame loads it, so both sides are video from the first switch on.
+  function warm(k) {
+    var panel = panels[k], intro = panel && panel.querySelector('.take.intro');
+    if (!intro || intro.vbWarm) return; intro.vbWarm = true;
+    intro.addEventListener('playing', function () { if (at !== k) { intro.pause(); seek0(intro); } }, { once: true });
+    if (at !== k) play(intro);
+  }
+  setTimeout(function () { for (var k = 0; k < panels.length; k++) if (k !== at) warm(k); }, 400);
   // ENDLESS (user 2026-12-03: "have the user be able to scroll up to also switch to the mango page" + "make scrolling endless
   // on the website... it just keeps cycling the 2 pages"): any scroll switches to the other page, for ever -- scrolling
   // down slides the page out to the left and the other in from the right; scrolling up, the other way round

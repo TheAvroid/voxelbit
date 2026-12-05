@@ -158,6 +158,11 @@ REM (half the seashells -- user 2026-12-03: "reduce the seashells in half on wat
 set "V2_SHELL_P=0.15"
 REM ([K]'s hand card in the main UI's look -- user 2026-12-03: "adjust the ui on water.bat")
 set "V2_HAND_UI=1"
+REM THE FOREST SUNBEAMS (user 2026-12-04, bitclient's sun rays -> "apply those 4 bulletpoints to water.bat"): a fine
+REM  fog march over the first 22 m, forest air under the canopy measured from the player, 0.35 m near fog cells lifted
+REM  4 m. Knobs: V2_RAYS_FOG (0.010 /m), V2_RAYS_NEAR (22), V2_RAYS_CELL (0.35), V2_RAYS_LIFT (4), V2_RAYS_ANISO (0.45)
+REM  OFF 2026-12-04 (user: "turn off the rays" -- "in water.bat"); set it to 1 to bring them back
+set "V2_FOREST_RAYS=0"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set GAMEARGS=--loading-window --load-trace --build-mode --kit flint_and_steel --water smooth %WORLD% %ARGS%

@@ -165,7 +165,14 @@ void volumeFogTerms(float2 pixelUv, float3 dir, float dist, out float T, out flo
     // scene?"): a short room, marched in EVEN steps fine enough to cross a shaft a few decimetres wide (the 40 geometric
     // steps are ~2 m apart ten metres out), and the sun's share scaled by fogHeight -- which no trace shader reads
     // otherwise; Tracer::roomFogSunGain rides in it -- so the shafts carry without the room's air going opaque.
-    const bool fineRoom = gParams.volFog >= 2;
+    const bool fineRoom = gParams.volFog == 2;
+    // THE FOREST SUNBEAMS (volFog 3 -- Tracer::forestRays, V2_FOREST_RAYS, user 2026-12-04, water.bat): the near
+    // cascade's fine cells (0.35 m) marched in kRaysFine EVEN steps over the first fogHeight metres (Tracer::
+    // forestRaysNearM rides in it, as the room's gain does) -- ~0.15 m apart, so a shaft through a gap in the leaves is
+    // crossed, not stepped over -- then the usual geometric steps from there out. The sun's share unscaled
+    const bool forestRays = gParams.volFog == 3;
+    static const int kRaysFine = 144;
+    const float tSplit = forestRays ? clamp(gParams.fogHeight, tNear + 0.5f, max(tFar, tNear + 0.5f)) : tNear;
     const float3 sunTerm = keyRadiance(gParams.sky) * keySolidAngle(gParams.sky) *
                            fogPhase(wo, keyDir(gParams.sky), gParams.fogAniso) * (fineRoom ? gParams.fogHeight : 1.0f);
     const float3 skyTerm = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, float3(0.0f, 1.0f, 0.0f)) * gParams.fogAmbient;
@@ -206,10 +213,16 @@ void volumeFogTerms(float2 pixelUv, float3 dir, float dist, out float T, out flo
     float trans = 1.0f;
     float tPrev = 0.0f;
 
-    const int nSteps = fineRoom ? 224 : kFogSteps;
+    // (forest rays: the fine run to tSplit, then kFogSteps geometric steps from tSplit to tFar -- none if the ray ends
+    //  inside the fine run)
+    const bool rayFar = forestRays && tFar > tSplit + 0.01f;
+    const int nSteps = fineRoom ? 224 : forestRays ? kRaysFine + (rayFar ? kFogSteps : 0) : kFogSteps;
+    const float tFineEnd = min(tSplit, tFar), ratioFar = tFar / max(tFineEnd, 1e-3f);
     for (int i = 1; i <= nSteps; ++i) {
-        const float t = fineRoom ? tNear + (tFar - tNear) * (float(i) / float(nSteps))
-                                 : tNear * pow(ratio, float(i) / float(kFogSteps));
+        const float t = fineRoom    ? tNear + (tFar - tNear) * (float(i) / float(nSteps))
+                        : forestRays ? (i <= kRaysFine ? tNear + (tFineEnd - tNear) * (float(i) / float(kRaysFine))
+                                                       : tFineEnd * pow(ratioFar, float(i - kRaysFine) / float(kFogSteps)))
+                                     : tNear * pow(ratio, float(i) / float(kFogSteps));
         const float ds = t - tPrev;
         const float3 p = gParams.cam.pos + dir * (tPrev + ds * jitter);
         tPrev = t;
