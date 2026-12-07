@@ -62,8 +62,10 @@ _DEMDIR = '{app}\\data\\engine\\assets\\dem\\'
 # EARTH.BAT'S OWN SINCE 2026-11-24 (user: "I WANT THE player game to get the same earth.bat that I play" -> every key and
 # command): --dev (the developer's keys) with --player-saves (the players' saves -- Options::playerSaves), earth.bat's
 # --start-kit and --build-mode
-RUN_ARGS = ('--dev --player-saves --start-kit --build-mode --loading-window --water waveworks --places "%s" '
-            '--clip-dem "%s%s.vbdem" --no-dome --granite --forest-spawn' % (';'.join('%s=%s%s.vbdem' % (n, _DEMDIR, stem) for n, stem, _ in package.PLACES),
+# ...AND AS EARTH.BAT IS ON 2026-12-04: --water smooth (water.bat's water, since 12-01), no --start-kit (players spawn
+# with nothing, 12-02), and North Cascades alone in the compass (earth.bat took the Smokies off 12-01; its files still ship)
+RUN_ARGS = ('--dev --player-saves --build-mode --loading-window --water smooth --places "%s" '
+            '--clip-dem "%s%s.vbdem" --no-dome --granite --forest-spawn' % (';'.join('%s=%s%s.vbdem' % (n, _DEMDIR, stem) for n, stem, _ in package.PLACES if stem == package.MAP),
                                 _DEMDIR, package.MAP))
 
 

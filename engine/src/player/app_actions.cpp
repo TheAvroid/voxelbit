@@ -687,8 +687,8 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
         // red voxels... drop on the floor where they will stay there for 30 seconds"): from where the shot went in, onto
         // the ground the animals walk -- Particles::bleed. (A round or an arrow; the hand's blow does not)
         particles_.bleed(b.at, [this](float x, float z) { return lifeGroundM(x, z); }, simMs_, 6);
-        static const bool kSay = std::getenv("V2_HUNT_TEST") != nullptr;   // the hunt test counts wounds too
-        if (kSay) {
+        // (EVERY WOUND SAID, 2026-12-07: a shot mouse that "did not die" left no line at all)
+        {
             std::printf("v2: %s hit the %s -- %d of %d\n", certain ? "a round" : "an arrow", kind.name, b.hits, b.needed);
             std::fflush(stdout);
         }

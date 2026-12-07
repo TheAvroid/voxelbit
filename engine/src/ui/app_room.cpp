@@ -16,6 +16,7 @@
 #include "ai/songgen.h"       // vr.bat's songbirds: the game's own, grown as Birds grows them
 #include "world/uservox.h"    // apple.bat's apple: the game's own apple.vox (publishDeckApple)
 #include "core/noise.h"
+#include "world/pinegen.h"    // a felled deck tree's green weight (pgGreenDensity -- deckFell)
 #include "world/world_campflame.h"   // the campfires' NVIDIA Flow flame (tickCampfires)
 #include "world/world_wind.h"        // ...leaned by the wind
 #include <filesystem>         // reloadStoneTools: the .vox files' times
@@ -1450,6 +1451,10 @@ void ForestApp::stageSubject() {
 // THE DECK'S TREE: its model's own origin at the translation, so the trunk's middle on the deck's is half its footprint
 // back; standing on the deck's top (stageCentre's y). Every frame on the deck, as the editor's subject was.
 static int gDeckShownModel = -1;   // (the tree model on the deck's slots last frame -- publishDeckTree's "a new tree starts still")
+// [F]'S FELLED TREE (deckFell): which of the deck's trees lies felled (-1: none -- the deck's own stands), and the floor laid
+// under the deck for it (the deck is drawn, not a collider: under it are 640 m of nothing). Plain file statics -- blink takes them
+static int gDeckFelledIx = -1;
+static int gDeckFellFloor = -1;
 void ForestApp::publishDeckTree() {
     if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
         if (deckVr()) publishDeckVr();   // (building.bat, 2026-11-09: the asset editor's white room round them -- --deck-vr-trees too)
@@ -1495,6 +1500,16 @@ void ForestApp::publishDeckTree() {
     using Clk = std::chrono::steady_clock;
     auto msSince = [](Clk::time_point t) { return std::chrono::duration<double, std::milli>(Clk::now() - t).count(); };
     const Clk::time_point t0 = Clk::now();
+    // [F]'S FELLED TREE GOES WITH ITS TREE (one tree on the deck -- user 2026-12-07): stepped off, its pieces are cleared
+    // BEFORE its grown model is let go (they wear that model's colours); still on it, nothing standing is drawn
+    if (gDeckFelledIx >= 0 && gDeckFelledIx != deckTree_) deckFellStand();
+    if (gDeckFelledIx >= 0) {
+        for (int i = 0; i < kDeckKitSlots - (vrTrees() ? 1 : 0); ++i)
+            world_.setFlyerInstance(kDeckKitSlot0 + i, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+        world_.setFlyerInstance(kBunnySlot0, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+        world_.flushFlyerInstances();
+        return;
+    }
     if (deckGrown_ >= 0 && deckGrown_ != deckTree_) releaseDeckGrown();
     const double tRel = msSince(t0);
     if (deckTrees_[size_t(deckTree_)].model < 0 && deckTrees_[size_t(deckTree_)].slot >= 0) {
@@ -1731,9 +1746,88 @@ void ForestApp::frameDeck1cm() {
     lookAt(Vec3(c.x, c.y + h * 0.4f, c.z));
 }
 
+// [F] THE DECK'S TREE FELLS ITSELF (asset.bat -- user 2026-12-07: "if I press [a key], the tree auto fells on the
+// platform"; [L] stays the line-up card). The shown tree's own voxels, grown again from its slot (TreeStream::deckVoxels --
+// deterministic, the drawn model's), become ONE felled body standing where it stood (World::fellDeckTree), cut clean through
+// at its foot, under physics.bat's raw rules (asset.bat sets V2_RAW_PHYSICS / V2_FELL_RAW / V2_FELL_PHYSICS / V2_JOLT=0): its
+// own green weight, a few degrees' lean away from you, and gravity -- nothing scripted. It lands, breaks into its pieces on
+// the impact, and they lie on a floor laid under the deck (wider than the deck: a 50 m tree lies far past its 16 m).
+// [F] again, or a step to another tree, clears it and the tree stands again
+bool ForestApp::deckFellStand() {
+    if (gDeckFelledIx < 0) return false;
+    world_.clearLoose(physics_);   // (the tree and every piece of it -- the deck has nothing else loose)
+    if (gDeckFellFloor >= 0) physics_.removeStatic(gDeckFellFloor, false);
+    gDeckFellFloor = -1;
+    gDeckFelledIx = -1;
+    gDeckShownModel = -1;          // (comes back in clean -- a new tree on the deck: publishDeckTree's history reset)
+    return true;
+}
+
+void ForestApp::deckFell() {
+    if (deckFellStand()) {
+        publishDeckTree();
+        parrotNote_ = "tree: standing";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: deck fell -- cleared, the tree stands again\n");
+        std::fflush(stdout);
+        return;
+    }
+    if (!physics_.available() || deckTrees_.empty()) return;
+    const TreeStream::DeckTree &t = deckTrees_[size_t(std::clamp(deckTree_, 0, int(deckTrees_.size()) - 1))];
+    // A TREE ONLY: the pines' slots, the aspens (1000..) and the scanned firs (3000..) -- not the ferns', the mushrooms' or
+    // the saplings' line-ups (3500.., 9000), and not a boulder (it does not sway)
+    const bool tree = t.slot >= 0 && t.sways && (t.slot < pinegen::kPgLiveCount || (t.slot >= 1000 && t.slot < 3500));
+    if (!tree || t.model < 0) {
+        parrotNote_ = "only a tree can be felled";
+        parrotNoteAtMs_ = simMs_;
+        return;
+    }
+    const VoxModel vm = TreeStream::deckVoxels(t.slot);
+    const float rho = t.slot < pinegen::kPgLiveCount ? pinegen::pgGreenDensity(pinegen::kPgSlotSpecs[size_t(t.slot)].kind)
+                      : t.slot >= 3000                ? pinegen::pgGreenDensity(pinegen::kPgDouglasFirW)
+                                                      : pinegen::pgGreenDensity(pinegen::kPgQAspen);
+    const Vec3 c = World::stageCentre();
+    // THE FLOOR FIRST, so it is there on the body's first step: one box, its top the deck's, 200 m across
+    {
+        VoxBox fl;
+        fl.cx = c.x, fl.cz = c.z, fl.hx = fl.hz = 100.0f, fl.hy = 1.0f;
+        fl.cy = World::stageFloorY() - fl.hy;
+        // (holdsTrees FALSE: a window that "holds trees" is one a FALLING tree passes through -- v2FelledVsTrees. True,
+        //  the first take dropped the tree straight through it, 640 m into the void: 12-07, "it slows down randomly")
+        gDeckFellFloor = physics_.addStaticBoxes(&fl, 1, /*holdsTrees=*/false);
+    }
+    // ...AND IT GOES OVER AWAY FROM YOU, so the whole fall is in front of you (straight away along your look if you stand on it)
+    float dx = c.x - player_.pos.x, dz = c.z - player_.pos.z;
+    if (dx * dx + dz * dz < 0.25f) {
+        const Vec3 fw = forward();
+        dx = fw.x, dz = fw.z;
+    }
+    constexpr float kLeanRad = 6.0f * 0.017453293f;   // (rawLeanOf's 3-8 degrees, its middle)
+    const int slot = world_.fellDeckTree(physics_, vm, t.model, c, t.groundVox, rho, kLeanRad, dx, dz, simMs_);
+    if (slot < 0) {
+        if (gDeckFellFloor >= 0) physics_.removeStatic(gDeckFellFloor, false);
+        gDeckFellFloor = -1;
+        parrotNote_ = "the tree could not be felled";
+        parrotNoteAtMs_ = simMs_;
+        return;
+    }
+    gDeckFelledIx = deckTree_;
+    publishDeckTree();   // (the standing tree off the deck -- the felled body is drawn in its place)
+    parrotNote_ = "timber!";
+    parrotNoteAtMs_ = simMs_;
+    std::printf("v2: deck fell -- %s (%.1f m) goes over, %.0f kg/m^3 green\n", t.name, double(t.hM), double(rho));
+    std::fflush(stdout);
+}
+
 // [,] the tree before, [.] the next, round the list
 bool ForestApp::deckTreeKey(const Falcor::KeyboardEvent &e) {
     if (e.type != Falcor::KeyboardEvent::Type::KeyPressed) return false;
+    // [F] FELLS THE SHOWN TREE (asset.bat, user 2026-12-07) -- the tree shelf only, not the animals, the apple or 1 cm.
+    // Off the controls list (new keybinds stay off it)
+    if (e.key == Falcor::Input::Key::F && !deckCow() && !deckApple() && !deck1cm() && !videoEdit_.isOpen()) {
+        deckFell();
+        return true;
+    }
     const int d = e.key == Falcor::Input::Key::Comma ? -1 : e.key == Falcor::Input::Key::Period ? 1 : 0;
     if (d == 0) return false;
     stepDeckTree(d);
@@ -3607,7 +3701,9 @@ void ForestApp::publishPanel(bool show) {
 void ForestApp::setCraftOpen(bool on) {
     if (on == craftOpen_) return;
     craftOpen_ = on;
-    if (on) toolSfx_.menuOpened();   // (user 2026-10-13: the 8-bit bonus chime as the crafting grid comes up -- this menu only)
+    // (NOT FOR A BARREL'S STORAGE -- user 2026-12-05: "theres 2 sounds associated with opening up the barrel, remove the other
+    //  sound": its open plays the Esc menu's cue alone, openBarrel)
+    if (on && barrelOpen_ < 0) toolSfx_.menuOpened();   // (user 2026-10-13: the 8-bit bonus chime as the crafting grid comes up -- this menu only)
     craftDenyMs_ = -1e9;
     if (on) {
         // THE HEADING OF THIS MOMENT, FLAT (pitch dropped -- looking at your feet must not bury the
@@ -6015,6 +6111,8 @@ constexpr float kBarrelReachOn = 3.0f, kBarrelReachOff = 3.4f;
 static int gBarrelLatch = -1;          // (the barrel last under the crosshair...)
 static double gBarrelLatchMs = -1e9;   // (...and when it last was)
 
+void yPanelSound(ToolSounds &t, const std::string &dir, int k);   // (ui/app_gui.cpp: the panels' 8-bit cues)
+
 // RIGHT CLICK ON A PLACED BARREL: IT SHAKES, AND ITS STORAGE COMES UP (see barrelOpen_) -- not while something is on its
 // way into it
 bool ForestApp::openBarrel() {
@@ -6028,7 +6126,9 @@ bool ForestApp::openBarrel() {
     barrelOpen_ = i;
     barrelOpenAtMs_ = simMs_ + kBarrelShakeMs;
     barrelDirty_ = true;
-    toolSfx_.knock();
+    // (THE ESC MENU'S OPEN CUE -- user 2026-12-05: "using the same sound when opening up the esc menu in voxelbit, use that
+    //  same sound when opening up the barrel": ui_open.wav, yPanelSound 0, as setCapPanelOpen plays it -- in place of the knock)
+    yPanelSound(toolSfx_, opt_.soundDir, 0);
     std::printf("v2: barrel %d opened%c", barrels_[size_t(i)].kind + 1, 10);
     std::fflush(stdout);
     return true;
@@ -9245,6 +9345,29 @@ void ForestApp::tickCraft(float dt) {
         //    and a newcomer or a jump takes one that was hidden last frame -- no history to drag in
         int cellOf[kCraftSlots];
         bool used[kCraftSlots] = {};
+        // ...AND A FLIGHT KEEPS ITS ONE CELL, START TO LANDING (user 2026-12-05: "when an object flies from the barrel to the
+        // players hand its very laggy, the object stutters through the air"): out of a barrel the item is no longer one of
+        // the barrel's, so it flew in "a cell of its own" -- freshCell's, which takes one HIDDEN last frame, and the flight's
+        // own was not hidden: every frame it changed cells, every change a new instance with no last place, so its motion
+        // vectors were zero and frame generation / Ray Reconstruction held it still between rendered frames -- the stutter.
+        // Now its cell is held for the flight; a barrel's starts in the cell the item stood in there (its history at the
+        // flight's first place)
+        static int gFlightCell = -1;
+        static double gFlightCellT0 = -1e18;
+        const bool flyingEarly = (simMs_ - gCraftAbsorb.t0) >= 0.0 && (simMs_ - gCraftAbsorb.t0) < kCraftAbsorbMs &&
+                                 gCraftAbsorb.item >= 0 && gCraftAbsorb.item < int(craftShow_.size()) &&
+                                 craftShow_[size_t(gCraftAbsorb.item)].model >= 0;
+        const bool ownFlightCell = flyingEarly && gAbsorbBarrel && gCraftAbsorb.toHand;
+        int flightCell = -1;
+        if (flyingEarly && gFlightCellT0 == gCraftAbsorb.t0 && gFlightCell >= 0 && gFlightCell < kCraftSlots)
+            flightCell = gFlightCell;
+        else if (ownFlightCell) {
+            for (int k = 0; k < kCraftSlots && flightCell < 0; ++k)
+                if (cellItem[k] == gCraftAbsorb.item) flightCell = k;   // (where it stood in the barrel)
+            for (int k = 0; k < kCraftSlots && flightCell < 0; ++k)
+                if (cellItem[k] == -1) flightCell = k;
+        }
+        if (flightCell >= 0) used[flightCell] = true, gFlightCell = flightCell, gFlightCellT0 = gCraftAbsorb.t0;
         const auto nearPlace = [&](int k, float x, float y) {
             return fabsf(cellX[k] - x) < 1.5f * kCraftItemPitchM && fabsf(cellY[k] - y) < 1.5f * kCraftRowPitchM;
         };
@@ -9389,6 +9512,10 @@ void ForestApp::tickCraft(float dt) {
             // ...THE MAIN ONE UNLESS THE LAST ONE MADE IS STILL FLYING IN (see gCraftAbsorb): that one is drawn in its
             // cell instead
             if (vis[v].main && flying) {
+                if (ownFlightCell) {   // (hidden while it flies, as before -- the flight in its own cell, below)
+                    nowItem[cell] = -1;
+                    continue;
+                }
                 drawFlight(cell);
                 continue;
             }
@@ -9439,8 +9566,9 @@ void ForestApp::tickCraft(float dt) {
             world_.publishCraftItem(true, shown, s.sx, s.sy, s.sz, c, r * itemK, iu * itemK, in * itemK, cell,
                                     vis[v].main ? 0.0f : kCraftSideFade);
         }
-        if (flying && !flightDrawn) {   // (no middle one to stand in for: a cell of its own)
-            const int cell = freshCell();
+        if (flying && !flightDrawn) {   // (no middle one to stand in for: a cell of its own -- the same one all the way)
+            const int cell = flightCell >= 0 ? flightCell : freshCell();
+            if (cell >= 0) gFlightCell = cell, gFlightCellT0 = gCraftAbsorb.t0;
             if (cell >= 0) {
                 nowItem[cell] = gCraftAbsorb.item;
                 cellX[cell] = 0.0f, cellY[cell] = 0.0f;
@@ -10908,6 +11036,44 @@ const char *appleVoxOverride() {
 }
 bool sAppleIsOther = false;     // (the override loaded: buildDeckApple)
 float sAppleRefWideVox = 0.0f;  // (the apple's own width, voxels -- the other fruit's scale)
+// ...THEN ANOTHER FRUIT AFTER THE APPLE (user 2026-12-06, the trailer's end: "make the apple animation at the end float upwards
+// and exit the screen, then have the mango fall into the screen and start spinning"): V2_APPLE_THEN=<a .vox> -- the apple's
+// whole take as ever (the drop, the bites, the leaf), then the loading screen's float away (kAppleSoloRiseAt) out of the top of
+// the frame, the leaf after it; kThenLandAfter s after the rise starts, that model drops in where the apple stood -- the apple's
+// own drop, squash, dust and whip of a spin, at the apple's voxel size, turning on its body's middle -- and turns there till
+// the white. kThenSwitchAfter: when the apple (well out of the frame by then) is swapped for it. Record with a V2_APPLE_LOOP
+// long enough for it (the trailer's: 15). Unset (apple.bat, the loading screen, the Discord gif, icon.bat): as ever
+const char *appleThenVox() {
+    static const char *p = [] { const char *e = std::getenv("V2_APPLE_THEN"); return e && *e ? e : nullptr; }();
+    return p;
+}
+int sThenModel = -1, sThenSx = 0, sThenSy = 0, sThenSz = 0;
+float sThenBodyMid[2] = {0.0f, 0.0f};   // (its body's middle, voxels -- voxBodyMid)
+// (2.3, half a second later -- user 2026-12-06: "have the mango drop in .5 seconds later"; was 1.8. Then 2.8, then 3.3: the same ask twice more)
+constexpr float kThenLandAfter = 3.3f, kThenSwitchAfter = 1.5f;
+// THE MIDDLE OF A .VOX'S BODY (its .vox x, y -- the flyer's x, z): the box of its widest layers, each with at least 60% of the
+// fullest one's voxels -- so a leaf or a stem sticking out to one side does not pull the turn's axis off. `fallback` if unread
+void voxBodyMid(const char *path, float fallbackX, float fallbackZ, float out[2]) {
+    out[0] = fallbackX, out[1] = fallbackZ;
+    VoxModel bv;
+    std::string berr;
+    if (!path || !voxLoad(path, &bv, &berr) || bv.sx <= 0 || bv.sy <= 0 || bv.sz <= 0) return;
+    std::vector<int> per(size_t(bv.sz), 0);
+    for (int z = 0; z < bv.sz; ++z)
+        for (int yy = 0; yy < bv.sy; ++yy)
+            for (int x = 0; x < bv.sx; ++x)
+                per[size_t(z)] += bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)] != 0;
+    const int most = *std::max_element(per.begin(), per.end());
+    int x0 = bv.sx, x1 = -1, y0 = bv.sy, y1 = -1;
+    for (int z = 0; z < bv.sz; ++z) {
+        if (most <= 0 || float(per[size_t(z)]) < 0.6f * float(most)) continue;
+        for (int yy = 0; yy < bv.sy; ++yy)
+            for (int x = 0; x < bv.sx; ++x)
+                if (bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)])
+                    x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, yy), y1 = std::max(y1, yy);
+    }
+    if (x1 >= x0 && y1 >= y0) out[0] = 0.5f * float(x0 + x1 + 1), out[1] = 0.5f * float(y0 + y1 + 1);
+}
 // ICON.BAT'S ROOM (user 2026-12-02: "stop the animation. I want to be able to drag the screen with left click and holding"
 // + "remove the voxelbit.net text"): V2_ICON_ROOM=1, set by .bat files\icon.bat only -- the take held still at
 // kIconHoldAt (V2_APPLE_AT still wins), the camera dragged round the model with the left button (the room's own drag,
@@ -11014,6 +11180,18 @@ void ForestApp::buildDeckApple() {
         if (ov && !sAppleIsOther) std::printf("v2: apple -- V2_APPLE_VOX %s did not load (%s): the apple instead%c", ov, err.c_str(), 10);
         appleModel_ = world_.addFlyerModel(sAppleIsOther ? other : ref, "end card apple", &appleSx_, &appleSy_, &appleSz_,
                                            /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+        if (const char *tv = appleThenVox()) {   // (the fruit after the apple -- see appleThenVox)
+            VoxModel then;
+            std::string terr;
+            if (voxLoad(tv, &then, &terr) && !then.m.empty()) {
+                sThenModel = world_.addFlyerModel(then, "end card fruit after", &sThenSx, &sThenSy, &sThenSz, false, 0, false);
+                voxBodyMid(tv, 0.5f * float(sThenSx), 0.5f * float(sThenSz), sThenBodyMid);
+                std::printf("v2: apple -- then %s (%d x %d x %d voxels), turning on %.1f %.1f%c", tv, sThenSx, sThenSy, sThenSz,
+                            double(sThenBodyMid[0]), double(sThenBodyMid[1]), 10);
+            } else {
+                std::printf("v2: apple -- V2_APPLE_THEN %s did not load (%s): the apple alone%c", tv, terr.c_str(), 10);
+            }
+        }
         world_.endFlyerBatch();
         world_.assignModelTables();
         world_.uploadMaterials();
@@ -11195,6 +11373,15 @@ void ForestApp::publishDeckApple() {
         constexpr float kDiscordStart = 3.0f, kDiscordShift = 2.8f, kDiscordStartTurn = 0.022f;
         const float dShift = kDiscord ? kDiscordShift : 0.0f;
         const float bite1 = kAppleSoloBite1 + dShift, bite2 = kAppleSoloBite2 + dShift, riseAt = kAppleSoloRiseAt + dShift;
+        // THE FRUIT AFTER THE APPLE (V2_APPLE_THEN -- see appleThenVox): the apple floats away as the loading screen's does,
+        // then from kThenSwitchAfter into the rise it is the other fruit, on a clock of its own (ta) that lands it as the apple
+        // landed, kThenLandAfter after the rise began. The camera, the white and the words keep the take's own clock (t)
+        const bool kThen = sThenModel >= 0;
+        const bool rises = kNoFlash || kThen;
+        const bool then2 = kThen && t >= riseAt + kThenSwitchAfter;
+        const float thenShift = riseAt + kThenLandAfter - kAppleSoloLand;
+        const float ta = then2 ? t - thenShift : t;
+        const float taWas = then2 && tWas >= 0.0f ? tWas - thenShift : tWas;
         if (!kNoFlash) {
             float w = 1.0f;
             if (t >= 0.0f) {
@@ -11210,16 +11397,16 @@ void ForestApp::publishDeckApple() {
         // THE APPLE: dropped from kAppleSoloDropM to land at kAppleSoloLand -- before the take, at its rest under the white
         // (the cinema takes it to follow at frame 30 -- see publishDeckApple's note on the word's take)
         float since = -1.0f, touch = -1.0f;
-        float y = t < 0.0f ? 0.0f : appleDropY(t, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &since, &touch);
+        float y = ta < 0.0f ? 0.0f : appleDropY(ta, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &since, &touch);
         float sy = 1.0f, sxz = 1.0f;
         // SQUASH AND STRETCH, PLAIN TO SEE (user 2026-11-21: "give the apple a squash and stretch animation when it drops from
         // the sky and bounces"): in the air it STRETCHES along its fall by how fast it goes (to a fifth longer); each time it
         // hits the floor it SQUASHES flat and wide by how hard it hit -- a sprung wobble that settles -- then stretches again
         // up off the bounce. Its volume kept (the width 1 / sqrt of the height), its foot always on the floor
-        if (t >= 0.0f) {
+        if (ta >= 0.0f) {
             float s2 = 0.0f, t2 = 0.0f;
-            const float yAhead = appleDropY(t + 0.01f, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &s2, &t2);
-            const bool airborne = t >= kAppleSoloLand - std::sqrt(2.0f * kAppleSoloDropM / kAppleG) && y > 0.002f && y < kAppleSoloDropM + 1.0f;
+            const float yAhead = appleDropY(ta + 0.01f, kAppleSoloLand, kAppleSoloDropM, kAppleSoloE, &s2, &t2);
+            const bool airborne = ta >= kAppleSoloLand - std::sqrt(2.0f * kAppleSoloDropM / kAppleG) && y > 0.002f && y < kAppleSoloDropM + 1.0f;
             const float vy = (yAhead - y) / 0.01f;   // (m/s, + up)
             float k = airborne ? std::min(0.22f, 0.018f * std::fabs(vy)) : 0.0f;   // (stretch: + longer)
             if (since >= 0.0f && touch >= 0.0f) {
@@ -11236,8 +11423,9 @@ void ForestApp::publishDeckApple() {
             // ...AND FLOATS AWAY at the end (kAppleSoloRiseAt), stretched a little up as it speeds
             // (THE LOADING SCREEN'S ONLY -- user 2026-11-22: "on apple.bat dont let the apple float up... keep it on the
             //  ground": it rises only in the loading screen's recording, V2_APPLE_NOFLASH)
+            // (...AND IN V2_APPLE_THEN'S TAKE, before the other fruit comes -- see appleThenVox)
             const float tauRise = t - riseAt;
-            if (kNoFlash && tauRise > 0.0f) {
+            if (rises && !then2 && tauRise > 0.0f) {
                 y += 0.5f * kAppleSoloRiseA * tauRise * tauRise;
                 sy = 1.0f + std::min(0.12f, 0.025f * kAppleSoloRiseA * tauRise);
                 sxz = 1.0f / std::sqrt(sy);
@@ -11251,11 +11439,11 @@ void ForestApp::publishDeckApple() {
             return s < 0.0f ? 0.0f
                             : kTau * (kAppleSoloTurn * s + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * s)));
         };
-        const float spin = (t < 0.0f ? 0.0f : spinAt(t)) + (iconRoom() ? gIconAppleTurnDeg * (kTau / 360.0f) : 0.0f);   // (+ icon.bat's slider)
+        const float spin = (ta < 0.0f ? 0.0f : spinAt(ta)) + (iconRoom() ? gIconAppleTurnDeg * (kTau / 360.0f) : 0.0f);   // (+ icon.bat's slider)
         // (NO HOVER -- user 2026-11-21: "keep the apple on the ground. dont let it levitate off the ground": it stays where it
         //  lands)
         // ...ITS DUST: a ring of white puffs round its foot the frame it lands
-        if (tWas >= 0.0f && tWas < kAppleSoloLand && t >= kAppleSoloLand) particles_.groundDust(foot, simMs_, 10, 0.55f * kAppleSoloWideM);
+        if (taWas >= 0.0f && taWas < kAppleSoloLand && ta >= kAppleSoloLand) particles_.groundDust(foot, simMs_, 10, 0.55f * kAppleSoloWideM);
         // THE EATING (user 2026-11-21: "can you play through the apples eating frames" -> "play the leaf falling frames
         // faster... the first frame where the leaf breaks away... it stops for a minute.. make the leaf animation smoother" ->
         // "can you make the leaf animation off grid?"): apple.vox's scene is the body (frame 0 whole, 1 a bite, 2.. a second
@@ -11330,7 +11518,7 @@ void ForestApp::publishDeckApple() {
         // WHICH BITE, AND ITS CHOMP
         int stage = 0;
         float chomp = 0.0f;
-        for (int f = 1; f < 3; ++f) {
+        for (int f = 1; f < 3 && !then2; ++f) {   // (the fruit after the apple: whole -- see appleThenVox)
             const float at = f == 1 ? bite1 : bite2;
             if (t >= at && sEatBody[f] >= 0) {
                 stage = f;
@@ -11349,39 +11537,21 @@ void ForestApp::publishDeckApple() {
         //  fullest one's voxels -- across its .vox x and y (the flyer's x and z). Read once from the file)
         static float sBodyMid[2] = {-1.0f, -1.0f};
         if (sAppleIsOther && sBodyMid[0] < 0.0f) {
-            sBodyMid[0] = 0.5f * float(appleSx_), sBodyMid[1] = 0.5f * float(appleSz_);
-            VoxModel bv;
-            std::string berr;
-            if (appleVoxOverride() && voxLoad(appleVoxOverride(), &bv, &berr) && bv.sx > 0 && bv.sy > 0 && bv.sz > 0) {
-                std::vector<int> per(size_t(bv.sz), 0);
-                for (int z = 0; z < bv.sz; ++z)
-                    for (int yy = 0; yy < bv.sy; ++yy)
-                        for (int x = 0; x < bv.sx; ++x)
-                            per[size_t(z)] += bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)] != 0;
-                const int most = *std::max_element(per.begin(), per.end());
-                int x0 = bv.sx, x1 = -1, y0 = bv.sy, y1 = -1;
-                for (int z = 0; z < bv.sz; ++z) {
-                    if (most <= 0 || float(per[size_t(z)]) < 0.6f * float(most)) continue;
-                    for (int yy = 0; yy < bv.sy; ++yy)
-                        for (int x = 0; x < bv.sx; ++x)
-                            if (bv.m[size_t(x) + size_t(yy) * size_t(bv.sx) + size_t(z) * size_t(bv.sx) * size_t(bv.sy)])
-                                x0 = std::min(x0, x), x1 = std::max(x1, x), y0 = std::min(y0, yy), y1 = std::max(y1, yy);
-                }
-                if (x1 >= x0 && y1 >= y0) sBodyMid[0] = 0.5f * float(x0 + x1 + 1), sBodyMid[1] = 0.5f * float(y0 + y1 + 1);
-            }
+            voxBodyMid(appleVoxOverride(), 0.5f * float(appleSx_), 0.5f * float(appleSz_), sBodyMid);
             std::printf("v2: apple -- the other fruit spins on its body's middle, %.1f %.1f voxels (its box's %.1f %.1f)%c",
                         double(sBodyMid[0]), double(sBodyMid[1]), 0.5 * double(appleSx_), 0.5 * double(appleSz_), 10);
             std::fflush(stdout);
         }
-        const Vec3 pivot = sAppleIsOther ? Vec3(sBodyMid[0] * VOXEL_M, 0.0f, sBodyMid[1] * VOXEL_M)   // (its body's middle)
-                                         : Vec3(1.5f * VOXEL_M, 0.0f, 1.5f * VOXEL_M);   // (the body's middle, at its foot -- see above)
+        const Vec3 pivot = then2           ? Vec3(sThenBodyMid[0] * VOXEL_M, 0.0f, sThenBodyMid[1] * VOXEL_M)   // (the fruit after)
+                           : sAppleIsOther ? Vec3(sBodyMid[0] * VOXEL_M, 0.0f, sBodyMid[1] * VOXEL_M)   // (its body's middle)
+                                           : Vec3(1.5f * VOXEL_M, 0.0f, 1.5f * VOXEL_M);   // (the body's middle, at its foot -- see above)
         float m[9];
         {
             float r[9];
             vrYaw(kVrCamYaw + spin, r);
             const float k[3] = {sA * sxz * (1.0f + 0.5f * chomp), sA * sy * (1.0f - chomp), sA * sxz * (1.0f + 0.5f * chomp)};
             for (int i = 0; i < 9; ++i) m[i] = r[i] * k[i % 3];
-            const int model = sEatBody[stage] >= 0 ? sEatBody[stage] : appleModel_;
+            const int model = then2 ? sThenModel : sEatBody[stage] >= 0 ? sEatBody[stage] : appleModel_;
             const Vec3 o = vrMul(m, pivot);
             world_.setFlyerInstance(kBunnySlot0, model, m, foot.x - o.x, foot.y + y - o.y, foot.z - o.z, nullptr, true);
         }
@@ -11423,7 +11593,7 @@ void ForestApp::publishDeckApple() {
                 // ITS TURN IS THE APPLE'S AS IT LET GO (no longer spinning with it), drifting a little on its own
                 const float letGo = spinAt(bite2) + (iconRoom() ? gIconAppleTurnDeg * (kTau / 360.0f) : 0.0f);   // (+ icon.bat's slider)
                 // (ITS FLOAT AWAY after the apple's, kAppleSoloLeafLag behind: a slow turn and a flutter coming in)
-                const float tauLeaf = kNoFlash ? t - riseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
+                const float tauLeaf = rises ? t - riseAt - kAppleSoloLeafLag : -1.0f;   // (apple.bat: it stays down)
                 const float upLeaf = tauLeaf > 0.0f ? 0.5f * kAppleSoloRiseA * tauLeaf * tauLeaf : 0.0f;
                 const float flutter = tauLeaf > 0.0f ? 0.28f * std::sin(6.0f * tauLeaf) * std::min(1.0f, tauLeaf / 0.5f) : 0.0f;
                 const float yaw = kVrCamYaw + letGo + 0.6f * u + (tauLeaf > 0.0f ? 0.9f * tauLeaf * tauLeaf : 0.0f);

@@ -252,6 +252,7 @@ target_sources(v1 PRIVATE
     shaders/CumulusGen.slang
     shaders/CumulusFill.cs.slang
     shaders/CumulusComposite.cs.slang
+    shaders/BlockyClouds.slang
     shaders/WaterWaves.cs.slang
     shaders/WaterSim.cs.slang
     shaders/OceanFFT.cs.slang
@@ -977,7 +978,9 @@ endif()
 # binary correct on a 20-series card (SR and RR, no FG) and on a 40-series card
 # (all three).
 # ---------------------------------------------------------------------------
-set(V2_STREAMLINE_DIR "C:/Users/mrwbh/Streamline" CACHE PATH "Streamline SDK")
+# (2.14.16 since 2026-12-06 -- user: "ship nvidias newer frame gen release in place of our old one": the version the
+# driver was downloading over the air and the MFG unlock works with; 2.12.0 stays at C:/Users/mrwbh/Streamline)
+set(V2_STREAMLINE_DIR "C:/Users/mrwbh/Streamline-2.14.16" CACHE PATH "Streamline SDK")
 
 if(EXISTS "${V2_STREAMLINE_DIR}/include/sl.h" AND
    EXISTS "${V2_STREAMLINE_DIR}/lib/x64/sl.interposer.lib")

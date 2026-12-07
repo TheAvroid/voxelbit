@@ -157,6 +157,12 @@ REM THE LIVE WATCHER (user 2026-12-03: "make asset.bat use the live watch"): as 
 REM C:\voxelbit\live-watch\shot.req makes the game write that frame to live-watch\live.png (and where, live.txt); cmd.req runs
 REM a console line -- world\app_sun.cpp
 set "V2_SHOT_WATCH=C:\voxelbit\live-watch"
+REM [F] FELLS THE DECK'S TREE (user 2026-12-07) -- with physics.bat's physics: PhysX, the raw fell, nothing scripted
+REM (engine/src/ui/app_room.cpp ForestApp::deckFell). Set any of them before launching to override
+if not defined V2_JOLT set "V2_JOLT=0"
+if not defined V2_FELL_PHYSICS set "V2_FELL_PHYSICS=1"
+if not defined V2_FELL_RAW set "V2_FELL_RAW=1"
+if not defined V2_RAW_PHYSICS set "V2_RAW_PHYSICS=1"
 set "WORLD=--no-clip --no-dome --deck-vr-trees --start-kit --rod-kit --build-mode --no-wind --time 11 --exposure 0.5"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 REM --build-mode: [B] places the cabin (game\assets\build\cabin.vox) -- here too since 2026-10-29 ("also put the new

@@ -21,9 +21,74 @@ constexpr uint32_t gWaterExtraMask = 0x1FE000u;   // (bits 13..20)
 // set, buildAlpha goes over negative and the shader draws the volume's outer edges as thin white lines (buildOutline)
 bool gBuildOutline = false;
 
+// THE BLOCKY CLOUDS' MAP (shaders/BlockyClouds.slang -- test.bat): 512 x 512 cells, each cloud (255) or clear (0), wrapping.
+// Our own, not Complementary's map: smooth value noise (a lattice point every 3.2 cells, 160 across -- so it wraps) x 0.7
+// + white noise x 0.3, cut so 11.24% of the cells are cloud -- fitted to the bitclient sky's numbers (its cover, and a
+// cloud cell's neighbour a cloud 37% / two over 22% / three 17%: clumps of a few cells, mostly lone squares)
+bool Tracer::blockyAllowed() {
+    static const bool on = [] { const char *e = std::getenv("V2_BLOCKY_CLOUDS"); return e && std::atoi(e) != 0; }();
+    return on;
+}
+namespace {
+std::vector<uint8_t> makeBlockyMap() {
+    constexpr int N = 512, L = 160;
+    auto hash = [](uint32_t x) {   // (splitmix32-style: one 0..1 value per integer)
+        x += 0x9E3779B9u; x = (x ^ (x >> 16)) * 0x85EBCA6Bu; x = (x ^ (x >> 13)) * 0xC2B2AE35u; x ^= x >> 16;
+        return float(x >> 8) * (1.0f / 16777216.0f);
+    };
+    std::vector<float> lat(L * L), v(N * N);
+    for (int i = 0; i < L * L; ++i) lat[i] = hash(uint32_t(i) * 2u + 7919u);
+    const float sc = float(L) / float(N);
+    for (int z = 0; z < N; ++z)
+        for (int x = 0; x < N; ++x) {
+            const float fx = (float(x) + 0.5f) * sc, fz = (float(z) + 0.5f) * sc;
+            const int x0 = int(std::floor(fx)), z0 = int(std::floor(fz));
+            float tx = fx - float(x0), tz = fz - float(z0);
+            tx = tx * tx * (3.0f - 2.0f * tx);
+            tz = tz * tz * (3.0f - 2.0f * tz);
+            auto g = [&](int i, int j) { return lat[((j % L + L) % L) * L + ((i % L + L) % L)]; };
+            const float a = g(x0, z0) + (g(x0 + 1, z0) - g(x0, z0)) * tx;
+            const float b = g(x0, z0 + 1) + (g(x0 + 1, z0 + 1) - g(x0, z0 + 1)) * tx;
+            v[z * N + x] = 0.7f * (a + (b - a) * tz) + 0.3f * hash(uint32_t(z * N + x) * 2u + 1000003u);
+        }
+    std::vector<float> sorted(v);
+    const size_t k = size_t(double(N) * N * (1.0 - 0.1124));
+    std::nth_element(sorted.begin(), sorted.begin() + k, sorted.end());
+    const float cut = sorted[k];
+    // TWO BYTES A CELL: cloud (255 / 0), and THE CLOUD'S HEIGHT (user 2026-12-06: "give the clouds more height variation
+    // instead of being on the same y level" / "keep the shape of the clouds, just move the entire object up or down the y
+    // axis"): each cloud -- the cells joined side or corner, wrapping -- one random height for all its cells, so the
+    // whole object moves and its shape stays (BlockyClouds.slang bcLift)
+    std::vector<uint8_t> out(N * N * 2, 0);
+    for (int i = 0; i < N * N; ++i) out[i * 2] = v[i] > cut ? 255 : 0;
+    std::vector<int> stack;
+    std::vector<uint8_t> seen(N * N, 0);
+    uint32_t id = 0;
+    for (int s = 0; s < N * N; ++s) {
+        if (!out[s * 2] || seen[s]) continue;
+        const uint8_t lift = uint8_t(1.0f + 254.0f * hash(++id * 2654435761u + 17u));
+        stack.assign(1, s);
+        seen[s] = 1;
+        while (!stack.empty()) {
+            const int c = stack.back();
+            stack.pop_back();
+            out[c * 2 + 1] = lift;
+            const int cx = c % N, cz = c / N;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const int n = ((cz + dz + N) % N) * N + (cx + dx + N) % N;
+                    if (out[n * 2] && !seen[n]) seen[n] = 1, stack.push_back(n);
+                }
+        }
+    }
+    return out;
+}
+}   // namespace
+
 void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool coopVec,
               bool voxelKey, bool nrcVoxelFeatures) {
     device_ = device;
+    blockyClouds = false;   // (THE CUMULUS CLOUDS at every start, test.bat too -- user 2026-12-06: "make sure the cumulus clouds are on by default in voxelbit"; [J] / [L] flip them for the session)
     world_ = world;
     coopVec_ = coopVec;
     voxelKey_ = voxelKey;
@@ -1165,6 +1230,26 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             cv["gCuCompCB"]["gOrigin"] = ground ? Falcor::float2(float(ground->originX), float(ground->originZ)) : Falcor::float2(0.0f, 0.0f);
             cv["gCuCompCB"]["gDemod"] = uint32_t(p.demodulate != 0 ? 1 : 0);
             cv["gCuCompCB"]["gNoSkip"] = uint32_t(clouds_->rebuilding() ? 1 : 0);
+            // THE BLOCKY CLOUDS (test.bat's [J] -- BlockyClouds.slang): the map made once, on the first frame that wants it
+            const bool blocky = blockyClouds;   // (test.bat's [J], or [L]'s WORLD switch -- every place since 2026-12-06)
+            if (!blockyMap_) {
+                if (blocky) {
+                    const std::vector<uint8_t> m = makeBlockyMap();
+                    blockyMap_ = device_->createTexture2D(512, 512, ResourceFormat::RG8Unorm, 1, 1, m.data(), Falcor::ResourceBindFlags::ShaderResource);
+                } else {
+                    const uint8_t zero[2] = {0, 0};
+                    blockyMap_ = device_->createTexture2D(1, 1, ResourceFormat::RG8Unorm, 1, 1, zero, Falcor::ResourceBindFlags::ShaderResource);
+                }
+            } else if (blocky && (blockyMap_->getWidth() == 1 || blockyMap_->getFormat() != ResourceFormat::RG8Unorm)) {   // (an older map, live-reloaded: remade)
+                const std::vector<uint8_t> m = makeBlockyMap();
+                blockyMap_ = device_->createTexture2D(512, 512, ResourceFormat::RG8Unorm, 1, 1, m.data(), Falcor::ResourceBindFlags::ShaderResource);
+            }
+            // (0 = the shader's own BC_CELL_M -- so the size can be tuned live through blink's shader reload)
+            const char *bcEnv = std::getenv("V2_BLOCKY_CELL");
+            const float kBlockyCell = bcEnv ? float(std::atof(bcEnv)) : 0.0f;
+            cv["gCuCompCB"]["gBlocky"] = uint32_t(blocky ? 1 : 0);
+            cv["gCuCompCB"]["gBlockyCell"] = kBlockyCell;
+            cv["gBlockyMap"] = blockyMap_;
             cv["gCloudCB"]["gCloudDeck"] = cloudDeck_;
             cv["gAtmoSkyView"].setTexture(atmo_->skyView());
             cv["gAtmoSamp"] = atmo_->sampler();

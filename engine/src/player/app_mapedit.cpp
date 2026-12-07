@@ -263,6 +263,8 @@ int gRingSent = -1;                 // (which ring the hologram holds)
 // puts them away
 // (...AND MEAT, SEVENTH -- user 2026-11-29: "can you add meat bits to the line up so it can craft the steak")
 constexpr int kKindN = 7;
+// (bench i's hammer (r 0) / blueprint (r 1) slot -- as the pieces' draw counts it -- so its red can follow the bench's)
+static int benchPartSlot(int i, int r) { return kEditSlot0 + kEditSlots - 1 - (5 * kBenchMax + kPickVoxSlots + 1 + kKindN) - (i * 2 + r); }
 constexpr int kKindShowM[kKindN] = {kVkWood, kVkStone, kVkString, kVkDirt, kVkSand, kVkLeaves, kVkMeat};
 // ...10 cm EACH (user 2026-11-29: "make sure the voxels are 10cm"), IN A COLUMN ON THE LEFT WITH THEIR NAMES AND HOW MUCH
 // YOU HAVE ("make them aligned to the left with their names and how much you have"): one voxel a kind, the six stacked,
@@ -1911,7 +1913,7 @@ void ForestApp::tickEditor(float dt) {
         }
         if (gBenchAsk == 4) {   // (E again: the bench being placed, away)
             gBenchAsk = 0;
-            if (gBenchPlacing && gBenchGrab >= 0) gBenchSpots[gBenchGrab].on = false, gBenchDirty = true, world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - gBenchGrab, 0.0f), world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - kBenchMax - gBenchGrab, 0.0f);   // (its red off with it, the pencil's too)
+            if (gBenchPlacing && gBenchGrab >= 0) gBenchSpots[gBenchGrab].on = false, gBenchDirty = true, world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - gBenchGrab, 0.0f), world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - kBenchMax - gBenchGrab, 0.0f), world_.setFlyerHurt(benchPartSlot(gBenchGrab, 0), 0.0f), world_.setFlyerHurt(benchPartSlot(gBenchGrab, 1), 0.0f);   // (its red off with it, the pencil's, hammer's and print's too)
             gBenchPlacing = false, gBenchPlaceClick = false, gBenchGrab = -1;
             std::printf("v2: bench -- E: put away\n"), std::fflush(stdout);
         }
@@ -2660,6 +2662,10 @@ void ForestApp::tickEditor(float dt) {
                 const float red = gBenchPlacing && heldNow && !benchOk ? 1.0f : 0.0f;
                 world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - gBenchGrab, red);
                 world_.setFlyerHurt(kEditSlot0 + kEditSlots - 1 - kBenchMax - gBenchGrab, red);
+                // (...AND ITS HAMMER AND BLUEPRINT -- user 2026-12-05: "the hammer and blueprint on the crafting bench are not
+                //  turning red": pieces of their own, gPartModel, in slots of their own)
+                world_.setFlyerHurt(benchPartSlot(gBenchGrab, 0), red);
+                world_.setFlyerHurt(benchPartSlot(gBenchGrab, 1), red);
             }
             if (!heldNow) {   // (set down: its corner on a 10 cm line)
                 p.x = std::floor((p.x - 0.5f * ex) / VOXEL_M + 0.5f) * VOXEL_M + 0.5f * ex;

@@ -721,7 +721,14 @@ int main(int argc, char **argv) {
     // ...AND earth.bat's OWN SETTINGS on the players' game (2026-11-24, "the same earth.bat that I play"): the launcher
     // cannot hand the game an environment, so the ones earth.bat sets that change what is seen are set here
     if (o.playerSaves) {
-        static const char *kEarth[][2] = {{"V2_DECK_ALL", "1"}, {"V2_CANOPY_FAR", "1.334"}, {"V2_CANOPY_LOD", "-2"}};
+        // (...and since 2026-12-04's publish, earth.bat's water and hand -- user: "update voxelbit to the website and to
+        //  the servers": the new water (water.bat's, --water smooth on the run line), its square of fine banks, the
+        //  bank curve, ripples, half the seashells, the bench's sounds and [K]'s hand card. NOT the dev-only ones:
+        //  V2_RESUME_POS/KIT (players resume already), V2_SLOW_FILL/V2_TLAS_PROF (logs), V2_SHOT_WATCH (camera))
+        static const char *kEarth[][2] = {{"V2_DECK_ALL", "1"}, {"V2_CANOPY_FAR", "1.334"}, {"V2_CANOPY_LOD", "-2"},
+                                          {"V2_NEW_WATER", "1"}, {"V2_FINE_BOX", "4800 12800 7300 16800"},
+                                          {"V2_BANK_CONE", "1"}, {"V2_RIPPLES", "1"}, {"V2_SHELL_P", "0.15"},
+                                          {"V2_BENCH_SFX", "1"}, {"V2_HAND_UI", "1"}};
         for (const auto &e : kEarth)
             if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
         std::printf("v2: the players' saves%s\n", o.playerBuild ? "" : " on the developer's build (earth.bat's keys and commands)");

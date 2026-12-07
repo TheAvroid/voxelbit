@@ -107,7 +107,10 @@ function WarmTree($tr) {
         if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- shaders not warmed (next batch)"; return }
         $w0 = Get-Date
         $wo = "$eng\build\autobuild.warm.txt"
-        $p = Start-Process -FilePath $tr.Exe -ArgumentList "--warm-shaders $world $extra" -WorkingDirectory (Split-Path $tr.Exe) -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
+        # (--no-sl, 2026-12-06: no Streamline in a warm-up. The game crashed in NVIDIA's DLSS-G dll -- 190_E658703.dll,
+        #  first present -- seconds after WaitWarm force-stopped a warm-up that was starting frame generation, on 12-03 14:05,
+        #  12-04 10:58 and 12-06 18:21 (test.bat). A warm-up only compiles shaders; frame generation is no use to it.)
+        $p = Start-Process -FilePath $tr.Exe -ArgumentList "--warm-shaders --no-sl $world $extra" -WorkingDirectory (Split-Path $tr.Exe) -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"
         $null = $p.Handle
         if (-not (WaitWarm $p 300000 "$($tr.Name): warm-up $extra")) { return }
         $okw = Select-String -Path $wo -Pattern 'shaders warm' -Quiet

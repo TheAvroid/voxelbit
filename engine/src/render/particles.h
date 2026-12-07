@@ -436,7 +436,7 @@ class Particles {
     // -----------------------------------------------------------------------
     static constexpr float kBloodRestS = 30.0f;
     template <class G>
-    void bleed(const Vec3 &at, const G &groundY, double nowMs, int n) {
+    void bleed(const Vec3 &at, const G &groundY, double nowMs, int n, float throwK = 1.0f) {   // (throwK: 1 a wound's spray, low a drip)
         if (blood_ < 0) return;
         const int base = kParticleTrailFirst + kParticleTrail;
         for (int k = 0; k < n; ++k) {
@@ -448,8 +448,8 @@ class Particles {
                 if (q.born < oldest) oldest = q.born, slot = i;
             }
             if (slot < 0) return;
-            const float a = rnd() * 2.0f * PI, sp = 0.3f + rnd() * 0.9f;
-            const Vec3 v(cosf(a) * sp, 0.4f + rnd() * 1.2f, sinf(a) * sp);
+            const float a = rnd() * 2.0f * PI, sp = (0.3f + rnd() * 0.9f) * throwK;
+            const Vec3 v(cosf(a) * sp, (0.4f + rnd() * 1.2f) * throwK, sinf(a) * sp);
             P &q = p_[size_t(slot)];
             q = P{};
             q.live = true;

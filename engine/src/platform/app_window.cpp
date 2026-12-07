@@ -322,6 +322,9 @@ void ForestApp::saveSettings() {
     }
 }
 
+// THE ESC PANEL'S RESTART, asked (ui/app_gui.cpp ForestApp::beginRestart): onShutdown relaunches the players' build
+extern bool gRestartAsked;
+
 void ForestApp::onShutdown() {
     const auto t0 = std::chrono::steady_clock::now();
     v2::onlineBye();   // off the website's players online at once (license.h)
@@ -440,7 +443,15 @@ void ForestApp::onShutdown() {
     std::fflush(stderr);
     // -- ANOTHER PLACE (switchPlace, user 2026-11-13): everything above is saved; the same exe again, the same arguments
     //    with --clip-dem swapped, the same folder, environment and log handles (earth.bat's log carries on) ---------------
-    if (!relaunchDem_.empty()) {
+    // -- ...OR THE SAME PLACE AGAIN (the ESC panel's RESTART -- user 2026-12-07: "it restarts the game and loads the person
+    //    right back where he left off"): the players' build, the same command line untouched -- it resumes at the position
+    //    saved above. (A developer build exits 75 instead: its launcher rebuilds and resumes -- ForestApp::quitExitCode)
+#if !V2_LIVE
+    const bool restartSelf = gRestartAsked;
+#else
+    const bool restartSelf = false;
+#endif
+    if (!relaunchDem_.empty() || restartSelf) {
         int n = 0;
         LPWSTR *av = ::CommandLineToArgvW(::GetCommandLineW(), &n);
         auto quote = [](const std::wstring &a) {
@@ -449,17 +460,17 @@ void ForestApp::onShutdown() {
             for (wchar_t c : a) q += c == L'"' ? std::wstring(L"\\\"") : std::wstring(1, c);
             return q + L"\"";
         };
-        const std::wstring dem = std::filesystem::path(relaunchDem_).wstring();
+        const std::wstring dem = relaunchDem_.empty() ? std::wstring() : std::filesystem::path(relaunchDem_).wstring();
         std::wstring cmd;
         bool swapped = false;
         for (int k = 0; av && k < n; ++k) {
             std::wstring a = av[k];
-            if (k > 0 && std::wstring(av[k - 1]) == L"--clip-dem") a = dem, swapped = true;
+            if (!dem.empty() && k > 0 && std::wstring(av[k - 1]) == L"--clip-dem") a = dem, swapped = true;
             if (!cmd.empty()) cmd += L' ';
             cmd += quote(a);
         }
         if (av) ::LocalFree(av);
-        if (!swapped) cmd += L" --clip-dem " + quote(dem);
+        if (!swapped && !dem.empty()) cmd += L" --clip-dem " + quote(dem);
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         si.dwFlags = STARTF_USESTDHANDLES;
@@ -473,7 +484,7 @@ void ForestApp::onShutdown() {
         std::vector<wchar_t> buf(cmd.begin(), cmd.end());
         buf.push_back(0);
         const BOOL ok = ::CreateProcessW(nullptr, buf.data(), nullptr, nullptr, TRUE, 0, nullptr, nullptr, &si, &pi);
-        std::printf("v2: places -- relaunch on %s: %s\n", relaunchDem_.c_str(), ok ? "started" : "FAILED");
+        std::printf("v2: %s -- relaunch: %s\n", dem.empty() ? "restart" : relaunchDem_.c_str(), ok ? "started" : "FAILED");
         std::fflush(stdout);
         if (ok) ::CloseHandle(pi.hThread), ::CloseHandle(pi.hProcess);
     }

@@ -17,9 +17,13 @@ namespace v2 {
 // player ... keep this voxel memory for any voxel absorbed"): every solid voxel of it, by what the piece is made
 // of -- a tree's wood and its leaves told apart by the palette, the soil's sand and snow by their materials. A
 // piece with no voxels kept counts its voxel total as its kind.
+// CHUNKS THE PLAYER HAS TAKEN since the frame last asked (ForestApp's bubble -- user 2026-12-07); not the bot's
+int gChunksTaken = 0;
+
 void World::creditAbsorbed(int slot) {
     if (slot < 0 || slot >= kDebrisInstances) return;
     const Debris &d = debris_[slot];
+    if (!d.toBot) ++gChunksTaken;
     const int kind = d.asString ? kVkString : d.wheat ? kVkWheat : d.asFoliage ? kVkLeaves : d.meat ? kVkMeat : d.takesAs == kDebrisWood ? kVkWood : d.takesAs == kDebrisStone ? kVkStone
                    : d.takesAs == kDebrisSoil ? kVkDirt : d.takesAs == kDebrisSoft ? kVkPlant : -1;
     if (kind < 0) return;
@@ -211,6 +215,12 @@ int World::sinkExpiredMeat(Physics &ph, double nowMs) {
 // frame and the whole pile vanished. On Jolt (physics.bat) at most kExpirePerFrame pieces whose time is up are retired a
 // frame, in slot order (their build order -- a ripple through the pile), the rest wait their turn: ~900 in 5 s at 60 fps.
 // Plain constant-initialised file statics -- blink takes them live
+// A TREE HUNG ON ANOTHER BEFORE IT IS 10 DEGREES OVER (user 2026-12-07, physics.bat: "the tree leaned on a tree and never
+// broke"): a 30 m tree turning 0.46 rad/s stopped dead at 5.1 degrees against a neighbour and stood whole 12 s, till the
+// clock -- updateDebris' turn hit forgets its peak above kRawHitTilt. Its own peak here, kept whatever the tilt (per slot,
+// by the body's birth), so a stop dead after a real tip is the hit it was. Plain file statics -- blink takes them
+static double gHungBorn[kDebrisInstances] = {};
+static float gHungPeakW[kDebrisInstances] = {};
 static double gExpireFrameMs = -1.0;
 static int gExpireThisFrame = 0;
 constexpr int kExpirePerFrame = 3;
@@ -1354,7 +1364,10 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                                 double(d.fellPeak), double(down), double(d.leanStuckS), settled ? ", settled" : "");
                 }
             }
-            if ((wood || severed || (d.takesAs == kDebrisSoft && !corpse)) && !d.noBreak) {
+            // (...AND A RAW FELLED TREE IS STILL WATCHED AFTER ITS PIECES ARE BUILT -- user 2026-12-07, the launch: they are
+            //  built while it falls now and swapped in on the step it hits -- see byClock below)
+            if ((wood || severed || (d.takesAs == kDebrisSoft && !corpse)) &&
+                (!d.noBreak || (rawPhysics() && !ph.onJolt() && d.felled && d.topples && !d.breakNow))) {
                 Vec3 lv{0, 0, 0}, av{0, 0, 0};
                 // A BODY THE SOLVER WILL NOT ANSWER FOR IS NOT MOVING --
                 // PhysX sleeps a settled body, and asleep is the state this
@@ -1382,17 +1395,96 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // ground, a neighbour's trunk or crown, a boulder. Its turn falling under half its fastest (from a real
                 // fall, kRawHitW, past kRawHitTilt) for kFellHitMs is a hit, wherever it is; the butt catching on its
                 // stump checks its drop, not its turn
+                // -- A TALL TREE HUNG UP IN ITS NEIGHBOURS (user 2026-12-07, physics.bat: "when the tree tilted, it froze
+                //    in the air ... the physics needs to be more natural") ---------------------------------------------
+                // A 48 m fir went over, came to rest across its neighbours 4 m up -- the thud said its fall had stopped --
+                // and lay there WHOLE, asleep, for minutes. Two readings missed it: (1) the turn's peak had to pass 0.25
+                // rad/s, and a 48 m trunk caught at 20 degrees turns ~0.19 (a tall tree turns slowly: its TOP is what
+                // moves fast) -- so the peak is the top's speed now, kRawHitTipV over the trunk's length; (2) a hit was
+                // forgotten on any frame it did not read -- a trunk lying on springy crowns shivers, the turn flickers
+                // over half its peak, and the 60 ms (kFellHitMs) never ran out. A hit now holds once seen, until the tree
+                // stands back up past ~10 degrees. Measurement only: what stops it is still the solver
                 bool rawTurnHit = false;
+                constexpr float kRawHitTipV = 3.0f, kRawHitTilt = 0.985f;   // (m/s at the top; ~10 degrees)
                 if (rawFell && got) {
-                    constexpr float kRawHitW = 0.25f, kRawHitTilt = 0.985f;   // (rad/s; ~10 degrees)
                     const float w = std::sqrt(av.x * av.x + av.y * av.y + av.z * av.z);
+                    const float lenM = maxf(1.0f, float(d.vsy) * VOXEL_M);
                     if (uy > kRawHitTilt) d.fellPeakW = 0.0f;
                     else {
                         d.fellPeakW = maxf(d.fellPeakW, w);
-                        rawTurnHit = d.fellPeakW > kRawHitW && w < 0.5f * d.fellPeakW;
+                        rawTurnHit = d.fellPeakW * lenM > kRawHitTipV && w < 0.2f * d.fellPeakW;   // (STOPPED, not slowed -- 12-07: a 32 m fir
+                        //  slowed by a neighbour's limbs, 0.37 -> 0.16 rad/s at 14 degrees, read as a hit at half and broke standing in the air)
+                    }
+                    {   // HUNG ON A NEIGHBOUR (gHungPeakW): it tipped for real -- its top past kRawHitTipV -- and has STOPPED DEAD,
+                        // turning under a tenth of its fastest with its middle all but still. Wherever it is: that stop is its blow
+                        if (gHungBorn[i] != d.bornMs) gHungBorn[i] = d.bornMs, gHungPeakW[i] = 0.0f;
+                        gHungPeakW[i] = maxf(gHungPeakW[i], w);
+                        const float sp2 = lv.x * lv.x + lv.y * lv.y + lv.z * lv.z;
+                        if (!rawTurnHit && gHungPeakW[i] * lenM > kRawHitTipV && w < 0.1f * gHungPeakW[i] && sp2 < 0.3f * 0.3f) {
+                            rawTurnHit = true;
+                            if (d.hitT0 < -1e8)
+                                std::printf("  fell     HUNG: slot %d stopped dead at %.1f deg over (turn %.3f of its fastest %.3f rad/s) -- "
+                                            "that is its hit%c", int(i), double(std::acos(std::clamp(uy, -1.0f, 1.0f)) * 57.29578f),
+                                            double(w), double(gHungPeakW[i]), 10);
+                        }
+                    }
+                    // THE FALL, TRACED (user 2026-12-07: "when the tree tilts over, it launches itself"): every felled tree's
+                    // first 15 s, four lines a second -- tilt, motion, its weight's height over the ground -- and a KICK line
+                    // with what it touches on any step its speed or turn JUMPS UP (gravity adds ~0.2 m/s a step; a contact
+                    // that throws it adds metres). Report only
+                    {
+                        static double trBorn[kDebrisInstances], trLast[kDebrisInstances];
+                        static float trV[kDebrisInstances], trW[kDebrisInstances];
+                        static int trKicks[kDebrisInstances];
+                        const float sp = std::sqrt(lv.x * lv.x + lv.y * lv.y + lv.z * lv.z);
+                        if (trBorn[i] != d.bornMs) {
+                            trBorn[i] = d.bornMs;
+                            trLast[i] = -1e9;
+                            trV[i] = sp;
+                            trW[i] = w;
+                            trKicks[i] = 0;
+                        }
+                        const double ageS = (nowMs - d.bornMs) / 1000.0;
+                        const float tiltDeg = std::acos(std::clamp(uy, -1.0f, 1.0f)) * 57.29578f;
+                        Vec3 cmT{0, 0, 0};
+                        const bool cmOk = ph.centreOfMass(d.phys, &cmT);
+                        const float overG = (cmOk && terrainAt) ? cmT.y - terrainAt(cmT.x, cmT.z) : -1.0f;
+                        if (ageS < 20.0 && (sp > trV[i] + 1.5f || w > trW[i] + 0.4f) && trKicks[i] < 6) {
+                            ++trKicks[i];
+                            std::printf("  fell     KICK: slot %d at %.2f s, %.0f deg over -- speed %.2f -> %.2f m/s (up %.2f), turn %.3f -> %.3f rad/s, "
+                                        "weight %.1f m over the ground, %.0f kg; it touches:%c", int(i), ageS, double(tiltDeg),
+                                        double(trV[i]), double(sp), double(lv.y), double(trW[i]), double(w), double(overG),
+                                        double(ph.massOf(d.phys)), 10);
+                            ph.printTouching(d.phys, 0.05f, 12);
+                            std::fflush(stdout);
+                        }
+                        if (ageS < 15.0 && nowMs - trLast[i] >= 250.0) {
+                            trLast[i] = nowMs;
+                            std::printf("  fell     trace slot %d %.2f s: %.1f deg over, v (%.2f %.2f %.2f) %.2f m/s, turn %.3f rad/s, weight %.1f m up%c",
+                                        int(i), ageS, double(tiltDeg), double(lv.x), double(lv.y), double(lv.z), double(sp), double(w),
+                                        double(overG), 10);
+                        }
+                        trV[i] = sp;
+                        trW[i] = w;
+                    }
+                    // THROWN (the same report: "a tree was cut down, it went flying through the air"): a felled tree
+                    // going UP fast has had energy put into it -- said once a tree, with what it touches, to find from where
+                    if (lv.y > 6.0f) {
+                        static double thrownBorn = -1.0;
+                        if (thrownBorn != d.bornMs) {
+                            thrownBorn = d.bornMs;
+                            std::printf("  fell     THROWN: slot %d (%d voxels) going up %.1f m/s, %.1f m/s across, turning %.2f rad/s, "
+                                        "%.0f degrees over, %.1f s after its cut; it touches:%c", int(i), d.voxels, double(lv.y),
+                                        double(std::sqrt(lv.x * lv.x + lv.z * lv.z)), double(w),
+                                        double(std::acos(std::clamp(uy, -1.0f, 1.0f)) * 57.29578f), (nowMs - d.bornMs) / 1000.0, 10);
+                            ph.printTouching(d.phys, 0.05f, 12);
+                            std::fflush(stdout);
+                        }
                     }
                 }
-                if (uy > tiltUp && !rawTurnHit) {
+                if (rawFell && d.hitT0 > -1e8 && uy <= kRawHitTilt) {
+                    // (a hit seen holds -- see above)
+                } else if (uy > tiltUp && !rawTurnHit) {
                     d.fellPeak = 0.0f;
                     d.hitT0 = -1e9;
                 } else if (rawTurnHit) {
@@ -1425,7 +1517,21 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                                 kFellCalmAng * kFellCalmAng);
                 if (moving || d.tipArmed || d.calmT0 < -1e8) d.calmT0 = nowMs;
                 const double age = nowMs - d.bornMs;
-                const bool byHit = d.hitT0 > -1e8 && nowMs - d.hitT0 > kFellHitMs;
+                // (raw: ON the step the hit is read -- the blow turns a rigid pole's fall into spin inside ONE step, and two
+                //  more of it handed the butt's pieces 20 m/s, user 2026-12-07)
+                bool byHit = d.hitT0 > -1e8 && nowMs - d.hitT0 > (rawFell ? -1.0 : kFellHitMs);
+                // -- A RAW TREE BREAKS ONCE IT HAS COME TO REST FROM ITS HIT, NOT IN THE MIDDLE OF IT (user 2026-12-07:
+                //    "that tree just froze at the end again" / "the tree should never freeze") ----------------------
+                // Traced: a 28 m fir struck a rise at 73 degrees and broke 130 ms later, mid-bounce -- 4 m/s and turning
+                // -- and whatever its pieces were handed, the swap showed: the bounce's spin flung the butt's pieces (the
+                // launch), the fall's speed drove them all into the ground at once (the freeze). Whole, it bounces, rolls
+                // and stops as the solver has it; it breaks when it has (0.5 m/s, 0.3 rad/s -- as on Jolt), 0.4 s after the
+                // hit at the least and 2.5 s at the most, and its pieces carry what little it is still doing
+                if (false && rawFell && d.hitT0 > -1e8) {   // (OFF the same morning: the rest before the break read as a freeze -- "tree still froze at the end before breaking")
+                    const bool still = got && lv.x * lv.x + lv.y * lv.y + lv.z * lv.z < 0.25f &&
+                                       av.x * av.x + av.y * av.y + av.z * av.z < 0.09f;
+                    byHit = (nowMs - d.hitT0 > 400.0 && still) || nowMs - d.hitT0 > 2500.0;
+                }
                 // -- ...AND IT HAS TO BE DOWN ----------------------
                 //
                 // (user 2026-09-19: "sometimes the tree breaks into chunks
@@ -1526,10 +1632,12 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // it just happens while nobody is waiting for it.
                 const bool byClock = falls
                                          ? (d.breakNow ||
-                                            (!(rawPhysics() && d.felled) &&   // (raw: no clock for a felled tree -- above)
+                                            ((!(rawPhysics() && d.felled) || d.topples) &&   // (raw: no clock for a felled tree -- above;
+                                             // ...but a raw tree going over has its pieces BUILT at once, as everywhere else, and
+                                             // HELD until it hits (world_shatter's onTheClock) -- so the swap is the step it hits)
                                              age > kBreakAfterMs - kShatterLeadMs))
                                          : (byHit || byCalm || byTime);
-                if (byClock) {
+                if (byClock && !d.noBreak) {
                     // WHAT THE TREE WAS DOING WHEN THE CLOCK RAN OUT.
                     // A tree that broke on IMPACT and one that sat there
                     // wedged look identical from outside, and only the

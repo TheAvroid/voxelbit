@@ -1665,7 +1665,11 @@ public:
     void leaveFlight() {
         fly = false;
         onGround = false;
-        vy = flyVy_ > 0.0f ? minf(flyVy_, jumpVel) : flyVy_;   // a dive is carried whole: no terminal any more
+        // NO TOSS UP ON THE WAY OUT (user 2026-12-07: "when I double tap space bar to release me from flying.. can you
+        // make the player come down faster"): the double tap's FIRST press is flight's climb, so 0.3 s later flyVy_
+        // was rising and leaving carried up to jumpVel (8 m/s) -- a jump out of the hover, ~0.8 s of rise and hang
+        // before the fall began. A rise is dropped now; the fall starts the instant flight ends. A dive is carried whole.
+        vy = minf(flyVy_, 0.0f);
         flyVy_ = 0.0f;
         carryT_ = 2.0f;   // the grip starts at its floor (~0.45/s): the coast keeps its speed
         // ...AND ITS LANDING IS FREE (user 2026-10-18: "when I press f to touch down back to the terrain, dont let me

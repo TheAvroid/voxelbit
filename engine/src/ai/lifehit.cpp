@@ -6,8 +6,27 @@
 // on 2026-10-04 so that an edit to one recompiles this file, not the engine.
 // ---------------------------------------------------------------------------
 #include "ai/lifehit.h"
+#include <cstring>
 
 namespace v2 {
+
+// THE SMALL LIFE, BY NAME (user 2026-12-07) -- one arrow kills it. The name's first word is matched ("mallard drake" is
+// a mallard). The armadillo shut in its shell keeps its two (minShots).
+static bool smallLifeKind(const char *name) {
+    if (!name || !*name) return false;
+    static const char *const kSmall[] = {
+        "mouse", "rat", "vole", "shrew", "mole", "squirrel", "chipmunk", "rabbit", "bunny", "hare", "skunk", "weasel",
+        "mink", "hedgehog", "raccoon", "possum", "opossum", "fox", "beaver", "marmot", "porcupine", "armadillo",
+        "snake", "cobra", "rattlesnake", "lizard", "frog", "toad", "turtle", "crab", "scorpion", "spider", "tarantula",
+        "bee", "butterfly", "fish", "salmon", "trout", "robin", "wren", "songbird", "bird", "owl", "raven", "crow",
+        "eagle", "hawk", "goshawk", "duck", "duckling", "mallard", "drake", "hen", "chick", "chicken", "grouse",
+        "quail", "pheasant", "turkey", "gull", "pigeon", "penguin"};
+    size_t n = 0;
+    while (name[n] && name[n] != ' ' && name[n] != '_') ++n;
+    for (const char *k : kSmall)
+        if (std::strlen(k) == n && std::strncmp(k, name, n) == 0) return true;
+    return false;
+}
 
 float LifeHits::hitBox(const Vec3 &a, const Vec3 &b, const Vec3 &mid, const Vec3 &half) {
     float t0 = 0.0f, t1 = 1.0f;
@@ -237,7 +256,10 @@ auto LifeHits::strike(const World &w, int slot, const LifeKind &kind, bool oneBl
     // 3 shots to kill the bigger life. keep the smaller life one shot still"): kBigArrowHits; the little still one
     // ...NOW TWO (user 2026-10-28: "make an arrow take 2 shots to kill max instead of 3")
     constexpr int kBigArrowHits = 2;
-    const bool little = kind.frail || r <= smallR;
+    // ...AND SMALL BY WHAT IT IS, NOT ONLY BY ITS SIZE AS DRAWN (user 2026-12-07: "make all the small life a one shot kill
+    // with the arrow. I just shot a mouse with an arrow once and it did not die" -- the mouse measures 0.47 m against
+    // kSmallLifeM 0.48, and drawn a touch bigger it took two): every animal of these kinds dies to one arrow, any draw
+    const bool little = kind.frail || r <= smallR || smallLifeKind(kind.name);
     // ...AND THE SPEAR ONE FOR EVERYTHING (user 2026-10-28: "the spear should one shot everything" -- kBigArrowHits had
     // caught it too, stabbed and thrown, both struck as a one-shot arrow): kSpearShots
     const int need0 = certain ? roundsToKill(kind.name)

@@ -8,6 +8,7 @@
 // the .inl -- read that first.
 // ---------------------------------------------------------------------------
 #include <cstring>
+#include <chrono>
 #include "platform/app_unit.h"
 
 namespace v2 {
@@ -158,7 +159,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     if (vrOrbit() && !consoleOpen_ && e.key != Input::Key::Escape && !bindHit(e.key, kBindConsole) &&
         !bindHit(e.key, kBindSettings) &&   // (and [Y], its DLSS panel -- user 2026-11-06)
         !bindHit(e.key, kBindRecord) && e.key != Input::Key::F9 && !videoEdit_.isOpen() &&
-        !(vrTrees() && (e.key == Input::Key::Comma || e.key == Input::Key::Period)))   // (asseteditor.bat: , and . step the trees)
+        !(vrTrees() && (e.key == Input::Key::Comma || e.key == Input::Key::Period)) &&   // (asseteditor.bat: , and . step the trees)
+        !(vrTrees() && e.key == Input::Key::F))   // (...and [F] fells the shown one -- deckFell, user 2026-12-07)
         return true;
     // F5: C TAPPED IS THE CINEMA, C HELD LOOKS ROUND HIM (user 2026-10-12: "cinema still doesnt work in f5. fix"): in an
     // outside view C's press only notes the time -- app_frame.cpp's gFreeLook orbits while it is down -- and a release
@@ -304,16 +306,24 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         screenshotAsk_ = true;
         return true;
     }
-    if (bindHit(e.key, kBindFly) && !opt_.playerBuild) {   // a developer's key -- see Options::playerBuild
-        // (NOT AT THE WHEEL -- user 2026-11-20: "now the car is floating ... like it doesnt have gravity": F mid-drive put
-        //  you in flight and the car rode along with no gravity; carEnter already leaves flight, F no longer re-enters it)
-        if (car_.on) return true;
-        // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
-        if (player_.fly) player_.leaveFlight();
-        else player_.enterFlight();
-        std::printf("v2: %s\n", player_.fly ? "flying" : "walking");
-        std::fflush(stdout);
-        return true;
+    // FLIGHT = THE JUMP KEY TAPPED TWICE (user 2026-12-06: "in voxelbit, make double space bar fly instead of f") -- two
+    // presses within 0.3 s, flying or walking, toggle it; F no longer does. The presses are not swallowed: the first is
+    // still a jump (and in flight Space is still the climb), as a double tap is in Minecraft's creative mode.
+    if (bindHit(e.key, kBindJump) && !opt_.playerBuild && !consoleOpen_ && !menuOpen_ && !craftOpen_) {   // a developer's key -- see Options::playerBuild
+        static auto lastTap = std::chrono::steady_clock::time_point{};
+        const auto now = std::chrono::steady_clock::now();
+        const bool twice = now - lastTap < std::chrono::milliseconds(300);
+        lastTap = twice ? std::chrono::steady_clock::time_point{} : now;   // (a third tap starts a new pair)
+        // (NOT AT THE WHEEL -- user 2026-11-20: "now the car is floating ... like it doesnt have gravity": the fly key
+        //  mid-drive put you in flight and the car rode along with no gravity; carEnter already leaves flight)
+        if (twice && !car_.on) {
+            // OFF KEEPS THE MOMENTUM -- see Player::leaveFlight.
+            if (player_.fly) player_.leaveFlight();
+            else player_.enterFlight();
+            std::printf("v2: %s\n", player_.fly ? "flying" : "walking");
+            std::fflush(stdout);
+        }
+        return false;
     }
     // -----------------------------------------------------------------
     // U -- THE ASSET EDITOR, AND U AGAIN TO COME BACK.
@@ -963,6 +973,20 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         else parrotNote_ = "clouds: " + clouds_.status();
         parrotNoteAtMs_ = simMs_;
         std::printf("v2: %s (%s)\n", parrotNote_.c_str(), clouds_.status().c_str());
+        std::fflush(stdout);
+        return true;
+    }
+    // [J] FLIPS THE BLOCKY CLOUDS AND THE CUMULUS ONES -- test.bat only (V2_BLOCKY_CLOUDS=1; user 2026-12-06: "let me toggle
+    // with j keybind. only on test.bat"). Off the controls list. (shaders/BlockyClouds.slang, render/tracer.cpp)
+    // ...AND ON EARTH.BAT TOO (user 2026-12-06: "on earth.bat put the cloud toggle on j"): every developer's launcher now,
+    // the same switch as [L]'s WORLD page "blocky clouds", saved with it
+    if (e.key == Input::Key::J && !consoleOpen_ && !menuOpen_ && !opt_.playerBuild) {
+        tracer_.blockyClouds = !tracer_.blockyClouds;
+        opt_.blockyClouds = tracer_.blockyClouds;
+        saveSettings();
+        parrotNote_ = tracer_.blockyClouds ? "clouds: blocky" : "clouds: cumulus";
+        parrotNoteAtMs_ = simMs_;
+        std::printf("v2: %s\n", parrotNote_.c_str());
         std::fflush(stdout);
         return true;
     }

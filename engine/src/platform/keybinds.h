@@ -110,7 +110,7 @@ inline const KeyLine kKeyList[] = {
     {nullptr, kBindInventory, "inventory", true},   // (user 2026-10-25: "add e = inventory in the keybinds list on the esc menu")
     {"f5", -1, "view", false},   // first / third person (user 2026-10-15: "add a keybind to the keybind list for f5")
     {"esc", -1, "settings", false},   // (a toggle since 2026-10-18: open, close -- see app_input; the [Y] panel since 2026-11-19)
-    {nullptr, kBindFly, "fly", true},
+    {"space x2", -1, "fly", true},   // (was {nullptr, kBindFly, ...} on F -- user 2026-12-06: double space flies; app_input)
     {"shift+wheel", -1, "fly speed", true},
     // {"x + wheel", -1, "day speed", true},   // (X off everywhere -- user 2026-11-29: "remove the x keybind from everything")
     {nullptr, kBindConsole, "console", true},
@@ -118,6 +118,9 @@ inline const KeyLine kKeyList[] = {
     // the minimap (user 2026-10-25: "add the m keybind to the keybind list ... so m = map"; then, as the dev lines are not
     // shown, "add m to the keybinds menu"): with the player's keys, a developer's build only (the minimap is dev only)
     {"m", -1, "map", false, true},
+    // [L] = VISUALS (user 2026-12-07: "call it visuals and put it on the keybinds list"): the water / world / shadows card
+    // (drawLPanel). A developer's build only, as [L] itself is (app_input: !opt_.playerBuild)
+    {"l", -1, "visuals", false, true},
 };
 constexpr int kKeyListCount = int(sizeof(kKeyList) / sizeof(kKeyList[0]));
 

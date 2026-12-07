@@ -651,7 +651,12 @@ int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, flo
     else
         physx::PxRigidBodyExt::updateMassAndInertia(*a, density);
     tagDensity(a, density);
-    a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+    // SPECULATIVE, NOT SWEPT (user 2026-12-07, physics.bat: "tree still froze at the end before breaking" -- "the tree should
+    // never freeze"). Traced: a 34 m fir lay 0.8 s at 75.6 degrees, 4.3 m up, POSE UNCHANGED, while PhysX reported it at 9 m/s
+    // and 1 rad/s -- swept CCD stopping it at its time of impact every step: the sweep is linear, and a long body turning
+    // about the crown it rests on always has its centre "heading into" that contact. Speculative contacts never stop a body
+    // at a TOI; a trunk going 10 m/s moves 16 cm a step, under its own thickness, so the sweep bought nothing here
+    a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD, true);
     a->setSleepThreshold(0.05f);
     // A THUMP, NOT A CARTWHEEL. Traced landing a felled pine: the impact
     // put 12.67 rad/s into a body that had been turning at 1.5, and it
@@ -713,7 +718,9 @@ void Physics::setKinematic(int h, bool on) {
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, true);
     } else {
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, false);
-        a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
+        // (not a felled tree's: it is speculative, never swept -- see addCompoundBody, 2026-12-07)
+        if (!(a->getRigidBodyFlags() & physx::PxRigidBodyFlag::eENABLE_SPECULATIVE_CCD))
+            a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, true);
         a->wakeUp();
     }
 #else

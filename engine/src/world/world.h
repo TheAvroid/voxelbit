@@ -6271,6 +6271,13 @@ class World {
     // entries) as a FELLED body where its slot drew it -- corner (tx, tz) LOCAL, bottom baseY, quarter turn `turn` --
     // that breaks at once (Debris::breakNow) into a tree's loot pieces. False if there was no room.
     bool shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, float tz, float baseY, int turn, double nowMs, bool silk = false);
+    // ...AND THE DECK'S TREE FELLS ITSELF (asset.bat [F] -- user 2026-12-07: "if I press [a key], the tree auto fells on the
+    // platform"): the shown tree's voxels `vm` (.vox axes, its drawn model `model`'s entries) as ONE felled body standing
+    // where the deck draws it -- its foot at `foot`, `groundVox` rows under it -- cut clean through at the foot, with
+    // physics.bat's raw rules: its own green weight (`rho` kg/m^3 for the wood, kCrownSolidFrac of it for the crown), a
+    // lean of `leanRad` toward (dx, dz), and nothing else -- gravity takes it over. -1 if there was no room
+    int fellDeckTree(Physics &ph, const VoxModel &vm, int model, const Vec3 &foot, int groundVox, float rho, float leanRad,
+                     float dx, float dz, double nowMs);
     // ...AND A BEEHIVE RIDES ITS FALLING TREE (user 2026-10-14: "when knocking over a tree with a beehive, the beehive
     // just floats and does not go with the tree"): the hive's voxels as a body where its slot drew it (as shatterWeb),
     // out of the solver and posed every frame with the felled body in debris slot `rideOn` (updateDebris) -- until that

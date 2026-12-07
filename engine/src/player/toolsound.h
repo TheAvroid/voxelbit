@@ -68,6 +68,7 @@
 #include "platform/audio.h"
 #include "player/helditem.h"
 
+#include <chrono>
 #include <string>
 
 namespace v2 {
@@ -467,6 +468,53 @@ class ToolSounds {
     // v2's flight is 360 ms, near enough the same, so playing it on arrival
     // would be late by the same third of a second.
     void pickedUp() { sfx_.play(pickUp_); }
+    // A CHUNK TAKEN: A BUBBLE'S POP (user 2026-12-07: "when picking up chunks, can you play a bubble sound"). sound/bubble/
+    // NN.mp4 -- EVERY ONE THERE (up to kBubbleMax, 00 on until one is missing): the pops cut from the whole of the user's
+    // recording ("what about the 13 seconds of the bubble sound file?" -- 20 of them, not 3 in turn), a random one each
+    // time and never the same twice running. Loaded on first use, not in open() (a live reload never runs open() again)
+    void bubble(const std::string &dir) {
+        constexpr int kBubbleMax = 32;
+        static int cue[kBubbleMax];
+        static int count = -1, last = -1;
+        static uint32_t rng = 0x9E3779B9u;
+        constexpr float kSfxBubbleBase = 0.09f;   // (the pick-up's 0.063, a hair over it: a short pop reads quieter)
+        if (count < 0) {
+            count = 0;
+            for (int i = 0; i < kBubbleMax; ++i) {
+                char name[32];
+                std::snprintf(name, sizeof(name), "/bubble/%02d.mp4", i);
+                const int c = sfx_.load(dir + name, kSfxBubbleBase, 2, /*optional=*/true);
+                if (c < 0) break;
+                cue[count++] = c;
+            }
+            std::printf("v2: chunk pick-up -- %d bubble pop(s) loaded\n", count);
+        }
+        // ...AND A TAKE SAVED OVER PLAYS AS SAVED (user 2026-11-20: a sound edit lands under blink; 12-07 the bubble was
+        // replaced twice with the game up): the tool cues' files checked at most once a second, on a pop
+        {
+            static auto lastCheck = std::chrono::steady_clock::time_point{};
+            const auto now = std::chrono::steady_clock::now();
+            if (now - lastCheck > std::chrono::seconds(1)) {
+                lastCheck = now;
+                if (const int n = sfx_.reloadChanged()) std::printf("v2: tool sounds -- %d take(s) saved over, reloaded\n", n);
+                // a pop taken AWAY stops playing too (12-07 revert 24 -> 20 with the game up): the top files gone, the set shrinks
+                const int had = count;
+                while (count > 0) {
+                    char name[32];
+                    std::snprintf(name, sizeof(name), "/bubble/%02d.mp4", count - 1);
+                    if (std::FILE *f = std::fopen((dir + name).c_str(), "rb")) { std::fclose(f); break; }
+                    --count;
+                }
+                if (count != had) { last = -1; std::printf("v2: chunk pick-up -- %d bubble pop(s) now (%d removed)\n", count, had - count); }
+            }
+        }
+        if (count <= 0) return;
+        rng ^= rng << 13, rng ^= rng >> 17, rng ^= rng << 5;
+        int k = int(rng % uint32_t(count));
+        if (count > 1 && k == last) k = (k + 1) % count;
+        last = k;
+        sfx_.play(cue[k]);
+    }
 
     // -- THE GUNS -----------------------------------------------------------
     //

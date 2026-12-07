@@ -379,18 +379,32 @@ class Streamline {
         // proxy, and the swapchain can only be one if the factory that made it
         // was -- which, given slang-gfx creates both behind our back, is worth
         // asking for rather than assuming.
+        // NOT NVIDIA'S DOWNLOADED PLUGINS (user 2026-12-06: "ok do option 2"): with eAllowOTA + eLoadDownloadedPlugins the
+        // driver's over-the-air Streamline 2.14.16 (C:/ProgramData/NVIDIA/NGX/models/sl_*/versions/134672/files/
+        // 190_E658703.dll) replaced the plugins we ship -- and crashed or froze the game in present() seven times (11-18,
+        // 11-24 x2, 11-25, 12-03, 12-04, 12-06 x2). Now our own sl.*.dll beside the exe always. V2_SL_OTA=1 brings them back.
+        const char *slOta = std::getenv("V2_SL_OTA");
+        // ...UNDONE THE SAME EVENING (6:56 pm, earth.bat: "GFX call present() failed -2147467259" on frame 1): our shipped
+        // Streamline 2.12 is not what the MFG unlock (ReShade addon) supports -- "Dynamic MFG is not release-supported" --
+        // and the first present failed. The downloaded plugins are back by default; V2_SL_OTA=0 is our own shipped ones.
+        // ...AND OUR OWN AGAIN, NOW 2.14.16 (user 2026-12-06: "ship nvidias newer frame gen release in place of our old one"):
+        // CMakeLists copies Streamline 2.14.16's sl.*.dll -- the very version the driver downloaded and the MFG unlock
+        // supports -- so the driver's downloads are not needed, and a newer one can no longer swap itself in unasked.
+        // V2_SL_OTA=1 lets them load again.
+        const bool ota = slOta && slOta[0] == '1';
+        const sl::PreferenceFlags otaFlags = ota ? (sl::PreferenceFlags::eAllowOTA | sl::PreferenceFlags::eLoadDownloadedPlugins)
+                                                 : sl::PreferenceFlags(0);
         pref.flags = sl::PreferenceFlags::eDisableCLStateTracking |
-                     sl::PreferenceFlags::eAllowOTA |
-                     sl::PreferenceFlags::eLoadDownloadedPlugins |
+                     otaFlags |
                      sl::PreferenceFlags::eUseDXGIFactoryProxy |
                      sl::PreferenceFlags::eUseFrameBasedResourceTagging;
         // ...not the DXGI proxy on Vulkan: no factory there; the interposer hooks vkCreateDevice and
         // vkCreateSwapchainKHR itself, handed out through its own vkGetInstanceProcAddr
         if (vulkan)
-            pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | sl::PreferenceFlags::eAllowOTA |
-                         sl::PreferenceFlags::eLoadDownloadedPlugins |
+            pref.flags = sl::PreferenceFlags::eDisableCLStateTracking | otaFlags |
                          sl::PreferenceFlags::eUseFrameBasedResourceTagging;
 
+        std::printf("streamline: %s plugins\n", ota ? "NVIDIA's downloaded (V2_SL_OTA=1)" : "our own shipped 2.14.16");
         const sl::Result r = s_slInit(pref, sl::kSDKVersion);
         s_ok = (r == sl::Result::eOk);
         s_status = s_ok ? "ready" : ("slInit failed (" + std::to_string(int(r)) + ")");

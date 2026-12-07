@@ -392,6 +392,9 @@ struct Options {
     //    Tahoe terrain, "keep the lighting of course", toggles in the [L] panel): every layer OFF by
     //    default, each on its own switch in the WORLD box under LIFE. Saved.
     bool lifeOn = false;
+    // THE BLOCKY CLOUDS on [L]'s WORLD page (user 2026-12-06: "import these new clouds to earth.bat but put them on a toggle in
+    // the l menu" / "in the world tab somewhere") -- BlockyClouds.slang; off at every start, NOT saved (12-06: "make sure the cumulus clouds are on by default")
+    bool blockyClouds = false;
     bool showTrees = false, showShrubs = false, showBoulders = false, showFlowers = false, showGrass = false,
          showWater = false;
     // the forest's mushrooms (TreeStream::enableMushrooms, 2026-10-11) -- ON BY DEFAULT, the one layer that is

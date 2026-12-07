@@ -1,6 +1,6 @@
 @echo off
 REM ---------------------------------------------------------------------------
-REM WATER.BAT -- THE WATER REDONE FOR REALISM, ON ITS OWN (user 2026-11-28: "find me another high quality water library. I want to
+REM TEST.BAT (was WATER.BAT, renamed 2026-12-06) -- THE WATER REDONE FOR REALISM, ON ITS OWN (user 2026-11-28: "find me another high quality water library. I want to
 REM completely rethink what we do for water. We're going for realism" -> Crest -> "go ahead on its own water.bat file. simulate a
 REM pond"). Big Beaver pond, 1 km of the North Cascades cut from dia100 (engine\tools\bakecrop.py -> source\places\pond\bake\
 REM pond1.*), home on its north shore looking south over the water. earth.bat is untouched: everything here is this file's
@@ -10,7 +10,7 @@ REM UNDER BLINK, AS asset.bat (user 2026-11-28: "does it run like asset.bat?" ->
 REM edit to engine\src reloads in the running game; it builds the live tree when the source is newer, comes back where you
 REM were after a crash (up to three times) and on Ctrl+F8. One blink game at a time: it will not start while asset.bat,
 REM ui.bat or another blink launch is running. (The plain engine\build launcher it replaces: backups\water.bat.plain-2026-11-28)
-REM Logs: engine\build-live\water.log, water-game.log. VOXELBIT_SHOW=1 a visible console;
+REM Logs: engine\build-live\test.log, test-game.log. VOXELBIT_SHOW=1 a visible console;
 REM VOXELBIT_NOBUILD=1 start the last live build as it is.
 REM
 REM   THE RIPPLES (V2_RIPPLES=1 -- engine\src\render\ripplesim.h, shaders\RippleSim.cs.slang): Crest's dynamic waves -- a
@@ -31,8 +31,8 @@ set "ENGINE=%ROOT%\engine"
 set "OUT=%ENGINE%\build-live"
 set "EXE=%OUT%\bin\Release\v1.exe"
 if "%BLINK%"=="" set "BLINK=C:\Users\mrwbh\blink-hotreload\bin\blink.exe"
-set "LOG=%OUT%\water.log"
-set "GAMELOG=%OUT%\water-game.log"
+set "LOG=%OUT%\test.log"
+set "GAMELOG=%OUT%\test-game.log"
 
 REM -- NO TERMINALS: this copy restarts the script HIDDEN (from a private copy in %TEMP%, so an edit to this file while
 REM    the game runs cannot change the lines cmd is reading -- see asset.bat) and closes. --------------------------------
@@ -40,9 +40,9 @@ if "%VOXELBIT_SHOW%"=="1" goto :visible
 if "%VOXELBIT_HIDDEN%"=="1" goto :hidden
 set "VOXELBIT_HIDDEN=1"
 set "VOXELBIT_ROOT=%ROOT%"
-set "VOXELBIT_SELF=%TEMP%\voxelbit-water-%RANDOM%%RANDOM%.bat"
+set "VOXELBIT_SELF=%TEMP%\voxelbit-test-%RANDOM%%RANDOM%.bat"
 copy /y "%~f0" "%VOXELBIT_SELF%" >nul
-powershell -NoProfile -WindowStyle Hidden -Command "Get-ChildItem $env:TEMP -Filter 'voxelbit-water-*.bat' | Where-Object { $_.FullName -ne $env:VOXELBIT_SELF -and $_.CreationTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue"
+powershell -NoProfile -WindowStyle Hidden -Command "Get-ChildItem $env:TEMP -Filter 'voxelbit-test-*.bat' | Where-Object { $_.FullName -ne $env:VOXELBIT_SELF -and $_.CreationTime -lt (Get-Date).AddDays(-1) } | Remove-Item -ErrorAction SilentlyContinue"
 set "VOXELBIT_ARGS=%*"
 REM ...a small "voxelbit is starting" note while the hidden copy builds (VOXELBIT_NONOTE=1 to go without it)
 set "VOXELBIT_NOTE=%ROOT%\tools\starting.ps1"
@@ -69,7 +69,7 @@ if errorlevel 1 pause
 exit /b 0
 
 :main
-echo water: %date% %time% -- earth.bat's lake (1 km), under blink
+echo test: %date% %time% -- earth.bat's lake (1 km), under blink
 if not exist "%BLINK%" (
   echo live: blink not found at %BLINK%
   echo     Build it with C:\Users\mrwbh\blink-hotreload\build_blink.bat, or set BLINK.
@@ -83,7 +83,7 @@ REM version"): lake3, cut from dia100 at (6219, 15702) -- lake1's south edge, a 
 REM side; its puddles filled, islands grown and shores smoothed (engine\tools\smoothshore.py). lake1 (1 km) is kept
 set "MAPDEM=%ROOT%\source\places\lake\bake\lake3.vbdem"
 if not exist "%MAPDEM%" (
-  echo water: no map at %MAPDEM% -- cut it with engine\tools\bakecrop.py ^(see source\places\lake\bake\lake1.vbplace^)
+  echo test: no map at %MAPDEM% -- cut it with engine\tools\bakecrop.py ^(see source\places\lake\bake\lake1.vbplace^)
   exit /b 1
 )
 
@@ -163,6 +163,11 @@ REM  fog march over the first 22 m, forest air under the canopy measured from th
 REM  4 m. Knobs: V2_RAYS_FOG (0.010 /m), V2_RAYS_NEAR (22), V2_RAYS_CELL (0.35), V2_RAYS_LIFT (4), V2_RAYS_ANISO (0.45)
 REM  OFF 2026-12-04 (user: "turn off the rays" -- "in water.bat"); set it to 1 to bring them back
 set "V2_FOREST_RAYS=0"
+REM THE BLOCKY CLOUDS (user 2026-12-06: "import these clouds into our c++ voxelbit" -> "test these new clouds on water.bat....
+REM then I want you to rename water.bat to test.bat. let me toggle with j keybind. only on test.bat"): our own blocky
+REM clouds, made to look like bitclient's (engine\shaders\BlockyClouds.slang) -- on at the start, [J] flips them and the
+REM Cumulus ones. Only here. V2_BLOCKY_CELL = a cell, metres (400). (THIS FILE WAS water.bat until 2026-12-06.)
+set "V2_BLOCKY_CLOUDS=1"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
 set GAMEARGS=--loading-window --load-trace --build-mode --kit flint_and_steel --water smooth %WORLD% %ARGS%
@@ -244,7 +249,7 @@ echo live: resuming with %RESUMEARG%
 goto :launch
 
 REM A RESTART COMES BACK WITH EVERY EDIT IN IT: an exe older than any source is rebuilt (build.bat live + the compile
-REM commands) before a restart or a crash relaunch. Exit 1 = the build failed (the reason is above, in water.log).
+REM commands) before a restart or a crash relaunch. Exit 1 = the build failed (the reason is above, in test.log).
 :buildifstale
 if "%VOXELBIT_NOBUILD%"=="1" (
   echo live: VOXELBIT_NOBUILD -- starting the last build as it is

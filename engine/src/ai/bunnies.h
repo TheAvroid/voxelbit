@@ -3373,6 +3373,9 @@ class Bunnies {
             if (doeOf(s.kind) >= 0) continue;
             // (the tail of the hens' and chicks' runs is the farm's -- hatched and grown, never the fill's)
             if ((s.kind == kMarchChicken || s.kind == kMarchChick) && int(i) - marchBase(s.kind) >= wildCount(s.kind)) continue;
+            // (THE BOARS AS RARE AS THE DEER in the streamed world -- earth.bat -- user 2026-12-05: "make boars as rare as
+            //  deer": the deer row's 3 at once, so one sounder about you, not the island's three; the row keeps 9 there)
+            if (s.kind == kMarchWildBoar && !onlyKinds_.empty() && int(i) - marchBase(s.kind) >= kMarchSpec[kMarchDeer].count) continue;
             curKind_ = s.kind;   // what blocked() asks for (the crab's beach)
             if (noPenguins_ && (s.kind == kMarchPenguin || s.kind == kMarchPenguinChick)) continue;   // see noPenguins_
             if (nightOnly(s.kind) && lifeclock::night(gDayHour) < 0.5f) continue;   // the wolves keep to the dark
@@ -4189,7 +4192,9 @@ class Bunnies {
         if (clock_ < s->woundedUntil) s->spooked = true;
         // A HORSE IS NOT STARTLED BY YOU AT ALL -- only a blow (woundedUntil) moves it: unspooked, it raises no
         // alarm for its band either (behave), and it does not freeze to stare (user 2026-10-20: "make the horses neutral")
-        else if (s->kind == kMarchHorse) s->spooked = false;
+        // ...NOR IS THE WILD BOAR (user 2026-12-05: "make it neutral, passive unless hit then it attacks"): it grazes on
+        // as you walk up; struck, it and its sounder come for you at once (fights, chargesAtOnce, provoke's herd)
+        else if (s->kind == kMarchHorse || s->kind == kMarchWildBoar) s->spooked = false;
         s->flee = s->spooked;
         // -- THE NEUTRAL BEAR: it notices you and does not run; provoked, it
         //    comes for you (user 2026-09-28) -- see provoke() ------------------
@@ -6284,7 +6289,10 @@ class Bunnies {
                       // (+ user 2026-11-20: "add turtles to the water... let them float on the water but also walk on land
                       //  around water" -- the yellow-bellied slider: a swimmer now (swims), its shell at the surface
                       //  (kTurtleSinkM), born within 15 m of water and going between the bank and the lake)
-                      kMarchTurtle});
+                      kMarchTurtle,
+                      // (+ user 2026-12-05: "put the wildboar in earth.bat, not the pink one" -- its row's sounders of two
+                      //  to four, life/wildboar's bake (not life/pig); the pine, as every streamed kind -- see siteWoods)
+                      kMarchWildBoar});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
         // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
         streamRabbits_ = true;

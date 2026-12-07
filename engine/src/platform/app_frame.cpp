@@ -14,6 +14,64 @@
 #include "world/world_wind.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
+namespace v2 { extern int gChunksTaken; }        // (world/world_debris.cpp -- chunks taken, for the bubble)
+namespace v2 {
+// A CHUNK TAKEN POPS LIKE A BUBBLE (user 2026-12-07: "when picking up chunks, can you play a bubble sound"):
+// World::creditAbsorbed counts them (gChunksTaken). A tree's pile comes in dozens a second, so at most one pop each
+// kBubbleGapMs, and a burst trails off rather than playing on for seconds. Its own function, not a block in frameBody:
+// a new scope there renumbers frameBody's local types and blink refuses the reload
+static void chunkBubble(ToolSounds &sfx, const std::string &dir, double simMs) {
+    static double lastPopMs = -1e12;
+    constexpr double kBubbleGapMs = 45.0;
+    if (gChunksTaken <= 0 || simMs - lastPopMs < kBubbleGapMs) return;
+    sfx.bubble(dir);
+    lastPopMs = simMs;
+    --gChunksTaken;
+    if (gChunksTaken > 6) gChunksTaken = 6;
+}
+// A WOUNDED ANIMAL LEAVES A BLOOD TRAIL (user 2026-12-07: "when I shoot a peice of life and it runs away, leave a blood
+// trail that comes out of the life. for example when shooting a deer, it runs away leaving a blood trail"): every
+// living animal with a wound in it drips from its body -- a drop each kTrailStepM it runs, a slow drip standing -- for
+// kTrailS after its last hit. The drops are the wound's own blood (Particles::bleed), let fall rather than thrown.
+// Its own function, not a block in frameBody (blink -- see chunkBubble).
+template <class A>
+static void bloodTrail(const LifeHits &hits, const World &world, Particles &fx, A *app, float (A::*groundM)(float, float),
+                       double simMs) {
+    const auto groundY = [app, groundM](float x, float z) { return (app->*groundM)(x, z); };   // (the lambda here, not in frameBody)
+    constexpr float kTrailStepM = 0.7f;      // a drop each this far run
+    constexpr double kStillDripMs = 1500.0;  // ...and one this often standing
+    constexpr double kTrailMs = 120000.0;    // two minutes from the last hit
+    constexpr float kJumpM = 8.0f;           // further in one frame: the slot is someone else now
+    static std::vector<int> hitsWas(size_t(kFlyerInstances), 0);
+    static std::vector<double> hitMs(size_t(kFlyerInstances), -1e18), dripMs(size_t(kFlyerInstances), -1e18);
+    static std::vector<Vec3> lastAt(size_t(kFlyerInstances), Vec3(0.0f, 0.0f, 0.0f));
+    for (int i = 0; i < kFlyerInstances; ++i) {
+        const int h = hits.hitsOn(i);
+        if (h <= 0 || hits.dying(i)) { hitsWas[size_t(i)] = 0; continue; }
+        Vec3 at{0.0f, 0.0f, 0.0f};
+        float r = 0.0f;
+        if (!world.flyerAt(i, &at, &r)) continue;
+        if (h != hitsWas[size_t(i)]) {   // a new wound: the trail starts (again) from here
+            hitsWas[size_t(i)] = h;
+            hitMs[size_t(i)] = simMs;
+            lastAt[size_t(i)] = at;
+            dripMs[size_t(i)] = simMs;
+            continue;
+        }
+        if (simMs - hitMs[size_t(i)] > kTrailMs) continue;
+        const Vec3 d = at - lastAt[size_t(i)];
+        const float run = std::sqrt(d.x * d.x + d.z * d.z);
+        if (run > kJumpM) { lastAt[size_t(i)] = at; continue; }
+        const bool moved = run >= kTrailStepM, still = simMs - dripMs[size_t(i)] >= kStillDripMs;
+        if (!moved && !still) continue;
+        // from the underside of the body, a drop or two, barely thrown
+        const Vec3 from = at - Vec3(0.0f, std::min(r * 0.35f, 0.4f), 0.0f);
+        fx.bleed(from, groundY, simMs, moved && run > 1.5f * kTrailStepM ? 2 : 1, 0.15f);
+        lastAt[size_t(i)] = at;
+        dripMs[size_t(i)] = simMs;
+    }
+}
+}  // namespace v2
 
 namespace v2 {
 void benchLabels(V2Holo *holo, bool alone);   // (player/app_mapedit.cpp: /bench's voxel column's words)
@@ -2311,6 +2369,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // it at all for the time being"): the shaft still comes to you and goes, the kit is not given one
         for (int n = arrows_.stepGrabs(pos_, dt); n > 0; --n) toolSfx_.pickedUp();
     }
+    chunkBubble(toolSfx_, opt_.soundDir, simMs_);   // (a chunk taken pops like a bubble -- see chunkBubble)
     // ...AND A THROWN SPEAR COMES BACK TO THE KIT (Arrows::launchSpear) -- walked over, or lost off the world
     for (int n = Arrows::takeSpearsGot(); n > 0; --n)
         if (spearTool_ >= 0) {
@@ -3234,6 +3293,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // slot that stopped being drawn keeps what it last held -- see
         // World::setFlyerHurt.
         lifeHits_.publish(world_, simMs_); gLifeProf.mark("hits");
+        bloodTrail(lifeHits_, world_, particles_, this, &ForestApp::lifeGroundM, simMs_);   // (a wounded one bleeds as it runs)
         // ...AND THE ONE MATERIAL IN THE WORLD THAT EMITS. Set every frame
         // rather than once, because it costs one compare and because a
         // firefly that failed to load must not leave a live material id

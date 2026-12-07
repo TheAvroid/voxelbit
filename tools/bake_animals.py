@@ -133,6 +133,9 @@ ANIMALS = {
     # lost on import, so the spec's actions are the take NUMBERS, see the spec).
     # At the grown boar's size: 0.80 m at the hump (Wikipedia 0.75-0.80), at 2.
     'wildboar':  ('wildmesh100/WildMesh3D/Realistic Animals/WildBoar/SK_WildBoar.fbx', 'wildboar_wm.spec.json', 1.60, [], 2.0),
+    # THE PIG (user 2026-12-05: "can you create me a pink version of the wild boar and label it as pig"): the same
+    # WildMesh boar, its rig and clips, repainted pink in code (paint_pig) -- to life/pig, the asset.bat life shelf's "pig"
+    'pig':       ('wildmesh100/WildMesh3D/Realistic Animals/WildBoar/SK_WildBoar.fbx', 'wildboar_wm.spec.json', 1.60, [], 2.0),
     # THE TROPICS' GREEN IGUANA (user 2026-10-05: "replace the current iguana with
     # satishasc iguana. put it on the \", "make it green with a tan belly like the
     # croc"): satishasc's "Iguana" (Sketchfab, Free Standard), re-exported from its
@@ -706,6 +709,28 @@ def paint_mallard(Pm, F, Frgb, d, drake=True, duckling=False):
           'tail %d (tip %d), back %d, flank %d, feet %d' % ('drake' if drake else 'hen', len(F), int(bill.sum()), int(head.sum()),
           int(neck.sum()), int(collar.sum()), int(chest.sum()), int(wing.sum()), int(spec.sum()), int(tail.sum()), int(tip.sum()),
           int(back.sum()), int(flank.sum()), int(legs.sum())))
+
+
+PIG_BODY = [_hex(h) for h in ('#b97874', '#d4918b', '#e8a8a0', '#f3bdb4', '#f8cdc5')]
+PIG_SNOUT = [_hex(h) for h in ('#c4706f', '#d98582', '#e89a94')]
+PIG_HOOF = [_hex(h) for h in ('#4f423f', '#665652')]
+
+
+def paint_pig(Pm, F, Frgb):
+    """The wild boar as a PINK PIG (user 2026-12-05), on the rest-pose TRIANGLES (they ride every clip): placed facing -y,
+    z up -- the snout the front 7% of the length (above the feet; the tusks, one mesh with the head, go with it), the hooves
+    the lowest 7% of the height, the rest the pig's pink. Each part keeps the texture's own light and dark by rank (_ramp)."""
+    C = Pm[F].mean(1)
+    lo, hi = C.min(0), C.max(0)
+    yn = (C[:, 1] - lo[1]) / max(1e-6, hi[1] - lo[1])   # 0 the snout's tip .. 1 the tail's
+    zn = (C[:, 2] - lo[2]) / max(1e-6, hi[2] - lo[2])   # 0 the hooves .. 1 the back
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    hoof = zn < 0.07
+    snout = (yn < 0.07) & ~hoof
+    _ramp(Frgb, hoof, PIG_HOOF, lum)
+    _ramp(Frgb, snout, PIG_SNOUT, lum)
+    _ramp(Frgb, ~(hoof | snout), PIG_BODY, lum)
+    print('           pig: %d tris -- snout %d, hooves %d' % (len(F), int(snout.sum()), int(hoof.sum())))
 
 
 def _ramp(Frgb, sel, cols, lum):
@@ -1283,6 +1308,8 @@ def bake(name, only_clip=None, meta_only=False):
         paint_chicken(place(ref), F, Frgb, d, white_body=False)
     if name in ('mallard_drake', 'mallard_hen', 'mallard_duckling'):
         paint_mallard(place(ref), F, Frgb, d, drake=name == 'mallard_drake', duckling=name == 'mallard_duckling')
+    if name == 'pig':
+        paint_pig(place(ref), F, Frgb)
     # -- EYES FOUND ON THE HEAD, for a rig with no eye bones (the chicken) ----
     # spec "eyesFromHead": [back, up] -- the eye stands `back` of the head's
     # length behind its front (the beak's tip) and `up` of its height up; each

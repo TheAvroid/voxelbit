@@ -331,6 +331,8 @@
     void publishDeckTree();
     void publishDeckCow();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);
+    void deckFell();         // asset.bat [F]: the shown tree fells itself on the deck (physics.bat's raw rules); again stands it up
+    bool deckFellStand();    // ...the felled one cleared and the deck's tree shown again (true if there was one)
     void stepDeckTree(int d);   // d trees on, round the list ([,] [.])
     // THE DECK SHOWS THE BARE HAND (user 2026-10-29: "in the asset editor, just show the players hand, nothing in
     // inventory"): the tool held when the deck opened, handed back by leaveStage; -1 while off the deck
@@ -676,7 +678,7 @@
         quitT_ = minf(kQuitEndS, quitT_ + wallDt);
         tracer_.crt = clampf((quitT_ - kQuitHideS) / kQuitFadeSec, 0.0f, 1.0f);
         if (!wasDone) return false;
-        askShutdown(0);
+        askShutdown(quitExitCode());   // (0; 75 for the ESC panel's restart on a developer build -- quitExitCode)
         return true;
     }
 
@@ -1200,6 +1202,10 @@
         closeCapPanelQuiet();
     }
     void closeCapPanelQuiet();   // (app_capture.cpp: setCapPanelOpen(false) without its sound)
+    // ...AND THE WAY BACK IN (the ESC panel's RESTART -- user 2026-12-07: "it restarts the game and loads the person right
+    // back where he left off"): beginQuit's whole way out, then the game again where you are (ui/app_gui.cpp)
+    void beginRestart();
+    int quitExitCode();   // what tickQuit exits with: 0, or 75 -- a developer build's restart (its launcher comes back)
 
     void pressButton(int b);
 

@@ -21,6 +21,8 @@ set "V2_ONLINE_FORCE=1"
 set "V2_NO_REEDS=1"
 set "V2_DRED=1"
 set "PLACES=north cascades=%MAPDEM%;smokies=%SMKDEM%"
-"%EXE%" --warm-shaders --windowed --loading-window --load-trace --build-mode --start-kit --water waveworks ^
+REM (--no-sl, 2026-12-06: no Streamline in a warm-up -- the game crashed in NVIDIA's DLSS-G dll seconds after a warm-up
+REM that was starting frame generation was force-stopped at its launch: 12-03, 12-04, 12-06. tools autobuild.ps1 WarmTree.)
+"%EXE%" --warm-shaders --no-sl --windowed --loading-window --load-trace --build-mode --start-kit --water waveworks ^
   --places "%PLACES%" --clip-dem "%MAPDEM%" --no-dome --granite --forest-spawn %*
 endlocal

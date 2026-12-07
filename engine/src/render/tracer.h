@@ -463,6 +463,12 @@ class Tracer {
     // THE FOREST SUNBEAMS (V2_FOREST_RAYS, 2026-12-04 -- water.bat): the outdoor fog marched as volFog 3 -- fine even
     // steps over the first forestRaysNearM metres (where the near cascade's fine cells are), the usual geometric ones past
     bool forestRays = false;
+    // THE BLOCKY CLOUDS (shaders/BlockyClouds.slang -- user 2026-12-06: "import these clouds into our c++ voxelbit" ->
+    // "test these new clouds on water.bat ... rename water.bat to test.bat. let me toggle with j keybind. only on
+    // test.bat"): drawn instead of the Cumulus ones while on. Only where V2_BLOCKY_CLOUDS=1 (test.bat) -- blockyAllowed();
+    // there they start on and [J] flips them (app_input.cpp). V2_BLOCKY_CELL: the cell, metres (400).
+    bool blockyClouds = false;
+    static bool blockyAllowed();
     float forestRaysNearM = 22.0f;
     float roomFogSunGain = 1.0f;
     // THE VR SHOWCASE'S FRONT PANEL (vr.bat; Trace.cs.slang panelGlow, gClip20/21): the atlas of the gameplay's frames
@@ -1025,6 +1031,7 @@ class Tracer {
     Falcor::ref<Texture> cloudRefl_;         // the water's reflected ray + its Fresnel (V2_WATER_CLOUDS, water.bat: clouds in the lake)
     Falcor::ref<ComputePass> cuComp_;        // CumulusComposite.cs.slang (made on first use)
     bool cuCompFailed_ = false;
+    Falcor::ref<Texture> blockyMap_;         // the blocky clouds' cells (makeBlockyMap; made on first use)
     Falcor::float4 cloudDeck_ = Falcor::float4(0.0f);   // gCloudCB.gCloudDeck as bindTrace set it this frame
     Falcor::ref<Texture> starVis_;   // the trace's clear sight of the sky, per pixel: the tone map draws the stars through it (Stars.slang)
     float buildRows_[12] = {};

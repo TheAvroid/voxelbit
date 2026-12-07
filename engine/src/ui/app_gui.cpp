@@ -3792,6 +3792,32 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     return true;
 }
 
+// THE ESC PANEL'S RESTART (user 2026-12-07: "it restarts the game and loads the person right back where he left off"):
+// the exit's way out -- the panel away, the picture collapsing, its tune -- and then the game again. A developer build
+// (V2_LIVE, every .bat under blink) writes where you are to build-live\resume.txt and exits 75, as Ctrl+F8 does: the
+// launcher rebuilds if a source is newer and starts it there. The players' build is relaunched by onShutdown once its
+// saves are written (position, kit, world), the same command line -- and it resumes at that position
+bool gRestartAsked = false;
+
+void ForestApp::beginRestart() {
+    if (quitting_) return;
+    gRestartAsked = true;
+    std::printf("v2: restart asked for -- the game closes and comes back where you are\n");
+    std::fflush(stdout);
+    beginQuit();
+}
+
+int ForestApp::quitExitCode() {
+    if (!gRestartAsked) return 0;
+#if V2_LIVE
+    v2::liveResumeWrite(nowSeconds(), player_.pos.x, player_.pos.z, yaw_, pitch_, float(clock_.tday), player_.fly, true);
+    v2::gLiveExitCode = 75;
+    return 75;
+#else
+    return 0;   // (onShutdown relaunches it, after the saves)
+#endif
+}
+
 // THE SETTINGS PANEL'S 8-BIT CUES (user 2026-11-19: "add ui sounds from the 8 bit sound folder"): out of
 // source/audio/8bit/, made 16-bit 48 kHz in game/sound/ (ui_*.wav), each at about -34 LUFS -- 10^((-34 - LUFS)/20) --
 // the ones heard on every click (select, accept) a quarter under that. Loaded the first time each is played.
@@ -4394,7 +4420,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     // room on the water tab and the shadows tab"): Jost's tracked capitals are wide, so each column is as wide as the
     // widest name it holds -- a switch's name, its pill and air; a slider's name, its track (at least 9 lines), its value
     static const char *kSwitchNames[] = {"long shadows", "lamp shadows", "far trees", "your shadow", "smooth slopes", "sky shadows",
-                                         "wind", "life"};
+                                         "wind", "life", "blocky clouds"};
     static const char *kSliderNames[] = {"wave height", "long length", "edge softness", "grass height", "grass reach", "sun samples",
                                          "tree distance"};
     float nameW = 0.0f, sNameW = 0.0f;
@@ -4628,9 +4654,15 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         }
         chg |= switchRow("wind", "wind", cell(7), colW, opt_.swayOn);   // the trees, bushes, flowers and grass alike
         chg |= switchRow("life", "life", cell(8), colW, opt_.lifeOn);
+        // THE BLOCKY CLOUDS (user 2026-12-06: "import these new clouds to earth.bat but put them on a toggle in the l menu" /
+        // "in the world tab somewhere") -- live: the tracer reads it each frame (test.bat's [J] flips the same)
+        if (switchRow("blocky", "blocky clouds", cell(9), colW, tracer_.blockyClouds)) {
+            opt_.blockyClouds = tracer_.blockyClouds;
+            chg = true;
+        }
         // THE TREES' DETAIL DISTANCE (Options::treeDist -- user 2026-11-22, "can you double the distance of the tree
         // detail"): auto / 1x / 1.5x / 2x, taken when the map loads -- the note under it says so while a change waits
-        y += 9.0f * rowH;
+        y += 10.0f * rowH;
         float td = float(std::clamp(opt_.treeDist, 0, 3));
         static const char *kTdShown[4] = {"auto", "1x", "1.5x", "2x"};
         const int tdWas = opt_.treeDist;
@@ -5747,6 +5779,22 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
                 ImGui::Dummy(ImVec2(W, 0.0f));
             }
+            // THE CLOUD TOGGLE (user 2026-12-07: "put the cloud toggle on the main settings menu" / "under world" / "below
+            // coords"): the same switch as [L]'s WORLD page "blocky clouds" and [J] -- tracer_.blockyClouds, live (the tracer
+            // reads it each frame), saved with it
+            {
+                const ImVec2 p = ImGui::GetCursorScreenPos();
+                label(p, "blocky clouds", false);
+                const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+                if (switchAt("blockyclouds", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), tracer_.blockyClouds)) {
+                    opt_.blockyClouds = tracer_.blockyClouds;
+                    std::printf("v2: clouds %s (settings)\n", tracer_.blockyClouds ? "blocky" : "cumulus");
+                    std::fflush(stdout);
+                    saveSettings();
+                }
+                ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+                ImGui::Dummy(ImVec2(W, 0.0f));
+            }
         }
         } else if (page == 1) {
             // THE TELEPORT PAGE (user 2026-11-20, in ui.bat: "add the teleport pill at the top... list all the teleports, like
@@ -6019,9 +6067,11 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // (SHORTER AT THE ENDS, BOTH ONE WIDTH -- user 2026-11-19: "make the discord and exit buttons shorter at the
             //  ends... but make them both match": the longer word and 2.2 lines of pill round it, was 4)
             // (EXIT ALONE, CENTRED -- user 2026-11-19: "remove the discord from the ui.. make the exit centered at the bottom")
-            const float bw = floorf(maxf(ImGui::CalcTextSize("discord").x, ImGui::CalcTextSize("exit").x) + u * 2.2f);
-            const float all = bw;
-            (void)gap;
+            // (...RESTART BESIDE IT, THE SAME RED -- user 2026-12-07: "next to the exit button, put a restart button, same color
+            //  as exit. it restarts the game and loads the person right back where he left off": the two centred together)
+            const float bw = floorf(maxf(maxf(ImGui::CalcTextSize("discord").x, ImGui::CalcTextSize("exit").x),
+                                         ImGui::CalcTextSize("restart").x) + u * 2.2f);
+            const float all = bw * 2.0f + gap;
             ImGui::SetWindowPos(ImVec2(floorf(yAt.x + 0.5f * (ySz.x - all)), floorf(yAt.y + ySz.y + footGap)));
             ImDrawList *dl = ImGui::GetWindowDrawList();
             const int footV0 = dl->VtxBuffer.Size;
@@ -6044,7 +6094,8 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 dl->AddText(ImVec2(x + 0.5f * (bw - (txw - trail)), o.y + dy + 0.5f * (footH - ImGui::GetTextLineHeight())), IM_COL32(255, 255, 255, 255), t);
                 return hit;
             };
-            if (pill("exit", "exit", o.x, ui::rgb(214, 64, 64))) beginQuit();
+            if (pill("restart", "restart", o.x, ui::rgb(214, 64, 64))) beginRestart();
+            if (pill("exit", "exit", o.x + bw + gap, ui::rgb(214, 64, 64))) beginQuit();
             ImGui::SetCursorScreenPos(ImVec2(o.x, o.y + footH));
             ImGui::Dummy(ImVec2(all, 0.0f));
             fadeFrom(dl, footV0);

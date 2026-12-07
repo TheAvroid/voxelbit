@@ -735,6 +735,8 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
 
     tracer_.init(getDevice(), &world_, neural_.available(), !opt_.sharcHashGrid,
                  !opt_.nrcFreqEncoding);
+    // (THE CUMULUS CLOUDS AT EVERY START -- user 2026-12-06: "make sure the cumulus clouds are on by default in voxelbit":
+    //  [L]'s "blocky clouds" / [J] flip them for the session only; the saved switch is no longer applied at launch)
     v2::loadMark("  tracer init");
     // THE STREAMED GROUND (world/clipground.h): the DEM and cover read whole,
     // every level built round the spawn, then streamed as the eye moves

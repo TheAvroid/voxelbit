@@ -50,7 +50,47 @@ static float glueScale() {
     return e ? float(std::atof(e)) : 0.0f;
 }
 
+// ...AND ON PHYSX (physics.bat, user 2026-12-07: "when the tree tilts over, it launches itself"). Traced: a 22 m fir came
+// down at 13 m/s, 76 degrees over, its middle met a rise -- and as ONE RIGID POLE the blow turned its fall into spin (1.19
+// -> 1.64 rad/s), the butt swinging UP at ~13 m/s. It broke 64 ms later and every piece left with that spin: the butt's
+// flew. But a trunk that breaks where it lands never was that pole -- the lever is an artifact of it being whole for those
+// 64 ms. So each raw felled tree's motion is kept at its fastest fall (the frame before the ground took it -- a falling
+// tree only speeds up until something stops it), and a tree that breaks ON IMPACT hands its pieces THAT: each meets the
+// ground itself with its own share of the swing. A tree that broke lying still keeps its motion now (rawCarry's window)
+// ...AND THE TREE BEING REPLACED GOES ON MOVING FOR ITS HOLD FRAMES (user 2026-12-07: "tree still froze at the end before
+// breaking" / "the tree should never freeze"): it was STOPPED at the swap and drawn there for kShatterHoldFrames while its
+// pieces -- carrying its motion, all awake at once now -- already went on: a tree standing still for a tenth of a second at
+// 30 fps, then its pieces a jump further on. Now it is taken out of the solver (no contacts: it cannot shove the pieces it
+// overlaps) and carried on along the path it was on -- its own speed and turn, and gravity -- exactly as its pieces are
+// moving, until it is retired. (Plain constant-initialised file statics -- blink takes them live)
+static int gHoldSlot = -1;
+static double gHoldBorn = 0.0, gHoldMs = 0.0;
+static Vec3 gHoldLin{0.0f, 0.0f, 0.0f}, gHoldAng{0.0f, 0.0f, 0.0f}, gHoldCom{0.0f, 0.0f, 0.0f};
+
+static double gRawCarryBorn[kDebrisInstances];
+static float gRawCarrySp[kDebrisInstances];
+static Vec3 gRawCarryLin[kDebrisInstances], gRawCarryAng[kDebrisInstances];
+// (12-07, the swap ON the hit: the step BEFORE it -- kept each step until the hit is read, then frozen; the step the hit is
+//  read on already has the blow in it)
+static Vec3 gRawPrevLin[kDebrisInstances], gRawPrevAng[kDebrisInstances], gRawCurLin[kDebrisInstances], gRawCurAng[kDebrisInstances];
+
 void World::drainShatterQueue(Physics &ph, double nowMs) {
+    if (!ph.onJolt() && rawPhysics())
+        for (int s = 0; s < kDebrisInstances; ++s) {
+            const Debris &fd = debris_[s];
+            if (!fd.live || !fd.felled || !fd.topples || fd.phys < 0 || fd.breakNow) continue;
+            if (gRawCarryBorn[s] != fd.bornMs) {
+                gRawCarryBorn[s] = fd.bornMs;
+                gRawCarrySp[s] = 0.0f;
+                gRawCarryLin[s] = gRawCarryAng[s] = Vec3{0.0f, 0.0f, 0.0f};
+                gRawPrevLin[s] = gRawPrevAng[s] = gRawCurLin[s] = gRawCurAng[s] = Vec3{0.0f, 0.0f, 0.0f};
+            }
+            Vec3 l{0, 0, 0}, a{0, 0, 0};
+            if (!ph.velocityOf(fd.phys, &l, &a)) continue;
+            if (fd.hitT0 < -1e8) gRawPrevLin[s] = gRawCurLin[s], gRawPrevAng[s] = gRawCurAng[s], gRawCurLin[s] = l, gRawCurAng[s] = a;
+            const float sp = std::sqrt(l.x * l.x + l.y * l.y + l.z * l.z);
+            if (sp >= gRawCarrySp[s]) gRawCarrySp[s] = sp, gRawCarryLin[s] = l, gRawCarryAng[s] = a;
+        }
     if (ph.onJolt() && shatterParent_ >= 0 && shatterParent_ < kDebrisInstances) {
         const Debris &pd = debris_[shatterParent_];
         if (pd.live && pd.felled && pd.topples && pd.phys >= 0 && !pd.breakNow) {
@@ -84,6 +124,39 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     // is born exactly where its part of the tree was, so the overlap reads
     // as the tree. Holding it for three frames is fifty milliseconds of
     // drawing the same voxels twice.
+    if (gHoldSlot >= 0 && gHoldSlot < kDebrisInstances) {   // (the replaced tree carried on -- see gHoldSlot)
+        Debris &hd = debris_[gHoldSlot];
+        const float dt = float(std::clamp((nowMs - gHoldMs) * 0.001, 0.0, 0.1));
+        if (!hd.live || hd.bornMs != gHoldBorn || hd.phys < 0) {
+            gHoldSlot = -1;
+        } else if (dt > 0.0f) {
+            gHoldMs = nowMs;
+            Vec3 pos{0, 0, 0};
+            float q[4] = {0, 0, 0, 1};
+            if (ph.poseOf(hd.phys, &pos, q)) {
+                const float wl = std::sqrt(gHoldAng.x * gHoldAng.x + gHoldAng.y * gHoldAng.y + gHoldAng.z * gHoldAng.z);
+                float dq[4] = {0, 0, 0, 1};
+                if (wl > 1e-6f) {
+                    const float h = 0.5f * wl * dt, sn = std::sin(h) / wl;
+                    dq[0] = gHoldAng.x * sn, dq[1] = gHoldAng.y * sn, dq[2] = gHoldAng.z * sn, dq[3] = std::cos(h);
+                }
+                const Vec3 off{pos.x - gHoldCom.x, pos.y - gHoldCom.y, pos.z - gHoldCom.z};
+                gHoldCom = Vec3{gHoldCom.x + gHoldLin.x * dt, gHoldCom.y + (gHoldLin.y - 4.905f * dt) * dt, gHoldCom.z + gHoldLin.z * dt};
+                gHoldLin.y -= 9.81f * dt;
+                const Vec3 offR = quatRot(dq, off);
+                float nq[4];
+                quatMul(dq, q, nq);
+                const float qn = std::sqrt(nq[0] * nq[0] + nq[1] * nq[1] + nq[2] * nq[2] + nq[3] * nq[3]);
+                if (qn > 1e-6f) for (int t = 0; t < 4; ++t) nq[t] /= qn;
+                const Vec3 np{gHoldCom.x + offR.x, gHoldCom.y + offR.y, gHoldCom.z + offR.z};
+                ph.placeAt(hd.phys, np, nq);
+                hd.pos = np;
+                for (int t = 0; t < 4; ++t) hd.quat[t] = nq[t];
+                setDebrisInstance(gHoldSlot, hd.pos, hd.quat);
+            }
+        }
+        if (shatterHold_ <= 1) gHoldSlot = -1;   // (retired after this frame)
+    }
     if (shatterHold_ > 0) --shatterHold_;
     // -- WHAT IS ACTUALLY DRAWABLE EITHER SIDE OF THE SWAP -------------
     //
@@ -118,7 +191,11 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     if (!wake_.empty()) {
         int woke = 0;
         std::vector<int> glued;   // (this frame's pieces of a felled tree -- gGlueNext)
-        while (!wake_.empty() && (woke < kShatterWakePerFrame || ph.onJolt())) {   // (Jolt: every piece at once -- none held)
+        // (Jolt: every piece at once -- none held. ...AND A MOVING TREE'S PIECES ALL AT ONCE EVERYWHERE -- user 2026-12-07:
+        //  "that tree froze at the end right before breaking into chunks. dont let the tree freeze ever": 64 a frame, a
+        //  felled fir's 893 took 14 frames -- half a second at 30 fps -- and the ones waiting hung in mid-air where the
+        //  tree had been going 13 m/s. Only a still tree's pieces wait their turn: they are where they will lie)
+        while (!wake_.empty() && (woke < kShatterWakePerFrame || ph.onJolt() || !wake_.back().atRest)) {
             const Waking w = wake_.back();
             wake_.pop_back();
             ++woke;
@@ -558,10 +635,13 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
     const bool joltFell = shatterParent_ >= 0 && shatterParent_ < kDebrisInstances && ph.onJolt() &&
                           debris_[shatterParent_].live && debris_[shatterParent_].felled &&
                           debris_[shatterParent_].topples;
+    // (...and a raw PhysX tree, 12-07: its pieces are built as it falls and held until it HITS -- breakNow -- 20 s at most)
+    const bool rawFell = shatterParent_ >= 0 && shatterParent_ < kDebrisInstances && !ph.onJolt() && rawPhysics() &&
+                         debris_[shatterParent_].live && debris_[shatterParent_].felled && debris_[shatterParent_].topples;
     const bool onTheClock =
         shatterParent_ >= 0 && shatterParent_ < kDebrisInstances &&
         debris_[shatterParent_].live && !debris_[shatterParent_].breakNow &&
-        (joltFell ? nowMs - debris_[shatterParent_].bornMs < kFellBreakMs
+        ((joltFell || rawFell) ? nowMs - debris_[shatterParent_].bornMs < kFellBreakMs
                   : (nowMs - debris_[shatterParent_].bornMs < kBreakAfterMs || parentTilting));
     if (shatterQueue_.empty() && shatterParent_ >= 0 && !onTheClock) {
         if (drainFrames_ > 0) {
@@ -709,6 +789,26 @@ void World::revealShatter(Physics &ph, double nowMs) {
                         double(std::sqrt(plin.x * plin.x + plin.y * plin.y + plin.z * plin.z)), 10);
             gCarrySlot = -1;
         }
+        // (OFF 12-07, the same morning: it drove the pieces into the ground at once -- "that tree just froze at the end again";
+        //  a raw tree now breaks once it has come to rest from its hit -- world_debris' byHit. Kept for an A/B)
+        // (PhysX, V2_RAW_PHYSICS: broken ON IMPACT -- its hit under 0.6 s ago -- the pieces carry its fastest fall, not
+        //  the spin the blow put into the whole pole -- see gRawCarryBorn)
+        {
+            const Debris &pd = debris_[par];
+            if (!ph.onJolt() && rawPhysics() && pd.felled && pd.topples && gRawCarryBorn[par] == pd.bornMs &&
+                pd.hitT0 > -1e8 && nowMs - pd.hitT0 < 250.0) {
+                gRawCarryLin[par] = gRawPrevLin[par], gRawCarryAng[par] = gRawPrevAng[par];   // (12-07: the step before the hit, not the fastest)
+                gRawCarrySp[par] = std::sqrt(gRawPrevLin[par].x * gRawPrevLin[par].x + gRawPrevLin[par].y * gRawPrevLin[par].y +
+                                             gRawPrevLin[par].z * gRawPrevLin[par].z);
+                std::printf("  reveal   RAW: the pieces carry the fall it hit with, %.1f m/s %.2f rad/s (not the %.1f m/s %.2f rad/s after the blow)%c",
+                            double(gRawCarrySp[par]),
+                            double(std::sqrt(gRawCarryAng[par].x * gRawCarryAng[par].x + gRawCarryAng[par].y * gRawCarryAng[par].y +
+                                             gRawCarryAng[par].z * gRawCarryAng[par].z)),
+                            double(std::sqrt(plin.x * plin.x + plin.y * plin.y + plin.z * plin.z)),
+                            double(std::sqrt(pang.x * pang.x + pang.y * pang.y + pang.z * pang.z)), 10);
+                plin = gRawCarryLin[par], pang = gRawCarryAng[par];
+            }
+        }
         if (ph.onJolt() && debris_[par].felled && debris_[par].topples) gGlueNext = true;   // (its pieces go glued)
         spin = ph.centreOfMass(debris_[par].phys, &pcom);
         // A TREE HELD AT ITS IMPACT IS KINEMATIC, so the solver reports it
@@ -723,7 +823,12 @@ void World::revealShatter(Physics &ph, double nowMs) {
         // pieces were made -- and the pieces carry its real motion.
         const float mv2 = plin.x * plin.x + plin.y * plin.y + plin.z * plin.z +
                           pang.x * pang.x + pang.y * pang.y + pang.z * pang.z;
-        if (mv2 > 1e-4f) {
+        if (mv2 > 1e-4f && rawPhysics() && !ph.onJolt() && spin) {
+            // (raw: out of the solver and carried on its path for the hold -- see gHoldSlot)
+            ph.setSimulated(debris_[par].phys, false);
+            gHoldSlot = par, gHoldBorn = debris_[par].bornMs, gHoldMs = nowMs;
+            gHoldLin = plin, gHoldAng = pang, gHoldCom = pcom;
+        } else if (mv2 > 1e-4f) {
             ph.stopBody(debris_[par].phys);
             ph.setKinematic(debris_[par].phys, true);
         }

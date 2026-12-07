@@ -1043,6 +1043,75 @@ bool World::shatterWeb(Physics &ph, const VoxModel &vm, int model, float tx, flo
     return true;
 }
 
+extern const uint8_t *gLooseLeafIds;   // (world_loose.cpp -- makeLooseBody's leaves of a body whose colours are its own)
+
+int World::fellDeckTree(Physics &ph, const VoxModel &vm, int model, const Vec3 &foot, int groundVox, float rho, float leanRad,
+                        float dx, float dz, double nowMs) {
+    if (model < 0 || model >= int(flyers_.size())) return -1;
+    const HeldModel &wm = flyers_[size_t(model)];
+    VoxAsset a = toWorldWhole(vm);
+    if (a.sx != wm.sx || a.sy != wm.sy || a.sz != wm.sz || wm.ids.size() < 256) {
+        std::printf("v2: deck fell -- the grown voxels (%d x %d x %d) are not the drawn model's (%d x %d x %d)\n", a.sx, a.sy, a.sz,
+                    wm.sx, wm.sy, wm.sz);
+        return -1;
+    }
+    // ITS LEAVES, BY ITS OWN COLOURS (the deck's model wears private ids the palette never marked -- the first take
+    // counted 0 crown voxels, a 105 t cottonwood): VoxelPalette's own rule, green-dominant is a leaf, wolf lichen bark's
+    uint8_t leafEntry[256] = {}, leafId[256] = {};
+    for (int e = 1; e < 256; ++e) {
+        const auto &c = vm.pal[size_t(e - 1)];
+        const bool lichen = c[0] == 178 && c[1] == 212 && c[2] == 44;
+        leafEntry[e] = (c[1] > c[0] && c[1] > c[2] && !lichen) ? 1u : 0u;
+    }
+    long wood = 0, crown = 0;
+    for (uint8_t &v : a.a) {
+        const uint8_t e = v;
+        v = v == 0 ? uint8_t(mat::AIR) : wm.ids[v];   // (its entries, as its drawn model means them)
+        if (v == mat::AIR) continue;
+        if (leafEntry[e] || palette.isFoliage(v)) ++crown, leafId[v] = 1u;
+        else ++wood;
+    }
+    if (wood + crown <= 0) return -1;
+    int slot = -1;
+    for (int i = 0; i < kDebrisInstances; ++i)
+        if (!debris_[i].live) { slot = i; break; }
+    if (slot < 0) return -1;
+    // the deck draws the model with its corner at foot - (hx, gy, hz) (ForestApp::publishDeckTree): its middle, unturned
+    const float hx = 0.5f * float(a.sx) * VOXEL_M, hy = 0.5f * float(a.sy) * VOXEL_M, hz = 0.5f * float(a.sz) * VOXEL_M;
+    const float gy = float(groundVox) * VOXEL_M;
+    const Vec3 mid{foot.x, foot.y - gy + hy, foot.z};
+    const float q[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    const int sx = a.sx, sy = a.sy, sz = a.sz;
+    // (no window: the deck stands over nothing -- the caller lays the floor; see ForestApp::deckFell)
+    // (its collider its WOOD, as a felled tree's: the leaves told to makeLooseBody's box filter -- gLooseLeafIds)
+    gLooseLeafIds = leafId;
+    const bool made = makeLooseBody(ph, slot, std::move(a.a), sx, sy, sz, Vec3{-hx, -hy, -hz}, mid, q, Vec3{0, 0, 0}, Vec3{0, 0, 0},
+                       /*felled=*/true, /*scenery=*/false, kDebrisWood, float3{1.0f, 1.0f, 1.0f}, nowMs, nowMs,
+                       /*withWindow=*/false);
+    gLooseLeafIds = nullptr;
+    if (!made) return -1;
+    Debris &d = debris_[size_t(slot)];
+    d.matBase = wm.matBase;
+    d.voxSolid = int(wood + crown);
+    const int k = maxi(2, mini((d.voxSolid + kFellChunkVox - 1) / kFellChunkVox, kFellSlotsShare));
+    d.chunkVox = maxi(kFellChunkVox, (d.voxSolid + k - 1) / k);
+    d.topples = true;   // (it goes over -- updateDebris' raw landing rules, as a streamed tree's)
+    // ITS OWN WEIGHT (finishStreamFell's raw rule): the wood at its species' green density, the crown a fraction of it
+    constexpr double kVoxM3 = double(VOXEL_M) * VOXEL_M * VOXEL_M;
+    const double kg = double(wood) * kVoxM3 * rho + double(crown) * kVoxM3 * rho * double(kCrownSolidFrac);
+    ph.setBodyMass(d.phys, float(kg));
+    // ...ITS LEAN, AND NO SLEEP BEFORE IT GOES (finishStreamFell's: a tree coming over starts slow, under the sleep line)
+    const float dl = std::sqrt(dx * dx + dz * dz);
+    const float off = dl > 1e-4f ? ph.leanMass(d.phys, dx / dl, dz / dl, leanRad) : 0.0f;
+    ph.allowSleep(d.phys, 1.0e-4f);
+    ph.markFelled(d.phys, true);
+    std::printf("v2: deck fell -- %ld wood + %ld crown voxels, %.1f t, %.1f deg lean (weight %.2f m off its foot), slot %d\n", wood,
+                crown, kg / 1000.0, double(leanRad * 57.29578f), double(off), slot);
+    std::fflush(stdout);
+    debrisDirty_ = true;
+    return slot;
+}
+
 int World::spawnSeveredBody(Physics &ph, std::vector<uint8_t> &&vox, int sx, int sy, int sz, const Vec3 &mid, uint32_t matBase,
                              uint8_t takesAs, double nowMs, const Vec3 &away) {
     int slot = -1;

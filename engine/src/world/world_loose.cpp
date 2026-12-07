@@ -507,6 +507,13 @@ bool World::breakDebris(Physics &ph, int slot, double nowMs, const int cutVox[3]
         const uint32_t matBaseP = d.matBase;
         const float3 tint = d.tint;
         const double born = d.bornMs;
+        // A FELLED TREE CHOPPED MID-FALL STAYS A FALLING TREE (user 2026-12-07: "the most recent tree didnt break when it
+        // should have" -- a chop at 0.6 s split it, the halves came back without `topples`, and on raw physics a felled
+        // body that does not topple has no break rule at all: it lay whole). Its piece size and its fall so far carry over.
+        const bool topplesP = d.topples, breakNowP = d.breakNow;
+        const int chunkVoxP = d.chunkVox;
+        const float fellPeakP = d.fellPeak, fellPeakWP = d.fellPeakW;
+        const double hitT0P = d.hitT0;
         const Vec3 pos = d.pos, oOff = d.originOff;
         float quat[4];
         for (int k = 0; k < 4; ++k) quat[k] = d.quat[k];
@@ -576,6 +583,13 @@ bool World::breakDebris(Physics &ph, int slot, double nowMs, const int cutVox[3]
                               cuts[k].sz, cuts[k].off, pos, quat, lin, ang, felled, scenery,
                               takesAs, tint, born, nowMs)) {
                 debris_[use].matBase = matBaseP;
+                Debris &n = debris_[use];
+                n.topples = topplesP;
+                n.breakNow = breakNowP;
+                if (chunkVoxP > 0) n.chunkVox = chunkVoxP;
+                n.fellPeak = fellPeakP;
+                n.fellPeakW = fellPeakWP;
+                n.hitT0 = hitT0P;
                 ++made;
             }
         }
@@ -611,6 +625,10 @@ bool World::remeshDebris(int slot) {
     looseFail_ = nullptr;   // got all the way here
     return true;
 }
+
+// THE LEAVES OF A BODY WHOSE COLOURS ARE ITS OWN (World::fellDeckTree): ids the palette does not mark foliage -- a deck
+// tree wears private ids -- but that are leaves all the same. Set for one makeLooseBody, null otherwise
+const uint8_t *gLooseLeafIds = nullptr;
 
 bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int sx, int sy, int sz,
                        const Vec3 &originOff, const Vec3 &pos, const float *quat, const Vec3 &lin,
@@ -749,7 +767,7 @@ bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int
                             const uint8_t mv = vox[size_t(x) + size_t(z) * size_t(sx) +
                                                    size_t(y) * size_t(sx) * size_t(sz)];
                             if (mv == mat::AIR) continue;
-                            if (woodOnly && palette.isFoliage(mv)) continue;
+                            if (woodOnly && (palette.isFoliage(mv) || (gLooseLeafIds && gLooseLeafIds[mv]))) continue;
                             if (++n >= need) return true;
                         }
                 return false;
