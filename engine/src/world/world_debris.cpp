@@ -676,9 +676,61 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                                     double(vm), double(hgt), double(wid), double(k * vm / debrisDt_));
                 }
             }
-            if (ph.onJolt() && d.felled && d.tipArmed && d.topples) {
+            // ...AND ON PHYSX, THE RAW FELL (user 2026-12-08: "the chunks are still flying in the air" -> "a hinge that tears"
+            // -> "yea do 1"): v2_edit_034's 50 m tree slid off its cut and its butt struck its own stump at 70 degrees -- the
+            // blow tripled its spin and its pieces flew. The same strip of wood as Jolt's, through Physics::addHinge (PhysX's
+            // revolute joint, pxAddHinge); its own stump out of its window while it holds (joltOwnStumpOff_, set at the cut).
+            // kPxHinge = false: the raw fell with no hinge, as before
+            constexpr bool kPxHinge = true;
+            // -- ...BUT ONLY ONCE THE BUTT HAS DROPPED ONTO ITS STUMP (user 2026-12-08, a photo: "when the tree is broken at
+            //    the hidge, it floats above the trunk at the bottom, have it drop and hit the bottom trunk"). The joint was
+            //    made on the cut's own frame, so it held the trunk where it was cut -- the kerf's height over the stump, in
+            //    the air. Now the trunk falls first, on gravity and its stump (still in its window), and the hinge is made
+            //    where it lands: it has dropped and stopped dropping; or it had nothing to drop (0.4 s, still); or it is
+            //    already going over (5 degrees) -- 3 s at the most
+            bool pxSeated = true;
+            if (kPxHinge && rawPhysics() && !ph.onJolt() && d.felled && d.tipArmed && d.topples) {
+                static float gPxFoot0[kDebrisInstances];
+                static double gPxFootBorn[kDebrisInstances];
+                float q3[9];
+                quatMat3(d.quat, q3);
+                float footY = 1e30f;
+                for (const VoxBox &b : d.boxes) footY = minf(footY, d.pos.y + q3[3] * b.cx + q3[4] * b.cy + q3[5] * b.cz - b.hy);
+                if (gPxFootBorn[i] != d.bornMs) gPxFootBorn[i] = d.bornMs, gPxFoot0[i] = footY;
+                Vec3 lvS{0, 0, 0}, avS{0, 0, 0};
+                ph.velocityOf(d.phys, &lvS, &avS);
+                const float dropped = gPxFoot0[i] - footY;
+                const float uyS = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
+                const double ageS = nowMs - d.bornMs;
+                pxSeated = (dropped > 0.02f && lvS.y > -0.05f) || (ageS > 400.0 && dropped < 0.01f && std::fabs(lvS.y) < 0.02f) ||
+                           uyS < 0.9962f || ageS > 3000.0;
+                if (pxSeated)
+                    std::printf("  fellwhy  PHYSX the butt came down %.2f m onto its stump in %.2f s (%.1f degrees over) -- hinged there%c",
+                                double(dropped), ageS / 1000.0, double(std::acos(std::clamp(uyS, -1.0f, 1.0f)) * 57.29578f), 10);
+            }
+            if ((ph.onJolt() || (kPxHinge && rawPhysics())) && d.felled && d.tipArmed && d.topples && pxSeated) {
                 Vec3 c{0, 0, 0}, lo{0, 0, 0}, hi{0, 0, 0};
                 if (ph.centreOfMass(d.phys, &c) && ph.boundsOf(d.phys, &lo, &hi)) {
+                    // (PhysX: THE WAY IT LEANS, not the swing's -- nothing pushes it, so it goes where its weight is: from the
+                    //  butt's middle to the centre of mass, flat. The swing's way only when it stands dead upright)
+                    if (!ph.onJolt()) {
+                        float q3[9];
+                        quatMat3(d.quat, q3);
+                        float footY = 1e30f;
+                        for (const VoxBox &b : d.boxes) footY = minf(footY, d.pos.y + q3[3] * b.cx + q3[4] * b.cy + q3[5] * b.cz - b.hy);
+                        float bx = 0.0f, bz = 0.0f, bw = 0.0f;
+                        for (const VoxBox &b : d.boxes) {
+                            if (d.pos.y + q3[3] * b.cx + q3[4] * b.cy + q3[5] * b.cz - b.hy > footY + 0.3f) continue;
+                            const float w = b.hx * b.hy * b.hz;
+                            bx += w * (d.pos.x + q3[0] * b.cx + q3[1] * b.cy + q3[2] * b.cz);
+                            bz += w * (d.pos.z + q3[6] * b.cx + q3[7] * b.cy + q3[8] * b.cz);
+                            bw += w;
+                        }
+                        if (bw > 0.0f) {
+                            const float lx = c.x - bx / bw, lz = c.z - bz / bw, ll = std::sqrt(lx * lx + lz * lz);
+                            if (ll > 0.02f) d.tipAxis = Vec3{lz / ll, 0.0f, -lx / ll};   // (fall = (-tip.z, 0, tip.x) = the lean)
+                        }
+                    }
                     const Vec3 fall{-d.tipAxis.z, 0.0f, d.tipAxis.x};   // tipAxis x up: where +angle takes the top
                     // THE HINGE IS JUST BEHIND THE WEIGHT, so gravity takes the tree over (user 2026-11-26: "some trees just
                     // stay up right and dont fall at all"). It was 0.4 m AHEAD of the centre of mass, at the front of the
@@ -713,14 +765,25 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     // is out of its window while it hangs (joltOwnStumpOff_), so the butt cannot jam on it; `front` is kept
                     // for the report. (Before: the strip at the bark, the weight behind it, a spin to carry it over)
                     const float cF = c.x * fall.x + c.z * fall.z;
-                    (void)cF;
-                    const float rootR = -0.15f;
+                    // (PhysX: the strip AT THE BUTT'S FRONT, 2 cm in from the bark -- or 15 cm behind the weight when that is
+                    //  nearer: a leaning tree's weight can stand metres past its butt, and a strip out there is in the air)
+                    const float rootR = ph.onJolt() || front < -1e29f ? -0.15f : minf(-0.15f, (front - 0.02f) - cF);
                     const Vec3 pivot{c.x + fall.x * rootR, lowY < 1e29f ? lowY : lo.y, c.z + fall.z * rootR};
                     const float kg = ph.massOf(d.phys);
                     // THE STRIP HOLDS THE BUTT ON THE STUMP UNTIL THE TREE IS MOST OF THE WAY DOWN, as a real hinge of uncut
                     // wood does (user 2026-11-26: "it needs to mirror real life") -- 77 degrees, not 57: torn earlier, the
                     // butt slid off the stump while the trunk was still high in the air
-                    const int hid = ph.addHinge(d.phys, pivot, d.tipAxis, -0.05f, 1.9f, 6.0f * kg * 9.81f, 1.35f);
+                    // (PhysX: 25x its weight, not 6 -- its joint force reads higher than Jolt's lambda: the 12-08 fell-test tore at
+                    //  37 degrees under 6.6x, a free butt then sliding over a stump it no longer saw. The 77 degrees tears it)
+                    const float holdsG = ph.onJolt() ? 6.0f : 25.0f;
+                    const int hid = ph.addHinge(d.phys, pivot, d.tipAxis, -0.05f, 1.9f, holdsG * kg * 9.81f, 1.35f);
+                    // (PhysX: ITS OWN STUMP LEAVES ITS WINDOW NOW, not at the cut -- the drop above landed on it; while it
+                    //  hangs on the strip the butt turns on the stump's front edge and would jam on its top. Back at 77 degrees)
+                    if (!ph.onJolt() && hid >= 0 && d.srcChunk == kStreamTreeOwner) {
+                        const auto sit = streamHurt_.find(d.srcSlot);
+                        if (sit != streamHurt_.end()) joltOwnStumpOff_.push_back({d.srcSlot, int(sit->second.stumpSo.decorSlot)});
+                        d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};   // (its window cut again, without the stump)
+                    }
                     // THE SWING'S PUSH OFF THE STUMP, enough to carry the weight over the strip: the weight sits rootR
                     // behind it and h over it, so it has to rise sqrt(h^2 + r^2) - h; a trunk about its foot is about a
                     // rod about its end (I = 4/3 m R^2). Never less than the old kTiltKick, a third more than it needs
@@ -733,16 +796,16 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     // in 2.3. So: 1.3x what carries the weight over the strip, nothing more
                     const float kick = 0.0f;   // (nothing scripted: no push -- see the strip above)
                     (void)need;
-                    if (fellWhy())
-                        std::printf("  fellwhy  JOLT hinge %d at (%.2f %.2f %.2f), %.0f kg, strip %.2f m ahead of the weight "
-                                    "(%.1f m up), push %.2f rad/s\n",
+                    if (fellWhy() || !ph.onJolt())
+                        std::printf("  fellwhy  %s hinge %d at (%.2f %.2f %.2f), %.0f kg, strip %.2f m ahead of the weight "
+                                    "(%.1f m up), push %.2f rad/s, falls to (%.2f %.2f)\n", ph.onJolt() ? "JOLT" : "PHYSX",
                                     hid, double(pivot.x), double(pivot.y), double(pivot.z), double(kg), double(rootR),
-                                    double(hgt), double(kick));
+                                    double(hgt), double(kick), double(fall.x), double(fall.z));
                 }
                 d.tipArmed = false;
             }
             // ...AND ITS STUMP COMES BACK ONCE THE WOOD HAS TORN (57 degrees -- the butt then slides off it) or it breaks
-            if (ph.onJolt() && d.felled && d.srcChunk == kStreamTreeOwner && !joltOwnStumpOff_.empty()) {
+            if ((ph.onJolt() || rawPhysics()) && d.felled && d.srcChunk == kStreamTreeOwner && !joltOwnStumpOff_.empty()) {
                 const float uyS = 1.0f - 2.0f * (d.quat[0] * d.quat[0] + d.quat[2] * d.quat[2]);
                 auto it = joltOwnStumpOff_.begin();
                 while (it != joltOwnStumpOff_.end() && it->first != d.srcSlot) ++it;
@@ -751,7 +814,7 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                     d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};   // (its window is cut again, the stump in it)
                 }
             }
-            if (d.felled && d.tipArmed && (atOnce || nowMs - d.bornMs > 100.0)) {
+            if (d.felled && d.tipArmed && pxSeated && (atOnce || nowMs - d.bornMs > 100.0)) {   // (pxSeated: a PhysX tree waits to land)
                 Vec3 lin{0, 0, 0}, ang{0, 0, 0};
                 if (ph.velocityOf(d.phys, &lin, &ang) && (atOnce || lin.y > -0.35f)) {
                     if (classicFell() && d.topples) {
@@ -3144,6 +3207,7 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
     // (Jolt: it will hang on its hinge -- its own stump stays out of the windows until the wood tears; joltOwnStumpOff_)
     // (the fresh Jolt trees stand ON their stump -- no hinge holds them, so it stays solid under them: the 11-26 hinge only)
     if (ph.onJolt() && d.tipArmed && d.topples && !(std::getenv("V2_JOLT_TREES_FRESH") && std::atoi(std::getenv("V2_JOLT_TREES_FRESH")) == 1)) joltOwnStumpOff_.push_back({handle, int(so.decorSlot)});
+    // (the PhysX raw fell's hinge leaves its stump out once the butt has dropped onto it -- see pxSeated in updateDebris)
     sh.stumpSo = so;
     sh.stumpTop = j.stayN > 0 ? j.stumpTop : -1;
     d.halfM[0] = 0.5f * float(t.sx) * VOXEL_M;
@@ -3217,7 +3281,14 @@ bool World::finishStreamFell(Physics &ph, PendingFell &p, StreamFellJob &j) {
         // the stump's mesh off the frame too: until it lands the slot draws the last mesh, the whole
         // tree, for a frame or two -- so the slot is cleared now and shows the stump when it lands
         if (sh.meshF.valid()) sh.meshF.get();   // a blow's mesh still out describes the whole tree: dropped
-        if (streamTrees.setModel) streamTrees.setModel(handle, -2);   // hidden until the stump's mesh lands
+        // ...NOT HIDDEN ANY MORE (user 2026-12-08, v2_edit_033: "the bottom trunk of the tree dissapeared briefly when
+        // cutting the tree donw"): cleared, the slot drew NOTHING under the cut for the 2-5 frames the stump's mesh took
+        // -- the ground showed through where the stump stands. The last mesh stays drawn instead: above the cut it lies
+        // exactly under the falling half (which starts where the tree stood -- 0.0 deg over at 0.1 s), so nothing shows
+        // twice, and when the stump's mesh lands pumpStreamMeshes swaps it into the same model in place, as every blow's
+        // does. kHideUntilStump = true: the old clearing
+        constexpr bool kHideUntilStump = false;
+        if (kHideUntilStump && streamTrees.setModel) streamTrees.setModel(handle, -2);   // hidden until the stump's mesh lands
         startStreamMesh(handle, sh);
         if (streamTrees.setTrunkTop) streamTrees.setTrunkTop(handle, float(j.stumpTop + 1) * VOXEL_M);
     } else if (streamTrees.felled) {

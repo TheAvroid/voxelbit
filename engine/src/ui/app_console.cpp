@@ -261,7 +261,7 @@ static std::string giveMany(HeldItem &held, int found, int many) {
     if (!held.stacks(found)) {
         if (!held.tool(found).carried) held.give(found);
         held.select(found);
-        return std::string("give: ") + nm + " -- in your hand (it does not stack: one)";
+        return std::string("give: ") + nm + " -- in your hand" + (many > 1 ? " (it does not stack: one)" : "");
     }
     const int had = held.tool(found).carried ? held.tool(found).stack : 0;
     for (int k = 0; k < many && held.tool(found).stack < HeldItem::kStackMax; ++k) held.give(found);
@@ -302,6 +302,26 @@ static std::string giveVoxels(World &world, const std::string &arg) {
     std::printf("v2: give -- %llu %s voxels%c", (unsigned long long)n, voxKindName(k), 10);
     std::fflush(stdout);
     return "give: " + std::to_string(n) + " " + voxKindName(k) + " voxels";
+}
+
+// /clear (user 2026-12-08: "let me type /clear to clear my inventory"): every tool and pile put away and the voxel memory
+// emptied -- the empty hand stays, and in it. In helpers, not runCommand (a new block there renumbers its local structs)
+static std::string clearKit(HeldItem &held, World &world) {
+    int items = 0, hand = -1;
+    for (int i = 0; i < held.count(); ++i) {
+        const char *nm = held.tool(i).name;
+        if (nm && std::string(nm) == "empty hand") { hand = i; continue; }
+        if (!held.tool(i).carried) continue;
+        items += held.stacks(i) ? std::max(1, held.tool(i).stack) : 1;
+    }
+    if (hand >= 0) held.select(hand);   // (out of the hand first, as /take does)
+    for (int i = 0; i < held.count(); ++i)
+        if (i != hand && held.tool(i).carried) held.stow(i);
+    uint64_t vox = 0;
+    for (int k = 0; k < kVoxKinds; ++k) vox += world.voxMem(k), world.setVoxMem(k, 0u);
+    std::printf("v2: clear -- %d items, %llu voxels%c", items, (unsigned long long)vox, 10);
+    std::fflush(stdout);
+    return "clear: " + std::to_string(items) + " item(s) and " + std::to_string(vox) + " voxels gone -- inventory empty";
 }
 
 // /reset discovery: every discovery made forgotten, so each fires again -- the session's list (unlockAch's achFired_), and
@@ -2148,13 +2168,15 @@ std::string ForestApp::runCommand(std::string line) {
     // /give rod, for example"): on in the developer's game (it had gone to the automated tests only, 11-24) -- still never in
     // the players' build; a name, a short one (rod, pick, axe, flint ...), or any unique part of one. /take <tool> (also
     // /remove) puts one out of the kit again (user, the same hour: "remove the fishing rod from my inventory")
-    if (verb == "give" || verb == "take" || verb == "remove") {
+    if (verb == "give" || verb == "take" || verb == "remove" || verb == "clear") {
         if (opt_.playerBuild && !opt_.background) return std::string("unknown command: ") + verb;
         const bool giving = verb == "give";
         // (...AND VOXELS -- /give wood 1kb, giveVoxels: in this same if, not one of its own -- a new block here renumbers
         //  runCommand's local structs and blink refuses)
-        if (arg.empty() || (giving && voxGiveKind(arg) >= 0))
-            return !arg.empty() ? giveVoxels(world_, arg)
+        // (/clear rides this if and its return too -- see clearKit: an if of its own here renumbered runCommand's local
+        //  structs and blink refused it, 2026-12-08)
+        if (verb == "clear" || arg.empty() || (giving && voxGiveKind(arg) >= 0))
+            return verb == "clear" ? clearKit(held_, world_) : !arg.empty() ? giveVoxels(world_, arg)
                    : giving ? std::string("give: a tool's name, and how many if it stacks -- /give rod, /give steak 2, or voxels -- /give wood 1kb (/take <name> puts one away)")
                             : std::string("take: a tool's name -- /take rod");
         // (...AND "log" -- user 2026-12-07: "let me type /give log for a log (in the crafting bench currently)": the bench's
@@ -2170,7 +2192,9 @@ std::string ForestApp::runCommand(std::string line) {
         // does not stack still comes one
         // (in helpers, not here: a new block in runCommand renumbers its local structs, and blink refuses the reload)
         std::string want = arg;
-        const int many = giveCountOff(&want);
+        // (...NO NUMBER = 1 -- user 2026-12-08: "it wants an amount, not everything can be stacked. if I dont put a number
+        //  just default to 1": /give steak with steak already carried gave none; now one more, a tool that does not stack one)
+        const int many = std::max(1, giveCountOff(&want));
         for (const auto &sh : kShort2)
             if (want == sh.first) want = sh.second;
         int found = -1, partial = -1, partials = 0;
@@ -4065,6 +4089,67 @@ std::string ForestApp::runCommand(std::string line) {
         t.path = pick;
         openVideoEditor(t);
         return videoEdit_.isOpen() ? "editor: " + pick : "editor: could not open " + pick;
+    }
+    // (HERE AT THE END for blink: its lambdas, placed before /tp, renumbered the local Chip type the running game keeps)
+    // /spawn <life> (user 2026-12-08: "implement a new command /spawn (life) that spawns in the life in front of the
+    // player. in this case it would be /spawn bunny. If using the command in the snowy peaks, it spawns a snow bunny
+    // automaticaally"): one of the marchers (bunnies.h kMarchSpec -- every land animal of the woods, the desert, the
+    // peaks and the tropics), 5 m in front of you on the ground, facing you; Bunnies::spawnAt. The name: the row's own
+    // ("mountain goat"), one word of it ("goat"), spaces left out ("snowbunny"), a plural's s dropped; "bunny" and
+    // "rabbit" are the rabbit -- the SNOW BUNNY where that spot is the peaks' snow (lifeWood's kWoodArctic)
+    if (verb == "spawn") {
+        if (arg.empty()) return std::string("spawn what?  /spawn bunny, /spawn deer, /spawn mountain goat ...");
+        auto squash = [](std::string t) {
+            std::string o;
+            for (char c : t)
+                if (c != ' ' && c != '-' && c != '_') o += c;
+            return o;
+        };
+        std::string want = squash(arg);
+        const float yr = yaw_ * 0.017453293f;
+        const float fx = std::sin(yr), fz = -std::cos(yr);
+        constexpr float kSpawnAheadM = 5.0f;
+        const float x = player_.pos.x + fx * kSpawnAheadM, z = player_.pos.z + fz * kSpawnAheadM;
+        auto find = [&](const std::string &w) {
+            for (int k = 0; k < kMarchKinds; ++k)
+                if (squash(kMarchSpec[k].name) == w) return k;
+            return -1;
+        };
+        int kind = -1;
+        if (want == "bunny" || want == "bunnies" || want == "rabbit" || want == "rabbits" || want == "cottontail")
+            kind = int(kMarchRabbit);   // (the regular one on the peaks too since 2026-12-08: "just put the regular bunny")
+        if (kind < 0) kind = find(want);
+        if (kind < 0 && want.size() > 1 && want.back() == 's') kind = find(want.substr(0, want.size() - 1));
+        if (kind < 0) {   // one word of a row's name ("goat" -> "mountain goat"), if only one row has it
+            std::vector<int> hits;
+            const std::string w1 = (want.size() > 1 && want.back() == 's') ? want.substr(0, want.size() - 1) : want;
+            for (int k = 0; k < kMarchKinds; ++k) {
+                std::string nm = kMarchSpec[k].name;
+                size_t a = 0;
+                while (a <= nm.size()) {
+                    size_t b = nm.find(' ', a);
+                    if (b == std::string::npos) b = nm.size();
+                    const std::string word = nm.substr(a, b - a);
+                    if (word == want || word == w1) {
+                        hits.push_back(k);
+                        break;
+                    }
+                    a = b + 1;
+                }
+            }
+            if (hits.size() == 1) kind = hits[0];
+            else if (hits.size() > 1) {
+                std::string l;
+                for (int k : hits) l += std::string(l.empty() ? "" : ", ") + kMarchSpec[k].name;
+                return std::string("spawn: '") + arg + "' could be " + l + " -- say which";
+            }
+        }
+        if (kind < 0) return std::string("spawn: no life called '") + arg + "'";
+        const float th = std::atan2(-fx, -fz);   // (facing you: its heading is (sin th, cos th))
+        const int slot = bunnies_.spawnAt(kind, x, z, th, [this](float gx, float gz) { return lifeGroundM(gx, gz); });
+        if (slot < 0) return std::string("spawn: no ") + kMarchSpec[kind].name + " in this world (not loaded here)";
+        std::printf("v2: /spawn %s -- slot %d at %.1f, %.1f%c", kMarchSpec[kind].name, slot, double(x), double(z), 10);
+        return std::string("a ") + kMarchSpec[kind].name + " in front of you";
     }
     return std::string("unknown command '" + verb + "' -- try /help");
 }

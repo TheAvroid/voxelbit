@@ -745,7 +745,9 @@ class LifeVoices {
         // THE MOUNTAIN GOAT (user 2026-11-20: "add the mountain goat to the assets.bat ... also add a high quality goat
         // sound"): seenms's bleating goats (96 kHz, Freesound CC BY 4.0 -- CREDITS.txt), four bleats cut and levelled to
         // -18 LUFS; by day (asset.bat's deck calls it -- deckVoiceFor "goat")
-        {{"goat", "mountain goat", nullptr, nullptr}, {"goat/goat_1", "goat/goat_2", "goat/goat_3", "goat/goat_4"}, {}, 0, 0.5f, 80.0f, kDay, 0.6f, 8.0f, 0},
+        // ...HEARD (user 2026-12-08: "can you add goat sound effect to the goats" -- 0.5 a minute each at 80 m, and a goat
+        //  alone now, was a bleat every two minutes or so): 2 a minute each, out to 120 m
+        {{"goat", "mountain goat", nullptr, nullptr}, {"goat/goat_1", "goat/goat_2", "goat/goat_3", "goat/goat_4"}, {}, 0, 2.0f, 120.0f, kDay, 0.6f, 8.0f, 0},
         // THE BEAVER (user 2026-11-20: "add a high quality beaver sound", then of the gnawing: "sound terrible try again"):
         // its TAIL SLAP on the water, the warning every beaver pond knows -- kyles's big hand slaps on water (Freesound CC0,
         // CREDITS.txt), four slaps pitched down three semitones for the broad tail, the low end lifted, a faint echo off the

@@ -840,15 +840,31 @@ static bool benchRowPick(const Vec3 &eye, const Vec3 &dir) {
     if (gKindRowsLive && gKindsBench >= 0) {
         const Vec3 up(0.0f, 1.0f, 0.0f), pin = cross(gKindRowPr, up);
         int hit = -1;
-        float bestT = 5.0f;
-        for (int k = 0; k < kKindN; ++k) {
-            if (!kKindInColumn[k]) continue;   // (dirt, sand: not on the column)
-            const Vec3 c = gKindRowAtM[k];   // (the voxel and its words -- the name on its left, the number on its right)
-            const Vec3 ax[3] = {gKindRowPr, up, pin};
-            const float half[3] = {0.4f, 0.07f, 0.1f};
-            const float t = rayBox(eye, dir, c, ax, half, bestT);
-            if (t >= 0.0f && t < bestT) bestT = t, hit = k;
+        // THE ROW NEAREST THE CLICK, ON THE COLUMN'S OWN PLANE (user 2026-12-08: "can you work on the hit detection when selecting
+        // voxels in the crafting bench: sometimes it doesnt register that I clicked it"): each row was a thin box (7 cm up and
+        // down of a voxel 15 cm from the next, 40 cm across) -- a click between two rows or out on the name missed, and a missed
+        // click counted as one off the bench: the column went away unsaid (the log: "shown" three times running). Now the ray
+        // meets the column's plane (the rows stand in it, facing you) and the row whose middle is nearest up and down takes
+        // it -- each row half the 15 cm to its neighbours, across from the name's start (~75 cm left) to past its number;
+        // a click near the column but on no row is spent there (nothing changes, the column stays)
+        bool nearColumn = false;
+        {
+            const float den = dot(dir, pin);
+            float bestDy = 1e9f;
+            for (int k = 0; k < kKindN && std::fabs(den) > 1e-4f; ++k) {
+                if (!kKindInColumn[k]) continue;   // (dirt, sand: not on the column)
+                const Vec3 c = gKindRowAtM[k];     // (the voxel and its words -- the name on its left, the number on its right)
+                if (c.y < -1.0e5f) continue;       // (not out of the hammer yet)
+                const float t = dot(c - eye, pin) / den;
+                if (t < 0.0f || t > 6.0f) continue;
+                const Vec3 p = eye + dir * t - c;
+                const float dx = dot(p, gKindRowPr), dy = p.y;
+                if (dx < -0.85f || dx > 0.5f) continue;
+                if (std::fabs(dy) < 0.25f) nearColumn = true;
+                if (std::fabs(dy) <= 0.085f && std::fabs(dy) < bestDy) bestDy = std::fabs(dy), hit = k;
+            }
         }
+        if (hit < 0 && nearColumn) return true;   // (close to it, on no row: spent here -- not a click off the bench)
         if (hit >= 0) {
             gKindSelM[gKindsBench][hit] = !gKindSelM[gKindsBench][hit];
             gBenchSfx |= gKindSelM[gKindsBench][hit] ? kSfxPick : kSfxUnpick;
@@ -863,7 +879,9 @@ static bool benchRowPick(const Vec3 &eye, const Vec3 &dir) {
                 const int cur = std::clamp(gPickNext[bb], 0, kBenchTools - 1);
                 const int fit = benchToolFits(bb, cur) ? cur : benchNextFit(bb, cur, 1);
                 if (fit >= 0 && (!gPickUp[bb] || fit != gPickItem[bb])) {
-                    gBenchSfx |= gPickUp[bb] ? kSfxSwitch : kSfxBuild;
+                    // (no switch cue -- user 2026-12-08: "remove the sound effect when in the crafting bench when switching
+                    //  tools. keep the bubble sound": a new tool's build pops voxel by voxel -- benchBuildPops)
+                    if (!gPickUp[bb]) gBenchSfx |= kSfxBuild;
                     gPickNext[bb] = gPickItem[bb] = fit;
                     gPickTau[bb] = 0.0f;
                     gPickUp[bb] = true;
@@ -951,7 +969,7 @@ bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
     if (!gPickUp[best]) {   // (going up: the first tool the picked voxels make -- none, a word instead)
         const int fit = benchNextFit(best, gPickNext[best], 1);
         if (fit < 0) {
-            gBenchSay = "pick the voxels with the hammer first -- nothing here is made of those";
+            gBenchSay = "no voxels selected";   // (user 2026-12-08: "replace this text with, NO VOXELS SELECTED" -- was "pick the voxels with the hammer first -- nothing here is made of those")
             return true;
         }
         gPickNext[best] = gPickItem[best] = fit;
@@ -994,8 +1012,7 @@ bool benchWheel(const Vec3 &eye, const Vec3 &dir, int step) {
     {   // (only the tools the picked voxels make -- see benchToolFits)
         const int fit = benchNextFit(best, gPickNext[best] + (step > 0 ? 1 : -1), step > 0 ? 1 : -1);
         if (fit < 0 || fit == gPickNext[best]) return true;   // (nothing else fits: the notch does nothing)
-        gPickNext[best] = fit;
-        gBenchSfx |= kSfxSwitch;
+        gPickNext[best] = fit;   // (no switch cue any more -- user 2026-12-08; the new build's bubble pops say it -- benchBuildPops)
     }
     // AT ONCE (user 2026-11-29: "when scrolling, it takes a second before the tool goes through the animation. have the
     // scrolling effect happen immediatly"): the shown tool is gone the moment the wheel turns and the next one's build
@@ -1597,6 +1614,28 @@ bool ForestApp::editSolidAtM(const Vec3 &p, bool withCar) const {
     for (const EditCollider &c : editCol_)
         if (hit(c)) return true;
     return withCar && hit(carCol_);
+}
+
+// A BENCH'S TOOL BUILDING ITSELF POPS LIKE A BUBBLE (user 2026-12-08: "add the bubble sounds to earth.bat when something gets
+// built from the barrel or the crafting table"): each voxel home over the print (voxel k lands kPickFly after it leaves at
+// k x pickStepOf) counts as a chunk taken -- chunkBubble (platform/app_frame.cpp) plays them, one each 45 ms at most. Only a
+// build (not the taking apart), and not a jump (another bench's build done at once, a bench already up when first seen).
+// Its own function, called once from tickEditor (blink: no new local types there)
+extern int gChunksTaken;
+static void benchBuildPops() {
+    static int landedWas[kBenchMax] = {};
+    static bool seen[kBenchMax] = {};
+    for (int i = 0; i < kBenchMax; ++i) {
+        const int it = std::clamp(gPickItem[i], 0, kBenchTools - 1);
+        const int n = int(gToolVoxX[it].size());
+        const float tau = gPickTau[i];
+        // (as each voxel LEAVES, not as it lands -- user 2026-12-08: "can you play the bubble sound earlier, right when it
+        //  starts building": voxel k sets off at k x the step, the first at once; landing was kPickFly = 0.38 s later)
+        const int landed = tau <= 0.0f || n <= 0 ? 0 : std::min(n, int(tau / pickStepOf(it)) + 1);
+        const bool building = gBenchSpots[i].on && gPickUp[i] && gPickItem[i] == gPickNext[i];
+        if (seen[i] && building && landed > landedWas[i] && landed - landedWas[i] <= 12) gChunksTaken += landed - landedWas[i];
+        landedWas[i] = landed, seen[i] = true;
+    }
 }
 
 void ForestApp::tickEditor(float dt) {
@@ -2457,7 +2496,7 @@ void ForestApp::tickEditor(float dt) {
                     }
                     gKindRowAtM[k] = at, gKindRowPr = pr;
                     gKindCubeR = right, gKindCubeIn = into;   // (r2 / in2 below: the wire is drawn on these)
-                    gKindRowsLive = gKindsUp && gKindsTau >= 1.0f;
+                    gKindRowsLive = gKindsUp;   // (clickable as they rise -- benchRowPick; was only once the whole column was out, ~1.1 s)
                     world_.publishProp(base - k, true, gKindCubeM[k], 1, 1, 1, at, r2, up, in2, false);
                     if (since > 0.0f) {   // (its words typed in once it is home, a letter every 35 ms -- the price's; rubbed out backwards)
                         BenchLabel lb;
@@ -2751,6 +2790,7 @@ void ForestApp::tickEditor(float dt) {
                 // (a turn every 8 s -- was 4, user 2026-11-29: "make the item rotate 50% slower")
                 else gPickSpin[i] = std::fmod(gPickSpin[i] + pdt * 0.7853982f, 6.2831853f);
             }
+            benchBuildPops();   // (each voxel home pops -- see benchBuildPops)
             if (any || moving) gPickSettle = 3;
             const bool draw = any || moving || gPickSettle > 0 || benchRedrawn || gPickVoxShown > 0;
             if (!any && !moving && gPickSettle > 0) --gPickSettle;

@@ -805,7 +805,7 @@ bool World::makeLooseBody(Physics &ph, int slot, std::vector<uint8_t> &&vox, int
     // was lying down has to be lying down -- see addCompoundBody's quat.
     const int phys =
         ph.addCompoundBody(winBoxes_.data(), int(winBoxes_.size()), at, 0.0f,
-                           wasWood ? kTimberDensity : densityOfTakes(takesAs), quat);
+                           wasWood ? kTimberDensity : densityOfTakes(takesAs), quat, -1, 0.0f, true);   // (a piece -- kPieceIters)
     if (phys < 0) {
         looseFail_ = "PhysX refused the body";
         retireLoose(std::move(b), TriPool::kInvalid, 0);

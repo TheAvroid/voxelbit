@@ -1846,6 +1846,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 static double fullAtMs = -1.0e9;
                 bool fullNow = false;
                 static int snowLayersOnly_ = -1;   // (this snowfall's way: -1 not chosen yet, 1 the snow layers only, 0 whole copies)
+                static double snowNearSpentMB_ = 0.0;   // (the snow layers made this snowfall, MB -- kSnowNearMB below)
                 if (clip_.ok && trees_.ok) {
                     if (snowOn_ || snowLain_ > 0.0f) {
                         const auto tb = std::chrono::steady_clock::now();
@@ -1888,11 +1889,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                 std::printf("v2: snow copies -- %.2f GB of video memory free: the near kinds only, while it is short%c",
                                             double(snowRoom), 10);
                             }
-                            const double room = (double(snowRoom) - kSnowFloorGB) * 1024.0 - spentMB;
+                            // ...AND THE NEAREST ALWAYS (user 2026-12-08, a bright green bush in falling snow: "snow isnt
+                            //  landing on this bush: fix" -- the card sat 0.58-0.83 GB OVER its budget all snowfall, the room
+                            //  below was under zero, and 0 of 406 kinds got a layer, 0 plants wore one): kSnowNearMB a snowfall
+                            //  whatever the card has, the kinds a plant within reach waits for first, one a frame (no burst);
+                            //  they go in the triangle pool's run kept for them since the load (never grown)
+                            static constexpr double kSnowNearMB = 160.0;
+                            const double room = std::max((double(snowRoom) - kSnowFloorGB) * 1024.0 - spentMB,
+                                                         kSnowNearMB - snowNearSpentMB_);
                             // (short of room: the SNOW ALONE -- a layer over the near plants, ~2.5x less of the card than a whole
                             //  copy; measured at the cabin 11-25: 274 MB for the 180 kinds within ~450 m vs 680 MB)
                             double used = 0.0;
-                            if (room > 0.0) trees_.buildSnow(world_, 0.0, room, &used), spentMB += used;
+                            if (room > 0.0) trees_.buildSnow(world_, 0.0, room, &used), spentMB += used, snowNearSpentMB_ += used;
                             if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
                         } else if (trees_.buildSnow(world_, snowRoom < kSnowSlowGB ? 0.0 : 3.0) > 0) fullOwed = true;
                         else if (fullOwed && simMs_ - fullAtMs > 2000.0) pinesAt = -1.0f, fullOwed = false, fullAtMs = simMs_, fullNow = true;
@@ -1925,6 +1933,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                     } else {
                         trees_.snowOverlayUpdate(world_, 0.0f);   // (melted: every snow layer off -- before the models go back)
                         snowLayersOnly_ = -1;                     // (the next snowfall chooses again)
+                        snowNearSpentMB_ = 0.0;
                         if (!trees_.snowPending() && ++meltTick % 120 == 0) trees_.releaseSnow(world_);
                     }
                 }
@@ -3301,6 +3310,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // World::setFlyerHurt.
         lifeHits_.publish(world_, simMs_); gLifeProf.mark("hits");
         bloodTrail(lifeHits_, world_, particles_, this, &ForestApp::lifeGroundM, simMs_);   // (a wounded one bleeds as it runs)
+        bunnyBleedOutTick();   // (...and a bunny's arrow takes it a few seconds on -- player/app_actions.cpp)
         // ...AND THE ONE MATERIAL IN THE WORLD THAT EMITS. Set every frame
         // rather than once, because it costs one compare and because a
         // firefly that failed to load must not leave a live material id

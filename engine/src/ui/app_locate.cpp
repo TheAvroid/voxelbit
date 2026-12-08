@@ -10,6 +10,44 @@
 #include "platform/app_unit.h"
 
 namespace v2 {
+// /tp <animal> NEVER GIVES UP ON THE STREAMED MAP (user 2026-12-08: "sometimes it says an animal cant be found when doing a
+// tp command. prevetn that from happening. double the search area if you have to"): the old terrain's woodBit answers
+// "pine" everywhere on a streamed map, so a snow or a desert kind was never found a home, and a wait with none born near
+// ended in "try again". Now its ground is the life's own (lifeWood: the peaks' snow arctic, the sagebrush desert, the
+// rest the forest), and a wait with none turning up hops on -- each hop twice as far as the last, kTpHops of them.
+// (Globals, not members: the class keeps its size -- blink)
+int gTpHops = 0;          // the hops taken for the /tp still looking
+float gTpHopM = 0.0f;     // the last hop's reach, m
+constexpr int kTpHops = 7;            // 400 m .. 25.6 km
+constexpr float kTpFirstHopM = 400.0f;
+constexpr double kTpHopWaitMs = 12000.0;
+// the woods a row's animals stand in on the streamed map (Bunnies::siteWoods): a desert or an arctic kind its own, any
+// other kind the forest (pine) as well
+static uint8_t tpStreamWoods(uint8_t woods) {
+    if (woods == kWoodDesert || woods == kWoodArctic) return woods;
+    return uint8_t(woods | kWoodPine);
+}
+// THE NEAREST GROUND OF ITS KIND from (x0, z0) LOCAL, between r0 and r1 m, inside the map (hw, hh its half sides, world m;
+// ox, oz the local origin's world place): rings 48 m apart nearer than 1 km, then 5% of the radius apart
+template <class Ok>
+static bool tpHabitatRing(float x0, float z0, float r0, float r1, double ox, double oz, double hw, double hh, Ok &&ok,
+                          float *tx, float *tz) {
+    for (float r = r0; r <= r1; r += std::max(48.0f, 0.05f * r)) {
+        const int n = std::min(720, std::max(16, int(6.2831853f * r / 48.0f)));
+        for (int k = 0; k < n; ++k) {
+            const float a = 6.2831853f * float(k) / float(n);
+            const float x = x0 + r * std::cos(a), z = z0 + r * std::sin(a);
+            const double wx = double(x) + ox, wz = double(z) + oz;
+            if (hw > 0.0 && (std::fabs(wx) > hw - 150.0 || std::fabs(wz) > hh - 150.0)) continue;
+            if (!ok(x, z)) continue;
+            *tx = x, *tz = z;
+            return true;
+        }
+    }
+    return false;
+}
+
+
 
 auto ForestApp::biomeNames() -> const std::vector<BiomeName> & {
     static const std::vector<BiomeName> t = {
@@ -145,6 +183,12 @@ auto ForestApp::lifeNames() -> const std::vector<LifeName> & {
         {"cow",       "cows",      Life::Cow,       20.0f, kWoodTropics, false},
         // THE HORSE (user 2026-10-19: "make sure to give me a /tp horse command"): 20 m, outside its 16-24 m flight
         {"horse",     "horses",    Life::Horse,     20.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
+        // (user 2026-12-08: "im typing /tp goat, but cant find any" -- the goat had no row; nor the snow bunny, the turkey
+        //  or the camel calf. Woods as kMarchSpec has them; the goat and the snow bunny are the peaks' snow)
+        {"goat",      "mountaingoat", Life::MountainGoat, 15.0f, kWoodArctic, false},
+        {"snowbunny", "snowrabbit", Life::SnowBunny,  8.0f, kWoodArctic, false},
+        {"turkey",    "turkeys",   Life::Turkey,    10.0f, uint8_t(kWoodPine | kWoodBirch | kWoodOak), false},
+        {"camelcalf", "babycamel", Life::CamelCalf,  7.0f, kWoodDesert, false},
         // THE BOUNDARY WATERS' (2026-09-30), each stood off outside its flight:
         // the wolf breaks at 25 m, the others far closer. The BEAVER is a
         // waterside row -- it is only ever born within 15 m of the water.
@@ -378,7 +422,19 @@ void ForestApp::tickPendingTp() {
         std::printf("v2: /tp %s\n", buf);
         pendingTp_ = nullptr;
     } else if (simMs_ > pendingTpUntil_) {
-        consoleMsg_ = std::string("no ") + pendingTp_->name + " turned up -- try again further in";
+        // NONE BORN YET: WAIT LONGER WHERE YOU ARE -- NEVER MOVED AGAIN (user 2026-12-08: "you keep teleporting me": the
+        // hops of the morning took you 300, 600, 1200 m on, every 12 s from the teleport -- 8 s of it the place streaming
+        // in -- before a rabbit had a chance to be born). One longer wait here, then it says so; the one move to its
+        // ground (locateLife) stays
+        if (clip_.ok && gTpHops == 0) {
+            gTpHops = 1;
+            pendingTpUntil_ = simMs_ + 45000.0;
+            consoleMsg_ = std::string("no ") + pendingTp_->name + " born yet -- still looking here, you'll be taken to one when it turns up";
+            std::printf("v2: /tp %s%c", consoleMsg_.c_str(), 10);
+            return;
+        }
+        consoleMsg_ = std::string("no ") + pendingTp_->name + " turned up anywhere near its ground -- it may not live on this map";
+        std::printf("v2: /tp %s%c", consoleMsg_.c_str(), 10);
         pendingTp_ = nullptr;
     }
 }
@@ -386,7 +442,8 @@ void ForestApp::tickPendingTp() {
 bool ForestApp::nearestLife(Life k, Vec3 *at) const {
     float d = 0.0f;
     switch (k) {
-        case Life::Bunny:     return bunnies_.nearest(pos_, at, &d);
+        case Life::Bunny:     // (earth.bat's are the WildMesh row since 2026-12-08; the grown ones elsewhere)
+            return bunnies_.nearestSkunk(kMarchRabbit, pos_, at, &d) || bunnies_.nearest(pos_, at, &d);
         // nearestSkunk answers for any of the four marchers -- the name is
         // bunnies.h's own shorthand for the family, as publishSkunks is.
         case Life::Skunk:     return bunnies_.nearestSkunk(kMarchSkunk, pos_, at, &d);
@@ -487,6 +544,10 @@ bool ForestApp::nearestLife(Life k, Vec3 *at) const {
         case Life::Raccoon:   return bunnies_.nearestSkunk(kMarchRaccoon, pos_, at, &d);
         case Life::Cow:       return bunnies_.nearestSkunk(kMarchCow, pos_, at, &d);
         case Life::Horse:     return bunnies_.nearestSkunk(kMarchHorse, pos_, at, &d);
+        case Life::MountainGoat: return bunnies_.nearestSkunk(kMarchMountainGoat, pos_, at, &d);
+        case Life::SnowBunny: return bunnies_.nearestSkunk(kMarchSnowBunny, pos_, at, &d);
+        case Life::Turkey:    return bunnies_.nearestSkunk(kMarchTurkey, pos_, at, &d);
+        case Life::CamelCalf: return bunnies_.nearestSkunk(kMarchCamelCalf, pos_, at, &d);
         case Life::Orangutan: return bunnies_.nearestSkunk(kMarchOrangutan, pos_, at, &d);
         case Life::Jaguar:    return bunnies_.nearestSkunk(kMarchJaguar, pos_, at, &d);
         case Life::Panther:   return bunnies_.nearestSkunk(kMarchPanther, pos_, at, &d);
@@ -1322,6 +1383,36 @@ std::string ForestApp::locateLife(const LifeName &ln) {
 
     // ---- none in range: go to where they live ---------------------------
     //
+    // THE STREAMED MAP (2026-12-08): its own ground for the life (see tpHabitatRing) -- here if this is it (the wait hops on
+    // if none is born), else the nearest of it anywhere on the map
+    gTpHops = 0, gTpHopM = 0.0f;
+    if (clip_.ok) {
+        const uint8_t want = tpStreamWoods(ln.woods);
+        auto ok = [&](float x, float z) {
+            return ln.water ? lifeLakeAt(x, z) : (lifeWood(x, z) & want) != 0 && !lifeLakeAt(x, z);
+        };
+        if (ok(pos_.x, pos_.z)) {
+            armPendingTp(ln);
+            return std::string("no ") + ln.name + " right here yet -- looking; you'll be taken to one when it turns up";
+        }
+        const double hw = 0.5 * clip_.mapWidthM(), hh = 0.5 * clip_.mapDepthM();
+        float tx = pos_.x, tz = pos_.z;
+        if (!tpHabitatRing(pos_.x, pos_.z, 48.0f, float(2.0 * std::hypot(hw, hh)), clip_.originX, clip_.originZ, hw, hh, ok,
+                           &tx, &tz))
+            return std::string("no ") + ln.name + " on this map -- none of its ground (" +
+                   (ln.water ? "water" : want == kWoodArctic ? "the peaks' snow" : want == kWoodDesert ? "the desert" : "the forest") +
+                   ") here";
+        const float dGo = std::hypot(tx - pos_.x, tz - pos_.z);
+        if (ln.water) teleportTo(tx, tz);
+        else teleportTo(tx, tz, /*dryLand=*/true);
+        armPendingTp(ln);
+        char buf[200];
+        std::snprintf(buf, sizeof(buf), "no %s here -- off to %s, %.0f m away. you'll be taken to one when it turns up",
+                      ln.name, ln.water ? "the water" : want == kWoodArctic ? "the peaks' snow" : want == kWoodDesert ? "the desert" : "its ground",
+                      double(dGo));
+        return std::string(buf);
+    }
+
     // WATER FIRST, because it is the stronger condition of the two. A lake
     // is a place inside a wood rather than a wood to choose between, so
     // sending a salmon-hunter to a band centre would leave them standing in

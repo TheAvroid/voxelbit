@@ -48,11 +48,16 @@ int gTsCrabSX = 7, gTsCrabSY = 2, gTsCrabSZ = 5;
 // THE STICK OFF THE TERRAIN (user 2026-12-04: "remove the stick from earth.bat terrain. the stick thats 5 voxels in
 // length"): stick_1.vox (5 x 3 x 1) -- the understory sticks' variants 0 (alone), 2 (turned) and 3 (crossed with stick_2)
 // are not laid; variant 1, stick_2 alone, stays as it was. The held / crafted stick_1 is untouched
+// ...AND NOW EVERY STICK (user 2026-12-08: "also remove the sticks from the ground in earth.bat" -- a photo of stick_2, the
+// 10 x 8 x 3 branch with its leaf tufts): variant 1 goes too, so no understory stick is laid at all. The held / crafted
+// sticks are untouched. kStickTwoStays = true: stick_2 back on the floor
 inline bool stickOneOnFloor(int sp) {
     if (understorygen::plantOf(sp) != understorygen::kSticks) return false;
-    return sp - understorygen::firstOf(understorygen::kSticks) != 1;
+    constexpr bool kStickTwoStays = false;
+    return !kStickTwoStays || sp - understorygen::firstOf(understorygen::kSticks) != 1;
 }
 bool gTsStickOneSwept = false;   // (TreeStream::update: the one sweep of the regions already out -- external, as above)
+bool gTsStickAllSwept = false;   // (...and the 12-08 one, for stick_2 in a game already running)
 // THE PEBBLE BEDS (user 2026-12-01: "can you also create piles of pebbles like this" (a photo: a clear lake bed packed with smooth round pebbles -- white, grey, slate, tan-gold, green)): 28 smooth
 // round pebbles -- four sizes x seven colours -- packed on a 0.4 m lattice wherever a slow noise says this is a pebble
 // bed, to 60 m round the eye; they ride the lakebed rocks' switch. Their keys are kind 7 (kPebbleKey), a stone's own rules
@@ -4802,7 +4807,33 @@ void TreeStream::startSnowDress() {
                                 if (b.m[c]) ov.m[c] = 0;
                             const VoxAsset ao = toWorldWhole(ov);
                             snowOverDims_[size_t(q)] = {ao.sx, ao.sy, ao.sz};
-                            if (ao.sx > 0) snowOverMesh_[size_t(q)] = meshAsset(ao, td.ids, VOXEL_M);
+                            // ...ITS FACES CUT FROM THE WHOLE COPY'S MESH, the snow's alone (user 2026-12-08, a boulder in the
+                            //  snow: "theres black artifacting on top of this rock"): meshed by itself, every snow voxel kept
+                            //  its face against the stone under it -- the same plane as the stone's own top -- and where the
+                            //  snow had not come yet the tracer's skip past it (treeSnowHidden, 1e-4 m) took the stone's face
+                            //  with it, the ray going on inside the rock: black. In the whole mesh a snow face against stone
+                            //  or wood is never made (meshAsset: "the wood, the stone: always there")
+                            if (ao.sx > 0) {
+                                const VoxMesh &whole = snowMesh_[size_t(q)];
+                                VoxMesh &om = snowOverMesh_[size_t(q)];
+                                const size_t nq = whole.tri.size() / 2;
+                                bool quads = whole.index.size() == nq * 6 && whole.position.size() == nq * 4;
+                                for (size_t qi = 0; quads && qi < nq; ++qi)
+                                    quads = whole.index[6 * qi] == 4 * qi && whole.index[6 * qi + 4] == 4 * qi + 2 &&
+                                            whole.tri[2 * qi] == whole.tri[2 * qi + 1];
+                                if (quads) {
+                                    for (size_t qi = 0; qi < nq; ++qi) {
+                                        const uint16_t pk = whole.tri[2 * qi];
+                                        if (!isSnow(triMaterial(pk))) continue;
+                                        const uint32_t b0 = uint32_t(om.position.size());
+                                        om.position.insert(om.position.end(), whole.position.begin() + ptrdiff_t(4 * qi),
+                                                           whole.position.begin() + ptrdiff_t(4 * qi + 4));
+                                        for (int j = 0; j < 6; ++j) om.index.push_back(b0 + (whole.index[6 * qi + size_t(j)] - uint32_t(4 * qi)));
+                                        om.tri.push_back(pk), om.tri.push_back(pk);
+                                    }
+                                } else
+                                    om = meshAsset(ao, td.ids, VOXEL_M);   // (not quads as expected: as before)
+                            }
                             snowOverTris_[size_t(q)] = snowOverMesh_[size_t(q)].triCount();
                         }
                     }
@@ -8419,8 +8450,8 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
     // STICK_1 OFF THE TERRAIN, IN A GAME ALREADY RUNNING (user 2026-12-04): new regions never grow it (growUnder) and a
     // region placed again drops it (the slot fill), but the ones already out keep theirs -- so once, every understory
     // stick_1 in the flower layer's live regions is emptied, as burnStick empties one (no gCarrotPicked: nothing to save)
-    if (!gTsStickOneSwept) {
-        gTsStickOneSwept = true;
+    if (!gTsStickAllSwept) {   // (was gTsStickOneSwept: the 12-08 sweep takes stick_2 off a running game too)
+        gTsStickOneSwept = gTsStickAllSwept = true;
         const Layer &L = lay_[kFlowerL];
         std::vector<std::pair<int, int>> gone;
         for (const auto &kv : L.active) {
@@ -8437,7 +8468,7 @@ bool TreeStream::update(ClipGround &ground, const Vec3 &eye, World &world) {
             }
         }
         if (!gone.empty()) world.setTreeBand(slots_, gone, false);
-        std::fprintf(stderr, "v2: stick_1 taken off the terrain -- %d in the live regions\n", int(gone.size()));
+        std::fprintf(stderr, "v2: sticks taken off the terrain -- %d in the live regions\n", int(gone.size()));
     }
     {   // V2_SAMPLE_PROF=1 (MEASURING, the 11-23 tree-LOD pass: "update 16.6 ms" with 0.6 ms of fills -- where is the rest?):
         // this, the frame's thread, sampled; --profile prints the report at exit

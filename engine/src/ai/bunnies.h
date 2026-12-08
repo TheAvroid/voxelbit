@@ -299,6 +299,11 @@ enum MarchKind {
     // ...AND THE CAMEL'S CALF (user 2026-11-23, the Superstitions: "the only life should be... camel and baby"): the asset
     // editor's bake (life/camel_calf -- the camel's model baked small), born at a camel's side and kept to her (parentOf)
     kMarchCamelCalf,
+    // ...AND THE WILDMESH RABBIT (user 2026-12-08: "now take these new bunnies and put them into earth.bat"): the asset
+    // editor's bake (life/rabbit_wm -- WildMesh's Rabbit in the grown cottontail's tan coat, white belly and tail, its
+    // eyes, ear tips and pink nose stamped steady). On the streamed world it stands in for the grown rabbits (the hop
+    // population, bunnies.cpp -- streamRabbits_ off in setStreamKinds); everywhere else those stay
+    kMarchRabbit,
     kMarchKinds
 };
 inline constexpr bool mammalMarcher(int k) {
@@ -312,7 +317,7 @@ inline constexpr bool mammalMarcher(int k) {
            k == kMarchPanther || k == kMarchGorillaBaby || k == kMarchCrab || k == kMarchIguana || k == kMarchWildBoar ||
            k == kMarchElk || k == kMarchChicken || k == kMarchRooster || k == kMarchRaccoon || k == kMarchWolfPup ||
            k == kMarchCow || k == kMarchChick || k == kMarchHorse || k == kMarchTurkey || k == kMarchSnowBunny ||
-           k == kMarchMountainGoat;
+           k == kMarchMountainGoat || k == kMarchRabbit;
 }
 
 struct MarchSpec {
@@ -1173,9 +1178,14 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     //  8 -> 4 at once near you)
     {"turkey/walk",     "turkey",    16, 6, 70.0f, 0x7C4Eu, 0.29f, 4.0f, 6.5f, 8.8f, 9.0f, 14.0f,
      uint8_t(kWoodPine | kWoodBirch | kWoodOak), 1, false, 0, 0.55f},
-    // THE SNOW BUNNY (2026-11-20): the hare's row -- its hop of 11, its speeds and its flight -- eight on a 30 m lattice,
-    // on the peaks' snow only (gen_snowrabbit: no bake, grown)
-    {"snowbunny_gen/walk", "snow bunny", 11, 8, 30.0f, 0x5B07u, 0.55f, 8.0f, 12.0f, 30.0f, 8.0f, 12.0f, kWoodArctic, 1,
+    // THE SNOW BUNNY (2026-11-20): the hare's row -- its speeds and its flight -- eight on a 30 m lattice, on the peaks'
+    // snow only. (WEARS THE WILDMESH BAKE since 2026-12-08 -- user: "now take these new bunnies and put them into
+    // earth.bat": life/snowrabbit_wm, its walk of 16 and its clips.json; it was the grown gen_snowrabbit, the fallback now)
+    // (...THE DEER'S FLIGHT -- user 2026-12-08: "give the bunny the same scurry away mechanics as the deer? the distance
+    //  seems short on the bunny when it runs away": it breaks at the deer's 14 m and runs on till 20 m off, was 8 and 12)
+    // (OUT OF EARTH.BAT -- user 2026-12-08: "remove the snow bunny completely ... as well as in earth.bat": not in
+    //  setStreamKinds; the regular rabbit has the peaks' snow. Its count stays: a 0 resizes Bunnies, which blink refuses)
+    {"snowrabbit_wm/walk", "snow bunny", 16, 8, 30.0f, 0x5B07u, 0.55f, 8.0f, 12.0f, 30.0f, 14.0f, 20.0f, kWoodArctic, 1,
      false, 0, 0.45f},
     // THE MOUNTAIN GOAT (2026-11-20): six in bands of one to four (groupKind) on a 60 m lattice, the peaks' snow only, by day;
     // the bake's own walk and run (clips.json), bolts at 15 m, struck it runs -- the elk's rules
@@ -1185,7 +1195,16 @@ inline constexpr MarchSpec kMarchSpec[kMarchKinds] = {
     // band (cellCap), born at her side (bornLitter) and following her (parentOf); its own bake's clips.json gives its speeds
     {"camel_calf/walk", "camel calf", 24, 4, 40.0f, 0xCA3Eu, 1.70f, 4.5f, 8.5f, 17.0f, 6.0f, 8.0f, kWoodDesert, 44,
      false, 0, 0.45f},
+    // THE WILDMESH RABBIT (2026-12-08): the snow bunny's rules in the three green woods -- eight on a 30 m lattice, as the
+    // grown rabbits were eight (kBunnyCount); the bake's own hops (clips.json), bolting inside 8 m
+    // (the deer's flight, 14 m in and 20 m out -- see the snow bunny's row, 2026-12-08)
+    // (...AND ON THE PEAKS' SNOW TOO -- user 2026-12-08: "remove the snowbunny from the mountain peaks and just put the regular
+    //  bunny": kWoodArctic added; the snow bunny is out of setStreamKinds)
+    {"rabbit_wm/walk", "rabbit", 16, 8, 30.0f, 0x7AB1u, 0.55f, 8.0f, 12.0f, 30.0f, 14.0f, 20.0f, uint8_t(kWoodGreen | kWoodArctic), 1,
+     false, 0, 0.45f},
 };
+static_assert(kMarchSpec[kMarchRabbit].salt == 0x7AB1u && kMarchSpec[kMarchCamelCalf].salt == 0xCA3Eu,
+              "kMarchSpec rows must follow the MarchKind enum's order");
 
 // THE TABLE IS INDEXED BY MarchKind, so a row out of order is another animal's
 // data under its name -- which is exactly how /tp camel came to search the
@@ -1231,7 +1250,7 @@ inline float marchActivity(int k, float h) {
     switch (k) {
     case kMarchDeer: case kMarchBuck: case kMarchMoose: case kMarchCaribou: case kMarchElk:
     case kMarchWhitetail: case kMarchWhitetailBuck: return lifeclock::crepuscular(h);
-    case kMarchSnowBunny: case kMarchFox: return 1.0f;
+    case kMarchSnowBunny: case kMarchFox: case kMarchRabbit: return 1.0f;
     case kMarchMountainGoat: return lifeclock::diurnal(h);   // (by day, 2026-11-20)   // (the peaks' pair, the arctic fox and the snow bunny, about at any hour -- 2026-11-20)
     case kMarchRedFox: case kMarchWolf: case kMarchWolfPup: case kMarchBeaver: case kMarchHare:
         return std::fmax(lifeclock::crepuscular(h), lifeclock::nocturnal(h));
@@ -1862,6 +1881,11 @@ class Bunnies {
         int model = -1;
         int sx = 0, sy = 0, sz = 0;
     };
+    // THE GROWN RABBIT'S STRIPS FOR THE ASSET EDITOR'S DECK (user 2026-12-08: the deck's "bunny" was the old hand-made .vox
+    // folder, not earth.bat's): 0 the hop, 1 sat up looking about, 2 nibbling, 3 grooming -- see load()
+    const std::vector<Frame> &deckRabbitStrip(int c) const {
+        return c == 0 ? hop_ : c == 1 ? sitIdle_ : c == 2 ? sitGraze_ : sitGroom_;
+    }
 
     // -----------------------------------------------------------------------
     // Three strips out of one folder. A missing one is a warning and an empty
@@ -2372,6 +2396,47 @@ class Bunnies {
     //
     // `at` and `dist` are written unconditionally on a hit, so neither may be
     // null -- unlike nearest() above, which tolerates both.
+    // /spawn <life> (user 2026-12-08: "implement a new command /spawn (life) that spawns in the life in front of the
+    // player"): one marcher of `kind` born at (x, z) facing `th`, in a free slot of its band -- or, the band full, the one
+    // of them farthest from there (its going is a recycle, as the far ring's). Its cell is the one it stands in; from then
+    // it lives as any other of its kind. -1: not loaded in this world (its strips) or no slot at all.
+    template <typename GroundF>
+    int spawnAt(int k, float x, float z, float th, const GroundF &ground) {
+        if (k < 0 || k >= kMarchKinds || march_[k].empty()) return -1;
+        const int lo = marchBase(k), hi = lo + wildCount(k);
+        int pick = -1;
+        float far2 = -1.0f;
+        for (int j = lo; j < hi; ++j) {
+            const March &c = marchers_[size_t(j)];
+            if (!c.live && !marchHold_.held(j)) { pick = j; break; }
+            if (marchHold_.held(j)) continue;
+            const float d2 = (c.x - x) * (c.x - x) + (c.z - z) * (c.z - z);
+            if (d2 > far2) far2 = d2, pick = j;
+        }
+        if (pick < 0) return -1;
+        const int prevKind = curKind_;
+        curKind_ = k;
+        March &c = marchers_[size_t(pick)];
+        c = March{};
+        c.kind = k;
+        c.live = true;
+        c.cx = int(std::floor(x / kMarchSpec[k].cellM));
+        c.cz = int(std::floor(z / kMarchSpec[k].cellM));
+        c.sx = x;
+        c.sz = z;
+        c.x = x;
+        c.z = z;
+        c.th = th;
+        c.thWant = th;
+        c.g = groundUnder(c.x, c.z, c.th, marchHX_[k], marchHZ_[k], ground);
+        c.y = c.g;
+        c.spd = speed_[k];
+        c.fps = fps_[k];
+        c.frame = 0.0f;
+        c.whimAt = clock_ + kMarchWhimMin;
+        curKind_ = prevKind;
+        return pick;
+    }
     bool nearestSkunk(int kind, const Vec3 &p, Vec3 *at, float *dist) const {
         float best = 1e9f;
         for (const March &s : marchers_) {
@@ -2959,7 +3024,8 @@ class Bunnies {
                // (NOT THE HORSE since 2026-11-21 -- user: "instead of spawning 3 horses together... spawn them
                //  independtally": each its own site on its own cell; its coat off the cell -- coatOf)
                kind == kMarchTurkey ||      // (a flock of one to four, 2026-11-18)
-               kind == kMarchMountainGoat ||   // (a band of one to four, 2026-11-20)
+               // (NOT THE MOUNTAIN GOAT since 2026-12-08 -- user: "dont have them spawn together, just alone": each on
+               //  its own cell, as the horse)
                kind == kMarchGrouse ||         // (a covey of two to four, 2026-11-20 -- groupSize)
                kind == kMarchCamel;         // (one to three, likewise)
     }
@@ -3030,8 +3096,12 @@ class Bunnies {
     // ...AND ONLY AT NIGHT (user 2026-10-28: "a wolf bit me in day light, they should only be hostile at night. in the
     // daytime they are neutral") -- the dawn used to take them before they could, but one within kNightOnlyGoneM of
     // you stayed, and hunted on in the sun
+    // ...NO PACK HUNTS YOU ANY MORE (user 2026-12-08: "the wolf beahvior should be neutral to the player. passive unless
+    // attacked, then hostile"): the night's coin is off -- a wolf comes for you only once struck (provoke), or its pup is.
+    // kPacksHunt = true brings the night hunt back
     static bool packHunts(int kind, int cx, int cz) {
-        return kind == kMarchWolf && lifeclock::night(gDayHour) >= 0.5f &&
+        constexpr bool kPacksHunt = false;
+        return kPacksHunt && kind == kMarchWolf && lifeclock::night(gDayHour) >= 0.5f &&
                hashUnit(0x3019u, hashU32(uint32_t(cx) * 839u + 59u, uint32_t(cz) * 853u + 61u)) < 0.5f;
     }
     // ...AND ITS INFANTS: one, or two when there are two mothers or more
@@ -4194,7 +4264,10 @@ class Bunnies {
         // alarm for its band either (behave), and it does not freeze to stare (user 2026-10-20: "make the horses neutral")
         // ...NOR IS THE WILD BOAR (user 2026-12-05: "make it neutral, passive unless hit then it attacks"): it grazes on
         // as you walk up; struck, it and its sounder come for you at once (fights, chargesAtOnce, provoke's herd)
-        else if (s->kind == kMarchHorse || s->kind == kMarchWildBoar) s->spooked = false;
+        // ...NOR THE WOLF AND ITS PUPS (user 2026-12-08: "the wolf beahvior should be neutral to the player. passive unless
+        // attacked, then hostile"): no bolt at 25 m any more -- they go on as they were; struck, it comes (provoke)
+        else if (s->kind == kMarchHorse || s->kind == kMarchWildBoar || s->kind == kMarchWolf || s->kind == kMarchWolfPup)
+            s->spooked = false;
         s->flee = s->spooked;
         // -- THE NEUTRAL BEAR: it notices you and does not run; provoked, it
         //    comes for you (user 2026-09-28) -- see provoke() ------------------
@@ -4847,7 +4920,8 @@ class Bunnies {
                kind == kMarchHorse ||
                // THE WOLVES BY DAY (user 2026-10-28: "in the daytime they are neutral") -- they neither run from you
                // nor come for you; struck, one comes (fights)
-               ((kind == kMarchWolf || kind == kMarchWolfPup) && lifeclock::night(gDayHour) < 0.5f);
+               // ...AND BY NIGHT TOO (user 2026-12-08: "neutral to the player. passive unless attacked, then hostile")
+               kind == kMarchWolf || kind == kMarchWolfPup;
     }
     // THE FAR RING: born far off and unseen, kept far, drawn whole (never grown
     // in) -- every big animal, and every GENERATED one whatever its size.
@@ -4858,7 +4932,8 @@ class Bunnies {
         // would see appear.
         if (kind == kMarchSkunk || kind == kMarchSquirrel || kind == kMarchPorcupine || kind == kMarchArmadillo ||
             kind == kMarchMouse || kind == kMarchBeaver || kind == kMarchHare || kind == kMarchChipmunk ||
-            kind == kMarchGrouse || kind == kMarchCrab || kind == kMarchIguana || kind == kMarchSnowBunny)
+            kind == kMarchGrouse || kind == kMarchCrab || kind == kMarchIguana || kind == kMarchSnowBunny ||
+            kind == kMarchRabbit)
             return false;
         return (kind >= 0 && kind < kMarchKinds && marchHZ_[kind] > kMarchBigHZ) || mammalMarcher(kind) ||
                kind == kMarchCamel || kind == kMarchCamelCalf || kind == kMarchAlligator;   // (the turtle is small: born near, like the rest)
@@ -5652,7 +5727,7 @@ class Bunnies {
                              : s->kind == kMarchArmadillo ? 0.70f : s->kind == kMarchMouse ? 0.50f
                              : s->kind == kMarchSkunk ? 0.70f : s->kind == kMarchSquirrel ? 0.45f
                              : s->kind == kMarchMuskOx ? 0.75f : s->kind == kMarchWolf ? 0.25f   // nose down, not grazing
-                             : s->kind == kMarchBeaver ? 0.60f : (s->kind == kMarchHare || s->kind == kMarchSnowBunny) ? 0.55f
+                             : s->kind == kMarchBeaver ? 0.60f : (s->kind == kMarchHare || s->kind == kMarchSnowBunny || s->kind == kMarchRabbit) ? 0.55f
                              : s->kind == kMarchChipmunk ? 0.50f : s->kind == kMarchGrouse ? 0.60f : 0.65f;
         if (rnd(i, 0x5B1u) < grazeP) {
             s->act = kClipGraze;
@@ -6274,7 +6349,9 @@ class Bunnies {
                       // (+ user 2026-11-20: "put the white fox and white bunny where theres snow on the top of mountains" --
                       //  the arctic fox (life/arcticfox, the red fox whitened) and the snow bunny, on the peak snow only:
                       //  ForestApp::lifeWood hands out kWoodArctic there, and siteWoods keeps an arctic kind to it)
-                      kMarchFox, kMarchSnowBunny,
+                      // (THE SNOW BUNNY OUT -- user 2026-12-08: "remove the snowbunny from the mountain peaks and just put
+                      //  the regular bunny": kMarchRabbit's row takes the peak snow too)
+                      kMarchFox,
                       // (+ user, the same day: "go ahead and put the mountain goat in earth.bat" -- on the snow too)
                       kMarchMountainGoat,
                       // (+ the same afternoon: "import grouse into north cascades... in packs of 2-4", "is the green lizard
@@ -6292,10 +6369,14 @@ class Bunnies {
                       kMarchTurtle,
                       // (+ user 2026-12-05: "put the wildboar in earth.bat, not the pink one" -- its row's sounders of two
                       //  to four, life/wildboar's bake (not life/pig); the pine, as every streamed kind -- see siteWoods)
-                      kMarchWildBoar});
+                      kMarchWildBoar,
+                      // (+ user 2026-12-08: "now take these new bunnies and put them into earth.bat" -- the WildMesh
+                      //  rabbit, in place of the grown ones below)
+                      kMarchRabbit});
         // ...AND THE RABBITS (user 2026-10-11: "give me a procedural generated bunny. make the bunny tan with
-        // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill)
-        streamRabbits_ = true;
+        // white on the front/belly/underside"): mammalgen's grown cottontail, the population of its own (fill) --
+        // OFF HERE since 2026-12-08: the WildMesh rabbit (kMarchRabbit) is the streamed world's bunny
+        streamRabbits_ = false;
     }
     // ...A FEW MORE to the set (grown at load like the rest -- a map with the Grand Canyon in it needs the canyon's)
     void addKinds(std::initializer_list<int> ks) {

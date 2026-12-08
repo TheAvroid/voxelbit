@@ -793,9 +793,15 @@ void World::revealShatter(Physics &ph, double nowMs) {
         //  a raw tree now breaks once it has come to rest from its hit -- world_debris' byHit. Kept for an A/B)
         // (PhysX, V2_RAW_PHYSICS: broken ON IMPACT -- its hit under 0.6 s ago -- the pieces carry its fastest fall, not
         //  the spin the blow put into the whole pole -- see gRawCarryBorn)
+        // (...OFF 2026-12-08 -- user, v2_edit_032: "the tree stuttered before breaking into chunks" + "the chunks still dont
+        //  seem to be obeying the same laws of gravity as the felled tree": a 32 m tree came down crown first, the ground
+        //  stopped it to 0.11 rad/s, and its 892 pieces were handed the 1.86 rad/s it had the step BEFORE -- the butt's
+        //  pieces thrown ~30-40 m/s up into the sky in a chain. Energy the tree no longer had: not raw. Now every piece
+        //  leaves with the body's own motion at the break, as the solver has it -- kRawCarryPreHit brings the old way back)
+        constexpr bool kRawCarryPreHit = false;
         {
             const Debris &pd = debris_[par];
-            if (!ph.onJolt() && rawPhysics() && pd.felled && pd.topples && gRawCarryBorn[par] == pd.bornMs &&
+            if (kRawCarryPreHit && !ph.onJolt() && rawPhysics() && pd.felled && pd.topples && gRawCarryBorn[par] == pd.bornMs &&
                 pd.hitT0 > -1e8 && nowMs - pd.hitT0 < 250.0) {
                 gRawCarryLin[par] = gRawPrevLin[par], gRawCarryAng[par] = gRawPrevAng[par];   // (12-07: the step before the hit, not the fastest)
                 gRawCarrySp[par] = std::sqrt(gRawPrevLin[par].x * gRawPrevLin[par].x + gRawPrevLin[par].y * gRawPrevLin[par].y +

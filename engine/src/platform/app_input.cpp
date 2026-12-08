@@ -278,7 +278,9 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     //  tom was complaining about leftover binds". The cinema, 6, B / ctrl+Z, K, F1, F3, F9 / ctrl+R and a dropped
     //  file are a developer's; the player's keys are the list in keybinds.h, plus Q to drop and the F5 view's C look.)
     if (e.key == Input::Key::C && !e.hasModifier(Input::Modifier::Ctrl) && !opt_.playerBuild &&
-        (cinema_ || (!consoleOpen_ && !menuOpen_ && view_ == 0))) {
+        ((cinema_ && !consoleOpen_) || (!consoleOpen_ && !menuOpen_ && view_ == 0))) {
+        // (...BUT NOT WHILE TYPING IN THE CINEMA -- 2026-12-08, the console shows there now: a c in "/spawn cow" is the
+        //  word's; Esc or Enter shuts the box and C leaves again)
         toggleCinema();
         return true;
     }

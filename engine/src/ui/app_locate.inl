@@ -124,6 +124,8 @@
         Apple, Orange,
         // ...and the horse, 2026-10-19 (last, so no row above moves)
         Horse,
+        // ...and the roster's four /tp could not reach (user 2026-12-08: "im typing /tp goat, but cant find any"), last too
+        MountainGoat, SnowBunny, Turkey, CamelCalf,
     };
 
     struct LifeName {

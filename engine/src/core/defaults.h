@@ -57,7 +57,9 @@ constexpr float kAmbience = 0.278f;   // (0.25 until 2026-11-19 -- see kVolume b
 // keep the current values"): the user's saved levels -- master 0.556, ambient 0.278, effects 1.111 (footsteps 0.500, see
 // kFootsteps) -- are the defaults, and each [Y] slider runs 0 to twice its default, so that level sits in the middle
 constexpr float kVolume = 0.556f;
-constexpr float kSfx = 1.111f;
+// THE EFFECTS' MIDDLE AT 0.80 (user 2026-12-08: "make it .80 of the default sound effect slider" + "but make that default
+// so it should be in the middle"; 1.111 until then) -- the slider runs 0..1.6, so 0.80 sits in its middle
+constexpr float kSfx = 0.80f;
 // THE FOOTSTEPS' LEVEL (user 2026-09-30: "make the default footstep sound set to
 // 0.25. then make it half way on the slider") -- a gain over the footfalls on
 // top of the SFX bus; the Footsteps slider runs 0 to twice this, so the default

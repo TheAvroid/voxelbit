@@ -97,6 +97,11 @@ const NetGlyphLines *netGlyphLines(const std::string &ttfPath, int cp) {
 }   // namespace
 
 namespace v2 {
+// THE CONSOLE'S LINES TYPED BEFORE (2026-12-08 -- the up arrow, see the console box's callback). Globals: blink
+constexpr int kConsoleHist = 64;
+char gConsoleHist[kConsoleHist][256] = {};
+int gConsoleHistN = 0;    // lines kept so far (the newest at (n - 1) % kConsoleHist)
+int gConsoleHistAt = -1;  // how far back the box shows, -1 the line being typed
 // THE UNDERWATER PASS'S SWITCHES (user 2026-12-01: "implement 1,3, 4, 5, and 6. put them all on, then put them on the water menu
 // with their own toggles" + "when implementing these new features, toggle them on"): the water flags' bits 13..17 -- light
 // shafts, the water's colour by depth, the deep bed's mud (the shader's) and the lakebed rocks, the seaweed's variety (the
@@ -749,7 +754,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // the frame and under every window. The panel's own unit, so its line is the card's thickness
     // ...THE WHOLE BOX IN THE PANEL'S LOOK NOW (user 2026-11-19: "also make an led go around the box after you type
     // something in" + "change the pixel text to the more modern text that the rest of the ui is using"): drawConsoleBox
-    if (!cinema_) drawConsoleBox(pGui, fbH);
+    // ...AND IN THE CINEMA TOO (user 2026-12-08: "let the console be able to show even when in cinema mode"): the box, its
+    // replies and the /help list; the chat log, the ring's name and the ammo stay off there (drawConsoleBox asks cinema_)
+    drawConsoleBox(pGui, fbH);
     drawZombieRoundHud();   // (/zombie's round -- player/app_zombie.cpp)
     drawYPanel(pGui, fbW, fbH);   // ([Y] -- see drawYPanel; every frame: it slides out as it closes)
     // [L]: THE WATER, WIND & LIFE AND WORLD SWITCHES -- one card in the middle, in the settings panel's look (drawLPanel;
@@ -2245,6 +2252,21 @@ void ForestApp::onGuiRender(Gui *pGui) {
         auto completeCb = [](ImGuiInputTextCallbackData *d) -> int {
             // EVERY FRAME (CallbackAlways): where the caret is, for the 3D line's underscore
             gConsoleCaret = d->CursorPos;
+            // UP AND DOWN WALK THE LINES TYPED BEFORE (user 2026-12-08: "let me type the up arrow while in the command
+            // console, to select a previous command"): up the last, up again the one before; down back toward the newest,
+            // past it an empty line
+            if (d->EventFlag == ImGuiInputTextFlags_CallbackHistory) {
+                if (gConsoleHistN <= 0) return 0;
+                const int n = std::min(gConsoleHistN, kConsoleHist);
+                int at = gConsoleHistAt;
+                if (d->EventKey == ImGuiKey_UpArrow) at = at < 0 ? 0 : std::min(at + 1, n - 1);
+                else if (d->EventKey == ImGuiKey_DownArrow) at = at < 0 ? -1 : at - 1;
+                else return 0;
+                gConsoleHistAt = at;
+                d->DeleteChars(0, d->BufTextLen);
+                if (at >= 0) d->InsertChars(0, gConsoleHist[(gConsoleHistN - 1 - at) % kConsoleHist]);
+                return 0;
+            }
             if (d->EventFlag != ImGuiInputTextFlags_CallbackCompletion) return 0;
             auto *self = static_cast<ForestApp *>(d->UserData);
             const std::string line(d->Buf, d->Buf + d->BufTextLen);
@@ -2265,11 +2287,23 @@ void ForestApp::onGuiRender(Gui *pGui) {
         if (ImGui::InputText("##cmd", consoleBuf_, sizeof(consoleBuf_),
                              ImGuiInputTextFlags_EnterReturnsTrue |
                                  ImGuiInputTextFlags_CallbackCompletion |
+                                 ImGuiInputTextFlags_CallbackHistory |
                                  ImGuiInputTextFlags_CallbackAlways,
                              completeCb, this)) {
             // CHAT (networking stage 1, 2026-11-01): joined, a line that is not a /command is said to everyone; the
             // players' build has the box for that alone, and the joining verbs
             const std::string typed(consoleBuf_);
+            // (kept for the up arrow -- not an empty line, not the one just before it again, never a /login's password)
+            {
+                const size_t f = typed.find_first_not_of(' ');
+                const bool login = f != std::string::npos && typed.compare(f, 6, "/login") == 0;
+                const bool same = gConsoleHistN > 0 && typed == gConsoleHist[(gConsoleHistN - 1) % kConsoleHist];
+                if (f != std::string::npos && !login && !same) {
+                    std::snprintf(gConsoleHist[gConsoleHistN % kConsoleHist], sizeof gConsoleHist[0], "%s", typed.c_str());
+                    ++gConsoleHistN;
+                }
+                gConsoleHistAt = -1;
+            }
             {
                 std::string t = typed;
                 while (!t.empty() && t.back() == ' ') t.pop_back();
@@ -6540,7 +6574,12 @@ float ForestApp::drawFpsReadout(float inset, float fbH, bool showFps, bool extra
         // WHAT IS ON THE SCREEN: rendered plus generated. fpsFrames_ counts only
         // the frames onFrameRender draws; DLSS-G inserts its own at the swapchain,
         // and the raw count made switching it on look like it cost frame rate.
-        if (showFps) line(fmt("%.0f", shown), rateT(shown));
+        // ...AND SAID WHEN GENERATION IS PAUSED (user 2026-12-08: "when adjusting the frame gen, the fps in the top left
+        // corner doesnt seem to be displaying right"): with a menu's pointer up (or /help, the web panel, the editor) the
+        // game runs generation OFF on purpose (see fgWant in app_frame.cpp -- the 2026-11-19 menu lag), so the number there is
+        // the rendered rate alone, true but unlike the setting just picked. Now it says so.
+        const bool fgPaused = opt_.frameGen != FrameGen::Off && slFgAsked_ == FrameGen::Off && !fsrfg::ready();
+        if (showFps) line(fgPaused ? fmt("%.0f  (frame gen paused in menus)", shown) : fmt("%.0f", shown), rateT(shown));
         // ...AND THE LATENCY UNDER IT (user 2026-10-30: "can you give me a latency indicator below the fps"): Reflex's
         // simulation-to-GPU-done time (Streamline::latencyMs), green at 20 ms and under, red at 60 and over
         if (showFps)

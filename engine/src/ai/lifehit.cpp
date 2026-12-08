@@ -21,10 +21,16 @@ static bool smallLifeKind(const char *name) {
         "bee", "butterfly", "fish", "salmon", "trout", "robin", "wren", "songbird", "bird", "owl", "raven", "crow",
         "eagle", "hawk", "goshawk", "duck", "duckling", "mallard", "drake", "hen", "chick", "chicken", "grouse",
         "quail", "pheasant", "turkey", "gull", "pigeon", "penguin"};
-    size_t n = 0;
-    while (name[n] && name[n] != ' ' && name[n] != '_') ++n;
-    for (const char *k : kSmall)
-        if (std::strlen(k) == n && std::strncmp(k, name, n) == 0) return true;
+    // EVERY WORD OF THE NAME, not only the first (user 2026-12-08: "a bunny should die in one hit from the arrow" -- the
+    // "snow bunny" was read as "snow" and took two)
+    for (const char *w = name; *w;) {
+        size_t n = 0;
+        while (w[n] && w[n] != ' ' && w[n] != '_') ++n;
+        for (const char *k : kSmall)
+            if (n > 0 && std::strlen(k) == n && std::strncmp(k, w, n) == 0) return true;
+        w += n;
+        while (*w == ' ' || *w == '_') ++w;
+    }
     return false;
 }
 

@@ -682,6 +682,15 @@ class Streamline {
             status_ = "DLSSGSetOptions failed (" + std::to_string(int(r)) + ")";
             return false;
         }
+        // A NEW MODE FORGETS THE OLD ONE'S COUNT (user 2026-12-08: "when adjusting the frame gen, the fps in the top left
+        // corner doesnt seem to be displaying right" / "make sure the fps counter is accurate"): the cached "presenting 6 of
+        // 6" outlived a switch to 2x -- the menu runs with generation off, which stops the polls, so the first second (or
+        // more) back at 2x multiplied the rendered rate by 6. Now: "not counted yet" (the mode asked, see framesPresented)
+        // and polled on the very next frame
+        if (f != fg_) {
+            cachedPresented_ = 0;
+            lastPoll_ = {};
+        }
         fg_ = f;
         return true;
     }
@@ -1260,9 +1269,8 @@ class Streamline {
     void refreshState() const {
         if (!slDLSSGGetState_) return;
         const auto now = std::chrono::steady_clock::now();
-        // (every 250 ms while the count still reads 0, so the real one takes over as soon as DLSS-G has it)
-        if (cachedValid_ && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll_).count() <
-                                (cachedPresented_ <= 0 ? 250 : 1000))
+        // (every 250 ms -- it was 1 s once the count read: the fps corner lagged a mode change by that much; 2026-12-08)
+        if (cachedValid_ && std::chrono::duration_cast<std::chrono::milliseconds>(now - lastPoll_).count() < 250)
             return;
         lastPoll_ = now;
 

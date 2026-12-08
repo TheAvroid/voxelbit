@@ -270,13 +270,19 @@ void ForestApp::applyNewWater(bool repaint) {
     }
 }
 
+// (platform/args.cpp -- the file as this run last read or wrote it; see gSettingsSeen there)
+const char *settingsSeen();
+void settingsSeenSet(const std::string &text);
+
 void ForestApp::saveSettings() {
     if (opt_.background || opt_.settingsSkipped) return;   // a run that never read the file never writes it
     const std::string path = settingsFile();
     if (path.empty()) return;
+    // (this run's rows go to a side file first, then are merged with the file's own -- see the end)
+    const std::string mine = path + ".mine";
     // THE LIVE VALUES, which is not always opt_: the field of view and the
     // coordinate readout are members of their own once the game has loaded.
-    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+    if (FILE *f = std::fopen(mine.c_str(), "wb")) {
         // (no "dlss" or "fg" since 2026-10-07 -- they left the menu; see loadSettings)
         std::fprintf(f, "sensitivity %.4f\nfov %.2f\nfullscreen %d\ncompass %d\ncrosshair %d\n"
                         "coords %d\nvolume %.3f\nambience %.3f\nsfx %.3f\n"
@@ -319,7 +325,77 @@ void ForestApp::saveSettings() {
         for (int a = 0; a < kBindActs; ++a)
             if (opt_.binds[a]) std::fprintf(f, "bind_%s %u\n", bindSaveName(a), unsigned(opt_.binds[a]));
         std::fclose(f);
+    } else {
+        return;
     }
+    // -- ONLY THE ROWS THIS RUN CHANGED (user 2026-12-08: "the footsteps slider keeps resetting, prevent settings from
+    //    resetting" / "it should remember the players settings"). Every launcher shares this one file, and each used to write
+    //    ALL its rows on the way out -- so a second window (physics.bat beside earth.bat) closed last put back its launch-time
+    //    copy of a slider moved in the first. A row whose value is still what this run read (or last wrote) takes the
+    //    file's current value instead; a row this run moved is written as it is. No copy seen yet (a run blinked in after
+    //    its launch read): everything written as before.
+    const auto slurp = [](const std::string &p) {
+        std::string s;
+        if (FILE *g = std::fopen(p.c_str(), "rb")) {
+            char buf[4096];
+            for (size_t got; (got = std::fread(buf, 1, sizeof buf, g)) > 0;) s.append(buf, got);
+            std::fclose(g);
+        }
+        return s;
+    };
+    // (the rows in order, "key" -> "value"; a key may be missing)
+    const auto rows = [](const std::string &text) {
+        std::vector<std::pair<std::string, std::string>> out;
+        size_t at = 0;
+        while (at < text.size()) {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            std::string line = text.substr(at, end - at);
+            at = end + 1;
+            while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
+            const size_t sp = line.find(' ');
+            if (line.empty() || sp == std::string::npos) continue;
+            out.emplace_back(line.substr(0, sp), line.substr(sp + 1));
+        }
+        return out;
+    };
+    const auto find = [](const std::vector<std::pair<std::string, std::string>> &r, const std::string &k) -> const std::string * {
+        for (const auto &kv : r)
+            if (kv.first == k) return &kv.second;
+        return nullptr;
+    };
+    const std::string ourText = slurp(mine), diskText = slurp(path), seenText = settingsSeen();
+    std::string outText = ourText;
+    int kept = 0;
+    if (!seenText.empty() && !diskText.empty() && diskText != seenText) {
+        const auto ours = rows(ourText), disk = rows(diskText), seen = rows(seenText);
+        outText.clear();
+        const auto put = [&](const std::string &k, const std::string &v) { outText += k + " " + v + "\n"; };
+        for (const auto &kv : ours) {
+            const std::string *s = find(seen, kv.first), *d = find(disk, kv.first);
+            if (s && *s == kv.second && d) {   // untouched here: the file's own (another window's) value
+                if (*d != kv.second) ++kept;
+                put(kv.first, *d);
+            } else if (s && *s == kv.second && !d) {
+                ++kept;   // untouched here and taken out there (a key put back to its default): left out
+            } else {
+                put(kv.first, kv.second);   // moved here: ours
+            }
+        }
+        // ...and a row only the file has: kept, unless this run had it and dropped it
+        for (const auto &kv : disk)
+            if (!find(ours, kv.first)) {
+                if (find(seen, kv.first)) continue;
+                put(kv.first, kv.second), ++kept;
+            }
+    }
+    if (FILE *f = std::fopen(path.c_str(), "wb")) {
+        std::fwrite(outText.data(), 1, outText.size(), f);
+        std::fclose(f);
+        settingsSeenSet(outText);
+    }
+    std::remove(mine.c_str());
+    if (kept > 0) std::printf("v2: settings saved -- %d row(s) another window changed kept as they are\n", kept);
 }
 
 // THE ESC PANEL'S RESTART, asked (ui/app_gui.cpp ForestApp::beginRestart): onShutdown relaunches the players' build

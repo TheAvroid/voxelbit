@@ -427,8 +427,11 @@ class Physics {
     // and the two halves have to be born wearing the rotation the solver had
     // already given their parent or they snap upright on the frame they part.
     // xyzw, matching World::Debris::quat and Physics::poseOf.
+    // (piece: a shatter piece / loose part -- World::makeLooseBody -- its own solver iterations, kPieceIters; the whole
+    //  felled trunk keeps 16 / 8)
     int addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
-                        float density, const float *quat = nullptr, int crownFrom = -1, float crownDensity = 0.0f);
+                        float density, const float *quat = nullptr, int crownFrom = -1, float crownDensity = 0.0f,
+                        bool piece = false);
 
     // RAISE A BODY BY dy, KEEPING ITS TURN. The backstop for something too
     // long to be described by one clamp -- see the note in World::updateDebris
@@ -595,6 +598,7 @@ class Physics {
         if (jolt_) { jolt_->setSimulated(h, on); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        if (!on) pxRemoveHinges(h);   // (a joint cannot hold a body that is out of the scene)
         bodies_[size_t(h)]->setActorFlag(physx::PxActorFlag::eDISABLE_SIMULATION, !on);
 #else
         (void)h;
@@ -863,6 +867,7 @@ class Physics {
         if (jolt_) { jolt_->releaseBody(h); return; }   // (V2_JOLT: player/joltworld.h)
 #if V2_HAS_PHYSX
         if (h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return;
+        pxRemoveHinges(h);   // (its hinge first -- see pxAddHinge)
         scene_->removeActor(*bodies_[size_t(h)]);
         bodies_[size_t(h)]->release();
         bodies_[size_t(h)] = nullptr;
@@ -1183,11 +1188,22 @@ class Physics {
     bool onJolt() const { return jolt_ != nullptr; }   // (V2_JOLT)
     // -- JOLT ONLY (physics.bat; on PhysX each is a no-op: -1 / false / 0) -- see player/joltworld.h ------------------------
     // the felled tree's tearing hinge (raw felling) and the 10 cm voxel ground tiles (voxel-native collision)
+    // ...AND ON PHYSX TOO SINCE 2026-12-08 (user: "the chunks are still flying in the air" -> "a hinge that tears" -> "yea
+    // do 1"): a revolute joint to the world, free only the way it falls, torn as Jolt's is -- see pxAddHinge (physics.cpp)
     int addHinge(int h, const Vec3 &pivot, const Vec3 &axis, float minRad, float maxRad, float breakN, float breakRad) {
-        return jolt_ ? jolt_->addHinge(h, pivot, axis, minRad, maxRad, breakN, breakRad) : -1;
+        return jolt_ ? jolt_->addHinge(h, pivot, axis, minRad, maxRad, breakN, breakRad)
+                     : pxAddHinge(h, pivot, axis, minRad, maxRad, breakN, breakRad);
     }
-    void removeHinges(int h) { if (jolt_) jolt_->removeHinges(h); }
-    int liveHinges() const { return jolt_ ? jolt_->liveHinges() : 0; }
+    void removeHinges(int h) {
+        if (jolt_) jolt_->removeHinges(h);
+        else pxRemoveHinges(h);
+    }
+    int liveHinges() const { return jolt_ ? jolt_->liveHinges() : pxLiveHinges(); }
+    // (PhysX's, physics.cpp: the joints live in a fixed table there, not in a member -- blink-safe)
+    int pxAddHinge(int h, const Vec3 &pivot, const Vec3 &axis, float minRad, float maxRad, float breakN, float breakRad);
+    void pxRemoveHinges(int h);
+    int pxLiveHinges() const;
+    void pxTearHinges();   // (after each step: the wood that carried more than it holds, or bent past its limit)
     bool addGlue(int a, int b, float breakN, float breakNm) { return jolt_ ? jolt_->addGlue(a, b, breakN, breakNm) : false; }
     int liveGlue() const { return jolt_ ? jolt_->liveGlue() : 0; }
     int takeGlueTorn() { return jolt_ ? jolt_->takeGlueTorn() : 0; }

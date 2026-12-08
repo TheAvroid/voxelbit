@@ -123,7 +123,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
             const std::string base = life + "/" + baseOf(kMarchSpec[k].dir);
             if (march_[k].empty()) {
                 std::printf("  %-8s no baked strip -- the generated one\n", kMarchSpec[k].name);
-                loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : (k == kMarchHare || k == kMarchSnowBunny) ? 11 : 16,   // the generators' walks are 16 (the hare hops 11)
+                loadStrip(world, life + "/" + gen, k == kMarchAlligator ? 10 : (k == kMarchHare || k == kMarchSnowBunny || k == kMarchRabbit) ? 11 : 16,   // the generators' walks are 16 (the hare hops 11)
                           &march_[k], kMarchSpec[k].name,
                           &marchHX_[k], &marchHZ_[k], kMarchSpec[k].matchTol);
                 baked_[k] = false;
@@ -198,6 +198,7 @@ bool Bunnies::load(World &world, const std::string &dir) {
         if (!baked_[kMarchBeaver]) body(kMarchBeaver, 0.26f, 0.60f);
         if (!baked_[kMarchHare]) body(kMarchHare, 0.17f, 0.45f);
         if (!baked_[kMarchSnowBunny]) body(kMarchSnowBunny, 0.17f, 0.45f);
+        if (!baked_[kMarchRabbit]) body(kMarchRabbit, 0.17f, 0.45f);
         if (!baked_[kMarchMountainGoat]) body(kMarchMountainGoat, 0.40f, 1.40f);
         if (!baked_[kMarchChipmunk]) body(kMarchChipmunk, 0.10f, 0.38f);
         if (!baked_[kMarchGrouse]) body(kMarchGrouse, 0.21f, 0.38f);
@@ -829,6 +830,7 @@ auto Bunnies::speciesOf(int kind) -> mammalgen::Species {
            : kind == kMarchBeaver ? mammalgen::kBeaver
            : kind == kMarchHare ? mammalgen::kHare
            : kind == kMarchSnowBunny ? mammalgen::kSnowRabbit
+           : kind == kMarchRabbit ? mammalgen::kRabbit
            : kind == kMarchChipmunk ? mammalgen::kChipmunk
            : kind == kMarchGrouse ? mammalgen::kGrouse
            : kind == kMarchMonkey ? mammalgen::kSpiderMonkey
@@ -1141,6 +1143,7 @@ auto Bunnies::genDirOf(int k) -> const char * {
         case kMarchBeaver: return "gen_beaver";
         case kMarchHare: return "gen_hare";
         case kMarchSnowBunny: return "gen_snowrabbit";
+        case kMarchRabbit: return "gen_rabbit";   // (the fallback only -- the rabbit is baked, 2026-12-08)
         case kMarchChipmunk: return "gen_chipmunk";
         case kMarchGrouse: return "gen_grouse";
         case kMarchMonkey: return "gen_monkey";

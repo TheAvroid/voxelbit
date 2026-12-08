@@ -87,6 +87,10 @@ bool Physics::init() {
     {
         static const bool kOld = std::getenv("V2_CORE_OLD") != nullptr;
         const unsigned hw = std::thread::hardware_concurrency();
+        // ...UP TO TWELVE SINCE 2026-12-08 (user, a 50 m tree's 896 pieces: "keep 896, more threads"): HALF the machine's,
+        // 2 to 12 -- 6 -> 12 on the 28-thread dev PC; the break's steps were 10-20 ms on six
+        // (...BACK TO SIX THE SAME MORNING: the A/B -- 896 pieces, 3 runs each -- solver 1524 ms at 6 vs 1513 at 12 over the
+        //  5 s after the break, worst step 42-48 ms both: one touching pile does not spread over threads)
         unsigned n = kOld ? 2u : std::min(6u, std::max(2u, hw / 4u));
         if (const char *e = std::getenv("V2_PHYS_THREADS")) n = unsigned(std::max(1, std::atoi(e)));   // (a MEASURING switch)
         dispatcher_ = physx::PxDefaultCpuDispatcherCreate(n);
@@ -126,7 +130,7 @@ bool Physics::init() {
     }
 
     ready_ = true;
-    status_ = "scene up, CPU solver, 2 worker threads";
+    status_ = "scene up, CPU solver, " + std::to_string(dispatcher_ ? dispatcher_->getWorkerCount() : 0u) + " worker threads";
     return true;
 #endif
 }
@@ -612,7 +616,7 @@ int Physics::addChunkBody(const Vec3 *pts, int n, const Vec3 &centre, float yawR
 }
 
 int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, float yawRad,
-                        float density, const float *quat, int crownFrom, float crownDensity) {
+                        float density, const float *quat, int crownFrom, float crownDensity, bool piece) {
     if (jolt_) return jolt_->addCompoundBody(boxes, n, origin, yawRad, density, quat, crownFrom, crownDensity);   // (V2_JOLT: player/joltworld.h)
 #if !V2_HAS_PHYSX
     (void)boxes; (void)n; (void)origin; (void)yawRad; (void)density; (void)quat;
@@ -695,7 +699,19 @@ int Physics::addCompoundBody(const VoxBox *boxes, int n, const Vec3 &origin, flo
     // MORE ITERATIONS THAN A CHIP GETS. A twenty-six metre body resting on a
     // height field along its whole length is a long chain of contacts, and
     // an under-solved one settles by shivering.
-    a->setSolverIterationCounts(16, 8);
+    // ...BUT A PIECE IS NOT A 26 m TRUNK (user 2026-12-08, the 896-piece break's lag: "continue" to the A/B): every shatter
+    // piece got the trunk's 16 / 8 too, and a pile of 896 touching pieces paid it on 35k pairs a step. V2_PIECE_ITERS
+    // "pos,vel" sets the pieces' (the A/B's switch); the trunk keeps 16 / 8.
+    // 4 / 2 BY THE A/B (headless --fell-test, the 896-piece break, 3 runs each, solver ms over the 5 s after it / worst
+    // step): 16/8 1509 / 43 -- 8/4 1167 / 39 -- 4/2 1025 / 33 -- 4/1 1067 / 31 -- 2/1 1052 / 31 (settles slower). The pile
+    // asleep at the same 7-10 s, no FLOATING or SPAZZING in any run. Below 4/2 nothing is left to win: the rest is contacts
+    static const std::pair<int, int> kPieceIters = [] {
+        int p = 4, v = 2;
+        if (const char *e = std::getenv("V2_PIECE_ITERS")) std::sscanf(e, "%d,%d", &p, &v);
+        return std::pair<int, int>{std::clamp(p, 1, 255), std::clamp(v, 0, 255)};
+    }();
+    if (piece) a->setSolverIterationCounts(physx::PxU32(kPieceIters.first), physx::PxU32(kPieceIters.second));
+    else a->setSolverIterationCounts(16, 8);
     scene_->addActor(*a);
     for (size_t k = 0; k < bodies_.size(); ++k)
         if (!bodies_[k]) { bodies_[k] = a; return int(k); }
@@ -714,6 +730,7 @@ void Physics::setKinematic(int h, bool on) {
     // every dynamic body here is created with it (a chip is small and a
     // lip is thin), so "on" is what a dynamic body should return to.
     if (on) {
+        pxRemoveHinges(h);   // (held by hand / at an impact now: no joint)
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eENABLE_CCD, false);
         a->setRigidBodyFlag(physx::PxRigidBodyFlag::eKINEMATIC, true);
     } else {
@@ -726,6 +743,108 @@ void Physics::setKinematic(int h, bool on) {
 #else
     (void)h;
     (void)on;
+#endif
+}
+
+// -- THE FELLED TREE'S HINGE OF WOOD, ON PHYSX (user 2026-12-08: "the chunks are still flying in the air" -> "yea do 1") --
+// v2_edit_034: a 50 m tree's butt struck its own stump at 70 degrees on the way down, the blow tripled its spin (0.6 ->
+// 1.9 rad/s) and the 896 pieces it broke into carried it -- the butt's thrown 30-40 m/s up. A feller leaves a strip of
+// uncut wood at the front of the cut: the trunk turns on it, held to the stump, and the strip tears near the ground. So, as
+// Jolt's (joltworld.cpp addHinge, 11-26): a revolute joint to the world at the strip, about the fall's axis, free only the
+// way it falls; torn when it has gone over past breakRad or carries more than breakN once ~20 degrees over (standing, the
+// strip carries the whole trunk -- a real hinge holds that). Nothing pushes: gravity takes it over the strip.
+// THE TABLE IS A FIXED ARRAY, constant-initialised (blink: no member, no guarded static). 32 trees hinged at once at most.
+namespace {
+struct PxHingeRec {
+#if V2_HAS_PHYSX
+    physx::PxRevoluteJoint *j;
+#else
+    void *j;
+#endif
+    int body;
+    float breakN, breakRad;
+    int id;
+};
+constexpr int kPxHinges = 32;
+PxHingeRec gPxHinge[kPxHinges];
+int gPxHingeNext = 0;
+bool gPxExtInit = false;
+}  // namespace
+
+int Physics::pxAddHinge(int h, const Vec3 &pivot, const Vec3 &axis, float minRad, float maxRad, float breakN, float breakRad) {
+#if V2_HAS_PHYSX
+    if (!ready_ || !physics_ || !scene_ || h < 0 || size_t(h) >= bodies_.size() || !bodies_[size_t(h)]) return -1;
+    physx::PxRigidDynamic *b = bodies_[size_t(h)];
+    if (b->getActorFlags() & physx::PxActorFlag::eDISABLE_SIMULATION) return -1;
+    if (b->getRigidBodyFlags() & physx::PxRigidBodyFlag::eKINEMATIC) return -1;
+    const float al = std::sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z);
+    if (al < 1e-4f) return -1;
+    int slot = -1;
+    for (int k = 0; k < kPxHinges && slot < 0; ++k)
+        if (!gPxHinge[k].j) slot = k;
+    if (slot < 0) return -1;
+    if (!gPxExtInit) gPxExtInit = PxInitExtensions(*physics_, nullptr);
+    // THE JOINT'S AXIS IS ITS FRAME'S X: the shortest turn of +x onto the hinge axis
+    const physx::PxVec3 a(axis.x / al, axis.y / al, axis.z / al), x(1.0f, 0.0f, 0.0f);
+    const float dot = x.dot(a);
+    physx::PxQuat q;
+    if (dot < -0.9999f) {
+        q = physx::PxQuat(physx::PxPi, physx::PxVec3(0.0f, 1.0f, 0.0f));
+    } else {
+        const physx::PxVec3 c = x.cross(a);
+        q = physx::PxQuat(c.x, c.y, c.z, 1.0f + dot).getNormalized();
+    }
+    const physx::PxTransform world(physx::PxVec3(pivot.x, pivot.y, pivot.z), q);
+    const physx::PxTransform local1 = b->getGlobalPose().getInverse() * world;
+    physx::PxRevoluteJoint *j = physx::PxRevoluteJointCreate(*physics_, nullptr, world, b, local1);
+    if (!j) return -1;
+    j->setLimit(physx::PxJointAngularLimitPair(std::clamp(minRad, -physx::PxPi, 0.0f), std::clamp(maxRad, 0.0f, physx::PxPi)));
+    j->setRevoluteJointFlag(physx::PxRevoluteJointFlag::eLIMIT_ENABLED, true);
+    b->wakeUp();
+    gPxHinge[slot] = PxHingeRec{j, h, breakN, breakRad, ++gPxHingeNext};
+    return gPxHingeNext;
+#else
+    (void)h, (void)pivot, (void)axis, (void)minRad, (void)maxRad, (void)breakN, (void)breakRad;
+    return -1;
+#endif
+}
+
+void Physics::pxRemoveHinges(int h) {
+#if V2_HAS_PHYSX
+    for (int k = 0; k < kPxHinges; ++k)
+        if (gPxHinge[k].j && gPxHinge[k].body == h) {
+            gPxHinge[k].j->release();
+            gPxHinge[k] = PxHingeRec{};
+        }
+#else
+    (void)h;
+#endif
+}
+
+int Physics::pxLiveHinges() const {
+    int n = 0;
+    for (int k = 0; k < kPxHinges; ++k) n += gPxHinge[k].j ? 1 : 0;
+    return n;
+}
+
+void Physics::pxTearHinges() {
+#if V2_HAS_PHYSX
+    for (int k = 0; k < kPxHinges; ++k) {
+        PxHingeRec &hg = gPxHinge[k];
+        if (!hg.j) continue;
+        physx::PxVec3 f(0.0f), t(0.0f);
+        hg.j->getConstraint()->getForce(f, t);
+        const float force = f.magnitude(), ang = hg.j->getAngle();
+        if ((force > hg.breakN && ang > 0.35f) || ang > hg.breakRad) {
+            std::printf("physx: hinge %d (body %d) tore at %.0f degrees, %.0f kN on it (holds %.0f kN)\n", hg.id, hg.body,
+                        double(ang * 57.29578f), double(force * 0.001f), double(hg.breakN * 0.001f));
+            std::fflush(stdout);
+            hg.j->release();
+            hg = PxHingeRec{};
+        } else if (hg.body >= 0 && size_t(hg.body) < bodies_.size() && bodies_[size_t(hg.body)]) {
+            bodies_[size_t(hg.body)]->wakeUp();   // (a hinged tree never sleeps standing -- as Jolt's)
+        }
+    }
 #endif
 }
 
@@ -955,10 +1074,28 @@ void Physics::step(float dt) {
     // kFrameBudgetMs no more are started: what is left is dropped as the backlog below is, and the pile settles a little
     // behind the clock for those frames. A cheap frame never meets it (8 steps of 0.1 ms). V2_CORE_OLD=1: the cap alone
     static const bool kTimeBudget = std::getenv("V2_CORE_OLD") == nullptr;
-    constexpr double kFrameBudgetMs = 8.0;
+    // ...12 SINCE 2026-12-08 (user: "the chunks still dont seem to be obeying the same laws of gravity as the felled tree"):
+    // a settling 896-piece pile steps at 4-5 ms; at ~22 fps a frame needs ~2.7 steps, and 8 ms let two through -- the
+    // rest dropped, the pieces ~70% of real time while the one-body tree before them had all of it. 12 ms runs the three
+    // (the frame ~3-4 fps dearer while a pile settles). A 30-40 ms step (the break's first second) is still one a frame
+    constexpr double kFrameBudgetMs = 12.0;
+    static double gPhysWallS = 0.0, gPhysDropS = 0.0;   // (the clock line below -- constant-initialised: no guard)
     double spentMs = 0.0;
     bool overBudget = false;
+    // ...AND A DEAR BACKLOG TAKEN IN LONGER STEPS, NOT DROPPED (user 2026-12-08, v2_edit_031: "the tree slowed down when
+    // breaking into chunks. fix this. make it smoother"): a 50 m tree's 896 pieces let go on one frame made every step
+    // 10-20 ms (898 bodies, 27k pairs) against the 8 ms budget, at ~17 fps rendered -- ONE 1/60 s step a 55 ms frame, the
+    // rest dropped: the pieces ran at a third of real time. When the queued 1/60 s steps cannot fit the budget, each step
+    // takes up to kCatchUpH of the backlog instead -- the same cost a step, the clock kept (~85% of real time at 17 fps, all
+    // of it at 20+). Raw physics still: a longer integration step, nothing pushed. A cheap frame never meets it
+    // ...OFF THE SAME MORNING (08:15, the next 50 m tree): the longer steps sank ~980 pieces deeper into each other and
+    // each step cost MORE -- 52 / 188 / 348 ms, the solver 4.1 s of 5 -- far worse than the drop. Left in, switched off
+    constexpr float kCatchUpH = 1.0f / 20.0f;
+    constexpr bool kCatchUpOn = false;
+    const bool catchUp = kCatchUpOn && kTimeBudget && stepMs_ * double(acc_ / h) > kFrameBudgetMs && acc_ >= 2.0f * h;
+    float hs = h;   // (this step's length)
     while (acc_ >= h && guard++ < cap) {
+        hs = catchUp ? std::min(acc_, kCatchUpH) : h;
         // -- A SOLVER STEP THAT COSTS A FRAME SAYS SO ------------------
         //
         // (user 2026-09-22: "right before it breaks into chunks, it
@@ -975,15 +1112,16 @@ void Physics::step(float dt) {
         // question: a slow step with forty bodies is a different fault
         // from a slow step with five hundred.
         const auto t0 = std::chrono::steady_clock::now();
-        if (preStep) preStep(h);   // (the car's wheels -- see preStep)
+        if (preStep) preStep(hs);   // (the car's wheels -- see preStep)
         liftTimber();
-        airAndWater(h);
+        airAndWater(hs);
         {   // (a limb's hold over this step -- BranchBreak)
             static const float kBranchBreakN = envOr("V2_BRANCH_N", 600.0f);
-            gBranchBreak.maxImpulse = kBranchBreakN * h;
+            gBranchBreak.maxImpulse = kBranchBreakN * hs;
         }
-        scene_->simulate(h);
+        scene_->simulate(hs);
         scene_->fetchResults(true);
+        pxTearHinges();   // (the felled tree's strip of wood -- see pxAddHinge)
         // the rise clamp is off with the rest of the tuning (2026-09-30,
         // "raw physics"); V2_TIMBER_CLAMP=1 brings it back. KNOWN: without
         // it a 21 m pine landing on a slope (--spawn 3582531997
@@ -1027,7 +1165,7 @@ void Physics::step(float dt) {
             }
             std::fflush(stdout);
         }
-        acc_ -= h;
+        acc_ -= hs;
         spentMs += ms;
         if (kTimeBudget && spentMs >= kFrameBudgetMs && acc_ >= h) {
             overBudget = true;
@@ -1060,11 +1198,23 @@ void Physics::step(float dt) {
         // cascade; one that prints it in a burst was in it.
         if (loudLeft_ > 0) {
             --loudLeft_;
-            std::printf("v2: PHYSICS backlog dropped (%d substeps queued, %.1f ms each)\n",
-                        guard, stepMs_);
+            std::printf("v2: PHYSICS backlog dropped (%d substeps queued, %.1f ms each%s)\n",
+                        guard, stepMs_, catchUp ? ", caught up in steps of up to 1/20 s" : "");
             std::fflush(stdout);
         }
+        gPhysDropS += acc_;   // (the sim time thrown away -- the clock line below)
         acc_ = 0.0f;
+    }
+    // THE CLOCK, SAID EVERY 5 s IT SLIPS (2026-12-08): how much of the wall's time the bodies actually lived -- "slow
+    // motion" in numbers, which loudLeft_'s first-forty cap could not show after a session's first piles
+    gPhysWallS += double(dt);
+    if (gPhysWallS >= 5.0) {
+        if (gPhysDropS > 0.05)
+            std::printf("v2: PHYSICS clock: %.2f s of sim in %.2f s (%.0f%% of real time, %.2f s dropped), last step %.1f ms\n",
+                        gPhysWallS - gPhysDropS, gPhysWallS, 100.0 * (gPhysWallS - gPhysDropS) / gPhysWallS, gPhysDropS,
+                        stepMs_),
+                std::fflush(stdout);
+        gPhysWallS = 0.0, gPhysDropS = 0.0;
     }
 #else
     (void)dt;

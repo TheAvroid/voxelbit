@@ -972,7 +972,7 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
     // modern text"): the panel's face (yFont_, Jost, its letters spaced and in capitals), in the middle of the view -- the
     // ring's middle
     {
-        if (gRingName[0]) {
+        if (gRingName[0] && !cinema_) {   // (the cinema draws the console only -- see the call in app_gui.cpp)
             styleV2 rs(pGui, px3_, 1.0f, fbH);
             px3Font rf(yFont_ ? yFont_ : px3_);
             ImFont *f = ImGui::GetFont();
@@ -989,7 +989,7 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
     // THE AMMO COUNT, IN THE PANEL'S FACE (user 2026-11-20: "the ammo counter ... is still using the old pixel text... use
     // the new modern text"): where setStackBadge put it (gAmmoX/Y, beside the gun as the [K] card places it), Jost, white,
     // a soft shadow under it so it reads over the bright sky -- while it is fresh (set this frame or the last few)
-    if (gAmmoText[0] && gAmmoAtMs >= 0.0 && simMs_ - gAmmoAtMs < 120.0 && !menuOpen_) {
+    if (gAmmoText[0] && gAmmoAtMs >= 0.0 && simMs_ - gAmmoAtMs < 120.0 && !menuOpen_ && !cinema_) {
         styleV2 as(pGui, px3_, 1.0f, fbH);
         px3Font af(yFont_ ? yFont_ : px3_);
         ImFont *f = ImGui::GetFont();
@@ -1162,7 +1162,9 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
             const float hfs = fs * style.scale;
             const auto hWidth = [&](const char *t) { return font->CalcTextSizeA(hfs, 1e9f, 0.0f, t).x; };
             const float hTrail = font->ConfigData ? font->ConfigData->GlyphExtraSpacing.x * (hfs / maxf(1.0f, font->FontSize)) : 0.0f;
-            const float ih = floorf(u * 1.9f), gap = floorf(u * 0.6f), padX = u;
+            // (THE PROMPT BOX'S HEIGHT -- user 2026-12-08: "make the /help suggestion pill boxes the same height as the main
+            //  console box ... keep the width though": h, the box's own, for 1.9 u; the width below as it was)
+            const float ih = floorf(h), gap = floorf(u * 0.6f), padX = u;
             float cw = 0.0f;
             for (const Cmd &cmd : kCmds) {
                 if (opt_.playerBuild && !cmd.player) continue;

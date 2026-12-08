@@ -5272,8 +5272,9 @@ void ForestApp::tickNightEyes() {
             // wolves are the grey canids that read as one)
             bool redEye = false;
             if (e.slot >= kMarchSlot0 && e.slot < kMarchSlot0 + kMarchSlots) {
-                const int mk = bunnies_.marchKindAt(e.slot - kMarchSlot0);
-                redEye = mk == kMarchWolf || mk == kMarchWolfPup;
+                // ...ONLY A HOSTILE ONE'S (user 2026-12-08: "when hostile, have the eyes of the wolf glow red"): a calm wolf
+                // shines green at night as the rest do; one coming for you burns red, day or night
+                redEye = bunnies_.wolfAngry(e.slot - kMarchSlot0);
             }
             const float sc = e.size / VOXEL_M;   // (a cube half a voxel across, by the instance's own scale)
             world_.publishProp(slot, true, nightEyeModel_[redEye ? 1 : 0], 1, 1, 1, e.eye[k], Vec3(sc, 0, 0), Vec3(0, sc, 0), Vec3(0, 0, sc),
@@ -6266,6 +6267,9 @@ bool ForestApp::placeBarrel(int kind) {
         return true;
     }
     if (int(barrels_.size()) >= kBarrelSlots - 1) closeBarrel(), barrels_.erase(barrels_.begin());   // (the oldest goes)
+    // (a new barrel holds a flint and steel and an apple -- user 2026-12-08, see tickBarrels)
+    for (const char *key : {"flint_and_steel", "apple"})
+        if (const int c = craftableFromKey(key); c >= 0) b.items.push_back({c, 1});
     barrels_.push_back(b);
     barrelDirty_ = true;
     saveBarrels();
@@ -6462,6 +6466,19 @@ constexpr int kBarrelVoxMax = 360;
 constexpr float kBarrelVoxFly = 0.38f, kBarrelTakeK = 1.5f;
 static float barrelVoxStep(size_t n) { return std::min(0.06f, n > 1 ? 1.1f / float(n - 1) : 0.06f); }   // (the bench's, or quicker: ~1.5 s at most)
 static float barrelBuildLen(size_t n) { return float(n > 0 ? n - 1 : 0) * barrelVoxStep(n) + kBarrelVoxFly; }
+// AN ITEM BUILDING ITSELF OUT OF A BARREL POPS LIKE A BUBBLE (user 2026-12-08: "add the bubble sounds to earth.bat when
+// something gets built from the barrel or the crafting table"): each voxel home (voxel k lands kBarrelVoxFly after it leaves
+// at k x barrelVoxStep) counts as a chunk taken -- chunkBubble (platform/app_frame.cpp) plays them, one each 45 ms at most.
+// Only while it builds (not the taking apart as it closes), never a jump. Called once from tickCraft (blink: no new local types)
+extern int gChunksTaken;
+static void barrelBuildPops(bool building, float tau, size_t n) {
+    static int landedWas = 0;
+    // (as each voxel LEAVES the mouth, not as it lands -- user 2026-12-08: "can you play the bubble sound earlier, right when it
+    //  starts building": the first pop at once; landing was kBarrelVoxFly = 0.38 s later)
+    const int landed = !building || n == 0 || tau <= 0.0f ? 0 : std::min(int(n), int(tau / barrelVoxStep(n)) + 1);
+    if (building && landed > landedWas && landed - landedWas <= 12) gChunksTaken += landed - landedWas;
+    landedWas = landed;
+}
 static int gLidBarrel = -1;            // (the barrel whose lid is off, or on its way)
 static float gLidT = 0.0f;             // (0 shut .. 1 open)
 static int gLidShownSlot = -1;         // (the prop slot the lid was drawn in last)
@@ -6558,6 +6575,37 @@ void ForestApp::tickBarrels() {
     if (n == 0 && barrelShown_ == 0) return;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     if (ox != barrelOx_ || oz != barrelOz_) barrelOx_ = ox, barrelOz_ = oz, barrelDirty_ = true;
+    // FLINT AND STEEL AND AN APPLE IN THE BARRELS (user 2026-12-08: "I want you to put flint and steel in the barrel by
+    // default. also an apple too"): a new barrel holds them (placeBarrel); the barrels already standing get them ONCE --
+    // each that holds none of the one, one of it -- and a mark file says it is done, so what you take out stays out
+    // (%LOCALAPPDATA%\voxelbit-barrels-stocked[-dev].txt). A block here, no new member (blink)
+    if (n > 0) {
+        static bool stockChecked = false;
+        if (!stockChecked) {
+            stockChecked = true;
+            const char *base = std::getenv("LOCALAPPDATA");
+            const std::string mark = base && *base ? std::string(base) + (opt_.playerSaves ? "\\voxelbit-barrels-stocked.txt"
+                                                                                            : "\\voxelbit-barrels-stocked-dev.txt")
+                                                   : std::string();
+            FILE *mf = mark.empty() ? nullptr : std::fopen(mark.c_str(), "rb");
+            if (mf) {
+                std::fclose(mf);
+            } else if (!mark.empty()) {
+                const int flint = craftableFromKey("flint_and_steel"), apple = craftableFromKey("apple");
+                int added = 0;
+                for (PlacedBarrel &b : barrels_)
+                    for (const int c : {flint, apple}) {
+                        if (c < 0) continue;
+                        bool has = false;
+                        for (const auto &it : b.items) has = has || (it.first == c && it.second > 0);
+                        if (!has) b.items.push_back({c, 1}), ++added;
+                    }
+                saveBarrels();
+                if (FILE *w = std::fopen(mark.c_str(), "wb")) std::fputs("flint and steel + apple put in the barrels\n", w), std::fclose(w);
+                std::printf("v2: barrels -- flint and steel and an apple put in (%d added over %d barrel(s))%c", added, n, 10);
+            }
+        }
+    }
     if (n > 0) {
         static int every = 0;
         const bool look = ++every % 10 == 0 || std::any_of(barrels_.begin(), barrels_.end(), [](const PlacedBarrel &b) { return b.falling; });
@@ -9923,6 +9971,7 @@ void ForestApp::tickCraft(float dt) {
     if (!overBarrel) barrelMenuFor = -1;
     if (!barrelClosing) barrelEmergeTau = std::min(1.0f, barrelEmergeTau + std::clamp(dt, 0.0f, 0.05f) / 0.4f);
     if (!barrelClosing) gBarrelBuildTau = std::min(1e3f, gBarrelBuildTau + std::clamp(dt, 0.0f, 0.05f));
+    barrelBuildPops(overBarrel && !barrelClosing && barrelVox, gBarrelBuildTau, barrelVox ? barrelVox->size() : 0);   // (see barrelBuildPops)
     // (the places themselves no longer rise -- the voxels fly there instead: gBarrelBuildTau)
     const float emS = 1.0f;
     // THE SHOWCASE GOES WITH THE CAMERA, as the voxel bar under it does -- always: NO SHIFT pin (user 2026-10-13:
@@ -10857,7 +10906,19 @@ static const DeckFamily kDeckFamilies[] = {
     {"chicken family", {{"chicken", 0.0f, 0.0f}, {"rooster", 1.3f, -1.2f}, {"baby chick", -0.6f, 1.0f}, {"baby chick", 0.5f, 1.2f},
                         {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the grass snake on the same slot as the cobra") -- the row named "snake" is the grass snake
-    {"cobra and grass snake", {{"cobra", 0.0f, 0.0f}, {"snake", 0.0f, 1.6f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    {"snake", {{"cobra", 0.0f, 0.0f}, {"snake", 0.0f, 1.6f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (user 2026-12-08: the deck's bunny is earth.bat's grown rabbit now -- "rabbit", Bunnies::deckRabbitStrip, not the old
+    //  hand-made life/bunny folder -- and "put the snow bunny and the regular bunny on the same slot, next to one another")
+    // (...THE WILDMESH PAIR ONLY, the snow one BESIDE the tan -- user 2026-12-08: "put it to the side of the tan bunny, not
+    //  behind it" / "remove the old bunnies from the platform": the deck's life stands side-on, so beside is toward the
+    //  camera, as the lizards and the snakes; the grown rabbit and the grown snow bunny come off the deck, see below)
+    // (...THE TAN ONE 10 VOXELS AHEAD -- user 2026-12-08: "move the tan bunny forward by 10 voxels": the deck life faces
+    //  +right, and the lead stands at the middle, so the snow one steps 1 m back along it)
+    // (...THE SNOW BUNNY OFF THE DECK -- user 2026-12-08: "on the asset editor, remove the snow bunny completely as well as in
+    //  earth.bat": the tan one alone; it was {"file:snowrabbit_wm", -1.0f, 1.4f} beside it)
+    // (...AND THE MOUSE BESIDE IT -- user 2026-12-08: "in asset.bat I want you to put a mouse next to it": the game's mouse
+    //  row (life/rat_wm), beside the rabbit toward the camera, as the snow bunny stood)
+    {"bunny", {{"file:rabbit_wm", 0.0f, 0.0f}, {"mouse", 0.0f, 1.1f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the desert and green lizard on one slot") -- both rows are named "gecko"
     {"lizards", {{"dir:gen_gecko", 0.0f, 0.0f}, {"dir:gen_greengecko", 0.0f, 1.4f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the gorilla family on one slot")
@@ -11174,6 +11235,13 @@ void ForestApp::publishDeckCow() {
                             all.erase(all.begin() + std::ptrdiff_t(i));
                             break;
                         }
+                } else if (std::strcmp(mb.name, "rabbit") == 0) {   // (the grown rabbit: the old folder's entry off)
+                    any = any || !bunnies_.deckRabbitStrip(0).empty();
+                    for (size_t i = 0; i < all.size(); ++i)
+                        if (all[i].second == -1 && all[i].first == "bunny") {
+                            all.erase(all.begin() + std::ptrdiff_t(i));
+                            break;
+                        }
                 } else if (std::strncmp(mb.name, "file:", 5) == 0) {
                     any = any || hasStrip(root / fs::path(mb.name + 5)) || !subdirs(root / fs::path(mb.name + 5)).empty();
                     for (size_t i = 0; i < all.size(); ++i)   // (its folder's own entry off)
@@ -11194,6 +11262,14 @@ void ForestApp::publishDeckCow() {
             }
             if (any) all.push_back({kDeckFamilies[g].label, -2 - g});
         }
+        // (THE OLD BUNNIES OFF THE DECK -- user 2026-12-08: "remove the old bunnies from the platform": the hand-made folder
+        //  "bunny" and the grown snow bunny's own entry; the WildMesh pair stands for them on the "bunny" slot)
+        for (size_t i = 0; i < all.size();)
+            if ((all[i].first == "bunny" && all[i].second == -1) ||
+                (all[i].first == "snow bunny" && all[i].second >= 0))
+                all.erase(all.begin() + std::ptrdiff_t(i));
+            else
+                ++i;
         // (the polar bears right after the bear -- user 2026-11-18)
         // (the songbirds first, 1-4 -- user 2026-11-20 -- then the cow, the bears, the rest by name)
         // (...THEN THE SMALL MAMMALS AND THE FISH, EACH TOGETHER -- user 2026-11-22: "put the rodents next to each other... next to
@@ -11446,6 +11522,29 @@ void ForestApp::publishDeckCow() {
                 if (std::strncmp(mb.name, "bird:", 5) == 0) {
                     const int sp = std::atoi(mb.name + 5);
                     if (birds_.deckPerched(sp) > 0) birdClips(sp, got);
+                } else if (std::strcmp(mb.name, "rabbit") == 0) {
+                    // THE GROWN RABBIT (Bunnies::deckRabbitStrip): its hop at the strips' 24 fps, lifted as the wood's is
+                    // (kBunnyHopBake's oy), then its three sittings at the wood's paces (Bunnies::put: 6.3 and 8.4 fps)
+                    static const char *kRabbitClip[4] = {"hop", "sat up", "nibbling", "grooming"};
+                    static const float kRabbitFps[4] = {kBunnyFps, 6.3f, 8.4f, 8.4f};
+                    for (int c = 0; c < 4; ++c) {
+                        DeckClip cl;
+                        cl.name = kRabbitClip[c];
+                        cl.fps = kRabbitFps[c];
+                        cl.owned = false;
+                        int fi = -1;
+                        for (const auto &f : bunnies_.deckRabbitStrip(c)) {
+                            ++fi;
+                            if (f.model < 0) continue;
+                            VrDeerFrame fr;
+                            fr.model = f.model, fr.sx = f.sx, fr.sy = f.sy, fr.sz = f.sz;
+                            if (c == 0) fr.up = float(kBunnyHopBake[std::min(fi, kBunnyJumpFrames - 1)].oy) * VOXEL_M;
+                            deckCowH_ = std::max(deckCowH_, float(fr.sy) * VOXEL_M);
+                            deckCowL_ = std::max(deckCowL_, float(std::max(fr.sx, fr.sz)) * VOXEL_M);
+                            cl.fr.push_back(fr);
+                        }
+                        if (!cl.fr.empty()) got.push_back(std::move(cl));
+                    }
                 } else if (std::strncmp(mb.name, "file:", 5) == 0) {
                     folderClips(root / fs::path(mb.name + 5), got);
                 } else {

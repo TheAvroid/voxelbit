@@ -634,6 +634,40 @@ Vec3 ForestApp::rideMove(bool w, bool s, bool a, bool d, float dt) {
 float rideSeatM() { return kRideSeatM; }
 float rideHeading() { return gRideTh; }
 
+// A BUNNY SHOT WITH AN ARROW RUNS OFF BEFORE IT DIES (user 2026-12-08: "keep it one hit still, but instead of dying
+// immediatly, it runs off for a few seconds before dying and turning into chunks" + "keep the blood spilling effect"):
+// the one arrow is a wound -- it bleeds where it went in, bolts (hearShot) and leaves its trail (app_frame's bloodTrail)
+// -- and kBleedOutMs later it drops where it has got to, in chunks, as the arrow's kill would have left it. A second
+// arrow on the way kills it at once. Globals, not members (blink: the class keeps its size)
+constexpr int kBleedOuts = 16;
+constexpr double kBleedOutMs = 3000.0;
+int gBleedSlot[kBleedOuts] = {};        // the slot + 1; 0 free
+double gBleedAtMs[kBleedOuts] = {};     // when it drops
+static bool bleedsOut(const char *name) {
+    return name && (std::strstr(name, "bunny") || std::strstr(name, "rabbit"));
+}
+void ForestApp::bunnyBleedOutTick() {
+    for (int i = 0; i < kBleedOuts; ++i) {
+        if (gBleedSlot[i] == 0 || simMs_ < gBleedAtMs[i]) continue;
+        const int slot = gBleedSlot[i] - 1;
+        gBleedSlot[i] = 0;
+        Vec3 at{0.0f, 0.0f, 0.0f};
+        float r = 0.0f;
+        const LifeKind kind = lifeKindAt(slot);
+        // (still the one shot: alive, still wounded, still a bunny -- not a slot that moved on to another animal)
+        if (!kind.alive() || !bleedsOut(kind.name) || lifeHits_.hitsOn(slot) <= 0 || lifeHits_.dying(slot) ||
+            !world_.flyerAt(slot, &at, &r))
+            continue;
+        toolSfx_.lifeKilled();
+        lastPieces_ = world_.shatterFlyer(physics_, slot, at, simMs_);
+        particles_.deathBurst(at, simMs_);
+        killLifeAt(slot);
+        lifeHits_.clear(slot);
+        std::printf("v2: the %s bled out -- %d pieces of meat%c", kind.name, lastPieces_, 10);
+        std::fflush(stdout);
+    }
+}
+
 int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shots) {
     if (!world_.flyersLoaded()) return -1;
     if (deckCow()) return -1;   // (asseteditor.bat's animals cannot be killed -- user 2026-11-18: "dont let me be able to kill the life")
@@ -644,8 +678,19 @@ int ForestApp::arrowKill(const Vec3 &from, const Vec3 &p, bool certain, int shot
     // ONE SHOT, WHATEVER IT IS, was v1's arrow; now the draw's worth -- see bowShots (a round: roundsToKill)
     // (an armadillo curled in its shell takes two -- Bunnies::armadilloShut)
     const bool shell = slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.armadilloShut(slot - kMarchSlot0);
+    // (a bunny's first arrow: a wound that bleeds out -- see bunnyBleedOutTick)
+    bool armed = false;
+    for (int i = 0; i < kBleedOuts && !armed; ++i) armed = gBleedSlot[i] == slot + 1;
+    const bool bleedOut = !certain && shots != LifeHits::kSpearShots && bleedsOut(kind.name) && !armed &&
+                          lifeHits_.hitsOn(slot) <= 0;
     const LifeHits::Blow b = lifeHits_.strike(world_, slot, kind, /*oneBlow=*/true, simMs_, /*arrow=*/true, certain,
-                                              certain ? 0 : shots, shell ? 2 : 0);
+                                              certain ? 0 : shots, shell ? 2 : bleedOut ? 2 : 0);
+    if (bleedOut && b.landed && !b.killed)
+        for (int i = 0; i < kBleedOuts; ++i)
+            if (gBleedSlot[i] == 0) {
+                gBleedSlot[i] = slot + 1, gBleedAtMs[i] = simMs_ + kBleedOutMs;
+                break;
+            }
     if (shell) std::printf("v2: shot an armadillo in its shell -- hit %d of %d%s\n", b.hits, b.needed, b.killed ? " (killed)" : "");
     if (!b.landed) return -1;
     if (slot >= kMarchSlot0 && slot < kMarchSlot0 + kMarchSlots && bunnies_.ridden() == slot - kMarchSlot0) {   // (an arrow
@@ -1963,6 +2008,7 @@ auto ForestApp::lifeKindAt(int slot) const -> LifeKind {
         case kMarchBeaver:        return {"beaver", true, true};   // one shot (user 2026-10-14: "make the beaver one shot")
         case kMarchHare:          return {"hare", true, false};
         case kMarchSnowBunny:     return {"snow bunny", true, false};
+        case kMarchRabbit:        return {"rabbit", true, false};   // (the WildMesh one, earth.bat's, 2026-12-08)
         case kMarchGrouse:        return {"grouse", true, false};
         case kMarchChipmunk:      return {"chipmunk", false, false};
         case kMarchMonkey:        return {"monkey", false, false};   // (the tropics', 2026-10-01: no meat)

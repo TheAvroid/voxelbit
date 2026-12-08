@@ -192,6 +192,12 @@ ANIMALS = {
     # plain walk -- its trot is the amble), 1.6 m nose to ringed tail, twice life
     # as the woods' small animals are drawn; its fur cards left out.
     'raccoon':   ('wildmesh100/WildMesh3D/Realistic Animals/Racoon/SK_Racoon.fbx', 'raccoon_wm.spec.json', ('length', 1.60), [], 2.0),
+    # THE WILDMESH RABBIT (user 2026-12-08: "does wildmesh have a bunny?" -> "yes"): its own rig, clips and fur texture, at
+    # the grown rabbit's length (0.9 m) -- to life/rabbit_wm, the asset.bat deck beside earth.bat's grown bunny to compare
+    # (25% SMALLER -- user 2026-12-08: "can you revoxelize the bunny to be 25% smaller": 0.90 -> 0.675 m nose to tail)
+    'rabbit_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Rabbit/SK_Rabbit.fbx', 'rabbit_wm.spec.json', ('length', 0.675), [], 1.0),
+    # ...IN THE GROWN RABBIT'S COATS (paint_rabbit -- user 2026-12-08), and its SNOW BUNNY: the same rig, winter white
+    'snowrabbit_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Rabbit/SK_Rabbit.fbx', 'rabbit_wm.spec.json', ('length', 0.90), [], 1.0),
     # THE COW (user 2026-10-04: "use wildmesh's cow model and put it in the tropics. put
     # them in groups of 2-4") -- Kualoa is a working cattle ranch
     'cow':       ('wildmesh100/WildMesh3D/Realistic Animals/Cow/SK_Cow.fbx', 'cow_wm.spec.json', 2.50, [], 2.0),
@@ -731,6 +737,73 @@ def paint_pig(Pm, F, Frgb):
     _ramp(Frgb, snout, PIG_SNOUT, lum)
     _ramp(Frgb, ~(hoof | snout), PIG_BODY, lum)
     print('           pig: %d tris -- snout %d, hooves %d' % (len(F), int(snout.sum()), int(hoof.sum())))
+
+
+# THE GROWN RABBIT'S OWN COLOURS (engine/src/ai/mammalgen.h, the `rab` coat -- user 2026-12-08: "recolor the new bunny to
+# match the existing bunny. also make a new snow bunny as well"): tan, a shade darker along the back, white beneath, cream
+# feet, the ears tipped a deeper tan; the snow bunny's winter white, its ear tips black
+RABBIT_COAT = [(189, 152, 104), (201, 164, 114), (212, 176, 126)]
+RABBIT_BACK = [(168, 132, 88), (178, 140, 94)]
+RABBIT_WHITE = [(232, 228, 216), (242, 238, 228), (246, 244, 238)]
+RABBIT_FEET = [(214, 204, 184), (226, 216, 196)]
+RABBIT_EARTIP = [(140, 104, 70)]
+RABBIT_EYE = [(16, 12, 10)]
+SNOWRABBIT_COAT = [(232, 231, 228), (244, 243, 238), (250, 249, 246)]
+SNOWRABBIT_BACK = [(220, 219, 216), (226, 225, 222)]
+SNOWRABBIT_WHITE = [(246, 245, 242), (250, 249, 246)]
+SNOWRABBIT_FEET = [(206, 204, 200), (214, 212, 208)]
+SNOWRABBIT_EARTIP = [(30, 28, 28)]
+
+
+def paint_rabbit(Pm, F, Frgb, d, snow=False):
+    """WildMesh's rabbit in the grown rabbit's coat, on the rest-pose TRIANGLES (they ride every clip): placed facing -y,
+    z up. The feet the lowest 6% of the height; the ear tips the top 6%; white where the face looks down (the belly, the
+    throat, under the tail) or where the texture is already pale (its chest, chin and cotton tail); the eyes where the
+    texture is near black on the head; a darker band along the back (the top quarter, facing up); the rest the coat --
+    each part keeping the texture's own light and dark by rank (_ramp)."""
+    T = Pm[F]
+    C = T.mean(1)
+    lo, hi = C.min(0), C.max(0)
+    yn = (C[:, 1] - lo[1]) / max(1e-6, hi[1] - lo[1])   # 0 the nose .. 1 the tail
+    zn = (C[:, 2] - lo[2]) / max(1e-6, hi[2] - lo[2])   # 0 the feet .. 1 the ear tips
+    N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0])
+    N = N / np.maximum(np.linalg.norm(N, axis=1), 1e-12)[:, None]
+    # (the mesh's winding: the faces near the top should look up -- if most look down, every normal is turned round)
+    if N[zn > 0.80, 2].mean() < 0.0:
+        N = -N
+    ny, nz = N[:, 1], N[:, 2]
+    lum = Frgb @ np.array([0.299, 0.587, 0.114])
+    feet = zn < 0.06
+    # (the ear tips are NOT painted by height -- a 10 cm voxel's colour vote took and lost them frame to frame, and the
+    #  head lowered to graze dropped them under the band -- user 2026-12-08: "keep the tips of the ear on the snow bunny
+    #  still" / "same goes for the tan bunny, but the tips are a darker tan": the spec's earTips stamp one a side, below)
+    tips = np.zeros(len(F), bool)
+    # (the eyes are NOT painted off the texture's dark triangles -- at 10 cm they won and lost their voxel frame to frame,
+    #  the flicker -- user 2026-12-08: "they keep flickering"; the spec's eyesFromHead + eyesRow + markColour stamp one a side)
+    eye = np.zeros(len(F), bool)
+    # WHITE ON THE BELLY AND THE TAIL ONLY (user 2026-12-08: "the tan bunny as white on its back which is wrong, there
+    # should only be white on its belly, like the old bunnies" / "and the tail should be white too"): the belly is what
+    # faces down between the legs; the cotton tail is its own bones' (spec marks tail1/tail2 -- Tail1, Tail2) -- the
+    # back end by position took the whole rump
+    def has(key):
+        if ('mark_' + key) not in d or not len(d['mark_' + key]):
+            return np.zeros(len(F), bool)
+        m = np.zeros(max(F.max(), d['mark_' + key].max()) + 1, bool)
+        m[d['mark_' + key]] = True
+        return m[F].any(1)
+    under = (nz < -0.30) & (zn < 0.50) & (yn > 0.12) & (yn < 0.88)
+    tail = has('tail1') | has('tail2')
+    white = (under | tail) & ~feet & ~eye & ~tips
+    back = (zn > 0.50) & (nz > 0.35) & (yn > 0.25) & ~white & ~tips & ~eye & ~tail
+    coat = ~(feet | tips | eye | white | back)
+    _ramp(Frgb, feet, SNOWRABBIT_FEET if snow else RABBIT_FEET, lum)
+    _ramp(Frgb, tips, SNOWRABBIT_EARTIP if snow else RABBIT_EARTIP, lum)
+    _ramp(Frgb, eye, RABBIT_EYE, lum)
+    _ramp(Frgb, white, SNOWRABBIT_WHITE if snow else RABBIT_WHITE, lum)
+    _ramp(Frgb, back, SNOWRABBIT_BACK if snow else RABBIT_BACK, lum)
+    _ramp(Frgb, coat, SNOWRABBIT_COAT if snow else RABBIT_COAT, lum)
+    print('           %srabbit: %d tris (tail %d) -- white %d, back %d, feet %d, ear tips %d, eyes %d' % (
+        'snow ' if snow else '', len(F), int(tail.sum()), int(white.sum()), int(back.sum()), int(feet.sum()), int(tips.sum()), int(eye.sum())))
 
 
 def _ramp(Frgb, sel, cols, lum):
@@ -1310,6 +1383,8 @@ def bake(name, only_clip=None, meta_only=False):
         paint_mallard(place(ref), F, Frgb, d, drake=name == 'mallard_drake', duckling=name == 'mallard_duckling')
     if name == 'pig':
         paint_pig(place(ref), F, Frgb)
+    if name in ('rabbit_wm', 'snowrabbit_wm'):
+        paint_rabbit(place(ref), F, Frgb, d, snow=name == 'snowrabbit_wm')
     # -- EYES FOUND ON THE HEAD, for a rig with no eye bones (the chicken) ----
     # spec "eyesFromHead": [back, up] -- the eye stands `back` of the head's
     # length behind its front (the beak's tip) and `up` of its height up; each
@@ -1366,6 +1441,31 @@ def bake(name, only_clip=None, meta_only=False):
             featIdx[ft['name']] = hv[np.argsort(dd)[:3]]
         print('           head features: %s' % ', '.join(featIdx))
     hasMark = lambda mk: mk in eyeMarks or (('mark_' + mk) in d and len(d['mark_' + mk]) > 0)
+    # -- spec "earTips": THE EAR TIPS STAMPED, one voxel an ear (user 2026-12-08, the WildMesh rabbits: "keep the tips of
+    #    the ear ... still"): each ear's tip is the vertex of its last bone's mark farthest from the head, in the rest
+    #    pose, so it rides the ear through every clip; its path is smoothed as the eyes' are, and each frame the nearest
+    #    solid voxel takes the row's tip colour ("rows" -- the snow bunny's black, the tan one's darker tan)
+    earTipIdx, earTipCol = {}, {}
+    et = specj.get('earTips')
+    if et and ('mark_head' in d) and len(d['mark_head']):
+        Pr = place(ref)
+        hc = Pr[d['mark_head']].mean(0)
+        for mk in et['marks']:
+            if ('mark_' + mk) in d and len(d['mark_' + mk]):
+                ev = d['mark_' + mk]
+                earTipIdx[mk] = ev[np.argsort(-((Pr[ev] - hc) ** 2).sum(1))[:3]]
+        col = tuple(int(x) for x in et.get('rows', {}).get(name, et['rgb']))
+        earTipCol = {mk: col for mk in earTipIdx}
+        # -- spec "noseTip": THE NOSE the same way (user 2026-12-08: "can you also give the bunnies a pink nose"): its bone's
+        #    vertices if weighted, else the head's foremost three (the placed rest pose faces -y)
+        nt = et.get('nose')
+        if nt:
+            hv = d['mark_head']
+            nv = d['mark_nose'] if ('mark_nose' in d and len(d['mark_nose'])) else hv
+            nv = nv[np.argsort(Pr[nv][:, 1])[:3]]
+            earTipIdx['nose'] = nv
+            earTipCol['nose'] = tuple(int(x) for x in nt)
+        print('           stamped tips: %s' % ', '.join('%s %s' % (k, earTipCol[k]) for k in earTipIdx))
     # -- ONE GRID FOR EVERY CLIP, centred on the idle body ------------------
     keepc = set(specj.get('noRecentre', []))
     allP = np.concatenate([place(fr, c in keepc) for c in clips for fr in d['clip_' + c]], 0)
@@ -1460,13 +1560,15 @@ def bake(name, only_clip=None, meta_only=False):
         # lines and the nose hopped a voxel frame to frame): each feature's point in every frame of the clip first, then a
         # 5-frame running mean round the loop -- its voxel is taken from that
         featPath = {}
-        if featIdx or specj.get('markColour'):
+        if featIdx or specj.get('markColour') or earTipIdx:
             raw = {nm: np.array([(place(fr[ff], c in keepc) + off)[ix].mean(0) for ff in range(len(fr))]) for nm, ix in featIdx.items()}
             nF = len(fr)
             # (...and the EYES' marks the same way -- the nose held still while the eyes hopped a voxel round it)
             for mk in specj.get('markColour', {}):
                 if hasMark(mk):
                     raw['eye:' + mk] = np.array([(place(fr[ff], c in keepc) + off)[markIdx(mk)].mean(0) for ff in range(len(fr))])
+            for mk, ix in earTipIdx.items():
+                raw['tip:' + mk] = np.array([(place(fr[ff], c in keepc) + off)[ix].mean(0) for ff in range(len(fr))])
             for nm, arr in raw.items():
                 featPath[nm] = np.array([arr[[(ff + k) % nF for k in (-2, -1, 0, 1, 2)]].mean(0) for ff in range(nF)]) if nF >= 5 else arr
         out = []
@@ -1671,6 +1773,17 @@ def bake(name, only_clip=None, meta_only=False):
                     continue
                 taken.add(pick)
                 marks.setdefault(c, {}).setdefault(f, {})[pick] = tuple(mcs[mk])
+            # (THE EAR TIPS -- see earTipIdx: the nearest solid voxel to each tip's smoothed point, not one already taken)
+            if earTipIdx and vox:
+                for mk in earTipIdx:
+                    tp = featPath['tip:' + mk][f]
+                    dd = ((cen - tp) ** 2).sum(1)
+                    for j in np.argsort(dd):
+                        kk = tuple(int(v) for v in keys[j])
+                        if kk not in taken:
+                            taken.add(kk)
+                            marks.setdefault(c, {}).setdefault(f, {})[kk] = earTipCol[mk]
+                            break
             # (the HEAD FEATURES -- see featIdx: each frame, the feature's voxel and its square, on the head)
             fpos = {}
             for ft in specj.get('headFeatures', []):

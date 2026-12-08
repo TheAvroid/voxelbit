@@ -1223,6 +1223,19 @@ bool parseArgs(int argc, char **argv, Options *o, bool *vulkan, bool *debugLayer
     return true;
 }
 
+// THE SETTINGS FILE AS THIS RUN LAST SAW IT -- read at launch, then every write (user 2026-12-08: "the footsteps slider
+// keeps resetting, prevent settings from resetting" / "it should remember the players settings"). Two launchers open at
+// once (earth.bat and physics.bat, say) each wrote EVERY row on the way out, so the one closed last put back its launch-
+// time copy of a slider moved in the other. ForestApp::saveSettings now compares against this: a row this run never
+// changed takes the file's current value. (A plain array: constant-initialised, so blink can add it to a running game)
+static char gSettingsSeen[16384];
+const char *settingsSeen() { return gSettingsSeen; }
+void settingsSeenSet(const std::string &text) {
+    const size_t n = std::min(text.size(), sizeof gSettingsSeen - 1);
+    std::memcpy(gSettingsSeen, text.data(), n);
+    gSettingsSeen[n] = 0;
+}
+
 std::string settingsFile() {
     const char *base = std::getenv("LOCALAPPDATA");
     if (!base || !*base) return std::string();
@@ -1252,6 +1265,13 @@ void loadSettings(int argc, char **argv, Options *o) {
     if (path.empty()) return;
     FILE *f = std::fopen(path.c_str(), "rb");
     if (!f) return;
+    {   // (kept as read -- see gSettingsSeen)
+        std::string all;
+        char buf[4096];
+        for (size_t got; (got = std::fread(buf, 1, sizeof buf, f)) > 0;) all.append(buf, got);
+        settingsSeenSet(all);
+        std::rewind(f);
+    }
     // ONE "key value" PER LINE, and an unknown key is skipped rather than
     // refused -- a row added or removed later must not throw the rest away.
     char key[64];

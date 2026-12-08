@@ -1016,6 +1016,7 @@
     // voxels) and a corpse that simply vanishes looks the same as one that
     // came apart unless somebody counts.
     int lastPieces_ = 0;
+    void bunnyBleedOutTick();   // (a bunny's arrow takes it a few seconds on -- player/app_actions.cpp)
     // THE LOADING SCREEN'S HOLD -- see the top of onFrameRender.
     // ...15 s since 2026-10-25 (was 2: every launch went at that cap with regions and meshes still streaming, and they
     // streamed in the player's first seconds -- the user's start-up hitch); it goes as soon as 8 frames run settled
