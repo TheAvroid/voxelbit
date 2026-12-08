@@ -25,7 +25,7 @@ cbuffer gCuCompCB
     float2 gOrigin;   // the clip's world origin (gClip10.xy): the deck is looked up in world metres -- Cumulus.slang cuUVW
     uint gDemod;      // 1: the split channels are live (Ray Reconstruction reads them)
     uint gNoSkip;     // 1: the volumes are being rebuilt -- march without the skip field (render/clouds.h rebuilding)
-    uint gBlocky;     // 1: THE BLOCKY CLOUDS instead (BlockyClouds.slang -- test.bat's [J], V2_BLOCKY_CLOUDS)
+    uint gBlocky;     // bit 0: THE BLOCKY CLOUDS instead (BlockyClouds.slang -- test.bat's [J], V2_BLOCKY_CLOUDS); above it, [L]'s clouds page's switches that are OFF (BlockyClouds.slang gBcOff)
     float gBlockyCell;   // ...their cell, metres
 };
 
@@ -88,7 +88,7 @@ void main(uint3 tid: SV_DispatchThreadID)
     // THE CLOUDS IN THE WATER: marched along the reflected ray from the surface the camera's ray met, and laid over the
     // reflected sky by the water's Fresnel -- the pixel dimmed by what they hide of it (w x alpha), their light added.
     // (Read always -- off, the texture is one texel and every other pixel reads 0: none)
-    if (gBlocky == 0u)
+    if ((gBlocky & 1u) == 0u)
     {
         const float4 rf = gCloudRefl[pix];
         const float rfT = length(rf.xyz);   // (the water surface's distance -- Trace.cs: xyz = reflected ray x it)
@@ -128,7 +128,8 @@ void main(uint3 tid: SV_DispatchThreadID)
     const float3 hazeC = skyDome(gParams.sky, gAtmoSkyView, gAtmoSamp, normalize(float3(d.x, max(d.y, 0.02f), d.z)));
     float tCloud;
     float4 deck;
-    if (gBlocky != 0u)   // (an if, not ?: -- a shader's ?: may run both marches)
+    gBcOff = gBlocky >> 1;
+    if ((gBlocky & 1u) != 0u)   // (an if, not ?: -- a shader's ?: may run both marches)
         deck = blockyMarch(gParams.cam.pos, d, keyDir(gParams.sky), sunC, ambC, hazeC, gParams.cloudWindT, cgIGN(float2(pix), gParams.tick),
                            ray.w, gOrigin, bcCellM(gBlockyCell), bcDeckMid(cuLo(), bcCellM(gBlockyCell)), gCloudSamp, tCloud);
     else

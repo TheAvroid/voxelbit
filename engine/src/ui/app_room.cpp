@@ -67,6 +67,31 @@ static int gCatchCue = -2;
 static constexpr float kCatchCueBase = 0.70f;   // (the clip is quiet: -32 LUFS at full -- ~-35 heard, the strike's level)
 static constexpr double kStickBurnMs = 14000.0;
 static constexpr int kStickCatchOneIn = 10;
+// THE LOG LIT BY THE FLINT (user 2026-12-07: "I place the log down on the ground with right click. then from there I can use
+// the flint and steel tool on top of the log and eventually should catch fire on a percent chance. say 1 out of 5? also when
+// I place the log down, the fire is already there. prevent that ... when I use the flint and steel to create sparks, have
+// that fire appear then" -- "create a discovery called fire"): a placed campfire is set down UNLIT -- its logs alone, no Flow
+// flame, no light, no embers, no burn, no cooking -- until a strike's spark comes down on it (gEmberLand) and catches, one
+// strike in kLogCatchOneIn. Which are lit: their places in gCampLitAt (not a Campfire field -- a blink reload keeps this)
+static constexpr int kLogCatchOneIn = 10;   // (10% -- user 2026-12-07: "have there be a 10% chance it starts the fire"; was 1 in 5)
+std::vector<std::array<double, 2>> gCampLitAt;
+double gCampRollMs = -1e9;   // (one roll a strike: its two to four sparks come down together)
+std::vector<std::array<double, 3>> gCampCatchAt;
+extern float gCampFlameGain[8];   // (world/world_campflame.cpp -- each Flow fire's strength: its pile's logs)
+// THE PILE SINKS A VOXEL AFTER A MINUTE (user 2026-12-07: "after a minute, have the pile of logs/fire sink into the ground by
+// 1 voxel"): when each log was lit and whether it has sunk -- {wx, wz, litAtMs, sunk} (tickCampfires)
+std::vector<std::array<double, 4>> gCampLitSince;   // (a log catching from the one beside it: its place, and when -- tickCampfires)
+bool campfireLit(double wx, double wz) {
+    for (const auto &a : gCampLitAt)
+        if (std::fabs(a[0] - wx) < 0.01 && std::fabs(a[1] - wz) < 0.01) return true;
+    return false;
+}
+void campfireSetLit(double wx, double wz, bool on) {
+    for (size_t i = 0; i < gCampLitAt.size();)
+        if (std::fabs(gCampLitAt[i][0] - wx) < 0.01 && std::fabs(gCampLitAt[i][1] - wz) < 0.01) gCampLitAt.erase(gCampLitAt.begin() + std::ptrdiff_t(i));
+        else ++i;
+    if (on) gCampLitAt.push_back({wx, wz});
+}
 // THE RAW STEAK SIZZLES ON THE FIRE (user 2026-12-03: "add a high quality sizzling sound when the raw steak cooks"): a frying
 // pan's sizzle -- Soundopolis "Foley Plus", Sizzle_Frying Pan_Fienup_001 (Sonniss GDC; royalty free, so the gitignored
 // sound/nature; source in source/audio/sonniss/sizzle) -- its first 10.5 s, the cook's kSteakCookMs: the burst as it
@@ -166,6 +191,8 @@ auto ForestApp::stackBakes() -> const std::vector<StackBake> & {
         {"pistol", {0.01125f, 0.028f, 0.272f, 0.000f}},
         // THE PENCIL'S, the user's bake off the [K] card (2026-10-12)
         {"pencil", {0.0110f, 0.187f, 0.329f, 0.000f, 0.000f}},
+        // THE LOG'S (the "campfire" tool), the user's bake off the [K] card (2026-12-07)
+        {"campfire", {0.0110f, 0.124f, 0.210f, 0.000f, 0.000f}},
     };
     return t;
 }
@@ -4897,7 +4924,7 @@ size_t campfireFlameIsSpark(World &world, const VoxModel &mo) {
 // it -- the tips lick up 0-2 voxels past it, a different few each frame (`seed`). The steak's colours go in palette
 // entries the campfire does not use (its 97 is the flame's; the steak's 97 a pink).
 static int gCampCookTopVox = -1;   // the highest voxel row of any steak frame (its light sits just over it)
-static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint32_t seed, VoxModel *out) {
+static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint32_t seed, VoxModel *out, int dy = 0) {
     VoxModel c = fire;
     const int sx = c.sx, sy = c.sy, sz = c.sz;
     auto at = [&](int x, int y, int z) -> uint8_t & { return c.m[size_t(x + y * sx + z * sx * sy)]; };
@@ -4931,7 +4958,8 @@ static bool campfireCookFrame(const VoxModel &fire, const VoxModel &steak, uint3
         c.pal[size_t(freeE) - 1] = steak.pal[size_t(v) - 1];
         used[freeE] = true;
     }
-    const int x0 = (sx - steak.sx) / 2, y0 = (sy - steak.sy) / 2;
+    const int x0 = (sx - steak.sx) / 2, y0 = (sy - steak.sy) / 2 + dy;
+    if (y0 < 0 || y0 + steak.sy > sy) return false;   // (shifted off the box -- gCampSteakShift)
     std::vector<uint8_t> meat(size_t(sx * sy), 0);   // the steak's footprint, flattened
     for (int y = 0; y < steak.sy; ++y)
         for (int x = 0; x < steak.sx; ++x)
@@ -4974,6 +5002,40 @@ bool campfireVox(VoxModel *out) {
     std::vector<VoxModel> f;
     if (!campfireFrames(&f) || f.empty()) return false;
     *out = std::move(f[0]);
+    return true;
+}
+// ...THE LOGS ALONE, NO FLAME (user 2026-12-07: "remove the fire from the log in the crafting recipes"): campfire.vox's
+// still pieces only, in their own box -- the bench's campfire
+bool campfireLogsVox(VoxModel *out) {
+    std::vector<uint8_t> raw;
+    VoxScene sc;
+    std::string err;
+    if (!voxLoadScene(v2::asset("game/assets/decoration/campfire.vox"), &raw, &sc, &err) || sc.pieces.empty()) return false;
+    int animShape = -1;
+    for (size_t i = 0; i < sc.pieces.size(); ++i)
+        for (size_t j = i + 1; j < sc.pieces.size(); ++j)
+            if (sc.pieces[i].shape == sc.pieces[j].shape) animShape = sc.pieces[i].shape;
+    long long lo[3] = {1LL << 40, 1LL << 40, 1LL << 40}, hi[3] = {-(1LL << 40), -(1LL << 40), -(1LL << 40)};
+    for (const VoxScene::Piece &pc : sc.pieces) {
+        if (pc.shape == animShape) continue;
+        for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+            const long long p[3] = {pc.ox + pc.voxels[q], pc.oy + pc.voxels[q + 1], pc.oz + pc.voxels[q + 2]};
+            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], p[a]), hi[a] = std::max(hi[a], p[a]);
+        }
+    }
+    if (hi[0] < lo[0]) return false;
+    VoxModel mo;
+    mo.sx = int(hi[0] - lo[0] + 1), mo.sy = int(hi[1] - lo[1] + 1), mo.sz = int(hi[2] - lo[2] + 1);
+    mo.pal = sc.pal;
+    mo.m.assign(size_t(mo.sx) * size_t(mo.sy) * size_t(mo.sz), 0);
+    for (const VoxScene::Piece &pc : sc.pieces) {
+        if (pc.shape == animShape) continue;
+        for (size_t q = 0; q + 4 <= pc.voxelBytes; q += 4) {
+            const long long x = pc.ox + pc.voxels[q] - lo[0], y = pc.oy + pc.voxels[q + 1] - lo[1], z = pc.oz + pc.voxels[q + 2] - lo[2];
+            mo.m[size_t(x + y * mo.sx + z * mo.sx * mo.sy)] = pc.voxels[q + 3];
+        }
+    }
+    *out = std::move(mo);
     return true;
 }
 // ...AND EVERY FRAME, the still base under each flame frame in turn (a placed campfire burns through them)
@@ -5232,6 +5294,20 @@ VoxModel gCampPlainVox, gCampCookVox;          // (loadCampfires: frame 0, plain
 int gCampFlameModel[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
 bool gCampFlameShown[8] = {};
 uint64_t gCampFlameStep = 0;
+// THE LOG'S FLIGHT (user 2026-12-07: "if I press left click to pick up a log, have the transition be smooth instead of
+// instant" / "same thing for placing"): picked up, it lifts off the pile and flies into the hand, eased, on a little arc,
+// turning to the hand's own frame and shrinking to its size -- the hand takes it as it lands; set down, the same flight the
+// other way, out of the hand to its place. tickCampfires draws it (kLogFlyMs)
+double gLogFlyT0 = -1e9;
+int gLogFlyDir = 0;          // 0 none; 1 picked up (the pile -> the hand); 2 set down (the hand -> its place)
+int gLogFlyIdx = -1;         // its slot: 1 the first free one (campfires_.size()), 2 the placed log's own
+size_t gLogFlyN = 0;         // campfires_.size() as it left -- any change on the way lands it at once
+int gLogFlyTool = -1;        // the "campfire" tool (its pose in the hand; 1: given as it lands)
+float gLogFlyPile[12] = {};  // 1: where it lay -- centre, right, up, into
+int gCampSweep = 1;          // (the unused slots hidden once -- a flight cut short by the next left its copy in mid-air,
+                             //  user 2026-12-07: "it also froze in place"; 1 at a reload, for the one stuck then)
+int gCampRepubN = 2;                            // (tickCampfires: frames left to publish the logs again after a change)
+uint64_t gCampMeshStep[8] = {};               // (the Flow step each fire's flame was last meshed at -- tickCampfires' throttle)
 int gCampFlameBox[8][3] = {};                  // (each fire's mesh box, voxels: across, up, along)
 float gCampFlameMid[8][4] = {};                // (its burning cells' middle over the box's bottom, m: x, y, z across/up/along; [3] cells)
 long long gCampFlameVoxStamp = -1;             // (the frames the models were made from -- remade when campfire.vox is)
@@ -5247,6 +5323,13 @@ uint32_t gCampEmberRng = 0x2545F491u;
 //  that frame's, so the logs drawn from the plain frame into the steak's model came out in the wrong colours -- user
 //  2026-12-03, purple, yellow and green logs)
 int gCampFlameModelBy[8][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
+// THE STEAK OVER THE PILE'S MIDDLE (user 2026-12-07: "center the steak correctly on the 2 logs"): it lies on one of the two
+// top logs, so it is drawn shifted half a step (gCampSteakShift voxels, a log's depth and a voxel, halved) toward the other --
+// [0] +shift along the log's depth (its model y, the draw's `in`), [1] -shift; the frames, Flow's models and their voxels
+int gCampSteakShift = 0;
+std::vector<int> gCampCookShift[2];
+VoxModel gCampCookVoxS[2];
+int gCampFlameModelBy2[8][2] = {{-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}, {-1, -1}};
 long long gCampFlameByStamp = -1;
 bool gCampTablesSet = false;
 double gCampHurtAtMs = -1e9;
@@ -5267,9 +5350,39 @@ int benchCampFlame(double nowMs, int *sx, int *sy, int *sz) {
     return gBenchCampModel;
 }
 
+// A FRAME WIDENED TO (nx, ny) across (vox x, y), its voxels centred -- the steak's footprint must fit (campfireCookFrame)
+static void campPadXY(VoxModel &f, int nx, int ny) {
+    if (nx <= f.sx && ny <= f.sy) return;
+    nx = std::max(nx, f.sx), ny = std::max(ny, f.sy);
+    std::vector<uint8_t> m(size_t(nx) * size_t(ny) * size_t(f.sz), 0);
+    const int ox = (nx - f.sx) / 2, oy = (ny - f.sy) / 2;
+    for (int z = 0; z < f.sz; ++z)
+        for (int y = 0; y < f.sy; ++y)
+            for (int x = 0; x < f.sx; ++x) m[size_t(x + ox + (y + oy) * nx + z * nx * ny)] = f.m[size_t(x + y * f.sx + z * f.sx * f.sy)];
+    f.m.swap(m), f.sx = nx, f.sy = ny;
+}
+int gCampLoadVer = 0;   // (kCampLoadVer: a live reload with a new one reads the campfires' models again -- tickCampfires)
+
 void ForestApp::loadCampfires() {
     std::vector<VoxModel> fr;
     if (!campfireFrames(&fr)) return;
+    // THE BOX AS WIDE AS THE STEAK (user 2026-12-07, the steak on the pile "doesnt work": the logs-only log is 9 x 3, the steak
+    // wider -- campfireCookFrame refused every frame, so no steak frames and placeSteakOnFire said nothing): every frame padded
+    // across to the steak's footprint, centred; the logs' own footprint is read from their voxels (campLogBox / campLogSize)
+    {
+        VoxModel stk;
+        std::string err;
+        if (voxLoadRef(opt_.steak + "#raw", &stk, &err) && !fr.empty()) {
+            int lo = 1 << 20, hi = -1;   // (the logs' depth, model y)
+            const VoxModel &f0 = fr[0];
+            for (int z = 0; z < f0.sz; ++z)
+                for (int y = 0; y < f0.sy; ++y)
+                    for (int x = 0; x < f0.sx; ++x)
+                        if (f0.m[size_t(x + y * f0.sx + z * f0.sx * f0.sy)]) lo = std::min(lo, y), hi = std::max(hi, y);
+            gCampSteakShift = hi >= lo ? (hi - lo + 2) / 2 : 0;   // (half of a log's depth and a voxel -- 3 deep: 2)
+            for (VoxModel &f : fr) campPadXY(f, stk.sx + 2 * gCampSteakShift, stk.sy + 2 * gCampSteakShift);
+        }
+    }
     // A FIRE WITH NO FLAME DRAWN (Flow's flame since 2026-12-03): every frame made tall enough for a steak laid a voxel over
     // the logs -- the plain fire and the one cooking are one box, so they swap in place
     {
@@ -5316,11 +5429,99 @@ void ForestApp::loadCampfires() {
                 if (f == 0) gCampCookVox = ck;   // (...and with a steak on)
             }
         if (campfireCookModels_.size() != campfireModels_.size()) campfireCookModels_.clear();
+        // ...and shifted each way, for the steak on a pile's top (gCampSteakShift)
+        for (int sgn = 0; sgn < 2; ++sgn) {
+            gCampCookShift[sgn].clear();
+            gCampCookVoxS[sgn] = VoxModel{};
+            if (gCampSteakShift <= 0 || steak.sx == 0) continue;
+            for (size_t f = 0; f < fr.size(); ++f) {
+                VoxModel ck;
+                int csx = 0, csy = 0, csz = 0;
+                if (!campfireCookFrame(fr[f], steak, uint32_t(f) + 1u, &ck, sgn == 0 ? gCampSteakShift : -gCampSteakShift)) break;
+                campfireFlameIsSpark(world_, ck);
+                const int m = world_.addFlyerModel(ck, "campfire + steak shifted " + std::to_string(f), &csx, &csy, &csz, false, 0);
+                if (m < 0 || csx != campSx_ || csy != campSy_ || csz != campSz_) break;
+                gCampCookShift[sgn].push_back(m);
+                if (f == 0) gCampCookVoxS[sgn] = ck;
+            }
+            if (gCampCookShift[sgn].size() != campfireModels_.size()) gCampCookShift[sgn].clear(), gCampCookVoxS[sgn] = VoxModel{};
+        }
     }
     const size_t sparkN = world_.forcedColour_.size() - forcedWas;
     world_.forcedColour_.resize(forcedWas);
+    // THEIR OWN COLOUR TABLES (user 2026-12-07: "when placing a log it turns green now: fix the pallete"): models made in PLAY
+    // (campfire.vox read again, kCampLoadVer) have none until this -- their private browns read in another's table, green.
+    // As Flow's models and the bridges' tiles do
+    if (world_.flyersLoaded()) world_.assignModelTables();
     std::printf("  campfire %zu (+%zu with a steak) flame frames at 24 fps, %d x %d x %d, %zu orange(s) = spark material %u%c",
                 campfireModels_.size(), campfireCookModels_.size(), campSx_, campSy_, campSz_, sparkN, unsigned(world_.behaviourMtl(0)), 10);
+}
+
+// THE LOG RESTS ON THE HIGHEST GROUND UNDER IT (user 2026-12-07: "when placing down the log, it clips through the ground"):
+// it was set at the ground under its middle only, so on stepped ground its ends went into the higher steps. Now the ground
+// under the logs' whole footprint (gCampPlainVox's voxels, turned as it is drawn), every half voxel; on flat ground still
+// one voxel in (tickCampfires' draw sinks it: no daylight under it), on uneven ground on top of the highest step.
+// `g` with the models in it (wideWalkWorld): the rocks are floors too
+static float campLogRestY(const WalkWorld &g, const ClipGround &cg, float cx, float cz, int turn) {
+    const VoxAsset A = toWorldWhole(gCampPlainVox);
+    int lo[2] = {1 << 20, 1 << 20}, hi[2] = {-1, -1};
+    for (int y = 0; y < A.sy; ++y)
+        for (int z = 0; z < A.sz; ++z)
+            for (int x = 0; x < A.sx; ++x)
+                if (A.at(x, y, z)) lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x), lo[1] = std::min(lo[1], z), hi[1] = std::max(hi[1], z);
+    if (hi[0] < 0) return walkGroundM(g, cx, cz);
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const float c0 = kC[turn & 3], s0 = kS[turn & 3];
+    float top = -1e9f, low = 1e9f;
+    for (float lx = float(lo[0]) * VOXEL_M; lx <= float(hi[0] + 1) * VOXEL_M + 1e-4f; lx += 0.5f * VOXEL_M)
+        for (float lz = float(lo[1]) * VOXEL_M; lz <= float(hi[1] + 1) * VOXEL_M + 1e-4f; lz += 0.5f * VOXEL_M) {
+            const float ux = std::min(lx, float(hi[0] + 1) * VOXEL_M - 0.01f) - 0.5f * float(A.sx) * VOXEL_M;
+            const float uz = std::min(lz, float(hi[1] + 1) * VOXEL_M - 0.01f) - 0.5f * float(A.sz) * VOXEL_M;
+            const float px = cx + ux * c0 - uz * s0, pz = cz + ux * s0 + uz * c0;   // (x r + z in, as drawn)
+            float gy = walkGroundM(g, px, pz);
+            // ...AND THE ROCKS ON IT (user 2026-12-07, again: "the log is stil clipping in the ground" -- the grey blocks are
+            // rock models, not the terrain walkGroundM reads): a ray straight down from 2 m over the terrain, as the
+            // swing's -- the top of a rock or a loose stone it meets is the floor there (a tree's wood is not)
+            const Swing sw = swingRay(g, Vec3(px, gy + 2.0f, pz), Vec3(0.0f, -1.0f, 0.0f));
+            if (sw.hit && sw.kind != Swing::Trunk) gy = std::max(gy, sw.point.y);
+            // ...AND THE GROUND AS IT IS DRAWN (2026-12-07, found with a probe: the grey blocks were the drawn ground's own
+            // bumps -- level 0's texels up to 2 voxels over the walk's smoother top there): the texel's height, its surface
+            if (cg.ok) {
+                uint32_t tv = 0;
+                if (cg.texel0(std::llround(cg.originX / VOXEL_M) + int64_t(std::floor(px / VOXEL_M)),
+                              std::llround(cg.originZ / VOXEL_M) + int64_t(std::floor(pz / VOXEL_M)), &tv) &&
+                    ClipGround::texelWater(tv) == 0)
+                    gy = std::max(gy, cg.datumY + float(tv & 0xFFFFu) * VOXEL_M);
+            }
+            top = std::max(top, gy), low = std::min(low, gy);
+        }
+    return top - low > 0.5f * VOXEL_M ? top + VOXEL_M : top;   // (uneven: lifted out of the draw's one-voxel sink)
+}
+
+// THE LOGS' VOXELS' BOX in the model (world-turned: x across, y up, z deep): lo, hi and the model's size, voxels
+static bool campLogBox(int lo[3], int hi[3], int sz[3]) {
+    const VoxAsset A = toWorldWhole(gCampPlainVox);
+    lo[0] = lo[1] = lo[2] = 1 << 20, hi[0] = hi[1] = hi[2] = -1;
+    sz[0] = A.sx, sz[1] = A.sy, sz[2] = A.sz;
+    for (int y = 0; y < A.sy; ++y)
+        for (int z = 0; z < A.sz; ++z)
+            for (int x = 0; x < A.sx; ++x)
+                if (A.at(x, y, z))
+                    lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x), lo[1] = std::min(lo[1], y), hi[1] = std::max(hi[1], y),
+                    lo[2] = std::min(lo[2], z), hi[2] = std::max(hi[2], z);
+    return hi[0] >= 0;
+}
+
+// THE LOGS' FOOTPRINT, across (the model's x) and deep (its z), metres -- gCampPlainVox's voxels, not its padded box
+static void campLogSize(float *wLx, float *wLz) {
+    const VoxAsset A = toWorldWhole(gCampPlainVox);
+    int lo[2] = {1 << 20, 1 << 20}, hi[2] = {-1, -1};
+    for (int y = 0; y < A.sy; ++y)
+        for (int z = 0; z < A.sz; ++z)
+            for (int x = 0; x < A.sx; ++x)
+                if (A.at(x, y, z)) lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x), lo[1] = std::min(lo[1], z), hi[1] = std::max(hi[1], z);
+    *wLx = hi[0] >= 0 ? float(hi[0] - lo[0] + 1) * VOXEL_M : 0.9f;
+    *wLz = hi[0] >= 0 ? float(hi[1] - lo[1] + 1) * VOXEL_M : 0.3f;
 }
 
 bool ForestApp::placeCampfire() {
@@ -5328,24 +5529,178 @@ bool ForestApp::placeCampfire() {
     if (t < 0 || t >= held_.count() || std::string(held_.tool(t).name) != "campfire" || !held_.tool(t).carried) return false;
     if (campfireModels_.empty()) return false;
     const Vec3 eye = player_.eyePosition(), dir = forward();
-    const Swing sw = swingRay(wideWalkWorld(8.0f), eye, dir);
-    if (!sw.hit || sw.kind != Swing::Ground) {
-        parrotNote_ = "aim at the ground to set the campfire down";
-        parrotNoteAtMs_ = simMs_;
-        return true;   // (the click was the campfire's, even refused)
-    }
+    const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     Campfire c;
-    c.wx = (clip_.ok ? clip_.originX : 0.0) + double(sw.point.x);
-    c.wz = (clip_.ok ? clip_.originZ : 0.0) + double(sw.point.z);
-    c.y = walkGroundM(walkWorld(), sw.point.x, sw.point.z);   // ON the ground: nothing floats
-    c.turn = int(std::lround(yaw_ / 90.0f)) & 3;              // squared to the way you face
-    if (int(campfires_.size()) >= kCampfireSlots) campfires_.erase(campfires_.begin());   // (the oldest goes out)
+    bool beside = false;
+    // ON A LOG ALREADY DOWN: THE NEW ONE BESIDE IT, ONE VOXEL APART (user 2026-12-07: "if I right click on the existing log in
+    // the ground, it put the log in hand next to it one voxel apart") -- on the side the crosshair meets its box, turned as it
+    // is; the logs' own footprint (gCampPlainVox's voxels, not its padded box) plus one voxel between centres
+    if (const int on = campfireUnderCrosshair(8.0f); on >= 0) {
+        const Campfire &b = campfires_[size_t(on)];
+        const VoxAsset A = toWorldWhole(gCampPlainVox);
+        int lo[2] = {1 << 20, 1 << 20}, hi[2] = {-1, -1};
+        for (int y = 0; y < A.sy; ++y)
+            for (int z = 0; z < A.sz; ++z)
+                for (int x = 0; x < A.sx; ++x)
+                    if (A.at(x, y, z)) lo[0] = std::min(lo[0], x), hi[0] = std::max(hi[0], x), lo[1] = std::min(lo[1], z), hi[1] = std::max(hi[1], z);
+        // THE THIRD LOG ON TOP, A QUARTER TURNED (user 2026-12-07: "then when I place a third log in the pile, have it be placed
+        // on top rotated 90 degress"): the log under the crosshair has a partner beside it -- turned the same, on the same
+        // ground, a log's width and one voxel over -- so the new one lies across the two, its logs' middle over theirs, on
+        // their tops. One on top already: refused
+        int L[3], H[3], S[3];
+        if (hi[0] >= 0 && campLogBox(L, H, S)) {
+            static const float kC2[4] = {1, 0, -1, 0}, kS2[4] = {0, 1, 0, -1};
+            const float ux = (0.5f * float(L[0] + H[0] + 1) - 0.5f * float(S[0])) * VOXEL_M;   // (the logs' middle off the box's, local)
+            const float uz = (0.5f * float(L[2] + H[2] + 1) - 0.5f * float(S[2])) * VOXEL_M;
+            // (CLICKED ON A TOP LOG WITH NO PARTNER BESIDE IT -- user 2026-12-07, "the recentering doesnt work": the fourth was
+            //  laid by clicking the THIRD, which the beside rule took -- the pile is asked from the log under it instead)
+            int base = on;
+            for (int pass = 0; pass < 2; ++pass) {
+            const Campfire &bb = campfires_[size_t(base)];
+            const bool odd = (bb.turn & 1) != 0;
+            const double side = double(float(H[2] - L[2] + 1) * VOXEL_M + VOXEL_M);   // (beside: a log's depth and a voxel)
+            int partner = -1;
+            for (size_t j = 0; j < campfires_.size() && partner < 0; ++j) {
+                if (int(j) == base) continue;
+                const Campfire &e = campfires_[j];
+                if ((e.turn & 1) != (bb.turn & 1) || std::fabs(e.y - bb.y) > 0.15f) continue;
+                const double dl = odd ? e.wz - bb.wz : e.wx - bb.wx, ds = odd ? e.wx - bb.wx : e.wz - bb.wz;
+                if (std::fabs(dl) < 0.05 && std::fabs(std::fabs(ds) - side) < 0.05) partner = int(j);
+            }
+            if (partner < 0 && pass == 0) {   // (no partner: is it up on others? then the pile under it)
+                int under = -1;
+                for (size_t j = 0; j < campfires_.size() && under < 0; ++j) {
+                    const Campfire &e = campfires_[j];
+                    if (int(j) != on && e.y < bb.y - 0.1f && std::fabs(e.wx - bb.wx) < 0.6 && std::fabs(e.wz - bb.wz) < 0.6) under = int(j);
+                }
+                if (under >= 0) {
+                    base = under;
+                    continue;
+                }
+            }
+            if (partner >= 0) {
+                const Campfire &pt = campfires_[size_t(partner)];
+                const int nt = (bb.turn + 1) & 3;
+                const double pcx = 0.5 * (bb.wx + pt.wx) + double(ux * kC2[bb.turn] - uz * kS2[bb.turn]);
+                const double pcz = 0.5 * (bb.wz + pt.wz) + double(ux * kS2[bb.turn] + uz * kC2[bb.turn]);
+                c.wx = pcx - double(ux * kC2[nt] - uz * kS2[nt]);
+                c.wz = pcz - double(ux * kS2[nt] + uz * kC2[nt]);
+                c.turn = nt;
+                c.y = std::max(bb.y, pt.y) + float(H[1] + 1 - L[1]) * VOXEL_M;   // (its logs' bottom on their logs' top)
+                int topIx = -1;
+                for (size_t j = 0; j < campfires_.size() && topIx < 0; ++j) {
+                    const Campfire &e = campfires_[j];
+                    if (e.y > c.y - 0.05f && std::fabs(e.wx - c.wx) < 0.3 && std::fabs(e.wz - c.wz) < 0.3) topIx = int(j);
+                }
+                if (topIx < 0) {
+                    beside = true;   // (placed: the beside rule below is skipped)
+                    std::printf("v2: log laid across the two at world (%.1f, %.1f), on top%c", c.wx, c.wz, 10);
+                } else {
+                    // THE FOURTH BESIDE THE THIRD (user 2026-12-07: "when I place a fourth, put the 4th log next to it"): on the
+                    // same two, turned as the third is, a log's depth and a voxel over -- on the side the crosshair is (the
+                    // ray's nearest point to the third's middle), else the other; both taken: the top is full
+                    // ...BOTH CENTRED ON THE PILE (user 2026-12-07: "when you put the fourth log on, recenter the 2 logs on top,
+                    // move the existing 3rd log over"): the third slides half a step one way, the fourth goes half a step the
+                    // other -- the side the crosshair is (the ray's nearest point to the pile's middle). Two up already: full
+                    const Campfire tp = campfires_[size_t(topIx)];
+                    const double pcx2 = c.wx, pcz2 = c.wz;   // (the top's middle slot -- where the third was laid)
+                    int onTop = 0;
+                    for (const Campfire &e : campfires_)
+                        if (std::fabs(e.y - tp.y) < 0.15f && std::fabs(e.wx - pcx2) < 0.35 && std::fabs(e.wz - pcz2) < 0.35) ++onTop;
+                    if (onTop >= 2) {
+                        parrotNote_ = "the top of the pile is full";
+                        parrotNoteAtMs_ = simMs_;
+                        return true;
+                    }
+                    const bool tOdd = (tp.turn & 1) != 0;   // (its depth along x when a quarter turned, else along z)
+                    const Vec3 mc(float(pcx2 - ox), tp.y, float(pcz2 - oz));
+                    const Vec3 toC = mc - eye;
+                    const float tt = toC.x * dir.x + toC.y * dir.y + toC.z * dir.z;
+                    const float dAx = tOdd ? eye.x + dir.x * tt - mc.x : eye.z + dir.z * tt - mc.z;
+                    const double sg = dAx >= 0.0f ? 1.0 : -1.0, h = 0.5 * side;
+                    // the third over: its place (and its fire, kept by place) moved
+                    Campfire &th = campfires_[size_t(topIx)];
+                    const bool thLit = campfireLit(th.wx, th.wz);
+                    campfireSetLit(th.wx, th.wz, false);
+                    th.wx = pcx2 - (tOdd ? sg * h : 0.0), th.wz = pcz2 - (tOdd ? 0.0 : sg * h);
+                    if (thLit) campfireSetLit(th.wx, th.wz, true);
+                    campFrame_ = -1;
+                    c.wx = pcx2 + (tOdd ? sg * h : 0.0), c.wz = pcz2 + (tOdd ? 0.0 : sg * h), c.turn = tp.turn, c.y = tp.y;
+                    beside = true;
+                    std::printf("v2: log laid beside the top one at world (%.1f, %.1f)%c", c.wx, c.wz, 10);
+                }
+            }
+            break;
+            }
+        }
+        if (!beside && hi[0] >= 0) {
+            const float wLx = float(hi[0] - lo[0] + 1) * VOXEL_M, wLz = float(hi[1] - lo[1] + 1) * VOXEL_M;
+            const bool odd = (b.turn & 1) != 0;   // (a quarter turned: its across lies along z)
+            const float wX = odd ? wLz : wLx, wZ = odd ? wLx : wLz;
+            // where the crosshair meets its box (campfireUnderCrosshair's box)
+            const float hx = 0.5f * float(std::max(campSx_, campSz_)) * VOXEL_M, hy = 0.5f * float(campSy_) * VOXEL_M;
+            const Vec3 mid(float(b.wx - ox), b.y + hy - VOXEL_M, float(b.wz - oz));
+            const float blo[3] = {mid.x - hx, mid.y - hy, mid.z - hx}, bhi[3] = {mid.x + hx, mid.y + hy, mid.z + hx};
+            const float o[3] = {eye.x, eye.y, eye.z}, d[3] = {dir.x, dir.y, dir.z};
+            float t0 = 0.0f;
+            for (int a = 0; a < 3; ++a) {
+                if (fabsf(d[a]) < 1e-6f) continue;
+                float ta = (blo[a] - o[a]) / d[a], tb = (bhi[a] - o[a]) / d[a];
+                if (ta > tb) std::swap(ta, tb);
+                t0 = std::max(t0, ta);
+            }
+            const float px = eye.x + dir.x * t0 - mid.x, pz = eye.z + dir.z * t0 - mid.z;
+            const bool alongX = fabsf(px) / wX >= fabsf(pz) / wZ;
+            c.wx = b.wx + (alongX ? (px >= 0.0f ? 1.0 : -1.0) * double(wX + VOXEL_M) : 0.0);
+            c.wz = b.wz + (alongX ? 0.0 : (pz >= 0.0f ? 1.0 : -1.0) * double(wZ + VOXEL_M));
+            c.turn = b.turn;
+            c.y = campLogRestY(wideWalkWorld(8.0f), clip_, float(c.wx - ox), float(c.wz - oz), c.turn);   // ON the ground there: nothing floats, nothing in
+            // (the log clicked lies up on others, and logs under the new spot hold it too: on the same layer, beside it)
+            if (b.y > campLogRestY(wideWalkWorld(8.0f), clip_, float(b.wx - ox), float(b.wz - oz), b.turn) + 0.15f)
+                for (const Campfire &f : campfires_)
+                    if (f.y < b.y - 0.1f && std::fabs(f.wx - c.wx) < 0.6 && std::fabs(f.wz - c.wz) < 0.6) c.y = std::max(c.y, b.y);
+            for (const Campfire &e : campfires_)
+                if (std::fabs(e.wx - c.wx) < 0.5 * double(wX) && std::fabs(e.wz - c.wz) < 0.5 * double(wZ)) {
+                    parrotNote_ = "there is already a log there";
+                    parrotNoteAtMs_ = simMs_;
+                    return true;
+                }
+            beside = true;
+        }
+    }
+    if (!beside) {
+        const Swing sw = swingRay(wideWalkWorld(8.0f), eye, dir);
+        // (ON A ROCK TOO, or a loose stone -- campLogRestY sets it on their tops; not on a tree)
+        if (!sw.hit || (sw.kind != Swing::Ground && sw.kind != Swing::Rock && sw.kind != Swing::Loose)) {
+            parrotNote_ = "aim at the ground to set the log down";
+            parrotNoteAtMs_ = simMs_;
+            return true;   // (the click was the campfire's, even refused)
+        }
+        c.wx = ox + double(sw.point.x);
+        c.wz = oz + double(sw.point.z);
+        c.turn = int(std::lround(yaw_ / 90.0f)) & 3;              // squared to the way you face
+        c.y = campLogRestY(wideWalkWorld(8.0f), clip_, sw.point.x, sw.point.z, c.turn);   // ON the ground: nothing floats, nothing in
+    }
+    if (int(campfires_.size()) >= kCampfireSlots)
+        campfireSetLit(campfires_.front().wx, campfires_.front().wz, false), campfires_.erase(campfires_.begin());   // (the oldest goes out)
     campfires_.push_back(c);
-    held_.stow(t);   // used up: craft another for the next one
-    for (int i = 0; i < held_.count(); ++i)
-        if (held_.tool(i).bare >= 0) held_.select(i);
+    campfireSetLit(c.wx, c.wz, false);   // (UNLIT -- the flint lights it: kLogCatchOneIn)
+    // NO GHOST (user 2026-12-07: "when I placed logs sometimes, the log ghosts/is noisy"): the denoiser's history held the
+    // ground where the log now stands and smeared it over the new log for a few frames -- a cut, as the asset deck's new tree
+    // (publishDeckTree) and a teleport do
+    tracer_.resetHistory();
+    // ONE OFF THE PILE (logs stack since 2026-12-07 -- HeldItem::stacks); the last one leaves the hand empty, as before
+    const bool last = held_.tool(t).stack <= 1;
+    held_.consumeSelected();
+    if (last)
+        for (int i = 0; i < held_.count(); ++i)
+            if (held_.tool(i).bare >= 0) held_.select(i);
     campFrame_ = -1;   // (drawn this frame)
-    std::printf("v2: campfire set down at world (%.1f, %.1f, %.1f) -- %zu burning%c", c.wx, double(c.y), c.wz, campfires_.size(), 10);
+    // (...OUT OF THE HAND TO ITS PLACE -- gLogFlyDir 2; one picked up still on its way lands first)
+    if (gLogFlyDir == 1 && gLogFlyTool >= 0 && gLogFlyTool < held_.count()) held_.give(gLogFlyTool);
+    if (gLogFlyDir) gCampSweep = 1;
+    gLogFlyDir = 2, gLogFlyTool = t, gLogFlyT0 = simMs_, gLogFlyIdx = int(campfires_.size()) - 1, gLogFlyN = campfires_.size();
+    std::printf("v2: log set down at world (%.1f, %.1f, %.1f), unlit -- strike the flint over it; %zu placed%c", c.wx, double(c.y), c.wz, campfires_.size(), 10);
     std::fflush(stdout);
     return true;
 }
@@ -5557,6 +5912,32 @@ void ForestApp::publishPlacedTorchLights() {
         for (EmberLand &el : gEmberLand) {
             if (!el.live || simMs_ < el.atMs) continue;
             el.live = false;
+            {   // ...ON AN UNLIT LOG (see kLogCatchOneIn): over its square, the logs' half width and a hand more
+                const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
+                const float half = 0.5f * float(std::max(campSx_, campSz_)) * VOXEL_M + 0.1f;
+                int hit = -1;
+                for (size_t ci = 0; ci < campfires_.size() && ci < 8 && hit < 0; ++ci) {
+                    const Campfire &c = campfires_[ci];
+                    if (std::fabs(el.p[0] - float(c.wx - ox)) < half && std::fabs(el.p[2] - float(c.wz - oz)) < half &&
+                        std::fabs(el.p[1] - c.y) < 1.0f)
+                        hit = int(ci);
+                }
+                if (hit >= 0) {
+                    const Campfire &c = campfires_[size_t(hit)];
+                    if (campfireLit(c.wx, c.wz) || simMs_ - gCampRollMs < 250.0) continue;
+                    gCampRollMs = simMs_;
+                    const bool caught = std::rand() % kLogCatchOneIn == 0;
+                    std::printf("v2: a spark came down on the log -- %s%c", caught ? "IT CAUGHT, the fire is lit" : "no catch (1 in 10)", 10);
+                    std::fflush(stdout);
+                    if (!caught) continue;
+                    campfireSetLit(c.wx, c.wz, true);
+                    campFrame_ = -1;
+                    if (gCatchCue == -2) gCatchCue = toolSfx_.loadCue(opt_.soundDir + "/stick_catch.wav", kCatchCueBase, 2);
+                    if (gCatchCue >= 0) toolSfx_.playCue(gCatchCue);
+                    unlockAch("fire", "fire");
+                    continue;
+                }
+            }
             Vec3 mid{0, 0, 0};
             float wx = 0.0f, wz = 0.0f;
             if (!trees_.stickNear(Vec3(el.p[0], el.p[1], el.p[2]), 0.12f, &mid, &wx, &wz)) continue;
@@ -6468,13 +6849,41 @@ void ForestApp::tickBarrels() {
 // models made again from it (and with a steak on), the held one's frames re-meshed in place. The bench reads it with its
 // tools (player/app_mapedit.cpp). Plain globals: a live reload keeps them
 long long gCampVoxStamp = 0;
+// THE STEAK'S FLIGHT ONTO THE FIRE (user 2026-12-07: "when I put the steak over the fire, it should be smooth transition, not
+// instant"): out of the hand to its place over the two top logs, as the log's own (gLogFlyDir) -- a model of the steak alone
+// (the cooking frame less the plain logs, so it lands exactly where the cooking model then draws it); on it as it lands
+bool gSteakFly = false;
+double gSteakFlyT0 = -1e9;
+double gSteakFlyWX = 0.0, gSteakFlyWZ = 0.0;   // (the log it goes on -- found again by its place each frame)
+float gSteakFlyY = 0.0f;
+int gSteakFlyModel[3] = {-1, -1, -1};          // (by campSteakSide: 0 the middle, 1 and 2 shifted; -2 none to be had)
+long long gSteakFlyStamp = -1;
+float gSteakFlyOff[3][3] = {};                 // (the steak's middle from its box's middle, m: across, up, along)
+int gSteakFlyBox[3][3] = {};
 double gCampVoxCheckMs = -1e9;
+
+// WHICH WAY THE STEAK SHIFTS ON LOG i (gCampSteakShift): 0 none (no mate on its layer), 1 +shift, 2 -shift -- toward the
+// mate beside it, along the log's depth (`in`, the model's y)
+template <class F> static int campSteakSide(const std::vector<F> &fires, size_t i) {   // (F: ForestApp::Campfire, private -- deduced)
+    static const float kC[4] = {1, 0, -1, 0}, kS[4] = {0, 1, 0, -1};
+    const F &c = fires[i];
+    for (size_t j = 0; j < fires.size(); ++j) {
+        const F &e = fires[j];
+        if (j == i || std::fabs(e.y - c.y) > 0.15f || (e.turn & 1) != (c.turn & 1) || std::fabs(e.wx - c.wx) > 0.6 || std::fabs(e.wz - c.wz) > 0.6)
+            continue;
+        const double d = (e.wx - c.wx) * double(-kS[c.turn]) + (e.wz - c.wz) * double(kC[c.turn]);
+        if (std::fabs(d) > 0.05) return d > 0.0 ? 1 : 2;
+    }
+    return 0;
+}
 
 void ForestApp::tickCampfires() {
     // (in here, not a member: a new member is a restart -- this reloads live)
     [&]() {
         // (the flame's logs not held -- the fire was read by code from before the flame: read campfire.vox again now)
         if (gCampPlainVox.sx == 0 && !campfireModels_.empty() && gCampVoxStamp != 0) gCampVoxStamp = 0, gCampVoxCheckMs = -1e9;
+        constexpr int kCampLoadVer = 3;   // (3: read again with their colour tables)   // (1: the box padded to the steak; 2: + room and frames for the steak shifted -- 2026-12-07)
+        if (gCampLoadVer != kCampLoadVer) gCampLoadVer = kCampLoadVer, gCampVoxStamp = 0, gCampVoxCheckMs = -1e9;
         if (simMs_ - gCampVoxCheckMs < 1000.0) return;
         gCampVoxCheckMs = simMs_;
         std::error_code ec;
@@ -6508,11 +6917,73 @@ void ForestApp::tickCampfires() {
 
     }();
     if (campfireModels_.empty()) return;
+    // THE FIRE SPREADS TO THE LOGS BESIDE IT (user 2026-12-07: "have the fire spread to the other logs, when placed down.
+    // currently it just plays the fire animation on 1 log"): an unlit log whose footprint comes within kSpreadGapM of a
+    // burning one's catches 2-5 s later (gCampCatchAt -- its place and when; dropped if the fire beside it goes), so a row
+    // set down one voxel apart burns along, and a log laid by a fire takes from it
+    {
+        constexpr float kSpreadGapM = 0.15f;
+        float wLx = 0.0f, wLz = 0.0f;
+        campLogSize(&wLx, &wLz);
+        std::vector<char> lit(campfires_.size(), 0);
+        for (size_t i = 0; i < campfires_.size(); ++i) lit[i] = campfireLit(campfires_[i].wx, campfires_[i].wz) ? 1 : 0;
+        std::vector<std::array<double, 3>> keep;
+        for (size_t i = 0; i < campfires_.size() && i < 8; ++i) {
+            if (lit[i]) continue;
+            const Campfire &a = campfires_[i];
+            const float ahx = 0.5f * ((a.turn & 1) ? wLz : wLx), ahz = 0.5f * ((a.turn & 1) ? wLx : wLz);
+            bool byFire = false;   // (not "near": windows.h makes that a macro)
+            for (size_t j = 0; j < campfires_.size() && !byFire; ++j) {
+                if (!lit[j]) continue;
+                const Campfire &b = campfires_[j];
+                const float bhx = 0.5f * ((b.turn & 1) ? wLz : wLx), bhz = 0.5f * ((b.turn & 1) ? wLx : wLz);
+                byFire = std::fabs(float(a.wx - b.wx)) - (ahx + bhx) <= kSpreadGapM && std::fabs(float(a.wz - b.wz)) - (ahz + bhz) <= kSpreadGapM &&
+                       std::fabs(a.y - b.y) < 1.0f;
+            }
+            if (!byFire) continue;
+            double at = -1.0;
+            for (const auto &k : gCampCatchAt)
+                if (std::fabs(k[0] - a.wx) < 0.01 && std::fabs(k[1] - a.wz) < 0.01) at = k[2];
+            if (at < 0.0) at = simMs_ + 2000.0 + 3000.0 * double(std::rand()) / double(RAND_MAX);
+            if (simMs_ < at) {
+                keep.push_back({a.wx, a.wz, at});
+                continue;
+            }
+            campfireSetLit(a.wx, a.wz, true);   // (caught from the one beside it)
+            campFrame_ = -1;
+            if (gCatchCue == -2) gCatchCue = toolSfx_.loadCue(opt_.soundDir + "/stick_catch.wav", kCatchCueBase, 2);
+            if (gCatchCue >= 0) toolSfx_.playCue(gCatchCue);
+            std::printf("v2: the fire spread to the log at world (%.1f, %.1f)%c", a.wx, a.wz, 10);
+            std::fflush(stdout);
+        }
+        gCampCatchAt.swap(keep);
+    }
+    // THE PILE SINKS (see gCampLitSince): a minute after a log caught, it goes one voxel down into the ground -- once
+    {
+        std::vector<std::array<double, 4>> keep;
+        for (Campfire &c : campfires_) {
+            if (!campfireLit(c.wx, c.wz)) continue;
+            std::array<double, 4> rec{c.wx, c.wz, simMs_, 0.0};
+            for (const auto &r : gCampLitSince)
+                if (std::fabs(r[0] - c.wx) < 0.01 && std::fabs(r[1] - c.wz) < 0.01) rec = r;
+            if (rec[3] == 0.0 && simMs_ - rec[2] >= 60000.0) {
+                rec[3] = 1.0;
+                c.y -= VOXEL_M;
+                campFrame_ = -1;
+                std::printf("v2: the burning log at world (%.1f, %.1f) sank a voxel%c", c.wx, c.wz, 10);
+                std::fflush(stdout);
+            }
+            keep.push_back(rec);
+        }
+        gCampLitSince.swap(keep);
+    }
     // A STEAK DONE (user 2026-10-15: "after the raw steak has been on the fire for 10 seconds, have it turn into the
     // cooked steak. have the cooked steak levitate over the fire just like a dropped item ... the player obsorbs it just
     // like when the player absorbes chunks"): off the fire, and a cooked steak pops up out of it as a DROP -- it hovers
     // and bobs over the flames, and comes to you on the drops' own absorb (kPickupM) when you are near
-    for (Campfire &c : campfires_) {
+    for (size_t ci = 0; ci < campfires_.size(); ++ci) {
+        Campfire &c = campfires_[ci];
+        if (c.steak && !campfireLit(c.wx, c.wz)) c.steakAtMs = simMs_;   // (an unlit log cooks nothing)
         if (!c.steak || simMs_ - c.steakAtMs < kSteakCookMs) continue;
         c.steak = false;
         campFrame_ = -1;   // (the plain fire again, this frame)
@@ -6521,7 +6992,40 @@ void ForestApp::tickCampfires() {
         if (st.models.empty()) continue;
         const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
         const float top = c.y + float(campSy_) * VOXEL_M - VOXEL_M;   // the fire's top
-        drops_.popUp(cookedSteakTool_, st.models[0], st.sx, st.sy, st.sz, Vec3(float(c.wx - ox), top, float(c.wz - oz)),
+        // (OVER THE RAW STEAK, NOT THE LOG'S MIDDLE -- user 2026-12-07: "when the cooked steak appears, center it above the raw
+        //  steak, its off cenetered": the raw steak lies off the log's middle (and shifted toward a mate log -- campSteakSide),
+        //  so it pops up from the raw steak's own middle across the ground: the cooking frame less the plain one, as the
+        //  steak's flight finds its place)
+        float offA = 0.0f, offL = 0.0f;   // (m: across the log, along it)
+        {
+            static const float kC4[4] = {1, 0, -1, 0}, kS4[4] = {0, 1, 0, -1};
+            const int side = campSteakSide(campfires_, ci);
+            const VoxModel &cv = side && gCampCookVoxS[side - 1].sx > 0 ? gCampCookVoxS[side - 1] : gCampCookVox;
+            if (cv.sx > 0 && cv.sx == gCampPlainVox.sx && cv.sy == gCampPlainVox.sy && cv.sz == gCampPlainVox.sz &&
+                cv.m.size() == gCampPlainVox.m.size()) {
+                VoxModel sv = cv;
+                for (size_t q = 0; q < sv.m.size(); ++q)
+                    if (gCampPlainVox.m[q]) sv.m[q] = 0;
+                const VoxAsset A = toWorldWhole(sv);
+                int lo[3] = {1 << 20, 1 << 20, 1 << 20}, hi[3] = {-1, -1, -1};
+                for (int y = 0; y < A.sy; ++y)
+                    for (int z = 0; z < A.sz; ++z)
+                        for (int x = 0; x < A.sx; ++x)
+                            if (A.at(x, y, z)) {
+                                const int pq[3] = {x, y, z};
+                                for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], pq[a]), hi[a] = std::max(hi[a], pq[a]);
+                            }
+                if (hi[0] >= 0) {
+                    offA = (0.5f * float(lo[0] + hi[0] + 1) - 0.5f * float(A.sx)) * VOXEL_M;
+                    offL = (0.5f * float(lo[2] + hi[2] + 1) - 0.5f * float(A.sz)) * VOXEL_M;
+                }
+            }
+            const Vec3 pr(kC4[c.turn], 0.0f, kS4[c.turn]), pin(-kS4[c.turn], 0.0f, kC4[c.turn]);
+            const Vec3 d = pr * offA + pin * offL;
+            offA = d.x, offL = d.z;   // (now world x, z)
+        }
+        drops_.popUp(cookedSteakTool_, st.models[0], st.sx, st.sy, st.sz,
+                     Vec3(float(c.wx - ox) + offA, top, float(c.wz - oz) + offL),
                      top - 0.55f);   // (its hover, kDropHoverM over this: ~35 cm over the flames)
         toolSfx_.uiHover();
         std::printf("v2: a steak cooked on the campfire at world (%.1f, %.1f)%c", c.wx, c.wz, 10);
@@ -6532,7 +7036,11 @@ void ForestApp::tickCampfires() {
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     // -- THE FLAME (see gCampFlameModel): the fires asked of Flow, every frame; a new readback made into each fire's voxels
     const VoxAsset campPlainA = toWorldWhole(gCampPlainVox), campCookA = toWorldWhole(gCampCookVox);
-    const int fireN = std::min(n, kCampFlameMax);
+    // (ONLY THE LIT ONES -- see kLogCatchOneIn: Flow's fire k is campfire litIx[k]; the flame's arrays go by the campfire)
+    std::vector<int> litIx;
+    for (int i = 0; i < n && i < 8; ++i)
+        if (campfireLit(campfires_[size_t(i)].wx, campfires_[size_t(i)].wz)) litIx.push_back(i);
+    const int fireN = std::min(int(litIx.size()), kCampFlameMax);
     const bool flameOk = campPlainA.sx > 0 && !std::getenv("V2_NO_CAMP_FLOW");
     const int fnx = campPlainA.sx + 4, fnz = campPlainA.sz + 4, fny = std::max(campPlainA.sy, 18);
     int logRows = 0;   // (the logs' top row + 1)
@@ -6540,6 +7048,8 @@ void ForestApp::tickCampfires() {
         for (int i = 0; i < campPlainA.sx * campPlainA.sz; ++i)
             if (campPlainA.a[size_t(i + y * campPlainA.sx * campPlainA.sz)]) logRows = y + 1;
     const float logTop = float(logRows) * VOXEL_M;
+    float logWX = 0.9f, logWZ = 0.3f;
+    campLogSize(&logWX, &logWZ);
     // THE STEAK'S FOOTPRINT: what the cooking frame has that the plain one does not, across and deep (the flame comes up
     // round it -- CampFlameAsk::steakHalfX)
     float steakHX = 0.25f, steakHZ = 0.3f;
@@ -6560,6 +7070,7 @@ void ForestApp::tickCampfires() {
         const float hw = player_.halfWidth, half = 0.5f * float(std::max(campPlainA.sx, campPlainA.sz)) * VOXEL_M;
         bool over = false;
         for (const Campfire &c : campfires_) {
+            if (!campfireLit(c.wx, c.wz)) continue;
             const float dx = player_.pos.x - float(c.wx - ox), dz = player_.pos.z - float(c.wz - oz);
             if (std::fabs(dx) < half + hw && std::fabs(dz) < half + hw && player_.pos.y > c.y - 0.3f && player_.pos.y < c.y + 1.6f) over = true;
         }
@@ -6576,7 +7087,7 @@ void ForestApp::tickCampfires() {
     }
     if (gCampFlameByStamp != gCampVoxStamp) {
         gCampFlameByStamp = gCampVoxStamp;
-        for (int k = 0; k < 8; ++k) gCampFlameModelBy[k][0] = gCampFlameModelBy[k][1] = -1;
+        for (int k = 0; k < 8; ++k) gCampFlameModelBy[k][0] = gCampFlameModelBy[k][1] = gCampFlameModelBy2[k][0] = gCampFlameModelBy2[k][1] = -1;
     }
     if (gBenchCampStamp != gCampVoxStamp) gBenchCampStamp = gCampVoxStamp, gBenchCampModel = -1, gBenchCampShown = false;
     // (the bench's fire, one more after the placed ones, while the bench has asked lately -- see gBenchCampAskMs)
@@ -6587,14 +7098,14 @@ void ForestApp::tickCampfires() {
         std::vector<CampFlameAsk> ask(static_cast<size_t>(askN));
         if (benchFire) {
             CampFlameAsk &a = ask[size_t(fireN)];
-            a.halfX = 0.5f * float(campPlainA.sx) * VOXEL_M, a.halfZ = 0.5f * float(campPlainA.sz) * VOXEL_M;
+            a.halfX = 0.5f * logWX, a.halfZ = 0.5f * logWZ;   // (the logs' own footprint, not the box padded for the steak)
             a.logTop = logTop;
             a.nx = fnx, a.ny = fny, a.nz = fnz;
         }
-        for (int i = 0; i < fireN; ++i) {
-            const Campfire &c = campfires_[size_t(i)];
-            CampFlameAsk &a = ask[size_t(i)];
-            a.halfX = 0.5f * float(campPlainA.sx) * VOXEL_M, a.halfZ = 0.5f * float(campPlainA.sz) * VOXEL_M;
+        for (int k = 0; k < fireN; ++k) {
+            const Campfire &c = campfires_[size_t(litIx[size_t(k)])];
+            CampFlameAsk &a = ask[size_t(k)];
+            a.halfX = 0.5f * logWX, a.halfZ = 0.5f * logWZ;   // (the logs' own footprint, not the box padded for the steak)
             a.logTop = logTop;
             a.steakY = c.steak && campCookA.sx > 0 ? logTop + VOXEL_M : -1.0f;   // (laid a voxel over the logs -- campfireCookFrame)
             a.steakHalfX = steakHX, a.steakHalfZ = steakHZ;
@@ -6604,6 +7115,17 @@ void ForestApp::tickCampfires() {
             a.leanX = w.x * kC[c.turn] + w.z * kS[c.turn];
             a.leanZ = -w.x * kS[c.turn] + w.z * kC[c.turn];
         }
+        for (int k = 0; k < 8; ++k) {   // (THE FIRE AS BIG AS ITS PILE -- gCampFlameGain: 1 log 0.55 .. 4 logs 1.0)
+            float g = 1.0f;
+            if (k < fireN) {
+                const Campfire &c = campfires_[size_t(litIx[size_t(k)])];
+                int pile = 0;
+                for (const Campfire &e : campfires_)
+                    if (std::fabs(e.wx - c.wx) < 0.7 && std::fabs(e.wz - c.wz) < 0.7 && std::fabs(e.y - c.y) < 1.0f) ++pile;
+                g = std::min(1.15f, 0.55f + 0.15f * float(pile - 1));
+            }
+            gCampFlameGain[k] = g;
+        }
         campFlameAsk(ask);
         // THE EMBERS (see CampEmber): thrown while the flame burns, each body read back every frame, given back when out
         if (physics_.available()) {
@@ -6611,13 +7133,14 @@ void ForestApp::tickCampfires() {
                 gCampEmberRng ^= gCampEmberRng << 13, gCampEmberRng ^= gCampEmberRng >> 17, gCampEmberRng ^= gCampEmberRng << 5;
                 return float(gCampEmberRng >> 8) * (1.0f / 16777216.0f);
             };
-            for (int i = 0; i < fireN; ++i) {
+            for (int k = 0; k < fireN; ++k) {
+                const int i = litIx[size_t(k)];
                 if (!gCampFlameShown[i] || simMs_ < gCampEmberNextMs[i]) continue;
                 gCampEmberNextMs[i] = simMs_ + 500.0 + 2500.0 * double(rnd());   // (one every ~0.5-3 s)
                 if (gCampEmberNextMs[i] - simMs_ > 2900.0) continue;           // (...and now and then a while with none)
                 int e = -1;
-                for (int k = 0; k < 32 && e < 0; ++k)
-                    if (!gCampEmber[k].live) e = k;
+                for (int q = 0; q < 32 && e < 0; ++q)
+                    if (!gCampEmber[q].live) e = q;
                 if (e < 0) break;
                 const Campfire &c = campfires_[size_t(i)];
                 const float ang = 6.2831853f * rnd(), out = 0.6f + 1.4f * rnd();
@@ -6632,7 +7155,8 @@ void ForestApp::tickCampfires() {
             }
             for (CampEmber &em : gCampEmber) {
                 if (!em.live) continue;
-                const bool gone = em.fire >= fireN || simMs_ - em.bornMs > em.lifeMs;
+                const bool gone = em.fire >= n || !campfireLit(campfires_[size_t(em.fire)].wx, campfires_[size_t(em.fire)].wz) ||
+                                  simMs_ - em.bornMs > em.lifeMs;
                 if (gone) {
                     physics_.releaseBody(em.h);
                     em.live = false, em.h = -1;
@@ -6685,15 +7209,33 @@ void ForestApp::tickCampfires() {
             };
             std::vector<uint8_t> idn(256);
             for (int k = 0; k < 256; ++k) idn[size_t(k)] = uint8_t(k);   // (the box is written in materials already)
-            for (int i = 0; i < fireN && i < int(fl->fire.size()); ++i) {
-                const CampFlameCells &fc = fl->fire[size_t(i)];
+            for (int k = 0; k < fireN && k < int(fl->fire.size()); ++k) {
+                const int i = litIx[size_t(k)];
+                const CampFlameCells &fc = fl->fire[size_t(k)];
                 if (fc.nx != fnx || fc.ny != fny || fc.nz != fnz || fc.temp.size() != size_t(fnx) * size_t(fny) * size_t(fnz)) continue;
                 const Campfire &c = campfires_[size_t(i)];
+                // THE FLAME MESHED ONLY AS OFTEN AS IT CAN BE SEEN (user 2026-12-07: "pursue optimizations on the fire, lags
+                // the game a bit"): each new mesh is a BLAS built, 24 a second a log -- ~100 a second for a pile of four.
+                // Within 6 m every step, as before; to 25 m every other; past that every fourth; behind you every eighth
+                // (fresh enough for when you turn). The sim itself runs on regardless, so nothing jumps when it is drawn
+                if (gCampFlameShown[i] && !std::getenv("V2_CAMP_MESH_ALL")) {   // (V2_CAMP_MESH_ALL=1: every step, as before -- the A/B)
+                    const Vec3 fw = forward();
+                    const float dx = float(c.wx - ox) - pos_.x, dy = c.y - pos_.y, dz = float(c.wz - oz) - pos_.z;
+                    const float d2 = dx * dx + dy * dy + dz * dz;
+                    const bool behind = d2 > 4.0f && dx * fw.x + dy * fw.y + dz * fw.z < -0.2f * std::sqrt(d2);
+                    const uint64_t every = behind ? 8u : d2 < 36.0f ? 1u : d2 < 625.0f ? 2u : 4u;
+                    if (fl->step < gCampMeshStep[i]) gCampMeshStep[i] = 0;   // (Flow started again: its count from 1)
+                    if (fl->step - gCampMeshStep[i] < every) continue;
+                }
+                gCampMeshStep[i] = fl->step;
                 const int kind = c.steak && campCookA.sx > 0 && gCampCookVox.sx > 0 ? 1 : 0;
-                int &mdl = gCampFlameModelBy[i][kind];
+                int sideK = kind ? campSteakSide(campfires_, size_t(i)) : 0;   // (the steak over the pile's middle)
+                if (sideK && gCampCookVoxS[sideK - 1].sx == 0) sideK = 0;
+                int &mdl = sideK ? gCampFlameModelBy2[i][sideK - 1] : gCampFlameModelBy[i][kind];
+                const VoxModel &srcVox = !kind ? gCampPlainVox : sideK ? gCampCookVoxS[sideK - 1] : gCampCookVox;
                 if (mdl < 0) {
                     int a = 0, b = 0, d = 0;
-                    mdl = world_.addFlyerModel(kind ? gCampCookVox : gCampPlainVox, "campfire flame " + std::to_string(i), &a, &b, &d, false, 0);
+                    mdl = world_.addFlyerModel(srcVox, "campfire flame " + std::to_string(i), &a, &b, &d, false, 0);
                     if (mdl < 0) continue;
                     // ...ITS OWN COLOUR TABLE NOW (the logs' browns are PRIVATE -- the palette is full): a model made in play
                     // has none until this, and its private ids were read in the wood's table (user 2026-12-03: "the
@@ -6704,7 +7246,8 @@ void ForestApp::tickCampfires() {
                 if (!gCampTablesSet) gCampTablesSet = true, world_.assignModelTables();   // (models made before that fix, once)
                 const std::vector<uint8_t> *ids = world_.flyerEntryIds(mdl);
                 if (!ids || ids->size() < 256) continue;
-                const VoxAsset &src = kind ? campCookA : campPlainA;
+                const VoxAsset srcS = sideK ? toWorldWhole(srcVox) : VoxAsset{};
+                const VoxAsset &src = sideK ? srcS : kind ? campCookA : campPlainA;
                 VoxAsset A;
                 A.sx = fnx, A.sy = fny, A.sz = fnz;
                 A.a.assign(size_t(fnx) * size_t(fny) * size_t(fnz), 0);
@@ -6739,18 +7282,6 @@ void ForestApp::tickCampfires() {
                     if (A.a[q]) continue;
                     const double age = simMs_ - em.bornMs;
                     A.a[q] = age < 350.0 ? mCore : age < 0.45 * em.lifeMs ? mBody : mTip;
-                }
-                {   // TEMP (2026-12-03, "when I first put down the campfire there seems to be a different animation thats bigger"):
-                    // each fire's flame every 2 s -- its top over the logs and the voxels drawn -- remove when found
-                    int kept = 0;
-                    for (size_t q = 0; q < A.a.size(); ++q)
-                        if (A.a[q] == mCore || A.a[q] == mBody || A.a[q] == mTip) ++kept;
-                    if (simMs_ - gCampFlameLogMs[i] > 2000.0) {
-                        gCampFlameLogMs[i] = simMs_;
-                        std::printf("campflamelog: fire %d of %d at (%.0f, %.0f) top %.1f m over the logs, %d flame voxels, wind %.1f %.1f%c", i, fireN,
-                                    c.wx, c.wz, double(flameHi - logRows + 1) * 0.1, kept, double(ask[size_t(i)].leanX), double(ask[size_t(i)].leanZ), 10);
-                        std::fflush(stdout);
-                    }
                 }
                 gCampFlameMid[i][3] = float(hot);
                 if (hot > 0)
@@ -6816,13 +7347,109 @@ void ForestApp::tickCampfires() {
         for (CampEmber &em : gCampEmber)   // (no fire: its embers go with it)
             if (em.live) physics_.releaseBody(em.h), em.live = false, em.h = -1;
     }
-    for (int k = fireN; k < 8; ++k) gCampFlameShown[k] = false;
+    for (int k = 0; k < 8; ++k)
+        if (std::find(litIx.begin(), litIx.end(), k) == litIx.end()) gCampFlameShown[k] = false;   // (out, or never lit)
     const int f = int(std::fmod(simMs_ / kCampFrameMs, double(campfireModels_.size())));
     const int fc = int(std::fmod(simMs_ / kCampCookFrameMs, double(campfireModels_.size())));   // (a steak on it)
-    if (f + 1000 * fc == campFrame_ && n == campShown_) return;   // (nothing new to draw: a flush a slot is a frame's cost)
+    // ...AND ONCE MORE AFTER ANY CHANGE (user 2026-12-07: "the ghosting is still happening on the logs" -- one log smeared
+    // standing still, worse moving): the log is ONE frame, so after a change nothing was published again, and the motion
+    // the change left in the slot (the top log shifted over when the fourth went on, a slot handed to another log when one
+    // was picked up) stayed on it for good -- the denoiser told every frame that the log was still moving. Two frames more
+    // after each change, same place, so each slot's motion goes back to nothing
+    // THE LOG'S FLIGHT LANDS (see gLogFlyDir): picked up, into the hand and its slot hidden; set down, the pass below draws
+    // it in its place (the move from the flight's last pose there is its motion) -- and two publishes more after
+    constexpr double kLogFlyMs = 320.0;
+    if (gLogFlyDir && (simMs_ - gLogFlyT0 >= kLogFlyMs || campfires_.size() != gLogFlyN || gLogFlyIdx < 0 || gLogFlyIdx >= kCampfireSlots)) {
+        if (gLogFlyDir == 1) {
+            if (gLogFlyTool >= 0 && gLogFlyTool < held_.count()) held_.give(gLogFlyTool);
+            if (gLogFlyIdx >= n && gLogFlyIdx < kCampfireSlots)
+                world_.publishProp(kCampfireSlot0 + gLogFlyIdx, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
+                                   Vec3(0, 1, 0), Vec3(0, 0, 1));
+        }
+        // (SET DOWN, IT KNOCKS -- user 2026-12-07: "when I place a log down, play the wood sound when I hit a tree trunk with
+        //  an axe": the axe's wood takes, as it lands)
+        if (gLogFlyDir == 2) toolSfx_.woodAt(1.0f);
+        gLogFlyDir = 0, gCampRepubN = 2;
+    }
+    // THE STEAK'S FLIGHT (see gSteakFly): its log found again by its place; landed -- or that log gone -- it is on the fire
+    // (or back in the kit), its slot hidden. The slot: the first free one, past the log in flight's
+    int steakTi = -1;
+    if (gSteakFly)
+        for (int k = 0; k < n; ++k)
+            if (std::fabs(campfires_[size_t(k)].wx - gSteakFlyWX) < 0.01 && std::fabs(campfires_[size_t(k)].wz - gSteakFlyWZ) < 0.01 &&
+                std::fabs(campfires_[size_t(k)].y - gSteakFlyY) < 0.05f)
+                steakTi = k;
+    const int steakSlot = n + ((gLogFlyDir && gLogFlyIdx == n) ? 1 : 0);
+    if (gSteakFlyStamp != gCampVoxStamp) gSteakFlyStamp = gCampVoxStamp, gSteakFlyModel[0] = gSteakFlyModel[1] = gSteakFlyModel[2] = -1;
+    const int steakSide = steakTi >= 0 ? campSteakSide(campfires_, size_t(steakTi)) : 0;
+    if (gSteakFly && steakTi >= 0 && gSteakFlyModel[steakSide] == -1) {   // (its model, the first time it is wanted)
+        int &mdl = gSteakFlyModel[steakSide];
+        mdl = -2;
+        const VoxModel &cv = steakSide && gCampCookVoxS[steakSide - 1].sx > 0 ? gCampCookVoxS[steakSide - 1] : gCampCookVox;
+        if (cv.sx > 0 && cv.sx == gCampPlainVox.sx && cv.sy == gCampPlainVox.sy && cv.sz == gCampPlainVox.sz &&
+            cv.m.size() == gCampPlainVox.m.size()) {
+            VoxModel sv = cv;
+            for (size_t q = 0; q < sv.m.size(); ++q)
+                if (gCampPlainVox.m[q]) sv.m[q] = 0;
+            const VoxAsset A = toWorldWhole(sv);
+            int lo[3] = {1 << 20, 1 << 20, 1 << 20}, hi[3] = {-1, -1, -1};
+            for (int y = 0; y < A.sy; ++y)
+                for (int z = 0; z < A.sz; ++z)
+                    for (int x = 0; x < A.sx; ++x)
+                        if (A.at(x, y, z)) {
+                            const int pq[3] = {x, y, z};
+                            for (int a = 0; a < 3; ++a) lo[a] = std::min(lo[a], pq[a]), hi[a] = std::max(hi[a], pq[a]);
+                        }
+            if (hi[0] >= 0) {
+                int a0 = 0, b0 = 0, d0 = 0;
+                const int made = world_.addFlyerModel(sv, "steak on its way " + std::to_string(steakSide), &a0, &b0, &d0, false, 0);
+                if (made >= 0) {
+                    world_.assignModelTables();   // (its own colour table -- a model made in play, as the flame's)
+                    mdl = made;
+                    const int dims[3] = {A.sx, A.sy, A.sz};
+                    for (int a = 0; a < 3; ++a)
+                        gSteakFlyOff[steakSide][a] = (0.5f * float(lo[a] + hi[a] + 1) - 0.5f * float(dims[a])) * VOXEL_M,
+                        gSteakFlyBox[steakSide][a] = dims[a];
+                }
+            }
+        }
+    }
+    constexpr double kSteakFlyMs = 520.0;   // (slower than the log's -- user 2026-12-07: "make the steak transition a little slower")
+    if (gSteakFly && (simMs_ - gSteakFlyT0 >= kSteakFlyMs || steakTi < 0 || gSteakFlyModel[steakSide] < 0 || steakSlot >= kCampfireSlots)) {
+        gSteakFly = false, gCampRepubN = 2;
+        if (steakTi >= 0 && !campfires_[size_t(steakTi)].steak) {
+            campfires_[size_t(steakTi)].steak = true;
+            campfires_[size_t(steakTi)].steakAtMs = simMs_;
+            campFrame_ = -1;
+            if (gSizzleCue == -2) gSizzleCue = toolSfx_.loadCue(opt_.soundDir + "/nature/steak_sizzle.wav", kSizzleCueBase, 2);
+            if (gSizzleCue >= 0) toolSfx_.playCue(gSizzleCue);
+            else toolSfx_.uiHover();
+            std::printf("v2: steak on campfire %d%c", steakTi, 10);
+            std::fflush(stdout);
+        } else if (steakTool_ >= 0) {
+            held_.give(steakTool_);   // (its log went from under it: back in the kit)
+        }
+        if (steakSlot < kCampfireSlots && !campfireModels_.empty())
+            world_.publishProp(kCampfireSlot0 + steakSlot, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
+                               Vec3(0, 1, 0), Vec3(0, 0, 1));
+    }
+    const bool logFlying = gLogFlyDir != 0;
+    if (gCampSweep && !campfireModels_.empty()) {   // (see gCampSweep: every slot past the logs, but the one in flight, hidden)
+        gCampSweep = 0;
+        for (int i = n; i < kCampfireSlots; ++i)
+            if (!(logFlying && i == gLogFlyIdx) && !(gSteakFly && i == steakSlot))
+                world_.publishProp(kCampfireSlot0 + i, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
+                                   Vec3(0, 1, 0), Vec3(0, 0, 1));
+        world_.flushFlyerInstances();
+    }
+    const bool campChanged = f + 1000 * fc != campFrame_ || n != campShown_ || logFlying || gSteakFly;
+    if (campChanged) gCampRepubN = 2;
+    else if (gCampRepubN <= 0) return;   // (nothing new to draw: a flush a slot is a frame's cost)
+    else --gCampRepubN;
     campFrame_ = f + 1000 * fc;
     bool flameDrawn = false;
     for (int i = 0; i < kCampfireSlots; ++i) {
+        if (logFlying && i == gLogFlyIdx) continue;   // (the log in flight -- drawn below)
         if (i < n) {
             const Campfire &c = campfires_[size_t(i)];
             const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
@@ -6834,7 +7461,15 @@ void ForestApp::tickCampfires() {
             }
             // its bottom row ONE VOXEL into the ground, so no rounding shows daylight under the logs
             const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
-            const int model = c.steak && !campfireCookModels_.empty() ? campfireCookModels_[size_t(fc)] : campfireModels_[size_t(f)];
+            const bool lit = campfireLit(c.wx, c.wz);
+            const int model = !lit ? campfireModels_[0]   // (unlit: the logs alone -- kLogCatchOneIn)
+                              : c.steak && !campfireCookModels_.empty()
+                                  ? [&]() {   // (the steak over the pile's middle -- gCampSteakShift)
+                                        const int sd = campSteakSide(campfires_, size_t(i));
+                                        return sd && gCampCookShift[sd - 1].size() > size_t(fc) ? gCampCookShift[sd - 1][size_t(fc)]
+                                                                                                : campfireCookModels_[size_t(fc)];
+                                    }()
+                                  : campfireModels_[size_t(f)];
             world_.publishProp(kCampfireSlot0 + i, true, model, campSx_, campSy_, campSz_, mid, r, u, in);
         } else if (i < campShown_) {
             world_.publishProp(kCampfireSlot0 + i, false, campfireModels_[0], campSx_, campSy_, campSz_, pos_, Vec3(1, 0, 0),
@@ -6842,6 +7477,98 @@ void ForestApp::tickCampfires() {
         }
     }
     campShown_ = n;
+    // THE LOG IN FLIGHT (see gLogFlyDir): between where it lies and where the hand holds it -- the held pose's anchor, axes
+    // and size (HeldItem::xform at rest, as barrelTake's flight), so what lands is what the hand then holds
+    if (logFlying) {
+        const Vec3 pile(gLogFlyPile[0], gLogFlyPile[1], gLogFlyPile[2]);
+        Vec3 pc = pile, pr(gLogFlyPile[3], gLogFlyPile[4], gLogFlyPile[5]), pu(gLogFlyPile[6], gLogFlyPile[7], gLogFlyPile[8]);
+        if (gLogFlyDir == 2 && gLogFlyIdx < n) {   // (set down: its place now -- the pile may have shifted round it)
+            const Campfire &c = campfires_[size_t(gLogFlyIdx)];
+            pc = Vec3(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
+            pr = Vec3(kC[c.turn], 0.0f, kS[c.turn]), pu = Vec3(0.0f, 1.0f, 0.0f);
+        }
+        Vec3 hand = player_.eyePosition() + forward() * 0.9f + camRight() * 0.45f - camUp() * 0.5f;
+        Vec3 hr = camRight(), hu = camUp();
+        float hk = 0.65f;
+        if (gLogFlyTool >= 0 && gLogFlyTool < held_.count()) {
+            const auto &ht = held_.tool(gLogFlyTool);
+            const auto &ps = ht.pose;
+            const float cy = std::cos(ps.yaw), sy = std::sin(ps.yaw), cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
+            const float cr = std::cos(ps.roll), sr = std::sin(ps.roll);
+            const Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+            const Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+            const Vec3 az(sy, -cy * sp, cy * cp);
+            const Vec3 cu = camRight(), cv = camUp(), cw = forward();
+            const auto toWorld = [&](const Vec3 &v) { return cu * v.x + cv * v.y + cw * v.z; };
+            const Vec3 hx = toWorld(ax), hy = toWorld(az), hz = toWorld(ay);   // (width, height, depth)
+            const float vox = ps.scale * VOXEL_M;
+            const Vec3 anchorW = pos_ + toWorld(Vec3(ps.x, ps.y, ps.z) * VOXEL_M);
+            const float a0 = ht.anchor[0] >= 0.0f ? ht.anchor[0] : 0.5f * float(ht.sx);
+            const float a1 = ht.anchor[1] >= 0.0f ? ht.anchor[1] : 0.5f * float(ht.sy);
+            const float a2 = ht.anchor[2] >= 0.0f ? ht.anchor[2] : 0.5f * float(ht.sz);
+            const Vec3 cornerH = anchorW - (hx * a0 + hy * a1 + hz * a2) * vox;
+            hand = cornerH + (hx * (0.5f * float(ht.sx)) + hy * (0.5f * float(ht.sy)) + hz * (0.5f * float(ht.sz))) * vox;
+            hr = hx, hu = hy, hk = ps.scale;
+        }
+        const float tf = std::clamp(float((simMs_ - gLogFlyT0) / kLogFlyMs), 0.0f, 1.0f);
+        const float sm = tf * tf * (3.0f - 2.0f * tf);
+        const float s = gLogFlyDir == 1 ? sm : 1.0f - sm;   // (0 at the pile, 1 in the hand)
+        const Vec3 at = pc + (hand - pc) * s + Vec3(0.0f, 0.25f * std::sin(3.1415927f * tf), 0.0f);
+        const auto unit = [](const Vec3 &v) {
+            const float l = length(v);
+            return l > 1e-6f ? v * (1.0f / l) : Vec3(1.0f, 0.0f, 0.0f);
+        };
+        const Vec3 rr = unit(pr * (1.0f - s) + unit(hr) * s);   // (the axes blended and squared up again)
+        const Vec3 uw = pu * (1.0f - s) + unit(hu) * s;
+        const Vec3 uu = unit(uw - rr * dot(rr, uw));
+        const Vec3 ii = cross(rr, uu);
+        const float k = 1.0f + (hk - 1.0f) * s;
+        world_.publishProp(kCampfireSlot0 + gLogFlyIdx, true, campfireModels_[0], campSx_, campSy_, campSz_, at, rr * k, uu * k, ii * k);
+        flameDrawn = true;   // (flushed below)
+    }
+    // THE STEAK IN FLIGHT (see gSteakFly): from where the hand holds it to its place on the logs -- the steak's middle on the
+    // line between, the box round it turning from the hand's frame to the fire's
+    if (gSteakFly && steakTi >= 0 && gSteakFlyModel[steakSide] >= 0 && steakSlot < kCampfireSlots && steakTool_ >= 0 &&
+        steakTool_ < held_.count()) {
+        const Campfire &c = campfires_[size_t(steakTi)];
+        const int *bx = gSteakFlyBox[steakSide];
+        const float *of = gSteakFlyOff[steakSide];
+        const Vec3 pr(kC[c.turn], 0.0f, kS[c.turn]), pu(0.0f, 1.0f, 0.0f), pin(-kS[c.turn], 0.0f, kC[c.turn]);
+        const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(bx[1]) * VOXEL_M - VOXEL_M, float(c.wz - oz));
+        const Vec3 rest = mid + pr * of[0] + pu * of[1] + pin * of[2];
+        const auto &ht = held_.tool(steakTool_);
+        const auto &ps = ht.pose;
+        const float cy = std::cos(ps.yaw), sy = std::sin(ps.yaw), cp = std::cos(ps.pitch), sp = std::sin(ps.pitch);
+        const float cr = std::cos(ps.roll), sr = std::sin(ps.roll);
+        const Vec3 ax(cr * cy, sr * cp + cr * sy * sp, sr * sp - cr * sy * cp);
+        const Vec3 ay(-sr * cy, cr * cp - sr * sy * sp, cr * sp + sr * sy * cp);
+        const Vec3 az(sy, -cy * sp, cy * cp);
+        const Vec3 cu = camRight(), cv = camUp(), cw = forward();
+        const auto toWorld = [&](const Vec3 &v) { return cu * v.x + cv * v.y + cw * v.z; };
+        const Vec3 hx = toWorld(ax), hy = toWorld(az), hz = toWorld(ay);
+        const float vox = ps.scale * VOXEL_M;
+        const Vec3 anchorW = pos_ + toWorld(Vec3(ps.x, ps.y, ps.z) * VOXEL_M);
+        const float a0 = ht.anchor[0] >= 0.0f ? ht.anchor[0] : 0.5f * float(ht.sx);
+        const float a1 = ht.anchor[1] >= 0.0f ? ht.anchor[1] : 0.5f * float(ht.sy);
+        const float a2 = ht.anchor[2] >= 0.0f ? ht.anchor[2] : 0.5f * float(ht.sz);
+        const Vec3 hand = anchorW - (hx * a0 + hy * a1 + hz * a2) * vox +
+                          (hx * (0.5f * float(ht.sx)) + hy * (0.5f * float(ht.sy)) + hz * (0.5f * float(ht.sz))) * vox;
+        const float tf = std::clamp(float((simMs_ - gSteakFlyT0) / kSteakFlyMs), 0.0f, 1.0f);
+        const float s = tf * tf * (3.0f - 2.0f * tf);   // (0 in the hand, 1 on the logs)
+        const Vec3 at = hand + (rest - hand) * s + Vec3(0.0f, 0.25f * std::sin(3.1415927f * tf), 0.0f);
+        const auto unit = [](const Vec3 &v) {
+            const float l = length(v);
+            return l > 1e-6f ? v * (1.0f / l) : Vec3(1.0f, 0.0f, 0.0f);
+        };
+        const Vec3 rr = unit(unit(hx) * (1.0f - s) + pr * s);
+        const Vec3 uw = unit(hy) * (1.0f - s) + pu * s;
+        const Vec3 uu = unit(uw - rr * dot(rr, uw));
+        const Vec3 ii = cross(rr, uu);
+        const float k = ps.scale + (1.0f - ps.scale) * s;
+        const Vec3 centre = at - (rr * of[0] + uu * of[1] + ii * of[2]) * k;
+        world_.publishProp(kCampfireSlot0 + steakSlot, true, gSteakFlyModel[steakSide], bx[0], bx[1], bx[2], centre, rr * k, uu * k, ii * k);
+        flameDrawn = true;
+    }
     if (flameDrawn) world_.flushFlyerInstances();
 }
 
@@ -7538,15 +8265,61 @@ bool ForestApp::cropNear(const Vec3 &at, float rM) const {
 bool ForestApp::placeSteakOnFire() {
     const int t = held_.selected();
     if (steakTool_ < 0 || t != steakTool_ || !held_.tool(t).carried || campfireCookModels_.empty()) return false;
-    const int i = campfireUnderCrosshair(4.0f);
+    int i = campfireUnderCrosshair(4.0f);
     if (i < 0) return false;
     rmbUsed_ = true;   // (the press is the fire's -- no bite)
+    // ON THE PILE'S TOP (user 2026-12-07: "let me right click the top of the logs to put down the steak, there must be 2 logs
+    // on top to put down steak"): any log of the pile clicked -- the steak goes on a TOP log (the one clicked, or the first
+    // over the one clicked), and only when that top has a partner beside it on its layer: two logs up
+    {
+        const auto upOnLogs = [&](int k) {
+            const Campfire &a = campfires_[size_t(k)];
+            for (size_t j = 0; j < campfires_.size(); ++j)
+                if (int(j) != k && campfires_[j].y < a.y - 0.1f && std::fabs(campfires_[j].wx - a.wx) < 0.6 &&
+                    std::fabs(campfires_[j].wz - a.wz) < 0.6)
+                    return true;
+            return false;
+        };
+        int top = upOnLogs(i) ? i : -1;
+        for (size_t j = 0; j < campfires_.size() && top < 0; ++j)
+            if (campfires_[j].y > campfires_[size_t(i)].y + 0.1f && std::fabs(campfires_[j].wx - campfires_[size_t(i)].wx) < 0.6 &&
+                std::fabs(campfires_[j].wz - campfires_[size_t(i)].wz) < 0.6)
+                top = int(j);
+        int mates = 0;
+        if (top >= 0)
+            for (size_t j = 0; j < campfires_.size(); ++j) {
+                const Campfire &e = campfires_[j], &tl = campfires_[size_t(top)];
+                if (int(j) != top && std::fabs(e.y - tl.y) < 0.15f && (e.turn & 1) == (tl.turn & 1) && std::fabs(e.wx - tl.wx) < 0.6 &&
+                    std::fabs(e.wz - tl.wz) < 0.6)
+                    ++mates;
+            }
+        if (top < 0 || mates < 1) {
+            parrotNote_ = "lay two logs across the top to set the steak on";
+            parrotNoteAtMs_ = simMs_;
+            return true;
+        }
+        i = top;
+    }
+    if (!campfireLit(campfires_[size_t(i)].wx, campfires_[size_t(i)].wz)) {
+        parrotNote_ = "light the log first -- strike the flint over it";
+        parrotNoteAtMs_ = simMs_;
+        return true;
+    }
     if (campfires_[size_t(i)].steak) {
         parrotNote_ = "there is already a steak on the fire";
         parrotNoteAtMs_ = simMs_;
         return true;
     }
+    if (gSteakFly) return true;   // (one already on its way)
     if (held_.consumeSelected() < 0) return true;
+    // (...IT FLIES THERE -- gSteakFly: on the logs, cooking and sizzling, as it lands; no free slot to fly in: at once)
+    if (int(campfires_.size()) < kCampfireSlots) {
+        gSteakFly = true, gSteakFlyT0 = simMs_;
+        gSteakFlyWX = campfires_[size_t(i)].wx, gSteakFlyWZ = campfires_[size_t(i)].wz, gSteakFlyY = campfires_[size_t(i)].y;
+        std::printf("v2: steak on its way to campfire %d%c", i, 10);
+        std::fflush(stdout);
+        return true;
+    }
     campfires_[size_t(i)].steak = true;
     campfires_[size_t(i)].steakAtMs = simMs_;
     campFrame_ = -1;
@@ -7573,22 +8346,56 @@ bool ForestApp::pickUpCampfire() {
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
     const Vec3 r(kC[c.turn], 0.0f, kS[c.turn]), u(0.0f, 1.0f, 0.0f), in(-kS[c.turn], 0.0f, kC[c.turn]);
     const Vec3 mid(float(c.wx - ox), c.y + 0.5f * float(campSy_) * VOXEL_M - VOXEL_M, float(c.wz - oz));
-    world_.publishProp(kCampfireSlot0 + i, true, campfireModels_[0], campSx_, campSy_, campSz_, mid, r, u, in);   // (the logs alone)
-    const int pieces = world_.shatterFlyer(physics_, kCampfireSlot0 + i, pos_, simMs_, kDebrisWood);
+    // ...BACK WHOLE NOW (user 2026-12-07: "when I press left click on the log it picks it up and puts it back in the
+    // inventory"): the log itself into the kit (it piles -- HeldItem::stacks), not broken into wood -- the old way kept
+    // under kLogShatters
+    constexpr bool kLogShatters = false;
+    int pieces = 0;
     uint64_t logVox = 0;
-    for (uint8_t v : gCampPlainVox.m)
-        if (v) ++logVox;
-    if (pieces <= 0) logVox = 0;   // (nothing broke off: all of it straight back)
-    world_.giveVox(kVkWood, kCampfireWood > logVox ? kCampfireWood - logVox : 0u);
+    if (kLogShatters) {
+        world_.publishProp(kCampfireSlot0 + i, true, campfireModels_[0], campSx_, campSy_, campSz_, mid, r, u, in);   // (the logs alone)
+        pieces = world_.shatterFlyer(physics_, kCampfireSlot0 + i, pos_, simMs_, kDebrisWood);
+        for (uint8_t v : gCampPlainVox.m)
+            if (v) ++logVox;
+        if (pieces <= 0) logVox = 0;   // (nothing broke off: all of it straight back)
+        world_.giveVox(kVkWood, kCampfireWood > logVox ? kCampfireWood - logVox : 0u);
+    } else {
+        // (...AND IT FLIES THERE -- gLogFlyDir: given as it lands; one still on its way lands first)
+        if (gLogFlyDir == 1 && gLogFlyTool >= 0 && gLogFlyTool < held_.count()) held_.give(gLogFlyTool);
+        if (gLogFlyDir) gCampSweep = 1;
+        gLogFlyDir = 0;
+        for (int k = 0; k < held_.count(); ++k)
+            if (held_.tool(k).name && std::string(held_.tool(k).name) == "campfire") {
+                gLogFlyDir = 1, gLogFlyTool = k, gLogFlyT0 = simMs_;
+                const Vec3 pv[4] = {mid, r, u, in};
+                for (int q = 0; q < 4; ++q) gLogFlyPile[q * 3] = pv[q].x, gLogFlyPile[q * 3 + 1] = pv[q].y, gLogFlyPile[q * 3 + 2] = pv[q].z;
+                break;
+            }
+    }
     if (c.steak && steakTool_ >= 0) held_.give(steakTool_);
+    campfireSetLit(c.wx, c.wz, false);
     campfires_.erase(campfires_.begin() + i);
+    tracer_.resetHistory();   // (no ghost of the log taken -- see placeCampfire)
+    // NOTHING FLOATS: a log that lay on this one comes down to the ground under it (it was the pile's top)
+    for (Campfire &e : campfires_) {
+        const float rest = campLogRestY(wideWalkWorld(8.0f), clip_, float(e.wx - ox), float(e.wz - oz), e.turn);
+        if (e.y <= rest + 0.15f) continue;
+        bool held = false;
+        for (const Campfire &f : campfires_)
+            if (&f != &e && f.y < e.y - 0.1f && std::fabs(f.wx - e.wx) < 0.6 && std::fabs(f.wz - e.wz) < 0.6) held = true;
+        if (!held) e.y = rest;
+    }
     if (i < 8)
         for (int k = i; k < 7; ++k) gCampFlameShown[k] = gCampFlameShown[k + 1];
     campFrame_ = -1;   // (tickCampfires draws the rest in their slots again, and hides the last)
+    if (gLogFlyDir == 1) gLogFlyIdx = int(campfires_.size()), gLogFlyN = campfires_.size();   // (its flight in the slot freed)
     toolSfx_.pickedUp();
-    std::printf("v2: campfire broken -- %d wood pieces (%llu voxels) to the player, %llu wood straight back%s; %zu burning%c", pieces,
-                (unsigned long long)logVox, (unsigned long long)(kCampfireWood - logVox), c.steak ? ", the steak to the kit" : "",
-                campfires_.size(), 10);
+    if (kLogShatters)
+        std::printf("v2: campfire broken -- %d wood pieces (%llu voxels) to the player, %llu wood straight back%s; %zu burning%c", pieces,
+                    (unsigned long long)logVox, (unsigned long long)(kCampfireWood - logVox), c.steak ? ", the steak to the kit" : "",
+                    campfires_.size(), 10);
+    else
+        std::printf("v2: log picked up whole into the kit%s; %zu placed%c", c.steak ? " (the steak too)" : "", campfires_.size(), 10);
     std::fflush(stdout);
     return true;
 }
@@ -7601,7 +8408,7 @@ void ForestApp::publishHeldCampfireLight(const HeldXform &hx, bool drawn) {
     // ...AND THE TORCH IN THE RIGHT HAND (user 2026-10-26: "put the torch in the inventory ... make sure its animated as
     // well"), its flame lit as the left hand's is (tickTorch: the ember's strength, three voxels down from the top)
     const bool torch = t == torchTool_;
-    if (!torch && std::string(held_.tool(t).name) != "campfire") return;
+    if (!torch) return;   // (THE LOG IN THE HAND IS NOT LIT -- user 2026-12-07; was: the campfire in the hand lit too)
     const Tool &tl = held_.tool(t);
     const Vec3 col[3] = {Vec3(hx.m[0], hx.m[3], hx.m[6]), Vec3(hx.m[1], hx.m[4], hx.m[7]), Vec3(hx.m[2], hx.m[5], hx.m[8])};
     const int sz3[3] = {tl.sx, tl.sy, tl.sz};
@@ -7736,6 +8543,7 @@ void ForestApp::publishCampfireLights() {
     std::vector<Near> fires;
     for (size_t ci = 0; ci < campfires_.size(); ++ci) {
         const Campfire &c = campfires_[ci];
+        if (!campfireLit(c.wx, c.wz)) continue;   // (an unlit log gives no light)
         // (a steak on it: just over its licking rim, not up where the flame's tip was)
         const int top = c.steak && gCampCookTopVox >= 0 ? gCampCookTopVox + 1 : campSy_;
         Vec3 p(float(c.wx - ox), c.y + float(top) * VOXEL_M - VOXEL_M + 0.05f, float(c.wz - oz));
@@ -7830,7 +8638,7 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // fire.vox (source/wip/decor), its flames in the sparks' colour so they ARE spark voxels (songgen::kOwlEyeGlowRgb)
     // 250 kb (user 2026-10-19: "make the campfire costs 250kb of wood"; was 500 kb, user 2026-10-14)
     // (100 KB NOW -- user 2026-12-03: "make the campfire cost 100kb wood"; was 250 kb)
-    {"campfire", "campfire", {kVkWood, -1, -1}, {100000u, 0u, 0u}, 1},
+    {"campfire", "log", {kVkWood, -1, -1}, {100000u, 0u, 0u}, 1},   // (CALLED "log" -- user 2026-12-07: "call it log instead of campfire")
     // THE ESC MENU'S THINGS (invOnly -- see Craftable): the inventory shows them, the crafting does not
     {"feather", "feather", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
     {"pencil", "pencil", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
@@ -11372,7 +12180,13 @@ void ForestApp::publishDeckApple() {
         static const bool kDiscord = std::getenv("V2_APPLE_DISCORD") != nullptr;
         constexpr float kDiscordStart = 3.0f, kDiscordShift = 2.8f, kDiscordStartTurn = 0.022f;
         const float dShift = kDiscord ? kDiscordShift : 0.0f;
-        const float bite1 = kAppleSoloBite1 + dShift, bite2 = kAppleSoloBite2 + dShift, riseAt = kAppleSoloRiseAt + dShift;
+        // (THE BITES LATER BY V2_APPLE_BITE_SHIFT s -- user 2026-12-07, the website: "when I click on the download button on the
+        //  website, the video resert clearly. make the transition very smooth": the site cuts from its turning apple into an eating
+        //  take at the frame where the two match, so it records four, the bites a quarter turn (1 s) apart -- the nearest is never
+        //  more than a second off. Only the bites (and the leaf with them) move; the drop and the turn are the take's own)
+        static const float kBiteShift = [] { const char *e = std::getenv("V2_APPLE_BITE_SHIFT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
+        const float bite1 = kAppleSoloBite1 + dShift + kBiteShift, bite2 = kAppleSoloBite2 + dShift + kBiteShift,
+                    riseAt = kAppleSoloRiseAt + dShift;
         // THE FRUIT AFTER THE APPLE (V2_APPLE_THEN -- see appleThenVox): the apple floats away as the loading screen's does,
         // then from kThenSwitchAfter into the rise it is the other fruit, on a clock of its own (ta) that lands it as the apple
         // landed, kThenLandAfter after the rise began. The camera, the white and the words keep the take's own clock (t)
@@ -11629,6 +12443,120 @@ void ForestApp::publishDeckApple() {
                 mid.y += upLeaf;
                 const Vec3 o = vrMul(mm, lmid);
                 world_.setFlyerInstance(kDeckKitSlot0, sEatLeaf, mm, mid.x - o.x, mid.y - o.y, mid.z - o.z, nullptr, true);
+            }
+        }
+        // SNOW ON THE APPLE (user 2026-12-07, the trailer's end: "have 10cm voxel snow fall on the apple. have 3 voxel flakes. have 2
+        // land on the apple and one land on the ground... each flake is one single voxel"): V2_APPLE_SNOW=1 -- three flakes, each
+        // ONE voxel of the apple's own size (its 10 cm voxels, sA), drifting down in a slow sway and tumble that settle as they come
+        // in; one lands on the apple's crown and from then on is a voxel of it (its turn, squash and chomp), two on the floor
+        // beside it. The crown spots: the body's highest skin columns that no bite takes and no leaf or stem stands over. Unset:
+        // no snow (apple.bat, the loading screen, the website's takes)
+        static const bool kSnow = [] { const char *e = std::getenv("V2_APPLE_SNOW"); return e && *e && *e != '0'; }();
+        if (kSnow && !sAppleIsOther && !then2) {
+            static int sFlake = -2;
+            static float sSpot[2][3] = {};   // (the two crown spots: the flake's low corner, local voxels -- x, up, z)
+            if (sFlake == -2) {
+                sFlake = -1;
+                VoxModel fr[3];
+                bool ok = true;
+                for (int f = 0; f < 3 && ok; ++f) {
+                    std::string err;
+                    const bool byFrameWas = voxShapeByFrame();
+                    const int wantWas = voxWantFrame();
+                    voxShapeByFrame() = true, voxWantFrame() = f;
+                    ok = voxLoad(asset("game/assets/decoration/apple.vox"), &fr[f], &err);
+                    voxShapeByFrame() = byFrameWas, voxWantFrame() = wantWas;
+                }
+                struct Col { int x, y, top; };
+                std::vector<Col> cols;
+                if (ok)
+                    for (int yy = 0; yy < fr[0].sy; ++yy)
+                        for (int x = 0; x < fr[0].sx; ++x) {
+                            int top[3] = {-1, -1, -1};
+                            for (int f = 0; f < 3; ++f)
+                                for (int z = fr[f].sz - 1; z >= 0 && top[f] < 0; --z)
+                                    if (fr[f].at(x, yy, z)) top[f] = z;
+                            if (top[0] < 0 || top[1] != top[0] || top[2] != top[0]) continue;   // (a bite takes it, or it grows)
+                            const auto &pc = fr[0].pal[size_t(fr[0].at(x, yy, top[0])) - 1];
+                            if (!(int(pc[0]) > int(pc[1]) + 60 && int(pc[0]) > int(pc[2]) + 60)) continue;   // (skin, not stem or leaf)
+                            cols.push_back({x, yy, top[0]});
+                        }
+                std::sort(cols.begin(), cols.end(), [](const Col &a, const Col &b) { return a.top != b.top ? a.top > b.top : a.x + a.y < b.x + b.y; });
+                int pick[2] = {-1, -1};
+                if (!cols.empty()) pick[0] = 0;
+                for (size_t i = 1; i < cols.size() && pick[1] < 0; ++i)
+                    if (std::abs(cols[i].x - cols[0].x) + std::abs(cols[i].y - cols[0].y) >= 2) pick[1] = int(i);
+                if (pick[0] >= 0 && pick[1] >= 0) {
+                    for (int k = 0; k < 2; ++k) {   // (.vox x, y, z -> the flyer's x, z, up)
+                        const Col &cc = cols[size_t(pick[k])];
+                        sSpot[k][0] = float(cc.x), sSpot[k][1] = float(cc.top + 1), sSpot[k][2] = float(cc.y);
+                    }
+                    VoxModel fl;
+                    fl.sx = fl.sy = fl.sz = 1;
+                    fl.m.assign(1, 1);
+                    fl.pal[0] = {238, 242, 247, 255};   // (snow)
+                    world_.beginFlyerBatch();
+                    int qx = 0, qy = 0, qz = 0;
+                    sFlake = world_.addFlyerModel(fl, "end card snowflake", &qx, &qy, &qz, false, 0, false);
+                    world_.endFlyerBatch();
+                    world_.assignModelTables();
+                    world_.uploadMaterials();
+                }
+                std::printf("v2: apple -- snow: flake model %d, crown spots (%.0f %.0f %.0f) (%.0f %.0f %.0f) of %d columns%c", sFlake,
+                            double(sSpot[0][0]), double(sSpot[0][1]), double(sSpot[0][2]), double(sSpot[1][0]), double(sSpot[1][1]),
+                            double(sSpot[1][2]), int(cols.size()), 10);
+                std::fflush(stdout);
+            }
+            if (sFlake >= 0) {
+                // (when each lands, s into the take: on the crown after the landing's bounces, on the floor by the first bite,
+                //  on the crown again once the leaf is down; kFlakeV m/s down, a sway kFlakeSway m across, fading as it comes in)
+                constexpr float kFlakeLand[3] = {3.6f, 4.9f, 6.9f};
+                constexpr float kFlakeV = 0.75f, kFlakeSway = 0.16f;
+                const float hv = 0.5f * VOXEL_M;   // (half a voxel, local)
+                const Vec3 camFwd(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));   // (toward the camera)
+                for (int i = 0; i < 3; ++i) {
+                    const int slot = kDeckKitSlot0 + 1 + i;
+                    const float Ti = kFlakeLand[i], left = Ti - t;
+                    if (t < 0.0f || left > 7.0f) {
+                        world_.setFlyerInstance(slot, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+                        continue;
+                    }
+                    // (THE LAST ONE ON THE FLOOR TOO -- user 2026-12-07: "have the third flake at the end land on the ground, not
+                    //  the apple": one on the crown, two on the floor, either side of the apple)
+                    const bool onApple = i == 0;
+                    const float *sp = sSpot[i == 0 ? 0 : 1];
+                    if (left <= 0.0f && onApple) {   // (landed on the crown: a voxel of the apple from now on)
+                        const Vec3 o = vrMul(m, Vec3(sp[0] * VOXEL_M, sp[1] * VOXEL_M, sp[2] * VOXEL_M) - pivot);
+                        world_.setFlyerInstance(slot, sFlake, m, foot.x + o.x, foot.y + y + o.y, foot.z + o.z, nullptr, true);
+                        continue;
+                    }
+                    // where it comes to rest (its middle) and its turn there
+                    float rL[9], mL[9];
+                    const float yawL = kVrCamYaw + (onApple ? spinAt(Ti) : i == 1 ? 0.7f : -0.4f);
+                    vrYaw(yawL, rL);
+                    for (int k = 0; k < 9; ++k) mL[k] = rL[k] * sA;
+                    Vec3 restMid;
+                    if (onApple) {
+                        restMid = foot + vrMul(mL, Vec3(sp[0] * VOXEL_M + hv, sp[1] * VOXEL_M + hv, sp[2] * VOXEL_M + hv) - pivot);
+                    } else {   // (the floor, in front of the apple and to its left as the camera sees it)
+                        const float side = i == 1 ? -0.75f : 0.8f, toward = i == 1 ? 0.45f : 0.25f;   // (left front; right, a little back)
+                        restMid = foot + camRight * (side * kAppleSoloWideM) + camFwd * (toward * kAppleSoloWideM) + Vec3(0.0f, sA * hv, 0.0f);
+                    }
+                    const float l = std::max(0.0f, left);
+                    const float fade = std::min(1.0f, l / 0.7f);   // (the sway and tumble settle over the last 0.7 s)
+                    const Vec3 mid = restMid + Vec3(0.0f, kFlakeV * l, 0.0f) +
+                                     camRight * (kFlakeSway * std::sin(1.9f * l + 1.7f * float(i)) * fade) +
+                                     camFwd * (0.5f * kFlakeSway * std::sin(1.3f * l + 0.9f * float(i)) * fade);
+                    // ITS TUMBLE: a turn about the up and a tip about the view's right, both easing to nothing as it lands
+                    float ry[9], mm[9];
+                    vrYaw(yawL + 1.1f * l, ry);
+                    const float tip = 0.6f * std::sin(2.3f * l + float(i)) * fade, ct = std::cos(tip), st = std::sin(tip);
+                    const float rx[9] = {1.0f, 0.0f, 0.0f, 0.0f, ct, -st, 0.0f, st, ct};
+                    for (int a = 0; a < 3; ++a)
+                        for (int b = 0; b < 3; ++b) mm[a * 3 + b] = (ry[a * 3] * rx[b] + ry[a * 3 + 1] * rx[3 + b] + ry[a * 3 + 2] * rx[6 + b]) * sA;
+                    const Vec3 o = vrMul(mm, Vec3(hv, hv, hv));
+                    world_.setFlyerInstance(slot, sFlake, mm, mid.x - o.x, mid.y - o.y, mid.z - o.z, nullptr, true);
+                }
             }
         }
         // THE CAMERA: from low, close and round to the side (kAppleSoloCam0*) to the loading screen's framing, eased over

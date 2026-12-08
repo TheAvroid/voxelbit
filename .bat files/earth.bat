@@ -159,6 +159,19 @@ REM (half the seashells -- "reduce the seashells in half on water.bat"; 0.30 wit
 set "V2_SHELL_P=0.15"
 REM ([K]'s hand card in the main UI's look -- "adjust the ui on water.bat")
 set "V2_HAND_UI=1"
+REM PHYSICS.BAT'S PHYSICS ON EARTH (user 2026-12-07: "go ahead and implement 1. felling physics 2. debris clean up 3. physics
+REM log on earth.bat"), physics.bat's own lines:
+REM  1. THE FELL: the cut tree a PhysX body from the cut on (V2_FELL_PHYSICS), nothing scripted in it -- no push off the
+REM     stump, no lean assist (V2_FELL_RAW) -- and raw physics across the board: no freezing, no floor backstop or
+REM     teleports, no corpse sink, trees weighed trunk and crown apart (V2_RAW_PHYSICS). Unset one before launching to undo.
+if not defined V2_FELL_PHYSICS set "V2_FELL_PHYSICS=1"
+if not defined V2_FELL_RAW set "V2_FELL_RAW=1"
+if not defined V2_RAW_PHYSICS set "V2_RAW_PHYSICS=1"
+REM  2. THE CLEAN-UP: the chunks go one at a time, from the top down, when their minute is up (gExpirePick, 3 a frame)
+if not defined V2_EXPIRE_TOPDOWN set "V2_EXPIRE_TOPDOWN=1"
+REM  3. THE WATCH: every floating or jittering piece said in the game log as it happens + a summary every 5 s
+REM     (worldpp_physwatch.cpp)
+set "V2_PHYS_WATCH=1"
 REM (WATER SMOOTH, as water.bat -- user 2026-12-01, a shot from under the lake: "the water is artifacting ... I thought we fixed this on water.bat": the launch line's --water waveworks -> --water smooth; put waveworks back there to undo)
 REM (THE MAP NOT BAKED YET: the place's chain log says how far its bake is -- no empty world is started)
 if not exist "%MAPDEM%" (

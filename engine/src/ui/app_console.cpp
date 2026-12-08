@@ -22,6 +22,7 @@ FALCOR_API std::string vramLedger(double minMB);   // (Core/API/Buffer.cpp: ever
 
 namespace v2 {
 extern int gBenchAsk;   // (/bench -- player/app_mapedit.cpp)
+void campfireSetLit(double wx, double wz, bool on);   // (/campfire lit -- ui/app_room.cpp)
 std::string deleteNumberedHome(const std::string &map, std::string arg);   // (/delhome -- world/app_spawn.cpp)
 
 // the streamed ground's spoil and material (app_actions.cpp) -- /handtest reads it as the swing does
@@ -268,6 +269,52 @@ static std::string giveMany(HeldItem &held, int found, int many) {
     const int now = held.tool(found).stack;
     return std::string("give: ") + std::to_string(now - had) + " " + nm + " -- " + std::to_string(now) + " in your hand" +
            (now - had < many ? " (a stack holds " + std::to_string(HeldItem::kStackMax) + ")" : "");
+}
+
+// /give <voxel kind> <amount> (user 2026-12-07: "let me type /give wood (amount) for voxels. so /give wood 1kb, for
+// example"): the kind by its name (voxKindName -- wood, foliage or leaves, stone, dirt, sand, snow, plant, meat, string,
+// wheat, vegetable, coal), the amount a number with b / kb / mb / gb after it or none (voxels; kb = 1000, as the recipes'
+// 100 kb), 1 if left out. -1: not a voxel kind
+static int voxGiveKind(const std::string &arg) {
+    const std::string w = arg.substr(0, arg.find(' '));
+    if (w == "leaves" || w == "leaf") return kVkLeaves;
+    for (int k = 0; k < kVoxKinds; ++k)
+        if (w == voxKindName(k)) return k;
+    return -1;
+}
+static std::string giveVoxels(World &world, const std::string &arg) {
+    const int k = voxGiveKind(arg);
+    const size_t sp = arg.find(' ');
+    std::string amt = sp == std::string::npos ? std::string("1") : arg.substr(sp + 1);
+    for (char &ch : amt) ch = char(std::tolower(static_cast<unsigned char>(ch)));
+    amt.erase(std::remove(amt.begin(), amt.end(), ' '), amt.end());
+    char *end = nullptr;
+    const double num = std::strtod(amt.c_str(), &end);
+    const std::string unit = end ? std::string(end) : std::string();
+    double mul = 1.0;
+    if (unit == "kb" || unit == "k") mul = 1e3;
+    else if (unit == "mb" || unit == "m") mul = 1e6;
+    else if (unit == "gb" || unit == "g") mul = 1e9;
+    else if (!unit.empty() && unit != "b") return "give: the amount is a number with b, kb, mb or gb -- /give wood 1kb";
+    if (!(num > 0.0)) return "give: the amount is a number with b, kb, mb or gb -- /give wood 1kb";
+    const uint64_t n = uint64_t(std::llround(std::min(num * mul, 1e15)));
+    world.giveVox(k, n);
+    std::printf("v2: give -- %llu %s voxels%c", (unsigned long long)n, voxKindName(k), 10);
+    std::fflush(stdout);
+    return "give: " + std::to_string(n) + " " + voxKindName(k) + " voxels";
+}
+
+// /reset discovery: every discovery made forgotten, so each fires again -- the session's list (unlockAch's achFired_), and
+// in the players' build (keep) the kept file too: %LOCALAPPDATA%oxelbit-discoveries.txt emptied, the file kept
+static std::string resetDiscoveries(std::vector<std::string> &fired, bool keep) {
+    const size_t had = fired.size();
+    fired.clear();
+    const char *base = std::getenv("LOCALAPPDATA");
+    if (keep && base && *base)
+        if (FILE *f = std::fopen((std::string(base) + "\\voxelbit-discoveries.txt").c_str(), "wb")) std::fclose(f);
+    std::printf("v2: discoveries reset -- %zu forgotten, each fires again%c", had, 10);
+    std::fflush(stdout);
+    return "discoveries reset -- " + std::to_string(had) + " forgotten, each one fires again";
 }
 
 std::string ForestApp::runCommand(std::string line) {
@@ -1282,8 +1329,13 @@ std::string ForestApp::runCommand(std::string line) {
         if (arg.empty() || arg == "f16" || arg == "f-16") return runCommand("plane f16");
         return runCommand("plane " + arg);
     }
+    // /reset discovery (user 2026-12-07: "give me a command like /reset discovery to let me get the discoveries again") --
+    // resetDiscoveries, above (out of here: a new block in here renumbers runCommand's local structs and blink refuses)
+    // (IN THE OLD LINE, NOT AN if OF ITS OWN: even a braceless one renumbered runCommand's local structs -- blink refused)
     // /reset (user 2026-11-20: "let me type /reset to reset the vehicle properly if its stuck") -- carReset, app_car.cpp
-    if (verb == "reset" && !world_.levelOn()) return carReset();
+    if (verb == "reset" && (arg == "discovery" || arg == "discoveries" || !world_.levelOn()))
+        return arg == "discovery" || arg == "discoveries" ? resetDiscoveries(achFired_, opt_.playerSaves && !opt_.background && opt_.shotPath.empty())
+                                                          : carReset();
     if ((verb == "car" || verb == "plane") && !world_.levelOn()) {
         const bool keys = !arg.empty() && (arg == "stop" || arg.find_first_not_of("wasdqebfm-") == std::string::npos);
         if (arg == "out") {
@@ -2099,21 +2151,27 @@ std::string ForestApp::runCommand(std::string line) {
     if (verb == "give" || verb == "take" || verb == "remove") {
         if (opt_.playerBuild && !opt_.background) return std::string("unknown command: ") + verb;
         const bool giving = verb == "give";
-        if (arg.empty())
-            return giving ? std::string("give: a tool's name, and how many if it stacks -- /give rod, /give steak 2 (/take <name> puts one away)")
-                          : std::string("take: a tool's name -- /take rod");
-        static const std::pair<const char *, const char *> kShort[] = {
+        // (...AND VOXELS -- /give wood 1kb, giveVoxels: in this same if, not one of its own -- a new block here renumbers
+        //  runCommand's local structs and blink refuses)
+        if (arg.empty() || (giving && voxGiveKind(arg) >= 0))
+            return !arg.empty() ? giveVoxels(world_, arg)
+                   : giving ? std::string("give: a tool's name, and how many if it stacks -- /give rod, /give steak 2, or voxels -- /give wood 1kb (/take <name> puts one away)")
+                            : std::string("take: a tool's name -- /take rod");
+        // (...AND "log" -- user 2026-12-07: "let me type /give log for a log (in the crafting bench currently)": the bench's
+        //  logs are the campfire's, its flame off the bench since that morning. kShort2: the array renamed as it grew -- blink
+        //  will not resize a static)
+        static const std::pair<const char *, const char *> kShort2[] = {
             {"rod", "fishing rod"}, {"pick", "stone pick"}, {"pickaxe", "stone pick"}, {"axe", "stone axe"},
             {"shovel", "stone shovel"}, {"hoe", "stone hoe"}, {"spear", "stone spear"}, {"flint", "flint and steel"},
             {"rifle", "hunting rifle"}, {"gun", "pistol"}, {"bulb", "lightbulb"}, {"light", "lightbulb"}, {"fire", "campfire"},
-            {"seed", "seeds"}, {"hand", "empty hand"}};
+            {"seed", "seeds"}, {"hand", "empty hand"}, {"log", "campfire"}, {"logs", "campfire"}};
         // ...AND A COUNT (user 2026-12-03: "let me type /give steak 2, to give me 2 steak.. have this apply for anything that
         // is stackable"): a whole number last is how many -- piled onto what you carry, up to the stack's cap; a tool that
         // does not stack still comes one
         // (in helpers, not here: a new block in runCommand renumbers its local structs, and blink refuses the reload)
         std::string want = arg;
         const int many = giveCountOff(&want);
-        for (const auto &sh : kShort)
+        for (const auto &sh : kShort2)
             if (want == sh.first) want = sh.second;
         int found = -1, partial = -1, partials = 0;
         for (int i = 0; i < held_.count(); ++i) {
@@ -2806,7 +2864,10 @@ std::string ForestApp::runCommand(std::string line) {
         held_.select(t);
         pitch_ = -32.0f;   // (looking down at the ground ahead)
         const bool ok = placeCampfire();
-        return ok ? "campfire: set down -- " + std::to_string(campfires_.size()) + " burning" : std::string("campfire: refused");
+        // (/campfire lit: every log set down lit at once, no flint -- the perf test's pile, 2026-12-07)
+        if (ok && arg == "lit")
+            for (const Campfire &c : campfires_) campfireSetLit(c.wx, c.wz, true);
+        return ok ? "campfire: set down -- " + std::to_string(campfires_.size()) + " placed" : std::string("campfire: refused");
     }
     // /torch: a torch set down 2.5 m ahead, as a right click with it in hand does (the test's hand -- /digtest digs under
     // it there); /torchup: the left click that takes the placed torch under the crosshair back up (user 2026-10-31)

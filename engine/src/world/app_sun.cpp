@@ -204,6 +204,10 @@ void ForestApp::tickScreenshot(Falcor::RenderContext *ctx) {
                 _putenv_s("V2_CAMPATH_SIM", "");
                 if (cinema_) toggleCinema();
                 ans = "campathstop";
+            } else if (cmd.rfind("clouds", 0) == 0) {   // CLOUDS [blocky|cumulus] -- the [J] switch, from the watcher (12-07: the cloud look-alike's shots)
+                if (cmd.find("blocky") != std::string::npos) tracer_.blockyClouds = true;
+                else if (cmd.find("cumulus") != std::string::npos) tracer_.blockyClouds = false;
+                ans = tracer_.blockyClouds ? "clouds: blocky" : "clouds: cumulus";
             } else if (cmd.rfind("fishcensus", 0) == 0) {   // TEMP: the lake's living fish by species (LakeLife::census)
                 int by[32] = {};   // (LakeLife::kFishSpecies, private)
                 int pads = 0, flies = 0;

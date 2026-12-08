@@ -26,6 +26,7 @@
 namespace v2 {
 
 bool campfireVox(VoxModel *out);   // ui/app_room.cpp -- the campfire's base and first flame, one model (the bench's campfire)
+bool campfireLogsVox(VoxModel *out);   // ui/app_room.cpp -- its logs alone, no flame (the bench's campfire since 2026-12-07)
 int benchCampFlame(double nowMs, int *sx, int *sy, int *sz);   // ui/app_room.cpp -- its logs + Flow's flame (-1: none yet)
 bool bareArmVox(const std::string &dir, VoxModel *out);   // platform/app_load.cpp -- the empty hand's arm
 const std::vector<uint8_t> *heldModelVoxels(int index, int *sx, int *sy, int *sz);   // world/world_held.cpp -- as meshed (null: made before it kept them)
@@ -182,7 +183,9 @@ constexpr int kBenchToolCap = 24;
 // user's new stick_1.vox, 25 kb of wood (kCraftables' "stick")
 // TEN AGAIN, 2ND TIME (user 2026-12-03, as its Flow flame went on it: "remove the campfire from the crafting bench"): the
 // "campfire" entry stays eleventh in the lists below, past the count (benchCampFlame's flame for it stays, unused)
-constexpr int kBenchTools = 10;
+// THE CAMPFIRE BACK ON THE BENCH (user 2026-12-07: "take the campfire.vox object and make it craftable with just wood on the
+// crafting bench"): eleventh again -- campfire.vox, kCraftables' "campfire" row (100 kb of wood, nothing else)
+constexpr int kBenchTools = 11;
 static_assert(kBenchTools <= kBenchToolCap, "the bench's list is full -- raise kBenchToolCap (a restart, once)");
 //   (10: + the fishing rod, tenth -- user 2026-11-29: "add the fishing rod to the crafting menu. wood and string" + "and stone")
 // (was 9:   // (the stick tenth and the spruce sapling eleventh came off -- user 2026-11-29: "remove the sapling from the crafting bench", "remove the stick from earth.bat and water.bat")
@@ -193,7 +196,7 @@ const char *const kBenchToolFileX[kBenchToolCap] = {
     "game/assets/stone_tools/bow_arrow/bow/base.vox#base", "game/assets/food/meat/steak/base.vox#raw", "game/assets/decoration/seeds.vox",
     "game/assets/stone_tools/fishing_rod.vox", "campfire"};   // (THE CAMPFIRE ELEVENTH IN THE STICK'S PLACE -- user 2026-12-03: "remove the hand held sticks ... replacing it with this campfire")   // (the campfire eleventh for a while on 2026-12-03 -- see kBenchTools; was, sapling.vox off since 2026-11-29)   // (+ "game/assets/decoration/sapling.vox" until 2026-11-29)   // (stick_1: the one leaf -- user 2026-11-29)
 const char *const kBenchToolNameX[kBenchToolCap] = {"stone pickaxe", "stone axe", "stone hoe", "stone shovel", "stone knife", "stone spear", "bow",
-                                                  "steak", "seeds", "fishing rod", "campfire"};
+                                                  "steak", "seeds", "fishing rod", "log"};   // ("log" -- user 2026-12-07: "call it log instead of campfire")
 int gToolModelX[kBenchToolCap] = {-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1},
     gToolSxX[kBenchToolCap] = {}, gToolSyX[kBenchToolCap] = {}, gToolSzX[kBenchToolCap] = {};
 std::vector<PickVox> gToolVoxX[kBenchToolCap];
@@ -829,15 +832,12 @@ bool benchCloseUis() {
     return closed;
 }
 
-// THE RIGHT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): the bench under the crosshair within 4 m
-// lifts its pencil, or sets it back down -- true: the click was the bench's
-bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
-    // (E'S BENCH IN HAND: THE RIGHT CLICK SETS IT DOWN -- user 2026-11-29: "after pressing e on the bench... to place it. have
-    //  the user press right click to place it in"; it was the left's)
-    if (benchPlaceClick()) return true;
-    // (A ROW OF THE HAMMER'S COLUMN, ON THE RIGHT BUTTON -- user 2026-11-29: "select the voxels with right click"; it was the
-    //  left's: its voxel picked, or let go)
-    if (gKindRowsLive && gKindsBench >= 0) {   // (A ROW OF THE HAMMER'S COLUMN: its voxel picked, or let go)
+// A ROW OF THE HAMMER'S COLUMN UNDER THE CROSSHAIR: its voxel picked, or let go -- true: the click was that. On EITHER
+// button (user 2026-12-07: "when I click on the hammer in the crating menu, and try to select a voxel, its not selcting":
+// the pick was the right button's alone, and a left click on the column counted as a click off the bench -- it put the
+// column away)
+static bool benchRowPick(const Vec3 &eye, const Vec3 &dir) {
+    if (gKindRowsLive && gKindsBench >= 0) {
         const Vec3 up(0.0f, 1.0f, 0.0f), pin = cross(gKindRowPr, up);
         int hit = -1;
         float bestT = 5.0f;
@@ -883,6 +883,18 @@ bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
             return true;
         }
     }
+    return false;
+}
+
+// THE RIGHT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): the bench under the crosshair within 4 m
+// lifts its pencil, or sets it back down -- true: the click was the bench's
+bool benchRightClick(const Vec3 &eye, const Vec3 &dir) {
+    // (E'S BENCH IN HAND: THE RIGHT CLICK SETS IT DOWN -- user 2026-11-29: "after pressing e on the bench... to place it. have
+    //  the user press right click to place it in"; it was the left's)
+    if (benchPlaceClick()) return true;
+    // (A ROW OF THE HAMMER'S COLUMN, ON THE RIGHT BUTTON -- user 2026-11-29: "select the voxels with right click"; it was the
+    //  left's: its voxel picked, or let go -- and on the left too since 2026-12-07, benchRowPick)
+    if (benchRowPick(eye, dir)) return true;
     // THE HAMMER, ON THE RIGHT BUTTON (user 2026-11-29: "put it on right click" -- it was the left's): the world's voxels up
     // over its bench, or put away -- see kKindShowM; before the tool's own right click
     if (gHoverPart == 0 && gHoverBench >= 0) {
@@ -1002,9 +1014,10 @@ bool benchWheel(const Vec3 &eye, const Vec3 &dir, int step) {
 // THE LEFT CLICK ON A BENCH (platform/app_input.cpp, before the barrels'): a bench within 4 m whose tool hangs built over
 // its print -- that tool is asked for (gTakeAsk); true: the click was the bench's (no swing through it)
 bool benchLeftClick(const Vec3 &eye, const Vec3 &dir) {
-    // (a row of the hammer's column is picked with the RIGHT button now -- benchRightClick)
+    // (a row of the hammer's column: picked with the left button too -- benchRowPick, 2026-12-07)
     // (the hammer's click is the RIGHT button's now -- benchRightClick)
     if (gBenchModel < 0 || gPickModel < 0 || gBenchOx > 1e299) return false;
+    if (benchRowPick(eye, dir)) return true;
     const Vec3 up(0.0f, 1.0f, 0.0f);
     int best = -1;
     float bestT = 4.0f;
@@ -1698,7 +1711,7 @@ void ForestApp::tickEditor(float dt) {
                         const std::string ref = kBenchToolFileX[it];
                         const size_t hash = ref.find('#');
                         const std::string full = hash == std::string::npos ? asset(ref) : asset(ref.substr(0, hash)) + ref.substr(hash);
-                        bool ok = ref == "campfire" ? campfireVox(&pk) : voxLoadRef(full, &pk, &perr);
+                        bool ok = ref == "campfire" ? campfireLogsVox(&pk) : voxLoadRef(full, &pk, &perr);   // (the logs alone -- user 2026-12-07: "remove the fire from the log in the crafting recipes")
                         gToolTurnedX[it] = false;
                         if (ok && pk.sy > pk.sx) {   // (its face along y: turned a quarter, y across)
                             VoxModel t;
@@ -1830,8 +1843,8 @@ void ForestApp::tickEditor(float dt) {
         for (int i = 0; i < kBenchMax; ++i)   // (a tool past the list -- the sapling taken off it, 2026-11-29: the first)
             if (gPickItem[i] >= kBenchTools || gPickNext[i] >= kBenchTools) gPickItem[i] = gPickNext[i] = 0, gPickUp[i] = false, gPickTau[i] = 0.0f;
         if (gTakeTool >= kBenchTools) gTakeTool = -1;
-        if (benchLoaderVer != 35) {   // (35: the campfire off again; 34: the campfire.vox edited; 33: the campfire in the stick's place; 32: the stick read again; 31: the stick on; 30: the campfire off; 29: the campfire plain again; 28/27: it glowed; 26: the campfire, 2026-12-03; 25: the stick)   // (19: the smaller sapling; 20: the spruce sapling, slot 268 -- tools/export_one_tree)
-            benchLoaderVer = 35;   // (21: the user's edited spruce sapling, the one-leaf stick)
+        if (benchLoaderVer != 37) {   // (37: the campfire's logs alone, no flame, 2026-12-07; 36: the campfire on again, 2026-12-07; 35: the campfire off again; 34: the campfire.vox edited; 33: the campfire in the stick's place; 32: the stick read again; 31: the stick on; 30: the campfire off; 29: the campfire plain again; 28/27: it glowed; 26: the campfire, 2026-12-03; 25: the stick)   // (19: the smaller sapling; 20: the spruce sapling, slot 268 -- tools/export_one_tree)
+            benchLoaderVer = 37;   // (21: the user's edited spruce sapling, the one-leaf stick)
             if (gBenchTried) gBenchStamp = std::filesystem::file_time_type{}, gBenchCheckMs = -1e12;
             gPickTried = false;   // (and the pickaxe, its voxels with it)
         }
@@ -2529,7 +2542,15 @@ void ForestApp::tickEditor(float dt) {
                             gTakeR * ((gToolCxX[it] - 0.5f * float(gToolSxX[it])) * VOXEL_M) -
                             gTakeIn * ((gToolCyX[it] - 0.5f * float(gToolSzX[it])) * VOXEL_M);
                 gTakeTool = it, gTakeT0 = simMs_;
-                gPickUp[i] = false, gPickTau[i] = 0.0f, gPickSpin[i] = 0.0f;
+                // ...A PILE-UP THING STAYS ON THE BENCH (user 2026-12-07: "you only let me craft one log and then the log
+                // dissapears from the bench. let me craft multiple logs at a time"): what stacks (HeldItem::stacks -- the log,
+                // the seeds, the steak...) is left up, so the next left click makes another, each paid for; a one-of-a-kind
+                // tool goes as before
+                // ...AND BUILT AGAIN (user 2026-12-07: "have the log from the crafting menu smoothly move towards my hand, then a
+                // new log builds itself with individual voxels again out of the blueprint again"): its build clock back to the
+                // start -- the one taken flies off in its own slot while the next rises voxel by voxel over the print
+                if (!held_.stacks(t)) gPickUp[i] = false, gPickTau[i] = 0.0f, gPickSpin[i] = 0.0f;
+                else gPickTau[i] = 0.0f, gPickSpin[i] = 0.0f, gBenchSfx |= kSfxBuild;
                 std::printf("v2: bench -- left click: the %s on its way to the hand\n", kBenchToolNameX[it]), std::fflush(stdout);
             }
         }
@@ -2774,7 +2795,9 @@ void ForestApp::tickEditor(float dt) {
                     // the box's bottom on the plain one's, its logs where the plain one's are (a quarter turned back when
                     // the bench turned the file -- see gToolTurnedX)
                     int fsx = 0, fsy = 0, fsz = 0;
-                    const int fm = std::strcmp(kBenchToolFileX[it], "campfire") == 0 ? benchCampFlame(simMs_, &fsx, &fsy, &fsz) : -1;
+                    // (...NO FLAME ON IT -- user 2026-12-07: "remove the fire from the log in the crafting recipes"; kBenchFlame brings it back)
+                    constexpr bool kBenchFlame = false;
+                    const int fm = kBenchFlame && std::strcmp(kBenchToolFileX[it], "campfire") == 0 ? benchCampFlame(simMs_, &fsx, &fsy, &fsz) : -1;
                     if (fm >= 0) {
                         const Vec3 fr = gToolTurnedX[it] ? in * -1.0f : r, fin = gToolTurnedX[it] ? r : in;
                         const Vec3 fmid = mid + up * (0.5f * float(fsy - gToolSyX[it]) * VOXEL_M);
@@ -3030,6 +3053,78 @@ bool handMaskLine(const ImVec2 &a, const ImVec2 &b) {
     return false;
 }
 }   // namespace
+
+// THE BENCH'S WORDS NOT TORN BY FRAME GENERATION (user 2026-12-07, v2_edit_026: "the text above the crafting bench are
+// glitching out"): the words are drawn over the frame (ImGui), and DLSS-G -- given no UI layer (render/streamline.h) --
+// interpolates them with the scene, by the motion of whatever is BEHIND them: the far trees, not the bench they hang by.
+// So at x6 they doubled and smeared as the view turned. Here, before the frame is tagged, the motion vectors (and depth)
+// under each word are set to its anchor's own -- where that point was last rendered frame, as the trace writes them
+// (render pixels, this frame -> last) -- so the generated frames carry the words with the bench. `cam` this frame's
+// camera (the traced subrect's, aw x ah); the last one kept here
+static float benchHalfF(float f) {   // (float -> IEEE half bits, for the RG16F motion)
+    uint32_t x;
+    std::memcpy(&x, &f, 4);
+    const uint32_t sign = (x >> 16) & 0x8000u;
+    int e = int((x >> 23) & 0xFFu) - 127 + 15;
+    uint32_t m = x & 0x7FFFFFu;
+    uint16_t h;
+    if (e <= 0) h = uint16_t(sign);
+    else if (e >= 31) h = uint16_t(sign | 0x7C00u);
+    else h = uint16_t(sign | (uint32_t(e) << 10) | (m >> 13));
+    float out;
+    std::memcpy(&out, &h, 2);   // (two bytes of the float hold the half -- see the caller's packing)
+    return out;
+}
+void benchLabelMotionPatch(Falcor::RenderContext *ctx, Falcor::Texture *motion, Falcor::Texture *depth, const V6Camera &cam,
+                           uint32_t aw, uint32_t ah, float cw, float ch, ImFont *font, bool hidden) {
+    static V6Camera prev{};
+    static bool prevOk = false;
+    const V6Camera was = prev;
+    const bool had = prevOk;
+    prev = cam, prevOk = true;
+    if (!ctx || !motion || !depth || !font || hidden || gBenchLabels.empty() || !had || aw < 8 || ah < 8 || cw < 8.0f || ch < 8.0f) return;
+    if (motion->getWidth() < aw || motion->getHeight() < ah || depth->getWidth() < aw || depth->getHeight() < ah) return;
+    const auto proj = [&](const V6Camera &c, const Vec3 &p, float *px, float *py, float *zc) {
+        const float dx = p.x - c.pos.x, dy = p.y - c.pos.y, dz = p.z - c.pos.z;
+        const float z = dx * c.w.x + dy * c.w.y + dz * c.w.z;
+        if (z <= 0.05f) return false;
+        const float sx = (dx * c.u.x + dy * c.u.y + dz * c.u.z) / (z * c.halfW), sy = (dx * c.v.x + dy * c.v.y + dz * c.v.z) / (z * c.halfH);
+        *px = (sx + 1.0f) * 0.5f * float(aw), *py = (1.0f - sy) * 0.5f * float(ah), *zc = z;
+        return true;
+    };
+    const float toR = float(aw) / cw;   // (the screen's pixels to the render's)
+    for (const BenchLabel &lb : gBenchLabels) {
+        const size_t sp = lb.text.rfind(' ');
+        const std::string name = lb.text.substr(0, sp), bits = sp == std::string::npos ? std::string() : lb.text.substr(sp + 1);
+        for (int part = 0; part < 2; ++part) {
+            const std::string &s = part == 0 ? name : bits;
+            if (s.empty()) continue;
+            const Vec3 at = part == 0 ? lb.left : lb.left + lb.right * 0.2f;
+            float x = 0.0f, y = 0.0f, z = 0.0f, xp = 0.0f, yp = 0.0f, zp = 0.0f;
+            if (!proj(cam, at, &x, &y, &z) || !proj(was, at, &xp, &yp, &zp)) continue;
+            // (its size as drawEditorHud draws it: a letter ~6.9 cm, 14..70 screen pixels)
+            const float pxS = std::clamp(0.06875f / (z * cam.halfH) * 0.5f * ch, 14.0f, 70.0f);
+            const float wS = font->CalcTextSizeA(pxS, 1e9f, 0.0f, s.c_str()).x + 6.0f;
+            const float x0 = part == 0 ? x - wS * toR : x - 3.0f * toR, x1 = part == 0 ? x + 3.0f * toR : x + wS * toR;
+            const float y0 = y - 0.75f * pxS * toR, y1 = y + 0.75f * pxS * toR;
+            const int i0 = std::max(0, int(std::floor(x0))), i1 = std::min(int(aw) - 1, int(std::ceil(x1)));
+            const int j0 = std::max(0, int(std::floor(y0))), j1 = std::min(int(ah) - 1, int(std::ceil(y1)));
+            if (i1 < i0 || j1 < j0 || (i1 - i0 + 1) * (j1 - j0 + 1) > 200000) continue;
+            const int w = i1 - i0 + 1, h = j1 - j0 + 1;
+            // motion: two halves a pixel (RG16F) -- packed as uint16 pairs
+            std::vector<uint16_t> mv(size_t(w) * size_t(h) * 2u);
+            float hx = benchHalfF(xp - x), hy = benchHalfF(yp - y);
+            uint16_t ux, uy;
+            std::memcpy(&ux, &hx, 2), std::memcpy(&uy, &hy, 2);
+            for (size_t q = 0; q < size_t(w) * size_t(h); ++q) mv[2 * q] = ux, mv[2 * q + 1] = uy;
+            const float n = 0.05f, f = 8000.0f;   // (Tracer::kDepthNear / kDepthFar -- the trace's ndcDepth)
+            const float d = z <= n ? 0.0f : std::clamp((f / (f - n)) * (1.0f - n / z), 0.0f, 1.0f);
+            std::vector<float> dp(size_t(w) * size_t(h), d);
+            ctx->updateSubresourceData(motion, 0, mv.data(), Falcor::uint3(uint32_t(i0), uint32_t(j0), 0), Falcor::uint3(uint32_t(w), uint32_t(h), 1));
+            ctx->updateSubresourceData(depth, 0, dp.data(), Falcor::uint3(uint32_t(i0), uint32_t(j0), 0), Falcor::uint3(uint32_t(w), uint32_t(h), 1));
+        }
+    }
+}
 
 void ForestApp::drawEditorHud(Gui *pGui, float cw, float ch) {
     // (THE HAND'S MASK, this frame -- see HandMaskM)

@@ -1278,7 +1278,7 @@ void loadSettings(int argc, char **argv, Options *o) {
         // THE WIND box under [L]'s water panel (2026-10-11)
         else if (k == "wind") o->swayOn = v != 0.0f;
         else if (k == "life") o->lifeOn = v != 0.0f;
-        else if (k == "blocky_clouds") {}   // (an old line, ignored: every launch starts on the Cumulus clouds -- 2026-12-06)
+        else if (k == "blocky_clouds") {}   // (an old line, ignored: every launch starts on the blocky clouds -- 2026-12-07; the Cumulus 12-06)
         else if (k == "world_trees") o->showTrees = v != 0.0f;     // [L]'s WORLD box (2026-10-11)
         else if (k == "world_shrubs") o->showShrubs = v != 0.0f;
         else if (k == "world_boulders") o->showBoulders = v != 0.0f;

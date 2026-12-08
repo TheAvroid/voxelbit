@@ -61,6 +61,9 @@ float ForestApp::waterWithin(float x, float z, float maxM) const {
     return maxM;
 }
 
+bool campfireLit(double wx, double wz);               // (ui/app_room.cpp -- the log lit by the flint, kLogCatchOneIn)
+void campfireSetLit(double wx, double wz, bool on);
+
 // THE SPAWN SEARCH WENT WITH THE TERRAIN (2026-10-09): it read the DEM, the
 // cover and the shore to choose a spot. With no ground the player starts where
 // the camera is asked to (--cam-x/--cam-z), in the air -- see kSpawnAirM.
@@ -811,8 +814,9 @@ void ForestApp::saveWorld() {
         t += '\n';
     }
     // the campfires set down
-    for (const Campfire &c : campfires_) {
-        std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d %d\n", c.wx, c.wz, double(c.y), c.turn, int(c.steak));
+    for (const Campfire &c : campfires_) {   // (a sixth field since 2026-12-07: lit by the flint -- campfireLit)
+        std::snprintf(line, sizeof line, "c %.3f %.3f %.3f %d %d %d\n", c.wx, c.wz, double(c.y), c.turn, int(c.steak),
+                      int(campfireLit(c.wx, c.wz)));
         t += line;
     }
     // ...and the wheat grown from the seeds (an older build skips the line)
@@ -870,9 +874,11 @@ void ForestApp::loadWorld() {
             Campfire c;
             float y = 0.0f;
             int steak = 0;   // (a fifth field since 2026-10-15: the raw steak on it; older lines have none)
-            if (std::sscanf(p, "c %lf %lf %f %d %d", &c.wx, &c.wz, &y, &c.turn, &steak) >= 4) {
+            int lit = 1;     // (a sixth since 2026-12-07: lit by the flint; older lines were all burning)
+            if (std::sscanf(p, "c %lf %lf %f %d %d %d", &c.wx, &c.wz, &y, &c.turn, &steak, &lit) >= 4) {
                 c.y = y;
                 c.steak = steak != 0;
+                campfireSetLit(c.wx, c.wz, lit != 0);
                 if (int(campfires_.size()) < kCampfireSlots) campfires_.push_back(c), ++fires;
             }
         } else if (ln.size() > 2 && ln[0] == 'h') {

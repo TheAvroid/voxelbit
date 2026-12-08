@@ -101,6 +101,12 @@ namespace v2 {
 // with their own toggles" + "when implementing these new features, toggle them on"): the water flags' bits 13..17 -- light
 // shafts, the water's colour by depth, the deep bed's mud (the shader's) and the lakebed rocks, the seaweed's variety (the
 // trees' -- TreeStream reads this too). Merged every frame by Tracer (render/tracer.cpp); all on to start
+// [L]'S CLOUDS PAGE (user 2026-12-07: "can you give me a cloud setting on the l panel. list all the cloud toggles there. this
+// sunrim being one, the recent shading work, etc"): the switches that are OFF, one bit each -- BlockyClouds.slang's
+// BC_OFF_* (see-through 1, rounded edges 2, combined shapes 4, grow and shrink 8, height variety 16, dark undersides 32,
+// sun rim 64, sun shading 128, sky blend 256, fly-through fog 512); render/tracer.cpp sends it. 0: every one on. For the
+// session (not saved yet)
+uint32_t gBlockyCloudOff = 0;
 uint32_t gWaterExtraBits = 0xFE000u;   // (bit 18 the seashells -- the same day; bit 19 the crabs, later the same day; 20 was the sea pickles, removed)
 extern char gDeckCallSaid[96];   // (asset.bat's caption of the call just played -- ui/app_room.cpp)
 extern double gDeckCallAt;
@@ -4413,14 +4419,14 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     static const char *kWaterRows[11] = {"sun sparkle", "caustics", "reflection", "absorption", "in-scatter", "sunlight",
                                          "voxel swell", "ripple", "shore foam", "sun glare", "waves from wind"};
     static const char *kWorldRows[7] = {"trees", "shrubs", "boulders", "flowers", "mushrooms", "grass", "water"};
-    static const char *kPages[3] = {"water", "world", "shadows"};
-    static int page = std::getenv("V2_L_PAGE") ? std::clamp(std::atoi(std::getenv("V2_L_PAGE")), 0, 2) : 0;   // (a shot's page: --water-ui)
+    static const char *kPages4[4] = {"water", "world", "shadows", "clouds"};   // (clouds since 2026-12-07 -- renamed with its 4th page: blink will not resize a static)
+    static int page = std::getenv("V2_L_PAGE") ? std::clamp(std::atoi(std::getenv("V2_L_PAGE")), 0, 3) : 0;   // (a shot's page: --water-ui)
     const float pad = floorf(uu * 1.4f);
     // ROOM FROM THE WORDS THEMSELVES (user 2026-11-22, a shot of GRASS HEIG / GRASS REAC run into their sliders: "give more
     // room on the water tab and the shadows tab"): Jost's tracked capitals are wide, so each column is as wide as the
     // widest name it holds -- a switch's name, its pill and air; a slider's name, its track (at least 9 lines), its value
     static const char *kSwitchNames[] = {"long shadows", "lamp shadows", "far trees", "your shadow", "smooth slopes", "sky shadows",
-                                         "wind", "life", "blocky clouds"};
+                                         "wind", "life", "clouds"};
     static const char *kSliderNames[] = {"wave height", "long length", "edge softness", "grass height", "grass reach", "sun samples",
                                          "tree distance"};
     float nameW = 0.0f, sNameW = 0.0f;
@@ -4442,10 +4448,10 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     const float sLabelW = floorf(sNameW * (fr / fs) + uu * 1.0f), sValW = floorf(textW("0.32 deg", fr) + uu * 0.8f);
     // THE CARD AS TALL AS ITS PAGE, MEASURED (user 2026-12-01: "make the ui expand with the setting toggles: in this case make
     // it shrink to the settings" + "if I add more settings for example, make the ui box expand with it"): each page says where
-    // its last row ended (lPageRows, set after its rows are drawn) and the card eases to that -- chPage below; a page's
+    // its last row ended (lPageRows4, set after its rows are drawn) and the card eases to that -- chPage below; a page's
     // first frame uses these starting counts. ch, the window's room, is the tallest page's
-    static float lPageRows[3] = {7.0f, 10.0f, 11.0f};
-    const float cw = W + 2.0f * pad, ch = maxf(lPageRows[0], maxf(lPageRows[1], lPageRows[2])) * rowH + 2.0f * pad;
+    static float lPageRows4[4] = {7.0f, 10.0f, 11.0f, 11.0f};
+    const float cw = W + 2.0f * pad, ch = maxf(maxf(lPageRows4[0], lPageRows4[3]), maxf(lPageRows4[1], lPageRows4[2])) * rowH + 2.0f * pad;
     const float tabH = floorf(uu * 1.9f), tabGap = floorf(uu * 0.7f), tabSep = floorf(uu * 0.6f);
     const float blockH = tabH + tabGap + ch;
     const float slide = -(1.0f - lEase) * uu * (lWant ? 2.5f : 5.0f);   // (above its place when closed -- see lOpen)
@@ -4463,13 +4469,13 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     dl->PushClipRectFullScreen();   // (a lifted pill or switch stands over the window's edge)
     // -- THE TITLE PILLS, centred over the card ------------------------------------------------------------------------
     {
-        float tw[3], all = 0.0f;
-        for (int t = 0; t < 3; ++t) tw[t] = floorf(textW(kPages[t], fs) + uu * 2.4f), all += tw[t];
-        all += 2.0f * tabSep;
+        float tw[4], all = 0.0f;
+        for (int t = 0; t < 4; ++t) tw[t] = floorf(textW(kPages4[t], fs) + uu * 2.4f), all += tw[t];
+        all += 3.0f * tabSep;
         float x = floorf(ca.x + 0.5f * (cw - all));
         const float y = ca.y - tabGap - tabH;
         static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
-        for (int t = 0; t < 3; ++t) {
+        for (int t = 0; t < 4; ++t) {
             ImGui::SetCursorScreenPos(ImVec2(x, y));
             ImGui::PushID(t + 100);
             const bool hit = ImGui::InvisibleButton("##tab", ImVec2(tw[t], tabH));
@@ -4519,8 +4525,8 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
             }
             // (the titles WHITE -- user 2026-11-22: "make the text at the top pills white, not gold"; they were gold that
             //  morning, "make the titles gold")
-            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kPages[t], fs))), floorf(a.y + 0.5f * (tabH - fs))),
-                        IM_COL32(255, 255, 255, 255), kPages[t]);
+            dl->AddText(font, fs, ImVec2(floorf(a.x + 0.5f * (tw[t] - textW(kPages4[t], fs))), floorf(a.y + 0.5f * (tabH - fs))),
+                        IM_COL32(255, 255, 255, 255), kPages4[t]);
             x += tw[t] + tabSep;
         }
     }
@@ -4536,7 +4542,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
     // (world 10 since 2026-11-22 -- the tree distance -- and 11 while a change to it waits for the next load: its note)
     const bool treeDistWaits = gTreeDistAtLoad >= 0 && opt_.treeDist != gTreeDistAtLoad;
     (void)treeDistWaits;
-    const float pageRows = lPageRows[std::clamp(page, 0, 2)];   // (measured -- see lPageRows)
+    const float pageRows = lPageRows4[std::clamp(page, 0, 3)];   // (measured -- see lPageRows4)
     const float chPage = minf(ch, pageRows * rowH + 2.0f * pad);
     lShownH += (chPage - lShownH) * (1.0f - expf(-lDt / 0.10f));
     if (fabsf(chPage - lShownH) < 0.5f) lShownH = chPage;
@@ -4637,7 +4643,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
             }
             y += 7.0f * rowH;
         }
-        lPageRows[0] = maxf(1.0f, (y - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
+        lPageRows4[0] = maxf(1.0f, (y - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows4)
         // (no "wave height" slider since 2026-11-28 -- user: "remove wave hiehght slider from the panel, doesnt work": it
         //  scaled tracer_.waterWaveGain, which the smooth water and WaveWorks never read)
         // (no "all on" chip since 2026-12-01 -- user: "also remove the all on button")
@@ -4654,15 +4660,11 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         }
         chg |= switchRow("wind", "wind", cell(7), colW, opt_.swayOn);   // the trees, bushes, flowers and grass alike
         chg |= switchRow("life", "life", cell(8), colW, opt_.lifeOn);
-        // THE BLOCKY CLOUDS (user 2026-12-06: "import these new clouds to earth.bat but put them on a toggle in the l menu" /
-        // "in the world tab somewhere") -- live: the tracer reads it each frame (test.bat's [J] flips the same)
-        if (switchRow("blocky", "blocky clouds", cell(9), colW, tracer_.blockyClouds)) {
-            opt_.blockyClouds = tracer_.blockyClouds;
-            chg = true;
-        }
+        // (THE BLOCKY CLOUDS' SWITCH -- user 2026-12-06: "import these new clouds to earth.bat but put them on a toggle in the l
+        //  menu" -- moved to the clouds page, 2026-12-07)
         // THE TREES' DETAIL DISTANCE (Options::treeDist -- user 2026-11-22, "can you double the distance of the tree
         // detail"): auto / 1x / 1.5x / 2x, taken when the map loads -- the note under it says so while a change waits
-        y += 10.0f * rowH;
+        y += 9.0f * rowH;
         float td = float(std::clamp(opt_.treeDist, 0, 3));
         static const char *kTdShown[4] = {"auto", "1x", "1.5x", "2x"};
         const int tdWas = opt_.treeDist;
@@ -4674,7 +4676,34 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
             const char *note = "the new distance comes in when the map loads";
             dl->AddText(font, fr * 0.8f, ImVec2(x, floorf(y + 0.5f * (rowH - fr * 0.8f))), IM_COL32(255, 255, 255, 120), note);
         }
-        lPageRows[1] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
+        lPageRows4[1] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows4)
+        if (chg) saveSettings();
+    } else if (page == 3) {
+        // -- CLOUDS (see gBlockyCloudOff): the cube clouds themselves (off: the soft Cumulus ones -- test.bat's [J] flips the
+        //    same), then each of their looks, live
+        bool chg = false;
+        if (switchRow("blocky", "clouds", cell(0), colW, tracer_.blockyClouds)) opt_.blockyClouds = tracer_.blockyClouds, chg = true;
+        static const char *kCloudRows[10] = {"see-through", "rounded edges", "combined shapes", "grow and shrink", "height variety",
+                                             "dark undersides", "sun rim", "sun shading", "sky blend", "fly-through fog"};
+        // (NOT ON THE PAGE -- user 2026-12-07: "remove fly through fog / remove rounded edges / remove these from the settings.
+        //  keep rounded edges though in the game itself": rounded edges always on (its bit kept clear), the fog gone from the
+        //  shader -- kCloudShown is what is drawn, in order)
+        // (...AND SUN SHADING OFF THE PAGE -- user 2026-12-07: "remove sun shading doesnt appear to do anything": kept on in
+        //  the game, as it was)
+        static const int kCloudShown2[] = {0, 2, 3, 4, 5, 6, 8};
+        const int *kCloudShown = kCloudShown2;
+        constexpr int kCloudShownN = int(sizeof(kCloudShown2) / sizeof(kCloudShown2[0]));
+        gBlockyCloudOff &= ~((1u << 1) | (1u << 7) | (1u << 9));
+        for (int i = 0; i < kCloudShownN; ++i) {
+            const int q = kCloudShown[i];
+            bool on = ((gBlockyCloudOff >> q) & 1u) == 0u;
+            char id[16];
+            std::snprintf(id, sizeof id, "cl%d", q);
+            if (switchRow(id, kCloudRows[q], cell(1 + i), colW, on))
+                gBlockyCloudOff = on ? (gBlockyCloudOff & ~(1u << q)) : (gBlockyCloudOff | (1u << q));
+        }
+        y += float(1 + kCloudShownN) * rowH;
+        lPageRows4[3] = maxf(1.0f, (y - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows4)
         if (chg) saveSettings();
     } else {
         // -- SHADOWS: every one there is
@@ -4707,7 +4736,7 @@ void ForestApp::drawLPanel(Gui *pGui, float fbW, float fbH) {
         std::snprintf(vb, sizeof vb, "%d", std::clamp(opt_.r.shadowRays, 1, 4));
         save |= sliderRow("sunrays", "sun samples", ImVec2(x, y), W, rays, 1.0f, 4.0f, 4, vb);
         opt_.r.shadowRays = std::clamp(int(rays + 0.5f), 1, 4);
-        lPageRows[2] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows)
+        lPageRows4[2] = maxf(1.0f, (y + rowH - (ca.y + pad)) / rowH);   // (the card's height -- see lPageRows4)
         if (save) saveSettings();
     }
     {   // the water's flags, whichever page is up (its switches are live)
@@ -5523,7 +5552,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImGui::PushID(id);
             ImGui::InvisibleButton("##s", ImVec2(W, rh));
             yHoverMark(ImGui::IsItemHovered(), ImGui::GetID("##s"));   // (the hover sound)
-            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive();
+            const bool hov = ImGui::IsItemHovered(), act = ImGui::IsItemActive(), grabbed = ImGui::IsItemActivated();
             if (ImGui::IsItemDeactivated()) save = true;
             // THE KNOB GROWS SMOOTHLY (user 2026-11-19: "make the knobs expand more smoothly when the cursor hovers..
             // instead of instant"): eased toward hovered / not over ~0.08 s, kept in the window's own storage by this row's id
@@ -5531,11 +5560,19 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             grow += (((hov || act) ? 1.0f : 0.0f) - grow) * (1.0f - expf(-ImGui::GetIO().DeltaTime / 0.08f));
             ImGui::PopID();
             bool changed = false;
+            // THE TIME OF DAY IS HEAVIER (user 2026-12-07: "can you make the time of day slider heavier. less sensitive"):
+            // the knob does not jump to the mouse -- it is dragged from where it was grabbed, a third as fast (the track's
+            // width = 8 hours, not 24); the other rows as they were
+            float &grabX = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID((std::string(id) + "##grabx").c_str()), 0.0f);
+            float &grabT = *ImGui::GetStateStorage()->GetFloatRef(ImGui::GetID((std::string(id) + "##grabt").c_str()), 0.0f);
+            if (grabbed) grabX = ImGui::GetIO().MousePos.x, grabT = tOf(v);
             if (act) {
-                float t = clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f);
+                float t = vfmt[0] == '@' ? clampf(grabT + (ImGui::GetIO().MousePos.x - grabX) / maxf(1.0f, tx1 - tx0) / 3.0f, 0.0f, 1.0f)
+                                         : clampf((ImGui::GetIO().MousePos.x - tx0) / maxf(1.0f, tx1 - tx0), 0.0f, 1.0f);
                 // A SNAP TO THE MIDDLE (user 2026-11-19: "add a snap to the middle of the sliders"): dragged within 4% of
-                // the track's middle, the knob catches there -- the slider's middle value exactly
-                if (fabsf(t - 0.5f) < 0.04f) t = 0.5f;
+                // the track's middle, the knob catches there -- the slider's middle value exactly (not the time's: noon
+                // would catch it on its slow way past)
+                if (vfmt[0] != '@' && fabsf(t - 0.5f) < 0.04f) t = 0.5f;
                 const float nv = valueAt(t);
                 if (nv != v) v = nv, changed = true;
             }
@@ -5719,7 +5756,12 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // (NO CLOCK ROW -- user 2026-11-19: "remove the clock section and put the tiem to the right of the slider in time of
             //  day.. remove the seconds": the slider's own value is the time, 12-hour -- "@time12")
             if (sliderRow("time", "time of day", hours, 0.0f, 24.0f, "@time12")) {
+                const float was = clock_.tday;
                 clock_.tday = clampf(hours / 24.0f, 0.0f, 0.99999f);
+                // THE CLOUDS MOVE WITH THE SKY (user 2026-12-07: "when I move the time of day slider, I want you to move the
+                // clouds with the sky"): the wind clock carried on by the time the slider skipped, in the day's own seconds
+                // (DAY_SECONDS a day -- an hour ~50 s of wind, ~450 m of drift); slid back, the clouds go back
+                clouds_.advance((clock_.tday - was) * DAY_SECONDS);
                 invalidate();
             }
             // FREEZE TIME (user 2026-11-29: "have a button in settings that allows the player to freeze time" -- "I guess under
@@ -5784,7 +5826,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             // reads it each frame), saved with it
             {
                 const ImVec2 p = ImGui::GetCursorScreenPos();
-                label(p, "blocky clouds", false);
+                label(p, "clouds", false);   // (was "blocky clouds" -- user 2026-12-07: "in settings, instead of saying blocky clouds, just say clouds")
                 const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
                 if (switchAt("blockyclouds", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), tracer_.blockyClouds)) {
                     opt_.blockyClouds = tracer_.blockyClouds;

@@ -674,13 +674,17 @@ void ForestApp::tickDiscovery(float dt) {
     constexpr float kTrophySpinRad = 0.45f;
     const float spin = kTrophySpinRad * trophySpin_;
     const Vec3 tr = R * cosf(spin) + F * sinf(spin), ti = F * cosf(spin) - R * sinf(spin);
-    const Vec3 tc = mid + U * (3.0f * kWordCell + 0.18f + 0.5f * float(trophySy_) * VOXEL_M + 0.04f * sinf(1.6f * trophySpin_));
+    // (25% SMALLER -- user 2026-12-07: "make the trophy above the discovery text 25% smaller": its frame scaled kTrophyScale
+    //  about its middle, as the placed campfire's is; its foot kept the same 0.18 m over the words, the middle lowered to suit)
+    constexpr float kTrophyScale = 0.75f;
+    const Vec3 tc = mid + U * (3.0f * kWordCell + 0.18f + kTrophyScale * 0.5f * float(trophySy_) * VOXEL_M + 0.04f * sinf(1.6f * trophySpin_));
     // ...TILTED TOWARDS YOU a little, its top coming at you (user 2026-10-13: "then rotate it forward a little" -> "or tilt
     // it rather"): the turned frame turned again about the view's right, as the E menu's steak is
     constexpr float kTilt = 0.35f;   // ~20 degrees
     const float ct = cosf(kTilt), st = sinf(kTilt);
     const auto tilt = [&](const Vec3 &v) { return v * ct + cross(R, v) * st + R * (dot(R, v) * (1.0f - ct)); };
-    world_.publishTrophy(true, trophyModel_, trophySx_, trophySy_, trophySz_, tc, tilt(tr), tilt(U), tilt(ti));
+    world_.publishTrophy(true, trophyModel_, trophySx_, trophySy_, trophySz_, tc, tilt(tr) * kTrophyScale, tilt(U) * kTrophyScale,
+                         tilt(ti) * kTrophyScale);
 }
 
 // THE T CONSOLE IN THE WORLD (user 2026-10-19: "have the text box appear in the top middle of the screen" -> "and put

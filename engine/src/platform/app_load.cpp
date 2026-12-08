@@ -3072,7 +3072,7 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                 for (const VoxModel &f : cf) campfireFlameIsSpark(world_, f);   // (its flame glows in the hand too)
                 const int t = held_.count();
                 if (held_.addVox(world_, "campfire", cf[0], "campfire (decoration/campfire.vox)",
-                                 HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Nothing) &&
+                                 HeldPose{0.408f, -2.857f, 8.429f, -0.021f, -1.453f, -0.043f, 1.000f}, Takes::Nothing) &&   // (the user's pose 2026-12-07)
                     !held_.addLoopFrames(world_, t, cf, "campfire", float(kCampFrameMs)))
                     std::printf("  campfire: the hand's flame frames did not load -- it is held still%c", 10);
                 world_.forcedColour_.resize(forcedWas);

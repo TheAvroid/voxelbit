@@ -25,12 +25,14 @@
 #endif
 
 namespace v2 {
+// THE FIRE AS BIG AS ITS PILE (user 2026-12-07: "as theres less logs, the fire gets smaller"): each asked fire's strength,
+// set by the caller (ui/app_room.cpp, tickCampfires: the logs in its pile) -- 1 a full pile of four, less for fewer
+float gCampFlameGain[8] = {1, 1, 1, 1, 1, 1, 1, 1};
 
 namespace {
 
 // THE SIM: 5 cm cells (half a voxel -- the flame's tongues are a cell or two across, read back on the 10 cm lattice),
 // 30 steps a second; each fire kFireGapM apart along x in the one grid
-constexpr float kSimCell = 0.05f;
 constexpr float kStepsPerSecond = 24.0f;   // (30, read every other step = 15 a second, until user 2026-12-03: "make it 24" -- 24, every step read)
 constexpr float kFireGapM = 6.0f;
 constexpr double kIdleS = 20.0;   // no fire this long: the grid given back
@@ -43,6 +45,7 @@ float envF(const char *name, float def) {
 // 0.9 m logs 0.3 m high, the flame = cells over 0.3): Flow's defaults gave a 30 cm column at full heat to the box's lid
 // (~10 m/s, the gas burning all the way up); damping 3 a still 0.4 m stub; these: the top 0.7..1.3 m, a different height
 // every readback, tapered and leaning -- a campfire's flame. 0.8 ms a step
+float campCell() { return envF("V2_CAMP_CELL", 0.05f); }   // the sim's cell, m (V2_CAMP_CELL -- the 10 cm A/B, 2026-12-07)
 float campBuoy() { return envF("V2_CAMP_BUOY", 2.0f); }        // buoyant force per unit temperature (gravity 9.81 down)
 float campCool() { return envF("V2_CAMP_COOL", 6.0f); }        // exponential cooling, 1/s
 float campTemp() { return envF("V2_CAMP_TEMP", 0.8f); }        // the heat the logs give the air in them
@@ -158,7 +161,7 @@ void makeGrid(NvFlowLoader &loader, NvFlowContextInterface &ci, NvFlowContext *c
     g.grid = loader.gridInterface.createGrid(&ci, ctx, loader.opList_orig, loader.extOpList_orig, &gd);
     g.named = loader.gridParamsInterface.createGridParamsNamed("v2campfire");
     g.gp = loader.gridParamsInterface.mapGridParamsNamed(g.named);
-    g.sim.densityCellSize = kSimCell;
+    g.sim.densityCellSize = campCell();
     g.sim.stepsPerSecond = kStepsPerSecond;
     g.sim.maxStepsPerSimulate = 1u;
     g.sim.physicsCollisionEnabled = NV_FLOW_TRUE;   // (the steak)
@@ -275,6 +278,17 @@ void layEmitters(Grid &g, const std::vector<CampFlameAsk> &ask, double t) {
             const float flare = std::max(0.0f, noise1(float(t) * (1.1f + 0.3f * float(p)), salt ^ 0x77u));   // 0..1, half the time 0
             NvFlowEmitterSphereParams &pe = e[p];
             pe.position = NvFlowFloat3{X + rr * std::cos(ang), a.logTop * 0.6f, rr * std::sin(ang)};
+            // A LOG, NOT A RING OF LOGS (user 2026-12-07: "I want you to have a fire animation on each log"): a long footprint
+            // (the log -- 9 x 3 voxels) had its pockets in a ring 4 cm round its middle, one thin tongue; now they lie ALONG
+            // it, end to middle to end, each wandering a little, and never quite die -- the whole log burns
+            const bool longLog = a.halfX > 1.6f * a.halfZ && a.steakY < 0.0f;
+            float flareFloor = 0.0f;
+            if (longLog) {
+                const float u = -1.0f + 2.0f * float(p - 1) / float(std::max(1, kTongues - 1));   // -1, 0, 1
+                pe.position = NvFlowFloat3{X + u * 0.62f * a.halfX + 0.05f * noise1(float(t) * 0.5f, salt ^ 0x33u),
+                                           a.logTop * 0.6f, 0.35f * a.halfZ * noise1(float(t) * 0.4f, salt ^ 0x55u)};
+                flareFloor = 0.45f;
+            }
             // A STEAK ON IT (user 2026-12-03: "when I put steak over the fire, have the flames come up around it, like it was
             // before"): the pockets out at its rim, just past its edges, so they lick up round it -- under the middle the
             // steak (the box below) holds the flame down
@@ -282,6 +296,17 @@ void layEmitters(Grid &g, const std::vector<CampFlameAsk> &ask, double t) {
                 const float c = std::cos(ang), sn = std::sin(ang);
                 const float edge = 1.0f / std::max(std::fabs(c) / (a.steakHalfX + 0.07f), std::fabs(sn) / (a.steakHalfZ + 0.07f));
                 pe.position = NvFlowFloat3{X + edge * c, a.steakY * 0.8f, edge * sn};
+            }
+            if (longLog) {   // (steady, and as wide as the log is deep -- and as big as its pile, gCampFlameGain)
+                const float gain = std::clamp(gCampFlameGain[k], 0.2f, 1.5f);
+                const float fl = flareFloor + (1.0f - flareFloor) * flare;
+                pe.radius = std::max(0.12f, 0.9f * a.halfZ) * (0.8f + 0.3f * fl) * (0.6f + 0.4f * gain);
+                pe.temperature = campTemp() * (0.8f + 0.6f * fl) * gain, pe.fuel = campFuel() * (0.8f + 0.8f * fl) * gain;
+                pe.coupleRateTemperature = pe.coupleRateFuel = 4.f * fl;
+                pe.velocity = NvFlowFloat3{a.leanX * lean, campRise() * (1.0f + fl), a.leanZ * lean};
+                pe.coupleRateVelocity = 1.5f * fl;
+                pe.allocationScale = 1.0f;
+                continue;
             }
             pe.radius = 0.35f * r + 0.25f * r * flare;
             pe.temperature = campTemp() * (0.6f + 0.8f * flare), pe.fuel = campFuel() * (0.4f + 1.2f * flare);
@@ -352,7 +377,7 @@ void workerMain() {
     NvFlowContextInterface ci = {};
     NvFlowContextInterface_duplicate(&ci, loader.deviceInterface.getContextInterface(queue));
     NvFlowContext *ctx = loader.deviceInterface.getContext(queue);
-    std::printf("campfire flame: NVIDIA Flow on its own Vulkan device -- %.0f cm cells, %.0f steps a second\n", double(kSimCell * 100.f),
+    std::printf("campfire flame: NVIDIA Flow on its own Vulkan device -- %.0f cm cells, %.0f steps a second\n", double(campCell() * 100.f),
                 double(kStepsPerSecond));
     std::fflush(stdout);
 

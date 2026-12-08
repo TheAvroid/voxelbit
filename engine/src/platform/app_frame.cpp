@@ -14,7 +14,11 @@
 #include "world/world_wind.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
-namespace v2 { extern int gChunksTaken; }        // (world/world_debris.cpp -- chunks taken, for the bubble)
+namespace v2 { extern int gChunksTaken; }
+namespace v2 {   // (player/app_mapedit.cpp -- the bench's words carried by frame generation with the bench)
+void benchLabelMotionPatch(Falcor::RenderContext *ctx, Falcor::Texture *motion, Falcor::Texture *depth, const V6Camera &cam,
+                           uint32_t aw, uint32_t ah, float cw, float ch, ImFont *font, bool hidden);
+}        // (world/world_debris.cpp -- chunks taken, for the bubble)
 namespace v2 {
 // A CHUNK TAKEN POPS LIKE A BUBBLE (user 2026-12-07: "when picking up chunks, can you play a bubble sound"):
 // World::creditAbsorbed counts them (gChunksTaken). A tree's pile comes in dozens a second, so at most one pop each
@@ -1052,6 +1056,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         if (breathRun_.open(audio_, opt_.soundDir + "/player/breath_run.wav", kBreathRunGain * opt_.sfx))
             breathRun_.setFade(kBreathFadePerSec, /*square=*/false);
         if (steps) applyVolumes();   // (its gain: the sfx and footsteps sliders -- applyVolumes)
+        // ...AND THE VEHICLE'S LOOP (user 2026-12-07, a new canoe take: "make it compile with blink"): its kind forgotten, so
+        // tickVehicleSound opens it again from its file on the next frame, in the seat
+        vehSndKind_.clear();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
         char line[160];
         std::snprintf(line, sizeof line, "sounds reloaded: %d call take(s)%s", calls, steps ? " + the footsteps" : "");
@@ -4755,6 +4762,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         const Falcor::uint2 renderDim{uint32_t(tracer_.width()), uint32_t(tracer_.height())};
         const Falcor::uint2 outDim{uint32_t(tracer_.displayWidth()),
                                    uint32_t(tracer_.displayHeight())};
+        // (THE BENCH'S WORDS: their motion and depth set to the bench's, so the generated frames carry them -- 2026-12-07)
+        benchLabelMotionPatch(ctx, tracer_.guideMotion().get(), tracer_.guideDepth().get(), gcam, uint32_t(tracer_.activeWidth()),
+                              uint32_t(tracer_.activeHeight()), float(tracer_.displayWidth()), float(tracer_.displayHeight()), yFont_,
+                              menuOpen_ || craftOpen_);
         // Tag first: it records the motion-vector extent the constants are
         // then scaled against.
         sl_.tagResources(ctx, tracer_.display().get(), tracer_.guideDepth().get(),

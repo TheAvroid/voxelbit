@@ -1611,7 +1611,8 @@ class HeldItem {
         const Tool &t = tools_[size_t(tool)];
         if (t.food) return true;
         const std::string n(t.name ? t.name : "");
-        return n == "wheat" || n == "seeds" || n == "stick" || n == "sapling";   // (the stick and sapling -- 2026-11-29)
+        return n == "wheat" || n == "seeds" || n == "stick" || n == "sapling" ||   // (the stick and sapling -- 2026-11-29)
+               n == "campfire";   // (the LOG piles up too -- user 2026-12-07: picked back up whole, set down in rows)
     }
     void give(int tool);
     bool carrying() const { return ready() && tools_[size_t(sel_)].carried; }

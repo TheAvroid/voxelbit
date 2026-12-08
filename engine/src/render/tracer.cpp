@@ -16,6 +16,7 @@
 int gV2MeshOffDbg = 0;
 namespace v2 {
 extern uint32_t gWaterExtraBits;   // (ui/app_gui.cpp -- the underwater pass's [L] switches)
+extern uint32_t gBlockyCloudOff;   // (ui/app_gui.cpp -- [L]'s clouds page: the switches that are OFF, BlockyClouds.slang's BC_OFF_*)  (2026-12-07)
 constexpr uint32_t gWaterExtraMask = 0x1FE000u;   // (bits 13..20)
 // THE BUILD HOLOGRAM AS A WIRE OUTLINE (user 2026-11-29 -- /bench's hovered hammer or blueprint, player/app_mapedit.cpp):
 // set, buildAlpha goes over negative and the shader draws the volume's outer edges as thin white lines (buildOutline)
@@ -88,7 +89,7 @@ std::vector<uint8_t> makeBlockyMap() {
 void Tracer::init(const Falcor::ref<Falcor::Device> &device, World *world, bool coopVec,
               bool voxelKey, bool nrcVoxelFeatures) {
     device_ = device;
-    blockyClouds = false;   // (THE CUMULUS CLOUDS at every start, test.bat too -- user 2026-12-06: "make sure the cumulus clouds are on by default in voxelbit"; [J] / [L] flip them for the session)
+    blockyClouds = true;    // (THE BLOCKY CLOUDS at every start -- user 2026-12-07: "make the marshmellow clouds the default" (the blocky ones, as they are); was the Cumulus since 12-06. [J] / [L] flip them for the session)
     world_ = world;
     coopVec_ = coopVec;
     voxelKey_ = voxelKey;
@@ -1247,7 +1248,7 @@ void Tracer::renderSample(Falcor::RenderContext *ctx, const V6Camera &cam, const
             // (0 = the shader's own BC_CELL_M -- so the size can be tuned live through blink's shader reload)
             const char *bcEnv = std::getenv("V2_BLOCKY_CELL");
             const float kBlockyCell = bcEnv ? float(std::atof(bcEnv)) : 0.0f;
-            cv["gCuCompCB"]["gBlocky"] = uint32_t(blocky ? 1 : 0);
+            cv["gCuCompCB"]["gBlocky"] = uint32_t(blocky ? 1 : 0) | (gBlockyCloudOff << 1);   // (bit 0 the blocky clouds; above it [L]'s clouds page, off bits)
             cv["gCuCompCB"]["gBlockyCell"] = kBlockyCell;
             cv["gBlockyMap"] = blockyMap_;
             cv["gCloudCB"]["gCloudDeck"] = cloudDeck_;

@@ -448,6 +448,7 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
     const float kFlareSkyVis = 1e-4f;
     float sv = 0.0f;
     float wsum = 0.0f;
+    float lit = 0.0f;   // (the taps' light through what lies over them -- see THROUGH A SEE-THROUGH CLOUD)
     {
         // The middle of the disc counts for more than its rim, which is what
         // keeps a branch clipping the edge from behaving like a trunk.
@@ -470,11 +471,20 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
                 if (ring > 0 && (any(uv < 0.0f) || any(uv > 1.0f))) continue;
                 const float d = gFlareDepth.SampleLevel(gFlareSamp, renderUv(saturate(uv)), 0.0f);
                 const float seen = gStarVis.SampleLevel(gFlareSamp, renderUv(saturate(uv)), 0.0f);
-                sv += ringW[ring] * ((d >= kFlareSkyDepth && seen > kFlareSkyVis) ? 1.0f : 0.0f);
+                // THROUGH A SEE-THROUGH CLOUD (user 2026-12-07: "the sun is much smaller then it should be when seen
+                // through the clouds"): the blocky clouds are 25% see-through but write their depth, so the depth test
+                // took the sun for hidden and the glare went -- the bare disc left. A tap the depth test fails still
+                // counts when the sky's light gets through (gStarVis is exactly 0 on a hit -- not a cloud's): the glare
+                // stays, dimmed by the root of what gets through (a quarter -> half)
+                const bool clear = seen > kFlareSkyVis && d >= kFlareSkyDepth;
+                const bool veiled = !clear && seen > 0.05f;
+                sv += ringW[ring] * ((clear || veiled) ? 1.0f : 0.0f);
+                lit += ringW[ring] * (clear ? 1.0f : veiled ? sqrt(saturate(seen)) : 0.0f);
                 wsum += ringW[ring];
             }
         }
     }
+    const float litK = sv > 0.0f ? lit / sv : 0.0f;   // (1 in clear sky)
     sv = wsum > 0.0f ? sv / wsum : 0.0f;
 
     // ── AND A DISC BROKEN UP BY FOLIAGE IS NOT A DIMMER SUN ─────────────────
@@ -491,7 +501,7 @@ float3 bodyFlare(float2 fc, float2 dim, float3 bodyDir, float bodyCosR, float st
     // visible. A thin bare branch across the sun killing the flare is not an
     // overshoot: that is what it does through a real lens too.
     sv = smoothstep(0.55f, 0.98f, sv);
-    sv *= sv;
+    sv *= sv * litK;
     if (sv <= 0.002f) return float3(0.0f);
 
     // TWO WEIGHTS, not one: with the doubling gone the sun-centred stack has to
