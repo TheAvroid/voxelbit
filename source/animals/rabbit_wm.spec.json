@@ -1,0 +1,74 @@
+{
+ "exclude": [],
+ "clips": {
+  "walk": {
+   "action": "Rabbit|Rabbit|HoppingSlow_F",
+   "frames": 16
+  },
+  "run": {
+   "action": "Rabbit|Rabbit|HoppingFast_F",
+   "frames": 12
+  },
+  "idle": {
+   "action": "Rabbit|Rabbit|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "Rabbit|Rabbit|GrazingOnSpot_1",
+   "frames": 32
+  },
+  "alert": {
+   "action": "Rabbit|Rabbit|Idle2RunFastFwd_F",
+   "frames": 12,
+   "loop": false
+  }
+ },
+ "marks": {
+  "head": "Head",
+  "tail1": "Tail1",
+  "tail2": "Tail2",
+  "earTipL": "EarL3",
+  "earTipR": "EarR3",
+  "nose": "Nose"
+ },
+ "eyesFromHead": [
+  0.38,
+  0.6
+ ],
+ "eyesRow": true,
+ "markColour": {
+  "eyeL": [
+   16,
+   12,
+   10
+  ],
+  "eyeR": [
+   16,
+   12,
+   10
+  ]
+ },
+ "earTips": {
+  "marks": [
+   "earTipL",
+   "earTipR"
+  ],
+  "rgb": [
+   140,
+   104,
+   70
+  ],
+  "rows": {
+   "snowrabbit_wm": [
+    30,
+    28,
+    28
+   ]
+  },
+  "nose": [
+   222,
+   146,
+   158
+  ]
+ }
+}

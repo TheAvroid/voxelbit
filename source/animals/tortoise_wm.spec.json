@@ -1,0 +1,124 @@
+{
+ "exclude": [],
+ "legCoverage": 0.04,
+ "clips": {
+  "walk": {
+   "action": "Armature|Armature|Walk",
+   "frames": 32
+  },
+  "run": {
+   "action": "Armature|Armature|Run",
+   "frames": 16
+  },
+  "idle": {
+   "action": "Armature|Armature|Idle",
+   "frames": 32
+  },
+  "graze": {
+   "action": "Armature|Armature|Idle_2",
+   "frames": 32
+  },
+  "drink": {
+   "action": "Armature|Armature|Yawn",
+   "frames": 32
+  },
+  "alert": {
+   "action": "Armature|Armature|Hide",
+   "frames": 24
+  }
+ },
+ "surface": true,
+ "marks": {
+  "skin": [
+   "BN_Neck_01",
+   "BN_Neck_02",
+   "BN_Head_01",
+   "BN_Chin_01",
+   "Bip01_Neck",
+   "Bip01_Head",
+   "BN_Tail_01",
+   "BN_Tail_02",
+   "Bip01_L_UpperArm",
+   "Bip01_L_Forearm",
+   "Bip01_L_Hand",
+   "Bip01_L_Finger1",
+   "Bip01_L_Finger11",
+   "Bip01_L_Finger0",
+   "Bip01_L_Finger01",
+   "Bip01_L_Thigh",
+   "Bip01_L_Calf",
+   "Bip01_L_Foot",
+   "Bip01_L_Toe1",
+   "Bip01_L_Toe11",
+   "Bip01_L_Toe0",
+   "Bip01_L_Toe01",
+   "Bip01_R_UpperArm",
+   "Bip01_R_Forearm",
+   "Bip01_R_Hand",
+   "Bip01_R_Finger1",
+   "Bip01_R_Finger11",
+   "Bip01_R_Finger0",
+   "Bip01_R_Finger01",
+   "Bip01_R_Thigh",
+   "Bip01_R_Calf",
+   "Bip01_R_Foot",
+   "Bip01_R_Toe1",
+   "Bip01_R_Toe11",
+   "Bip01_R_Toe0",
+   "Bip01_R_Toe01"
+  ],
+  "head": [
+   "BN_Head_01",
+   "Bip01_Head",
+   "BN_Chin_01"
+  ]
+ },
+ "paintMarks": {
+  "skin": [
+   74,
+   102,
+   50
+  ]
+ },
+ "paintShell": {
+  "top": [
+   118,
+   80,
+   44
+  ],
+  "under": [
+   210,
+   180,
+   130
+  ],
+  "skip": [
+   "skin"
+  ],
+  "underZ": -0.35,
+  "dropBumps": true
+ },
+ "_recoloured": "2026-12-08: head, neck, legs, tail the pond turtle's green (reptilegen skin0/skin1); shell brown; belly (down-facing) tan; more texture contrast (paintContrast 0.9); black eyes + a red voxel behind each (the slider's, reptilegen red 204,44,30); the lone voxel popping on the shell dropped (paintShell dropBumps)",
+ "eyesFromHead": [
+  0.35,
+  0.62
+ ],
+ "eyesRow": true,
+ "markColour": {
+  "eyeL": [
+   14,
+   12,
+   12
+  ],
+  "eyeR": [
+   14,
+   12,
+   12
+  ]
+ },
+ "paintContrast": 0.9,
+ "behindEyes": [
+  204,
+  44,
+  30
+ ]
+}

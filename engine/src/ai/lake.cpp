@@ -179,7 +179,8 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
         if (!baked("koi_hq", &koi_, "koi")) loadGen(world, fishgen::kKoi, &koi_, "koi");
         loadGen(world, fishgen::kMinnow, &minnow_, "minnow");
         if (!baked("catfish_hq", &catfish_, "catfish")) loadGen(world, fishgen::kCatfish, &catfish_, "catfish");
-        loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
+        // (THE WILDMESH BLUEGILL -- user 2026-12-09: "put the blue gill in the waters": life/blue_gill/swim, in BOTH branches)
+        if (!baked("blue_gill", &bluegill_, "blue gill")) loadGen(world, fishgen::kBluegill, &bluegill_, "blue gill");
         // (NO BETTA -- user 2026-11-18: "remove the betta fish": not loaded at all; its band was never filled since 10-24)
         if (!baked("cod_wm", &cod_, "cod")) loadGen(world, fishgen::kCod, &cod_, "cod");
         loadGoldfish(world, lifeDir);
@@ -212,7 +213,8 @@ bool LakeLife::load(World &world, const std::string &lifeDir, const std::string 
     if (!baked("koi_hq", &koi_, "koi")) loadFrames(world, lifeDir + "/koi.vox", &koi_, "koi");
     loadStrip(world, lifeDir + "/minnow", kSalmonFrames, &minnow_, "minnow");
     if (!baked("catfish_hq", &catfish_, "catfish")) loadStrip(world, lifeDir + "/catfish", kSalmonFrames, &catfish_, "catfish");
-    loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
+    // (the WildMesh bake first -- 2026-12-09; the hand strip 00-11.vox moved to source/backup-bluegill-2026-12-09)
+    if (!baked("blue_gill", &bluegill_, "blue gill")) loadStrip(world, lifeDir + "/blue_gill", kSalmonFrames, &bluegill_, "blue gill");
     // (NO BETTA -- user 2026-11-18: "remove the betta fish": not loaded at all, so nothing can draw one; its band was
     //  never filled since 2026-10-24 -- kBettaFrames stays for the old strip on disk)
     (void)kBettaFrames;
@@ -2381,7 +2383,9 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
     // ...AND THE CATFISH (4) -- "also add the catfish to the waters... he travels alone" (its row: no school, alone)
     // (the shallows' minnows and blue gill were let in here 2026-12-01 and taken out again the same evening -- user: "take
     //  the minnows and blue gill out of the game")
-    if (openWater && species != 0 && species != 1 && species != 4 && species != 7) return;
+    // ...THE BLUEGILL BACK (5), IN SCHOOLS (user 2026-12-09: "put the blue gill in the waters. put them in packs like the
+    //  other schools") -- the WildMesh bake, life/blue_gill
+    if (openWater && species != 0 && species != 1 && species != 4 && species != 5 && species != 7) return;
     // OPEN WATER (the real-world map): no band, no salt -- every fish in any lake (see openWater)
     if (openWater) woods = 0, notIn = 0;
     const bool sea = seaSpecies(species) && !openWater;
@@ -2600,7 +2604,7 @@ void LakeLife::fill(const VoxelTerrain &terrain, const Vec3 &player) {
              false, 0, kNotFresh);
     at += kCatfishCount;
     fillFish(player, at, at + kBluegillCount, 5, bluegill_, kBluegillCellM, kBluegillSalt,
-             false, 0, kWoodTropics);
+             true, 0, kWoodTropics);   // (schools -- 2026-12-09)
     at += kBluegillCount;
     // ...AND THE CHERRY WOOD'S OWN, which schools like the salmon and is
     // the only fish here that belongs to a band -- see kBettaCount.

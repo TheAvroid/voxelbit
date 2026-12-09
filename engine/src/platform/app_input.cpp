@@ -14,6 +14,7 @@
 namespace v2 {
 extern bool gCineSteerOn;   // (the cinema's steering flight -- platform/app_capture.cpp)
 static double gCineClickS = -1.0;   // (when the left button went down in it -- a quick click still picks)
+extern float gCineDragPx;           // (how far a held left button dragged the followed shot -- platform/app_capture.cpp)
 // THE X KEY OFF (user 2026-11-29: "remove the x keybind from everything"): X no longer opens the crafting menu, and X +
 // the wheel no longer runs the day (the wood's) nor steps it (the decks') -- kXKeyOn brings all three back
 constexpr bool kXKeyOn = false;
@@ -1701,14 +1702,17 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // (in the steering flight the left button HELD is the game's own mouse look -- applyMouseLook; a quick click, let go within a
         //  quarter second, still picks the life under the middle -- on its release, below)
-        if (e.button == Input::MouseButton::Left && gCineSteerOn) gCineClickS = nowSeconds();
+        // (...AND IN A FOLLOWED SHOT the left button HELD drags the camera round it -- applyMouseLook, 2026-12-09; a quick click
+        //  that barely moved still picks, on its release)
+        if (e.button == Input::MouseButton::Left && (gCineSteerOn || (cinemaHoldsPlayer() && !deckVr())))
+            gCineClickS = nowSeconds(), gCineDragPx = 0.0f;
         else if (e.button == Input::MouseButton::Left) cinemaPick();
         if (e.button == Input::MouseButton::Right) cinemaRelease();
         return true;
     }
     if (cinema_ && !pauseOpen_ && looking_ && e.type == MouseEvent::Type::ButtonUp && e.button == Input::MouseButton::Left &&
         gCineClickS > 0.0) {
-        if (nowSeconds() - gCineClickS < 0.25) cinemaPick();
+        if (nowSeconds() - gCineClickS < 0.25 && gCineDragPx < 12.0f) cinemaPick();   // (a drag is not a pick)
         gCineClickS = -1.0;
         return true;
     }

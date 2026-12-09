@@ -22,6 +22,8 @@ bool gCineSteerOn = false;
 // HELD, IT TURNS HARDER (user 2026-12-01: "let me be able to click the circle in the middle, when I hold it down it makes the camera turns harder/more sensitive, let go for the currentl lower sensivitiy"):
 // the left button down in the steering flight -- x2.5 the turn while held (a quick click still picks life to follow)
 bool gCineBoost = false;
+// HOW FAR THE MOUSE WENT WITH THE LEFT BUTTON DOWN in the cinema (pixels) -- a click that barely moved still picks (app_input.cpp)
+float gCineDragPx = 0.0f;
 static bool cineSteerWanted() {
     static const bool on = !(std::getenv("V2_CINE_STEER") && std::atoi(std::getenv("V2_CINE_STEER")) == 0);
     return on;
@@ -427,7 +429,20 @@ bool ForestApp::applyMouseLook() {
     // THE CINEMA RIG HAS THE CAMERA -- see ui/app_cinema.inl. Turning the
     // head you are not looking through would only change where the camera
     // comes back to.
-    if (cinemaHoldsPlayer()) return false;
+    // ...BUT THE LEFT BUTTON HELD DRAGS THE CAMERA ROUND IT (user 2026-12-09: "when in cinema mode, let me drag the camera
+    // with the left mouse click/hold. not wasds"): sideways round the subject, up and down over it -- what A/D and W/S did
+    // (they no longer steer it, tickCinema) -- at asset.bat's drag rate: half the window's width a full turn, drag down to
+    // go over its top. (asset.bat and vr.bat keep their own: app_input.cpp's room drag, vr.bat's keys)
+    if (cinemaHoldsPlayer()) {
+        if (cinema_ && !deckVr() && getInputState().isMouseButtonDown(Input::MouseButton::Left)) {
+            const float w = float(std::max(1L, rc.right - rc.left)), h = float(std::max(1L, rc.bottom - rc.top));
+            cineAzUser_ -= rx / w * 12.5664f;
+            cineElevGoal_ = clampf(cineElevGoal_ - ry / h * 5.0f, kCineElevMin, kCineElevMax);
+            cineSteered_ = true;
+            gCineDragPx += fabsf(rx) + fabsf(ry);
+        }
+        return false;
+    }
     // (the cinema's free flight: the mouse moves the steering cursor -- see gCineSteerX; the turn is processInput's)
     // (...BUT THE LEFT BUTTON HELD IS THE GAME'S OWN LOOK -- user 2026-12-01: "have it where when I left click on the circle,
     //  the camera moves with the mouse, just like in game": the cursor back in the middle and still, the view turned by the

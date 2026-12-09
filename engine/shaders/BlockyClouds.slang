@@ -38,7 +38,7 @@ float bcCell(int2 c) { return gBlockyMap.Load(int3(c & (BC_MAP - 1), 0)).x; }
 // cell's among them. -1..1, times BC_LIFT half-depths.
 // THE DECK'S HEIGHT (user 2026-12-06: "I want you to put the clouds 50% higher in the sky" / "the blocky ones"): its
 // middle 1.5 x as high over the map's median ground (Cumulus's floor, cuLo, is 160 m over it -- tracer.cpp kDeckOverMidM)
-static const float BC_OVER_GROUND = 2.8125f;   // (1.5, then "make the boxy clouds 50% higher still" -- 1.5 x 1.5, then 12-07 "make the clouds 25% higher in the sky" -- x 1.25)
+static const float BC_OVER_GROUND = 3.515625f;   // (1.5, then "make the boxy clouds 50% higher still" -- 1.5 x 1.5, then 12-07 "make the clouds 25% higher in the sky" -- x 1.25, then 12-09 "also raise the clouds on the y axis by 25%" -- x 1.25 again)
 float bcDeckMid(float cuFloor, float cell) { const float g = cuFloor - 160.0f; return g + BC_OVER_GROUND * (cuFloor + 0.42f * cell - g); }
 static const float BC_LIFT = 2.6f;   // (h is 0.42 of a cell -- so +-1.1 cells, ~270 m)
 float bcLift(float2 u)
@@ -114,7 +114,7 @@ static const uint BC_OFF_FOG = 512u;     // fly-through fog
 static uint gBcOff = 0u;
 float bcR() { return (gBcOff & BC_OFF_ROUND) != 0u ? 0.04f : BC_RADIUS; }
 static const float BC_BLEND = 0.25f;    // (cells: the fillet where two boxes meet)
-static const float BC_COVER = 0.8125f;  // (the share of regions with a cloud; 0.65 until 12-07 -- user: "can you add more clouds to the sky" / "increase cloud density by 25% in earth.bat": x1.25)
+static const float BC_COVER = 1.0f;     // (the share of regions with a cloud; 0.65 until 12-07 -- user: "can you add more clouds to the sky" / "increase cloud density by 25% in earth.bat": x1.25 = 0.8125; 12-09 "increase the cloud density by 25%" again: 1.0, every region -- x1.23, as far as this goes; the clouds already there stay put)
 static const float BC_CUBES = 0.3f;     // (the share of boxes that are cubes)
 static const float BC_STEP_UP = 0.0f;   // (0.2 was: a box one unit higher -- seen from above its side read as a gap, user 12-07 "theres a gap here ... remove this")
 static const int BC_PARTS = 4;

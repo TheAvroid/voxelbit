@@ -728,7 +728,13 @@ int main(int argc, char **argv) {
         static const char *kEarth[][2] = {{"V2_DECK_ALL", "1"}, {"V2_CANOPY_FAR", "1.334"}, {"V2_CANOPY_LOD", "-2"},
                                           {"V2_NEW_WATER", "1"}, {"V2_FINE_BOX", "4800 12800 7300 16800"},
                                           {"V2_BANK_CONE", "1"}, {"V2_RIPPLES", "1"}, {"V2_SHELL_P", "0.15"},
-                                          {"V2_BENCH_SFX", "1"}, {"V2_HAND_UI", "1"}};
+                                          {"V2_BENCH_SFX", "1"}, {"V2_HAND_UI", "1"},
+                                          // (...and 2026-12-09's publish, user: "make sure that the shipped game is
+                                          //  earth.bat and everything in it in terms of features and commands": its 12-07
+                                          //  physics -- physics.bat's raw felling and debris, the top-down debris expiry.
+                                          //  NOT V2_PHYS_WATCH, a log)
+                                          {"V2_FELL_PHYSICS", "1"}, {"V2_FELL_RAW", "1"}, {"V2_RAW_PHYSICS", "1"},
+                                          {"V2_EXPIRE_TOPDOWN", "1"}};
         for (const auto &e : kEarth)
             if (!std::getenv(e[0])) _putenv_s(e[0], e[1]);
         std::printf("v2: the players' saves%s\n", o.playerBuild ? "" : " on the developer's build (earth.bat's keys and commands)");
@@ -911,7 +917,7 @@ int main(int argc, char **argv) {
     // revision, the biome it opened on when it only had one, and the renderer
     // it links -- none of which is the product. The [background] tag stays:
     // that is a state of THIS window and the only way to tell two apart.
-    c.windowDesc.title = o.background ? "voxelbit v1.8 [background]" : "voxelbit v1.8";
+    c.windowDesc.title = o.background ? "voxelbit v1.9 [background]" : "voxelbit v1.9";   // (v1.9 since 2026-12-09)
     c.windowDesc.resizableWindow = true;
     // Straight to the taskbar rather than shown and then minimised: the latter
     // flashes a window across whatever the person at the keyboard is looking at.

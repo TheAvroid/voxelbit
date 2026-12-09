@@ -300,7 +300,12 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             // (cos az, 0, -sin az), camRight()'s own formula for this view.
             // (NOT ON ASSET.BAT since 2026-11-28 -- user: "let me rotate the objects with the mouse, not the wasds": its room
             //  turns with a left-drag, app_input.cpp; vr.bat's showcase keeps these)
-            const bool keysSteer = !(deckVr() && vrTrees());
+            // (...NOR IN THE GAME'S CINEMA since 2026-12-09 -- user: "when in cinema mode, let me drag the camera with the left
+            //  mouse click/hold. not wasds": a left-drag goes round it and over it, applyMouseLook; only vr.bat's showcase and
+            //  V2_CINEMA_TEST's held keys still steer here)
+            const bool keysSteer = deckVr() ? !vrTrees() : cineTestKeys_ != 0u;
+            // (the left button held in a followed shot: the drag is answered at once, as a key was -- no lazy swing)
+            const bool dragOrbit = !deckVr() && cinemaHoldsPlayer() && getInputState().isMouseButtonDown(Input::MouseButton::Left);
             const float steer = !keysSteer ? 0.0f : (cineKey(Input::Key::D, 2u) ? 1.0f : 0.0f) -
                                                         (cineKey(Input::Key::A, 1u) ? 1.0f : 0.0f);
             const float lift = !keysSteer ? 0.0f : (cineKey(Input::Key::W, 4u) ? 1.0f : 0.0f) -
@@ -321,7 +326,7 @@ void ForestApp::tickCinema(float dt, Vec3 *camPos, Vec3 *camDir) {
             // A key held is answered at once; the automatic framing keeps its
             // long, lazy swing.
             cineAz_ = cineDampAngle(cineAz_, cineAzGoal_, &cineAzVel_,
-                                    deckVr() ? 0.07f : steer != 0.0f ? 0.25f : kCineAzSmooth, dt);   // (vr.bat: with the mouse, no drift)
+                                    deckVr() ? 0.07f : dragOrbit ? 0.12f : steer != 0.0f ? 0.25f : kCineAzSmooth, dt);   // (vr.bat: with the mouse, no drift)
             cineElev_ = cineDamp(cineElev_, cineElevGoal_, &cineElevVel_, deckVr() ? 0.07f : 0.25f, dt);
             // (vr.bat's loop take -- vrLoopSec: the turn exactly where the loop's clock puts it, no spring on the wall's dt)
             if (deckVr() && vrLoopSec() > 0.0) cineAz_ = cineAzGoal_, cineAzVel_ = 0.0f;

@@ -6219,6 +6219,17 @@ void ForestApp::drawVrLPanel(Gui *pGui, float fbW, float fbH) {
     // (the name as shown -- "bass_hq" is "bass": user 2026-12-02, "remove the _HQ at the end of names")
     const auto shownName = [](const char *n) {
         std::string s = n ? n : "";
+        // (...and no "reef/" before the reef's fish -- user 2026-12-08: "remove the reef text"; the folder still loads it)
+        if (s.rfind("reef/", 0) == 0) s.erase(0, 5);
+        // (...nor "tropical_life/" before the starfish -- user 2026-12-08: "remove tropical life from the star fish text")
+        if (s.rfind("tropical_life/", 0) == 0) s.erase(0, 14);
+        // (...AND THREE SLOTS SAID SHORTER -- user 2026-12-08: "on buck and doe, say deer. for 11, just say whitetail buck" /
+        //  "8 just say black panther" -- the slots' own names still find them) (the same as app_room.cpp deckShownName)
+        const char *const kSaid[][2] = {{"buck and doe", "deer"}, {"buck (whitetail_buck)", "whitetail buck"}, {"black panther and cubs", "black panther"},
+                                        {"gorilla family", "gorilla"}, {"camel and calf", "camel"}, {"chicken family", "chicken"},
+                                        {"cow and calf", "cow"}};   // (+ "remove family text from 32"; "15, just say camel, 18 just say chicken. 22 say cow", 2026-12-08)
+        for (const auto &r : kSaid)
+            if (s == r[0]) s = r[1];
         if (s.size() > 3 && (s[s.size() - 3] == '_' || s[s.size() - 3] == ' ') && (s[s.size() - 2] | 32) == 'h' && (s[s.size() - 1] | 32) == 'q')
             s.resize(s.size() - 3);
         return s;

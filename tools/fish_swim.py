@@ -33,6 +33,11 @@ lo, hi = t.min() + 0.15 * L, t.max() - 0.15 * L
 spread = lambda m: np.ptp(V[m, 2]) + np.ptp(xy[m] @ np.array([-ax[1], ax[0]]))
 if spread(t > hi) > spread(t < lo):
     ax, t = -ax, -t
+# --flip: THE WAVE FROM THE OTHER END (user 2026-12-09, the catfish: "the tail is stiff"): bake_animals stood the catfish scan
+# with this tool's swinging end at the FRONT, and fish_refine then sculpted the head, whiskers and forked tail onto that
+# grid -- so the swim swept the head (4.8 voxels) and left the tail still (1.0). Flipped, the baked fish's own tail sweeps
+if '--flip' in sys.argv:
+    ax, t = -ax, -t
 u = (t - t.min()) / max(L, 1e-9)                  # 0 head .. 1 tail
 side = np.array([-ax[1], ax[0], 0.0])             # horizontal, across the body
 

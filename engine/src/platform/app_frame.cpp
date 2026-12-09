@@ -13,6 +13,7 @@
 #include <chrono>
 #include "world/world_wind.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
+#include "ui/applebar.h"   // (the loading bar take's log -- V2_APPLE_BAR_LOG)
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
 namespace v2 { extern int gChunksTaken; }
 namespace v2 {   // (player/app_mapedit.cpp -- the bench's words carried by frame generation with the bench)
@@ -563,16 +564,32 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                 v2::loadMark("world resident, loading screen down");
                 // THE FIRST FRAME HAS BEEN PRESENTED: the loading screen
                 // fills its bar and goes (platform/splash.h).
-                v2::Splash::get().finish();
+                // LOADING.BAT -- THE LOADING SCREEN AND NOTHING ELSE (user 2026-12-09: "create me a loading.bat. it only
+                // shows the loading screen" -> "just have the loading bar keep restarting when its done loading"):
+                // V2_LOADING_LOOP=1 keeps the screen up with its bar filling over and over (Splash::loopBar); the game's
+                // window is never shown and the game idles behind it (below). The screen's [X] ends it.
+                const char *loadLoopEnv = std::getenv("V2_LOADING_LOOP");
+                const bool loadLoop = loadLoopEnv && loadLoopEnv[0] == '1';
+                if (loadLoop) {
+                    v2::Splash::get().loopBar();
+                    // ...the world behind it silent (its forest, water and birds would play under the screen). Its own
+                    // LOCALAPPDATA (loading.bat), so the 0 is never saved into the player's settings
+                    opt_.volume = 0.0f;
+                    applyVolumes();
+                    std::printf("v2: V2_LOADING_LOOP -- the load is done; the loading bar loops from here\n");
+                    std::fflush(stdout);
+                } else {
+                    v2::Splash::get().finish();
+                }
                 // ...TO THE DISCOVERY TUNE (user 2026-10-26: "when the loading screeen is finished play the same sound
                 // effect as the discovery tune") -- a launch somebody sees, never a test's
-                if (!opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) toolSfx_.discovered();
+                if (!loadLoop && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) toolSfx_.discovered();
                 // THE GAME'S WINDOW, HIDDEN SINCE IT WAS MADE -- see
                 // FALCOR_WINDOW_START_HIDDEN in main.cpp. It has a frame on
                 // it now, so it comes up with the picture, not white.
                 // (never a background run's: its window is invisible on purpose -- FALCOR_WINDOW_NO_SHOW --
                 //  and this would put it in front of whoever is at the keyboard)
-                if (getWindow() && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) {
+                if (!loadLoop && getWindow() && !opt_.background && opt_.shotPath.empty() && opt_.shotUi.empty()) {
                     HWND gw = (HWND)getWindow()->getApiHandle();
                     // WHERE THE PLAYER PUT THE LOADING SCREEN BY ITS TOP BAR (user 2026-11-04: the minimise / maximise /
                     // close bar on it -- platform/splash.h userPlace): minimised, the game comes up minimised (its saved
@@ -685,6 +702,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         HWND hw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
         if (hw && ::IsIconic(hw)) std::this_thread::sleep_for(std::chrono::milliseconds(30));
     }
+    // ...AND BEHIND LOADING.BAT'S LOOPING BAR, ALL BUT ASLEEP (V2_LOADING_LOOP=1): its window is never shown, so ten frames
+    // a second -- the GPU is the splash's and the rest of the machine's
+    if (bootShown_ && v2::Splash::loopBar_.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
     const auto hitchT0 = std::chrono::steady_clock::now();
     // -- V2_HITCH_LIVE=<ms> (user 2026-11-24: "is it possible for you to monitor the game as Im playing it to identify the
     //    hitching?" -> "yes"): every frame over <ms> AND 1.8x the recent ones, one line as it happens -- the clock, the
@@ -4978,6 +4998,32 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // 1/recFps (and a --shot path) so the sim steps the same 1/60 s and nothing in the take judders or is held.
         static const bool recLock = std::getenv("V2_REC_LOCKSTEP") != nullptr;
         const bool lockstep = vrLoopSec() > 0.0 || recLock;
+        // THE LOADING BAR'S TAKE, LOGGED (V2_APPLE_BAR_LOG=path -- ui/applebar.h): one line a recorded frame of a lock-step take,
+        // its index in the take, the take's clock, the camera (pos, right u, up v, forward w, half width, half height of the
+        // traced picture at 1 m) and the ten voxels (model, 3x3, origin), for tools/loadbar_composite.py
+        if (lockstep && recorder_.recording()) {
+            static FILE *barLog = [] {
+                const char *p = std::getenv("V2_APPLE_BAR_LOG");
+                FILE *f = nullptr;
+                if (p && *p) fopen_s(&f, p, "w");
+                return f;
+            }();
+            if (barLog) {
+                if (gAppleBarRecT0 < 0.0f && gAppleBarT >= 0.0f) gAppleBarRecT0 = gAppleBarT;
+                std::fprintf(barLog, "%lld %.5f  %.6f %.6f %.6f  %.6f %.6f %.6f  %.6f %.6f %.6f  %.6f %.6f %.6f  %.7f %.7f",
+                             (long long)vrLoopRecN_, double(gAppleBarT), double(gcam.pos.x), double(gcam.pos.y), double(gcam.pos.z),
+                             double(gcam.u.x), double(gcam.u.y), double(gcam.u.z), double(gcam.v.x), double(gcam.v.y), double(gcam.v.z),
+                             double(gcam.w.x), double(gcam.w.y), double(gcam.w.z), double(gcam.halfW), double(gcam.halfH));
+                for (int i = 0; i < kAppleBarN; ++i) {
+                    const AppleBarPose &p = gAppleBarPose[i];
+                    std::fprintf(barLog, "  %d", p.model);
+                    for (int k = 0; k < 9; ++k) std::fprintf(barLog, " %.6f", double(p.m[k]));
+                    std::fprintf(barLog, " %.6f %.6f %.6f", double(p.t[0]), double(p.t[1]), double(p.t[2]));
+                }
+                std::fprintf(barLog, "\n");
+                std::fflush(barLog);
+            }
+        }
         const double recNow = lockstep && recorder_.recording()
                                   ? vrLoopRecT0_ + (double(vrLoopRecN_++) + 0.5) / double(std::max(1, opt_.recFps))
                                   : nowSec;

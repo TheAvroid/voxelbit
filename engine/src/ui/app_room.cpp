@@ -15,6 +15,7 @@
 #include "ui/vrheadset.h"     // vr.bat's headset -- buildDeckVr
 #include "ai/songgen.h"       // vr.bat's songbirds: the game's own, grown as Birds grows them
 #include "world/uservox.h"    // apple.bat's apple: the game's own apple.vox (publishDeckApple)
+#include "ui/applebar.h"       // the loading bar's ten voxels in the apple room (V2_APPLE_BAR)
 #include "core/noise.h"
 #include "world/pinegen.h"    // a felled deck tree's green weight (pgGreenDensity -- deckFell)
 #include "world/world_campflame.h"   // the campfires' NVIDIA Flow flame (tickCampfires)
@@ -27,6 +28,14 @@
 #include <thread>          // (the editor's read-ahead of the life folder)          // the asset editor's roaming (publishDeckCow)
 
 namespace v2 {
+
+// THE LOADING BAR'S TEN VOXELS, AS THIS FRAME PUBLISHED THEM (V2_APPLE_BAR -- publishDeckApple): for the take's log
+// (V2_APPLE_BAR_LOG, written by app_frame.cpp at the recorder's tick), which the loading screen's compositor projects
+// through the frame's camera. Per voxel: the model shown (-1 none, 0 grey, 1 lit), its 3x3 (scaled) and where its local
+// origin went; local is [0, VOXEL_M]^3. gAppleBarT = the take's clock (tAll) that frame.
+AppleBarPose gAppleBarPose[kAppleBarN] = {};
+float gAppleBarT = -1.0f;
+float gAppleBarRecT0 = -1.0f;
 
 // THE STRIKE AT HALF SPEED (user 2026-12-03: "can you slow down the flint and steel animation in half"): 24 -> 12 fps --
 // each frame held twice kFlintFrameMs, the sparks timed to the same clock (heldDrawModel, the ember step)
@@ -1326,6 +1335,17 @@ void ForestApp::setDeckShelf(int shelf) {
 // the folder's own name still loads it
 static std::string deckShownName(const std::string &n) {
     std::string s = n;
+    // (...and no "reef/" -- user 2026-12-08: "remove the reef text": the reef's fish sort under their own names, as shown)
+    if (s.rfind("reef/", 0) == 0) s.erase(0, 5);
+    // (...nor "tropical_life/" -- user 2026-12-08: "remove tropical life from the star fish text")
+    if (s.rfind("tropical_life/", 0) == 0) s.erase(0, 14);
+    // (...AND THREE SLOTS SAID SHORTER -- user 2026-12-08: "on buck and doe, say deer. for 11, just say whitetail buck" /
+    //  "8 just say black panther" -- the slots' own names still find them) (asset.bat's life list -- app_gui.cpp shownName says the same)
+    const char *const kSaid[][2] = {{"buck and doe", "deer"}, {"buck (whitetail_buck)", "whitetail buck"}, {"black panther and cubs", "black panther"},
+                                    {"gorilla family", "gorilla"}, {"camel and calf", "camel"}, {"chicken family", "chicken"},
+                                    {"cow and calf", "cow"}};   // (+ "remove family text from 32"; "15, just say camel, 18 just say chicken. 22 say cow", 2026-12-08)
+    for (const auto &r : kSaid)
+        if (s == r[0]) s = r[1];
     if (s.size() > 3) {
         const std::string t = s.substr(s.size() - 3);
         if ((t[0] == '_' || t[0] == ' ') && (t[1] == 'h' || t[1] == 'H') && (t[2] == 'q' || t[2] == 'Q')) s.resize(s.size() - 3);
@@ -1335,6 +1355,9 @@ static std::string deckShownName(const std::string &n) {
 static std::string deckSortKey(const std::string &n) {   // (A-Z, case not counted)
     std::string s = deckShownName(n);
     for (char &c : s) c = char(std::tolower(uint8_t(c)));
+    // THE LAND TORTOISE RIGHT AFTER THE TURTLE (user 2026-12-08: "put it next to the current turtle in asset.bat"): A-Z put
+    // it four before (toucan, starfish, turkey between) -- its key is the turtle's, one step on. life/tortoise, WildMesh's
+    if (s == "tortoise") s = "turtle~";
     return s;
 }
 
@@ -6571,6 +6594,38 @@ void ForestApp::tickBarrels() {
     static double lastMs = simMs_;
     const float dt = std::clamp(float((simMs_ - lastMs) / 1000.0), 0.0f, 0.1f);
     lastMs = simMs_;
+    // THE SHIPPED CABIN'S BARREL (user 2026-12-09, asked "should the shipped cabin come with a barrel for new players, say
+    // with the apple and flint and steel?" -- "yes"): a game with no barrels file yet -- a new player's (the developer's
+    // has one) -- gets the lookout's floor barrel (addTowerBarrel: the developer's own Diablo barrel's spot) in each fire
+    // lookout standing, holding a flint and steel and an apple, and saved: so once -- what is taken out stays out. Looked
+    // at once the cabins are up (loadBuildHouse comes after loadBarrels). A block here, no new member (blink)
+    {
+        static bool cabinSeedChecked = false;
+        if (!cabinSeedChecked && !houses_.empty()) {
+            cabinSeedChecked = true;
+            const std::string bf = barrelsFile(opt_.playerSaves);
+            FILE *bfp = bf.empty() ? nullptr : std::fopen(bf.c_str(), "rb");
+            if (bfp) {
+                std::fclose(bfp);
+            } else if (!bf.empty() && barrelModel_[0] >= 0) {
+                const int flint = craftableFromKey("flint_and_steel"), apple = craftableFromKey("apple");
+                int seeded = 0;
+                for (const House &h : houses_) {
+                    if (h.kind != 0) continue;
+                    const size_t before = barrels_.size();
+                    addTowerBarrel(h);
+                    if (barrels_.size() > before) {
+                        for (const int c : {flint, apple})
+                            if (c >= 0) barrels_.back().items.push_back({c, 1});
+                        ++seeded;
+                    }
+                }
+                saveBarrels();
+                std::printf("v2: barrels -- the cabin's barrel, a flint and steel and an apple in it (%d cabin(s), %s)%c", seeded,
+                            bf.c_str(), 10);
+            }
+        }
+    }
     const int n = int(barrels_.size());
     if (n == 0 && barrelShown_ == 0) return;
     const double ox = clip_.ok ? clip_.originX : 0.0, oz = clip_.ok ? clip_.originZ : 0.0;
@@ -10918,7 +10973,9 @@ static const DeckFamily kDeckFamilies[] = {
     //  earth.bat": the tan one alone; it was {"file:snowrabbit_wm", -1.0f, 1.4f} beside it)
     // (...AND THE MOUSE BESIDE IT -- user 2026-12-08: "in asset.bat I want you to put a mouse next to it": the game's mouse
     //  row (life/rat_wm), beside the rabbit toward the camera, as the snow bunny stood)
-    {"bunny", {{"file:rabbit_wm", 0.0f, 0.0f}, {"mouse", 0.0f, 1.1f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
+    // (...THE MOUSE OFF IT AGAIN -- user 2026-12-08: "remove the mouse on the bunny tab": the tan rabbit alone; it was
+    //  {"mouse", 0.0f, 1.1f}. The mouse keeps its own entry on the list)
+    {"bunny", {{"file:rabbit_wm", 0.0f, 0.0f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the desert and green lizard on one slot") -- both rows are named "gecko"
     {"lizards", {{"dir:gen_gecko", 0.0f, 0.0f}, {"dir:gen_greengecko", 0.0f, 1.4f}, {nullptr, 0, 0}, {nullptr, 0, 0}, {nullptr, 0, 0}}},
     // (user 2026-11-18: "put the gorilla family on one slot")
@@ -12284,8 +12341,15 @@ void ForestApp::publishDeckApple() {
         //  take at the frame where the two match, so it records four, the bites a quarter turn (1 s) apart -- the nearest is never
         //  more than a second off. Only the bites (and the leaf with them) move; the drop and the turn are the take's own)
         static const float kBiteShift = [] { const char *e = std::getenv("V2_APPLE_BITE_SHIFT"); return e && *e ? float(std::atof(e)) : 0.0f; }();
-        const float bite1 = kAppleSoloBite1 + dShift + kBiteShift, bite2 = kAppleSoloBite2 + dShift + kBiteShift,
-                    riseAt = kAppleSoloRiseAt + dShift;
+        // (ONE BITE, THEN TURNING FOR EVER -- V2_APPLE_ONEBITE=1, the loading screen's recording since 2026-12-09, user: "when
+        //  the apple falls down initialy, just have one bite get taken out of the apple, and thats it. then it just rotates
+        //  endlessly after that": no second bite, so the leaf stays on; no float away; and from kOneBiteSteadyAt the turn
+        //  exactly kAppleSoloTurn, so any 1 / kAppleSoloTurn s from there is one whole turn -- the video's loop)
+        static const bool kOneBite = [] { const char *e = std::getenv("V2_APPLE_ONEBITE"); return e && *e == '1'; }();
+        constexpr float kOneBiteSteadyAt = 7.0f;
+        const float bite1 = kAppleSoloBite1 + dShift + kBiteShift,
+                    bite2 = kOneBite ? 1e9f : kAppleSoloBite2 + dShift + kBiteShift,
+                    riseAt = kOneBite ? 1e9f : kAppleSoloRiseAt + dShift;
         // THE FRUIT AFTER THE APPLE (V2_APPLE_THEN -- see appleThenVox): the apple floats away as the loading screen's does,
         // then from kThenSwitchAfter into the rise it is the other fruit, on a clock of its own (ta) that lands it as the apple
         // landed, kThenLandAfter after the rise began. The camera, the white and the words keep the take's own clock (t)
@@ -12348,6 +12412,11 @@ void ForestApp::publishDeckApple() {
         // (the Discord take: one steady turn, no whip -- see kDiscord above)
         const auto spinAt = [&](float tt) {
             if (kDiscord) return kTau * (kAppleSoloTurn * (tt - kDiscordStart) + kDiscordStartTurn);
+            if (kOneBite && tt > kOneBiteSteadyAt) {   // (the whip's last of it dropped: steady -- a 0.001 turn/s step)
+                const float s0 = kOneBiteSteadyAt - kAppleSoloLand;
+                return kTau * (kAppleSoloTurn * (tt - kAppleSoloLand) +
+                               (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * s0)));
+            }
             const float s = tt - kAppleSoloLand;
             return s < 0.0f ? 0.0f
                             : kTau * (kAppleSoloTurn * s + (kAppleSoloWhip - kAppleSoloTurn) / kAppleSpinK * (1.0f - std::exp(-kAppleSpinK * s)));
@@ -12655,6 +12724,165 @@ void ForestApp::publishDeckApple() {
                         for (int b = 0; b < 3; ++b) mm[a * 3 + b] = (ry[a * 3] * rx[b] + ry[a * 3 + 1] * rx[3 + b] + ry[a * 3 + 2] * rx[6 + b]) * sA;
                     const Vec3 o = vrMul(mm, Vec3(hv, hv, hv));
                     world_.setFlyerInstance(slot, sFlake, mm, mid.x - o.x, mid.y - o.y, mid.z - o.z, nullptr, true);
+                }
+            }
+        }
+        // THE LOADING BAR, TEN VOXELS IN THE ROOM (user 2026-12-09: "replace the loading bar with 10 10cm voxels" -> "the voxels
+        // should be in the actual scene itself, similar to the snow voxels that came down" -> grey fall, then light up):
+        // V2_APPLE_BAR=1 -- ten single voxels of the apple's own size, dark grey, drift down like the snow above (its sway and
+        // tumble, settling as they land) one after another into a row on the floor in front of the apple; then, left to right,
+        // each hops and comes down lit in the LED rainbow (splash.h kLedStops, by its place along the row); held lit a moment,
+        // they float up out of the room together. On the take's own clock (tAll, never looped) from V2_APPLE_BAR_AT s.
+        // V2_APPLE_HIDE=1: no apple (and no leaf) -- the bar's take is the empty room, the loading video keeps its own apple.
+        // Every pose this frame -> gAppleBarPose (ui/applebar.h), for the take's log.
+        {
+            static const bool kHide = [] { const char *e = std::getenv("V2_APPLE_HIDE"); return e && *e == '1'; }();
+            if (kHide) {
+                world_.setFlyerInstance(kBunnySlot0, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+                world_.setFlyerInstance(kDeckKitSlot0, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+            }
+        }
+        {
+            static const bool kBar = [] { const char *e = std::getenv("V2_APPLE_BAR"); return e && *e == '1'; }();
+            // (V2_APPLE_BAR_AT=s: from s of the take's clock; =rec+s: s after the recording's first frame -- a take that is
+            // only the bar, no minutes of empty room first, user 2026-12-09: "can you speed this recording function up")
+            static const char *kBarAtS = std::getenv("V2_APPLE_BAR_AT");
+            static const bool kBarRec = kBarAtS && std::strncmp(kBarAtS, "rec+", 4) == 0;
+            static const float kBarAtN = kBarAtS && *kBarAtS ? float(std::atof(kBarRec ? kBarAtS + 4 : kBarAtS)) : 1.0f;
+            const float kBarAt = !kBarRec ? kBarAtN : gAppleBarRecT0 < 0.0f ? 1e9f : gAppleBarRecT0 + kBarAtN;
+            static int sBarModel[1 + kAppleBarN] = {-2};   // (grey, then the ten lit)
+            // (V2_APPLE_BAR_RAINBOW=1: the lit ones in their own rainbow colours, as before -- unset: white, see kAppleBarWhite)
+            static const bool kBarWhite = [] { const char *e = std::getenv("V2_APPLE_BAR_RAINBOW"); return !(e && *e == '1'); }();
+            constexpr uint8_t kAppleBarWhite = 200;
+            gAppleBarT = tAll;
+            if (kBar && sBarModel[0] == -2) {
+                constexpr float kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+                world_.beginFlyerBatch();
+                for (int k = 0; k <= kAppleBarN; ++k) {
+                    // ROUNDED LIKE THE CUBE CLOUDS (user 2026-12-09: "make the cubes with rounded corners" -> "the rounded
+                    // corners still look terrible. its like indented" -> "make them look like the clouds, the cube ones"):
+                    // BlockyClouds.slang's box -- every edge rounded as a squircle (the 3-norm) over kAppleBarRoundR, the
+                    // clouds' BC_RADIUS / BC_UNIT (0.3 / 0.84) of the side. A sub-voxel is there when its middle is in it.
+                    // This shape casts the take's shadows; the cubes' own look is drawn smooth from the same shape by
+                    // loadbar_composite.py (a voxel mesh can only shade it in steps)
+                    VoxModel v;
+                    constexpr int kN = kAppleBarRoundN;
+                    v.sx = v.sy = v.sz = kN;
+                    v.m.assign(size_t(kN) * kN * kN, 0);
+                    for (int qz = 0; qz < kN; ++qz)
+                        for (int qy = 0; qy < kN; ++qy)
+                            for (int qx = 0; qx < kN; ++qx) {
+                                const float qc[3] = {float(qx) + 0.5f, float(qy) + 0.5f, float(qz) + 0.5f};
+                                float d2 = 0.0f;
+                                for (const float q : qc) {
+                                    const float e = std::fabs(q - std::clamp(q, kAppleBarRoundR, float(kN) - kAppleBarRoundR));
+                                    d2 += e * e * e;   // (the 3-norm, cubed)
+                                }
+                                if (d2 <= kAppleBarRoundR * kAppleBarRoundR * kAppleBarRoundR) v.m[size_t(qx) + size_t(qy) * kN + size_t(qz) * kN * kN] = 1;
+                            }
+                    if (k == 0) {
+                        v.pal[0] = {58, 60, 64, 255};   // (dark grey)
+                    } else if (kBarWhite) {
+                        // (LIT = WHITE, kAppleBarWhite -- user 2026-12-09: "can you also have the voxels change colors along that
+                        //  rainbow gradient": the loading screen colours them itself, the rainbow flowing as the 2D bar's did --
+                        //  loadbar_composite.py marks which voxel each pixel is, splash.h barComposite tints the white by it)
+                        v.pal[0] = {kAppleBarWhite, kAppleBarWhite, kAppleBarWhite, 255};
+                    } else {   // (the LED's rainbow along the row -- the 2D bar's ledRainbow((i + 0.5) / 10 * 0.75))
+                        float f = (float(k - 1) + 0.5f) / float(kAppleBarN) * 0.75f;
+                        f = (f - std::floor(f)) * 4.0f;
+                        const int s = std::min(3, int(f));
+                        const float u = f - float(s);
+                        v.pal[0] = {uint8_t(kStops[s][0] + (kStops[s + 1][0] - kStops[s][0]) * u),
+                                    uint8_t(kStops[s][1] + (kStops[s + 1][1] - kStops[s][1]) * u),
+                                    uint8_t(kStops[s][2] + (kStops[s + 1][2] - kStops[s][2]) * u), 255};
+                    }
+                    int qx = 0, qy = 0, qz = 0;
+                    sBarModel[k] = world_.addFlyerModel(v, k == 0 ? "loading bar grey" : "loading bar lit " + std::to_string(k - 1),
+                                                        &qx, &qy, &qz, false, 0, false);
+                }
+                world_.endFlyerBatch();
+                world_.assignModelTables();
+                world_.uploadMaterials();
+                std::printf("v2: apple -- the loading bar: %d voxels from %.1f s %s (grey model %d)%c", kAppleBarN,
+                            double(kBarAtN), kBarRec ? "after the recording starts" : "of the take", sBarModel[0], 10);
+                std::fflush(stdout);
+            }
+            for (int i = 0; i < kAppleBarN; ++i) gAppleBarPose[i].model = -1;
+            if (kBar && sBarModel[0] >= 0) {
+                // THE TIMELINE (s after kBarAt): voxel i starts down at kFallGap * i and lands kFallS later, dark grey; then
+                // A WAVE FOR EVER (user 2026-12-09: "removwe the loading bar from the actual loading time, have the loading
+                // boxes, keep doing the aniation over and over again forming a wave. have it go from left to right, then right
+                // to left" + "they fall down dark grey (currently). then change white"): from kWaveAt, passes kPassS long,
+                // left to right, then right to left, and so on -- in each the hops ripple along the row kWaveStep apart; the
+                // first pass turns each WHITE at the top of its hop. kPassS whole frames (42), so two passes loop exactly
+                constexpr float kFallGap = 0.15f, kFallS = 2.6f, kFallV = 1.6f, kSway = 0.16f;   // (0.15 s: two voxels apart in the air)
+                constexpr float kWaveAt = 4.1f, kWaveStep = 0.08f, kPassS = 1.4f, kHopS = 0.45f, kHopVox = 0.6f;
+                // (TOUCHING -- user 2026-12-09: "remove the spaces between the loading voxels, they should be right next to
+                //  each other"; was 1.5, half a voxel between -- then "seperate the loading voxels by 1mm": 1.01, a
+                //  millimetre of the 10 cm voxel -- then "seperate the loading cubes by 1cm": 1.1. The row 1.95 m toward the
+                //  camera: "move the loading boxes down an inch" -- 0.85 -> 1.95 m is ~95 px lower in the 2048 x 1152 take)
+                // (...THEN "move the loading boxes up half an inch", the same day: 1.43 m -- 47 px higher, measured through the
+                //  take's own camera)
+                constexpr float kPitchVox = 1.1f, kTowardM = 1.43f;
+                const float tb = tAll - kBarAt;
+                const float vox = sA * VOXEL_M, hv = 0.5f * VOXEL_M;
+                const Vec3 camFwd(std::sin(kVrCamYaw), 0.0f, std::cos(kVrCamYaw));   // (toward the camera)
+                const float rowLen = (float(kAppleBarN - 1) * kPitchVox + 1.0f) * vox;
+                for (int i = 0; i < kAppleBarN; ++i) {
+                    const int slot = kDeckKitSlot0 + 8 + i;
+                    const float land = kFallGap * float(i) + kFallS, left = land - tb;
+                    if (tAll < 0.0f || tb < kFallGap * float(i)) {
+                        world_.setFlyerInstance(slot, -1, nullptr, 0.0f, 0.0f, 0.0f, nullptr, false);
+                        continue;
+                    }
+                    // WHITE FROM THE START (user 2026-12-09: "when the loading boxes fall, they fall in white. continue with the
+                    // current wave animation ... have each box its own color. start with the color orange"): every voxel the lit
+                    // (white) model all along -- the loading screen colours each as the load reaches it (splash.h barComposite);
+                    // V2_APPLE_BAR_GREYFALL=1: the old dark grey fall, white at its first hop
+                    static const bool kGreyFall = [] { const char *e = std::getenv("V2_APPLE_BAR_GREYFALL"); return e && *e == '1'; }();
+                    const float litAt = kWaveAt + kWaveStep * float(i);   // (its hop in the first pass)
+                    const bool lit = !kGreyFall || tb >= litAt + 0.5f * kHopS;
+                    const int model = lit ? sBarModel[1 + i] : sBarModel[0];
+                    const float yawRest = kVrCamYaw;
+                    // its middle at rest, on the floor
+                    const Vec3 restMid = foot + camFwd * kTowardM + camRight * (-0.5f * rowLen + (0.5f + kPitchVox * float(i)) * vox) +
+                                         Vec3(0.0f, 0.5f * vox, 0.0f);
+                    const float l = std::max(0.0f, left);
+                    // (the sway and tumble settle over the last 0.7 s -- squared: the last of it a straight drop, square
+                    //  beside the ones already down)
+                    float fade = std::min(1.0f, l / 0.7f);
+                    fade *= fade;
+                    Vec3 mid = restMid + Vec3(0.0f, kFallV * l, 0.0f) + camRight * (kSway * std::sin(1.9f * l + 1.7f * float(i)) * fade) +
+                               camFwd * (0.5f * kSway * std::sin(1.3f * l + 0.9f * float(i)) * fade);
+                    float yaw = yawRest + 1.1f * l * fade, tip = 0.6f * std::sin(2.3f * l + float(i)) * fade;
+                    // ITS HOP IN THIS PASS (left to right in the even ones, right to left in the odd): up kHopVox of a voxel
+                    // and down, a quarter roll about the row on the way (never about the up: its corners would cut into
+                    // its neighbours)
+                    if (tb >= kWaveAt) {
+                        const int pass = int(std::floor((tb - kWaveAt) / kPassS));
+                        const int k = (pass & 1) == 0 ? i : kAppleBarN - 1 - i;
+                        const float hopAt = kWaveAt + kPassS * float(pass) + kWaveStep * float(k);
+                        if (tb >= hopAt && tb < hopAt + kHopS) {
+                            const float u = (tb - hopAt) / kHopS;
+                            mid.y += kHopVox * vox * std::sin(3.14159265f * u);
+                            tip += 1.5707963f * (u * u * (3.0f - 2.0f * u));
+                        }
+                    }
+                    float ry[9], mm[9];
+                    vrYaw(yaw, ry);
+                    const float ct = std::cos(tip), st = std::sin(tip);
+                    const float rx[9] = {1.0f, 0.0f, 0.0f, 0.0f, ct, -st, 0.0f, st, ct};
+                    for (int a = 0; a < 3; ++a)
+                        for (int b = 0; b < 3; ++b) mm[a * 3 + b] = (ry[a * 3] * rx[b] + ry[a * 3 + 1] * rx[3 + b] + ry[a * 3 + 2] * rx[6 + b]) * sA;
+                    const Vec3 o = vrMul(mm, Vec3(hv, hv, hv));
+                    const Vec3 at = mid - o;
+                    float mmN[9];   // (the rounded model is kAppleBarRoundN a side: its sub-voxels that much smaller)
+                    for (int k = 0; k < 9; ++k) mmN[k] = mm[k] / float(kAppleBarRoundN);
+                    world_.setFlyerInstance(slot, model, mmN, at.x, at.y, at.z, nullptr, true);
+                    AppleBarPose &p = gAppleBarPose[i];   // (logged as the one-voxel cube it fills)
+                    p.model = lit ? 1 : 0;
+                    for (int k = 0; k < 9; ++k) p.m[k] = mm[k];
+                    p.t[0] = at.x, p.t[1] = at.y, p.t[2] = at.z;
                 }
             }
         }

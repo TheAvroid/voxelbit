@@ -53,6 +53,7 @@ using std::min;
 }   // namespace Gdiplus
 #include <gdiplus.h>
 
+#include <array>
 #include <atomic>
 #include <cctype>
 #include <memory>
@@ -63,6 +64,7 @@ using std::min;
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <condition_variable>
@@ -152,13 +154,22 @@ class SplashRowPool {
     bool quit_ = false;
 };
 
-// THE DECODER, AHEAD OF THE PICTURE: frames by a running count `seq` (the picture is seq % frames, so the loop's
+// THE VIDEO'S PICTURE FOR A RUNNING COUNT: straight through, then round and round from `from` (bg_video_loop.txt -- user
+// 2026-12-09: "when the apple falls down initialy, just have one bite get taken out of the apple, and thats it. then it
+// just rotates endlessly after that": the fall and the bite once, then one whole turn for ever; 0 = the whole file loops)
+inline int64_t splashVideoPic(int64_t seq, int64_t n, int64_t from) {
+    if (n <= 0) return 0;
+    if (from <= 0 || from >= n) return seq % n;
+    return seq < n ? seq : from + (seq - from) % (n - from);
+}
+
+// THE DECODER, AHEAD OF THE PICTURE: frames by a running count `seq` (the picture is splashVideoPic of it, so the loop's
 // wrap is just the next frame), up to kRing - 1 ahead of the one last asked for; one asked for that it has not reached
 // makes it skip there.
 class SplashVideoFeed {
   public:
     static constexpr int kRing = 8;
-    explicit SplashVideoFeed(std::unique_ptr<vb::VideoReader> rd) : rd_(std::move(rd)) {
+    explicit SplashVideoFeed(std::unique_ptr<vb::VideoReader> rd, int64_t loopFrom = 0) : rd_(std::move(rd)), from_(loopFrom) {
         n_ = std::max<int64_t>(1, rd_->frames()), fps_ = rd_->fps(), w_ = rd_->width(), h_ = rd_->height();
         for (int i = 0; i < kRing; ++i) seq_[i] = -1;
         th_ = std::thread([this] { loop(); });
@@ -230,7 +241,7 @@ class SplashVideoFeed {
                 // take() shows the newest it has
                 if (next < want_ && (next == 0 || want_ - next <= kNoSeek)) next = want_;
             }
-            if (!rd_->readFrame(next % n_, tmp)) {
+            if (!rd_->readFrame(splashVideoPic(next, n_, from_), tmp)) {
                 if (++fails > 50) return;   // (a broken file: the last picture stays up)
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 continue;
@@ -246,6 +257,7 @@ class SplashVideoFeed {
         }
     }
     std::unique_ptr<vb::VideoReader> rd_;
+    int64_t from_ = 0;   // (the loop's first frame -- splashVideoPic)
     int64_t n_ = 1;
     double fps_ = 60.0;
     int w_ = 0, h_ = 0;
@@ -334,6 +346,11 @@ class Splash {
 
     // The first frame is on screen: fill the bar and go. Does not wait.
     void finish() { done_ = true; }
+    // ...OR STAY UP, THE BAR FILLING OVER AND OVER (loading.bat, V2_LOADING_LOOP=1): the load is done, the screen never
+    // goes -- active() stays true, so the game keeps its window hidden. Closed by its [X]. (static: not in the object's
+    // layout, which the running game's blink reload must not change)
+    void loopBar() { loopBar_ = true; }
+    static inline std::atomic<bool> loopBar_{false};
     // Up and not yet told to go -- the game holds its window back while it is.
     bool active() const { return th_.joinable() && !done_; }
 
@@ -546,6 +563,7 @@ class Splash {
         // alpha, its own rectangle) laid over each frame
         std::unique_ptr<vb::VideoReader> video;   // (a preview's: read in the drawing call)
         std::unique_ptr<SplashVideoFeed> feed;     // ...the live screen's: decoded ahead on its own thread
+        int64_t videoLoopFrom = 0;                 // (bg_video_loop.txt: the frame the loop goes back to -- splashVideoPic)
         std::unique_ptr<SplashRowPool> pool;       // ...and upscaled on standing workers
         std::vector<uint8_t> vbuf;
         int64_t vIdx = -1;
@@ -557,7 +575,213 @@ class Splash {
         // engine/assets/loading, in the repo and in the installed data/ alike); Segoe UI when it is not there
         std::unique_ptr<Gdiplus::PrivateFontCollection> fonts;
         std::unique_ptr<Gdiplus::FontFamily> face;
+        // THE TEN VOXELS IN THE ROOM (bar/ beside bg_video.mp4 -- engine/tools/loadbar_composite.py; user 2026-12-09: "the
+        // voxels should be in the actual scene itself, similar to the snow voxels that came down" -> grey fall, then light
+        // up): a frame its tiles, laid over the video's picture (barComposite). Without it, the drawn bar as before
+        struct BarSeq {
+            bool ok = false;
+            std::filesystem::path dir;
+            int sw = 0, sh = 0, fps = 30, n = 0, away = 0;
+            int lit[11] = {};                    // (the frame k lit and at rest, k = 0..10)
+            int T = 32, cells = 16;              // (tile size in the take's px; cells a row in a frame's atlas)
+            float idxScale = 20.0f, white = 200.0f;   // (the lit index's scale in the ratio half's alpha; the lit ones' albedo)
+            int loopA = 0, loopB = 0;            // (the wave's loop: frames [loopA, loopB) round and round after the fall)
+            std::vector<int> first;              // (frame j's tiles: tile[first[j] .. first[j+1]) -- tx ty, atlas order)
+            std::vector<std::array<int16_t, 2>> tile;
+            int loaded = -1, aw = 0, ah = 0;      // (the frame decoded: its atlas, BGRA)
+            std::vector<uint32_t> px;
+            std::vector<int> xs;                 // (scratch: a tile's screen columns' source x and weight, 8.8)
+        } bar;
+        float barCursor = -1.0f;   // (the frame shown: moves on at the take's own rate toward where the load is)
+        float barHold = 0.0f;      // (loopBar: how long the full row has been held)
+        float barShown = 0.0f;     // (the load as the bar shows it, 0..1 -- each voxel takes its colour as it passes -- barComposite)
     };
+    // bar/bar.txt (loadbar_composite.py): W H / fps / n / lit 0..10 / away / tiles T cells / then n lines: count, tx ty..
+    static bool barLoad(const std::filesystem::path &dir, Scene::BarSeq *b) {
+        std::ifstream f(dir / "bar.txt");
+        if (!f) return false;
+        std::string line;
+        std::vector<std::string> rows;
+        while (std::getline(f, line))
+            if (!line.empty() && line[0] != '#') rows.push_back(line);
+        if (rows.size() < 5) return false;
+        std::istringstream(rows[0]) >> b->sw >> b->sh;
+        b->fps = std::atoi(rows[1].c_str());
+        b->n = std::atoi(rows[2].c_str());
+        std::istringstream ls(rows[3]);
+        for (int k = 0; k < 11; ++k) ls >> b->lit[k];
+        b->away = std::atoi(rows[4].c_str());
+        if (b->sw <= 0 || b->sh <= 0 || b->n <= 0 || b->fps <= 0 || int(rows.size()) < 6 + b->n) return false;
+        {
+            std::istringstream ts(rows[5]);
+            std::string tag;
+            ts >> tag >> b->T >> b->cells >> b->idxScale >> b->white >> b->loopA >> b->loopB;
+            if (tag != "wtiles" || b->T < 4 || b->T > 256 || b->cells < 1 || b->idxScale <= 0.0f || b->white <= 0.0f ||
+                b->loopA < 0 || b->loopB <= b->loopA || b->loopB > b->n)
+                return false;   // (an older bar.txt: the drawn bar)
+        }
+        b->first.assign(size_t(b->n) + 1, 0);
+        b->tile.clear();
+        for (int j = 0; j < b->n; ++j) {
+            std::istringstream rs(rows[size_t(6 + j)]);
+            int cnt = 0;
+            rs >> cnt;
+            for (int c = 0; c < cnt; ++c) {
+                int tx = -1, ty = -1;
+                rs >> tx >> ty;
+                if (!rs || tx < 0 || ty < 0) return false;
+                b->tile.push_back({int16_t(tx), int16_t(ty)});
+            }
+            b->first[size_t(j) + 1] = int(b->tile.size());
+        }
+        b->dir = dir;
+        b->ok = true;
+        return true;
+    }
+    // ...its frame j decoded (once: the last one is kept)
+    static bool barFrame(Scene::BarSeq &b, int j) {
+        if (j == b.loaded) return b.aw > 0;
+        b.loaded = j, b.aw = b.ah = 0;
+        const int cnt = b.first[size_t(j) + 1] - b.first[size_t(j)];
+        if (cnt <= 0) return false;
+        const int CW = 2 * (b.T + 2), CH = b.T + 2;
+        const int wantW = std::min(cnt, b.cells) * CW, wantH = ((cnt + b.cells - 1) / b.cells) * CH;
+        char name[16];
+        std::snprintf(name, sizeof(name), "f%03d.png", j);
+        Gdiplus::Bitmap bmp((b.dir / name).wstring().c_str());
+        if (bmp.GetLastStatus() != Gdiplus::Ok || int(bmp.GetWidth()) != wantW || int(bmp.GetHeight()) != wantH) return false;
+        Gdiplus::Rect all(0, 0, int(bmp.GetWidth()), int(bmp.GetHeight()));
+        Gdiplus::BitmapData d{};
+        if (bmp.LockBits(&all, Gdiplus::ImageLockModeRead, PixelFormat32bppARGB, &d) != Gdiplus::Ok) return false;
+        b.px.resize(size_t(all.Width) * size_t(all.Height));
+        for (int y = 0; y < all.Height; ++y)
+            std::memcpy(&b.px[size_t(y) * size_t(all.Width)], static_cast<const uint8_t *>(d.Scan0) + size_t(y) * size_t(d.Stride),
+                        size_t(all.Width) * 4);
+        bmp.UnlockBits(&d);
+        b.aw = wantW, b.ah = wantH;
+        return true;
+    }
+    // ...WHERE IN THE TAKE THE SCREEN IS -- NOT THE LOAD'S ANY MORE (user 2026-12-09: "removwe the loading bar from the actual
+    // loading time, have the loading boxes, keep doing the aniation over and over again forming a wave. have it go from
+    // left to right, then right to left"): the take at its own rate, the fall once, then the wave's two passes
+    // [loopA, loopB) round and round for as long as the screen is up. (Was: the frame k lit for k tenths loaded.)
+    // (...THE LOAD SHOWN IN THEIR COLOURS AGAIN -- user 2026-12-09: "now have the boxes follow the actuall loading again. dont
+    //  have the boxes alternate colors, just have each box its own color. start with the color orange": the wave plays on as
+    //  it is, all white, and voxel i takes its own colour as the load passes (i + 1) / 10 -- barComposite, kBoxColour)
+    static void barAdvance(Scene &sc, float dt, float shown, bool /*done*/, bool /*loop*/) {
+        Scene::BarSeq &b = sc.bar;
+        if (!b.ok) return;
+        sc.barShown = std::clamp(shown, 0.0f, 1.0f);
+        if (sc.barCursor < 0.0f) sc.barCursor = 0.0f;
+        sc.barCursor += dt * float(b.fps);
+        if (sc.barCursor >= float(b.loopB)) sc.barCursor = float(b.loopA) + std::fmod(sc.barCursor - float(b.loopA), float(b.loopB - b.loopA));
+    }
+    // ...how many are lit there (each turns at the top of its hop, 0.15 s in)
+    static int barLitAt(const Scene::BarSeq &b, float cursor) {
+        int n = 0;
+        for (int i = 0; i < 10; ++i)
+            if (cursor >= float(b.lit[i]) + 0.15f * float(b.fps)) ++n;
+        return n;
+    }
+    // ...LAID OVER THE PICTURE, where the video covers the screen (coverBilinear's own mapping): the voxels' colour over
+    // whatever is there by their coverage (they pass in front of the apple), and the room under them darkened or lit as the
+    // take's room was by them -- out = A * ratio * (1 - a) + K (K the voxels premultiplied), bilinear from the frame's tiles. ONLY THE TILES WITH
+    // SOMETHING IN THEM (user 2026-12-09: "the loading screen is very laggy when the voxels come down" -- one patch round
+    // all ten was most of the screen while they fell): each screen pixel belongs to the one tile its centre maps into,
+    // and the tile's 1 px apron carries the neighbours for the bilinear, so there are no seams; untouched pixels skipped.
+    // THE LIT ONES' COLOURS, HERE (user 2026-12-09: "can you also have the voxels change colors along that rainbow
+    // gradient" + "improve how the voxels look next to eachother"): the take has them white (kAppleBarWhite); the ratio
+    // half's alpha says which lit voxel a pixel is ((i + 1) x idxScale, between two across a seam) and K is tinted by
+    // that voxel's LED rainbow -- the 2D bar's run, (i + 0.5) / 10 x 0.75 - t x 0.25, flowing on while the load waits --
+    // over the white's albedo. Sharp seams the video's halved colour could not give
+    static void barComposite(Scene &sc, double t) {
+        Scene::BarSeq &b = sc.bar;
+        if (!b.ok || sc.barCursor < 0.0f || !sc.frame.bits) return;
+        const int j = std::clamp(int(sc.barCursor), 0, b.n - 1);
+        if (!barFrame(b, j)) return;
+        const int W = sc.W, H = sc.H, T = b.T, CW = 2 * (T + 2), RO = T + 2;   // (RO: the ratio half's offset in a cell)
+        const float s = std::max(float(W) / float(b.sw), float(H) / float(b.sh));
+        const float ox = 0.5f * (float(W) - float(b.sw) * s), oy = 0.5f * (float(H) - float(b.sh) * s);
+        GdiFlush();   // (GDI's queue is done with the DIB before it is written by hand)
+        uint32_t *dst = static_cast<uint32_t *>(sc.frame.bits);
+        const uint32_t *px = b.px.data();
+        const size_t aw = size_t(b.aw);
+        constexpr uint32_t kRatioOne = 0x00808080u;   // (128 128 128: the room untouched -- the alpha is the lit index)
+        float tint[12][3];   // (B G R, index 0 none: 1; 1..10 the lit voxels; 11 = 10 again, for the blend's top)
+        for (int c = 0; c < 3; ++c) tint[0][c] = 1.0f;
+        // EACH VOXEL ITS OWN COLOUR, AS THE LOAD REACHES IT (user 2026-12-09: "have each box its own color. start with the
+        // color orange"): orange on the left, round the wheel to magenta on the right; white (the take's own, x1) until the
+        // load passes (i + 1) / 10, its colour eased in over the last quarter of its tenth -- whole as its tick plays.
+        // (Was the LED rainbow, flowing with t.)
+        (void)t;
+        static constexpr float kBoxColour[10][3] = {{255, 140, 40},  {255, 190, 40}, {240, 225, 60}, {160, 220, 60},
+                                                    {70, 200, 90},   {40, 200, 170}, {50, 180, 240}, {70, 120, 255},
+                                                    {150, 90, 255},  {230, 80, 200}};
+        for (int i = 0; i < 10; ++i) {
+            const float u = std::clamp((sc.barShown * 10.0f - float(i) - 0.75f) * 4.0f, 0.0f, 1.0f);
+            for (int c = 0; c < 3; ++c)   // (B G R)
+                tint[i + 1][c] = 1.0f + (kBoxColour[i][2 - c] / b.white - 1.0f) * u;
+        }
+        for (int c = 0; c < 3; ++c) tint[11][c] = tint[10][c];
+        const float invIdx = 1.0f / b.idxScale;
+        const int c0 = b.first[size_t(j)], c1 = b.first[size_t(j) + 1];
+        for (int c = c0; c < c1; ++c) {
+            const int tx = b.tile[size_t(c)][0], ty = b.tile[size_t(c)][1], ci = c - c0;
+            const int cellX = (ci % b.cells) * CW, cellY = (ci / b.cells) * (T + 2);
+            const int X0 = std::max(0, int(std::ceil(ox + float(tx * T) * s - 0.5f)));
+            const int X1 = std::min(W, int(std::ceil(ox + float(tx * T + T) * s - 0.5f)));
+            const int Y0 = std::max(0, int(std::ceil(oy + float(ty * T) * s - 0.5f)));
+            const int Y1 = std::min(H, int(std::ceil(oy + float(ty * T + T) * s - 0.5f)));
+            if (X0 >= X1 || Y0 >= Y1) continue;
+            // (each column's cell x and weight, once a tile: lx in [0, T + 1), weight 0..256)
+            b.xs.resize(size_t(X1 - X0) * 2);
+            for (int X = X0; X < X1; ++X) {
+                const float lx = std::clamp((float(X) + 0.5f - ox) / s - 0.5f - float(tx * T) + 1.0f, 0.0f, float(T) + 0.999f);
+                const int x0 = int(lx);
+                b.xs[size_t(X - X0) * 2] = x0;
+                b.xs[size_t(X - X0) * 2 + 1] = int((lx - float(x0)) * 256.0f + 0.5f);
+            }
+            for (int Y = Y0; Y < Y1; ++Y) {
+                const float ly = std::clamp((float(Y) + 0.5f - oy) / s - 0.5f - float(ty * T) + 1.0f, 0.0f, float(T) + 0.999f);
+                const int y0 = int(ly);
+                const int wy = int((ly - float(y0)) * 256.0f + 0.5f), iy = 256 - wy;
+                const uint32_t *r0 = px + size_t(cellY + y0) * aw + size_t(cellX);
+                const uint32_t *r1 = r0 + aw;
+                uint32_t *row = dst + size_t(Y) * size_t(W);
+                for (int X = X0; X < X1; ++X) {
+                    const int x0 = b.xs[size_t(X - X0) * 2], wx = b.xs[size_t(X - X0) * 2 + 1], ix = 256 - wx;
+                    const uint32_t l00 = r0[x0], l10 = r0[x0 + 1], l01 = r1[x0], l11 = r1[x0 + 1];
+                    const uint32_t q00 = r0[x0 + RO], q10 = r0[x0 + 1 + RO], q01 = r1[x0 + RO], q11 = r1[x0 + 1 + RO];
+                    if (((l00 | l10 | l01 | l11) >> 24) == 0 && (q00 & 0xFFFFFFu) == kRatioOne && (q10 & 0xFFFFFFu) == kRatioOne &&
+                        (q01 & 0xFFFFFFu) == kRatioOne && (q11 & 0xFFFFFFu) == kRatioOne)
+                        continue;   // (nothing here: no voxel, no shadow)
+                    // (which lit voxel: the NEAREST texel's -- an index never blends with "none")
+                    const uint32_t qn = wy < 128 ? (wx < 128 ? q00 : q10) : (wx < 128 ? q01 : q11);
+                    const float li = float(qn >> 24) * invIdx;
+                    const int i0 = std::clamp(int(li), 0, 10);
+                    const float lf = i0 > 0 ? std::clamp(li - float(i0), 0.0f, 1.0f) : 0.0f;
+                    const float *t0 = tint[i0], *t1 = tint[i0 > 0 ? i0 + 1 : 0];
+                    const int w00 = ix * iy, w10 = wx * iy, w01 = ix * wy, w11 = wx * wy;   // (sum 65536)
+                    const auto bil = [&](uint32_t p00, uint32_t p10, uint32_t p01, uint32_t p11, int k) {
+                        const int sh = 8 * k;
+                        return int((p00 >> sh) & 0xFF) * w00 + int((p10 >> sh) & 0xFF) * w10 + int((p01 >> sh) & 0xFF) * w01 +
+                               int((p11 >> sh) & 0xFF) * w11;   // (x 65536)
+                    };
+                    const float a = float(bil(l00, l10, l01, l11, 3)) * (1.0f / (255.0f * 65536.0f));
+                    const uint32_t o = row[X];
+                    uint32_t outp = 0xFF000000u;
+                    for (int k = 0; k < 3; ++k) {
+                        const float A = float((o >> (8 * k)) & 0xFF);
+                        const float ratio = float(bil(q00, q10, q01, q11, k)) * (1.0f / (128.0f * 65536.0f));
+                        const float K = float(bil(l00, l10, l01, l11, k)) * (1.0f / 65536.0f) * (t0[k] + (t1[k] - t0[k]) * lf);
+                        const float v = A * ratio * (1.0f - a) + K;
+                        outp |= uint32_t(std::clamp(v + 0.5f, 0.0f, 255.0f)) << (8 * k);
+                    }
+                    row[X] = outp;
+                }
+            }
+        }
+    }
 
     static bool buildScene(const std::string &dir, int W, int H, Scene *sc) {
         using namespace Gdiplus;
@@ -583,6 +807,10 @@ class Splash {
         std::error_code tvec;
         const bool overVideo = std::filesystem::exists(std::filesystem::path(dir) / "bg_video.mp4", tvec);
         if (overVideo) title.reset();
+        // THE TEN VOXELS IN THE ROOM (bar/, over the video only): read when there; V2_SPLASH_FLATBAR=1 the drawn bar instead
+        sc->bar = Scene::BarSeq{};
+        sc->barCursor = -1.0f;
+        if (overVideo && !std::getenv("V2_SPLASH_FLATBAR")) barLoad(std::filesystem::path(dir) / "bar", &sc->bar);
 
         // THE TITLE, DEAD CENTRE -- AND THE WORD AS LONG AS THE BAR (user
         // 2026-09-28: "shrink the voxelbit text on the loading screen to be the
@@ -625,6 +853,11 @@ class Splash {
             if (std::filesystem::exists(vp, vec)) {
                 auto vr = std::make_unique<vb::VideoReader>();
                 if (vr->open(vp.string()) && vr->frames() > 0) {
+                    {   // (the loop's first frame: the intro before it plays once)
+                        std::ifstream lf(std::filesystem::path(dir) / "bg_video_loop.txt");
+                        long long from = 0;
+                        if (lf && (lf >> from) && from > 0 && from < vr->frames()) sc->videoLoopFrom = int64_t(from);
+                    }
                     sc->video = std::move(vr);
                     bgFiles.clear();
                     // THE POSTER (user 2026-10-21: "the loading screen was black at the begginning"): the video's frame 0
@@ -838,9 +1071,20 @@ class Splash {
         }
     }
     static constexpr int kBarVox = 10;   // (kVolBarVox)
-    // the voxel the knob is on -- the gold ones are those before it
+    // how many voxels are lit, 0..10 (2026-12-09: no white knob any more -- lit or dark, the full bar all ten lit)
     static int barStop(float shown) {
-        return std::clamp(int(std::lround(double(std::clamp(shown, 0.0f, 1.0f)) * double(kBarVox - 1))), 0, kBarVox - 1);
+        return std::clamp(int(std::lround(double(std::clamp(shown, 0.0f, 1.0f)) * double(kBarVox))), 0, kBarVox);
+    }
+    // THE LED'S RAINBOW (the settings panel's LED colours -- blue, violet, pink, peach, back to blue): the LED pill's fill
+    // and the voxel row's lit voxels. f wraps 0..1 round the four.
+    static constexpr float kLedStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+    static void ledRainbow(float f, float *r, float *g, float *b) {
+        f = (f - std::floor(f)) * 4.0f;
+        const int k = std::min(3, int(f));
+        const float m = f - float(k);
+        *r = kLedStops[k][0] + (kLedStops[k + 1][0] - kLedStops[k][0]) * m;
+        *g = kLedStops[k][1] + (kLedStops[k + 1][1] - kLedStops[k][1]) * m;
+        *b = kLedStops[k][2] + (kLedStops[k + 1][2] - kLedStops[k][2]) * m;
     }
     static void drawVoxelBar(Gdiplus::Graphics &g, const Scene &sc, double t, float shown, const std::string &word = {}) {
         using namespace Gdiplus;
@@ -855,19 +1099,29 @@ class Splash {
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
         const Color edge(70, 0, 0, 0);
+        // (user 2026-12-09: "make the unloading voxels a dark grey" + "and the loading voxels the rainbow gradient that
+        //  already exists"): the lit ones the LED pill's rainbow by their place along the row, flowing along it at the
+        //  pill's pace (its loopCol: 0.75 of the loop across the row, a quarter loop a second); the rest dark grey, solid.
+        //  The gold voxels and the white knob that marked the front went with it -- lit or dark, nothing between.
+        const auto shade = [](float r, float g2, float b, float k, float lift) {
+            const auto ch = [&](float c) {
+                c = c * k;
+                c += (255.0f - c) * lift;
+                return BYTE(std::clamp(c, 0.0f, 255.0f));
+            };
+            return Color(255, ch(r), ch(g2), ch(b));
+        };
         for (int i = 0; i < kN; ++i) {   // left to right: each voxel's face covers the side of the one before
             const float x = x0 + float(i) * cell;
-            if (i < stop)
-                voxelCube(g, x, y0, f, d, Color(255, 255, 233, 168), Color(255, 249, 201, 102), Color(255, 214, 152, 56),
-                          Color(255, 168, 114, 38), edge);
-            else if (i > stop)
-                voxelCube(g, x, y0, f, d, Color(70, 255, 255, 255), Color(150, 16, 19, 25), Color(165, 8, 10, 14),
-                          Color(120, 40, 46, 56), Color(90, 255, 255, 255));
-            else   // THE KNOB, white -- FLUSH with the row (user 2026-10-14: "make the white voxel sit within the other
-                   // voxel. dont make it pop out ... make it flush with the other gold voxels"): its neighbours' size and
-                   // place, drawn in its turn so the next voxel's face covers its side as theirs do
-                voxelCube(g, x, y0, f, d, Color(255, 255, 255, 255), Color(255, 244, 244, 244), Color(255, 214, 214, 218),
-                          Color(255, 178, 178, 186), edge);
+            if (i < stop) {
+                float r = 0.0f, gg = 0.0f, b = 0.0f;
+                ledRainbow((float(i) + 0.5f) / float(kN) * 0.75f - float(t) * 0.25f, &r, &gg, &b);
+                voxelCube(g, x, y0, f, d, shade(r, gg, b, 1.0f, 0.35f), shade(r, gg, b, 1.0f, 0.08f),
+                          shade(r, gg, b, 0.80f, 0.0f), shade(r, gg, b, 0.62f, 0.0f), edge);
+            } else {
+                voxelCube(g, x, y0, f, d, Color(255, 74, 76, 80), Color(255, 54, 56, 60), Color(255, 44, 46, 50),
+                          Color(255, 34, 35, 38), edge);
+            }
         }
         const Color ink(255, 255, 196, 82);
         // (no "loading..." over it -- user 2026-10-14: "remmove the loading text from the screen"; the share stays)
@@ -909,7 +1163,7 @@ class Splash {
         const float sw = std::max(0.0f, sc.bw - h), L = 2.0f * sw + 2.0f * 3.14159265f * r;
         const float now = float(t), flow = now * 0.25f, cyc = now * 0.25f;
         const float head = now / 3.0f - std::floor(now / 3.0f);
-        static const float kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        const auto &kStops = kLedStops;
         struct C3 { float r, g, b; };
         const auto loopCol = [&](float f, float lift) {
             f = (f - std::floor(f)) * 4.0f;
@@ -1191,7 +1445,7 @@ class Splash {
             } else {
                 vw = sc.video->width(), vh = sc.video->height();
                 const int64_t n = sc.video->frames();
-                const int64_t idx = n > 0 ? int64_t(t * sc.video->fps()) % n : 0;
+                const int64_t idx = splashVideoPic(int64_t(t * sc.video->fps()), n, sc.videoLoopFrom);
                 if (idx != sc.vIdx && sc.video->readFrame(idx, sc.vbuf)) sc.vIdx = idx;
             }
             if (sc.vIdx >= 0 && !sc.vbuf.empty()) {
@@ -1232,14 +1486,20 @@ class Splash {
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, BYTE(std::clamp(a, 0.0, 1.0) * 255.0), 0};
             AlphaBlend(sc.frame.dc, 0, 0, W, H, sc.layers[(cur + 1) % nl].dc, 0, 0, W, H, bf);
         }
-        // THE BAR: the LED pill (drawLedPill, 2026-11-21) -- the voxel row (drawVoxelBar) kept for V2_SPLASH_VOXELS=1, the
-        // old gold pill below for V2_SPLASH_PILL=1
+        // THE BAR, IN THE ROOM (user 2026-12-09, "the voxels should be in the actual scene itself"): the ten voxels' take
+        // laid over the picture (barComposite) -- then nothing drawn over it
+        barComposite(sc, t);
+        // THE DRAWN BAR, where there is no take (stills, V2_SPLASH_FLATBAR): TEN 10 CM VOXELS AGAIN (user 2026-12-09:
+        // "replace the loading bar with 10 10cm voxels") -- drawVoxelBar, the loaded ones in the LED pill's rainbow, the
+        // rest dark grey. The LED pill (drawLedPill, 2026-11-21 .. 12-09) kept for V2_SPLASH_LED=1, the old gold pill
+        // below for V2_SPLASH_PILL=1
         Graphics g(sc.frame.dc);
         drawCredits(g, sc);
+        if (sc.bar.ok) return;
         static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
-        static const bool kVoxels = std::getenv("V2_SPLASH_VOXELS") != nullptr;
+        static const bool kLed = std::getenv("V2_SPLASH_LED") != nullptr;
         if (!kPill) {
-            if (kVoxels || !drawLedPill(g, sc, t, shown, word)) drawVoxelBar(g, sc, t, shown, word);
+            if (!kLed || !drawLedPill(g, sc, t, shown, word)) drawVoxelBar(g, sc, t, shown, word);
             return;
         }
         g.SetSmoothingMode(SmoothingModeAntiAlias);
@@ -1345,13 +1605,18 @@ class Splash {
         {
             Scene sc;
             if (buildScene(dir, W, H, &sc)) {
+                // (the voxels in the room as the live screen has them t seconds in -- barAdvance from the start)
+                if (sc.bar.ok) {
+                    sc.barCursor = 0.0f;
+                    barAdvance(sc, float(t), shown, false, false);
+                }
                 drawFrame(sc, t, shown, -1, word);
                 if (const char *cs = std::getenv("V2_SPLASH_CAPTION")) {
                     const float s = std::max(1.0f, float(std::atof(cs)));
                     const int hot = std::getenv("V2_SPLASH_CAPTION_HOT") ? std::atoi(std::getenv("V2_SPLASH_CAPTION_HOT")) : -1;
                     HICON ic = static_cast<HICON>(LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(1), IMAGE_ICON,
                                                              int(16 * s), int(16 * s), 0));
-                    drawCaption(sc.frame.dc, W, int(std::lround(31.0f * s)), s, hot, -1, false, L"voxelbit v1.8", ic);
+                    drawCaption(sc.frame.dc, W, int(std::lround(31.0f * s)), s, hot, -1, false, L"voxelbit v1.9", ic);
                     if (ic) DestroyIcon(ic);
                 }
                 Bitmap out(sc.frame.bmp, nullptr);
@@ -1383,7 +1648,20 @@ class Splash {
             Scene sc;
             if (buildScene(dir, W, H, &sc)) {
                 const auto t0 = std::chrono::steady_clock::now();
-                for (int i = 0; i < n; ++i) drawFrame(sc, 3.0 + double(i) / 30.0, float(i) / float(std::max(n, 1)));
+                // (the voxels in the room stepped a frame of their take a frame -- V2_BENCH_BAR0 = from which; the fall from 0)
+                const int bar0 = std::getenv("V2_BENCH_BAR0") ? std::atoi(std::getenv("V2_BENCH_BAR0")) : 0;
+                double worst = 0.0, dec = 0.0;
+                for (int i = 0; i < n; ++i) {
+                    const auto f0 = std::chrono::steady_clock::now();
+                    if (sc.bar.ok) {   // (its tiles decoded first, timed apart -- drawFrame then finds them decoded)
+                        sc.barCursor = float((bar0 + i) % sc.bar.n);
+                        barFrame(sc.bar, int(sc.barCursor));
+                        dec += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f0).count();
+                    }
+                    drawFrame(sc, 3.0 + double(i) / 30.0, float(i) / float(std::max(n, 1)));
+                    worst = std::max(worst, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - f0).count());
+                }
+                std::printf("(slowest frame %.2f ms; the voxels' tiles decoded %.2f ms a frame)\n", worst, dec / double(std::max(n, 1)));
                 ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / double(std::max(n, 1));
             }
             freeScene(&sc);
@@ -1395,7 +1673,7 @@ class Splash {
   private:
     // THE LIVE SCREEN'S WORKERS: the decoder ahead (the reader handed to it) and the upscale's standing pool
     static void startLive(Scene &sc) {
-        if (sc.video) sc.feed = std::make_unique<SplashVideoFeed>(std::move(sc.video));
+        if (sc.video) sc.feed = std::make_unique<SplashVideoFeed>(std::move(sc.video), sc.videoLoopFrom);
         if (!sc.pool) sc.pool = std::make_unique<SplashRowPool>(int(std::max(1u, std::min(8u, std::thread::hardware_concurrency()))));
     }
 
@@ -1678,6 +1956,7 @@ class Splash {
         const int marks0 = loadMarkCount().load();
         float shown = 0.0f;
         double doneAt = -1.0, marksDoneAt = -1.0;
+        double loopAt = -1.0, loopPrev = 0.0;   // (loopBar: when the bar's cycles began, and where the last frame was in one)
         auto prev = std::chrono::steady_clock::now();
         // THE PACE: one picture a frame of the video (60 a second; 60 with the stills too), on a high-resolution
         // timer -- Sleep(16) on the default 15.6 ms timer slept 16..31 ms. Frame k at tick k; a late tick skips ahead.
@@ -1901,6 +2180,23 @@ class Splash {
                     }
                 }
                 target = 1.0f;
+            } else if (loopBar_.load()) {
+                // LOADING.BAT'S BAR, ROUND AND ROUND (user 2026-12-09: "just have the loading bar keep restarting when its
+                // done loading"): the load is done (loopBar) -- from where the bar is, it fills, holds a moment full, and
+                // starts again empty, a voxel every kLoopS / 10 s. V2_LOADING_LOOP_S = one fill, seconds (5).
+                static const double kLoopS = [] {
+                    const char *e = std::getenv("V2_LOADING_LOOP_S");
+                    return e && std::atof(e) > 0.5 ? std::atof(e) : 5.0;
+                }();
+                constexpr double kHoldFullS = 0.6;
+                if (loopAt < 0.0) loopAt = t - kLoopS * double(std::clamp(shown, 0.0f, 1.0f));
+                const double ph = std::fmod(t - loopAt, kLoopS + kHoldFullS);
+                if (ph < loopPrev) {   // a new cycle: empty again, the ticks from the start
+                    shown = 0.0f;
+                    if (!sc.bar.ok) lastStop = barStop(0.0f);   // (the voxels in the room tick by their own)
+                }
+                loopPrev = ph;
+                target = float(std::min(1.0, ph / kLoopS));
             } else if (pre_ && extProgress_.load() >= 0.0f) {
                 target = std::min(1.0f, extProgress_.load());   // (the launcher's download -- setProgress)
             } else if (pre_) {
@@ -1919,6 +2215,7 @@ class Splash {
                 target = est < 0.9f ? est : 0.9f + 0.09f * (1.0f - std::exp(-(est - 0.9f) * 4.0f));
             }
             shown += (target - shown) * std::min(1.0f, dt * (done_ ? 10.0f : 4.0f));
+            barAdvance(sc, dt, shown, done_.load(), loopBar_.load());   // (the voxels in the room -- barAdvance)
 
             {   // this tick's frame: the next one, or the clock's if the loop fell behind
                 const int64_t byClock = int64_t(std::chrono::duration<double>(now - tick0).count() * fpsV);
@@ -1944,9 +2241,14 @@ class Splash {
             // moves a voxel? play the same sound as when switching between items in the inventory and crafting menus"):
             // ToolSounds::uiHover's ui.mp4 at its level, as tick.wav beside the video -- through winmm, the game's own
             // audio is not up yet. Async: the next voxel's cuts the last off, as one voice does
-            {
-                const int stop = barStop(shown);
-                if (stop > lastStop && !tickWav.empty())
+            // (V2_SPLASH_MUTE=1: no tick -- loading.bat, user 2026-12-09: "turn off the volume of the loading screen for now.
+            //  only on loading.bat")
+            static const bool kSplashMute = [] { const char *e = std::getenv("V2_SPLASH_MUTE"); return e && *e == '1'; }();
+            {   // (the voxels in the room: a tick as each lights -- and from none again when the loop starts over)
+                // (the voxels in the room: as each takes its colour with the load -- 2026-12-09; barLitAt was the take's own)
+                const int stop = sc.bar.ok ? std::min(10, int(std::clamp(shown, 0.0f, 1.0f) * 10.0f + 1e-4f)) : barStop(shown);
+                if (sc.bar.ok && stop < lastStop) lastStop = stop;
+                if (stop > lastStop && !tickWav.empty() && !kSplashMute)
                     PlaySoundW(reinterpret_cast<LPCWSTR>(tickWav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
                 lastStop = std::max(lastStop, stop);
             }
@@ -1993,7 +2295,9 @@ class Splash {
             }
 
             // GONE once the bar has filled after the first frame.
-            if (done_ && (shown > 0.995f || t - doneAt > 0.6)) break;
+            // (THE VOXELS IN THE ROOM: the moment the load is done -- their wave is not the load's)
+            if (done_ && !sc.bar.ok && (shown > 0.995f || t - doneAt > 0.6)) break;
+            if (done_ && sc.bar.ok) break;
             if (closeNow_) break;
             // ...THE PRE-LAUNCH SCREEN, the moment the game's own is up over it (or after 5 minutes)
             // (NOT on the clock while the launcher drives it: a first download runs far past five minutes)

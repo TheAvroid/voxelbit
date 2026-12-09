@@ -164,6 +164,11 @@ ANIMALS = {
     # loop (the page says so), its 4K base colour from turtle/textures (the FBX
     # points at the artist's own disk). At the grown green turtle's 2.1 m.
     'turtle':    ('turtle/source/PBR_turtle.fbx', 'turtle.spec.json', ('length', 2.10), [], 1.6),
+    # THE LAND TORTOISE (user 2026-12-08: "get me the land tortoise, bake it, then put it next to the current turtle in
+    # asset.bat"): WildMesh's Tortoise_Stylized (100-model pack, 10 actions: Walk, Run, Idle, Idle_2, Yawn, Hide -- into the
+    # shell, its alert -- Attack1-3, Onback). 0.9 m long, the desert tortoise at about twice its size, as the crab; to
+    # life/tortoise, the asset editor's only.
+    'tortoise':  ('wildmesh100/WildMesh3D/Stylized Animals/Tortoise_Stylized/SK_Tortoise_Stylized.fbx', 'tortoise_wm.spec.json', ('length', 0.90), [], 1.0),
     # THE TROPICS' RAY (user 2026-10-05: "check the stingray on the desktop and
     # use that one"): DigitalLife3D's "Model 84B - Manta Ray Swimming" (Sketchfab,
     # CC BY-NC -- NON-COMMERCIAL ONLY, see CREDITS.txt) in the stingray's place
@@ -287,6 +292,10 @@ ANIMALS = {
     'cod_wm':    ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 0.80), [], 1.0),   # (real size, 2026-11-18: "way too big")
     'salmon_wm': ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 0.80), [], 1.0),   # (real size)
     'trout_wm':  ('wildmesh100/WildMesh3D/Realistic Animals/Trout/SK_Trout.fbx', 'trout_wm.spec.json', ('length', 2.40), [], 1.0),
+    # THE BLUEGILL (user 2026-12-09: "voxelize the bluegill and replace our vox file in asset.bat"): WildMesh Realistic/
+    # BlueGill (Swim, Swim_Fast), its own texture, the cod's 0.8 m -- into life/blue_gill/{swim,run,idle} (the old 12-frame
+    # hand strip 00-11.vox backed up to source/backup-bluegill-2026-12-09)
+    'blue_gill': ('wildmesh100/WildMesh3D/Realistic Animals/BlueGill/SK_BlueGill.fbx', 'bluegill_wm.spec.json', ('length', 0.80), [], 1.0),
     # A BEAVER WITH A REAL TAIL (user 2026-11-18: "find me a different beaver model. the tail needs to be much larger. find a high
     # quality beaver model"): WildMesh Realistic/Beaver (20 actions), its tail grown 1.8x at Tail_1 (spec bone_scale -- the
     # whole paddle, every frame); to life/beaver_wm, the asset editor's, the wood's generated beaver row untouched
@@ -313,7 +322,7 @@ FLIP = {'gator_b'}   # by SOURCE: Muhammad's gator (the WildMesh one's head is t
 FLIP.add('shark/shark')   # the great white's tail fin stands higher than its snout (2026-10-05)
 # ...AND BY NAME: the cod and the salmon, the WildMesh trout in their coats -- its tail stands higher than its head, so the
 # higher end put the head at the back and they swam tail first (user 2026-11-18: "the cod and salmon are going the wrong way")
-FLIP_NAMES = {'cod_wm', 'salmon_wm'}
+FLIP_NAMES = {'cod_wm', 'salmon_wm', 'blue_gill'}   # (+ the bluegill, 2026-12-09: its eyes baked 8.6 of 13 back)
 
 
 def export_frames(src, spec):
@@ -1051,6 +1060,14 @@ class _NpzDict(dict):   # (a loaded npz turned editable, its .files kept)
         return list(self.keys())
 
 
+def _paint_mod(lum, c):
+    """"paintContrast": c -- HOW MUCH OF THE TEXTURE'S LIGHT AND DARK A PAINTED PART KEEPS (user 2026-12-08, the tortoise:
+    "put more texture on the turtle. a little more contrast"): each triangle's brightness against its part's average,
+    scaled by c (0 = flat colour, 1 = the texture's own swing), held to 0.45..1.55"""
+    m = max(1.0, float(np.median(lum)))
+    return np.clip(1.0 + c * (lum / m - 1.0), 0.45, 1.55)
+
+
 def specj_early(spec):
     return json.load(open('%s/%s' % (SRC, spec)))
 
@@ -1206,8 +1223,37 @@ def bake(name, only_clip=None, meta_only=False):
             sel = np.isin(F, d['mark_' + mk]).sum(1) >= 2
             lum = Frgb[sel] @ np.array([0.299, 0.587, 0.114])
             mod = (0.92 + 0.16 * lum / max(1.0, float(lum.max()))) if len(lum) else lum
+            if specj.get('paintContrast') and len(lum):   # (see paintContrast below)
+                mod = _paint_mod(lum, float(specj['paintContrast']))
             Frgb[sel] = np.clip(np.array(rgb, np.float64)[None, :] * mod[:, None], 0, 255)
             print('           paint %s (%d %d %d) on %d triangles' % ((mk,) + tuple(rgb) + (int(sel.sum()),)))
+    # "paintShell": {"top": [r, g, b], "under": [r, g, b], "skip": [mark, ...], "underZ": -0.35} -- THE REST OF THE ANIMAL
+    # IN TWO COLOURS, BY WHICH WAY IT FACES (user 2026-12-08, the tortoise: "make the shell more brown. make the belly tan"):
+    # every triangle not in a skipped mark (painted above -- its head and legs) takes "top", or "under" where its face points
+    # down (normal z under underZ, in the first clip's first frame, Blender's z up) -- the plastron; the texture's light and
+    # dark kept as paintMarks keeps them, a little stronger, so the plates still read
+    shellTri = None   # (the paintShell triangles -- its dropBumps, below)
+    if specj.get('paintShell'):
+        ps = specj['paintShell']
+        skip = np.zeros(len(F), bool)
+        for mk in ps.get('skip', []):
+            if ('mark_' + mk) in d and len(d['mark_' + mk]):
+                skip |= np.isin(F, d['mark_' + mk]).sum(1) >= 2
+        P0 = np.array(d['clip_' + next(iter(specj['clips']))][0], np.float64)
+        nrm = np.cross(P0[F[:, 1]] - P0[F[:, 0]], P0[F[:, 2]] - P0[F[:, 0]])
+        nz = nrm[:, 2] / np.maximum(np.linalg.norm(nrm, axis=1), 1e-12)
+        under = ~skip & (nz < float(ps.get('underZ', -0.35)))
+        top = ~skip & ~under
+        shellTri = top | under
+        lum = Frgb @ np.array([0.299, 0.587, 0.114])
+        for sel, rgb in ((top, ps['top']), (under, ps['under'])):
+            if sel.any():
+                mod = 0.84 + 0.32 * lum[sel] / max(1.0, float(lum[sel].max()))
+                if specj.get('paintContrast'):
+                    mod = _paint_mod(lum[sel], float(specj['paintContrast']))
+                Frgb[sel] = np.clip(np.array(rgb, np.float64)[None, :] * mod[:, None], 0, 255)
+        print('           paintShell: top (%d %d %d) on %d triangles, under (%d %d %d) on %d'
+              % (tuple(ps['top']) + (int(top.sum()),) + tuple(ps['under']) + (int(under.sum()),)))
     # "paletteFrom": {"npz": <another bake's frames npz, under SRC>, "split": [keyword, ...]} -- ANOTHER MODEL'S COLOURS,
     # PUT WHERE THEY WERE ON IT (user 2026-11-18: "take the mooses color on 51 and apply those colors to the new moose on
     # 52"): both models' first idle (or walk) frame turned head-forward the way orient() turns them (long axis, the head the
@@ -1678,6 +1724,23 @@ def bake(name, only_clip=None, meta_only=False):
                 _, idx = tree.query(q, k=6)
                 col = Frgb[idx].mean(0)
                 vox[(int(x), int(y), int(z))] = col
+            # "paintShell": {"dropBumps": true} -- A LONE VOXEL OFF THE SHELL, GONE (user 2026-12-08, the tortoise: "theres also
+            # one voxel on the shell that pops up when the turtle goes through its animations. remove it"): the dome's crown
+            # crosses the coverage vote's line as it bobs, and one voxel stands on it in a few frames. Each frame, a voxel of
+            # the shell (its nearest triangles mostly paintShell's) with nothing beside it and nothing over it, standing on one
+            # below, is taken off -- the head and legs (skipped marks) are left as they are
+            if shellTri is not None and specj['paintShell'].get('dropBumps'):
+                bumps = []
+                for (bx, by, bz) in vox:
+                    if (bx, by, bz + 1) in vox or (bx, by, bz - 1) not in vox:
+                        continue
+                    if any((bx + ddx, by + ddy, bz) in vox for ddx, ddy in ((1, 0), (-1, 0), (0, 1), (0, -1))):
+                        continue
+                    _bd, bidx = tree.query(np.array([(bx + 0.5) * V, (by + 0.5) * V, (bz + 0.5) * V]), k=6)
+                    if shellTri[bidx].mean() > 0.5:
+                        bumps.append((bx, by, bz))
+                for bk in bumps:
+                    del vox[bk]
             if PREVIEW:
                 preview_png(vox, dims, F, P, tm, mats, tree)
                 return None
@@ -1773,6 +1836,38 @@ def bake(name, only_clip=None, meta_only=False):
                     continue
                 taken.add(pick)
                 marks.setdefault(c, {}).setdefault(f, {})[pick] = tuple(mcs[mk])
+            # "behindEyes": [r, g, b] -- A VOXEL JUST BEHIND EACH EYE (user 2026-12-08, the tortoise: "put a red voxel behind both
+            # eyes" -- the slider's red ear patch): each frame, the solid voxel one step toward the tail from each eye (the placed
+            # pose faces -y), at the eye's height -- or the one over that -- takes the colour. And on a SHELLED animal
+            # (paintShell), an eye whose voxel is the shell's -- the head drawn in, its alert -- is left off, and its patch with it
+            if specj.get('behindEyes') or shellTri is not None:
+                mf = marks.get(c, {}).get(f, {})
+                ecol = {tuple(mcs[mk]) for mk in ('eyeL', 'eyeR') if mk in mcs}
+                for ek in [kk for kk, col in mf.items() if col in ecol]:
+                    if shellTri is not None:
+                        _ed, eidx = tree.query(np.array([(ek[0] + 0.5) * V, (ek[1] + 0.5) * V, (ek[2] + 0.5) * V]), k=6)
+                        if shellTri[eidx].all():   # (all its nearest triangles the shell's: an eye by the shell's rim stays)
+                            del mf[ek]
+                            continue
+                    if specj.get('behindEyes'):
+                        # the row of voxels just behind the eye, at its height (or the one over it): its OUTER END on the eye's
+                        # side -- or both ends, for one eye voxel standing for both (a head one voxel wide there), so each side
+                        # shows its patch whatever the width of the neck behind
+                        others = [kk for kk in mf if mf[kk] in ecol and kk != ek]
+                        for zz in (ek[2], ek[2] + 1):
+                            row = sorted(k3[0] for k3 in vox if k3[1] == ek[1] + 1 and k3[2] == zz)
+                            if not row:
+                                continue
+                            if others:
+                                ends = [row[-1]] if others[0][0] < ek[0] else [row[0]]
+                            else:
+                                ends = sorted({row[0], row[-1]})
+                            for bx in ends:
+                                bk = (bx, ek[1] + 1, zz)
+                                if bk not in taken:
+                                    taken.add(bk)
+                                    mf[bk] = tuple(int(t) for t in specj['behindEyes'])
+                            break
             # (THE EAR TIPS -- see earTipIdx: the nearest solid voxel to each tip's smoothed point, not one already taken)
             if earTipIdx and vox:
                 for mk in earTipIdx:

@@ -1,0 +1,35 @@
+{
+ "exclude": [],
+ "legCoverage": 0.04,
+ "marks": {
+  "eyeL": "EyeL",
+  "eyeR": "EyeR"
+ },
+ "clips": {
+  "walk": {
+   "action": "MountainGoat|MountainGoat|WalkMedium_F",
+   "frames": 16
+  },
+  "run": {
+   "action": "MountainGoat|MountainGoat|RunFast_F",
+   "frames": 12
+  },
+  "idle": {
+   "action": "MountainGoat|MountainGoat|Idle_Breathing",
+   "frames": 24
+  },
+  "graze": {
+   "action": "MountainGoat|MountainGoat|GrazingOnSpotA_1",
+   "frames": 48
+  },
+  "drink": {
+   "action": "MountainGoat|MountainGoat|GrazingOnSpotB_1",
+   "frames": 48
+  },
+  "alert": {
+   "action": "MountainGoat|MountainGoat|Cue_Bleat",
+   "frames": 24
+  }
+ },
+ "solidify": true
+}

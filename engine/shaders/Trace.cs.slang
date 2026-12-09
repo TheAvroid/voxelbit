@@ -1785,11 +1785,18 @@ void traceMain(uint3 tid)
                     const float depth = max(0.0f, waterEntryY - h.p.y);
                     // Floored so a sun on the horizon does not divide the slant
                     // path to infinity and take the bed to black in one frame.
-                    const float sinEl = max(gParams.sky.sunDir.y, 0.08f);
+                    // ...THE KEY LIGHT'S HEIGHT, NOT THE SUN'S (user 2026-12-09, a night shot under a lake: "extend the light
+                    // further down in to the water"): at night the sun is under the horizon, so this sat on its 0.08 floor
+                    // and every metre of depth was 12.5 m of water on the way down -- the bed went black a metre under. The
+                    // moon lights the night (keyDir), so its height sets the slant
+                    const float sinEl = max(keyDir(gParams.sky).y, 0.08f);
                     // ...THE BED THROUGH THE VIEW'S WATER, as ever (its colour IS the lakes' -- turquoise at the rim, deep
                     // blue in the middle); A PLANT OR A STONE IN IT (a model's colour, id >= mat::TREE_BASE 84) through the
                     // water as it is: the seaweed lit through the tint and seen through it again kept ~2% -- black strands
-                    h.mat.albedo *= exp(-(h.mtl >= 84u ? sunSigma : waterSigma) * (depth / sinEl));
+                    // ...AND THE LIGHT GOES TWICE AS DEEP (same request): the way DOWN absorbs at kLightDownMul of the view's
+                    // rate -- the colour (the ratio) kept, the bed at 6 m lit as it was at 3 m; the eye's own path untouched
+                    const float kLightDownMul = 0.5f;
+                    h.mat.albedo *= exp(-(h.mtl >= 84u ? sunSigma : waterSigma) * (kLightDownMul * depth / sinEl));
                 }
 
                 const float sun = waterOn(kWFCaustic)

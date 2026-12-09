@@ -1,0 +1,104 @@
+{
+ "exclude": [],
+ "legCoverage": 0.04,
+ "clips": {
+  "walk": {
+   "action": "SKM_Rat|SKM_Rat|Walk",
+   "frames": 16
+  },
+  "run": {
+   "action": "SKM_Rat|SKM_Rat|Run",
+   "frames": 10
+  },
+  "idle": {
+   "action": "SKM_Rat|SKM_Rat|Idle",
+   "frames": 24
+  },
+  "graze": {
+   "action": "SKM_Rat|SKM_Rat|Sit01",
+   "frames": 48
+  },
+  "drink": {
+   "action": "SKM_Rat|SKM_Rat|NeutralStand00",
+   "frames": 24
+  },
+  "alert": {
+   "action": "SKM_Rat|SKM_Rat|Sit00",
+   "frames": 24
+  }
+ },
+ "solidify": true,
+ "surface": true,
+ "marks": {
+  "head": "Bip001-Head"
+ },
+ "eyesFromHead": [
+  0.35,
+  0.62
+ ],
+ "eyesRow": true,
+ "markColour": {
+  "eyeL": [
+   14,
+   12,
+   12
+  ],
+  "eyeR": [
+   14,
+   12,
+   12
+  ]
+ },
+ "headFeatures": [
+  {
+   "name": "nose",
+   "back": 0.0,
+   "up": 0.6,
+   "side": 0,
+   "rgb": [
+    226,
+    140,
+    146
+   ],
+   "size": [
+    1,
+    1
+   ]
+  },
+  {
+   "name": "earL",
+   "back": 0.62,
+   "up": 1.0,
+   "side": 1,
+   "rgb": [
+    196,
+    148,
+    140
+   ],
+   "size": [
+    2,
+    2
+   ],
+   "onTop": true
+  },
+  {
+   "name": "earR",
+   "back": 0.62,
+   "up": 1.0,
+   "side": -1,
+   "rgb": [
+    196,
+    148,
+    140
+   ],
+   "size": [
+    2,
+    2
+   ],
+   "onTop": true
+  }
+ ],
+ "bone_scale": {
+  "Bip001-Head": 1.35
+ }
+}
