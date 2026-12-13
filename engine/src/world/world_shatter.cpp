@@ -217,6 +217,14 @@ void World::drainShatterQueue(Physics &ph, double nowMs) {
             ph.setSimulated(d.phys, true);
             ph.setKinematic(d.phys, false);
             ph.setVelocity(d.phys, w.lin, w.ang);
+            // ...AND AWAKE, WHATEVER IT WAS (user 2026-12-13: the cabin's chunks hanging in the air where the lookout stood,
+            // "make sure to apply this fix on the trees and anything else. chunks should settle, not float"): a piece is
+            // born kinematic and out of the simulation, and handed back with the still parent's velocity -- zero -- it
+            // was handed back ASLEEP (setVelocity wakes only for a speed that is not zero). That is harmless for a tree
+            // lying on the ground and is a piece hanging in mid-air for anything still that is NOT lying down: a standing
+            // lookout cut loose, a tree hung up in its neighbours. Woken, it falls or settles -- and one already where it
+            // will lie sleeps again as soon as it stops (allowSleep, below)
+            ph.wake(d.phys);
             // ...AND IF THE TREE WAS STILL, IT MAY SLEEP AS SOON AS IT
             // STOPS. See the note at the reveal: a tree that has lain
             // still for five seconds has pieces that are already where they

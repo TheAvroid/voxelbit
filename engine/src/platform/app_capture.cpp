@@ -35,6 +35,94 @@ uint8_t clipSpoil(const ClipGround &clip, const Vec3 &p, int r, std::vector<uint
                   uint32_t *matBase = nullptr);
 // the swing's spoil's palette table (clipSpoil's earth swatch, a loose body's own), for the chip it spawns
 static uint32_t gSpoilBase = 0u;
+// THE METAL TOOLS' BITE (user 2026-12-12: "for the iron pick I want you to double the stone picks sphere when it takes chunks
+// out of things (stone) for the diamond I want you to double the iron. do this for axe as well (wood)"): the stone tools'
+// sphere (kDigRadiusVox) twice over for iron, twice that again for diamond -- by the tool in hand's name
+static int toolDigR(const HeldItem &h, int stoneR) {
+    if (!h.ready() || h.selected() < 0 || h.selected() >= h.count() || !h.tool(h.selected()).name) return stoneR;
+    const char *n = h.tool(h.selected()).name;
+    return std::strncmp(n, "iron ", 5) == 0 ? 2 * stoneR : std::strncmp(n, "diamond ", 8) == 0 ? 4 * stoneR : stoneR;
+}
+// ...AND WHAT IT TAKES OUT COMES OUT IN THE STANDARD CHUNKS (user 2026-12-12: "when the diamond/iron tools take chunks out
+// of object.... break it up into the standard chunks still, (like the tree when it breaks apart)"): a bite's spoil cube
+// (n^3, x + z*n + y*n*n, its middle at `at`, turned by `yaw` as spawnPiece turns a piece) split as a felled tree is -- about
+// kFellChunkVox voxels a piece, irregular: seed voxels picked at random through it, every voxel to its nearest seed. Each
+// piece is its own chip through the same door (spawnDebris). Spoil of fewer than two pieces' worth goes whole, as before.
+// markGround: each a chunk of the streamed ground (Physics::markGroundChip). -> the first slot made (-1: none)
+static int spawnSpoilChunks(World &world, Physics &ph, const std::vector<uint8_t> &vol, int n, const Vec3 &at, double nowMs,
+                            float yaw, const Solid *src, uint8_t takes, float absorbR, uint32_t matBase, bool markGround) {
+    std::vector<int> slots;
+    const auto first = [&]() {
+        if (markGround)
+            for (const int s : slots) ph.markGroundChip(world.debrisBody(s));
+        return slots.empty() ? -1 : slots.front();
+    };
+    const Vec3 kNo{0.0f, 0.0f, 0.0f};
+    std::vector<int> solid;
+    for (int i = 0; i < int(vol.size()); ++i)
+        if (vol[size_t(i)] != mat::AIR) solid.push_back(i);
+    const int pieces = int(solid.size()) / kFellChunkVox;
+    if (pieces < 2 || n <= 0 || vol.size() != size_t(n) * size_t(n) * size_t(n)) {
+        const int s = world.spawnDebris(ph, vol, n, at, kNo, kNo, nowMs, yaw, src, takes, absorbR, matBase);
+        if (s >= 0) slots.push_back(s);
+        return first();
+    }
+    const auto xyz = [n](int i, int *x, int *y, int *z) { *x = i % n, *z = (i / n) % n, *y = i / (n * n); };
+    std::vector<int> seed(static_cast<size_t>(pieces), 0);
+    for (int k = 0; k < pieces; ++k) seed[size_t(k)] = solid[size_t(std::rand()) % solid.size()];
+    std::vector<int> owner(solid.size(), 0);
+    std::vector<int> lo(size_t(pieces) * 3, n), hi(size_t(pieces) * 3, -1);
+    for (size_t q = 0; q < solid.size(); ++q) {
+        int x, y, z;
+        xyz(solid[q], &x, &y, &z);
+        int best = 0, bestD = INT_MAX;
+        for (int k = 0; k < pieces; ++k) {
+            int sx, sy, sz;
+            xyz(seed[size_t(k)], &sx, &sy, &sz);
+            const int d = (x - sx) * (x - sx) + (y - sy) * (y - sy) + (z - sz) * (z - sz);
+            if (d < bestD) bestD = d, best = k;
+        }
+        owner[q] = best;
+        int *l = &lo[size_t(best) * 3], *h = &hi[size_t(best) * 3];
+        l[0] = std::min(l[0], x), l[1] = std::min(l[1], y), l[2] = std::min(l[2], z);
+        h[0] = std::max(h[0], x), h[1] = std::max(h[1], y), h[2] = std::max(h[2], z);
+    }
+    const float cy = std::cos(yaw), sy = std::sin(yaw), half = 0.5f * float(n);
+    // ONE WINDOW FOR THE WHOLE BITE (user 2026-12-12: "theres a hitch when the diamond pickaxe digs into the stone.
+    // probably from the chunks"): measured live, a diamond bite's frame spent 26-50 ms in input and the next 31-60 ms in
+    // physics (solver 12-31, debris update 19-27) -- each of ~20 pieces cut its OWN 3.2 m window (buildWindow, 32^3
+    // samples) and every one was a static copy of the same hole that every piece then met. The corpse's and the felled
+    // tree's answer (shatterFlyer, revealShatter): no window at birth (pieceWindow_ -2), then each piece onto a SHARED one
+    // (World::shareWindow) -- the first cuts an 8 m cell, the rest join it; a chip keeps a box window while inside it.
+    const auto spT = std::chrono::steady_clock::now();
+    const int winWas = world.pieceWindow_;
+    world.pieceWindow_ = -2;
+    for (int k = 0; k < pieces; ++k) {
+        const int *l = &lo[size_t(k) * 3], *h = &hi[size_t(k) * 3];
+        if (h[0] < 0) continue;
+        const int m = std::max(h[0] - l[0], std::max(h[1] - l[1], h[2] - l[2])) + 1;   // (its own cube)
+        std::vector<uint8_t> cube(size_t(m) * size_t(m) * size_t(m), mat::AIR);
+        for (size_t q = 0; q < solid.size(); ++q) {
+            if (owner[q] != k) continue;
+            int x, y, z;
+            xyz(solid[q], &x, &y, &z);
+            cube[size_t(x - l[0]) + size_t(z - l[2]) * size_t(m) + size_t(y - l[1]) * size_t(m) * size_t(m)] = vol[size_t(solid[q])];
+        }
+        // (its cube's middle, from the spoil's middle, in the spoil's own frame -- then turned as spawnPiece turns)
+        const float ox = (float(l[0]) + 0.5f * float(m) - half) * VOXEL_M, oy = (float(l[1]) + 0.5f * float(m) - half) * VOXEL_M,
+                    oz = (float(l[2]) + 0.5f * float(m) - half) * VOXEL_M;
+        const Vec3 c{at.x + ox * cy + oz * sy, at.y + oy, at.z - ox * sy + oz * cy};
+        const int s = world.spawnDebris(ph, cube, m, c, kNo, kNo, nowMs, yaw, src, takes, absorbR, matBase);
+        if (s >= 0) slots.push_back(s);
+    }
+    world.pieceWindow_ = winWas;
+    int joined = 0;
+    for (const int s : slots) joined += world.shareWindow(ph, s, nowMs, /*mayBuild=*/true) ? 1 : 0;
+    std::printf("  spoil    %zu voxels -> %zu chunks (%d on a shared window) in %.1f ms%c", solid.size(), slots.size(), joined,
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - spT).count(), 10);
+    std::fflush(stdout);
+    return first();
+}
 // THE SWING'S WORLD (user 2026-10-13: "the players hand is still not taking out chunks of stone/rock"): the boulders
 // were only ever in wideWalkWorld -- the rounds' and arrows' -- and the swing asked walkWorld, so a blow at a
 // boulder went through it to the ground behind. Every tool's blow asks the wide world now, out this far.
@@ -742,6 +830,24 @@ bool ForestApp::processInput(float dt) {
     WalkWorld lifeW = walkWorldWithLife();
     // ON THE DECK THE DECK IS THE FLOOR (clampToStage): the Tahoe ground under its x/z can stand above it
     if (world_.staged()) lifeW.terrain = nullptr, lifeW.edits = nullptr;
+    // ...AND ON REDSTONE.BAT THE DECK IS THE WALKER'S GROUND TOO, as earth.bat's terrain is (user 2026-12-12: "the players
+    // movement seems off. make sure to port the movement from earth.bat into redstone.bat"): with no terrain the walk found
+    // no floor every step ("walked off a ledge" -- air grip, the fall clock running) and clampToStage only put the body
+    // back after it. A flat standable solid at the deck's top, reaching well past its edges (the floor clampToStage
+    // already keeps there), so the walk stands, steps, jumps and lands as on the ground. Not under it: flight ended below
+    // the deck keeps its own floor (clampToStage's stageHoldY_)
+    std::vector<Solid> deckWalk;
+    if (world_.staged() && redstoneOn() && !player_.fly && player_.pos.y >= World::stageFloorY() - 0.05f) {
+        if (lifeW.solids && lifeW.solidCount > 0) deckWalk.assign(lifeW.solids, lifeW.solids + lifeW.solidCount);
+        Solid deckFloor;
+        deckFloor.cx = World::stageMinX() + 8.0f, deckFloor.cz = World::stageMinZ() + 8.0f;
+        deckFloor.hx = deckFloor.hz = 1000.0f;
+        deckFloor.top = World::stageFloorY();
+        deckFloor.standable = true;
+        deckWalk.push_back(deckFloor);
+        lifeW.solids = deckWalk.data();
+        lifeW.solidCount = int(deckWalk.size());
+    }
     // V2_JUMP_LOOPS=1: a TEST knob -- and jump at every landing (the cabin's eave and walls, user 2026-10-30: "I keep getting
     // stuck in the corner of the cabin on the balcony")
     static const bool kJumpLoops = std::getenv("V2_JUMP_LOOPS") != nullptr;
@@ -2298,7 +2404,7 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                     bool houseDug = false;   // (the house arm's -- its hangers wear its table)
                     if (lastSwing_.kind == Swing::Loose) {
                         gSpoilBase = world_.debrisMatBase(lastDebris_.slot);   // (a chip keeps its body's colours)
-                        dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : kDigRadiusVox, simMs_,
+                        dug = world_.carveDebris(physics_, lastDebris_, handBite ? kHandRadiusVox : toolDigR(held_, kDigRadiusVox), simMs_,
                                                  &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
@@ -2307,7 +2413,7 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                                        std::fabs(lastSwing_.point.z - houseHit_.point.z) < 1e-4f) {
                         // A [B] HOUSE'S WOOD (houseSwing): its own voxels, a bite as a tree's -- on the model's own table
                         gSpoilBase = world_.flyerMatBase(houseKinds_[size_t(houses_[size_t(houseHit_.house)].kind)].model);
-                        dug = houseCarve(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
+                        dug = houseCarve(handBite ? kHandRadiusVox : toolDigR(held_, kDigRadiusVox), &spoilVol_, &spoilN_, &spoilAt_, &spoilYaw_)
                                   ? 1u
                                   : 0u;
                         houseDug = true;
@@ -2325,7 +2431,7 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                             bees_.anger(lastSwing_.point, kBeeAngerM);
                         dug = world_.carveModel(lastSwing_.solid, lastSwing_.eye,
                                                 lastSwing_.dir, lastSwing_.reach,
-                                                handBite ? kHandRadiusVox : kDigRadiusVox,
+                                                handBite ? kHandRadiusVox : toolDigR(held_, kDigRadiusVox),
                                                 &spoilVol_, &spoilN_,
                                                 &spoilAt_, &spoilYaw_)
                                   ? 1u
@@ -2336,14 +2442,14 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                         // A CAVE'S ROCK (caveSwing): its own voxels, its own chunk -- on the hit tile's own colour table
                         spoilYaw_ = 0.0f;
                         gSpoilBase = 0u;
-                        dug = caveDig(handBite ? kHandRadiusVox : kDigRadiusVox, &spoilVol_, &spoilN_, &spoilAt_, /*ore=*/!handBite,
+                        dug = caveDig(handBite ? kHandRadiusVox : toolDigR(held_, kDigRadiusVox), &spoilVol_, &spoilN_, &spoilAt_, /*ore=*/!handBite,
                                       &gSpoilBase)
                                   ? 1u
                                   : 0u;
                         caveDug = true;
                     } else {
                         spoilYaw_ = 0.0f;   // terrain is not turned
-                        const int digR = handBite ? kHandRadiusVox : kDigRadiusVox;
+                        const int digR = handBite ? kHandRadiusVox : toolDigR(held_, kDigRadiusVox);
                         // the streamed ground's chunk, read before the dig takes it -- the clipmap's dig throws
                         // nothing (World::dig), so without this a blow left a hole and no chunk (as the shaft's)
                         // (...in the ground's own colours, on the earth swatch's table -- gSpoilBase)
@@ -2408,7 +2514,7 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                         // World::dropScatterUndermined.
                         world_.dropScatterUndermined(
                             physics_, lastSwing_.point,
-                            float(kDigRadiusVox) * VOXEL_M + 0.4f, simMs_);
+                            float(toolDigR(held_, kDigRadiusVox)) * VOXEL_M + 0.4f, simMs_);
                     }
 
                     impFell = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - impT0).count();
@@ -2478,11 +2584,13 @@ piMark("pi:campath");   // (V2 --profile: processInput's GPU by its parts -- the
                             : lastSwing_.kind == Swing::Rock  ? uint8_t(kDebrisStone)
                             : isSoilMat(lastSwing_.material)  ? uint8_t(kDebrisSoil)
                                                               : uint8_t(kDebrisStone);
-                        const int chipSlot = world_.spawnDebris(physics_, spoilVol_, spoilN_, at, kNoVel, kNoSpin,
-                                                                simMs_, spoilYaw_, srcRock, spoilTakes, kAbsorbAnywhere,
-                                                                gSpoilBase);
+                        // (a metal tool's big bite in the standard chunks -- spawnSpoilChunks; a stone tool's, whole)
+                        (void)kNoVel, (void)kNoSpin;
                         // A CHUNK OF THE STREAMED GROUND stands on its window's voxels, never on the coarse patch
-                        // (user 2026-10-18 -- see v2PatchVsGroundChip in physics.h)
+                        // (user 2026-10-18 -- see v2PatchVsGroundChip in physics.h) -- every piece of it (spawnSpoilChunks)
+                        const int chipSlot = spawnSpoilChunks(world_, physics_, spoilVol_, spoilN_, at, simMs_, spoilYaw_, srcRock,
+                                                              spoilTakes, kAbsorbAnywhere, gSpoilBase,
+                                                              clip_.ok && lastSwing_.kind == Swing::Ground);
                         if (chipSlot >= 0 && clip_.ok && lastSwing_.kind == Swing::Ground)
                             physics_.markGroundChip(world_.debrisBody(chipSlot));
                     }

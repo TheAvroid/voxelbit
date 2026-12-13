@@ -96,6 +96,31 @@ class Eagles {
     }
     bool ready() const { return !models_.empty(); }
 
+    // THE TRAILER'S EAGLE (user 2026-12-10: "make the eagle more obvious in the clip" -- the west-slope take): the app
+    // calls this every frame while V2_EAGLE_PIN is set (app_frame.cpp), with a centre that rides the camera, BEFORE
+    // update(). Eagle i then wheels round it at its own soar (r m, dir, from phase ph0), grown from the first frame (no
+    // fade-in), its height the centre's (not eased off the ground), never left behind or drifted. Off unless set: the
+    // game never calls it.
+    // FLAP (user 2026-12-10: "make the eagle flap its wings constantly in the clip as its going around in circles"):
+    // flap != 0 -> it beats from its first frame and never stops to soar (no runs, no glide between).
+    void pin(int i, float cx, float cy, float cz, float r, float dir, float ph0, bool flap = false) {
+        if (!ready() || i < 0 || size_t(i) >= eagles_.size()) return;
+        Eagle &e = eagles_[size_t(i)];
+        if (!e.live || !e.pinned) {
+            e = Eagle{};
+            e.live = e.pinned = true;
+            e.age = 10.0f;
+            e.dir = dir < 0.0f ? -1.0f : 1.0f;
+            e.ph = ph0;
+            e.om = e.dir * kSoarMs / std::max(r, 1.0f);
+            e.nextFlap = flap ? 1e30f : clock_ + 1.5f;
+            if (flap) e.flapFrom = clock_, e.flapUntil = 1e30f;
+            e.nextDrift = 1e30f;
+            e.y = cy;
+        }
+        e.cx = e.tx = cx, e.cz = e.tz = cz, e.alt = cy, e.r = std::max(r, 1.0f);
+    }
+
     void update(float dt, const Vec3 &player) {
         if (!ready() || !ground || !wood) return;
         clock_ += dt;
@@ -108,20 +133,20 @@ class Eagles {
             e.age += dt;
             // LEFT BEHIND: the circle, not the bird, is what is far
             const float cdx = e.cx - player.x, cdz = e.cz - player.z;
-            if (cdx * cdx + cdz * cdz > kGoneM * kGoneM) {
+            if (!e.pinned && cdx * cdx + cdz * cdz > kGoneM * kGoneM) {
                 e.live = false;
                 e.retry = clock_ + 4.0f;
                 continue;
             }
             // THE CIRCLE DRIFTS: every minute or so toward a new centre over the birch
-            if (clock_ >= e.nextDrift) {
+            if (!e.pinned && clock_ >= e.nextDrift) {
                 const float a = u01(uint32_t(i), 0xEA71u) * 6.2831853f, d = 30.0f + 50.0f * u01(uint32_t(i), 0xEA72u);
                 const float tx = e.cx + std::sin(a) * d, tz = e.cz + std::cos(a) * d;
                 if (wood(tx, tz) & kWoodBirch) e.tx = tx, e.tz = tz;
                 e.nextDrift = clock_ + 45.0f + 60.0f * u01(uint32_t(i), 0xEA73u);
             }
             const float mx = e.tx - e.cx, mz = e.tz - e.cz, ml = std::sqrt(mx * mx + mz * mz);
-            if (ml > 0.5f) e.cx += mx / ml * kDriftMs * dt, e.cz += mz / ml * kDriftMs * dt;
+            if (!e.pinned && ml > 0.5f) e.cx += mx / ml * kDriftMs * dt, e.cz += mz / ml * kDriftMs * dt;
             // ROUND THE CIRCLE -- and the heading and the bank are the CIRCLE'S,
             // worked out, not differenced off the last frame. The bank was
             // v.om/g with om = (the heading's change)/dt, and a frame time that
@@ -136,7 +161,7 @@ class Eagles {
             // (a raven: about the player's height and a little over, never under 20 m off the ground -- see ravens)
             const float want = ravens ? std::max(std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + 20.0f, player.y + e.alt)
                                       : std::max(ground(e.x, e.z), ground(e.cx, e.cz)) + e.alt;
-            e.y += (want - e.y) * (1.0f - std::exp(-0.3f * dt));
+            e.y = e.pinned ? e.alt : e.y + (want - e.y) * (1.0f - std::exp(-0.3f * dt));
             // A FEW BEATS now and then, else the soar: WHOLE beats, so the last
             // one ends on frame 0 -- the soar -- and the wings come to rest
             // without a jump (see songgen::eagleFrame)
@@ -186,7 +211,7 @@ class Eagles {
 
   private:
     struct Eagle {
-        bool live = false;
+        bool live = false, pinned = false;   // (pinned: the trailer's eagle -- see pin)
         float cx = 0, cz = 0, tx = 0, tz = 0;   // the circle's centre, and where it drifts to
         float r = 40.0f, ph = 0.0f, dir = 1.0f, alt = 60.0f;
         float x = 0, y = 0, z = 0, th = 0, om = 0;

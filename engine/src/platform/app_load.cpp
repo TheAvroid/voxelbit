@@ -1672,6 +1672,20 @@ void ForestApp::onLoad(Falcor::RenderContext *ctx) {
                      v2::mat::AIR;
             std::printf("  reserve  %d glow colour(s) for the vr showcase\n", n);
         }
+        // ...AND REDSTONE.BAT'S TWO (the lit wire's red, the lit bulb's glass): the same argument -- by buildRedstone the
+        // table refuses them ("wire lit material 0") -- and kept from every model's private table (setNoShare), or a
+        // private slot of the same number glows with them (ui/app_redstone.cpp)
+        if (redstoneOn()) {
+            int n = 0;
+            for (const auto &c : redstoneGlowRgb()) {
+                const uint8_t id = world_.palette.forModelColor(c, /*conifer=*/false, /*exact=*/true, 0, false);
+                if (id == v2::mat::AIR) continue;
+                world_.noteHeldMtl(id);
+                world_.palette.setNoShare(id);
+                ++n;
+            }
+            std::printf("  reserve  %d glow colour(s) for the redstone deck\n", n);
+        }
 
         const int took = HeldItem::prewarmColors(
             world_,

@@ -2959,6 +2959,18 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             ravens_.update(dt, player_.pos);
             ravens_.publish(world_, kRavenBand0);
         }
+        // (THE TRAILER'S EAGLE, user 2026-12-10 -- ai/eagles.h pin: V2_EAGLE_PIN="ahead up right r dir ph" puts eagle 0 on a
+        //  circle round a point that rides the camera, ahead along the level look, up over the eye, to its right, so it
+        //  wheels across the shot however the path climbs. Unset: nothing -- never in the game)
+        static const char *eaglePin = std::getenv("V2_EAGLE_PIN");
+        if (eaglePin && *eaglePin && eagles_.ready()) {
+            // (a 7th value, flap: 1 = it beats its wings the whole take, never soars -- user 2026-12-10)
+            float ah = 40.0f, up = 12.0f, rt = 0.0f, r = 14.0f, dir = 1.0f, ph = 0.0f, flap = 0.0f;
+            std::sscanf(eaglePin, "%f %f %f %f %f %f %f", &ah, &up, &rt, &r, &dir, &ph, &flap);
+            const float yr = yaw_ * 0.017453293f, fx = std::sin(yr), fz = -std::cos(yr);   // (the look, level; right = (-fz, fx))
+            eagles_.pin(0, pos_.x + fx * ah - fz * rt, pos_.y + up, pos_.z + fz * ah + fx * rt, r, dir, ph, flap != 0.0f);
+            for (int k = 1; k < kEagleSlots; ++k) eagles_.killSlot(k);   // (the one eagle: no second speck wandering in)
+        }
         if (!arcticHere_ && !sonoranOnly) eagles_.update(dt, player_.pos);   // (no eagles over Antarctica -- their band cleared on the way in)
         if (!sonoranOnly) eagles_.publish(world_);
         gLifeProf.mark("eagles");
@@ -2992,7 +3004,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         }
         publishDeckTree();
         // ...and the bare hand, whatever the kit holds (see deckHandWas_)
-        if (held_.ready() && held_.bareTool() >= 0 && !deckCow()) {   // (asseteditor.bat's animal room: your kit, as on earth.bat)
+        if (held_.ready() && held_.bareTool() >= 0 && !deckCow() && !redstoneOn()) {   // (asseteditor.bat's animal room, and redstone.bat's barrel tools -- user 2026-12-12 "the tools keep dissapearing": your kit, as on earth.bat)
             if (deckHandWas_ < 0) deckHandWas_ = held_.selected();
             held_.select(held_.bareTool());
         }
@@ -3399,8 +3411,11 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             tracer_.bulbRadiance = Vec3(1.00f, 0.86f, 0.66f) * 12.0f;
             tracer_.bulbMtl = uint32_t(world_.levelBulbMtl());
         } else {
-            tracer_.bulbMtl = 0xFFFFFFFFu;   // kNoBulb
-            tracer_.bulbs.clear();
+            // (redstone.bat's deck: its lit bulb's lamp, set by publishRedstone, is left as it is -- written with ?: and
+            //  no new block, which would rename frameBody's local structs below and blink would refuse the reload)
+            const bool rsDeck = redstoneOn() && world_.staged();
+            tracer_.bulbMtl = rsDeck ? tracer_.bulbMtl : 0xFFFFFFFFu;   // kNoBulb
+            tracer_.bulbs.resize(rsDeck ? tracer_.bulbs.size() : size_t(0));
         }
         // ...AND THE EMBERS JOIN THEM. See publishSparkLights.
         publishSparkLights();

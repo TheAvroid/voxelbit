@@ -329,6 +329,13 @@
     float drawFpsReadout(float inset, float fbH, bool showFps, bool extraInfo);       // the corner's frame rate (app_gui.cpp)
     float stageHoldY_ = std::numeric_limits<float>::quiet_NaN();   // the deck's walker's floor when flight ended under it (clampToStage)
     void publishDeckTree();
+    // REDSTONE.BAT (V2_REDSTONE, ui/app_redstone.cpp -- ui/redstone.h): the lever, the wire and the bulb on the deck
+    static bool redstoneOn();
+    static std::vector<std::array<uint8_t, 4>> redstoneGlowRgb();
+    void buildRedstone();
+    void publishRedstone();
+    bool redstoneClick(const Vec3 &eye, const Vec3 &dir);   // a click on the lever flips it (true: taken)
+    RedstoneRig redstone_;
     void publishDeckCow();
     bool deckTreeKey(const Falcor::KeyboardEvent &e);
     void deckFell();         // asset.bat [F]: the shown tree fells itself on the deck (physics.bat's raw rules); again stands it up

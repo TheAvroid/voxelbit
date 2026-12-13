@@ -170,7 +170,8 @@ REM Cumulus ones. Only here. V2_BLOCKY_CELL = a cell, metres (400). (THIS FILE W
 set "V2_BLOCKY_CLOUDS=1"
 set "WORLD=--clip-dem %MAPDEM% --no-dome --granite"
 echo(%ARGS% | findstr /i /c:"--clip-dem" >nul && set "WORLD="
-set GAMEARGS=--loading-window --load-trace --build-mode --kit flint_and_steel --water smooth %WORLD% %ARGS%
+REM (THE KIT: a stone hoe alone, in hand -- user 2026-12-11: "on test.bat, only spawn me with a stone hoe"; was flint_and_steel)
+set GAMEARGS=--loading-window --load-trace --build-mode --kit stone_hoe --water smooth %WORLD% %ARGS%
 
 REM What blink runs when a file under engine\src changes: the compile of the object file(s) that file went into, with the
 REM build's own flags (engine\tools\live-compile.ps1 -> build-live\live-objects.txt). It never links -- the running exe is

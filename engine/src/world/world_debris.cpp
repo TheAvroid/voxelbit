@@ -246,6 +246,8 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
         for (int i = 0; i < kDebrisInstances; ++i) {
             const Debris &d = debris_[i];
             if (!d.live || d.absorbing || d.hurtT0 > -1e8) continue;
+            // (a WHOLE felled body too big to carry -- one that never broke -- has no clock: see the sweep below)
+            if (d.felled && !d.loot && d.voxels > kAbsorbSize && d.lifeMs <= 0.0) continue;
             const double life = d.lifeMs > 0.0 ? d.lifeMs : ((d.felled || d.scenery) ? kFelledLifeMs : kDebrisLifeMs);
             if (nowMs - d.bornMs <= life) continue;
             int at = gExpirePickN;
@@ -289,6 +291,46 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
     const auto ud1 = std::chrono::steady_clock::now();
     // ...AND EVERYTHING THAT CHANGED UNDER A FROZEN PIECE SINCE LAST FRAME.
     applyThaws(ph);
+    // -- NOTHING FLOATS: A SLEEPING PIECE WITH NOTHING UNDER IT IS WOKEN -------------------------------------------------
+    // (user 2026-12-13: "make sure to apply this fix on the trees and anything else. chunks should settle, not float" --
+    //  the physics watch had 166 of the cabin's 634 pieces FLOATING, most "asleep; held by NOTHING; under it nothing
+    //  within 3 m".) A body asleep is not simulated, so whatever took its floor away -- a static dropped without waking
+    //  (applyThaws), a hand-over that left it asleep -- leaves it where it hung. A quarter of the slots every 125 ms (each
+    //  one twice a second): asleep, not held, and nothing under it within its reach (supportBelow, the watch's own test)
+    //  -> woken, and re-floored this pass (winNow). It falls to whatever is under it, or settles and sleeps again.
+    {
+        static int sweep = 0;
+        static double sweepMs = -1e18;
+        if (nowMs - sweepMs >= 125.0) {
+            sweepMs = nowMs;
+            const int part = sweep++ & 3;
+            int woke = 0;
+            for (int i = part; i < kDebrisInstances; i += 4) {
+                Debris &d = debris_[i];
+                if (!d.live || d.unseen || d.absorbing || d.frozen || d.phys < 0) continue;
+                const int st = ph.stateOf(d.phys);
+                if (st < 0 || !(st & 1) || (st & 2)) continue;   // (awake, or kinematic -- held by its owner)
+                // (down its middle AND its four corners: an L of a chunk, or one bridging a gap, has its support off
+                //  the middle -- one ray finding anything leaves it be)
+                Vec3 bl{0, 0, 0}, bh{0, 0, 0};
+                if (!ph.boundsOf(d.phys, &bl, &bh)) continue;
+                const float reach = (d.pos.y - bl.y) + 0.35f;
+                const float ix = 0.1f * (bh.x - bl.x), iz = 0.1f * (bh.z - bl.z);
+                const Vec3 from[5] = {d.pos, Vec3{bl.x + ix, d.pos.y, bl.z + iz}, Vec3{bh.x - ix, d.pos.y, bl.z + iz},
+                                      Vec3{bl.x + ix, d.pos.y, bh.z - iz}, Vec3{bh.x - ix, d.pos.y, bh.z - iz}};
+                bool held = false;
+                for (int k = 0; k < 5 && !held; ++k) held = ph.supportBelow(d.phys, from[k], reach) != 0;
+                if (held) continue;
+                ph.wake(d.phys);
+                d.winNow = true;
+                d.stillT0 = -1.0;
+                ++woke;
+            }
+            static int said = 0;
+            if (woke > 0 && said++ < 20)
+                std::printf("  debris   %d piece(s) asleep over nothing -- woken to fall%c", woke, 10), std::fflush(stdout);
+        }
+    }
     const auto ud2 = std::chrono::steady_clock::now();
     udDrainMs_ = std::chrono::duration<double, std::milli>(ud1 - ud0).count();
     udThawMs_ = std::chrono::duration<double, std::milli>(ud2 - ud1).count();
@@ -1695,7 +1737,11 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 // it just happens while nobody is waiting for it.
                 const bool byClock = falls
                                          ? (d.breakNow ||
-                                            ((!(rawPhysics() && d.felled) || d.topples) &&   // (raw: no clock for a felled tree -- above;
+                                            // (...but a SEVERED body that does not go over -- a cut-loose piece of the cabin,
+                                            //  a rock -- is on the clock on raw too: user 2026-12-13, "the cabin should break
+                                            //  into chunks shortly after it gets seperated from its base, similar to the
+                                            //  trees". The spawn's tower came loose whole, stood 1.6 deg over, never broke.)
+                                            ((!(rawPhysics() && d.felled) || d.topples || d.severed) &&   // (raw: no clock for a felled tree -- above;
                                              // ...but a raw tree going over has its pieces BUILT at once, as everywhere else, and
                                              // HELD until it hits (world_shatter's onTheClock) -- so the swap is the step it hits)
                                              age > kBreakAfterMs - kShatterLeadMs))
@@ -2110,7 +2156,13 @@ void World::updateDebris(Physics &ph, const Vec3 &eye, double nowMs,
                 }
             }
         }
-        else if (nowMs - d.bornMs >
+        // A WHOLE FELLED BODY NEVER EXPIRES (player report 2026-12-13, game.log: the spawn's fire tower, 95,425 voxels cut
+        // loose from its beams and stairs, settled 1.6 deg over on what was left, stood -- on raw physics nothing breaks a
+        // body that does not fall -- and was retired WHOLE at kFelledLifeMs, 60 s after it came loose: "it disappeared").
+        // The minute is for the CHUNKS a break leaves (loot) and for twigs too small to bother breaking; a body too big to
+        // carry that never broke is a standing structure, and it stays until it falls, breaks, or the ring leaves it.
+        else if (!(d.felled && !d.loot && d.voxels > kAbsorbSize && d.lifeMs <= 0.0) &&
+                 nowMs - d.bornMs >
                  (d.lifeMs > 0.0 ? d.lifeMs
                                  : ((d.felled || d.scenery) ? kFelledLifeMs
                                                             : kDebrisLifeMs))) {

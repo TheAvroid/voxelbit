@@ -1638,6 +1638,31 @@ static void benchBuildPops() {
     }
 }
 
+// THE CABIN'S BENCH GOES WITH ITS FLOOR (user 2026-12-13: "the barrel and crafting bench are left floating. attach them to
+// the floor of the cabin. when the cabin breaks so should the barrel and the bench" -- see propGrid, app_actions.cpp): the
+// floor under the cabin's bench spot gone, the bench standing there becomes a body of its own voxels where it is drawn --
+// on the floor that is falling, on the cabin's clock -- and the spot is let go (not kept: the check's own "its lookout
+// gone" hides it). -> true: no bench here, now or again
+int spawnPropBody(World &w, Physics &ph, int model, int sx, int sy, int sz, const Vec3 &mid, const Vec3 &right, const Vec3 &into,
+                  double nowMs);                                                                    // (app_actions.cpp)
+bool houseFloorGone(const std::vector<uint8_t> &ids, int sx, int sy, int sz, float fx, float fy, float fz);   // (app_actions.cpp)
+extern double gCabinFellMs;   // (app_actions.cpp houseCollapse: a body came off a house -- look now, not within the second)
+static bool cabinBenchFalls(World &w, Physics &ph, const std::vector<uint8_t> *ids, int sx, int sy, int sz, double hwx, double hwz,
+                            float hy, double wx, double wz, float y, double ox, double oz, double nowMs) {
+    if (!ids || !houseFloorGone(*ids, sx, sy, sz, float((wx - hwx) / double(VOXEL_M)), (y - hy) / VOXEL_M, float((wz - hwz) / double(VOXEL_M))))
+        return false;
+    for (int i = 0; i < kBenchMax; ++i) {
+        const BenchSpot &b = gBenchSpots[i];
+        if (!gCabinBenchM[i] || !b.on || std::fabs(b.wx - wx) > 0.01 || std::fabs(b.wz - wz) > 0.01 || std::fabs(b.y - y) > 0.01f ||
+            gBenchModel < 0)
+            continue;
+        const Vec3 up(0.0f, 1.0f, 0.0f), into = editFwd(b.yaw) * -1.0f, right = cross(up, into);
+        spawnPropBody(w, ph, gBenchModel, gBenchSx, gBenchSy, gBenchSz,
+                      Vec3(float(b.wx - ox), b.y + float(gBenchSy) * VOXEL_M * 0.5f, float(b.wz - oz)), right, into, nowMs);
+    }
+    return true;
+}
+
 void ForestApp::tickEditor(float dt) {
     if (!world_.levelOn()) {
         if (editOn_) {
@@ -2068,7 +2093,7 @@ void ForestApp::tickEditor(float dt) {
         }
         // THE CABIN'S BENCH (see gCabinBenchM): once a second, every fire lookout (House::kind 0) has one where its table
         // stood -- set when missing (a launch, a blink reload, /bench clear), and one whose lookout is gone taken away
-        if (simMs_ - gCabinBenchCheckMs > 1000.0) {
+        if (simMs_ - gCabinBenchCheckMs > 1000.0 || gCabinFellMs > gCabinBenchCheckMs) {   // (...or a body just came off a house)
             gCabinBenchCheckMs = simMs_;
             if (!gBenchTried) gBenchTried = true, gBenchCheckMs = simMs_, loadBench();
             bool keep[kBenchMax] = {};
@@ -2080,6 +2105,10 @@ void ForestApp::tickEditor(float dt) {
                     const double wx = h.wx + (double(cx0) + 0.5 * double(gBenchSx)) * double(VOXEL_M);
                     const double wz = h.wz + (double(kCabinTableBackZ) + 0.5 * double(gBenchSz)) * double(VOXEL_M);
                     const float y = h.baseY + kCabinBenchY * VOXEL_M;
+                    if (cabinBenchFalls(world_, physics_, h.hurt ? &h.hurt->ids : nullptr, houseKind(h).sx, houseKind(h).sy,
+                                        houseKind(h).sz, h.wx, h.wz, h.baseY, wx, wz, y, clip_.ok ? clip_.originX : 0.0,
+                                        clip_.ok ? clip_.originZ : 0.0, simMs_))
+                        continue;   // (its floor went: the bench is a body now -- see cabinBenchFalls)
                     int at = -1;
                     for (int i = 0; i < kBenchMax && at < 0; ++i)
                         if (gCabinBenchM[i] && gBenchSpots[i].on && std::fabs(gBenchSpots[i].wx - wx) < 0.01 &&

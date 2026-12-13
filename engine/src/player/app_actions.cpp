@@ -2088,8 +2088,14 @@ bool ForestApp::strikeLife() {
     // one-shot arrow (arrowShots 1 -- `need` is 1 for every kind, a bear's and a shark's too; the rifle's `certain` is
     // NOT, it keeps roundsToKill's 2s and 3s). It takes nothing from the trees.
     const bool spear = held_.ready() && held_.carrying() && spearTool_ >= 0 && held_.selected() == spearTool_;
+    // THE DIAMOND KNIFE ONE-HITS THE SMALL LIFE (user 2026-12-12: "the diamond knife should 1 hit all the small animals"):
+    // struck as a full-draw arrow (arrowShots 1) -- strike's `little` (frail, the bunny's size, or a small-life kind) dies
+    // to it in one, the bigger life in kBigArrowHits, as an arrow
+    const bool knife = held_.ready() && held_.carrying() && held_.selected() >= 0 && held_.tool(held_.selected()).name &&
+                       std::strcmp(held_.tool(held_.selected()).name, "diamond knife") == 0;
     const LifeHits::Blow b = spear ? lifeHits_.strike(world_, slot, kind, true, simMs_, /*arrow*/ true, false, LifeHits::kSpearShots)
-                                   : lifeHits_.strike(world_, slot, kind, axe, simMs_);
+                             : knife ? lifeHits_.strike(world_, slot, kind, true, simMs_, /*arrow*/ true, false, 1)
+                                     : lifeHits_.strike(world_, slot, kind, axe, simMs_);
     lastKilled_ = b.killed;
     if (!b.landed) return false;
     // HIT THE HORSE YOU RIDE AND IT THROWS YOU (user 2026-11-20: "if you hit the horse it should knock you off"): down
@@ -3683,6 +3689,75 @@ void ForestApp::houseSwingFrom(Swing *s, const Vec3 &eye, const Vec3 &dir, float
     }
 }
 
+// -- THE CABIN'S BARREL AND BENCH GO WITH ITS FLOOR, AND ITS STUBS BREAK WITH IT (user 2026-12-13) ----------------------
+// ("the barrel and crafting bench are left floating. attach them to the floor of the cabin. when the cabin breaks so should
+//  the barrel and the bench" -- a picture: both hanging in the sky where the lookout's room had been. Then: "when the cabin
+//  breaks into chunks, let the bottom peices that are in the ground that were left behind also break into chunks" -- the
+//  legs' and the stairs' stubs standing in the dirt.)
+// NOTHING IS PINNED TO ANYTHING. When the floor under a prop comes away, the prop becomes a rigid body of its own voxels
+// where it is drawn, standing ON that floor -- the solver carries it down with it, bodies meet bodies -- and it is on the
+// same clock as the cabin's own body (spawnSeveredBody: severed, kBreakAfterMs), so it breaks into chunks as the cabin does.
+// THE STUBS (houseCollapse): when a collapse takes away more of the house than stands above the ground after it, every
+// piece still standing above the ground comes away too, as a body of its own on that clock -- they break with the cabin.
+// The buried rows stay: under the terrain they are not seen, and a body born inside the ground is thrown out of it.
+
+// a model's own voxels (x + z*sx + y*sx*sz) turned to the world's axes as the prop is drawn -- its x along `right`, its z
+// along `into`, each rounded to the nearest axis -- as a body's grid, its ids through flyerId
+static std::vector<uint8_t> propGrid(const World &w, int model, int sx, int sy, int sz, Vec3 right, Vec3 into, int *gx, int *gz) {
+    const auto axis = [](const Vec3 &v) {
+        return std::fabs(v.x) >= std::fabs(v.z) ? Vec3(v.x >= 0.0f ? 1.0f : -1.0f, 0.0f, 0.0f)
+                                                : Vec3(0.0f, 0.0f, v.z >= 0.0f ? 1.0f : -1.0f);
+    };
+    right = axis(right), into = axis(into);
+    const bool along = std::fabs(right.x) > 0.5f;   // (its x along the world's x)
+    *gx = along ? sx : sz, *gz = along ? sz : sx;
+    const std::vector<uint8_t> &v = w.flyerVoxels(model);
+    std::vector<uint8_t> g;
+    if (sx <= 0 || sy <= 0 || sz <= 0 || v.size() != size_t(sx) * size_t(sy) * size_t(sz)) return g;
+    g.assign(size_t(*gx) * size_t(sy) * size_t(*gz), mat::AIR);
+    for (int y = 0; y < sy; ++y)
+        for (int z = 0; z < sz; ++z)
+            for (int x = 0; x < sx; ++x) {
+                const uint8_t e = v[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)];
+                if (!e) continue;
+                const float u = float(x) + 0.5f - 0.5f * float(sx), t = float(z) + 0.5f - 0.5f * float(sz);
+                const float wx = u * right.x + t * into.x, wz = u * right.z + t * into.z;
+                const int X = int(std::floor(wx + 0.5f * float(*gx))), Z = int(std::floor(wz + 0.5f * float(*gz)));
+                if (X < 0 || Z < 0 || X >= *gx || Z >= *gz) continue;
+                g[size_t(X) + size_t(Z) * size_t(*gx) + size_t(y) * size_t(*gx) * size_t(*gz)] = w.flyerId(model, e);
+            }
+    return g;
+}
+// ...AS A BODY where it is drawn (mid: its middle, local), on the cabin's clock -> its slot, -1 none (also app_mapedit.cpp's
+// bench)
+int spawnPropBody(World &w, Physics &ph, int model, int sx, int sy, int sz, const Vec3 &mid, const Vec3 &right, const Vec3 &into,
+                  double nowMs) {
+    int gx = 0, gz = 0;
+    std::vector<uint8_t> g = propGrid(w, model, sx, sy, sz, right, into, &gx, &gz);
+    if (g.empty()) return -1;
+    const int slot = w.spawnSeveredBody(ph, std::move(g), gx, sy, gz, mid, w.flyerMatBase(model), uint8_t(kDebrisWood), nowMs,
+                                        Vec3(0.0f, 0.0f, 0.0f));
+    std::printf("  house    a prop on the floor that went (model %d, %d x %d x %d) -> %s%c", model, gx, sy, gz,
+                slot >= 0 ? "a body, on the cabin's clock" : "NO body (no slot)", 10);
+    std::fflush(stdout);
+    return slot;
+}
+// the struck house's voxels (x + z*sx + y*sx*sz) just under a prop's foot all gone -- 3 x 3 across, the two layers under
+// it; fx fy fz: its foot's middle in the house's voxels
+bool houseFloorGone(const std::vector<uint8_t> &ids, int sx, int sy, int sz, float fx, float fy, float fz) {
+    if (ids.size() != size_t(sx) * size_t(sy) * size_t(sz)) return false;
+    const int cx = int(std::floor(fx)), cz = int(std::floor(fz)), y0 = int(std::floor(fy - 0.25f));
+    for (int y = y0 - 1; y <= y0; ++y)
+        for (int z = cz - 1; z <= cz + 1; ++z)
+            for (int x = cx - 1; x <= cx + 1; ++x) {
+                if (x < 0 || y < 0 || z < 0 || x >= sx || y >= sy || z >= sz) continue;
+                if (ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * size_t(sx) * size_t(sz)] != mat::AIR) return false;
+            }
+    return true;
+}
+// (houseCollapse -> app_mapedit's cabin bench check: a body came off a house, look at the benches now)
+double gCabinFellMs = -1e12;
+
 // (a house's voxels meshed as a tree's carved copy is -- ids already on the model's table, so entry = id)
 static VoxMesh meshHouse(const VoxAsset &a) {
     std::vector<uint8_t> identity(256);
@@ -3804,6 +3879,112 @@ bool ForestApp::houseCollapse(House &h) {
     std::printf("  house    %zu voxels cut off from the ground -> %s (%d x %d x %d at voxel %d %d %d)%c", loose,
                 slot >= 0 ? "a body, to fall and break" : (loose >= 8 ? "NO body (no slot)" : "crumbs, gone"), cx, cy, cz, x0, y0, z0, 10);
     std::fflush(stdout);
+    if (slot < 0) return true;
+    // ...THE BARRELS STANDING ON A FLOOR THAT WENT WITH IT (see propGrid; the cabin's bench: tickEditor, told by gCabinFellMs).
+    // A barrel kept by the ground (onGround) is not one of these -- it walks down to whatever is under it (tickBarrels)
+    gCabinFellMs = simMs_;
+    for (size_t i = 0; i < barrels_.size();) {
+        const PlacedBarrel &b = barrels_[i];
+        const int k = std::clamp(b.kind, 0, 1);
+        const float fx = float((b.wx - h.wx) / double(VOXEL_M)), fz = float((b.wz - h.wz) / double(VOXEL_M));
+        const float fy = (b.y - VOXEL_M - h.baseY) / VOXEL_M;   // (its foot -- tickBarrels' base)
+        const bool goes = !b.onGround && barrelModel_[k] >= 0 && fx >= 0.0f && fz >= 0.0f && fy >= 0.0f && fx < float(sx) &&
+                          fz < float(sz) && fy < float(sy) && houseFloorGone(d.ids, sx, sy, sz, fx, fy, fz);
+        const Vec3 r(std::sin(b.yaw), 0.0f, std::cos(b.yaw)), in(-r.z, 0.0f, r.x);   // (barrelAxes)
+        const float foot = h.baseY + std::ceil(fy - 0.01f) * VOXEL_M;               // (on the floor's top, not into it)
+        const Vec3 at(float(b.wx - ox), foot + 0.5f * float(barrelSy_[k]) * VOXEL_M, float(b.wz - oz));
+        if (!goes || spawnPropBody(world_, physics_, barrelModel_[k], barrelSx_[k], barrelSy_[k], barrelSz_[k], at, r, in, simMs_) < 0) {
+            ++i;
+            continue;
+        }
+        closeBarrel();
+        barrels_.erase(barrels_.begin() + std::ptrdiff_t(i));
+        barrelDirty_ = true;
+    }
+    // ...AND THE STUBS: more came away than stands above the ground now -- the cabin is down -- so every piece still above
+    // the ground comes away as well, each a body on the same clock (see propGrid). The rows under the ground are as above
+    std::vector<int> buriedAt(plane, 1);
+    size_t standing = 0;
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            int buried = hk.footVox;
+            if (clip_.ok) {
+                const float top = clip_.topAt(float(h.wx - ox) + (float(x) + 0.5f) * VOXEL_M, float(h.wz - oz) + (float(z) + 0.5f) * VOXEL_M);
+                if (top > -1e29f) buried = int(std::floor((top - h.baseY) / VOXEL_M - 0.5f)) + 1;
+            }
+            buried = std::clamp(buried, 1, sy);
+            buriedAt[size_t(x) + size_t(z) * size_t(sx)] = buried;
+            for (int y = buried; y < sy; ++y) standing += d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != mat::AIR;
+        }
+    // (EVERY WINDOW OVER THE HOUSE IS STALE once something has come off it -- see World::staleWindowsIn: the bodies just
+    //  made here cut theirs from the house a moment before the next change to it)
+    const Vec3 hlo(float(h.wx - ox) - 0.5f, h.baseY - 0.5f, float(h.wz - oz) - 0.5f);
+    const Vec3 hhi = hlo + Vec3(float(sx) * VOXEL_M + 1.0f, float(sy) * VOXEL_M + 1.0f, float(sz) * VOXEL_M + 1.0f);
+    if (standing == 0 || loose < standing) {
+        world_.staleWindowsIn(physics_, hlo, hhi);
+        return true;
+    }
+    const auto above = [&](size_t i) {
+        const int r = int(i % plane);
+        return d.ids[i] != mat::AIR && int(i / plane) >= buriedAt[size_t(r)];
+    };
+    std::vector<uint8_t> took(n, 0);
+    std::vector<uint32_t> part;
+    int stubs = 0, stubVox = 0, crumbs = 0;
+    for (size_t s = 0; s < n; ++s) {
+        if (took[s] || !above(s)) continue;
+        part.clear();
+        part.push_back(uint32_t(s));
+        took[s] = 1;
+        int a0 = sx, b0 = sy, c0 = sz, a1 = -1, b1 = -1, c1 = -1;
+        for (size_t k = 0; k < part.size(); ++k) {
+            const size_t i = part[k];
+            const int y = int(i / plane), r = int(i % plane), z = r / sx, x = r % sx;
+            a0 = std::min(a0, x), a1 = std::max(a1, x), b0 = std::min(b0, y), b1 = std::max(b1, y), c0 = std::min(c0, z), c1 = std::max(c1, z);
+            for (int dy = -1; dy <= 1; ++dy)
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int X = x + dx, Y = y + dy, Z = z + dz;
+                        if (X < 0 || Y < 0 || Z < 0 || X >= sx || Y >= sy || Z >= sz) continue;
+                        const size_t j = size_t(X) + size_t(Z) * size_t(sx) + size_t(Y) * plane;
+                        if (took[j] || !above(j)) continue;
+                        took[j] = 1;
+                        part.push_back(uint32_t(j));
+                    }
+        }
+        const int px = a1 - a0 + 1, py = b1 - b0 + 1, pz = c1 - c0 + 1;
+        if (part.size() < 8) {   // (a crumb, as above: simply gone)
+            for (const uint32_t i : part) d.ids[i] = mat::AIR;
+            ++crumbs;
+            continue;
+        }
+        std::vector<uint8_t> pc(size_t(px) * size_t(py) * size_t(pz), mat::AIR);
+        for (const uint32_t i : part) {
+            const int y = int(i / plane), r = int(i % plane), z = r / sx, x = r % sx;
+            pc[size_t(x - a0) + size_t(z - c0) * size_t(px) + size_t(y - b0) * size_t(px) * size_t(pz)] = d.ids[i];
+        }
+        const Vec3 pm(float(h.wx - ox) + (float(a0) + 0.5f * float(px)) * VOXEL_M, h.baseY + (float(b0) + 0.5f * float(py)) * VOXEL_M,
+                      float(h.wz - oz) + (float(c0) + 0.5f * float(pz)) * VOXEL_M);
+        if (world_.spawnSeveredBody(physics_, std::move(pc), px, py, pz, pm, world_.flyerMatBase(hk.model), uint8_t(kDebrisWood), simMs_,
+                                    Vec3(0.0f, 0.0f, 0.0f)) < 0)
+            continue;   // (no slot: it stands, as it was)
+        for (const uint32_t i : part) d.ids[i] = mat::AIR;
+        ++stubs, stubVox += int(part.size());
+    }
+    for (int z = 0; z < sz; ++z)
+        for (int x = 0; x < sx; ++x) {
+            int16_t top = 0;
+            for (int y = sy - 1; y >= 0; --y)
+                if (d.ids[size_t(x) + size_t(z) * size_t(sx) + size_t(y) * plane] != mat::AIR) {
+                    top = int16_t(y + 1);
+                    break;
+                }
+            d.colTop[size_t(x) + size_t(z) * size_t(sx)] = top;
+        }
+    world_.staleWindowsIn(physics_, hlo, hhi);
+    std::printf("  house    the cabin is down (%zu came away, %zu stood above the ground): %d stub(s) of %d voxels -> bodies, "
+                "%d crumb(s) gone%c", loose, standing, stubs, stubVox, crumbs, 10);
+    std::fflush(stdout);
     return true;
 }
 
@@ -3856,6 +4037,11 @@ bool ForestApp::houseCarve(int radiusVox, std::vector<uint8_t> *spoil, int *n, V
                float(h.wz - oz) + (float(mz) + 0.5f) * VOXEL_M);
     *yaw = 0.0f;
     world_.setHangAt(*at, 0.0f);
+    // ...AND EVERY WINDOW OVER THE BITE IS STALE NOW, as a bite in a tree or the ground makes it (world_edits.cpp's thawAt
+    // world=true) -- a house never said so: the chunks round its foot stood on the wood the next blow took, and the
+    // lookout's own chunks, joining those windows, hung in the air where it had stood (user 2026-12-13)
+    world_.staleWindowsIn(physics_, *at - Vec3(1.0f, 1.0f, 1.0f) * (float(radiusVox + 4) * VOXEL_M),
+                          *at + Vec3(1.0f, 1.0f, 1.0f) * (float(radiusVox + 4) * VOXEL_M));
     // the columns' tops round it (the hangers' box reaches kHangBoxModelVox out -- 24 is past it)
     constexpr int kTopsR = 24;
     for (int z = std::max(0, mz - kTopsR); z <= std::min(sz - 1, mz + kTopsR); ++z)

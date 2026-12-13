@@ -2134,7 +2134,11 @@ Hit groundHit(float3 o, float3 d, float t, float3 n, int2 c, int lvl, Hit h)
     h.grassShade = 0.0f;
     {
         const float3 sn = groundSlopeNormal(c, lvl);
-        const float steep = saturate((0.985f - sn.y) / 0.06f) * saturate((t - 3.0f) / 5.0f);
+        // ...AT EVERY DISTANCE (user 2026-12-12, recordings/v2_edit_003, walking up a talus slope: "the shadows on the rocks in
+        // the ground are flickering"): the lift used to ease in from 3 to 8 m from the EYE, so the band where a step's
+        // shadow on the next came and went walked over the ground with you -- every tread in it flicking dark and light as
+        // you stepped. A ground point is lifted or not by its own slope now, wherever you stand
+        const float steep = saturate((0.985f - sn.y) / 0.06f);
         if (steep > 0.0f && gShadowCfg.w > 0.5f) h.stepLift = sn * (0.2f * steep);   // ([L]'s slope smoothing)
     }
     h.held = false;

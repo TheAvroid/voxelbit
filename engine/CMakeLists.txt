@@ -74,6 +74,7 @@ target_sources(v1 PRIVATE
     src/platform/webpanel.cpp
     src/ui/app_locate.cpp
     src/ui/app_room.cpp
+    src/ui/app_redstone.cpp   # (redstone.bat's lever, wire and bulb -- 2026-12-12)
     src/world/app_ground.cpp
     src/world/app_physwatch.cpp   # (V2_PHYS_WATCH -- physics.bat's watch, 2026-11-26)
     src/world/app_cave.cpp

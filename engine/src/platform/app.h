@@ -71,6 +71,7 @@
 #include <shellapi.h>
 #include <dwmapi.h>
 #include "platform/splash.h"
+#include "ui/redstone.h"   // redstone.bat's lever, wire and bulb (ForestApp::redstone_)
 #pragma comment(lib, "dwmapi.lib")
 // ...AND DXGI, FOR THE ONE THING FALCOR'S Device::Info DOES NOT CARRY: how
 // much video memory this card has. See the gpu line in the boot report.

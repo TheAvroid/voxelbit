@@ -1420,7 +1420,9 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // cannot describe two different sets of bindings.
     // -------------------------------------------------------------------
     // THE DECK'S TREES (user 2026-10-23) -- which one, and the two keys
-    if (world_.staged() && !edit_.on() && !waterPanelOpen_ && !deckVr()) {   // (vr.bat: no tree panel -- the headset, in cinema)
+    // (redstone.bat: none either -- user 2026-12-12, "remove the asset editor panel in the top right"; a condition, not a
+    //  new block, so blink keeps the reload)
+    if (world_.staged() && !edit_.on() && !waterPanelOpen_ && !deckVr() && !redstoneOn()) {   // (vr.bat: no tree panel -- the headset, in cinema)
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
         Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
@@ -3517,13 +3519,21 @@ void yPanelSound(ToolSounds &t, const std::string &dir, int k);                 
 static void yLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float phase, float alpha) {
     static const int kTab[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
     const float cyc = float(ImGui::GetTime()) * 0.25f;
+    // THE LED'S OWN COLOURS (user 2026-12-12: "can you make the led sliders match the leds going around the panel?"): as
+    // yLedBitclient paints the ring -- the stops SMOOTHSTEPPED between, LIFTED a quarter toward white, and flowing the
+    // ring's way (+flow; this ran -cyc, the other way) -- where it was a straight blend at full strength, the deeper
+    // pink-to-peach of the sliders against the ring's paler light
     const auto col = [&](float f, float al) {
-        f = f * 0.6f - cyc + phase;
+        f = f * 0.6f + cyc + phase;
         f = (f - floorf(f)) * 4.0f;
         const int k = std::min(3, int(f));
-        const float m = f - float(k);
-        return IM_COL32(int(kTab[k][0] + (kTab[k + 1][0] - kTab[k][0]) * m), int(kTab[k][1] + (kTab[k + 1][1] - kTab[k][1]) * m),
-                        int(kTab[k][2] + (kTab[k + 1][2] - kTab[k][2]) * m), int(255.0f * al));
+        float m = f - float(k);
+        m = m * m * (3.0f - 2.0f * m);
+        const auto ch = [&](int j) {
+            const float v = (float(kTab[k][j]) + float(kTab[k + 1][j] - kTab[k][j]) * m) / 255.0f;
+            return int(255.0f * (v + (1.0f - v) * 0.25f) + 0.5f);
+        };
+        return IM_COL32(ch(0), ch(1), ch(2), int(255.0f * al));
     };
     // ROUND ENDS, SOFT EDGE (user 2026-11-20, the buy button: "fix the edges of the buy button" -- its ends were faceted:
     // 48 EVEN columns across a wide pill left each round end a handful, and the mesh had no anti-aliasing). Now each end is
@@ -3981,6 +3991,59 @@ static void yLedBitclient(ImDrawList *dl, const ImVec2 *P, const ImVec2 *Nm, con
 // bitclient's ONE LED WIDTH (VoxelbitUi.LED_W, 1.1 GUI units against Minecraft's 9-unit text line) in this UI's unit u
 // (its text line): every LED the same, whatever `size` a caller asks
 static float yLedWidth(float u) { return maxf(1.5f, u * (1.1f / 9.0f)); }
+
+// THE SETTINGS SLIDERS' GLOW (user 2026-12-12: "your maybe matching the color but your not matching the brightness of the
+// led that goes around the panel"): measured on a capture, the ring's band and the slider's fill are about as bright
+// (~200 vs ~210 of 255) -- what the ring has and the fill had not is its HALO, the light bleeding out past the band that
+// makes it read as lit. The ring's own: yLedBitclient's halo, 2.5 LED widths + the feather, from 0.30 at the band's edge
+// to nothing -- laid round the fill (over, under and round its start cap; the knob covers its far end), in the fill's own
+// colours (the same formula as the slider's runCol: f across the track, cyc the flow). Drawn BEFORE the fill.
+static void ySliderGlow(ImDrawList *dl, float tx0, float span, float kx, float cy, float th, float u, float cyc) {
+    static const int kRun[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+    const auto colAt = [&](float x, float al) {
+        float f = clampf((x - tx0) / maxf(1.0f, span), 0.0f, 1.0f) * 0.75f + cyc;
+        f = (f - floorf(f)) * 4.0f;
+        const int k = std::min(3, int(f));
+        float m = f - float(k);
+        m = m * m * (3.0f - 2.0f * m);
+        float c[3];
+        for (int j = 0; j < 3; ++j) {
+            const float v = (float(kRun[k][j]) + float(kRun[k + 1][j] - kRun[k][j]) * m) / 255.0f;
+            c[j] = v + (1.0f - v) * 0.25f;
+        }
+        return ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], al));
+    };
+    const float xs = tx0 + th, halo = yLedWidth(u) * 2.5f + 2.0f;
+    constexpr float kEdge = 0.30f;
+    if (kx <= xs) return;
+    // over and under the straight run, in the fill's twelve runs
+    constexpr int kRuns = 12;
+    for (int k = 0; k < kRuns; ++k) {
+        const float xa = maxf(xs, tx0 + span * float(k) / float(kRuns)), xb = minf(kx, tx0 + span * float(k + 1) / float(kRuns));
+        if (xb <= xa) continue;
+        const ImU32 a0 = colAt(xa, 0.0f), b0 = colAt(xb, 0.0f), a1 = colAt(xa, kEdge), b1 = colAt(xb, kEdge);
+        dl->AddRectFilledMultiColor(ImVec2(xa, cy - th - halo), ImVec2(xb, cy - th), a0, b0, b1, a1);
+        dl->AddRectFilledMultiColor(ImVec2(xa, cy + th), ImVec2(xb, cy + th + halo), a1, b1, b0, a0);
+    }
+    // ...and round the start cap: a half ring, th out to th + halo, from the top round the left to the bottom
+    constexpr int kSeg = 24;
+    constexpr float kPi = 3.14159265f;
+    const ImU32 in = colAt(xs, kEdge), out = colAt(xs, 0.0f);
+    const ImVec2 white = ImGui::GetFontTexUvWhitePixel();
+    dl->PrimReserve(kSeg * 6, (kSeg + 1) * 2);
+    const ImDrawIdx base = ImDrawIdx(dl->_VtxCurrentIdx);
+    for (int i = 0; i <= kSeg; ++i) {
+        const float ang = 0.5f * kPi + kPi * float(i) / float(kSeg);
+        const float cx = cosf(ang), sy = -sinf(ang);
+        dl->PrimWriteVtx(ImVec2(xs + cx * th, cy + sy * th), white, in);
+        dl->PrimWriteVtx(ImVec2(xs + cx * (th + halo), cy + sy * (th + halo)), white, out);
+    }
+    for (int i = 0; i < kSeg; ++i) {
+        const ImDrawIdx v = ImDrawIdx(base + 2 * i);
+        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 1)), dl->PrimWriteIdx(ImDrawIdx(v + 3));
+        dl->PrimWriteIdx(v), dl->PrimWriteIdx(ImDrawIdx(v + 3)), dl->PrimWriteIdx(ImDrawIdx(v + 2));
+    }
+}
 
 void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, float phase) {
         // SEEN BY DAY (user 2026-11-19: "the led looks good at night but in the day time I cant see it well" / "how can we make
@@ -5633,15 +5696,21 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                 // (...THE LED'S VIVID HUES -- user 2026-11-19: "did you make the leds on the sliders brighter as well? if not make it so")
                 static const int kRun[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
                 const float cyc = float(ImGui::GetTime()) * 0.25f;
+                // (...AS THE RING AROUND THE PANEL PAINTS THEM -- user 2026-12-12: "can you make the led sliders match the leds
+                //  going around the panel?": yLedBitclient's stops SMOOTHSTEPPED between and LIFTED a quarter toward white,
+                //  flowing the ring's way (+cyc; this ran -cyc) -- it was a straight blend of the vivid hues)
                 const auto runCol = [&](float f) {
-                    f = clampf(f, 0.0f, 1.0f) * 0.75f - cyc;
+                    f = clampf(f, 0.0f, 1.0f) * 0.75f + cyc;
                     f = (f - floorf(f)) * 4.0f;
                     const int k = std::min(3, int(f));
-                    const float m = f - float(k);
+                    float m = f - float(k);
+                    m = m * m * (3.0f - 2.0f * m);
                     const ImVec4 c0 = ui::rgb(kRun[k][0], kRun[k][1], kRun[k][2]), c1 = ui::rgb(kRun[k + 1][0], kRun[k + 1][1], kRun[k + 1][2]);
-                    return ImGui::GetColorU32(ImVec4(c0.x + (c1.x - c0.x) * m, c0.y + (c1.y - c0.y) * m, c0.z + (c1.z - c0.z) * m, 1.0f));
+                    const float r = c0.x + (c1.x - c0.x) * m, g = c0.y + (c1.y - c0.y) * m, b = c0.z + (c1.z - c0.z) * m;
+                    return ImGui::GetColorU32(ImVec4(r + (1.0f - r) * 0.25f, g + (1.0f - g) * 0.25f, b + (1.0f - b) * 0.25f, 1.0f));
                 };
                 const float xs = tx0 + th, span = maxf(1.0f, tx1 - tx0);
+                ySliderGlow(dl, tx0, span, kx, cy, th, u, cyc);   // (the ring's halo round it, under the fill -- see there)
                 dl->AddCircleFilled(ImVec2(xs, cy), th, runCol(0.0f), 16);
                 constexpr int kRuns = 12;
                 for (int k = 0; k < kRuns && kx > xs; ++k) {

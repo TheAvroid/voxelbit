@@ -1472,7 +1472,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // THE ASSET EDITOR'S DECK: THE WHEEL DOES NOTHING (user 2026-10-29: "remove the scroll wheel from the asset
         // editor"; it stepped the trees from 10-26) -- [,] [.] step them, and the hand stays bare (see deckHandWas_)
-        if (world_.staged() && !deckCow() && !consoleOpen_ && !menuOpen_) return true;   // (asseteditor.bat's animals: the wheel is the game's -- the hand's items, as on earth.bat)
+        if (world_.staged() && !deckCow() && !redstoneOn() && !consoleOpen_ && !menuOpen_) return true;   // (redstone.bat too -- user 2026-12-12 "I cant scroll to the tools"; asseteditor.bat's animals: the wheel is the game's -- the hand's items, as on earth.bat)
         // [B] BUILD MODE: THE WHEEL STEPS THE BUILDING, SHIFT + THE WHEEL RAISES AND LOWERS IT (user 2026-11-02: "let me
         // cycle through the buildings using the scroll wheel. when I do shift + scroll wheel... that adjusts they position
         // of the building like before") -- the fire lookout, the cozy cabin (houseKinds_), round and round; the height a
@@ -1762,6 +1762,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             else craftMake();
         } else if (!craftOpen_ && !menuOpen_ &&
                    (   // (E's bench in hand: set down by the RIGHT click now -- benchRightClick)
+                    redstoneClick(player_.eyePosition(), forward()) ||   // (redstone.bat: the lever flipped -- ui/app_redstone.cpp)
                     ((getInputState().isKeyDown(Input::Key::LeftShift) || getInputState().isKeyDown(Input::Key::RightShift)) &&
                      benchShiftGrab(player_.eyePosition(), forward())) ||   // (Shift + the left button held: a /bench carried)
                     benchLeftClick(player_.eyePosition(), forward()) ||   // (a /bench's built tool into the kit -- player/app_mapedit.cpp)
@@ -1786,6 +1787,8 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             if (!looking_) {
                 holdLook_ = true;
                 setCapture(true);
+            } else if (!consoleOpen_ && !menuOpen_ && redstoneClick(player_.eyePosition(), forward())) {
+                // (redstone.bat: the right click flips the lever too -- Minecraft's "use"; ui/app_redstone.cpp)
             } else if (barrelOpen_ >= 0 && !consoleOpen_ && !menuOpen_) {
                 // A BARREL'S STORAGE (up, or coming up): the right click that opened it puts it away (user 2026-11-02:
                 // "the player presses right click to open the storage. left click is only for storing items")
@@ -1844,11 +1847,13 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
             //  user 2026-11-02: "the player presses right click to open the storage"; the pick-up moved onto Shift)
             else if (!menuOpen_ && (getInputState().isKeyDown(Input::Key::LeftShift) ||
                                     getInputState().isKeyDown(Input::Key::RightShift)) && pickUpBarrel()) {
-            } else if (!menuOpen_ && !craftOpen_ && benchRightClick(player_.eyePosition(), forward())) {
-                // (a /bench's bench under the crosshair: its pencil levitates, or comes back down -- player/app_mapedit.cpp)
             } else if (!menuOpen_ && !craftOpen_ && openBarrel()) {
                 // (whatever is in the hand -- user 2026-12-02 -- and the click is the barrel's: no bite, no bow drawn with it)
+                // (BEFORE THE BENCH -- user 2026-12-12: "the barrel isnt opening at all": E's bench carried, its set-down took
+                //  every right click, refused or not, and the barrel under the crosshair never opened)
                 rmbUsed_ = true;
+            } else if (!menuOpen_ && !craftOpen_ && benchRightClick(player_.eyePosition(), forward())) {
+                // (a /bench's bench under the crosshair: its pencil levitates, or comes back down -- player/app_mapedit.cpp)
             } else if (!menuOpen_ && !craftOpen_ && putBackHouseAxe()) {   // (the stone axe back on the cabin's table)
             } else if (!pickFruit() && !pickCarrot() && !placeCampfire() && !placeSteakOnFire() && !placeTorch())   // (a campfire in hand: set it
                                                                                   //  -- pickCarrot: a carrot, an onion or a

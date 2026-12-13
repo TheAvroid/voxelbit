@@ -1435,6 +1435,21 @@ void ForestApp::stageSubject() {
     bees_.publish(world_, kBeeSlot0);
     critters_.despawnAll();
     critters_.publish(world_, kCritterSlot0);
+    // REDSTONE.BAT: no tree, no subject -- the rig (publishRedstone), and the player a few metres off its lever end, looking
+    // down the line toward the bulb
+    if (redstoneOn()) {
+        releaseDeckGrown();
+        deckTrees_.clear();
+        publishDeckTree();
+        const float fy = World::stageFloorY(), x0 = World::stageMinX(), z0 = World::stageMinZ();
+        player_.pos = Vec3(x0 + 2.6f, fy, z0 + 11.4f);
+        player_.fly = false;
+        player_.onGround = true;
+        player_.vy = 0.0f;
+        pos_ = player_.eyePosition();
+        lookAt(Vec3(x0 + 8.0f, fy, z0 + 8.55f));
+        return;
+    }
     // THE VR HEADSET, NOT THE TREES (vr.bat, --deck-vr): no tree list, the editor's slots cleared, the headset in the
     // deck's slot (publishDeckTree hands over to publishDeckVr) and the eye on where it floats
     if (deckVr() && !vrTrees()) {   // (asseteditor.bat keeps the trees: on below)
@@ -1506,6 +1521,10 @@ static int gDeckShownModel = -1;   // (the tree model on the deck's slots last f
 static int gDeckFelledIx = -1;
 static int gDeckFellFloor = -1;
 void ForestApp::publishDeckTree() {
+    if (redstoneOn()) {   // (redstone.bat: the lever, the wire and the bulb, nothing else -- ui/app_redstone.cpp)
+        publishRedstone();
+        return;
+    }
     if (deck1cm()) {   // (1cm.bat: the laser-scanned trees, not the world's -- see publishDeck1cm)
         if (deckVr()) publishDeckVr();   // (building.bat, 2026-11-09: the asset editor's white room round them -- --deck-vr-trees too)
         publishDeck1cm();
@@ -6891,7 +6910,10 @@ void ForestApp::tickBarrels() {
                 for (int c = 1; c < 4; ++c)
                     if (dot(cand[c], toYou) < dot(cand[best], toYou)) best = c;
                 // (...eased round to it -- see gLidHingeAng)
-                const float want = std::atan2(cand[best].z, cand[best].x);
+                // (NO SIDE TO SNAP TO -- user 2026-12-12: "when the barrel lid rotates, remove it from snapping to a side": the
+                //  hinge straight away from you at any angle, not the nearest of its four sides; cand/best kept, unused, for
+                //  blink -- the lambdas below keep their names)
+                const float want = best >= 0 ? std::atan2(-toYou.z, -toYou.x) : std::atan2(cand[best].z, cand[best].x);
                 if (gLidHingeFor != i) gLidHingeFor = i, gLidHingeAng = want;
                 float dAng = want - gLidHingeAng;
                 dAng -= 6.2831853f * std::floor((dAng + 3.1415927f) / 6.2831853f);   // (the short way round)
@@ -8783,6 +8805,25 @@ static constexpr Craftable kCraftables[kCraftCap] = {
     // (25 KB -- user 2026-12-03: "have it cost 25KB"; was 1 kb)
     // (OFF THE RECIPES -- user 2026-12-03: "remove the hand held sticks from the game and also in the crafting recipes. replacing
     //  it with this campfire": the campfire's own entry above makes it; the stick was LAST, so no older index moves)
+    // THE IRON AND DIAMOND PICK AND AXE (user 2026-12-12: "make me an iron and diamond version of the stone pickaxe. put it in
+    // a barrel on redstone.bat. do the axe too"): the stone tools' own models, their heads recoloured
+    // (game/assets/stone_tools/iron_pick.vox ...), carried, never made -- loaded in every game (addMetalTools): redstone.bat's
+    // deck barrel holds them, earth.bat's kit carries them (user 2026-12-12: "put this on earth.bat"). LAST, as the carrot's note says
+    // ...ALL FOUR MAIN TOOLS, EACH METAL TOGETHER (user 2026-12-12: "load in the four main tools. pick, axe, shovel, hoe ...
+    // keep the diamond tools together and the iron together. I should be able to cycle through 9 slots total"): the wheel
+    // goes round a row in this table's order, so the iron four, then the diamond four -- eight, one ring row, + the hand = 9.
+    // (Reordered among themselves only: the barrels' and the inventory's files hold items by NAME, craftableKey)
+    {"iron pick", "iron pick", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    {"iron axe", "iron axe", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    {"iron shovel", "iron shovel", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},   // (11 glyphs)
+    {"iron hoe", "iron hoe", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    {"diamond pick", "diamond pick", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},   // (12 glyphs: over two slots, as the flint's)
+    {"diamond axe", "diamond axe", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    {"diamond shovel", "diamond shovel", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    {"diamond hoe", "diamond hoe", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
+    // ...AND A DIAMOND KNIFE, the iron four out of the hand's turn (user 2026-12-12: "remove the iron tools from the lineup.
+    // ( keep them in code) add a diamond knife"): the bench's stone_knife.vox, its head the diamond axe's shades. LAST
+    {"diamond knife", "diamond knife", {-1, -1, -1}, {0u, 0u, 0u}, 0, true},
 };
 static constexpr int craftCount() {
     int n = 0;
@@ -8812,6 +8853,94 @@ static int craftableFromKey(const std::string &key) {
     for (int c = 0; c < kCraftableN; ++c)
         if (craftableKey(c) == key) return c;
     return -1;
+}
+// (the same, for ui/app_redstone.cpp's deck barrel: kCraftables is this file's)
+int craftableIndexOf(const char *key) { return craftableFromKey(key); }
+
+// THE KNIFE RIGHT WAY UP (user 2026-12-12: "the knife is upside down"): the shovel's bake was its start, and a half turn on
+// the PITCH -- the outermost rotation, the view's own frame, as the shovel's and the hoe's flips were -- puts the blade
+// over the handle: 1.722 - pi. A running game's knife was added on the old bake, so it is put right while in hand
+static constexpr float kKnifePitch = -1.420f;
+// ...AND HALF A TURN ABOUT ITS OWN LONG AXIS (user 2026-12-12, a shot of it upright: "now rotate the knife 180 degrees"): the
+// roll is the innermost rotation, so pi spins the knife where it is and its blade's wide side goes to the other side. 0.009 + pi
+static constexpr float kKnifeRoll = 3.151f;
+static constexpr float kDiamondShovelYaw = 3.182f;
+// ...AND THE OTHER HALF TURN, ON THE PITCH (user: "no you made the shovel upside down. do the other 180 flip"): at this pose's
+// ~90 deg pitch the yaw acts about a level axis, so its pi alone stood the shovel on its head; with the pitch's pi on top
+// the pair is a half turn about the view's vertical -- turned around, right way up. 1.722 - pi
+static constexpr float kDiamondShovelPitch = -1.420f;
+static void knifeUpright(HeldItem &held) {
+    const int s = held.selected();
+    if (held.ready() && s >= 0 && s < held.count() && held.tool(s).name && std::strcmp(held.tool(s).name, "diamond knife") == 0 &&
+        (held.pose().pitch != kKnifePitch || held.pose().roll != kKnifeRoll))
+        held.pose().pitch = kKnifePitch, held.pose().roll = kKnifeRoll;
+    // THE DIAMOND SHOVEL TURNED AROUND (user 2026-12-12: "rotate the diamond shovel 180 degrees" -> "Turned around"): half a
+    // turn on the YAW, about the view's vertical -- it leans the other way, its blade to the other side. 0.040 + pi
+    if (held.ready() && s >= 0 && s < held.count() && held.tool(s).name && std::strcmp(held.tool(s).name, "diamond shovel") == 0 &&
+        (held.pose().yaw != kDiamondShovelYaw || held.pose().pitch != kDiamondShovelPitch))
+        held.pose().yaw = kDiamondShovelYaw, held.pose().pitch = kDiamondShovelPitch;
+}
+
+// THE IRON AND DIAMOND PICKS AND AXES IN THE HAND (redstone.bat -- see their kCraftables entries): the stone pick's and axe's
+// poses and what they take, their recoloured models; once each, by name, so a running game (tickCraft's new items) and the
+// load (loadCraftItems) both come here. True when one was added -- its colours then want their table (assignModelTables)
+static bool addMetalTools(World &world, HeldItem &held) {
+    // kind: 0 pick, 1 axe, 2 shovel, 3 hoe -- each the stone one's own pose (app_load.cpp) and what it takes
+    // sib: a shovel or hoe arriving in a RUNNING game comes carried when its metal's pick is (user 2026-12-12, the four
+    // main tools: they join the kit in hand without a restart); otherwise loaded, not carried -- the barrel hands them over
+    struct MetalTool { const char *name, *file; int kind; const char *sib; };
+    // (kind 4: the knife -- the shovel's bake, its blade as wide across as the shovel's; takes nothing from the ground, it
+    //  is for life, as the spear. The IRON ones are put away whenever they come through here: loaded, never in the hand's
+    //  turn unless handed over again -- user 2026-12-12, "remove the iron tools from the lineup. ( keep them in code)")
+    static const MetalTool kMetalSet[] = {{"iron pick", "game/assets/stone_tools/iron_pick.vox", 0, nullptr},
+                                       {"iron axe", "game/assets/stone_tools/iron_axe.vox", 1, nullptr},
+                                       {"iron shovel", "game/assets/stone_tools/iron_shovel.vox", 2, "iron pick"},
+                                       {"iron hoe", "game/assets/stone_tools/iron_hoe.vox", 3, "iron pick"},
+                                       {"diamond pick", "game/assets/stone_tools/diamond_pick.vox", 0, nullptr},
+                                       {"diamond axe", "game/assets/stone_tools/diamond_axe.vox", 1, nullptr},
+                                       {"diamond shovel", "game/assets/stone_tools/diamond_shovel.vox", 2, "diamond pick"},
+                                       {"diamond hoe", "game/assets/stone_tools/diamond_hoe.vox", 3, "diamond pick"},
+                                       {"diamond knife", "game/assets/stone_tools/diamond_knife.vox", 4, "diamond pick"}};
+    bool added = false;
+    for (const MetalTool &m : kMetalSet) {
+        bool have = false, sibCarried = false;
+        for (int i = 0; i < held.count(); ++i) {
+            const bool mine = held.tool(i).name && std::strcmp(held.tool(i).name, m.name) == 0;
+            have |= mine;
+            if (mine && std::strncmp(m.name, "iron ", 5) == 0 && held.tool(i).carried) held.stow(i);
+            sibCarried |= m.sib && held.tool(i).name && std::strcmp(held.tool(i).name, m.sib) == 0 && held.tool(i).carried;
+        }
+        if (have) continue;
+        const bool ok =
+            m.kind == 1   ? held.add(world, m.name, v2::asset(m.file),
+                                     HeldPose{8.799f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.000f}, Takes::Wood)
+            : m.kind == 2 ? held.add(world, m.name, v2::asset(m.file),
+                                     HeldPose{8.512f, -0.910f, 8.730f, 0.040f, 1.722f, 0.009f, 1.003f}, Takes::Soil)
+            : m.kind == 3 ? held.add(world, m.name, v2::asset(m.file),
+                                     HeldPose{8.512f, -0.910f, 8.730f, 0.040f, -1.420f, 4.722f, 1.003f}, Takes::Earth)
+            : m.kind == 4 ? held.add(world, m.name, v2::asset(m.file),
+                                     HeldPose{8.512f, -0.910f, 8.730f, 0.040f, kKnifePitch, kKnifeRoll, 1.003f}, Takes::Nothing)
+                          : held.add(world, m.name, v2::asset(m.file),
+                                     HeldPose{8.512f, -0.910f, 8.730f, 0.040f, -1.420f, 1.580f, 1.003f}, Takes::Stone);
+        if (ok && !sibCarried) held.stow(held.count() - 1);
+        std::printf("  metal    %s %s%c", m.name, ok ? "loaded" : "did NOT load", 10);
+        added |= ok;
+    }
+    std::fflush(stdout);
+    return added;
+}
+
+// A RUNNING GAME'S SHOWCASE, ITS TABLE REORDERED (2026-12-12: the metal tools regrouped iron | diamond): craftShow_ is by
+// kCraftables index, so from the first entry whose tool is no longer that index's name every entry is cleared to be made
+// again (tickCraft's new-item pass) -> where to start; nothing stale: its size, as before
+template <class Shows> static int staleShowFrom(Shows &shows, const HeldItem &held) {
+    int from = int(shows.size());
+    for (int c = 0; c < int(shows.size()) && c < kCraftableN && from == int(shows.size()); ++c) {
+        const int t = shows[size_t(c)].tool;
+        if (t >= 0 && t < held.count() && held.tool(t).name && std::strcmp(held.tool(t).name, kCraftables[c].tool) != 0) from = c;
+    }
+    for (int c = from; c < int(shows.size()); ++c) shows[size_t(c)] = {};
+    return from;
 }
 
 int ForestApp::barrelHolds(int barrel, int item) const {
@@ -9074,6 +9203,10 @@ static void barrelVoxBuild(World &world, const Show &s, int item, const std::str
 }
 
 void ForestApp::loadCraftItems() {
+    // (the iron and diamond pick and axe -- redstone.bat's barrel, earth.bat's kit since 12-12; their table at the load's
+    //  top-up) -- THE DEVELOPER'S ONLY (user 2026-12-13, the publish: "make sure to leave out the diamond tools that were
+    //  added to the inventory"): on the players' saves none is loaded -- no showcase model, nothing to carry or /give
+    if (!opt_.playerSaves) addMetalTools(world_, held_);
     craftShow_.assign(size_t(kCraftableN), CraftShow{});
     int n = 0;
     for (int c = 0; c < kCraftableN; ++c) {
@@ -9895,9 +10028,11 @@ void ForestApp::tickCraft(float dt) {
         if (kCraftShot && !shotOpened && !pauseOpen_ && (kCraftShotMs <= 1000.0 || simMs_ >= kCraftShotMs)) { shotOpened = true; setCraftOpen(true); }
     }
     craftClock_ += dt;
+    knifeUpright(held_);   // (the diamond knife's pitch -- see knifeUpright)
     // A NEW ITEM ON THE TABLE, IN A RUNNING GAME (see kCraftCap): its showcase model made now, as loadCraftItems makes them
     if (!craftShow_.empty() && int(craftShow_.size()) < kCraftableN && world_.flyersLoaded()) {
-        const int from = int(craftShow_.size());
+        const int from = staleShowFrom(craftShow_, held_);   // (entries reordered live are made again too)
+        (void)(!opt_.playerSaves && addMetalTools(world_, held_));   // (the metal tools, in the hand's list first -- the developer's only)
         craftShow_.resize(size_t(kCraftableN));
         int made = 0;
         for (int c = from; c < kCraftableN; ++c) {
@@ -9954,7 +10089,11 @@ void ForestApp::tickCraft(float dt) {
         //  stands where the row did)
         // (...THREE VOXELS LOWER -- user 2026-12-02, a picture of the white place over the open barrel: "move the barrel
         //  object down 3 voxels")
-        barrelMenu = Vec3(float(b.wx - ox), top + 0.15f + (kBarrelMenuLiftM - 0.15f) * barrelMenuK - 3.0f * VOXEL_M, float(b.wz - oz));
+        // (ONE HEIGHT, HOWEVER FAR YOU OPENED IT FROM -- user 2026-12-12: "the single voxel when the barrel is empty open to
+        //  different heights which is odd. keep the height consistent": the lift was scaled by barrelMenuK, the opening
+        //  distance; now its value at ~2 m, always -- the size alone still follows the distance)
+        constexpr float kBarrelMenuLiftK = 0.55f;
+        barrelMenu = Vec3(float(b.wx - ox), top + 0.15f + (kBarrelMenuLiftM - 0.15f) * kBarrelMenuLiftK - 3.0f * VOXEL_M, float(b.wz - oz));
         barrelMouthY = top + 0.05f;
         const float dx = barrelMenu.x - eye.x, dz = barrelMenu.z - eye.z, l = sqrtf(dx * dx + dz * dz);
         if (l > kBarrelMenuAwayM) {

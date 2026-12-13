@@ -27,6 +27,14 @@
         std::vector<std::string> out = {opt_.axe,   opt_.pick,  opt_.shovel, opt_.arrow,
                                         opt_.steak, opt_.seeds, opt_.rifle,  opt_.pistol,
                                         opt_.rod,   opt_.spear};
+        // (the iron and diamond pick and axe -- user 2026-12-12, earth.bat's kit: loaded after the table is full, the
+        //  diamond's seven teals came back AIR, the head not drawn) -- THE DEVELOPER'S ONLY (user 2026-12-13, the publish:
+        //  "make sure to leave out the diamond tools that were added to the inventory"): on the players' saves the metal
+        //  tools are not loaded at all (addMetalTools' callers), so their shades are not reserved out of the table either
+        if (!opt_.playerSaves)
+            for (const char *f : {"iron_pick", "diamond_pick", "iron_axe", "diamond_axe", "iron_shovel", "diamond_shovel", "iron_hoe",
+                                  "diamond_hoe"})
+                out.push_back(asset(std::string("game/assets/stone_tools/") + f + ".vox"));
         for (const std::string &p : HeldItem::stripFiles(opt_.pistolReload)) out.push_back(p);
         return out;
     }

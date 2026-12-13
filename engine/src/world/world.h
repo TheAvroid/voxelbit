@@ -4797,6 +4797,11 @@ class World {
     // `mayBuild` is the per-frame budget: joining is free, cutting is not.
     // -----------------------------------------------------------------------
     bool shareWindow(Physics &ph, int slot, double nowMs, bool mayBuild);
+    // ...AND WHEN THE STATIC WORLD IN A BOX CHANGES UNDER THEM (a house struck down -- ForestApp::houseCollapse): every
+    // window that overlaps it is a snapshot of what stood there, so none may be joined again and every body holding one
+    // cuts a fresh one (user 2026-12-13, a picture: the cabin's chunks hanging in the air where the lookout had stood --
+    // they had joined a window cut round its base by the bite chunks minutes before, the tower still in it). See the .cpp
+    void staleWindowsIn(Physics &ph, const Vec3 &lo, const Vec3 &hi);
 
     void retireDebris(Physics &ph, int slot);
     void creditAbsorbed(int slot);   // the voxel memory takes a piece that reached the player -- see VoxKind
@@ -4838,6 +4843,8 @@ class World {
     }
     // ...and the cave slots too, on the 1 cm deck (1cm.bat): its tree's blocks are drawn in them (ForestApp::publishDeck1cm)
     bool stageCaveSlots = false;
+    // ...and the barrels' on redstone.bat's deck (its barrel of iron and diamond tools -- ui/app_redstone.cpp)
+    bool stageBarrelSlots = false;
     template <class F>
     void withStageMask(F &&upload) {
         if (!stage_ || flyerBase_ < 0) {
@@ -4849,6 +4856,7 @@ class World {
             const size_t i = size_t(flyerBase_ + s);
             if (i >= instanceDescs_.size()) break;
             if (stageSlot(s) || (stageCaveSlots && s >= kCaveSlot0 && s < kCaveSlot0 + kCaveSlots) ||
+                (stageBarrelSlots && s >= kBarrelSlot0 && s < kBarrelSlot0 + kBarrelSlots) ||
                 instanceDescs_[i].instanceMask == 0)
                 continue;
             kept.push_back({i, uint32_t(instanceDescs_[i].instanceMask)});

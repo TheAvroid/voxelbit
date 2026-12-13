@@ -196,7 +196,11 @@ void World::buildStage() {
     // white under a bright sky, light enough not to look like a hole.
     // (the showcase, stageDark: one near-black for both -- the deck as the page's dark studio floor, no rules)
     const uint8_t white = stageDark ? palette.forModelColor({19, 20, 23, 255}, false) : palette.forModelColor({255, 255, 255, 255}, false);
-    const uint8_t grey = stageDark ? white : palette.forModelColor({120, 120, 120, 255}, false);
+    // (redstone.bat, V2_REDSTONE: the rules LIGHT grey -- user 2026-12-12: "give me light grey 1 meter x 1 meter grid lines")
+    static const bool kLightRules = [] { const char *e = std::getenv("V2_REDSTONE"); return e && *e && *e != '0'; }();
+    const uint8_t grey = stageDark ? white
+                       : palette.forModelColor(kLightRules ? std::array<uint8_t, 4>{196, 196, 196, 255}
+                                                           : std::array<uint8_t, 4>{120, 120, 120, 255}, false);
     uploadMaterials();
 
     VoxAsset a;

@@ -1533,6 +1533,46 @@ void World::applyThaws(Physics &ph) {
     thawQueue_.clear();
 }
 
+// THE WINDOWS OVER A CHANGED BOX GO STALE (see the .h). A shared one is aged out at once, so shareWindow passes it by;
+// every live body whose window reaches into the box is made to look outside its window (empty bounds, a far centre), so
+// updateDebris cuts it a new one on its next turn -- and dropping the old one, last holder out, takes the snapshot out
+// of the scene (waking what touched it). A window is a STATIC in the scene: it holds up every body, not just its holder.
+// applyThaws' first loop, but for EVERY holder -- not only the bodies born before the change: a house's collapse makes its
+// bodies (the lookout, its stubs, its barrel and bench) in the same call that changes it, each cutting a window from the
+// house as it stood a moment before, and a piece joining a shared window is born after the cut it joins.
+void World::staleWindowsIn(Physics &ph, const Vec3 &lo, const Vec3 &hi) {
+    const auto meets = [&](const Vec3 &a, const Vec3 &b) {
+        return a.x <= hi.x && b.x >= lo.x && a.y <= hi.y && b.y >= lo.y && a.z <= hi.z && b.z >= lo.z;
+    };
+    const float cubeHalf = 0.5f * float(kWindowCells) * VOXEL_M;   // (a cube window round its centre -- applyThaws)
+    int bodies = 0;
+    for (int i = 0; i < kDebrisInstances; ++i) {
+        Debris &d = debris_[i];
+        if (!d.live || d.absorbing || d.window < 0) continue;
+        const bool boxed = d.winHi.x > d.winLo.x;
+        const bool inBox = boxed ? meets(d.winLo, d.winHi)
+                                 : meets(Vec3{d.winCentre.x - cubeHalf, d.winCentre.y - cubeHalf, d.winCentre.z - cubeHalf},
+                                         Vec3{d.winCentre.x + cubeHalf, d.winCentre.y + cubeHalf, d.winCentre.z + cubeHalf});
+        if (!inBox) continue;
+        winShared_.erase(d.window);   // (joined by nobody from here on)
+        dropWindow(ph, d.window, /*wakeTouching=*/false);
+        d.winLo = d.winHi = Vec3{0.0f, 0.0f, 0.0f};
+        d.winCentre = Vec3{d.pos.x + 1e4f, d.pos.y, d.pos.z};
+        d.winNow = true;   // (re-floored on its next pass, past the budget)
+        ++bodies;
+    }
+    // ...and everything over it woken (a frozen piece thawed), as any change to the world does
+    thawAt(Vec3{0.5f * (lo.x + hi.x), 0.5f * (lo.y + hi.y), 0.5f * (lo.z + hi.z)},
+           0.5f * std::sqrt((hi.x - lo.x) * (hi.x - lo.x) + (hi.y - lo.y) * (hi.y - lo.y) + (hi.z - lo.z) * (hi.z - lo.z)),
+           /*world=*/true);
+    if (bodies > 0) {
+        static int said = 0;
+        if (said++ < 30)
+            std::printf("  window   a building changed: %d body(ies) let go of the window(s) over it, re-cut from it as it is now%c",
+                        bodies, 10);
+    }
+}
+
 bool World::shareWindow(Physics &ph, int slot, double nowMs, bool mayBuild) {
     Debris &d = debris_[slot];
     Vec3 lo{0, 0, 0}, hi{0, 0, 0};
