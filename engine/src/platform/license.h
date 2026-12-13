@@ -252,7 +252,7 @@ inline constexpr double kLicensePollS = 4.0;
 // not hand out another trial. Honest ceiling: someone who finds both can reset it -- as with the key, this stops
 // casual use, not a determined cracker. A new customer (V2_LICENSE_FORCE=new) neither reads nor writes either, so every
 // test run starts a fresh trial. V2_TRIAL_SECONDS=<n> shortens it for testing (trial.bat: 60).
-inline constexpr double kTrialSeconds = 1800.0;   // 30 minutes (user 2026-11-17: "make sure that they can play for 30 minutes before the buy panel pops up with stripe"; was 600)
+inline constexpr double kTrialSeconds = 3600.0;   // 1 hour (user 2026-12-13: "make the free trial 1 hour instead of 30 minutes ... so they can play for an hour before the buy panel pops up"; was 1800 since 11-17, 600 before)
 inline double trialLimit() {
     static const double s = [] {
         const char *e = std::getenv("V2_TRIAL_SECONDS");
