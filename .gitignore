@@ -224,3 +224,5 @@ game/sound/gun/rifle_*.mp3
 
 # BitClient (separate Minecraft client project: MultiMC, its Java, the Meteor-based source, personal footage) -- never part of the voxelbit repo
 bitclient/
+website/vb-private/license-sign.pem
+website/vb-private/trials.json

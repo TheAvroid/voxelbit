@@ -3704,7 +3704,8 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
     // (FEWER WORDS -- user 2026-11-20: "remove the voxelbit runs on your pc text... remove the nvidia geforce with the fps
     //  text... remove the it runs well here text.. keep the buy it once and its yours text... at the top say free trial
     //  expired": the title is the one fact, the line under it the one offer; the card's name and frame rate are gone)
-    const char *title = checking ? "voxelbit" : "free trial expired";
+    // (a PC the trial server never answered has had no hour yet: it is asked to connect -- license.h trialBegin)
+    const char *title = checking ? "voxelbit" : u.needsNet() ? "free trial" : "free trial expired";
     const char *verdict = "buy it once and it's yours.";
     const std::string msg = u.message();
     const float titleS = fs * 1.6f, pad = floorf(uu * 1.4f), gap = floorf(uu * 0.55f);

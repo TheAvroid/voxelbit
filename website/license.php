@@ -16,6 +16,9 @@
 // A CHECK WITH ONLY A pc (2026-10-24) is the game waiting for a payment it opened in the browser (buy.php?pc=):
 //   GET license.php?pc=<32 hex> -> {"valid":true,"key":"VXB-..."} once a paid, unrefunded key is bound to it, else
 //   {"valid":false}. Only the PC's own id (a hash nobody else has) gets its key back, and that key works on no other.
+//
+// SIGNED (2026-12-14, fix 2): a game that sends &n=<32 hex, random each ask> gets "ts" and "sig" too -- see vb-pay.php
+// vb_license_answer. The fields an older game reads are unchanged, so it keeps working.
 
 define('VB_PAY', 1);
 require __DIR__ . '/vb-pay.php';
@@ -24,37 +27,37 @@ header('Cache-Control: no-store');   // never cached by Cloudflare -- a refund h
 
 $key = strtoupper(trim((string)($_GET['key'] ?? '')));
 $pc = strtolower(trim((string)($_GET['pc'] ?? '')));
-if ($pc !== '' && !preg_match('/^[0-9a-f]{32}$/', $pc)) { echo '{"valid":false}'; exit; }
+if ($pc !== '' && !preg_match('/^[0-9a-f]{32}$/', $pc)) { echo '{"valid":false}'; exit; }   // (not signed: no game sends it)
 
 $book = vb_read_book();
 if ($key === '' && $pc !== '') {   // (the game waiting on a payment -- see above)
     foreach ($book['keys'] as $k => $rec)
-        if (($rec['pc'] ?? '') === $pc && empty($rec['revoked'])) { echo json_encode(['valid' => true, 'key' => $k]); exit; }
-    echo '{"valid":false}';
+        if (($rec['pc'] ?? '') === $pc && empty($rec['revoked'])) { echo vb_license_answer($pc, (string)$k, 'valid', ['key' => $k]); exit; }
+    echo vb_license_answer($pc, '', 'invalid');
     exit;
 }
-if (!preg_match('/^VXB(-[23456789A-HJKMNP-Z]{4}){4}$/', $key)) { echo '{"valid":false}'; exit; }
+if (!preg_match('/^VXB(-[23456789A-HJKMNP-Z]{4}){4}$/', $key)) { echo vb_license_answer($pc, '', 'invalid'); exit; }
 $k = $book['keys'][$key] ?? null;
-if (!$k || !empty($k['revoked'])) { echo '{"valid":false}'; exit; }
+if (!$k || !empty($k['revoked'])) { echo vb_license_answer($pc, $key, 'invalid'); exit; }
 $owner = (string)($k['pc'] ?? '');
 
 if ($pc === '') {   // (an old game: see above)
-    echo $owner === '' ? '{"valid":true}' : '{"valid":false,"taken":true}';
+    echo vb_license_answer('', $key, $owner === '' ? 'valid' : 'taken');
     exit;
 }
-if ($owner === $pc) { echo '{"valid":true}'; exit; }
-if ($owner !== '') { echo '{"valid":false,"taken":true}'; exit; }
+if ($owner === $pc) { echo vb_license_answer($pc, $key, 'valid'); exit; }
+if ($owner !== '') { echo vb_license_answer($pc, $key, 'taken'); exit; }
 
 // UNBOUND: this PC takes it -- asked again under the exclusive lock, so two PCs checking in at once cannot both win
-$answer = vb_with_book(function (array &$book) use ($key, $pc) {
-    if (!isset($book['keys'][$key]) || !empty($book['keys'][$key]['revoked'])) return '{"valid":false}';
+$verdict = vb_with_book(function (array &$book) use ($key, $pc) {
+    if (!isset($book['keys'][$key]) || !empty($book['keys'][$key]['revoked'])) return 'invalid';
     $k = &$book['keys'][$key];   // (only once it is known to exist -- a reference to a missing entry would create it)
     $owner = (string)($k['pc'] ?? '');
     if ($owner === '') {
         $k['pc'] = $pc;
         $k['bound'] = gmdate('c');
-        return '{"valid":true}';
+        return 'valid';
     }
-    return $owner === $pc ? '{"valid":true}' : '{"valid":false,"taken":true}';
+    return $owner === $pc ? 'valid' : 'taken';
 });
-echo $answer;
+echo vb_license_answer($pc, $key, $verdict);

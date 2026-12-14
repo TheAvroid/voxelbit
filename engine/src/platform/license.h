@@ -18,6 +18,13 @@
 // Honest ceiling: a local check can be patched out of any exe. This stops casual sharing of the download link,
 // which is what it is for.
 //
+// SIGNED ANSWERS (user 2026-12-14: "pursue the rest of the fixes" -- fix 2): every ask carries &n=, 16 random bytes, and
+// only an answer the server SIGNED over that n (ECDSA P-256, kLicensePub; the private half is the server's alone --
+// website/vb-pay.php vb_sign) counts. A faked server (a hosts-file line, a proxy) or a replayed old answer is "no
+// answer". The saved key keeps the server's last signed "valid" beside it, and the offline days run from the SERVER's
+// time inside it -- so a hand-written licence file unlocks nothing, online or off. (A file from before 12-14 has no
+// proof: one online start writes it.)
+//
 // ONE KEY, ONE PC (user 2026-10-19: "have 1 key to 1 PC"): every check carries &pc=, this computer's id (licensePcId),
 // and the first PC to check a key in owns it -- see license.php. Another PC with the same key is told "taken".
 // ---------------------------------------------------------------------------
@@ -28,6 +35,7 @@
 #include <winhttp.h>
 #include <bcrypt.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cctype>
 #include <cstdio>
@@ -98,6 +106,69 @@ inline std::string licensePcId() {
     return once;
 }
 
+// THE SERVER'S PUBLIC KEY (X then Y, P-256) -- website/vb-private/license-sign.pem's other half (backed up in
+// %USERPROFILE%\.voxelbit\license-sign.pem). A new key means a new game release before the server may switch to it.
+inline constexpr unsigned char kLicensePub[64] = {
+    0x10, 0xe0, 0x1a, 0x9f, 0x6d, 0x0f, 0x93, 0x54, 0xed, 0xc2, 0xc6, 0x2e, 0xb3, 0x58, 0x9f, 0x62,
+    0x56, 0x98, 0xaa, 0xd9, 0x89, 0x84, 0x1c, 0xdd, 0xa3, 0x71, 0x44, 0xde, 0x42, 0x78, 0x66, 0x89,
+    0x1c, 0xd7, 0x96, 0x89, 0x13, 0x69, 0x49, 0x9f, 0x84, 0x93, 0x37, 0x0a, 0x19, 0x85, 0x28, 0x7e,
+    0x99, 0x26, 0xf7, 0xea, 0x57, 0x41, 0x0a, 0xfd, 0x0c, 0x7a, 0xaf, 0x21, 0x05, 0x13, 0xfa, 0x3c};
+
+inline std::string licenseHex(const unsigned char *p, size_t n) {
+    static const char *kHex = "0123456789abcdef";
+    std::string out;
+    for (size_t i = 0; i < n; ++i) out += kHex[p[i] >> 4], out += kHex[p[i] & 15];
+    return out;
+}
+// 16 random bytes as 32 hex: the n of one ask
+inline std::string licenseNonce() {
+    unsigned char b[16] = {};
+    BCryptGenRandom(nullptr, b, sizeof b, BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    return licenseHex(b, sizeof b);
+}
+// DID THE SERVER SIGN `msg`? `sigHex` is 128 hex, r then s
+inline bool licenseVerify(const std::string &msg, const std::string &sigHex) {
+    if (sigHex.size() != 128) return false;
+    unsigned char sig[64];
+    for (int i = 0; i < 64; ++i) {
+        auto nib = [](char c) { return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : -1; };
+        const int hi = nib(sigHex[2 * i]), lo = nib(sigHex[2 * i + 1]);
+        if (hi < 0 || lo < 0) return false;
+        sig[i] = (unsigned char)(hi << 4 | lo);
+    }
+    unsigned char h[32] = {};
+    if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)msg.data(), ULONG(msg.size()), h, sizeof h) != 0) return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_ECDSA_P256_ALGORITHM, nullptr, 0) != 0) return false;
+    unsigned char blob[sizeof(BCRYPT_ECCKEY_BLOB) + 64];
+    auto *hdr = reinterpret_cast<BCRYPT_ECCKEY_BLOB *>(blob);
+    hdr->dwMagic = BCRYPT_ECDSA_PUBLIC_P256_MAGIC;
+    hdr->cbKey = 32;
+    std::memcpy(blob + sizeof(BCRYPT_ECCKEY_BLOB), kLicensePub, 64);
+    BCRYPT_KEY_HANDLE key = nullptr;
+    bool ok = BCryptImportKeyPair(alg, nullptr, BCRYPT_ECCPUBLIC_BLOB, &key, blob, sizeof blob, 0) == 0 &&
+              BCryptVerifySignature(key, nullptr, h, sizeof h, sig, sizeof sig, 0) == 0;
+    if (key) BCryptDestroyKey(key);
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+// "name":"text" and "name":123 out of the server's one-line JSON ("" / -1 when absent)
+inline std::string licenseJsonStr(const std::string &body, const char *name) {
+    const std::string tag = std::string("\"") + name + "\":\"";
+    const size_t at = body.find(tag);
+    if (at == std::string::npos) return "";
+    const size_t from = at + tag.size(), to = body.find('"', from);
+    return to == std::string::npos ? "" : body.substr(from, to - from);
+}
+inline long long licenseJsonNum(const std::string &body, const char *name) {
+    const std::string tag = std::string("\"") + name + "\":";
+    const size_t at = body.find(tag);
+    if (at == std::string::npos) return -1;
+    const char *p = body.c_str() + at + tag.size();
+    if (*p < '0' || *p > '9') return -1;
+    return std::atoll(p);
+}
+
 // THE KEY AS TYPED, MADE CANONICAL: upper case, spaces gone, the dashes put back if they were left out.
 // "" when it cannot be a key at all (the alphabet is buy.php's 31 unambiguous symbols: no 0 O 1 I L).
 inline std::string licenseNormalize(const std::string &in) {
@@ -121,7 +192,13 @@ inline bool voxelbitGet(const char *script, const std::string &query, DWORD *sta
     if (!ses) return false;
     if (timeoutMs > 0) WinHttpSetTimeouts(ses, timeoutMs, timeoutMs, timeoutMs, timeoutMs);
     else WinHttpSetTimeouts(ses, 5000, 5000, 6000, 6000);
-    HINTERNET con = WinHttpConnect(ses, kLicenseHost, INTERNET_DEFAULT_HTTPS_PORT, 0);
+    // (V2_LICENSE_HOST=<name>, the developer's build only: another host for the asks -- a dead one tests the offline days,
+    //  any other tests that an unsigned answer counts for nothing. Never in the players' copy, as with every knob)
+    static const std::wstring host = [] {
+        const char *e = shippedBuild() ? nullptr : std::getenv("V2_LICENSE_HOST");
+        return e && *e ? std::wstring(e, e + std::strlen(e)) : std::wstring(kLicenseHost);
+    }();
+    HINTERNET con = WinHttpConnect(ses, host.c_str(), INTERNET_DEFAULT_HTTPS_PORT, 0);
     // (a changing query, so no cache between here and the server can answer for it)
     const std::string q = std::string("/") + script + "?" + query + "&t=" + std::to_string(unsigned(GetTickCount()));
     const std::wstring path(q.begin(), q.end());
@@ -186,32 +263,53 @@ inline void onlineBye() {
     voxelbitGet("online.php", "pc=" + licensePcId() + "&off=1", &status, &body, kOnlineByeMs);
 }
 
-// IS THIS KEY A PAID COPY, ON THIS PC?
-inline LicenseAnswer licenseAsk(const std::string &key) {
-    static const std::string pc = licensePcId();
+// THE PROOF A KEY WAS GOOD: the server's signed "valid" -- the n it answered, its time, its signature -- kept in the
+// licence file, so the offline days count from a time the server signed and not from a number anyone can type
+struct LicenseProof {
+    std::string n, sig;
+    long long ts = 0;
+    bool holds(const std::string &key) const {
+        return ts > 0 && licenseVerify("vb-license-1\n" + n + "\n" + licensePcId() + "\n" + key + "\nvalid\n" + std::to_string(ts), sig);
+    }
+};
+
+// ONE SIGNED ASK OF license.php: the verdict (valid / invalid / taken) when the server signed it over our n, our pc
+// and `key` (the key we asked about, or -- a claim -- the one it named); NoAnswer otherwise. ONLY A REAL ANSWER COUNTS:
+// a proxy page, a 5xx, a captive portal or a forgery is "no answer", never "invalid" -- a hotel's wifi must not cost a
+// player their key
+inline LicenseAnswer licenseSignedAsk(const std::string &query, const std::string &askedKey, std::string *namedKey,
+                                      LicenseProof *proof) {
+    const std::string pc = licensePcId(), n = licenseNonce();
     DWORD status = 0;
     std::string body;
-    if (!licenseGet("key=" + key + "&pc=" + pc, &status, &body)) return LicenseAnswer::NoAnswer;
-    // ONLY A REAL ANSWER COUNTS: a 200 that says one or the other. A proxy page, a 5xx or a captive
-    // portal is "no answer", never "invalid" -- a hotel's wifi must not cost a player their key
-    if (status == 200 && body.find("\"valid\":true") != std::string::npos) return LicenseAnswer::Valid;
-    if (status == 200 && body.find("\"taken\":true") != std::string::npos) return LicenseAnswer::Taken;
-    if (status == 200 && body.find("\"valid\":false") != std::string::npos) return LicenseAnswer::Invalid;
-    return LicenseAnswer::NoAnswer;
+    if (!licenseGet(query + "&n=" + n, &status, &body) || status != 200) return LicenseAnswer::NoAnswer;
+    const bool valid = body.find("\"valid\":true") != std::string::npos;
+    const bool taken = body.find("\"taken\":true") != std::string::npos;
+    if (!valid && body.find("\"valid\":false") == std::string::npos) return LicenseAnswer::NoAnswer;
+    const char *verdict = valid ? "valid" : taken ? "taken" : "invalid";
+    std::string key = askedKey;
+    if (askedKey.empty() && valid) key = licenseJsonStr(body, "key");
+    const long long ts = licenseJsonNum(body, "ts");
+    const std::string sig = licenseJsonStr(body, "sig");
+    if (ts <= 0 || !licenseVerify("vb-license-1\n" + n + "\n" + pc + "\n" + key + "\n" + verdict + "\n" + std::to_string(ts), sig))
+        return LicenseAnswer::NoAnswer;
+    if (namedKey) *namedKey = key;
+    if (proof && valid) proof->n = n, proof->ts = ts, proof->sig = sig;
+    return valid ? LicenseAnswer::Valid : taken ? LicenseAnswer::Taken : LicenseAnswer::Invalid;
+}
+
+// IS THIS KEY A PAID COPY, ON THIS PC?
+inline LicenseAnswer licenseAsk(const std::string &key, LicenseProof *proof) {
+    return licenseSignedAsk("key=" + key + "&pc=" + licensePcId(), key, nullptr, proof);
 }
 
 // THE KEY THIS PC BOUGHT FROM THE GAME (the panel's buy button opens buy.php?pc=<this id>, and the key the payment
 // makes is bound to it -- see license.php): "" until the payment has gone through
-inline std::string licenseClaim() {
-    static const std::string pc = licensePcId();
-    if (pc.empty()) return "";
-    DWORD status = 0;
-    std::string body;
-    if (!licenseGet("pc=" + pc, &status, &body) || status != 200) return "";
-    const size_t at = body.find("\"key\":\"");
-    if (body.find("\"valid\":true") == std::string::npos || at == std::string::npos) return "";
-    const size_t from = at + 7, to = body.find('"', from);
-    return to == std::string::npos ? "" : licenseNormalize(body.substr(from, to - from));
+inline std::string licenseClaim(LicenseProof *proof) {
+    if (licensePcId().empty()) return "";
+    std::string key;
+    if (licenseSignedAsk("pc=" + licensePcId(), "", &key, proof) != LicenseAnswer::Valid) return "";
+    return licenseNormalize(key) == key ? key : "";
 }
 inline std::string licenseBuyUrl() { return std::string(kLicenseBuyUrl) + "?pc=" + licensePcId(); }
 
@@ -219,21 +317,24 @@ inline std::string licenseFile() {
     const char *base = std::getenv("LOCALAPPDATA");
     return base && *base ? std::string(base) + "\\voxelbit-license.txt" : std::string();
 }
-inline bool licenseLoad(std::string *key, long long *goodAt) {
+// THE FILE: "<key> <time found good> <n> <server time> <signature>" -- the last three the proof (LicenseProof); a file
+// from before 12-14 has only the first two, and so no offline days until one online start re-writes it
+inline bool licenseLoad(std::string *key, LicenseProof *proof) {
     FILE *f = std::fopen(licenseFile().c_str(), "rb");
     if (!f) return false;
-    char k[64] = {};
-    long long t = 0;
-    const int n = std::fscanf(f, "%63s %lld", k, &t);
+    char k[64] = {}, n[40] = {}, sig[140] = {};
+    long long t = 0, ts = 0;
+    const int got = std::fscanf(f, "%63s %lld %39s %lld %139s", k, &t, n, &ts, sig);
     std::fclose(f);
-    if (n < 1) return false;
+    if (got < 1) return false;
     *key = licenseNormalize(k);
-    *goodAt = n >= 2 ? t : 0;
+    if (got == 5) proof->n = n, proof->ts = ts, proof->sig = sig;
     return !key->empty();
 }
-inline void licenseSave(const std::string &key, long long goodAt) {
+inline void licenseSave(const std::string &key, const LicenseProof &proof) {
     if (FILE *f = std::fopen(licenseFile().c_str(), "wb")) {
-        std::fprintf(f, "%s %lld\n", key.c_str(), goodAt);
+        std::fprintf(f, "%s %lld %s %lld %s\n", key.c_str(), static_cast<long long>(std::time(nullptr)),
+                     proof.n.empty() ? "-" : proof.n.c_str(), proof.ts, proof.sig.empty() ? "-" : proof.sig.c_str());
         std::fclose(f);
     }
 }
@@ -264,6 +365,12 @@ inline constexpr double kLicensePollS = 4.0;
 // not hand out another trial. Honest ceiling: someone who finds both can reset it -- as with the key, this stops
 // casual use, not a determined cracker. A new customer (V2_LICENSE_FORCE=new) neither reads nor writes either, so every
 // test run starts a fresh trial. V2_TRIAL_SECONDS=<n> shortens it for testing (trial.bat: 60).
+// ...AND ON THE SERVER (user 2026-12-14: "pursue the rest of the fixes"): deleting both no longer resets it. trial.php
+// keeps the largest time it has heard for this PC's id AND for a second id read from the PC's firmware (trialHwId -- a
+// changed MachineGuid does not start a new hour), and signs its answer like license.php. The game asks it at the
+// start and every kTrialSyncS of play, plays max(its own, the server's), and keeps the server's last signed answer under
+// HKCU\Software\voxelbit "p". A start that cannot reach the server plays on only with such a signed answer kept; a
+// PC that never reached it is asked to connect first (the panel says so and keeps asking).
 inline constexpr double kTrialSeconds = 3600.0;   // 1 hour (user 2026-12-13: "make the free trial 1 hour instead of 30 minutes ... so they can play for an hour before the buy panel pops up"; was 1800 since 11-17, 600 before)
 inline double trialLimit() {
     static const double s = [] {
@@ -282,9 +389,108 @@ inline std::string trialFile() {
 // still plays as a stranger -- tools/launcher-buy-test.lnk -- but on THIS PC's trial, or it would be an endless one:
 // reset it for a test by deleting %LOCALAPPDATA%\voxelbit-trial.txt and HKCU\Software\voxelbit's "t".)
 inline bool trialKeptForThisRun() { return !gLicenseNewCustomer || shippedBuild(); }
-inline double trialLoadUsed() {
+inline constexpr double kTrialSyncS = 60.0;
+
+// THE PC'S SECOND ID, FROM ITS FIRMWARE (SMBIOS): the system UUID and the motherboard's serial, hashed -- "" when either
+// is a factory placeholder (all 0 / all F / the common 03000200-0400-... default, "Default string", "To be filled by
+// O.E.M." and the like), since two strangers' PCs with the same placeholder must never share an hour.
+inline std::string trialHwId() {
+    static const std::string once = [] {
+        const UINT size = GetSystemFirmwareTable('RSMB', 0, nullptr, 0);
+        if (size < 8) return std::string();
+        std::string raw(size, '\0');
+        if (GetSystemFirmwareTable('RSMB', 0, raw.data(), size) != size) return std::string();
+        const unsigned char *d = reinterpret_cast<const unsigned char *>(raw.data()) + 8;   // (RawSMBIOSData's header)
+        const unsigned char *end = d + std::min<size_t>(*reinterpret_cast<const DWORD *>(raw.data() + 4), size - 8);
+        std::string uuid, serial;
+        auto str = [](const unsigned char *st, const unsigned char *e, int idx) {   // the idx'th string after a structure
+            const unsigned char *p = st;
+            for (int i = 1; idx > 0 && p < e && *p; ++i) {
+                const unsigned char *q = p;
+                while (q < e && *q) ++q;
+                if (i == idx) return std::string(reinterpret_cast<const char *>(p), q - p);
+                p = q + 1;
+            }
+            return std::string();
+        };
+        while (d + 4 <= end) {
+            const unsigned char type = d[0], len = d[1];
+            if (len < 4 || d + len > end) break;
+            const unsigned char *st = d + len, *q = st;   // the strings run to a double 0
+            while (q + 1 < end && (q[0] || q[1])) ++q;
+            if (type == 1 && len >= 0x18) {
+                bool zero = true, ff = true;
+                for (int i = 0; i < 16; ++i) zero &= d[8 + i] == 0, ff &= d[8 + i] == 0xff;
+                static const unsigned char kDefault[16] = {0, 2, 0, 3, 0, 4, 0, 5, 0, 6, 0, 7, 0, 8, 0, 9};
+                if (!zero && !ff && std::memcmp(d + 8, kDefault, 16) != 0) uuid = licenseHex(d + 8, 16);
+            }
+            if (type == 2 && len >= 8) serial = str(st, end, d[7]);
+            if (type == 127) break;
+            d = q + 2;
+        }
+        std::string low;
+        for (char c : serial) if (!std::isspace(static_cast<unsigned char>(c))) low += char(std::tolower(static_cast<unsigned char>(c)));
+        const bool fake = low.size() < 4 || low.find("default") != std::string::npos || low.find("o.e.m") != std::string::npos ||
+                          low.find("filled") != std::string::npos || low.find("none") != std::string::npos ||
+                          low.find("serial") != std::string::npos || low.find_first_not_of("0") == std::string::npos;
+        if (uuid.empty() || fake) return std::string();
+        const std::string msg = "voxelbit-hw-1:" + uuid + "|" + serial;
+        unsigned char h[32] = {};
+        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, (PUCHAR)msg.data(), ULONG(msg.size()), h, sizeof h) != 0)
+            return std::string();
+        return licenseHex(h, 16);
+    }();
+    return once;
+}
+
+// THE SERVER'S SIGNED WORD ON THIS PC'S HOUR, as kept under HKCU "p": "<used> <n> <ts> <sig> <tid or ->"
+inline double trialProofUsed(const std::string &rec) {
+    char n[40] = {}, sig[140] = {}, tid[40] = {};
+    long long used = 0, ts = 0;
+    if (std::sscanf(rec.c_str(), "%lld %39s %lld %139s %39s", &used, n, &ts, sig, tid) != 5) return -1.0;
+    const std::string t = std::strcmp(tid, "-") == 0 ? "" : tid;
+    const std::string msg = "vb-trial-1\n" + std::string(n) + "\n" + licensePcId() + "\n" + t + "\n" + std::to_string(used) +
+                            "\n" + std::to_string(ts);
+    return licenseVerify(msg, sig) ? double(used) : -1.0;
+}
+// ASK trial.php (a worker's call: a few seconds at worst): this PC has played `used`; the server's largest, signed, or
+// false. A good answer is kept as the proof.
+inline bool trialAsk(double used, double *serverUsed) {
+    const std::string pc = licensePcId(), tid = trialHwId(), n = licenseNonce();
+    if (pc.empty()) return false;
+    DWORD status = 0;
+    std::string body;
+    const long long u = static_cast<long long>(used + 0.5);
+    if (!voxelbitGet("trial.php", "pc=" + pc + "&tid=" + tid + "&used=" + std::to_string(u) + "&n=" + n, &status, &body) ||
+        status != 200)
+        return false;
+    const long long su = licenseJsonNum(body, "used"), ts = licenseJsonNum(body, "ts");
+    const std::string sig = licenseJsonStr(body, "sig");
+    if (su < 0 || ts <= 0 ||
+        !licenseVerify("vb-trial-1\n" + n + "\n" + pc + "\n" + tid + "\n" + std::to_string(su) + "\n" + std::to_string(ts), sig))
+        return false;
+    *serverUsed = double(su);
+    const std::string rec = std::to_string(su) + " " + n + " " + std::to_string(ts) + " " + sig + " " + (tid.empty() ? "-" : tid);
+    const std::wstring w(rec.begin(), rec.end());
+    RegSetKeyValueW(HKEY_CURRENT_USER, L"Software\\voxelbit", L"p", REG_SZ, w.c_str(), DWORD((w.size() + 1) * sizeof(wchar_t)));
+    return true;
+}
+
+inline double trialLoadUsed(bool *proved = nullptr) {
+    if (proved) *proved = false;
     if (!trialKeptForThisRun()) return 0.0;
     double used = 0.0;
+    wchar_t rec[512] = {};
+    DWORD recBytes = sizeof rec;
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\voxelbit", L"p", RRF_RT_REG_SZ, nullptr, rec, &recBytes) == ERROR_SUCCESS) {
+        std::string r;
+        for (const wchar_t *c = rec; *c; ++c) r += char(*c < 128 ? *c : '?');
+        const double pu = trialProofUsed(r);
+        if (pu >= 0.0) {
+            used = pu;
+            if (proved) *proved = true;
+        }
+    }
     if (FILE *f = std::fopen(trialFile().c_str(), "rb")) {
         double t = 0.0;
         if (std::fscanf(f, "%lf", &t) == 1 && t > used) used = t;
@@ -307,6 +513,8 @@ inline void trialSaveUsed(double used) {
 }
 
 class LicenseUnlock {
+    struct Shared;   // (below; trialBegin takes it)
+
   public:
     // Trial: no key yet, playing the free minutes (not blocking); Locked: the buy panel holds the world
     enum class State { Unlocked, Checking, Trial, Locked };
@@ -318,14 +526,18 @@ class LicenseUnlock {
         s_->state = State::Checking;
         run([](Shared &s) {
             std::string key;
-            long long goodAt = 0;
+            LicenseProof saved;
             const long long now = static_cast<long long>(std::time(nullptr));
-            if (!gLicenseNewCustomer && licenseLoad(&key, &goodAt)) {
-                const LicenseAnswer a = licenseAsk(key);
-                if (a == LicenseAnswer::Valid) return s.unlock(key, "v2: license ok\n");
-                if (a == LicenseAnswer::NoAnswer && goodAt > 0 && now - goodAt < 86400LL * kLicenseOfflineDays) {
+            if (!gLicenseNewCustomer && licenseLoad(&key, &saved)) {
+                LicenseProof fresh;
+                const LicenseAnswer a = licenseAsk(key, &fresh);
+                if (a == LicenseAnswer::Valid) return s.unlock(key, fresh, "v2: license ok\n");
+                // OFFLINE: on the server's own signed "valid" for this key on this PC, within kLicenseOfflineDays of the
+                // server's time inside it (not a time written in the file)
+                const long long age = now - saved.ts;
+                if (a == LicenseAnswer::NoAnswer && saved.holds(key) && age > -2 * 86400LL && age < 86400LL * kLicenseOfflineDays) {
                     std::printf("v2: license server unreachable -- playing offline on a key checked %lld day(s) ago\n",
-                                (now - goodAt) / 86400);
+                                std::max(0LL, age / 86400));
                     s.state = State::Unlocked;
                     return;
                 }
@@ -333,20 +545,41 @@ class LicenseUnlock {
                       : a == LicenseAnswer::Taken ? kLicenseTakenMsg
                                                   : "voxelbit.net can't be reached -- connect to the internet to check your key");
             }
-            const std::string mine = licenseClaim();
-            if (!mine.empty()) return s.unlock(mine, "v2: license found for this pc\n");
-            // NO KEY: THE FREE MINUTES FIRST, while any are left (see kTrialSeconds)
-            s.trialUsed = trialLoadUsed();
-            if (s.trialUsed < trialLimit()) {
-                std::printf("v2: no license -- free trial, %.0f s of %.0f s left\n", trialLimit() - s.trialUsed, trialLimit());
-                s.state = State::Trial;
+            LicenseProof claimed;
+            const std::string mine = licenseClaim(&claimed);
+            if (!mine.empty()) return s.unlock(mine, claimed, "v2: license found for this pc\n");
+            trialBegin(s);
+        });
+    }
+    // NO KEY: THE FREE MINUTES FIRST, while any are left (see kTrialSeconds) -- max(this PC's own count, the server's)
+    static void trialBegin(Shared &s) {
+        bool proved = false;
+        s.trialUsed = trialLoadUsed(&proved);
+        if (trialKeptForThisRun()) {
+            double server = 0.0;
+            if (trialAsk(s.trialUsed, &server)) {
+                s.trialUsed = std::max(s.trialUsed, server);
+                proved = true;
+            }
+            if (!proved) {   // (never heard from the server on this PC: no hour without it -- tick() keeps asking)
+                s.trialNeedsNet = true;
+                s.say("connect to the internet to start your free hour");
+                std::printf("v2: no license, and the trial server can't be reached -- the buy panel asks to connect\n");
+                s.state = State::Locked;
                 return;
             }
-            s.trialOver = true;
+        }
+        s.trialNeedsNet = false;
+        if (s.trialUsed < trialLimit()) {
             s.say("");
-            std::printf("v2: no license and the free trial is used up -- the buy panel shows once the world is up\n");
-            s.state = State::Locked;
-        });
+            std::printf("v2: no license -- free trial, %.0f s of %.0f s left\n", trialLimit() - s.trialUsed, trialLimit());
+            s.state = State::Trial;
+            return;
+        }
+        s.trialOver = true;
+        s.say("");
+        std::printf("v2: no license and the free trial is used up -- the buy panel shows once the world is up\n");
+        s.state = State::Locked;
     }
     void holdForTest() { s_->state = State::Locked; }   // (V2_LICENSE_FORCE=panel -- see main.cpp)
     void releaseForTest() { s_->state = State::Unlocked; }   // (ui.bat's [B] -- V2_BUY_KEY, app_input.cpp)
@@ -354,6 +587,7 @@ class LicenseUnlock {
     bool blocking() const { return s_->state != State::Unlocked && s_->state != State::Trial; }
     bool inTrial() const { return s_->state == State::Trial; }
     bool trialOver() const { return s_->trialOver; }   // (the panel says why it is there)
+    bool needsNet() const { return s_->trialNeedsNet; }   // (no hour yet: the trial server was never reached)
     double trialLeft() const { return trialLimit() - s_->trialUsed; }
 
     // EACH FRAME OF THE TRIAL, ON THE GAME'S THREAD: `dt` seconds of play when `playing` (the world up, the window in
@@ -365,6 +599,7 @@ class LicenseUnlock {
         if (s_->trialUsed >= trialLimit()) {
             s_->trialUsed = trialLimit();
             trialSaveUsed(s_->trialUsed);
+            trialSync(s_->trialUsed);
             s_->trialOver = true;
             std::printf("v2: the free trial is over (%.0f s) -- the buy panel holds the world\n", trialLimit());
             std::fflush(stdout);
@@ -373,6 +608,19 @@ class LicenseUnlock {
             trialSaveUsed(s_->trialUsed);
             trialSaved_ = s_->trialUsed;
         }
+        if (s_->trialUsed - trialSynced_ >= kTrialSyncS) {
+            trialSync(s_->trialUsed);
+            trialSynced_ = s_->trialUsed;
+        }
+    }
+    // THE SERVER TOLD, ON A DETACHED WORKER (never more than one at a time; a frame never waits on it)
+    void trialSync(double used) {
+        if (!trialKeptForThisRun() || s_->syncing.exchange(true)) return;
+        std::thread([s = s_, used] {
+            double server = 0.0;
+            trialAsk(used, &server);
+            s->syncing = false;
+        }).detach();
     }
     bool busy() const { return s_->busy; }
     bool waiting() const { return s_->waiting; }   // the browser was sent to Stripe; asking for the key
@@ -394,8 +642,9 @@ class LicenseUnlock {
         if (key.empty()) return s_->say("that isn't a key -- it looks like VXB-XXXX-XXXX-XXXX-XXXX");
         s_->say("checking...");
         run([key](Shared &s) {
-            const LicenseAnswer a = licenseAsk(key);
-            if (a == LicenseAnswer::Valid) return s.unlock(key, "v2: license accepted and saved\n");
+            LicenseProof proof;
+            const LicenseAnswer a = licenseAsk(key, &proof);
+            if (a == LicenseAnswer::Valid) return s.unlock(key, proof, "v2: license accepted and saved\n");
             s.say(a == LicenseAnswer::Invalid ? "that key isn't valid -- check it against your email"
                   : a == LicenseAnswer::Taken ? kLicenseTakenMsg
                                               : "voxelbit.net can't be reached -- check your internet and try again");
@@ -408,18 +657,25 @@ class LicenseUnlock {
         //  let the game go. With V2_BUY_KEY (ui.bat's [B]) the panel is a look, never asked; [B] puts it away)
         static const bool kPreview = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1' && !shippedBuild(); }();
         if (kPreview) return;
+        // (a PC the trial server never answered: ask again until it does, then the hour starts)
+        if (s_->trialNeedsNet && s_->state == State::Locked && !s_->waiting && !s_->busy && GetTickCount64() >= nextPoll_) {
+            nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);
+            run([](Shared &s) { trialBegin(s); });
+            return;
+        }
         if (!s_->waiting || s_->state != State::Locked || s_->busy || GetTickCount64() < nextPoll_) return;
         nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);
         run([](Shared &s) {
-            const std::string key = licenseClaim();
-            if (!key.empty()) s.unlock(key, "v2: paid -- license found for this pc\n");
+            LicenseProof proof;
+            const std::string key = licenseClaim(&proof);
+            if (!key.empty()) s.unlock(key, proof, "v2: paid -- license found for this pc\n");
         });
     }
 
   private:
     struct Shared {
         std::atomic<State> state{State::Unlocked};   // (never started = not the shipped game: nothing to unlock)
-        std::atomic<bool> busy{false}, waiting{false}, trialOver{false};
+        std::atomic<bool> busy{false}, waiting{false}, trialOver{false}, trialNeedsNet{false}, syncing{false};
         double trialUsed = 0.0;   // (written by start's worker BEFORE state turns Trial; the game's thread only after)
         std::mutex m;
         std::string msg;
@@ -427,8 +683,8 @@ class LicenseUnlock {
             std::lock_guard<std::mutex> l(m);
             msg = t;
         }
-        void unlock(const std::string &key, const char *log) {
-            if (!gLicenseNewCustomer) licenseSave(key, static_cast<long long>(std::time(nullptr)));
+        void unlock(const std::string &key, const LicenseProof &proof, const char *log) {
+            if (!gLicenseNewCustomer) licenseSave(key, proof);
             std::printf("%s", log);
             say("");
             state = State::Unlocked;
@@ -445,7 +701,7 @@ class LicenseUnlock {
     static constexpr double kTrialSaveS = 5.0;
     std::shared_ptr<Shared> s_ = std::make_shared<Shared>();
     ULONGLONG nextPoll_ = 0;
-    double trialSaved_ = 0.0;
+    double trialSaved_ = 0.0, trialSynced_ = 0.0;
 };
 
 // THE ONE UNLOCK: started in main.cpp for the shipped game only, read by the panel and by the input it holds back

@@ -217,3 +217,41 @@ function vb_smtp_send(array $c, string $to, string $subject, string $body, strin
 }
 
 function vb_h(string $s): string { return htmlspecialchars($s, ENT_QUOTES, 'UTF-8'); }
+
+// -- SIGNED ANSWERS (2026-12-14, user: "pursue the rest of the fixes" -- fix 2) -----------------------------------------
+// license.php's and trial.php's answers carry an ECDSA P-256 signature over a few lines of text, made with
+// vb-private/license-sign.pem (outside public_html; never in git). The game carries the public half (license.h
+// kLicensePub) and believes only a signed answer, with the random `n` it sent in it -- so a faked or replayed reply
+// (a hosts-file server, a proxy) unlocks nothing. 128 hex: r then s, 32 bytes each.
+function vb_nonce(): string {
+    $n = strtolower((string)($_GET['n'] ?? ''));
+    return preg_match('/^[0-9a-f]{32}$/', $n) ? $n : '';
+}
+function vb_sign(string $msg): string {
+    static $key = null;
+    if ($key === null) $key = openssl_pkey_get_private('file://' . dirname(__DIR__) . '/vb-private/license-sign.pem');
+    if (!$key || !openssl_sign($msg, $der, $key, OPENSSL_ALGO_SHA256)) return '';
+    // DER SEQUENCE { INTEGER r, INTEGER s } -> r || s, each left-padded to 32 bytes
+    $p = 2 + (ord($der[1]) & 0x80 ? (ord($der[1]) & 0x7f) : 0);
+    $out = '';
+    for ($i = 0; $i < 2; ++$i) {
+        $len = ord($der[$p + 1]);
+        $v = ltrim(substr($der, $p + 2, $len), "\0");
+        $out .= str_pad($v, 32, "\0", STR_PAD_LEFT);
+        $p += 2 + $len;
+    }
+    return bin2hex($out);
+}
+// THE LICENCE ANSWER, SIGNED: "vb-license-1", the game's n, its pc, the key ("" when none), valid|invalid|taken, the
+// server's time. The game keeps a valid one as its offline proof (the time inside is the server's, not the PC's clock).
+function vb_license_answer(string $pc, string $key, string $verdict, array $extra = []): string {
+    $out = $extra + ['valid' => $verdict === 'valid'];
+    if ($verdict === 'taken') $out['taken'] = true;
+    $n = vb_nonce();
+    if ($n !== '') {
+        $ts = time();
+        $out['ts'] = $ts;
+        $out['sig'] = vb_sign("vb-license-1\n$n\n$pc\n$key\n$verdict\n$ts");
+    }
+    return json_encode($out);
+}

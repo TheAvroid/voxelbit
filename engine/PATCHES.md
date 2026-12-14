@@ -213,3 +213,15 @@ Why (2026-11-19, user: "the ui circle seems different then the ingame circle in 
 Windows cursor, which cannot invert what is under it smoothly, so it never matched the HUD ring
 (Crosshair.ps.slang, `1 - backdrop`). The game now draws the menu pointer with the crosshair's own pass at the mouse,
 and it has to go OVER the GUI -- `onFrameRender` runs before it (ForestApp::onAfterGuiRender, ui/app_hud.cpp).
+
+## 19. Sealed shaders — `Core/Program/ProgramManager.cpp` (`createSlangCompileRequest`)
+
+The Slang session is given a file system of our own (`SealedShaderFileSystem`, `sessionDesc.fileSystem`): it reads
+every file Slang asks for, and a file that begins with the 4 bytes `7f 'v' 'b' 's'` is unscrambled in memory with a
+splitmix64 keystream (`kShaderSealKey` and the payload's length) before Slang sees it. Any other file is passed
+through untouched -- the developer's build, Falcor's own shaders, NVIDIA's.
+
+Why (2026-12-14, user: "pursue the rest of the fixes" -- the exe review's fix 3): Falcor compiles Slang at run time, so
+the game's own shaders shipped as source (comments stripped and names renamed since 09-29 / 10-05, but still readable
+code). `tools/package.py seal_shaders` now scrambles shaders/v1 in the stage with the same key (SHADER_SEAL_KEY);
+the two must change together. Honest ceiling: the key is in Falcor.dll.

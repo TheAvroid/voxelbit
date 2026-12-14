@@ -319,7 +319,15 @@ def human(n):
 BUILD_MARK = bytes([0x0e, 0xc8, 0x3b, 0xdc, 0x48, 0xf9, 0xfd, 0x41, 0xb6, 0x45, 0x8d, 0xe5, 0x4a, 0xcb, 0xd8])
 
 
+def refuse_linked(path):
+    # (an edit in place reaches every hard link of the file -- the developer's build among them; the stage COPIES app/,
+    #  so a link here means something else changed. 2026-12-14: a test tree of links had its DLLs' pdb paths blanked.)
+    if os.stat(path).st_nlink > 1:
+        sys.exit('package: %s has other hard links -- not editing it in place (copy it first)' % path)
+
+
 def mark_shipped(exe):
+    refuse_linked(exe)
     with open(exe, 'rb') as f:
         data = f.read()
     at = [m.start() for m in re.finditer(re.escape(BUILD_MARK) + b'[\x00\x01]', data)]
@@ -331,6 +339,36 @@ def mark_shipped(exe):
         f.write(b'\x01')
     os.utime(exe, None)
     print('  marked   %s as the players\' copy (offset 0x%x)' % (os.path.basename(exe), at[0]))
+
+
+# THE BUILD MACHINE'S FOLDERS COME OUT OF THE BINARIES' DEBUG RECORDS (2026-12-14, user: "pursue the rest of the fixes" --
+# fix 4): every exe and dll we build names its .pdb by full path (C:\voxelbit\engine\build\bin\Release\v1.pdb) in its
+# CodeView record. In the staged copies that path becomes the file name alone, zero-padded to the same length -- the
+# record's size and the binary's layout do not change, and nothing reads the path at run time (the developer's build,
+# which the profiler symbolizes, keeps it). Other vendors' DLLs are left as they came.
+def strip_pdb_paths(app):
+    n = 0
+    for name in sorted(os.listdir(app)):
+        if not name.lower().endswith(('.exe', '.dll')):
+            continue
+        path = os.path.join(app, name)
+        with open(path, 'rb') as f:
+            data = f.read()
+        edits = []
+        for m in re.finditer(rb'RSDS.{20}([A-Za-z]:\\voxelbit\\[^\x00]*\.pdb)\x00', data, re.S):
+            full = m.group(1)
+            short = full.replace(b'/', b'\\').rsplit(b'\\', 1)[-1]
+            edits.append((m.start(1), short + b'\x00' * (len(full) - len(short))))
+        if not edits:
+            continue
+        refuse_linked(path)
+        with open(path, 'r+b') as f:
+            for at, new in edits:
+                f.seek(at)
+                f.write(new)
+        os.utime(path, None)
+        n += 1
+    print('  pdb      build paths taken out of %d binaries' % n)
 
 
 def stage():
@@ -378,6 +416,7 @@ def stage():
             copied += os.path.getsize(src)
     print('  app      %s' % human(copied))
     mark_shipped(os.path.join(app, 'v1.exe'))
+    strip_pdb_paths(app)
     strip_shaders(app)
 
     content = 0
@@ -512,6 +551,51 @@ def strip_shaders(app):
             after += len(dst)
     print('  shaders  comments stripped, %s -> %s' % (human(before), human(after)))
     rename_shaders(os.path.join(root, 'shaders'))
+    seal_shaders(root)
+
+
+# THE SHIPPED SHADERS ARE SEALED (2026-12-14, user: "pursue the rest of the fixes" -- fix 3): after the comments and
+# the names, the bytes. Every shader file of ours (shaders/v1, not nrcsdk/ or sharc/) becomes SHADER_SEAL + the file
+# XORed with a keystream (splitmix64 from SHADER_SEAL_KEY and the file's length), so the install holds no readable
+# shader source. Falcor unscrambles them in memory as Slang reads them -- its ProgramManager.cpp, PATCHES.md 19, with
+# the same key; change one, change both. Runs after the rename's slangc gate, which checks the readable set.
+SHADER_SEAL = b'\x7fvbs'
+SHADER_SEAL_KEY = 0x37477fccf0a02541
+M64 = (1 << 64) - 1
+
+
+def seal_bytes(data):
+    n = len(data)
+    state = SHADER_SEAL_KEY ^ ((n * 0xD1B54A32D192ED03) & M64)
+    out = bytearray(data)
+    for i in range(0, n, 8):
+        state = (state + 0x9E3779B97F4A7C15) & M64
+        z = state
+        z = ((z ^ (z >> 30)) * 0xBF58476D1CE4E5B9) & M64
+        z = ((z ^ (z >> 27)) * 0x94D049BB133111EB) & M64
+        z ^= z >> 31
+        for j in range(min(8, n - i)):
+            out[i + j] ^= (z >> (8 * j)) & 0xff
+    return SHADER_SEAL + bytes(out)
+
+
+def seal_shaders(root):
+    count = 0
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [d for d in dirnames if d not in SHADER_KEEP]
+        for name in filenames:
+            if not name.endswith(SHADER_EXTS):
+                continue
+            path = os.path.join(dirpath, name)
+            with open(path, 'rb') as f:
+                data = f.read()
+            if data.startswith(SHADER_SEAL):
+                continue
+            refuse_linked(path)
+            with open(path, 'wb') as f:
+                f.write(seal_bytes(data))
+            count += 1
+    print('  shaders  %d files sealed' % count)
 
 
 # THE SHIPPED SHADERS LOSE THEIR NAMES TOO (2026-10-05, "rename the shaders").

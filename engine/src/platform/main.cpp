@@ -766,7 +766,8 @@ int main(int argc, char **argv) {
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
         // (the test runs -- --background, --shot, --shot-ui -- skip it on the developer's build only: the players' copy is
         //  never started that way by the launcher, and a --shot run with a far --shot-frame would otherwise play unpaid)
-        const bool testRun = !marked && (o.background || !o.shotPath.empty() || !o.shotUi.empty());
+        //  (...unless V2_LICENSE_FORCE asks for it outright -- a hidden test of the licence itself, 2026-12-14)
+        const bool testRun = !marked && !(force && *force) && (o.background || !o.shotPath.empty() || !o.shotUi.empty());
         if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
         else if ((shipped || v2::gLicenseNewCustomer) && !testRun)
             v2::licenseUnlock().start();
