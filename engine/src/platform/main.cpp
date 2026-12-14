@@ -758,11 +758,17 @@ int main(int argc, char **argv) {
         //  where then they use stripe to pay 10 dollars": the 10-minute trial (license.h kTrialSeconds 600) and then
         //  the $10 buy panel, buy.php's Stripe checkout open again)
         constexpr bool kDownloadIsFree = false;
-        const bool shipped = (!kDownloadIsFree && _stricmp(base, "voxelbit.exe") == 0) || (force && force[0] == '1');
+        // THE PLAYERS' COPY IS KNOWN BY ITS MARK, NOT ITS NAME (license.h gBuildMark, 2026-12-14): renamed, it still asks.
+        // The name still counts on the developer's build (a v1.exe copied as voxelbit.exe asks, as before).
+        const bool marked = v2::shippedBuild();
+        const bool shipped = (!kDownloadIsFree && (marked || _stricmp(base, "voxelbit.exe") == 0)) || (force && force[0] == '1');
         // ...and V2_LICENSE_FORCE=new is a NEW CUSTOMER on this PC (gLicenseNewCustomer, tools/launcher-buy-test.lnk)
         v2::gLicenseNewCustomer = force && std::strcmp(force, "new") == 0;
+        // (the test runs -- --background, --shot, --shot-ui -- skip it on the developer's build only: the players' copy is
+        //  never started that way by the launcher, and a --shot run with a far --shot-frame would otherwise play unpaid)
+        const bool testRun = !marked && (o.background || !o.shotPath.empty() || !o.shotUi.empty());
         if (force && std::strcmp(force, "panel") == 0) v2::licenseUnlock().holdForTest();
-        else if ((shipped || v2::gLicenseNewCustomer) && !o.background && o.shotPath.empty() && o.shotUi.empty())
+        else if ((shipped || v2::gLicenseNewCustomer) && !testRun)
             v2::licenseUnlock().start();
         // ...AND THE SAME GAME COUNTS AS A PLAYER ONLINE on the website (onlineTick); V2_ONLINE_FORCE=1 from any build
         const char *onlineForce = std::getenv("V2_ONLINE_FORCE");

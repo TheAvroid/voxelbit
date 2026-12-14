@@ -49,6 +49,18 @@ inline constexpr int kLicenseOfflineDays = 30;
 inline constexpr const wchar_t *kLicenseHost = L"voxelbit.net";
 inline constexpr const char *kLicenseBuyUrl = "https://voxelbit.net/buy.php";
 
+// THE PLAYERS' COPY, MARKED IN THE FILE (user 2026-12-14: "how locked up is our exe file?" -> fix 1, "go ahead"): until
+// now the shipped game was known by its NAME (voxelbit.exe), so renaming it skipped the trial and the buy panel, and the
+// test knobs (V2_TRIAL_SECONDS, V2_LICENSE_FORCE=new's fresh trial, V2_BUY_KEY's [B]) worked in the players' exe too.
+// The build is ONE exe for the developer's launchers and the players, so the difference is a byte: these 16 bytes end
+// in 0 in every build, and tools/package.py's stage turns the last one to 1 in the staged copy (finding the 15 random
+// bytes before it -- no text, so nothing in the file names it). shippedBuild() then holds whatever the file is called:
+// the licence always asked, the knobs ignored. Read through volatile, so the compiler cannot fold the 0 it was built
+// with. Honest ceiling as before: a patched exe can still skip it -- this ends the no-skill ways.
+inline volatile unsigned char gBuildMark[16] = {0x0e, 0xc8, 0x3b, 0xdc, 0x48, 0xf9, 0xfd, 0x41,
+                                                0xb6, 0x45, 0x8d, 0xe5, 0x4a, 0xcb, 0xd8, 0x00};
+inline bool shippedBuild() { return gBuildMark[15] == 1; }
+
 enum class LicenseAnswer { Valid, Invalid, Taken, NoAnswer };
 
 // A NEW CUSTOMER, FOR TESTING ON A PC THAT HAS BOUGHT (V2_LICENSE_FORCE=new, tools/launcher-buy-test.lnk; user 2026-10-24: "can
@@ -255,6 +267,7 @@ inline constexpr double kLicensePollS = 4.0;
 inline constexpr double kTrialSeconds = 3600.0;   // 1 hour (user 2026-12-13: "make the free trial 1 hour instead of 30 minutes ... so they can play for an hour before the buy panel pops up"; was 1800 since 11-17, 600 before)
 inline double trialLimit() {
     static const double s = [] {
+        if (shippedBuild()) return kTrialSeconds;   // (the players' copy: no knob -- see gBuildMark)
         const char *e = std::getenv("V2_TRIAL_SECONDS");
         const double v = e && *e ? std::atof(e) : 0.0;
         return v > 0.0 ? v : kTrialSeconds;
@@ -265,8 +278,12 @@ inline std::string trialFile() {
     const char *base = std::getenv("LOCALAPPDATA");
     return base && *base ? std::string(base) + "\\voxelbit-trial.txt" : std::string();
 }
+// (A new customer's test starts from nothing on the developer's build only. In the players' copy V2_LICENSE_FORCE=new
+// still plays as a stranger -- tools/launcher-buy-test.lnk -- but on THIS PC's trial, or it would be an endless one:
+// reset it for a test by deleting %LOCALAPPDATA%\voxelbit-trial.txt and HKCU\Software\voxelbit's "t".)
+inline bool trialKeptForThisRun() { return !gLicenseNewCustomer || shippedBuild(); }
 inline double trialLoadUsed() {
-    if (gLicenseNewCustomer) return 0.0;
+    if (!trialKeptForThisRun()) return 0.0;
     double used = 0.0;
     if (FILE *f = std::fopen(trialFile().c_str(), "rb")) {
         double t = 0.0;
@@ -280,7 +297,7 @@ inline double trialLoadUsed() {
     return used;
 }
 inline void trialSaveUsed(double used) {
-    if (gLicenseNewCustomer) return;
+    if (!trialKeptForThisRun()) return;
     if (FILE *f = std::fopen(trialFile().c_str(), "wb")) {
         std::fprintf(f, "%.0f\n", used);
         std::fclose(f);
@@ -389,7 +406,7 @@ class LicenseUnlock {
         // (NOT IN ui.bat's PREVIEW -- user 2026-11-20: "once its on the open checkout again screen.... it keeps dissapearing":
         //  the developer's PC already owns a key, so the first poll found it -- "paid -- license found for this pc" -- and
         //  let the game go. With V2_BUY_KEY (ui.bat's [B]) the panel is a look, never asked; [B] puts it away)
-        static const bool kPreview = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        static const bool kPreview = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1' && !shippedBuild(); }();
         if (kPreview) return;
         if (!s_->waiting || s_->state != State::Locked || s_->busy || GetTickCount64() < nextPoll_) return;
         nextPoll_ = GetTickCount64() + ULONGLONG(kLicensePollS * 1000.0);

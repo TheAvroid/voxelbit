@@ -3661,7 +3661,7 @@ bool ForestApp::drawBuyPanel(Gui *pGui, float fbW, float fbH) {
         }
         // PAID, WHILE IT WAS UP: the pointer goes back into the game and a thank-you fades over ~3 s
         // (not when ui.bat's [B] put it away -- V2_BUY_KEY, app_input.cpp: nothing was paid, and it may come up again)
-        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1' && !v2::shippedBuild(); }();
         if (kBuyKey) shownAt = -1.0;
         if (shownAt >= 0.0 && unlockedAt < 0.0) {
             unlockedAt = now;

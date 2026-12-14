@@ -93,7 +93,8 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // (drawBuyPanel, as the trial's end does) and [B] again lets it go. Ahead of the hold below, which takes every key
     // while the panel is up. An env, not a flag: no new member, so a running ui.bat's blink reloads it
     {
-        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1'; }();
+        // (never in the players' copy -- license.h gBuildMark: there [B] would let the buy panel go unpaid)
+        static const bool kBuyKey = [] { const char *v = std::getenv("V2_BUY_KEY"); return v && *v == '1' && !v2::shippedBuild(); }();
         if (kBuyKey && e.type == KeyboardEvent::Type::KeyPressed && e.key == Input::Key::B &&
             !e.hasModifier(Input::Modifier::Ctrl) && !consoleOpen_) {
             v2::LicenseUnlock &lu = v2::licenseUnlock();

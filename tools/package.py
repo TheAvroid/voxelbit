@@ -76,6 +76,7 @@ import ctypes
 import ctypes.wintypes as wt
 import hashlib
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -310,6 +311,28 @@ def human(n):
 # STAGING
 # ---------------------------------------------------------------------------
 
+# THE PLAYERS' COPY IS MARKED (user 2026-12-14, fix 1 -- engine/src/platform/license.h gBuildMark): the 16 bytes the
+# engine carries end in 0 in every build; the STAGED exe's last byte becomes 1, so the game knows it is the players'
+# copy whatever it is called -- the licence always asked, V2_TRIAL_SECONDS / V2_BUY_KEY / the test runs' skip ignored.
+# The build's own v1.exe (run.bat, earth.bat, trial.bat, ui.bat) is never touched: the stage's app/ is a copy, not a
+# link (see stage()). Writing the byte renews the file's time, so publish_update.py's file cache hashes it again.
+BUILD_MARK = bytes([0x0e, 0xc8, 0x3b, 0xdc, 0x48, 0xf9, 0xfd, 0x41, 0xb6, 0x45, 0x8d, 0xe5, 0x4a, 0xcb, 0xd8])
+
+
+def mark_shipped(exe):
+    with open(exe, 'rb') as f:
+        data = f.read()
+    at = [m.start() for m in re.finditer(re.escape(BUILD_MARK) + b'[\x00\x01]', data)]
+    if len(at) != 1:
+        sys.exit('package: the build mark is in %s %d times, not once -- license.h gBuildMark and BUILD_MARK must '
+                 'match (an old exe? rebuild engine/build)' % (exe, len(at)))
+    with open(exe, 'r+b') as f:
+        f.seek(at[0] + len(BUILD_MARK))
+        f.write(b'\x01')
+    os.utime(exe, None)
+    print('  marked   %s as the players\' copy (offset 0x%x)' % (os.path.basename(exe), at[0]))
+
+
 def stage():
     if os.path.isdir(STAGE):
         shutil.rmtree(STAGE)
@@ -354,6 +377,7 @@ def stage():
                 shutil.copyfile(os.path.join(ROOT, 'tools', 'release', 'ReShade.ini'), dst)
             copied += os.path.getsize(src)
     print('  app      %s' % human(copied))
+    mark_shipped(os.path.join(app, 'v1.exe'))
     strip_shaders(app)
 
     content = 0
