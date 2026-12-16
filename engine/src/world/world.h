@@ -8808,6 +8808,10 @@ class World {
     static float stageMaxX() { return kStageAtX + float(kStageVox) * VOXEL_M; }
     static float stageMinZ() { return kStageAtZ; }
     static float stageMaxZ() { return kStageAtZ + float(kStageVox) * VOXEL_M; }
+    // the player's own room (test.bat's ESC -- buildStage, gHomeRoom): its ceiling's underside, and how far in from the
+    // stage's edges its walls' inner faces stand
+    static float homeCeilingY() { return kStageAtY + float(kHomeRoomVoxH - 1) * VOXEL_M; }
+    static float homeWallIn() { return VOXEL_M; }
 
     // WHERE A BUTTON IS is the app's to say now -- see App::panelButtonAt. What
     // stays here is what a button IS: how big it is, what it is called, what
@@ -10745,6 +10749,10 @@ class World {
     // ...AND DOUBLED AGAIN (user 2026-10-23: "double the surface area of the platform again"): 161 = sixteen whole
     // squares a side, 259 m2 against 123 (2.1x; fifteen would be 228, 1.85x).
     static constexpr int kStageVox = 161;          // 16.1 m square
+    // THE PLAYER'S OWN ROOM (test.bat's ESC -- buildStage, gHomeRoom): the stage's square, this many voxels floor to
+    // ceiling inclusive (4.9 m clear inside), and a lamp panel this many voxels square in the ceiling's middle
+    static constexpr int kHomeRoomVoxH = 51;
+    static constexpr int kHomeLampVox = 12;
     static constexpr float kStageAtX = 4096.0f;    // well clear of the wood
     // -- ...SUSPENDED IN THE SKY, UNDER THE CLOUDS ------------------------
     //

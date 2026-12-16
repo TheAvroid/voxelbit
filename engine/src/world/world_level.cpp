@@ -188,8 +188,56 @@ void World::loadVolumeSlider() {
 
 }
 
+// THE PLAYER'S OWN ROOM (test.bat, user 2026-12-14: "when I hit esc, spawn the player in a empty white room, this is
+// seperate from the game world. this is the players own world. this is the beggining of the 3d UI design"): the stage's
+// place in the sky, the wood out of the structure as it is for the deck, and in place of the deck a sealed white box --
+// floor, four walls, a ceiling with one square lamp panel in its middle. Flags out here rather than World / ForestApp
+// members, so the room's own code can go into a running game (see ForestApp::setHomeRoom, ui/app_room.cpp).
+bool gHomeRoom = false;            // in it now (the stage is up as the room, not the asset editor's deck)
+uint8_t gHomeLampMtl = mat::AIR;   // the lamp panel's material -- the tracer's bulb glass (app_frame.cpp)
+static bool sStageBuiltHome = false;   // which of the two stageBlas_ holds now
+
 void World::buildStage() {
-    if (stageBlas_.valid()) return;
+    if (stageBlas_.valid() && sStageBuiltHome == gHomeRoom) return;
+    sStageBuiltHome = gHomeRoom;
+    if (gHomeRoom) {
+        // ONE WHITE, AND THE LAMP ITS OWN ENTRY (exact: a colour of its own, so the bulb's glass is the panel and nothing else)
+        // -- THE WHITE IS THE TABLE'S OWN 255 and the room's instance dims it (World::homeTint, world_tlas.cpp): a sealed box
+        //    of albedo 1 is an integrating sphere, every face the same and no edge to see (the first shots, 2026-12-14) -- and
+        //    a NEW grey cannot be had: the material table is full on test.bat's map, so forModelColor snaps one to the
+        //    nearest it holds (a lilac grey: the room came out magenta)
+        const uint8_t white = palette.forModelColor({255, 255, 255, 255}, false);
+        bool lampRefused = false;
+        uint8_t lamp = palette.forModelColor({255, 251, 244, 255}, false, /*exact=*/true, 0, false, &lampRefused);
+        // (the table full, the lamp is the nearest colour it holds -- only the room and your own kit stand in here, so it
+        //  glowing is safe; the same entry as the walls would light them all, so then the panel is plain white)
+        gHomeLampMtl = lamp == white ? mat::AIR : lamp;
+        std::printf("  home     white %d, lamp %d%s\n", int(white), int(lamp), lampRefused ? " (table full: the nearest it holds)" : "");
+        uploadMaterials();
+        VoxAsset a;
+        a.sx = a.sz = kStageVox;
+        a.sy = kHomeRoomVoxH;
+        a.a.assign(size_t(a.sx) * size_t(a.sy) * size_t(a.sz), 0);
+        const int lamp0 = kStageVox / 2 - kHomeLampVox / 2, lamp1 = lamp0 + kHomeLampVox;
+        for (int y = 0; y < a.sy; ++y)
+            for (int z = 0; z < a.sz; ++z)
+                for (int x = 0; x < a.sx; ++x) {
+                    const bool shell = y == 0 || y == a.sy - 1 || x == 0 || z == 0 || x == a.sx - 1 || z == a.sz - 1;
+                    if (!shell) continue;
+                    const bool lit = y == a.sy - 1 && x >= lamp0 && x < lamp1 && z >= lamp0 && z < lamp1;
+                    a.a[size_t(x) + size_t(z) * size_t(a.sx) + size_t(y) * size_t(a.sx) * size_t(a.sz)] = lit ? 2 : 1;
+                }
+        std::vector<uint8_t> idOfEntry(256, mat::AIR);
+        idOfEntry[1] = white;
+        idOfEntry[2] = lamp;
+        const VoxMesh mesh = meshAsset(a, idOfEntry, VOXEL_M);
+        if (mesh.triCount() == 0) return;
+        stageTri_ = pool_.upload(ctx_, mesh.tri);
+        stageBlas_ = buildBlas(mesh);
+        std::printf("  home     the player's room: %d x %d x %d voxels (%.1f m square, %.1f m to the ceiling), %zu tris\n",
+                    a.sx, a.sy, a.sz, float(a.sx) * VOXEL_M, float(a.sy - 2) * VOXEL_M, mesh.triCount());
+        return;
+    }
 
     // Its own two colours, allocated the way every model's are. White for
     // the deck and a mid grey for the rules -- dark enough to read against

@@ -3002,9 +3002,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             if (!deckTrees_.empty() && deckTrees_[size_t(deckTree_)].sways)
                 trees_.deckLean(deckTrees_[size_t(deckTree_)], float(dt), &deckLeanX_, &deckLeanZ_, &deckPieceX_, &deckPieceZ_);
         }
-        publishDeckTree();
+        if (!gHomeRoom) publishDeckTree();   // (the player's room: empty -- setHomeRoom)
         // ...and the bare hand, whatever the kit holds (see deckHandWas_)
-        if (held_.ready() && held_.bareTool() >= 0 && !deckCow() && !redstoneOn()) {   // (asseteditor.bat's animal room, and redstone.bat's barrel tools -- user 2026-12-12 "the tools keep dissapearing": your kit, as on earth.bat)
+        if (held_.ready() && held_.bareTool() >= 0 && !deckCow() && !redstoneOn() && !gHomeRoom) {   // (asseteditor.bat's animal room, and redstone.bat's barrel tools -- user 2026-12-12 "the tools keep dissapearing": your kit, as on earth.bat)
             if (deckHandWas_ < 0) deckHandWas_ = held_.selected();
             held_.select(held_.bareTool());
         }
@@ -3410,6 +3410,17 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
             tracer_.bulbRadius = 0.15f;
             tracer_.bulbRadiance = Vec3(1.00f, 0.86f, 0.66f) * 12.0f;
             tracer_.bulbMtl = uint32_t(world_.levelBulbMtl());
+        } else if (gHomeRoom && world_.staged()) {
+            // THE PLAYER'S ROOM'S ONE LAMP (setHomeRoom): a soft white light just under the ceiling's panel, the panel
+            // its glass (V2_HOME_LAMP=<gain> tunes it; V2_HOME_LAMP_R=<m> its softness)
+            static const float kLamp = [] { const char *e = std::getenv("V2_HOME_LAMP"); return e && *e ? float(std::atof(e)) : 16.0f; }();
+            static const float kLampR = [] { const char *e = std::getenv("V2_HOME_LAMP_R"); return e && *e ? float(std::atof(e)) : 0.5f; }();
+            const Vec3 c = World::stageCentre();
+            tracer_.bulbs.assign(1, Vec3(c.x, World::homeCeilingY() - 0.3f, c.z));
+            tracer_.bulbPos = tracer_.bulbs.front();
+            tracer_.bulbRadius = kLampR;
+            tracer_.bulbRadiance = Vec3(1.0f, 0.98f, 0.95f) * kLamp;
+            tracer_.bulbMtl = gHomeLampMtl != mat::AIR ? uint32_t(gHomeLampMtl) : 0xFFFFFFFFu;   // (no glass of its own: kNoBulb, the list still lights)
         } else {
             // (redstone.bat's deck: its lit bulb's lamp, set by publishRedstone, is left as it is -- written with ?: and
             //  no new block, which would rename frameBody's local structs below and blink would refuse the reload)
@@ -3848,6 +3859,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
 
 
     RenderSettings cfg = opt_.r;
+    // THE PLAYER'S ROOM READS WHITE, NOT LIGHT GREY (setHomeRoom): the auto exposure aims its walls at mid grey (~175 of 255
+    // measured), so in there the frame's own copy is lifted x2.8 (~215 of 255) -- the saved brightness is not touched (V2_HOME_EXPOSURE=<x>)
+    if (gHomeRoom && world_.staged()) {
+        static const float kHomeExposure = [] { const char *e = std::getenv("V2_HOME_EXPOSURE"); return e && *e ? float(std::atof(e)) : 2.8f; }();
+        cfg.exposure *= kHomeExposure;
+    }
     // Shorter paths while moving are a frame-rate trade, but they also
     // change the ESTIMATOR -- fewer bounces is a different amount of noise
     // and a different amount of light. With constant grain that would leave
@@ -4101,6 +4118,12 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         // --room ON A STREAMED MAP: the settle block's chunkAt never answers on the clip ground, so the panel opens
         // at frame 200 instead (2026-11-01, for the globe and the book's shots)
         if (opt_.roomAtStart && !pauseOpen_ && shotFrames_ == 200) setRoomOpen(true);
+        // (V2_HOME_START=1: the player's room opened at the same frame -- a headless look at it, setHomeRoom)
+        if (std::getenv("V2_HOME_START") && !gHomeRoom && shotFrames_ == 200) {
+            setHomeRoom(true);
+            float hy = 0.0f, hp = 0.0f;   // (V2_HOME_LOOK=<yaw>,<pitch>: where the look faces once in)
+            if (const char *l = std::getenv("V2_HOME_LOOK"); l && std::sscanf(l, "%f,%f", &hy, &hp) == 2) yaw_ = hy, pitch_ = hp;
+        }
         if (std::getenv("V2_TEST_STACK") && shotFrames_ == 40) {
             const Vec3 f = forward();
             dropMeatAt(player_.pos + Vec3(f.x * 3.0f, 1.2f, f.z * 3.0f), 2);

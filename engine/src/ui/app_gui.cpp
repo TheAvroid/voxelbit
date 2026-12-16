@@ -132,6 +132,75 @@ static void yHoverMark(bool hov, ImGuiID id);
 void yPanelSound(ToolSounds &t, const std::string &dir, int k);
 static void yLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float phase, float alpha);
 static void yKnob(ImDrawList *dl, ImVec2 c, float r, int segments);
+// TEST.BAT'S UI (user 2026-12-14: "make the panel white instead of dark grey. keep the transparency. make the sliders red,
+// not rainbow. this is on test.bat" + "can you give the ui a glass panel thickness ... the material property of a smooth
+// glass panel"): only where V2_BLOCKY_CLOUDS is set -- test.bat's own env. Read each call (no guarded static: blink)
+static bool yTestUi() {
+    const char *e = std::getenv("V2_BLOCKY_CLOUDS");
+    return e && e[0] && e[0] != '0';
+}
+// ...THE WHITE GLASS ITSELF OFF AGAIN (user 2026-12-14: "restore the panel to the dark panel" + "keep the red sliders"): the
+// panels' body and the text inversion (yTestUiInk) are back to the dark glass and white text; the red sliders stay
+// (yTestUi above). true here brings the white glass back
+static bool yTestWhiteGlass() { return false && yTestUi(); }
+// the sliders' red, in place of the LED's four hues: reds that breathe a little as they flow, never toward another hue
+static constexpr int kRedRun[5][3] = {{255, 46, 46}, {232, 24, 36}, {255, 78, 64}, {226, 18, 30}, {255, 46, 46}};
+// THE TEXT INVERTED FOR THE WHITE GLASS (user 2026-12-14: "inver tthe white text to dark grey. invert the gold text to
+// red" / "on test.bat"): once the frame's panels are drawn, every glyph in the glass panels' own windows is recoloured --
+// white / pale grey -> dark grey, gold -> red, a dark drop shadow -> white -- each keeping its alpha. Glyphs only: the font
+// atlas's vertices that are neither its white pixel (boxes, fills, the LED) nor its baked anti-aliased lines
+static void yTestUiInk() {
+    ImGuiContext *ctx = ImGui::GetCurrentContext();   // (not GImGui: Falcor's DLL does not export it -- the link fails)
+    if (!yTestWhiteGlass() || !ctx) return;
+    static const char *const kPanels[] = {"##v2kpanel", "##v2lpanel", "##v2srvpanel", "##v2vrlpanel", "##v2buy",
+                                          "settings##y", "tabs##y", "foot##y", "##ydrop1", "##ydrop2"};
+    ImGuiContext &g = *ctx;
+    ImFontAtlas *atlas = ImGui::GetIO().Fonts;
+    const ImTextureID fontTex = atlas->TexID;
+    const ImVec2 wuv = atlas->TexUvWhitePixel;
+    ImVec4 lines(1e9f, 1e9f, -1e9f, -1e9f);   // (the baked lines' block in the atlas)
+    for (const ImVec4 &l : atlas->TexUvLines) {
+        lines.x = minf(lines.x, minf(l.x, l.z)), lines.y = minf(lines.y, minf(l.y, l.w));
+        lines.z = maxf(lines.z, maxf(l.x, l.z)), lines.w = maxf(lines.w, maxf(l.y, l.w));
+    }
+    const float eps = 1e-6f;
+    std::vector<uint8_t> done;
+    for (ImGuiWindow *w : g.Windows) {
+        if (!w || !w->Active || !w->DrawList) continue;
+        bool ours = false;
+        for (const char *n : kPanels) ours = ours || std::strcmp(w->Name, n) == 0;
+        if (!ours) continue;
+        ImDrawList *dl = w->DrawList;
+        done.assign(size_t(dl->VtxBuffer.Size), 0);
+        for (const ImDrawCmd &cmd : dl->CmdBuffer) {
+            if (cmd.UserCallback || cmd.TextureId != fontTex) continue;
+            for (unsigned int e = 0; e < cmd.ElemCount; ++e) {
+                const unsigned int ix = unsigned(cmd.IdxOffset + e);
+                if (ix >= unsigned(dl->IdxBuffer.Size)) break;
+                const unsigned int vi = cmd.VtxOffset + dl->IdxBuffer[int(ix)];
+                if (vi >= done.size() || done[vi]) continue;
+                done[vi] = 1;
+                ImDrawVert &v = dl->VtxBuffer[int(vi)];
+                if (fabsf(v.uv.x - wuv.x) < eps && fabsf(v.uv.y - wuv.y) < eps) continue;   // (a box, a fill, the LED)
+                if (v.uv.x >= lines.x - eps && v.uv.x <= lines.z + eps && v.uv.y >= lines.y - eps && v.uv.y <= lines.w + eps) continue;
+                const int r = int((v.col >> IM_COL32_R_SHIFT) & 0xFFu), gg = int((v.col >> IM_COL32_G_SHIFT) & 0xFFu),
+                          b = int((v.col >> IM_COL32_B_SHIFT) & 0xFFu);
+                const ImU32 a = v.col & IM_COL32_A_MASK;
+                const int hi = std::max(r, std::max(gg, b)), lo = std::min(r, std::min(gg, b));
+                if (r > 130 && r >= gg && gg > b && r - b > 60) v.col = a | IM_COL32(214, 28, 34, 0);   // gold -> red
+                else if (lo >= 140 && hi - lo < 50) {                                                    // white -> dark grey
+                    // (DARKER -- user 2026-12-14: "make the grey text darker" / "this is on test.bat": white at an alpha
+                    //  read as a light grey once inverted -- the quiet labels' 150 a pale 59%. Most of the way to solid:
+                    //  150 -> ~218, the bright 235 -> ~248, so the hovered row still stands out)
+                    const int al = int((v.col >> IM_COL32_A_SHIFT) & 0xFFu);
+                    const int al2 = std::min(255, al + int(float(255 - al) * 0.65f));
+                    v.col = (ImU32(al2) << IM_COL32_A_SHIFT) | IM_COL32(42, 44, 48, 0);
+                }
+                else if (hi < 60) v.col = a | IM_COL32(255, 255, 255, 0);                               // shadow -> white
+            }
+        }
+    }
+}
 
 // THE KEYBIND PILLS' HOVER, 0..1 per pill (two a row) -- see the keybinds card in
 // onGuiRender. At FILE scope, zero-filled, no initializer to run: a static inside
@@ -261,6 +330,7 @@ void ForestApp::guiBody(Gui *pGui) {
 #else
 void ForestApp::onGuiRender(Gui *pGui) {
 #endif
+    struct TestUiInk { ~TestUiInk() { yTestUiInk(); } } testUiInk;   // (test.bat: the panels' text inverted, after all of them -- every return)
     if (opt_.outGiven) return;
     // THE READOUT IS ONE NUMBER.
     //
@@ -1422,7 +1492,7 @@ void ForestApp::onGuiRender(Gui *pGui) {
     // THE DECK'S TREES (user 2026-10-23) -- which one, and the two keys
     // (redstone.bat: none either -- user 2026-12-12, "remove the asset editor panel in the top right"; a condition, not a
     //  new block, so blink keeps the reload)
-    if (world_.staged() && !edit_.on() && !waterPanelOpen_ && !deckVr() && !redstoneOn()) {   // (vr.bat: no tree panel -- the headset, in cinema)
+    if (world_.staged() && !gHomeRoom && !edit_.on() && !waterPanelOpen_ && !deckVr() && !redstoneOn()) {   // (vr.bat: no tree panel -- the headset, in cinema)
         styleV2 style(pGui, px3_, 1.0f, fbH);
         ImGui::GetStyle().WindowPadding = ImVec2(8.0f, 8.0f);
         Gui::Window ew(pGui, "asset editor##v2", {0, 0}, {0, 0}, kBare);
@@ -3529,9 +3599,12 @@ static void yLedFill(ImDrawList *dl, ImVec2 a, ImVec2 b, float phase, float alph
         const int k = std::min(3, int(f));
         float m = f - float(k);
         m = m * m * (3.0f - 2.0f * m);
+        const bool red = yTestUi();   // (test.bat: red, unlifted -- see yTestUi)
+        const int (*tab)[3] = red ? kRedRun : kTab;
+        const float lift = red ? 0.0f : 0.25f;
         const auto ch = [&](int j) {
-            const float v = (float(kTab[k][j]) + float(kTab[k + 1][j] - kTab[k][j]) * m) / 255.0f;
-            return int(255.0f * (v + (1.0f - v) * 0.25f) + 0.5f);
+            const float v = (float(tab[k][j]) + float(tab[k + 1][j] - tab[k][j]) * m) / 255.0f;
+            return int(255.0f * (v + (1.0f - v) * lift) + 0.5f);
         };
         return IM_COL32(ch(0), ch(1), ch(2), int(255.0f * al));
     };
@@ -4008,9 +4081,11 @@ static void ySliderGlow(ImDrawList *dl, float tx0, float span, float kx, float c
         float m = f - float(k);
         m = m * m * (3.0f - 2.0f * m);
         float c[3];
+        const bool red = yTestUi();   // (test.bat: red, unlifted -- see yTestUi)
+        const int (*run)[3] = red ? kRedRun : kRun;
         for (int j = 0; j < 3; ++j) {
-            const float v = (float(kRun[k][j]) + float(kRun[k + 1][j] - kRun[k][j]) * m) / 255.0f;
-            c[j] = v + (1.0f - v) * 0.25f;
+            const float v = (float(run[k][j]) + float(run[k + 1][j] - run[k][j]) * m) / 255.0f;
+            c[j] = v + (1.0f - v) * (red ? 0.0f : 0.25f);
         }
         return ImGui::GetColorU32(ImVec4(c[0], c[1], c[2], al));
     };
@@ -4085,13 +4160,16 @@ void yLed(ImDrawList *dl, ImVec2 la, ImVec2 lb, float rIn, float u, float size, 
         // (VIVID -- user 2026-11-19: "can you make the led brighter? it looks dull": the same four hues at full strength, was
         //  Google's muted 66,133,244 / 155,114,203 / 217,101,112 / 246,168,120)
         static const int kStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+        // (RED ON TEST.BAT -- user 2026-12-14: "make the led that goes around the white panel red": the sliders' reds,
+        //  kRedRun, flowing round instead of the four hues -- every LED of test.bat's UI, as the sliders are)
+        const int (*stops)[3] = yTestUi() ? kRedRun : kStops;
         const auto colourAt = [&](float t, float alpha, float lift = 0.12f) {
             t = t - floorf(t);
             const float f = t * 4.0f;
             const int k = std::min(3, int(f));
             const float m = f - float(k);
-            const ImVec4 c0 = ui::rgb(kStops[k][0], kStops[k][1], kStops[k][2]);
-            const ImVec4 c1 = ui::rgb(kStops[k + 1][0], kStops[k + 1][1], kStops[k + 1][2]);
+            const ImVec4 c0 = ui::rgb(stops[k][0], stops[k][1], stops[k][2]);
+            const ImVec4 c1 = ui::rgb(stops[k + 1][0], stops[k + 1][1], stops[k + 1][2]);
             // (BRIGHTER -- user 2026-11-19: "can you make the leds brighter": the colour lifted a quarter toward white, so it
             //  reads as light, not as a mid-tone)
             const float rr2 = c0.x + (c1.x - c0.x) * m, gg2 = c0.y + (c1.y - c0.y) * m, bb2 = c0.z + (c1.z - c0.z) * m;
@@ -4214,6 +4292,12 @@ void yGlassBody(ImDrawList *d, ImVec2 a, ImVec2 b, float r, ImU32 body, float cl
     r = minf(r, 0.5f * minf(b.x - a.x, h));
     const float bodyA = float((body >> IM_COL32_A_SHIFT) & 0xFFu) / 255.0f;
     if (bodyA <= 0.0f || h <= 0.0f) return;
+    // TEST.BAT: WHITE GLASS (see yTestUi): the dark glass (rgb ~1,1,2) becomes white at the SAME alpha. (A slab-edge
+    // thickness + smooth-glass rim was added 2026-12-14 and removed the same day -- user: "remove the panel effect you did
+    // to make it 3d")
+    const bool glassWhite = yTestWhiteGlass() && ((body >> IM_COL32_R_SHIFT) & 0xFFu) < 16u && ((body >> IM_COL32_G_SHIFT) & 0xFFu) < 16u &&
+                            ((body >> IM_COL32_B_SHIFT) & 0xFFu) < 16u;
+    if (glassWhite) body = (body & IM_COL32_A_MASK) | IM_COL32(255, 255, 255, 0);
     const ImU32 rgb = body & ~IM_COL32_A_MASK;
     const auto alphaAt = [&](float y) {
         const float t = clampf((y - a.y) / maxf(1.0f, clearH), 0.0f, 1.0f);
@@ -5706,9 +5790,12 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
                     const int k = std::min(3, int(f));
                     float m = f - float(k);
                     m = m * m * (3.0f - 2.0f * m);
-                    const ImVec4 c0 = ui::rgb(kRun[k][0], kRun[k][1], kRun[k][2]), c1 = ui::rgb(kRun[k + 1][0], kRun[k + 1][1], kRun[k + 1][2]);
+                    const bool red = yTestUi();   // (test.bat: red, unlifted -- see yTestUi)
+                    const int (*rs)[3] = red ? kRedRun : kRun;
+                    const float lf = red ? 0.0f : 0.25f;
+                    const ImVec4 c0 = ui::rgb(rs[k][0], rs[k][1], rs[k][2]), c1 = ui::rgb(rs[k + 1][0], rs[k + 1][1], rs[k + 1][2]);
                     const float r = c0.x + (c1.x - c0.x) * m, g = c0.y + (c1.y - c0.y) * m, b = c0.z + (c1.z - c0.z) * m;
-                    return ImGui::GetColorU32(ImVec4(r + (1.0f - r) * 0.25f, g + (1.0f - g) * 0.25f, b + (1.0f - b) * 0.25f, 1.0f));
+                    return ImGui::GetColorU32(ImVec4(r + (1.0f - r) * lf, g + (1.0f - g) * lf, b + (1.0f - b) * lf, 1.0f));
                 };
                 const float xs = tx0 + th, span = maxf(1.0f, tx1 - tx0);
                 ySliderGlow(dl, tx0, span, kx, cy, th, u, cyc);   // (the ring's halo round it, under the fill -- see there)
@@ -5756,9 +5843,19 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             if (hov) off.w = on.w = 1.0f; else off.w = on.w = 0.88f;
             const ImVec4 c(off.x + (on.x - off.x) * e, off.y + (on.y - off.y) * e, off.z + (on.z - off.z) * e, off.w + (on.w - off.w) * e);
             const ImVec2 sa(at.x, at.y + liftY);   // (drawn lifted; clicked where it rests)
-            dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
             const float r = ph * 0.5f - maxf(2.0f, u * 0.14f);
             const float x0 = sa.x + ph * 0.5f, x1 = sa.x + pw - ph * 0.5f;
+            if (yTestUi()) {
+                // (TEST.BAT: THE SLIDERS' LOOK -- user 2026-12-14: "make the toggle buttons have the same effect as the
+                //  sliders": the sliders' pale track, and ON the red flowing LED fill + its halo, grown with the knob)
+                const float kxs = x0 + (x1 - x0) * e, cyy = sa.y + ph * 0.5f;
+                dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), IM_COL32(255, 255, 255, 40), ph * 0.5f);
+                if (e > 0.01f) {
+                    ySliderGlow(dl, sa.x, pw, kxs, cyy, ph * 0.5f, u, float(ImGui::GetTime()) * 0.25f);
+                    yLedFill(dl, sa, ImVec2(kxs + ph * 0.5f, sa.y + ph), 0.0f, c.w * minf(1.0f, e * 1.5f));
+                }
+            } else
+                dl->AddRectFilled(sa, ImVec2(sa.x + pw, sa.y + ph), ImGui::GetColorU32(c), ph * 0.5f);
             yKnob(dl, ImVec2(x0 + (x1 - x0) * e, sa.y + ph * 0.5f), r, 20);   // (the sliders' gradient)
             return hit;
         };

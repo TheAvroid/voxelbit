@@ -60,7 +60,27 @@ MODELS = {
     # ...and at 5 cm ON THE GRID (user 2026-10-12: "make sure its aligned to the grid") -- main_grid
     'rocketbox5cmgrid': ('C:/voxelbit/source/player/rocketbox/Export/Male_Adult_08.fbx',
                          'C:/voxelbit/source/player/rocketbox/player1cm.spec.json'),
+    # KayKit Adventurers' Knight (CC0, Kay Lousberg) at 10 cm ON THE GRID, for redstone.bat ONLY (user 2026-12-13:
+    # "find me a new player model that would fit our 10cm voxel resolution and make the animation on the grid like the
+    # rest of the life" -> KayKit; "only apply this to redstone.bat. leave earth.bat alone") -- game/assets/playerkaykit
+    'kaykit10grid': ('C:/voxelbit/source/player/kaykit/KayKit-Character-Pack-Adventures-1.0-main/addons/'
+                     'kaykit_character_pack_adventures/Characters/gltf/Knight.glb',
+                     'C:/voxelbit/source/player/kaykit/knight.spec.json'),
+    # ...REPLACED the same morning by Kenney's Blocky Characters (CC0), "k" -- the red shirt, beard and jeans (user:
+    # "looks terrible. get us a new model. this doesnt resemble a player at all"). Rigid parts keyed by their NODES (no
+    # skin): tools/gltf_node_frames.py samples them, not Blender -- game/assets/playerblocky
+    'blocky10grid': ('C:/voxelbit/source/player/kenney_blocky/x/Models/GLB format/character-k.glb',
+                     'C:/voxelbit/source/player/kenney_blocky/character-k.spec.json'),
+    # Rocketbox's Male_Adult_05 (MIT) at 10 cm ON THE GRID, for redstone.bat (user 2026-12-13: "find me a high quality
+    # free player model and voxelize it to 10cm") -- game/assets/playerrb05
+    'rocketbox05grid': ('C:/voxelbit/source/player/rocketbox05/Export/Male_Adult_05.fbx',
+                        'C:/voxelbit/source/player/rocketbox05/male05.spec.json'),
 }
+# main_grid's voxel and folder, by name
+GRID = {'rocketbox5cmgrid': (0.05, 'C:/voxelbit/game/assets/player5cm'),
+        'kaykit10grid': (0.10, 'C:/voxelbit/game/assets/playerkaykit'),
+        'blocky10grid': (0.10, 'C:/voxelbit/game/assets/playerblocky'),
+        'rocketbox05grid': (0.10, 'C:/voxelbit/game/assets/playerrb05')}
 NAME = sys.argv[1] if len(sys.argv) > 1 else 'quaternius'
 SRCF, SPEC = MODELS[NAME]
 # (each spec its own sampled frames: player.spec.json -> player_frames.npz, player1cm.spec.json -> player1cm_frames.npz)
@@ -74,6 +94,11 @@ TRAVELS = {'walk', 'run', 'sprint', 'crouch_fwd', 'walk_formal', 'swim_fwd', 'pu
 
 
 def frames():
+    if json.load(open(SPEC)).get('node_anim'):   # (rigid parts keyed by their nodes: no Blender)
+        tool = 'C:/voxelbit/tools/gltf_node_frames.py'
+        if not os.path.exists(NPZ) or os.path.getmtime(NPZ) < max(os.path.getmtime(SPEC), os.path.getmtime(tool)):
+            subprocess.run([sys.executable, '-I', tool, SRCF, NPZ, SPEC], check=True)
+        return np.load(NPZ, allow_pickle=False)
     if not os.path.exists(NPZ) or os.path.getmtime(NPZ) < max(os.path.getmtime(SPEC),
                                                              os.path.getmtime(ba.__file__.replace('bake_animals', 'glb_frames'))):
         subprocess.run([ba.BLENDER, '-b', '--factory-startup', '-P', 'C:/voxelbit/tools/glb_frames.py', '--',
@@ -864,6 +889,7 @@ def main_rig_cm():
 #   game/assets/player5cm/grid/<clip>/<yaw>_<frame>.vox, game/assets/player5cm/grid.txt
 #   py tools/bake_player.py rocketbox5cmgrid
 kGridYaws = 4
+NEAREST = bool(json.load(open(SPEC)).get('nearest'))
 PALETTE_GRID = 64   # (344 models, each its own private table: kept small)
 
 
@@ -890,6 +916,10 @@ def surface_colours(Pm, F, cen, d):
             h, w = im.shape[:2]
             s = img == ii
             x, y = (uv[s, 0] % 1.0) * (w - 1), (uv[s, 1] % 1.0) * (h - 1)
+            if NEAREST:   # a pixel-art skin: its texels, not their blends
+                cols[s] = im[np.clip((uv[s, 1] % 1.0 * h).astype(int), 0, h - 1),
+                             np.clip((uv[s, 0] % 1.0 * w).astype(int), 0, w - 1)]
+                continue
             x0, y0 = np.floor(x).astype(int), np.floor(y).astype(int)
             x1, y1 = np.minimum(x0 + 1, w - 1), np.minimum(y0 + 1, h - 1)
             fx, fy = (x - x0)[:, None], (y - y0)[:, None]
@@ -899,8 +929,7 @@ def surface_colours(Pm, F, cen, d):
 
 
 def main_grid():
-    VG = 0.05
-    out = 'C:/voxelbit/game/assets/player5cm'
+    VG, out = GRID[NAME]
     d = frames()
     spec = json.load(open(SPEC))
     F = d['tris']
@@ -956,7 +985,8 @@ def main_grid():
     ptree = cKDTree(pal)
     import shutil
     shutil.rmtree(out + '/grid', ignore_errors=True)
-    lines = ['# tools/bake_player.py grid -- %s at 5 cm, ON THE GRID; feet on z=0 at the box middle, facing -y' % NAME,
+    lines = ['# tools/bake_player.py grid -- %s at %.0f cm, ON THE GRID; feet on z=0 at the box middle, facing -y' %
+             (NAME, VG * 100),
              'voxel %.4f' % VG, 'yaws %d' % kGridYaws]
     for yi, dims in enumerate(grids):
         lines.append('yaw %d %d %d %d' % (yi, *dims))
@@ -980,7 +1010,7 @@ def main_grid():
 
 
 if __name__ == '__main__':
-    if NAME == 'rocketbox5cmgrid':
+    if NAME in GRID:
         main_grid()
     elif NAME in ('rocketbox1cm', 'rocketbox5cm'):
         main_rig_cm()

@@ -837,7 +837,7 @@ bool ForestApp::processInput(float dt) {
     // already keeps there), so the walk stands, steps, jumps and lands as on the ground. Not under it: flight ended below
     // the deck keeps its own floor (clampToStage's stageHoldY_)
     std::vector<Solid> deckWalk;
-    if (world_.staged() && redstoneOn() && !player_.fly && player_.pos.y >= World::stageFloorY() - 0.05f) {
+    if (world_.staged() && (redstoneOn() || gHomeRoom) && !player_.fly && player_.pos.y >= World::stageFloorY() - 0.05f) {   // (and the player's room's floor -- setHomeRoom)
         if (lifeW.solids && lifeW.solidCount > 0) deckWalk.assign(lifeW.solids, lifeW.solids + lifeW.solidCount);
         Solid deckFloor;
         deckFloor.cx = World::stageMinX() + 8.0f, deckFloor.cz = World::stageMinZ() + 8.0f;
@@ -2835,9 +2835,15 @@ void ForestApp::checkDemodulation(Falcor::RenderContext *ctx) {
 // shot's tangents are its own, so a two-key shot stays a straight constant-speed line), and in the time between one
 // shot's last key and the next shot's first the camera WAITS at the next shot's first key -- the ground and the
 // trees stream in and the denoiser settles there, and that stretch is trimmed out of the take afterwards.
+//
+// AN OPTIONAL 7TH COLUMN, THE HOUR (2026-12-13, user: "a cinematic shot of a full day ... in one minute and 30 second
+// clip ... the beginning of the clip to capture the sunrise"): the time of day at that key, in hours, unwrapped (5.0
+// .. 28.8 runs through midnight into the next morning). With it the path OWNS THE CLOCK: the hour is read linearly
+// between keys, and the cycle speed is set to that stretch's rate, so the clouds (dt x cycleSpeed) cross the sky as
+// fast as the sun does. Held at the first key's hour through the warm-up, so the take starts on the hour it says.
 void ForestApp::tickCamPath() {
     if (opt_.camPath.empty() || !clip_.ok) return;
-    struct Key { double t, x, z, y, yaw, pitch; bool agl; int seg; };
+    struct Key { double t, x, z, y, yaw, pitch; bool agl; int seg; double hour; };
     static std::vector<Key> keys;
     static bool loaded = false;
     if (!loaded) {
@@ -2849,8 +2855,9 @@ void ForestApp::tickCamPath() {
                 if (char *h = std::strchr(line, '#')) *h = 0;
                 if (std::strncmp(line, "cut", 3) == 0) { ++seg; continue; }
                 Key k{};
+                k.hour = -1.0;
                 char ys[32] = {};
-                if (std::sscanf(line, "%lf %lf %lf %31s %lf %lf", &k.t, &k.x, &k.z, ys, &k.yaw, &k.pitch) != 6) continue;
+                if (std::sscanf(line, "%lf %lf %lf %31s %lf %lf %lf", &k.t, &k.x, &k.z, ys, &k.yaw, &k.pitch, &k.hour) < 6) continue;
                 k.agl = ys[0] == 'g';
                 k.y = std::atof(ys + (k.agl ? 1 : 0));
                 k.seg = seg;
@@ -2903,6 +2910,15 @@ void ForestApp::tickCamPath() {
     pos_ = eye;
     yaw_ = float(std::fmod(at(&Key::yaw) + 720.0, 360.0));
     pitch_ = clampf(float(at(&Key::pitch)), -89.0f, 89.0f);
+    if (keys[i].hour >= 0.0 && keys[j].hour >= 0.0) {   // the 7th column: the path owns the clock
+        const double hr = keys[i].hour + (keys[j].hour - keys[i].hour) * std::clamp(u, 0.0, 1.0);
+        const double day = hr / 24.0;
+        clock_.paused = false;
+        clock_.tday = float(day - std::floor(day));
+        clock_.cycleSpeed = h > 0.0 ? float((keys[j].hour - keys[i].hour) / h * double(DAY_SECONDS) / 24.0) : 0.0f;
+        // before the take, the hour held: no speed, so the warm-up's frames cannot run the clock on
+        if (!recorder_.recording()) clock_.cycleSpeed = 0.0f;
+    }
 }
 
 }  // namespace v2

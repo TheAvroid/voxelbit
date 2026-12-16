@@ -346,6 +346,7 @@
     int deckHandWas_ = -1;
 
     void leaveStage();
+    void setHomeRoom(bool on);   // test.bat's ESC: the player's own white room, and back (ui/app_room.cpp)
 
     // -----------------------------------------------------------------------
     // ARRIVING AT NUKETOWN -- in a front yard, on foot, looking down the map.

@@ -411,7 +411,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
     // recorder gets it back the moment you step off the deck.
     // -----------------------------------------------------------------
     // ...[,] AND [.] STEP THROUGH THE DECK'S TREES (user 2026-10-23), the toucan's frame keys before them
-    if (world_.staged() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ && deckTreeKey(e)) {
+    if (world_.staged() && !gHomeRoom && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ && deckTreeKey(e)) {
         std::fflush(stdout);
         return true;
     }
@@ -422,7 +422,7 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         if (e.type == KeyboardEvent::Type::KeyPressed) stepLevelMap(e.key == Input::Key::Comma ? -1 : 1);
         return true;
     }
-    if (world_.staged() && !deckCow() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
+    if (world_.staged() && !gHomeRoom && !deckCow() && !consoleOpen_ && !menuOpen_ && !waterPanelOpen_ &&
         edit_.key(e)) {
         std::fflush(stdout);
         return true;
@@ -598,6 +598,16 @@ bool ForestApp::onKeyEvent(const KeyboardEvent &e) {
         // take the person out of it... then esc again should bring up the ui"): one up, Esc closes it and stops there
         if (craftOpen_ && !gCapPanelOpen) {
             setCraftOpen(false);
+            escRung_ = 0;
+            escQuitArmed_ = false;
+            return true;
+        }
+        // TEST.BAT: ESC IS THE PLAYER'S OWN ROOM (user 2026-12-14: "when I hit esc, spawn the player in a empty white room,
+        // this is seperate from the game world" -- setHomeRoom): in from the wood, out again; the settings panel is not
+        // opened here
+        if (homeRoomAllowed() && !opt_.playerBuild && !gCapPanelOpen &&
+            (gHomeRoom || (!world_.staged() && !world_.levelOn() && !car_.on))) {
+            setHomeRoom(!gHomeRoom);
             escRung_ = 0;
             escQuitArmed_ = false;
             return true;
@@ -1473,7 +1483,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         }
         // THE ASSET EDITOR'S DECK: THE WHEEL DOES NOTHING (user 2026-10-29: "remove the scroll wheel from the asset
         // editor"; it stepped the trees from 10-26) -- [,] [.] step them, and the hand stays bare (see deckHandWas_)
-        if (world_.staged() && !deckCow() && !redstoneOn() && !consoleOpen_ && !menuOpen_) return true;   // (redstone.bat too -- user 2026-12-12 "I cant scroll to the tools"; asseteditor.bat's animals: the wheel is the game's -- the hand's items, as on earth.bat)
+        if (world_.staged() && !gHomeRoom && !deckCow() && !redstoneOn() && !consoleOpen_ && !menuOpen_) return true;   // (redstone.bat too -- user 2026-12-12 "I cant scroll to the tools"; asseteditor.bat's animals: the wheel is the game's -- the hand's items, as on earth.bat)
         // [B] BUILD MODE: THE WHEEL STEPS THE BUILDING, SHIFT + THE WHEEL RAISES AND LOWERS IT (user 2026-11-02: "let me
         // cycle through the buildings using the scroll wheel. when I do shift + scroll wheel... that adjusts they position
         // of the building like before") -- the fire lookout, the cozy cabin (houseKinds_), round and round; the height a
@@ -1717,7 +1727,7 @@ bool ForestApp::onMouseEvent(const MouseEvent &e) {
         gCineClickS = -1.0;
         return true;
     }
-    if (world_.staged() && !deckCow() && looking_ && e.button == Input::MouseButton::Left) {
+    if (world_.staged() && !gHomeRoom && !deckCow() && looking_ && e.button == Input::MouseButton::Left) {
         if (e.type == MouseEvent::Type::ButtonDown) {
             if (edit_.click(pos_, Camera::direction(yaw_, pitch_))) {
                 std::fflush(stdout);

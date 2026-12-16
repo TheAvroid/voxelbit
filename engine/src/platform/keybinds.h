@@ -31,6 +31,10 @@ namespace v2 {
 // see ForestApp::setCapPanelOpen (platform/app_capture.cpp).
 extern bool gCapPanelOpen;
 extern bool gSrvPanelOpen;   // ([M]'s server panel, ui.bat only -- platform/app_capture.cpp setServerPanelOpen)
+// THE PLAYER'S OWN ROOM (test.bat's ESC -- world/world_level.cpp buildStage, ui/app_room.cpp setHomeRoom)
+extern bool gHomeRoom;
+extern uint8_t gHomeLampMtl;
+bool homeRoomAllowed();   // test.bat only (V2_BLOCKY_CLOUDS), never the players' build
 
 enum BindAct : int {
     kBindSprint,

@@ -3199,7 +3199,47 @@ void ForestApp::drawVrTitle(Gui *pGui, float fbW, float fbH) {
                0.14f * titlePx / noticeUi_);
 }
 
+// THE PLAYER'S OWN ROOM (user 2026-12-14: "when I hit esc, spawn the player in a empty white room, this is seperate from
+// the game world. this is the players own world. this is the beggining of the 3d UI design"). test.bat only for now.
+bool homeRoomAllowed() {
+    const char *e = std::getenv("V2_BLOCKY_CLOUDS");
+    return e && e[0] && e[0] != '0';
+}
+
+// In: where you stand in the wood is kept (as the deck's door keeps it), the stage goes up as the room, and you stand in
+// its middle facing the way you faced. Out: leaveStage, which puts you back exactly there.
+void ForestApp::setHomeRoom(bool on) {
+    if (on == gHomeRoom) return;
+    if (on) {
+        if (pauseOpen_) setRoomOpen(false);
+        if (world_.staged() || world_.levelOn() || car_.on) return;
+        woodPos_ = player_.pos;
+        woodYaw_ = yaw_;
+        woodPitch_ = pitch_;
+        woodFly_ = player_.fly;
+        gHomeRoom = true;
+        world_.setStage(true);
+        const Vec3 c = World::stageCentre();
+        player_.pos = Vec3(c.x, World::stageFloorY(), c.z);
+        player_.fly = false;
+        player_.onGround = true;
+        stageHoldY_ = std::numeric_limits<float>::quiet_NaN();
+        pitch_ = 0.0f;
+        tracer_.indoors = true;   // (no cloud deck or fog in here -- see Tracer::indoors)
+        if (!looking_) setCapture(true);
+    } else {
+        leaveStage();   // (clears gHomeRoom -- any way off the stage leaves the room)
+    }
+    player_.vy = 0.0f;
+    pos_ = player_.eyePosition();
+    tracer_.resetAccumulation();
+    volfog_.invalidate();
+    std::printf("v2: %s\n", on ? "home -- the player's own room" : "back to the wood");
+    std::fflush(stdout);
+}
+
 void ForestApp::leaveStage() {
+    if (gHomeRoom) gHomeRoom = false, tracer_.indoors = false;
     edit_.leave();
     birds_.unstage();
     world_.hideFlyerBand(kDeckKitSlot0, kDeckKitSlots);   // (the deck tree's crown pieces: nothing of theirs in the wood)
@@ -3627,6 +3667,23 @@ auto ForestApp::looseSwing(const DebrisHit &h, const Vec3 &eye, const Vec3 &dir)
 
 void ForestApp::clampToStage() {
     if (!world_.staged()) return;
+    // THE PLAYER'S ROOM HAS WALLS (setHomeRoom): its four walls and its ceiling hold the body in, walking or flying -- the
+    // shoulders (0.32 m) off each wall, the head (2.1 m over the feet) under the ceiling, the floor below as the deck's
+    if (gHomeRoom) {
+        constexpr float kR = 0.32f, kHead = 2.1f;
+        Vec3 p = player_.pos;
+        const float in = World::homeWallIn() + kR;
+        p.x = std::clamp(p.x, World::stageMinX() + in, World::stageMaxX() - in);
+        p.z = std::clamp(p.z, World::stageMinZ() + in, World::stageMaxZ() - in);
+        if (p.y > World::homeCeilingY() - kHead) p.y = World::homeCeilingY() - kHead, player_.vy = std::min(player_.vy, 0.0f);
+        if (p.y <= World::stageFloorY()) {
+            p.y = World::stageFloorY();
+            player_.vy = std::max(player_.vy, 0.0f);
+            player_.onGround = !player_.fly;
+        }
+        player_.pos = p;
+        return;
+    }
     // FLYING, THE DECK HAS NO FENCE (user 2026-10-23: "let me fly outside of the grid platform") -- round a tree, under
     // the deck, anywhere. Flight off puts the walker back on it: the fence below takes the nearest point of the deck, and
     // a body below the floor is lifted onto it, so landing off the edge is never a fall into nothing.

@@ -15,6 +15,8 @@
 static std::atomic<uint32_t> gGhostMade{0}, gGhostDone{0}, gGhostEarly{0}, gFarChanged{0};
 
 namespace v2 {
+extern bool gHomeRoom;   // (the player's own room is up as the stage -- world_level.cpp buildStage)
+
 
 void World::rebuildTlasNow() {
     flushFlyerInstancesNow();   // (the band's one upload a frame -- see flushFlyerInstances)
@@ -451,7 +453,11 @@ void World::rebuildTlasNow() {
             V6Instance info{};
             info.triOffset = stageTri_;
             info.kind = KIND_TERRAIN;
-            info.tint = float3(1.0f, 1.0f, 1.0f);
+            // (the player's room: its white dimmed to an albedo that keeps the corners -- see buildStage's gHomeRoom;
+            //  V2_HOME_ALBEDO=<0..1> tries another)
+            static const float kHomeAlbedo = [] { const char *e = std::getenv("V2_HOME_ALBEDO"); return e && *e ? std::clamp(float(std::atof(e)), 0.0f, 1.0f) : 0.77f; }();
+            const float t = gHomeRoom ? kHomeAlbedo : 1.0f;
+            info.tint = float3(t, t, t);
             push(deck, info);
         }
     }

@@ -2457,8 +2457,16 @@ void LakeLife::fillFish(const Vec3 &player, size_t lo, size_t hi, int species,
         if (!gathered) {
             seaOnly_ = sea;
             stockNow_ = true;
+            // (V2_FISH_NEAR=<m>, A TRAILER KNOB -- 2026-12-13, "make the camera go through water too and show the fish": the
+            //  lake's own fish, as many and as they are, born within <m> of the camera instead of the whole 170 m, so a
+            //  --cam-path take under the surface passes them. Off (the game) unless set.)
+            static const float placeM = [] {
+                const char *e = std::getenv("V2_FISH_NEAR");
+                const float m = e ? float(std::atof(e)) : 0.0f;
+                return m > kFishBirthMinM + 5.0f ? std::min(m, kLakePlaceM) : kLakePlaceM;
+            }();
             gatherSites(player, cellM, salt, minD, kFishBirthMinM,
-                        kBirthFarM, kLakePlaceM, woods);
+                        kBirthFarM, placeM, woods);
             seaOnly_ = false;
             stockNow_ = false;
             gathered = true;
