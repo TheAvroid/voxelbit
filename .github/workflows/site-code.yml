@@ -1,5 +1,9 @@
-# voxelbit.net's Code page, kept up to date: on every push (any branch or tag, and when one is made or deleted) this rebuilds
-# the page's data with tools/code_snapshot.py and sends it to https://voxelbit.net/api/code.php.
+# voxelbit.net's Code page, kept up to date: on every push to main, when a branch or tag is deleted, and every hour (for the
+# other branches and tags), this rebuilds the page's data with tools/code_snapshot.py and sends it to
+# https://voxelbit.net/api/code.php.
+#
+# ONLY MAIN'S COPY OF THIS FILE: a run on another branch would use that branch's copy, which anyone who can push a branch could
+# change -- the site accepts only runs of this file on main, and main needs the owner's approval to change ("Protect main").
 #
 # No secret is stored anywhere: the run asks GitHub for a signed token (OIDC) that says it is this repository's own run, and the
 # site checks GitHub's signature. A fork's runs are the fork's, so the site refuses them.
@@ -7,8 +11,10 @@ name: Code page
 
 on:
   push:
-  create:
+    branches: [main]
   delete:
+  schedule:
+    - cron: '17 * * * *'   # (hourly: other branches' and tags' pushes)
   workflow_dispatch:
 
 permissions:
@@ -21,7 +27,7 @@ concurrency:
 
 jobs:
   send:
-    if: github.repository == 'TheAvroid/voxelbit'
+    if: github.repository == 'TheAvroid/voxelbit' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
