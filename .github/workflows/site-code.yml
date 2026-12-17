@@ -1,0 +1,40 @@
+# voxelbit.net's Code page, kept up to date: on every push (any branch or tag, and when one is made or deleted) this rebuilds
+# the page's data with tools/code_snapshot.py and sends it to https://voxelbit.net/api/code.php.
+#
+# No secret is stored anywhere: the run asks GitHub for a signed token (OIDC) that says it is this repository's own run, and the
+# site checks GitHub's signature. A fork's runs are the fork's, so the site refuses them.
+name: Code page
+
+on:
+  push:
+  create:
+  delete:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write   # (the signed token for the site -- nothing else)
+
+concurrency:
+  group: site-code
+  cancel-in-progress: true
+
+jobs:
+  send:
+    if: github.repository == 'TheAvroid/voxelbit'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0       # (every commit and branch: the page shows main's history and each branch's latest)
+          lfs: false
+      - name: Make the page's data
+        run: |
+          git fetch --tags --force origin
+          python3 tools/code_snapshot.py . --out "$RUNNER_TEMP/code-data.json"
+      - name: Send it to voxelbit.net
+        run: |
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=voxelbit.net-code" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          curl -sS --fail-with-body -X POST "https://voxelbit.net/api/code.php?do=update" \
+            -H "X-VB-Token: $TOKEN" -H "Content-Type: application/json" \
+            --data-binary @"$RUNNER_TEMP/code-data.json"
