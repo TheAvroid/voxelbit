@@ -35,6 +35,6 @@ jobs:
       - name: Send it to voxelbit.net
         run: |
           TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=voxelbit.net-code" | python3 -c 'import sys,json;print(json.load(sys.stdin)["value"])')
+          gzip -9 "$RUNNER_TEMP/code-data.json"   # (as a gzipped file: the host's firewall refuses a plain body over ~128 KB)
           curl -sS --fail-with-body -X POST "https://voxelbit.net/api/code.php?do=update" \
-            -H "X-VB-Token: $TOKEN" -H "Content-Type: application/json" \
-            --data-binary @"$RUNNER_TEMP/code-data.json"
+            -H "X-VB-Token: $TOKEN" -F "data=@$RUNNER_TEMP/code-data.json.gz;type=application/gzip"
