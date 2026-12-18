@@ -14,6 +14,7 @@
 #include "world/world_wind.h"
 #include "ui/compass.h"   // (the compass above the coords -- drawCompassPass)
 #include "ui/applebar.h"   // (the loading bar take's log -- V2_APPLE_BAR_LOG)
+#include "render/framewarp.h"   // (Reflex 2 Frame Warp, dev test only -- V2_FRAMEWARP)
 namespace v2 { extern float gBulletChipGain; }   // (player/app_actions.cpp -- a round's impact sound)
 namespace v2 { extern int gChunksTaken; }
 namespace v2 {   // (player/app_mapedit.cpp -- the bench's words carried by frame generation with the bench)
@@ -459,6 +460,7 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // (a static, not a member: blink reloads this function while the game runs)
     static double bootCaptureUntil = 0.0;
     static constexpr double kBootCaptureS = 10.0;
+    static bool frontAtClick = false;   // (a preload's load end, put off to the click -- see A PRELOAD TAKES NOTHING)
     {
         static int traced = 0;   // the first frames' cost -- see --load-trace
         if (traced < 3) {
@@ -599,7 +601,9 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                         ::ShowWindow(gw, SW_SHOWMINNOACTIVE);
                         std::printf("fg: the loading screen was minimised -- the game comes up minimised\n");
                     } else if (gw && !::IsWindowVisible(gw)) {
-                        ::ShowWindow(gw, SW_SHOW);
+                        // (a preload shows without taking the focus -- A PRELOAD TAKES NOTHING: SW_SHOW activated it for the
+                        //  moment before the voxelbit window hid it again)
+                        ::ShowWindow(gw, v2::hush::on() ? SW_SHOWNOACTIVATE : SW_SHOW);
                         // ...AND PUT BACK WHERE IT WAS LEFT, AFTER THE SHOW (user 2026-10-12: "you keep opening
                         // my game to the left side ... remember the position of the screen when user exits"):
                         // both placements above ran on the HIDDEN window; showing it let the shell (and window
@@ -619,6 +623,16 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                                SWP_NOZORDER | SWP_NOACTIVATE);
                             }
                         }
+                        // A PRELOAD TAKES NOTHING (user 2026-12-18: "my mouse is sometimes stuck?"): the voxelbit window's
+                        // hidden Arcade game (VOXELBIT_HUSH=1, platform/hush.h) finished its load out of sight and still came in
+                        // front -- an Alt tap if Windows said no -- put the cursor on its middle and took the mouse, a game
+                        // nobody could see holding it. Until the click: not in front, the cursor left alone, the mouse not
+                        // taken; at the click, all three (below, frontAtClick)
+                        if (v2::hush::on()) {
+                            frontAtClick = true;
+                            std::printf("fg: a preload -- not in front, the cursor left alone, until the voxelbit window's click\n");
+                            std::fflush(stdout);
+                        } else {
                         ::SetForegroundWindow(gw);
                         // ...AND REALLY IN FRONT (user 2026-10-26: "when the player first boots up the game, and the buy
                         // pop up happens. if they are not clicked into the game the game is unfocused and the fps is much
@@ -670,9 +684,10 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
                                         ::GetForegroundWindow() == gw ? "IS" : "is NOT", busyElsewhere ? " (the player is busy elsewhere)" : "");
                             std::fflush(stdout);
                         }
+                        }   // (A PRELOAD TAKES NOTHING)
                     }
                 }
-                bootCaptureUntil = now + kBootCaptureS;   // ...and the mouse with it -- see below
+                if (!frontAtClick) bootCaptureUntil = now + kBootCaptureS;   // ...and the mouse with it -- see below
             }
         }
     }
@@ -683,6 +698,26 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
     // the cursor, as a click would. Only then: a player who went to another
     // window while it loaded is not pulled back, and nothing is taken later.
     // setCapture refuses a scripted (--background) run by itself.
+    // (A PRELOAD TAKES NOTHING, until the click: once the voxelbit window has said so -- hush off -- and laid the game on its
+    //  panel -- visible -- the game comes in front, joined to the window's input for the call, and the mouse is taken as above)
+    if (frontAtClick && !v2::hush::on()) {
+        HWND gw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
+        if (gw && ::IsWindowVisible(gw)) {
+            frontAtClick = false;
+            if (::GetForegroundWindow() != gw) {
+                HWND fg = ::GetForegroundWindow();
+                const DWORD me = ::GetCurrentThreadId(), fgThread = fg ? ::GetWindowThreadProcessId(fg, nullptr) : 0;
+                const bool joined = fgThread && fgThread != me && ::AttachThreadInput(me, fgThread, TRUE);
+                ::BringWindowToTop(gw);
+                ::SetForegroundWindow(gw);
+                if (joined) ::AttachThreadInput(me, fgThread, FALSE);
+            }
+            bootCaptureUntil = nowSeconds() + kBootCaptureS;
+            std::printf("fg: the voxelbit window's click -- the game %s in front, the mouse to it\n",
+                        ::GetForegroundWindow() == gw ? "IS" : "is NOT");
+            std::fflush(stdout);
+        }
+    }
     if (bootCaptureUntil > 0.0) {
         HWND gw = getWindow() ? (HWND)getWindow()->getApiHandle() : nullptr;
         if (nowSeconds() > bootCaptureUntil) {
@@ -4961,9 +4996,36 @@ void ForestApp::onFrameRender(Falcor::RenderContext *ctx, const Falcor::ref<Fbo>
         slReset_ = false;
     }
 
+    // REFLEX 2 FRAME WARP, DEV TEST ONLY (2026-12-16, user: "update streamline and check frame warp" -> "Build the
+    // test"): the HUD-less frame re-projected by NVIDIA's warp before it is shown and the HUD goes on top. Never in
+    // the players' build -- its DLL and app id are not ours to ship (render/framewarp.h).
+    // THE TARGET IS THE LATEST MOUSE (user 2026-12-16: "Use latest mouse input"): the cursor's movement since this
+    // frame's look was taken (peekMouseLook -- not consumed; the next frame takes it as usual), read here, as late as
+    // the CPU side of the frame gets. V2_FRAMEWARP_YAW adds a fixed turn on top, for a checkable headless shot.
+    Falcor::Texture *shown = tracer_.display().get();
+    if (framewarpWanted() && framewarpOn() && !opt_.playerBuild && target->getWidth() > 0 && target->getHeight() > 0) {
+        FALCOR_PROFILE(ctx, "framewarp");
+        FwCam rc{};
+        const float *src[4] = {&gcam.pos.x, &gcam.u.x, &gcam.v.x, &gcam.w.x};
+        float *dst[4] = {rc.pos, rc.right, rc.up, rc.fwd};
+        for (int k = 0; k < 4; ++k)
+            for (int a = 0; a < 3; ++a) dst[k][a] = src[k][a];
+        rc.halfW = gcam.halfW, rc.halfH = gcam.halfH;
+        static const float kFwYaw = [] { const char *e = std::getenv("V2_FRAMEWARP_YAW"); return e ? float(std::atof(e)) : 0.0f; }();
+        float lateYaw = 0.0f, latePitch = 0.0f;
+        peekMouseLook(&lateYaw, &latePitch);
+        if (Falcor::Texture *w = framewarpApply(ctx, getDevice(), tracer_.display().get(), uint32_t(tracer_.displayWidth()),
+                                                uint32_t(tracer_.displayHeight()), tracer_.guideDepth().get(),
+                                                uint32_t(tracer_.activeWidth()), uint32_t(tracer_.activeHeight()), rc,
+                                                framewarpLooked(rc, kFwYaw + lateYaw, latePitch))) {
+            shown = w;
+            framewarpNoteLook(lateYaw, latePitch);
+        }
+    }
+
     if (target->getWidth() > 0 && target->getHeight() > 0) {
         FALCOR_PROFILE(ctx, "blit+hud");
-        ctx->blit(tracer_.display()->getSRV(), target->getRenderTargetView(0),
+        ctx->blit(shown->getSRV(), target->getRenderTargetView(0),
                   Falcor::uint4(0, 0, uint32_t(tracer_.displayWidth()),
                                 uint32_t(tracer_.displayHeight())));
         // [6]: the frame exactly as it is being shown, before the crosshair

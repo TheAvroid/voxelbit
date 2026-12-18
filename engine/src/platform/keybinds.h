@@ -34,7 +34,7 @@ extern bool gSrvPanelOpen;   // ([M]'s server panel, ui.bat only -- platform/app
 // THE PLAYER'S OWN ROOM (test.bat's ESC -- world/world_level.cpp buildStage, ui/app_room.cpp setHomeRoom)
 extern bool gHomeRoom;
 extern uint8_t gHomeLampMtl;
-bool homeRoomAllowed();   // test.bat only (V2_BLOCKY_CLOUDS), never the players' build
+bool homeRoomAllowed();   // test.bat only (V2_BLOCKY_CLOUDS) and only with V2_HOME_ROOM=1 (off 2026-12-16), never the players' build
 
 enum BindAct : int {
     kBindSprint,

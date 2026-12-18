@@ -563,6 +563,38 @@ bool ForestApp::applyMouseLook() {
     return true;
 }
 
+// FRAME WARP'S LATE LOOK -- see app_capture.inl. The same measurement as applyMouseLook (the cursor's offset from the
+// client centre, which applyMouseLook put it back to at the top of this frame) and the same sensitivity, but nothing
+// is moved: no centreCursor, no yaw_/pitch_.
+// V2_FRAMEWARP_TEST_PX=<x>,<y>: a pretend cursor offset in pixels, for a headless run (which never takes the mouse).
+bool ForestApp::peekMouseLook(float *dYawDeg, float *dPitchDeg) {
+    *dYawDeg = *dPitchDeg = 0.0f;
+    if (view_ != 0 || cinema_ || edit_.dragging() || !getWindow()) return false;
+    float rx = 0.0f, ry = 0.0f;
+    static const bool kTest = [] { const char *e = std::getenv("V2_FRAMEWARP_TEST_PX"); return e && *e; }();
+    if (kTest) {
+        std::sscanf(std::getenv("V2_FRAMEWARP_TEST_PX"), "%f,%f", &rx, &ry);
+    } else {
+        if (!looking_) return false;
+        HWND hwnd = (HWND)getWindow()->getApiHandle();
+        if (::IsIconic(hwnd)) return false;
+        RECT rc{};
+        POINT p{};
+        if (!::GetClientRect(hwnd, &rc) || !::GetCursorPos(&p)) return false;
+        const int cx = (rc.right - rc.left) / 2, cy = (rc.bottom - rc.top) / 2;
+        if (cx <= 0 || cy <= 0) return false;
+        ::ScreenToClient(hwnd, &p);
+        rx = float(p.x - cx);
+        ry = float(cy - p.y);
+    }
+    if (rx == 0.0f && ry == 0.0f) return false;
+    const float sens = opt_.sensitivity / adsZoom();
+    *dYawDeg = rx * sens;
+    // (the pitch clamp applyMouseLook will apply, so the warp never looks past straight up or down)
+    *dPitchDeg = clampf(pitch_ + ry * sens, -89.0f, 89.0f) - pitch_;
+    return true;
+}
+
 // THE DRAW'S WORTH (user 2026-10-20: "3 different damage values for the bow and arrow that correspond the amount of time
 // the player holds back the bow ... least amount of time = 3 shots. most amount of time is one shot. then the middle
 // value as well for 2 shots"): by how long the string was held, on the bow's own three draw frames -- under a third of

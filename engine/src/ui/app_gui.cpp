@@ -9,6 +9,7 @@
 // ---------------------------------------------------------------------------
 #include "platform/app_unit.h"
 #include "ui/compass.h"   // (gCompassInverted -- the compass above the coords)
+#include "render/framewarp.h"   // (the "reflex 2" row -- frameWarpRow)
 
 // JOST'S OWN OUTLINES, for apple.bat's ".net" (user 2026-11-22: "make the .net have the same styling as the download
 // button... a dark grey with transparency at the top and have the leds go around each letter of .net"): the LED has to
@@ -316,6 +317,23 @@ static void frameGenRow(Gui::Window &cw, FrameGen &fg, bool &picked, bool &given
     if (!cw.dropdown("frame generation", dl, mode)) return;
     fg = FrameGen(mode);
     picked = given = true;   // saved from now on, and the per-card raise at load leaves it alone
+}
+
+// -- REFLEX 2 (FRAME WARP) ON AND OFF, UNDER FULLSCREEN (user 2026-12-16: "put a reflex 2 toggle in the esc menu" / "so I
+//    can see the game with and without it"): render/framewarp.h's dev test, so only where V2_FRAMEWARP=1 (test.bat) and
+//    never in the players' build; live, not saved. A FUNCTION OF ITS OWN, called as one statement, for dlssModeRow's
+//    reason: a new block inline in drawYPanel renumbers its scopes, and blink then reads its kTab static as changed.
+//    `label` and `switchAt` are drawYPanel's own row pieces, so the row looks like the fps and fullscreen rows above it.
+template <class Label, class Switch>
+static void frameWarpRow(const Label &label, const Switch &switchAt, float u, float W, float rh, bool playerBuild) {
+    if (playerBuild || !framewarpWanted()) return;
+    const ImVec2 p = ImGui::GetCursorScreenPos();
+    label(p, "reflex 2", false);
+    const float pw = floorf(u * 2.3f), ph = floorf(u * 1.25f);
+    bool on = framewarpOn();
+    if (switchAt("framewarp", ImVec2(p.x + W - pw, p.y + 0.5f * (rh - ph)), on)) framewarpSetOn(on);
+    ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
+    ImGui::Dummy(ImVec2(W, 0.0f));
 }
 
 #if V2_LIVE
@@ -5939,6 +5957,7 @@ void ForestApp::drawYPanel(Gui *pGui, float fbW, float fbH) {
             ImGui::SetCursorScreenPos(ImVec2(p.x, p.y + rh));
             ImGui::Dummy(ImVec2(W, 0.0f));
         }
+        frameWarpRow(label, switchAt, u, W, rh, opt_.playerBuild);   // (REFLEX 2 on and off -- test.bat's dev test, see frameWarpRow)
         // -- CONTROLS (the old 3D Esc room's rows -- app_room.cpp -- on their ranges)
         section("controls");
         sliderRow("sens", "sensitivity", opt_.sensitivity, 0.02f, 0.154f, "%.3f");

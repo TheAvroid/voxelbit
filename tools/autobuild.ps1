@@ -82,10 +82,20 @@ function ColdTrees { return @($trees | Where-Object { (BuiltTicks $_) -gt 0 -and
 # from 11 GB to 5; the GPU fell over). Waits like WaitForExit, but every 2 s looks for a v1.exe WITHOUT --warm-shaders
 # (the player's game): if one is there, every v1.exe WITH --warm-shaders is stopped, each by its exact PID. $true: it
 # finished on its own; $false: stopped for the game (or timed out)
+# NO GAME EXE WHILE THE LAUNCHER IS OPEN (user 2026-12-18: "can you stop any exes from running when im not in the game" + "so
+# when im on the launcher, no exe"): the voxelbit window (.bat files\browser.bat -- voxelbit-window.exe) open, no warm-up
+# starts, and one running is stopped as for the game; the tree stays cold and is warmed by a later batch, the window closed
+function LauncherOpen { return [bool](Get-Process voxelbit-window -ErrorAction SilentlyContinue) }
 function WaitWarm($p, $ms, $what) {
     $t0 = Get-Date
     while (-not $p.WaitForExit(2000)) {
         $vs = @(Get-CimInstance Win32_Process -Filter "Name='v1.exe'" -ErrorAction SilentlyContinue)
+        if (LauncherOpen) {
+            foreach ($w in @($vs | Where-Object { $_.CommandLine -match '--warm-shaders' })) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
+            Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+            Log "$what -- STOPPED: the voxelbit window was opened (no game exe while it is open)"
+            return $false
+        }
         $game = @($vs | Where-Object { $_.CommandLine -notmatch '--warm-shaders' })
         if ($game.Count -gt 0) {
             foreach ($w in @($vs | Where-Object { $_.CommandLine -match '--warm-shaders' })) { Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue }
@@ -105,6 +115,7 @@ function WaitWarm($p, $ms, $what) {
 function WarmTree($tr) {
     foreach ($extra in $tr.Warm) {
         if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- shaders not warmed (next batch)"; return }
+        if (LauncherOpen) { Log "$($tr.Name): the voxelbit window is open -- shaders not warmed (next batch)"; return }
         $w0 = Get-Date
         $wo = "$eng\build\autobuild.warm.txt"
         # (--no-sl, 2026-12-06: no Streamline in a warm-up. The game crashed in NVIDIA's DLSS-G dll -- 190_E658703.dll,
@@ -124,6 +135,7 @@ function WarmTree($tr) {
     $we = 'C:\voxelbit\.bat files\warm-earth.bat'
     if ($tr.Name -eq 'build' -and (Test-Path $we)) {
         if (Get-Process v1 -ErrorAction SilentlyContinue) { Log "$($tr.Name): a v1.exe is running -- earth.bat not warmed (next batch)"; return }
+        if (LauncherOpen) { Log "$($tr.Name): the voxelbit window is open -- earth.bat not warmed (next batch)"; return }
         $w0 = Get-Date
         $wo = "$eng\build\autobuild.warm-earth.txt"
         $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c', "`"$we`"" -NoNewWindow -PassThru -RedirectStandardOutput $wo -RedirectStandardError "$wo.err"

@@ -143,6 +143,7 @@ target_sources(v1 PRIVATE
     src/ai/lifehit.cpp
     src/render/nrcsdk.cpp
     src/render/fsr.cpp
+    src/render/framewarp.cpp  # (Reflex 2 Frame Warp, dev test only -- 2026-12-16)
     src/platform/videoedit.cpp
     src/render/particles.cpp
     src/render/waveworks.cpp
@@ -794,7 +795,7 @@ if(EXISTS ${V2_CEF_DIR}/Release/libcef.lib AND EXISTS ${V2_CEF_WRAP})
     target_link_options(v1 PRIVATE /DELAYLOAD:libcef.dll)
     # (CEF 150's headers are C++20 -- the engine is not: only its own two files are)
     set_source_files_properties(src/platform/webpanel.cpp PROPERTIES COMPILE_OPTIONS "/std:c++20" SKIP_PRECOMPILE_HEADERS ON)
-    add_executable(voxelbit-web WIN32 src/platform/websub.cpp)
+    add_executable(voxelbit-web WIN32 src/platform/websub.cpp src/platform/websub.manifest)   # (the manifest: Windows 10 declared -- Chromium's GPU process needs it)
     set_property(TARGET voxelbit-web PROPERTY CXX_STANDARD 20)
     target_include_directories(voxelbit-web PRIVATE ${V2_CEF_DIR})
     target_link_libraries(voxelbit-web PRIVATE ${V2_CEF_DIR}/Release/libcef.lib ${V2_CEF_WRAP})
@@ -1043,7 +1044,9 @@ endif()
 # THE PRE-LAUNCH LOADING SCREEN (user 2026-10-14: "as soon as I close the game and try to open up a new instance nothing
 # happens for like 20 seconds") -- src/platform/splash_host.cpp: platform/splash.h on its own, no Falcor, beside v1.exe.
 # run.bat starts a copy of it while it rebuilds a stale game.
-add_executable(voxelbit-splash WIN32 src/platform/splash_host.cpp)
+# (webpanel.cpp: splash.h's main menu calls it -- built here without V2_HAS_CEF, so its no-Chromium stubs: the launcher's
+#  splash never shows the menu)
+add_executable(voxelbit-splash WIN32 src/platform/splash_host.cpp src/platform/webpanel.cpp)
 target_include_directories(voxelbit-splash PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_compile_definitions(voxelbit-splash PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
 target_compile_features(voxelbit-splash PRIVATE cxx_std_20)

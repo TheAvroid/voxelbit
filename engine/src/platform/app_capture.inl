@@ -122,7 +122,9 @@
         HWND hwnd = (HWND)getWindow()->getApiHandle();
         const HWND fg = ::GetForegroundWindow();
         const bool ours = fg && (fg == hwnd || ::GetAncestor(fg, GA_ROOTOWNER) == hwnd);
-        if (ours && !::IsIconic(hwnd)) return;
+        // (...NOR HIDDEN -- user 2026-12-18: "my mouse is sometimes stuck?": the voxelbit window hides its docked game (another
+        //  tab, the preload) without taking its focus first; in front but unseen, it held the cursor on its middle)
+        if (ours && !::IsIconic(hwnd) && ::IsWindowVisible(hwnd)) return;
         setCapture(false);
         holdLook_ = false;
     }
@@ -170,6 +172,11 @@
     // which is looking closely at something without also having to hold still.
     // -----------------------------------------------------------------------
     bool applyMouseLook();
+    // FRAME WARP'S LATE LOOK (render/framewarp.h, dev only): what applyMouseLook WOULD turn the view by if it ran now,
+    // in degrees -- the mouse moved since this frame's look was taken -- WITHOUT moving the cursor or the view. The
+    // next frame's applyMouseLook takes the same movement, so the warp and the next real frame agree. First person
+    // only; false when there is nothing to add (not looking, a drag, the cinema, another view).
+    bool peekMouseLook(float *dYawDeg, float *dPitchDeg);
 
     // -----------------------------------------------------------------------
     // AN ARROW LEAVES THE BOW.

@@ -67,6 +67,7 @@
 #endif
 
 #include "platform/audiotap.h"
+#include "platform/hush.h"   // SILENT UNTIL THE CLICK -- the window's hidden Arcade game
 
 #include <cmath>
 #include <cstdint>
@@ -262,6 +263,9 @@ class AudioDevice {
             close();
             return false;
         }
+        // SILENT UNTIL THE CLICK (platform/hush.h): the voxelbit window's hidden Arcade game -- the master at 0 until then
+        v2::hush::setMaster(master_);
+        if (v2::hush::on()) std::printf("  audio    hushed until the voxelbit window's Arcade click\n");
 
         // -- THE RECORDER'S TAP, ON THE MASTER --------------------------------
         //
@@ -382,6 +386,7 @@ class AudioDevice {
             // chain, so deleting it first would leave the voice pointing at
             // freed memory for as long as it takes to destroy.
             if (tap_) master_->SetEffectChain(nullptr);
+            v2::hush::setMaster(nullptr);   // (not given its volume back once gone)
             master_->DestroyVoice();
             master_ = nullptr;
         }

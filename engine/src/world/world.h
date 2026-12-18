@@ -56,6 +56,7 @@
 
 #include "Core/API/Buffer.h"
 #include "platform/framebudget.h"   // the frame's streaming slice -- the far trees' builds ask it (farDue)
+#include "platform/mapchoice.h"   // the main menu's level -- see kLevelVox
 #include "Core/API/Device.h"
 #include "Core/API/RenderContext.h"
 #include "Core/API/Fence.h"
@@ -9246,6 +9247,7 @@ class World {
     // place that argument is written down, and which this deliberately does not
     // duplicate any of beyond the loop itself.
     Vec3 levelMapSpawn(const LevelMap &m) const;
+    Vec3 levelMapSpawnNear(const LevelMap &m, int ax, int az) const;   // ...searched from (ax, az) -- V2_LEVEL_ARRIVE
     // ...AND FACING THE MIDDLE OF THAT MAP, on levelSpawnYaw's argument: two
     // descriptions of one aim drift apart, so the aim is derived from the
     // arrival rather than written beside it.
@@ -10862,6 +10864,10 @@ class World {
     // game/assets/level/fps1.vox from tools/fps_map.py); its .maps sidecar is the one beside it (loadLevelMaps).
     static const char *kLevelVox() {
         static const std::string p = [] {
+            // ...OR THE ONE THE MAIN MENU'S CLICK NAMES (fps.bat, 2026-12-18 -- platform/mapchoice.h): waited for here,
+            // the first time anything asks for the level, while the rest of the game loads behind the menu
+            const std::string chosen = mapchoice::wait();
+            if (!chosen.empty()) return asset(chosen);
             const char *e = std::getenv("V2_LEVEL_VOX");
             return (e && *e) ? asset(e) : asset("game/assets/level/arcade.vox");
         }();

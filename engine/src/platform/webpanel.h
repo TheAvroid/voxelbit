@@ -42,6 +42,13 @@ class WebPanel {
     std::string title() const;
     bool loading() const;
     bool typingField() const;   // a text field of the page has the keys (else W A S D are the walk's -- ui/app_web.cpp)
+    // THE BROWSER AS A WINDOW OF ITS OWN instead (the fps.bat main menu -- splash.h; user 2026-12-18: "when launching the main
+    // menu, its very laggy"): a child of `parent` (an HWND) at x, y, w x h, made hidden. Chromium composites it on the GPU
+    // itself -- no frame read back to us and copied about -- and takes the mouse, the keys and the cursor itself.
+    void openChild(void *parent, const std::string &url, int x, int y, int w, int h);
+    void close();   // the browser closed, Chromium left up (shutdown takes it down, on the main thread)
+    void exec(const std::string &js);   // script run in the page's main frame (the fps.bat main menu's buttons -- splash.h)
+    void setFrameRate(int fps);         // how often the page paints (open's 120 by default)
 
     // input, in the page's own pixels; mods = WebPanel::kShift | kCtrl | kAlt
     static constexpr uint32_t kShift = 1, kCtrl = 2, kAlt = 4;

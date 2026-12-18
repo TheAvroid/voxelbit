@@ -55,12 +55,61 @@ auto ForestApp::fitToWorkArea(RECT want, const RECT &work) -> RECT {
     return RECT{want.left + dx, want.top + dy, want.right + dx, want.bottom + dy};
 }
 
+// -- DOCKED IN THE VOXELBIT WINDOW -------------------------------------------
+// (user 2026-12-18, the voxelbit window -- .bat files\browser.bat -- running
+// earth.bat in its Home panel: "your also adding the top game bar which is
+// wrong remove it" ... "the game should launch within the launcher panel
+// itself" -> "Yes, change the engine")
+//
+// VOXELBIT_EMBED=1 is set by the voxelbit window when its PLAY starts
+// earth.bat, and by nothing else: an ordinary launch is untouched.
+//
+// THE TITLE BAR CANNOT BE CUT OFF FROM OUTSIDE. The window tried: a window
+// region round the client area. Windows took it (GetWindowRgnBox said so) and
+// the caption stayed on screen anyway -- the swap chain's presentation does
+// not go through it. So the window has no caption of its own here: WS_POPUP,
+// no frame, exactly as applyFullscreen makes it.
+//
+// ...AND ONLY THE VOXELBIT WINDOW PLACES IT. Stripping the caption by style
+// is what sent the first try round in circles (2026-12-18, "check the game
+// panel, its glitching out"): GLFW still believes the window is decorated,
+// so every WM_SIZE Falcor answers with glfwSetWindowSize grows the window by
+// a caption, round and round. The same hook applyFullscreen uses (fsWndProc)
+// refuses every move and size that comes from THIS thread -- GLFW's resize,
+// restoreWindowPlacement, the loading screen's maximise -- and lets through
+// the ones SENT from another thread, which here is only the voxelbit window
+// laying the game on its panel. GLFW never gets as far as being wrong.
+//
+// Not saved either (saveWindowPlacement): the panel is not where the game
+// lives when it is started the ordinary way.
+static bool dockedRun() {
+    static const bool on = [] {
+        const char *e = std::getenv("VOXELBIT_EMBED");
+        return e && *e && *e != '0';
+    }();
+    return on;
+}
+
 void ForestApp::restoreWindowPlacement() {
     // NO WINDOW, NO WINDOW WORK. --out renders offline and there is no
     // window to ask; without this the null deref took the whole flag out.
     if (!getWindow()) return;
     HWND hwnd = (HWND)getWindow()->getApiHandle();
     if (!hwnd) return;
+    // DOCKED: the voxelbit window says where (see DOCKED IN THE VOXELBIT WINDOW) -- the frame off, the hook on, nothing moved
+    if (dockedRun()) {
+        FsHook &k = fsHook();
+        if (!k.prev) k.prev = (WNDPROC)::SetWindowLongPtrW(hwnd, GWLP_WNDPROC, (LONG_PTR)&fsWndProc);
+        if (!k.prev) return;
+        const LONG_PTR st = ::GetWindowLongPtrW(hwnd, GWL_STYLE);
+        const LONG_PTR want = (st & ~LONG_PTR(WS_CAPTION | WS_THICKFRAME | WS_SYSMENU | WS_MINIMIZEBOX | WS_MAXIMIZEBOX)) | LONG_PTR(WS_POPUP);
+        if (want != st) {
+            ::SetWindowLongPtrW(hwnd, GWL_STYLE, want);
+            ::SetWindowPos(hwnd, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            std::printf("docked: in the voxelbit window -- no title bar, placed by it alone\n");
+        }
+        return;
+    }
 
     RECT want{};
     bool have = false;
@@ -131,6 +180,28 @@ void ForestApp::restoreWindowPlacement() {
 
 LRESULT CALLBACK ForestApp::fsWndProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     FsHook &k = fsHook();
+    // DOCKED (see DOCKED IN THE VOXELBIT WINDOW): a move or size of our own thread's is dropped; one sent from another
+    // thread -- the voxelbit window's -- goes through.
+    // ...AND NOT ONE MADE WHILE ANSWERING A SIZE (user 2026-12-18: "check the current screen, its glitching out"): GLFW's
+    // glfwSetWindowSize runs INSIDE the WM_SIZE the voxelbit window's move brought, and InSendMessage still says "sent from
+    // another thread" there -- so it went through, and the window grew a caption a round, 2445 x 1451 to 3189 x 3435, every
+    // second. A move or size that starts while WM_WINDOWPOSCHANGED / WM_SIZE are being answered is ours, whoever asked first.
+    if (dockedRun()) {
+        static int answering = 0;
+        if (msg == WM_WINDOWPOSCHANGING) {
+            if (!::InSendMessage() || answering > 0) {
+                WINDOWPOS *p = (WINDOWPOS *)lp;
+                p->flags |= SWP_NOMOVE | SWP_NOSIZE;
+            }
+            return ::CallWindowProcW(k.prev, h, msg, wp, lp);
+        }
+        if (msg == WM_WINDOWPOSCHANGED || msg == WM_SIZE) {
+            ++answering;
+            const LRESULT r = ::CallWindowProcW(k.prev, h, msg, wp, lp);
+            --answering;
+            return r;
+        }
+    }
     // NOT WHILE MINIMISED. --background lives its whole life iconic and
     // alt-tab does the same by hand; forcing the rect there would leave a
     // window that refuses to minimise.
@@ -153,6 +224,7 @@ void ForestApp::applyFullscreen(bool on) {
     if (!getWindow()) return;
     HWND hwnd = (HWND)getWindow()->getApiHandle();
     if (!hwnd) return;
+    if (dockedRun()) return;   // (the panel is its size -- see DOCKED IN THE VOXELBIT WINDOW)
     if (on == fsOn_) return;
     FsHook &k = fsHook();
 
@@ -229,7 +301,7 @@ void ForestApp::saveWindowPlacement() {
     // is not a window position to come back to -- and Options::fullscreen
     // is not persisted, so the next launch would open windowed at the size
     // of the screen with no frame to grab. Same rule, one more case.
-    if (::IsIconic(hwnd) || ::IsZoomed(hwnd) || fsOn_) return;
+    if (::IsIconic(hwnd) || ::IsZoomed(hwnd) || fsOn_ || dockedRun()) return;   // (docked: the panel, not a place to come back to)
     // ...NOR A WINDOW NOBODY CAN SEE (2026-10-12, user: "you keep opening my game to the left side"): since
     // FALCOR_WINDOW_NO_SHOW a background run's window is never shown -- not iconic either -- so the
     // autobuild's shader warm-ups wrote their invisible window's default spot, the screen's left, over the

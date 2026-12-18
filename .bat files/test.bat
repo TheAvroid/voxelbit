@@ -126,6 +126,11 @@ set "V2_CANOPY=0"
 set "V2_CANOPY_FAR=1.334"
 set "V2_CANOPY_LOD=-2"
 set "V2_NO_REEDS=1"
+REM REFLEX 2 FRAME WARP, DEV TEST (user 2026-12-16: "Set up test.bat"): each frame re-projected to the newest mouse
+REM look just before it is shown (engine\src\render\framewarp.h). Needs nvngx_latewarp.dll (NVIDIA's, out of THE FINALS,
+REM never shipped) beside engine\build-live\bin\Release\v1.exe; without it the game says so in test-game.log and runs
+REM as before. It starts OFF: ESC -> "reflex 2" turns it on (2026-12-16). Set V2_FRAMEWARP=0 here to hide the switch.
+set "V2_FRAMEWARP=1"
 REM THE POND = THE NEW WATER, held on ([L] -> water's "new water" switch; earth.bat's own is saved apart -- V2_NEW_WATER never
 REM writes it). EVERY NUMBER OF IT LIVES IN THE ENGINE, NOT HERE (user 2026-11-28: "the new water on earth.bat doesnt match
 REM the water on water.bat make sure they are exactly the same" -- this file's own V2_WATER_FETCH / V2_SMOOTH_WIND /

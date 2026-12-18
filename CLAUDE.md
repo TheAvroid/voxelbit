@@ -12,6 +12,87 @@ engine has been retired and deleted. The sections that described it are gone rat
 than left to send a future session editing files that do not exist; what remains is
 the part that was never about the browser.
 
+## Start here: working from a clone
+
+Anyone can pull this repository and send a change back, with or without an AI
+assistant. This section is the whole of what that needs. Everything after it is
+the owner's working notes for this PC, and much of it (the session helper, the
+packaging rule) applies only there.
+
+### Get the code, and keep it current
+
+```
+git clone https://github.com/TheAvroid/voxelbit.git
+cd voxelbit
+git pull                    # before starting any change, every time
+```
+
+### Send a change back
+
+`main` is the owner's branch. A change reaches it through a pull request that the
+owner reviews and merges. Nobody else pushes to `main`, and nobody force-pushes.
+
+```
+git switch main
+git pull
+git switch -c short-name-for-the-change
+#   ...edit, build what you can, test...
+git add path/to/each/file/you/changed    # name them; never `git add -A`
+git commit -m "What changed and why, in one line"
+git push -u origin short-name-for-the-change
+gh pr create --fill                      # or open the pull request on GitHub
+```
+
+No write access to the repository? Fork it on GitHub, push the branch to your fork,
+and open the pull request from there.
+
+One change per branch and per pull request. Say in the pull request what you tested,
+and what you could not.
+
+### Never commit
+
+- **Build output**: `engine/build/`, `engine/build-live/`, `dist/`. All of it
+  rebuilds from source.
+- **`engine/external/`**, the third-party SDKs (see below).
+- **Secrets**: tokens, keys, passwords, `.env` and `token.txt` files, licence keys,
+  anything from Stripe or the Discord bot. If one was ever committed, say so in
+  the pull request. Removing it in a later commit does not take it out of the history.
+- **`website/voxelbit.exe`**. The owner restamps it when shipping
+  (`tools/package.py --installer`), and a contributor never does.
+
+### What builds from a clone today
+
+| Folder | How | Needs |
+|---|---|---|
+| `wallet/` | `wallet\build.bat` | Rust (cargo) |
+| `website/` | static HTML/CSS/JS and PHP; open the pages | a browser |
+| `tools/` | Python scripts | Python 3 |
+| `engine/` | `engine\build.bat` | **not yet buildable from a clone** |
+
+**The engine needs `engine/external/`, which is not in the repository.** That folder is
+about 3 GB: a Falcor 8.0 fork that is hand-patched (`engine/PATCHES.md` records each
+patch and why), plus PhysX, Jolt, Slang, CEF, llama.cpp, FidelityFX, NVAPI, the
+Agility SDK, DXC, NanoVDB and WaveWorks. It is git-ignored and exists only on the
+owner's PC. Until it is published, an engine change from a clone can be written and
+reviewed but not compiled. Say so in the pull request, and do not try to rebuild the
+SDKs from upstream: the patches are what make it build.
+
+Once it can build, it needs Windows 10/11 x64, Visual Studio 2022 or later with the
+C++ workload, and a GPU with DirectX 12 ray tracing (developed on NVIDIA RTX). The
+engine's own notes are `engine/CLAUDE.md`. Its session helper exists for several
+Claude tabs sharing the owner's PC; on your own clone, plain `engine\build.bat` is fine.
+
+### For an AI assistant working from a clone
+
+- Read this section, the layout under "The engine is `engine/`" below, and
+  `engine/CLAUDE.md` before changing anything.
+- Ask the person before every commit and every push. Never push to `main`, and never
+  force-push.
+- Every game run uses `--background`, so the game never takes over the screen.
+- Comments say why, and what was measured.
+- `docs/` is not in the repository, so `docs/architecture.md`, named further down, does
+  not exist in a clone. Find your way with `git grep` and the layout below.
+
 ## Do not use sub-agents
 
 Work on this repo directly. Do not spawn sub-agents / Task agents for any part of it — not
@@ -129,6 +210,12 @@ is a known intermittent crash during the startup world prime that has nothing to
 whatever is being tested.
 
 ## Dispatching agents: six rules, each of them paid for
+
+> **Read the four sections from here to "House rules" as history.** They were written
+> for the retired browser engine, and several things they name no longer exist:
+> `src/`, `game/index.html`, `tools/lint-vb.py`, `tools/bundle.py`, `start.bat` and
+> port 8080. Their advice to run sub-agents in parallel is overridden by
+> "Do not use sub-agents" above.
 
 These are not style preferences. Each one was measured on 2026-08-18, on a session where agents did
 ~40 minutes of wall-clock work and roughly 40% of it was wasted.
