@@ -2461,6 +2461,19 @@ if(!window.vbMenuLed){window.vbMenuLed=1;
         HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP | (menu_ ? WS_CLIPCHILDREN : 0), X, Y, sc.W, sc.H, nullptr,
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
+        // DOCKED, NEVER SEEN (user 2026-12-18: "when the loading screen starts, theres errors"): started by the voxelbit window
+        // (VOXELBIT_EMBED -- see app_window.cpp, DOCKED IN THE VOXELBIT WINDOW), the load is drawn by the window's own Home
+        // panel, and this window was only ever veiled there -- but the veil comes from another process, after Windows tells
+        // it the window is up, and the window was on screen for a few frames first (a white top bar and a ghost of the
+        // panel above it). So docked it is made veiled: layered, clicks through, no taskbar button, nothing of it drawn
+        {
+            const char *em = std::getenv("VOXELBIT_EMBED");
+            if (em && *em && *em != '0') {
+                const LONG_PTR exs = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, (exs | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW) & ~LONG_PTR(WS_EX_APPWINDOW));
+                SetLayeredWindowAttributes(hwnd, 0, 0, LWA_ALPHA);
+            }
+        }
         if (windowed_) roundLikeAWindow(hwnd);   // (the game's window's corners -- full screen has none)
         // THE TOP BAR (windowed only): the game caption's height at this monitor's scale -- caption + sizing frame +
         // padding, what a captioned window's client area starts under (re-measured off the game's window once it is
@@ -2872,7 +2885,9 @@ if(!window.vbMenuLed){window.vbMenuLed=1;
             // audio is not up yet. Async: the next voxel's cuts the last off, as one voice does
             // (V2_SPLASH_MUTE=1: no tick -- loading.bat, user 2026-12-09: "turn off the volume of the loading screen for now.
             //  only on loading.bat")
-            static const bool kSplashMute = [] { const char *e = std::getenv("V2_SPLASH_MUTE"); return e && *e == '1'; }();
+            // ...OFF FOR EVERYONE (user 2026-12-18: "remove the 8 bit sounds when the loading screen fills up the voxels"): the
+            // voxels fill in silence; V2_SPLASH_TICK=1 brings the tick back (the code and tick.wav kept)
+            static const bool kSplashMute = [] { const char *t = std::getenv("V2_SPLASH_TICK"); return !(t && *t == '1'); }();
             {   // (the voxels in the room: a tick as each lights -- and from none again when the loop starts over)
                 // (the voxels in the room: as each takes its colour with the load -- 2026-12-09; barLitAt was the take's own)
                 const int stop = sc.bar.ok ? std::min(10, int(std::clamp(shown, 0.0f, 1.0f) * 10.0f + 1e-4f)) : barStop(shown);
