@@ -260,6 +260,9 @@ SKIP_FILES |= {'ReShadePreset.ini', 'MFGAdaUnlock.ini', 'libxess_fg.dll', 'libxe
 # THE BOT'S BRAIN (2026-10-31, "dont include the bot in the player.bat"): llama.cpp
 # is delay-loaded and the players' build never asks for it (no /bot there).
 SKIP_FILES |= {'llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'}
+# REFLEX 2 FRAME WARP'S RUNTIME (2026-12-16, engine/src/render/framewarp.h): NVIDIA's DLL out of THE FINALS, placed
+# next to v1.exe only for the dev test -- never ours to ship, even if one is left behind there.
+SKIP_FILES |= {'nvngx_latewarp.dll'}
 # ...and usd/ is that runtime's plugin data; reshade-shaders/ is ReShade's.
 # THE WEB PANEL (2026-10-31): Chromium (CEF) beside v1.exe for run.bat's /web -- never a player's (~400 MB)
 # ...SHIPPED SINCE 2026-11-01 (user: "the internet window doesnt work correctly like run.bat does" -- the players' build

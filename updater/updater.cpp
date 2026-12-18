@@ -56,6 +56,7 @@
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <regex>
 #include <functional>
 #include <map>
 #include <memory>
@@ -70,6 +71,20 @@
 #include "platform/splash.h"
 #include "core/defaults.h"
 
+// THE MAIN MENU'S WEB PANEL, NOT HERE (2026-12-18: splash.h now draws fps.bat's main menu in Chromium -- platform/webpanel.h):
+// the launcher has no Chromium and never hands the splash a panel (menuWeb_ stays null), so these are never called -- they are
+// here only so it links without webpanel.cpp and CEF. available() false: as the game built without CEF.
+namespace v2 {
+bool WebPanel::available() { return false; }
+bool WebPanel::hasBrowser() const { return false; }
+void WebPanel::setAway(bool) {}
+std::string WebPanel::title() const { return {}; }
+bool WebPanel::loading() const { return false; }
+void WebPanel::openChild(void *, const std::string &, int, int, int, int) {}
+void WebPanel::close() {}
+void WebPanel::exec(const std::string &) {}
+}  // namespace v2
+
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
 #pragma comment(lib, "Cabinet.lib")
@@ -78,11 +93,13 @@
 #pragma comment(lib, "uuid.lib")
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "gdi32.lib")
+#pragma comment(lib, "advapi32.lib")   // (the voxelbit:// link -- see PLAY FROM THE WEBSITE)
 
 // THIS LAUNCHER'S OWN NUMBER: one more than the last published, on every launcher change. A launcher only ever moves
 // UP to a newer number (never back to an older one a stale manifest names). tools/publish_update.py reads it.
 // (v5, 2026-11-21: the loading screen is the engine's apple take -- splash.h kAppleFootPx 89, the bar under its foot)
-#define VB_LAUNCHER_VERSION 9   // (9: ReShade.ini seed-only) (6: 2026-11-24 -- the loading video as earth.bat has it, no white flash at the end;
+#define VB_LAUNCHER_VERSION 12  // (12: the game's own white voxel row, the word under it; 11: the updating word in dark grey Jost, the apple falls once -- the loop point packed; 10: the website's Play -- the voxelbit:// link, and the download's code told to the site)
+                                // (9: ReShade.ini seed-only) (6: 2026-11-24 -- the loading video as earth.bat has it, no white flash at the end;
                                 // 7: "updating..." in the modern face, Jost with the LED run; 8: in capitals, and the
                                 // install's share of the bar by its time, with "installing... x / y gb")
 
@@ -765,6 +782,90 @@ static bool installSelf() {
 }
 
 // ===========================================================================================================
+// PLAY FROM THE WEBSITE (user 2026-12-17: "if the game isnt downloaded, the pill button should say download, but if it is
+// downloaded, have it say play, then when they click the play button, it should automatically start the exe file"; chosen:
+// the launcher tells the site). Two halves:
+//  - THE LINK: every start, voxelbit:// is registered for this Windows user (HKCU\Software\Classes -- no admin), opening
+//    the launcher that is running; the website's Play goes to voxelbit://play and the browser hands it here (the argument
+//    is ignored: opening is the whole of it).
+//  - THE CODE: a signed-in player's download is named voxelbit-<code>.exe (and its address carries ?k=<code>, which Windows
+//    keeps beside the file as its Zone.Identifier); run, it sends the code to voxelbit.net/api/account.php?do=installed, and
+//    that account's pill says Play from then on. A launcher without a code (an older download, the installed copy) sends
+//    nothing.
+// TEST HOOKS: VB_SITE_URL=<base url> (a local site), VB_PROTOCOL_NAME=<scheme> (register another name, not the real one).
+// ===========================================================================================================
+static std::wstring envOr(const wchar_t *name, const std::wstring &dflt) {
+    wchar_t buf[2048] = {};
+    return GetEnvironmentVariableW(name, buf, DWORD(std::size(buf))) ? std::wstring(buf) : dflt;
+}
+static bool regSet(HKEY root, const std::wstring &key, const wchar_t *name, const std::wstring &val) {
+    HKEY k = nullptr;
+    if (RegCreateKeyExW(root, key.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) != ERROR_SUCCESS) return false;
+    const bool ok = RegSetValueExW(k, name, 0, REG_SZ, reinterpret_cast<const BYTE *>(val.c_str()), DWORD((val.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
+    RegCloseKey(k);
+    return ok;
+}
+static void registerLink(const fs::path &exe) {
+    const std::wstring scheme = envOr(L"VB_PROTOCOL_NAME", L"voxelbit"), key = L"Software\\Classes\\" + scheme;
+    const bool ok = regSet(HKEY_CURRENT_USER, key, nullptr, L"URL:voxelbit") && regSet(HKEY_CURRENT_USER, key, L"URL Protocol", L"") &&
+                    regSet(HKEY_CURRENT_USER, key + L"\\DefaultIcon", nullptr, L"\"" + exe.wstring() + L"\",0") &&
+                    regSet(HKEY_CURRENT_USER, key + L"\\shell\\open\\command", nullptr, L"\"" + exe.wstring() + L"\" \"%1\"");
+    logf(ok ? "%s:// opens %s" : "could not register %s:// for %s", narrow(scheme).c_str(), narrow(exe.wstring()).c_str());
+}
+// this download's code: from its name (voxelbit-<code>.exe, or "voxelbit-<code> (1).exe" -- a browser's second copy), else
+// from the address Windows kept with it (Zone.Identifier's HostUrl=...?k=<code>)
+static std::string downloadCode() {
+    std::smatch m;
+    const std::string name = narrow(selfPath().filename().wstring());
+    static const std::regex byName("^voxelbit-([a-f0-9]{20})(?: \\(\\d+\\))?\\.exe$", std::regex::icase);
+    if (std::regex_match(name, m, byName)) return m[1].str();
+    std::string zone;
+    if (FILE *f = _wfopen((selfPath().wstring() + L":Zone.Identifier").c_str(), L"rb")) {
+        char buf[4096];
+        zone.assign(buf, fread(buf, 1, sizeof buf, f));
+        fclose(f);
+    }
+    static const std::regex byUrl("HostUrl=[^\\r\\n]*[?&]k=([a-f0-9]{20})(?![a-f0-9])", std::regex::icase);
+    if (std::regex_search(zone, m, byUrl)) return m[1].str();
+    return {};
+}
+// ...told to the website (a few seconds at most: the game does not wait on it)
+static void reportInstall(const std::string &code) {
+    const std::wstring site = envOr(L"VB_SITE_URL", L"https://voxelbit.net/");
+    URL_COMPONENTS uc = {};
+    uc.dwStructSize = sizeof(uc);
+    wchar_t hostBuf[256] = {}, pathBuf[1024] = {};
+    uc.lpszHostName = hostBuf, uc.dwHostNameLength = 256;
+    uc.lpszUrlPath = pathBuf, uc.dwUrlPathLength = 1024;
+    if (!WinHttpCrackUrl(site.c_str(), 0, 0, &uc)) return;
+    std::wstring path = pathBuf;
+    if (path.empty() || path.back() != L'/') path += L'/';
+    path += L"api/account.php?do=installed";
+    const std::wstring ua = L"voxelbit-launcher/" + std::to_wstring(VB_LAUNCHER_VERSION);
+    HINTERNET ses = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) ses = WinHttpOpen(ua.c_str(), WINHTTP_ACCESS_TYPE_DEFAULT_PROXY, WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (!ses) return;
+    WinHttpSetTimeouts(ses, 4000, 4000, 4000, 4000);
+    int status = 0;
+    if (HINTERNET c = WinHttpConnect(ses, hostBuf, uc.nPort, 0)) {
+        if (HINTERNET r = WinHttpOpenRequest(c, L"POST", path.c_str(), nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
+                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)) {
+            std::string body = "{\"k\":\"" + code + "\"}";
+            const wchar_t *hdr = L"Content-Type: application/json\r\nX-VB: 1\r\n";
+            if (WinHttpSendRequest(r, hdr, DWORD(-1L), body.data(), DWORD(body.size()), DWORD(body.size()), 0) && WinHttpReceiveResponse(r, nullptr)) {
+                DWORD st = 0, len = sizeof(st);
+                WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX, &st, &len, WINHTTP_NO_HEADER_INDEX);
+                status = int(st);
+            }
+            WinHttpCloseHandle(r);
+        }
+        WinHttpCloseHandle(c);
+    }
+    WinHttpCloseHandle(ses);
+    logf("told the website this download is installed: %s", status == 200 ? "yes" : status ? ("no, " + std::to_string(status)).c_str() : "no answer");
+}
+
+// ===========================================================================================================
 // THE WORK -- everything but the loading screen, on its own thread
 // ===========================================================================================================
 static std::string mb(int64_t b) {
@@ -1029,7 +1130,12 @@ static fs::path loadingDir() {
     const struct {
         const wchar_t *res, *file;
     } files[] = {{L"VIDEO", L"bg_video.mp4"}, {L"POSTER", L"poster.jpg"}, {L"TICK", L"tick.wav"},
-                 {L"FONT", L"Jost-Medium.ttf"}};   // (the word's modern face -- splash.h, 2026-11-24)
+                 {L"FONT", L"Jost-Medium.ttf"},   // (the word's modern face -- splash.h, 2026-11-24)
+                 // (THE APPLE FALLS ONCE -- user 2026-12-17: "have the apple only fall in once at the beggining of the updating
+                 //  screen, have it take the bite out of the apple, then just have it keep spinning endlessly": the frame the
+                 //  video loops back to, as the game's own loading screen has it -- splash.h splashVideoPic; without it the
+                 //  whole take looped, the fall again every 11 s)
+                 {L"LOOP", L"bg_video_loop.txt"}};
     for (const auto &f : files) {
         HRSRC r = FindResourceW(nullptr, f.res, RT_RCDATA);
         if (!r) continue;
@@ -1045,7 +1151,69 @@ static fs::path loadingDir() {
         }
         if (have.size() != n || memcmp(have.data(), p, n) != 0) writeFileAtomic(out, p, n);
     }
+    // THE GAME'S OWN VOXEL ROW (user 2026-12-17: "no the voxels are supposed to be the same white rounded edge voxels on the
+    // loading screen on the main exe"): engine/assets/loading/bar/ -- bar.txt and its pictures -- carried as BAR_<name>_<ext>
+    // (build.bat) and put in bar\ beside the video; without it the screen drew its flat blocks instead
+    std::vector<std::wstring> bars;
+    EnumResourceNamesW(nullptr, RT_RCDATA, [](HMODULE, LPCWSTR, LPWSTR name, LONG_PTR all) -> BOOL {
+        if (!IS_INTRESOURCE(name) && wcsncmp(name, L"BAR_", 4) == 0) reinterpret_cast<std::vector<std::wstring> *>(all)->push_back(name);
+        return TRUE;
+    }, LONG_PTR(&bars));
+    if (!bars.empty()) fs::create_directories(d / L"bar", ec);
+    for (const std::wstring &res : bars) {
+        std::wstring file = res.substr(4);
+        const size_t dot = file.rfind(L'_');
+        if (dot == std::wstring::npos || dot == 0) continue;
+        file[dot] = L'.';
+        for (wchar_t &ch : file) ch = wchar_t(towlower(ch));
+        HRSRC r = FindResourceW(nullptr, res.c_str(), RT_RCDATA);
+        if (!r) continue;
+        const DWORD n = SizeofResource(nullptr, r);
+        const void *p = LockResource(LoadResource(nullptr, r));
+        if (!p || !n) continue;
+        const fs::path out = d / L"bar" / file;
+        std::vector<char> have;
+        if (FILE *in = _wfopen(out.c_str(), L"rb")) {
+            have.resize(n + 1);
+            have.resize(fread(have.data(), 1, have.size(), in));
+            fclose(in);
+        }
+        if (have.size() != n || memcmp(have.data(), p, n) != 0) writeFileAtomic(out, p, n);
+    }
     return d;
+}
+
+// ===========================================================================================================
+// THE WINDOW FIRST, ON THE DEVELOPER'S PC (user 2026-12-18: "can you make the voxelbit.exe launch the launcher" + "not the game
+// yet"; chosen: "just me for now"): where the repo's browser.bat is -- C:\voxelbit\.bat files\browser.bat, which no player has --
+// opening voxelbit opens the voxelbit window (its Home's PLAY starts the game) instead of updating and starting the game. It
+// comes before the update and the self-update, so this copy is never replaced by a published launcher. Players: untouched (the
+// file is not there, and this returns false).
+// TEST HOOKS: VB_WINDOW_BAT=<another browser.bat>; VB_NO_WINDOW=1 -- the launcher as players have it (update, then the game).
+// ===========================================================================================================
+static bool openDevWindow() {
+    if (!envOr(L"VB_NO_WINDOW", L"").empty()) return false;
+    const fs::path bat = envOr(L"VB_WINDOW_BAT", L"C:\\voxelbit\\.bat files\\browser.bat");
+    std::error_code ec;
+    if (!fs::is_regular_file(bat, ec)) return false;
+    // (cmd runs the .bat, its PowerShell builds the window if it changed and starts it; no console shows -- CREATE_NO_WINDOW;
+    //  a window already open just comes to the front -- browser.bat's ONE WINDOW)
+    wchar_t sys[MAX_PATH] = {};
+    GetSystemDirectoryW(sys, MAX_PATH);
+    const std::wstring cmdExe = fs::path(sys) / L"cmd.exe";
+    std::wstring cmd = L"\"" + cmdExe + L"\" /d /c \"\"" + bat.wstring() + L"\"\"";
+    STARTUPINFOW si = {sizeof(si)};
+    PROCESS_INFORMATION pi = {};
+    const std::wstring cwd = bat.parent_path().wstring();
+    if (!CreateProcessW(cmdExe.c_str(), cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, cwd.c_str(), &si, &pi)) {
+        logf("could not start %s (error %lu) -- the game instead", narrow(bat.wstring()).c_str(), GetLastError());
+        return false;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);   // (the window is cmd's grandchild: it may come to the front, as this click asked)
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    logf("the voxelbit window, not the game: started %s", narrow(bat.wstring()).c_str());
+    return true;
 }
 
 static fs::path defaultInstallDir() {
@@ -1089,7 +1257,16 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     // the leftover of a self-update
     DeleteFileW((selfPath().parent_path() / L"voxelbit.new.exe").c_str());
+    // (PLAY FROM THE WEBSITE: the download's code to the site first -- the copy installSelf starts has no code in its name)
+    {
+        const std::string code = downloadCode();
+        if (!code.empty()) reportInstall(code);
+    }
     if (!gO.noInstall && !gO.headless && installSelf()) return 0;
+    // (the copy that runs -- the installed one, but for --no-install; --headless only with a test name, never the real link)
+    if (!gO.headless || !envOr(L"VB_PROTOCOL_NAME", L"").empty()) registerLink(selfPath());
+    // ON THE DEVELOPER'S PC: the voxelbit window, not the game (see THE WINDOW FIRST)
+    if (!gO.headless && openDevWindow()) return 0;
 
     if (gO.headless) {
         worker();

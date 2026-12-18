@@ -470,6 +470,14 @@ auto World::levelSpawn() const -> Vec3 {
     const float idealZ = kLevelAtZ + spanZ - 4.0f;
     if (levelColTop_.empty())
         return Vec3(idealX, kLevelAtY, idealZ);
+    // THE MAP A LAUNCHER NAMES (V2_LEVEL_ARRIVE -- the main menu's buttons, platform/mapchoice.h, 2026-12-18): arcade.vox holds
+    // two maps and its far edge, where the search below starts, is the other one
+    if (const char *a = std::getenv("V2_LEVEL_ARRIVE"); a && *a) {
+        char name[64] = {};
+        int ax = -1, az = -1;
+        if (std::sscanf(a, "%63s %d %d", name, &ax, &az) >= 1)
+            if (const LevelMap *m = findLevelMap(name)) return levelMapSpawnNear(*m, ax, az);
+    }
     // A MAP THAT NAMES ITS ARRIVAL IS TAKEN AT ITS WORD (LevelMap::spawnX -- earth.bat's live-data maps): on that column's
     // top, which its generator chose as open ground
     for (const LevelMap &m : levelMaps_)
@@ -537,15 +545,21 @@ auto World::levelSpawn() const -> Vec3 {
     return Vec3(idealX, kLevelAtY + float(maxi(ground, 1)) * VOXEL_M, idealZ);
 }
 
-auto World::levelMapSpawn(const LevelMap &m) const -> Vec3 {
+auto World::levelMapSpawn(const LevelMap &m) const -> Vec3 { return levelMapSpawnNear(m, -1, -1); }
+
+// ...FROM A POINT A LAUNCHER NAMES (V2_LEVEL_ARRIVE "map x z", grid voxels -- the main menu, 2026-12-18): the same search for
+// open ground with a clear yard round it, outward from (ax, az) instead of from the map's middle -- the TDM's two ends are
+// where you arrive and that turned through the middle, so an arrival in the middle put both teams on one spot
+auto World::levelMapSpawnNear(const LevelMap &m, int fromX, int fromZ) const -> Vec3 {
     // A MAP THAT NAMES ITS ARRIVAL IS TAKEN AT ITS WORD here too (fps.bat's maps, 2026-11-12 -- [,] / [.] arrive through
     // this; levelSpawn already did): on that column's top
-    if (!levelColTop_.empty() && m.spawnX >= 0 && m.spawnZ >= 0 && m.spawnX < levelAsset_.sx && m.spawnZ < levelAsset_.sz) {
+    if (fromX < 0 && !levelColTop_.empty() && m.spawnX >= 0 && m.spawnZ >= 0 && m.spawnX < levelAsset_.sx && m.spawnZ < levelAsset_.sz) {
         const int t = int(levelColTop_[size_t(m.spawnX) + size_t(m.spawnZ) * size_t(levelAsset_.sx)]);
         return Vec3(kLevelAtX + (float(m.spawnX) + 0.5f) * VOXEL_M, kLevelAtY + float(t) * VOXEL_M,
                     kLevelAtZ + (float(m.spawnZ) + 0.5f) * VOXEL_M);
     }
-    const int cx = (m.x0 + m.x1) / 2, cz = (m.z0 + m.z1) / 2;
+    const bool fromPt = fromX >= m.x0 && fromX < m.x1 && fromZ >= m.z0 && fromZ < m.z1;
+    const int cx = fromPt ? fromX : (m.x0 + m.x1) / 2, cz = fromPt ? fromZ : (m.z0 + m.z1) / 2;
     const float fx = kLevelAtX + (float(cx) + 0.5f) * VOXEL_M;
     const float fz = kLevelAtZ + (float(cz) + 0.5f) * VOXEL_M;
     if (levelColTop_.empty()) return Vec3(fx, kLevelAtY, fz);
@@ -554,7 +568,7 @@ auto World::levelMapSpawn(const LevelMap &m) const -> Vec3 {
     auto colAt = [&](int x, int z) {
         return int(levelColTop_[size_t(x) + size_t(z) * size_t(levelAsset_.sx)]);
     };
-    const int maxR = std::max(m.x1 - m.x0, m.z1 - m.z0) / 2;
+    const int maxR = std::max(m.x1 - m.x0, m.z1 - m.z0) / (fromPt ? 1 : 2);   // (from a point off the middle: all of it)
     for (int r = 0; r <= maxR; ++r)
         for (int dz = -r; dz <= r; ++dz)
             for (int dx = -r; dx <= r; ++dx) {

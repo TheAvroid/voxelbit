@@ -3201,7 +3201,12 @@ void ForestApp::drawVrTitle(Gui *pGui, float fbW, float fbH) {
 
 // THE PLAYER'S OWN ROOM (user 2026-12-14: "when I hit esc, spawn the player in a empty white room, this is seperate from
 // the game world. this is the players own world. this is the beggining of the 3d UI design"). test.bat only for now.
+// ...OFF AGAIN, THE CODE KEPT (user 2026-12-16: "can you remove the white box esc menu? restore the old ui before it.
+// keep the white box in code though"): ESC on test.bat opens the settings panel as it did before 12-14. The room comes
+// back with V2_HOME_ROOM=1 (still test.bat's env only, never the players' build).
 bool homeRoomAllowed() {
+    const char *h = std::getenv("V2_HOME_ROOM");
+    if (!(h && h[0] && h[0] != '0')) return false;
     const char *e = std::getenv("V2_BLOCKY_CLOUDS");
     return e && e[0] && e[0] != '0';
 }
@@ -12194,7 +12199,19 @@ const char *appleVoxOverride() {
     static const char *p = [] { const char *e = std::getenv("V2_APPLE_VOX"); return e && *e ? e : nullptr; }();
     return p;
 }
-bool sAppleIsOther = false;     // (the override loaded: buildDeckApple)
+// ...AND ITS SIZE (user 2026-12-16, the website's developers page: "create a new clip of the crafting bench. coming from the
+// cieling and bouncing on the ground like the apple does"): V2_APPLE_SCALE=<factor> scales that model's voxels (the bench
+// is 21 voxels long -- at the apple's voxel size it filled the page from the tagline to the buttons). Only with V2_APPLE_VOX;
+// unset = 1, as ever
+float appleVoxScale() {
+    static const float s = [] { const char *e = std::getenv("V2_APPLE_SCALE"); const float v = e && *e ? float(std::atof(e)) : 1.0f;
+                                return v > 0.01f && v < 100.0f ? v : 1.0f; }();
+    return s;
+}
+bool sAppleIsOther = false;
+int gAppleWithModel = -1;   // (V2_APPLE_WITH's piece -- see A SECOND PIECE THAT FALLS ON ITS OWN)
+Vec3 gAppleWithOff(0.0f, 0.0f, 0.0f), gAppleWithMid(0.0f, 0.0f, 0.0f);
+float gAppleWithHalfH = 0.0f;   // (half its height, m -- it tips about its middle)     // (the override loaded: buildDeckApple)
 float sAppleRefWideVox = 0.0f;  // (the apple's own width, voxels -- the other fruit's scale)
 // ...THEN ANOTHER FRUIT AFTER THE APPLE (user 2026-12-06, the trailer's end: "make the apple animation at the end float upwards
 // and exit the screen, then have the mango fall into the screen and start spinning"): V2_APPLE_THEN=<a .vox> -- the apple's
@@ -12340,6 +12357,25 @@ void ForestApp::buildDeckApple() {
         if (ov && !sAppleIsOther) std::printf("v2: apple -- V2_APPLE_VOX %s did not load (%s): the apple instead%c", ov, err.c_str(), 10);
         appleModel_ = world_.addFlyerModel(sAppleIsOther ? other : ref, "end card apple", &appleSx_, &appleSy_, &appleSz_,
                                            /*keepVoxels=*/false, /*matchTol=*/0, /*avoidFoliage=*/false);
+        // (V2_APPLE_WITH's piece, made here with the first -- see A SECOND PIECE: made later, mid-take, its colours missed the
+        //  scene's colour table and came out blue and black)
+        if (const char *wv = sAppleIsOther ? std::getenv("V2_APPLE_WITH") : nullptr; wv && *wv) {
+            VoxModel wm;
+            std::string werr;
+            if (voxLoad(wv, &wm, &werr) && !wm.m.empty()) {
+                int qx = 0, qy = 0, qz = 0;
+                gAppleWithModel = world_.addFlyerModel(wm, "end card apple with", &qx, &qy, &qz, false, 0, false);
+                float a[3] = {0.0f, 0.0f, 0.0f};
+                if (const char *at = std::getenv("V2_APPLE_WITH_AT")) std::sscanf(at, "%f,%f,%f", &a[0], &a[1], &a[2]);
+                gAppleWithOff = Vec3(a[0] * VOXEL_M, a[2] * VOXEL_M, a[1] * VOXEL_M);   // (.vox x, y, z up -> the flyer's x, up, z)
+                gAppleWithMid = Vec3(0.5f * float(qx) * VOXEL_M, 0.0f, 0.5f * float(qz) * VOXEL_M);
+                gAppleWithHalfH = 0.5f * float(qy) * VOXEL_M;
+                std::printf("v2: apple -- V2_APPLE_WITH %s (%d x %d x %d) at %.0f %.0f %.0f%c", wv, qx, qy, qz, double(a[0]),
+                            double(a[1]), double(a[2]), 10);
+            } else {
+                std::printf("v2: apple -- V2_APPLE_WITH %s did not load (%s)%c", wv, werr.c_str(), 10);
+            }
+        }
         if (const char *tv = appleThenVox()) {   // (the fruit after the apple -- see appleThenVox)
             VoxModel then;
             std::string terr;
@@ -12564,7 +12600,8 @@ void ForestApp::publishDeckApple() {
             opt_.r.exposure *= 1.0f + (kAppleFlashGain - 1.0f) * w;
         }
         const float sA = kAppleSoloWideM / std::max(0.05f, (sAppleIsOther && sAppleRefWideVox > 0.0f ? sAppleRefWideVox
-                                                                                                    : float(std::max(appleSx_, appleSz_))) * VOXEL_M);
+                                                                                                    : float(std::max(appleSx_, appleSz_))) * VOXEL_M)
+                         * (sAppleIsOther ? appleVoxScale() : 1.0f);   // (V2_APPLE_SCALE -- see appleVoxScale)
         const float hM = float(appleSy_) * VOXEL_M * sA;
         const Vec3 foot(c.x, c.y + 0.012f, c.z);
         // THE APPLE: dropped from kAppleSoloDropM to land at kAppleSoloLand -- before the take, at its rest under the white
@@ -12807,6 +12844,60 @@ void ForestApp::publishDeckApple() {
                 mid.y += upLeaf;
                 const Vec3 o = vrMul(mm, lmid);
                 world_.setFlyerInstance(kDeckKitSlot0, sEatLeaf, mm, mid.x - o.x, mid.y - o.y, mid.z - o.z, nullptr, true);
+            }
+        }
+        // A SECOND PIECE THAT FALLS ON ITS OWN AND BOUNCES ON THE FIRST (user 2026-12-16, the website's Social take: "have the
+        // feather fall as a seperate object" + "have it bounce against the book, similar to how the blue print does in relation to
+        // the wrench on the crafting table" -- the pencil on the print, player/app_mapedit.cpp kPencilHop*): V2_APPLE_WITH=<a .vox>
+        // (with V2_APPLE_VOX), resting on it at V2_APPLE_WITH_AT=x,y,z -- its low corner in the first's .vox voxels (z up). It
+        // falls kWithDropM onto the first's top kWithLandAfter after the first lands, and from then rides it: a thrown thing
+        // against a moving floor -- never through the top, bounced off it at kWithE of the speed they met at (the first's own
+        // speed added: the first coming up tosses it higher), a small turn about its upright while it is in the air, and at
+        // rest once a bounce is too small to see. The first's turn carries it all along. Only in such a take; nothing else
+        // sets V2_APPLE_WITH
+        if (sAppleIsOther) {
+            const int sWithModel = gAppleWithModel;
+            const Vec3 sWithOff = gAppleWithOff, sWithMid = gAppleWithMid;
+            if (sWithModel >= 0) {
+                // ...AS A FEATHER (user 2026-12-16: "have the feather fall down in a light feather swaying movement" + "from left to
+                // right"): no longer thrown and bounced -- it drifts down from over the frame once the first is down (after its
+                // first bounce, so the two never cross), swinging across the picture from the left to the right and back, each
+                // swing smaller, tipped against the way it swings, a little quicker through the middle of a swing and slower at
+                // its ends, and easing in to sit on the first's top; it turns with the first all the way
+                constexpr float kWithFromM = 3.2f, kWithStartAfter = 0.1f, kWithFallS = 3.0f, kWithSwayM = 0.34f, kWithSwayHz = 0.5f,
+                                kWithRock = 0.55f, kWithDrift = 0.5f, kWithBob = 0.05f;
+                const float restUp = sWithOff.y * sA;   // (its foot over the first's foot, at rest)
+                const float t0 = kAppleSoloLand + kWithStartAfter, tDown = t0 + kWithFallS;
+                float rise = 20.0f, side = 0.0f, roll = 0.0f, drift = 0.0f;   // (over its rest, m; across the picture, m; tip; turn)
+                if (ta >= tDown) {
+                    rise = 0.0f;
+                } else if (ta >= t0) {
+                    const float u = (ta - t0) / kWithFallS, ph = kTau * kWithSwayHz * (ta - t0);
+                    const float damp = (1.0f - u) * (1.0f - u);
+                    rise = kWithFromM * std::pow(1.0f - u, 1.4f) - kWithBob * damp * std::cos(2.0f * ph);
+                    rise = std::max(0.0f, rise);
+                    side = -kWithSwayM * damp * std::cos(ph);        // (from the left, across to the right, back...)
+                    roll = -kWithRock * damp * std::sin(ph);          // (against its swing: its speed across goes as sin)
+                    drift = kWithDrift * (1.0f - u) * (1.0f - u);
+                }
+                float rb[9], rc[9], ry[9], rq[9], mq[9];
+                vrYaw(kVrCamYaw + spin, rb);
+                vrYaw(kVrCamYaw, rc);
+                vrYaw(kVrCamYaw + spin + drift, ry);
+                const float cr = std::cos(roll), sr = std::sin(roll);
+                const float rz[9] = {cr, -sr, 0.0f, sr, cr, 0.0f, 0.0f, 0.0f, 1.0f};   // (about its depth: a tip side to side)
+                for (int i = 0; i < 3; ++i)
+                    for (int j = 0; j < 3; ++j) rq[i * 3 + j] = ry[i * 3] * rz[j] + ry[i * 3 + 1] * rz[3 + j] + ry[i * 3 + 2] * rz[6 + j];
+                for (int i = 0; i < 9; ++i) rb[i] *= sA, mq[i] = rq[i] * sA;
+                // its middle: over its place on the first (carried round the first's axis as it turns), swung across the picture
+                // (the camera's right), its foot on the first's top (squashed with it) plus how high it still is
+                Vec3 d = sWithOff + sWithMid - pivot;
+                d.y = 0.0f;
+                const Vec3 cw = vrMul(rb, d), across = vrMul(rc, Vec3(side, 0.0f, 0.0f));
+                const Vec3 mid(sWithMid.x, gAppleWithHalfH, sWithMid.z), ow = vrMul(mq, mid);
+                const float cy = foot.y + y + restUp * sy + rise + gAppleWithHalfH * sA;
+                world_.setFlyerInstance(kDeckKitSlot0, sWithModel, mq, foot.x + cw.x + across.x - ow.x, cy - ow.y,
+                                        foot.z + cw.z + across.z - ow.z, nullptr, true);
             }
         }
         // SNOW ON THE APPLE (user 2026-12-07, the trailer's end: "have 10cm voxel snow fall on the apple. have 3 voxel flakes. have 2

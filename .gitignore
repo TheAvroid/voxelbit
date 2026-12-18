@@ -226,3 +226,10 @@ game/sound/gun/rifle_*.mp3
 bitclient/
 website/vb-private/license-sign.pem
 website/vb-private/trials.json
+
+# 2026-12-17: the redesigned site (live on voxelbit.net), moved here from the Desktop -- never in git: 783 MB, and the Discord
+# export in it is other people's messages and pictures. Its local data is website/website-dev-data/ (ignored above).
+website/site/
+
+# personal Claude Code settings
+.claude/settings.local.json

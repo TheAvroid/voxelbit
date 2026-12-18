@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- voxelbit-web.exe, CHROMIUM'S HELPER PROCESSES (platform/websub.cpp): Windows 10 and 11 declared supported. Without it
+     Chromium's GPU process stopped itself at start (exit 0x80000003, three times, then software drawing), and the fps.bat
+     main menu's site crawled (user 2026-12-18: "when opening up fps.bat the main menu is extremely laggy").
+     (No double hyphen in this comment: XML forbids it, and mt.exe then drops the whole manifest.) -->
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+</assembly>

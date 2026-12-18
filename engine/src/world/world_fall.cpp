@@ -648,6 +648,75 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
             if (floorY < lo.y && lo.y - nearY < kWinGroundReachM) lo.y = floorY;
         }
     }
+    // -- ...AND THE LEVEL'S FLOOR, REACHED FOR AND LAID FIRST -------------------------------------------------------------
+    //
+    // (user 2026-12-18, fps.bat: "a tree fell through the map" -- and the run's steps went 20 -> 360 ms after it, until
+    //  PhysX faulted in a worker thread.)
+    //
+    // THE REACH ABOVE IS THE TERRAIN'S, and in the level nothing took a window down to the floor. A level tree shot
+    // through high on its trunk (the TDM's rounds cut it anywhere) had a window ending kStaticPadM under its butt, with no
+    // floor in it; it got one only when a rebuild's pad happened to reach the floor -- as the tree was already arriving.
+    // The greybox's floors are ONE VOXEL thick, so a static slab handed to the solver under a body already moving into it
+    // was passed straight through: it fell for good, the CCD sweeps grew with its speed and every step cost more.
+    //
+    // So, as for the terrain: the floor under the footprint (the first solid voxel down each column from the window's top,
+    // sampled every kFellGroundStep), the window taken down to the lowest of it within kWinGroundReachM, and a box per run
+    // of equal floor at least kLevelFloorMinM thick, laid BEFORE everything else below -- the tiled level fills top down to
+    // kStaticMaxBoxes, and the floor is its last row, the first thing a dense map's walls and crowns crowd out.
+    std::vector<VoxBox> levelFloor;
+    if (reachGround && level_ && !levelVol_.empty()) {
+        constexpr float kLevelFloorMinM = 0.5f;
+        const int SX = levelAsset_.sx, SY = levelAsset_.sy, SZ = levelAsset_.sz;
+        const int step = kFellGroundStep;
+        const int i0 = maxi(0, int(std::floor((lo.x - kLevelAtX) / VOXEL_M)));
+        const int i1 = mini(SX - 1, int(std::floor((hi.x - kLevelAtX) / VOXEL_M)));
+        const int k0 = maxi(0, int(std::floor((lo.z - kLevelAtZ) / VOXEL_M)));
+        const int k1 = mini(SZ - 1, int(std::floor((hi.z - kLevelAtZ) / VOXEL_M)));
+        const int yTop = mini(SY - 1, int(std::floor((hi.y - kLevelAtY) / VOXEL_M)));
+        const int yLow = maxi(0, int(std::floor((lo.y - kWinGroundReachM - kLevelAtY) / VOXEL_M)));
+        // (the floor's top voxel in a column, -1 for none; `depth` its solid run, up to a metre)
+        const auto floorAt = [&](int x, int z, int *depth) {
+            for (int y = yTop; y >= yLow; --y) {
+                if (levelVol_.get(x, y, z) == mat::AIR) continue;
+                int d = 1;
+                while (d < 10 && y - d >= 0 && levelVol_.get(x, y - d, z) != mat::AIR) ++d;
+                *depth = d;
+                return y;
+            }
+            return -1;
+        };
+        if (i0 <= i1 && k0 <= k1 && yTop >= yLow) {
+            int lowY = INT_MAX, highY = INT_MIN;
+            for (int k = k0; k <= k1; k += step) {
+                int runX = i0, runY = -2, runD = 0;
+                for (int i = i0; i <= i1 + step; i += step) {
+                    int d = 0;
+                    const int y = i <= i1 ? floorAt(i, k, &d) : -2;
+                    if (i <= i1 && y >= 0) lowY = mini(lowY, y), highY = maxi(highY, y);
+                    if (y == runY && d == runD) continue;
+                    if (runY >= 0) {
+                        const float thick = maxf(kLevelFloorMinM, float(runD) * VOXEL_M);
+                        VoxBox b;
+                        const float x0 = kLevelAtX + float(runX) * VOXEL_M, x1 = kLevelAtX + float(mini(i, i1 + 1)) * VOXEL_M;
+                        b.cx = 0.5f * (x0 + x1);
+                        b.hx = 0.5f * (x1 - x0);
+                        b.cz = kLevelAtZ + (float(k) + 0.5f * float(step)) * VOXEL_M;
+                        b.hz = 0.5f * float(step) * VOXEL_M;
+                        b.cy = kLevelAtY + float(runY + 1) * VOXEL_M - 0.5f * thick;
+                        b.hy = 0.5f * thick;
+                        levelFloor.push_back(b);
+                    }
+                    runX = i, runY = y, runD = d;
+                }
+            }
+            // THE WINDOW DOWN TO IT: the tiled level below is sampled over [lo, hi] too, so the floor's own voxels count
+            if (lowY != INT_MAX) {
+                const float floorY = kLevelAtY + float(lowY + 1) * VOXEL_M - kFellGroundThickM - 0.5f;
+                const float nearY = kLevelAtY + float(highY + 1) * VOXEL_M;
+                if (floorY < lo.y && lo.y - nearY < kWinGroundReachM) lo.y = floorY;
+            }
+        }
+    }
     if (loOut) *loOut = lo;
     const Vec3 c{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, (lo.z + hi.z) * 0.5f};
     const float reach = 0.5f * maxf(hi.x - lo.x, hi.z - lo.z) + 24.0f;
@@ -661,6 +730,11 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     winBoxes_.clear();
     winCrown_.clear();
     winTreeTrunk_.clear();
+    // (the level's floor first -- see above: nothing below can crowd it out of the cap)
+    for (const VoxBox &b : levelFloor) {
+        if (winBoxes_.size() >= kStaticMaxBoxes) break;
+        winBoxes_.push_back(b);
+    }
     for (const Solid &sl : winSolids_) {
         if (sl.ownerChunk == kStreamTreeOwner) {   // its own voxels, or its trunk -- see the rule in world.h
             bool ownStumpOff = false;   // (a hinged tree's own stump -- see joltOwnStumpOff_)
@@ -800,9 +874,15 @@ int World::buildSolidWindow(Physics &ph, const Vec3 &loIn, const Vec3 &hi, bool 
     };
     if (level_) {
         Solid lv;
-        if (levelSolid(&lv))   // (the whole window now, tiled -- it was clamped to kLevelWinCells a side from `lo`)
-            tileBoxes(lv, lo, maxi(1, int((hi.x - lo.x) / VOXEL_M)), maxi(1, int((hi.y - lo.y) / VOXEL_M)),
-                      maxi(1, int((hi.z - lo.z) / VOXEL_M)), kStaticMaxBoxes);
+        // (the whole window now, tiled -- it was clamped to kLevelWinCells a side from `lo`)
+        if (levelSolid(&lv) && tileBoxes(lv, lo, maxi(1, int((hi.x - lo.x) / VOXEL_M)), maxi(1, int((hi.y - lo.y) / VOXEL_M)),
+                                         maxi(1, int((hi.z - lo.z) / VOXEL_M)), kStaticMaxBoxes)) {
+            // ...SAID WHEN IT IS CUT SHORT, as a building's is below: its lowest part is what was left out
+            static int told = 0;
+            if (told++ < 5)
+                std::printf("window: the level's boxes cut short at %zu (%zu of them its floor, laid first) over %.1f x %.1f x %.1f m\n",
+                            kStaticMaxBoxes, levelFloor.size(), double(hi.x - lo.x), double(hi.y - lo.y), double(hi.z - lo.z));
+        }
     }
     // -- ...AND A [B] HOUSE, SAMPLED THE SAME WAY (user 2026-10-30: "when taking chunks out of the cabin, the chunks fall
     //    and clip through") -- a building from VoxelTerrain::bodyFloorSolids (Solid::interior) has no template for

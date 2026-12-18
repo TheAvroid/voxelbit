@@ -74,7 +74,10 @@ using std::min;
 #include <vector>
 
 #include "core/loadtrace.h"
+#include "platform/mapchoice.h"   // THE MAIN MENU's buttons and the level they let go -- see menu_
 #include "platform/mfvideo.h"   // the background VIDEO (bg_video.mp4) -- VideoReader
+#include "platform/webpanel.h"  // THE MAIN MENU = the site in Chromium -- see menuWeb_
+#include "platform/hush.h"      // SILENT UNTIL THE CLICK -- the bar's tick, in the window's hidden Arcade game
 #include "ui/holofont.h"        // the game's own 5 x 6 face, for the bar's words
 
 #pragma comment(lib, "mfplat.lib")
@@ -301,6 +304,13 @@ class Splash {
         windowed_ = windowed;
         winW_ = W;
         winH_ = H;
+        // THE MAIN MENU, when the launcher lists its maps (never the pre-launch screen's: it is not the game) -- the level
+        // waits from here, before the game is built, so nothing can read it first
+        if (!pre_) {
+            menuItems_ = mapchoice::items();
+            menu_ = !menuItems_.empty();
+            if (menu_) mapchoice::begin();
+        }
         t0_ = std::chrono::steady_clock::now();
         up_ = true;
         th_ = std::thread([this] {
@@ -351,6 +361,35 @@ class Splash {
     // layout, which the running game's blink reload must not change)
     void loopBar() { loopBar_ = true; }
     static inline std::atomic<bool> loopBar_{false};
+
+    // THE MAIN MENU (user 2026-12-18, fps.bat: "add a main menu screen to fps.bat that looks like the home screen on
+    // voxelbit.net with the apple spinning ... when the user clicks on the button, then it loads the map" --
+    // platform/mapchoice.h): V2_MENU_MAPS's buttons over the apple, as the site's home page lays it out -- the wordmark, the
+    // tagline, a row under the apple's foot -- until one is clicked; the load carries on behind it all along, only the level
+    // waits (World::kLevelVox). Then the bar, as ever. All of it on the splash's own thread (its window, its messages).
+    // (static, as loopBar_: not in the object's layout)
+    static inline bool menu_ = false;
+    static inline std::vector<mapchoice::Item> menuItems_;
+    static inline int menuHot_ = -1, menuDown_ = -1, menuAct_ = -1;
+    // THE MENU IS voxelbit.net ITSELF (user 2026-12-18: "can you literally just port the website to the main menu on
+    // fps.bat"): the live site in the game's Chromium (platform/webpanel.h), started on the main thread (main.cpp) and handed
+    // over here; the page drawn as the picture, the mouse and keys sent to it, and the menu's buttons put into its home row
+    // under the apple (menuScript -- the site's own pill, .btn.led, with its LED) -- a click read back off the page's title.
+    // No Chromium, or no page in time: the drawn menu (drawMenu) as before. V2_MENU_URL another address; V2_MENU_NOWEB=1
+    // the drawn menu only.
+    bool wantsMenuWeb() const {
+        const char *e = std::getenv("V2_MENU_NOWEB");
+        return menu_ && WebPanel::available() && !(e && *e == '1');
+    }
+    void setMenuWeb(WebPanel *w) {
+        menuWeb_ = w;
+        menuWebState_ = w ? 1 : -1;
+    }
+    static inline std::atomic<WebPanel *> menuWeb_{nullptr};
+    static inline std::atomic<int> menuWebState_{0};   // 0 not handed over yet, 1 a panel, -1 none
+    static inline std::atomic<bool> webShown_{false};  // the page has painted with the buttons in: it is the picture
+    static inline bool webGaveUp_ = false;             // (no page in time: the drawn menu)
+    static inline int webTop_ = 0;                     // (the site's window under the windowed top bar)
     // Up and not yet told to go -- the game holds its window back while it is.
     bool active() const { return th_.joinable() && !done_; }
 
@@ -551,6 +590,46 @@ class Splash {
         p.CloseFigure();
     }
 
+    // -- THE MAIN MENU = voxelbit.net's HOME SCREEN (user 2026-12-18: "remove the voxelbit text at the top. you should
+    // literally match the home screen on the main menu on voxelbit.net"), measured off the live page signed in:
+    //   no wordmark, no tagline -- the apple alone under the room's scrims;
+    //   the NAV at the top: HOME (lit, underlined) / DEVELOPER / SOCIAL -- Jost Medium 13 px caps tracked 0.26 em,
+    //     rgb(42,45,44) lit and 55% not, clamp(18px, 2.6vw, 34px) from the top, clamp(22px, 3vw, 44px) apart (shown, not
+    //     clicked: the game has no such pages);
+    //   the PILLS in the row under the apple (.under: its top 217.2 TAKE px below the middle -- the take is 2048 x 1152,
+    //     covering the window, so a take px is max(W / 2048, H / 1152) -- 30 take px apart, centred): .btn.led, 50 px tall,
+    //     its words plus 30 px each side, Jost Medium 13 px caps tracked 0.26 em at 63% white on the dark glass gradient,
+    //     the LED round it; hovered it goes white with black words and lifts 0.24 of 21.7 px; held, back down.
+    // CSS px are the monitor's px x its scale (menuU_), as a browser's are.
+    static constexpr float kMenuRowTop = 217.2f, kMenuGap = 30.0f;
+    static constexpr float kMenuPillH = 50.0f, kMenuPillPad = 30.0f, kMenuEm = 13.0f, kMenuTrack = 0.26f, kMenuLift = 0.24f * 21.7f;
+    static inline float menuU_ = 1.0f;                // (CSS px -> screen px: the window's dpi / 96)
+    static inline std::vector<float> menuWordW_;      // (each pill's words, CSS px with their tracking -- measured in buildScene)
+    static float menuK(int W, int H) { return std::max(float(W) / 2048.0f, float(H) / 1152.0f); }
+    static Gdiplus::RectF menuButton(int W, int H, int i, int n) {
+        const float k = menuK(W, H), u = menuU_;
+        const auto pw = [&](int j) {
+            const float ww = j < int(menuWordW_.size()) ? menuWordW_[size_t(j)] : 120.0f;
+            return (ww + 2.0f * kMenuPillPad) * u;
+        };
+        float row = float(std::max(0, n - 1)) * kMenuGap * k, x = 0.0f;
+        for (int j = 0; j < n; ++j) row += pw(j);
+        for (int j = 0; j < i; ++j) x += pw(j) + kMenuGap * k;
+        return Gdiplus::RectF(0.5f * (float(W) - row) + x, 0.5f * float(H) + kMenuRowTop * k, pw(i), kMenuPillH * u);
+    }
+    // the button under a client point (-1: none) -- the window's own messages ask it
+    static int menuHit(HWND h, int x, int y) {
+        if (!menu_) return -1;
+        RECT rc;
+        GetClientRect(h, &rc);
+        const int n = int(menuItems_.size());
+        for (int i = 0; i < n; ++i) {
+            const Gdiplus::RectF r = menuButton(rc.right - rc.left, rc.bottom - rc.top, i, n);
+            if (float(x) >= r.X && float(x) < r.X + r.Width && float(y) >= r.Y && float(y) < r.Y + r.Height) return i;
+        }
+        return -1;
+    }
+
     // EVERYTHING ONE FRAME IS MADE FROM: a layer per background (covered,
     // scrimmed, titled -- at screen size, so a frame is a BitBlt), the frame
     // being built, and where the bar goes.
@@ -586,6 +665,7 @@ class Splash {
             int T = 32, cells = 16;              // (tile size in the take's px; cells a row in a frame's atlas)
             float idxScale = 20.0f, white = 200.0f;   // (the lit index's scale in the ratio half's alpha; the lit ones' albedo)
             int loopA = 0, loopB = 0;            // (the wave's loop: frames [loopA, loopB) round and round after the fall)
+            int rx0 = 0, rx1 = 0, ry1 = 0;       // (the row at rest, all lit -- frame lit[10]: its tiles' left, right, bottom, take px)
             std::vector<int> first;              // (frame j's tiles: tile[first[j] .. first[j+1]) -- tx ty, atlas order)
             std::vector<std::array<int16_t, 2>> tile;
             int loaded = -1, aw = 0, ah = 0;      // (the frame decoded: its atlas, BGRA)
@@ -633,6 +713,16 @@ class Splash {
                 b->tile.push_back({int16_t(tx), int16_t(ty)});
             }
             b->first[size_t(j) + 1] = int(b->tile.size());
+        }
+        {   // (where the row rests, for the word under it -- drawFrame)
+            const int j = std::clamp(b->lit[10], 0, b->n - 1);
+            b->rx0 = 1 << 30, b->rx1 = 0, b->ry1 = 0;
+            for (int c = b->first[size_t(j)]; c < b->first[size_t(j) + 1]; ++c) {
+                b->rx0 = std::min(b->rx0, int(b->tile[size_t(c)][0]) * b->T);
+                b->rx1 = std::max(b->rx1, (int(b->tile[size_t(c)][0]) + 1) * b->T);
+                b->ry1 = std::max(b->ry1, (int(b->tile[size_t(c)][1]) + 1) * b->T);
+            }
+            if (b->rx1 <= b->rx0) b->rx0 = b->rx1 = 0;
         }
         b->dir = dir;
         b->ok = true;
@@ -781,6 +871,268 @@ class Splash {
                 }
             }
         }
+    }
+
+    // A TRACKED LINE OF CAPITALS AS CSS SETS IT (GDI+ has no letter spacing): one glyph at a time, the tracking after EVERY
+    // glyph, the last too (CSS's letter-spacing). trackedWidth is that advance; drawTracked lays the line with that box's
+    // middle on midX (so the ink sits half a track left of it, as the site's does) and the caps' ink centred on midY.
+    static float trackedAdvance(Gdiplus::Graphics &g, const Gdiplus::FontFamily *fam, const std::wstring &text, float em,
+                                float track, std::vector<float> *adv) {
+        using namespace Gdiplus;
+        Font font(fam, em, FontStyleRegular, UnitPixel);
+        StringFormat fmt(StringFormat::GenericTypographic());
+        adv->assign(text.size(), 0.0f);
+        float tw = 0.0f;
+        for (size_t i = 0; i < text.size(); ++i) {
+            RectF bb;
+            g.MeasureString(&text[i], 1, &font, PointF(0.0f, 0.0f), &fmt, &bb);
+            (*adv)[i] = text[i] == L' ' ? std::max(bb.Width, em * 0.27f) : bb.Width;
+            tw += (*adv)[i] + track;
+        }
+        return tw;
+    }
+    static float trackedWidth(Gdiplus::Graphics &g, const Scene &sc, const std::wstring &text, float em, float trackEm) {
+        Gdiplus::FontFamily segoe(L"Segoe UI");
+        std::vector<float> adv;
+        return trackedAdvance(g, sc.face ? sc.face.get() : &segoe, text, em, em * trackEm, &adv);
+    }
+    static void drawTracked(Gdiplus::Graphics &g, const Scene &sc, const std::wstring &text, float midX, float midY, float em,
+                            float trackEm, const Gdiplus::Color &ink) {
+        using namespace Gdiplus;
+        FontFamily segoe(L"Segoe UI");
+        const FontFamily *fam = sc.face ? sc.face.get() : &segoe;
+        StringFormat fmt(StringFormat::GenericTypographic());
+        const float track = em * trackEm;
+        std::vector<float> adv;
+        const float tw = trackedAdvance(g, fam, text, em, track, &adv);
+        GraphicsPath path;
+        float x = midX - 0.5f * tw;
+        for (size_t i = 0; i < text.size(); ++i) {
+            path.AddString(&text[i], 1, fam, FontStyleRegular, em, PointF(x, 0.0f), &fmt);
+            x += adv[i] + track;
+        }
+        RectF b;
+        path.GetBounds(&b);
+        if (b.Width <= 0.0f) return;
+        Matrix at;
+        at.Translate(0.0f, std::floor(midY - (b.Y + 0.5f * b.Height) + 0.5f));
+        path.Transform(&at);
+        g.SetSmoothingMode(SmoothingModeAntiAlias);
+        g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        SolidBrush ib(ink);
+        g.FillPath(&ib, &path);
+    }
+    static std::wstring menuWords(size_t i) {
+        std::wstring w;
+        if (i < menuItems_.size())
+            for (char ch : menuItems_[i].label) w += wchar_t(std::toupper(static_cast<unsigned char>(ch)));
+        return w;
+    }
+    // each pill's words measured once the face is loaded (buildScene) -- menuButton sizes the pills by them
+    static void measureMenu(const Scene &sc) {
+        HDC dc = GetDC(nullptr);
+        {
+            Gdiplus::Graphics g(dc);
+            menuWordW_.clear();
+            for (size_t i = 0; i < menuItems_.size(); ++i) menuWordW_.push_back(trackedWidth(g, sc, menuWords(i), kMenuEm, kMenuTrack));
+        }
+        ReleaseDC(nullptr, dc);
+    }
+
+    // THE SITE'S SCRIMS (.slide::after): black 0.45 -> 0 down the top 45%, clear to 75%, 0 -> 0.40 to the foot
+    static void drawMenuScrims(Gdiplus::Graphics &g, const Scene &sc) {
+        using namespace Gdiplus;
+        const float W = float(sc.W), H = float(sc.H);
+        {
+            LinearGradientBrush top(PointF(0.0f, -1.0f), PointF(0.0f, 0.45f * H + 1.0f), Color(115, 0, 0, 0), Color(0, 0, 0, 0));
+            g.FillRectangle(&top, 0.0f, 0.0f, W, 0.45f * H);
+        }
+        {
+            LinearGradientBrush bot(PointF(0.0f, 0.75f * H - 1.0f), PointF(0.0f, H + 1.0f), Color(0, 0, 0, 0), Color(102, 0, 0, 0));
+            g.FillRectangle(&bot, 0.0f, 0.75f * H, W, 0.25f * H + 1.0f);
+        }
+    }
+
+    // A PILL'S PIXELS, STRAIGHT INTO THE FRAME (as drawLedPill's): the stadium's distance field, per pixel
+    template <class F> static void menuPixels(Scene &sc, const Gdiplus::RectF &r, float margin, F &&shade) {
+        const float x0 = r.X, x1 = r.X + r.Width, cy = r.Y + 0.5f * r.Height, R = 0.5f * r.Height;
+        const int X0 = std::max(0, int(std::floor(x0 - margin))), X1 = std::min(sc.W, int(std::ceil(x1 + margin)));
+        const int Y0 = std::max(0, int(std::floor(r.Y - margin))), Y1 = std::min(sc.H, int(std::ceil(r.Y + r.Height + margin)));
+        uint32_t *px = static_cast<uint32_t *>(sc.frame.bits);
+        for (int Y = Y0; Y < Y1; ++Y) {
+            uint32_t *row = px + size_t(Y) * size_t(sc.W);
+            const float py = float(Y) + 0.5f;
+            for (int X = X0; X < X1; ++X) {
+                const float pxf = float(X) + 0.5f;
+                const float qx = std::clamp(pxf, x0 + R, x1 - R);
+                const float d = std::hypot(pxf - qx, py - cy) - R;   // (outside +, inside -)
+                const uint32_t o = row[X];
+                float c[3] = {float((o >> 16) & 0xFF) / 255.0f, float((o >> 8) & 0xFF) / 255.0f, float(o & 0xFF) / 255.0f};
+                if (!shade(pxf, py, d, c)) continue;
+                row[X] = 0xFF000000u | (uint32_t(std::lround(std::clamp(c[0], 0.0f, 1.0f) * 255.0f)) << 16) |
+                         (uint32_t(std::lround(std::clamp(c[1], 0.0f, 1.0f) * 255.0f)) << 8) |
+                         uint32_t(std::lround(std::clamp(c[2], 0.0f, 1.0f) * 255.0f));
+            }
+        }
+    }
+    static void overPx(float *c, float r, float g, float b, float a) {
+        a = std::clamp(a, 0.0f, 1.0f);
+        c[0] += (r - c[0]) * a, c[1] += (g - c[1]) * a, c[2] += (b - c[2]) * a;
+    }
+
+    // THE PILL'S GLASS: .btn.led's box-shadow (0 0 9.1 px 0.43 px, black 30%) outside it, then its fill -- the dark glass
+    // gradient down it (rgb(1,1,2) at .36 .42 .55 .68 .77 .80, a stop each 12% to 60%, .80 on), going to white (`white`,
+    // the hover's 0.15 s). `a` the row's fade-in.
+    static void menuPillGlass(Scene &sc, const Gdiplus::RectF &r, float white, float a) {
+        const float u = menuU_, sigma = 0.5f * 9.114f * u, spread = 0.434f * u;
+        static constexpr float kStop[7] = {0.36f, 0.42f, 0.55f, 0.68f, 0.77f, 0.80f, 0.80f};
+        menuPixels(sc, r, spread + 3.0f * sigma + 1.0f, [&](float, float py, float d, float *c) {
+            const float cov = std::clamp(0.5f - d, 0.0f, 1.0f);
+            if (cov < 1.0f) {
+                const float sh = 0.30f * 0.5f * std::erfc((d - spread) / (sigma * 1.41421356f));
+                overPx(c, 0.0f, 0.0f, 0.0f, a * sh * (1.0f - cov));
+            }
+            if (cov > 0.0f) {
+                const float yf = std::clamp((py - r.Y) / r.Height, 0.0f, 1.0f) / 0.12f;
+                const int k = std::min(5, int(yf));
+                const float dark = kStop[k] + (kStop[k + 1] - kStop[k]) * std::min(1.0f, yf - float(k));
+                overPx(c, 1.0f / 255.0f, 1.0f / 255.0f, 2.0f / 255.0f, a * cov * dark * (1.0f - white));
+                overPx(c, 1.0f, 1.0f, 1.0f, a * cov * white);
+            }
+            return true;
+        });
+    }
+
+    // THE LED ROUND IT -- the site's (ledStart, = bitclient's VoxelbitGlass.led): a band 1.1 / 15 of a 50 px pill wide
+    // just inside the rim, both edges feathered over a px, a halo out past it (0.30 -> 0 over 2.5 bands + 2 px) and a
+    // little in (0.14 -> 0); a comet round it every 3 s (each pill a third of a turn on from the last), a smoothstepped
+    // 40% tail and a short lead-in, its head pushed 55% to white; the colour by place round the rim through blue, violet,
+    // pink and amber, lifted 25% to white, flowing a quarter turn a second.
+    static void menuPillLed(Scene &sc, const Gdiplus::RectF &r, double t, float phase, float a) {
+        const float u = menuU_, W = 50.0f * 1.1f / 15.0f * u, hw = 0.5f * W, fe = 1.0f, halo = W * 2.5f + 2.0f * fe;
+        const float x0 = r.X, x1 = r.X + r.Width, cy = r.Y + 0.5f * r.Height, R = 0.5f * r.Height;
+        const float sw = std::max(0.0f, r.Width - r.Height), L = 2.0f * sw + 2.0f * 3.14159265f * R;
+        const float now = float(t), flow = now * 0.25f;
+        float head = now / 3.0f + phase;
+        head -= std::floor(head);
+        const float lead = std::min(0.05f, 6.0f * (W / 1.1f) / std::max(1.0f, L));
+        menuPixels(sc, r, hw + fe + halo + 2.0f, [&](float pxf, float py, float d, float *c) {
+            const float e = d + hw;   // (from the band's middle, outward)
+            float share = 0.0f;
+            if (e >= -hw && e <= hw) share = 1.0f;
+            else if (e > hw && e <= hw + fe) share = 1.0f - 0.70f * (e - hw) / fe;
+            else if (e > hw + fe && e < hw + fe + halo) share = 0.30f * (1.0f - (e - hw - fe) / halo);
+            else if (e < -hw && e >= -hw - fe) share = 0.14f + 0.86f * (1.0f - (-hw - e) / fe);
+            else if (e < -hw - fe && e > -hw - fe - 0.4f * halo) share = 0.14f * (1.0f - (-hw - fe - e) / (0.4f * halo));
+            if (share <= 0.0f) return false;
+            float s;   // (where round the rim: clockwise from the top's left end)
+            if (pxf >= x0 + R && pxf <= x1 - R) {
+                s = py < cy ? pxf - (x0 + R) : sw + 3.14159265f * R + (x1 - R - pxf);
+            } else if (pxf > x1 - R) {
+                s = sw + (std::atan2(py - cy, pxf - (x1 - R)) + 1.5707963f) * R;
+            } else {
+                float an = std::atan2(py - cy, pxf - (x0 + R));
+                if (an < 0.0f) an += 6.2831853f;
+                s = 2.0f * sw + 3.14159265f * R + (an - 1.5707963f) * R;
+            }
+            const float f = s / L;
+            float behind = head - f;
+            behind -= std::floor(behind);
+            float lit = 0.0f;
+            if (behind > 1.0f - lead) {
+                const float q = (behind - (1.0f - lead)) / lead;
+                lit = q * q * (3.0f - 2.0f * q);
+            } else if (behind < 0.4f) {
+                const float q = 1.0f - behind / 0.4f;
+                lit = q * q * (3.0f - 2.0f * q);
+            }
+            if (lit <= 0.0f) return false;
+            float p = f + flow;
+            p = (p - std::floor(p)) * 4.0f;
+            const int k0 = std::min(3, int(p)), k1 = (k0 + 1) & 3;
+            float mm = p - float(k0);
+            mm = mm * mm * (3.0f - 2.0f * mm);
+            float col[3];
+            for (int i = 0; i < 3; ++i) col[i] = (kLedStops[k0][i] + (kLedStops[k1][i] - kLedStops[k0][i]) * mm) / 255.0f;
+            const float hot = behind < 0.06f ? 0.55f * (1.0f - behind / 0.06f) : behind > 0.97f ? 0.55f * (behind - 0.97f) / 0.03f : 0.0f;
+            const float lift = 1.0f - (1.0f - 0.25f) * (1.0f - hot);
+            for (int i = 0; i < 3; ++i) col[i] += (1.0f - col[i]) * lift;
+            overPx(c, col[0], col[1], col[2], a * lit * share);
+            return true;
+        });
+    }
+
+    // THE HOME SCREEN OVER THE APPLE: the nav at the top, the pills under the apple rising in as the site's (.under's
+    // heroin: 16 px up and in over 1.4 s, 1.1 s after the page, cubic-bezier(0.2, 0.7, 0.2, 1))
+    static void drawMenu(Scene &sc, double t) {
+        using namespace Gdiplus;
+        const float u = menuU_, k = menuK(sc.W, sc.H), Wcss = float(sc.W) / u;
+        // -- the NAV
+        {
+            Graphics g(sc.frame.dc);
+            g.SetSmoothingMode(SmoothingModeAntiAlias);
+            const float navA = float(std::clamp(t / 0.6, 0.0, 1.0));
+            const wchar_t *kNav[3] = {L"HOME", L"DEVELOPER", L"SOCIAL"};
+            const float em = kMenuEm * u, gap = std::clamp(0.03f * Wcss, 22.0f, 44.0f) * u;
+            const float top = std::clamp(0.026f * Wcss, 18.0f, 34.0f) * u;
+            float adv[3], total = 2.0f * gap;
+            for (int i = 0; i < 3; ++i) {
+                adv[i] = trackedWidth(g, sc, kNav[i], em, kMenuTrack);
+                total += adv[i] - em * kMenuTrack;   // (margin-right: -0.26em -- the last track not counted)
+            }
+            float x = 0.5f * (float(sc.W) - total);
+            for (int i = 0; i < 3; ++i) {
+                const float iw = adv[i] - em * kMenuTrack;
+                const BYTE ia = BYTE(std::lround(255.0f * navA * (i == 0 ? 1.0f : 0.55f)));
+                drawTracked(g, sc, kNav[i], x + 0.5f * adv[i], top + 18.35f * u, em, kMenuTrack, Color(ia, 42, 45, 44));
+                if (i == 0) {   // (HOME lit: its 2 px rule under the words)
+                    GraphicsPath p;
+                    pill(p, x, top + 37.0f * u, iw, 2.0f * u);
+                    SolidBrush rb(Color(ia, 42, 45, 44));
+                    g.FillPath(&rb, &p);
+                }
+                x += iw + gap;
+            }
+        }
+        // -- the PILLS
+        const int n = int(menuItems_.size());
+        if (n <= 0 || !sc.frame.bits) return;
+        const float p = float(std::clamp((t - 1.1) / 1.4, 0.0, 1.0));
+        const float e = 1.0f - (1.0f - p) * (1.0f - p) * (1.0f - p);   // (near enough the site's curve)
+        const float a = e, rise = (1.0f - e) * 16.0f * u;
+        // the hover's 0.15 s (white, words black) and lift, eased per pill from the frame before
+        static std::vector<float> white, lift;
+        static double lastT = t;
+        const float step = float(std::clamp((t - lastT) / 0.15, 0.0, 1.0));
+        lastT = t;
+        white.resize(size_t(n), 0.0f), lift.resize(size_t(n), 0.0f);
+        std::vector<RectF> rs(static_cast<size_t>(n));
+        for (int i = 0; i < n; ++i) {
+            const bool hot = i == menuHot_, held = hot && i == menuDown_;
+            const auto toward = [&](float &v, float goal) { v += std::clamp(goal - v, -step, step); };
+            toward(white[size_t(i)], hot ? 1.0f : 0.0f);
+            toward(lift[size_t(i)], hot && !held ? 1.0f : 0.0f);
+            RectF r = menuButton(sc.W, sc.H, i, n);
+            r.Y += rise - lift[size_t(i)] * kMenuLift * u;
+            rs[size_t(i)] = r;
+        }
+        GdiFlush();   // (the nav's GDI+ is done with the DIB before it is written by hand)
+        for (int i = 0; i < n; ++i) menuPillGlass(sc, rs[size_t(i)], white[size_t(i)], a);
+        {
+            Graphics g(sc.frame.dc);
+            g.SetTextRenderingHint(TextRenderingHintAntiAlias);
+            for (int i = 0; i < n; ++i) {
+                const RectF &r = rs[size_t(i)];
+                const float w = white[size_t(i)];
+                const BYTE ca = BYTE(std::lround(255.0f * a * (0.63f + 0.37f * w)));
+                const BYTE cv = BYTE(std::lround(255.0f * (1.0f - w)));
+                drawTracked(g, sc, menuWords(size_t(i)), r.X + 0.5f * r.Width, r.Y + 0.5f * r.Height, kMenuEm * u, kMenuTrack,
+                            Color(ca, cv, cv, cv));
+            }
+            g.Flush(FlushIntentionSync);
+        }
+        GdiFlush();
+        for (int i = 0; i < n; ++i) menuPillLed(sc, rs[size_t(i)], t, 0.33f * float(i), a);
     }
 
     static bool buildScene(const std::string &dir, int W, int H, Scene *sc) {
@@ -965,6 +1317,7 @@ class Splash {
                     }
                 }
             }
+        if (menu_) measureMenu(*sc);   // (the menu's pills, sized by their words in that face)
         }
         return (!sc->layers.empty() || sc->video) && sc->frame.dc;
     }
@@ -1132,10 +1485,20 @@ class Splash {
         const float pc = gc * 0.75f;
         const float rowMid = x0 + 0.5f * (float(kN - 1) * cell + f + d);
         (void)ink, (void)shown;
-        // THE WORD, GREEN, centred under the row where the share was (setWord: the launcher's "updating...")
+        // THE WORD, centred under the row where the share was (setWord: the launcher's "updating...") -- IN JOST, DARK GREY
+        // (user 2026-12-17: "change the updating text to the jost font and make it dark grey underneath"): the panel's face
+        // in capitals, tracked, the website's dark grey (42, 45, 44); was the green pixel face. Without the face (no
+        // Jost-Medium.ttf beside the loading files) the pixel word, in the same grey
         if (!word.empty()) {
-            const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
-            pixelWord(g, word, rowMid - 0.5f * ww, y0 + f + gc * 3.0f, pc, Color(255, 96, 224, 96));
+            const Color grey(255, 42, 45, 44);
+            if (sc.face) {
+                std::wstring w(word.begin(), word.end());   // (ASCII: "updating... 1.2 / 9.8 gb - 42 min")
+                for (wchar_t &ch : w) if (ch >= L'a' && ch <= L'z') ch = wchar_t(ch - L'a' + L'A');
+                drawLedWord(g, sc, w, rowMid, y0 + f + gc * 3.0f, gc * 5.0f, float(t), &grey);
+            } else {
+                const float ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
+                pixelWord(g, word, rowMid - 0.5f * ww, y0 + f + gc * 3.0f, pc, grey);
+            }
         }
     }
 
@@ -1334,8 +1697,9 @@ class Splash {
         return true;
     }
     // A LINE IN THE PANEL'S FACE, CENTRED ON midX, ITS TOP AT top, FILLED WITH THE BUY BUTTON'S LED RUN -- the drawn height
+    // (solid: one colour instead -- no LED run and no dark edge; the voxel row's dark grey word)
     static float drawLedWord(Gdiplus::Graphics &g, const Scene &sc, const std::wstring &text, float midX, float top, float em,
-                             float now) {
+                             float now, const Gdiplus::Color *solid = nullptr) {
         using namespace Gdiplus;
         FontFamily segoe(L"Segoe UI");
         const FontFamily *fam = sc.face ? sc.face.get() : &segoe;
@@ -1370,6 +1734,11 @@ class Splash {
         path.GetBounds(&b);
         g.SetSmoothingMode(SmoothingModeAntiAlias);
         g.SetPixelOffsetMode(PixelOffsetModeHighQuality);
+        if (solid) {
+            SolidBrush ink(*solid);
+            g.FillPath(&ink, &path);
+            return b.Height;
+        }
         {   // the dark edge, soft: three widening strokes, faint
             for (int k = 3; k >= 1; --k) {
                 Pen pen(Color(BYTE(26), 0, 0, 0), std::max(1.0f, em * 0.04f * float(k)));
@@ -1434,6 +1803,9 @@ class Splash {
         const double cycle = kHoldS + kFadeS;
         const size_t cur = nl > 1 ? size_t(t / cycle) % nl : 0;
         const double into = nl > 1 ? std::fmod(t, cycle) : 0.0;
+        // THE MAIN MENU AS THE SITE (webShown_): the page's own frame is the picture -- the apple is its video now, nothing
+        // of the splash's drawn under or over it (the top bar, windowed, over it after)
+        if (menu_ && webShown_) return;   // (the site's own window covers it: nothing to draw under it)
         if (sc.video || sc.feed) {
             // THE FRAME OF THE MOMENT: the live screen's from the feed by its running count (the last stays up if the
             // next is not decoded yet); a preview's read here on the clock. COVER as the stills are, the title over it.
@@ -1486,6 +1858,19 @@ class Splash {
             BLENDFUNCTION bf = {AC_SRC_OVER, 0, BYTE(std::clamp(a, 0.0, 1.0) * 255.0), 0};
             AlphaBlend(sc.frame.dc, 0, 0, W, H, sc.layers[(cur + 1) % nl].dc, 0, 0, W, H, bf);
         }
+        // THE MAIN MENU IN PLACE OF THE BAR while it is up (menu_): the site's scrims, its wordmark, its tagline and the
+        // buttons over the apple -- the bar's voxels come into the room once a map is chosen
+        // (WHILE THE SITE COMES UP: the apple alone, no drawn menu to swap out under the player's pointer)
+        // (THE CREDITS LINE IS OFF THE SPLASH -- user 2026-12-18, of it under the menu: "remove this"; drawCredits kept)
+        if (menu_) {
+            if (menuWebState_.load() >= 0 && !webGaveUp_) return;
+            {
+                Gdiplus::Graphics sg(sc.frame.dc);
+                drawMenuScrims(sg, sc);
+            }
+            drawMenu(sc, t);
+            return;
+        }
         // THE BAR, IN THE ROOM (user 2026-12-09, "the voxels should be in the actual scene itself"): the ten voxels' take
         // laid over the picture (barComposite) -- then nothing drawn over it
         barComposite(sc, t);
@@ -1494,8 +1879,28 @@ class Splash {
         // rest dark grey. The LED pill (drawLedPill, 2026-11-21 .. 12-09) kept for V2_SPLASH_LED=1, the old gold pill
         // below for V2_SPLASH_PILL=1
         Graphics g(sc.frame.dc);
-        drawCredits(g, sc);
-        if (sc.bar.ok) return;
+        if (sc.bar.ok) {
+            // THE WORD UNDER THE ROW IN THE ROOM (user 2026-12-17: the launcher's "updating..." with the game's own white
+            // voxels -- "no the voxels are supposed to be the same white rounded edge voxels on the loading screen on the main
+            // exe"): Jost capitals in the website's dark grey, centred under where the row rests, its size by the row's
+            if (!word.empty() && sc.bar.rx1 > sc.bar.rx0) {
+                const Scene::BarSeq &b = sc.bar;
+                const float s = std::max(float(sc.W) / float(b.sw), float(sc.H) / float(b.sh));
+                const float ox = 0.5f * (float(sc.W) - float(b.sw) * s), oy = 0.5f * (float(sc.H) - float(b.sh) * s);
+                const float mid = ox + 0.5f * float(b.rx0 + b.rx1) * s, top = oy + float(b.ry1) * s + 0.04f * float(sc.H);
+                const float em = 0.055f * float(b.rx1 - b.rx0) * s;
+                const Color grey(255, 42, 45, 44);
+                if (sc.face) {
+                    std::wstring w(word.begin(), word.end());
+                    for (wchar_t &ch : w) if (ch >= L'a' && ch <= L'z') ch = wchar_t(ch - L'a' + L'A');
+                    drawLedWord(g, sc, w, mid, top, em, float(t), &grey);
+                } else {
+                    const float pc = em / 7.0f, ww = float(int(word.size()) * kHoloFontAdvance - 1) * pc;
+                    pixelWord(g, word, mid - 0.5f * ww, top, pc, grey);
+                }
+            }
+            return;
+        }
         static const bool kPill = std::getenv("V2_SPLASH_PILL") != nullptr;
         static const bool kLed = std::getenv("V2_SPLASH_LED") != nullptr;
         if (!kPill) {
@@ -1678,6 +2083,14 @@ class Splash {
     }
 
     void run() {
+        // A MENU THAT GOES WITHOUT A CLICK (its window never came up, a dialog took over) LETS THE LEVEL GO -- the
+        // launcher's own V2_LEVEL_VOX -- rather than leave the game waiting on a screen nobody can see
+        struct MenuRelease {
+            ~MenuRelease() {
+                if (mapchoice::waiting()) mapchoice::cancel();
+                menu_ = false;
+            }
+        } menuRelease;
         SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);   // (the load holds every core)
         // PHYSICAL PIXELS: an unaware thread would get a scaled-down screen and
         // a blurry upscaled window on a 150% display.
@@ -1804,7 +2217,57 @@ class Splash {
     }
     static LRESULT CALLBACK wndProc(HWND h, UINT m, WPARAM wp, LPARAM lp) {
         Splash *self = reinterpret_cast<Splash *>(GetWindowLongPtrW(h, GWLP_USERDATA));
-        if (!self || self->capH_ <= 0) return DefWindowProcW(h, m, wp, lp);
+        if (!self) return DefWindowProcW(h, m, wp, lp);
+        // THE MAIN MENU'S BUTTONS FIRST (menu_): hovered, held, clicked -- the click acted on by the loop (menuAct_), as
+        // the top bar's are; a press that is not on a button goes on to the top bar
+        // THE SITE'S WINDOW FOLLOWS OURS (maximised, restored): under the top bar, the rest of the client area -- Chromium
+        // takes its own mouse and keys (menuWebStep)
+        if (menu_ && m == WM_SIZE) {
+            if (HWND c = GetWindow(h, GW_CHILD))
+                SetWindowPos(c, nullptr, 0, webTop_, LOWORD(lp), std::max(1, int(HIWORD(lp)) - webTop_),
+                             SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS);
+        }
+        if (menu_) {
+            switch (m) {
+            case WM_SETCURSOR:
+                if (LOWORD(lp) == HTCLIENT && menuHot_ >= 0) {
+                    SetCursor(LoadCursor(nullptr, IDC_HAND));
+                    return TRUE;
+                }
+                break;
+            case WM_MOUSEMOVE: {
+                const int b = menuHit(h, short(LOWORD(lp)), short(HIWORD(lp)));
+                if (b != menuHot_) {
+                    menuHot_ = b;
+                    TRACKMOUSEEVENT te = {sizeof(te), TME_LEAVE, h, 0};
+                    TrackMouseEvent(&te);
+                }
+                break;   // (and the top bar's own hover below)
+            }
+            case WM_MOUSELEAVE:
+                menuHot_ = -1;
+                break;
+            case WM_LBUTTONDOWN: {
+                const int b = menuHit(h, short(LOWORD(lp)), short(HIWORD(lp)));
+                if (b >= 0) {
+                    menuDown_ = b;
+                    SetCapture(h);
+                    return 0;
+                }
+                break;
+            }
+            case WM_LBUTTONUP:
+                if (menuDown_ >= 0) {
+                    const int b = menuHit(h, short(LOWORD(lp)), short(HIWORD(lp)));
+                    ReleaseCapture();
+                    if (b == menuDown_) menuAct_ = b;
+                    menuDown_ = -1;
+                    return 0;
+                }
+                break;
+            }
+        }
+        if (self->capH_ <= 0) return DefWindowProcW(h, m, wp, lp);
         switch (m) {
         case WM_NCHITTEST: {
             POINT p = {short(LOWORD(lp)), short(HIWORD(lp))};
@@ -1862,6 +2325,122 @@ class Splash {
         return true;
     }
 
+    // THE SCRIPT PUT INTO THE SITE (each time a load of it ends, and every 2 s while the menu is up -- it is idempotent):
+    // the menu's buttons into the home row under the apple, dressed as the site's own pill (.btn.led -- Jost caps, the dark
+    // glass, white on hover) with the LED round each drawn by the site's colours and comet; the page's own pills in that row
+    // hidden; the sign-up the site opens over its home for a signed-out visitor kept shut unless DEVELOPER / SOCIAL is
+    // clicked (they open their rooms through it). A click sets the page's title "vbmenu:<label>", read by menuWebStep.
+    static std::string menuScript() {
+        std::string items = "[";
+        for (size_t i = 0; i < menuItems_.size(); ++i) {
+            std::string l;
+            for (char ch : menuItems_[i].label)
+                if (std::isalnum(static_cast<unsigned char>(ch)) || ch == ' ') l += ch;
+            items += (i ? "," : "") + std::string("\"") + l + "\"";
+        }
+        items += "]";
+        return "(function(){var ITEMS=" + items + ";" + R"JS(
+var R=document.documentElement;
+if(!document.getElementById('vbMenuCss')){var st=document.createElement('style');st.id='vbMenuCss';
+ st.textContent='html .slide[data-fruit="apple"] .under{display:flex !important;opacity:1 !important;visibility:visible !important}'
+ +'html .slide[data-fruit="apple"] .under>:not(.vb-menu){display:none !important}'
+ +'.vb-menu.btn.led{align-self:center;transition:translate .15s,color .15s,background .15s}'
+ +'.vb-menu.btn.led:hover{background:#fff;color:#000}'
+ +'.vb-menu>canvas.vb-led{position:absolute;pointer-events:none}';
+ (document.head||R).appendChild(st);}
+var u=document.querySelector('.slide[data-fruit="apple"] .under');
+if(u&&!u.querySelector('.vb-menu')){ITEMS.forEach(function(name,k){var a=document.createElement('a');
+ a.className='btn led vb-menu';a.href='#';a.textContent=name;a.vbPhase=0.33*k;
+ a.addEventListener('click',function(e){e.preventDefault();e.stopPropagation();document.title='vbmenu:'+name.toLowerCase();});
+ var c=document.createElement('canvas');c.className='vb-led';a.appendChild(c);a.vbC=c;u.appendChild(a);});}
+if(!window.vbMenuNav)R.classList.remove('vb-homeinside');
+if(!window.vbMenuWatch){window.vbMenuWatch=new MutationObserver(function(){if(!window.vbMenuNav&&R.classList.contains('vb-homeinside'))R.classList.remove('vb-homeinside');});
+ window.vbMenuWatch.observe(R,{attributes:true,attributeFilter:['class']});
+ document.addEventListener('click',function(e){var n=e.target&&e.target.closest&&e.target.closest('.vb-devnav a');
+  if(n){window.vbMenuNav=!/home/i.test(n.textContent);if(!window.vbMenuNav)setTimeout(function(){R.classList.remove('vb-homeinside');},0);}},true);}
+if(!window.vbMenuLed){window.vbMenuLed=1;
+ var S=[[70,150,255],[170,110,255],[255,80,150],[255,170,70]];
+ function ss(t){t=t<0?0:t>1?1:t;return t*t*(3-2*t);}
+ function col(f,hot){var p=(f-Math.floor(f))*4,i0=Math.floor(p)%4,i1=(i0+1)%4,t=ss(p-Math.floor(p)),o=[];
+  for(var i=0;i<3;i++){var v=S[i0][i]+(S[i1][i]-S[i0][i])*t;v+=(255-v)*0.25;v+=(255-v)*hot;o.push(Math.round(v));}return o;}
+ function draw(a,now){var r=a.getBoundingClientRect(),d=window.devicePixelRatio||1,w=r.width,h=r.height;if(w<2||h<2)return;
+  var BW=50*1.1/15,PAD=Math.ceil(BW*4+4),c=a.vbC;
+  if(c.vbW!==w||c.vbH!==h||c.vbD!==d){c.width=Math.ceil((w+2*PAD)*d);c.height=Math.ceil((h+2*PAD)*d);
+   c.style.width=(w+2*PAD)+'px';c.style.height=(h+2*PAD)+'px';c.style.left=-PAD+'px';c.style.top=-PAD+'px';c.vbW=w;c.vbH=h;c.vbD=d;}
+  var g=c.getContext('2d');g.setTransform(d,0,0,d,0,0);g.clearRect(0,0,w+2*PAD,h+2*PAD);
+  var Rr=h/2,Rc=Rr-BW/2,sw=Math.max(0,w-h),L=2*sw+2*Math.PI*Rc,head=(now/3000+a.vbPhase)%1,flow=now/4000,N=Math.max(90,Math.round(L/2));
+  function pt(f){var s=f*L;if(s<sw)return[Rr+s,Rr-Rc];s-=sw;if(s<Math.PI*Rc){var q=-Math.PI/2+s/Rc;return[Rr+sw+Rc*Math.cos(q),Rr+Rc*Math.sin(q)];}
+   s-=Math.PI*Rc;if(s<sw)return[Rr+sw-s,Rr+Rc];s-=sw;var q2=Math.PI/2+s/Rc;return[Rr+Rc*Math.cos(q2),Rr+Rc*Math.sin(q2)];}
+  g.lineCap='butt';
+  for(var k=0;k<N;k++){var f0=k/N,b=head-f0;b-=Math.floor(b);
+   var lit=b>0.97?ss((b-0.97)/0.03):b<0.4?ss(1-b/0.4):0;if(lit<=0)continue;
+   var hot=b<0.06?0.55*(1-b/0.06):b>0.97?0.55*(b-0.97)/0.03:0,cc=col(f0+flow,hot),p0=pt(f0),p1=pt(Math.min(1,(k+1.15)/N)),rgb=cc[0]+','+cc[1]+','+cc[2];
+   g.beginPath();g.moveTo(PAD+p0[0],PAD+p0[1]);g.lineTo(PAD+p1[0],PAD+p1[1]);
+   g.lineWidth=BW*3.5;g.strokeStyle='rgba('+rgb+','+(0.16*lit)+')';g.stroke();
+   g.lineWidth=BW;g.strokeStyle='rgba('+rgb+','+lit+')';g.stroke();}}
+ (function tick(now){document.querySelectorAll('.vb-menu').forEach(function(a){draw(a,now);});requestAnimationFrame(tick);})(performance.now());}
+})();)JS";
+    }
+
+    // THE SITE, A TICK OF IT (menuWeb_, the splash's thread): opened the first time as a CHILD WINDOW of the loading screen
+    // under its top bar, hidden (user 2026-12-18: "when launching the main menu, its very laggy" -- it was drawn off screen,
+    // each frame read back off the GPU and copied four times on its way to the window; now Chromium composites its own
+    // window on the GPU and takes the mouse, the keys and its cursor itself); the script in after each load and every 2 s;
+    // shown once the script is in; a button's click off its title into menuAct_ (as the drawn menu's). No panel from
+    // main.cpp in 8 s, or no page 15 s after it opened: the drawn menu (webGaveUp_) -- the page still takes over if it comes.
+    void menuWebStep(Scene &sc) {
+        static bool opened = false, injected = false;
+        static double openAt = 0.0, injectAt = -10.0, firstInject = 0.0;
+        const double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0_).count();
+        WebPanel *w = menuWeb_.load();
+        if (!w) {
+            if (menuWebState_.load() < 0 || since > 8.0) webGaveUp_ = true;
+            return;
+        }
+        if (!opened) {
+            const char *u = std::getenv("V2_MENU_URL");
+            RECT rc;
+            GetClientRect(hwnd_, &rc);
+            w->openChild(hwnd_, u && *u ? u : "https://voxelbit.net/", 0, webTop_, rc.right - rc.left,
+                         std::max(1, int(rc.bottom - rc.top) - webTop_));
+            opened = true;
+            openAt = since;
+            std::printf("v2: main menu: the site in Chromium (%s)\n", u && *u ? u : "https://voxelbit.net/");
+            std::fflush(stdout);
+        }
+        if (!w->hasBrowser()) {
+            if (since - openAt > 15.0) webGaveUp_ = true;
+            return;
+        }
+        if (!w->loading() && since - injectAt > 2.0) {
+            w->exec(menuScript());
+            if (!injected) firstInject = since;
+            injected = true;
+            injectAt = since;
+        }
+        if (!webShown_ && injected && since - firstInject > 0.4) {
+            if (HWND c = GetWindow(hwnd_, GW_CHILD)) {
+                ShowWindowAsync(c, SW_SHOW);
+                webShown_ = true;
+                std::printf("v2: main menu: the site is up (%.1f s in)\n", since);
+                std::fflush(stdout);
+            }
+        }
+        if (since - openAt > 15.0 && !webShown_) webGaveUp_ = true;
+        (void)sc;
+        const std::string ti = w->title();
+        if (ti.rfind("vbmenu:", 0) == 0) {
+            const std::string name = ti.substr(7);
+            w->exec("document.title='voxelbit';");
+            for (size_t i = 0; i < menuItems_.size(); ++i) {
+                std::string l;
+                for (char ch : menuItems_[i].label)
+                    if (std::isalnum(static_cast<unsigned char>(ch)) || ch == ' ') l += char(std::tolower(static_cast<unsigned char>(ch)));
+                if (l == name) menuAct_ = int(i);
+            }
+        }
+    }
+
     void runWindow(Scene &sc, int X, int Y) {
         WNDCLASSW wc = {};
         wc.lpfnWndProc = wndProc;
@@ -1876,8 +2455,10 @@ class Splash {
         // A TASKBAR BUTTON FROM THE START (user 2026-11-06: "the loading screen for the .bat files dont have a window in
         // the taskbar when they should"): an APP window, not a tool window -- a tool window never has a button, and this
         // one only took one when minimised from its own top bar. Still NOACTIVATE: it does not take the focus.
-        const DWORD ex = (windowed_ ? 0 : WS_EX_TOPMOST) | WS_EX_APPWINDOW | WS_EX_NOACTIVATE;
-        HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP, X, Y, sc.W, sc.H, nullptr,
+        // (the main menu takes the keys -- the site's sign-in fields: it can be made the active window then)
+        const DWORD ex = (windowed_ ? 0 : WS_EX_TOPMOST) | WS_EX_APPWINDOW | (menu_ ? 0 : WS_EX_NOACTIVATE);
+        // (WS_CLIPCHILDREN with the menu: the site is a child window over it -- see menuWebStep -- never painted over)
+        HWND hwnd = CreateWindowExW(ex, wc.lpszClassName, L"voxelbit", WS_POPUP | (menu_ ? WS_CLIPCHILDREN : 0), X, Y, sc.W, sc.H, nullptr,
                                     nullptr, wc.hInstance, nullptr);
         if (!hwnd) return;
         if (windowed_) roundLikeAWindow(hwnd);   // (the game's window's corners -- full screen has none)
@@ -1885,6 +2466,10 @@ class Splash {
         // padding, what a captioned window's client area starts under (re-measured off the game's window once it is
         // there); the game's icon (the exe's resource 1, game/logo.ico) and title
         hwnd_ = hwnd;
+        {   // (the main menu's CSS px, as a browser's on this monitor)
+            const UINT mdpi = GetDpiForWindow(hwnd);
+            menuU_ = float(mdpi ? mdpi : 96) / 96.0f;
+        }
         if (windowed_) {
             const UINT dpi = GetDpiForWindow(hwnd);
             capS_ = float(dpi ? dpi : 96) / 96.0f;
@@ -1894,6 +2479,8 @@ class Splash {
                                                      int(std::lround(16.0f * capS_)), int(std::lround(16.0f * capS_)), 0));
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
         }
+        if (menu_) SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));   // (the menu's clicks, full screen too)
+        webTop_ = windowed_ ? std::max(0, capH_) : 0;   // (the site under the top bar, not behind it)
         // ...and the button wears the game's name and icon (the exe's resource 1, game/logo.ico)
         {
             SetWindowTextW(hwnd, capText_.c_str());
@@ -1976,11 +2563,48 @@ class Splash {
             if (tf) tickWav.assign(std::istreambuf_iterator<char>(tf), std::istreambuf_iterator<char>());
         }
         int lastStop = barStop(0.0f);
+        double menuS = 0.0;   // (how long the main menu was up -- see tl)
         for (;;) {
             MSG msg;
             while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
+            }
+            if (menu_) menuWebStep(sc);   // (the site, when the menu is it)
+            // -- THE MAIN MENU'S CLICK: its map to the waiting level (mapchoice), the menu gone, the bar from here --------
+            if (menu_ && menuAct_ >= 0) {
+                if (WebPanel *w = menuWeb_.load()) {   // (the site stops -- its video, its sound -- and the splash is the picture again)
+                    if (HWND c = GetWindow(hwnd, GW_CHILD)) ShowWindowAsync(c, SW_HIDE);
+                    w->setAway(true);
+                    w->close();
+                }
+                webShown_ = false;
+                const int a = menuAct_;
+                menuAct_ = -1;
+                if (a < int(menuItems_.size())) {
+                    std::printf("v2: main menu -- %s (%s%s%s)\n", menuItems_[size_t(a)].label.c_str(), menuItems_[size_t(a)].vox.c_str(),
+                                menuItems_[size_t(a)].arrive.empty() ? "" : ", arriving at ", menuItems_[size_t(a)].arrive.c_str());
+                    std::fflush(stdout);
+                    // ANOTHER GAME, NOT A LEVEL ("@name" -- user 2026-12-18: the SANDBOX button = earth.bat's world, which no
+                    // level swap can become): the name into the launcher's V2_MENU_NEXT file and this game gone at once, so
+                    // the launcher starts that one (fps.bat: "@earth" -> earth.bat)
+                    const std::string &to = menuItems_[size_t(a)].vox;
+                    if (to.size() > 1 && to[0] == '@') {
+                        const char *next = std::getenv("V2_MENU_NEXT");
+                        if (next && *next) {
+                            if (std::FILE *f = std::fopen(next, "wb")) {
+                                std::fputs(to.c_str() + 1, f);
+                                std::fclose(f);
+                            }
+                        }
+                        std::fflush(nullptr);
+                        TerminateProcess(GetCurrentProcess(), 0);
+                    }
+                    menu_ = false;
+                    menuHot_ = menuDown_ = -1;
+                    SetCursor(LoadCursor(nullptr, IDC_ARROW));
+                    mapchoice::choose(menuItems_[size_t(a)]);
+                }
             }
             // -- THE TOP BAR'S CLICKS AND DRAG ------------------------------------
             if (windowed_ && capH_ > 0) {
@@ -2163,6 +2787,10 @@ class Splash {
             const double t = std::chrono::duration<double>(now - t0_).count();
             const float dt = std::min(0.1f, std::chrono::duration<float>(now - prev).count());
             prev = now;
+            // THE LOAD'S OWN CLOCK: the bar paces itself against the last load, and the time a player spent at the menu is
+            // not load (nor is it remembered as load -- saveLoad below)
+            if (menu_) menuS = t;
+            const double tl = t - menuS;
 
             // WHERE THE BAR IS GOING -- see the note at the top.
             float target;
@@ -2175,8 +2803,8 @@ class Splash {
                     const int marks = loadMarkCount().load() - marks0;
                     // (a cold launch keeps the warm time and learns what compiling added)
                     if (marks > 4) {
-                        if (cold) saveLoad(lastS, lastM, std::clamp(t - lastS, 5.0, 300.0));
-                        else saveLoad(t, marks, coldExtra);
+                        if (cold) saveLoad(lastS, lastM, std::clamp(tl - lastS, 5.0, 300.0));
+                        else saveLoad(tl, marks, coldExtra);
                     }
                 }
                 target = 1.0f;
@@ -2206,16 +2834,17 @@ class Splash {
                 // THE MILESTONES CARRY IT TO 85%, WHATEVER THE CLOCK THINKS (the same report: a launch taken for a cold
                 // one counted them at 29/127 of their worth -- every one of the load's steps done and the bar at a
                 // quarter); past the last one it eases on over the world's settling (kBootSettleS, ~15 s) towards 97%
-                const float est0 = std::max(float(t / expectS), byMarks * 0.85f);
-                if (byMarks >= 1.0f && marksDoneAt < 0.0) marksDoneAt = t;
-                const float est = marksDoneAt >= 0.0 ? std::max(est0, 0.85f + 0.12f * float(1.0 - std::exp(-(t - marksDoneAt) / 6.0)))
+                const float est0 = std::max(float(tl / expectS), byMarks * 0.85f);
+                if (byMarks >= 1.0f && marksDoneAt < 0.0) marksDoneAt = tl;
+                const float est = marksDoneAt >= 0.0 ? std::max(est0, 0.85f + 0.12f * float(1.0 - std::exp(-(tl - marksDoneAt) / 6.0)))
                                                      : est0;
                 // NEVER STANDING STILL: past nine tenths it eases on towards 99%, slower the longer it runs, rather than
                 // stopping dead at 96% when this load is longer than the last
                 target = est < 0.9f ? est : 0.9f + 0.09f * (1.0f - std::exp(-(est - 0.9f) * 4.0f));
             }
+            if (menu_) target = 0.0f;   // (no bar under the menu: it starts with the load of the chosen map)
             shown += (target - shown) * std::min(1.0f, dt * (done_ ? 10.0f : 4.0f));
-            barAdvance(sc, dt, shown, done_.load(), loopBar_.load());   // (the voxels in the room -- barAdvance)
+            if (!menu_) barAdvance(sc, dt, shown, done_.load(), loopBar_.load());   // (the voxels in the room -- barAdvance)
 
             {   // this tick's frame: the next one, or the clock's if the loop fell behind
                 const int64_t byClock = int64_t(std::chrono::duration<double>(now - tick0).count() * fpsV);
@@ -2248,7 +2877,8 @@ class Splash {
                 // (the voxels in the room: as each takes its colour with the load -- 2026-12-09; barLitAt was the take's own)
                 const int stop = sc.bar.ok ? std::min(10, int(std::clamp(shown, 0.0f, 1.0f) * 10.0f + 1e-4f)) : barStop(shown);
                 if (sc.bar.ok && stop < lastStop) lastStop = stop;
-                if (stop > lastStop && !tickWav.empty() && !kSplashMute)
+                // (VOXELBIT_HUSH=1: none until the voxelbit window's Arcade click -- platform/hush.h)
+                if (stop > lastStop && !tickWav.empty() && !kSplashMute && !hush::on())
                     PlaySoundW(reinterpret_cast<LPCWSTR>(tickWav.data()), nullptr, SND_MEMORY | SND_ASYNC | SND_NODEFAULT);
                 lastStop = std::max(lastStop, stop);
             }

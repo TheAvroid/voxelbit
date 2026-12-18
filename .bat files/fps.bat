@@ -58,7 +58,7 @@ if errorlevel 1 pause
 exit /b 0
 
 :main
-echo fps: %date% %time% -- the plain build, fpsmaps (the blockout map, then the platform + the bus)
+echo fps: %date% %time% -- the plain build, the main menu = voxelbit.net (sandbox: earth.bat / arcade: fps6)
 if "%VOXELBIT_NOBUILD%"=="1" goto :built
 powershell -NoProfile -Command "$e = $env:ENGINE; $exe = $env:EXE; if (-not (Test-Path $exe)) { exit 1 }; $t = (Get-Item $exe).LastWriteTime; $src = @(Get-ChildItem (Join-Path $e 'src'), (Join-Path $e 'shaders') -Recurse -File -ErrorAction SilentlyContinue) + @(Get-Item (Join-Path $e 'CMakeLists.txt'), (Join-Path $e 'build.bat') -ErrorAction SilentlyContinue); if ($src | Where-Object { $_.LastWriteTime -gt $t }) { exit 1 } else { exit 0 }"
 if not errorlevel 1 goto :built
@@ -73,6 +73,26 @@ if not exist "%EXE%" (
 set "VOXELBIT_DATA=%ROOT%"
 set "VOXELBIT_HOME=%ROOT%"
 set "V2_LEVEL_VOX=game/assets/level/fpsmaps.vox"
+REM THE MAIN MENU (user 2026-12-18: "add a main menu screen to fps.bat that looks like the home screen on voxelbit.net with
+REM the apple spinning. add a nuketown button along side a prototype button which points to the current map"): the loading
+REM screen shows the site's home page over the apple and the game loads behind it; the click picks the level
+REM (engine\src\platform\mapchoice.h). "Label|level.vox|arrive map [x z]" a button. NUKETOWN is arcade.vox's nuketown, arriving
+REM at its north end (its TDM's other end is that turned through the middle); PROTOTYPE is the map above, as before.
+REM SANDBOX and ARCADE (user 2026-12-18: "on the main menu add a sandbox button and a arcade button"): SANDBOX is earth.bat's
+REM world ("@earth": no level can become it, so the click closes this game and earth.bat is started below -- V2_MENU_NEXT);
+REM ARCADE is fps6.vox, the fps maps' newest, with its bot nav (change the file name to point it at another level).
+REM VOXELBIT_NOMENU=1: no menu, straight into the prototype as before.
+set "NEXTFILE=%OUT%\fps.next"
+del "%NEXTFILE%" 2>nul
+set "V2_MENU_NEXT=%NEXTFILE%"
+REM ONLY THOSE TWO (user 2026-12-18: "only have 2 pills, sandbox and arcade"), and THE MENU IS voxelbit.net ITSELF in the
+REM game's Chromium with them in its home row (user: "literally just port the website to the main menu" -- splash.h menuWeb_;
+REM V2_MENU_NOWEB=1 the drawn menu, V2_MENU_URL another address).
+if not "%VOXELBIT_NOMENU%"=="1" set "V2_MENU_MAPS=Sandbox|@earth;Arcade|game/assets/level/fps6.vox"
+REM ARCADE FROM THE VOXELBIT WINDOW (user 2026-12-18: "arcade open fps.bat" + "Dock it in the panel"): Home's Arcade (browser.bat)
+REM starts this with VOXELBIT_ARCADE=1 -- Arcade already picked, so no menu: straight into the menu's Arcade level
+if "%VOXELBIT_ARCADE%"=="1" set "V2_MENU_MAPS="
+if "%VOXELBIT_ARCADE%"=="1" set "V2_LEVEL_VOX=game/assets/level/fps6.vox"
 set "WORLD=--no-clip --no-dome --level --no-wind --forest-sound --time 13 --tdm"
 del "%OUT%\fps.starting" 2>nul
 echo fps: starting the map
@@ -85,4 +105,21 @@ if "%VOXELBIT_HIDDEN%"=="1" (
 set "GAMECODE=%errorlevel%"
 popd
 echo fps: the game exited with code %GAMECODE%
+REM THE MENU'S SANDBOX: the game wrote "earth" and closed -- earth.bat started in its place, out of this launcher's own
+REM settings (it sets its own, and goes hidden itself)
+set "NEXT="
+if exist "%NEXTFILE%" set /p NEXT=<"%NEXTFILE%"
+del "%NEXTFILE%" 2>nul
+if /i "%NEXT%"=="earth" (
+  echo fps: the menu's Sandbox -- starting earth.bat
+  set "VOXELBIT_HIDDEN="
+  set "VOXELBIT_SELF="
+  set "VOXELBIT_ARGS="
+  set "VOXELBIT_MARK="
+  set "V2_LEVEL_VOX="
+  set "V2_LEVEL_ARRIVE="
+  set "V2_MENU_MAPS="
+  set "V2_MENU_NEXT="
+  call "%ROOT%\.bat files\earth.bat"
+)
 exit /b 0

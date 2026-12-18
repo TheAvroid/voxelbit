@@ -45,6 +45,8 @@
 #include <cstring>
 #include <cstdio>
 #include <ctime>
+
+#include "platform/webpanel.h"
 #pragma comment(lib, "dxgi.lib")
 
 // D3D12 reads this out of the PROCESS IMAGE before anything of ours runs, so it
@@ -550,6 +552,12 @@ int run(int argc, char **argv) {
 }
 }  // namespace selftest
 
+// the fps.bat main menu's browser (see the splash's start in main): one for the process, up and down on this thread
+static v2::WebPanel &menuWeb() {
+    static v2::WebPanel w;
+    return w;
+}
+
 int main(int argc, char **argv) {
     // -- BEFORE ANYTHING ELSE, INCLUDING THE STOPWATCH ------------------
     //
@@ -1019,6 +1027,34 @@ int main(int argc, char **argv) {
     DisableProcessWindowsGhosting();
     if (!c.headless && c.windowDesc.mode != Falcor::Window::WindowMode::Minimized) {
         v2::Splash::get().start(v2::asset("engine/assets/loading"), o.loadingWindow, o.r.width, o.r.height);
+        // THE MAIN MENU IS voxelbit.net ITSELF (user 2026-12-18, fps.bat: "can you literally just port the website to the
+        // main menu"): Chromium up HERE, on the main thread as CEF asks (it goes down after the game, below); the splash's
+        // thread opens the page in it, draws it and sends it the mouse and keys (platform/splash.h)
+        if (v2::Splash::get().wantsMenuWeb()) {
+            char self[MAX_PATH] = {};
+            ::GetModuleFileNameA(nullptr, self, MAX_PATH);
+            std::string dir(self);
+            dir = dir.substr(0, dir.find_last_of("\\/"));
+            const char *la = std::getenv("LOCALAPPDATA");
+            const std::string cache = std::string(la ? la : dir.c_str()) + "\\voxelbit-web";
+            if (menuWeb().start(dir, cache)) v2::Splash::get().setMenuWeb(&menuWeb());
+            else {
+                std::printf("v2: main menu: no Chromium (%s) -- the drawn menu instead\n", menuWeb().error().c_str());
+                std::fflush(stdout);
+                v2::Splash::get().setMenuWeb(nullptr);
+            }
+        }
+        // NOTHING OF THE GAME LOADS UNTIL A BUTTON IS CLICKED (user 2026-12-18: "it shouldnt load the game until the player
+        // hits one of the buttons" -- the device, the shaders and the sound loaded behind the menu, every core busy under
+        // it). The main thread waits here on the menu's choice (mapchoice); the splash's thread and Chromium's run the menu.
+        // Sandbox ends this process from the menu itself; a menu that goes without a click lets it go on (Splash::run).
+        if (v2::mapchoice::waiting()) {
+            std::printf("v2: main menu: up -- the game waits for a button\n");
+            std::fflush(stdout);
+            const std::string chosen = v2::mapchoice::wait();
+            std::printf("v2: main menu: %s -- loading\n", chosen.empty() ? "(none)" : chosen.c_str());
+            std::fflush(stdout);
+        }
         // -- AND THE GAME'S WINDOW STAYS HIDDEN UNTIL IT HAS A FRAME (user
         //    2026-09-28: "theres still a white screen that pops up in the
         //    beggining"). splash.log showed it: Falcor showed and focused its
@@ -1065,7 +1101,9 @@ int main(int argc, char **argv) {
         std::printf("v2 -- Falcor 8.0, %s, on %s\n", vulkan ? "Vulkan" : "D3D12",
                     app.getDevice()->getInfo().adapterName.c_str());
         std::fflush(stdout);
-        return app.run();
+        const int rc = app.run();
+    if (menuWeb().started()) menuWeb().shutdown();   // (the main menu's Chromium, on the thread it came up on)
+    return rc;
     } catch (const std::exception &e) {
         std::fprintf(stderr, "\nv2: %s\n", e.what());
         // ...AND IF THE DEVICE IS GONE, WHY. Silent for every other failure

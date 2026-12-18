@@ -7,7 +7,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>voxelbit</title>
-<meta name="description" content="voxelbit - a world path traced in real time. The full game for $10: no subscriptions, free updates, 1 hour free trial. Requires a GeForce RTX 4000 series card or newer.">
+<meta name="description" content="voxelbit - a world path traced in real time. The full game for $10: no subscriptions, free updates, 1 hour free trial. Requires a GeForce RTX 5000 series card or newer.">
 <link rel="icon" href="favicon.ico?v=round">
 <meta property="og:title" content="voxelbit - now showing, $10">
 <meta property="og:description" content="A world path traced in real time. No subscriptions, free updates, 1 hour free trial.">
@@ -175,6 +175,33 @@ body::after {
 .tagline.glow .gl { --g: 0; color: rgba(255,255,255, calc(0.88 + 0.12 * var(--g)));
   text-shadow: 0 1px 2px rgba(0,0,0,0.35), 0 0 0.35em rgba(255,255,255, calc(0.95 * var(--g))), 0 0 0.9em rgba(255,255,255, calc(0.7 * var(--g))),
     0 0 1.8em rgba(255,255,255, calc(0.4 * var(--g))); }
+/* THE VERSION BESIDE "bit" (user 2026-12-14: "put v1.9 next to the bit text... make it grey" -> "actually make it gold"): one
+   cell right of the wordmark's last column (32 cols of 13.73 take px, centred -> its right edge 219.7 past the middle), its
+   top on the TOP OF THE t (user 2026-12-14: "put it at the top of the t, not the bottom": the word's foot 259 above the middle +
+   5 cells = 327.65; -14% puts the digits' cap tops there, not the line box's); the --gold of the buttons, the word's soft shadow; in with the tagline.
+   It COUNTS UP from v0.0 (user 2026-12-14: "have it count up from 0.0 like done before"): the old page's rolling drum (git
+   45cf56e96^ website/index.html, .tver) -- one window a digit, the strip inside slides up one cell as the next digit comes */
+/* IN THE SAME PIXEL TEXT (user 2026-12-14: "make v1.9 text the same pixel text" -> "the symbol thats supposed to be v looks
+   broken"): its OWN CELLS, drawn as the wordmark's are -- each glyph an SVG of square cells on a 5-row grid (VB_GLYPHS in the
+   count script: the wordmark's own v, 3 x 5 digits, a 1-cell dot), one empty column between glyphs, each cell's gold =
+   ramp[row + column] as the word shades its cells. Was px3 (3x3-pixel.otf): at a 2 px pixel the font's hinting broke its
+   lopsided v apart. 1 em = ONE PIXEL of the tag (the script sets the size, rounded to whole device pixels): a FIFTH of the
+   word's (user 2026-12-14: "way too big. match the size of the previous text" -- its digits one word-cell = 13.73 take px
+   tall, the Jost tag's cap height). Its top on the t's top; one of its pixels right of the t (whose right edge is 219.7 past
+   the middle); the word's soft shadow as a drop-shadow. */
+.ver { position: absolute; left: calc(50% + 227.9 * var(--k)); top: calc(50% - 327.65 * var(--k)); margin: 0;
+  display: flex; align-items: flex-start; gap: 1em; font-size: calc(2.746 * var(--k)); line-height: 0;
+  user-select: none; filter: drop-shadow(0.36em 0.5em 1em rgba(30,32,40,0.40)); }
+.ver svg { display: block; height: 5em; shape-rendering: crispEdges; }
+.ver .vd  { display: block; overflow: hidden; height: 5em; }
+.ver .vdr { display: block; will-change: transform; }
+.ver .vdr i { display: block; font-style: normal; }
+/* ...AND IT BOUNCES IN WITH THE WORD (user 2026-12-14: "have it bounce in with the voxelbit text too") -> STUCK ON THE t (user
+   2026-12-14: "have it tilt like the voxelbit text" + "or stick the v1.9 on the t"): the wordmark script gives it the t's own
+   fall, squash, bounces, lean, flutter and bob, about the t's foot (transform-origin = that pivot), by `translate` / `rotate`
+   / `scale` (its `transform` is the placing); hidden till the t lets go */
+.js .slide[data-fruit="apple"] .ver { opacity: 0; }
+.skipped .slide .ver { opacity: 1 !important; }
 .under { position: absolute; z-index: 3; left: 0; right: 0; top: calc(50% + 217.2 * var(--k)); display: flex; justify-content: center; align-items: flex-start; gap: calc(30 * var(--cs, 1) * var(--k)); }
 /* PHONES: the circles 25% bigger, all of them in step -- disc, icon, LED, gap, hover name (user 2026-12-04: "make the website
    buttons 25% larger porportionally" + "only in mobile, leave desktop alone"); --cs is 1 everywhere else */
@@ -198,7 +225,13 @@ body::after {
 /* THE GAMEPLAY VIDEO, THE WHOLE SCREEN (user 2026-12-11): black, the trailer filling the window (cropped to fit, no bars), a close X top right (Esc, the X or the
    video's end close it); it fills the browser window only */
 .gp { position: fixed; inset: 0; z-index: 100; background: #000; display: flex; align-items: center; justify-content: center; opacity: 0;
-  transition: opacity 0.35s ease; }
+  transition: opacity 0.8s ease; }
+/* SMOOTH, NOT INSTANT (user 2026-12-14: "when transitioning website screen, have it be smooth, not instant. the v1.9 video
+   trailer is a good example"): the trailer's 0.8 s dissolves -- the player fades in and out over 0.8 s (was 0.35), and an
+   arrow to another clip DISSOLVES: the old clip's last frame, held on a canvas over the video, fades out over 0.8 s as the
+   new clip plays under it (no cut, no black) */
+.gp-xf { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; pointer-events: none; opacity: 1;
+  transition: opacity 0.8s ease; }
 .gp[hidden] { display: none; }
 .gp.on { opacity: 1; }
 .gp video { width: 100%; height: 100%; object-fit: cover; background: #000; outline: none; }   /* (fills the window, no bars -- user 2026-12-11: "theres black bars on the side of the video. can you expand the video to fit"; the overflow is cropped) */
@@ -207,6 +240,153 @@ body::after {
   box-shadow: 0 0 10px rgba(0,0,0,0.35); transition: background 0.15s ease, color 0.15s ease; }
 .gp-x:hover, .gp-x:focus-visible { background: rgba(255,255,255,0.92); color: #000; outline: none; }
 .gp-x svg { width: 50%; height: 50%; }
+/* THE UPDATE CLIPS, ONE AFTER ANOTHER (user 2026-12-14: "on the gameplay video player put arrows on the right and left side to
+   scroll to another update clip" + v1.8 from the desktop): a round arrow on each side, in the X's dark glass, white over it on
+   hover; they fade with the bar when idle. Left = older, right = newer, wrapping round; the clip's version in the bar */
+.gp-arr { position: absolute; top: 50%; z-index: 1; width: 56px; height: 56px; margin-top: -28px; border: 0; border-radius: 50%; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.92); background: rgba(1,1,2,0.55);
+  box-shadow: 0 0 10px rgba(0,0,0,0.35); transition: background 0.15s ease, color 0.15s ease, opacity 0.3s ease; }
+.gp-arr.l { left: 18px; } .gp-arr.r { right: 18px; }
+.gp-arr:hover, .gp-arr:focus-visible { background: rgba(255,255,255,0.92); color: #000; outline: none; }
+.gp-arr svg { width: 50%; height: 50%; }
+.gp.idle .gp-arr { opacity: 0; pointer-events: none; }
+/* THE ARROWS AND PLAY / PAUSE IN ONE ROW (user 2026-12-14: "put the arrows and pause in the middle of the screen then downwards
+   at the half way point from the bottom. in the middle of the arrows is the play/pause button"): centred across, at 75% down
+   (half way from the middle to the bottom); older, play / pause, newer; it fades with the bar */
+/* (...EXACTLY WHERE THE HOME PAGE'S THREE CIRCLES ARE, THEIR SIZE TOO -- user 2026-12-14: "put them in the same exact postion as
+    the 3 buttons on the home page. same sizes and everything": .under's own numbers -- its --k, the row's top edge 217.2 take px
+    below the middle, 30 take px apart, each circle 68.6 take px, 25% more on phones; was 75% down, 56 / 44 px, 28 px apart) */
+.gp { --k: max(100vw / 2048, 100svh / 1152); }   /* (the home page's scale, for every player button) */
+.gp-mid { position: absolute; left: 0; right: 0; top: calc(50% + 217.2 * var(--k)); z-index: 1;
+  display: flex; justify-content: center; align-items: flex-start; gap: calc(30 * var(--cs, 1) * var(--k)); opacity: 1;
+  transition: opacity 0.3s ease; pointer-events: none; }
+.gp-mid .gp-arr, .gp-mid .gp-b { --d: calc(68.6 * var(--cs, 1) * var(--k)); width: var(--d); height: var(--d); position: relative;
+  top: auto; left: auto; right: auto; margin: 0; flex: none; pointer-events: auto; }
+@media (hover: none) and (pointer: coarse) { .gp { --cs: 1.25; } }
+/* THE X UNDER PLAY / PAUSE, THE SAME SIZE (user 2026-12-14: "put the x button underneath the pause button same size"): in the
+   middle row, centred under the play button (the row is symmetric about the middle), the row's gap below it; was top right, 44 px.
+   THE VOLUME BUTTON THE SAME SIZE TOO (user 2026-12-14: "make the volume button the same size as the other buttons") */
+/* (...UP INTO PLAY'S ROW, WHERE THE ARROWS WERE -- user 2026-12-14: "remove the arrows" + "and move the volume and x up": X left of
+    play / pause, the volume right of it, one row; were a row below) */
+.gp-mid .gp-x { --d: calc(68.6 * var(--cs, 1) * var(--k)); position: absolute; left: calc(50% - var(--d) * 1.5 - 30 * var(--cs, 1) * var(--k));
+  right: auto; width: var(--d); height: var(--d); top: 0; margin: 0; pointer-events: auto; }
+.gp.idle .gp-mid .gp-x { pointer-events: none; }
+.gp-mid #gpMute { --d: calc(68.6 * var(--cs, 1) * var(--k)); width: var(--d); height: var(--d); position: relative; }
+/* THE VOLUME RIGHT OF THE X, ITS SLIDER OUT TO THE RIGHT (user 2026-12-14: "put the volume button to the right of the x, have to
+   pop out to the right"): under the newer arrow, beside the X; the slider lies flat now -- the seek bar's 16 px track and 35 px
+   knob (it is a plain .gp-s) -- in a pill that slides out from the button's right */
+.gp-mid .gp-vol { --d: calc(68.6 * var(--cs, 1) * var(--k)); position: absolute; left: calc(50% + var(--d) / 2 + 30 * var(--cs, 1) * var(--k));
+  top: 0; width: var(--d); height: var(--d); pointer-events: auto; }
+.gp.idle .gp-mid .gp-vol { pointer-events: none; }
+@media (max-width: 700px) { .gp-mid { top: calc(max(100svh, 600px) / 2 + 217.2 * var(--k)); } }
+.gp.idle .gp-mid, .gp.idle .gp-mid .gp-arr, .gp.idle .gp-mid .gp-b { opacity: 0; pointer-events: none; }
+.gp.idle .gp-mid .gp-arr, .gp.idle .gp-mid .gp-b { opacity: 1; }   /* (the row fades as one; its buttons only lose the mouse) */
+.gp.single .gp-arr { display: none; }
+/* THE CLIP'S VERSION ABOVE THE RED LINE (user 2026-12-14: "put what version it is above the red line"): in the page's gold
+   pixel text (VBPIX, as the wordmark's v1.9 tag), centred over the seek bar; it stays when the bar fades. 1 em = one cell
+   (...AT THE TOP OF THE SCREEN -- user 2026-12-14: "have the version number at the top of the screen": centred, 32 px down;
+   was 80 px up from the bottom) */
+.gp-ver { position: absolute; left: 50%; top: 32px; z-index: 1; transform: translateX(-50%); display: flex; align-items: flex-start;
+  gap: 1em; font-size: 5px; line-height: 0; pointer-events: none; filter: drop-shadow(0.36em 0.5em 1em rgba(0,0,0,0.45)); }
+.gp-ver svg { display: block; height: 5em; shape-rendering: crispEdges; }
+.gp-ver .vd  { display: block; overflow: hidden; height: 5em; }   /* (the count's drum cells, as the wordmark tag's .ver .vd) */
+.gp-ver .vdr { display: block; will-change: transform; }
+.gp-ver .vdr i { display: block; font-style: normal; }
+/* THE PLAYER'S BUTTONS = THE HOME SCREEN'S CIRCLES (user 2026-12-14: "make the buttons in the videoplayer match the buttons on
+   the home screen with the LEDs"): play, volume, the two arrows and the X each wear a .circ-disc.led -- the dark glass, the
+   LED round the rim (the LED script picks them up once the page is parsed), white over it with a black icon and a tenth-of-
+   its-width lift on hover. --d = the circle's size (44 px; the arrows 56) */
+.gp-b, .gp-x, .gp-arr { --d: 44px; background: none; box-shadow: none; color: inherit; }
+.gp-b { position: relative; }   /* (the disc's box: it would fill the whole bar otherwise) */
+.gp-arr { --d: 56px; }
+.gp-b:hover, .gp-b:focus-visible, .gp-x:hover, .gp-x:focus-visible, .gp-arr:hover, .gp-arr:focus-visible { background: none; color: inherit; outline: none; }
+.gp .circ-disc > svg { width: 50%; height: 50%; }
+.gp button:hover .circ-disc, .gp button:focus-visible .circ-disc { color: #000; translate: 0 calc(var(--d) * -0.1); }
+.gp button:hover .circ-disc::before, .gp button:focus-visible .circ-disc::before { opacity: 1; }
+.gp button:active .circ-disc { translate: 0 0; }
+/* THE GAMEPLAY VIDEO'S OWN CONTROLS (user 2026-12-13: "make the white slider when clicking on the gameplay video to be red. add
+   a white knob with a gradient like in voxelbits ui. also make the volume slider go up, not to the left"): the browser's
+   controls can be neither recoloured nor turned upright, so the page draws its own -- play, the time, a RED seek bar with the
+   game's knob (yKnob: white at the top to 196,198,204 at the bottom, growing smoothly on hover), and the volume as an upright
+   slider over the speaker. The bar fades out 2.5 s after the mouse stops while it plays. */
+.gp-bar { position: absolute; left: 18px; right: 18px; bottom: 18px; z-index: 1; display: flex; align-items: center; gap: 14px;
+  padding: 0 6px; opacity: 1; transition: opacity 0.3s ease; }
+.gp.idle .gp-bar, .gp.idle .gp-x { opacity: 0; pointer-events: none; }
+.gp.idle { cursor: none; }
+.gp-x { transition: background 0.15s ease, color 0.15s ease, opacity 0.3s ease; }
+.gp-b { flex: none; width: 44px; height: 44px; border: 0; border-radius: 50%; padding: 0; cursor: pointer; display: flex; align-items: center;
+  justify-content: center; color: rgba(255,255,255,0.92); background: none; box-shadow: none;   /* (the LED disc is the circle) */
+  transition: color 0.15s ease; }
+/* (the old white hover disc is gone: it came after the LED circles' reset and showed a second circle under the lifted disc --
+    user 2026-12-14: "when the mouse hovers over the pause button, its creating another circle button on top") */
+.gp-b svg { width: 46%; height: 46%; }
+.gp-b .ic-pause, .gp.playing .gp-b .ic-play { display: none; }
+.gp.playing .gp-b .ic-pause { display: block; }
+.gp-b .ic-mute, .gp.muted .gp-b .ic-vol { display: none; }
+.gp.muted .gp-b .ic-mute { display: block; }
+.gp-t { flex: none; font-family: 'Jost', var(--title), sans-serif; font-weight: 500; font-size: 14px; letter-spacing: 0.06em;
+  font-variant-numeric: tabular-nums; color: rgba(255,255,255,0.92); text-shadow: 0 1px 2px rgba(0,0,0,0.5); white-space: nowrap; }
+/* a slider: a wide invisible hit area round a thin track, the red fill up to the knob */
+.gp-s { position: relative; flex: 1; height: 28px; cursor: pointer; touch-action: none; outline: none; }
+.gp-s .tr { position: absolute; left: 0; right: 0; top: 50%; height: 4px; margin-top: -2px; border-radius: 2px; background: rgba(255,255,255,0.28);
+  box-shadow: 0 0 6px rgba(0,0,0,0.35); }
+.gp-s .bf { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: rgba(255,255,255,0.22); }
+.gp-s .fl { position: absolute; left: 0; top: 0; bottom: 0; border-radius: 2px; background: #ff2b2b; box-shadow: 0 0 8px rgba(255,43,43,0.55); }
+.gp-k { position: absolute; top: 50%; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%;
+  background: linear-gradient(to bottom, #ffffff, rgb(196,198,204)); box-shadow: 0 1px 4px rgba(0,0,0,0.45);
+  transform: scale(1); transition: transform 0.16s ease; pointer-events: none; }
+.gp-s:hover .gp-k, .gp-s.drag .gp-k, .gp-s:focus-visible .gp-k { transform: scale(1.3); }
+/* THE SEEK BAR TWICE AS THICK, ITS KNOB TWICE AS BIG (user 2026-12-14: "make the red line at the bottom double in thickness.
+   make the knob double in circumference"): the track 4 -> 8 px, the knob 14 -> 28 px across; a taller hit area so the grown
+   knob (x1.3 on hover) stays inside it. The upright volume slider keeps its own.
+   (...DOUBLED AGAIN, user 2026-12-14 5 pm, the same words: the track 8 -> 16 px; the knob stays 28)
+   (...THE KNOB 25% LARGER, user 2026-12-14: "make the white knob 25% larger": 28 -> 35 px; the hit area 40 -> 48 px so the
+   hovered knob (x1.3, ~46 px) still fits) */
+.gp-s:not(.up) { height: 48px; }
+/* (THE KNOB CLEAR OF THE TIME -- user 2026-12-14: "the knob is clipping the 9: fix": at 0:00 the knob's centre sits on the track's
+    start, so half of it (23 px hovered) lay over the time across the bar's 14 px gap; the seek bar starts 16 px further in) */
+#gpSeek { margin-left: 16px; }
+.gp-s:not(.up) .tr { height: 16px; margin-top: -8px; border-radius: 8px; }
+.gp-s:not(.up) .bf, .gp-s:not(.up) .fl { border-radius: 8px; }
+.gp-s:not(.up) .gp-k { width: 35px; height: 35px; margin: -17.5px 0 0 -17.5px; }
+/* (THE VOLUME KNOB ROOM IN ITS PILL -- user 2026-12-14: "the knob is too close to the pill edge": the 35 px knob, 45 px hovered, in a
+    pill the button's height (~53 px) all but touched its top and bottom; 28 px, growing only to 32, leaves ~10 px either side) */
+.gp-s.side .gp-k { width: 28px; height: 28px; margin: -14px 0 0 -14px; }
+.gp-s.side:hover .gp-k, .gp-s.side.drag .gp-k, .gp-s.side:focus-visible .gp-k { transform: scale(1.15); }
+/* the volume: the speaker, and over it an upright slider that rises out while the mouse is on either */
+.gp-vol { position: relative; flex: none; }
+.gp-vpop { position: absolute; left: 100%; top: 50%; width: 200px; padding: 0 0 0 12px; opacity: 0; visibility: hidden;
+  transform: translate(-6px, -50%); transition: opacity 0.18s ease, transform 0.18s ease, visibility 0s linear 0.18s; }
+.gp-vol:hover .gp-vpop, .gp-vol:focus-within .gp-vpop, .gp-vpop.drag { opacity: 1; visibility: visible; transform: translate(0, -50%);
+  transition: opacity 0.18s ease, transform 0.18s ease, visibility 0s; }
+.gp-vol .gp-vpop.shut { opacity: 0; visibility: hidden; transform: translate(-6px, -50%); transition: none; pointer-events: none; }
+/* THE PILL WEARS THE BUTTON'S HOVER (user 2026-12-14: "have the volume pop out match the hover effect of the main button" + "looks
+   off centered"): it only shows while the volume button is hovered (or focused / dragged), so it is always in that look -- the
+   circle's white glass over its dark glass, lifted the same tenth of the button so the two stay level; and while the pill is
+   out the button keeps its hover look too. The track darkens to show on white */
+.gp-vbox { position: relative; height: var(--d); border-radius: calc(var(--d) / 2); padding: 0 24px; box-sizing: border-box;
+  display: flex; align-items: center; translate: 0 calc(var(--d) * -0.1);
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%, rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--d) * 0.2) 0 rgba(0,0,0,0.28); }
+.gp-vbox::before { content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background: linear-gradient(180deg, rgba(255,255,255,0.43) 0%, rgba(255,255,255,0.52) 12%, rgba(255,255,255,0.66) 24%, rgba(255,255,255,0.80) 36%, rgba(255,255,255,0.91) 48%, rgba(255,255,255,0.96) 60%, rgba(255,255,255,0.96) 100%); }
+.gp-vbox .tr { background: rgba(0,0,0,0.22); }
+.gp-vol:hover #gpMute .circ-disc, .gp-vol:focus-within #gpMute .circ-disc, .gp-vpop.drag ~ #gpMute .circ-disc { color: #000; translate: 0 calc(var(--d) * -0.1); }
+.gp-vol:hover #gpMute .circ-disc::before, .gp-vol:focus-within #gpMute .circ-disc::before, .gp-vpop.drag ~ #gpMute .circ-disc::before { opacity: 1; }
+.gp-vol .gp-vpop.shut ~ #gpMute .circ-disc { color: inherit; translate: 0 0; }
+.gp-vol .gp-vpop.shut ~ #gpMute .circ-disc::before { opacity: 0; }
+.gp-s.side { flex: none; width: 130px; margin: 0 auto; }   /* (the pill 190 -> 300 px long -- user 2026-12-14: "make this pill longer"
+   + "but keep the red slider the same": the slider stays 130 px, centred in the longer pill)
+   (...then 300 -> 200 px -- "shorten the pill to look better with the slider": the knob at either end ~15 px from the pill's
+   end, about what it has above and below) */   /* (the pill exactly the volume button's height -- user 2026-12-14: "I meant the panel behind the slider need to be the same
+   thickenss as the voumne button": --d, the button's own size; was 56 px) */
+.gp-s.up { width: 100%; height: 100%; flex: none; }
+.gp-s.up .tr { left: 50%; right: auto; top: 0; bottom: 0; width: 16px; height: auto; margin: 0 0 0 -8px; border-radius: 8px; }
+.gp-s.up .bf, .gp-s.up .fl { border-radius: 8px; }
+.gp-s.up .fl { top: auto; right: 0; width: auto; }
+.gp-s.up .gp-k { left: 50%; top: auto; width: 35px; height: 35px; margin: 0 0 -17.5px -17.5px; }
+/* (THE VOLUME SLIDER AS THICK AS THE SEEK BAR -- user 2026-12-14: "make the volume slider teh same thickenss": track 4 -> 16 px,
+    knob 14 -> 35 px, the pop-up 44 -> 56 px wide and 120 -> 150 px tall so the grown knob fits) */
 /* - the FOOTER (bitclient page): Jost caps 9 x 0.62 GUI = 15.3 take px type, the same tracking, grey 200,205,215 at 0.75, 6 GUI
      (26.3 take px) in from the side and its caps' foot 23.6 take px up from the bottom (measured off the capture) */
 .foot { position: absolute; z-index: 2; bottom: calc(23.1 * var(--k) - 0.1525em); margin: 0; font-family: 'Jost', var(--title), sans-serif; font-weight: 500;
@@ -608,7 +788,36 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   .rv { opacity: 1; transform: none; transition: none; }
 }
 </style>
-<script>document.documentElement.classList.add('js');</script>
+<script>document.documentElement.classList.add('js');
+/* THE PAGE'S PIXEL TEXT (the v1.9 tag; the DISCOVER WONDER line wore it for a while on 2026-12-14, then went back to Jost): glyphs
+   of square cells on a 5-row grid, '#' a cell, each cell's gold = GOLD[row + column] as the wordmark shades its own. The v is
+   the wordmark's v cell for cell; the V the same shape a row taller; the rest 3 x 5 (N 4 wide, W 5). VBPIX.svg(ch) -> an SVG,
+   1 em a cell (its width set in --tc units by the caller's CSS when --tc is given) */
+window.VBPIX = (function () {
+  var G = {
+    'v': ['....', '#..#', '#..#', '#.#.', '##..'], '.': ['.', '.', '.', '.', '#'],
+    // the DIGITS = px3's own, the face the wordmark's cells come from (user 2026-12-14: "make the 1.9 text to match the pixel
+    // numbers that voxelbit title uses"), sampled cell for cell off 3x3-pixel.otf: 5 wide, rounded (was a 3 x 5 set)
+    '0': ['.###.', '#...#', '#...#', '#...#', '.###.'], '1': ['..#..', '###..', '..#..', '..#..', '#####'],
+    '2': ['####.', '....#', '.###.', '#....', '#####'], '3': ['####.', '....#', '.###.', '....#', '####.'],
+    '4': ['..##.', '.#.#.', '#..#.', '#####', '...#.'], '5': ['####.', '#....', '####.', '....#', '####.'],
+    '6': ['.###.', '#....', '####.', '#...#', '.###.'], '7': ['#####', '....#', '...#.', '..#..', '.#...'],
+    '8': ['.###.', '#...#', '.###.', '#...#', '.###.'], '9': ['.###.', '#...#', '.####', '....#', '.###.'],
+    'C': ['###', '#..', '#..', '#..', '###'], 'D': ['##.', '#.#', '#.#', '#.#', '##.'], 'E': ['###', '#..', '###', '#..', '###'],
+    'I': ['###', '.#.', '.#.', '.#.', '###'], 'N': ['#..#', '##.#', '#.##', '#..#', '#..#'], 'O': ['###', '#.#', '#.#', '#.#', '###'],
+    'R': ['##.', '#.#', '##.', '#.#', '#.#'], 'S': ['###', '#..', '###', '..#', '###'], 'V': ['#..#', '#..#', '#..#', '#.#.', '##..'],
+    'W': ['#...#', '#...#', '#.#.#', '#.#.#', '.#.#.'] };
+  var GOLD = ['#fbe3a1', '#f6d88e', '#f1cd7c', '#ecc26b', '#e5b75e', '#dcaa52', '#d29e47', '#c8923c'];
+  function svg(ch, unit) {
+    var g = G[ch] || G[String(ch).toUpperCase()], w = g[0].length, r = '';
+    for (var y = 0; y < 5; y++) for (var x = 0; x < w; x++)
+      if (g[y].charAt(x) === '#') r += '<rect x="' + x + '" y="' + y + '" width="1" height="1" fill="' + GOLD[Math.min(7, x + y)] + '"/>';
+    return '<svg viewBox="0 0 ' + w + ' 5" style="width:' + (unit ? 'calc(' + w + ' * ' + unit + ')' : w + 'em') +
+      '" aria-hidden="true" focusable="false">' + r + '</svg>';
+  }
+  return { svg: svg, has: function (ch) { return !!(G[ch] || G[String(ch).toUpperCase()]); } };
+})();
+</script>
 </head>
 <body>
 
@@ -631,10 +840,10 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   <h1 class="sr">voxelbit</h1>
   <div class="slides" id="slides">
     <div class="slide" data-fruit="apple">
-      <div class="title"><canvas class="mark" data-word="voxelbit"></canvas><p class="tagline glow">Discover wonder</p></div>
+      <div class="title"><canvas class="mark" data-word="voxelbit"></canvas><!-- (the v1.9 tag on the t is gone -- user 2026-12-14: "remove the v1.9 text from the voxelbit title"; its code skips without .ver) --><p class="tagline glow">Discover wonder</p></div>
       <!-- the GPU floor, bottom left, set as the bitclient page's MINECRAFT line (user 2026-12-03: "on the apple page, in the
            bottom left say RTX 4000 MINIMUM. styled like this" + a crop of that line) -->
-      <p class="foot foot-c foot-flip foot-flip5"><span class="ff">RTX 4000 minimum</span><span class="ff">Free updates</span><span class="ff">No subscriptions</span><span class="ff">No ads</span><span class="ff">1 hour free trial</span></p>
+      <p class="foot foot-c foot-flip foot-flip5"><span class="ff">RTX 5000 minimum</span><span class="ff">Free updates</span><span class="ff">No subscriptions</span><span class="ff">No ads</span><span class="ff">1 hour free trial</span></p>
       <!-- this page's circles, IN the page so they slide off with it (user 2026-12-03: "have these icons go off the screen with
            the page as well"): Discord + Download (voxelbit.exe) -->
       <div class="under">
@@ -801,7 +1010,7 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   var TFALL = 0.26, E = 0.38, STAGGER = 0.09, DROP_C = 10, LAND_S = 1.1, TAG_AFTER = 0.0;
   // (the tagline's letters: the same fall in its own size -- TDROP_EM letter-heights, so they don't cross the word above -- and
   //  released over the same span as the wordmark's, so the two words come in together)
-  var TDROP_EM = 3.0, tagLs = null, tagDone = false;
+  var TDROP_EM = 3.0, tagLs = null, tagDone = false, verEl = null, verIt = null;
   var PADT = PADC + DROP_C, dropT0 = still ? -1e9 : null, tagged = false;
   var root = document.documentElement, applePanel = document.querySelector('.slide[data-fruit="apple"]');
   var introV = applePanel ? applePanel.querySelector('.take.intro') : null;
@@ -854,6 +1063,7 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     });
   }
   var DEG = Math.PI / 180;
+  function ver_cells_reset() { document.querySelectorAll('.ver .vd').forEach(function (c) { c.style.height = ''; }); }
   function frame(now) {
     var t = still ? 0 : now / 1000;
     for (var q = 0; q < items.length; q++) {
@@ -899,6 +1109,37 @@ html:not(.js) .rv { opacity: 1; transform: none; }
         if (all) tagDone = true;
       }
     }
+    // THE VERSION TAG, STUCK ON THE t (see .ver): letter 7's drop and sway, the same numbers as the canvas draws it with, about
+    // the t's foot -- the canvas pivot (device px) brought into the tag's own untransformed box
+    if (applePanel) {
+      if (!verEl) { verEl = applePanel.querySelector('.ver'); for (var vi = 0; vi < items.length; vi++) if (applePanel.contains(items[vi].cv)) verIt = items[vi]; }
+      var vT = verIt && verIt.letters[7], vs = verEl && vT && vT.pivX !== undefined ? dropClock(now || 0) : null;
+      if (vs !== null && verEl.offsetParent) {
+        var lv = vs - 7 * STAGGER, sv = verEl.style, dv = window.devicePixelRatio || 1, cdv = verIt.cellD;
+        // (its pixel = a fifth of the word's, ROUNDED TO WHOLE DEVICE PIXELS as the word's is, so its squares stay crisp: 1 em = a pixel)
+        var fsv = (Math.max(1, Math.round(cdv / 5)) / dv).toFixed(3) + 'px';
+        if (sv.fontSize !== fsv) { sv.fontSize = fsv; ver_cells_reset(); }
+        if (lv >= 0 && !applePanel.classList.contains('ver-in')) applePanel.classList.add('ver-in');
+        if (lv < 0) sv.opacity = '0';
+        else {
+          var hv = lv > 3 ? [0, 0] : dropHeight(lv);
+          var angv = 4 * DEG * Math.sin(t * 2 * Math.PI / 2.8 - 7 * 0.55) + 1.2 * DEG * Math.sin(t * 2 * Math.PI / 1.3 - 7 * 1.1);
+          var bobv = 0.10 * cdv * Math.sin(t * 2 * Math.PI / 2.1 - 7 * 0.8);
+          // PLACED OFF THE CANVAS ITSELF, not the CSS --k (the two part ways where .open is taller than the screen -- its
+          // 600 px floor on short phones): its left THREE of its pixels past the t's right edge (was one -- user 2026-12-14: "move the
+          // v1.9, over 2 pixels") (word columns 0..31 + PADC),
+          // its top on the word's top row (PADT cells down the canvas); the t's foot, in the same box, its pivot
+          var cr = verIt.cv.getBoundingClientRect(), pr = verEl.offsetParent.getBoundingClientRect();
+          var vx = cr.left - pr.left + ((PADC + verIt.cols) * cdv + 3 * Math.max(1, Math.round(cdv / 5))) / dv, vy = cr.top - pr.top + PADT * cdv / dv;
+          sv.left = vx.toFixed(2) + 'px'; sv.top = vy.toFixed(2) + 'px';
+          sv.transformOrigin = (cr.left - pr.left + vT.pivX / dv - vx).toFixed(2) + 'px ' + (cr.top - pr.top + vT.pivY / dv - vy).toFixed(2) + 'px';
+          sv.opacity = Math.min(1, lv / 0.06).toFixed(3);
+          sv.translate = '0 ' + ((bobv - hv[0] * cdv) / dv).toFixed(2) + 'px';
+          sv.rotate = angv.toFixed(5) + 'rad';
+          sv.scale = (1 + 0.10 * hv[1]).toFixed(3) + ' ' + (1 - 0.16 * hv[1]).toFixed(3);
+        }
+      }
+    }
     if (!still) requestAnimationFrame(frame);
   }
   requestAnimationFrame(frame);
@@ -919,7 +1160,9 @@ html:not(.js) .rv { opacity: 1; transform: none; }
    The 2024 -- 2026 line wears the same band, its comet running left to right (head across in 2.6 s, on past the end).
    Everything that does not move (each pixel's place round the edge and its share of the band) is worked out once per size;
    a frame only lights the band's pixels. */
-(function () {
+(function () { function ledStart() {   // (run once the page is parsed: the video player's buttons come after this script)
+  // (RAINBOW, as bitclient's: gold was tried 2026-12-14 -- [[255,214,112],[233,196,106],[204,146,48],[246,184,72]] -- and the
+  //  user went straight back: "go back to rainbow")
   var STOPS = [[70,150,255],[170,110,255],[255,80,150],[255,170,70]];
   var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
   var items = [];
@@ -1019,6 +1262,8 @@ html:not(.js) .rv { opacity: 1; transform: none; }
   }
   requestAnimationFrame(frame);
   window.addEventListener('resize', function () { items.forEach(function (it) { it.w = -1; }); });
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ledStart); else ledStart();
 })();
 </script>
 <script>
@@ -1054,8 +1299,22 @@ html:not(.js) .rv { opacity: 1; transform: none; }
 })();
 </script>
 <div class="gp" id="gp" hidden role="dialog" aria-label="Gameplay video">
-  <video id="gpVideo" controls playsinline preload="none"><source src="gameplay.mp4?v=1" type="video/mp4"></video>
-  <button class="gp-x" id="gpClose" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+  <video id="gpVideo" playsinline preload="none"><source src="gameplay.mp4?v=1" type="video/mp4"></video>
+  <div class="gp-bar" id="gpBar">
+    <span class="gp-t" id="gpTime">0:00 / 0:00</span>
+    <div class="gp-s" id="gpSeek" role="slider" tabindex="0" aria-label="Seek" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><div class="tr"><div class="bf" id="gpBuf"></div><div class="fl" id="gpFill"></div></div><div class="gp-k" id="gpKnob"></div></div>
+  </div>
+  <!-- the arrows: Lucide "chevron-left" / "chevron-right" (ISC licence, lucide.dev) -->
+  <!-- THE MIDDLE ROW: older, play / pause, newer -- centred, half way down from the screen's middle to its bottom -->
+  <div class="gp-mid" id="gpMid">
+  <button class="gp-b" id="gpPlay" type="button" aria-label="Play or pause"><span class="circ-disc led"><svg class="ic-play" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg><svg class="ic-pause" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></svg></span></button>
+    <button class="gp-x" id="gpClose" type="button" aria-label="Close"><span class="circ-disc led"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></span></button>
+    <div class="gp-vol">
+      <div class="gp-vpop" id="gpVPop"><div class="gp-vbox"><div class="gp-s side" id="gpVolS" role="slider" tabindex="0" aria-label="Volume" aria-orientation="horizontal" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><div class="tr"><div class="fl" id="gpVFill"></div></div><div class="gp-k" id="gpVKnob"></div></div></div></div>
+      <button class="gp-b" id="gpMute" type="button" aria-label="Mute"><span class="circ-disc led"><svg class="ic-vol" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg><svg class="ic-mute" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" fill="currentColor"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg></span></button>
+    </div>
+  </div>
+  <!-- (THE VERSION NUMBER IS GONE -- user 2026-12-14: "rewmove the version number from the top"; showVer skips without #gpVer) -->
 </div>
 <script>
 /* GAMEPLAY: the button opens the v1.9 trailer over the whole page, in the browser window (never monitor fullscreen -- user
@@ -1076,13 +1335,254 @@ html:not(.js) .rv { opacity: 1; transform: none; }
     if (gp.hidden) return;
     v.pause();
     gp.classList.remove('on');
-    setTimeout(function () { gp.hidden = true; }, 350);
+    setTimeout(function () { if (!gp.classList.contains('on')) gp.hidden = true; }, 800);
     open.focus({ preventScroll: true });
   }
+  // THE UPDATE CLIPS (see .gp-arr): oldest first; it opens on the newest. Add a clip here (its file uploaded first)
+  var CLIPS = [ { src: 'gameplay-v1.7.mp4?v=1', name: 'v1.7' }, { src: 'gameplay-v1.8.mp4?v=1', name: 'v1.8' },
+                { src: 'gameplay.mp4?v=1', name: 'v1.9' } ];
+  var clip = CLIPS.length - 1, srcEl = v.querySelector('source'), verEl = document.getElementById('gpVer');
+  gp.classList.toggle('single', CLIPS.length < 2);
+  // THE DISSOLVE (see .gp-xf): the frame on screen now, frozen on a canvas over the video, fades once the next clip shows
+  function dissolve() {
+    if (gp.hidden || !gp.classList.contains('on') || !v.videoWidth) return;
+    var c = document.createElement('canvas');
+    c.width = v.videoWidth; c.height = v.videoHeight; c.className = 'gp-xf';
+    try { c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); } catch (err) { return; }
+    gp.querySelectorAll('.gp-xf').forEach(function (o) { o.remove(); });
+    v.insertAdjacentElement('afterend', c);
+    var gone = false;
+    function fade() {
+      if (gone) return; gone = true;
+      v.removeEventListener('playing', fade); v.removeEventListener('seeked', fade); v.removeEventListener('loadeddata', fade);
+      requestAnimationFrame(function () { requestAnimationFrame(function () { c.style.opacity = '0'; }); });
+      setTimeout(function () { c.remove(); }, 900);
+    }
+    v.addEventListener('playing', fade); v.addEventListener('seeked', fade); v.addEventListener('loadeddata', fade);
+    setTimeout(fade, 2500);   // (a slow network: never leave the old frame up)
+  }
+  // THE VERSION COUNTS UP ON EVERY CLIP CHANGE (user 2026-12-14: "when gonig from update, have the version number have the same
+  // animation that the version number does when first clicking on the website and it counts up"): the wordmark tag's drum --
+  // the clip's number reached a tenth every 150 ms, each digit's cell rolling its new row up in 95 ms, both digits together
+  // or neither, the last number re-asserted until it takes. A new switch mid-count carries on from where it is (the token)
+  // (...FROM THE NUMBER SHOWN, NOT FROM 0 -- user 2026-12-14: "no dont restart to 0, just count up or down from the current
+  //  version number": v1.9 -> v1.8 is one step down; verNow = the tenths on screen)
+  var verTok = 0, verNow = -1, verStill = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function showVer(name, count) {
+    if (!verEl || !window.VBPIX) return;
+    var g = window.VBPIX.svg, tok = ++verTok, m = /^v(\d)\.(\d)$/.exec(name);
+    verEl.setAttribute('aria-label', name);
+    var total = m ? Number(m[1]) * 10 + Number(m[2]) : -1;
+    if (!m || !count || verStill || verNow < 0) {
+      verEl.innerHTML = name.split('').map(function (ch) { return g(ch); }).join('');
+      verNow = total; return;
+    }
+    function cell(ch) { return '<span class="vd"><span class="vdr"><i>' + g(ch) + '</i></span></span>'; }
+    var from = (verNow / 10).toFixed(1);
+    verEl.innerHTML = g('v') + cell(from[0]) + g('.') + cell(from[2]);
+    var cells = [].slice.call(verEl.querySelectorAll('.vd'));
+    cells[0].dataset.v = from[0]; cells[1].dataset.v = from[2];
+    function roll(c, ch) {
+      var strip = c.firstElementChild;
+      if (c.dataset.v === ch || strip.dataset.busy) return;
+      c.dataset.v = ch;
+      var row = document.createElement('i'); row.innerHTML = g(ch); strip.appendChild(row);
+      var h = strip.firstElementChild.offsetHeight;
+      c.style.height = h + 'px';
+      strip.dataset.busy = '1';
+      requestAnimationFrame(function () {
+        if (!strip.dataset.busy) return;
+        strip.style.transition = 'transform 0.09s cubic-bezier(0.3, 0.85, 0.35, 1)';
+        strip.style.transform = 'translateY(' + (-h) + 'px)';
+      });
+      setTimeout(function () {
+        strip.style.transition = 'none'; strip.style.transform = 'translateY(0)';
+        while (strip.children.length > 1) strip.removeChild(strip.firstElementChild);
+        delete strip.dataset.busy;
+      }, 95);
+    }
+    function set(vs) {
+      if (cells.some(function (c) { return c.firstElementChild.dataset.busy; })) return;
+      roll(cells[0], vs[0]); roll(cells[1], vs[2]);
+    }
+    var want = m[1] + '.' + m[2], n = verNow;
+    (function tick() {
+      if (tok !== verTok) return;
+      if (n !== total) { n += n < total ? 1 : -1; verNow = n; set((n / 10).toFixed(1)); }
+      if (n !== total) { setTimeout(tick, 150); return; }
+      (function settle() {
+        if (tok !== verTok || (cells[0].dataset.v === want[0] && cells[1].dataset.v === want[2])) return;
+        set(want); setTimeout(settle, 150);
+      })();
+    })();
+  }
+  function setClip(i, play) {
+    dissolve();
+    clip = (i + CLIPS.length) % CLIPS.length;
+    if (srcEl.getAttribute('src') !== CLIPS[clip].src) { v.pause(); srcEl.setAttribute('src', CLIPS[clip].src); v.load(); }
+    else { try { v.currentTime = 0; } catch (err) {} }
+    showVer(CLIPS[clip].name, play);   // (an arrow counts it up; opening shows it at rest)
+    if (play) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+  }
+  // (THE ARROWS ARE GONE -- user 2026-12-14: "so basically just remove the arrows": the player opens on the newest clip; setClip
+  //  and the count-up stay for when switching comes back)
+  open.addEventListener('click', function () { setClip(CLIPS.length - 1, false); });
   open.addEventListener('click', show);
   x.addEventListener('click', hide);
   v.addEventListener('ended', hide);
   document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+
+  // THE OWN CONTROLS (2026-12-13): play, time, red seek bar, upright volume
+  var $ = function (id) { return document.getElementById(id); };
+  var playB = $('gpPlay'), time = $('gpTime'), seek = $('gpSeek'), fill = $('gpFill'), knob = $('gpKnob'), buf = $('gpBuf'),
+      muteB = $('gpMute'), volS = $('gpVolS'), vFill = $('gpVFill'), vKnob = $('gpVKnob'), vPop = $('gpVPop');
+  function fmt(s) { s = Math.max(0, Math.floor(s || 0)); return Math.floor(s / 60) + ':' + ('0' + s % 60).slice(-2); }
+  function toggle() { if (v.paused) { var p = v.play(); if (p && p.catch) p.catch(function () {}); } else v.pause(); }
+  function drawSeek() {
+    var d = v.duration || 0, f = d ? v.currentTime / d : 0;
+    fill.style.width = knob.style.left = (f * 100) + '%';
+    seek.setAttribute('aria-valuenow', Math.round(f * 100));
+    time.textContent = fmt(v.currentTime) + ' / ' + fmt(d);
+    if (d && v.buffered.length) buf.style.width = (v.buffered.end(v.buffered.length - 1) / d * 100) + '%';
+  }
+  function drawVol() {
+    var f = v.muted ? 0 : v.volume;
+    vFill.style.width = vKnob.style.left = (f * 100) + '%';
+    volS.setAttribute('aria-valuenow', Math.round(f * 100));
+    gp.classList.toggle('muted', f === 0);
+  }
+  function setVol(f) { f = Math.min(1, Math.max(0, f)); v.volume = f; v.muted = f === 0; }
+  // drag: the pointer held on a slider sets it, wherever it moves while held
+  function drag(el, at, after) {
+    el.addEventListener('pointerdown', function (e) {
+      if (e.button !== 0) return;
+      e.preventDefault(); el.focus({ preventScroll: true });
+      el.setPointerCapture(e.pointerId); el.classList.add('drag'); if (after) after(true);
+      at(e);
+      function mv(ev) { at(ev); }
+      function up() { el.classList.remove('drag'); if (after) after(false);
+        el.removeEventListener('pointermove', mv); el.removeEventListener('pointerup', up); el.removeEventListener('pointercancel', up); }
+      el.addEventListener('pointermove', mv); el.addEventListener('pointerup', up); el.addEventListener('pointercancel', up);
+    });
+  }
+  drag(seek, function (e) {
+    var r = seek.getBoundingClientRect(), f = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+    if (v.duration) { v.currentTime = f * v.duration; drawSeek(); }
+  });
+  drag(volS, function (e) {
+    var r = volS.querySelector('.tr').getBoundingClientRect();
+    setVol((e.clientX - r.left) / r.width);
+  }, function (on) {
+    vPop.classList.toggle('drag', on);
+    // SHUT THE MOMENT IT IS LET GO (user 2026-12-14: "have the voume slider close imnmeditaly after using it"): hover and focus
+    // would hold it open; .shut overrides both until the mouse leaves the volume button and comes back
+    if (!on) { vPop.classList.add('shut'); volS.blur(); }
+  });
+  volS.closest('.gp-vol').addEventListener('pointerleave', function () { vPop.classList.remove('shut'); });
+  seek.addEventListener('keydown', function (e) {
+    var k = e.key === 'ArrowRight' || e.key === 'ArrowUp' ? 5 : e.key === 'ArrowLeft' || e.key === 'ArrowDown' ? -5 : 0;
+    if (k && v.duration) { e.preventDefault(); v.currentTime = Math.min(v.duration, Math.max(0, v.currentTime + k)); }
+  });
+  volS.addEventListener('keydown', function (e) {
+    var k = e.key === 'ArrowUp' || e.key === 'ArrowRight' ? 0.1 : e.key === 'ArrowDown' || e.key === 'ArrowLeft' ? -0.1 : 0;
+    if (k) { e.preventDefault(); setVol((v.muted ? 0 : v.volume) + k); }
+  });
+  var lastVol = 1;
+  muteB.addEventListener('click', function () {
+    if (v.muted || v.volume === 0) setVol(lastVol || 1); else { lastVol = v.volume; v.muted = true; }
+  });
+  playB.addEventListener('click', toggle);
+  v.addEventListener('click', toggle);
+  v.addEventListener('play', function () { gp.classList.add('playing'); wake(); });
+  v.addEventListener('pause', function () { gp.classList.remove('playing'); wake(); });
+  v.addEventListener('timeupdate', drawSeek);
+  v.addEventListener('loadedmetadata', drawSeek);
+  v.addEventListener('progress', drawSeek);
+  v.addEventListener('volumechange', drawVol);
+  document.addEventListener('keydown', function (e) {
+    if (gp.hidden || e.target === seek || e.target === volS) return;
+    if (e.key === ' ' || e.key === 'k') { if (e.target.tagName === 'BUTTON' && e.key === ' ') return; e.preventDefault(); toggle(); }
+  });
+  // the bar hides 2.5 s after the mouse stops, while it plays (never while a slider is held)
+  var idleT = 0;
+  function wake() {
+    gp.classList.remove('idle'); clearTimeout(idleT);
+    idleT = setTimeout(function () {
+      // (paused, closed, held or hovered: stays up, no new timer -- the next move or play starts one)
+      if (!gp.hidden && !v.paused && !gp.querySelector('.drag') && !gp.querySelector('.gp-vol:hover')) gp.classList.add('idle');
+    }, 1000);   // (1 s -- user 2026-12-14: "make the buttons hide after 1 second"; was 2.5 s)
+  }
+  gp.addEventListener('pointermove', wake);
+  gp.addEventListener('pointerdown', wake);
+  drawSeek(); drawVol();
+})();
+</script>
+<script>
+/* THE VERSION COUNTS UP (user 2026-12-14: "have it count up from 0.0 like done before"): the old page's drum, as it was
+   (git 45cf56e96^ website/index.html) -- v0.0 -> VER_TO a tenth at a time, every STEP_MS; the step MEASURED off the row
+   (never derived); both digits roll together or neither (a units 1 under a mid-roll tenths 9 once read a version that never
+   shipped); the cleanup on a timeout, not in the frame callback (rAF stops in a background tab and the gate would stay shut);
+   the last number re-asserted until it takes. Starts as the label lets go in the word's drop (.ver-in on the apple panel);
+   at once for .skipped; reduced motion: the number at rest. */
+(function () {
+  var VER_TO = 1.9;    // WHAT THE DRUM COUNTS UP TO -- the one place it is written
+  var STEP_MS = 150;   // the old tick; the 95 ms roll lands well inside it
+  function glyph(ch) { return window.VBPIX.svg(ch); }   // (THE PAGE'S PIXEL TEXT, in the head)
+  var ver = document.querySelector('.ver');
+  if (!ver) return;
+  var want = VER_TO.toFixed(1), still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function drum(ch, c0) { return '<span class="vd" data-c="' + c0 + '"><span class="vdr"><i>' + glyph(ch) + '</i></span></span>'; }
+  function at(html, c0) { return '<span data-c="' + c0 + '" style="display:block">' + html + '</span>'; }
+  ver.innerHTML = at(glyph('v'), 0) + drum(still ? want[0] : '0', 5) + at(glyph('.'), 9) + drum(still ? want[2] : '0', 11);
+  var cells = [].slice.call(ver.querySelectorAll('.vd'));
+  // (GOLD AGAIN -- user 2026-12-14: "make it gold agian": the cells keep glyph()'s GOLD[row + column]. Tried and dropped the
+  //  same day: the LED rainbow along the tag, then the whole tag one LED colour at a time, cycling)
+  if (still) return;
+  function verRoll(cell, ch) {
+    var strip = cell.firstElementChild;
+    if (cell.dataset.v === ch || strip.dataset.busy) return;
+    cell.dataset.v = ch;
+    var row = document.createElement('i'); row.innerHTML = glyph(ch); strip.appendChild(row);
+    var h = strip.firstElementChild.offsetHeight;
+    if (!cell.style.height) cell.style.height = h + 'px';
+    strip.dataset.busy = '1';
+    requestAnimationFrame(function () {
+      if (!strip.dataset.busy) return;
+      strip.style.transition = 'transform 0.09s cubic-bezier(0.3, 0.85, 0.35, 1)';
+      strip.style.transform = 'translateY(' + (-h) + 'px)';
+    });
+    setTimeout(function () {
+      strip.style.transition = 'none'; strip.style.transform = 'translateY(0)';
+      while (strip.children.length > 1) strip.removeChild(strip.firstElementChild);
+      delete strip.dataset.busy;
+    }, 95);
+  }
+  function verSet(vs) {
+    if (cells.some(function (c) { return c.firstElementChild.dataset.busy; })) return;
+    verRoll(cells[0], vs[0]); verRoll(cells[1], vs[2]);
+  }
+  // (a resize changes the cell: let the window take the new row's height)
+  window.addEventListener('resize', function () { cells.forEach(function (c) { c.style.height = ''; }); });
+  function run() {
+    var n = 0, total = Math.round(VER_TO * 10);
+    (function tick() {
+      verSet((n / 10).toFixed(1));
+      if (n++ < total) { setTimeout(tick, STEP_MS); return; }
+      (function settle() {
+        if (cells[0].dataset.v === want[0] && cells[1].dataset.v === want[2]) return;
+        verSet(want); setTimeout(settle, STEP_MS);
+      })();
+    })();
+  }
+  var panel = ver.closest('.slide'), root = document.documentElement, started = false;
+  function go() {
+    if (started) return;
+    if ((panel && panel.classList.contains('ver-in')) || root.classList.contains('skipped')) {
+      started = true;
+      if (document.fonts && document.fonts.ready) document.fonts.ready.then(run); else run();
+    } else setTimeout(go, 100);
+  }
+  go();
 })();
 </script>
 </body>

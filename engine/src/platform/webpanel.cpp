@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <mutex>
 #include <thread>
 
@@ -118,14 +119,40 @@ class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHand
     IMPLEMENT_REFCOUNTING(Client);
 };
 
-class App : public CefApp {
+// A WINDOW CHROMIUM OPENS ON ITS OWN (a restored session, its start-up window): closed as it opens -- the game's browsers
+// all carry their own Client, so anything that falls to this default client is none of ours
+class Closer : public CefClient, public CefLifeSpanHandler {
   public:
+    CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
+    void OnAfterCreated(CefRefPtr<CefBrowser> b) override {
+        if (b) b->GetHost()->CloseBrowser(true);
+    }
+    IMPLEMENT_REFCOUNTING(Closer);
+};
+
+class App : public CefApp, public CefBrowserProcessHandler {
+  public:
+    CefRefPtr<CefBrowserProcessHandler> GetBrowserProcessHandler() override { return this; }
+    CefRefPtr<CefClient> GetDefaultClient() override {
+        if (!closer_) closer_ = new Closer;
+        return closer_;
+    }
+    CefRefPtr<Closer> closer_;
     void OnBeforeCommandLineProcessing(const CefString &, CefRefPtr<CefCommandLine> cl) override {
         // (ITS GPU ON, user 2026-10-31: "the latency is also really bad" -- painted on the CPU a 5.6 MP page and a playing
         //  video crawled; Chromium's raster and video decode on the 4070, its frames read back to us)
         cl->AppendSwitch("enable-gpu-rasterization");
         cl->AppendSwitch("hide-scrollbars");   // (user 2026-11-19: "remove the scroll slider in the internet")
         cl->AppendSwitchWithValue("autoplay-policy", "no-user-gesture-required");
+        // NO WINDOWS OF CHROMIUM'S OWN (user 2026-12-18: "when opening fps.bat its still opening like 6 windows"): CEF runs
+        // as Chrome, and Chrome opened its start-up window and RESTORED its last session's -- one more each time the game
+        // was ended by force (cef.log: "Creating a chrome browser without a client", 2, then 6). Only the game's browsers
+        // now; the saved session is cleared at start too (WebPanel::start)
+        cl->AppendSwitch("no-startup-window");
+        cl->AppendSwitch("disable-session-crashed-bubble");
+        cl->AppendSwitch("hide-crash-restore-bubble");
+        cl->AppendSwitch("no-first-run");
+        cl->AppendSwitch("no-default-browser-check");
     }
     IMPLEMENT_REFCOUNTING(App);
 };
@@ -139,6 +166,12 @@ uint32_t cefMods(uint32_t mods, uint32_t buttons) {
     if (buttons & 2) f |= EVENTFLAG_MIDDLE_MOUSE_BUTTON;
     if (buttons & 4) f |= EVENTFLAG_RIGHT_MOUSE_BUTTON;
     return f;
+}
+
+// how many started panels share the process's CEF (see WebPanel::start)
+int &cefUsers() {
+    static int n = 0;
+    return n;
 }
 
 }  // namespace
@@ -170,7 +203,23 @@ bool WebPanel::start(const std::string &exeDir, const std::string &cacheDir) {
         p_->err = "libcef.dll or voxelbit-web.exe is not beside the game";
         return false;
     }
+    // CEF ONCE A PROCESS, SHARED (user 2026-12-18, the fps.bat main menu = voxelbit.net in Chromium -- splash.h): the menu's
+    // panel starts it on the main thread before the game's own /web panel may; the second panel only counts itself in, and
+    // CEF goes down with the last of them (shutdown) -- both on the main thread, as CEF asks
+    if (cefUsers() > 0) {
+        ++cefUsers();
+        p_->started = true;
+        p_->client = new Client;
+        return true;
+    }
     CreateDirectoryA(cacheDir.c_str(), nullptr);
+    // (CHROME'S SAVED SESSION -- the windows it reopens at start -- cleared: the game opens its own pages; cookies and
+    //  logins are elsewhere in the profile and stay)
+    {
+        std::error_code ec;
+        std::filesystem::remove_all(std::filesystem::path(cacheDir) / "Default" / "Sessions", ec);   // (Chrome's profile: <root>\Default)
+        std::filesystem::remove_all(std::filesystem::path(cacheDir) / "profile" / "Sessions", ec);
+    }
     CefMainArgs args(GetModuleHandleA(nullptr));
     CefSettings s;
     s.no_sandbox = 1;
@@ -188,6 +237,7 @@ bool WebPanel::start(const std::string &exeDir, const std::string &cacheDir) {
         p_->err = "CefInitialize failed (see " + cacheDir + "\\cef.log)";
         return false;
     }
+    ++cefUsers();
     p_->started = true;
     p_->client = new Client;
     return true;
@@ -338,8 +388,37 @@ void WebPanel::shutdown() {
         for (int i = 0; i < 200 && !p_->client->closed; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
     p_->client = nullptr;
-    CefShutdown();
+    if (--cefUsers() <= 0) {
+        cefUsers() = 0;
+        CefShutdown();
+    }
     p_->started = false;
+}
+
+void WebPanel::openChild(void *parent, const std::string &url, int x, int y, int w, int h) {
+    if (!p_->started || p_->client->get()) return;
+    CefWindowInfo wi;
+    wi.SetAsChild(static_cast<HWND>(parent), CefRect(x, y, std::max(1, w), std::max(1, h)));
+    wi.style &= ~DWORD(WS_VISIBLE);   // (shown by the caller once the page is ready)
+    CefBrowserSettings bs;
+    bs.background_color = CefColorSetARGB(255, 0, 0, 0);
+    CefBrowserHost::CreateBrowser(wi, p_->client, url, bs, nullptr, nullptr);
+}
+
+void WebPanel::close() {
+    if (auto hst = p_->host()) hst->CloseBrowser(true);
+}
+
+void WebPanel::exec(const std::string &js) {
+    if (!p_->client) return;
+    if (CefRefPtr<CefBrowser> b = p_->client->get()) {
+        CefRefPtr<CefFrame> f = b->GetMainFrame();
+        if (f) f->ExecuteJavaScript(js, f->GetURL(), 0);
+    }
+}
+
+void WebPanel::setFrameRate(int fps) {
+    if (auto hst = p_->host()) hst->SetWindowlessFrameRate(std::clamp(fps, 1, 240));
 }
 
 #else   // -- no CEF: a browser that never opens ------------------------------------------------------------------------
@@ -375,6 +454,10 @@ void WebPanel::character(uint32_t, uint32_t) {}
 void WebPanel::focus(bool) {}
 bool WebPanel::takeDirty(std::vector<uint8_t> *, int *, int *, int *, int *, int *, int *) { return false; }
 void WebPanel::shutdown() {}
+void WebPanel::openChild(void *, const std::string &, int, int, int, int) {}
+void WebPanel::close() {}
+void WebPanel::exec(const std::string &) {}
+void WebPanel::setFrameRate(int) {}
 
 #endif
 

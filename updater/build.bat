@@ -46,6 +46,12 @@ if not exist pubkey.h ( echo updater: no pubkey.h -- run  py -3 tools\publish_up
 >> launcher.rc echo POSTER RCDATA "..\\engine\\assets\\loading\\poster.jpg"
 >> launcher.rc echo TICK RCDATA "..\\engine\\assets\\loading\\tick.wav"
 >> launcher.rc echo FONT RCDATA "..\\game\\assets\\fonts\\Jost-Medium.ttf"
+>> launcher.rc echo LOOP RCDATA "..\\engine\\assets\\loading\\bg_video_loop.txt"
+REM (the game's own voxel row, its pictures: each file of engine\assets\loading\bar\ as BAR_<name>_<ext> -- updater.cpp loadingDir)
+for %%F in ("..\engine\assets\loading\bar\*.*") do (
+  set "BN=%%~nF" & set "BX=%%~xF" & set "BX=!BX:.=!"
+  >> launcher.rc echo BAR_!BN!_!BX! RCDATA "..\\engine\\assets\\loading\\bar\\%%~nxF"
+)
 rc /nologo /fo launcher.res launcher.rc
 if errorlevel 1 ( echo updater: the resources did not compile. & exit /b 1 )
 
