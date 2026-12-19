@@ -233,3 +233,7 @@ website/site/
 
 # personal Claude Code settings
 .claude/settings.local.json
+
+# THE LAUNCHER IS PRIVATE (user 2026-12-18: "stop tracking the updater folder in the public repo"): updater/ lives in the
+# private TheAvroid/voxelbit-launcher repo; the files stay here on disk, this public repo no longer carries them
+updater/
