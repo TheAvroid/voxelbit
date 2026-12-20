@@ -989,15 +989,19 @@ void ForestApp::drawConsoleBox(Gui *pGui, float fbH) {
     // THE AMMO COUNT, IN THE PANEL'S FACE (user 2026-11-20: "the ammo counter ... is still using the old pixel text... use
     // the new modern text"): where setStackBadge put it (gAmmoX/Y, beside the gun as the [K] card places it), Jost, white,
     // a soft shadow under it so it reads over the bright sky -- while it is fresh (set this frame or the last few)
+    // ...BACK IN THE PIXEL TEXT (user 2026-12-18: "make the ammo count the pixel text"): the game's own px3 face, at a whole
+    // number of its cells -- a multiple of ten pixels (app_hud.inl: only those land each cell on whole screen pixels), so the
+    // squares stay square -- the nearest one to the size it had
     if (gAmmoText[0] && gAmmoAtMs >= 0.0 && simMs_ - gAmmoAtMs < 120.0 && !menuOpen_ && !cinema_) {
         styleV2 as(pGui, px3_, 1.0f, fbH);
-        px3Font af(yFont_ ? yFont_ : px3_);
+        px3Font af(px3_ ? px3_ : yFont_);
         ImFont *f = ImGui::GetFont();
-        const ImVec2 ts = f->CalcTextSizeA(gAmmoPx, 1e9f, 0.0f, gAmmoText);
+        const float ammoPx = px3_ ? std::max(10.0f, std::round(gAmmoPx / 10.0f) * 10.0f) : gAmmoPx;
+        const ImVec2 ts = f->CalcTextSizeA(ammoPx, 1e9f, 0.0f, gAmmoText);
         const ImVec2 at(floorf(gAmmoLeft ? gAmmoX : gAmmoX - 0.5f * ts.x), floorf(gAmmoY - 0.5f * ts.y));   // (the mph's left end at the point)
         ImDrawList *dl = ImGui::GetBackgroundDrawList();
-        dl->AddText(f, gAmmoPx, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 110), gAmmoText);
-        dl->AddText(f, gAmmoPx, at, gAmmoText[0] == '0' && gAmmoText[1] == 0 ? IM_COL32(255, 96, 80, 255) : IM_COL32(255, 255, 255, 255), gAmmoText);
+        dl->AddText(f, ammoPx, ImVec2(at.x + 2.0f, at.y + 2.0f), IM_COL32(0, 0, 0, 110), gAmmoText);
+        dl->AddText(f, ammoPx, at, gAmmoText[0] == '0' && gAmmoText[1] == 0 ? IM_COL32(255, 96, 80, 255) : IM_COL32(255, 255, 255, 255), gAmmoText);
     }
     // THE CANOE'S PROMPT (user 2026-11-28: "when the user has his mouse over the canoe, have a pop up in 3d space above the
     // canoe with has a white circle with the letter e"): while your crosshair is on the canoe you are out of (canoeAimed --

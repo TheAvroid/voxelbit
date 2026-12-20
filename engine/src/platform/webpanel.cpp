@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -22,6 +23,8 @@
 #include "include/cef_life_span_handler.h"
 #include "include/cef_load_handler.h"
 #include "include/cef_render_handler.h"
+#include "include/cef_request_handler.h"
+#include "include/cef_resource_request_handler.h"
 #endif
 
 namespace v2 {
@@ -29,8 +32,50 @@ namespace v2 {
 #if V2_HAS_CEF
 namespace {
 
+// NO ADS (user 2026-12-19: "can you make my youtube have no ads with an addon?"): CEF does not run Chrome extensions, so
+// uBlock Origin cannot be installed -- the blocking is built in, in two halves. THIS half refuses the requests that only
+// ever carry ads or report on them; the other half (websub.cpp, the renderer) strips the ads out of YouTube's own
+// player data before its scripts see them and skips any that still get through. YouTube serves most video ads from its
+// own hosts, so a host list alone does not stop them -- it is the paths under youtube.com that matter here.
+// (imasdk.googleapis.com is NOT on the list: other sites' players need Google's IMA SDK just to start a video.)
+bool isAdRequest(const std::string &u) {
+    const size_t s = u.find("://");
+    if (s == std::string::npos) return false;
+    const size_t h0 = s + 3, h1 = u.find_first_of("/:?#", h0);
+    std::string host = u.substr(h0, h1 == std::string::npos ? std::string::npos : h1 - h0);
+    std::transform(host.begin(), host.end(), host.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+    std::string path;   // (from the first '/' after the host -- a port comes before it)
+    if (h1 != std::string::npos && u[h1] != '?' && u[h1] != '#') {
+        const size_t p = u.find('/', h1);
+        if (p != std::string::npos) path = u.substr(p);
+    }
+    auto under = [&](const char *d) {   // host is d, or a subdomain of it
+        const size_t n = std::strlen(d);
+        return host.size() >= n && host.compare(host.size() - n, n, d) == 0 && (host.size() == n || host[host.size() - n - 1] == '.');
+    };
+    static const char *kAdHosts[] = {"doubleclick.net", "googlesyndication.com", "googleadservices.com", "googletagservices.com",
+                                     "adservice.google.com"};
+    for (const char *d : kAdHosts)
+        if (under(d)) return true;
+    if (under("youtube.com")) {
+        static const char *kAdPaths[] = {"/pagead/", "/api/stats/ads", "/get_midroll_", "/ptracking"};
+        for (const char *p : kAdPaths)
+            if (path.compare(0, std::strlen(p), p) == 0) return true;
+    }
+    return false;
+}
+
+class AdBlock : public CefResourceRequestHandler {
+  public:
+    ReturnValue OnBeforeResourceLoad(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest> req, CefRefPtr<CefCallback>) override {
+        return req && isAdRequest(req->GetURL().ToString()) ? RV_CANCEL : RV_CONTINUE;
+    }
+    IMPLEMENT_REFCOUNTING(AdBlock);
+};
+
 // ONE BROWSER, OFF SCREEN: CEF's UI thread paints into `frame` (under `m`); the game's main thread takes it
-class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHandler, public CefDisplayHandler, public CefLoadHandler {
+class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHandler, public CefDisplayHandler, public CefLoadHandler,
+               public CefRequestHandler {
   public:
     std::mutex m;
     std::vector<uint8_t> frame;   // the whole view, kept: each paint copies only its dirty rectangles into it
@@ -48,6 +93,13 @@ class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHand
     CefRefPtr<CefLifeSpanHandler> GetLifeSpanHandler() override { return this; }
     CefRefPtr<CefDisplayHandler> GetDisplayHandler() override { return this; }
     CefRefPtr<CefLoadHandler> GetLoadHandler() override { return this; }
+    CefRefPtr<CefRequestHandler> GetRequestHandler() override { return this; }
+    // (every request of the page asks here first -- on CEF's IO thread; the one AdBlock is stateless, so sharing it is safe)
+    CefRefPtr<CefResourceRequestHandler> GetResourceRequestHandler(CefRefPtr<CefBrowser>, CefRefPtr<CefFrame>, CefRefPtr<CefRequest>, bool,
+                                                                   bool, const CefString &, bool &) override {
+        return adBlock_;
+    }
+    const CefRefPtr<AdBlock> adBlock_ = new AdBlock;
 
     // (the view in CSS pixels -- the device pixels over the scale -- and the scale, so CEF paints w x h device pixels)
     void GetViewRect(CefRefPtr<CefBrowser>, CefRect &rect) override {
@@ -96,7 +148,7 @@ class Client : public CefClient, public CefRenderHandler, public CefLifeSpanHand
     }
     // A NEW WINDOW (a link with target=_blank, window.open): the panel's one page goes there instead
     bool OnBeforePopup(CefRefPtr<CefBrowser> b, CefRefPtr<CefFrame>, int, const CefString &target_url, const CefString &,
-                       WindowOpenDisposition, bool, const CefPopupFeatures &, CefWindowInfo &, CefRefPtr<CefClient> &,
+                       CefLifeSpanHandler::WindowOpenDisposition /* (CefRequestHandler has one too) */, bool, const CefPopupFeatures &, CefWindowInfo &, CefRefPtr<CefClient> &,
                        CefBrowserSettings &, CefRefPtr<CefDictionaryValue> &, bool *) override {
         if (b && !target_url.empty()) b->GetMainFrame()->LoadURL(target_url);
         return true;

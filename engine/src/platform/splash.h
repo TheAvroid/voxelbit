@@ -1049,11 +1049,12 @@ class Splash {
             if (lit <= 0.0f) return false;
             float p = f + flow;
             p = (p - std::floor(p)) * 4.0f;
-            const int k0 = std::min(3, int(p)), k1 = (k0 + 1) & 3;
+            const int k0 = std::min(3, int(p));
             float mm = p - float(k0);
             mm = mm * mm * (3.0f - 2.0f * mm);
-            float col[3];
-            for (int i = 0; i < 3; ++i) col[i] = (kLedStops[k0][i] + (kLedStops[k1][i] - kLedStops[k0][i]) * mm) / 255.0f;
+            float col[3];   // (ledMix: never grey between peach and blue -- 2026-12-19)
+            ledMix(k0, mm, &col[0], &col[1], &col[2]);
+            for (int i = 0; i < 3; ++i) col[i] /= 255.0f;
             const float hot = behind < 0.06f ? 0.55f * (1.0f - behind / 0.06f) : behind > 0.97f ? 0.55f * (behind - 0.97f) / 0.03f : 0.0f;
             const float lift = 1.0f - (1.0f - 0.25f) * (1.0f - hot);
             for (int i = 0; i < 3; ++i) col[i] += (1.0f - col[i]) * lift;
@@ -1431,13 +1432,37 @@ class Splash {
     // THE LED'S RAINBOW (the settings panel's LED colours -- blue, violet, pink, peach, back to blue): the LED pill's fill
     // and the voxel row's lit voxels. f wraps 0..1 round the four.
     static constexpr float kLedStops[5][3] = {{70, 150, 255}, {170, 110, 255}, {255, 80, 150}, {255, 170, 70}, {70, 150, 255}};
+    // NEVER GREY ON THE WAY ROUND (user 2026-12-19: "the loading voxels seem to get desaturated a certain spot in its color
+    // cycle"): stop k to k + 1, m 0..1. Mixed straight in RGB, the last step -- peach (255 170 70) back to blue (70 150 255),
+    // all but opposite on the wheel -- went through grey (162 160 162) halfway: a beige voxel. Each step now turns its HUE
+    // onward round the wheel (the way the others already go: blue, violet, pink, peach -- so peach to blue passes yellow,
+    // green and cyan) with saturation and brightness mixed, so every colour on the way is as vivid as the stops
+    static void ledMix(int k, float m, float *r, float *g, float *b) {
+        const float *A = kLedStops[k], *B = kLedStops[k + 1];
+        const auto hsv = [](const float *c, float &h, float &sat, float &v) {
+            const float mx = std::max(c[0], std::max(c[1], c[2])), mn = std::min(c[0], std::min(c[1], c[2])), dd = mx - mn;
+            v = mx, sat = mx > 0.0f ? dd / mx : 0.0f, h = 0.0f;
+            if (dd <= 0.0f) return;
+            if (mx == c[0]) h = 60.0f * (c[1] - c[2]) / dd;
+            else if (mx == c[1]) h = 60.0f * (2.0f + (c[2] - c[0]) / dd);
+            else h = 60.0f * (4.0f + (c[0] - c[1]) / dd);
+            if (h < 0.0f) h += 360.0f;
+        };
+        float h0, s0, v0, h1, s1, v1;
+        hsv(A, h0, s0, v0), hsv(B, h1, s1, v1);
+        while (h1 < h0) h1 += 360.0f;   // (onward round the wheel, never back)
+        float h = h0 + (h1 - h0) * m;
+        const float sat = s0 + (s1 - s0) * m, v = v0 + (v1 - v0) * m;
+        h = std::fmod(h, 360.0f) / 60.0f;
+        const int i = int(h) % 6;
+        const float f = h - std::floor(h), p = v * (1.0f - sat), q = v * (1.0f - sat * f), u = v * (1.0f - sat * (1.0f - f));
+        const float rgb[6][3] = {{v, u, p}, {q, v, p}, {p, v, u}, {p, q, v}, {u, p, v}, {v, p, q}};
+        *r = rgb[i][0], *g = rgb[i][1], *b = rgb[i][2];
+    }
     static void ledRainbow(float f, float *r, float *g, float *b) {
         f = (f - std::floor(f)) * 4.0f;
         const int k = std::min(3, int(f));
-        const float m = f - float(k);
-        *r = kLedStops[k][0] + (kLedStops[k + 1][0] - kLedStops[k][0]) * m;
-        *g = kLedStops[k][1] + (kLedStops[k + 1][1] - kLedStops[k][1]) * m;
-        *b = kLedStops[k][2] + (kLedStops[k + 1][2] - kLedStops[k][2]) * m;
+        ledMix(k, f - float(k), r, g, b);
     }
     static void drawVoxelBar(Gdiplus::Graphics &g, const Scene &sc, double t, float shown, const std::string &word = {}) {
         using namespace Gdiplus;
