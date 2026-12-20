@@ -46,35 +46,63 @@ function vb_stripe(string $method, string $path, array $fields = []): array {
 
 // -- THE LICENSE BOOK: licenses.json beside the config, outside public_html. Every read-modify-write holds a lock. --
 //    { "keys": { "VXB-...": {email, session, payment_intent, created, revoked} }, "sessions": { "cs_...": "VXB-..." } }
+// SAVED WHOLE OR NOT AT ALL (user 2026-12-18, "is my stripe checkout safe?" -> "Yes, fix them"): it was rewritten in place --
+// a server that stopped half-way through a save left it empty or cut short, and the next read took a broken book for an
+// empty one and saved that: every buyer's key gone. Now: the lock is a file of its own (licenses.json.lock), the new book
+// is written beside it and swapped in by a rename (whole, or the old one stays), a book that cannot be read is never
+// written over (500, and a copy kept as licenses.json.unreadable-<time>), and the first save of each day keeps the book as
+// it was in backups/licenses-<date>.json (the last 60 days).
+function vb_book_empty(): array { return ['keys' => [], 'sessions' => []]; }
+function vb_book_load(string $path): array {
+    if (!is_file($path)) return vb_book_empty();
+    $raw = file_get_contents($path);
+    if ($raw === false) vb_fail(500, 'license storage unavailable');
+    if (trim($raw) === '') return vb_book_empty();
+    $book = json_decode($raw, true);
+    if (!is_array($book) || !isset($book['keys']) || !is_array($book['keys'])) {
+        @copy($path, $path . '.unreadable-' . gmdate('Ymd-His'));
+        error_log('voxelbit: licenses.json could not be read -- left untouched');
+        vb_fail(500, 'license storage unavailable');
+    }
+    $book += ['sessions' => []];
+    return $book;
+}
 function vb_with_book(callable $fn) {
     $path = vb_config()['licenses_file'];
-    $fh = fopen($path, 'c+');
-    if (!$fh) vb_fail(500, 'license storage unavailable');
-    flock($fh, LOCK_EX);
-    $raw = stream_get_contents($fh);
-    $book = $raw ? json_decode($raw, true) : null;
-    if (!is_array($book)) $book = ['keys' => [], 'sessions' => []];
-    $out = $fn($book);   // may change $book (by reference)
-    ftruncate($fh, 0);
-    rewind($fh);
-    fwrite($fh, json_encode($book, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES));
-    fflush($fh);
-    flock($fh, LOCK_UN);
-    fclose($fh);
-    return $out;
+    $lk = fopen($path . '.lock', 'c');
+    if (!$lk || !flock($lk, LOCK_EX)) vb_fail(500, 'license storage unavailable');
+    try {
+        $book = vb_book_load($path);
+        $before = json_encode($book);
+        $out = $fn($book);   // may change $book (by reference)
+        if (json_encode($book) !== $before) {
+            if (is_file($path)) {   // (the day's first change: the book as it was, kept)
+                $dir = dirname($path) . '/backups';
+                if (!is_dir($dir)) @mkdir($dir, 0700, true);
+                $day = $dir . '/licenses-' . gmdate('Y-m-d') . '.json';
+                if (!is_file($day)) {
+                    @copy($path, $day);
+                    foreach (glob($dir . '/licenses-*.json') ?: [] as $old)
+                        if (filemtime($old) < time() - 60 * 86400) @unlink($old);
+                }
+            }
+            $tmp = $path . '.new-' . bin2hex(random_bytes(4));
+            $json = json_encode($book, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+            if ($json === false || file_put_contents($tmp, $json, LOCK_EX) !== strlen($json) || !rename($tmp, $path)) {
+                @unlink($tmp);
+                vb_fail(500, 'license storage unavailable');
+            }
+        }
+        return $out;
+    } finally {
+        flock($lk, LOCK_UN);
+        fclose($lk);
+    }
 }
 
-// ...READ ONLY (license.php, asked on every game start): a shared lock, nothing written back
+// ...READ ONLY (license.php, asked on every game start): the book is only ever swapped in whole, so no lock is needed
 function vb_read_book(): array {
-    $path = vb_config()['licenses_file'];
-    if (!is_file($path)) return ['keys' => [], 'sessions' => []];
-    $fh = fopen($path, 'r');
-    if (!$fh) return ['keys' => [], 'sessions' => []];
-    flock($fh, LOCK_SH);
-    $book = json_decode((string)stream_get_contents($fh), true);
-    flock($fh, LOCK_UN);
-    fclose($fh);
-    return is_array($book) ? $book : ['keys' => [], 'sessions' => []];
+    return vb_book_load(vb_config()['licenses_file']);
 }
 
 // VXB-XXXX-XXXX-XXXX-XXXX: 16 symbols from the 31 that cannot be misread (no 0/O, 1/I/L), ~79 random bits
@@ -97,9 +125,11 @@ function vb_issue_for_session(array $session): ?string {
     // finds it -- see buy.php
     $pc = strtolower((string)($session['client_reference_id'] ?? ''));
     if (!preg_match('/^[0-9a-f]{32}$/', $pc)) $pc = '';
+    $ours = vb_session_is_voxelbit($session);
     $fresh = false;
-    $key = vb_with_book(function (array &$book) use ($sid, $email, $pi, $pc, &$fresh) {
+    $key = vb_with_book(function (array &$book) use ($sid, $email, $pi, $pc, $ours, &$fresh) {
         if (isset($book['sessions'][$sid])) return $book['sessions'][$sid];
+        if (!$ours) return null;   // (a paid checkout for something else on this Stripe account: no voxelbit key)
         do { $k = vb_new_key(); } while (isset($book['keys'][$k]));
         $book['keys'][$k] = ['email' => $email, 'session' => $sid, 'payment_intent' => $pi,
                              'created' => gmdate('c'), 'revoked' => false];
@@ -110,6 +140,38 @@ function vb_issue_for_session(array $session): ?string {
     });
     if ($fresh && $email !== '') vb_mail_key($email, $key);
     return $key;
+}
+
+// ONLY VOXELBIT'S OWN CHECKOUT (user 2026-12-18, "is my stripe checkout safe?" -> "Yes, fix them"): any paid Checkout on the
+// Stripe account used to get a key -- something else sold there one day would have handed out voxelbit keys. buy.php marks
+// its sessions (metadata vb_product=voxelbit) and only those are keys. A session from before the mark (made before
+// VB_MARKED_FROM) counts if it was in the config's currency -- those are all buy.php's: nothing else was ever sold.
+const VB_MARKED_FROM = 1797736200;   // (a day after this went live, 2026-12-19 evening -- no checkout begun before the mark misses its key)
+function vb_session_is_voxelbit(array $session): bool {
+    $mark = $session['metadata']['vb_product'] ?? null;
+    if ($mark !== null) return (string)$mark === 'voxelbit';   // (marked: by its mark alone)
+    return (int)($session['created'] ?? PHP_INT_MAX) < VB_MARKED_FROM
+        && strtolower((string)($session['currency'] ?? '')) === strtolower((string)vb_config()['currency']);
+}
+
+// HOW MANY CHECKOUTS ONE ADDRESS MAY START (user 2026-12-18, same): every visit to buy.php makes a Stripe Checkout
+// session -- a script could make thousands, filling the dashboard and using up Stripe's rate limit. 10 an hour from one
+// address is plenty for a real buyer who goes back and forth. The address is hashed; the count lives beside the book.
+function vb_buy_allowed(int $max = 10, int $windowS = 3600): bool {
+    $path = dirname(vb_config()['licenses_file']) . '/buy-limits.json';
+    $who = hash('sha256', 'vb-buy|' . (string)($_SERVER['REMOTE_ADDR'] ?? ''));
+    $fh = fopen($path, 'c+');
+    if (!$fh) return true;   // (the count unavailable: let the buyer through)
+    flock($fh, LOCK_EX);
+    $db = json_decode((string)stream_get_contents($fh), true);
+    if (!is_array($db)) $db = [];
+    $now = time();
+    foreach ($db as $k => $hits) { $db[$k] = array_values(array_filter((array)$hits, fn($t) => $t > $now - $windowS)); if (!$db[$k]) unset($db[$k]); }
+    $ok = count($db[$who] ?? []) < $max;
+    if ($ok) $db[$who][] = $now;
+    ftruncate($fh, 0); rewind($fh); fwrite($fh, json_encode($db)); fflush($fh);
+    flock($fh, LOCK_UN); fclose($fh);
+    return $ok;
 }
 
 function vb_mail_key(string $to, string $key): bool {

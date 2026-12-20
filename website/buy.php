@@ -58,6 +58,12 @@ p { color: #b9c2cf; }
     exit;
 }
 
+// (HOW MANY CHECKOUTS ONE ADDRESS MAY START -- see vb_buy_allowed in vb-pay.php)
+if (!vb_buy_allowed()) {
+    header('Cache-Control: no-store'); header('Retry-After: 900');
+    vb_fail(429, 'too many checkouts from here -- please try again in a little while');
+}
+
 $pc =strtolower(trim((string)($_GET['pc'] ?? '')));
 if (!preg_match('/^[0-9a-f]{32}$/', $pc)) $pc = '';   // (the site's own button sends none)
 
@@ -77,6 +83,7 @@ $session = vb_stripe('POST', 'checkout/sessions', [
     'cancel_url' => $c['site_url'] . '/',
     'customer_creation' => 'if_required',
     'allow_promotion_codes' => 'true',
+    'metadata' => ['vb_product' => 'voxelbit'],   // (ONLY VOXELBIT'S OWN CHECKOUT -- see vb_session_is_voxelbit in vb-pay.php)
 ] + ($pc !== '' ? ['client_reference_id' => $pc] : []));
 
 if (empty($session['url'])) vb_fail(502, 'could not start the checkout -- please try again');
