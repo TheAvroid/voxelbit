@@ -313,9 +313,14 @@ TRACE_RUNS = [('main', ['V2_SHARC_QUERY', 'V2_SHARC_VOXEL_KEY']),
               ('sharcUpdateMain', ['V2_SHARC_UPDATE'])]
 
 
-def compile_report(d, entries_from, falcor_dir, tmp_out):
-    import subprocess
-    res = {}
+# IN PARALLEL (user 2026-12-19: "can you find ways to speed up our workflow?"): the ~2,600 slangc runs went one at a time
+# into one output file -- ~7 minutes whenever a shader changed. Each run now has its own output and GATE_THREADS run at
+# once; the plain and the renamed sets go through the same pool. The same commands, the same pass / fail per entry point
+GATE_THREADS = max(1, min(32, (os.cpu_count() or 4)))
+
+
+def _jobs(d, entries_from, falcor_dir, tmp_out, tag):
+    jobs = []
     for f in sorted(os.listdir(d)):
         if not (f.endswith('.cs.slang') or f.endswith('.ps.slang')):
             continue
@@ -326,21 +331,42 @@ def compile_report(d, entries_from, falcor_dir, tmp_out):
             src = open(os.path.join(entries_from, f), encoding='utf-8').read()
             runs = [(e, []) for e in (ENTRY.findall(src) or ['main'])]
         for e, defs in runs:
+            out = '%s.%s.%d.dxil' % (tmp_out, tag, len(jobs))
             cmd = [SLANGC, '-target', 'dxil', '-profile', 'sm_6_6', '-stage', stage, '-entry', e,
                    '-I', d, '-I', falcor_dir] + ['-D' + x + '=1' for x in defs] + \
-                  [os.path.join(d, f), '-o', tmp_out]
-            r = subprocess.run(cmd, capture_output=True, text=True)
-            msg = [l for l in (r.stderr + r.stdout).split('\n') if 'error' in l][:2]
-            res[(f, e, tuple(defs))] = (r.returncode == 0, msg)
+                  [os.path.join(d, f), '-o', out]
+            jobs.append(((f, e, tuple(defs)), cmd))
+    return jobs
+
+
+def _run(cmd):
+    import subprocess
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    msg = [l for l in (r.stderr + r.stdout).split('\n') if 'error' in l][:2]
+    return (r.returncode == 0, msg)
+
+
+def _run_all(job_lists):
+    from concurrent.futures import ThreadPoolExecutor
+    flat = [(i, k, cmd) for i, jl in enumerate(job_lists) for k, cmd in jl]
+    with ThreadPoolExecutor(GATE_THREADS) as pool:
+        done = list(pool.map(lambda j: _run(j[2]), flat))
+    res = [{} for _ in job_lists]
+    for (i, k, _), r in zip(flat, done):
+        res[i][k] = r
     return res
+
+
+def compile_report(d, entries_from, falcor_dir, tmp_out):
+    return _run_all([_jobs(d, entries_from, falcor_dir, tmp_out, 'r')])[0]
 
 
 def verify(plain_dir, renamed_dir, falcor_dir, tmp_out):
     """the entry points that compiled before the rename and do not after"""
     if not os.path.exists(SLANGC):
         return None
-    a = compile_report(plain_dir, plain_dir, falcor_dir, tmp_out)
-    b = compile_report(renamed_dir, plain_dir, falcor_dir, tmp_out)
+    a, b = _run_all([_jobs(plain_dir, plain_dir, falcor_dir, tmp_out, 'a'),
+                     _jobs(renamed_dir, plain_dir, falcor_dir, tmp_out, 'b')])
     return [(k, b[k][1]) for k in a if a[k][0] and not b[k][0]]
 
 

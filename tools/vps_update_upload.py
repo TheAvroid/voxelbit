@@ -39,6 +39,8 @@ def pieces(vers):
     out = {}
     for v in vers:
         d = os.path.join(OUT, v, '1-chunks', 'chunks')
+        if not os.path.isdir(d):   # (a publish with no new pieces -- only a .bat changed -- has no chunks folder: nothing of its own)
+            continue
         for sub in os.listdir(d):
             for h in os.listdir(os.path.join(d, sub)):
                 p = os.path.join(d, sub, h)

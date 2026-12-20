@@ -1,0 +1,1089 @@
+<!doctype html>
+<!-- voxelbit.net = the Desktop 2.html draft (user 2026-11-17: "take 2.html and its contents and put it on voxelbit.net").
+     Its voxelbit.net/ asset URLs made relative, the download -> the launcher voxelbit.exe?v=21, timeline2.webm added for the
+     game's Chromium (no H.264). The page this replaced: C:/voxelbit/source/website-backup/index-2026-11-17-before-2html.html -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>voxelbit</title>
+<meta name="description" content="voxelbit - a world path traced in real time. The full game for $10: no subscriptions, free updates, 1 hour free trial. Requires a GeForce RTX 5000 series card or newer.">
+<link rel="icon" href="favicon.ico?v=round">
+<meta property="og:title" content="voxelbit - now showing, $10">
+<meta property="og:description" content="A world path traced in real time. No subscriptions, free updates, 1 hour free trial.">
+<meta property="og:image" content="logo.png">
+<meta property="og:type" content="website">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Jost:wght@300;400;500&family=League+Gothic&family=Inter:wght@400;500&family=Instrument+Serif&family=Great+Vibes&family=DM+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --black: #000;
+  --night: #07070a;
+  --ink: #f2efe9;
+  --ink-2: rgba(242, 239, 233, 0.62);
+  --ink-3: rgba(242, 239, 233, 0.38);
+  --rule: rgba(242, 239, 233, 0.12);
+  --gold: #e9c46a;
+  --gold-hi: #fbe3a1;
+  --bulb: #ffd98a;
+  --title: 'Jost', 'Futura', 'Century Gothic', sans-serif;
+  --gothic: 'League Gothic', 'Impact', 'Arial Narrow', sans-serif;
+  --body: 'Inter', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --serif: 'Instrument Serif', 'Times New Roman', Georgia, serif;
+  --mono: 'DM Mono', ui-monospace, Consolas, monospace;
+  --gut: clamp(16px, 3.2vw, 48px);
+  --fr: clamp(22px, 2.6vw, 48px);   /* the main site's frame corners: plain circular arcs */
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; background: var(--black); color: var(--ink); }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }   /* no phone text inflation (iOS landscape resizes text on its own otherwise) */
+body { font-family: var(--body); font-size: 16px; line-height: 1.6; -webkit-font-smoothing: antialiased; overflow-x: hidden; }
+img, video, svg { display: block; }
+a { color: inherit; }
+button { font: inherit; color: inherit; }
+
+/* film grain over everything */
+body::after {
+  content: ""; position: fixed; inset: -50%; z-index: 100; pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)' opacity='0.55'/%3E%3C/svg%3E");
+  opacity: 0.07;
+  mix-blend-mode: overlay;
+  animation: grain 0.9s steps(5) infinite;
+}
+@keyframes grain {
+  0% { transform: translate(0, 0); } 20% { transform: translate(-3%, 2%); } 40% { transform: translate(2%, -3%); }
+  60% { transform: translate(-2%, -1%); } 80% { transform: translate(3%, 3%); } 100% { transform: translate(0, 0); }
+}
+
+.tracked { font-family: var(--title); font-weight: 400; text-transform: uppercase; letter-spacing: 0.42em; }
+.kick { font-family: var(--title); font-weight: 500; font-size: 12px; text-transform: uppercase; letter-spacing: 0.36em; color: var(--ink-3); }
+
+/* ---- the wordmark: px3 pixels as solid squares ------------------------- */
+.vb-sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.vb { display: block; width: 100%; height: auto; aspect-ratio: 6.4; overflow: visible; }
+
+/* ---- buttons ------------------------------------------------------------- */
+.btn {
+  display: inline-flex; align-items: center; justify-content: center; gap: 12px;
+  height: 50px; padding: 0 30px;
+  font-family: var(--title); font-weight: 500; font-size: 13px; text-transform: uppercase; letter-spacing: 0.26em;
+  text-decoration: none; white-space: nowrap; cursor: pointer;
+  border: 1px solid transparent; border-radius: 999px; background: none;
+  transition: background-color 0.25s ease, color 0.25s ease, border-color 0.25s ease, box-shadow 0.25s ease;
+}
+.btn:focus-visible { outline: 2px solid var(--gold-hi); outline-offset: 4px; }
+.btn.gold { background: linear-gradient(180deg, var(--gold-hi), var(--gold)); color: #1b1305; box-shadow: 0 0 0 rgba(233,196,106,0); }
+.btn.gold:hover { box-shadow: 0 0 36px rgba(233,196,106,0.45); }
+/* THE GAME'S OWN PILL, EXACTLY (user 2026-11-21: "make the download button have the same styling as in game... style like
+   the pills at the top of the ui" -> "a dark grey pill with the led going around it" -> "double check that the button
+   styling is exactly the same... the settings pill for example.... the led is off"). The settings panel's tab pill
+   (drawYPanel's pillGlass + yLed), in the game's own units -- u = the pill's height / 2.3, as the buy pill is 2.3 u tall:
+   - THE GLASS: near black (1, 1, 2) at 0.80 (0.90 hovered), CLEARER TOWARD THE TOP -- 45% of that at the top, all of it
+     60% down, smoothstepped (yGlassBody); a soft dark shadow ring outside the edge (6 rings of 0.07 u, 34 * f^2)
+   - THE LED: drawn by the script below the page (ledPills) -- the game's yLed, point for point
+   - the words white at 160 of 255 (235 hovered), Jost caps tracked; lifted 0.24 u on hover over ~0.08 s (yHoverLift)
+   (:where keeps the position weakest -- .cards-dl is absolutely placed; the lift is `translate`, .cards-dl centres by
+   transform) */
+:where(.btn.led) { position: relative; }
+.btn.led {
+  --u: 21.7px;
+  color: rgba(255,255,255,0.63); border: 0;
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%,
+                                      rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  transition: translate 0.15s ease, color 0.15s ease;
+}
+.btn.led:hover {
+  color: rgba(255,255,255,0.92); translate: 0 calc(var(--u) * -0.24);
+  background: linear-gradient(180deg, rgba(1,1,2,0.405) 0%, rgba(1,1,2,0.47) 12%, rgba(1,1,2,0.62) 24%, rgba(1,1,2,0.77) 36%,
+                                      rgba(1,1,2,0.87) 48%, rgba(1,1,2,0.90) 60%, rgba(1,1,2,0.90) 100%);
+}
+.btn.led:active { translate: 0 0; }
+.btn.led:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+.btn.led > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
+/* ...AND THE DISCORD CIRCLE IN THE SAME CLOTHES (user 2026-11-21: "style the discord button the same way" -- it was the
+   blurple gradient): the pill's dark glass and its LED round it (ledPills walks a circle as a stadium with no straight
+   run), the mark white at 160 (235 hovered), lifted on hover as the pill is */
+:where(.top-discord.led) { position: relative; }
+.top-discord.led {
+  --u: 21.7px;
+  color: rgba(255,255,255,0.63);
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%,
+                                      rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  transition: translate 0.15s ease, color 0.15s ease;
+}
+.top-discord.led:hover {
+  color: rgba(255,255,255,0.92); translate: 0 calc(var(--u) * -0.24);
+  box-shadow: 0 0 calc(var(--u) * 0.42) calc(var(--u) * 0.02) rgba(0,0,0,0.30);
+  background: linear-gradient(180deg, rgba(1,1,2,0.405) 0%, rgba(1,1,2,0.47) 12%, rgba(1,1,2,0.62) 24%, rgba(1,1,2,0.77) 36%,
+                                      rgba(1,1,2,0.87) 48%, rgba(1,1,2,0.90) 60%, rgba(1,1,2,0.90) 100%);
+}
+.top-discord.led:active { translate: 0 0; }
+.top-discord.led > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
+.top-dl { justify-self: end; }
+/* the top right: the Discord circle, then the Download button. The circle is the button's height (50 px) and made the way
+   the button is -- NO pixel texture (user 2026-11-17: "no pixel texture. same button gradeint as the download. but discord
+   color"; it had the live page's discpix.png for a minute): the gold button's top-to-bottom gradient in Discord's blurple
+   (#5865F2 at the foot, the same step lighter at the top that --gold-hi is over --gold), no shadow at rest, the button's
+   own glow on hover in blurple; the mark white on top. */
+.top-right { justify-self: end; display: flex; align-items: center; gap: 12px; }
+.top-discord { flex: none; display: flex; align-items: center; justify-content: center; width: 50px; height: 50px; border-radius: 50%; color: #fff;
+  background: linear-gradient(180deg, #949df9, #5865F2); box-shadow: 0 0 0 rgba(88,101,242,0); transition: box-shadow 0.25s ease; }
+.top-discord svg { width: 56%; height: auto; }
+.top-discord:hover { box-shadow: 0 0 36px rgba(88,101,242,0.6); }
+.top-discord:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+.btn.line { border-color: rgba(242,239,233,0.45); color: var(--ink); }
+.btn.line:hover { border-color: var(--ink); background: rgba(242,239,233,0.08); }
+
+/* ---- 1. the opening: the apple, then the mango, in the engine's white room (2026-12-03) --------------------------------
+   The takes are 2048 x 1152, cover-fitted; --k is one take pixel on screen, so anything placed by the take (the fruit's foot
+   is 89 take px under the middle -- splash.h kAppleFootPx) lands on it at any window shape. */
+.open { --k: max(100vw / 2048, 100svh / 1152); position: relative; width: 100%; height: 100svh; overflow: hidden; background: #b7bec6; color: #fff; }
+.slides { position: absolute; inset: 0; overflow: hidden; }
+.slide { position: absolute; inset: 0; overflow: hidden; background: #b7bec6; will-change: transform; }
+.slide[data-fruit="mango"] { transform: translateX(100%); }   /* (the script moves them from here on -- endless, either way) */
+.take { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; background: transparent; }
+.take.loop { opacity: 0; }
+.take.loop.on { opacity: 1; }
+/* BITCLIENT'S TITLE SCREEN, BOTH PAGES (user 2026-12-03: "design both pages after the mango animation on bitclient"):
+   - the SCRIMS of TitleScreenMixin: black 0.45 -> 0 down the top 45%, 0 -> 0.40 over the bottom quarter -- over the take but
+     UNDER the title, as bitclient draws them (they sat over the whole page at first and dulled the wordmark and tagline:
+     "double check the bitclient color in the text") */
+.slide::after { content: ""; position: absolute; inset: 0; pointer-events: none; z-index: 1;
+  background: linear-gradient(180deg, rgba(0,0,0,0.45) 0%, rgba(0,0,0,0) 45%, rgba(0,0,0,0) 75%, rgba(0,0,0,0.40) 100%); }
+/* MEASURED OFF BITCLIENT ITSELF (user 2026-12-03: "the buttons and the text size/positioning is wrong. double check how the main
+   menu does it on bitclient" + "I want to match bitclient exactly"): tools/titleshot.py's hidden capture of the title screen
+   (3820 x 1990, GUI scale 8 = 249 GUI units tall, the 2048 x 1152 take cover-fitted at 1.865), every size in take px off the
+   screen's middle (--k):
+   - the WORDMARK: cell 3.2 GUI = 13.73 take px, its foot 259 above the middle (placed by the script below);
+   - the TAGLINE: Jost Medium caps 11.8 tall = 16.4 take px type, tracked 0.427 em (its 342 take px width), centred 200.5 above;
+   - the CIRCLES: 16 GUI = 68.6 across, 7 GUI = 30 apart, their top 217.2 below (8 GUI under the mango's foot, row 760);
+     the icon half the circle; the LED 1.1 / 16 of it;
+   - the hovered NAME: 5.5 GUI type = 15.0 take px, the same tracking, its caps' top 304.5 below (3 GUI under the circle). */
+.title { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.title .mark { position: absolute; left: 50%; transform: translateX(-50%); display: block; }
+.tagline { position: absolute; left: 50%; top: calc(50% - 200.5 * var(--k)); transform: translate(-50%, -50%); margin: 0;
+  font-family: 'Jost', var(--title), sans-serif; font-weight: 500; text-transform: uppercase; letter-spacing: 0.427em; font-size: calc(16.4 * var(--k));
+  line-height: 1; color: rgba(255,255,255,0.88); text-shadow: 0 1px 2px rgba(0,0,0,0.35); white-space: nowrap; }
+/* THE GLOW SWEEP (user 2026-12-03: "can you have these letters have a white glow one at a time from left to right" ->
+   "have the led across the words go continously, no pauses" + "have it go left to right then back to left, etc"): one glow
+   runs along the DESIGNED FOR REDSTONE line and back, without stopping -- 0.11 s a letter. The script below sets each
+   letter's --g (0 = as it was, 1 = full glow) every frame from how near the glow is. Still for reduced motion. */
+.tagline.glow .gl { --g: 0; color: rgba(255,255,255, calc(0.88 + 0.12 * var(--g)));
+  text-shadow: 0 1px 2px rgba(0,0,0,0.35), 0 0 0.35em rgba(255,255,255, calc(0.95 * var(--g))), 0 0 0.9em rgba(255,255,255, calc(0.7 * var(--g))),
+    0 0 1.8em rgba(255,255,255, calc(0.4 * var(--g))); }
+.under { position: absolute; z-index: 3; left: 0; right: 0; top: calc(50% + 217.2 * var(--k)); display: flex; justify-content: center; align-items: flex-start; gap: calc(30 * var(--cs, 1) * var(--k)); }
+/* PHONES: the circles 25% bigger, all of them in step -- disc, icon, LED, gap, hover name (user 2026-12-04: "make the website
+   buttons 25% larger porportionally" + "only in mobile, leave desktop alone"); --cs is 1 everywhere else */
+@media (hover: none) and (pointer: coarse) { .under { --cs: 1.25; } }
+.circ { --d: calc(68.6 * var(--cs, 1) * var(--k)); position: relative; display: block; width: var(--d); height: var(--d); text-decoration: none; }
+.circ-disc { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; border-radius: 50%; color: rgba(255,255,255,0.92);
+  background: linear-gradient(180deg, rgba(1,1,2,0.36) 0%, rgba(1,1,2,0.42) 12%, rgba(1,1,2,0.55) 24%, rgba(1,1,2,0.68) 36%, rgba(1,1,2,0.77) 48%, rgba(1,1,2,0.80) 60%, rgba(1,1,2,0.80) 100%);
+  box-shadow: 0 0 calc(var(--d) * 0.2) 0 rgba(0,0,0,0.28); transition: translate 0.15s ease, color 0.15s ease; }
+.circ-disc::before { content: ""; position: absolute; inset: 0; border-radius: 50%; opacity: 0; transition: opacity 0.15s ease;
+  background: linear-gradient(180deg, rgba(255,255,255,0.43) 0%, rgba(255,255,255,0.52) 12%, rgba(255,255,255,0.66) 24%, rgba(255,255,255,0.80) 36%, rgba(255,255,255,0.91) 48%, rgba(255,255,255,0.96) 60%, rgba(255,255,255,0.96) 100%); }
+.circ-disc > svg { position: relative; width: 50%; height: 50%; }
+.circ-disc > canvas.led { position: absolute; pointer-events: none; }
+.circ:hover .circ-disc, .circ:focus-visible .circ-disc { color: #000; translate: 0 calc(var(--d) * -0.1); }
+.circ:hover .circ-disc::before, .circ:focus-visible .circ-disc::before { opacity: 1; }
+.circ:active .circ-disc { translate: 0 0; }
+.circ:focus-visible { outline: none; }
+.circ-name { position: absolute; left: 50%; top: calc((304.5 - 217.2) * var(--cs, 1) * var(--k) - 0.1475em); transform: translateX(-50%);
+  font-family: 'Jost', var(--title), sans-serif; font-weight: 500; text-transform: uppercase; letter-spacing: 0.427em; font-size: calc(15 * var(--cs, 1) * var(--k));
+  line-height: 1; color: rgba(255,255,255,0.92); text-shadow: 0 1px 2px rgba(0,0,0,0.35); white-space: nowrap; opacity: 0; transition: opacity 0.18s ease; pointer-events: none; }
+.circ:hover .circ-name, .circ:focus-visible .circ-name { opacity: 1; }
+/* THE GAMEPLAY VIDEO, THE WHOLE SCREEN (user 2026-12-11): black, the trailer filling the window (cropped to fit, no bars), a close X top right (Esc, the X or the
+   video's end close it); it fills the browser window only */
+.gp { position: fixed; inset: 0; z-index: 100; background: #000; display: flex; align-items: center; justify-content: center; opacity: 0;
+  transition: opacity 0.35s ease; }
+.gp[hidden] { display: none; }
+.gp.on { opacity: 1; }
+.gp video { width: 100%; height: 100%; object-fit: cover; background: #000; outline: none; }   /* (fills the window, no bars -- user 2026-12-11: "theres black bars on the side of the video. can you expand the video to fit"; the overflow is cropped) */
+.gp-x { position: absolute; top: 18px; right: 18px; z-index: 1; width: 44px; height: 44px; border: 0; border-radius: 50%; cursor: pointer;
+  display: flex; align-items: center; justify-content: center; color: rgba(255,255,255,0.92); background: rgba(1,1,2,0.55);
+  box-shadow: 0 0 10px rgba(0,0,0,0.35); transition: background 0.15s ease, color 0.15s ease; }
+.gp-x:hover, .gp-x:focus-visible { background: rgba(255,255,255,0.92); color: #000; outline: none; }
+.gp-x svg { width: 50%; height: 50%; }
+/* - the FOOTER (bitclient page): Jost caps 9 x 0.62 GUI = 15.3 take px type, the same tracking, grey 200,205,215 at 0.75, 6 GUI
+     (26.3 take px) in from the side and its caps' foot 23.6 take px up from the bottom (measured off the capture) */
+.foot { position: absolute; z-index: 2; bottom: calc(23.1 * var(--k) - 0.1525em); margin: 0; font-family: 'Jost', var(--title), sans-serif; font-weight: 500;
+  text-transform: uppercase; letter-spacing: 0.427em; font-size: calc(15.3 * var(--k)); line-height: 1; color: rgba(200,205,215,0.75);
+  text-shadow: 0 1px 2px rgba(0,0,0,0.30); white-space: nowrap; pointer-events: none; }
+.foot-l { left: calc(20.9 * var(--k)); }
+.foot-r { right: calc(26.3 * var(--k) - 0.427em); }   /* (the tracking's trailing space hangs past the last letter) */
+/* CENTRED (user 2026-12-04: "put minecraft 26.3 middle center bottom ... put my rtx minimum text on the apple page in the
+   middle as well"): the middle of the letters on the middle of the page -- half the tracking's trailing space back right */
+.foot-c { left: 50%; transform: translateX(calc(-50% + 0.2135em)); }
+/* THE FLIP (user 2026-12-06: "have it say minecraft 26.3, then flip to a new sentence thats: COPYRIGHT MOJANG AB. DO NOT
+   DISTRIBUTE" -> "put this bottom text feature on the website only on the bitclient page"), as bitclient's title footer
+   (VoxelbitTitleScreen): each line held 4 s, then a 0.45 s roll -- the old line rises out and fades as the new one rises in
+   from below. The p is a 0-wide anchor at the centre; each line is centred on it by itself. */
+.foot-flip { transform: none; width: 0; }
+.foot-flip .ff { position: absolute; left: 0; bottom: 0; transform: translateX(calc(-50% + 0.2135em)); opacity: 0;
+  animation: ffroll 8s ease-in-out infinite; }
+.foot-flip .ff:nth-child(1) { animation-delay: -0.45s; }
+.foot-flip .ff:nth-child(2) { animation-delay: -4.45s; }
+@keyframes ffroll {
+  0%      { opacity: 0; translate: 0 1.1em; }
+  5.625%  { opacity: 1; translate: 0 0; }
+  50%     { opacity: 1; translate: 0 0; }
+  55.625% { opacity: 0; translate: 0 -1.1em; }
+  100%    { opacity: 0; translate: 0 -1.1em; }
+}
+/* THE APPLE PAGE'S FLIP (user 2026-12-06: "cycle through the text at the bottom like we do on the bitclient screen ... RTX 4000
+   MINIMUM, then FREE UPDATES, then NO SUBSCRIPTIONS, then NO ADS, 30 MINUTE FREE TRIAL"; 12-13: now 1 HOUR FREE TRIAL): the same 4 s hold + 0.45 s roll,
+   five lines, so a 20 s cycle (0.45 / 20 = 2.25%, 4 / 20 = 20%) */
+/* (25% FASTER -- user 2026-12-07: "at the bottom, increase the transition speed between text by 25%": the whole cycle x0.8,
+   20 s -> 16 s -- each line held 3.2 s, its roll 0.36 s; the same keyframes, the delays one line (3.2 s) apart) */
+.foot-flip5 .ff { animation-name: ffroll5; animation-duration: 16s; }
+.foot-flip5 .ff:nth-child(1) { animation-delay: -0.36s; }
+.foot-flip5 .ff:nth-child(2) { animation-delay: -3.56s; }
+.foot-flip5 .ff:nth-child(3) { animation-delay: -6.76s; }
+.foot-flip5 .ff:nth-child(4) { animation-delay: -9.96s; }
+.foot-flip5 .ff:nth-child(5) { animation-delay: -13.16s; }
+@keyframes ffroll5 {
+  0%      { opacity: 0; translate: 0 1.1em; }
+  2.25%   { opacity: 1; translate: 0 0; }
+  20%     { opacity: 1; translate: 0 0; }
+  22.25%  { opacity: 0; translate: 0 -1.1em; }
+  100%    { opacity: 0; translate: 0 -1.1em; }
+}
+/* THE BITCLIENT PAGE'S FLIP = MINECRAFT 26.3, then Mojang's usage-guidelines disclaimer in two lines (user 2026-12-06: "can we
+   shorten it?" -> split, exact wording kept, "make it all caps"): the same 4 s hold + 0.45 s roll, three lines, a 12 s cycle
+   (0.45 / 12 = 3.75%, 4 / 12 = 33.333%) */
+.foot-flip3 .ff { animation-name: ffroll3; animation-duration: 12s; }
+.foot-flip3 .ff:nth-child(3) { animation-delay: -8.45s; }
+.foot-flip3 .ff:nth-child(3) { text-align: center; }
+@media (max-width: 820px) { .foot-flip3 .ff-half { display: block; } }   /* (the longest line: two lines where one would overrun a phone's width) */
+@keyframes ffroll3 {
+  0%      { opacity: 0; translate: 0 1.1em; }
+  3.75%   { opacity: 1; translate: 0 0; }
+  33.333% { opacity: 1; translate: 0 0; }
+  37.083% { opacity: 0; translate: 0 -1.1em; }
+  100%    { opacity: 0; translate: 0 -1.1em; }
+}
+.js .under { animation: heroin 1.4s cubic-bezier(.2,.7,.2,1) 1.1s both; }
+/* THE WORDMARK DROPS IN AS THE APPLE LANDS (user 2026-12-07: "on the website, have the voxelbit text bounce in like on the
+   trailer"): the letters fall and bounce by the wordmark script (below); the TAGLINE fades in 0.8 s after the first letter
+   lets go, as on the trailer's end card -- and the BOTTOM LINE with it, from its first line (user 2026-12-07: "and have it
+   appear at the same time as discover wonder"): both held at 0 until the script puts .tag-in on the panel */
+/* (...AND THE TAGLINE'S LETTERS DROP TOO, WITH THE WORDMARK'S -- user 2026-12-07: "have the discover wonder text bounce in too at
+   the same time as voxelbit": each .gl falls and bounces by the same script, from the same release; hidden till then. The
+   bottom line comes in as they do (.tag-in at the release)) */
+.js .slide[data-fruit="apple"] .tagline .gl { display: inline-block; transform-origin: 50% 100%; opacity: 0; }
+.js .slide[data-fruit="apple"] .foot { opacity: 0; transition: opacity 0.8s ease; }
+.js .slide[data-fruit="apple"] .foot .ff { animation-play-state: paused; }
+.js .slide[data-fruit="apple"].tag-in .foot { opacity: 1; }
+.js .slide[data-fruit="apple"].tag-in .foot .ff { animation-play-state: running; }
+.skipped .under, .skipped .slide .title { animation: none !important; opacity: 1 !important; transform: none !important; }
+.skipped .slide .tagline, .skipped .slide .foot, .skipped .slide .tagline .gl { opacity: 1 !important; }
+.skipped .slide .tagline .gl { transform: none !important; }
+.skipped .slide .foot .ff { animation-play-state: running !important; }
+.hero-shade {
+  position: absolute; inset: 0; pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(0,0,0,0.72) 0%, rgba(0,0,0,0.52) 28%, rgba(0,0,0,0.14) 56%, rgba(0,0,0,0) 72%),
+    /* THE FOOT GOES ALL THE WAY TO BLACK (user 2026-11-17: "make this line softer between the 2 pages"): it stopped at 55%,
+       so the footage ended in a straight edge on the black page under it. Eased down to solid #000 over the last third, it
+       now sinks into the dark the next page's photo rises out of. (was: ... rgba(0,0,0,0) 70%, rgba(0,0,0,0.55) 100%) */
+    linear-gradient(180deg, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 66%, rgba(0,0,0,0.12) 74%, rgba(0,0,0,0.34) 82%, rgba(0,0,0,0.62) 89%, rgba(0,0,0,0.86) 95%, rgba(0,0,0,0.97) 98.5%, #000 100%);
+}
+.sr { position: absolute; width: 1px; height: 1px; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+.top { position: absolute; z-index: 3; top: 0; left: 0; right: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 20px; padding: clamp(18px, 2.6vw, 36px) var(--gut); }
+.top-logo { justify-self: start; display: block; width: clamp(120px, 11vw, 170px); color: #f4f0e8; }
+.top-nav { display: flex; gap: clamp(24px, 3.2vw, 50px); }
+.top-nav a, .hero-foot, .pill { font-family: var(--mono); font-size: 11px; font-weight: 400; letter-spacing: 0.22em; text-transform: uppercase; text-decoration: none; }
+.top-nav a { color: rgba(255,255,255,0.8); transition: color 0.2s ease; }
+.top-nav a:hover { color: #fff; }
+.pill { justify-self: end; display: inline-flex; align-items: center; gap: 14px; height: 42px; padding: 0 22px 0 24px; border-radius: 999px; background: #f4f0e8; color: #0b0b0b; font-weight: 500; white-space: nowrap; transition: background-color 0.25s ease, box-shadow 0.25s ease; }
+.pill:hover { background: #fff; box-shadow: 0 0 30px rgba(255,255,255,0.25); }
+.pill svg { width: 16px; height: 10px; transition: transform 0.25s ease; }
+.pill:hover svg { transform: translateX(3px); }
+.pill:focus-visible, .hero-foot:focus-visible, .top-nav a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+
+.hero { position: absolute; z-index: 2; left: var(--gut); top: min(50%, 50svh); transform: translateY(-50%); width: min(58vw, 1060px); }
+.hero-mark { margin: 0; width: 75%; color: #f4f0e8; filter: drop-shadow(0 6px 26px rgba(0,0,0,0.35)); }
+/* THE CURSIVE LINE'S OWN CUT OF GREAT VIBES (user 2026-11-17: "smooth this w out" + "can you remove these on the text", the r's
+   ear circled). Great Vibes (SIL OFL 1.1, The Great Vibes Pro Project Authors) cut down to the letters of "discover wonder."
+   with three of them redrawn, embedded so the page needs no second file:
+     o -- ("remove the loops from the o too") the curl inside the bowl is gone: the counter's right side, which went
+          248,129 -> 227,194 -> 257,233 -> 281,221 -> 285,260 round a teardrop, is one curve 248,129 (285,212) 285,260.
+          THEN (user 2026-11-19, a hand-drawn o: "make the o's have the loop d loop in the top left corner ... make sure it
+          connects to the other letters smoothly") the low exit swash off the right side (273,124 -> 397,193) is cut (the
+          right side runs on round the bottom, 273,124 (254,82 178,0) 119,0) and a pen stroke is added: up the bowl's right
+          side, over the top, a small counter-clockwise loop tucked in the top of the bowl, out through the right side and a
+          hairline tail to 462,339 ("now it overshoots": it ran to 490,341, past the v's top-right) -- the TOP of the next letter (v's cap at its 70..139 / n's cap at 148..215, +338 advance),
+          the way a hand-written o hands off. Centerline + widths are in the generator (scratch build_o.py: CV / WV).
+          The n's cap sits right of and lower than the v's, so ("the o doesnt connect smoothly into the n") an o BEFORE AN n
+          is a second glyph, o.n, swapped in by a calt (sub o' n by o.n -- the font's only GSUB; browsers apply calt by
+          default): same loop, its tail eased down onto the n's top line (148..206, 338..333) and ending inside the cap
+          (CN / WN), so the top of the n reads as the tail carried on.
+     v -- the nub on the first stem's left edge (70,183 -> 59,193, where the old low o join landed) is gone:
+          70,183 (80,216 86,264) 86,296
+     r -- the teardrop ear that stood over the shoulder is gone: from 60,196 the hairline runs (68,213 88,266) to 98,290 and
+          turns (109,318) into the shoulder at 135,318; the rest of the letter is untouched
+     w -- the step on the first stem's left edge (71,184 -> 59,193, the entry stroke's nub) is gone: 24,64 (24,106) 44,150,
+          then a straight edge to 123,324
+   No alternates or ligatures are kept (kerning is) except o.n above, so the line is always set in these letters. Any OTHER letter typed into
+   the line falls back to Google's Great Vibes -- add it to TEXT in the generator (scratch tools/build.py) and re-embed. */
+@font-face { font-family: 'VB Wonder Script'; font-style: normal; font-weight: 400; font-display: block; src: url(data:font/woff;base64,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) format('woff'); }
+.hero-serif { white-space: nowrap; margin: clamp(18px, 2.2vw, 34px) 0 0; font-family: 'VB Wonder Script', 'Great Vibes', 'Segoe Script', cursive; font-weight: 400;   /* CURSIVE (user 2026-11-17: "actually make it cursive"). GREAT VIBES, the first pick, BROUGHT BACK ("bring back the first cursive font") after two others: Sacramento ("looks immature") and Pinyon Script (the closest formal pen with cleaner joins). Its o-n join leaves a small spur under the line and the s leans into the c -- the user saw that ("has errors in it") and still chose it. -- was Jost 500 for a minute, before that var(--serif) 400, Instrument Serif */ font-size: clamp(42px, 5.2vw, 94px); line-height: 0.98; letter-spacing: 0; color: #fff; text-shadow: 0 2px 24px rgba(0,0,0,0.3); }
+.hero-mono { margin: clamp(22px, 2.6vw, 40px) 0 0; font-family: var(--mono); font-size: clamp(10px, 0.8vw, 12.5px); letter-spacing: 0.24em; text-transform: uppercase; line-height: 1.75; color: rgba(255,255,255,0.84); }
+
+.hero-foot { position: absolute; z-index: 3; bottom: clamp(20px, 3.4vw, 44px);   /* (the opening is the screen's height now, 2026-12-03 -- was max(.., 52.11vw - 100svh + ..)) */ display: flex; align-items: center; gap: 22px; color: rgba(255,255,255,0.86); }
+.hero-foot.left { left: var(--gut); }
+.hero-foot.right { right: var(--gut); }
+.hero-foot .arrow { width: 78px; height: 9px; transition: transform 0.3s ease; }
+a.hero-foot:hover { color: #fff; }
+a.hero-foot:hover .arrow { transform: translateX(6px); }
+.hero-foot .rule { display: block; width: 84px; height: 1px; background: rgba(255,255,255,0.55); }
+/* A WHITE LED RUNS THE LINE, 2024 -> 2026 (user 2026-11-17: "have a white led traveling through the line between 2024 and
+   2026"): a 5 x 3 px white light with a glow, carried the line's 84 px (less its own 5) every 2.6 s, fading in as it leaves
+   2024 and out as it reaches 2026. Reduced motion: no light, the line as it was. */
+.hero-foot .rule { position: relative; }
+.hero-foot .rule::after { content: ""; position: absolute; left: 0; top: -1px; width: 5px; height: 3px; border-radius: 1px; background: #fff;
+  box-shadow: 0 0 5px 1px rgba(255,255,255,0.95), 0 0 12px 3px rgba(255,255,255,0.5); animation: led 2.6s linear infinite; }
+@keyframes led { 0% { transform: translateX(0); opacity: 0; } 10% { opacity: 1; } 88% { opacity: 1; } 100% { transform: translateX(79px); opacity: 0; } }
+/* (THE LINE'S OWN WHITE LIGHT OFF where the game's LED runs it instead -- .led-line, set by ledPills; the line itself stays) */
+.hero-foot .rule.led-line::after { display: none; }
+.hero-foot .rule > canvas.led { position: absolute; left: -10px; top: -10px; pointer-events: none; }
+/* THE CURSOR IS THE GAME'S CROSSHAIR (user 2026-11-21: "can you also make the cursor the same circle thats in the game as the
+   cross hair"): Crosshair.ps.slang's ring -- 12 px out, its line 3 px through -- drawn the game's way, INVERTING what is
+   under it (its blend: 1 - dst; here mix-blend-mode: difference on white), so it reads on sky and on forest alike. The ring
+   follows the pointer (the script below the page, vbCursor); the arrow is hidden only with a real mouse -- touch and pen
+   keep their own, and nothing changes until the mouse first moves */
+@media (hover: hover) and (pointer: fine) { html.vb-cursor, html.vb-cursor * { cursor: none !important; } }
+.vb-ring { position: fixed; left: 0; top: 0; width: 24px; height: 24px; margin: -12px 0 0 -12px; box-sizing: border-box;
+  border: 3px solid #fff; border-radius: 50%; pointer-events: none; z-index: 2147483647; mix-blend-mode: difference;
+  opacity: 0; will-change: transform; }
+html.vb-cursor .vb-ring { opacity: 1; }
+/* ...AND A CLICK SHOWS THE GAME'S HIT RING (user 2026-11-21: "when I click have it show the green circle around it"): the
+   hitmarker's ring -- 15 to 18 px out, 3 px out from the crosshair's -- in the fishing ring's lime (Hitmarker.ps.slang
+   gGreen: 0.55, 1.0, 0.12), fading out over the game's kHitMarkMs, 250 ms, evenly as its gAlpha does */
+.vb-hit { position: fixed; left: 0; top: 0; width: 36px; height: 36px; margin: -18px 0 0 -18px; box-sizing: border-box;
+  border: 3px solid rgb(196,255,97); border-radius: 50%; pointer-events: none; z-index: 2147483647; opacity: 0; will-change: transform, opacity; }
+/* (THE GAME'S GREEN AS IT IS SEEN -- user 2026-11-21: "have the green ring match the same color as the ingame green ring": the
+   shader's 0.55, 1.0, 0.12 lands on an sRGB screen, so it shows as 196, 255, 97 -- it was 140, 255, 31. HELD WHILE THE
+   BUTTON IS DOWN -- "have it be showing so long as the mouse click is down" -- as the fishing ring is held while a fish is
+   on, then the hit ring's 250 ms fade once it is let go) */
+/* THE CLICK RING IS NOW THE LED (user 2026-12-03: "instead of the green circle around the cursor, have it be the rainbow theme
+   led when the user clicks"): the same 36 px ring, 3 px band, in bitclient's LED colours -- blue, violet, pink, amber, each
+   lifted 25% toward white as VoxelbitGlass.ledColor does -- flowing round at the LED's 0.25 turns a second, with its soft
+   halo (::after, a wider band fading out both ways). The lime border above stays only where masks don't work. */
+@supports (mask: none) or (-webkit-mask: none) {
+  .vb-hit { border: 0; }
+  .vb-hit::before, .vb-hit::after { content: ""; position: absolute; border-radius: 50%; animation: vbledflow 4s linear infinite;
+    background: conic-gradient(rgb(116,176,255), rgb(191,146,255), rgb(255,124,176), rgb(255,191,116), rgb(116,176,255)); }
+  .vb-hit::before { inset: 0; -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px));
+    mask: radial-gradient(farthest-side, transparent calc(100% - 3.5px), #000 calc(100% - 2.5px)); }
+  .vb-hit::after { inset: -8px; opacity: 0.5;
+    -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - 14px), #000 calc(100% - 10px), rgba(0,0,0,0.6) calc(100% - 8px), transparent 100%);
+    mask: radial-gradient(farthest-side, transparent calc(100% - 14px), #000 calc(100% - 10px), rgba(0,0,0,0.6) calc(100% - 8px), transparent 100%); }
+}
+@keyframes vbledflow { from { rotate: 0deg; } to { rotate: 360deg; } }
+.vb-hit.held { opacity: 1; animation: none; }
+.vb-hit.on { animation: vbhit 0.25s linear forwards; }
+@keyframes vbhit { from { opacity: 1; } to { opacity: 0; } }
+/* THE WAY DOWN (user 2026-11-17: "an animated v symbol that points downwards at the bottom center of the page indicating there
+   another page beneath. have it animated up and down. make it pixelated like an arrow" + "but no tail on the arrow"): a pixel
+   chevron, 9 x 5 cells, ONE cell thick ("make the arrow thinner" / "one voxel thick"; it was two), no shaft -- drawn 4 px a cell (3 px on phones) so every cell is a whole square.
+   Centred by its margins, not a transform: the foot's entrance animation owns the transform. The svg inside does the bobbing.
+   A click goes to the next page (#cards); the 12 px of padding is only to make it easier to hit. */
+/* (HALF AS FAR FROM THE BOTTOM as the other feet -- user 2026-11-17: "put the arrow closer to the bottom. about half way":
+   the feet's own rule with every length halved, 22 px at desktop widths where they sit at 44) */
+.hero-foot.down { left: 0; right: 0; margin: 0 auto -12px; width: 36px; padding: 12px; box-sizing: content-box; justify-content: center;
+  bottom: clamp(10px, 1.7vw, 22px); }
+.hero-foot.down svg { display: block; width: 100%; height: auto; filter: drop-shadow(0 2px 6px rgba(0,0,0,0.5)); animation: downbob 0.9s ease-in-out infinite alternate; }
+@keyframes downbob { from { transform: translateY(-5px); } to { transform: translateY(5px); } }
+@media (max-width: 720px) { .hero-foot.down { width: 27px; } }
+/* GONE ONCE THEY SCROLL (user 2026-11-17: "make it where, when they scroll down, the arrow pointing down dissapears"): html.scrolled
+   (set by the script past 20 px, cleared back at the top) fades the arrow out. The svg fades, not the link -- the foot's entrance
+   animation holds the link's opacity at 1 (fill-mode both, and .skipped forces it). */
+.hero-foot.down svg { transition: opacity 0.35s ease; }
+.scrolled .hero-foot.down { pointer-events: none; }
+.scrolled .hero-foot.down svg { opacity: 0; }
+@media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+
+.js .hero > *, .js .top, .js .hero-foot { animation: heroin 1.4s cubic-bezier(.2,.7,.2,1) both; }
+/* (NO BLACK INTRO -- user 2026-11-30: "remove the black screen from the website": the .seq card is gone, so the hero comes in
+   over the footage from the start; these delays were 4.75 / 5.0 / 5.2 / 5.4 / 5.6 s, timed to follow the black) */
+.js .hero-mark { animation-delay: 0.6s; }
+.js .hero-serif { animation-delay: 0.85s; }
+.hero-serif .spark { display: inline-block; width: 0.8em; height: 0.8em; vertical-align: -0.02em; margin-left: 0.14em; filter: drop-shadow(0 2px 12px rgba(0,0,0,0.3)); }
+.js .hero-mono { animation-delay: 1.05s; }
+.js .top { animation-delay: 1.25s; }
+.js .hero-foot { animation-delay: 1.45s; }
+@keyframes heroin { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+
+/* the opening sequence: black, "voxelbit presents", then the footage fades up */
+.seq { position: absolute; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; text-align: center; pointer-events: none; }
+.js .seq { background: #000; animation: seqout 2.2s ease 4.3s both; }
+@keyframes seqout { from { opacity: 1; } to { opacity: 0; visibility: hidden; } }
+.seq p { position: absolute; margin: 0; padding: 0 20px 0 calc(20px + 0.42em); font-size: clamp(12px, 1.3vw, 17px); color: var(--ink); opacity: 0; white-space: nowrap; }
+/* MOBILE SHIFT FIX (user 2026-11-19: "the words keep shifting on mobile"): the card's letter-spacing grows 0.3em -> 0.5em, and
+   "A VOXEL WORLD PATH TRACED IN REAL TIME" is 39.3em wide at 0.5em = 472 px at the 12 px floor -- wider than any phone, so it
+   WRAPPED and the wrap point moved every frame. Now never wraps (nowrap); under 600 px it breaks at a fixed place (.seq-br,
+   "A VOXEL WORLD" / "PATH TRACED IN REAL TIME" = 24.3em + 0.42em pad) and the size is capped so that line fits at full tracking. */
+.seq-br { display: none; }
+@media (max-width: 600px) {
+  .seq-br { display: inline; }
+  .seq p { font-size: min(12px, calc((100vw - 40px) / 25)); line-height: 2; }
+}
+/* the pixel wordmark in the "presents" line, a letter at a time. SIZE: a cell is 0.1765em (3 px at the line's 17 px), so the
+   small letters (4 cells) stand exactly as tall as PRESENTS' capitals (Jost's cap height, 0.7em) and l, b, t rise one cell over;
+   feet on the text's baseline. SPREAD: the gap after each letter opens 0.36em -> 0.56em on the card's own clock and easing --
+   the same 0.2em per letter the caps' letter-spacing grows by (0.3em -> 0.5em, see @keyframes card). letter-spacing itself is
+   zeroed in here so it cannot be added to the gaps a second time. */
+.seq-vb { letter-spacing: 0; }
+.seq-vb svg { display: inline-block; height: 0.8825em; width: calc(var(--w) * 0.1765em); vertical-align: baseline; overflow: hidden; margin-right: 0.25em; }
+.js .seq-vb svg { animation: cardgap 2.2s ease 0.3s both; }
+@keyframes cardgap { from { margin-right: 0.25em; } to { margin-right: 0.45em; } }
+.js .seq p:nth-child(1) { animation: card 2.2s ease 0.3s both; }
+.js .seq p:nth-child(2) { animation: card 2.2s ease 2.4s both; }
+@keyframes card { 0% { opacity: 0; letter-spacing: 0.3em; } 25%, 70% { opacity: 1; } 100% { opacity: 0; letter-spacing: 0.5em; } }
+.skip { position: absolute; z-index: 6; right: 20px; bottom: 20px; border: 0; background: none; cursor: pointer; font-family: var(--title); font-size: 11px; letter-spacing: 0.3em; text-transform: uppercase; color: var(--ink-3); opacity: 0; visibility: hidden; }
+.js .skip { visibility: visible; animation: skipfade 4.6s linear both; }
+@keyframes skipfade { 0%, 6% { opacity: 0; } 12%, 88% { opacity: 1; } 100% { opacity: 0; visibility: hidden; } }
+.skipped .seq, .skipped .skip { display: none; }
+.skipped .hero > *, .skipped .top, .skipped .hero-foot { animation: none !important; opacity: 1 !important; transform: none !important; }
+
+/* ---- 2. the promises, as title cards ------------------------------------- */
+.cards { position: relative; background: var(--black); }
+.cards .stage { position: relative; overflow: hidden; }
+/* (THE WHOLE SCREEN now -- user 2026-11-17: "increase the size of the photo though. its not much of the screen": was inset
+   clamp(12px, 2vw, 28px) with the frame's rounded corners; the fades below reach #000 at every side, so there is no rim to round) */
+.cards .frame-bg { position: absolute; inset: 0; overflow: hidden; }
+/* THE FOOTAGE, NOT A STILL (user 2026-11-17: "can you play the video on the bottom page instead of the static image"): .bg is a
+   <video> now -- bg17-60, the footage the still (bg17.jpg, kept as its poster) was a frame of, and a different film from the
+   landing page's. Same dimming as the still had. It is fetched and played only while this page is on screen (see the script). */
+.cards .bg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; background: #000; opacity: 0.4; filter: saturate(0.85); }   /* (0.32 -> 0.4, user 2026-11-17: "lighten the last page by 25%. it looks too dark") */
+/* NO EDGE (user 2026-11-17: "make the image at the bottom of the website blend in better with the black surroundings. I clearly
+   see the hard line"): the vignette stopped at 90% black, so the picture's rim still showed as a rectangle on the page's
+   black. Two more layers over it take all four sides the rest of the way to solid #000 -- eased, not straight ramps, so no
+   new line appears where the fade begins -- and the picture now simply comes up out of the dark. */
+.cards .frame-bg::after { content: ""; position: absolute; inset: 0; background:
+  /* (BIGGER, same ask: the fades were 40% of the height and 30% of the width a side, and the vignette went to 90% -- the
+     picture was a glow in the middle. Now 20% / 12% a side and a vignette that only reaches 60%, far out.) */
+  linear-gradient(180deg, #000 0%, rgba(0,0,0,0.9) 2.5%, rgba(0,0,0,0.68) 6%, rgba(0,0,0,0.4) 10%, rgba(0,0,0,0.16) 14.5%, rgba(0,0,0,0) 20%, rgba(0,0,0,0) 80%, rgba(0,0,0,0.16) 85.5%, rgba(0,0,0,0.4) 90%, rgba(0,0,0,0.68) 94%, rgba(0,0,0,0.9) 97.5%, #000 100%),
+  linear-gradient(90deg, #000 0%, rgba(0,0,0,0.9) 1.5%, rgba(0,0,0,0.68) 3.5%, rgba(0,0,0,0.4) 6%, rgba(0,0,0,0.16) 9%, rgba(0,0,0,0) 12%, rgba(0,0,0,0) 88%, rgba(0,0,0,0.16) 91%, rgba(0,0,0,0.4) 94%, rgba(0,0,0,0.68) 96.5%, rgba(0,0,0,0.9) 98.5%, #000 100%),
+  radial-gradient(ellipse 100% 95% at 50% 50%, rgba(0,0,0,0.2) 0%, rgba(0,0,0,0.6) 100%); }
+.card { position: relative; z-index: 2; min-height: 80vh; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 80px 20px; }
+.card .n { margin-bottom: 30px; }
+.card h2 { margin: 0; font-family: var(--title); font-weight: 300; text-transform: uppercase; letter-spacing: 0.2em; font-size: clamp(30px, 5.4vw, 84px); line-height: 1.12; padding-left: 0.2em; }
+.card h2 em { font-style: normal; color: var(--gold-hi); }
+.card p { margin: 26px 0 0; max-width: 30rem; color: var(--ink-2); font-size: 17px; }
+
+/* JS on: one sticky stage, the cards cross-fade with the scroll */
+.js .cards { height: 420vh; }
+.js .cards .stage { position: sticky; top: 0; height: 100vh; height: 100svh; }
+/* (the still's slow zoom -- kenburns, 40 s, scale 1 -> 1.12 -- is gone with the still: the footage moves by itself) */
+.js .card { position: absolute; inset: 0; min-height: 0; opacity: 0; transform: scale(1.03); transition: opacity 0.9s ease, transform 1.4s ease; }
+.js .card.on { opacity: 1; transform: none; }
+.reel-dots { display: none; }
+.js .reel-dots { display: flex; position: absolute; z-index: 3; left: 50%; bottom: 44px; transform: translateX(-50%); gap: 10px; }
+.reel-dots i { width: 28px; height: 4px; border-radius: 999px; background: var(--rule); transition: background-color 0.4s ease; }
+.reel-dots i.on { background: var(--gold); }
+.cards-dl { position: absolute; z-index: 3; left: 50%; bottom: 92px; transform: translateX(-50%); }
+html:not(.js) .cards-dl { position: relative; display: flex; width: max-content; left: auto; bottom: auto; transform: none; margin: 0 auto 80px; }
+
+/* ---- 4. the box office: a marquee sign and two showings ----------------- */
+.box { padding: clamp(100px, 12vw, 170px) clamp(16px, 4vw, 60px); background: var(--night); }
+.marquee {
+  position: relative; max-width: 980px; margin: 0 auto; padding: 28px 34px;
+  background: #2a2117;
+  border-radius: 999px;
+  box-shadow: 0 0 80px rgba(255, 200, 110, 0.12), inset 0 0 0 2px #3a2e20;
+}
+/* the bulbs: two staggered rows of dots that chase */
+.marquee::before, .marquee::after {
+  content: ""; position: absolute; inset: 8px; border-radius: 999px; pointer-events: none;
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0);
+  padding: 10px;
+}
+.marquee::before { background: radial-gradient(circle, var(--bulb) 0 3.5px, rgba(255,217,138,0.35) 4.5px, transparent 7px) 0 0 / 24px 24px; animation: bulbs 1.2s steps(1) infinite; }
+.marquee::after { background: radial-gradient(circle, var(--bulb) 0 3.5px, rgba(255,217,138,0.35) 4.5px, transparent 7px) 12px 12px / 24px 24px; animation: bulbs 1.2s steps(1) infinite 0.6s; }
+@keyframes bulbs { 0% { opacity: 1; } 50% { opacity: 0.25; } }
+.board { position: relative; z-index: 1; background: #f4efe4; border-radius: 999px; padding: clamp(22px, 3vw, 38px) clamp(60px, 9vw, 110px); text-align: center; box-shadow: inset 0 0 40px rgba(255, 220, 160, 0.6), 0 0 40px rgba(255, 220, 160, 0.25); }
+.board .row { font-family: var(--gothic); text-transform: uppercase; color: #141210; line-height: 1; letter-spacing: 0.04em; }
+.board .row + .row { margin-top: 14px; padding-top: 14px; border-top: 2px solid rgba(20,18,16,0.12); }
+.board .r1 { font-size: clamp(22px, 2.4vw, 32px); letter-spacing: 0.3em; padding-left: 0.3em; }
+.board .r2 { font-size: clamp(64px, 10vw, 136px); }
+.board .r3 { font-size: clamp(26px, 3.2vw, 44px); letter-spacing: 0.12em; }
+.board .r3 b { color: #b3261e; font-weight: normal; }
+
+.showings { max-width: 980px; margin: 44px auto 0; display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.show { border: 1px solid var(--rule); border-radius: 999px; padding: 22px clamp(36px, 4vw, 56px); display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: clamp(18px, 3vw, 40px); background: rgba(255,255,255,0.015); }
+.show.feature { border-color: rgba(233,196,106,0.45); background: linear-gradient(180deg, rgba(233,196,106,0.08), rgba(233,196,106,0.02)); }
+.show h3 { margin: 8px 0 4px; font-family: var(--gothic); font-weight: normal; text-transform: uppercase; font-size: 38px; line-height: 1; letter-spacing: 0.03em; }
+.show .price { font-family: var(--gothic); font-size: 64px; line-height: 1; color: var(--ink); }
+.show.feature .price { color: var(--gold-hi); }
+.show p { margin: 0; color: var(--ink-2); font-size: 15px; }
+.dl-row { display: flex; justify-content: center; margin-top: 34px; }
+.dl-row .btn { min-width: 260px; }
+
+/* ---- 5. the poster and the credits -------------------------------------- */
+.poster-sec { padding: clamp(100px, 12vw, 170px) clamp(16px, 4vw, 60px); background: var(--black); }
+.poster-grid { max-width: 1180px; margin: 0 auto; display: grid; grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.1fr); gap: clamp(40px, 6vw, 100px); align-items: center; }
+.poster {
+  position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: var(--fr);
+  background: #0b0b0b url('bg17.jpg?v=1') 62% center / cover no-repeat;
+  box-shadow: 0 50px 120px rgba(0,0,0,0.9), 0 0 0 1px rgba(255,255,255,0.05);
+  display: flex; flex-direction: column; align-items: center; text-align: center;
+  padding: 9% 7% 6%;
+}
+.poster::before { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0,0,0,0.55) 0%, rgba(0,0,0,0) 30%, rgba(0,0,0,0) 46%, rgba(0,0,0,0.8) 72%, #000 100%); }
+.poster > * { position: relative; }
+.poster .tl { font-size: clamp(9px, 0.9vw, 12px); padding-left: 0.42em; color: rgba(255,255,255,0.85); }
+.poster .vb-wrap { margin-top: auto; width: 84%; color: #f4f0e8; }
+.poster .date { margin: 18px 0 22px; font-family: var(--title); font-weight: 500; text-transform: uppercase; letter-spacing: 0.34em; font-size: clamp(10px, 1vw, 13px); color: var(--gold-hi); padding-left: 0.34em; }
+.billing { font-family: var(--gothic); text-transform: uppercase; color: rgba(255,255,255,0.72); font-size: clamp(10px, 1.02vw, 13.5px); line-height: 1.15; letter-spacing: 0.02em; max-width: 92%; }
+.billing b { font-weight: normal; color: #fff; font-size: 1.25em; }
+.poster .rate { display: flex; align-items: stretch; gap: 0; margin-top: 16px; border: 1px solid rgba(255,255,255,0.7); border-radius: 999px; overflow: hidden; font-family: var(--gothic); text-transform: uppercase; color: #fff; line-height: 1; }
+.poster .rate span { padding: 6px 10px 6px 14px; font-size: clamp(16px, 1.6vw, 22px); background: #fff; color: #000; display: flex; align-items: center; }
+.poster .rate small { padding: 6px 16px 6px 10px; font-size: clamp(9px, 0.85vw, 11px); letter-spacing: 0.04em; text-align: left; line-height: 1.15; display: flex; align-items: center; }
+
+.credits h2 { margin: 18px 0 40px; font-family: var(--title); font-weight: 300; text-transform: uppercase; letter-spacing: 0.2em; font-size: clamp(26px, 3vw, 44px); line-height: 1.15; }
+.credits dl { margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 28px; }
+.credits dt, .credits dd { margin: 0; padding: 13px 0; border-bottom: 1px solid var(--rule); }
+.credits dt { text-align: right; font-family: var(--title); font-size: 12px; text-transform: uppercase; letter-spacing: 0.28em; color: var(--ink-3); padding-top: 16px; }
+.credits dd { font-family: var(--title); font-size: 19px; font-weight: 400; letter-spacing: 0.02em; }
+.credits dd em { font-style: normal; color: var(--gold-hi); }
+.credits .cta { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 40px; }
+
+/* ---- the end ------------------------------------------------------------- */
+.end { padding: 110px 20px 50px; text-align: center; background: var(--black); border-top: 1px solid var(--rule); }
+.end .fin { font-family: var(--title); font-weight: 300; font-size: clamp(30px, 4vw, 54px); letter-spacing: 0.5em; text-transform: uppercase; padding-left: 0.5em; margin: 0 0 40px; color: var(--ink-2); }
+.end .vb-wrap { width: 190px; margin: 0 auto; color: var(--ink-2); }
+.end small { display: block; margin-top: 18px; color: var(--ink-3); font-size: 12px; letter-spacing: 0.2em; text-transform: uppercase; font-family: var(--title); }
+
+/* ---- reveal -------------------------------------------------------------- */
+.rv { opacity: 0; transform: translateY(22px); transition: opacity 0.9s ease, transform 0.9s ease; }
+.rv.in { opacity: 1; transform: none; }
+html:not(.js) .rv { opacity: 1; transform: none; }
+
+/* ---- smaller screens ----------------------------------------------------- */
+@media (max-width: 980px) {
+  .top-nav { display: none; }
+  .top { display: flex; justify-content: space-between; }
+  .hero { width: min(80vw, 760px); }
+  .poster-grid { grid-template-columns: minmax(0, 1fr); }
+  .poster { max-width: 460px; width: 100%; margin: 0 auto; }
+}
+@media (max-width: 700px) {
+  .hero { width: calc(100vw - 2 * var(--gut)); }
+  .open { aspect-ratio: auto; height: 100svh; min-height: 600px; }
+  .hero-shade { background: linear-gradient(180deg, rgba(0,0,0,0.5) 0%, rgba(0,0,0,0.1) 22%, rgba(0,0,0,0.25) 48%, rgba(0,0,0,0.78) 100%); }
+  .pill { height: 38px; padding: 0 16px 0 18px; gap: 10px; }
+  .hero-foot .arrow { width: 48px; }
+  .hero-foot .rule { width: 40px; }
+  .hero-foot { gap: 14px; }
+  .show { grid-template-columns: minmax(0, 1fr); border-radius: var(--fr); padding: 28px 24px; gap: 16px; }
+  .marquee { border-radius: var(--fr); }
+  .marquee::before, .marquee::after { border-radius: calc(var(--fr) - 8px); }
+  .board { border-radius: max(10px, calc(var(--fr) - 20px)); padding: 22px 16px; }
+  .credits dl { grid-template-columns: minmax(0, 1fr); }
+  .credits dt { text-align: left; border-bottom: 0; padding-bottom: 0; }
+  .credits dd { padding-top: 4px; }
+  .credits .cta { flex-direction: column; }
+  .credits .cta .btn, .dl-row .btn { width: 100%; }
+  .marquee { padding: 20px; }
+  .card h2 { letter-spacing: 0.12em; padding-left: 0.12em; }
+  .board .r1 { font-size: 18px; letter-spacing: 0.16em; padding-left: 0.16em; }
+  .board .r3 .sep { display: none; }
+  .board .r3 .nb { display: block; margin-top: 8px; font-size: 0.72em; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body::after { animation: none; }
+  .js .hero > *, .js .top, .js .hero-foot { animation: none; }
+  .hero-foot.down svg { animation: none; }
+  .hero-foot .rule::after { display: none; }
+  .seq, .skip { display: none; }
+  .js .cards .bg { animation: none; }
+  .marquee::before, .marquee::after { animation: none; }
+  .rv { opacity: 1; transform: none; transition: none; }
+}
+</style>
+<script>document.documentElement.classList.add('js');</script>
+</head>
+<body>
+
+<!-- the wordmark, drawn once: px3 pixels as voxels -->
+<svg class="vb-sprite" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><symbol id="vb-logo" viewBox="0 0 1280 200"><g shape-rendering="crispEdges"><rect x="0" y="40" width="40" height="40" fill="#f6787e"/><rect x="0" y="80" width="40" height="40" fill="#ec6a70"/><rect x="0" y="120" width="40" height="40" fill="#e25c62"/><rect x="0" y="160" width="40" height="40" fill="#d94e54"/><rect x="40" y="160" width="40" height="40" fill="#d04047"/><rect x="80" y="120" width="40" height="40" fill="#d04047"/><rect x="120" y="40" width="40" height="40" fill="#d94e54"/><rect x="120" y="80" width="40" height="40" fill="#d04047"/><rect x="200" y="80" width="40" height="40" fill="#ec6a70"/><rect x="200" y="120" width="40" height="40" fill="#e25c62"/><rect x="240" y="40" width="40" height="40" fill="#ec6a70"/><rect x="240" y="160" width="40" height="40" fill="#d04047"/><rect x="280" y="40" width="40" height="40" fill="#e25c62"/><rect x="280" y="160" width="40" height="40" fill="#c63239"/><rect x="320" y="80" width="40" height="40" fill="#d04047"/><rect x="320" y="120" width="40" height="40" fill="#c63239"/><rect x="400" y="40" width="40" height="40" fill="#f6787e"/><rect x="400" y="160" width="40" height="40" fill="#d94e54"/><rect x="440" y="80" width="40" height="40" fill="#e25c62"/><rect x="440" y="120" width="40" height="40" fill="#d94e54"/><rect x="480" y="80" width="40" height="40" fill="#d94e54"/><rect x="480" y="120" width="40" height="40" fill="#d04047"/><rect x="520" y="40" width="40" height="40" fill="#d94e54"/><rect x="520" y="160" width="40" height="40" fill="#bc242b"/><rect x="600" y="80" width="40" height="40" fill="#ec6a70"/><rect x="600" y="120" width="40" height="40" fill="#e25c62"/><rect x="640" y="40" width="40" height="40" fill="#ec6a70"/><rect x="640" y="80" width="40" height="40" fill="#e25c62"/><rect x="640" y="160" width="40" height="40" fill="#d04047"/><rect x="680" y="40" width="40" height="40" fill="#e25c62"/><rect x="680" y="80" width="40" height="40" fill="#d94e54"/><rect x="680" y="160" width="40" height="40" fill="#c63239"/><rect x="720" y="40" width="40" height="40" fill="#d94e54"/><rect x="720" y="80" width="40" height="40" fill="#d04047"/><rect x="720" y="160" width="40" height="40" fill="#bc242b"/><rect x="800" y="0" width="40" height="40" fill="#ff868c"/><rect x="800" y="40" width="40" height="40" fill="#f6787e"/><rect x="800" y="80" width="40" height="40" fill="#ec6a70"/><rect x="800" y="120" width="40" height="40" fill="#e25c62"/><rect x="800" y="160" width="40" height="40" fill="#d94e54"/><rect x="880" y="0" width="40" height="40" fill="#e0ffa8"/><rect x="880" y="40" width="40" height="40" fill="#cbf295"/><rect x="880" y="80" width="40" height="40" fill="#b7e682"/><rect x="880" y="120" width="40" height="40" fill="#a2d96e"/><rect x="880" y="160" width="40" height="40" fill="#8ecc5b"/><rect x="920" y="40" width="40" height="40" fill="#b7e682"/><rect x="920" y="160" width="40" height="40" fill="#7abf48"/><rect x="960" y="40" width="40" height="40" fill="#a2d96e"/><rect x="960" y="160" width="40" height="40" fill="#65b335"/><rect x="1000" y="80" width="40" height="40" fill="#7abf48"/><rect x="1000" y="120" width="40" height="40" fill="#65b335"/><rect x="1080" y="0" width="40" height="40" fill="#e0ffa8"/><rect x="1080" y="80" width="40" height="40" fill="#b7e682"/><rect x="1080" y="120" width="40" height="40" fill="#a2d96e"/><rect x="1080" y="160" width="40" height="40" fill="#8ecc5b"/><rect x="1160" y="40" width="40" height="40" fill="#cbf295"/><rect x="1200" y="0" width="40" height="40" fill="#cbf295"/><rect x="1200" y="40" width="40" height="40" fill="#b7e682"/><rect x="1200" y="80" width="40" height="40" fill="#a2d96e"/><rect x="1200" y="120" width="40" height="40" fill="#8ecc5b"/><rect x="1240" y="40" width="40" height="40" fill="#a2d96e"/><rect x="1240" y="160" width="40" height="40" fill="#65b335"/></g></symbol></svg>
+
+<!-- 1. THE OPENING -->
+<section class="open" id="open">
+  <!-- THE APPLE, THEN THE MANGO (user 2026-12-03: "remove the voxelbit text, and the discover wonder text with the emoji... make
+       the landing page the apple falling down loading clip.... similar to the mango, when the apple falls down the first time,
+       keep it spinning endlessly. keep the discord and download button and put it underneath the apple" + "when I do the scroll
+       wheel on the website slide the panel to the left and play the mango bouncing animation thats on the bitclient").
+       Two panels side by side: the apple (the engine's take, apple.vox with no bites -- V2_APPLE_VOX -- its drop played once
+       from apple_intro, then apple_loop = exactly one turn, looped) and the mango (bitclient's menu background: mango_take.mp4
+       frames 36..151 = mango_intro, 152..270 = mango_loop, P 119). The first wheel down / swipe up / down arrow slides to the
+       mango and plays its drop from the start; past the mango the page scrolls on; wheel up at the top slides back. The
+       Discord + Download pair stays put under the fruit (both takes stand it in the same place) while the panels slide.
+       Was: the trailer (timeline12) under the wordmark + "discover wonder." -- backup in source/website-backup/
+       index-2026-12-03-before-apple-landing.html -->
+  <h1 class="sr">voxelbit</h1>
+  <div class="slides" id="slides">
+    <div class="slide" data-fruit="apple">
+      <div class="title"><canvas class="mark" data-word="voxelbit"></canvas><p class="tagline glow">Discover wonder</p></div>
+      <!-- the GPU floor, bottom left, set as the bitclient page's MINECRAFT line (user 2026-12-03: "on the apple page, in the
+           bottom left say RTX 4000 MINIMUM. styled like this" + a crop of that line) -->
+      <p class="foot foot-c foot-flip foot-flip5"><span class="ff">RTX 5000 minimum</span><span class="ff">Free updates</span><span class="ff">No subscriptions</span><span class="ff">No ads</span><span class="ff">1 hour free trial</span></p>
+      <!-- this page's circles, IN the page so they slide off with it (user 2026-12-03: "have these icons go off the screen with
+           the page as well"): Discord + Download (voxelbit.exe) -->
+      <div class="under">
+      <!-- ICON CIRCLES, bitclient's title row (VoxelbitUi.circleButton): dark glass, the LED round the rim; hovered it whites
+           out, the icon goes black and its name shows under it. Download icon = Lucide "download" (ISC licence, lucide.dev) -->
+      <a class="circ" href="https://discord.gg/AtW5fWZtSG" target="_blank" rel="noopener noreferrer" aria-label="Discord"><span class="circ-disc led"><svg viewBox="0 0 127.14 96.36" fill="currentColor" aria-hidden="true"><path d="M107.7 8.07A105.15 105.15 0 0 0 81.47 0a72.06 72.06 0 0 0-3.36 6.83 97.68 97.68 0 0 0-29.11 0A72.37 72.37 0 0 0 45.64 0a105.89 105.89 0 0 0-26.25 8.09C2.79 32.65-1.71 56.6.54 80.21a105.73 105.73 0 0 0 32.17 16.15 77.7 77.7 0 0 0 6.89-11.11 68.42 68.42 0 0 1-10.85-5.18c.91-.66 1.8-1.34 2.66-2a75.57 75.57 0 0 0 64.32 0c.87.71 1.76 1.39 2.66 2a68.68 68.68 0 0 1-10.87 5.19 77 77 0 0 0 6.89 11.1 105.25 105.25 0 0 0 32.19-16.14c2.64-27.38-4.51-51.11-18.9-72.15ZM42.45 65.69C36.18 65.69 31 60 31 53s5-12.74 11.43-12.74S54 46 53.89 53s-5.05 12.69-11.44 12.69Zm42.24 0C78.41 65.69 73.25 60 73.25 53s5-12.74 11.44-12.74S96.23 46 96.12 53s-5.04 12.69-11.43 12.69Z"/></svg></span><span class="circ-name" aria-hidden="true">Discord</span></a>
+      <!-- GAMEPLAY (user 2026-12-11: "add a gameplay button. when the user hits the button, the whole screen becomes the newest
+           v1.9 video"): Lucide "play" (ISC licence, lucide.dev); opens .gp below -->
+      <a class="circ" href="gameplay.mp4?v=1" id="gpOpen" aria-label="Gameplay"><span class="circ-disc led"><svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="7 4 20 12 7 20 7 4"/></svg></span><span class="circ-name" aria-hidden="true">Gameplay</span></a>
+      <a class="circ" href="voxelbit.exe?v=21" download="voxelbit.exe" aria-label="Download"><span class="circ-disc led"><svg class="lucide" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/></svg></span><span class="circ-name" aria-hidden="true">Download</span></a>
+      </div>
+      <video class="take intro" muted playsinline preload="auto" disablepictureinpicture aria-hidden="true" poster="apple_poster.jpg?v=4"><source src="apple_intro.mp4?v=4" type="video/mp4"><source src="apple_intro.webm?v=4" type="video/webm"></video>
+      <video class="take loop" muted loop playsinline preload="auto" disablepictureinpicture aria-hidden="true"><source src="apple_loop.mp4?v=3" type="video/mp4"><source src="apple_loop.webm?v=3" type="video/webm"></video>
+    </div>
+  </div>
+
+
+  
+  
+</section>
+
+
+
+<script>
+(function () {
+  var root = document.documentElement;
+  var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  // THE TAKES (user 2026-12-03 -- see the opening's note): each panel plays its intro (the drop) once, then its loop (one
+  // turn) for ever; the loop is shown the frame it first paints, over the intro's held last frame, so there is no gap
+  var slides = document.getElementById('slides'), panels = slides ? slides.querySelectorAll('.slide') : [];
+  function play(v) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+  function seek0(v) { try { v.currentTime = 0; } catch (e) {} }
+  Array.prototype.forEach.call(panels, function (panel) {
+    var intro = panel.querySelector('.take.intro'), loop = panel.querySelector('.take.loop');
+    panel.vbStart = function () { loop.classList.remove('on'); loop.pause(); seek0(loop); seek0(intro); play(intro); };
+    panel.vbStop = function () { intro.pause(); loop.pause(); };
+    panel.vbResume = function () { if (loop.classList.contains('on')) play(loop); else if (!intro.ended) play(intro); };
+    intro.addEventListener('ended', function () {
+      var shown = false;
+      function show() { if (!shown) { shown = true; loop.classList.add('on'); } }
+      if (loop.requestVideoFrameCallback) loop.requestVideoFrameCallback(show); else loop.addEventListener('playing', show, { once: true });
+      seek0(loop); play(loop);
+    });
+  });
+  if (panels[0]) panels[0].vbStart();
+
+  // the glow sweep's letters (see .tagline.glow): one span a letter, numbered left to right; spaces stay plain
+  document.querySelectorAll('.tagline.glow').forEach(function (el) {
+    var t = el.textContent, i = 0; el.setAttribute('aria-label', t); el.textContent = '';
+    for (var c = 0; c < t.length; c++) {
+      if (t[c] === ' ') { el.appendChild(document.createTextNode(' ')); continue; }
+      var sp = document.createElement('span'); sp.className = 'gl'; sp.setAttribute('aria-hidden', 'true');
+      sp.style.setProperty('--i', i++); sp.textContent = t[c]; el.appendChild(sp);
+    }
+  });
+  // the glow's run: back and forth along the letters for ever (a triangle wave), each letter lit by how near it is
+  (function () {
+    var lines = Array.prototype.map.call(document.querySelectorAll('.tagline.glow'), function (el) { return el.querySelectorAll('.gl'); });
+    if (!lines.length || (window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)) return;
+    var STEP = 0.11, W = 1.4, t0 = performance.now();
+    function frame(now) {
+      lines.forEach(function (ls) {
+        var n = ls.length; if (n < 2) return;
+        var u = ((now - t0) / 1000 / STEP) % (2 * (n - 1)), head = u <= n - 1 ? u : 2 * (n - 1) - u;
+        for (var k = 0; k < n; k++) {
+          var g = Math.max(0, 1 - Math.abs(k - head) / W);
+          ls[k].style.setProperty('--g', (g * g * (3 - 2 * g)).toFixed(3));
+        }
+      });
+      requestAnimationFrame(frame);
+    }
+    requestAnimationFrame(frame);
+  })();
+
+  // ONE PAGE (user 2026-12-07: "remove bitclient from the website" + "keep it in memory though in case we want to revisit it"):
+  // the mango panel, the Minecraft version fetch and the wheel/swipe/arrow slide are gone; the whole two-page page is in
+  // source/website-backup/index-2026-12-07-before-bitclient-removed.html
+
+  // a key or any scroll shows the hero at once (no waiting on its fade-in)
+  function skip() { root.classList.add('skipped'); }
+  window.addEventListener('keydown', skip, { once: true });
+  window.addEventListener('scroll', function () { if (window.scrollY > 20) skip(); }, { passive: true });
+
+  // the down arrow goes once the page is scrolled, and comes back at the top
+  function arrow() { root.classList.toggle('scrolled', window.scrollY > 20); }
+  window.addEventListener('scroll', arrow, { passive: true });
+  arrow();
+
+
+
+  // reveals
+  var items = document.querySelectorAll('.rv');
+  if (!('IntersectionObserver' in window) || reduce) {
+    items.forEach(function (el) { el.classList.add('in'); });
+  } else {
+    var io = new IntersectionObserver(function (es) {
+      es.forEach(function (e) { if (e.isIntersecting) { e.target.classList.add('in'); io.unobserve(e.target); } });
+    }, { threshold: 0.12 });
+    items.forEach(function (el) { io.observe(el); });
+  }
+})();
+</script>
+<script>
+/* THE PIXEL WORDMARKS (user 2026-12-03: "put the titles voxelbit and bitclient above their respective fruit. style it just
+   like bitclient does on the main menu"): bitclient's VoxelbitTitleScreen.pixelMark, ported --
+   - cells on the logo's 5-row grid (small letters 4 cells, b / i / l / t one more), one empty column between letters;
+     "voxelbit" = this page's own #vb-logo cells and colours (red voxel, lime bit); "bitclient" = bitclient's glyphs with
+     the mango's colours ("bit" its leaf greens, "client" its oranges), each cell's shade = row + column in its letter;
+   - cell = 3.2 GUI px = 13.73 take px (measured off bitclient's own title; rounded to whole device pixels so the squares stay crisp);
+   - each letter SWAYS on the middle of its foot: a 4 degree lean (2.8 s) + a 1.2 degree flutter (1.3 s) + a bob of a tenth of
+     a cell (2.1 s), the phase stepping letter to letter so a slow wave runs along the word;
+   - voxelbit's smooth shadow under each letter: rgb 30,32,40 at 0.40, blurred half a cell, 0.18 cell right and 0.25 down. */
+(function () {
+  var marks = document.querySelectorAll('canvas.mark');
+  if (!marks.length) return;
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  // [column, row, rgb, letter]
+  var VB = [0,1,0xf6787e,0,0,2,0xec6a70,0,0,3,0xe25c62,0,0,4,0xd94e54,0,1,4,0xd04047,0,2,3,0xd04047,0,3,1,0xd94e54,0,3,2,0xd04047,0,5,2,0xec6a70,1,5,3,0xe25c62,1,6,1,0xec6a70,1,6,4,0xd04047,1,7,1,0xe25c62,1,7,4,0xc63239,1,8,2,0xd04047,1,8,3,0xc63239,1,10,1,0xf6787e,2,10,4,0xd94e54,2,11,2,0xe25c62,2,11,3,0xd94e54,2,12,2,0xd94e54,2,12,3,0xd04047,2,13,1,0xd94e54,2,13,4,0xbc242b,2,15,2,0xec6a70,3,15,3,0xe25c62,3,16,1,0xec6a70,3,16,2,0xe25c62,3,16,4,0xd04047,3,17,1,0xe25c62,3,17,2,0xd94e54,3,17,4,0xc63239,3,18,1,0xd94e54,3,18,2,0xd04047,3,18,4,0xbc242b,3,20,0,0xff868c,4,20,1,0xf6787e,4,20,2,0xec6a70,4,20,3,0xe25c62,4,20,4,0xd94e54,4,22,0,0xe0ffa8,5,22,1,0xcbf295,5,22,2,0xb7e682,5,22,3,0xa2d96e,5,22,4,0x8ecc5b,5,23,1,0xb7e682,5,23,4,0x7abf48,5,24,1,0xa2d96e,5,24,4,0x65b335,5,25,2,0x7abf48,5,25,3,0x65b335,5,27,0,0xe0ffa8,6,27,2,0xb7e682,6,27,3,0xa2d96e,6,27,4,0x8ecc5b,6,29,1,0xcbf295,7,30,0,0xcbf295,7,30,1,0xb7e682,7,30,2,0xa2d96e,7,30,3,0x8ecc5b,7,31,1,0xa2d96e,7,31,4,0x65b335,7];
+  function bitclientCells() {   // (VoxelbitTitleScreen.markCells, MARK_VERSION 12)
+    var green = [0xc6c869, 0xbcc76a, 0xb2c76b, 0xa8c66c, 0xa0c061, 0x98b956, 0x90b34b, 0x88ac40];
+    var orange = [0xfcab3e, 0xf8a13c, 0xf5963b, 0xf18c39, 0xed8138, 0xe97736, 0xe66c35, 0xe26233];
+    var glyphs = [
+      ['#...', '###.', '#..#', '#..#', '###.'], ['#', '.', '#', '#', '#'], ['.#.', '###', '.#.', '.#.', '..#'],
+      ['....', '.###', '#...', '#...', '.###'], ['#', '#', '#', '#', '#'], ['#', '.', '#', '#', '#'],
+      ['....', '.###', '####', '#...', '.###'], ['....', '.##.', '#..#', '#..#', '#..#'], ['.#.', '###', '.#.', '.#.', '..#']];
+    var out = [], col0 = 0;
+    glyphs.forEach(function (g, l) {
+      for (var r = 0; r < 5; r++) for (var c = 0; c < g[r].length; c++)
+        if (g[r].charAt(c) === '#') out.push(col0 + c, r, (l < 3 ? green : orange)[Math.min(7, r + c)], l);
+      col0 += g[0].length + 1;
+    });
+    return out;
+  }
+  // voxelbit's "bit" in bitclient's leaf greens (user 2026-12-03: "update the green in the bit text in voxelbit title to
+  // match the green in the bitclient text same pallete"): each cell = green[row + column in its letter], as bitclient shades
+  // + "voxel" in the APPLE's reds (user 2026-12-03: "update the voxel red to match the colors in the apple"): the red ramp in
+  // game/assets/decoration/apple.vox's palette, 41..48 (the apple's skin is 41..45), shaded the same way
+  (function () {
+    var green = [0xc6c869, 0xbcc76a, 0xb2c76b, 0xa8c66c, 0xa0c061, 0x98b956, 0x90b34b, 0x88ac40];
+    var red = [0xe84d4d, 0xdc4848, 0xd04242, 0xc43d3d, 0xb83838, 0xac3333, 0xa02d2d, 0x942828], c0 = {};
+    for (var i = 0; i < VB.length; i += 4) c0[VB[i + 3]] = Math.min(c0[VB[i + 3]] === undefined ? 1e9 : c0[VB[i + 3]], VB[i]);
+    for (i = 0; i < VB.length; i += 4) VB[i + 2] = (VB[i + 3] >= 5 ? green : red)[Math.min(7, VB[i + 1] + VB[i] - c0[VB[i + 3]])];
+  })();
+  var items = [];
+  marks.forEach(function (cv) {
+    var cells = cv.getAttribute('data-word') === 'bitclient' ? bitclientCells() : VB, letters = [], cols = 0;
+    for (var i = 0; i < cells.length; i += 4) {
+      var l = cells[i + 3];
+      (letters[l] = letters[l] || { cells: [], c0: 1e9, c1: -1e9, r0: 1e9 }).cells.push(cells[i], cells[i + 1], cells[i + 2]);
+      letters[l].c0 = Math.min(letters[l].c0, cells[i]); letters[l].c1 = Math.max(letters[l].c1, cells[i]);
+      letters[l].r0 = Math.min(letters[l].r0, cells[i + 1]);
+      cols = Math.max(cols, cells[i] + 1);
+    }
+    items.push({ cv: cv, g: cv.getContext('2d'), letters: letters, cols: cols, key: '' });
+  });
+  var PADC = 2;   // (cells of room round the word: the lean and the shadow)
+  // THE DROP (user 2026-12-07: "on the website, have the voxelbit text bounce in like on the trailer"): the trailer's letters
+  // (trailer/2026-11-27-src/wordanim.py, cap_title.py) -- each released STAGGER after the one before, falling DROP_C cells under
+  // gravity onto its foot in TFALL, squashed (16% down, 10% wide for 60 ms) at each touch, two bounces (restitution E), faded in
+  // over its first 60 ms, its shadow darker as it comes down; then the sway as before. Released as the apple first touches
+  // the floor in apple_intro (LAND_S into it) -- or 3 s in if the take never plays. A key / scroll (.skipped) or reduced
+  // motion: the word at rest. PADT: the cells over the word, room for the fall.
+  var TFALL = 0.26, E = 0.38, STAGGER = 0.09, DROP_C = 10, LAND_S = 1.1, TAG_AFTER = 0.0;
+  // (the tagline's letters: the same fall in its own size -- TDROP_EM letter-heights, so they don't cross the word above -- and
+  //  released over the same span as the wordmark's, so the two words come in together)
+  var TDROP_EM = 3.0, tagLs = null, tagDone = false;
+  var PADT = PADC + DROP_C, dropT0 = still ? -1e9 : null, tagged = false;
+  var root = document.documentElement, applePanel = document.querySelector('.slide[data-fruit="apple"]');
+  var introV = applePanel ? applePanel.querySelector('.take.intro') : null;
+  function dropHeight(t) {   // (cells over its place, and the squash 0..1 just after a touch)
+    var G = 2 * DROP_C / (TFALL * TFALL);
+    if (t < TFALL) return [DROP_C - 0.5 * G * t * t, 0];
+    t -= TFALL; var v = G * TFALL;
+    for (var i = 0; i < 3; i++) {
+      v *= E; var T = 2 * v / G, sq = Math.max(0, 1 - t / 0.06);
+      if (t < T) return [v * t - 0.5 * G * t * t, sq];
+      t -= T;
+    }
+    return [0, Math.max(0, 1 - t / 0.06)];
+  }
+  function dropClock(now) {   // (s since the first letter let go; null = not yet)
+    if (dropT0 === null) {
+      if (root.classList.contains('skipped')) dropT0 = -1e9;
+      else if (introV && !introV.paused && introV.currentTime >= LAND_S) dropT0 = now - (introV.currentTime - LAND_S) * 1000;
+      else if (introV && introV.ended) dropT0 = now;
+      else if (now > 3000 && (!introV || introV.currentTime < 0.05)) dropT0 = now;
+    }
+    if (dropT0 === null) return null;
+    var s = (now - dropT0) / 1000;
+    if (!tagged && applePanel && s >= TAG_AFTER) { tagged = true; applePanel.classList.add('tag-in'); }
+    return s;
+  }
+  function size(it) {
+    var open = it.cv.closest('.open') || document.body, r = open.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+    var k = Math.max(r.width / 2048, r.height / 1152), cellD = Math.max(3, Math.round(13.73 * k * d));
+    var key = cellD + '/' + d + '/' + Math.round(k * 1000);
+    if (key === it.key) return;
+    it.key = key; it.cellD = cellD;
+    var wD = (it.cols + 2 * PADC) * cellD, hD = (5 + PADT + PADC) * cellD;
+    it.cv.width = wD; it.cv.height = hD;
+    it.cv.style.width = wD / d + 'px'; it.cv.style.height = hD / d + 'px';
+    it.cv.style.top = 'calc(50% - ' + (259 * k + (5 + PADT) * cellD / d).toFixed(2) + 'px)';   // (its foot 259 take px above the middle, as bitclient's)
+    // each letter drawn once, crisp, into its own little canvas
+    it.letters.forEach(function (L) {
+      var w = (L.c1 - L.c0 + 1) * cellD, h = (5 - L.r0) * cellD, c = document.createElement('canvas');
+      c.width = w; c.height = h;
+      var g = c.getContext('2d');
+      for (var i = 0; i < L.cells.length; i += 3) {
+        var rgb = L.cells[i + 2];
+        g.fillStyle = 'rgb(' + (rgb >> 16 & 255) + ',' + (rgb >> 8 & 255) + ',' + (rgb & 255) + ')';
+        g.fillRect((L.cells[i] - L.c0) * cellD, (L.cells[i + 1] - L.r0) * cellD, cellD, cellD);
+      }
+      L.img = c;
+      L.x = (PADC + L.c0) * cellD; L.y = (PADT + L.r0) * cellD;
+      L.pivX = (PADC + (L.c0 + L.c1 + 1) / 2) * cellD; L.pivY = (PADT + 5) * cellD;
+    });
+  }
+  var DEG = Math.PI / 180;
+  function frame(now) {
+    var t = still ? 0 : now / 1000;
+    for (var q = 0; q < items.length; q++) {
+      var it = items[q], rb = it.cv.getBoundingClientRect();
+      if (rb.right < 0 || rb.left > window.innerWidth || rb.width === 0) continue;   // (its panel is off the screen)
+      size(it);
+      var g = it.g, cd = it.cellD;
+      var ds = it.cv.closest('.slide[data-fruit="apple"]') ? dropClock(now || 0) : -1e9;   // (only the apple's word drops)
+      g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, it.cv.width, it.cv.height);
+      g.shadowColor = 'rgba(30,32,40,0.40)'; g.shadowBlur = cd; g.shadowOffsetX = 0.18 * cd; g.shadowOffsetY = 0.25 * cd;
+      if (ds === null) continue;   // (the apple not down yet: no letters)
+      for (var l = 0; l < it.letters.length; l++) {
+        var L = it.letters[l]; if (!L) continue;
+        var lt = ds - l * STAGGER;
+        if (lt < 0) continue;
+        var hs = lt > 3 ? [0, 0] : dropHeight(lt), h = hs[0] * cd, sqy = 1 - 0.16 * hs[1], sqx = 1 + 0.10 * hs[1];
+        var kk = 1 - Math.min(1, hs[0] / DROP_C);
+        g.globalAlpha = Math.min(1, lt / 0.06);
+        g.shadowColor = 'rgba(30,32,40,' + (0.40 * kk).toFixed(3) + ')';
+        var ang = 4 * DEG * Math.sin(t * 2 * Math.PI / 2.8 - l * 0.55) + 1.2 * DEG * Math.sin(t * 2 * Math.PI / 1.3 - l * 1.1);
+        var bob = 0.10 * cd * Math.sin(t * 2 * Math.PI / 2.1 - l * 0.8);
+        g.setTransform(1, 0, 0, 1, 0, 0);
+        g.translate(L.pivX, L.pivY + bob - h); g.rotate(ang); g.scale(sqx, sqy); g.translate(-L.pivX, -L.pivY);
+        g.drawImage(L.img, L.x, L.y);
+      }
+      g.globalAlpha = 1;
+    }
+    // THE TAGLINE'S LETTERS (see TDROP_EM): the wordmark's fall and bounce on each .gl, by its transform
+    if (applePanel && !tagDone) {
+      if (!tagLs) tagLs = applePanel.querySelectorAll('.tagline .gl');
+      var ts = dropClock(now || 0);
+      if (ts !== null && tagLs.length) {
+        var span = STAGGER * 7, tstag = tagLs.length > 1 ? span / (tagLs.length - 1) : 0, all = true;
+        for (var j = 0; j < tagLs.length; j++) {
+          var s2 = tagLs[j].style, lj = ts - j * tstag;
+          if (lj < 0) { s2.opacity = '0'; all = false; continue; }
+          if (lj > 3) { s2.opacity = '1'; s2.transform = 'none'; continue; }
+          all = false;
+          var hj = dropHeight(lj);
+          s2.opacity = Math.min(1, lj / 0.06).toFixed(3);
+          s2.transform = 'translateY(' + (-hj[0] / DROP_C * TDROP_EM).toFixed(3) + 'em) scale(' + (1 + 0.10 * hj[1]).toFixed(3) + ',' + (1 - 0.16 * hj[1]).toFixed(3) + ')';
+        }
+        if (all) tagDone = true;
+      }
+    }
+    if (!still) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  window.addEventListener('resize', function () { items.forEach(function (it) { it.key = ''; }); });
+})();
+</script>
+<script>
+/* THE LED = BITCLIENT'S (user 2026-12-03: "update the LEDs on the website to match the bitclient ones"): BitClient's
+   gui/renderer/VoxelbitGlass.led (its 12-03 upgrade), ported pixel for pixel -- was the game's yLed in strokes (dark under-line,
+   colour laid twice, hot middle; backup source/website-backup/index-2026-12-03-before-apple-landing.html):
+   - a BAND W wide just INSIDE the outline (W = 1.1 / 15 of the pill's height, as LED_W on BitClient's 15-unit pills), both
+     edges anti-aliased over 1 device px; a soft HALO bleeding out past the edge (2.5 W + 2 px, from 30% to nothing) and a
+     little inwards (14% -> 0 over 0.4 of that);
+   - a COMET: its head round the edge every 3 s (phase-staggered per button), a smoothstepped tail 40% of the way round, a
+     short soft lead-in ahead of the head; a HOT HEAD -- the colour pushed up to 55% toward white over the first 6% behind it;
+   - the colour by place round the edge through blue, violet, pink, amber (smoothstep between stops, lifted 25% to white),
+     flowing round at 0.25 turns a second. No dark under-line.
+   The 2024 -- 2026 line wears the same band, its comet running left to right (head across in 2.6 s, on past the end).
+   Everything that does not move (each pixel's place round the edge and its share of the band) is worked out once per size;
+   a frame only lights the band's pixels. */
+(function () {
+  var STOPS = [[70,150,255],[170,110,255],[255,80,150],[255,170,70]];
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  var items = [];
+  document.querySelectorAll('.btn.led, .top-discord.led, .circ-disc.led').forEach(function (el, k) { items.push({ el: el, kind: 'pill', phase: 0.33 * k }); });
+  document.querySelectorAll('.hero-foot .rule').forEach(function (el) { el.classList.add('led-line'); items.push({ el: el, kind: 'line', phase: 0 }); });
+  if (!items.length) return;
+  items.forEach(function (it) {
+    var c = document.createElement('canvas'); c.className = 'led'; c.setAttribute('aria-hidden', 'true');
+    it.el.appendChild(c); it.c = c; it.g = c.getContext('2d'); it.w = -1;
+  });
+  function frac(v) { return v - Math.floor(v); }
+  function sstep(t) { t = t < 0 ? 0 : t > 1 ? 1 : t; return t * t * (3 - 2 * t); }
+  var col = [0, 0, 0];
+  function ledColor(f) {   // (VoxelbitGlass.ledColor)
+    var p = f * 4, i0 = Math.floor(p) % 4, i1 = (i0 + 1) % 4, t = sstep(p - Math.floor(p)), a = STOPS[i0], b = STOPS[i1];
+    for (var i = 0; i < 3; i++) { var v = a[i] + (b[i] - a[i]) * t; col[i] = v + (255 - v) * 0.25; }
+  }
+  function hot(behind) {   // (VoxelbitGlass.hot)
+    var w = behind < 0.06 ? 0.55 * (1 - behind / 0.06) : behind > 0.97 ? 0.55 * (behind - 0.97) / 0.03 : 0;
+    if (w > 0) for (var i = 0; i < 3; i++) col[i] += (255 - col[i]) * w;
+  }
+  function size(it) {
+    var r = it.el.getBoundingClientRect(), d = window.devicePixelRatio || 1, w = r.width, h = r.height;
+    if (it.kind === 'line') { var pill = document.querySelector('.btn.led'); it.bandH = pill ? pill.getBoundingClientRect().height || 50 : 50; }
+    if (Math.abs(w - it.w) < 0.01 && Math.abs(h - it.h) < 0.01 && d === it.d) return;
+    it.w = w; it.h = h; it.d = d;
+    var W = Math.max(2, (it.kind === 'line' ? it.bandH : h) * 1.1 / (it.el.classList.contains('circ-disc') ? 16 : 15)), hw = W / 2, f = 1 / d, halo = W * 2.5 + 2 * f;
+    var PAD = Math.ceil(hw + f + halo + 2);
+    var cw = Math.ceil((w + 2 * PAD) * d), ch = Math.ceil((h + 2 * PAD) * d);
+    it.c.width = cw; it.c.height = ch;
+    it.c.style.width = cw / d + 'px'; it.c.style.height = ch / d + 'px';
+    it.c.style.left = -PAD + 'px'; it.c.style.top = -PAD + 'px';
+    it.img = it.g.createImageData(cw, ch);
+    // the band's profile across the edge, outside -> inside (VoxelbitGlass.led's off / share)
+    var off = [hw + f + halo, hw + f, hw, -hw, -hw - f, -hw - f - halo * 0.4], share = [0, 0.30, 1, 1, 0.14, 0];
+    function prof(sd) {
+      if (sd >= off[0] || sd <= off[5]) return 0;
+      for (var j = 0; j < 5; j++) if (sd <= off[j] && sd >= off[j + 1]) {
+        var u = (off[j] - sd) / (off[j] - off[j + 1]); return share[j] + (share[j + 1] - share[j]) * u;
+      }
+      return 0;
+    }
+    var R = Math.min(w, h) / 2, Rc = Math.max(0.5, R - hw), cy = h / 2, ax = R, bx = Math.max(R, w - R), sw = bx - ax;
+    var L = it.kind === 'line' ? w : 2 * sw + 2 * Math.PI * Rc;
+    var I = [], T = [], A = [];
+    for (var iy = 0; iy < ch; iy++) {
+      var y = (iy + 0.5) / d - PAD;
+      for (var ix = 0; ix < cw; ix++) {
+        var x = (ix + 0.5) / d - PAD, a, t;
+        if (it.kind === 'line') {
+          var lx = Math.min(w, Math.max(0, x)), dd = Math.hypot(x - lx, y - cy);
+          a = dd <= hw ? 1 : prof(dd);
+          t = w > 0 ? lx / w : 0;
+        } else {
+          var cx = Math.min(bx, Math.max(ax, x)), dx = x - cx, dy = y - cy;
+          a = prof(Math.hypot(dx, dy) - Rc);
+          if (a <= 0.002) continue;
+          var sArc;
+          if (x >= ax && x <= bx && sw > 0) sArc = dy < 0 ? x - ax : sw + Math.PI * Rc + (bx - x);
+          else if (x > bx || (sw === 0 && dx >= 0)) sArc = sw + Rc * (Math.atan2(dy, dx) + Math.PI / 2);
+          else { var th = Math.atan2(dy, dx); if (th < 0) th += 2 * Math.PI; sArc = 2 * sw + Math.PI * Rc + Rc * (th - Math.PI / 2); }
+          t = frac(sArc / L);
+        }
+        if (a <= 0.002) continue;
+        I.push((iy * cw + ix) * 4); T.push(t); A.push(a);
+      }
+    }
+    it.I = Int32Array.from(I); it.T = Float32Array.from(T); it.A = Float32Array.from(A);
+    it.lead = Math.min(0.05, 15 / Math.max(1, L));
+  }
+  var t0 = performance.now();
+  function frame(now) {
+    var tt = still ? 1.2 : (now - t0) / 1000;
+    for (var q = 0; q < items.length; q++) {
+      var it = items[q], rb = it.el.getBoundingClientRect();
+      if (rb.bottom < -40 || rb.top > window.innerHeight + 40 || rb.width === 0) continue;   // (off the screen: not drawn)
+      size(it); if (!it.I) continue;
+      var px = it.img.data, I = it.I, T = it.T, A = it.A, n = I.length, flow = tt * 0.25, lead = it.lead, k, t, behind, lit, o;
+      var line = it.kind === 'line', head = line ? (tt / 2.6) % 1 * 1.4 : frac(tt / 3 + it.phase);
+      for (k = 0; k < n; k++) {
+        t = T[k]; o = I[k];
+        if (line) {
+          behind = head - t;
+          lit = behind >= 0 && behind < 0.4 ? sstep(1 - behind / 0.4) : behind < 0 && behind > -lead ? sstep(1 + behind / lead) : 0;
+          if (behind < 0) behind = behind + 1;
+        } else {
+          behind = frac(head - t);
+          lit = behind > 1 - lead ? sstep((behind - (1 - lead)) / lead) : behind < 0.4 ? sstep(1 - behind / 0.4) : 0;
+        }
+        if (lit <= 0) { px[o + 3] = 0; continue; }
+        ledColor(frac(t + flow)); hot(behind);
+        px[o] = col[0]; px[o + 1] = col[1]; px[o + 2] = col[2]; px[o + 3] = 255 * lit * A[k];
+      }
+      it.g.putImageData(it.img, 0, 0);
+    }
+    if (!still) requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+  window.addEventListener('resize', function () { items.forEach(function (it) { it.w = -1; }); });
+})();
+</script>
+<script>
+/* vbCursor -- the game's crosshair ring as the pointer (see .vb-ring): shown on the first real mouse move, hidden when the
+   pointer leaves the window; a touch or a pen puts the system's back */
+(function () {
+  if (!window.matchMedia || !window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+  var ring = document.createElement('div'), root = document.documentElement;
+  ring.className = 'vb-ring'; ring.setAttribute('aria-hidden', 'true'); document.body.appendChild(ring);
+  document.addEventListener('pointermove', function (e) {
+    if (e.pointerType !== 'mouse') { root.classList.remove('vb-cursor'); return; }
+    ring.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+    root.classList.add('vb-cursor');
+  }, { passive: true });
+  document.addEventListener('mouseout', function (e) { if (!e.relatedTarget) root.classList.remove('vb-cursor'); });
+  // the hit ring, on a click: where the pointer is, played from the start each time
+  var hit = document.createElement('div'); hit.className = 'vb-hit'; hit.setAttribute('aria-hidden', 'true'); document.body.appendChild(hit);
+  document.addEventListener('pointerdown', function (e) {
+    if (e.pointerType !== 'mouse') return;
+    hit.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+    hit.classList.remove('on'); hit.classList.add('held');
+  }, { passive: true });
+  function release() {   // (let go: the fade from full)
+    if (!hit.classList.contains('held')) return;
+    hit.classList.remove('held'); void hit.offsetWidth; hit.classList.add('on');
+  }
+  document.addEventListener('pointerup', release, { passive: true });
+  document.addEventListener('pointercancel', release, { passive: true });
+  window.addEventListener('blur', release);
+  document.addEventListener('pointermove', function (e) {
+    if (e.pointerType === 'mouse') hit.style.transform = 'translate(' + e.clientX + 'px,' + e.clientY + 'px)';
+  }, { passive: true });
+})();
+</script>
+<div class="gp" id="gp" hidden role="dialog" aria-label="Gameplay video">
+  <video id="gpVideo" controls playsinline preload="none"><source src="gameplay.mp4?v=1" type="video/mp4"></video>
+  <button class="gp-x" id="gpClose" type="button" aria-label="Close"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>
+</div>
+<script>
+/* GAMEPLAY: the button opens the v1.9 trailer over the whole page, in the browser window (never monitor fullscreen -- user
+   2026-12-11: "dont have the video expand to fill the entire monitor. just expand in the window itself"), with sound */
+(function () {
+  var open = document.getElementById('gpOpen'), gp = document.getElementById('gp'), v = document.getElementById('gpVideo'),
+      x = document.getElementById('gpClose');
+  if (!open || !gp || !v) return;
+  function show(e) {
+    if (e) e.preventDefault();
+    gp.hidden = false;
+    requestAnimationFrame(function () { gp.classList.add('on'); });
+    try { v.currentTime = 0; } catch (err) {}
+    var p = v.play(); if (p && p.catch) p.catch(function () {});
+    x.focus({ preventScroll: true });
+  }
+  function hide() {
+    if (gp.hidden) return;
+    v.pause();
+    gp.classList.remove('on');
+    setTimeout(function () { gp.hidden = true; }, 350);
+    open.focus({ preventScroll: true });
+  }
+  open.addEventListener('click', show);
+  x.addEventListener('click', hide);
+  v.addEventListener('ended', hide);
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape') hide(); });
+})();
+</script>
+</body>
+</html>
