@@ -25,12 +25,11 @@ everything else, it settles where it lands, and nothing floats.
 
 ## Requirements
 
-**An NVIDIA RTX 50-series card.** Ray tracing, DLSS Ray Reconstruction, Multi Frame
+**An NVIDIA RTX 40-series card or newer.** Ray tracing, DLSS Ray Reconstruction, Frame
 Generation and the neural radiance cache all go through the NVIDIA stack. This is not a
 portable renderer and was never meant to be one. You also need Windows 10 or 11, 16 GB of
-RAM and about 15 GB of disk. Most of that is the map. An
-internet connection is needed for the first launch (the download).
-After that the game plays offline.
+RAM and about 15 GB of disk. Most of that is the map. An internet connection is needed for
+the first launch (the download). After that the game plays offline.
 
 The game installs to `%LOCALAPPDATA%\voxelbit`, with a Start menu entry. Screenshots
 land in that folder.
