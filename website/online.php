@@ -61,4 +61,22 @@ foreach ($d as $e) {
     $per[$a] = ($per[$a] ?? 0) + 1;
     if ($per[$a] <= kPerAddress) ++$n;
 }
-echo json_encode(['count' => $n]);
+$answer = json_encode(['count' => $n]);
+
+// THE LAUNCHER WAS OPENED (2026-12-23): on the account this PC is linked to -- one not opened for three months is deleted, see
+// api/idle-lib.php. The count is the answer whatever happens in there (vb-site.php ends a request on an error, with its own)
+if ($ping && is_file(__DIR__ . '/api/idle-lib.php')) {
+    $level = ob_get_level();
+    ob_start();
+    register_shutdown_function(function () use ($answer, $level) {
+        while (ob_get_level() > $level) ob_end_clean();
+        http_response_code(200);
+        echo $answer;
+    });
+    define('VB_SITE', 1);
+    require __DIR__ . '/api/vb-site.php';
+    require __DIR__ . '/api/idle-lib.php';
+    vb_opened($pc);
+    exit;
+}
+echo $answer;

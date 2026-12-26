@@ -4,27 +4,18 @@ A voxel world path traced in real time. No rasteriser and no textures — every 
 casts rays through a grid of 10 cm voxels on the GPU, and what you see is where the
 light actually went.
 
-**$10 from [voxelbit.net](https://voxelbit.net), once.** No subscription, and every update
-after that is free. The site has one button, **Download**. It gets `voxelbit.exe`, a small
-launcher that installs the game, keeps it up to date and starts it. **The first 30 minutes
-are free:** a PC with no key plays the full game for half an hour of real play, and then
-the buy panel opens in the game. Checkout is Stripe. The licence key comes by email,
-and the game remembers it. **One key is one PC:** the first computer
-to use a key keeps it. For a new PC, email voxelbitmail@gmail.com or ask on the Discord.
-A refund revokes the key.
+**Free to play, from [voxelbit.net](https://voxelbit.net).** No trial, no key, no subscription,
+and every update is free too. The site has one button, **Download**. It gets `voxelbit.exe`, a
+small launcher that installs the game, keeps it up to date and starts it.
 
-The world is real places, measured at true scale and streamed around you as you move:
+You start in a Formula 1 car on a 50 × 50 km map of steep, forested mountains modelled on the
+North Cascades, with the AI driving and six more cars on the track. Take the wheel with
+WASD whenever you like, and type `/go` to hand it back.
 
-- **North Cascades**, a 50 × 50 km block of the Washington Cascades centred on Diablo Lake.
-  The game starts here.
-- **Great Smoky Mountains**, 50 × 50 km along the main ridge, from Newfound Gap to
-  Clingmans Dome.
-- **Rocky Mountain National Park**, 50 × 50 km around Bear Lake.
-
-The compass in the ESC menu moves you between them. The ground is lidar at 1 m. Every
-tree, boulder and shrub stands where the survey found it, with its species read from
-LANDFIRE's vegetation map. Lakes, rivers, roads, bridges and tunnels come from the
-surveys and OpenStreetMap, and the snow sits on the peaks where the data puts it.
+The land is generated, learned from real elevation data. Many of its trees are laser scans
+of real ones, and the forest floor is laid out from plant surveys. There is a research
+station beside the start line you can walk into, realistic clouds, and a night sky with
+NASA's map of the Milky Way behind the real stars.
 
 Everything in it can be taken apart. Your bare hand and every tool take a chunk out of
 whatever they hit — trunk, boulder, shrub or ground. Trees fall where you cut them; a rock
@@ -37,9 +28,9 @@ everything else, it settles where it lands, and nothing floats.
 **An NVIDIA RTX 50-series card.** Ray tracing, DLSS Ray Reconstruction, Multi Frame
 Generation and the neural radiance cache all go through the NVIDIA stack. This is not a
 portable renderer and was never meant to be one. You also need Windows 10 or 11, 16 GB of
-RAM and about 20 GB of disk. Most of that is the three places' streamed ground. An
-internet connection is needed for the first launch (the download and the key check).
-After that the game plays offline for 30 days between checks.
+RAM and about 15 GB of disk. Most of that is the map. An
+internet connection is needed for the first launch (the download).
+After that the game plays offline.
 
 The game installs to `%LOCALAPPDATA%\voxelbit`, with a Start menu entry. Screenshots
 land in that folder.
@@ -57,7 +48,7 @@ code signing certificate removes it.
   top.
 - **Volumetric cumulus clouds** of many sizes, drifting on the wind through the day, and
   world-anchored fog that is the same medium from every direction.
-- **WaveWorks water** on the lakes, with surveyed lake beds under it.
+- **Water** made of voxels on the lakes and rivers, with lake beds under it.
 - **A sun and a moon.** The moon has real phases and a photographed face. Moonlight is
   ray traced by the same shadow rays the sun uses.
 - **PhysX 5** for everything that comes loose, with CUDA interop and RTX Mega Geometry
@@ -82,10 +73,9 @@ You start with nothing. There are no hearts or hunger icons: damage and hunger s
 pixels creeping in from the edge of the screen, red for health and gold for hunger. Eat
 to fill up.
 
-The developer's build adds the tools the shipped game leaves out: **F** to fly, the
-full console on **T**, **C** for cinema mode, **F1** for every key, and **Enter** or
-**F9** to record. Recording drives OBS over its WebSocket server, and the game starts OBS
-itself if it is closed. `V2_RECORDER=builtin` brings back the old in-game recorder. In
+The game also has the developer's tools: **F** to fly, the full console on **T**, **C** for
+cinema mode, **F1** for every key, and **Enter** or **F9** to record. Recording drives OBS
+over its WebSocket server, and the game starts OBS itself if it is closed. `V2_RECORDER=builtin` brings back the old in-game recorder. In
 the console, **/locate** takes you to anything in the world: a species, a summit, a lake
 by its real name.
 
@@ -93,14 +83,14 @@ by its real name.
 
 ```
 engine\build.bat             # build the engine  (Visual Studio, "Desktop development with C++")
-.bat files\earth.bat         # play the three places on the developer's build
+.bat files\earth.bat         # the real North Cascades, from lidar
 .bat files\asset.bat         # the asset editor: the game's life, in first person
 .bat files\fps.bat           # the FPS blockout map  (--tdm for 3v3 team deathmatch)
 ```
 
 The launchers live in [`.bat files/`](.bat%20files/), pass their arguments through to the
-game, and log to `engine\build\`. `earth.bat` boots the North Cascades block at 80 km,
-the next size up from the 50 km that ships.
+game, and log to `engine\build\`. The racing map players get is newer than the code here:
+its map, its start script and the engine code behind them are not in this repository yet.
 
 The engine lives in [`engine/`](engine/). It needs the NVIDIA SDKs it links.
 `engine/CMakeLists.txt` says which, and each one degrades to "unavailable" at startup
@@ -113,16 +103,14 @@ python tools\publish_update.py          # stage the game, cut it into pieces, si
 python tools\vps_update_upload.py VER   # upload that release
 ```
 
-`publish_update.py` stages the game through `tools/package.py`. Its `PLACES` list is
-what ships, and its `MAP` is the place the game boots on. The staged tree is cut into
+`publish_update.py` stages the game through `tools/package.py`. The staged tree is cut into
 content-addressed 16 MB pieces and listed in a manifest signed with the release key.
-The launcher ([`updater/`](updater/)) fetches the manifest, checks the signature,
+The launcher (its source is kept in a private repository) fetches the manifest, checks the signature,
 downloads only the pieces it is missing, and swaps them in behind the loading screen.
 Code updates stay small, and a re-baked place re-uploads only its ground.
 
-Two rules keep the shipped game from coming up empty. The places in `package.py` have
-to be the places `earth.bat` launches. Every `asset("source/...")` the engine reads needs
-a line in `package.py`'s content list, or it is missing from the installed game.
+One rule keeps the shipped game from coming up empty. Every `asset("source/...")` the
+engine reads needs a line in `package.py`'s content list, or it is missing from the installed game.
 
 Every asset path in the engine goes through `asset()` in
 [`engine/src/core/assetroot.h`](engine/src/core/assetroot.h), which joins a
@@ -141,7 +129,6 @@ engine/        the engine: C++ and Slang, on NVIDIA Falcor
 game/          the art -- .vox models, sound, the pixel font
 source/        the authoring tree the art is built from, and the places' bakes
 tools/         the voxelisers, the place bakers, packaging and publishing
-updater/       the launcher players download: install, update, start
 .bat files/    the launchers
 website/       voxelbit.net
 notices/       the third-party licences that ship with the game
@@ -162,7 +149,9 @@ while they existed, then `v2`, and took `v1` when the browser game was retired a
 became the only one.
 
 The first world was Lake Tahoe, a 40 km and then 80 km block of the Sierra Nevada. It
-shipped until November 2026, when the three places above replaced it.
+shipped until November 2026, when real places measured by lidar (the North Cascades, the
+Great Smoky Mountains and the Rockies) replaced it. In December 2026 the racing map took
+their place.
 
 ## Community
 
@@ -170,10 +159,12 @@ There is a Discord: **https://discord.gg/AtW5fWZtSG**.
 
 ## Licence
 
-Proprietary and closed source. The source code is private; the game is released only as
-the compiled game, sold from voxelbit.net. Buying a key lets you install and play it on
-one PC, and record, stream and share videos of yourself playing it. You may not copy,
-redistribute, modify, decompile or rip anything out of it without permission. Outside
-contributions are not accepted; bug reports are welcome on the Discord. See
-[LICENSE](LICENSE) for the exact terms, and [`notices/`](notices/) for the third-party
-components that carry their own.
+voxelbit is **source available**, not open source. You can read the code, learn from it, build
+it, change it and share free projects made with it. To earn money with it, you need approval
+through [voxelbit.net](https://voxelbit.net) and pay 10% of the game's eligible revenue.
+
+The voxelbit game and its models, sounds and maps are not part of that: please don't republish
+them or use them in something else. Contributions are welcome as pull requests.
+
+The exact terms are in [LICENSE](LICENSE). Other people's work keeps its own terms, listed in
+LICENSE section 6 and in [`notices/`](notices/).

@@ -118,7 +118,7 @@ through headers). It is ~56 now, and the layout follows one rule:
   `voxReadFile` / `voxFileExists` / `assetPakList`, or the installed game will
   not find it. A shader global C++ binds by name is safe; a name C++ builds at
   runtime from pieces is not -- write it out whole.
-- **Live reload** (run.bat) compiles per object: `tools/live-compile.ps1 -All`
+- **Live reload** (racing.bat, tree.bat and the others that run `build-live/`) compiles per object: `tools/live-compile.ps1 -All`
   writes `build-live/live-objects.txt`, blink reads it with `--object-builds`
   and runs at most 8 compiles at once (`BLINK_JOBS`). A .cpp body edit reloads
   in ~4-7 s; a header every game unit includes, ~26 s.

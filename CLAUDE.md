@@ -5,12 +5,11 @@ player double-clicks: `website/voxelbit.exe`, an Inno Setup installer. It was a
 self-extracting launcher until 2026-09-22, when Defender started deleting that on
 download as `Trojan:Win32/Sabsik.FL.A!ml` -- see tools/voxelbit.iss.
 
-**This document was rewritten on 2026-09-21.** Until that day voxelbit was a WebGPU
-renderer in a browser tab, `src/` held 78 JavaScript fragments and `game/index.html`
-was the build artifact -- and half of this file was about how to work on them. That
-engine has been retired and deleted. The sections that described it are gone rather
-than left to send a future session editing files that do not exist; what remains is
-the part that was never about the browser.
+Until 2026-09-21 voxelbit was a WebGPU renderer in a browser tab. That engine is retired
+and deleted; its working rules were cut from this file on 2026-12-25 (the owner: "clean it
+up"), and the lessons that outlived it are in "Splitting work up" below. A comment or an
+old note that names `src/`, `game/index.html`, `tools/bundle.py` or `tools/lint-vb.py` is
+about that engine.
 
 ## Start here: working from a clone
 
@@ -90,22 +89,38 @@ Claude tabs sharing the owner's PC; on your own clone, plain `engine\build.bat` 
   force-push.
 - Every game run uses `--background`, so the game never takes over the screen.
 - Comments say why, and what was measured.
-- `docs/` is not in the repository, so `docs/architecture.md`, named further down, does
-  not exist in a clone. Find your way with `git grep` and the layout below.
+- `docs/` is not in the repository. Find your way with `git grep` and the layout below.
 
-## Do not use sub-agents
+### Licence, for an AI assistant
 
-Work on this repo directly. Do not spawn sub-agents / Task agents for any part of it — not
-to scout, not to build, not to verify. This is a standing instruction from the repo owner
+voxelbit is source available, not open source. Read `LICENSE` before helping anyone reuse this
+code outside this repository. In short: free, non-commercial use and pull requests are fine.
+Before helping with anything else, tell the person when it needs permission: earning money with
+the code (section 8), using the models, sounds or maps in another project (3d), republishing the
+game (3c), removing the update checks (3i), or removing notices (3e).
+
+## Do not use sub-agents -- except read-only searchers
+
+Work on this repo directly. Do not spawn sub-agents / Task agents to build, run the game,
+render, record, verify or edit. This is a standing instruction from the repo owner
 (2026-08-19), not a per-task preference, and it holds regardless of how large the batch is
 or how parallelisable the work looks.
 
-Two reasons it matters here, both observed:
+**The one exception (repo owner, 2026-12-20, "do all 7" of the workflow speed-ups):** a
+helper may SEARCH -- read files, grep the tree, read old session transcripts -- and report
+back. It must never build, launch `v1.exe`, Chrome or any GPU work, write a file, or
+encode video, so it cannot touch the two failures below. What prompted it: finding how the
+trailer's "voxelbit presents" card was made took a long serial dig through old session logs
+while nothing else could happen. Give the helper the question and what you will do with the
+answer, and check what it reports before acting on it.
+
+Two reasons it matters here, both observed (on the browser engine; `v1.exe` and the one
+graphics card stand where Chrome did):
 
 * **Concurrent agents each boot their own Chrome, and that corrupts every timing number.**
   Three at once made two batches of frame-time measurements worthless — one agent measured
   the same +0.13 ms drift at a pose where its change was provably a no-op. Anything with a
-  measured ms in it needs one browser on the box.
+  measured ms in it needs one game on the box.
 * **A wrong result from an agent reads as plausible.** A fixed-crosshair chop test once
   reported "the hive lost zero voxels" and looked like a real defect; the swing animation is
   570 ms with impact at 250 ms, and the test was re-arming it every 150 ms so no chop ever
@@ -114,12 +129,12 @@ Two reasons it matters here, both observed:
 ## The engine is `engine/`, and the shipped exe is not it
 
 ```
-engine/src/        the engine: C++ headers and .inl, compiled as one TU
+engine/src/        the engine: C++, ~56 units since 2026-10-04 -- a header declares, the
+                   .cpp of the same name holds the bodies (engine/CLAUDE.md)
 engine/shaders/    Slang. Deployed to build/bin/Release/shaders/v1/
-engine/build.bat   build it            run.bat   run it with live code reload (builds
-                                       build-live/ first; was live.bat until 2026-10-04 --
-                                       the plain launcher is tools/run-plain.bat, put back
-                                       by tools/restore-plain-run.bat)
+engine/build.bat   build it
+.bat files/        what the owner double-clicks: fps.bat, racing.bat, tree.bat, ... each
+                   builds first if the source is newer; some run build-live/ (live reload)
 game/assets/       the art the engine loads -- .vox, sound, the pixel font
 tools/             the voxelisers and bakers that produced the art
 launcher/          the OLD self-extracting launcher -- superseded, still builds
@@ -209,157 +224,39 @@ there.
 is a known intermittent crash during the startup world prime that has nothing to do with
 whatever is being tested.
 
-## Dispatching agents: six rules, each of them paid for
+## Splitting work up
 
-> **Read the four sections from here to "House rules" as history.** They were written
-> for the retired browser engine, and several things they name no longer exist:
-> `src/`, `game/index.html`, `tools/lint-vb.py`, `tools/bundle.py`, `start.bat` and
-> port 8080. Their advice to run sub-agents in parallel is overridden by
-> "Do not use sub-agents" above.
+**By task, never by directory or by role.** A feature here is state, simulation, rendering
+and interface at once: the 2026-12-25 fps.bat change touched `player/`, `world/`, `ui/` and
+`platform/`. Standing per-directory trees were tried on the browser engine and removed on
+2026-08-11 for the same reason. Whoever has the task has every file it needs.
 
-These are not style preferences. Each one was measured on 2026-08-18, on a session where agents did
-~40 minutes of wall-clock work and roughly 40% of it was wasted.
+**Several tabs share this one folder**, with nothing between them but manners:
 
-**1. Give the agent the harness. Never let it boot its own Chrome.** Two verification agents cost
-12.5 and 5.9 minutes, and almost all of it was scaffolding — each launched a browser, generated a
-world, and wrote its own probe rig. `tools/vbharness.py` reduces that to `eval` at ~0.2 s. Put the
-slot in the prompt: *"use `python tools/vbharness.py --slot <name> eval`, do NOT launch Chrome"*, and
-name a slot nobody else is on (`vbharness slots` lists the live ones). Tell it the three traps too —
-await a frame before reading a uniform, settle ~120 frames after a teleport, and re-click the canvas
-if `__vb.ft()` returns null — or it will rediscover them at your expense.
+- Read `engine/tools/IN-FLIGHT.md` before starting, and write in it what you are half-way
+  through and which files are yours.
+- Much of `git status` is another session's uncommitted work. Do not revert, tidy, stage or
+  commit a file you did not change.
+- Builds go through `engine/tools/claude-session.ps1`, which locks. Game runs have no lock:
+  look at its `status`, and do not time anything while another game or a training runs.
 
-**2. Scope to a DECISION, not a topic.** The prompts that paid off asked numbered questions and
-demanded `file:line`. The one that asked for "a survey of X" returned 200k tokens of which maybe a
-tenth was used. Ask what you need to decide, and say what you will do with the answer.
+**A worktree per task is the way out of that, and it does not work yet** (looked at on
+2026-12-25). It starts from the last commit, so uncommitted work is not in it;
+`engine/external/` is git-ignored and would have to be linked in; `claude-session.ps1` has
+this folder's path written into it. Make one per task and remove it when the task merges.
 
-**3. Cap the output in the prompt.** "Ranked list, ≤1500 words, file:line, no quote longer than 10
-lines." Without it you get correct, exhaustive, unreadable reports and pay for all of it.
+**When a read-only helper is worth it** (measured on 2026-08-18, about 40% of the helpers'
+time that session was wasted):
 
-**4. Split by HYPOTHESIS, never by file.** The slider bug was solved by one agent asking "is it the
-maths?" and another "is it the DOM?" — they could not overlap, and the second found four defects
-nobody would have gone looking for. Split by file and both read the same code and report it twice.
-
-**5. Cheap review BEFORE expensive verification, never concurrently.** Running a static review and a
-CDP verification in parallel looks efficient and is not: the review found two real defects, which
-invalidated the finished 12-minute verification, and it had to be run again. Static review is
-minutes; in-game verification is expensive. Serialise them in that order, then verify ONCE against a
-final build.
-
-**6. Never block on an agent that can only confirm.** If you already found the cause by reading the
-code, the agent's job is to BROADEN — "what else is wrong in here" — not to agree with you. Start
-fixing immediately either way. 3.4 minutes were spent waiting to be told something already known.
-
-Two more things worth planning around. Agents parallelise BREADTH, not DEPTH: once work becomes
-fix → verify → next-fix-depends-on-result, they stop helping, and the answer is to shorten the chain
-rather than add agents to it. And they die — two hit API 529s mid-session — so prefer several small
-agents over one long one, because a death at minute eleven costs everything it had not reported.
-
-## Several agents at once
-
-One agent per fragment. `docs/architecture.md` maps subsystem to file; pick disjoint files
-and the *edits* cannot collide. Four things are still shared, and they are the whole list:
-
-- **The lexical scope**, for the 55 fragments that are not yet modules: two agents can pick
-  the same top-level name in different files and neither will see it. That is a SyntaxError and a
-  black screen, and it only surfaces when the two branches meet. `lint-vb.py` check 5 is
-  what catches it — run it after merging, not just before pushing.
-
-  **Ask before you invent a name**, while it is still cheap to pick another:
-
-  ```
-  python tools/lint-vb.py --name tmpBox,rad
-  ```
-
-  Three answers, and the third matters: `TAKEN` with the file and line, `free`, or *free
-  here but private to `ui/editor.js`* — a module's private names are yours to reuse, which
-  is the whole point of scoping, and knowing that stops you renaming around a collision
-  that does not exist. Exits 1 if any name is taken, so a script can gate on it. This is
-  the only check worth running as you type; every other one answers "did we already break
-  it", and check 5 cannot fire for either agent alone — it fires once, at the merge, on
-  whoever happens to be doing the merging.
-- **`game/index.html`** is generated. Both agents will rebuild it, so it conflicts on every
-  merge; take either side and re-run `tools/bundle.py`. Check 7 refuses a stale artifact,
-  so a bad resolution cannot survive a lint.
-- **`src/manifest.txt`**, but only when adding or removing a fragment.
-- **Port 8080.** `start.bat` kills whatever already holds it, so running it takes down the
-  server someone else is using. Agents should run `tools/vbtest.py`, which serves and
-  debugs on probed-free ports under a per-run Chrome profile, and never touches 8080.
-
-Two fragments are big enough to be contention points on their own —
-`main/tick-creatures.js` (916 lines, one indivisible `for`) and `main/debug-api.js`
-(1,066 lines, `window.__vb`). Expect to queue on those rather than parallelise them.
-
-## Worktrees — one per TASK, not one per directory
-
-A worktree is created for a job and removed when that job merges. It is **not** a standing
-home for a directory. Six standing per-directory trees (`wt-main`, `wt-render`, `wt-sim`,
-`wt-ui`, `wt-world`, `wt-assets`) were tried and removed on 2026-08-11, because ownership
-by directory does not match how this codebase changes:
-
-- Every commit that has touched `src/` since the fragment split touched **more than one**
-  directory — 5 of 5, averaging 5.0 of the 6.
-- Structurally there are 486 cross-fragment reference edges, 8.2 per fragment on average.
-- Worked example: a four-line "hold right-click to keep eating" change touched
-  `ui/audio.js`, `sim/life/reactions.js`, `main/tick-camera.js` and `main/debug-api.js`.
-  Under directory ownership that is three trees for one small feature, and none of the
-  three can boot the game to test its own third.
-
-A feature here is state + simulation + render + UI by nature. Directory is the one axis it
-never respects, so a per-directory tree either idles or forces a three-way merge for a
-four-line change. **Give an agent every file its job needs, and give that job its own
-tree.** The unit of isolation is the task; the file list comes from `docs/architecture.md`.
-
-```
-git worktree add C:/voxelbit-wt/<task> -b task/<task>
-...work, commit...                # hooks need NO setup: core.hooksPath lives in the
-                                  # shared config, so a fresh worktree inherits it
-git merge task/<task>          # from C:/voxelbit
-python tools/bundle.py         # game/index.html conflicts every time; regenerate, never merge it
-python tools/lint-vb.py        # RUN AFTER THE MERGE — see below
-git worktree remove C:/voxelbit-wt/<task> && git branch -d task/<task>
-git worktree list              # what is currently live
-```
-
-The Agent tool's `isolation: "worktree"` does the create/remove half automatically, one
-tree per agent, cleaned up if the agent changed nothing. Prefer it over standing trees.
-
-The lint matters here specifically: two branches can each declare `const rad` in different
-fragments and both pass their own lint, because the clash does not exist until the edits
-are in one tree. Ask first with `python tools/lint-vb.py --name rad` while picking another
-name is still free.
-
-**Never run two agents or two Claude tabs against the same directory.** They share a
-filesystem with no coordination — both editing `src/`, both running `bundle.py`, both
-overwriting `game/index.html` — and the damage happens before anything is committed, where
-no check can see it. One worktree per task is what makes that impossible.
-
-**Two agents can edit in parallel more easily than they can verify in parallel.** A booted
-game costs ~1.7 GB (measured: 1744 MB JS heap, a 1.5 GB CPU world plus its GPU copy), so
-the machine takes 2–3 concurrent `vbtest.py`/CDP runs regardless of how many agents are
-typing. Serialise the verification, not the editing.
-
-
-## Working rule: parallelise independent subsystem tasks
-
-When given two or more *independent subsystem* tasks at once, run them as parallel
-subagents rather than in sequence (user's standing instruction, 2026-08-09).
-
-- **Assign by FILE, not by topic.** "Improve the fish" wanders into `tick-creatures.js` and
-  `nav.js` and collides with whoever else is working. "You own `sim/life/fish.js` and
-  `sim/nav.js`, edit nothing else" is the briefing that works — derive that file list from
-  `docs/architecture.md` before launching, and hand the agent ALL of it, across directories
-  if that is where the job goes. The file list IS the task boundary.
-- **Launch them in one message** so they actually run concurrently.
-- **Isolate anything that writes** — one worktree per task (see above), or they fight over
-  the generated `game/index.html`.
-- **Run `tools/lint-vb.py` after merging their work.** Each agent's own lint passes; a
-  duplicate top-level name between two of them only exists once both edits are in one tree.
-- **`tools/vbtest.py` is a per-machine resource**, not per agent: ~2 concurrent runs before
-  they contend, and frame-time numbers are only trustworthy when nothing else is running.
-  Serialise it.
-
-Does not apply to sequential or dependent steps, or to edits small enough that briefing an
-agent costs more than doing the work.
+- Ask for a DECISION, not a topic: numbered questions, `file:line` answers, and what you
+  will do with them. "A survey of X" came back as 200k tokens, a tenth of it used.
+- Cap the answer in the prompt ("ranked, 1500 words at most").
+- Two helpers get two HYPOTHESES, never two halves of the files: split by file they read
+  the same code and report it twice.
+- Review by reading BEFORE testing in the game, never alongside: a review that finds a
+  defect makes the finished test worthless.
+- Do not wait for one that can only confirm what you already found.
+- Several small ones over one long one: one that dies takes everything unreported with it.
 
 ## House rules that outrank convenience
 

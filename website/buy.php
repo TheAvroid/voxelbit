@@ -23,7 +23,9 @@ $c = vb_config();
 // stripe"): the download is free, no barrier -- the game's buy panel and trial are off (main.cpp kDownloadIsFree).
 // OPEN AGAIN 2026-11-07 (user: "the player can play for 10 minutes before the buy screen pops up, where then they use
 // stripe to pay 10 dollars"): the game's trial + buy panel are back (main.cpp kDownloadIsFree false); $10 checkout.
-const VB_CHECKOUT_CLOSED = false;
+// CLOSED AGAIN 2026-12-24 (user: "remove the 1 hour free trail and make it say free to play ... no buy panel anymore"):
+// the game is free -- license.php unlocks every copy (VB_GAME_IS_FREE), main.cpp kDownloadIsFree is true.
+const VB_CHECKOUT_CLOSED = true;
 if (VB_CHECKOUT_CLOSED) {
     header('Cache-Control: no-store');
     ?><!doctype html>

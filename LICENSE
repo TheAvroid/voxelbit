@@ -1,89 +1,131 @@
 voxelbit
 Copyright (c) 2026 voxelbit. All rights reserved.
 
-PROPRIETARY LICENSE — CLOSED SOURCE, NOT OPEN SOURCE
+VOXELBIT SOURCE-AVAILABLE LICENCE, VERSION 1.0
 
-The source code of voxelbit is private and confidential. The game is released
-to the public only as a compiled program, voxelbit.exe, from
-https://voxelbit.net. This licence governs that program and everything it
-contains, and -- for anyone the copyright holder has given access to it -- the
-source code as well.
+In short (this summary is not part of the licence):
 
-The repository was publicly viewable until 30 September 2026, under a licence
-that allowed it to be read and nothing more. Any copy of the source obtained
-then is covered by section 3 below: it may not be used, built, modified,
-published or shared, and it carries no permission beyond what section 2 grants
-here.
+  - You may read this code, learn from it, build it, change it, and share what
+    you make with it for free.
+  - To earn money with it, you need our approval first, and you pay a royalty.
+  - The voxelbit game and its models, sounds and maps are not included: you
+    may not republish them or use them in something else.
+  - This is not an open source licence.
 
-1. RESERVATION OF RIGHTS
+1. WHO AND WHAT THIS COVERS
 
-   All rights in this software, its source code, its assets (including voxel
-   models, textures, audio and video) and its documentation are reserved by the
-   copyright holder, EXCEPT for the third-party components listed in section 6,
-   which are not owned by the copyright holder and remain under their own terms.
-   No licence, express or implied, is granted except as stated in section 2.
+   "We" and "us" mean voxelbit, the copyright holder. "You" means the person
+   or company using any part of voxelbit.
+
+   "Repository" means https://github.com/TheAvroid/voxelbit.
+
+   "Code" means the source code, shaders, scripts, build files and
+   documentation in the Repository, and programs built from them.
+
+   "Assets" means everything else in the Repository and in the Game: models,
+   animations, textures, fonts, sounds, music, images, video, maps and world
+   data. A file that is marked as sample content for your own projects counts
+   as Code.
+
+   "Game" means voxelbit as we publish it (voxelbit.exe and what it installs),
+   and its name, places, creatures and other content.
+
+   "Project" means something you make with the Code, including changed copies
+   of the Code.
+
+   "Commercial" means intended to earn money or save a business money. That
+   includes selling a Project, charging for access to it, in-game purchases,
+   subscriptions, advertising, sponsorship, paid client work, and use inside a
+   for-profit business other than to evaluate the Code for up to 30 days.
+   Accepting voluntary donations that give the donor nothing in return is not
+   Commercial.
+
+   Third-party work is covered by section 6, not by this licence. Everything
+   not expressly allowed here is reserved to us and our licensors.
+
+   By using, copying, changing or sharing the Code or the Assets, you accept
+   this licence. If you do not accept it, you may only view the Repository, as
+   GitHub's terms allow.
 
 2. WHAT YOU MAY DO
 
-   a. Having bought a licence key from https://voxelbit.net, download the
-      released game (voxelbit.exe) and install and play it on ONE computer, for
-      your own non-commercial use. A key is personal: it is bound to the first
-      computer that uses it, it may not be shared, sold or transferred, and a
-      refunded purchase revokes it. Moving it to a new computer is at the
-      copyright holder's discretion, on request. This does not extend to
-      redistributing the game; see section 3.
-   b. Record and share videos, streams and screenshots of yourself playing the
-      game, including monetised ones, provided they show the game as played
-      and do not distribute the game itself or its files.
-   c. If the copyright holder has given you access to the private source code,
-      use it only for work on voxelbit that the copyright holder has asked for,
-      and keep it confidential. That access and this permission end when the
-      copyright holder withdraws them, and you must then delete every copy you
-      hold.
+   As long as you follow this licence, we give you a worldwide, non-exclusive,
+   non-transferable, royalty-free permission to do the following.
+
+   a. The Code, for any purpose that is not Commercial: read it, learn from
+      it, copy it, build it, run it and change it. This includes hobby work,
+      teaching, coursework, academic research, prototypes and game jams.
+   b. Fork the Repository on GitHub, and publish your changed copies of the
+      Code there or elsewhere, if they are not Commercial, this licence and
+      all notices stay with them, and you say clearly that you changed them.
+      Anyone who receives the Code from you gets it from us under this licence.
+   c. Share a Project as a built program, free of charge, if it is not
+      substantially the Game, and if it carries this licence's notice, the
+      notices section 6 requires, and the words "Made with voxelbit code.
+      Not made or endorsed by voxelbit."
+   d. The Assets, only to build, run and test voxelbit on your own computers
+      while you work on or study the Code, and to keep them in a fork as they
+      are. Section 3d applies to every other use.
+   e. The Game: download it from https://voxelbit.net, free of charge, and
+      install and play it on your own computers.
+   f. Record and share videos, streams and screenshots of the Game, including
+      ones you earn money from, if they do not distribute the Game or its files.
+
+   Commercial use of the Code is not allowed by this section. See section 8.
 
 3. WHAT YOU MAY NOT DO
 
-   Without prior written permission from the copyright holder, you may not:
+   Unless sections 2 or 8 allow it, or we agree in writing, you may not:
 
-   a. use this software or any part of it, in whole or in part, in any product,
-      service, game, model, or other work, whether commercial or not;
-   b. copy, publish, host, distribute, sell, sublicense or otherwise make
-      available this software or any derivative of it;
-   c. modify or create derivative works from it;
-   d. use its assets — including but not limited to the voxel models, palette,
-      audio and video — separately from the software;
-   e. remove, obscure or alter any copyright, trademark or attribution notice,
-      including the in-game copyright watermark;
-   f. use it, or any part of it, as training data for machine learning models;
-   g. reverse engineer, decompile or disassemble voxelbit.exe or any program
-      file it installs, except to the extent that applicable law expressly
-      permits this despite this restriction;
-   h. extract, rip or convert the game's models, sounds, textures, shaders or
-      data files out of the installed game for any use outside it;
-   i. access, use, copy or share the private source code, or any copy of it
-      however obtained, except as section 2c permits.
+   a. use the Code for anything Commercial;
+   b. sell, rent or sublicense the Code or the Assets, or put them under any
+      other licence;
+   c. publish the Game, a modified version of it, or a Project that is
+      substantially the Game;
+   d. use the Assets -- including but not limited to the voxel models, palette,
+      audio, video and world data -- apart from voxelbit, or put them in a
+      Project you share;
+   e. remove, obscure or alter any copyright, licence, trademark or attribution
+      notice, including the in-game copyright watermark;
+   f. use the Code or the Assets to train, fine-tune or evaluate a machine
+      learning model. Using an AI assistant to help you do something this
+      licence allows is fine, and you are responsible for what it does for you;
+   g. reverse engineer the parts of the Game that are not in the Repository,
+      except to the extent that the law allows it despite this restriction;
+   h. extract, rip or convert the Game's models, sounds, textures, shaders or
+      data files out of the installed Game for any use outside it;
+   i. remove, bypass or disable the Game's update checks, or
+      give anyone a build or tool that does;
+   j. offer the Code, changed or not, as a game engine, development kit or
+      hosted service that competes with voxelbit; or
+   k. use the voxelbit name or logo as your own, or suggest that we made or
+      endorse your work. You may say truthfully that it uses voxelbit code.
 
-4. CONTRIBUTIONS ARE NOT ACCEPTED
+4. CONTRIBUTIONS
 
-   Work from people the copyright holder has invited to work on voxelbit is
-   governed by CONTRIBUTOR_AGREEMENT.md, under which voxelbit owns every
-   contribution and credits it appropriately. Apart from that, this project
-   does not accept outside contributions. Code, patches, models,
-   sounds and other submissions will not be used. If you submit one anyway, you
-   assign to the copyright holder all right, title and interest in it, and you
-   confirm that it is your own original work and that you have the right to
-   assign it; the copyright holder is under no obligation to use it, credit it
-   or respond to it. Bug reports and feedback are welcome through the channels
-   named in the README.
+   Contributions are welcome, as pull requests to the Repository. We do not
+   have to use them, and we do not pay for them.
+
+   You keep the copyright in what you contribute. By sending it to us, you give
+   us a perpetual, irrevocable, worldwide, royalty-free, transferable and
+   sublicensable permission to use, change, publish and sell it, as part of
+   voxelbit or anything else, under any terms, including Commercial ones. That
+   includes any patent you hold that your contribution would otherwise infringe.
+
+   You confirm that you made it yourself, or say clearly in the pull request
+   what came from elsewhere (including from an AI tool) and under what terms;
+   and that you have the right to give it, including from your employer if it
+   needs to agree.
 
 5. NO WARRANTY
 
-   THIS SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-   FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-   COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER
-   IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
-   CONNECTION WITH THIS SOFTWARE OR ITS USE.
+   THE CODE, THE ASSETS AND THE GAME ARE PROVIDED "AS IS", WITHOUT WARRANTY OF
+   ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+   MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. TO
+   THE FULLEST EXTENT THE LAW ALLOWS, WE ARE NOT LIABLE FOR ANY CLAIM, DAMAGES
+   OR OTHER LIABILITY, WHETHER IN CONTRACT, TORT OR OTHERWISE, ARISING FROM THEM
+   OR FROM THEIR USE. NOTHING HERE TAKES AWAY RIGHTS A CONSUMER HAS THAT THE LAW
+   DOES NOT ALLOW TO BE GIVEN UP.
 
 6. THIRD-PARTY COMPONENTS
 
@@ -428,6 +470,57 @@ here.
      WorldDEM-30.
 
 
+   ── The racing map (since 26 December 2026) ────────────────────────────────
+   Its land is generated. These parts of it are made from other people's work:
+
+   THE CLOUDS (data/engine/assets/clouds/towers.vbcloud) are adapted from the
+   Walt Disney Animation Studios Cloud Data Set, Copyright 2017 Disney
+   Enterprises, Inc. (https://disneyanimation.com/resources/clouds/), CC BY-SA
+   3.0 (https://creativecommons.org/licenses/by-sa/3.0/); its reference is a
+   photograph by Kevin Udy (coclouds.com), CC BY-SA 3.0. Changed: turned,
+   stretched, tilted, overlapped and resampled into one repeating field. The
+   file remains under CC BY-SA 3.0. Disney does not endorse this game.
+
+   THE GROUND'S SMALL PATTERN (junctioncircuit.vbfield) was learned from drone
+   photographs by the Open Forest Observatory
+   (https://openforestobservatory.org/data/drone/), CC BY-SA 4.0
+   (https://creativecommons.org/licenses/by-sa/4.0/), missions 1012, 1014,
+   1015, 1140, 1174, 1205, 1208, 1209, 1210, 1212, 1214, 1216, 1219,
+   1221, 1238, 1408, 1411, 1412, 1416 and 1418. The file is under CC BY-SA 4.0.
+
+   THE TREES (data/library/trees_scan/forest-usa-5) are voxel models made from
+   laser scans, cut out, completed, recoloured and rescaled:
+
+     Weiser, H. et al. (2022), Individual tree point clouds and tree
+     measurements from multi-platform laser scanning in German forests, Earth
+     System Science Data 14(7), 2989-3012,
+     https://doi.org/10.1594/PANGAEA.942856 -- CC BY-SA 4.0. Some of these
+     trees stand in for other species, in those species' colours.
+     Webb, R. and Fend, S., Niwot Ridge TLS, UNAVCO,
+     https://doi.org/10.7283/R3996Z -- CC BY 4.0.
+     City of Vancouver LiDAR 2022 and Public trees: contains information
+     licensed under the Open Government Licence - Vancouver
+     (https://opendata.vancouver.ca/pages/licence/).
+     SnowEx17 Terrestrial Laser Scans, NASA NSIDC DAAC,
+     https://doi.org/10.5067/IWGD4WFMCQNW and
+     https://doi.org/10.5067/YOIPYEWCZOD5.
+     U.S. Geological Survey, https://doi.org/10.5066/P9F63VYX and
+     https://doi.org/10.5066/P9E9VRFH, and McGaughey et al., USDA Forest
+     Service, UAS_Lidar_Species_Classification (2024): public domain or CC0.
+
+   The models in that folder are under CC BY-SA 4.0.
+
+   THE FOREST FLOOR's logs, stumps, stones and ferns are voxelised from Poly
+   Haven models (https://polyhaven.com), CC0.
+
+   THE NIGHT SKY's Milky Way is from NASA's Deep Star Maps 2020
+   (https://svs.gsfc.nasa.gov/4851/). Credit: NASA/Goddard Space Flight Center
+   Scientific Visualization Studio; Gaia DR2: ESA/Gaia/DPAC; visualization by
+   Ernie Wright. NASA does not endorse this game.
+
+   Section 3 of this licence does not restrict what those licences permit for
+   the files named here. The files are shipped as they are, not locked.
+
    ── Lua ────────────────────────────────────────────────────────────────────
    The engine compiles Lua 5.4.7 (https://www.lua.org) into voxelbit.exe, its
    C source unmodified in engine/src/mods/lua, for scripts run in a sandbox.
@@ -522,3 +615,38 @@ here.
    For permission to use this software in any way not granted above, contact the
    copyright holder through https://voxelbit.net or the voxelbit Discord
    (https://discord.gg/AtW5fWZtSG).
+
+8. EARNING MONEY WITH THE CODE
+
+   a. To use the Code for anything Commercial, first accept the voxelbit
+      developer licence at https://voxelbit.net and have your game approved
+      there. The royalty is 10% of the game's Eligible Revenue, as that licence
+      defines it.
+   b. For an approved game, the developer licence applies, and its terms come
+      first where the two differ. This licence still applies to the Code you
+      share as source.
+   c. Approval does not cover the Assets or third-party work.
+   d. For Commercial use that is not a game, ask us (section 7).
+
+9. IF YOU BREAK THIS LICENCE
+
+   Your permission ends if you break this licence and do not put it right
+   within 30 days of learning of it. It ends at once if you break section 3c or
+   3i, or if you break the licence again after an earlier warning from us. When
+   it ends, stop using and sharing the Code and the Assets, and delete your
+   copies. People who received the Code from you keep their permission as long
+   as they follow this licence.
+
+10. OLDER COPIES AND NEW VERSIONS
+
+   a. From 26 December 2026, this licence replaces the earlier voxelbit licence
+      for the Code and the Assets, including copies obtained before then. It
+      does not excuse a breach of the earlier licence.
+   b. We may publish a new version of this licence with later versions of the
+      Code. A version of the Code you already have stays under the licence it
+      came with.
+
+11. GENERAL
+
+   If part of this licence cannot be enforced, the rest still applies. If we do
+   not enforce a term once, we may still enforce it later.

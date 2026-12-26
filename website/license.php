@@ -29,10 +29,20 @@ $key = strtoupper(trim((string)($_GET['key'] ?? '')));
 $pc = strtolower(trim((string)($_GET['pc'] ?? '')));
 if ($pc !== '' && !preg_match('/^[0-9a-f]{32}$/', $pc)) { echo '{"valid":false}'; exit; }   // (not signed: no game sends it)
 
+// THE GAME IS FREE (user 2026-12-24: "remove the 1 hour free trail ... update it inside the game too. no buy panel anymore, no
+// countdown timer"). A game with no key asks with only its pc before it starts its trial: it is handed this one key, the same
+// for everybody, and so never shows the trial, its countdown or the buy panel -- the copies already installed too, with no new
+// build. The key is in no book, so it is not a sale. To sell the game again: false here (the free key is then invalid and those
+// games go back to the trial), VB_CHECKOUT_CLOSED in buy.php, kDownloadIsFree in main.cpp.
+const VB_GAME_IS_FREE = true;
+const VB_FREE_KEY = 'VXB-FREE-FREE-FREE-FREE';   // (of the key alphabet, or the game would refuse it)
+if ($key === VB_FREE_KEY) { echo vb_license_answer($pc, $key, VB_GAME_IS_FREE ? 'valid' : 'invalid'); exit; }
+
 $book = vb_read_book();
 if ($key === '' && $pc !== '') {   // (the game waiting on a payment -- see above)
     foreach ($book['keys'] as $k => $rec)
         if (($rec['pc'] ?? '') === $pc && empty($rec['revoked'])) { echo vb_license_answer($pc, (string)$k, 'valid', ['key' => $k]); exit; }
+    if (VB_GAME_IS_FREE) { echo vb_license_answer($pc, VB_FREE_KEY, 'valid', ['key' => VB_FREE_KEY]); exit; }
     echo vb_license_answer($pc, '', 'invalid');
     exit;
 }
