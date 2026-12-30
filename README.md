@@ -158,12 +158,13 @@ There is a Discord: **https://discord.gg/AtW5fWZtSG**.
 
 ## Licence
 
-voxelbit is **source available**, not open source. You can read the code, learn from it, build
-it, change it and share free projects made with it. To earn money with it, you need approval
-through [voxelbit.net](https://voxelbit.net) and pay 10% of the game's eligible revenue.
+voxelbit is open source under the [MIT licence](LICENSE). You can use the code, change it,
+share it and sell what you make with it. Keep the copyright notice and the licence text with it.
 
-The voxelbit game and its models, sounds and maps are not part of that: please don't republish
-them or use them in something else. Contributions are welcome as pull requests.
+Some of what is in this repository is other people's work and is **not** under the MIT licence.
+That includes animal models and sounds that were bought or licensed for this game and may not
+be reused. [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt) lists all of it, and
+[`notices/`](notices/) holds the licences of the libraries the game ships with.
 
-The exact terms are in [LICENSE](LICENSE). Other people's work keeps its own terms, listed in
-LICENSE section 6 and in [`notices/`](notices/).
+The MIT licence does not cover the voxelbit name or logo. Contributions are welcome as pull
+requests, and come in under the same licence.
