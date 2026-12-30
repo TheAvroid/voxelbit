@@ -4,7 +4,7 @@ voxelbit carries software and data by other people. This folder holds the
 licences of the software components that ship beside voxelbit.exe, in their
 own words, as those licences require. What each component is, and the
 credits for the models, sounds, music and map data, are in license.txt
-(section 6) beside the game.
+beside the game (THIRD-PARTY-NOTICES.txt in the repository).
 
   vcpkg/        the libraries Falcor is built with (assimp, FreeImage,
                 OpenEXR, OpenVDB, HDF5, TBB, zlib, Boost and others)

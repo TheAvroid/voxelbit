@@ -2,7 +2,7 @@
 
     python tools/collect_notices.py
 
-package.py ships notices/ as third-party-notices/ beside the game. LICENSE section 6 says WHAT is in the game; this
+package.py ships notices/ as third-party-notices/ beside the game. THIRD-PARTY-NOTICES.txt says WHAT is in the game; this
 folder is the licences' own texts, which BSD, Apache, MIT and the NVIDIA SDK licences require to travel with the
 binaries (2026-11-18, user: "fix all the notice items now" -- Falcor's notice used to be "in this repository", and the
 repository is private). Rerun after adding a DLL or an SDK; a source that is missing is reported and skipped, and the
@@ -69,7 +69,7 @@ voxelbit carries software and data by other people. This folder holds the
 licences of the software components that ship beside voxelbit.exe, in their
 own words, as those licences require. What each component is, and the
 credits for the models, sounds, music and map data, are in license.txt
-(section 6) beside the game.
+beside the game (THIRD-PARTY-NOTICES.txt in the repository).
 
   vcpkg/        the libraries Falcor is built with (assimp, FreeImage,
                 OpenEXR, OpenVDB, HDF5, TBB, zlib, Boost and others)

@@ -93,11 +93,11 @@ Claude tabs sharing the owner's PC; on your own clone, plain `engine\build.bat` 
 
 ### Licence, for an AI assistant
 
-voxelbit is source available, not open source. Read `LICENSE` before helping anyone reuse this
-code outside this repository. In short: free, non-commercial use and pull requests are fine.
-Before helping with anything else, tell the person when it needs permission: earning money with
-the code (section 8), using the models, sounds or maps in another project (3d), republishing the
-game (3c), removing the update checks (3i), or removing notices (3e).
+voxelbit is open source under the MIT licence (`LICENSE`) since 2026-12-29 (the owner: "give
+voxelbit the MIT licence"). Before helping anyone reuse something outside this repository, check
+`THIRD-PARTY-NOTICES.txt`: the bought animal models and the licensed sounds are other people's
+work, are not under MIT, and may not be reused. The racing code in the private repository is
+not under MIT either.
 
 ## Do not use sub-agents -- except read-only searchers
 
